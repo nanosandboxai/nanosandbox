@@ -103,8 +103,9 @@ Output file                                Repository file
   the file still has the content it opened; if the agent changed it, a dialog says so
   and offers Reload or Overwrite. Saved and failed saves report through `notify()`.
 - **Read-only cases**: a binary file, a file over the editor's limit (show the
-  existing "too large" note), a file in Git LFS, a sandbox that is paused, stopping or
-  removed. The drawer says why and offers nothing it can't do.
+  existing "too large" note), a file in Git LFS, a no-project sandbox that is
+  not running, or any sandbox being removed (a clone's or folder's files on the host
+  stay editable while the sandbox is stopped). The drawer says why and offers nothing it can't do.
 - **Repository file**: Changes / Whole file switch (as today). Undo a block writes the
   file without that block (same check as Save). The commit bar lists the
   repository's changed files with check boxes (this file ticked), a message field and
@@ -122,6 +123,40 @@ The write goes to the same place the file view reads from today:
 - a folder project: the user's folder, the same way;
 - no project: into the guest through the guest agent's file calls;
 - Windows: where its workspace lives today for that pane (as the file view reads it).
+
+## Decisions (calls made after the builder review)
+
+Each is a call, not something the user decided; the user can change any of them.
+
+1. **Guest writes need no protocol change.** A no-project file is written over the
+   existing exec channel: its bytes go on stdin to a small script that writes a temp
+   file beside it and renames it. Nothing new on the wire, so local, cloud and shim
+   stay compatible. Binary files are read-only anyway.
+2. **"Changed since opened" is a content hash.** Opening a file returns its sha256;
+   Save and Undo a block send it back. The write goes to a temp file beside the
+   target, the target's hash is checked again, then the temp file is renamed over
+   it. A different hash → the Reload / Overwrite dialog. The short window between
+   the last check and the rename is accepted.
+3. **Grouping.** Untracked files inside a repository count in that repository's row
+   (they are on its branch). Files Git ignores are never shown, neither as changes
+   nor as outputs. A folder without Git shows every new or changed file.
+4. **Commit** commits the working-tree content of the ticked files
+   (`CloneGit::commit_paths`), with the author `commit_paths` uses today. It is
+   offered **only for repositories the app cloned**. In a folder the sandbox works in
+   directly, the repository is the user's own: the drawer edits and undoes blocks
+   there but makes no commits; commits stay the agent's and Push / Create PR work as
+   today. If the agent commits at the same moment and `commit_paths` fails, the
+   drawer says so and lists the files again. After a commit the row's counts and
+   Create PR pick it up through the existing watcher.
+5. **The diff base is the one the Changes screen uses**: the branch's start for a
+   clone, the folder's earlier copy for a folder. When the agent changes the open
+   file, the drawer reloads it if there are no unsaved edits; with unsaved edits it
+   shows "Changed by the agent" with Reload / Keep mine.
+6. **Editable up to 1 MiB and 20,000 lines.** Above that the file opens read-only in
+   the editor (no diff); above the file view's 5 MiB limit the "too large" note shows
+   as today.
+7. **One PR, three steps in order:** the panel's Outputs and Changes, then the
+   editor drawer with Save, then Undo a block and Commit.
 
 ## Approaches considered
 
