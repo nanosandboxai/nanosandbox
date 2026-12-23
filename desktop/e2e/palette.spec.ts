@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { openScreen } from "./support/app";
+import { pressAction } from "./support/keys";
 
 test("slash_k_lists_kill", async ({ page }) => {
   await openScreen(page, "ws");
@@ -22,7 +23,7 @@ test("cmd_k_opens_and_a_view_jump_closes_it", async ({ page }) => {
   await openScreen(page, "ws");
   // The shell is mounted (fonts load first).
   await expect(page.getByRole("button", { name: "New sandbox", exact: true })).toBeVisible();
-  await page.keyboard.press("Meta+k");
+  await pressAction(page, "palette");
   const palette = page.getByRole("dialog", { name: "Command palette" });
   await palette.getByRole("textbox").fill("sandb");
   await palette.getByRole("option", { name: /Sandboxes/ }).first().click();
@@ -33,7 +34,7 @@ test("cmd_k_opens_and_a_view_jump_closes_it", async ({ page }) => {
 test("add_with_a_name_in_use_is_refused_and_says_so", async ({ page }) => {
   await openScreen(page, "ws");
   await expect(page.getByRole("button", { name: "New sandbox", exact: true })).toBeVisible();
-  await page.keyboard.press("Meta+k");
+  await pressAction(page, "palette");
   const palette = page.getByRole("dialog", { name: "Command palette" });
   const field = palette.getByRole("textbox");
   await field.fill("/add claude --name claude-a3f9c1");

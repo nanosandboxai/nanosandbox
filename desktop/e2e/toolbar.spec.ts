@@ -4,6 +4,7 @@
 // the notifications bell.
 import { expect, test, type Page } from "@playwright/test";
 import { openScreen } from "./support/app";
+import { hintOf, literally } from "./support/keys";
 
 function windowCalls(page: Page): Promise<string[]> {
   return page.evaluate(() => window.__NSB_WINDOW_CALLS__ ?? []);
@@ -41,7 +42,7 @@ test("project_menu_keyboard_and_split_menu_import", async ({ page }) => {
 
   await bar.getByRole("button", { name: "More ways to create a sandbox" }).click();
   const split = bar.getByRole("menu", { name: "New sandbox" });
-  await expect(split.getByRole("menuitem")).toHaveText([/New sandbox\s*⌘N/, "Import sandbox.yml"]);
+  await expect(split.getByRole("menuitem")).toHaveText([new RegExp(`New sandbox\\s*${literally(await hintOf(page, "N"))}`), "Import sandbox.yml"]);
   await page.keyboard.press("ArrowDown");
   await page.keyboard.press("Enter");
   await expect(page.getByRole("dialog", { name: "Import sandbox.yml" })).toBeVisible();

@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { openScreen } from "./support/app";
+import { appIsMac } from "./support/keys";
 
 /** Open Settings on `section` (the page remembers the last one per viewer). */
 async function openSettings(page: Page, section: string): Promise<ReturnType<Page["locator"]>> {
@@ -182,23 +183,28 @@ test("terminal_settings_save_and_persist", async ({ page }) => {
 });
 
 // Settings → Keyboard shortcuts: rebind New sandbox, the new keys open the
-// sheet and the old ones no longer do; Reset brings ⌘N back.
+// sheet and the old ones no longer do; Reset brings ⌘N (Ctrl+Shift+N) back.
 test("keyboard_shortcuts_rebind_new_sandbox_and_reset", async ({ page }) => {
   const view = await openSettings(page, "shortcuts");
+  // The app's platform: ⌘N rebound to ⇧⌘N on macOS; Ctrl+Shift+N rebound to
+  // Ctrl+Alt+N elsewhere (Linux takes no Ctrl+letter without Shift or Alt).
+  const mac = await appIsMac(page);
+  const def = mac ? { press: "Meta+n", text: "⌘N" } : { press: "Control+Shift+N", text: "Ctrl+Shift+N" };
+  const next = mac ? { press: "Meta+Shift+N", text: "⇧⌘N" } : { press: "Control+Alt+N", text: "Ctrl+Alt+N" };
   const field = view.getByRole("button", { name: /^New sandbox, / });
-  await expect(field).toHaveAccessibleName("New sandbox, ⌘N");
+  await expect(field).toHaveAccessibleName(`New sandbox, ${def.text}`);
   await field.click();
   await expect(field).toHaveAccessibleName("New sandbox, Press keys");
   const sheet = page.getByRole("dialog", { name: "New sandbox" });
   // The recorder takes the combination: the app does not act on it.
-  await page.keyboard.press("Meta+Shift+N");
-  await expect(field).toHaveAccessibleName("New sandbox, ⇧⌘N");
+  await page.keyboard.press(next.press);
+  await expect(field).toHaveAccessibleName(`New sandbox, ${next.text}`);
   await expect(sheet).toBeHidden();
-  await page.keyboard.press("Meta+Shift+N");
+  await page.keyboard.press(next.press);
   await expect(sheet).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(sheet).toBeHidden();
-  await page.keyboard.press("Meta+n");
+  await page.keyboard.press(def.press);
   await page.waitForTimeout(300);
   await expect(sheet).toBeHidden();
   // A refused combination says why and recording goes on.
@@ -206,10 +212,10 @@ test("keyboard_shortcuts_rebind_new_sandbox_and_reset", async ({ page }) => {
   await page.keyboard.press("Control+c");
   await expect(field).toHaveAccessibleName("New sandbox, The terminal needs that key");
   await page.keyboard.press("Escape");
-  await expect(field).toHaveAccessibleName("New sandbox, ⇧⌘N");
+  await expect(field).toHaveAccessibleName(`New sandbox, ${next.text}`);
   await view.getByRole("button", { name: "Reset New sandbox" }).click();
-  await expect(field).toHaveAccessibleName("New sandbox, ⌘N");
-  await page.keyboard.press("Meta+n");
+  await expect(field).toHaveAccessibleName(`New sandbox, ${def.text}`);
+  await page.keyboard.press(def.press);
   await expect(sheet).toBeVisible();
 });
 

@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { openScreen } from "./support/app";
+import { pressAction } from "./support/keys";
 
 test("submit_shows_loading_pane", async ({ page }) => {
   await openScreen(page, "first");
@@ -84,7 +85,7 @@ test("cmd_n_opens_and_escape_closes_the_sheet", async ({ page }) => {
   await openScreen(page, "first");
   // The shell is mounted (fonts load first).
   await expect(page.getByRole("button", { name: "New sandbox", exact: true })).toBeVisible();
-  await page.keyboard.press("Meta+n");
+  await pressAction(page, "new-sandbox");
   const sheet = page.getByRole("dialog", { name: "New sandbox" });
   await expect(sheet).toBeVisible();
   await page.keyboard.press("Escape");

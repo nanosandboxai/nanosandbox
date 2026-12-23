@@ -4,6 +4,7 @@
 // log lines, the ••• menu and its keys, and the saved width.
 import { expect, test, type Page } from "@playwright/test";
 import { openScreen } from "./support/app";
+import { withMod } from "./support/keys";
 
 /** Open the Sandboxes screen with the drawer at `width` px (the stub's saved width). */
 async function openAt(page: Page, width = 420): Promise<void> {
@@ -139,7 +140,7 @@ test("menu_keys_and_items_at_420", async ({ page }) => {
   // ⌘. (Ctrl+Shift+. off macOS) opens ••• from anywhere in the drawer.
   await drawer.locator("h3").click();
   await drawer.getByRole("tab", { name: "Overview" }).focus();
-  await page.keyboard.press(process.platform === "darwin" ? "Meta+Period" : "Control+Shift+Period");
+  await page.keyboard.press(await withMod(page, "Period"));
   const menu = page.getByRole("menu", { name: "Actions for claude-a3f9c1" });
   await expect(menu).toBeVisible();
   await expect(menu.getByRole("menuitem")).toHaveText(["Snapshot", "Fork", "Recreate", "Copy name", "Reveal folder", "Remove"]);

@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { openScreen } from "./support/app";
+import { pressAction } from "./support/keys";
 
 // The editor drawer (sketch 3s / 3t / 3u): CodeMirror in the app's colours,
 // Save with the hash the file was opened with, the conflict dialog, the
@@ -178,7 +179,7 @@ test("killing_the_pane_asks_about_unsaved_edits_first", async ({ page }) => {
   const view = await openReport(page);
   await typeAtEnd(page, view, "Draft.");
   // The focused pane's Kill (the pane's own menu is under the drawer).
-  const kill = () => page.keyboard.press("ControlOrMeta+Shift+KeyK");
+  const kill = () => pressAction(page, "kill");
   const ask = view.locator("nsb-dialog.leave");
   const confirm = page.getByRole("alertdialog", { name: /^Kill / });
   // Cancel: no kill asked, the edits stay.
