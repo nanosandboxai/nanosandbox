@@ -97,39 +97,77 @@ the workload. The relay now loads and attaches the eBPF programs instead of
 configuring audit, then writes the ready byte. Init starts the workload only
 after that, so nothing the workload does is unrecorded.
 
-Init fails closed (fork branch `feat/init-wait-relay`, commits `2570970f`
-and `00aebabc`; user decision D4, 2026-12-22). `KRUN_MONITOR` set means the
-`proc` layer is on; the env contract is unchanged:
+**Pending pin.** What follows is the fork init on branch
+`feat/init-wait-relay` (commits `2570970f`, `00aebabc`, `bc8ecd2e`; user
+decision D4, 2026-12-22). It takes effect only once that branch is merged
+to `nanosandbox` and `LIBKRUN_SHA` is bumped; until then the pinned init
+(`318bec16`) waits 10 s for the ready byte and starts the workload anyway.
+`KRUN_MONITOR` set means the `proc` layer is on; the env contract is
+unchanged:
 
 - `<ctl-fd>` is the relay's end of a unix socket pair. Init waits at most
   **30 s** for the ready byte (the host's own deadline). If the relay exits
   first or the byte does not come, init starts neither the exec agent nor
   the workload and stops the VM (was: a warning after 10 s, then the
-  workload ran unmonitored until the host's deadline).
+  workload ran unmonitored until the host's deadline). Init checks the
+  relay once more just before it forks the workload.
 - While the VM runs, the relay's end stops the VM at once: PID 1 polls the
   control socket and a signalfd for SIGCHLD, kills every process and powers
   off (was: the workload ran on until the host's 6 s heartbeat check). A
-  dying relay is unreapable for seconds (each of its ~120 eBPF link
-  detaches waits for an RCU grace period, and its files are released
-  last-opened first), so the relay shuts the socket down itself on every
-  exit path (`end_ctl`: `main`, a panic hook, handlers for every signal
-  whose default action ends the process, the test hooks; SIGKILL is
-  refused to guest processes by the sensor). Measured
-  (relay test hook `exit`, aarch64): about 30 ms from init's message to
-  the VM process's end.
-- At the workload's end init kills every other process, sends `E` on the
-  socket and waits at most 5 s for `D`: the relay drains its ring buffer,
-  sends a last heartbeat (its `lost` read after the drain) and answers.
-  Only then does init power off, so the workload's last actions are in the
-  log (review I3: with batched wake-ups up to 20 ms or 1 MiB of records
-  wait in the ring).
-- Every such stop reports exit code **122** (`MONITOR_STOP_EXIT` in init,
-  `runtime::MONITOR_STOP_EXIT` on the host). With the `proc` layer on, the
-  supervisor reads it as a monitoring failure (state `error`, exit 1): it
-  records `sensor.dead` when the relay had run, `coverage.missing` when it
-  never became ready, unless a cause is recorded already. A workload that
-  exits with 122 itself is reported the same way (a false alarm, never a
-  missed one). Disk mode: watched
+  dying relay is unreapable for seconds: each of its ~120 eBPF link
+  detaches waits for an RCU grace period. An exiting task closes its fds in
+  ascending order and releases the files last-closed first, so the relay
+  moves the control socket to its highest fd before anything else: its end
+  reaches init first on every death, an uncatchable SIGKILL included
+  (`cgroup.kill`, the OOM killer; test hook `vanish`). The relay also shuts
+  the socket down itself on every exit path it can catch (`end_ctl`:
+  `main`, a panic hook, handlers for every signal whose default action ends
+  the process, the test hooks). Measured (aarch64, hooks `exit` and
+  `vanish`, from the relay's end to the VM process's end): well under 1 s.
+- Routes guest root has to kill or freeze the relay without a signal it
+  sends (`lsm/task_kill` sees only those): writes to the relay's
+  `/proc/<pid>/oom_score_adj` are refused (as every write under
+  `/proc/<relay>/`); `cgroup.kill` and `cgroup.freeze` of a cgroup v2 that
+  holds the relay, and any cgroup v1 `freezer.state`, are refused at
+  `lsm/file_open`. The relay starts in the root cgroup, which has neither
+  file, so guest root would have to move it first; no LSM hook sees a
+  cgroup migration, so the relay checks its own `/proc/self/cgroup` every
+  10 ms and ends itself (Error frame `tamper: the relay was moved…`) when
+  it changed.
+- At the workload's end init first kills (SIGKILL) and reaps every other
+  process, repeating until none is left (bounded at 3 s, else 122), from
+  the `/proc` it opened when it started the relay: in disk mode boot moves
+  init's `/proc` mount into the image's root. Nothing runs during or after
+  the drain. Init then drops any bytes already waiting on the socket and
+  sends `E` and a nonce; the relay drains its ring buffer, sends its
+  **final heartbeat** (`"final": true`, its `lost` read after the drain),
+  waits up to 2 s for the host's Ack of it, and answers `D` and the same
+  nonce. Init waits at most 5 s for that answer; only then does it power
+  off, so the workload's last actions are in the log (review I3: with
+  batched wake-ups up to 20 ms or 1 MiB of records wait in the ring).
+- Every stop init makes reports exit code **122** (`MONITOR_STOP_EXIT` in
+  init, `runtime::MONITOR_STOP_EXIT` on the host). The relay announces the
+  drain in its hello (`"drain": true`, when init passed a socket). With the
+  `proc` layer on and the drain announced, a VM that ends on its own was
+  monitored to its end only if the final heartbeat arrived; otherwise the
+  run is a monitoring failure (state `error`, exit 1): `sensor.dead` (init
+  stopped the VM: exit 122; or the VM ended past init's drain, e.g. a
+  `reboot(2)` from the workload) or `coverage.missing` (the relay never
+  said hello), unless a cause is recorded already. With the final
+  heartbeat, the exit code is the workload's own, 122 included. A relay
+  that announced no drain (an older init) keeps the old rule: the VM's own
+  end explains the relay's.
+- PID 1 is protected like the relay: `lsm/ptrace_access_check` refuses
+  ptrace, `/proc/1/mem`, `/proc/1/environ` and `pidfd_getfd` against it to
+  every process but the relay, so guest root can neither skip init's drain
+  nor take its end of the control socket.
+- Host-initiated stops (`nanosb stop`, the timeout, the disk quota, a
+  monitoring failure, an in-place restart) power the VM off without init's
+  drain: records still in the ring (at most 20 ms or 1 MiB) are not sent,
+  and nothing records their loss. Sending the drain request before a
+  graceful stop (over the exec channel) is left open (review m6).
+
+Disk mode: watched
 directory inodes are resolved after the root switch: `exec-agent boot` hands
 the new root to the relay and waits for its ack (§4.4).
 
@@ -354,17 +392,24 @@ write-protected by the same rules):
   perf-event program types. **Allowed:** everything
   else, in particular `BPF_PROG_TYPE_CGROUP_DEVICE` and other cgroup
   programs that runc/Docker use.
-- `task_kill` and `ptrace_access_check` targeting the relay; also
+- `task_kill` targeting the relay, and `ptrace_access_check` targeting the
+  relay or init (PID 1, which drains the relay at the workload's end); also
   `file_send_sigiotask` (a SIGIO owner signal such as `F_SETSIG=SIGKILL`),
   `task_prlimit` (`RLIMIT_CPU`), `task_setscheduler`, `task_setnice` and
   `task_setioprio` aimed at the relay (ruling R9).
 - Loading `STRUCT_OPS` programs (sched_ext could starve the relay).
 - `perf_event_open` for kernel tracing.
-- Writes to `/sys/fs/bpf` and the relay's `/proc/<pid>/` control files.
+- Writes to `/sys/fs/bpf` and the relay's `/proc/<pid>/` control files
+  (`oom_score_adj` included).
+- Opening for write `cgroup.kill` or `cgroup.freeze` of a cgroup v2 that
+  holds the relay, or any cgroup v1 `freezer.state` (`lsm/file_open`; the
+  kernel sends that SIGKILL itself, so `task_kill` never sees it). A cgroup
+  move of the relay has no LSM hook: the relay ends itself when it sees one
+  (§4.1).
 
 Each denial is recorded as `proc.tamper` with `denied: true`. Denials
 without a syscall of their own use the denial-only ops `protected_write`
-(bpffs or `/proc/<relay>/` writes), `prlimit64`, `sched_setscheduler`,
+(bpffs, `/proc/<relay>/` or cgroup kill/freeze writes), `prlimit64`, `sched_setscheduler`,
 `setpriority`, `ioprio_set` and `fcntl` (`ksensor_common::op::DENIAL_ONLY`).
 
 Disk mode: only the relay writes the sensor maps, so `exec-agent boot` does
@@ -598,9 +643,15 @@ user); SEV, TDX and riscv64 firmware build and pass `--built`:
    test hook ends in state `error` with the cause recorded; a relay that
    never becomes ready (`nohello`, `early`, and `initwait`, where the
    frozen supervisor leaves only init's own 30 s deadline) means the
-   workload never runs; a relay that exits stops the VM within 1 s. The
+   workload never runs; a relay that exits, or ends like an uncatchable
+   SIGKILL (`vanish`), stops the VM within 1 s of its end. The
    end-of-workload drain (`drain-e2e`, 20 runs per rootfs mode): the last
-   write before `exit` is in the log.
+   write before `exit` is in the log. Guest root against the relay and init
+   (`relay-stop-e2e`): a cgroup move, `cgroup.kill`, `cgroup.freeze` and an
+   `oom_score_adj` write are refused or end the relay; ptrace-class access
+   to PID 1 is refused; a background process is killed and reaped before
+   the drain; a `reboot(2)` from the workload is a monitoring failure; a
+   workload's own exit 122 is not.
 5. Overhead ≤ 5 % on the realistic workload and exec-throughput loss ≤ 3 %.
 6. Layer settings: one sandbox per layer turned off proves no events of that
    layer, no cost from it, and `monitor.config` shows it off; a layer

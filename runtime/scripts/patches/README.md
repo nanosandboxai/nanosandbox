@@ -26,7 +26,7 @@
 
 Pending on fork branch `feat/init-wait-relay` (off `nanosandbox@318bec16`,
 not merged, `LIBKRUN_SHA` not bumped yet; build it with
-`LIBKRUN_SHA=00aebabc… LIBKRUN_CACHE_DIR=<checkout>`):
+`LIBKRUN_SHA=bc8ecd2e… LIBKRUN_CACHE_DIR=<checkout>`):
 
 - `2570970f` — init fails closed on the kernel-sensor relay. With
   `KRUN_MONITOR` set (the host's `proc` layer is on; no new env var), the
@@ -43,14 +43,25 @@ not merged, `LIBKRUN_SHA` not bumped yet; build it with
 - `00aebabc` — while the relay runs, PID 1 polls the control socket with a
   signalfd for SIGCHLD and stops the VM when the socket ends: a dying relay
   is unreapable for seconds (its ~120 eBPF link detaches each wait for an
-  RCU grace period), so the relay shuts the socket down on every exit path
-  (`exec-agent monitor`, `end_ctl`: its exit, a panic, a fatal signal).
+  RCU grace period). The relay keeps the socket as its highest fd, so an
+  exiting relay releases it first, an uncatchable SIGKILL included, and it
+  shuts the socket down itself on every exit path it can catch
+  (`exec-agent monitor`, `move_high`, `end_ctl`).
+- `bc8ecd2e` — at the workload's end init kills and reaps every other
+  process (from the `/proc` it opened when it started the relay: in disk
+  mode boot moves init's `/proc` mount), repeating until none is left (3 s
+  bound, else 122), drops stale bytes on the socket, and sends `E` with a
+  nonce that the relay's `D` must repeat. The relay sends its final
+  heartbeat (`"final": true`) and waits for the host's Ack before it
+  answers. Init also checks the relay once more just before it forks the
+  workload.
 
 The relay side (`guest/crates/exec-agent/src/monitor.rs`) and init must
 match: an init from this branch with an older exec agent (which closes the
 ready pipe after the byte) stops every monitored sandbox at its end
 (exit 122, no `D`); an older init with this exec agent behaves as before
-(the relay sees a pipe and closes it).
+(the relay sees a pipe, closes it, and announces no drain in its hello, so
+the host keeps the old end-of-run rule).
 
 `runtime/scripts/build-libkrun.sh` fetches that branch's pinned commit by SHA
 (`318bec16`, the `nanosandbox` tip as of 2026-12-21; it contains `78c8c5b7`,
