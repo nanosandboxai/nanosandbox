@@ -61,7 +61,7 @@ In the panel, a row that needs action also gets **Ignore** in its More menu. The
 
 ## Global Constraints
 
-- Tests never write into the real `$HOME`. Always run cargo with `HOME=$(mktemp -d) CARGO_HOME=/Users/janvaca/.cargo RUSTUP_HOME=/Users/janvaca/.rustup CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0`.
+- Tests never write into the real `$HOME`. Always run cargo with `HOME=$(mktemp -d) CARGO_HOME=~/.cargo RUSTUP_HOME=~/.rustup CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0`.
 - Sketch first (`desktop/design/sketches/index.html`, 3h panel MCP and 5m MCP page). Build with the kit, notify() only, no "…" on action labels, icons from `icons.ts`, parity re-captured, README differences current.
 - Docs move in the same change: `docs/desktop.md`, `docs/web-docs-pending/desktop/usage.md`, AGENTS.md rows (MCP store, MCP UI).
 - Nothing is committed. Don't stop or start the running desktop app.

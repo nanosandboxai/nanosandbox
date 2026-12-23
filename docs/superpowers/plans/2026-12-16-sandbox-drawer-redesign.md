@@ -23,7 +23,7 @@ The user's changes after the first round of sketches:
 - Sketch first; the sketch is already done. After a UI change, re-capture the affected parity pairs and keep `desktop/design/parity/README.md` current.
 - Use the kit: a missing control goes into `ui/`, with a gallery entry and the 32 KB gz gate green.
 - Notifications go through `notify()`/`notifyError()` only, never an inline red strip. Action labels have no "…". Icons come from `icons.ts`.
-- Tests never write into the real `$HOME`. Run cargo with `HOME=$(mktemp -d) CARGO_HOME=/Users/janvaca/.cargo RUSTUP_HOME=/Users/janvaca/.rustup CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0`.
+- Tests never write into the real `$HOME`. Run cargo with `HOME=$(mktemp -d) CARGO_HOME=~/.cargo RUSTUP_HOME=~/.rustup CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0`.
 - Docs move in the same change: `docs/desktop.md` (Sandboxes drawer), `docs/web-docs-pending/desktop/usage.md`, and the AGENTS.md rows.
 - Nothing is committed, and nobody stops or starts the user's running app.
 

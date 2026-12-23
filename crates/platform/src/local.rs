@@ -118,10 +118,10 @@ mod tests {
     #[test]
     fn endpoint_name_is_stable_across_spellings() {
         use std::path::Path;
-        let a = endpoint_name(Path::new(r"C:\Users\Jan\.nanosandbox\x\control.sock"));
-        let b = endpoint_name(Path::new(r"c:\users\jan\.nanosandbox\x\control.sock"));
-        let c = endpoint_name(Path::new(r"\\?\C:\Users\Jan\.nanosandbox\x\control.sock"));
-        let d = endpoint_name(Path::new("C:/Users/Jan/.nanosandbox/x/control.sock"));
+        let a = endpoint_name(Path::new(r"C:\Users\Me\.nanosandbox\x\control.sock"));
+        let b = endpoint_name(Path::new(r"c:\users\me\.nanosandbox\x\control.sock"));
+        let c = endpoint_name(Path::new(r"\\?\C:\Users\Me\.nanosandbox\x\control.sock"));
+        let d = endpoint_name(Path::new("C:/Users/Me/.nanosandbox/x/control.sock"));
         assert_eq!(a, b);
         assert_eq!(a, c);
         assert_eq!(a, d);
@@ -133,7 +133,7 @@ mod tests {
     #[test]
     fn endpoint_name_handles_non_ascii() {
         use std::path::Path;
-        let a = endpoint_name(Path::new(r"C:\Users\Jan Vaća\.nanosandbox\x\control.sock"));
+        let a = endpoint_name(Path::new(r"C:\Users\Mé Ünï\.nanosandbox\x\control.sock"));
         assert!(a.is_ascii());
     }
 

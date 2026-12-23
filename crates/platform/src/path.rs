@@ -234,9 +234,9 @@ mod tests {
     #[test]
     fn expand_home_forms() {
         let home = Path::new(if cfg!(windows) {
-            r"C:\Users\Jan Vaća"
+            r"C:\Users\Mé Ünï"
         } else {
-            "/home/jan vaća"
+            "/home/mé ünï"
         });
         assert_eq!(expand_home("~", home), home);
         assert_eq!(expand_home("~/x", home), home.join("x"));
@@ -261,9 +261,9 @@ mod tests {
     #[test]
     fn home_relative_paths_round_trip() {
         let (home, sep) = if cfg!(windows) {
-            (Path::new(r"C:\Users\Jan Vaća"), r"\")
+            (Path::new(r"C:\Users\Mé Ünï"), r"\")
         } else {
-            (Path::new("/home/jan vaća"), "/")
+            (Path::new("/home/mé ünï"), "/")
         };
         for tail in ["x".to_string(), format!("a b{sep}é{sep}x"), long_tail(sep)] {
             let short = format!("~{sep}{tail}");

@@ -696,7 +696,7 @@ describe("nsb-sandbox-drawer redesign (sketch 2c–2c‴)", () => {
   it("stopped_shows_last_run_and_file_logs", async () => {
     const stopped = at(10, 30, 0);
     ipc.lastRun = { started_ms: stopped - 72 * 60_000, stopped_ms: stopped, exit_code: 0, failed: false, reason: null };
-    ipc.details = { cpus: 2, memory_mb: 4096, timeout_secs: 0, workdir: "/home/developer/examples", ports: [], home: "/Users/jan" };
+    ipc.details = { cpus: 2, memory_mb: 4096, timeout_secs: 0, workdir: "/home/developer/examples", ports: [], home: "/Users/me" };
     ipc.recent = () => ({
       source: "file",
       lines: [
@@ -705,7 +705,7 @@ describe("nsb-sandbox-drawer redesign (sketch 2c–2c‴)", () => {
       ]
     });
     try {
-      const el = await mountDrawer(ALL, { state: "stopped", exit_code: 0, project: "/Users/jan/devdone-labs/nanosandbox/examples", branch: "nanosb/e4b7a2", labels: { "nanosb.agent": "claude", team: "core" } });
+      const el = await mountDrawer(ALL, { state: "stopped", exit_code: 0, project: "/Users/me/devdone-labs/nanosandbox/examples", branch: "nanosb/e4b7a2", labels: { "nanosb.agent": "claude", team: "core" } });
       await settle(el);
       const overview = sub<Lit>(el, "nsb-sandbox-overview");
       await settle(overview);
@@ -722,7 +722,7 @@ describe("nsb-sandbox-drawer redesign (sketch 2c–2c‴)", () => {
       ]);
       expect(t).toContain("Project ~/devdone-labs/nanosandbox/examples");
       expect(overview.shadowRoot?.querySelector(".pl2")?.textContent?.replace(/\s+/g, " ").trim()).toBe("⎇ nanosb/e4b7a2 mounted at/home/developer/examples");
-      expect(overview.shadowRoot?.querySelector("nsb-tooltip.cpt")?.getAttribute("text")).toBe("/Users/jan/devdone-labs/nanosandbox/examples · Click to copy");
+      expect(overview.shadowRoot?.querySelector("nsb-tooltip.cpt")?.getAttribute("text")).toBe("/Users/me/devdone-labs/nanosandbox/examples · Click to copy");
       expect(t).toContain("Resources 2 vCPU · 4 GB · no timeout");
       expect(t).toContain("Ports None published");
       // Labels fold by default, with their count.
@@ -839,7 +839,7 @@ describe("nsb-sandbox-drawer redesign (sketch 2c–2c‴)", () => {
     ipc.skills = SKILLS;
     ipc.calls = [];
     try {
-      const el = await mountDrawer(ALL, { project: "/Users/jan/p" });
+      const el = await mountDrawer(ALL, { project: "/Users/me/p" });
       await settle(el);
       expect(menuLabels(el)).toEqual(["Snapshot", "Fork", "Recreate", "Copy name", "Reveal folder", "—", "Remove"]);
       const items = el.shadowRoot?.querySelector<NsbMenu>("nsb-menu.more")?.items ?? [];

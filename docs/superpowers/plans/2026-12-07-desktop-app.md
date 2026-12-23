@@ -23,7 +23,7 @@
 - Single version source: `VERSION`; `scripts/set-version.sh` must also rewrite `desktop/package.json` and `desktop/src-tauri/tauri.conf.json`.
 - Docs move with the code: README, `docs/**`, AGENTS.md layout table, and web docs (`nanosandboxai/nanosandbox.github.io`) for user-visible surfaces.
 - Performance budgets (spec §6): installer ≤ 40 MB (macOS arm64, incl. sidecars); app binary ≤ 15 MB; idle RSS ≤ 150 MB with 4 panes; cold start ≤ 400 ms with runtime up; added keystroke echo ≤ 5 ms p95; PTY ≥ 20 MB/s at 60 fps.
-- No libkrun fork change is required by this plan. If any task ends up touching boot/guest-init/vsock, follow the AGENTS.md libkrun-fork procedure first (fork checkout: `/Users/janvaca/devdone-labs/libkrun`, branch `nanosandbox`; note the local checkout must `git fetch` — it does not yet contain the pinned `LIBKRUN_SHA` `a35080e9`).
+- No libkrun fork change is required by this plan. If any task ends up touching boot/guest-init/vsock, follow the AGENTS.md libkrun-fork procedure first (a local checkout of the fork `nanosandboxai/libkrun`, branch `nanosandbox`; note the local checkout must `git fetch` — it does not yet contain the pinned `LIBKRUN_SHA` `a35080e9`).
 
 ## Review Focus
 

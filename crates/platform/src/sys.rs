@@ -678,13 +678,13 @@ pub(crate) mod tests {
         let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let saved = std::env::var_os("USERPROFILE");
         std::env::remove_var("NANOSB_HOME");
-        std::env::set_var("USERPROFILE", r"C:\Users\Jan Vaća");
+        std::env::set_var("USERPROFILE", r"C:\Users\Mé Ünï");
         let got = nanosb_home();
         match saved {
             Some(v) => std::env::set_var("USERPROFILE", v),
             None => std::env::remove_var("USERPROFILE"),
         }
-        assert_eq!(got, Path::new(r"C:\Users\Jan Vaća").join(".nanosandbox"));
+        assert_eq!(got, Path::new(r"C:\Users\Mé Ünï").join(".nanosandbox"));
     }
 
     #[test]

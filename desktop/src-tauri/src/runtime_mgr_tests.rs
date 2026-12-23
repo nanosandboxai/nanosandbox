@@ -772,7 +772,7 @@ fn detached_spawner_runs_serve_with_the_socket_on_windows() {
             ps1.display()
         ),
     );
-    let socket = dir.path().join("Jan Vaća home").join("helper.sock");
+    let socket = dir.path().join("Mé Ünï home").join("helper.sock");
     std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
     let log = dir.path().join("logs").join("helper.log");
     std::fs::create_dir_all(log.parent().unwrap()).unwrap();
