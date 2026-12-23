@@ -57,7 +57,7 @@ import { homeDir } from "@tauri-apps/api/path";
 import { isMac, isWindows } from "../keymap";
 import { branchUrl, counts, groupTitle, onlyNote, OUTPUTS_SHOWN, outputName, panelSections, prMenu, prOff, revealLabel, rowNote, savedNotice, shortHome, statusName, totals, type OutputFile } from "../changed-files";
 import { shortPath } from "../path-parts";
-import type { FileTarget } from "./nsb-file-view";
+import type { FileTarget } from "./nsb-editor-view";
 import { changesBar, changesRestartTitle, savedTitle, type Applied, type SectionPending } from "../panel-changes";
 import { RESTART_BODY, RESTART_TO_LOAD, unappliedText } from "../skill-picks";
 import { wsDrawerStyles } from "./ws-drawer.styles";
@@ -96,7 +96,7 @@ export const GUEST_EVERY_MS = 5000;
 /** What a sandbox with nothing yet says. */
 export const GUEST_NONE = "No files yet. What the agent creates here stays only in this sandbox.";
 
-/** Detail of `nsb-open-file`: a changed file for the file view (sketch 3q). */
+/** Detail of `nsb-open-file`: a file for the editor drawer (sketch 3s / 3t). */
 export type OpenFileDetail = Omit<FileTarget, "paneId">;
 
 /** Which Create PR is open: for a repository of the project, as a draft or not. */
@@ -164,7 +164,7 @@ export function panelTone(pane: Pane, row: SandboxRow | null): StatusTone {
  *     files beside its repositories, a sandbox with no project), newest
  *     first: icon and name (the folder only where names collide), five
  *     rows then Show more (N); a click shows the file beside the panel
- *     (`nsb-open-file`, the Workspace's `nsb-file-view`, sketch 3q); a
+ *     (`nsb-open-file`, the Workspace's `nsb-editor-view`, sketch 3s / 3t); a
  *     sandbox with no project keeps Save to a folder on each top folder.
  *   - **Changes:** one row for each Git repository (`pane_repos`, sketches
  *     3o / 3p / 3r): name, +/−, Create PR or Open PR #n with a menu: draft,
@@ -241,7 +241,7 @@ export class NsbWsDrawer extends LitElement {
   groups: RepoChanges[] | null = null;
   /** Show all outputs, not the first few. */
   allOutputs = false;
-  /** The file the file view shows: its row is marked. */
+  /** The file the editor drawer shows: its row is marked. */
   openFile: FileTarget | null = null;
   /** The sandbox's environment (null until read, or when it cannot be). */
   env: SandboxEnv | null = null;
@@ -552,7 +552,7 @@ export class NsbWsDrawer extends LitElement {
     this.dispatchEvent(new CustomEvent<OpenFileDetail>("nsb-open-file", { detail: { repo, path, reference: null }, bubbles: true, composed: true }));
   }
 
-  /** Put the focus on the row of `path` of `repo` (the file view closed). */
+  /** Put the focus on the row of `path` of `repo` (the editor drawer closed). */
   focusFile(repo: string, path: string): void {
     const rows = this.renderRoot.querySelectorAll<HTMLButtonElement>("button.outf");
     [...rows].find((b) => b.dataset.repo === repo && b.dataset.path === path)?.focus();

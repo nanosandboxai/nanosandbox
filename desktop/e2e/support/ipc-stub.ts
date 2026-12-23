@@ -20,6 +20,7 @@ import type { AppBootstrap } from "../../src/ipc/bindings/AppBootstrap";
 import type { ChangedFile } from "../../src/ipc/bindings/ChangedFile";
 import type { CommandOutcome } from "../../src/ipc/bindings/CommandOutcome";
 import type { FileView } from "../../src/ipc/bindings/FileView";
+import type { OpenedFile } from "../../src/ipc/bindings/OpenedFile";
 import type { RepoChanges } from "../../src/ipc/bindings/RepoChanges";
 import type { Doubt } from "../../src/ipc/bindings/Doubt";
 import type { McpServer } from "../../src/ipc/bindings/McpServer";
@@ -36,7 +37,7 @@ import type { NewAgentReq } from "../../src/ipc/bindings/NewAgentReq";
 import type { PaletteItem } from "../../src/ipc/bindings/PaletteItem";
 import type { LogLineDto } from "../../src/ipc/bindings/LogLineDto";
 import type { RecentProject as RecentProjectEntry } from "../../src/ipc/bindings/RecentProject";
-import { METRICS_EVENT, PANE_SESSIONS_EVENT, PTY_EXIT_EVENT, SANDBOXES_EVENT, WORKSPACE_EVENT } from "../../src/ipc/client";
+import { METRICS_EVENT, PANE_FILES_EVENT, PANE_SESSIONS_EVENT, PTY_EXIT_EVENT, SANDBOXES_EVENT, WORKSPACE_EVENT } from "../../src/ipc/client";
 import type { AttachPane } from "../../src/ipc/bindings/AttachPane";
 import type { SandboxList } from "../../src/ipc/bindings/SandboxList";
 import type { SandboxesPatch } from "../../src/ipc/bindings/SandboxesPatch";
@@ -164,6 +165,12 @@ declare global {
     __NSB_PR_DOUBTS__?: boolean;
     /** `pane_file_view` calls in order: path and whole. */
     __NSB_FILE_VIEWS__?: { path: string; whole: boolean }[];
+    /** `pane_file_open` calls in order: path and reference. */
+    __NSB_FILE_OPENS__?: { path: string; reference: string | null }[];
+    /** `pane_file_save` calls in order. */
+    __NSB_FILE_SAVES__?: { path: string; text: string; sha256: string; force: boolean }[];
+    /** The agent writes `text` into `path` of the claude pane (`app://pane-files` follows). */
+    __NSB_AGENT_WRITES__?: (path: string, text: string) => void;
     /** `pane_push_branch` calls in order. */
     __NSB_PUSHES__?: { repo: string; shown: string; head: string }[];
   }
@@ -715,6 +722,53 @@ function fileView(path: string, whole: boolean): FileView {
   } else if (file.status === "A") lines = Array.from({ length: 6 }, (_, i) => line(null, i + 1, "+", `// line ${i + 1}`));
   else lines = [line(1, 1, " ", "pub mod client;"), line(null, 2, "+", "pub mod retry;")];
   return { path, status: file.status, added: file.added, removed: file.removed, note: null, content: { type: "text", lines, whole, too_large: false, cut: false } };
+}
+
+/** What the editor drawer's files hold now (`pane_file_open` / `pane_file_save`), by path, and their versions. */
+const EDITED = new Map<string, { text: string; version: number }>();
+
+/** Sketch 3s: the output report.md. */
+const REPORT_MD = "# Quarterly report\n\nRevenue grew 12% over the quarter, led by\nthe new onboarding flow and fewer drop-offs.\n\n## Highlights\n\n- Retry added to the supervisor client\n- Upload errors down 40%\n\n## Next\n\nShip the dark theme toggle in January.\n";
+
+/** A file's text from the file view's lines: the new side (`new`) or the base (`old`). */
+function sideOf(path: string, side: "old" | "new"): string {
+  const c = fileView(path, true).content;
+  if (c.type !== "text") return "";
+  return c.lines
+    .filter((l) => (side === "new" ? l.kind !== "-" && l.kind !== "@" : l.kind !== "+" && l.kind !== "@"))
+    .map((l) => `${l.text}\n`)
+    .join("");
+}
+
+/** `pane_file_open`: report.md as the sketch has it, a picture as binary, else the file view's text with its base. */
+function openedFile(path: string, reference: string | null): OpenedFile {
+  const language = path.includes(".") ? (path.split(".").pop() ?? "") : "";
+  const sha = (v: number) => `sha-${path}-${v}`;
+  if (/\.png$/.test(path)) return { path, text: null, sha256: sha(0), editable: false, why: "It is a binary file.", base: null, language };
+  const output = !path.includes("/") || path.startsWith("out/") || path.startsWith("docs/notes") || path.startsWith("drafts/") || path.startsWith("data/");
+  const now = EDITED.get(path) ?? { text: path === "report.md" ? REPORT_MD : sideOf(path, "new"), version: 0 };
+  EDITED.set(path, now);
+  const status = [...BRANCH_FILES, ...FILES].find((f) => f.path === path)?.status ?? "M";
+  const base = output || status === "A" ? null : sideOf(path, "old");
+  if (reference !== null) return { path, text: now.text, sha256: sha(now.version), editable: false, why: "It is on an earlier branch.", base: null, language };
+  return { path, text: now.text, sha256: sha(now.version), editable: true, why: null, base, language };
+}
+
+/** `pane_file_save`: kept when the hash is the file's (or `force`), else the core's Conflict. */
+function savedFile(path: string, text: string, sha256: string, force: boolean): { sha256: string } {
+  (window.__NSB_FILE_SAVES__ ??= []).push({ path, text, sha256, force });
+  const now = EDITED.get(path) ?? { text: "", version: 0 };
+  if (!force && sha256 !== `sha-${path}-${now.version}`) throw { code: "Conflict", message: "changed since you opened it" } satisfies ApiError;
+  const next = { text, version: now.version + 1 };
+  EDITED.set(path, next);
+  return { sha256: `sha-${path}-${next.version}` };
+}
+
+/** The agent writes `text` into `path` (window.__NSB_AGENT_WRITES__). */
+function agentWrites(path: string, text: string): void {
+  const now = EDITED.get(path) ?? { text: "", version: 0 };
+  EDITED.set(path, { text, version: now.version + 1 });
+  void emit(PANE_FILES_EVENT, 1);
 }
 
 const MCP: McpServer[] = [
@@ -1582,6 +1636,11 @@ class StubBackend {
       case "pane_file_view":
         (window.__NSB_FILE_VIEWS__ ??= []).push({ path: String(args.path), whole: Boolean(args.whole) });
         return fileView(String(args.path), Boolean(args.whole));
+      case "pane_file_open":
+        (window.__NSB_FILE_OPENS__ ??= []).push({ path: String(args.path), reference: args.reference === null || args.reference === undefined ? null : String(args.reference) });
+        return openedFile(String(args.path), args.reference === null || args.reference === undefined ? null : String(args.reference));
+      case "pane_file_save":
+        return savedFile(String(args.path), String(args.text), String(args.sha256), Boolean(args.force));
       case "pane_push_branch":
         (window.__NSB_PUSHES__ ??= []).push({ repo: String(args.repo), shown: String(args.shown), head: String(args.head) });
         return String(args.shown);
@@ -1710,6 +1769,7 @@ export function installStub(value: string): StubScreen | null {
   }
   const backend = new StubBackend(value);
   window.__NSB_SAVE_CONVERSATION__ = (paneId, title) => backend.saveConversation(paneId, title);
+  window.__NSB_AGENT_WRITES__ = agentWrites;
   mockWindows("main");
   mockIPC((cmd, args) => backend.handle(cmd, (args ?? {}) as Record<string, unknown>), { shouldMockEvents: true });
   console.info(`nanosb: ${STUB_MARKER} serving the "${value}" sketch screen`);

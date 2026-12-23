@@ -1,0 +1,669 @@
+import { LitElement, css, html, nothing, type PropertyValues } from "lit";
+import { live } from "lit/directives/live.js";
+import type { UnlistenFn } from "@tauri-apps/api/event";
+import { notify } from "../notices";
+import { errorText, notifyError } from "../errors";
+import { onPaneFiles, paneLookNow, toApiError } from "../ipc/client";
+import { paneFileOpen, paneFileSave } from "../ipc/edit";
+import { paneFileView } from "../ipc/branch";
+import type { OpenedFile } from "../ipc/bindings/OpenedFile";
+import { createEditor, type EditorHandle, type FileSetup } from "../editor/load";
+import { barIcon, barIconStyles } from "./icons";
+import { boxSizing } from "../styles/shared";
+import { isMac } from "../keymap";
+import { shortPath } from "../path-parts";
+import { pathStyles } from "./path.styles";
+import type { NumberDetail } from "@nanosandbox/ui/slider";
+import "@nanosandbox/ui/button";
+import "@nanosandbox/ui/dialog";
+import "@nanosandbox/ui/icon-button";
+import "@nanosandbox/ui/segmented";
+import "@nanosandbox/ui/splitter";
+
+/** What the editor drawer shows: a file of a group of the panel, or of an earlier branch (read-only). */
+export interface FileTarget {
+  paneId: number;
+  repo: string;
+  path: string;
+  reference: string | null;
+}
+
+/** Its width: at least this, at most what the terminal has. */
+export const FILE_VIEW_MIN = 320;
+export const FILE_VIEW_DEFAULT = 560;
+const WIDTH_KEY = "fileView.width";
+const CHANGES_KEY = "editor.changes";
+/** The core's word for a file that changed since it was opened (`edit_file::CHANGED`). */
+const CHANGED = "changed since you opened it";
+/** Pictures: shown from their bytes (`pane_file_view`), never as text. */
+const PICTURE = /\.(png|jpe?g|gif|webp|bmp|ico)$/i;
+
+/** The saved width, or the default. */
+export function savedWidth(store: Pick<Storage, "getItem"> = localStorage): number {
+  const n = Number(store.getItem(WIDTH_KEY));
+  return Number.isFinite(n) && n >= FILE_VIEW_MIN ? n : FILE_VIEW_DEFAULT;
+}
+
+/** Changes (the diff), unless *Whole file* was chosen. */
+export function savedChanges(store: Pick<Storage, "getItem"> = localStorage): boolean {
+  return store.getItem(CHANGES_KEY) !== "false";
+}
+
+/** The file's name (its last path part). */
+export function fileName(path: string): string {
+  return path.split("/").filter(Boolean).pop() ?? path;
+}
+
+/** "1 change", "3 changes". */
+export function changeCount(n: number): string {
+  return `${n} ${n === 1 ? "change" : "changes"}`;
+}
+
+/** The leave dialog's answer. */
+type Leave = "save" | "discard" | "cancel";
+
+/**
+ * The editor drawer beside the sandbox panel (sketch 3s / 3t / 3u): one file
+ * in CodeMirror (`src/editor/`, its own chunk, fetched on the first open),
+ * opened with `pane_file_open`. Head: path (· repository), an unsaved dot,
+ * *Changes | Whole file* when the file has a base (the diff against the
+ * branch's start or the folder's earlier copy), Save (⌘S / Ctrl+S), Close
+ * (Esc when there is nothing unsaved; `nsb-editor-close`). Save sends the
+ * hash the file was opened with: a file that changed meanwhile asks
+ * Reload / Overwrite. It follows the file (`app://pane-files`): reopened
+ * when nothing is unsaved, else the *Changed by the agent* banner with
+ * Reload / Keep mine. Closing with unsaved edits asks Save / Discard /
+ * Cancel ({@link requestClose}). A read-only file says why and offers no
+ * Save; a picture is drawn from its bytes. Its left edge drags
+ * (`FILE_VIEW_MIN` to `max`, `nsb-editor-width`, remembered); `cover`: the
+ * window is too narrow for both, so it covers the panel with a back arrow.
+ */
+export class NsbEditorView extends LitElement {
+  static properties = {
+    target: { attribute: false },
+    max: { type: Number },
+    width: { type: Number },
+    cover: { type: Boolean, reflect: true },
+    opened: { state: true },
+    error: { state: true },
+    dirty: { state: true },
+    changes: { state: true },
+    saving: { state: true },
+    conflict: { state: true },
+    agentChanged: { state: true },
+    leave: { state: true },
+    picture: { state: true },
+    stats: { state: true }
+  };
+
+  target: FileTarget | null = null;
+  /** The most it may be wide (the terminal's width). */
+  max = 2000;
+  width = savedWidth();
+  cover = false;
+  /** The file as opened or last saved (its `sha256` is what Save sends). */
+  opened: OpenedFile | null = null;
+  error: string | null = null;
+  /** The text differs from what was opened or saved. */
+  dirty = false;
+  /** Changes mode (the diff), when the file has a base. */
+  changes = savedChanges();
+  saving = false;
+  /** Save found the file changed: Reload / Overwrite. */
+  conflict = false;
+  /** The agent wrote a newer version while edits were unsaved: the banner. */
+  agentChanged: OpenedFile | null = null;
+  /** Closing with unsaved edits: Save / Discard / Cancel. */
+  leave = false;
+  picture: { mime: string; data: string } | null = null;
+  stats = { chunks: 0, added: 0, removed: 0 };
+
+  private handle: EditorHandle | null = null;
+  /** CodeMirror's parent: one node for the view's life, so a render never drops it. */
+  private readonly host = document.createElement("div");
+  /** The text as opened or last saved. */
+  private clean = "";
+  /** The newest hash known on disk (a change the user already answered is not asked again). */
+  private disk = "";
+  private gen = 0;
+  /** A file change came during a save: look again after it. */
+  private recheck = false;
+  private leaving: ((ok: boolean) => void) | null = null;
+  private unlisten: UnlistenFn | null = null;
+
+  /**
+   * Esc closes it only when it comes from inside the view or from the row of
+   * its file, and only with nothing unsaved; an Esc in a terminal is the
+   * agent's (it interrupts Claude Code), the search panel's is its own.
+   */
+  private readonly onKey = (e: KeyboardEvent) => {
+    if (e.key !== "Escape" || e.defaultPrevented || this.hidden || document.querySelector("nsb-dialog[open], nsb-sheet[open]")) return;
+    if (this.conflict || this.leave) return;
+    const path = e.composedPath();
+    const inView = path.includes(this);
+    const onRow = path.some((n) => n instanceof HTMLElement && n.matches("button.file.on, button.outf.on"));
+    if (!inView && !onRow) return;
+    if (inView && this.handle?.searchOpen()) return;
+    // Before the Changes screen's own Esc (which goes back).
+    e.preventDefault();
+    if (!this.dirty) this.close(true);
+  };
+  /** ⌘S / Ctrl+S inside the view saves. */
+  private readonly onOwnKey = (e: KeyboardEvent) => {
+    if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey || e.key.toLowerCase() !== "s") return;
+    e.preventDefault();
+    if (this.canSave()) void this.save();
+  };
+
+  static styles = css`
+    ${boxSizing}
+    ${barIconStyles}
+    ${pathStyles}
+    :host {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+      min-height: 0;
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      border-right: 0;
+      border-radius: 8px 0 0 8px;
+      box-shadow: var(--shadow-2);
+      position: relative;
+      font-size: 12px;
+    }
+    :host([hidden]) {
+      display: none;
+    }
+    :host([cover]) {
+      border-radius: 0;
+    }
+    nsb-splitter {
+      position: absolute;
+      left: -4px;
+      top: 0;
+      bottom: 0;
+      z-index: 1;
+    }
+    .head {
+      flex: none;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 8px 6px 14px;
+      min-height: 41px;
+      border-bottom: 1px solid var(--border-subtle);
+      font: 12px var(--mono);
+      color: var(--text-muted);
+      min-width: 0;
+    }
+    .where {
+      display: flex;
+      align-items: baseline;
+      min-width: 0;
+      margin-right: auto;
+      white-space: nowrap;
+    }
+    .where .path {
+      min-width: 0;
+    }
+    .where .path b {
+      color: var(--text);
+      font-weight: 600;
+    }
+    .where .repo {
+      flex: none;
+    }
+    /* Covering the panel, the path gets its own line: the name stays whole. */
+    :host([cover]) .head {
+      flex-wrap: wrap;
+    }
+    :host([cover]) .where {
+      order: 9;
+      flex: 1 0 100%;
+    }
+    .dirty {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--accent);
+      flex: none;
+      align-self: center;
+      margin-left: 8px;
+    }
+    .head nsb-segmented {
+      --nsb-control-width: 180px;
+      flex: none;
+    }
+    .edtool {
+      flex: none;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 8px 14px;
+      border-bottom: 1px solid var(--border-subtle);
+      color: var(--text-muted);
+    }
+    .add {
+      color: var(--ok);
+    }
+    .del {
+      color: var(--err);
+    }
+    .edbn {
+      flex: none;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 14px;
+      border-bottom: 1px solid var(--border-subtle);
+      background: color-mix(in srgb, var(--warn) 8%, transparent);
+      color: var(--warn);
+    }
+    .edbn .acts {
+      display: flex;
+      gap: 6px;
+      margin-left: auto;
+    }
+    .why {
+      flex: none;
+      margin: 0;
+      padding: 8px 14px;
+      color: var(--text-muted);
+      border-bottom: 1px solid var(--border-subtle);
+    }
+    .body {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+      background: var(--bg-term);
+    }
+    .body > div {
+      flex: 1;
+      min-height: 0;
+    }
+    .note {
+      margin: 0;
+      padding: 8px 14px;
+      color: var(--text-muted);
+    }
+    .pic {
+      flex: 1;
+      min-height: 0;
+      overflow: auto;
+      padding: 14px;
+      display: flex;
+      align-items: flex-start;
+      justify-content: center;
+      background: var(--bg-term);
+    }
+    .pic img {
+      max-width: 100%;
+    }
+  `;
+
+  constructor() {
+    super();
+    this.host.className = "cm-host";
+  }
+
+  connectedCallback(): void {
+    super.connectedCallback();
+    window.addEventListener("keydown", this.onKey, true);
+    this.addEventListener("keydown", this.onOwnKey);
+    void onPaneFiles((id) => {
+      if (id === this.target?.paneId && this.target.reference === null) void this.follow();
+    })
+      .then((un) => {
+        if (this.isConnected) this.unlisten = un;
+        else un();
+      })
+      .catch((err: unknown) => console.warn(`nanosb: the editor does not follow the file: ${toApiError(err).message}`));
+  }
+
+  disconnectedCallback(): void {
+    super.disconnectedCallback();
+    window.removeEventListener("keydown", this.onKey, true);
+    this.removeEventListener("keydown", this.onOwnKey);
+    this.unlisten?.();
+    this.unlisten = null;
+    this.handle?.destroy();
+    this.handle = null;
+    this.leaving?.(false);
+    this.leaving = null;
+  }
+
+  protected willUpdate(changed: PropertyValues<this>): void {
+    if (changed.has("target")) {
+      const before = changed.get("target") as FileTarget | null | undefined;
+      const t = this.target;
+      const same = before && t && before.paneId === t.paneId && before.repo === t.repo && before.path === t.path && before.reference === t.reference;
+      if (!same) void this.load();
+    }
+  }
+
+  /** Whether it may save now. */
+  private canSave(): boolean {
+    return this.editable() && this.handle !== null && !this.saving;
+  }
+
+  private editable(): boolean {
+    return this.opened?.editable === true && this.target?.reference === null;
+  }
+
+  private name(): string {
+    return fileName(this.target?.path ?? "");
+  }
+
+  private setupOf(o: OpenedFile): FileSetup {
+    const readOnly = !(o.editable && this.target?.reference === null);
+    return { text: o.text ?? "", base: o.base, changes: this.changes && o.base !== null, readOnly };
+  }
+
+  /** Open the target anew (a new file: a new editor). */
+  async load(): Promise<void> {
+    const t = this.target;
+    const gen = ++this.gen;
+    this.handle?.destroy();
+    this.handle = null;
+    this.opened = null;
+    this.error = null;
+    this.dirty = false;
+    this.conflict = false;
+    this.agentChanged = null;
+    this.picture = null;
+    this.stats = { chunks: 0, added: 0, removed: 0 };
+    if (!t) return;
+    try {
+      // Asked for by a click: the clone is read now, also after a slow read.
+      await paneLookNow(t.paneId);
+      const o = await paneFileOpen(t.paneId, t.repo, t.path, t.reference);
+      if (gen !== this.gen) return;
+      this.opened = o;
+      this.clean = o.text ?? "";
+      this.disk = o.sha256;
+      if (o.text === null) {
+        if (PICTURE.test(t.path)) await this.loadPicture(t, gen);
+        return;
+      }
+      await this.updateComplete;
+      const handle = await createEditor(this.host, { ...this.setupOf(o), language: o.language, onChange: () => this.edited() });
+      if (gen !== this.gen) {
+        handle.destroy();
+        return;
+      }
+      this.handle = handle;
+      this.stats = handle.stats();
+    } catch (err) {
+      if (gen === this.gen) this.error = errorText(err);
+    }
+  }
+
+  private async loadPicture(t: FileTarget, gen: number): Promise<void> {
+    try {
+      const v = await paneFileView(t.paneId, t.repo, t.path, true, t.reference);
+      if (gen === this.gen && v.content.type === "picture") this.picture = { mime: v.content.mime, data: v.content.data_base64 };
+    } catch (err) {
+      console.warn(`nanosb: could not draw ${t.path}: ${toApiError(err).message}`);
+    }
+  }
+
+  private edited(): void {
+    const h = this.handle;
+    if (!h) return;
+    this.dirty = h.text() !== this.clean;
+    this.stats = h.stats();
+  }
+
+  /** Show `o`, a newer version of the open file, in place of the text (edits dropped). */
+  private take(o: OpenedFile): void {
+    this.opened = o;
+    this.clean = o.text ?? "";
+    this.disk = o.sha256;
+    this.agentChanged = null;
+    if (o.text === null || !this.handle) {
+      void this.load();
+      return;
+    }
+    this.handle.reset(this.setupOf(o));
+    this.dirty = false;
+    this.stats = this.handle.stats();
+  }
+
+  /** The banner's answer: take the agent's version, or keep the edits; the focus goes back to the text. */
+  private answerAgent(reload: boolean): void {
+    const next = this.agentChanged;
+    this.agentChanged = null;
+    if (reload && next) this.take(next);
+    this.handle?.focus();
+  }
+
+  /** The file changed on disk (`app://pane-files`): reopen it when nothing is unsaved, else the banner. */
+  private async follow(): Promise<void> {
+    const t = this.target;
+    if (!t || !this.opened) return;
+    if (this.saving) {
+      this.recheck = true;
+      return;
+    }
+    const gen = this.gen;
+    let next: OpenedFile;
+    try {
+      next = await paneFileOpen(t.paneId, t.repo, t.path, t.reference);
+    } catch (err) {
+      // A live read that fails keeps what is shown.
+      console.warn(`nanosb: could not read ${t.path} again: ${toApiError(err).message}`);
+      return;
+    }
+    if (gen !== this.gen || !this.opened || this.saving) return;
+    if (next.sha256 === this.opened.sha256 || next.sha256 === this.disk) return;
+    this.disk = next.sha256;
+    if (this.dirty) this.agentChanged = next;
+    else this.take(next);
+  }
+
+  /** Reopen the file and drop the edits. */
+  private async reload(): Promise<void> {
+    const t = this.target;
+    if (!t) return;
+    const gen = this.gen;
+    try {
+      const o = await paneFileOpen(t.paneId, t.repo, t.path, t.reference);
+      if (gen === this.gen) this.take(o);
+    } catch (err) {
+      notifyError(`Could not reload ${this.name()}`, err, { source: "editor" });
+    }
+  }
+
+  /** Save the text (`force`: whatever the file holds now); whether it was saved. */
+  async save(force = false): Promise<boolean> {
+    const t = this.target;
+    const o = this.opened;
+    const h = this.handle;
+    if (!t || !o || !h || !this.editable() || this.saving) return false;
+    const text = h.text();
+    const gen = this.gen;
+    this.saving = true;
+    try {
+      const saved = await paneFileSave(t.paneId, t.repo, t.path, text, o.sha256, force);
+      if (gen !== this.gen) return false;
+      this.opened = { ...o, text, sha256: saved.sha256 };
+      this.clean = text;
+      this.disk = saved.sha256;
+      this.agentChanged = null;
+      this.dirty = h.text() !== text;
+      notify({ tone: "success", title: `Saved ${this.name()}`, source: "editor" });
+      return true;
+    } catch (err) {
+      const e = toApiError(err);
+      if (e.code === "Conflict" && e.message.includes(CHANGED)) this.conflict = true;
+      else notifyError(`Could not save ${this.name()}`, err, { source: "editor" });
+      return false;
+    } finally {
+      this.saving = false;
+      if (this.recheck) {
+        this.recheck = false;
+        void this.follow();
+      }
+    }
+  }
+
+  private onConflict(value: string): void {
+    this.conflict = false;
+    if (value === "overwrite") void this.save(true);
+    else if (value === "reload") void this.reload();
+  }
+
+  /** Whether it may close: nothing unsaved, or saved / discarded after asking. */
+  requestClose(): Promise<boolean> {
+    if (!this.dirty) return Promise.resolve(true);
+    this.leaving?.(false);
+    this.leave = true;
+    return new Promise((resolve) => (this.leaving = resolve));
+  }
+
+  private async onLeave(value: string): Promise<void> {
+    this.leave = false;
+    const done = this.leaving;
+    this.leaving = null;
+    const answer = (["save", "discard"].includes(value) ? value : "cancel") as Leave;
+    done?.(answer === "discard" ? true : answer === "save" ? await this.save() : false);
+  }
+
+  /** Close (asks first with unsaved edits); `refocus`: the focus goes back to the file's row. */
+  async closeAsked(refocus = true): Promise<void> {
+    if (await this.requestClose()) this.close(refocus);
+  }
+
+  /** Close now. */
+  close(refocus = true): void {
+    this.dispatchEvent(new CustomEvent<{ refocus: boolean }>("nsb-editor-close", { detail: { refocus }, bubbles: true, composed: true }));
+  }
+
+  private setChanges(on: boolean): void {
+    this.changes = on;
+    localStorage.setItem(CHANGES_KEY, String(on));
+    this.handle?.setChanges(on);
+    if (this.handle) this.stats = this.handle.stats();
+  }
+
+  private setWidth(width: number, save: boolean): void {
+    this.width = Math.max(FILE_VIEW_MIN, Math.min(width, this.max));
+    if (save) localStorage.setItem(WIDTH_KEY, String(this.width));
+    this.dispatchEvent(new CustomEvent<number>("nsb-editor-width", { detail: this.width, bubbles: true, composed: true }));
+  }
+
+  private renderHead() {
+    const t = this.target;
+    const o = this.opened;
+    const repo = t && t.repo !== "" && t.repo !== "." ? fileName(t.repo) : "";
+    const diff = o?.base !== null && o?.base !== undefined && this.editable();
+    return html`<div class="head">
+      ${this.cover ? html`<nsb-icon-button label="Back to the sandbox panel" title="Back to the sandbox panel (Esc)" @click=${() => void this.closeAsked()}>${barIcon("back")}</nsb-icon-button>` : nothing}
+      <span class="where">${shortPath(t?.path ?? "", true)}${repo ? html`<span class="repo">&nbsp;· ${repo}</span>` : nothing}${this.dirty
+          ? html`<span class="dirty" title="Unsaved changes" role="img" aria-label="Unsaved changes"></span>`
+          : nothing}</span>
+      ${diff
+        ? html`<nsb-segmented
+            label="Show"
+            .options=${[
+              { value: "changes", label: "Changes" },
+              { value: "whole", label: "Whole file" }
+            ]}
+            .value=${this.changes ? "changes" : "whole"}
+            @change=${(e: CustomEvent<{ value: string }>) => this.setChanges(e.detail.value === "changes")}
+          ></nsb-segmented>`
+        : nothing}
+      ${this.editable()
+        ? html`<nsb-button size="sm" variant=${this.dirty ? "filled" : "outline"} kbd=${isMac() ? "⌘S" : "Ctrl+S"} ?loading=${this.saving} ?disabled=${!this.handle} @click=${() => void this.save()}>Save</nsb-button>`
+        : nothing}
+      ${this.cover ? nothing : html`<nsb-icon-button label="Close" title="Close (Esc)" @click=${() => void this.closeAsked()}>${barIcon("x")}</nsb-icon-button>`}
+    </div>`;
+  }
+
+  private renderTool() {
+    if (!this.changes || !this.opened?.base || !this.editable() || !this.handle) return nothing;
+    const s = this.stats;
+    return html`<div class="edtool">
+      <span>${s.chunks === 0 ? "No changes" : changeCount(s.chunks)}</span>
+      ${s.added > 0 ? html`<span class="add">+${s.added}</span>` : nothing}
+      ${s.removed > 0 ? html`<span class="del">−${s.removed}</span>` : nothing}
+    </div>`;
+  }
+
+  private renderBanner() {
+    if (!this.agentChanged) return nothing;
+    return html`<div class="edbn" role="status">
+      ${barIcon("info")}<span>Changed by the agent</span>
+      <span class="acts">
+        <nsb-button size="sm" @click=${() => this.answerAgent(true)}>Reload</nsb-button>
+        <nsb-button size="sm" @click=${() => this.answerAgent(false)}>Keep mine</nsb-button>
+      </span>
+    </div>`;
+  }
+
+  private renderContent() {
+    if (this.error) return html`<p class="note" role="alert">${this.error}</p>`;
+    const o = this.opened;
+    if (!o) return html`<p class="note" role="status">Reading the file…</p>`;
+    // A file of an earlier branch is read-only whatever the core says.
+    const why = this.target?.reference !== null ? (o.why ?? "It is on an earlier branch.") : o.why;
+    if (o.text === null) {
+      return this.picture
+        ? html`<div class="pic"><img alt=${o.path} src=${`data:${this.picture.mime};base64,${this.picture.data}`} /></div>`
+        : html`<p class="note">${why ?? "It can't be shown as text."}</p>`;
+    }
+    return html`${why && !this.editable() ? html`<p class="why">${why}</p>` : nothing}
+      <div class="body">${this.host}</div>`;
+  }
+
+  private renderDialogs() {
+    const name = this.name();
+    return html`<nsb-dialog
+        class="conflict"
+        heading=${`${name} changed since you opened it`}
+        .open=${live(this.conflict)}
+        @close=${(e: CustomEvent<{ value: string }>) => e.target === e.currentTarget && this.onConflict(e.detail.value)}
+      >
+        The agent saved a newer version. Reload to see it and drop your edits, or overwrite it with yours.
+        <nsb-button slot="actions" data-close="reload">Reload</nsb-button>
+        <nsb-button slot="actions" variant="filled" data-close="overwrite">Overwrite</nsb-button>
+      </nsb-dialog>
+      <nsb-dialog
+        class="leave"
+        heading=${`Save the changes to ${name}?`}
+        .open=${live(this.leave)}
+        @close=${(e: CustomEvent<{ value: string }>) => e.target === e.currentTarget && void this.onLeave(e.detail.value)}
+      >
+        Your edits are lost if you don't save them.
+        <nsb-button slot="actions" data-close="cancel">Cancel</nsb-button>
+        <nsb-button slot="actions" variant="danger" data-close="discard">Discard</nsb-button>
+        <nsb-button slot="actions" variant="filled" data-close="save">Save</nsb-button>
+      </nsb-dialog>`;
+  }
+
+  render() {
+    return html`${this.cover
+        ? nothing
+        : html`<nsb-splitter
+            reverse
+            label="Resize the editor"
+            title="Drag to resize"
+            .value=${this.width}
+            .min=${FILE_VIEW_MIN}
+            .max=${Math.max(FILE_VIEW_MIN, this.max)}
+            @input=${(e: CustomEvent<NumberDetail>) => this.setWidth(e.detail.value, false)}
+            @change=${(e: CustomEvent<NumberDetail>) => this.setWidth(e.detail.value, true)}
+          ></nsb-splitter>`}
+      ${this.renderHead()} ${this.renderBanner()} ${this.renderTool()} ${this.renderContent()} ${this.renderDialogs()}`;
+  }
+}
+
+customElements.define("nsb-editor-view", NsbEditorView);
+
+declare global {
+  interface HTMLElementTagNameMap {
+    "nsb-editor-view": NsbEditorView;
+  }
+}

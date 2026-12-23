@@ -231,12 +231,21 @@ tab):
   When a pull request or a push isn't possible (no `origin`, a remote not
   on GitHub), the reason and what to do are under the row.
   Every file shows its lines added and removed, and its letter (A, M, D)
-  is named for screen readers. Click a file to open the **file view**
-  beside the panel, over the terminal: the whole file with old and new line
-  numbers, added lines green and removed ones red, or *Changes only*;
-  Alt+↓ / Alt+↑ go to the next and previous change; pictures (PNG, JPEG,
-  GIF, WebP) are shown as pictures. Esc in the view, *Close* or a second
-  click on the file closes it; an Esc in the terminal stays the agent's.
+  is named for screen readers. Click a file to open it in the **editor**
+  beside the panel, over the terminal: a text editor in the app's colours
+  (line numbers, undo, search and replace, colours for common languages).
+  A file of a Git repository shows *Changes* (the diff against where the
+  branch started, removed lines red, added green) or the *Whole file*.
+  Edit and **Save** (⌘S / Ctrl+S): if the agent changed the file since you
+  opened it, you choose **Reload** (take the agent's version) or
+  **Overwrite** (keep yours). When the agent changes the open file, the
+  editor shows the new version, or, with edits of yours not saved yet,
+  says *Changed by the agent* with **Reload** / **Keep mine**. Closing
+  with unsaved edits asks Save / Discard / Cancel. A file of an earlier
+  branch, a Git LFS file or a very large file opens read-only and says
+  why; pictures (PNG, JPEG, GIF, WebP) are shown as pictures. Esc in the
+  editor (with nothing unsaved), *Close* or a second click on the file
+  closes it; an Esc in the terminal stays the agent's.
   The list updates by itself as the agent edits files.
   A sandbox that works directly in its folder (*Folder*, below) and the
   folder is a Git repository or worktree gets the same row, against the

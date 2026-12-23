@@ -464,6 +464,7 @@ describe("plain-language errors", () => {
 const RAW_MESSAGE_ALLOWED: Record<string, string> = {
   "nsb-shell.ts|this.error.message": "the runtime banner: the app's own start-up error (paths on further lines), summary + Details disclosure",
   "nsb-volumes.ts|err.message.startsWith(OLD_HELPER_PREFIX)": "a test on the text, not shown",
+  "nsb-editor-view.ts|e.message.includes(CHANGED)": "a test on the text (a save's Conflict vs Start the sandbox), not shown",
   "nsb-volumes.ts|`${err.code}: ${err.message}`": "the raw code + message, only in the banner's Details disclosure",
   "nsb-volumes.ts|old ? err.message": "the old-helper warning is the app's own sentence (OLD_HELPER_PREFIX)",
   "nsb-new-agent.ts|e.message : `Preview": "a Conflict here is the app's own sentence (Can't be expressed as a single /add line)",

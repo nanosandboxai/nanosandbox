@@ -8,7 +8,7 @@ import type { BranchChanges } from "../ipc/bindings/BranchChanges";
 import type { BranchSummary } from "../ipc/bindings/BranchSummary";
 import type { ChangedFile } from "../ipc/bindings/ChangedFile";
 import type { EarlierWork } from "../ipc/bindings/EarlierWork";
-import type { FileTarget } from "./nsb-file-view";
+import type { FileTarget } from "./nsb-editor-view";
 import type { OpenFileDetail } from "./nsb-ws-drawer";
 import { barIcon, kitIcon } from "./icons";
 import { wsDrawerStyles } from "./ws-drawer.styles";
@@ -53,8 +53,8 @@ export function ago(ms: number, now: number): string {
  * pane's branch against the commit it started from (`pane_branch_changes`:
  * commits and uncommitted work together, new files counted). Head: back
  * (`nsb-back`, also Esc), Changes, Refresh, Create PR (`nsb-create-pr`).
- * Files: a click shows the file beside the panel (`nsb-open-file`, sketch
- * 3q), a second closes it; Open in editor and More (Copy path, Show in
+ * Files: a click opens the file in the editor drawer beside the panel (`nsb-open-file`, sketch
+ * 3s / 3t), a second closes it; Open in editor and More (Copy path, Show in
  * Finder). `repo`: which repository of the project. Earlier work: the project's branches kept from killed sandboxes
  * (`refs/nanosb/*`); a click lists that branch's files the same way
  * (read-only), with a way back. Follows the clone live (`app://pane-files`).
@@ -72,7 +72,7 @@ export class NsbBranchChanges extends LitElement {
 
   paneId = -1;
   repo = "";
-  /** The file the file view shows: its row is marked. */
+  /** The file the editor drawer shows: its row is marked. */
   openFile: FileTarget | null = null;
   data: BranchChanges | null = null;
   error: string | null = null;

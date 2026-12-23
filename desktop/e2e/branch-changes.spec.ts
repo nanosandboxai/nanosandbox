@@ -15,10 +15,11 @@ test("the_repository_row_opens_the_changes_screen_and_back", async ({ page }) =>
   await expect(screen.locator(".row")).toHaveCount(5 + 2);
   // The panel's sections are hidden, not removed (staged ticks stay).
   await expect(drawer.locator("nsb-sandbox-skills")).toBeHidden();
-  // A file opens beside the panel, not under its row.
+  // A file opens in the editor drawer beside the panel, not under its row: its changes against the branch's start.
   await screen.locator("button.file", { hasText: "client.rs" }).click();
-  const view = page.locator("nsb-workspace nsb-file-view");
-  await expect(view.locator(".code")).toContainText("retry(3");
+  const view = page.locator("nsb-workspace nsb-editor-view");
+  await expect(view.locator(".cm-content")).toContainText("retry(3");
+  await expect(view.getByRole("radio", { name: "Changes" })).toBeChecked();
   await expect(screen.locator(".diffprev")).toHaveCount(0);
   await page.keyboard.press("Escape");
   await expect(view).toHaveCount(0);

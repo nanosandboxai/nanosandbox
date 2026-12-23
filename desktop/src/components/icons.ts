@@ -81,6 +81,7 @@ export const BAR_ICONS = {
   pr: svg`<circle cx="4.5" cy="3.8" r="1.5"/><circle cx="4.5" cy="12.2" r="1.5"/><circle cx="11.5" cy="12.2" r="1.5"/><path d="M4.5 5.3v5.4M11.5 10.7V6.5a1.5 1.5 0 0 0-1.5-1.5H7.5M9 3.5 7.5 5 9 6.5"/>`,
   // Sketch 3h: a picker row with a problem (its reason in the tooltip).
   warn: svg`<path d="M8 2.5 1.8 13.5h12.4z"/><path d="M8 6.8v3M8 11.6h.01"/>`,
+  info: svg`<circle cx="8" cy="8" r="6"/><path d="M8 7.5v3.5M8 5.3h.01"/>`,
   // panel-variants.html (variant C's actions bar).
   diff: svg`<path d="M5 3v6M2 6h6M3 13h6M11 3v10"/>`,
   upload: svg`<path d="M8 11V3M5 6l3-3 3 3M3 13h10"/>`,

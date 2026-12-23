@@ -58,6 +58,6 @@ test("a_file_of_the_sandbox_opens_beside_the_panel", async ({ page }) => {
   await page.addInitScript(() => (window.__NSB_NO_PROJECT__ = true));
   await openNoProject(page);
   await page.locator("nsb-ws-drawer").getByRole("button", { name: /App\.jsx/ }).click();
-  await expect(page.locator("nsb-workspace nsb-file-view")).toHaveCount(1);
-  await expect.poll(() => page.evaluate(() => window.__NSB_FILE_VIEWS__?.at(-1)?.path)).toBe("todo-app/src/App.jsx");
+  await expect(page.locator("nsb-workspace nsb-editor-view")).toHaveCount(1);
+  await expect.poll(() => page.evaluate(() => window.__NSB_FILE_OPENS__?.at(-1)?.path)).toBe("todo-app/src/App.jsx");
 });

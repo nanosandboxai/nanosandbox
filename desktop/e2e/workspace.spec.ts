@@ -163,8 +163,8 @@ test("panel_splitter_keeps_the_saved_width_on_a_narrow_window", async ({ page })
   await expect(split).toHaveAttribute("aria-valuenow", "560");
 });
 
-// The sandbox panel (sketch 3r): the outputs; a click shows the file beside the panel (sketch 3q), a second
-// click, Close or Esc closes it and the focus goes back to the row.
+// The sandbox panel (sketch 3r): the outputs; a click opens the file in the editor drawer beside the panel
+// (sketch 3s), a second click, Close or Esc closes it and the focus goes back to the row.
 test("panel_opens_a_changed_file_beside_it", async ({ page }) => {
   await openScreen(page, "ws");
   const drawer = page.locator("nsb-workspace nsb-ws-drawer");
@@ -173,14 +173,11 @@ test("panel_opens_a_changed_file_beside_it", async ({ page }) => {
   const before = await term.boundingBox();
   await row.click();
   await expect(row).toHaveAttribute("aria-pressed", "true");
-  const view = page.locator("nsb-workspace nsb-file-view");
-  await expect(view.locator(".code")).toContainText("pub mod retry;");
+  const view = page.locator("nsb-workspace nsb-editor-view");
+  await expect(view.locator(".cm-content")).toContainText("# Quarterly report");
   // The terminal keeps its size.
   expect(await term.boundingBox()).toEqual(before);
   await expect(drawer.locator(".diffprev")).toHaveCount(0);
-  // Changes only is remembered.
-  await view.getByRole("radio", { name: "Changes only" }).click();
-  await expect.poll(() => page.evaluate(() => window.__NSB_FILE_VIEWS__?.at(-1))).toEqual({ path: "report.md", whole: false });
   // Esc in the terminal is the agent's: it reaches it and the view stays.
   await page.locator("nsb-pane[data-id=\"1\"] .xterm").click({ position: { x: 40, y: 40 } });
   await page.evaluate(() => (window.__NSB_PTY_INPUT__ = []));
@@ -197,7 +194,7 @@ test("panel_opens_a_changed_file_beside_it", async ({ page }) => {
   await expect(view).toHaveCount(0);
   await expect(row).toBeFocused();
   await row.click();
-  await expect.poll(() => page.evaluate(() => window.__NSB_FILE_VIEWS__?.at(-1)?.whole)).toBe(false);
+  await expect.poll(() => page.evaluate(() => window.__NSB_FILE_OPENS__?.at(-1)?.path)).toBe("report.md");
   await view.getByRole("button", { name: "Close" }).click();
   await expect(view).toHaveCount(0);
   // The summary card: name, model, branch, meters from the metrics feed (no count chips).
@@ -212,13 +209,13 @@ test("panel_opens_a_changed_file_beside_it", async ({ page }) => {
   await expect(picker.locator(".it.yml")).toContainText("fs");
 });
 
-// A window too narrow for both: the file view covers the panel, with a back arrow.
-test("file_view_covers_the_panel_on_a_narrow_window", async ({ page }) => {
+// A window too narrow for both: the editor drawer covers the panel, with a back arrow.
+test("editor_covers_the_panel_on_a_narrow_window", async ({ page }) => {
   await page.setViewportSize({ width: 640, height: 720 });
   await openScreen(page, "ws");
   const drawer = page.locator("nsb-workspace nsb-ws-drawer");
   await drawer.getByRole("button", { name: /^report\.md/ }).click();
-  const view = page.locator("nsb-workspace nsb-file-view");
+  const view = page.locator("nsb-workspace nsb-editor-view");
   await expect(view).toHaveAttribute("cover", "");
   const [v, d] = await Promise.all([view.boundingBox(), drawer.boundingBox()]);
   expect(Math.round(v!.x)).toBe(Math.round(d!.x));

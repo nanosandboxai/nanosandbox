@@ -59,8 +59,8 @@ import "./nsb-ws-tabs";
 import "./nsb-first-run";
 import "./nsb-ws-bar";
 import "./nsb-ws-drawer";
-import "./nsb-file-view";
-import { FILE_VIEW_MIN, savedWidth, type FileTarget } from "./nsb-file-view";
+import "./nsb-editor-view";
+import { FILE_VIEW_MIN, savedWidth, type FileTarget } from "./nsb-editor-view";
 import type { OpenFileDetail } from "./nsb-ws-drawer";
 import "./nsb-cmd-output";
 import "@nanosandbox/ui/splitter";
@@ -176,6 +176,7 @@ export class NsbWorkspace extends LitElement {
     wsWidth: { state: true },
     file: { state: true },
     fileWidth: { state: true },
+    fileAsking: { state: true },
     output: { state: true },
     confirmKill: { state: true },
     confirmCmd: { state: true }
@@ -199,9 +200,11 @@ export class NsbWorkspace extends LitElement {
   private drawerMoved = false;
   /** This element's width (px), for the half-the-Workspace limit; 0 until measured. */
   wsWidth = 0;
-  /** The changed file the file view shows beside the panel (sketch 3q), if any. */
+  /** The file the editor drawer shows beside the panel (sketch 3s / 3t), if any. */
   file: FileTarget | null = null;
   fileWidth = savedWidth();
+  /** The editor drawer asks about its unsaved edits: shown also while another pane is focused. */
+  fileAsking = false;
   output: CmdResult | null = null;
   /** `unsaved`: its work is not saved, and it asks whether to close the pane and keep the clone. */
   confirmKill: { id: number; label: string; unsaved?: string } | null = null;
@@ -631,40 +634,60 @@ export class NsbWorkspace extends LitElement {
       @nsb-panel-action=${(e: CustomEvent<PanelActionDetail>) => this.onPanelAction(e.detail)}
       @nsb-panel-conversation=${(e: CustomEvent<PanelConversationDetail>) => void this.panelConversation(e.detail)}
       @nsb-recreated=${(e: CustomEvent<RecreatedDetail>) => void this.focusPane(e.detail.paneId, false)}
-      @nsb-open-file=${(e: CustomEvent<OpenFileDetail>) => this.openFile(e.detail)}
+      @nsb-open-file=${(e: CustomEvent<OpenFileDetail>) => void this.openFile(e.detail)}
       .openFile=${this.file && this.file.paneId === pane?.id ? this.file : null}
     ></nsb-ws-drawer>`;
   }
 
-  /** A file of the panel: shown beside it, or closed by a second click on it. */
-  private openFile(d: OpenFileDetail): void {
+  /**
+   * A file of the panel or of the Changes screen: opened in the editor
+   * drawer, or closed by a second click on it. A file with unsaved edits
+   * asks first (Save / Discard / Cancel).
+   */
+  private async openFile(d: OpenFileDetail): Promise<void> {
     const pane = this.focusedPane();
     if (!pane) return;
     const f = this.file;
     const same = f && f.paneId === pane.id && f.repo === d.repo && f.path === d.path && f.reference === d.reference;
+    const editor = this.renderRoot.querySelector("nsb-editor-view");
+    if (f && editor) {
+      this.fileAsking = true;
+      await this.updateComplete;
+      const ok = await editor.requestClose();
+      this.fileAsking = false;
+      if (!ok) return;
+    }
     this.file = same ? null : { paneId: pane.id, ...d };
   }
 
-  /** The file view lies over the panes and keeps them their size; on a window too narrow for both it covers the panel. */
+  /**
+   * The editor drawer lies over the panes and keeps them their size; on a
+   * window too narrow for both it covers the panel. While another pane is
+   * focused (or the panel is closed) it is hidden, not removed: its unsaved
+   * edits stay.
+   */
   private renderFile(drawerW: number) {
     const f = this.file;
+    if (!f) return nothing;
     const pane = this.focusedPane();
-    if (!f || !this.drawer || pane?.id !== f.paneId) return nothing;
+    const shown = (this.drawer && pane?.id === f.paneId) || this.fileAsking;
     const panes = Math.max(0, this.wsWidth - drawerW - 8);
     const cover = panes < FILE_VIEW_MIN;
     const width = cover ? drawerW : Math.min(this.fileWidth, panes);
-    return html`<nsb-file-view
+    return html`<nsb-editor-view
       class="file ${cover ? "cover" : ""}"
       style=${cover ? `right: 0; width: ${drawerW}px` : `right: ${drawerW + 8}px; width: ${width}px`}
       .target=${f}
+      .width=${this.fileWidth}
       .max=${panes}
       ?cover=${cover}
-      @nsb-file-width=${(e: CustomEvent<number>) => (this.fileWidth = e.detail)}
-      @nsb-file-close=${(e: CustomEvent<{ refocus: boolean }>) => this.closeFile(e.detail.refocus)}
-    ></nsb-file-view>`;
+      ?hidden=${!shown}
+      @nsb-editor-width=${(e: CustomEvent<number>) => (this.fileWidth = e.detail)}
+      @nsb-editor-close=${(e: CustomEvent<{ refocus: boolean }>) => this.closeFile(e.detail.refocus)}
+    ></nsb-editor-view>`;
   }
 
-  /** Close the file view; `refocus`: the focus goes back to its row (it was in the view). */
+  /** Close the editor drawer; `refocus`: the focus goes back to its row (it was in the view). */
   private closeFile(refocus: boolean): void {
     const f = this.file;
     this.file = null;

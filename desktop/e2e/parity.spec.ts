@@ -62,7 +62,7 @@ async function panelApp(page: Page, file: string, width?: number): Promise<void>
     await page.keyboard.press(width <= 260 ? "Home" : "End");
   }
   await drawer.getByRole("button", { name: /client\.rs/ }).click();
-  await page.locator("nsb-workspace nsb-file-view .l.p").first().waitFor();
+  await page.locator("nsb-workspace nsb-editor-view .cm-content").first().waitFor();
   await page.waitForTimeout(1200);
   await page.locator("nsb-workspace .ws").screenshot({ path: `design/parity/${file}` });
 }
@@ -874,7 +874,7 @@ test.describe("parity", () => {
       await page.setViewportSize({ width, height: 720 });
       await openScreen(page, "ws");
       await page.locator("nsb-workspace nsb-ws-drawer").getByRole("button", { name: /client\.rs/ }).click();
-      await page.locator("nsb-workspace nsb-file-view .l.p").first().waitFor();
+      await page.locator("nsb-workspace nsb-editor-view .cm-content").first().waitFor();
       if (file.includes("light")) await page.evaluate(() => (document.documentElement.dataset.theme = "light"));
       await page.waitForTimeout(800);
       await page.screenshot({ path: `design/parity/${file}` });

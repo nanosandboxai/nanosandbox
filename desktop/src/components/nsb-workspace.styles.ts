@@ -26,7 +26,7 @@ export const workspaceStyles = css`
   .ws {
     position: relative;
   }
-  .ws > nsb-file-view {
+  .ws > nsb-editor-view {
     position: absolute;
     top: 0;
     bottom: 0;

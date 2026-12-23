@@ -3015,7 +3015,8 @@ splitter's 260–560 px:
   `changed-files.ts`). Each row is a file icon and the name; the folder
   shows muted only when two outputs share a name. Five rows show
   (`OUTPUTS_SHOWN`), then **Show more (N)** lists the rest. A click shows
-  the file beside the panel (`nsb-open-file`, `nsb-file-view`, sketch 3q).
+  the file in the editor drawer beside the panel (`nsb-open-file`,
+  `nsb-editor-view`, sketch 3s).
   A sandbox with no project keeps one row for each top folder with *Save to
   a folder* / *Save again* and where it was copied (sketches 3l / 3m).
 - **Changes, one row for each Git repository** (`pane_repos` →
@@ -3059,37 +3060,60 @@ splitter's 260–560 px:
   it left the base branch; a click lists its files the same way, read-only
   (`pane_earlier_files`). The screen follows the clone live
   (`app://pane-files`). Every git command is the hardened `host_git`.
-- **File view** (`nsb-file-view`, sketch 3q; `file_view.rs`,
-  `pane_file_view(id, repo, path, whole, reference)` → `FileView`) — a
-  click on a file in the panel or on the Changes screen opens the whole
-  file in a drawer beside the panel, over the terminal, which keeps its
-  size; the row is marked, and a second click, Close or Esc closes it and
-  the focus goes back to the row. Its lines carry their old and new
-  numbers, added ones green and removed ones red where they were (across
-  the whole width of a long line)
-  (`git diff -U<all>` against the start, or, for an earlier branch,
-  between its fork point and the ref); *Whole file* / *Changes only*
-  (three lines around each change) is remembered, and so is the width (its
-  left edge drags, 320 px up to the terminal's width). Previous and Next
-  change (Alt+↓ / Alt+↑ inside the view; "Change 2 of 5", the last one
-  said so), Open in editor, More (Copy path, Show in Finder); the lines
-  left out between changes are a row that names how many and shows the
-  whole file. Esc closes the view only when it comes from inside it or
-  from its file's row: an Esc in a terminal stays the agent's (it
-  interrupts Claude Code). The opened file and its number of changes are
-  announced to a screen reader. A path keeps the file's name whole and
-  shortens its folders from the left (the full path is the tooltip), in the
-  view, the panel, the Changes screen and the dialog. Up to 5 MB or
-  20,000 lines are drawn whole; past that it opens on the changes and says
-  so. A new file is all green; a deleted one shows its old lines in red. A
-  PNG, JPEG, GIF or WebP up to 10 MB (text up to 5 MB) is shown as a picture, known by its
-  first bytes and drawn from them (never SVG as markup); another binary
-  file says its type and size. In a folder without Git, a changed file is
-  shown as it is now with "No earlier copy to compare with." and a deleted
-  one says "Deleted since the sandbox started.". Only a listed path is
-  read, by handle, never through a link. It follows the file live and
-  keeps its place. On a window too narrow for both, it covers the panel
-  and has a back arrow. The list no longer unfolds a preview under a row.
+- **Editor drawer** (`nsb-editor-view`, sketches 3s / 3t / 3u;
+  `edit_file.rs`, `pane_file_open(id, repo, path, reference)` →
+  `OpenedFile`, `pane_file_save(id, repo, path, text, sha256, force)` →
+  `SavedFile`; wrappers `desktop/src/ipc/edit.ts`) — a click on a file in
+  the panel's Outputs or on the Changes screen opens it in a text editor
+  beside the panel, over the terminal, which keeps its size; the row is
+  marked, and a second click, Close or Esc closes it and the focus goes
+  back to the row. The editor is CodeMirror 6, trimmed (line numbers,
+  undo / redo, search and replace, bracket matching, the language's
+  colours for JavaScript / TypeScript, Rust, Python, Markdown, JSON, CSS,
+  HTML, YAML, Go, Java, C / C++ and SQL), in a chunk of its own fetched by
+  `import()` the first time a file opens (`desktop/src/editor/load.ts`;
+  each language is its own chunk too), so start-up never loads it. Its
+  theme is written only from the app's tokens (`desktop/src/editor/theme.ts`:
+  `--bg-term` / `--term-fg`, gutters `--bg-surface` / `--text-muted`,
+  cursor and selection `--accent`, keywords `--accent-2`, strings `--ok`,
+  numbers `--warn`, comments `--text-muted`, functions `--accent`; font
+  `--mono` at the terminal's size from Settings → Terminal) and follows the
+  app's dark / light theme and the font size live. The head shows the path
+  (· the repository's name), a dot while there are unsaved edits, **Save**
+  (⌘S / Ctrl+S) and Close. A file with a base (the branch's start for a
+  clone, the folder's earlier copy for a folder: the Changes screen's) has
+  **Changes | Whole file** (remembered, `editor.changes`): Changes is the
+  unified diff in the editor (removed lines in an `--err` tint as their own
+  block, added lines in an `--ok` tint, unchanged runs folded to a row that
+  names them) with "N changes +A −R" above it; Whole file is the text
+  alone. **Save** sends the text and the sha256 the file was opened with;
+  the core writes a temp file beside it, checks the hash again and renames
+  it over (`edit_file::save_in`; a sandbox with no project: in the guest).
+  A file that changed meanwhile is a `Conflict` "changed since you opened
+  it": the dialog "<name> changed since you opened it" offers **Reload**
+  (takes the new version, drops the edits) or **Overwrite** (saves with
+  `force`). Saved and failed saves report through `notify()` ("Saved
+  report.md"). The drawer follows the file (`app://pane-files`): with
+  nothing unsaved a newer version is shown in place (the scroll kept);
+  with unsaved edits the banner "Changed by the agent" offers **Reload** /
+  **Keep mine** (Keep mine leaves the next Save to the dialog). Closing
+  with unsaved edits (Close, a second click on the row, another file)
+  asks Save / Discard / Cancel; Esc closes only when nothing is unsaved,
+  and only when it comes from inside the drawer or from its file's row (an
+  Esc in a terminal stays the agent's; the search panel's Esc is its own).
+  While another pane is focused the drawer is hidden, not closed: its
+  edits stay. **Read-only**, with the reason above the text and no Save: a
+  file of an earlier branch, a Git LFS pointer, a file over 1 MiB or
+  20,000 lines (shown, not editable), a file in a sandbox with no project
+  that is not running. A binary file says so; a PNG, JPEG, GIF, WebP, BMP
+  or ICO is drawn as a picture from its bytes (`pane_file_view`, never SVG
+  as markup); a file over 5 MB says it is too large to show. The width is
+  remembered (`fileView.width`; its left edge drags, 320 px up to the
+  terminal's width). A path keeps the file's name whole and shortens its
+  folders from the left (the full path is the tooltip), in the drawer, the
+  panel, the Changes screen and the dialog. On a window too narrow for
+  both, it covers the panel and has a back arrow. The list no longer
+  unfolds a preview under a row.
 - **Create PR** (`nsb-pr-dialog`, sketch 3j / 3j′; `pull_request.rs`) — a kit
   dialog for one repository. The line under the heading says where it
   goes (not naming an address that changed: the ticks show it) and that
@@ -3164,7 +3188,7 @@ splitter's 260–560 px:
   file system can), read by handle and never through a link, copied beside
   the start: the start waits only for the list (about 0.13 s for 20,000
   files on a Mac; the copies take about 3.5 s beside it). A changed file
-  then has both counts and a real diff in the file view (`line_diff.rs`),
+  then has both counts and a real diff in the editor drawer (`line_diff.rs`),
   a deleted one its old lines in red; a new text file shows its line
   count; a file with no copy is shown as it is now ("No earlier copy to
   compare with.", also for sandboxes from before), a deleted one "Deleted
@@ -3180,7 +3204,7 @@ splitter's 260–560 px:
   once the pane's changes settle (0.4 s quiet, at most every 2 s in a
   burst) as `app://pane-files` with the pane id; the panel then reads the
   list again in place (`refreshFiles`; a failed read keeps the list), and
-  an open file view reads its file again and keeps its place. The watched clones follow the workspace's panes every 3 s.
+  an open editor drawer reads its file again (see Editor drawer). The watched clones follow the workspace's panes every 3 s.
   Refresh stays for a host without a file watcher. One read of a clone runs
   at a time, and one more after it if something changed meanwhile
   (`looks.rs`). A read that hits a limit (10 s and 300,000 names and refs for
@@ -3204,7 +3228,7 @@ splitter's 260–560 px:
   panel shows it, on Refresh, and every 5 s while the panel shows a running
   sandbox; a stopped or paused one says "Start the sandbox to see its
   files.", one with nothing yet "No files yet. What the agent creates here
-  stays only in this sandbox." A click on a file opens it in the file view
+  stays only in this sandbox." A click on a file opens it in the editor drawer
   (read with `FsStat` and `FsRead`, a link refused, only a listed path).
   Each group's row has **Save to a folder** (`pane_save_files(id, group,
   dest, replace)` → `SaveResult`): the system's folder dialog, then the group
