@@ -66,6 +66,7 @@ pub const HOOKS: &[(&str, Attach)] = &[
     ("inode_create", Attach::Lsm("inode_create")),
     ("file_open", Attach::Lsm("file_open")),
     ("file_permission", Attach::Lsm("file_permission")),
+    ("inode_permission", Attach::Lsm("inode_permission")),
     ("inode_follow_link", Attach::Lsm("inode_follow_link")),
     ("inode_readlink", Attach::Lsm("inode_readlink")),
     ("cgroup_attach_task", Attach::TpBtf("cgroup_attach_task")),

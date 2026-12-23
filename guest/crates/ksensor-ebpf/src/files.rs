@@ -214,20 +214,31 @@ fn proc_tgid(dentry: u64) -> u32 {
     crate::kern::task_tgid(first.wrapping_sub(off(kern::TASK_PID_LINKS)))
 }
 
-/// `/proc/1/environ` (init's environment carries the boot env) and
-/// `/proc/1/fd/*` (init's control socket) are refused to every process but
-/// the relay; other reads of `/proc/1` (`stat`, `status`, `cmdline`, `io`)
-/// are not.
+/// What of init's `/proc` entries is refused to every process but the
+/// relay: `environ` (the boot env), `fd/*` (its control socket) and, for a
+/// path walk, `root` and `cwd` (in disk mode, the boot directory under the
+/// image's root). Other reads of `/proc/1` (`stat`, `status`, `cmdline`,
+/// `io`, `readlink` of `root`, `cwd`, `exe`) are not.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InitEntry {
+    Environ,
+    FdLink,
+    /// A path walk through a link: `fd/*`, `root`, `cwd`.
+    Walk,
+}
+
 #[inline(always)]
-fn init_secret(dentry: u64, fd_entry: bool) -> bool {
+fn init_secret(dentry: u64, what: InitEntry) -> bool {
     if is_relay() || relay_tgid() == 0 || dentry_magic(dentry) != PROC_SUPER_MAGIC {
         return false;
     }
-    let named = if fd_entry {
-        let dir: u64 = field(dentry, kern::DENTRY_PARENT);
-        name_is16(dir, b"fd")
-    } else {
-        name_is16(dentry, b"environ")
+    let dir: u64 = field(dentry, kern::DENTRY_PARENT);
+    let named = match what {
+        InitEntry::Environ => name_is16(dentry, b"environ"),
+        InitEntry::FdLink => name_is16(dir, b"fd"),
+        InitEntry::Walk => {
+            name_is16(dir, b"fd") || name_is16(dentry, b"root") || name_is16(dentry, b"cwd")
+        }
     };
     named && proc_tgid(dentry) == 1
 }
@@ -369,7 +380,7 @@ pub fn file_open(ctx: LsmContext) -> i32 {
     let file = arg(&ctx, kern::A_OPEN_FILE);
     let fmode: u32 = field(file, kern::FILE_MODE);
     let (d, m) = path_parts(file + off(kern::FILE_PATH));
-    if init_secret(d, false) {
+    if init_secret(d, InitEntry::Environ) {
         return deny_init_read();
     }
     if fmode & FMODE_WRITE == 0 {
@@ -394,6 +405,55 @@ fn note_init() {
     }
 }
 
+/// `inode_permission` for a write: the root cgroup's `cgroup.procs` and
+/// `cgroup.threads` are refused to every process but the relay and init.
+/// Opening them for write, and every cgroup v2 migration whose common
+/// ancestor is the root (`cgroup_procs_write_permission` checks
+/// `MAY_WRITE` on the ancestor's `cgroup.procs`), so no other process can
+/// move init (in the root) or the relay (in `/nanosb-relay`); the workload
+/// lives under `/nanosb-workload`, where Docker and runc move freely.
+/// Other calls (every path walk) return after two reads.
+#[lsm(hook = "inode_permission")]
+pub fn inode_permission(ctx: LsmContext) -> i32 {
+    let mask = arg(&ctx, kern::A_IPERM_MASK) as u32;
+    if mask & MAY_WRITE == 0 {
+        return 0;
+    }
+    let inode = arg(&ctx, kern::A_IPERM_INODE);
+    let sb: u64 = field(inode, kern::INODE_SB);
+    let magic: u64 = field(sb, kern::SB_MAGIC);
+    if magic != CGROUP2_SUPER_MAGIC || is_relay() || relay_tgid() == 0 {
+        return 0;
+    }
+    if crate::kern::task_tgid(current_task()) == 1 {
+        return 0;
+    }
+    let kn: u64 = field(inode, kern::INODE_PRIVATE);
+    let parent_off = if off(kern::KN_PARENT) != u32::MAX as u64 {
+        off(kern::KN_PARENT)
+    } else {
+        off(kern::KN_PARENT_NEW)
+    };
+    let dir: u64 = rd(kn.wrapping_add(parent_off));
+    if dir == 0 {
+        return 0;
+    }
+    // The hierarchy's root directory has no parent.
+    let up: u64 = rd(dir.wrapping_add(parent_off));
+    if up != 0 {
+        return 0;
+    }
+    let name: u64 = field(kn, kern::KN_NAME);
+    let b: [u8; 16] = rd(name);
+    let procs = b[..13] == *b"cgroup.procs\0";
+    let threads = b[..15] == *b"cgroup.threads\0";
+    if !(procs || threads) {
+        return 0;
+    }
+    emit_denied_tamper(op::CGROUP_MOVE, 0, mask as u64);
+    EPERM
+}
+
 /// Every read or write of an open file: a write to a cgroup control file
 /// that could stop the relay or init is refused here as well as at open
 /// (a file opened before a move gains nothing). Reads return at once.
@@ -411,11 +471,11 @@ pub fn file_permission(ctx: LsmContext) -> i32 {
     0
 }
 
-/// A path walk through a symlink: `/proc/1/fd/<n>` is refused (reopening
-/// one of init's fds).
+/// A path walk through a symlink: `/proc/1/fd/<n>` (reopening one of
+/// init's fds), `/proc/1/root` and `/proc/1/cwd` are refused.
 #[lsm(hook = "inode_follow_link")]
 pub fn inode_follow_link(ctx: LsmContext) -> i32 {
-    if init_secret(arg(&ctx, kern::A_FOLLOW_DENTRY), true) {
+    if init_secret(arg(&ctx, kern::A_FOLLOW_DENTRY), InitEntry::Walk) {
         return deny_init_read();
     }
     0
@@ -424,7 +484,7 @@ pub fn inode_follow_link(ctx: LsmContext) -> i32 {
 /// `readlink` of `/proc/1/fd/<n>` is refused (what init holds open).
 #[lsm(hook = "inode_readlink")]
 pub fn inode_readlink(ctx: LsmContext) -> i32 {
-    if init_secret(arg(&ctx, kern::A_READLINK_DENTRY), true) {
+    if init_secret(arg(&ctx, kern::A_READLINK_DENTRY), InitEntry::FdLink) {
         return deny_init_read();
     }
     0

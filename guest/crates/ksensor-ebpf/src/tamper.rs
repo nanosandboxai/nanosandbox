@@ -19,7 +19,7 @@ use ksensor_common::{
 use crate::{
     kern::{arg, arg_at, current_op, field, is_bpffs_target, is_relay, rd, relay_tgid, task_tgid},
     maps::SENSOR_IDS,
-    maps::{OVERFLOW, RELAY_CRED, RELAY_TASK, TAGGED, TAGGED_SB, TAG_REQ, WATCHED_SB},
+    maps::{INIT_TASK, OVERFLOW, RELAY_CRED, RELAY_TASK, TAGGED, TAGGED_SB, TAG_REQ, WATCHED_SB},
     record::{emit_denied_tamper, pending},
 };
 
@@ -52,6 +52,11 @@ pub fn bpf(ctx: LsmContext) -> i32 {
         let cred: u64 = field(task, kern::TASK_CRED);
         let _ = RELAY_CRED.set(0, &cred, 0);
         let _ = RELAY_TASK.set(0, &task, 0);
+        // Init started the relay: note it now, not at init's first open.
+        let parent: u64 = field(task, kern::TASK_REAL_PARENT);
+        if task_tgid(parent) == 1 {
+            let _ = INIT_TASK.set(0, &parent, 0);
+        }
         return 0;
     }
     let cmd = arg(&ctx, kern::A_BPF_CMD) as u32;

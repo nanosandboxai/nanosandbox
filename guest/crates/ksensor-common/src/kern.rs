@@ -259,6 +259,10 @@ specs! {
     A_PERM_MASK = A("file_permission", "mask");
     A_FOLLOW_DENTRY = A("inode_follow_link", "dentry");
     A_READLINK_DENTRY = A("inode_readlink", "dentry");
+    A_IPERM_INODE = A("inode_permission", "inode");
+    A_IPERM_MASK = A("inode_permission", "mask");
+    INODE_SB = F("inode", "i_sb");
+    KN_NAME = F("kernfs_node", "name");
 }
 
 /// Highest argument position the programs can read (`ctx.arg(0..=MAX_ARG)`).
@@ -337,6 +341,8 @@ pub const READ_SIZES: &[(usize, u32)] = &[
     (INODE_PRIVATE, 8),
     (KN_PARENT, 8),
     (KN_PARENT_NEW, 8),
+    (INODE_SB, 8),
+    (KN_NAME, 8),
 ];
 
 /// Entries of [`READ_SIZES`] whose size in `sizes` (from
