@@ -1782,3 +1782,85 @@ fn commit_only_over_a_head_that_moved_changes_nothing() {
     commit_ticked(&c, &["file"]).unwrap().expect("a commit");
     assert_eq!(git(&c.clone, &["log", "-2", "--format=%s"]), "m\nagent's");
 }
+
+/// Two new files in Git LFS, `a.bin` and `b.bin`, in the working tree.
+fn two_lfs_files(c: &Case) {
+    commit_lfs(c, "old.bin", b"old");
+    std::fs::write(c.clone.join("a.bin"), "aaaa").unwrap();
+    std::fs::write(c.clone.join("b.bin"), "bbbb").unwrap();
+}
+
+#[test]
+fn commit_only_keeps_the_limit_on_contents_in_git_lfs() {
+    let c = Case::new();
+    two_lfs_files(&c);
+    let head = git(&c.clone, &["rev-parse", "HEAD"]);
+    crate::bring::LFS_TOTAL_MAX.set(Some(5));
+    let said = commit_ticked(&c, &["a.bin", "b.bin"]);
+    crate::bring::LFS_TOTAL_MAX.set(None);
+    let said = said.unwrap_err();
+    assert!(said.contains("its new files in Git LFS are"), "{said}");
+    assert!(said.contains("over a limit"), "{said}");
+    // Nothing in the project's store, the clone not told.
+    assert_eq!(contents(&c.source.join(".git/lfs")), vec![]);
+    assert_eq!(git(&c.clone, &["rev-parse", "HEAD"]), head);
+}
+
+#[test]
+fn commit_only_takes_all_contents_or_none() {
+    let c = Case::new();
+    two_lfs_files(&c);
+    let head = git(&c.clone, &["rev-parse", "HEAD"]);
+    let store = crate::lfs::Store::of(&c.own().open().unwrap());
+    let mine = CloneGit::open_to_save(&c.clone, &c.own()).unwrap();
+    mine.commit_only(&[b"a.bin".to_vec(), b"b.bin".to_vec()], "m", "t", "t@t")
+        .unwrap()
+        .expect("a commit in its own git directory");
+    // The second changes after it was read: same size, another content.
+    std::fs::write(c.clone.join("b.bin"), "BBBB").unwrap();
+    let said = crate::project::give_committed_lfs(&mine, &store).unwrap_err();
+    assert_eq!(
+        said,
+        "b.bin changed while it was committed (Git LFS). Commit it again"
+    );
+    // The first, taken already, is dropped again.
+    assert_eq!(contents(&c.source.join(".git/lfs")), vec![]);
+    assert_eq!(git(&c.clone, &["rev-parse", "HEAD"]), head);
+}
+
+#[test]
+fn commit_only_never_takes_a_content_through_a_link() {
+    let c = Case::new();
+    commit_lfs(&c, "old.bin", b"old");
+    let outside = c._tmp.path().join("outside.bin");
+    std::fs::write(&outside, "secret-outside").unwrap();
+    // A link where a file in Git LFS would be: git commits a link as a link
+    // (its target's name), never what it points to.
+    symlink(&outside, c.clone.join("a.bin")).unwrap();
+    commit_ticked(&c, &["a.bin"]).unwrap().expect("a commit");
+    assert!(head_tree(&c).contains("120000 blob "), "{}", head_tree(&c));
+    // The same file read for the commit, then made a link to the same content.
+    std::fs::remove_file(c.clone.join("a.bin")).unwrap();
+    std::fs::write(c.clone.join("b.bin"), "secret-outside").unwrap();
+    let head = git(&c.clone, &["rev-parse", "HEAD"]);
+    let store = crate::lfs::Store::of(&c.own().open().unwrap());
+    let mine = CloneGit::open_to_save(&c.clone, &c.own()).unwrap();
+    mine.commit_only(&[b"a.bin".to_vec(), b"b.bin".to_vec()], "m", "t", "t@t")
+        .unwrap()
+        .expect("a commit in its own git directory");
+    std::fs::remove_file(c.clone.join("b.bin")).unwrap();
+    symlink(&outside, c.clone.join("b.bin")).unwrap();
+    let said = crate::project::give_committed_lfs(&mine, &store).unwrap_err();
+    assert_eq!(
+        said,
+        "b.bin changed while it was committed (Git LFS). Commit it again"
+    );
+    assert_eq!(contents(&c.source.join(".git/lfs")), vec![]);
+    assert_eq!(contents(&c.dot("lfs")).len(), 1, "only old.bin's");
+    assert_eq!(git(&c.clone, &["rev-parse", "HEAD"]), head);
+    let all = git(&c.clone, &["log", "-p", "--all", "--format="]);
+    assert!(
+        !all.contains("secret-outside\n") && !all.contains("+secret-outside"),
+        "{all}"
+    );
+}

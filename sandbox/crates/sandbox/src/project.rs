@@ -2233,10 +2233,32 @@ pub(crate) fn commit_here(
         return Ok(None);
     };
     let store = Store::of(&source.open()?);
-    git.give_new_lfs(&store)?;
+    give_committed_lfs(&git, &store)?;
     git.write_back_with(false, Some(&store))
         .map_err(|e| format!("the clone could not take the commit: {e}"))?;
     Ok(Some(id.to_string()))
+}
+
+/// Put the contents in Git LFS that the commit just made in `git` holds new
+/// into the project's `store`, as a save does ([`crate::bring::take_lfs`]:
+/// its limits, all or none), before the clone is told of the commit: a commit
+/// that is not saved at once would else have them only in the working tree,
+/// where the agent may change them. One that is gone or changed since it was
+/// read is a reason to commit again.
+pub(crate) fn give_committed_lfs(git: &CloneGit, store: &Store) -> Result<(), String> {
+    let pointers = git.new_lfs();
+    if pointers.is_empty() {
+        return Ok(());
+    }
+    let (taken, _) = crate::bring::take_lfs(store, git, &pointers, true)?;
+    let (missing, _) = git.lfs_result();
+    if let Some(path) = missing.first() {
+        taken.iter().for_each(|p| store.drop_again(p));
+        return Err(format!(
+            "{path} changed while it was committed (Git LFS). Commit it again"
+        ));
+    }
+    Ok(())
 }
 
 /// [`publish_branch`], in this process.

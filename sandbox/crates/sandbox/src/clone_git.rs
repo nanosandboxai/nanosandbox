@@ -974,11 +974,15 @@ impl CloneGit {
     }
 
     /// Put the content of `pointer`, that of the file at `path`, into `store`.
+    /// `again`: the content was read for the commit just now, so one that is
+    /// not what its pointer says, or gone, changed meanwhile: the answer says
+    /// to commit again, not to delete it.
     pub(crate) fn give_lfs(
         &self,
         pointer: &Pointer,
         path: &str,
         store: &Store,
+        again: bool,
     ) -> Result<(), String> {
         let mut refused = None;
         for file in self.lfs_places(pointer, path).into_iter().flatten() {
@@ -997,6 +1001,12 @@ impl CloneGit {
                 }
             }
         }
+        if again {
+            return Err(problem(
+                Problem::Lfs,
+                format!("{path} changed while it was committed (Git LFS). Commit it again"),
+            ));
+        }
         let place = Path::new(".git/lfs").join(pointer.folder());
         let place = self.clone.join(place).join(&pointer.oid);
         Err(problem(
@@ -1011,25 +1021,18 @@ impl CloneGit {
         ))
     }
 
-    /// Put the content of each file in Git LFS that a commit made here holds
-    /// new into `store` ([`CloneGit::give_lfs`]): a commit that is not saved
-    /// at once (the editor's) would else have it only in the working tree,
-    /// where the agent may change it. [`CloneGit::write_back_with`] gives the
-    /// clone its copy.
-    pub(crate) fn give_new_lfs(&self, store: &Store) -> Result<(), String> {
-        let new: Vec<(Pointer, PathBuf)> = self
+    /// The files in Git LFS that a commit made here holds new, with their
+    /// paths, in the order of their paths.
+    pub(crate) fn new_lfs(&self) -> Vec<(Pointer, String)> {
+        let mut new: Vec<(Pointer, String)> = self
             .lfs
             .borrow()
             .new
             .iter()
-            .map(|(p, at)| (p.clone(), at.clone()))
+            .map(|(p, at)| (p.clone(), at.to_string_lossy().into_owned()))
             .collect();
-        for (pointer, at) in new {
-            if !store.has(&pointer) {
-                self.give_lfs(&pointer, &at.to_string_lossy(), store)?;
-            }
-        }
-        Ok(())
+        new.sort_by(|a, b| a.1.cmp(&b.1));
+        new
     }
 
     pub(crate) fn lfs_is_missing(&self, path: &str) {

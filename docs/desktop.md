@@ -3151,7 +3151,10 @@ splitter's 260–560 px:
   ticked files as they are in the working tree on top of HEAD, nothing
   else: what the agent staged and did not get ticked stays staged
   (`CloneGit::commit_only`), the content of a new file in Git LFS goes
-  into the project's LFS store and the clone's (`give_new_lfs`), and the
+  into the project's LFS store and the clone's, with a save's limits and
+  all or none (`project::give_committed_lfs` → `bring::take_lfs`; one
+  that changed since it was read: "<path> changed while it was committed
+  (Git LFS). Commit it again"), and the
   clone is told of the commit (`write_back`; refused, changing nothing,
   when the agent moved its branch meanwhile). It runs in the clone worker like a push's commit
   (`sandbox::project::commit_files`, job `Commit`), by the user's own git

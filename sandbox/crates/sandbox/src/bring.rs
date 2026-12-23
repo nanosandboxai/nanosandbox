@@ -160,7 +160,7 @@ pub(crate) fn bring_but<'r, 'c>(
     drop(alone);
     in_time()?;
     let store = Store::of(source);
-    let (taken, contents) = take_lfs(&store, clone, &pointers)?;
+    let (taken, contents) = take_lfs(&store, clone, &pointers, false)?;
     if let Err(e) = side.hand_over() {
         taken.iter().for_each(|p| store.drop_again(p));
         return Err(e);
@@ -278,11 +278,13 @@ pub(crate) fn few_files() {
 /// `store`, one after the other: all that are to be had, or none. Returns the
 /// new ones, and all that are there now. One that is neither in the clone nor in
 /// the project is no reason to keep the clone, which would not bring it back;
-/// [`CloneGit::lfs_missing`] knows them.
-fn take_lfs(
+/// [`CloneGit::lfs_missing`] knows them. `again`: see [`CloneGit::give_lfs`]
+/// (the editor's commit, whose contents were read just now).
+pub(crate) fn take_lfs(
     store: &Store,
     clone: &CloneGit,
     pointers: &Pointers,
+    again: bool,
 ) -> Result<(Vec<Pointer>, Vec<Pointer>), String> {
     let mut wanted = Vec::new();
     let mut there = Vec::new();
@@ -310,7 +312,7 @@ fn take_lfs(
             clone.lfs_is_missing(path);
         }
     }
-    if total > up_to(TOTAL_MAX) {
+    if total > up_to(lfs_total_max()) {
         return Err(over_a_limit(format!(
             "its new files in Git LFS are {} GB",
             total >> 30
@@ -318,7 +320,7 @@ fn take_lfs(
     }
     let mut taken: Vec<Pointer> = Vec::new();
     for (pointer, path) in wanted {
-        let done = in_time().and_then(|()| clone.give_lfs(pointer, path, store));
+        let done = in_time().and_then(|()| clone.give_lfs(pointer, path, store, again));
         if let Err(why) = done {
             taken.iter().for_each(|p| store.drop_again(p));
             return Err(why);
@@ -351,6 +353,15 @@ const SIDE: &str = "tmp_objdir-nanosb-";
 
 /// All new files together, as they are when they are checked out.
 const TOTAL_MAX: u64 = 64 << 30;
+
+/// [`TOTAL_MAX`] for the contents in Git LFS ([`take_lfs`]).
+fn lfs_total_max() -> u64 {
+    #[cfg(test)]
+    if let Some(most) = LFS_TOTAL_MAX.get() {
+        return most;
+    }
+    TOTAL_MAX
+}
 
 impl Drop for Side {
     fn drop(&mut self) {
@@ -882,6 +893,8 @@ fn good_name(name: &[u8]) -> bool {
 thread_local! {
     /// As if git were not installed, on this thread.
     pub(crate) static WITHOUT_GIT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// A smaller [`TOTAL_MAX`] for the contents in Git LFS, on this thread.
+    pub(crate) static LFS_TOTAL_MAX: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
 }
 
 #[cfg(test)]
