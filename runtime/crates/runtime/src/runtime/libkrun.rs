@@ -388,6 +388,27 @@ fn remove_boot_env_file(path: &Path) {
     }
 }
 
+/// The cgroup controllers the guest init enables for the workload's cgroups
+/// next to `cpu` when the kernel sensor runs and the sandbox has no Docker
+/// daemon (`KRUN_MONITOR_CGROUPS`). With the relay running, init keeps the
+/// workload out of the root cgroup, and a controller enabled there accounts
+/// for every process, used or not: `memory` and `io` together cost about one
+/// point of run time on a disk root, a fifth of the sensor's overhead budget
+/// (design 2026-12-21 §4.1). Without them the workload's own cgroups cannot
+/// limit memory or I/O; a sandbox that runs containers turns Docker on.
+const MONITOR_CGROUPS: &str = "cpuset,pids";
+
+/// Build the `KRUN_MONITOR_CGROUPS` init hook for a monitored sandbox.
+/// `None` (the variable unset: every controller) for a sandbox with the
+/// Docker daemon, whose containers need `memory` and `io`.
+fn monitor_cgroups_env(env: &HashMap<String, String>) -> Option<String> {
+    let docker = env
+        .get("NANOSB_DOCKER")
+        .and_then(|json| serde_json::from_str::<DockerConfig>(json).ok())
+        .is_some_and(|d| d.enabled);
+    (!docker).then(|| format!("KRUN_MONITOR_CGROUPS={MONITOR_CGROUPS}"))
+}
+
 /// Build the `KRUN_SCRUB_ENV` init hook: the env names the guest init unsets in
 /// the PID-1 workload before exec. The exec agent is spawned first and keeps
 /// them. Only internal channels are listed (`NANOSB_DOCKER_AUTH`); sandbox
@@ -1652,6 +1673,9 @@ impl LibkrunRuntime {
 
         // Next-mode env vars for the patched init (see runtime/scripts/patches/README.md)
         env_vars.push("KRUN_NEXT_MODE=1".to_string());
+        if relay.is_some() {
+            env_vars.extend(monitor_cgroups_env(env));
+        }
         env_vars.extend(relay);
         env_vars.extend(GUEST_SYSCTLS.iter().map(|s| s.to_string()));
 
@@ -3620,6 +3644,29 @@ mod tests {
             workload_scrub_env(&env).as_deref(),
             Some("KRUN_SCRUB_ENV=NANOSB_DOCKER_AUTH")
         );
+    }
+
+    #[test]
+    fn monitor_cgroups_lists_the_cheap_controllers_unless_docker_is_on() {
+        // No Docker: memory and io stay off for the workload's cgroups.
+        let mut env = HashMap::from([("PATH".to_string(), "/bin".to_string())]);
+        assert_eq!(
+            monitor_cgroups_env(&env).as_deref(),
+            Some("KRUN_MONITOR_CGROUPS=cpuset,pids")
+        );
+        // A Docker section that is off counts as no Docker.
+        let mut docker = DockerConfig::default();
+        let (key, json) = docker_guest_env(Some(&docker), &mut HashMap::new()).unwrap();
+        env.insert(key, json);
+        assert_eq!(
+            monitor_cgroups_env(&env).as_deref(),
+            Some("KRUN_MONITOR_CGROUPS=cpuset,pids")
+        );
+        // Docker on: the variable is not set, so init enables every controller.
+        docker.enabled = true;
+        let (key, json) = docker_guest_env(Some(&docker), &mut HashMap::new()).unwrap();
+        env.insert(key, json);
+        assert_eq!(monitor_cgroups_env(&env), None);
     }
 
     #[test]
