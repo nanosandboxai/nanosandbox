@@ -116,8 +116,10 @@ unsafe impl Pod for Koff {}
 /// flowing, heartbeats stop), `vanish` (ends like an uncatchable SIGKILL,
 /// without `end_ctl`), `freeze` (stops itself, ticks included), `nodrain`
 /// (never answers init's drain request; at any time), each [`TEST_AFTER`] after the ready byte, or before
-/// it: `nohello` (dials the host 120 s late) and `early` (exits without the
-/// ready byte). `None` in every normal build.
+/// it: `nohello` (dials the host 120 s late), `early` (exits without the
+/// ready byte), `nofifo` (the tick thread's SCHED_FIFO request is one the
+/// kernel refuses) and `nocpu` (binds the cpu controller to a cgroup v1
+/// hierarchy, so init's `+cpu` fails). `None` in every normal build.
 const TEST_FAILURE: Option<&str> = option_env!("NANOSB_RELAY_TEST");
 const TEST_AFTER: Duration = Duration::from_secs(10);
 
@@ -141,35 +143,72 @@ pub fn main(args: &[String]) -> ! {
     std::process::exit(code)
 }
 
-/// Tick init every [`TICK`] from a thread of its own, so a slow host link
-/// (back-pressure on the stream) never looks like a stalled relay; a frozen
-/// or starved relay stops ticking as a whole. Ends with `end_ctl`.
-fn start_ticks() {
-    let _ = std::thread::Builder::new()
+/// Start the thread that ticks init every [`TICK`]: a thread of its own,
+/// so a slow host link (back-pressure on the stream) never looks like a
+/// stalled relay; a frozen or starved relay stops ticking as a whole.
+///
+/// Part of the sensor's start, before the ready byte: the thread first
+/// becomes realtime (`policy`, [`tick_fifo`]), so load inside the guest
+/// does not delay a tick, and a refusal fails the start (no ready byte, an
+/// Error frame; init starts no workload). Init's 2.5 s watchdog is sized
+/// for a realtime tick; with a normal-priority one, a busy guest could
+/// make init stop a healthy sandbox. The thread ticks once the control
+/// socket is in [`CTL_FD`] and ends with `end_ctl`.
+fn start_ticks(policy: impl FnOnce() -> io::Result<()> + Send + 'static) -> Result<(), String> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
         .name("ctl-tick".into())
-        .spawn(|| {
-            // SCHED_FIFO 1: load inside the guest never delays a tick (the
-            // relay is root; the sensor refuses this change to others).
-            // The raw syscall: musl's wrapper returns ENOSYS. The kernel's
-            // `struct sched_param` is the priority alone.
-            let prio: libc::c_int = 1;
-            // SAFETY: sets the calling thread's policy (pid 0 = this thread).
-            unsafe {
-                libc::syscall(
-                    libc::SYS_sched_setscheduler,
-                    0,
-                    libc::SCHED_FIFO,
-                    &prio as *const libc::c_int,
-                )
-            };
-            ticks()
-        });
+        .spawn(move || {
+            let set = policy();
+            let ok = set.is_ok();
+            let _ = tx.send(set);
+            if ok {
+                ticks()
+            }
+        })
+        .map_err(|e| format!("tick thread: {e}"))?;
+    match rx.recv() {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(e)) => Err(format!(
+            "tick thread: SCHED_FIFO refused ({e}); init's watchdog needs a realtime tick"
+        )),
+        Err(_) => Err("tick thread: ended before it was set up".into()),
+    }
+}
+
+/// Make the calling thread SCHED_FIFO 1 (the relay is root; the sensor
+/// refuses this change to others). A kernel with `RT_GROUP_SCHED` refuses
+/// it (EPERM) to a task in a cpu cgroup without realtime runtime; the
+/// firmware's activity overlay keeps that option off.
+fn tick_fifo() -> io::Result<()> {
+    // The kernel's `struct sched_param` is the priority alone. Test hook
+    // `nofifo`: priority 0, which the kernel refuses for SCHED_FIFO.
+    let prio: libc::c_int = if TEST_FAILURE == Some("nofifo") { 0 } else { 1 };
+    // The raw syscall: musl's wrapper returns ENOSYS.
+    // SAFETY: sets the calling thread's policy (pid 0 = this thread) from a
+    // valid `sched_param`.
+    let r = unsafe {
+        libc::syscall(
+            libc::SYS_sched_setscheduler,
+            0,
+            libc::SCHED_FIFO,
+            &prio as *const libc::c_int,
+        )
+    };
+    if r != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 fn ticks() {
     loop {
         std::thread::sleep(TICK);
         let fd = CTL_FD.load(std::sync::atomic::Ordering::SeqCst);
+        if fd == CTL_PENDING {
+            // Before the ready byte.
+            continue;
+        }
         if fd < 0 {
             return;
         }
@@ -187,8 +226,11 @@ fn ticks() {
     }
 }
 
-/// Init's control socket, once the ready byte is sent (-1: none).
-static CTL_FD: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
+/// Init's control socket, once the ready byte is sent ([`CTL_PENDING`]
+/// before that; -1: ended).
+static CTL_FD: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(CTL_PENDING);
+/// [`CTL_FD`] before the ready byte: the tick thread waits.
+const CTL_PENDING: RawFd = -2;
 
 /// Tell init the relay is ending: shut the control socket down, so init
 /// reads its end now and stops the VM. Its close at the process's exit would
@@ -405,8 +447,8 @@ const DRAINED_BYTE: u8 = b'D';
 const STOP_BYTE: u8 = b'S';
 /// The relay's liveness tick to init, every [`TICK`].
 const TICK_BYTE: u8 = b'T';
-/// How often the relay ticks; init stops the VM after about 500 ms without
-/// a byte (the relay frozen, starved or stuck).
+/// How often the relay ticks; init stops the VM after about 2.5 s without
+/// a byte (25 checks; the relay frozen, starved or stuck).
 const TICK: Duration = Duration::from_millis(100);
 
 /// How long the relay waits for the host's Ack of its final heartbeat.
@@ -561,7 +603,9 @@ fn serve(
     ready: Option<RawFd>,
     handoff: Result<Option<Handoff>, String>,
 ) -> Result<(), String> {
-    serve_with(out, ready, || start(handoff), forward)
+    // Ticks only for an init that watches them (a control socket).
+    let ticks = ready_is_socket(ready);
+    serve_with(out, ready, || start(handoff, ticks), forward)
 }
 
 /// The ordering rule (R6): `start` runs to completion before the ready
@@ -593,9 +637,6 @@ fn serve_with<W: HostLink, S>(
         // SAFETY: `fd` is open for the rest of the process's life.
         unsafe { BorrowedFd::borrow_raw(fd) }
     });
-    if ctl.is_some() {
-        start_ticks();
-    }
     let r = run(out, started, ctl);
     end_ctl();
     r
@@ -610,13 +651,22 @@ struct Started {
     cgroup_dir: Option<std::fs::File>,
 }
 
-/// Everything before the ready byte.
-fn start(handoff: Result<Option<Handoff>, String>) -> Result<Started, String> {
+/// Everything before the ready byte. `ticks`: init watches the relay's
+/// ticks (it passed a control socket).
+fn start(handoff: Result<Option<Handoff>, String>, ticks: bool) -> Result<Started, String> {
     // Never the OOM killer's choice.
     std::fs::write("/proc/self/oom_score_adj", "-1000")
         .map_err(|e| format!("oom_score_adj: {e}"))?;
     // Its own cgroup, out of the root cgroup that entrypoints empty.
     let cgroup_dir = own_cgroup(CGROUP_ROOT)?;
+    // In that cgroup, and before init enables the cpu controller (after
+    // the ready byte): the realtime tick thread.
+    if ticks {
+        start_ticks(tick_fifo)?;
+    }
+    if TEST_FAILURE == Some("nocpu") {
+        test_take_cpu()?;
+    }
     let handoff = handoff?;
     let mut sensor = Sensor::load(exec_agent::ksensor_object::object())?;
     let events = RingBuf::try_from(sensor.ebpf.take_map("EVENTS").ok_or("no EVENTS")?)
@@ -1553,6 +1603,32 @@ fn own_cgroup(root: &str) -> Result<Option<std::fs::File>, String> {
     std::fs::File::open(&dir)
         .map(Some)
         .map_err(|e| format!("relay cgroup {dir}: {e}"))
+}
+
+/// Test hook `nocpu`: bind the cpu controller to a cgroup v1 hierarchy
+/// before init enables it for cgroup v2, so that init's `+cpu` fails (as it
+/// does on a kernel with `RT_GROUP_SCHED` while the tick thread is
+/// realtime) and init refuses the start.
+fn test_take_cpu() -> Result<(), String> {
+    let dir = c"/dev/nanosb-test-cpu";
+    // SAFETY: valid NUL-terminated strings.
+    let r = unsafe {
+        libc::mkdir(dir.as_ptr(), 0o700);
+        libc::mount(
+            c"cgroup".as_ptr(),
+            dir.as_ptr(),
+            c"cgroup".as_ptr(),
+            0,
+            c"cpu".as_ptr().cast(),
+        )
+    };
+    if r != 0 {
+        return Err(format!(
+            "relay test hook nocpu: cgroup v1 cpu mount: {}",
+            io::Error::last_os_error()
+        ));
+    }
+    Ok(())
 }
 
 /// The relay's `cpu.weight`: the most (10000), so that siblings with the
@@ -2671,6 +2747,39 @@ mod tests {
         let err = read_byte(init.as_fd()).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
         unsafe { libc::close(keep) };
+    }
+
+    #[test]
+    fn a_refused_tick_policy_fails_the_start() {
+        // The policy runs on the tick thread; its refusal is the start's
+        // error (serve_with then withholds the ready byte and sends an
+        // Error frame: `serve_signals_ready_only_after_start_...`).
+        let on = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let seen = on.clone();
+        let e = start_ticks(move || {
+            *seen.lock().unwrap() = std::thread::current().name().map(str::to_owned);
+            Err(io::Error::from_raw_os_error(libc::EPERM))
+        })
+        .unwrap_err();
+        assert!(e.starts_with("tick thread: SCHED_FIFO refused ("), "{e}");
+        assert!(e.contains("Operation not permitted"), "{e}");
+        assert_eq!(on.lock().unwrap().as_deref(), Some("ctl-tick"));
+
+        let (r, w) = pipe();
+        let mut out = Vec::new();
+        let e = serve_with(
+            &mut out,
+            Some(w),
+            || start_ticks(|| Err(io::Error::from_raw_os_error(libc::EPERM))),
+            |_, _, _| panic!("must not run"),
+        )
+        .unwrap_err();
+        assert!(
+            e.starts_with("sensor start: tick thread: SCHED_FIFO refused"),
+            "{e}"
+        );
+        assert_eq!(pending(&r), b"", "no ready byte");
+        assert!(matches!(&frames(&out)[..], [Frame::Error(m)] if m == &e));
     }
 
     #[test]
