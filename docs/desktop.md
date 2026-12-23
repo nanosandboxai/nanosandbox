@@ -3155,7 +3155,8 @@ splitter's 260–560 px:
   `pane_commit` refuses with "Commits in your own repository are made by
   the agent."), for files with no repository and for a sandbox with no
   project. Under the editor the bar shows them as a checklist (the open
-  file ticked), the message field and **Commit** (⌘Enter / Ctrl+Enter in
+  file ticked; names only, no +/− counts: the row's counts are against the
+  branch's start, not what is left to commit), the message field and **Commit** (⌘Enter / Ctrl+Enter in
   the field), then the row's Create PR split button (`shareControl`,
   `desktop/src/components/share-control.ts`, the same as the panel's; it
   asks the panel, which opens Create PR or acts on the menu item). Commit

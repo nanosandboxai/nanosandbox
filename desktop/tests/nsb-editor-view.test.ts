@@ -543,6 +543,15 @@ describe("nsb-editor-view commit bar", () => {
     await vi.waitFor(() => expect(reads()).toBeGreaterThan(before));
   });
 
+  it("the_bar_lists_names_and_ticks_without_counts", async () => {
+    // The counts are against the branch's start, the list is what is not
+    // committed: they would disagree, so the bar has no +/−.
+    const { bar } = await mountRepo(CLONE);
+    const rows = [...barRoot(bar).querySelectorAll(".it")];
+    expect(rows.map((r) => text(r))).toEqual(["src/app.ts", "src/retry.ts"]);
+    expect(barRoot(bar).querySelector(".add, .del")).toBeNull();
+  });
+
   it("a_staged_rename_is_one_row_and_sends_where_it_went", async () => {
     const moved = { ...CLONE, commit: { files: [...CLONE.commit!.files, { path: "src/new.ts", from: "src/old.ts" }], off: null } };
     const { bar, commits } = await mountRepo(moved);

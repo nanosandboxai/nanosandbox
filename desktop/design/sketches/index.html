@@ -2428,7 +2428,7 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
 </section>
 
 <!-- panel-editor-repo -->
-<section class="screen" id="panel-editor-repo" data-note="3t · The editor drawer on a repository file: header path · repository, Changes | Whole file, Save. Changes shows a unified diff, removed lines tinted red, added green, with an Undo chip on a block. Under it the commit bar: a checklist of the changed files (this one ticked), the message field, Commit and Create PR with its menu. Dark above, light below.">
+<section class="screen" id="panel-editor-repo" data-note="3t · The editor drawer on a repository file: header path · repository, Changes | Whole file, Save. Changes shows a unified diff, removed lines tinted red, added green, with an Undo chip on a block. Under it the commit bar: a checklist of the files not committed yet (this one ticked; names only, no +/− counts: those of the row are against the branch's start), the message field, Commit and Create PR with its menu. Dark above, light below.">
 <div class="win" data-rail="ws" style="margin-top:0px">
 <div slot="title"></div>
 <div class="body"><div slot="rail"></div><div class="main"><div class="ws" style="display:flex;position:relative">
@@ -2448,8 +2448,8 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
 <div class="ln"><i>45</i><i>45</i><b> </b><code>    fn again(e: &amp;io::Error) -&gt; bool {</code></div>
 </div>
 <div class="cbar">
-<div class="fl"><div><span class="cbx on"><svg viewBox="0 0 12 12"><path d="M2.5 6.2 5 8.6l4.5-5"/></svg></span><span>src/app.ts</span><span class="r"><span class="A">+1</span> <span class="D">−1</span></span></div>
-<div><span class="cbx"></span><span>src/retry.ts</span><span class="r"><span class="A">+24</span></span></div></div>
+<div class="fl"><div><span class="cbx on"><svg viewBox="0 0 12 12"><path d="M2.5 6.2 5 8.6l4.5-5"/></svg></span><span>src/app.ts</span></div>
+<div><span class="cbx"></span><span>src/retry.ts</span></div></div>
 <div class="field">Add a retry to the supervisor connect</div>
 <div class="row2"><span class="btn primary">Commit</span><span class="rsplit"><span class="btn">Create PR</span><span class="btn"><svg class="b s"><use href="#b-chev"/></svg></span></span></div>
 </div></aside>
@@ -2486,8 +2486,8 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
 <div class="ln"><i>45</i><i>45</i><b> </b><code>    fn again(e: &amp;io::Error) -&gt; bool {</code></div>
 </div>
 <div class="cbar">
-<div class="fl"><div><span class="cbx on"><svg viewBox="0 0 12 12"><path d="M2.5 6.2 5 8.6l4.5-5"/></svg></span><span>src/app.ts</span><span class="r"><span class="A">+1</span> <span class="D">−1</span></span></div>
-<div><span class="cbx"></span><span>src/retry.ts</span><span class="r"><span class="A">+24</span></span></div></div>
+<div class="fl"><div><span class="cbx on"><svg viewBox="0 0 12 12"><path d="M2.5 6.2 5 8.6l4.5-5"/></svg></span><span>src/app.ts</span></div>
+<div><span class="cbx"></span><span>src/retry.ts</span></div></div>
 <div class="field">Add a retry to the supervisor connect</div>
 <div class="row2"><span class="btn primary">Commit</span><span class="rsplit"><span class="btn">Create PR</span><span class="btn"><svg class="b s"><use href="#b-chev"/></svg></span></span></div>
 </div></aside>

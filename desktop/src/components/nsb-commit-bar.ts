@@ -106,17 +106,6 @@ export class NsbCommitBar extends LitElement {
       text-overflow: ellipsis;
       white-space: nowrap;
     }
-    .it .r {
-      margin-left: auto;
-      flex: none;
-      font-size: 11.5px;
-    }
-    .add {
-      color: var(--ok);
-    }
-    .del {
-      color: var(--err);
-    }
     .none,
     .why {
       margin: 0;
@@ -191,18 +180,18 @@ export class NsbCommitBar extends LitElement {
     this.dispatchEvent(new CustomEvent<ShareDetail>("nsb-share", { detail: { repo, value }, bubbles: true, composed: true }));
   }
 
-  /** One row; a staged rename is one row, "old → new", with one tick. */
+  /**
+   * One row; a staged rename is one row, "old → new", with one tick. No
+   * +/− counts: the group's are against the branch's start, not what is
+   * left to commit.
+   */
   private renderFile(file: CommitFile) {
     const path = file.path;
-    const f = this.group?.files.find((x) => x.path === path);
-    const add = f?.added ? html`<span class="add">+${f.added}</span>` : nothing;
-    const del = f?.removed ? html`<span class="del">−${f.removed}</span>` : nothing;
     const shown = file.from === null ? path : `${file.from} → ${path}`;
     return html`<div class="it">
       <nsb-checkbox .checked=${live(this.ticked.has(path))} label=${shown} title=${shown} @change=${(e: CustomEvent<{ checked: boolean }>) => this.tick(path, e.detail.checked)}
         ><span class="p">${shown}</span></nsb-checkbox
       >
-      <span class="r">${add} ${del}</span>
     </div>`;
   }
 

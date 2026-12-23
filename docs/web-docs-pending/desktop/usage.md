@@ -256,8 +256,8 @@ tab):
   In *Changes*, each block has **Undo**: it puts that block back as it was
   where the branch started, in the editor only; **Save** writes it.
   A file of a repository the app cloned has the **commit bar** under the
-  editor: the repository's files with changes not committed yet (the open
-  file ticked), a message, **Commit** and the row's *Create PR*. Commit
+  editor: the names of the repository's files with changes not committed
+  yet (the open file ticked), a message, **Commit** and the row's *Create PR*. Commit
   commits the ticked files as they are, nothing else, under your own git
   name (`user.name` / `user.email`). It is off, with the reason, while
   nothing is ticked, the message is empty, the open file has unsaved edits
