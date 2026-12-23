@@ -734,7 +734,8 @@ fn start_detector(
         .name("activity-detect".into())
         .spawn(move || {
             let mut detector = Detector::new(baseline);
-            let mut recent: std::collections::VecDeque<(u64, serde_json::Value)> =
+            // The stored lines as they are: parsed again only for a finding's evidence.
+            let mut recent: std::collections::VecDeque<(u64, String)> =
                 std::collections::VecDeque::with_capacity(EVIDENCE_RING);
             let mut per_rule: std::collections::BTreeMap<&'static str, u64> = Default::default();
             let mut reported_lost = 0;
@@ -749,28 +750,24 @@ fn start_detector(
                     );
                     reported_lost = lost;
                 }
-                let Ok(value) = serde_json::from_str::<serde_json::Value>(&line) else {
-                    continue;
-                };
-                let Ok(ev) = serde_json::from_value::<nanosb_monitor::StoredEvent>(value.clone())
-                else {
+                let Ok(ev) = serde_json::from_str::<nanosb_monitor::StoredEvent>(&line) else {
                     continue;
                 };
                 let findings = detector.feed(&ev);
                 if recent.len() == EVIDENCE_RING {
                     recent.pop_front();
                 }
-                recent.push_back((ev.seq, value));
+                recent.push_back((ev.seq, line));
                 for f in findings {
                     let n = per_rule.entry(f.rule).or_default();
                     *n += 1;
                     if *n > FINDINGS_PER_RULE {
                         continue;
                     }
-                    let events: Vec<&serde_json::Value> = recent
+                    let events: Vec<serde_json::Value> = recent
                         .iter()
                         .filter(|(s, _)| *s == f.seq || f.evidence.contains(s))
-                        .map(|(_, v)| v)
+                        .filter_map(|(_, l)| serde_json::from_str(l).ok())
                         .collect();
                     let record = serde_json::json!({ "finding": &f, "events": events });
                     let _ = writeln!(file, "{record}");
