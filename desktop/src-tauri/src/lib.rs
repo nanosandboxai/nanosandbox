@@ -160,6 +160,9 @@ pub fn run() {
             tauri::Manager::manage(app, monitor);
             commands::runtime::spawn_supervisor(app.handle())?;
             commands::update::spawn_checker(app.handle())?;
+            // The Dock's Quit and logging out ask about unsaved edits too.
+            #[cfg(target_os = "macos")]
+            quit::watch_terminate(app.handle());
             // settings.json values that fell back to built-ins.
             let notices = tauri::Manager::state::<settings_store::SettingsStore>(app)
                 .view()

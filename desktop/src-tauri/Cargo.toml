@@ -85,9 +85,10 @@ nanosb-win-setup = { git = "https://github.com/nanosandboxai/nanosanbox-win", re
 [target.'cfg(target_os = "macos")'.dependencies]
 # Hide AppKit's standard window buttons (our own controls replace them while
 # the window keeps its native frame): `window_menu::hide_native_buttons`.
-# Already in the tree through tao.
+# Already in the tree through tao. The quit check (`quit::watch_terminate`)
+# adds `applicationShouldTerminate:` to the app delegate.
 objc2 = "=0.6.4"
-objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "NSWindow", "NSButton", "NSControl", "NSView", "NSResponder", "NSScreen", "NSMenu"] }
+objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "NSWindow", "NSButton", "NSControl", "NSView", "NSResponder", "NSScreen", "NSMenu", "NSApplication"] }
 objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSString", "NSUserDefaults"] }
 
 [dev-dependencies]

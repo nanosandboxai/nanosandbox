@@ -3126,8 +3126,11 @@ splitter's 260–560 px:
   (`quit::MENU_QUIT`: the stock one ends the process before anything can
   ask), which asks only when the drawer told the core of unsaved edits
   (`quit_guard_set`) and quits after Save or Discard (`app_quit`;
-  `desktop/src/quit-guard.ts`, `desktop/src-tauri/src/quit.rs`). Quit
-  from the Dock does not ask. A pane that goes another way says "Unsaved
+  `desktop/src/quit-guard.ts`, `desktop/src-tauri/src/quit.rs`). A quit
+  macOS asks for (the Dock's Quit, logging out, a script) asks the same
+  way: `quit::watch_terminate` adds `applicationShouldTerminate:` to the
+  app delegate, which cancels that quit while edits are unsaved (a
+  logout then stops and macOS says the app cancelled it). A pane that goes another way says "Unsaved
   changes to <name> were discarded". Esc closes only when nothing is unsaved (with edits it
   stays the editor's), and only when it comes from inside the drawer, from
   its file's row or with nothing focused (an Esc in a terminal stays the

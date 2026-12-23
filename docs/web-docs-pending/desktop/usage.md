@@ -246,8 +246,8 @@ tab):
   editor shows the new version, or, with edits of yours not saved yet,
   says *Changed by the agent* with **Reload** / **Keep mine**. Closing
   the file with unsaved edits asks Save / Discard / Cancel, and so do
-  killing its pane, removing its sandbox, closing the window and ⌘Q
-  (Quit from the Dock does not ask). A file of an earlier
+  killing its pane, removing its sandbox, closing the window, ⌘Q,
+  Quit from the Dock and logging out. A file of an earlier
   branch, a Git LFS file, a very large file or a file that mixes line
   endings opens read-only and says why; so does the file of a sandbox
   with no project while it is not running or paused, and every file of a
