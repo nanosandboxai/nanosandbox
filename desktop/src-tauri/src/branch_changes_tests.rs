@@ -184,3 +184,38 @@ fn many_files_or_lines_make_a_large_diff_and_the_list_is_capped() {
     let (list, truncated) = capped(many);
     assert_eq!((list.len(), truncated), (MAX_LIST, true));
 }
+
+/// A folder's files and a sandbox's (no Git) are listed newest first, and
+/// only then capped: the newest are the ones kept.
+#[test]
+fn files_without_git_are_capped_newest_first() {
+    let file = |i: usize, ms: Option<u64>| ChangedFile {
+        changed_ms: ms,
+        status: "?".into(),
+        path: format!("f{i}"),
+        added: None,
+        removed: None,
+    };
+    // Oldest first, as a scan may give them, and two with no time.
+    let mut many: Vec<ChangedFile> = (0..MAX_LIST + 3)
+        .map(|i| file(i, Some(1_000 + i as u64)))
+        .collect();
+    many.insert(0, file(9_998, None));
+    many.push(file(9_999, None));
+    let (list, truncated) = capped_newest(many);
+    assert!(truncated);
+    assert_eq!(list.len(), MAX_LIST);
+    assert_eq!(list[0].path, format!("f{}", MAX_LIST + 2));
+    assert_eq!(list[MAX_LIST - 1].path, "f3");
+    // The ones with no time come after every known one, in their order.
+    let few = vec![
+        file(1, None),
+        file(2, Some(5)),
+        file(3, None),
+        file(4, Some(9)),
+    ];
+    let (list, truncated) = capped_newest(few);
+    assert!(!truncated);
+    let order: Vec<&str> = list.iter().map(|f| f.path.as_str()).collect();
+    assert_eq!(order, ["f4", "f2", "f1", "f3"]);
+}

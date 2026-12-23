@@ -210,7 +210,8 @@ tab):
   folder without Git, the files beside the repositories of a project, and
   everything a sandbox with no project made. Newest first, five at a
   time (*Show more* lists the rest); the folder is shown only when two
-  files share a name. Click one to open it in the editor.
+  files share a name. With more than 500, the newest 500 are listed and
+  the section says so. Click one to open it in the editor.
 - **Changes** — one row for each Git repository or worktree of the project
   (a project that is one repository has one row). Each row shows its name
   and the lines added (green) and removed (red) by everything on its

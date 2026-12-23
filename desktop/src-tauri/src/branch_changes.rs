@@ -373,6 +373,18 @@ pub fn capped(mut files: Vec<ChangedFile>) -> (Vec<ChangedFile>, bool) {
     (files, truncated)
 }
 
+/// [`capped`] after putting the newest first (`changed_ms`, those with no
+/// time after the rest, in their order): the files of a folder without Git
+/// or of a sandbox, so the cap keeps the newest outputs.
+pub fn capped_newest(mut files: Vec<ChangedFile>) -> (Vec<ChangedFile>, bool) {
+    // (Stable: equal times and no time keep the order they came in.)
+    files.sort_by_key(|f| match f.changed_ms {
+        Some(ms) => (0, std::cmp::Reverse(ms)),
+        None => (1, std::cmp::Reverse(0)),
+    });
+    capped(files)
+}
+
 /// The files of an earlier branch, against where it left `base_name`.
 pub fn earlier_files(
     source: &UserRepo,

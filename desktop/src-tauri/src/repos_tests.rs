@@ -378,3 +378,33 @@ fn a_temp_file_of_a_save_is_never_a_change() {
     write(&s.clone, ".nsb-save-0123456789abcdef", "x");
     assert_eq!(s.changes(), vec![]);
 }
+
+/// Outputs (a folder's files, a sandbox's) keep the newest when the list is
+/// capped; a repository's files stay in Git's order.
+#[test]
+fn outputs_are_listed_newest_first_before_the_cap() {
+    let files = || -> Vec<ChangedFile> {
+        (0..crate::branch_changes::MAX_LIST + 1)
+            .map(|i| ChangedFile {
+                changed_ms: Some(i as u64),
+                status: "?".into(),
+                path: format!("f{i}"),
+                added: None,
+                removed: None,
+            })
+            .collect()
+    };
+    for kind in [RepoKind::Files, RepoKind::Guest] {
+        let mut g = RepoChanges::empty(kind, "", "Files");
+        g.list(files());
+        assert!(g.truncated);
+        assert_eq!(
+            g.files[0].path,
+            format!("f{}", crate::branch_changes::MAX_LIST)
+        );
+        assert!(g.files.iter().all(|f| f.path != "f0"), "{kind:?}");
+    }
+    let mut g = RepoChanges::empty(RepoKind::Repository, "web", "web");
+    g.list(files());
+    assert_eq!(g.files[0].path, "f0");
+}

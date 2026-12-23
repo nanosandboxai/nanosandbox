@@ -119,6 +119,17 @@ export function panelSections(groups: RepoChanges[]): { outputs: OutputFile[]; c
   return { outputs: [...known, ...outputs.filter((o) => o.changed_ms === null)], changes };
 }
 
+/**
+ * The Outputs section's note when a folder's or a sandbox's list was cut at
+ * the core's limit (`truncated`; the core keeps the newest): "Showing the
+ * newest N files." for the `shown` outputs, else `null`.
+ */
+export function outputsNote(groups: readonly RepoChanges[], shown: number): string | null {
+  const cut = groups.some((g) => (g.kind === "Files" || g.kind === "Guest") && g.truncated);
+  if (!cut) return null;
+  return shown === 1 ? "Showing the newest file." : `Showing the newest ${shown} files.`;
+}
+
 /** A file's name and, only when another output has the same name, its folder (with the slash). */
 export function outputName(path: string, all: readonly OutputFile[]): { name: string; folder: string | null } {
   const i = path.lastIndexOf("/");

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ChangedFile } from "../src/ipc/bindings/ChangedFile";
 import type { RepoChanges } from "../src/ipc/bindings/RepoChanges";
-import { OUTPUTS_SHOWN, outputName, panelSections, prMenu, prOff, groupTitle, branchUrl, rowNote, onlyNote, savedNotice, shortHome, revealLabel, lossText } from "../src/changed-files";
+import { OUTPUTS_SHOWN, outputName, outputsNote, panelSections, prMenu, prOff, groupTitle, branchUrl, rowNote, onlyNote, savedNotice, shortHome, revealLabel, lossText } from "../src/changed-files";
 
 const f = (path: string, status: string, changed_ms: number | null): ChangedFile => ({ path, status, added: null, removed: null, changed_ms });
 const group = (kind: RepoChanges["kind"], name: string, files: ChangedFile[]): RepoChanges =>
@@ -28,6 +28,19 @@ describe("panelSections", () => {
 
   it("shows five outputs first", () => {
     expect(OUTPUTS_SHOWN).toBe(5);
+  });
+});
+
+describe("outputsNote", () => {
+  it("says the list holds the newest files when a Files or Guest group was cut", () => {
+    const cut = (g: RepoChanges) => ({ ...g, truncated: true });
+    const some = [f("a", "A", 1), f("b", "M", 2)];
+    expect(outputsNote([files(".", some)], 2)).toBeNull();
+    expect(outputsNote([cut(files(".", some))], 2)).toBe("Showing the newest 2 files.");
+    expect(outputsNote([group("Guest", "out", some), cut(group("Guest", "docs", some))], 500)).toBe("Showing the newest 500 files.");
+    expect(outputsNote([cut(files(".", some))], 1)).toBe("Showing the newest file.");
+    // A repository's cut list is its own row's (the Changes screen).
+    expect(outputsNote([cut(repo("web"))], 0)).toBeNull();
   });
 });
 

@@ -626,7 +626,11 @@ impl RepoChanges {
     pub(crate) fn list(&mut self, files: Vec<ChangedFile>) {
         (self.added, self.removed) = bc::totals(&files);
         self.large = bc::is_large(files.len(), self.added, self.removed);
-        (self.files, self.truncated) = bc::capped(files);
+        // Outputs: the newest are the ones kept.
+        (self.files, self.truncated) = match self.kind {
+            RepoKind::Files | RepoKind::Guest => bc::capped_newest(files),
+            _ => bc::capped(files),
+        };
     }
 
     fn says_something(&self) -> bool {

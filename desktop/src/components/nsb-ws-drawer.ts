@@ -55,7 +55,7 @@ import type { SaveProgress } from "../ipc/bindings/SaveProgress";
 import type { SaveResult } from "../ipc/bindings/SaveResult";
 import { homeDir } from "@tauri-apps/api/path";
 import { isMac, isWindows } from "../keymap";
-import { branchUrl, counts, groupTitle, onlyNote, OUTPUTS_SHOWN, outputName, panelSections, revealLabel, rowNote, savedNotice, shortHome, statusName, totals, type OutputFile } from "../changed-files";
+import { branchUrl, counts, groupTitle, onlyNote, OUTPUTS_SHOWN, outputName, outputsNote, panelSections, revealLabel, rowNote, savedNotice, shortHome, statusName, totals, type OutputFile } from "../changed-files";
 import { shortPath } from "../path-parts";
 import type { FileTarget } from "./nsb-editor-view";
 import { changesBar, changesRestartTitle, savedTitle, type Applied, type SectionPending } from "../panel-changes";
@@ -937,7 +937,6 @@ export class NsbWsDrawer extends LitElement {
             <nsb-button size="sm" variant="ghost" @click=${() => this.pane && void paneSaveCancel(this.pane.id, r.repo)}>Cancel</nsb-button>
           </div>`
         : nothing}
-      ${r.truncated ? html`<p class="note why">The sandbox has more files than the app looks at: this list is partial.</p>` : nothing}
     </div>`;
   }
 
@@ -1043,12 +1042,14 @@ export class NsbWsDrawer extends LitElement {
       const lone = groups.length === 1 && groups[0].kind === "Files" ? groups[0] : null;
       const refresh = (what: string) => html`<nsb-icon-button slot="actions" label="Refresh ${what}" @click=${() => void this.loadFiles(true)}>${barIcon("refresh")}</nsb-icon-button>`;
       const none = outputs.length === 0 && changes.length === 0;
+      const cut = outputsNote(groups, outputs.length);
       return html`
         ${outputs.length > 0 || guests.length > 0 || lone
           ? html`<section class="files outs" aria-label="Outputs">
               <nsb-disclosure heading="Outputs" .count=${outputs.length} persist="panel.outputs">
                 ${refresh("outputs")} ${guests.map((g) => this.renderGuest(g))}
                 ${outputs.length > 0 ? this.renderOutputs(outputs) : lone ? html`<p class="note">${FOLDER_NO_CHANGES}</p>` : nothing}
+                ${cut ? html`<p class="note why">${cut}</p>` : nothing}
                 ${lone?.pr_off ? html`<p class="note">${lone.pr_off}</p>` : nothing}
               </nsb-disclosure>
             </section>`

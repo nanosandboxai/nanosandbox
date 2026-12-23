@@ -3012,7 +3012,11 @@ splitter's 260–560 px:
   by the file's last change (`ChangedFile.changed_ms`: a folder's scan time,
   the guest listing's mtime; a file with no time keeps the backend order
   after the dated ones; a deleted file is left out; `panelSections`,
-  `changed-files.ts`). Each row is a file icon and the name; the folder
+  `changed-files.ts`). The core lists them newest first too, and only then
+  cuts a list at 500 files (`branch_changes::capped_newest`, for `Files`
+  and `Guest` groups; a repository's files stay in Git's order), so the
+  newest are the ones kept; a cut list says "Showing the newest N files."
+  under the section (`outputsNote`). Each row is a file icon and the name; the folder
   shows muted only when two outputs share a name. Five rows show
   (`OUTPUTS_SHOWN`), then **Show more (N)** lists the rest. A click shows
   the file in the editor drawer beside the panel (`nsb-open-file`,
