@@ -525,7 +525,9 @@ fn identity(source: &UserRepo) -> (String, String) {
 }
 
 /// [`identity`], with `stand_in` for what is unset. `global`: the global
-/// git config file to read instead of the user's, and no system one (tests).
+/// git config file to read instead of the user's, and no system one, no
+/// `-c` settings handed down and a home of its folder (tests: nothing of the
+/// machine's has a say).
 pub(crate) fn identity_or(
     source: &UserRepo,
     stand_in: (&str, &str),
@@ -534,8 +536,13 @@ pub(crate) fn identity_or(
     let get = |key: &str| {
         let mut git = as_the_user("git", source);
         if let Some(global) = global {
+            let home = global.parent().unwrap_or(global);
             git.env("GIT_CONFIG_GLOBAL", global)
-                .env("GIT_CONFIG_NOSYSTEM", "1");
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("HOME", home)
+                .env("XDG_CONFIG_HOME", home)
+                .env_remove("GIT_CONFIG_PARAMETERS")
+                .env_remove("GIT_CONFIG_COUNT");
         }
         git.args(["config", "--get", key])
             .output()

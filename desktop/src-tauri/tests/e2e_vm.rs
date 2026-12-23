@@ -2022,6 +2022,16 @@ fn an_edit_the_agent_raced_is_not_lost() {
             |s| s.contains("done-42"),
         );
         eprintln!("{image}: /bin/sh is {}", shell.trim());
+        // The save's script runs under each image's own /bin/sh: BusyBox on
+        // Alpine, dash on Debian (the echoed command names neither).
+        let want = match image {
+            "alpine:latest" => "/bin/busybox",
+            _ => "bin/dash",
+        };
+        assert!(
+            shell.lines().any(|l| l.trim().ends_with(want)),
+            "{image}: /bin/sh is not {want}: {shell}"
+        );
         in_guest(
             &name,
             "cd ~ && mkdir -p todo && printf 'first\\n' > todo/notes.md && chmod 600 todo/notes.md && sync",
