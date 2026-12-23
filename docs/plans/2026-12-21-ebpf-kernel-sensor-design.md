@@ -809,7 +809,15 @@ user); SEV, TDX and riscv64 firmware build and pass `--built`:
    end the workload through init and drain; a timeout and a second stop
    drain on the host's request; a relay that cannot drain is a recorded
    `sensor.gap`.
-5. Overhead ≤ 5 % on the realistic workload and exec-throughput loss ≤ 3 %.
+5. Overhead ≤ 5 % on the realistic workload and exec-throughput loss ≤ 3 %,
+   in every one of 3 rounds of fresh sandboxes (`SENSOR_OVERHEAD_ROUNDS`),
+   with the per-round values, their mean and spread reported. CI runs every
+   check of this list in both rootfs modes (`monitoring-linux.yml`, one job
+   per mode). `ksensor-profile.sh` (informational) splits the overhead: the
+   same workloads in one proc-off guest with nothing loaded, with the
+   workload in a cgroup with the init's controllers, with every program
+   attached (`ksensor-runcount`'s profile mode: ring buffer drained, nothing
+   forwarded), and both; plus each program's run count and run time.
 6. Layer settings: one sandbox per layer turned off proves no events of that
    layer, no cost from it, and `monitor.config` shows it off; a layer
    that is on but unable to run refuses the start with the layer named; old

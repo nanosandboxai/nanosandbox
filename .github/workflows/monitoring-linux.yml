@@ -2,8 +2,10 @@
 # Activity monitoring — Linux/KVM verification
 # =============================================================================
 #
-# Runs the monitoring work that needs Linux + KVM (spikes B/C/D, the libkrun
-# network tap, guest-kernel audit) on GitHub-hosted runners. Standard Linux
+# Runs the monitoring work that needs Linux + KVM (the libkrun network and
+# file taps, the eBPF kernel sensor and its relay, the overhead and
+# throughput gates) on GitHub-hosted x86_64 runners, every live check in
+# both rootfs modes (disk, the default, and directory). Standard Linux
 # runners expose /dev/kvm; it only needs a udev rule to be usable by the
 # runner user.
 #
@@ -66,24 +68,20 @@ jobs:
           print("KVM_CREATE_VM fd:", vm, "-> VM creation works")
           PY
 
-  net-tap-linux:
-    name: Live checks (Linux/KVM x86_64)
+  # The guest kernel (activity overlay) and libkrun, built once and cached
+  # for both rootfs-mode jobs.
+  deps:
+    name: Guest firmware + libkrun (x86_64)
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 90
     env:
-      # The pinned `nanosandbox` commit of the libkrun fork (see build-libkrun.sh).
       LIBKRUN_TAG: nanosandbox
+      # The pinned `nanosandbox` commit of the libkrun fork (see build-libkrun.sh).
       LIBKRUN_SHA: ac1c9923d0bc1990f5d54d2427b8efc4be47b7a7
-      NANOSB_HOME: /home/runner/.nanosandbox
+    outputs:
+      fw-key: ${{ steps.fw-cache.outputs.cache-primary-key }}
+      krun-key: ${{ steps.krun-cache.outputs.cache-primary-key }}
     steps:
-      - name: Enable KVM for the runner user
-        run: |
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
-            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm || true
-          ls -l /dev/kvm
-
       - name: Checkout (with submodules)
         uses: actions/checkout@v4
         with:
@@ -91,11 +89,6 @@ jobs:
 
       - name: Install build dependencies
         run: bash runtime/scripts/ci/install-deps-apt.sh
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@1.94.0
-        with:
-          targets: x86_64-unknown-linux-musl
 
       - name: Test the eBPF firmware overlay scripts
         run: python3 -m unittest discover -v -s runtime/scripts/ci -p 'test_activity_ebpf.py'
@@ -105,7 +98,8 @@ jobs:
         uses: actions/cache@v6
         with:
           path: fw-out
-          key: libkrunfw-x86_64-ebpf-${{ hashFiles('runtime/deps/libkrunfw/Makefile', 'runtime/deps/libkrunfw/config-libkrunfw_x86_64', 'runtime/deps/libkrunfw/patches/**', 'runtime/scripts/ci/enable-activity-ebpf.py', 'runtime/scripts/ci/check-activity-ebpf-config.py', 'runtime/scripts/ci/write-netfilter-marker.sh', 'runtime/scripts/ci/enable-docker-netfilter.py') }}
+          # fw-v2: the cache also holds the kernel's built .config.
+          key: libkrunfw-x86_64-ebpf-fw-v2-${{ hashFiles('runtime/deps/libkrunfw/Makefile', 'runtime/deps/libkrunfw/config-libkrunfw_x86_64', 'runtime/deps/libkrunfw/patches/**', 'runtime/scripts/ci/enable-activity-ebpf.py', 'runtime/scripts/ci/check-activity-ebpf-config.py', 'runtime/scripts/ci/write-netfilter-marker.sh', 'runtime/scripts/ci/enable-docker-netfilter.py') }}
 
       - name: Build libkrunfw (guest kernel)
         if: steps.fw-cache.outputs.cache-hit != 'true'
@@ -124,17 +118,30 @@ jobs:
           mkdir -p ../../../fw-out
           bash ../../scripts/ci/write-netfilter-marker.sh linux-6.12.76/.config ../../../fw-out/libkrunfw.activity-ebpf
           bash ../../scripts/ci/write-netfilter-marker.sh linux-6.12.76/.config ../../../fw-out/libkrunfw.docker-netfilter
-          mkdir -p ../../../fw-out && cp -a libkrunfw.so* ../../../fw-out/
+          cp linux-6.12.76/.config ../../../fw-out/kernel.config
+          cp -a libkrunfw.so* ../../../fw-out/
 
       # Saved right away: the cache action only saves at the end of a job
-      # that succeeded, and a failing live check must not cost the next run
-      # a 20-minute kernel build.
+      # that succeeded.
       - name: Save libkrunfw build
         if: steps.fw-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: fw-out
           key: ${{ steps.fw-cache.outputs.cache-primary-key }}
+
+      # Design §4.1/§4.5 and fork-init round 4 T1: the firmware every live
+      # check runs on carries the current overlay (revision in the marker)
+      # and has RT_GROUP_SCHED off, whether built here or restored.
+      - name: Firmware carries the current activity overlay
+        run: |
+          set -euo pipefail
+          cat fw-out/libkrunfw.activity-ebpf
+          want="overlay-revision=$(python3 runtime/scripts/ci/enable-activity-ebpf.py --revision)"
+          grep -qx "$want" fw-out/libkrunfw.activity-ebpf || { echo "::error::marker lacks $want"; exit 1; }
+          python3 runtime/scripts/ci/check-activity-ebpf-config.py --built fw-out/kernel.config
+          grep -x '# CONFIG_RT_GROUP_SCHED is not set' fw-out/kernel.config
+          echo "PASS: firmware overlay ($want, RT_GROUP_SCHED off)"
 
       - name: Cache libkrun build
         id: krun-cache
@@ -156,6 +163,64 @@ jobs:
           path: krun-out
           key: ${{ steps.krun-cache.outputs.cache-primary-key }}
 
+  live:
+    name: Live checks (Linux/KVM x86_64, ${{ matrix.rootfs }} root)
+    needs: deps
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        rootfs: [disk, dir]
+    env:
+      NANOSB_HOME: /home/runner/.nanosandbox
+      # Empty: the disk (ext4) root, the default; dir: the directory root.
+      NANOSB_OCI_ROOTFS: ${{ matrix.rootfs == 'dir' && 'dir' || '' }}
+      # The overhead and throughput gates: fresh sandboxes in each of 3
+      # rounds; both report the mean and spread over the rounds.
+      SENSOR_OVERHEAD_ROUNDS: "3"
+      RELAY_TEST_AGENTS: /home/runner/relay-agents
+    steps:
+      - name: Enable KVM for the runner user
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm || true
+          ls -l /dev/kvm
+          nproc; free -m
+
+      - name: Checkout (with submodules)
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install build dependencies
+        run: bash runtime/scripts/ci/install-deps-apt.sh
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@1.94.0
+        with:
+          targets: x86_64-unknown-linux-musl
+
+      # ksensor-runcount / ksensor-profile helpers (aya 0.16: Rust >= 1.98).
+      - name: Install the helper toolchain (stable, musl)
+        run: rustup toolchain install stable --profile minimal --target x86_64-unknown-linux-musl
+
+      - name: Restore libkrunfw build
+        uses: actions/cache/restore@v4
+        with:
+          path: fw-out
+          key: ${{ needs.deps.outputs.fw-key }}
+          fail-on-cache-miss: true
+
+      - name: Restore libkrun build
+        uses: actions/cache/restore@v4
+        with:
+          path: krun-out
+          key: ${{ needs.deps.outputs.krun-key }}
+          fail-on-cache-miss: true
+
       # Disk-mode boots copy the guest exec agent into every VM, so it must be
       # staged even for runs that do not use `--exec`.
       # The agent embeds the eBPF kernel sensor (built by its build.rs).
@@ -166,17 +231,36 @@ jobs:
         run: |
           cd guest/crates/exec-agent
           RUSTFLAGS="-C linker=rust-lld" cargo build --release --target x86_64-unknown-linux-musl
+          cp target/x86_64-unknown-linux-musl/release/exec-agent "$RUNNER_TEMP/exec-agent"
+
+      # Test builds that make the relay fail on cue (NANOSB_RELAY_TEST; never
+      # released) for relay-failure-e2e and host-stop-e2e, with the sensor
+      # object of the build above.
+      - name: Build the relay test-hook agents
+        run: |
+          set -euo pipefail
+          cd guest/crates/exec-agent
+          obj="$(find target/x86_64-unknown-linux-musl/release/build -name ksensor-ebpf.o | head -1)"
+          test -s "$obj"
+          mkdir -p "$RELAY_TEST_AGENTS"
+          for m in error exit vanish freeze hang noheartbeat nohello early nofifo nocpu nodrain; do
+            NANOSB_RELAY_TEST="$m" KSENSOR_EBPF_OBJECT="$PWD/$obj" RUSTFLAGS="-C linker=rust-lld" \
+              cargo build --quiet --release --target x86_64-unknown-linux-musl --target-dir "$RUNNER_TEMP/hook-target"
+            cp "$RUNNER_TEMP/hook-target/x86_64-unknown-linux-musl/release/exec-agent" "$RELAY_TEST_AGENTS/exec-agent.$m"
+          done
+          ls -l "$RELAY_TEST_AGENTS"
 
       - name: Stage runtime (firmware, gvproxy, exec agent)
         run: |
           mkdir -p "$NANOSB_HOME/guest-bin"
-          cp guest/crates/exec-agent/target/x86_64-unknown-linux-musl/release/exec-agent "$NANOSB_HOME/guest-bin/"
+          cp "$RUNNER_TEMP/exec-agent" "$NANOSB_HOME/guest-bin/"
           mkdir -p "$NANOSB_HOME/libs" "$NANOSB_HOME/bin"
           cp -a fw-out/libkrunfw.so* "$NANOSB_HOME/libs/"
           cp -a fw-out/libkrunfw.activity-ebpf "$NANOSB_HOME/libs/"
           cp -a fw-out/libkrunfw.docker-netfilter "$NANOSB_HOME/libs/"
           ( cd "$NANOSB_HOME/libs" && f=$(ls libkrunfw.so.5.* | head -1) && ln -sf "$f" libkrunfw.so.5 )
           ls -l "$NANOSB_HOME/libs"
+          cat "$NANOSB_HOME/libs/libkrunfw.activity-ebpf"
           export PATH="/usr/local/go/bin:$PATH"
           ( cd runtime/deps/gvproxy && GOWORK=off go build -o "$NANOSB_HOME/bin/gvproxy" ./cmd/gvproxy )
 
@@ -213,6 +297,95 @@ jobs:
           export DOCKER_CONFIG="$(mktemp -d)"; echo '{}' > "$DOCKER_CONFIG/config.json"
           runtime/scripts/ci/monitoring/proc-e2e.sh "$PWD/target/debug/nanosb"
 
+      - name: Kernel sensor relocations against the guest kernel's BTF
+        if: success() || failure()
+        run: |
+          set -euo pipefail
+          export PATH="$NANOSB_HOME/bin:$PATH"
+          n="btf-$$"; d="$(mktemp -d)"; printf 'layers:\n  proc: false\n' > "$d/p.yml"
+          NANOSB_MONITOR_POLICY="$d/p.yml" ./target/debug/nanosb run --name "$n" --exec --detach --timeout 600 docker.io/library/alpine:latest sleep 550 >/dev/null
+          for _ in $(seq 1 90); do grep -q '"exec_ready": *true' "$NANOSB_HOME/sandboxes/$n/state.json" 2>/dev/null && break; sleep 1; done
+          ./target/debug/nanosb exec "$n" --shell -- 'uname -r; cat /sys/kernel/btf/vmlinux > /agent/vmlinux.btf'
+          cp "$NANOSB_HOME/sandboxes/$n/agent/vmlinux.btf" "$d/"
+          ./target/debug/nanosb rm -f "$n" >/dev/null
+          (cd guest/crates/ksensor-common && KSENSOR_TEST_BTF="$d/vmlinux.btf" cargo test real_kernel -- --nocapture)
+      - name: Every syscall-exit program runs (D2 run counts)
+        if: success() || failure()
+        run: |
+          export PATH="$NANOSB_HOME/bin:$PATH"
+          export DOCKER_CONFIG="$(mktemp -d)"; echo '{}' > "$DOCKER_CONFIG/config.json"
+          runtime/scripts/ci/monitoring/ksensor-runcount.sh "$PWD/target/debug/nanosb"
+
+      - name: Monitoring layers (settings, refusals, old firmware)
+        if: success() || failure()
+        run: |
+          export PATH="$NANOSB_HOME/bin:$PATH"
+          export DOCKER_CONFIG="$(mktemp -d)"; echo '{}' > "$DOCKER_CONFIG/config.json"
+          runtime/scripts/ci/monitoring/layers-e2e.sh "$PWD/target/debug/nanosb"
+
+      - name: Relay failures fail closed
+        if: success() || failure()
+        run: |
+          export PATH="$NANOSB_HOME/bin:$PATH"
+          export DOCKER_CONFIG="$(mktemp -d)"; echo '{}' > "$DOCKER_CONFIG/config.json"
+          runtime/scripts/ci/monitoring/relay-failure-e2e.sh "$PWD/target/debug/nanosb"
+
+      - name: Relay stop and init protections
+        if: success() || failure()
+        run: |
+          export PATH="$NANOSB_HOME/bin:$PATH"
+          export DOCKER_CONFIG="$(mktemp -d)"; echo '{}' > "$DOCKER_CONFIG/config.json"
+          runtime/scripts/ci/monitoring/relay-stop-e2e.sh "$PWD/target/debug/nanosb"
+
+      - name: Relay and workload cgroups
+        if: success() || failure()
+        run: |
+          export PATH="$NANOSB_HOME/bin:$PATH"
+          export DOCKER_CONFIG="$(mktemp -d)"; echo '{}' > "$DOCKER_CONFIG/config.json"
+          runtime/scripts/ci/monitoring/relay-cgroup-e2e.sh "$PWD/target/debug/nanosb"
+
+      - name: Host stops drain the relay
+        if: success() || failure()
+        run: |
+          export PATH="$NANOSB_HOME/bin:$PATH"
+          export DOCKER_CONFIG="$(mktemp -d)"; echo '{}' > "$DOCKER_CONFIG/config.json"
+          runtime/scripts/ci/monitoring/host-stop-e2e.sh "$PWD/target/debug/nanosb"
+
+      - name: No false stop under host load
+        if: success() || failure()
+        run: |
+          export PATH="$NANOSB_HOME/bin:$PATH"
+          export DOCKER_CONFIG="$(mktemp -d)"; echo '{}' > "$DOCKER_CONFIG/config.json"
+          runtime/scripts/ci/monitoring/host-load-e2e.sh "$PWD/target/debug/nanosb"
+
+      - name: The workload's last actions are recorded
+        if: success() || failure()
+        run: |
+          export PATH="$NANOSB_HOME/bin:$PATH"
+          export DOCKER_CONFIG="$(mktemp -d)"; echo '{}' > "$DOCKER_CONFIG/config.json"
+          runtime/scripts/ci/monitoring/drain-e2e.sh "$PWD/target/debug/nanosb"
+
+      - name: Kernel sensor tamper protection
+        if: success() || failure()
+        run: |
+          export PATH="$NANOSB_HOME/bin:$PATH"
+          export DOCKER_CONFIG="$(mktemp -d)"; echo '{}' > "$DOCKER_CONFIG/config.json"
+          runtime/scripts/ci/monitoring/ksensor-tamper-e2e.sh "$PWD/target/debug/nanosb"
+
+      - name: Audit rule set v1 parity
+        if: success() || failure()
+        run: |
+          export PATH="$NANOSB_HOME/bin:$PATH"
+          export DOCKER_CONFIG="$(mktemp -d)"; echo '{}' > "$DOCKER_CONFIG/config.json"
+          runtime/scripts/ci/monitoring/parity-e2e.sh "$PWD/target/debug/nanosb"
+
+      - name: Guest-local file changes
+        if: success() || failure()
+        run: |
+          export PATH="$NANOSB_HOME/bin:$PATH"
+          export DOCKER_CONFIG="$(mktemp -d)"; echo '{}' > "$DOCKER_CONFIG/config.json"
+          runtime/scripts/ci/monitoring/fs-local-e2e.sh "$PWD/target/debug/nanosb"
+
       - name: Spike D and plan 4 (identity, read-only agent binary)
         if: success() || failure()
         run: |
@@ -226,13 +399,6 @@ jobs:
           export PATH="$NANOSB_HOME/bin:$PATH"
           export DOCKER_CONFIG="$(mktemp -d)"; echo '{}' > "$DOCKER_CONFIG/config.json"
           runtime/scripts/ci/monitoring/fs-e2e.sh "$PWD/target/debug/nanosb" spike-c-report.md
-
-      - name: Kernel sensor overhead
-        if: success() || failure()
-        run: |
-          export PATH="$NANOSB_HOME/bin:$PATH"
-          export DOCKER_CONFIG="$(mktemp -d)"; echo '{}' > "$DOCKER_CONFIG/config.json"
-          runtime/scripts/ci/monitoring/sensor-overhead.sh "$PWD/target/debug/nanosb"
 
       - name: Guest kernel hardening
         if: success() || failure()
@@ -255,6 +421,20 @@ jobs:
           export DOCKER_CONFIG="$(mktemp -d)"; echo '{}' > "$DOCKER_CONFIG/config.json"
           runtime/scripts/ci/monitoring/evasion-e2e.sh "$PWD/target/debug/nanosb"
 
+      - name: Kernel sensor cost per program (profile, informational)
+        if: success() || failure()
+        run: |
+          export PATH="$NANOSB_HOME/bin:$PATH"
+          export DOCKER_CONFIG="$(mktemp -d)"; echo '{}' > "$DOCKER_CONFIG/config.json"
+          runtime/scripts/ci/monitoring/ksensor-profile.sh "$PWD/target/debug/nanosb"
+
+      - name: Kernel sensor overhead
+        if: success() || failure()
+        run: |
+          export PATH="$NANOSB_HOME/bin:$PATH"
+          export DOCKER_CONFIG="$(mktemp -d)"; echo '{}' > "$DOCKER_CONFIG/config.json"
+          runtime/scripts/ci/monitoring/sensor-overhead.sh "$PWD/target/debug/nanosb"
+
       - name: Exec proxy throughput gate
         if: success() || failure()
         run: |
@@ -262,15 +442,18 @@ jobs:
           export DOCKER_CONFIG="$(mktemp -d)"; echo '{}' > "$DOCKER_CONFIG/config.json"
           runtime/scripts/ci/monitoring/exec-throughput.sh "$PWD/target/debug/nanosb"
 
-      - name: Upload spike reports
+      - name: Upload reports
         if: success() || failure()
         uses: actions/upload-artifact@v7
         with:
-          name: spike-reports
+          name: reports-${{ matrix.rootfs }}
           path: |
             spike-*-report.md
             sensor-overhead.md
+            sensor-overhead.txt
             exec-throughput.md
+            exec-throughput.txt
+            ksensor-profile.md
           if-no-files-found: ignore
           retention-days: 30
 
@@ -278,6 +461,6 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: net-tap-sandbox
+          name: sandboxes-${{ matrix.rootfs }}
           path: /home/runner/.nanosandbox/sandboxes/
           retention-days: 5

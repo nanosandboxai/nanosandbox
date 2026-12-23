@@ -6,7 +6,8 @@
 #   A    monitored, proc layer off (recording exec proxy, no kernel sensor)
 #   B    monitored, every layer on (proxy + exec tap + the eBPF sensor)
 # Gates: B loses at most 3 % against RAW (all monitoring) and against A
-# (the kernel sensor alone).
+# (the kernel sensor alone), in every round; the per-round losses, their
+# mean and spread are reported.
 #
 # Between-sandbox noise: fresh sandboxes in each of SENSOR_OVERHEAD_ROUNDS
 # rounds (default 1; runs per round = [runs]), and a second "A2" (as A)
@@ -111,10 +112,25 @@ for v in variants:
     need(lost == 0, f"{v}: no exec chunks lost by the decoder ({lost} loss events)")
     started = any(e["kind"] == "sensor.start" and e.get("source") == "proc" for e in ev)
     need(started == (v not in ("A", "A2")), f"{v}: kernel sensor {'off' if v in ('A', 'A2') else 'on'} as intended")
-lr = (mbs["RAW"] - mbs["B"]) / mbs["RAW"] * 100
-la = (mbs["A"] - mbs["B"]) / mbs["A"] * 100
-need(lr <= 3.0, f"throughput loss with all monitoring on {lr:.2f} % within the 3 % gate")
-need(la <= 3.0, f"throughput loss from the kernel sensor {la:.2f} % within the 3 % gate")
+# Per round (fresh sandboxes each): every round is gated; mean and spread
+# over the rounds are reported.
+rounds = sorted({r[1].split(".")[0] for r in rows}, key=int)
+def loss(base, v, k):
+    t = lambda x: statistics.median(int(r[2]) for r in rows if r[0] == x and r[1].split(".")[0] == k)
+    return (t(v) / t(base) - 1) / (t(v) / t(base)) * 100  # throughput loss = 1 - t_base / t_v
+table = ["", "| Loss | " + " | ".join(f"Round {k}" for k in rounds) + " | Mean | Spread |",
+         "|---|" + "---|" * len(rounds) + "---|---|"]
+for base, v, what in [("RAW", "B", "all monitoring (B vs RAW)"), ("A", "B", "kernel sensor (B vs A)"),
+                      ("A", "A2", "noise floor (A2 vs A)")]:
+    pr = [loss(base, v, k) for k in rounds]
+    table.append(f"| {what} | " + " | ".join(f"{x:+.2f} %" for x in pr)
+                 + f" | {statistics.mean(pr):+.2f} % | {min(pr):+.2f} to {max(pr):+.2f} |")
+    if v == "B":
+        for k, x in zip(rounds, pr):
+            need(x <= 3.0, f"round {k}: throughput loss, {what}, {x:.2f} % within the 3 % gate")
+        print(f"info {what}: mean {statistics.mean(pr):+.2f} %, spread {min(pr):+.2f} to {max(pr):+.2f} over {len(pr)} rounds")
+print("\n".join(table))
+open("exec-throughput.md", "a").write("\n".join(table) + "\n")
 sys.exit(1 if fail else 0)
 PY
 echo "PASS: exec output throughput ($(ks_mode) mode)"

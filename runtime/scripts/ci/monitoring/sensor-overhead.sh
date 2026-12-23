@@ -3,7 +3,8 @@
 # same workloads in a sandbox with the proc layer off (baseline "A": no
 # relay, no programs; every other layer on) and one with the shipped sensor
 # ("B"), interleaved in rotating order, medians compared. Gate: <= 5 % on
-# each realistic workload.
+# each realistic workload in every round; the per-round overheads, their
+# mean and spread are reported.
 #   - storm (worst case, reported only): 2000 execs of a tiny static binary
 #            (busybox's /bin/true may run in the shell's process)
 #   - real:  Python byte-compiling its standard library into /tmp plus 300
@@ -123,10 +124,32 @@ for w in ["storm", "real", "build", "build-tmp"]:
         med = statistics.median(t)
         pct = (med / base - 1) * 100
         lines.append(f"| {labels[w]} | {v} | {med:.0f} ms | {q[0]:.0f}-{q[2]:.0f} | {t[0]}-{t[-1]} | {pct:+.1f} % |")
-        if v == "B" and w in ("real", "build"):
-            need(pct <= 5.0, f"{w}: shipped sensor overhead {pct:+.1f} % within the 5 % budget")
         if v == "A2":
             print(f"info {w}: two identical proc-off sandboxes differ by {pct:+.1f} % (noise floor)")
+# Per round (fresh sandboxes each): every round is gated; mean and spread
+# over the rounds are reported.
+rounds = sorted({r[2].split(".")[0] for r in rows}, key=int)
+def per_round(w, v):
+    out = []
+    for k in rounds:
+        a = [int(r[3]) for r in rows if r[0] == w and r[1] == "A" and r[2].split(".")[0] == k]
+        b = [int(r[3]) for r in rows if r[0] == w and r[1] == v and r[2].split(".")[0] == k]
+        if a and b:
+            out.append((statistics.median(b) / statistics.median(a) - 1) * 100)
+    return out
+lines += ["", "| Workload | Variant | " + " | ".join(f"Round {k}" for k in rounds) + " | Mean | Spread |",
+          "|---|---|" + "---|" * len(rounds) + "---|---|"]
+for w in ["storm", "real", "build", "build-tmp"]:
+    for v in variants:
+        if v == "A":
+            continue
+        pr = per_round(w, v)
+        lines.append(f"| {labels[w]} | {v} | " + " | ".join(f"{x:+.1f} %" for x in pr)
+                     + f" | {statistics.mean(pr):+.1f} % | {min(pr):+.1f} to {max(pr):+.1f} |")
+        if v == "B" and w in ("real", "build"):
+            for k, x in zip(rounds, pr):
+                need(x <= 5.0, f"{w}, round {k}: shipped sensor overhead {x:+.1f} % within the 5 % budget")
+            print(f"info {w}: B mean {statistics.mean(pr):+.1f} %, spread {min(pr):+.1f} to {max(pr):+.1f} over {len(pr)} rounds")
 # The sensor ran where it should, and only there.
 for v in variants:
     ev = [json.loads(l) for l in open(os.path.join(work, f"{v}.jsonl"))] if os.path.exists(os.path.join(work, f"{v}.jsonl")) else []
