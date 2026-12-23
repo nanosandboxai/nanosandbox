@@ -160,6 +160,68 @@ fn a_path_that_leaves_the_folder_or_names_git_is_refused() {
 }
 
 #[test]
+fn names_windows_reads_as_another_are_known() {
+    for name in [
+        "a.txt:x",
+        "a.txt::$DATA",
+        ".git.",
+        ".git ",
+        "notes.",
+        "GIT~1",
+        "PROGRA~2.TXT",
+        "CON",
+        "con",
+        "nul.txt",
+        "Aux.md",
+        "COM1",
+        "lpt9.log",
+        "COM¹",
+        "CONOUT$",
+        "a<b",
+        "a|b",
+        "a?b",
+        "a*b",
+        "a\"b",
+        "tab\tname",
+    ] {
+        assert!(windows_name_refused(name), "{name}");
+    }
+    for name in [
+        "report.md",
+        ".gitignore",
+        "console.log",
+        "com10",
+        "computer.txt",
+        "nullable.rs",
+        "~backup",
+        "a~b",
+        "file.tar.gz",
+        "auxiliary.md",
+    ] {
+        assert!(!windows_name_refused(name), "{name}");
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_name_windows_reads_as_another_is_refused_there() {
+    for rel in [
+        "docs/a.md:x",
+        "sub/.git./config",
+        "GIT~1/config",
+        "out/nul.txt",
+        "report.md ",
+    ] {
+        assert_eq!(
+            checked(rel).unwrap_err().code,
+            ApiErrorCode::NotFound,
+            "{rel}"
+        );
+    }
+    assert!(checked("docs/report.md").is_ok());
+}
+
+#[test]
 fn opened_states() {
     // Text that can be edited.
     let o = opened(

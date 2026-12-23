@@ -232,15 +232,54 @@ fn not_here(rel: &str, why: impl std::fmt::Display) -> ApiError {
     ApiError::new(ApiErrorCode::NotFound, format!("{rel}: {why}"))
 }
 
+/// Whether Windows would read `name` as something other than the plain
+/// name it is: a stream (`a.txt:x`), a name it trims (`.git.`, `.git `), a
+/// short 8.3 name (`GIT~1`), a device (`CON`, `nul.txt`, `COM1`), or a
+/// character a Windows name can't hold. Refused on Windows only
+/// ([`checked`], `branch_changes::path_in`); a pure function so every
+/// platform tests it.
+pub fn windows_name_refused(name: &str) -> bool {
+    const DEVICES: [&str; 6] = ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"];
+    if name.ends_with('.') || name.ends_with(' ') {
+        return true;
+    }
+    if name
+        .chars()
+        .any(|c| c < ' ' || matches!(c, ':' | '<' | '>' | '"' | '|' | '?' | '*' | '\\'))
+    {
+        return true;
+    }
+    // A short name: `~` and a digit (GIT~1, PROGRA~2.TXT).
+    let b = name.as_bytes();
+    if b.windows(2).any(|w| w[0] == b'~' && w[1].is_ascii_digit()) {
+        return true;
+    }
+    // A device, also with an extension (`nul.txt`) or trailing spaces before it.
+    let stem = name.split('.').next().unwrap_or("").trim_end_matches(' ');
+    let upper = stem.to_ascii_uppercase();
+    if DEVICES.contains(&upper.as_str()) {
+        return true;
+    }
+    let mut chars = upper.chars();
+    let head: String = chars.by_ref().take(3).collect();
+    let rest: String = chars.collect();
+    (head == "COM" || head == "LPT")
+        && matches!(
+            rest.as_str(),
+            "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+        )
+}
+
 /// `rel` as a path in a project: relative, plain names only, none of them
-/// `.git` (git's own files are never opened or written).
+/// `.git` (git's own files are never opened or written); on Windows also no
+/// name Windows reads as another ([`windows_name_refused`]).
 pub fn checked(rel: &str) -> Result<&Path, ApiError> {
     let path = Path::new(rel);
     let plain = !rel.is_empty()
         && !rel.contains('\\')
-        && rel
-            .split('/')
-            .all(|p| !p.is_empty() && p != "." && p != "..")
+        && rel.split('/').all(|p| {
+            !p.is_empty() && p != "." && p != ".." && !(cfg!(windows) && windows_name_refused(p))
+        })
         && path.components().all(|c| match c {
             Component::Normal(n) => !n.eq_ignore_ascii_case(".git"),
             _ => false,

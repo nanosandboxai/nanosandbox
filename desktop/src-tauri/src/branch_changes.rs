@@ -428,7 +428,11 @@ fn check_reference(source: &UserRepo, reference: &str) -> Result<(), ApiError> {
 pub fn path_in(clone: &Path, path: &str) -> Result<PathBuf, ApiError> {
     use std::path::Component;
     let rel = Path::new(path);
-    if path.is_empty() || rel.components().any(|c| !matches!(c, Component::Normal(_))) {
+    let windows_odd = cfg!(windows) && path.split('/').any(crate::edit_file::windows_name_refused);
+    if path.is_empty()
+        || windows_odd
+        || rel.components().any(|c| !matches!(c, Component::Normal(_)))
+    {
         return Err(conflict(format!("{path} is not a path in the clone")));
     }
     Ok(clone.join(rel))
