@@ -205,6 +205,21 @@ pub const fn comm_off(k: u16) -> usize {
 /// Send a record built in a zeroed scratch value right away (a denial
 /// outside a recorded syscall, design §4.4), result `-EPERM`.
 #[inline(always)]
+pub fn emit_tamper_notice(o: u16, target: u32, a: u64) {
+    let r = Tamper {
+        hdr: header(kind::TAMPER, 0),
+        op: o,
+        _pad0: 0,
+        target_pid: target,
+        comm: comm(),
+        arg: a,
+    };
+    emit_rec(&r);
+}
+
+/// A refused action against the sensor, recorded as `proc.tamper` with
+/// `denied`.
+#[inline(always)]
 pub fn emit_denied_tamper(o: u16, target: u32, a: u64) {
     let mut r = Tamper {
         hdr: header(kind::TAMPER, -1),

@@ -31,6 +31,11 @@ pub static RELAY_CRED: Array<u64> = Array::with_max_entries(1, 0);
 #[map]
 pub static RELAY_TASK: Array<u64> = Array::with_max_entries(1, 0);
 
+/// Init's (PID 1) `task_struct`, noted at its first `open` after the
+/// sensor is attached: its cgroup is protected like the relay's.
+#[map]
+pub static INIT_TASK: Array<u64> = Array::with_max_entries(1, 0);
+
 /// Watched directory → index into `ksensor_common::decide::WATCHED_DIRS`
 /// (written by the relay only).
 /// Key: `ksensor_common::decide::watch_key(kernel dev, inode)` (inode

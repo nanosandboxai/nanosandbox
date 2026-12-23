@@ -395,3 +395,111 @@ mod tests {
         );
     }
 }
+
+/// FNV-1a over `b`: how the sensor compares a dentry name with a fixed list
+/// in one bounded pass (the eBPF side hashes at most [`CONTROL_NAME_MAX`]
+/// bytes).
+pub const fn name_hash(b: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut i = 0;
+    while i < b.len() {
+        h ^= b[i] as u64;
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        i += 1;
+    }
+    h
+}
+
+/// Longest name in [`CGROUP_V2_CONTROLS`].
+pub const CONTROL_NAME_MAX: usize = 24;
+
+/// cgroup v2 files whose write could kill, freeze or starve a task of the
+/// cgroup: refused (at open and at every write) for any cgroup that holds
+/// the relay or init (PID 1), design §4.4.
+pub const CGROUP_V2_CONTROLS: [&str; 16] = [
+    "cgroup.kill",
+    "cgroup.freeze",
+    "cpu.max",
+    "cpu.max.burst",
+    "cpu.weight",
+    "cpu.weight.nice",
+    "cpu.idle",
+    "cpu.uclamp.max",
+    "cpuset.cpus",
+    "cpuset.cpus.partition",
+    "cpuset.mems",
+    "memory.max",
+    "memory.high",
+    "memory.oom.group",
+    "pids.max",
+    "io.max",
+];
+
+/// [`name_hash`] of each [`CGROUP_V2_CONTROLS`] entry.
+pub const CGROUP_V2_CONTROL_HASHES: [u64; 16] = {
+    let mut h = [0u64; 16];
+    let mut i = 0;
+    while i < 16 {
+        h[i] = name_hash(CGROUP_V2_CONTROLS[i].as_bytes());
+        i += 1;
+    }
+    h
+};
+
+/// Whether `name` is one of [`CGROUP_V2_CONTROLS`] (by hash, as the sensor
+/// decides it).
+pub fn is_cgroup_v2_control(name: &[u8]) -> bool {
+    name.len() <= CONTROL_NAME_MAX && CGROUP_V2_CONTROL_HASHES.contains(&name_hash(name))
+}
+
+/// `PTRACE_MODE_READ` and `PTRACE_MODE_ATTACH` (`linux/ptrace.h`).
+pub const PTRACE_MODE_READ: u64 = 0x01;
+pub const PTRACE_MODE_ATTACH: u64 = 0x02;
+
+/// Whether a ptrace-class access to init (PID 1) is refused: only attach
+/// mode (ptrace itself, `/proc/1/mem`, `process_vm_*`, `pidfd_getfd`). Read
+/// mode (`/proc/1/stat`, `io`, links that `ps` and `htop` read) is allowed;
+/// `/proc/1/environ` and `/proc/1/fd/*` are refused by their own hooks.
+pub const fn init_access_refused(mode: u64) -> bool {
+    mode & PTRACE_MODE_ATTACH != 0
+}
+
+#[cfg(test)]
+mod control_tests {
+    use super::*;
+
+    #[test]
+    fn cgroup_controls_are_found_by_hash_and_nothing_else() {
+        for n in CGROUP_V2_CONTROLS {
+            assert!(n.len() <= CONTROL_NAME_MAX, "{n}");
+            assert!(is_cgroup_v2_control(n.as_bytes()), "{n}");
+        }
+        for n in [
+            "cgroup.procs",
+            "cgroup.threads",
+            "cgroup.subtree_control",
+            "cgroup.controllers",
+            "cpu.stat",
+            "memory.current",
+            "memory.events",
+            "pids.current",
+            "cgroup.kil",
+            "",
+        ] {
+            assert!(!is_cgroup_v2_control(n.as_bytes()), "{n}");
+        }
+        let mut h = CGROUP_V2_CONTROL_HASHES.to_vec();
+        h.sort();
+        h.dedup();
+        assert_eq!(h.len(), CGROUP_V2_CONTROLS.len(), "no collision");
+    }
+
+    #[test]
+    fn init_is_refused_only_in_attach_mode() {
+        assert!(!init_access_refused(0x01)); // PTRACE_MODE_READ
+        assert!(!init_access_refused(0x01 | 0x04)); // READ | NOAUDIT
+        assert!(!init_access_refused(0x01 | 0x08)); // READ | FSCREDS
+        assert!(init_access_refused(0x02)); // ATTACH
+        assert!(init_access_refused(0x02 | 0x10)); // ATTACH | REALCREDS
+    }
+}

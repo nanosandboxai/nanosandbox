@@ -16,7 +16,9 @@ use aya_ebpf::{
     programs::{FExitContext, LsmContext},
 };
 use ksensor_common::{
-    decide::{mentions_watched, NAME_BUF},
+    decide::{
+        mentions_watched, CGROUP_V2_CONTROL_HASHES, CONTROL_NAME_MAX, NAME_BUF, PTRACE_MODE_READ,
+    },
     flags, kern, kind, kind_of, op, FileChange, Tamper, PATH_LEN,
 };
 
@@ -25,7 +27,7 @@ use crate::{
         arg, current_op, current_task, dentry_magic, field, is_relay, name_is16, off, rd,
         relay_tgid, BPF_FS_MAGIC, CGROUP2_SUPER_MAGIC, CGROUP_SUPER_MAGIC, PROC_SUPER_MAGIC,
     },
-    maps::{PENDING, RELAY_TASK, SCRATCH},
+    maps::{INIT_TASK, PENDING, RELAY_TASK, SCRATCH},
     path::{full_path, kernel_str, watched, watched_path, Built, PathField, Watch},
     record::{emit_denied_tamper, existing, is_decided, mark_decided, pending},
 };
@@ -101,54 +103,139 @@ fn protected(dentry: u64) -> bool {
     }
 }
 
-/// Whether a write to `dentry` would kill or freeze the relay through its
-/// cgroup: `cgroup.kill` or `cgroup.freeze` of a cgroup v2 that holds the
-/// relay (its own or an ancestor), or a cgroup v1 `freezer.state`. Guest
-/// root must first move the relay out of the root cgroup (which has
-/// neither file); no LSM hook sees that move, and the relay ends itself
-/// when it notices one.
+/// Whether a write to `dentry` could kill, freeze or starve the relay or
+/// init (PID 1) through a cgroup: a cgroup v2 control file
+/// (`ksensor_common::decide::CGROUP_V2_CONTROLS`) of a cgroup that holds
+/// either of them (its own or an ancestor), or any cgroup v1
+/// `freezer.state`. Checked at open and again at every write
+/// (`file_permission`), so a file opened before a move gains nothing. No
+/// LSM hook sees the move itself: `cgroup_attach_task` records it, and the
+/// relay ends when it left its own cgroup.
 #[inline(always)]
-fn stops_the_relay(dentry: u64) -> bool {
+fn stops_a_protected(dentry: u64) -> bool {
     if is_relay() || relay_tgid() == 0 {
         return false;
     }
     match dentry_magic(dentry) {
         CGROUP_SUPER_MAGIC => name_is16(dentry, b"freezer.state"),
         CGROUP2_SUPER_MAGIC => {
-            if !(name_is16(dentry, b"cgroup.kill") || name_is16(dentry, b"cgroup.freeze")) {
+            if !is_control_name(dentry) {
                 return false;
             }
-            // The cgroup directory's kernfs node, and the relay's cgroup's.
+            // The cgroup directory's kernfs node.
             let dir: u64 = field(dentry, kern::DENTRY_PARENT);
             let dir_inode: u64 = field(dir, kern::DENTRY_INODE);
             let target: u64 = field(dir_inode, kern::INODE_PRIVATE);
-            let Some(task) = RELAY_TASK.get(0).copied() else {
-                return true;
-            };
-            let css_set: u64 = field(task, kern::TASK_CGROUPS);
-            let cgrp: u64 = field(css_set, kern::CSS_SET_DFL_CGRP);
-            let mut kn: u64 = field(cgrp, kern::CGROUP_KN);
-            let parent = if off(kern::KN_PARENT) != u32::MAX as u64 {
-                off(kern::KN_PARENT)
-            } else {
-                off(kern::KN_PARENT_NEW)
-            };
-            let mut i = 0;
-            while i < 16 {
-                if kn == 0 {
-                    return false;
-                }
-                if kn == target {
-                    return true;
-                }
-                kn = rd(kn.wrapping_add(parent));
-                i += 1;
-            }
-            // Deeper than 16 levels: refuse rather than guess.
-            true
+            let relay = RELAY_TASK.get(0).copied().unwrap_or(0);
+            let init = INIT_TASK.get(0).copied().unwrap_or(0);
+            cgroup_holds(relay, target) || cgroup_holds(init, target)
         }
         _ => false,
     }
+}
+
+/// Whether `dentry`'s name is in `CGROUP_V2_CONTROLS` (by its hash).
+#[inline(always)]
+fn is_control_name(dentry: u64) -> bool {
+    let len: u32 = field(dentry, kern::DENTRY_NAME_LEN);
+    if len as usize > CONTROL_NAME_MAX {
+        return false;
+    }
+    let name: u64 = field(dentry, kern::DENTRY_NAME);
+    let b: [u8; CONTROL_NAME_MAX] = rd(name);
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut i = 0;
+    while i < CONTROL_NAME_MAX {
+        if i < len as usize {
+            h ^= b[i] as u64;
+            h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        i += 1;
+    }
+    let mut k = 0;
+    while k < CGROUP_V2_CONTROL_HASHES.len() {
+        if CGROUP_V2_CONTROL_HASHES[k] == h {
+            return true;
+        }
+        k += 1;
+    }
+    false
+}
+
+/// Whether the cgroup v2 directory node `target` holds `task` (its cgroup
+/// or an ancestor of it). An unknown task (0) holds nothing.
+#[inline(always)]
+fn cgroup_holds(task: u64, target: u64) -> bool {
+    if task == 0 || target == 0 {
+        return false;
+    }
+    let css_set: u64 = field(task, kern::TASK_CGROUPS);
+    let cgrp: u64 = field(css_set, kern::CSS_SET_DFL_CGRP);
+    let mut kn: u64 = field(cgrp, kern::CGROUP_KN);
+    let parent = if off(kern::KN_PARENT) != u32::MAX as u64 {
+        off(kern::KN_PARENT)
+    } else {
+        off(kern::KN_PARENT_NEW)
+    };
+    let mut i = 0;
+    while i < 16 {
+        if kn == 0 {
+            return false;
+        }
+        if kn == target {
+            return true;
+        }
+        kn = rd(kn.wrapping_add(parent));
+        i += 1;
+    }
+    // Deeper than 16 levels: refuse rather than guess.
+    true
+}
+
+/// The thread group a `/proc` dentry belongs to (its proc inode's task;
+/// 0: not tied to a task, e.g. `/proc/sys`).
+#[inline(always)]
+fn proc_tgid(dentry: u64) -> u32 {
+    let inode: u64 = field(dentry, kern::DENTRY_INODE);
+    if inode == 0 {
+        return 0;
+    }
+    // container_of(inode, struct proc_inode, vfs_inode)
+    let pi = inode.wrapping_sub(off(kern::PROC_INODE_VFS));
+    let pid: u64 = field(pi, kern::PROC_INODE_PID);
+    if pid == 0 {
+        return 0;
+    }
+    // pid->tasks[PIDTYPE_PID].first is the task's pid_links[PIDTYPE_PID].
+    let first: u64 = field(pid, kern::PID_TASKS);
+    if first == 0 {
+        return 0;
+    }
+    crate::kern::task_tgid(first.wrapping_sub(off(kern::TASK_PID_LINKS)))
+}
+
+/// `/proc/1/environ` (init's environment carries the boot env) and
+/// `/proc/1/fd/*` (init's control socket) are refused to every process but
+/// the relay; other reads of `/proc/1` (`stat`, `status`, `cmdline`, `io`)
+/// are not.
+#[inline(always)]
+fn init_secret(dentry: u64, fd_entry: bool) -> bool {
+    if is_relay() || relay_tgid() == 0 || dentry_magic(dentry) != PROC_SUPER_MAGIC {
+        return false;
+    }
+    let named = if fd_entry {
+        let dir: u64 = field(dentry, kern::DENTRY_PARENT);
+        name_is16(dir, b"fd")
+    } else {
+        name_is16(dentry, b"environ")
+    };
+    named && proc_tgid(dentry) == 1
+}
+
+#[inline(always)]
+fn deny_init_read() -> i32 {
+    emit_denied_tamper(op::PTRACE, 1, PTRACE_MODE_READ);
+    EPERM
 }
 
 /// Whether a `/proc` dentry belongs to the relay: its proc inode's task
@@ -157,26 +244,7 @@ fn stops_the_relay(dentry: u64) -> bool {
 #[inline(always)]
 fn under_relay_proc(dentry: u64) -> bool {
     let r = relay_tgid();
-    if r == 0 {
-        return false;
-    }
-    let inode: u64 = field(dentry, kern::DENTRY_INODE);
-    if inode == 0 {
-        return false;
-    }
-    // container_of(inode, struct proc_inode, vfs_inode)
-    let pi = inode.wrapping_sub(off(kern::PROC_INODE_VFS));
-    let pid: u64 = field(pi, kern::PROC_INODE_PID);
-    if pid == 0 {
-        return false;
-    }
-    // pid->tasks[PIDTYPE_PID].first is the task's pid_links[PIDTYPE_PID].
-    let first: u64 = field(pid, kern::PID_TASKS);
-    if first == 0 {
-        return false;
-    }
-    let task = first.wrapping_sub(off(kern::TASK_PID_LINKS));
-    crate::kern::task_tgid(task) == r
+    r != 0 && proc_tgid(dentry) == r
 }
 
 /// Refuse a write into a protected place and record it as `proc.tamper`:
@@ -297,17 +365,69 @@ pub fn inode_removexattr(ctx: LsmContext) -> i32 {
 /// `open` with write access (read-only opens return at once).
 #[lsm(hook = "file_open")]
 pub fn file_open(ctx: LsmContext) -> i32 {
+    note_init();
     let file = arg(&ctx, kern::A_OPEN_FILE);
     let fmode: u32 = field(file, kern::FILE_MODE);
+    let (d, m) = path_parts(file + off(kern::FILE_PATH));
+    if init_secret(d, false) {
+        return deny_init_read();
+    }
     if fmode & FMODE_WRITE == 0 {
         return 0;
     }
-    let (d, m) = path_parts(file + off(kern::FILE_PATH));
-    if stops_the_relay(d) {
+    if stops_a_protected(d) {
         return deny_write(d);
     }
     let flags_: u32 = field(file, kern::FILE_FLAGS);
     one_path(d, m, flags_, false)
+}
+
+/// Note init's task the first time init opens a file with the sensor on.
+#[inline(always)]
+fn note_init() {
+    if INIT_TASK.get(0).copied().unwrap_or(0) != 0 {
+        return;
+    }
+    let task = current_task();
+    if crate::kern::task_tgid(task) == 1 {
+        let _ = INIT_TASK.set(0, &task, 0);
+    }
+}
+
+/// Every read or write of an open file: a write to a cgroup control file
+/// that could stop the relay or init is refused here as well as at open
+/// (a file opened before a move gains nothing). Reads return at once.
+#[lsm(hook = "file_permission")]
+pub fn file_permission(ctx: LsmContext) -> i32 {
+    let mask = arg(&ctx, kern::A_PERM_MASK) as u32;
+    if mask & MAY_WRITE == 0 {
+        return 0;
+    }
+    let file = arg(&ctx, kern::A_PERM_FILE);
+    let d: u64 = field(file + off(kern::FILE_PATH), kern::PATH_DENTRY);
+    if stops_a_protected(d) {
+        return deny_write(d);
+    }
+    0
+}
+
+/// A path walk through a symlink: `/proc/1/fd/<n>` is refused (reopening
+/// one of init's fds).
+#[lsm(hook = "inode_follow_link")]
+pub fn inode_follow_link(ctx: LsmContext) -> i32 {
+    if init_secret(arg(&ctx, kern::A_FOLLOW_DENTRY), true) {
+        return deny_init_read();
+    }
+    0
+}
+
+/// `readlink` of `/proc/1/fd/<n>` is refused (what init holds open).
+#[lsm(hook = "inode_readlink")]
+pub fn inode_readlink(ctx: LsmContext) -> i32 {
+    if init_secret(arg(&ctx, kern::A_READLINK_DENTRY), true) {
+        return deny_init_read();
+    }
+    0
 }
 
 /// `ftruncate` and `open(O_TRUNC)` (the file-based truncate hook; needed

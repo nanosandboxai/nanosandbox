@@ -255,6 +255,10 @@ specs! {
     INODE_PRIVATE = F("inode", "i_private");
     KN_PARENT = O("kernfs_node", "parent");
     KN_PARENT_NEW = O("kernfs_node", "__parent");
+    A_PERM_FILE = A("file_permission", "file");
+    A_PERM_MASK = A("file_permission", "mask");
+    A_FOLLOW_DENTRY = A("inode_follow_link", "dentry");
+    A_READLINK_DENTRY = A("inode_readlink", "dentry");
 }
 
 /// Highest argument position the programs can read (`ctx.arg(0..=MAX_ARG)`).

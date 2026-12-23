@@ -229,6 +229,7 @@ pub mod op {
         IOPRIO_SET,
         FCNTL,
         PROTECTED_WRITE,
+        CGROUP_MOVE,
     ];
 
     /// Whether `o` is a recorded syscall (not a denial-only op).
@@ -275,6 +276,11 @@ pub mod op {
     pub const MKNOD: u16 = 101;
     pub const MKNODAT: u16 = 102;
     pub const FCHMODAT2: u16 = 103;
+
+    /// A cgroup move of the relay or init (PID 1) by another process
+    /// (`tp_btf/cgroup_attach_task`, after the fact: no LSM hook can refuse
+    /// it): a notice, not a denial (`arg` = 0).
+    pub const CGROUP_MOVE: u16 = 104;
 
     /// Every operation and its syscall name.
     pub const NAMES: &[(u16, &str)] = &[
@@ -358,6 +364,7 @@ pub mod op {
         (MKNOD, "mknod"),
         (MKNODAT, "mknodat"),
         (FCHMODAT2, "fchmodat2"),
+        (CGROUP_MOVE, "cgroup_move"),
     ];
 
     /// The syscall name of `op`.
@@ -388,7 +395,7 @@ pub fn op_allowed(k: u16, o: u16) -> bool {
         kind::ACCEPT => matches!(o, ACCEPT | ACCEPT4),
         kind::PRIV => (SETUID..=CAPSET).contains(&o),
         kind::NS => (UNSHARE..=CLONE3).contains(&o),
-        kind::TAMPER => (PTRACE..=PROTECTED_WRITE).contains(&o),
+        kind::TAMPER => (PTRACE..=PROTECTED_WRITE).contains(&o) || o == CGROUP_MOVE,
         kind::MEMFD => o == MEMFD_CREATE,
         kind::CHROOT => matches!(o, CHROOT | PIVOT_ROOT),
         kind::REBOOT => o == REBOOT,
@@ -408,7 +415,7 @@ pub const fn kind_of(o: u16) -> u16 {
         ACCEPT | ACCEPT4 => kind::ACCEPT,
         SETUID..=CAPSET => kind::PRIV,
         UNSHARE..=CLONE3 => kind::NS,
-        PTRACE..=PROTECTED_WRITE => kind::TAMPER,
+        PTRACE..=PROTECTED_WRITE | CGROUP_MOVE => kind::TAMPER,
         MEMFD_CREATE => kind::MEMFD,
         CHROOT | PIVOT_ROOT => kind::CHROOT,
         REBOOT => kind::REBOOT,

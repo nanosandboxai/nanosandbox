@@ -7,8 +7,8 @@
 //! returns `-EPERM` and sets `DENIED`.
 
 use aya_ebpf::{
-    macros::{fentry, lsm},
-    programs::{FEntryContext, LsmContext},
+    macros::{btf_tracepoint, fentry, lsm},
+    programs::{BtfTracePointContext, FEntryContext, LsmContext},
 };
 use ksensor_common::{
     bpf::{self, bpf_cmd_allowed, perf_open_allowed},
@@ -105,9 +105,13 @@ pub fn perf_event_open(ctx: LsmContext) -> i32 {
 /// `PTRACE_MODE_ATTACH` and `PTRACE_MODE_NOAUDIT` (`linux/ptrace.h`).
 const PTRACE_MODE_NOAUDIT: u64 = 0x04;
 
-/// `lsm/ptrace_access_check`: nobody but the relay may ptrace it or init
-/// (PID 1, which drains the relay at the workload's end), read or write
-/// their memory, or reach their fds through `/proc` or `pidfd_getfd`.
+/// `lsm/ptrace_access_check`: nobody but the relay may ptrace the relay,
+/// read or write its memory, or reach its fds through `/proc` or
+/// `pidfd_getfd`. Init (PID 1, which drains the relay at the workload's
+/// end) is refused in attach mode only (ptrace, `/proc/1/mem`,
+/// `process_vm_*`, `pidfd_getfd`): `ps` and `htop` read `/proc/1` in read
+/// mode; its `environ` and `fd/*` are refused by `file_open` and the link
+/// hooks.
 #[lsm(hook = "ptrace_access_check")]
 pub fn ptrace_access_check(ctx: LsmContext) -> i32 {
     if is_relay() {
@@ -117,7 +121,7 @@ pub fn ptrace_access_check(ctx: LsmContext) -> i32 {
     let mode = arg(&ctx, kern::A_PTRACE_MODE);
     let target = task_tgid(child);
     let r = relay_tgid();
-    let denied = r != 0 && (target == r || target == 1);
+    let denied = r != 0 && (target == r || (target == 1 && decide::init_access_refused(mode)));
     match tamper_call(&[op::PTRACE, op::PROCESS_VM_WRITEV]) {
         Some(t) => {
             if t.target_pid == 0 {
@@ -139,6 +143,23 @@ pub fn ptrace_access_check(ctx: LsmContext) -> i32 {
         }
         None => 0,
     }
+}
+
+/// `tp_btf/cgroup_attach_task`: a cgroup move of the relay or init by
+/// another process. No hook can refuse it (the tracepoint fires after the
+/// move); it is recorded (`proc.tamper`, op `cgroup_move`, not denied), and
+/// the relay ends when it was moved out of its own cgroup.
+#[btf_tracepoint(function = "cgroup_attach_task")]
+pub fn cgroup_attach_task(ctx: BtfTracePointContext) -> i32 {
+    if is_relay() {
+        return 0;
+    }
+    let target = task_tgid(arg_at(&ctx, 2));
+    let r = relay_tgid();
+    if r != 0 && (target == r || target == 1) {
+        crate::record::emit_tamper_notice(op::CGROUP_MOVE, target, 0);
+    }
+    0
 }
 
 /// `lsm/task_kill`: signals to the relay are refused; signals to init or
