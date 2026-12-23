@@ -16,7 +16,7 @@ use ksensor_common::{
 
 use crate::{
     kern::{self, arg_at, comm, header, is_relay, regs_arg},
-    maps::{Pending, CALL_STATE, EVENTS, LOST, PENDING, SCRATCH},
+    maps::{Pending, CALL_STATE, EVENTS, EXEC_AT, LOST, PENDING, SCRATCH},
 };
 
 const PENDING_LEN: usize = core::mem::size_of::<Pending>();
@@ -291,6 +291,7 @@ pub fn sys_exit_with(o: u16, regs: u64, ret: i64) -> i32 {
     let t = tid();
     if k == kind::EXEC {
         let _ = PENDING.remove(&t);
+        let _ = EXEC_AT.remove(&t);
         crate::exec::exec_exit(o, regs, ret);
         return 0;
     }

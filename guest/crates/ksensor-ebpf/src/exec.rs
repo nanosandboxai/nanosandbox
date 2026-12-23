@@ -14,7 +14,7 @@ use ksensor_common::{
 
 use crate::{
     kern::{arg_at, comm, current_op, current_task, field, header, is_relay, off, regs_arg},
-    maps::{EVENTS, SCRATCH},
+    maps::{EVENTS, EXEC_AT, SCRATCH},
     path::full_path,
     record::{emit_rec, lost},
 };
@@ -97,9 +97,17 @@ pub fn sched_process_exec(ctx: BtfTracePointContext) -> i32 {
     // SAFETY: zeroed reservation of an `Exec`.
     let r = unsafe { &mut *p };
     r.hdr = header(kind::EXEC, 0);
-    r.op = match current_op() {
-        op::EXECVEAT => op::EXECVEAT,
-        _ => op::EXECVE,
+    // The thread id the exec started under (`old_pid`: a non-leader
+    // thread's exec takes the leader's id).
+    let tid = arg_at(&ctx, 1) as u32;
+    let at = EXEC_AT.get_ptr(&tid).is_some();
+    if at {
+        let _ = EXEC_AT.remove(&tid);
+    }
+    r.op = if at || current_op() == op::EXECVEAT {
+        op::EXECVEAT
+    } else {
+        op::EXECVE
     };
     r.comm = comm();
 

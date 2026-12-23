@@ -96,6 +96,15 @@ pub static TAG_REQ: Array<u32> = Array::with_max_entries(1, 0);
 #[map]
 pub static CALL_STATE: LruHashMap<u32, u32> = LruHashMap::with_max_entries(8192, 0);
 
+/// Thread id → 1: the exec in progress is an `execveat` (noted by
+/// `lsm/file_open` at the open of the executable). On x86_64 the ELF
+/// loader rewrites the saved syscall number to `execve` before
+/// `sched_process_exec` runs (`set_personality_64bit`), so the number can
+/// no longer tell. Taken by `sched_process_exec`, cleared at the call's
+/// exit.
+#[map]
+pub static EXEC_AT: LruHashMap<u32, u8> = LruHashMap::with_max_entries(1024, 0);
+
 /// The sensor's own program, map and link ids → `bpf::sensor_id` bits.
 #[map]
 pub static SENSOR_IDS: HashMap<u32, u8> = HashMap::with_max_entries(1024, 0);

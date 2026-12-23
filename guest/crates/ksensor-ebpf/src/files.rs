@@ -27,7 +27,7 @@ use crate::{
         arg, current_op, current_task, dentry_magic, field, is_relay, name_is16, off, rd,
         relay_tgid, BPF_FS_MAGIC, CGROUP2_SUPER_MAGIC, CGROUP_SUPER_MAGIC, PROC_SUPER_MAGIC,
     },
-    maps::{INIT_TASK, PENDING, RELAY_TASK, SCRATCH},
+    maps::{EXEC_AT, INIT_TASK, PENDING, RELAY_TASK, SCRATCH},
     path::{full_path, kernel_str, watched, watched_path, Built, PathField, Watch},
     record::{emit_denied_tamper, existing, is_decided, mark_decided, pending},
 };
@@ -35,6 +35,8 @@ use crate::{
 const EPERM: i32 = -1;
 /// `FMODE_WRITE` (`linux/fs.h`).
 const FMODE_WRITE: u32 = 0x2;
+/// `FMODE_EXEC` (`linux/fs.h`): the open of an executable by exec.
+const FMODE_EXEC: u32 = 0x20;
 /// `AT_FDCWD`.
 const AT_FDCWD: i64 = -100;
 /// Open flags that change a file (`O_WRONLY | O_RDWR | O_CREAT | O_TRUNC`).
@@ -382,6 +384,11 @@ pub fn file_open(ctx: LsmContext) -> i32 {
     let (d, m) = path_parts(file + off(kern::FILE_PATH));
     if init_secret(d, InitEntry::Environ) {
         return deny_init_read();
+    }
+    // The executable of an `execveat`: `sched_process_exec` cannot tell it
+    // from `execve` by the saved syscall number on x86_64 (`EXEC_AT`).
+    if fmode & FMODE_EXEC != 0 && current_op() == op::EXECVEAT {
+        let _ = EXEC_AT.insert(&crate::kern::pid_tgid().0, &1, 0);
     }
     if fmode & FMODE_WRITE == 0 {
         return 0;
