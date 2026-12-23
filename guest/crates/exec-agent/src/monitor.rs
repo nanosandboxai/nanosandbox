@@ -2586,7 +2586,14 @@ mod tests {
         // DRAINED_BYTE on the control socket, in that order.
         let mut sv = [0; 2];
         assert_eq!(
-            unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_STREAM, 0, sv.as_mut_ptr()) },
+            unsafe {
+                libc::socketpair(
+                    libc::AF_UNIX,
+                    libc::SOCK_STREAM | libc::SOCK_CLOEXEC,
+                    0,
+                    sv.as_mut_ptr(),
+                )
+            },
             0
         );
         let (init, relay) = unsafe { (OwnedFd::from_raw_fd(sv[0]), OwnedFd::from_raw_fd(sv[1])) };
@@ -2651,7 +2658,14 @@ mod tests {
         let _fork = no_fork();
         let mut sv = [0; 2];
         assert_eq!(
-            unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_STREAM, 0, sv.as_mut_ptr()) },
+            unsafe {
+                libc::socketpair(
+                    libc::AF_UNIX,
+                    libc::SOCK_STREAM | libc::SOCK_CLOEXEC,
+                    0,
+                    sv.as_mut_ptr(),
+                )
+            },
             0
         );
         let (init, relay) = unsafe { (OwnedFd::from_raw_fd(sv[0]), OwnedFd::from_raw_fd(sv[1])) };
@@ -2728,6 +2742,8 @@ mod tests {
     /// that forks holds it exclusively: its child holds a copy of every fd
     /// of the test process (other tests' sockets and pipes too) until it
     /// is gone, so a close in a test running alongside would not be seen.
+    /// (The tests' sockets are close-on-exec for the same reason: a process
+    /// another test starts would keep them open for its whole life.)
     static FORK: std::sync::RwLock<()> = std::sync::RwLock::new(());
 
     fn no_fork() -> std::sync::RwLockReadGuard<'static, ()> {
@@ -2742,7 +2758,14 @@ mod tests {
         // (its exit alone would leave the socket open through the dup).
         let mut sv = [0; 2];
         assert_eq!(
-            unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_STREAM, 0, sv.as_mut_ptr()) },
+            unsafe {
+                libc::socketpair(
+                    libc::AF_UNIX,
+                    libc::SOCK_STREAM | libc::SOCK_CLOEXEC,
+                    0,
+                    sv.as_mut_ptr(),
+                )
+            },
             0
         );
         let keep = unsafe { libc::dup(sv[1]) };
@@ -2806,7 +2829,14 @@ mod tests {
         assert_eq!(pending(&r), b"1");
         let mut sv = [0; 2];
         assert_eq!(
-            unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_STREAM, 0, sv.as_mut_ptr()) },
+            unsafe {
+                libc::socketpair(
+                    libc::AF_UNIX,
+                    libc::SOCK_STREAM | libc::SOCK_CLOEXEC,
+                    0,
+                    sv.as_mut_ptr(),
+                )
+            },
             0
         );
         let init = unsafe { OwnedFd::from_raw_fd(sv[0]) };
