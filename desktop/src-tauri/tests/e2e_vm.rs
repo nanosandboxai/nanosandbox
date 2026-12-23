@@ -44,6 +44,11 @@
 //! branch pushed to a local bare remote), and Folder sandboxes in a Git
 //! worktree and in a folder without Git (its earlier copies' real diff).
 //!
+//! One more covers the editor drawer's Save check: a file the agent changed
+//! after it was opened is a `Conflict` and nothing is replaced, Overwrite
+//! saves the user's text, in a Folder sandbox and through the guest's save
+//! script in a sandbox with no project (Alpine BusyBox, Debian dash).
+//!
 //! The WebView itself is not driven: Tauri's WebDriver (`tauri-driver`) has no
 //! macOS (WKWebView) driver, and the frontend flows are covered by Vitest and
 //! Playwright (`npm --prefix desktop run test:e2e`) against a test-only IPC stub.
@@ -1900,6 +1905,166 @@ fn folders_with_and_without_git() {
                 assert_eq!(got, [" one", "-two", "+2", " three"]);
             }
         }
+        let ops = ProtocolOps {
+            client: &client,
+            forced: std::cell::Cell::new(false),
+        };
+        remove::stop_and_remove(&ops, &name, remove::STOP_WAIT, &mut || Ok(())).expect("remove");
+    }
+}
+
+/// The editor drawer's Save check against a real guest: a Folder sandbox's
+/// file the agent changed after it was opened is a `Conflict` and keeps the
+/// agent's line; Overwrite then saves the user's text. A sandbox with no
+/// project, on an Alpine (BusyBox) and a Debian (GNU) image: the same through
+/// the guest's save script, which writes the guest's own file.
+#[test]
+#[ignore = "needs a nanosb-runtime (NANOSB_BINARY_PATH; macOS: codesigned), the runtime files and network"]
+fn an_edit_the_agent_raced_is_not_lost() {
+    use nanosb_desktop::edit_file;
+    use nanosb_desktop::error::ApiErrorCode;
+    use nanosb_desktop::guest_files;
+    use nanosb_desktop::new_agent::ProjectMode;
+    use nanosb_desktop::repos;
+    let status = helper();
+    let client = nanosb_client::SandboxClient::connect(&status.helper_socket).unwrap();
+    let mine = "first\nmine\n";
+
+    // A Folder sandbox: the file is the host's, the guest shares it.
+    let state = tempfile::tempdir().unwrap();
+    let folder = state.path().canonicalize().unwrap().join("notes");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("notes.md"), "first\n").unwrap();
+    let ws = Workspace::default();
+    let req = NewAgentReq {
+        agent: "shell".into(),
+        image: Some("alpine:latest".into()),
+        project: Some(folder.clone()),
+        project_mode: ProjectMode::Folder,
+        cpus: Some(1),
+        memory_mb: Some(512),
+        timeout_secs: Some(900),
+        ..NewAgentReq::default()
+    };
+    let (name, pane) = create(&status, &ws, state.path(), &Mutex::default(), &req);
+    let _guard = KillOnDrop {
+        name: name.clone(),
+        socket: status.helper_socket.clone(),
+    };
+    let group = repos::group(&ws, state.path(), pane, "").expect("the folder's group");
+    let open = edit_file::open_in(&group, "notes.md", None).expect("open");
+    assert!(open.editable, "{open:?}");
+    assert_eq!(open.text.as_deref(), Some("first\n"));
+    in_guest(&name, "echo agent >> notes.md && sync");
+    let raced = edit_file::save_in(&group, "notes.md", mine, Some(&open.sha256))
+        .expect_err("the agent changed it");
+    assert_eq!(raced.code, ApiErrorCode::Conflict, "{raced:?}");
+    assert!(raced.message.contains(edit_file::CHANGED), "{raced:?}");
+    assert_eq!(
+        std::fs::read_to_string(folder.join("notes.md")).unwrap(),
+        "first\nagent\n",
+        "nothing replaced"
+    );
+    let forced = edit_file::save_in(&group, "notes.md", mine, None).expect("overwrite");
+    assert_eq!(
+        std::fs::read_to_string(folder.join("notes.md")).unwrap(),
+        mine
+    );
+    let seen = run_and_expect(
+        &name,
+        shell_command(),
+        Some("cat notes.md; echo done-$((6*7))"),
+        "guest",
+        |s| s.contains("done-42"),
+    );
+    assert!(seen.contains("mine"), "the guest sees the save: {seen}");
+    // Saved again from the new hash: no conflict, no temp file left.
+    edit_file::save_in(
+        &group,
+        "notes.md",
+        "first\nmine\nmore\n",
+        Some(&forced.sha256),
+    )
+    .expect("save after overwrite");
+    let left: Vec<_> = std::fs::read_dir(&folder)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(left, ["notes.md"], "{left:?}");
+    let ops = ProtocolOps {
+        client: &client,
+        forced: std::cell::Cell::new(false),
+    };
+    remove::stop_and_remove(&ops, &name, remove::STOP_WAIT, &mut || Ok(())).expect("remove");
+
+    // No project: the file is the guest's, saved by its own script.
+    for image in ["alpine:latest", "debian:12-slim"] {
+        let state = tempfile::tempdir().unwrap();
+        let ws = Workspace::default();
+        let req = NewAgentReq {
+            agent: "shell".into(),
+            image: Some(image.into()),
+            cpus: Some(1),
+            memory_mb: Some(512),
+            timeout_secs: Some(900),
+            ..NewAgentReq::default()
+        };
+        let (name, _pane) = create(&status, &ws, state.path(), &Mutex::default(), &req);
+        let _guard = KillOnDrop {
+            name: name.clone(),
+            socket: status.helper_socket.clone(),
+        };
+        let shell = run_and_expect(
+            &name,
+            shell_command(),
+            Some("readlink -f /bin/sh; echo done-$((6*7))"),
+            "guest",
+            |s| s.contains("done-42"),
+        );
+        eprintln!("{image}: /bin/sh is {}", shell.trim());
+        in_guest(
+            &name,
+            "cd ~ && mkdir -p todo && printf 'first\\n' > todo/notes.md && chmod 600 todo/notes.md && sync",
+        );
+        guest_files::list(&client, &name).expect("listing");
+        let (size, bytes) =
+            guest_files::read_whole(&client, &name, "todo/notes.md", 1 << 20).expect("read");
+        let open = edit_file::opened("todo/notes.md", bytes.as_deref(), size, None, None);
+        assert!(open.editable, "{image}: {open:?}");
+        in_guest(&name, "cd ~ && echo agent >> todo/notes.md && sync");
+        let raced = guest_files::write(&client, &name, "todo/notes.md", mine, Some(&open.sha256))
+            .expect_err("the agent changed it");
+        assert_eq!(raced.code, ApiErrorCode::Conflict, "{image}: {raced:?}");
+        assert!(
+            raced.message.contains(edit_file::CHANGED),
+            "{image}: {raced:?}"
+        );
+        let (_, now) = guest_files::read_whole(&client, &name, "todo/notes.md", 1 << 20).unwrap();
+        assert_eq!(now.as_deref(), Some(&b"first\nagent\n"[..]), "{image}");
+        let sha =
+            guest_files::write(&client, &name, "todo/notes.md", mine, None).expect("overwrite");
+        let (_, now) = guest_files::read_whole(&client, &name, "todo/notes.md", 1 << 20).unwrap();
+        assert_eq!(now.as_deref(), Some(mine.as_bytes()), "{image}");
+        assert_eq!(
+            sha,
+            nanosb_desktop::skill_store::sha256_hex(mine.as_bytes()),
+            "{image}"
+        );
+        // The guest's hash is the host's: a save from it is no conflict.
+        let more = "first\nmine\nmore\n";
+        guest_files::write(&client, &name, "todo/notes.md", more, Some(&sha))
+            .expect("save after overwrite");
+        let after = run_and_expect(
+            &name,
+            shell_command(),
+            Some("cd ~/todo && stat -c %a notes.md && ls -A && cat notes.md; echo done-$((6*7))"),
+            "guest",
+            |s| s.contains("done-42"),
+        );
+        eprintln!("{image}: after the saves: {after}");
+        assert!(after.contains("600"), "{image}: the mode is kept: {after}");
+        assert!(!after.contains(edit_file::SAVE_PREFIX), "{image}: {after}");
+        assert!(after.contains("more"), "{image}: {after}");
         let ops = ProtocolOps {
             client: &client,
             forced: std::cell::Cell::new(false),
