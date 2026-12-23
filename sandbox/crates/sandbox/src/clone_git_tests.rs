@@ -1641,3 +1641,144 @@ fn a_nested_gitattributes_for_lfs_is_seen() {
     let config = std::fs::read_to_string(git.git_dir().join("config")).unwrap();
     assert!(config.contains("checkStat = minimal"), "{config}");
 }
+
+/// `paths` committed as the editor's Commit does ([`crate::project::commit_here`]).
+fn commit_ticked(c: &Case, paths: &[&str]) -> Result<Option<String>, String> {
+    assert_eq!(
+        git(&c.clone, &["branch", "--show-current"]),
+        "nanosb/safe0001"
+    );
+    let paths: Vec<Vec<u8>> = paths.iter().map(|p| p.as_bytes().to_vec()).collect();
+    crate::project::commit_here(
+        &c.own(),
+        &c.clone,
+        "nanosb/safe0001",
+        &paths,
+        ("m", "t", "t@t"),
+    )
+}
+
+fn head_tree(c: &Case) -> String {
+    git(&c.clone, &["ls-tree", "-r", "HEAD"])
+}
+
+#[test]
+fn commit_only_commits_an_exec_bit() {
+    let c = Case::new();
+    let mode = std::fs::Permissions::from_mode(0o755);
+    std::fs::set_permissions(c.clone.join("file"), mode).unwrap();
+    commit_ticked(&c, &["file"]).unwrap().expect("a commit");
+    let tree = head_tree(&c);
+    assert!(tree.starts_with("100755 blob "), "{tree}");
+    // Only what was ticked: the agent's other file is not in it.
+    assert!(!tree.contains("work"), "{tree}");
+    assert_eq!(git(&c.clone, &["status", "--porcelain"]), "?? work");
+}
+
+#[test]
+fn commit_only_commits_a_link_as_a_link() {
+    let c = Case::new();
+    symlink("file", c.clone.join("link")).unwrap();
+    commit_ticked(&c, &["link"]).unwrap().expect("a commit");
+    let tree = head_tree(&c);
+    assert!(tree.contains("120000 blob "), "{tree}");
+    assert_eq!(git(&c.clone, &["cat-file", "-p", "HEAD:link"]), "file");
+}
+
+#[test]
+fn commit_only_never_reads_through_a_linked_folder() {
+    let c = Case::new();
+    std::fs::create_dir(c.clone.join("dir")).unwrap();
+    std::fs::write(c.clone.join("dir/x"), "inside").unwrap();
+    git(&c.clone, &["add", "dir"]);
+    git(&c.clone, &["commit", "-qm", "dir"]);
+    let outside = c._tmp.path().join("outside");
+    std::fs::create_dir(&outside).unwrap();
+    std::fs::write(outside.join("x"), "secret-outside").unwrap();
+    std::fs::remove_dir_all(c.clone.join("dir")).unwrap();
+    symlink(&outside, c.clone.join("dir")).unwrap();
+    // `dir/x` is behind a link now: it is gone, never read.
+    commit_ticked(&c, &["dir/x"]).unwrap().expect("a commit");
+    let tree = head_tree(&c);
+    assert!(!tree.contains("dir"), "{tree}");
+    let all = git(&c.clone, &["log", "-p", "--all", "--format="]);
+    assert!(!all.contains("secret-outside"), "{all}");
+}
+
+#[test]
+fn commit_only_commits_a_pointer_for_git_lfs() {
+    let c = Case::new();
+    commit_lfs(&c, "a.bin", b"old");
+    std::fs::write(c.clone.join("a.bin"), "new content").unwrap();
+    commit_ticked(&c, &["a.bin"]).unwrap().expect("a commit");
+    let pointer = Pointer::of(&mut &b"new content"[..], &mut std::io::sink()).unwrap();
+    let out = Command::new("git")
+        .args(["cat-file", "-p", "HEAD:a.bin"])
+        .current_dir(&c.clone)
+        .output()
+        .unwrap();
+    assert_eq!(out.stdout, pointer.text().as_bytes());
+    // Its content is where git-lfs looks for it.
+    let have: Vec<_> = contents(&c.dot("lfs")).into_iter().map(|f| f.1).collect();
+    assert!(have.contains(&b"new content".to_vec()), "{have:?}");
+}
+
+#[test]
+fn commit_only_commits_a_file_that_became_a_folder_and_back() {
+    let c = Case::new();
+    std::fs::remove_file(c.clone.join("file")).unwrap();
+    std::fs::create_dir(c.clone.join("file")).unwrap();
+    std::fs::write(c.clone.join("file/y"), "y").unwrap();
+    commit_ticked(&c, &["file", "file/y"])
+        .unwrap()
+        .expect("a commit");
+    let tree = git(&c.clone, &["ls-tree", "-r", "--name-only", "HEAD"]);
+    assert_eq!(tree, "file/y");
+    // And back: a folder that became a file.
+    std::fs::remove_dir_all(c.clone.join("file")).unwrap();
+    std::fs::write(c.clone.join("file"), "a file again").unwrap();
+    commit_ticked(&c, &["file"]).unwrap().expect("a commit");
+    let tree = git(&c.clone, &["ls-tree", "-r", "--name-only", "HEAD"]);
+    assert_eq!(tree, "file");
+    assert_eq!(git(&c.clone, &["show", "HEAD:file"]), "a file again");
+}
+
+#[test]
+fn commit_only_of_a_folder_ticked_by_its_file_alone() {
+    let c = Case::new();
+    std::fs::remove_file(c.clone.join("file")).unwrap();
+    std::fs::create_dir(c.clone.join("file")).unwrap();
+    std::fs::write(c.clone.join("file/y"), "y").unwrap();
+    // Only the new file is ticked: the old one can't stay beside it.
+    commit_ticked(&c, &["file/y"]).unwrap().expect("a commit");
+    let tree = git(&c.clone, &["ls-tree", "-r", "--name-only", "HEAD"]);
+    assert_eq!(tree, "file/y");
+}
+
+#[test]
+fn commit_only_over_a_head_that_moved_changes_nothing() {
+    let c = Case::new();
+    let store = crate::lfs::Store::of(&c.own().open().unwrap());
+    let mine = CloneGit::open_to_save(&c.clone, &c.own()).unwrap();
+    // The agent commits meanwhile.
+    git(&c.clone, &["add", "work"]);
+    git(&c.clone, &["commit", "-qm", "agent's"]);
+    std::fs::write(c.clone.join("file"), "changed").unwrap();
+    let bytes = |name: &str| std::fs::read(c.dot(name)).unwrap();
+    let (r, i, h) = (
+        bytes("refs/heads/nanosb/safe0001"),
+        bytes("index"),
+        bytes("HEAD"),
+    );
+    mine.commit_only(&[b"file".to_vec()], "m", "t", "t@t")
+        .unwrap()
+        .expect("a commit in its own git directory");
+    assert!(mine.write_back_with(false, Some(&store)).is_err());
+    assert_eq!(bytes("refs/heads/nanosb/safe0001"), r);
+    assert_eq!(bytes("index"), i);
+    assert_eq!(bytes("HEAD"), h);
+    assert_eq!(git(&c.clone, &["log", "-1", "--format=%s"]), "agent's");
+    // A new try reads the agent's commit and goes on from it.
+    commit_ticked(&c, &["file"]).unwrap().expect("a commit");
+    assert_eq!(git(&c.clone, &["log", "-2", "--format=%s"]), "m\nagent's");
+}

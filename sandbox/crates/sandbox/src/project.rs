@@ -2233,6 +2233,7 @@ pub(crate) fn commit_here(
         return Ok(None);
     };
     let store = Store::of(&source.open()?);
+    git.give_new_lfs(&store)?;
     git.write_back_with(false, Some(&store))
         .map_err(|e| format!("the clone could not take the commit: {e}"))?;
     Ok(Some(id.to_string()))

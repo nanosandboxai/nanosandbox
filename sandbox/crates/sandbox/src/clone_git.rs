@@ -756,6 +756,10 @@ impl CloneGit {
             }
         };
         index.write().map_err(e("writing its index"))?;
+        // (The index is written before the check below, as it always was. It
+        // is the host's own copy, in the host's git directory: the clone is
+        // told of it only by write_back, after a commit, so one written here
+        // with nothing to commit changes nothing the agent sees.)
         if parent.as_ref().is_some_and(|p| p.tree_id() == tree) {
             return Ok(None);
         }
@@ -1005,6 +1009,27 @@ impl CloneGit {
                 None => format!("the content (Git LFS) of {path} went away meanwhile"),
             },
         ))
+    }
+
+    /// Put the content of each file in Git LFS that a commit made here holds
+    /// new into `store` ([`CloneGit::give_lfs`]): a commit that is not saved
+    /// at once (the editor's) would else have it only in the working tree,
+    /// where the agent may change it. [`CloneGit::write_back_with`] gives the
+    /// clone its copy.
+    pub(crate) fn give_new_lfs(&self, store: &Store) -> Result<(), String> {
+        let new: Vec<(Pointer, PathBuf)> = self
+            .lfs
+            .borrow()
+            .new
+            .iter()
+            .map(|(p, at)| (p.clone(), at.clone()))
+            .collect();
+        for (pointer, at) in new {
+            if !store.has(&pointer) {
+                self.give_lfs(&pointer, &at.to_string_lossy(), store)?;
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn lfs_is_missing(&self, path: &str) {
