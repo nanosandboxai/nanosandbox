@@ -469,6 +469,27 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
 .su-cmd{grid-column:2;margin-top:6px;display:flex;align-items:center;gap:8px;border:1px solid var(--border);border-radius:6px;background:var(--bg-input);padding:4px 4px 4px 10px;font:12px/20px var(--mono);color:var(--text)}.su-cmd code{flex:1;min-width:0;overflow-x:auto;white-space:nowrap}.su-cmd .btn{padding:2px 8px;font-size:11.5px}
 .su-foot{display:flex;gap:8px;align-items:center}.su-foot .sp{flex:1}
 .su-log{margin:0;max-height:150px;overflow:auto;border:1px solid var(--border-subtle);border-radius:8px;background:var(--bg-term);padding:10px 12px;color:var(--text-muted);font:11.5px/17px var(--mono);white-space:pre-wrap}
+
+/* Outputs, Changes and the editor drawer (3r-3u) */
+.side .outs .it{display:flex;align-items:center;gap:8px;padding:5px 0;border-top:1px solid var(--border-subtle);min-width:0;font-size:12px}.side .outs .it:first-child{border-top:0}
+.side .outs .it svg{flex:none;color:var(--text-muted)}.side .outs .it .nm{font:12px var(--mono);color:var(--text);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.side .outs .it .fold{font:11.5px var(--mono);color:var(--text-muted);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.side .outs .it.sel{background:var(--bg-elevated);border-radius:6px;padding-left:6px}
+.side .more{padding:6px 0 2px;font-size:12px;color:var(--accent-ink)}
+.side .chg{display:flex;align-items:center;gap:8px;padding:6px 8px;margin:0 -2px 4px;border:1px solid var(--border-subtle);border-radius:8px;font-size:12px;min-width:0}
+.side .chg svg{flex:none;color:var(--text-muted)}.side .chg .nm{font:12px var(--mono);color:var(--text);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.side .chg .r{margin-left:auto;font:11.5px var(--mono);white-space:nowrap}.side .chg .A{color:var(--ok)}.side .chg .D{color:var(--err)}
+.edr{position:absolute;top:0;bottom:0;z-index:4;display:flex;flex-direction:column;background:var(--bg-surface);border:1px solid var(--border);border-radius:8px 0 0 8px;box-shadow:-16px 0 40px rgba(0,0,0,.45);min-width:0}
+.edr .edh{display:flex;align-items:center;gap:8px;padding:10px 10px 10px 14px;border-bottom:1px solid var(--border-subtle);font:12px var(--mono);color:var(--text-muted)}.edr .edh b{color:var(--text);font-weight:600}.edr .edh .sp{margin-right:auto}
+.edr .edh .btn{padding:3px 10px;font-size:11.5px}.edr .edh .btn.dim{opacity:.5}.edr .edh .dirty{width:7px;height:7px;border-radius:50%;background:var(--accent);flex:none}
+.edr .edtool{display:flex;align-items:center;gap:10px;padding:8px 14px;border-bottom:1px solid var(--border-subtle);font-size:12px;color:var(--text-muted)}.edr .edtool .sp{margin-left:auto}
+.edr .edb{flex:1;overflow:hidden;padding:6px 0;font:12px/20px var(--mono);color:var(--text);background:var(--bg-term)}
+.edr .ln{display:flex;white-space:pre}.edr .ln i{flex:none;width:44px;padding-right:12px;text-align:right;font-style:normal;color:var(--text-muted);opacity:.7}.edr .ln code{font:inherit;overflow:hidden}
+.edr .ln.cur{background:rgba(var(--accent-rgb),.06)}.edr .sel{background:rgba(var(--accent-rgb),.28);border-radius:2px}.edr .caret{display:inline-block;width:2px;height:15px;background:var(--accent);vertical-align:-3px;margin-left:-1px}
+.edr .ln.pl{background:rgba(110,231,183,.12)}.edr .ln.mi{background:rgba(241,76,76,.12)}.edr .ln b{flex:none;width:18px;text-align:center;font-weight:400;color:var(--text-muted)}.edr .ln.pl b{color:var(--ok)}.edr .ln.mi b{color:var(--err)}
+.edr .undo{position:relative;height:0}.edr .undo .btn{position:absolute;right:14px;top:-2px;padding:1px 8px;font-size:11px;background:var(--bg-elevated);z-index:1}
+.edr .edbn{display:flex;align-items:center;gap:8px;padding:8px 14px;border-bottom:1px solid var(--border-subtle);font-size:12px;background:rgba(252,211,77,.08);color:var(--warn)}.edr .edbn .acts{display:flex;gap:6px;margin-left:auto}.edr .edbn .btn{padding:3px 8px;font-size:11.5px;color:var(--text)}
+.edr .cbar{border-top:1px solid var(--border-subtle);padding:10px 14px;display:flex;flex-direction:column;gap:8px;background:var(--bg-header)}
+.edr .cbar .fl{display:flex;flex-direction:column;gap:2px;font:12px var(--mono)}.edr .cbar .fl div{display:flex;align-items:center;gap:8px;color:var(--text-subtle)}.edr .cbar .fl .cbx{margin:0}.edr .cbar .fl .r{margin-left:auto;font-size:11.5px}.edr .cbar .fl .A{color:var(--ok)}.edr .cbar .fl .D{color:var(--err)}
+.edr .cbar .field{min-width:0;font-family:var(--sans);height:28px}.edr .cbar .row2{display:flex;gap:8px;align-items:center}.edr .cbar .row2 .btn{padding:4px 12px}.edr .cbar .row2 .rsplit{margin-left:auto}
 </style>
 </head>
 <body>
@@ -511,6 +532,10 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
   <button data-s="panel-repos">3o · Sandbox panel: several repos</button>
   <button data-s="panel-folder-git">3p · Sandbox panel: folder with Git</button>
   <button data-s="panel-file">3q · Sandbox panel: a file</button>
+  <button data-s="panel-outputs">3r · Panel: Outputs and Changes</button>
+  <button data-s="panel-editor-output">3s · Editor: an output</button>
+  <button data-s="panel-editor-repo">3t · Editor: a repository file</button>
+  <button data-s="panel-editor-conflict">3u · Editor: changed on disk</button>
   <button data-s="pal">4 · ⌘K palette</button>
   <button data-s="vol">5 · Images &amp; Volumes</button>
   <button data-s="vol-new">5b · Create volume</button>
@@ -582,6 +607,7 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
   <symbol id="b-pr" viewBox="0 0 16 16"><circle cx="4.5" cy="3.8" r="1.5"/><circle cx="4.5" cy="12.2" r="1.5"/><circle cx="11.5" cy="12.2" r="1.5"/><path d="M4.5 5.3v5.4M11.5 10.7V6.5a1.5 1.5 0 0 0-1.5-1.5H7.5M9 3.5 7.5 5 9 6.5"/></symbol>
   <symbol id="b-warn" viewBox="0 0 16 16"><path d="M8 2.5 1.8 13.5h12.4z"/><path d="M8 6.8v3M8 11.6h.01"/></symbol>
   <symbol id="b-stop" viewBox="0 0 16 16"><rect x="4" y="4" width="8" height="8" rx="1.3"/></symbol>
+  <symbol id="b-file" viewBox="0 0 16 16"><path d="M4 1.8h5l3 3V14a.2.2 0 0 1-.2.2H4.2A.2.2 0 0 1 4 14z"/><path d="M9 1.8V5h3"/></symbol>
   <symbol id="b-fork" viewBox="0 0 16 16"><circle cx="4.5" cy="3.8" r="1.5"/><circle cx="11.5" cy="3.8" r="1.5"/><circle cx="8" cy="12.2" r="1.5"/><path d="M4.5 5.3v1.2A1.5 1.5 0 0 0 6 8h4a1.5 1.5 0 0 0 1.5-1.5V5.3M8 8v2.7"/></symbol>
   <symbol id="b-term" viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="10" rx="1.5"/><path d="m5 7 2 1.5L5 10M9 10h2"/></symbol>
   <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7.5" height="7.5" rx="1.5"/><rect x="13.5" y="3" width="7.5" height="7.5" rx="1.5"/><rect x="3" y="13.5" width="7.5" height="7.5" rx="1.5"/><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="1.5"/></symbol>
@@ -2298,6 +2324,246 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
   </div></div>
   <div slot="status"></div>
 </div>
+</section>
+
+<!-- panel-outputs -->
+<section class="screen" id="panel-outputs" data-note="3r · The sandbox panel: Outputs and Changes. Outputs lists the files the agent produced outside Git (notes, reports, data, images): file-type icon, name, the folder muted only when names collide, five rows then Show more (12). Changes lists one row per Git repository: fork icon, name with an ellipsis, +/− in green and red, and the existing Create PR split button. A click on a row opens the editor drawer (3s, 3t). Dark above, light below.">
+<div class="win" data-rail="ws" style="margin-top:0px">
+<div slot="title"></div>
+<div class="body"><div slot="rail"></div><div class="main"><div class="ws" style="display:flex;position:relative">
+<div class="pane focus" style="flex:1"><div class="ph"><span class="chip">opus-4</span></div>
+<div class="term"><span class="p">&gt;</span> write the quarterly report and fix the retry
+<span class="g">●</span> Wrote report.md
+<span class="p">&gt;</span> <span class="cursor"></span></div></div>
+
+<div class="wsplit" title="Drag to resize · double-click to reset"><i></i></div>
+<aside class="side" style="width:340px;flex:none">
+<div class="summary"><div class="sl"><span class="dot"></span><b>claude</b><span class="chip">opus-4</span><span class="up">up 14m</span><span class="ib" title="More"><svg class="b"><use href="#b-more"/></svg></span></div>
+<div class="sl where">nanosandbox · <span class="chip br">⎇ feat/report</span></div></div>
+<div class="body">
+<div class="secthd"><svg class="b s chev"><use href="#b-chev"/></svg><span class="cap">Outputs</span><span class="n">17</span><span class="ib" title="Refresh outputs"><svg class="b"><use href="#b-refresh"/></svg></span></div>
+<div class="outs"><div class="it"><svg class="b s"><use href="#b-file"/></svg><span class="nm" title="report.md">report.md</span></div><div class="it"><svg class="b s"><use href="#b-file"/></svg><span class="nm" title="out/summary.csv">summary.csv</span><span class="fold">out/</span></div><div class="it"><svg class="b s"><use href="#b-file"/></svg><span class="nm" title="out/chart.png">chart.png</span><span class="fold">out/</span></div><div class="it"><svg class="b s"><use href="#b-file"/></svg><span class="nm" title="docs/notes.md">notes.md</span><span class="fold">docs/</span></div><div class="it"><svg class="b s"><use href="#b-file"/></svg><span class="nm" title="drafts/notes.md">notes.md</span><span class="fold">drafts/</span></div><div class="more">Show more (12)</div></div>
+<div class="secthd"><svg class="b s chev"><use href="#b-chev"/></svg><span class="cap">Changes</span><span class="n">2</span><span class="ib" title="Refresh changes"><svg class="b"><use href="#b-refresh"/></svg></span></div>
+<div><div class="chg"><svg class="b s"><use href="#b-fork"/></svg><span class="nm" title="nanosandbox">nanosandbox</span><span class="r"><span class="A">+210,402</span> <span class="D">−6,466</span></span><span class="rsplit"><span class="btn" title="Push the branch and open a pull request">Create PR</span><span class="btn" title="More ways to share this branch"><svg class="b s"><use href="#b-chev"/></svg></span></span></div>
+<div class="chg"><svg class="b s"><use href="#b-fork"/></svg><span class="nm" title="a-long-repository-name-that-needs-an-ellipsis-to-fit">a-long-repository-name-that-needs-an-ellipsis-to-fit</span><span class="r"><span class="A">+12</span> <span class="D">−3</span></span><span class="rsplit"><span class="btn">Create PR</span><span class="btn"><svg class="b s"><use href="#b-chev"/></svg></span></span></div></div>
+</div>
+<div class="bar"><span class="btn"><svg class="b"><use href="#b-diff"/></svg>Diff</span><span class="btn"><svg class="b"><use href="#b-upload"/></svg>Upload</span><span class="btn"><svg class="b"><use href="#b-lock"/></svg>Env</span></div>
+</aside>
+</div></div></div><div slot="status"></div></div>
+<div class="win light" data-rail="ws" style="margin-top:20px">
+<div slot="title"></div>
+<div class="body"><div slot="rail"></div><div class="main"><div class="ws" style="display:flex;position:relative">
+<div class="pane focus" style="flex:1"><div class="ph"><span class="chip">opus-4</span></div>
+<div class="term"><span class="p">&gt;</span> write the quarterly report and fix the retry
+<span class="g">●</span> Wrote report.md
+<span class="p">&gt;</span> <span class="cursor"></span></div></div>
+
+<div class="wsplit" title="Drag to resize · double-click to reset"><i></i></div>
+<aside class="side" style="width:340px;flex:none">
+<div class="summary"><div class="sl"><span class="dot"></span><b>claude</b><span class="chip">opus-4</span><span class="up">up 14m</span><span class="ib" title="More"><svg class="b"><use href="#b-more"/></svg></span></div>
+<div class="sl where">nanosandbox · <span class="chip br">⎇ feat/report</span></div></div>
+<div class="body">
+<div class="secthd"><svg class="b s chev"><use href="#b-chev"/></svg><span class="cap">Outputs</span><span class="n">17</span><span class="ib" title="Refresh outputs"><svg class="b"><use href="#b-refresh"/></svg></span></div>
+<div class="outs"><div class="it"><svg class="b s"><use href="#b-file"/></svg><span class="nm" title="report.md">report.md</span></div><div class="it"><svg class="b s"><use href="#b-file"/></svg><span class="nm" title="out/summary.csv">summary.csv</span><span class="fold">out/</span></div><div class="it"><svg class="b s"><use href="#b-file"/></svg><span class="nm" title="out/chart.png">chart.png</span><span class="fold">out/</span></div><div class="it"><svg class="b s"><use href="#b-file"/></svg><span class="nm" title="docs/notes.md">notes.md</span><span class="fold">docs/</span></div><div class="it"><svg class="b s"><use href="#b-file"/></svg><span class="nm" title="drafts/notes.md">notes.md</span><span class="fold">drafts/</span></div><div class="more">Show more (12)</div></div>
+<div class="secthd"><svg class="b s chev"><use href="#b-chev"/></svg><span class="cap">Changes</span><span class="n">2</span><span class="ib" title="Refresh changes"><svg class="b"><use href="#b-refresh"/></svg></span></div>
+<div><div class="chg"><svg class="b s"><use href="#b-fork"/></svg><span class="nm" title="nanosandbox">nanosandbox</span><span class="r"><span class="A">+210,402</span> <span class="D">−6,466</span></span><span class="rsplit"><span class="btn" title="Push the branch and open a pull request">Create PR</span><span class="btn" title="More ways to share this branch"><svg class="b s"><use href="#b-chev"/></svg></span></span></div>
+<div class="chg"><svg class="b s"><use href="#b-fork"/></svg><span class="nm" title="a-long-repository-name-that-needs-an-ellipsis-to-fit">a-long-repository-name-that-needs-an-ellipsis-to-fit</span><span class="r"><span class="A">+12</span> <span class="D">−3</span></span><span class="rsplit"><span class="btn">Create PR</span><span class="btn"><svg class="b s"><use href="#b-chev"/></svg></span></span></div></div>
+</div>
+<div class="bar"><span class="btn"><svg class="b"><use href="#b-diff"/></svg>Diff</span><span class="btn"><svg class="b"><use href="#b-upload"/></svg>Upload</span><span class="btn"><svg class="b"><use href="#b-lock"/></svg>Env</span></div>
+</aside>
+</div></div></div><div slot="status"></div></div>
+</section>
+
+<!-- panel-editor-output -->
+<section class="screen" id="panel-editor-output" data-note="3s · The editor drawer on an output: a text editor (CodeMirror 6, dressed in the app colours) beside the panel, over the terminal. Header: file name, an unsaved dot, Save, Close (Esc). Monospace text with line numbers, the cursor and the selection in the accent colour. The output row stays marked. Dark above, light below.">
+<div class="win" data-rail="ws" style="margin-top:0px">
+<div slot="title"></div>
+<div class="body"><div slot="rail"></div><div class="main"><div class="ws" style="display:flex;position:relative">
+<div class="pane focus" style="flex:1"><div class="ph"><span class="chip">opus-4</span></div>
+<div class="term"><span class="p">&gt;</span> write the quarterly report and fix the retry
+<span class="g">●</span> Wrote report.md
+<span class="p">&gt;</span> <span class="cursor"></span></div></div>
+<aside class="edr" style="right:348px;width:560px">
+<div class="edh"><b>report.md</b><span class="dirty" title="Unsaved changes"></span><span class="sp"></span><span class="btn primary">Save</span><span class="ib" title="Close (Esc)"><svg class="b"><use href="#b-x"/></svg></span></div>
+<div class="edb"><div class="ln"><i>1</i><code># Quarterly report</code></div><div class="ln"><i>2</i><code></code></div><div class="ln cur"><i>3</i><code>Revenue grew 12% over the quarter, led by</code></div><div class="ln"><i>4</i><code>the new <span class="sel">onboarding flow</span><span class="caret"></span> and fewer drop-offs.</code></div><div class="ln"><i>5</i><code></code></div><div class="ln"><i>6</i><code>## Highlights</code></div><div class="ln"><i>7</i><code></code></div><div class="ln"><i>8</i><code>- Retry added to the supervisor client</code></div><div class="ln"><i>9</i><code>- Upload errors down 40%</code></div><div class="ln"><i>10</i><code></code></div><div class="ln"><i>11</i><code>## Next</code></div><div class="ln"><i>12</i><code></code></div><div class="ln"><i>13</i><code>Ship the dark theme toggle in January.</code></div></div></aside>
+<div class="wsplit" title="Drag to resize · double-click to reset"><i></i></div>
+<aside class="side" style="width:340px;flex:none">
+<div class="summary"><div class="sl"><span class="dot"></span><b>claude</b><span class="chip">opus-4</span><span class="up">up 14m</span><span class="ib" title="More"><svg class="b"><use href="#b-more"/></svg></span></div>
+<div class="sl where">nanosandbox · <span class="chip br">⎇ feat/report</span></div></div>
+<div class="body">
+<div class="secthd"><svg class="b s chev"><use href="#b-chev"/></svg><span class="cap">Outputs</span><span class="n">17</span><span class="ib" title="Refresh outputs"><svg class="b"><use href="#b-refresh"/></svg></span></div>
+<div class="outs"><div class="it sel"><svg class="b s"><use href="#b-file"/></svg><span class="nm" title="report.md">report.md</span></div><div class="it"><svg class="b s"><use href="#b-file"/></svg><span class="nm" title="out/summary.csv">summary.csv</span><span class="fold">out/</span></div><div class="it"><svg class="b s"><use href="#b-file"/></svg><span class="nm" title="out/chart.png">chart.png</span><span class="fold">out/</span></div><div class="it"><svg class="b s"><use href="#b-file"/></svg><span class="nm" title="docs/notes.md">notes.md</span><span class="fold">docs/</span></div><div class="it"><svg class="b s"><use href="#b-file"/></svg><span class="nm" title="drafts/notes.md">notes.md</span><span class="fold">drafts/</span></div><div class="more">Show more (12)</div></div>
+<div class="secthd"><svg class="b s chev"><use href="#b-chev"/></svg><span class="cap">Changes</span><span class="n">2</span><span class="ib" title="Refresh changes"><svg class="b"><use href="#b-refresh"/></svg></span></div>
+<div><div class="chg"><svg class="b s"><use href="#b-fork"/></svg><span class="nm" title="nanosandbox">nanosandbox</span><span class="r"><span class="A">+210,402</span> <span class="D">−6,466</span></span><span class="rsplit"><span class="btn" title="Push the branch and open a pull request">Create PR</span><span class="btn" title="More ways to share this branch"><svg class="b s"><use href="#b-chev"/></svg></span></span></div>
+<div class="chg"><svg class="b s"><use href="#b-fork"/></svg><span class="nm" title="a-long-repository-name-that-needs-an-ellipsis-to-fit">a-long-repository-name-that-needs-an-ellipsis-to-fit</span><span class="r"><span class="A">+12</span> <span class="D">−3</span></span><span class="rsplit"><span class="btn">Create PR</span><span class="btn"><svg class="b s"><use href="#b-chev"/></svg></span></span></div></div>
+</div>
+<div class="bar"><span class="btn"><svg class="b"><use href="#b-diff"/></svg>Diff</span><span class="btn"><svg class="b"><use href="#b-upload"/></svg>Upload</span><span class="btn"><svg class="b"><use href="#b-lock"/></svg>Env</span></div>
+</aside>
+</div></div></div><div slot="status"></div></div>
+<div class="win light" data-rail="ws" style="margin-top:20px">
+<div slot="title"></div>
+<div class="body"><div slot="rail"></div><div class="main"><div class="ws" style="display:flex;position:relative">
+<div class="pane focus" style="flex:1"><div class="ph"><span class="chip">opus-4</span></div>
+<div class="term"><span class="p">&gt;</span> write the quarterly report and fix the retry
+<span class="g">●</span> Wrote report.md
+<span class="p">&gt;</span> <span class="cursor"></span></div></div>
+<aside class="edr" style="right:348px;width:560px">
+<div class="edh"><b>report.md</b><span class="dirty" title="Unsaved changes"></span><span class="sp"></span><span class="btn primary">Save</span><span class="ib" title="Close (Esc)"><svg class="b"><use href="#b-x"/></svg></span></div>
+<div class="edb"><div class="ln"><i>1</i><code># Quarterly report</code></div><div class="ln"><i>2</i><code></code></div><div class="ln cur"><i>3</i><code>Revenue grew 12% over the quarter, led by</code></div><div class="ln"><i>4</i><code>the new <span class="sel">onboarding flow</span><span class="caret"></span> and fewer drop-offs.</code></div><div class="ln"><i>5</i><code></code></div><div class="ln"><i>6</i><code>## Highlights</code></div><div class="ln"><i>7</i><code></code></div><div class="ln"><i>8</i><code>- Retry added to the supervisor client</code></div><div class="ln"><i>9</i><code>- Upload errors down 40%</code></div><div class="ln"><i>10</i><code></code></div><div class="ln"><i>11</i><code>## Next</code></div><div class="ln"><i>12</i><code></code></div><div class="ln"><i>13</i><code>Ship the dark theme toggle in January.</code></div></div></aside>
+<div class="wsplit" title="Drag to resize · double-click to reset"><i></i></div>
+<aside class="side" style="width:340px;flex:none">
+<div class="summary"><div class="sl"><span class="dot"></span><b>claude</b><span class="chip">opus-4</span><span class="up">up 14m</span><span class="ib" title="More"><svg class="b"><use href="#b-more"/></svg></span></div>
+<div class="sl where">nanosandbox · <span class="chip br">⎇ feat/report</span></div></div>
+<div class="body">
+<div class="secthd"><svg class="b s chev"><use href="#b-chev"/></svg><span class="cap">Outputs</span><span class="n">17</span><span class="ib" title="Refresh outputs"><svg class="b"><use href="#b-refresh"/></svg></span></div>
+<div class="outs"><div class="it sel"><svg class="b s"><use href="#b-file"/></svg><span class="nm" title="report.md">report.md</span></div><div class="it"><svg class="b s"><use href="#b-file"/></svg><span class="nm" title="out/summary.csv">summary.csv</span><span class="fold">out/</span></div><div class="it"><svg class="b s"><use href="#b-file"/></svg><span class="nm" title="out/chart.png">chart.png</span><span class="fold">out/</span></div><div class="it"><svg class="b s"><use href="#b-file"/></svg><span class="nm" title="docs/notes.md">notes.md</span><span class="fold">docs/</span></div><div class="it"><svg class="b s"><use href="#b-file"/></svg><span class="nm" title="drafts/notes.md">notes.md</span><span class="fold">drafts/</span></div><div class="more">Show more (12)</div></div>
+<div class="secthd"><svg class="b s chev"><use href="#b-chev"/></svg><span class="cap">Changes</span><span class="n">2</span><span class="ib" title="Refresh changes"><svg class="b"><use href="#b-refresh"/></svg></span></div>
+<div><div class="chg"><svg class="b s"><use href="#b-fork"/></svg><span class="nm" title="nanosandbox">nanosandbox</span><span class="r"><span class="A">+210,402</span> <span class="D">−6,466</span></span><span class="rsplit"><span class="btn" title="Push the branch and open a pull request">Create PR</span><span class="btn" title="More ways to share this branch"><svg class="b s"><use href="#b-chev"/></svg></span></span></div>
+<div class="chg"><svg class="b s"><use href="#b-fork"/></svg><span class="nm" title="a-long-repository-name-that-needs-an-ellipsis-to-fit">a-long-repository-name-that-needs-an-ellipsis-to-fit</span><span class="r"><span class="A">+12</span> <span class="D">−3</span></span><span class="rsplit"><span class="btn">Create PR</span><span class="btn"><svg class="b s"><use href="#b-chev"/></svg></span></span></div></div>
+</div>
+<div class="bar"><span class="btn"><svg class="b"><use href="#b-diff"/></svg>Diff</span><span class="btn"><svg class="b"><use href="#b-upload"/></svg>Upload</span><span class="btn"><svg class="b"><use href="#b-lock"/></svg>Env</span></div>
+</aside>
+</div></div></div><div slot="status"></div></div>
+</section>
+
+<!-- panel-editor-repo -->
+<section class="screen" id="panel-editor-repo" data-note="3t · The editor drawer on a repository file: header path · repository, Changes | Whole file, Save. Changes shows a unified diff, removed lines tinted red, added green, with an Undo chip on a block. Under it the commit bar: a checklist of the changed files (this one ticked), the message field, Commit and Create PR with its menu. Dark above, light below.">
+<div class="win" data-rail="ws" style="margin-top:0px">
+<div slot="title"></div>
+<div class="body"><div slot="rail"></div><div class="main"><div class="ws" style="display:flex;position:relative">
+<div class="pane focus" style="flex:1"><div class="ph"><span class="chip">opus-4</span></div>
+<div class="term"><span class="p">&gt;</span> write the quarterly report and fix the retry
+<span class="g">●</span> Wrote report.md
+<span class="p">&gt;</span> <span class="cursor"></span></div></div>
+<aside class="edr" style="right:348px;width:600px">
+<div class="edh"><b>src/app.ts</b> · nanosandbox<span class="dirty" title="Unsaved changes"></span><span class="sp"></span><div class="seg"><span class="on">Changes</span><span>Whole file</span></div><span class="btn">Save</span><span class="ib" title="Close (Esc)"><svg class="b"><use href="#b-x"/></svg></span></div>
+<div class="edtool"><span>1 change</span><span class="A" style="color:var(--ok)">+1</span><span class="D" style="color:var(--err)">−1</span></div>
+<div class="edb">
+<div class="ln"><i>39</i><i>39</i><b> </b><code>impl App {</code></div>
+<div class="ln"><i>40</i><i>40</i><b> </b><code>    /// Connect to the supervisor.</code></div>
+<div class="undo"><span class="btn" title="Put this block back as it was">↶ Undo</span></div>
+<div class="ln "><i>41</i><i>41</i><b> </b><code>    pub fn connect(&amp;self) -&gt; Result&lt;Stream&gt; {</code></div><div class="ln mi"><i>42</i><i></i><b>−</b><code>        UnixStream::connect(&amp;self.sock)</code></div><div class="ln pl"><i></i><i>42</i><b>+</b><code>        retry(3, || UnixStream::connect(&amp;self.sock))</code></div><div class="ln "><i>43</i><i>43</i><b> </b><code>    }</code></div>
+<div class="ln"><i>44</i><i>44</i><b> </b><code></code></div>
+<div class="ln"><i>45</i><i>45</i><b> </b><code>    fn again(e: &amp;io::Error) -&gt; bool {</code></div>
+</div>
+<div class="cbar">
+<div class="fl"><div><span class="cbx on"><svg viewBox="0 0 12 12"><path d="M2.5 6.2 5 8.6l4.5-5"/></svg></span><span>src/app.ts</span><span class="r"><span class="A">+1</span> <span class="D">−1</span></span></div>
+<div><span class="cbx"></span><span>src/retry.ts</span><span class="r"><span class="A">+24</span></span></div></div>
+<div class="field">Add a retry to the supervisor connect</div>
+<div class="row2"><span class="btn primary">Commit</span><span class="rsplit"><span class="btn">Create PR</span><span class="btn"><svg class="b s"><use href="#b-chev"/></svg></span></span></div>
+</div></aside>
+<div class="wsplit" title="Drag to resize · double-click to reset"><i></i></div>
+<aside class="side" style="width:340px;flex:none">
+<div class="summary"><div class="sl"><span class="dot"></span><b>claude</b><span class="chip">opus-4</span><span class="up">up 14m</span><span class="ib" title="More"><svg class="b"><use href="#b-more"/></svg></span></div>
+<div class="sl where">nanosandbox · <span class="chip br">⎇ feat/report</span></div></div>
+<div class="body">
+<div class="secthd"><svg class="b s chev"><use href="#b-chev"/></svg><span class="cap">Outputs</span><span class="n">17</span><span class="ib" title="Refresh outputs"><svg class="b"><use href="#b-refresh"/></svg></span></div>
+<div class="outs"><div class="it"><svg class="b s"><use href="#b-file"/></svg><span class="nm" title="report.md">report.md</span></div><div class="it"><svg class="b s"><use href="#b-file"/></svg><span class="nm" title="out/summary.csv">summary.csv</span><span class="fold">out/</span></div><div class="it"><svg class="b s"><use href="#b-file"/></svg><span class="nm" title="out/chart.png">chart.png</span><span class="fold">out/</span></div><div class="it"><svg class="b s"><use href="#b-file"/></svg><span class="nm" title="docs/notes.md">notes.md</span><span class="fold">docs/</span></div><div class="it"><svg class="b s"><use href="#b-file"/></svg><span class="nm" title="drafts/notes.md">notes.md</span><span class="fold">drafts/</span></div><div class="more">Show more (12)</div></div>
+<div class="secthd"><svg class="b s chev"><use href="#b-chev"/></svg><span class="cap">Changes</span><span class="n">2</span><span class="ib" title="Refresh changes"><svg class="b"><use href="#b-refresh"/></svg></span></div>
+<div><div class="chg sel"><svg class="b s"><use href="#b-fork"/></svg><span class="nm" title="nanosandbox">nanosandbox</span><span class="r"><span class="A">+210,402</span> <span class="D">−6,466</span></span><span class="rsplit"><span class="btn" title="Push the branch and open a pull request">Create PR</span><span class="btn" title="More ways to share this branch"><svg class="b s"><use href="#b-chev"/></svg></span></span></div>
+<div class="chg"><svg class="b s"><use href="#b-fork"/></svg><span class="nm" title="a-long-repository-name-that-needs-an-ellipsis-to-fit">a-long-repository-name-that-needs-an-ellipsis-to-fit</span><span class="r"><span class="A">+12</span> <span class="D">−3</span></span><span class="rsplit"><span class="btn">Create PR</span><span class="btn"><svg class="b s"><use href="#b-chev"/></svg></span></span></div></div>
+</div>
+<div class="bar"><span class="btn"><svg class="b"><use href="#b-diff"/></svg>Diff</span><span class="btn"><svg class="b"><use href="#b-upload"/></svg>Upload</span><span class="btn"><svg class="b"><use href="#b-lock"/></svg>Env</span></div>
+</aside>
+</div></div></div><div slot="status"></div></div>
+<div class="win light" data-rail="ws" style="margin-top:20px">
+<div slot="title"></div>
+<div class="body"><div slot="rail"></div><div class="main"><div class="ws" style="display:flex;position:relative">
+<div class="pane focus" style="flex:1"><div class="ph"><span class="chip">opus-4</span></div>
+<div class="term"><span class="p">&gt;</span> write the quarterly report and fix the retry
+<span class="g">●</span> Wrote report.md
+<span class="p">&gt;</span> <span class="cursor"></span></div></div>
+<aside class="edr" style="right:348px;width:600px">
+<div class="edh"><b>src/app.ts</b> · nanosandbox<span class="dirty" title="Unsaved changes"></span><span class="sp"></span><div class="seg"><span class="on">Changes</span><span>Whole file</span></div><span class="btn">Save</span><span class="ib" title="Close (Esc)"><svg class="b"><use href="#b-x"/></svg></span></div>
+<div class="edtool"><span>1 change</span><span class="A" style="color:var(--ok)">+1</span><span class="D" style="color:var(--err)">−1</span></div>
+<div class="edb">
+<div class="ln"><i>39</i><i>39</i><b> </b><code>impl App {</code></div>
+<div class="ln"><i>40</i><i>40</i><b> </b><code>    /// Connect to the supervisor.</code></div>
+<div class="undo"><span class="btn" title="Put this block back as it was">↶ Undo</span></div>
+<div class="ln "><i>41</i><i>41</i><b> </b><code>    pub fn connect(&amp;self) -&gt; Result&lt;Stream&gt; {</code></div><div class="ln mi"><i>42</i><i></i><b>−</b><code>        UnixStream::connect(&amp;self.sock)</code></div><div class="ln pl"><i></i><i>42</i><b>+</b><code>        retry(3, || UnixStream::connect(&amp;self.sock))</code></div><div class="ln "><i>43</i><i>43</i><b> </b><code>    }</code></div>
+<div class="ln"><i>44</i><i>44</i><b> </b><code></code></div>
+<div class="ln"><i>45</i><i>45</i><b> </b><code>    fn again(e: &amp;io::Error) -&gt; bool {</code></div>
+</div>
+<div class="cbar">
+<div class="fl"><div><span class="cbx on"><svg viewBox="0 0 12 12"><path d="M2.5 6.2 5 8.6l4.5-5"/></svg></span><span>src/app.ts</span><span class="r"><span class="A">+1</span> <span class="D">−1</span></span></div>
+<div><span class="cbx"></span><span>src/retry.ts</span><span class="r"><span class="A">+24</span></span></div></div>
+<div class="field">Add a retry to the supervisor connect</div>
+<div class="row2"><span class="btn primary">Commit</span><span class="rsplit"><span class="btn">Create PR</span><span class="btn"><svg class="b s"><use href="#b-chev"/></svg></span></span></div>
+</div></aside>
+<div class="wsplit" title="Drag to resize · double-click to reset"><i></i></div>
+<aside class="side" style="width:340px;flex:none">
+<div class="summary"><div class="sl"><span class="dot"></span><b>claude</b><span class="chip">opus-4</span><span class="up">up 14m</span><span class="ib" title="More"><svg class="b"><use href="#b-more"/></svg></span></div>
+<div class="sl where">nanosandbox · <span class="chip br">⎇ feat/report</span></div></div>
+<div class="body">
+<div class="secthd"><svg class="b s chev"><use href="#b-chev"/></svg><span class="cap">Outputs</span><span class="n">17</span><span class="ib" title="Refresh outputs"><svg class="b"><use href="#b-refresh"/></svg></span></div>
+<div class="outs"><div class="it"><svg class="b s"><use href="#b-file"/></svg><span class="nm" title="report.md">report.md</span></div><div class="it"><svg class="b s"><use href="#b-file"/></svg><span class="nm" title="out/summary.csv">summary.csv</span><span class="fold">out/</span></div><div class="it"><svg class="b s"><use href="#b-file"/></svg><span class="nm" title="out/chart.png">chart.png</span><span class="fold">out/</span></div><div class="it"><svg class="b s"><use href="#b-file"/></svg><span class="nm" title="docs/notes.md">notes.md</span><span class="fold">docs/</span></div><div class="it"><svg class="b s"><use href="#b-file"/></svg><span class="nm" title="drafts/notes.md">notes.md</span><span class="fold">drafts/</span></div><div class="more">Show more (12)</div></div>
+<div class="secthd"><svg class="b s chev"><use href="#b-chev"/></svg><span class="cap">Changes</span><span class="n">2</span><span class="ib" title="Refresh changes"><svg class="b"><use href="#b-refresh"/></svg></span></div>
+<div><div class="chg sel"><svg class="b s"><use href="#b-fork"/></svg><span class="nm" title="nanosandbox">nanosandbox</span><span class="r"><span class="A">+210,402</span> <span class="D">−6,466</span></span><span class="rsplit"><span class="btn" title="Push the branch and open a pull request">Create PR</span><span class="btn" title="More ways to share this branch"><svg class="b s"><use href="#b-chev"/></svg></span></span></div>
+<div class="chg"><svg class="b s"><use href="#b-fork"/></svg><span class="nm" title="a-long-repository-name-that-needs-an-ellipsis-to-fit">a-long-repository-name-that-needs-an-ellipsis-to-fit</span><span class="r"><span class="A">+12</span> <span class="D">−3</span></span><span class="rsplit"><span class="btn">Create PR</span><span class="btn"><svg class="b s"><use href="#b-chev"/></svg></span></span></div></div>
+</div>
+<div class="bar"><span class="btn"><svg class="b"><use href="#b-diff"/></svg>Diff</span><span class="btn"><svg class="b"><use href="#b-upload"/></svg>Upload</span><span class="btn"><svg class="b"><use href="#b-lock"/></svg>Env</span></div>
+</aside>
+</div></div></div><div slot="status"></div></div>
+</section>
+
+<!-- panel-editor-conflict -->
+<section class="screen" id="panel-editor-conflict" data-note="3u · The file changed on disk while open. Over the drawer, a dialog: Reload takes the new version and drops the edits, Overwrite keeps yours and saves. When the drawer has no edits of yours, a banner instead: Changed by the agent, with Reload and Keep mine. Dark above (dialog), light below (dialog); the banner shows in the drawer behind.">
+<div class="win" data-rail="ws" style="margin-top:0px">
+<div slot="title"></div>
+<div class="body"><div slot="rail"></div><div class="main"><div class="ws" style="display:flex;position:relative">
+<div class="pane focus" style="flex:1"><div class="ph"><span class="chip">opus-4</span></div>
+<div class="term"><span class="p">&gt;</span> write the quarterly report and fix the retry
+<span class="g">●</span> Wrote report.md
+<span class="p">&gt;</span> <span class="cursor"></span></div></div>
+<aside class="edr" style="right:348px;width:560px">
+<div class="edh"><b>report.md</b><span class="dirty" title="Unsaved changes"></span><span class="sp"></span><span class="btn primary">Save</span><span class="ib" title="Close (Esc)"><svg class="b"><use href="#b-x"/></svg></span></div>
+<div class="edbn"><svg class="b s"><use href="#b-info"/></svg><span>Changed by the agent</span><span class="acts"><span class="btn">Reload</span><span class="btn">Keep mine</span></span></div>
+<div class="edb"><div class="ln"><i>1</i><code># Quarterly report</code></div><div class="ln"><i>2</i><code></code></div><div class="ln cur"><i>3</i><code>Revenue grew 12% over the quarter, led by</code></div><div class="ln"><i>4</i><code>the new <span class="sel">onboarding flow</span><span class="caret"></span> and fewer drop-offs.</code></div><div class="ln"><i>5</i><code></code></div><div class="ln"><i>6</i><code>## Highlights</code></div><div class="ln"><i>7</i><code></code></div><div class="ln"><i>8</i><code>- Retry added to the supervisor client</code></div><div class="ln"><i>9</i><code>- Upload errors down 40%</code></div><div class="ln"><i>10</i><code></code></div><div class="ln"><i>11</i><code>## Next</code></div><div class="ln"><i>12</i><code></code></div><div class="ln"><i>13</i><code>Ship the dark theme toggle in January.</code></div></div></aside>
+<div class="wsplit" title="Drag to resize · double-click to reset"><i></i></div>
+<aside class="side" style="width:340px;flex:none">
+<div class="summary"><div class="sl"><span class="dot"></span><b>claude</b><span class="chip">opus-4</span><span class="up">up 14m</span><span class="ib" title="More"><svg class="b"><use href="#b-more"/></svg></span></div>
+<div class="sl where">nanosandbox · <span class="chip br">⎇ feat/report</span></div></div>
+<div class="body">
+<div class="secthd"><svg class="b s chev"><use href="#b-chev"/></svg><span class="cap">Outputs</span><span class="n">17</span><span class="ib" title="Refresh outputs"><svg class="b"><use href="#b-refresh"/></svg></span></div>
+<div class="outs"><div class="it sel"><svg class="b s"><use href="#b-file"/></svg><span class="nm" title="report.md">report.md</span></div><div class="it"><svg class="b s"><use href="#b-file"/></svg><span class="nm" title="out/summary.csv">summary.csv</span><span class="fold">out/</span></div><div class="it"><svg class="b s"><use href="#b-file"/></svg><span class="nm" title="out/chart.png">chart.png</span><span class="fold">out/</span></div><div class="it"><svg class="b s"><use href="#b-file"/></svg><span class="nm" title="docs/notes.md">notes.md</span><span class="fold">docs/</span></div><div class="it"><svg class="b s"><use href="#b-file"/></svg><span class="nm" title="drafts/notes.md">notes.md</span><span class="fold">drafts/</span></div><div class="more">Show more (12)</div></div>
+<div class="secthd"><svg class="b s chev"><use href="#b-chev"/></svg><span class="cap">Changes</span><span class="n">2</span><span class="ib" title="Refresh changes"><svg class="b"><use href="#b-refresh"/></svg></span></div>
+<div><div class="chg"><svg class="b s"><use href="#b-fork"/></svg><span class="nm" title="nanosandbox">nanosandbox</span><span class="r"><span class="A">+210,402</span> <span class="D">−6,466</span></span><span class="rsplit"><span class="btn" title="Push the branch and open a pull request">Create PR</span><span class="btn" title="More ways to share this branch"><svg class="b s"><use href="#b-chev"/></svg></span></span></div>
+<div class="chg"><svg class="b s"><use href="#b-fork"/></svg><span class="nm" title="a-long-repository-name-that-needs-an-ellipsis-to-fit">a-long-repository-name-that-needs-an-ellipsis-to-fit</span><span class="r"><span class="A">+12</span> <span class="D">−3</span></span><span class="rsplit"><span class="btn">Create PR</span><span class="btn"><svg class="b s"><use href="#b-chev"/></svg></span></span></div></div>
+</div>
+<div class="bar"><span class="btn"><svg class="b"><use href="#b-diff"/></svg>Diff</span><span class="btn"><svg class="b"><use href="#b-upload"/></svg>Upload</span><span class="btn"><svg class="b"><use href="#b-lock"/></svg>Env</span></div>
+</aside>
+</div></div></div><div class="scrim dlg-scrim"><div class="dlg">
+<header><h3>report.md changed since you opened it</h3></header>
+<div class="bd">The agent saved a newer version. Reload to see it and drop your edits, or overwrite it with yours.</div>
+<footer><span class="btn">Reload</span><span class="btn primary">Overwrite</span></footer></div></div><div slot="status"></div></div>
+<div class="win light" data-rail="ws" style="margin-top:20px">
+<div slot="title"></div>
+<div class="body"><div slot="rail"></div><div class="main"><div class="ws" style="display:flex;position:relative">
+<div class="pane focus" style="flex:1"><div class="ph"><span class="chip">opus-4</span></div>
+<div class="term"><span class="p">&gt;</span> write the quarterly report and fix the retry
+<span class="g">●</span> Wrote report.md
+<span class="p">&gt;</span> <span class="cursor"></span></div></div>
+<aside class="edr" style="right:348px;width:560px">
+<div class="edh"><b>report.md</b><span class="dirty" title="Unsaved changes"></span><span class="sp"></span><span class="btn primary">Save</span><span class="ib" title="Close (Esc)"><svg class="b"><use href="#b-x"/></svg></span></div>
+<div class="edbn"><svg class="b s"><use href="#b-info"/></svg><span>Changed by the agent</span><span class="acts"><span class="btn">Reload</span><span class="btn">Keep mine</span></span></div>
+<div class="edb"><div class="ln"><i>1</i><code># Quarterly report</code></div><div class="ln"><i>2</i><code></code></div><div class="ln cur"><i>3</i><code>Revenue grew 12% over the quarter, led by</code></div><div class="ln"><i>4</i><code>the new <span class="sel">onboarding flow</span><span class="caret"></span> and fewer drop-offs.</code></div><div class="ln"><i>5</i><code></code></div><div class="ln"><i>6</i><code>## Highlights</code></div><div class="ln"><i>7</i><code></code></div><div class="ln"><i>8</i><code>- Retry added to the supervisor client</code></div><div class="ln"><i>9</i><code>- Upload errors down 40%</code></div><div class="ln"><i>10</i><code></code></div><div class="ln"><i>11</i><code>## Next</code></div><div class="ln"><i>12</i><code></code></div><div class="ln"><i>13</i><code>Ship the dark theme toggle in January.</code></div></div></aside>
+<div class="wsplit" title="Drag to resize · double-click to reset"><i></i></div>
+<aside class="side" style="width:340px;flex:none">
+<div class="summary"><div class="sl"><span class="dot"></span><b>claude</b><span class="chip">opus-4</span><span class="up">up 14m</span><span class="ib" title="More"><svg class="b"><use href="#b-more"/></svg></span></div>
+<div class="sl where">nanosandbox · <span class="chip br">⎇ feat/report</span></div></div>
+<div class="body">
+<div class="secthd"><svg class="b s chev"><use href="#b-chev"/></svg><span class="cap">Outputs</span><span class="n">17</span><span class="ib" title="Refresh outputs"><svg class="b"><use href="#b-refresh"/></svg></span></div>
+<div class="outs"><div class="it sel"><svg class="b s"><use href="#b-file"/></svg><span class="nm" title="report.md">report.md</span></div><div class="it"><svg class="b s"><use href="#b-file"/></svg><span class="nm" title="out/summary.csv">summary.csv</span><span class="fold">out/</span></div><div class="it"><svg class="b s"><use href="#b-file"/></svg><span class="nm" title="out/chart.png">chart.png</span><span class="fold">out/</span></div><div class="it"><svg class="b s"><use href="#b-file"/></svg><span class="nm" title="docs/notes.md">notes.md</span><span class="fold">docs/</span></div><div class="it"><svg class="b s"><use href="#b-file"/></svg><span class="nm" title="drafts/notes.md">notes.md</span><span class="fold">drafts/</span></div><div class="more">Show more (12)</div></div>
+<div class="secthd"><svg class="b s chev"><use href="#b-chev"/></svg><span class="cap">Changes</span><span class="n">2</span><span class="ib" title="Refresh changes"><svg class="b"><use href="#b-refresh"/></svg></span></div>
+<div><div class="chg"><svg class="b s"><use href="#b-fork"/></svg><span class="nm" title="nanosandbox">nanosandbox</span><span class="r"><span class="A">+210,402</span> <span class="D">−6,466</span></span><span class="rsplit"><span class="btn" title="Push the branch and open a pull request">Create PR</span><span class="btn" title="More ways to share this branch"><svg class="b s"><use href="#b-chev"/></svg></span></span></div>
+<div class="chg"><svg class="b s"><use href="#b-fork"/></svg><span class="nm" title="a-long-repository-name-that-needs-an-ellipsis-to-fit">a-long-repository-name-that-needs-an-ellipsis-to-fit</span><span class="r"><span class="A">+12</span> <span class="D">−3</span></span><span class="rsplit"><span class="btn">Create PR</span><span class="btn"><svg class="b s"><use href="#b-chev"/></svg></span></span></div></div>
+</div>
+<div class="bar"><span class="btn"><svg class="b"><use href="#b-diff"/></svg>Diff</span><span class="btn"><svg class="b"><use href="#b-upload"/></svg>Upload</span><span class="btn"><svg class="b"><use href="#b-lock"/></svg>Env</span></div>
+</aside>
+</div></div></div><div class="scrim dlg-scrim"><div class="dlg">
+<header><h3>report.md changed since you opened it</h3></header>
+<div class="bd">The agent saved a newer version. Reload to see it and drop your edits, or overwrite it with yours.</div>
+<footer><span class="btn">Reload</span><span class="btn primary">Overwrite</span></footer></div></div><div slot="status"></div></div>
 </section>
 
 <!-- 4 PALETTE -->
