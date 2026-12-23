@@ -119,7 +119,10 @@ fn a_picture_up_to_its_own_limit_and_text_up_to_five_mb() {
 #[test]
 fn a_tracked_check_takes_the_path_literally() {
     let (_t, _source, clone, _) = project();
-    write(&clone, "*", "new\n");
+    // Windows has no file named `*`; the check is the same without it.
+    if cfg!(unix) {
+        write(&clone, "*", "new\n");
+    }
     let git = crate::commands::workspace::open_clone(&at(&clone)).unwrap();
     let tracked = crate::branch_changes::git_out(
         At::Clone(&git),
