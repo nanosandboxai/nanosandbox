@@ -181,9 +181,20 @@ fn resolve_confined_dir(dest: &Path, rel_dir: &Path) -> Option<PathBuf> {
     Some(resolved)
 }
 
+/// Whether image ownership goes into xattrs: on macOS always, on Linux when
+/// the host user cannot chown (not root), where libkrun's Linux virtiofs
+/// server keeps the guest's ownership in the same xattr.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn ownership_in_xattrs() -> bool {
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    cfg!(target_os = "macos") || unsafe { libc::geteuid() } != 0
+}
+
 /// Set ownership xattrs on all files from a tar archive.
 ///
 /// On macOS, virtiofs passthrough cannot use chown/fchownat (Linux-only).
+/// On Linux an unprivileged host user cannot chown either (Linux keeps no
+/// `user.*` xattrs on symlinks: theirs are skipped).
 /// Instead, libkrun's passthrough reads `user.containers.override_stat` xattrs
 /// to override file ownership in stat_common(). This function writes that xattr
 /// for every file in the tar, preserving the original UID/GID from the OCI image.
@@ -195,7 +206,7 @@ fn resolve_confined_dir(dest: &Path, rel_dir: &Path) -> Option<PathBuf> {
 /// leaf (`xattr::set` uses `lsetxattr` / `XATTR_NOFOLLOW`): an in-image symlink
 /// gets its own ownership metadata, never its target's. A root entry (`./`)
 /// marks `dest` itself only when `dest` is a real directory.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn set_ownership_xattrs<R: Read>(archive: &mut Archive<R>, dest: &Path) {
     const XATTR_KEY: &str = "user.containers.override_stat";
 
@@ -1129,9 +1140,9 @@ impl ImageManager {
                 Error::LayerExtractionFailed(format!("Failed to unpack gzip: {}", e))
             })?;
 
-            // macOS: second pass to set ownership xattrs from tar headers
-            #[cfg(target_os = "macos")]
-            {
+            // Second pass: ownership xattrs from the tar headers.
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            if ownership_in_xattrs() {
                 let file2 = File::open(&blob_path)?;
                 let decoder2 = GzDecoder::new(file2);
                 let mut archive2 = Archive::new(decoder2);
@@ -1149,9 +1160,9 @@ impl ImageManager {
                 Error::LayerExtractionFailed(format!("Failed to unpack tar: {}", e))
             })?;
 
-            // macOS: second pass to set ownership xattrs from tar headers
-            #[cfg(target_os = "macos")]
-            {
+            // Second pass: ownership xattrs from the tar headers.
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            if ownership_in_xattrs() {
                 let file2 = File::open(&blob_path)?;
                 let mut archive2 = Archive::new(file2);
                 set_ownership_xattrs(&mut archive2, dest);
@@ -1387,9 +1398,9 @@ impl ImageManager {
                 Error::LayerExtractionFailed(format!("Failed to unpack tar: {}", e))
             })?;
 
-            // macOS: second pass to set ownership xattrs from tar headers
-            #[cfg(target_os = "macos")]
-            {
+            // Second pass: ownership xattrs from the tar headers.
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            if ownership_in_xattrs() {
                 let file2 = File::open(tar_path).map_err(|e| {
                     Error::LayerExtractionFailed(format!("Reopen tar for xattr: {}", e))
                 })?;
@@ -1532,6 +1543,24 @@ fn try_clonefile(src: &Path, dest: &Path) -> bool {
 }
 
 /// Recursive directory copy preserving permissions and symlinks.
+/// Carry the ownership xattr of [`set_ownership_xattrs`] from `src` to
+/// `dest` (a file or folder) on Linux, where `fs::copy` does not (on macOS
+/// `fs::copy` and clonefile copy xattrs themselves).
+fn copy_ownership_xattr(src: &Path, dest: &Path) {
+    #[cfg(target_os = "linux")]
+    if let Ok(Some(v)) = xattr::get(src, "user.containers.override_stat") {
+        if let Err(e) = xattr::set(dest, "user.containers.override_stat", &v) {
+            tracing::trace!(
+                "Failed to copy ownership xattr to {}: {}",
+                dest.display(),
+                e
+            );
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (src, dest);
+}
+
 fn copy_dir_recursive(src: &Path, dest: &Path) -> Result<()> {
     fs::create_dir_all(dest).map_err(|e| {
         Error::LayerExtractionFailed(format!("Create dir {}: {}", dest.display(), e))
@@ -1541,6 +1570,7 @@ fn copy_dir_recursive(src: &Path, dest: &Path) -> Result<()> {
     if let Ok(meta) = fs::metadata(src) {
         let _ = fs::set_permissions(dest, meta.permissions());
     }
+    copy_ownership_xattr(src, dest);
 
     for entry in fs::read_dir(src)
         .map_err(|e| Error::LayerExtractionFailed(format!("Read dir {}: {}", src.display(), e)))?
@@ -1586,6 +1616,7 @@ fn copy_dir_recursive(src: &Path, dest: &Path) -> Result<()> {
                     e
                 ))
             })?;
+            copy_ownership_xattr(&src_path, &dest_path);
         }
     }
     Ok(())
@@ -2025,6 +2056,49 @@ mod tests {
         assert_eq!(
             std::fs::read(dest.path().join("d").join("inner")).unwrap(),
             b"keep"
+        );
+    }
+
+    /// Linux, unprivileged: image ownership goes into the xattr libkrun's
+    /// Linux virtiofs server reads, and a rootfs copy keeps it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_unprivileged_keeps_image_ownership_in_xattrs() {
+        if !ownership_in_xattrs() {
+            eprintln!("running as root: ownership is chowned, not kept in xattrs; skipped");
+            return;
+        }
+        const KEY: &str = "user.containers.override_stat";
+        let mut b = tar::Builder::new(Vec::new());
+        let mut h = tar::Header::new_gnu();
+        h.set_path("etc/shadow").unwrap();
+        h.set_size(1);
+        h.set_mode(0o640);
+        h.set_uid(0);
+        h.set_gid(42);
+        h.set_cksum();
+        b.append(&h, &b"x"[..]).unwrap();
+        let bytes = b.into_inner().unwrap();
+        let dest = tempfile::tempdir().unwrap();
+        let mut a = Archive::new(std::io::Cursor::new(bytes.clone()));
+        a.set_preserve_ownerships(false);
+        unpack_archive(&mut a, dest.path()).unwrap();
+        set_ownership_xattrs(&mut Archive::new(std::io::Cursor::new(bytes)), dest.path());
+        let got = match xattr::get(dest.path().join("etc/shadow"), KEY) {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("no user xattrs here ({e}); skipped");
+                return;
+            }
+        };
+        assert_eq!(got.as_deref(), Some(&b"0:42:640"[..]));
+        let copy = tempfile::tempdir().unwrap();
+        copy_dir_recursive(dest.path(), &copy.path().join("r")).unwrap();
+        assert_eq!(
+            xattr::get(copy.path().join("r/etc/shadow"), KEY)
+                .unwrap()
+                .as_deref(),
+            Some(&b"0:42:640"[..])
         );
     }
 
