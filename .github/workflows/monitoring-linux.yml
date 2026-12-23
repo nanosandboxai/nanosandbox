@@ -29,6 +29,10 @@ on:
       - "guest/crates/ksensor-common/**"
       - "guest/crates/ksensor-ebpf/**"
       - "scripts/ci/install-ksensor-ebpf-toolchain.sh"
+      - "runtime/scripts/build-libkrun.sh"
+      - "guest/crates/exec-agent/**"
+      - "src/supervisor/**"
+      - "crates/monitor/**"
   workflow_dispatch:
 
 env:
