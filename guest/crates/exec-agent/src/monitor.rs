@@ -114,7 +114,7 @@ unsafe impl Pod for Koff {}
 /// compiled in when the build sets `NANOSB_RELAY_TEST` to `error` (an Error
 /// frame), `exit`, `hang` (no more frames), `noheartbeat` (records keep
 /// flowing, heartbeats stop), `vanish` (ends like an uncatchable SIGKILL,
-/// without `end_ctl`), each [`TEST_AFTER`] after the ready byte, or before
+/// without `end_ctl`), `freeze` (stops itself, ticks included), each [`TEST_AFTER`] after the ready byte, or before
 /// it: `nohello` (dials the host 120 s late) and `early` (exits without the
 /// ready byte). `None` in every normal build.
 const TEST_FAILURE: Option<&str> = option_env!("NANOSB_RELAY_TEST");
@@ -146,24 +146,44 @@ pub fn main(args: &[String]) -> ! {
 fn start_ticks() {
     let _ = std::thread::Builder::new()
         .name("ctl-tick".into())
-        .spawn(|| loop {
-            std::thread::sleep(TICK);
-            let fd = CTL_FD.load(std::sync::atomic::Ordering::SeqCst);
-            if fd < 0 {
-                return;
-            }
-            let b = TICK_BYTE;
-            // SAFETY: a one-byte send on the control socket (never closed
-            // while the relay lives).
+        .spawn(|| {
+            // SCHED_FIFO 1: load inside the guest never delays a tick (the
+            // relay is root; the sensor refuses this change to others).
+            // The raw syscall: musl's wrapper returns ENOSYS. The kernel's
+            // `struct sched_param` is the priority alone.
+            let prio: libc::c_int = 1;
+            // SAFETY: sets the calling thread's policy (pid 0 = this thread).
             unsafe {
-                libc::send(
-                    fd,
-                    (&b as *const u8).cast(),
-                    1,
-                    libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL,
+                libc::syscall(
+                    libc::SYS_sched_setscheduler,
+                    0,
+                    libc::SCHED_FIFO,
+                    &prio as *const libc::c_int,
                 )
             };
+            ticks()
         });
+}
+
+fn ticks() {
+    loop {
+        std::thread::sleep(TICK);
+        let fd = CTL_FD.load(std::sync::atomic::Ordering::SeqCst);
+        if fd < 0 {
+            return;
+        }
+        let b = TICK_BYTE;
+        // SAFETY: a one-byte send on the control socket (never closed
+        // while the relay lives).
+        unsafe {
+            libc::send(
+                fd,
+                (&b as *const u8).cast(),
+                1,
+                libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL,
+            )
+        };
+    }
 }
 
 /// Init's control socket, once the ready byte is sent (-1: none).
@@ -395,7 +415,14 @@ const FINAL_ACK_WAIT: Duration = Duration::from_secs(2);
 trait HostLink: Write {
     /// Wait at most `timeout` for the host's Ack (of the final heartbeat).
     /// `Ok(false)`: none came in time (an older host).
-    fn wait_ack(&mut self, timeout: Duration) -> Result<bool, String>;
+    /// Frames read meanwhile that are not the Ack go to `backlog` (the
+    /// forward loop handles them), decoded with the stream's `dec`.
+    fn wait_ack(
+        &mut self,
+        timeout: Duration,
+        dec: &mut wire::Decoder,
+        backlog: &mut Vec<Frame>,
+    ) -> Result<bool, String>;
 
     /// The fd to poll for host frames (`Drain`, `Stop`); none for a file.
     fn host_fd(&self) -> Option<RawFd> {
@@ -442,17 +469,30 @@ impl HostLink for VsockStream {
         Ok(frames)
     }
 
-    fn wait_ack(&mut self, timeout: Duration) -> Result<bool, String> {
+    fn wait_ack(
+        &mut self,
+        timeout: Duration,
+        dec: &mut wire::Decoder,
+        backlog: &mut Vec<Frame>,
+    ) -> Result<bool, String> {
         self.set_read_timeout(timeout.as_secs().max(1))?;
-        let mut dec = wire::Decoder::new();
-        let mut b = [0u8; 64];
+        let mut b = [0u8; 256];
         let start = Instant::now();
         while start.elapsed() < timeout {
             match self.read(&mut b) {
                 Ok(0) => return Err("host closed the stream before the final Ack".into()),
                 Ok(n) => {
                     dec.push(&b[..n]);
-                    if let Ok(Some(Frame::Ack)) = dec.next_frame() {
+                    let mut acked = false;
+                    while let Some(f) =
+                        dec.next_frame().map_err(|e| format!("host frame: {e:?}"))?
+                    {
+                        match f {
+                            Frame::Ack if !acked => acked = true,
+                            other => backlog.push(other),
+                        }
+                    }
+                    if acked {
                         return Ok(true);
                     }
                 }
@@ -474,7 +514,12 @@ impl HostLink for VsockStream {
 
 /// `--to-file`: nobody answers.
 impl HostLink for std::fs::File {
-    fn wait_ack(&mut self, _timeout: Duration) -> Result<bool, String> {
+    fn wait_ack(
+        &mut self,
+        _timeout: Duration,
+        _dec: &mut wire::Decoder,
+        _backlog: &mut Vec<Frame>,
+    ) -> Result<bool, String> {
         Ok(true)
     }
 }
@@ -560,6 +605,8 @@ struct Started {
     sensor: Sensor,
     events: RingBuf<MapData>,
     handoff: Option<Handoff>,
+    /// The relay's own cgroup directory (none without cgroup v2).
+    cgroup_dir: Option<std::fs::File>,
 }
 
 /// Everything before the ready byte.
@@ -568,7 +615,7 @@ fn start(handoff: Result<Option<Handoff>, String>) -> Result<Started, String> {
     std::fs::write("/proc/self/oom_score_adj", "-1000")
         .map_err(|e| format!("oom_score_adj: {e}"))?;
     // Its own cgroup, out of the root cgroup that entrypoints empty.
-    own_cgroup(CGROUP_ROOT)?;
+    let cgroup_dir = own_cgroup(CGROUP_ROOT)?;
     let handoff = handoff?;
     let mut sensor = Sensor::load(exec_agent::ksensor_object::object())?;
     let events = RingBuf::try_from(sensor.ebpf.take_map("EVENTS").ok_or("no EVENTS")?)
@@ -580,6 +627,7 @@ fn start(handoff: Result<Option<Handoff>, String>) -> Result<Started, String> {
         sensor,
         events,
         handoff,
+        cgroup_dir,
     })
 }
 
@@ -1045,14 +1093,21 @@ fn forward(
         mut sensor,
         events: mut rb,
         handoff,
+        cgroup_dir,
     } = started;
+    let mut weight_checked = Instant::now() - Duration::from_secs(1);
     let mut handoff = match handoff {
         Some(h) => RootHandoff::Listening(h),
         None => RootHandoff::None,
     };
     let mut ctl = ctl;
     let mut host_dec = wire::Decoder::new();
-    let cgroups = Cgroups::open();
+    // Host frames read while waiting for an Ack (handled next round).
+    let mut host_backlog: Vec<Frame> = Vec::new();
+    let cgroups = Cgroups::open("/proc/self/cgroup");
+    // Init stays in the root cgroup; the sensor refuses to move it (design
+    // §4.4). Leaving it anyway ends the relay (defence in depth).
+    let init_cgroups = Cgroups::open("/proc/1/cgroup");
     let mut cgroup_checked = Instant::now();
     let ready_at = Instant::now();
     let mut frame: u64 = 0;
@@ -1075,6 +1130,10 @@ fn forward(
                 end_ctl();
                 std::process::exit(3)
             }
+            // Stops the whole relay (its tick thread too) without ending it.
+            Some("freeze") if test_due => unsafe {
+                libc::raise(libc::SIGSTOP);
+            },
             // Ends like an uncatchable SIGKILL: no handler, no `end_ctl`.
             Some("vanish") if test_due => unsafe {
                 libc::syscall(libc::SYS_exit_group, 3);
@@ -1119,6 +1178,21 @@ fn forward(
                     &mut buf,
                     format!("tamper: the relay was moved out of its own cgroup ({now})"),
                 ));
+            }
+            if let Some(now) = init_cgroups.as_ref().and_then(Cgroups::moved) {
+                return Err(fail_after_drain(
+                    out,
+                    &mut rb,
+                    &mut frame,
+                    &mut buf,
+                    format!("tamper: init was moved out of its cgroup ({now})"),
+                ));
+            }
+        }
+        if weight_checked.elapsed() >= Duration::from_secs(1) {
+            weight_checked = Instant::now();
+            if let Some(d) = &cgroup_dir {
+                hold_cpu_weight(d);
             }
         }
         send_buf(out, &mut buf)?;
@@ -1194,13 +1268,21 @@ fn forward(
         if let Some(c) = ctl.filter(|_| ctl_at.is_some_and(|i| fds[i].revents != 0)) {
             match ctl_request(c) {
                 Ctl::End(nonce) => {
-                    drain_on_end(out, &mut rb, &mut frame, &mut buf, c, nonce, || {
-                        Ok(sensor_status(
-                            &sensor.lost()?,
-                            sensor.ringbuf_bytes,
-                            sensor.programs,
-                        ))
-                    })
+                    drain_on_end(
+                        out,
+                        &mut rb,
+                        &mut frame,
+                        &mut buf,
+                        (c, nonce),
+                        (&mut host_dec, &mut host_backlog),
+                        || {
+                            Ok(sensor_status(
+                                &sensor.lost()?,
+                                sensor.ringbuf_bytes,
+                                sensor.programs,
+                            ))
+                        },
+                    )
                     .map_err(|e| fail(out, format!("end-of-workload drain: {e}")))?;
                     last_beat = Instant::now();
                 }
@@ -1212,8 +1294,11 @@ fn forward(
         }
         // The host: `Drain` before it kills the VM, `Stop` for a graceful
         // stop (init ends the workload and drains the relay itself).
+        let mut frames = std::mem::take(&mut host_backlog);
         if host_at.is_some_and(|i| fds[i].revents != 0) {
-            let frames = out.host_frames(&mut host_dec)?;
+            frames.extend(out.host_frames(&mut host_dec)?);
+        }
+        {
             for f in frames {
                 match f {
                     Frame::Drain => {
@@ -1338,8 +1423,8 @@ fn drain_on_end(
     ring: &mut impl Ring,
     frame: &mut u64,
     buf: &mut Vec<u8>,
-    ctl: BorrowedFd<'_>,
-    nonce: u8,
+    (ctl, nonce): (BorrowedFd<'_>, u8),
+    host: (&mut wire::Decoder, &mut Vec<Frame>),
     status: impl FnOnce() -> Result<SensorStatus, String>,
 ) -> Result<(), String> {
     drain_all(out, ring, frame, buf)?;
@@ -1353,7 +1438,7 @@ fn drain_on_end(
     // Only an Ack proves the host holds the final heartbeat; without one
     // (an older host) init is answered anyway, and a host that needed the
     // marker reports the run as unmonitored at its end.
-    out.wait_ack(FINAL_ACK_WAIT)?;
+    out.wait_ack(FINAL_ACK_WAIT, host.0, host.1)?;
     write_bytes(ctl, &[DRAINED_BYTE, nonce]).map_err(|e| format!("drained answer: {e}"))
 }
 
@@ -1445,9 +1530,9 @@ const RELAY_CGROUP: &str = "nanosb-relay";
 
 /// Move this process into its own cgroup ([`RELAY_CGROUP`]). Without cgroup
 /// v2 (no `cgroup.controllers`) the relay stays where it is.
-fn own_cgroup(root: &str) -> Result<(), String> {
+fn own_cgroup(root: &str) -> Result<Option<std::fs::File>, String> {
     if !std::path::Path::new(&format!("{root}/cgroup.controllers")).exists() {
-        return Ok(());
+        return Ok(None);
     }
     let dir = format!("{root}/{RELAY_CGROUP}");
     match std::fs::create_dir(&dir) {
@@ -1459,7 +1544,35 @@ fn own_cgroup(root: &str) -> Result<(), String> {
         format!("{dir}/cgroup.procs"),
         std::process::id().to_string(),
     )
-    .map_err(|e| format!("relay cgroup {dir}: {e}"))
+    .map_err(|e| format!("relay cgroup {dir}: {e}"))?;
+    // Kept: in disk mode the image's root has the workload's own view of
+    // /sys/fs/cgroup, where this directory does not show.
+    std::fs::File::open(&dir)
+        .map(Some)
+        .map_err(|e| format!("relay cgroup {dir}: {e}"))
+}
+
+/// The relay's `cpu.weight`: the most (10000), so that siblings with the
+/// cpu controller on cannot starve its forwarding. Only the relay may
+/// write its cgroup's controls. Nothing to do without the cpu controller.
+fn hold_cpu_weight(dir: &std::fs::File) {
+    // SAFETY: openat on a directory fd this process holds.
+    let fd = unsafe {
+        libc::openat(
+            dir.as_raw_fd(),
+            c"cpu.weight".as_ptr(),
+            libc::O_RDWR | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        return;
+    }
+    // SAFETY: a fresh fd.
+    let mut f = unsafe { std::fs::File::from_raw_fd(fd) };
+    let mut cur = String::new();
+    if f.read_to_string(&mut cur).is_ok() && cur.trim() != "10000" {
+        let _ = f.write_all(b"10000");
+    }
 }
 
 /// The relay's cgroup v2 membership (the `0::` line of `/proc/self/cgroup`)
@@ -1472,8 +1585,8 @@ struct Cgroups {
 }
 
 impl Cgroups {
-    fn open() -> Option<Self> {
-        let file = std::fs::File::open("/proc/self/cgroup").ok()?;
+    fn open(path: &str) -> Option<Self> {
+        let file = std::fs::File::open(path).ok()?;
         let start = Self::read(&file)?;
         Some(Self { file, start })
     }
@@ -2305,13 +2418,23 @@ mod tests {
     }
 
     impl HostLink for Vec<u8> {
-        fn wait_ack(&mut self, _timeout: Duration) -> Result<bool, String> {
+        fn wait_ack(
+            &mut self,
+            _timeout: Duration,
+            _dec: &mut wire::Decoder,
+            _backlog: &mut Vec<Frame>,
+        ) -> Result<bool, String> {
             Ok(true)
         }
     }
 
     impl HostLink for Breaks {
-        fn wait_ack(&mut self, _timeout: Duration) -> Result<bool, String> {
+        fn wait_ack(
+            &mut self,
+            _timeout: Duration,
+            _dec: &mut wire::Decoder,
+            _backlog: &mut Vec<Frame>,
+        ) -> Result<bool, String> {
             Err("host write: gone".into())
         }
     }
@@ -2396,8 +2519,8 @@ mod tests {
             &mut ring,
             &mut frame,
             &mut buf,
-            relay.as_fd(),
-            0x5a,
+            (relay.as_fd(), 0x5a),
+            (&mut wire::Decoder::new(), &mut Vec::new()),
             || Ok(sensor_status(&[2, 3], 8 << 20, 61)),
         )
         .unwrap();
@@ -2428,8 +2551,8 @@ mod tests {
             &mut ring,
             &mut 0,
             &mut Vec::new(),
-            relay.as_fd(),
-            1,
+            (relay.as_fd(), 1),
+            (&mut wire::Decoder::new(), &mut Vec::new()),
             || panic!("no heartbeat without the records"),
         )
         .unwrap_err();
