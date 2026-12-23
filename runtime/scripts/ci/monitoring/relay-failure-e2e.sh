@@ -7,9 +7,13 @@
 # end in state error, exit code 1, with the cause recorded first and its log
 # chain intact:
 #   error        an Error frame          -> sensor.dead (relay error)
-#   exit         the relay exits         -> sensor.gap or sensor.dead; the
-#                guest init stops the VM within 1 s of the relay's end
-#                (measured: stream end -> VM exit in supervisor.log)
+#   exit         the relay exits         -> sensor.dead; the guest init
+#                stops the VM within 1 s of the relay's end
+#   vanish       the relay ends like an uncatchable SIGKILL (no handler,
+#                no socket shutdown) -> the same, within 1 s
+#                (both measured from the relay's end, 10 s after its first
+#                heartbeat = the proc sensor.start event, to the VM's exit
+#                in supervisor.log)
 #   hang         no more frames          -> sensor.gap (heartbeat)
 #   noheartbeat  records, no heartbeats  -> sensor.gap (heartbeat)
 #   nohello      dials the host too late -> coverage.missing (no relay); the
@@ -33,7 +37,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 . "$HERE/lib-ksensor.sh"
 ROOT="$(cd "$HERE/../../../.." && pwd)"
 HOME_DIR="${NANOSB_HOME:-$HOME/.nanosandbox}"
-MODES="error exit hang noheartbeat nohello early"
+MODES="error exit vanish hang noheartbeat nohello early"
 WORK="$(mktemp -d)"
 cleanup() {
   [ -n "${SUP:-}" ] && kill -CONT "$SUP" 2>/dev/null || true
@@ -118,7 +122,8 @@ fail = []
 def need(c, what):
     print(("PASS " if c else "FAIL ") + what)
     if not c: fail.append(what)
-want = {"error": ("sensor.dead",), "exit": ("sensor.gap", "sensor.dead"), "hang": ("sensor.gap",),
+want = {"error": ("sensor.dead",), "exit": ("sensor.dead",), "vanish": ("sensor.dead",),
+        "hang": ("sensor.gap",),
         "noheartbeat": ("sensor.gap",), "nohello": ("coverage.missing",),
         "early": ("coverage.missing",), "initwait": ("coverage.missing",)}
 never_ready = ("nohello", "early", "initwait")
@@ -143,12 +148,19 @@ for m in modes + ["initwait"]:
         need(ran, f"{m}: the workload ran (/agent/ran)")
         loops = [e for e in ev if e["kind"] == "fs.local.write" and "/tmp/loop" in e.get("paths", [])]
         need(bool(loops), f"{m}: the workload's writes were recorded until the failure ({len(loops)})")
-    if m in ("exit", "early"):
+    if m in ("exit", "vanish", "early"):
         need("stopped by the guest init" in log, f"{m}: the guest init stopped the VM (exit code 122)")
-    if m == "exit":
-        end, gone = at(log, "kernel-sensor relay stream ended"), at(log, "VM exited for sandbox")
-        lat = (gone - end).total_seconds() if end and gone else None
-        need(lat is not None and lat <= 1.0, f"exit: VM stopped {lat} s after the relay's stream ended (limit 1.0 s)")
+    if m in ("exit", "vanish"):
+        # The relay ends 10 s (TEST_AFTER) after its ready byte; its first
+        # heartbeat, the proc sensor.start, follows the byte at once.
+        start = [e for e in ev if e["kind"] == "sensor.start" and e.get("source") == "proc"]
+        gone = at(log, "VM exited for sandbox")
+        lat = None
+        if start and gone:
+            t0 = datetime.datetime.fromisoformat(start[0]["ts"].replace("Z", "+00:00"))
+            lat = round((gone - t0).total_seconds() - 10.0, 3)
+        need(lat is not None and lat <= 1.0,
+             f"{m}: VM stopped {lat} s after the relay's end (limit 1.0 s)")
     if m == "initwait":
         vmend = open(os.path.join(work, "initwait.vmend")).read().strip()
         need(vmend != "none" and 25 <= float(vmend) <= 40,
