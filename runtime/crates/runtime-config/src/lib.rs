@@ -85,6 +85,12 @@ pub struct ExtraMount {
     pub readonly: bool,
 }
 
+/// Tag of the [`ExtraMount`] holding the guest agent (`exec-agent`): a
+/// read-only share the host stages it into. In a directory-rootfs VM the
+/// guest init runs the kernel-sensor relay from `<target>/exec-agent` when
+/// no resident exec agent is configured.
+pub const AGENT_BIN_MOUNT_TAG: &str = "agent-bin";
+
 /// Configuration for creating a sandbox
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SandboxConfig {

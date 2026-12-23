@@ -365,7 +365,8 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     }
 
     // Parse extra mounts
-    let extra_mounts: Vec<ExtraMount> =
+    #[allow(unused_mut)]
+    let mut extra_mounts: Vec<ExtraMount> =
         serde_json::from_str(&args.extra_mounts_json).unwrap_or_default();
 
     // Canonical hash of the config this supervisor runs (boot env merged in),
@@ -436,6 +437,32 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     };
     #[allow(unused_mut)]
     let mut capture = capture;
+    // The kernel-sensor relay is the guest agent, which init runs from its
+    // read-only share: a front door that did not stage it (`nanosb run`
+    // without `--exec`, `nanosb apply`) gets it here whenever the `proc`
+    // layer is on, in every rootfs mode. Without it the layer cannot run.
+    if capture.as_ref().is_some_and(|c| c.kernel_sensor_on())
+        && !extra_mounts
+            .iter()
+            .any(|m| m.tag == runtime::config::AGENT_BIN_MOUNT_TAG)
+    {
+        match nanosb_host::deploy::stage_exec_agent(&nanosb_host::deploy::agent_bin_dir(
+            &sandbox_dir,
+        )) {
+            Ok(_) => extra_mounts.push(nanosb_host::deploy::agent_bin_mount(&sandbox_dir)),
+            Err(e) => {
+                error!(
+                    "Failed to start activity monitoring: monitoring layer 'proc' is on but \
+                     cannot run: the guest agent that runs the kernel-sensor relay: {e:#}"
+                );
+                if let Some(c) = capture.take() {
+                    c.abort();
+                }
+                write_error_state(&sandbox_dir, &args.sandbox_name, &started_at, &config_hash);
+                std::process::exit(1);
+            }
+        }
+    }
     let console_tap = capture.as_ref().and_then(|c| c.console());
     // With monitoring on, the supervisor owns exec.sock and libkrun listens on
     // a private socket next to it (design §6.2); clients see no difference.

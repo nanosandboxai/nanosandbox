@@ -398,6 +398,26 @@ fn remove_boot_env_file(path: &Path) {
 /// limit memory or I/O; a sandbox that runs containers turns Docker on.
 const MONITOR_CGROUPS: &str = "cpuset,pids";
 
+/// The guest path init runs the kernel-sensor relay from: in disk mode the
+/// boot agent; with a directory root the resident exec agent, else the
+/// agent share ([`crate::config::AGENT_BIN_MOUNT_TAG`]: the agent as PID 1,
+/// or no exec channel at all). `None`: no agent in the VM.
+fn relay_agent(
+    disk: bool,
+    exec_agent: Option<&str>,
+    extra_mounts: &[ExtraMount],
+) -> Option<String> {
+    if disk {
+        return Some(super::disk_boot::GUEST_AGENT.to_string());
+    }
+    exec_agent.map(str::to_string).or_else(|| {
+        extra_mounts
+            .iter()
+            .find(|m| m.tag == crate::config::AGENT_BIN_MOUNT_TAG)
+            .map(|m| format!("{}/exec-agent", m.target.trim_end_matches('/')))
+    })
+}
+
 /// Build the `KRUN_MONITOR_CGROUPS` init hook for a monitored sandbox.
 /// `None` (the variable unset: every controller) for a sandbox with the
 /// Docker daemon, whose containers need `memory` and `io`.
@@ -1567,11 +1587,17 @@ impl LibkrunRuntime {
         // Guest audit relay (activity monitoring, design §6.7): it dials
         // vsock AUDIT_RELAY_PORT (`listen=false`: libkrun connects that to the
         // supervisor's socket). Init starts it as root before the workload.
-        let relay_agent: Option<&str> = match disk {
-            Some(_) => Some(super::disk_boot::GUEST_AGENT),
-            None => exec_agent,
-        };
-        let relay = match (std::env::var(crate::MONITOR_SOCKET_ENV).ok(), relay_agent) {
+        let relay_agent = relay_agent(disk.is_some(), exec_agent, extra_mounts);
+        let monitor_socket = std::env::var(crate::MONITOR_SOCKET_ENV).ok();
+        if monitor_socket.is_some() && relay_agent.is_none() {
+            // The `proc` layer is on: never boot a workload it cannot see.
+            return Err(
+                "monitoring layer 'proc' is on but cannot run: the guest agent that \
+                        runs the kernel-sensor relay is not shared into this VM"
+                    .to_string(),
+            );
+        }
+        let relay = match (monitor_socket, relay_agent) {
             (Some(sock), Some(agent)) => {
                 match ffi::add_vsock(ctx, 0) {
                     Ok(()) => {}
@@ -3667,6 +3693,39 @@ mod tests {
         let (key, json) = docker_guest_env(Some(&docker), &mut HashMap::new()).unwrap();
         env.insert(key, json);
         assert_eq!(monitor_cgroups_env(&env), None);
+    }
+
+    #[test]
+    fn the_relay_runs_from_the_resident_agent_or_the_agent_share() {
+        let share = ExtraMount {
+            tag: crate::config::AGENT_BIN_MOUNT_TAG.to_string(),
+            host_path: "/sb/agent-bin".to_string(),
+            target: "/.nanosb-bin".to_string(),
+            readonly: true,
+        };
+        let other = ExtraMount {
+            tag: "agent".to_string(),
+            host_path: "/sb/agent".to_string(),
+            target: "/agent".to_string(),
+            readonly: false,
+        };
+        // Disk mode: the boot agent, whatever is configured.
+        assert_eq!(
+            relay_agent(true, None, &[]).as_deref(),
+            Some(super::super::disk_boot::GUEST_AGENT)
+        );
+        // Directory root: the resident exec agent first.
+        assert_eq!(
+            relay_agent(false, Some("/x/exec-agent"), std::slice::from_ref(&share)).as_deref(),
+            Some("/x/exec-agent")
+        );
+        // The agent as PID 1, or no exec channel: from its share.
+        assert_eq!(
+            relay_agent(false, None, &[other.clone(), share]).as_deref(),
+            Some("/.nanosb-bin/exec-agent")
+        );
+        // No agent in the VM: none (the boot then refuses a monitored start).
+        assert_eq!(relay_agent(false, None, &[other]), None);
     }
 
     #[test]

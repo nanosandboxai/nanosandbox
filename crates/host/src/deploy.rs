@@ -101,7 +101,7 @@ pub fn agent_bin_dir(sandbox_dir: &Path) -> std::path::PathBuf {
 /// The read-only share holding the exec agent.
 pub fn agent_bin_mount(sandbox_dir: &Path) -> runtime_config::ExtraMount {
     runtime_config::ExtraMount {
-        tag: "agent-bin".to_string(),
+        tag: runtime_config::AGENT_BIN_MOUNT_TAG.to_string(),
         host_path: agent_bin_dir(sandbox_dir).to_string_lossy().to_string(),
         target: AGENT_BIN_TARGET.to_string(),
         readonly: true,

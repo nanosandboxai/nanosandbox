@@ -97,6 +97,16 @@ the workload. The relay now loads and attaches the eBPF programs instead of
 configuring audit, then writes the ready byte. Init starts the workload only
 after that, so nothing the workload does is unrecorded.
 
+**Which binary.** The relay is the guest agent from its read-only share
+`agent-bin` (`/.nanosb-bin/exec-agent`; disk mode: the boot agent). With
+the `proc` layer on, the supervisor stages that share for every front door,
+also where no exec channel was asked for (`nanosb run` without `--exec`,
+`nanosb apply`), and a directory-root VM whose resident exec agent is not
+configured (no exec channel, or the agent as PID 1) runs the relay from it.
+The runtime refuses to boot a monitored VM with no agent to run the relay
+from: before this (fixed 2026-12-23), such a directory-root workload ran
+without the relay and the run was failed only at its end.
+
 **Pinned init.** What follows is the fork init from branch
 `feat/init-wait-relay` (commits `2570970f`, `00aebabc`, `bc8ecd2e`,
 `de44cc45`, `dbc99606`, `38ee9840`, `ac1c9923`; user decision D4,

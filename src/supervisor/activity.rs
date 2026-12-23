@@ -467,6 +467,15 @@ impl Capture {
         self.shutdown(None);
     }
 
+    /// Whether the `proc` layer's collector runs: the VM then needs the
+    /// guest agent that runs the kernel-sensor relay.
+    pub fn kernel_sensor_on(&self) -> bool {
+        #[cfg(unix)]
+        return self.proc.is_some();
+        #[cfg(not(unix))]
+        false
+    }
+
     pub fn console(&self) -> Option<ConsoleTap> {
         self.console.as_ref().map(|(tap, _)| tap.clone())
     }
