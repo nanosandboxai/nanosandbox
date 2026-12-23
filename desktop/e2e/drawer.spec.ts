@@ -145,7 +145,21 @@ test("row_actions_stay_visible_with_the_drawer_open", async ({ page }) => {
       .filter((td) => td.scrollWidth > td.clientWidth + 0.5 || [...td.querySelectorAll<HTMLElement>("b, .mono")].some((n) => n.scrollWidth > n.clientWidth + 0.5))
       .map((td) => td.textContent?.trim())
   );
-  expect(cut).toEqual([]);
+  // What a cut cell measured, and the faces the page has, to tell a layout
+  // change from a font that did not load or renders wider on this host.
+  const why = await page.locator("nsb-sandboxes").evaluate((el) => {
+    const cells = [...el.shadowRoot!.querySelectorAll<HTMLElement>("tbody td:not(.acts):not(.pk)")]
+      .filter((td) => td.scrollWidth > td.clientWidth + 0.5)
+      .map((td) => {
+        const range = document.createRange();
+        range.selectNodeContents(td);
+        const css = getComputedStyle(td.firstElementChild ?? td);
+        return `${td.textContent?.trim()}: text ${range.getBoundingClientRect().width.toFixed(2)} px in a ${td.clientWidth} px cell, ${css.fontWeight} ${css.fontSize} ${css.fontFamily}`;
+      });
+    const faces = [...document.fonts].map((f) => `${f.family} ${f.weight} ${f.status}`);
+    return [...cells, `fonts: ${faces.join(", ")}`].join("\n");
+  });
+  expect(cut, why).toEqual([]);
   expect(fit.buttons).toBeGreaterThan(6);
   expect(fit.hidden).toEqual([]);
 });
