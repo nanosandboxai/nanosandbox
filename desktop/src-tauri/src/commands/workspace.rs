@@ -1863,16 +1863,14 @@ pub(crate) fn read_untracked(clone: &Path, rel: &str) -> Option<String> {
 }
 
 /// One `/env` entry with its value masked.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
-#[ts(export, export_to = "../src/ipc/bindings/")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EnvVar {
     pub key: String,
     pub masked: String,
 }
 
 /// One MCP server from `sandbox.yml`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
-#[ts(export, export_to = "../src/ipc/bindings/")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct McpServer {
     pub name: String,
     pub enabled: bool,
@@ -2616,11 +2614,6 @@ pub fn sandboxes_drawer_width_set(app: AppHandle, width: u32) -> u32 {
     width
 }
 
-#[tauri::command]
-pub fn pane_show(app: AppHandle, id: u32) -> Result<(), ApiError> {
-    layout_op(&app, |s| s.show(Some(id)).map(|_| ()))
-}
-
 /// `/kill`: protocol `kill` → project teardown (auto-commit, fetch back,
 /// remove the clone) → close the terminal and remove the pane. On a failed
 /// kill the pane and its clone stay, and so they do when the clone can't be
@@ -2706,44 +2699,6 @@ pub async fn pane_diff(app: AppHandle, id: u32) -> Result<String, ApiError> {
 #[tauri::command]
 pub async fn project_branches(project: String) -> Result<Vec<String>, ApiError> {
     blocking(move || branches(Path::new(&project))).await
-}
-
-#[tauri::command]
-pub async fn pane_env_list(app: AppHandle, id: u32) -> Result<Vec<EnvVar>, ApiError> {
-    blocking(move || {
-        env_list(
-            &app.state::<Workspace>(),
-            &app.state::<crate::env_vars::SandboxEnvStore>(),
-            &app.state::<crate::settings_store::SettingsStore>(),
-            id,
-        )
-    })
-    .await
-}
-
-#[tauri::command]
-pub async fn pane_env_set(
-    app: AppHandle,
-    id: u32,
-    key: String,
-    value: String,
-) -> Result<(), ApiError> {
-    blocking(move || env_set_in_app(&app, id, &key, &value)).await
-}
-
-#[tauri::command]
-pub async fn pane_mcp(app: AppHandle, id: u32) -> Result<Vec<McpServer>, ApiError> {
-    blocking(move || config_for(&app.state::<Workspace>(), id).map(|c| mcp_rows(&c))).await
-}
-
-#[tauri::command]
-pub async fn pane_skills(app: AppHandle, id: u32) -> Result<Vec<String>, ApiError> {
-    blocking(move || {
-        let mut skills = config_for(&app.state::<Workspace>(), id)?.skills;
-        skills.sort();
-        Ok(skills)
-    })
-    .await
 }
 
 #[cfg(test)]

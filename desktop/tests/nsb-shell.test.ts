@@ -75,7 +75,6 @@ vi.mock("../src/ipc/client", async (importOriginal) => {
       return 1;
     },
     paneChangedFiles: async () => [],
-    paneMcp: async () => [],
     recentProjects: async () => [{ path: "/Users/me/code/app", last_used_ms: Date.now() - 2 * 3_600_000 }],
     agentsCatalog: async () => [],
     agentAddCommand: async () => "/add claude",

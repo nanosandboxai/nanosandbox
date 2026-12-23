@@ -23,7 +23,6 @@ import type { FileView } from "../../src/ipc/bindings/FileView";
 import type { OpenedFile } from "../../src/ipc/bindings/OpenedFile";
 import type { RepoChanges } from "../../src/ipc/bindings/RepoChanges";
 import type { Doubt } from "../../src/ipc/bindings/Doubt";
-import type { McpServer } from "../../src/ipc/bindings/McpServer";
 import type { MetricsEvent } from "../../src/ipc/bindings/MetricsEvent";
 import type { Pane } from "../../src/ipc/bindings/Pane";
 import type { PtyExit } from "../../src/ipc/bindings/PtyExit";
@@ -791,11 +790,6 @@ function agentWrites(path: string, text: string): void {
   void emit(PANE_FILES_EVENT, 1);
 }
 
-const MCP: McpServer[] = [
-  { name: "github", enabled: true, command: "github-mcp" },
-  { name: "context7", enabled: true, command: "context7-mcp" }
-];
-
 const HOUR = 3_600_000;
 
 /**
@@ -1012,8 +1006,6 @@ class StubBackend {
     (window.__NSB_CREATE_REQS__ ??= []).push(req);
     const id = this.nextId++;
     const name = `${req.agent}-${id.toString(16).padStart(6, "0")}`;
-    // The store entries it picks (`/env` lists what it uses: a secret is masked).
-    this.envs.set(id, name);
     this.settings.seedSandboxEnv(name, req.picks, req.env_file);
     const interactive = req.headless_prompt === null;
     const folder = req.project !== null && req.project_mode === "folder";
@@ -1437,8 +1429,6 @@ class StubBackend {
   }
 
   private readonly creating = new Set<number>();
-  /** The sandbox of each pane the stub created (`pane_env_list` / `pane_env_set`). */
-  private readonly envs = new Map<number, string>();
 
   /** `import_apply`: an applied entry's headless pane (apply has no exec PTY). */
   private importPane(sandbox: string, agent: string | null, model: string | null): number {
@@ -1620,8 +1610,6 @@ class StubBackend {
         return null;
       case "pane_changed_files":
         return id === 1 ? FILES : [];
-      case "pane_mcp":
-        return id === 1 ? MCP : [];
       case "pane_diff":
         return FILES.map((f) => `${f.status}\t${f.path}`).join("\n");
       case "pane_branch_changes":
@@ -1676,15 +1664,6 @@ class StubBackend {
           ? { url: "https://github.com/acme/nanosandbox/pull/42", created: true }
           : { url: "https://github.com/acme/nanosandbox/compare/main...nanosb/a3f9c1?expand=1", created: false };
       }
-      case "pane_env_list": {
-        const sandbox = this.envs.get(id);
-        return sandbox === undefined ? [{ key: "GITHUB_TOKEN", masked: "ghp_****" }] : this.settings.envListOf(sandbox);
-      }
-      case "pane_env_set": {
-        const sandbox = this.envs.get(id);
-        if (sandbox !== undefined) this.settings.envSet(sandbox, String(args.key));
-        return null;
-      }
       case "pane_focus":
         // The response comes before the snapshot event (the order a real
         // invoke can take), so the UI must not rely on the event arriving first.
@@ -1708,8 +1687,6 @@ class StubBackend {
         // The Workspace's kill confirm (e2e/confirms.spec.ts): the pane shows
         // its stop's steps (with Saving project work for a clone), then goes away.
         return this.killPane(id, args.keepClone === true);
-      case "pane_show":
-        return this.update((s) => ({ ...s, hidden: s.hidden.filter((h) => h !== id) }));
       case "sandboxes_prune_stopped":
         return { removed: [], failed: [] };
       case "command_run": {

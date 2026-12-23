@@ -14,7 +14,6 @@ import type { EntryPicks } from "../../src/ipc/bindings/EntryPicks";
 import type { EnvImportPick } from "../../src/ipc/bindings/EnvImportPick";
 import type { EnvImportPreview } from "../../src/ipc/bindings/EnvImportPreview";
 import type { EnvImportResult } from "../../src/ipc/bindings/EnvImportResult";
-import type { EnvVar } from "../../src/ipc/bindings/EnvVar";
 import type { SandboxEnv } from "../../src/ipc/bindings/SandboxEnv";
 import type { StoreKind } from "../../src/ipc/bindings/StoreKind";
 import type { StoreList } from "../../src/ipc/bindings/StoreList";
@@ -132,19 +131,6 @@ function effective(entries: readonly StubEntry[], picks: EntryPicks): StubEntry[
   return out;
 }
 
-/** entry_store.rs `tick(.., on: true)`: ticking unticks every other entry for its variable. */
-function tick(entries: readonly StubEntry[], picks: EntryPicks, id: string): EntryPicks {
-  const entry = entries.find((e) => e.id === id);
-  if (!entry) return picks;
-  let picked = picks.picked.filter((p) => p === id || entries.find((e) => e.id === p)?.variable !== entry.variable);
-  const excluded = [...picks.excluded.filter((x) => x !== id)];
-  for (const other of entries) {
-    if (other.id !== id && other.variable === entry.variable && other.default && !excluded.includes(other.id)) excluded.push(other.id);
-  }
-  if (!entry.default && !picked.includes(id)) picked = [...picked, id];
-  return { picked, excluded };
-}
-
 const GIB = 1024 ** 3;
 const MIB = 1024 ** 2;
 
@@ -177,24 +163,6 @@ export class SettingsStub {
   /** A sandbox the stub created starts with the New sandbox sheet's picks and env file. */
   seedSandboxEnv(name: string, picks: EntryPicks, envFile: string | null = null): void {
     this.sandboxEnv.set(name, { picks, pending: false, envFile });
-  }
-
-  private picksOf(name: string): EntryPicks {
-    return this.sandboxEnv.get(name)?.picks ?? { picked: [], excluded: [] };
-  }
-
-  /** `/env` (pane_env_list): the variables a sandbox uses, a secret masked. */
-  envListOf(name: string): EnvVar[] {
-    return effective(this.entries, this.picksOf(name)).map((e) => ({ key: e.variable, masked: e.kind === "secret" ? "****" : (e.value ?? "") }));
-  }
-
-  /** `/env KEY=VALUE` (pane_env_set): a new secret entry the sandbox picks (the value stays in "Rust"). */
-  envSet(name: string, key: string): void {
-    const taken = (n: string) => this.entries.some((e) => e.kind === "secret" && e.name === n);
-    let entryName = taken(key) ? `${key} (${name})` : key;
-    for (let n = 2; taken(entryName); n++) entryName = `${key} (${name}, ${n})`;
-    const entry = this.addEntry("secret", { id: null, name: entryName, variable: key, value: null, default: false });
-    this.setPicks(name, tick(this.entries, this.picksOf(name), entry.id));
   }
 
   private usedBy(id: string): string[] {

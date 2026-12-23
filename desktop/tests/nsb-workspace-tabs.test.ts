@@ -92,8 +92,6 @@ vi.mock("../src/ipc/client", async (importOriginal) => {
     paneHide: record("paneHide"),
     layoutSet: record("layoutSet"),
     paneChangedFiles: async () => [],
-    paneMcp: async () => [],
-    paneEnvList: async () => [],
     ptyOpen: async (paneId: number, _sandbox: string, _cols: number, _rows: number, onData: (b: Uint8Array) => void) => {
       ipc.calls.push(`ptyOpen(${paneId})`);
       ipc.onData.set(paneId, onData);

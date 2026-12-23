@@ -73,9 +73,7 @@ vi.mock("../src/ipc/client", async (importOriginal) => {
     paneChangedFiles: async () => [{ status: "M", path: "src/lib.rs", added: 3, removed: 1, changed_ms: null }],
     snapshotList: async () => [],
     sandboxAction: record("sandboxAction"),
-    paneMcp: async () => [],
     paneDiff: async () => "M\tsrc/lib.rs",
-    paneEnvList: async () => [],
     fsUploadWorkspace: async (...args: unknown[]) => {
       ipc.uploads.push(args);
       if (ipc.uploadError) throw ipc.uploadError;

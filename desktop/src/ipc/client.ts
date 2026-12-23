@@ -30,8 +30,6 @@ import type { AttachPane } from "./bindings/AttachPane";
 import type { ChangedFile } from "./bindings/ChangedFile";
 import type { CommandOutcome } from "./bindings/CommandOutcome";
 import type { ConfirmAction } from "./bindings/ConfirmAction";
-import type { EnvVar } from "./bindings/EnvVar";
-import type { McpServer } from "./bindings/McpServer";
 import type { PaneKilled } from "./bindings/PaneKilled";
 import type { WorkspaceSnapshot } from "./bindings/WorkspaceSnapshot";
 import type { AgentOption } from "./bindings/AgentOption";
@@ -387,10 +385,6 @@ export function paneHide(id: number): Promise<void> {
   return call<void>("pane_hide", { id });
 }
 
-export function paneShow(id: number): Promise<void> {
-  return call<void>("pane_show", { id });
-}
-
 /** Show the Workspace as tabs (the default) or as the grid; saved in workspace.json. */
 export function layoutSet(layout: Layout): Promise<void> {
   return call<void>("layout_set", { layout });
@@ -470,23 +464,6 @@ export function paneDiff(id: number): Promise<string> {
 
 export function projectBranches(project: string): Promise<string[]> {
   return call<string[]>("project_branches", { project });
-}
-
-export function paneEnvList(id: number): Promise<EnvVar[]> {
-  return call<EnvVar[]>("pane_env_list", { id });
-}
-
-/** `/env KEY=VALUE`: a secret entry the pane's sandbox picks (applies when it is recreated). */
-export function paneEnvSet(id: number, key: string, value: string): Promise<void> {
-  return call<void>("pane_env_set", { id, key, value });
-}
-
-export function paneMcp(id: number): Promise<McpServer[]> {
-  return call<McpServer[]>("pane_mcp", { id });
-}
-
-export function paneSkills(id: number): Promise<string[]> {
-  return call<string[]>("pane_skills", { id });
 }
 
 // ── new agent & palette ───────────────────────────────────────────────────
