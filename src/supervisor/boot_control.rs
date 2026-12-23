@@ -601,21 +601,20 @@ mod tests {
     #[test]
     fn only_the_socket_a_supervisor_bound_is_removed() {
         let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("control.sock");
+        // A supervisor keeps its listener for its whole life, and a bound
+        // socket keeps its file's inode allocated, so the identity it
+        // recorded is never reused while it can still call
+        // `remove_if_ours`. (A test that dropped the listener first would
+        // let Linux hand the same inode number to the next socket.)
         let ours = bind(dir.path()).unwrap();
-        let (dev, ino) = (ours.dev, ours.ino);
-        // Dropping the listener removes its socket file.
-        drop(ours);
-        // Another supervisor bound the name meanwhile.
+        // Its file goes (replaced as stale) and another supervisor binds the name.
+        std::fs::remove_file(&sock).unwrap();
         let theirs = bind(dir.path()).unwrap();
-        let stale = Bound {
-            listener: Arc::new(LocalListener::bind(&dir.path().join("other.sock")).unwrap()),
-            dev,
-            ino,
-        };
-        stale.remove_if_ours(dir.path());
-        assert!(LocalStream::connect(&dir.path().join("control.sock")).is_ok());
+        ours.remove_if_ours(dir.path());
+        assert!(LocalStream::connect(&sock).is_ok());
         theirs.remove_if_ours(dir.path());
-        assert!(!dir.path().join("control.sock").exists());
+        assert!(!sock.exists());
     }
 
     #[test]
