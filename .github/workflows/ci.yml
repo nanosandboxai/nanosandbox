@@ -174,13 +174,17 @@ jobs:
 
       # Hosted runners have no WHP, so the live microVM tests run on the
       # Windows test VM; the driver's and CLI's unit tests run here.
+      # pwsh fails a step only on its last command's exit code: a failing
+      # command must stop the step (multi-command steps below).
       - name: Test the WHP driver and the CLI (unit)
         run: |
+          $ErrorActionPreference = 'Stop'; $PSNativeCommandUseErrorActionPreference = $true
           cargo test -p runtime --lib
           cargo test -p nanosb-cli --no-default-features --features runtime-host --lib --bins
 
       - name: Clippy (Windows)
         run: |
+          $ErrorActionPreference = 'Stop'; $PSNativeCommandUseErrorActionPreference = $true
           cargo clippy -p runtime --lib --tests -- -D warnings
           cargo clippy -p nanosb-client -p nanosb-host -p nanosb-platform -p nanosb-ext4 --all-targets -- -D warnings
           cargo clippy -p nanosb-cli --no-default-features --features runtime-host --all-targets -- -D warnings
