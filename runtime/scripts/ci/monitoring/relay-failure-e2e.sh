@@ -71,23 +71,37 @@ if [ -z "$AGENTS" ]; then
     cp "$WORK/target/$arch-unknown-linux-musl/release/exec-agent" "$AGENTS/exec-agent.$m"
   done
 fi
-for m in $MODES; do
+# In batches (RELAY_FAILURE_BATCH, default 3): the host's admission control
+# refuses more concurrent sandboxes than its CPU budget allows (4 on a
+# 4-core CI runner), and every case runs until the failure stops it.
+start_case() {
+  m="$1"
   mkdir -p "$WORK/bin-$m"
   cp "$AGENTS/exec-agent.$m" "$WORK/bin-$m/exec-agent"
   NANOSB_GUEST_BIN_DIR="$WORK/bin-$m" "$BIN" run --name "relayfail-$m-$$" --exec --detach --memory 1024 --timeout 300 \
     docker.io/library/alpine:latest /bin/sh -c 'echo ran > /agent/ran; while :; do echo x > /tmp/loop; sleep 0.3; done' > "$WORK/$m.run" 2>&1 || true
-done
-for m in $MODES; do
+}
+collect_case() {
+  m="$1"
   st="$HOME_DIR/sandboxes/relayfail-$m-$$/state.json"
   for _ in $(seq 1 90); do
     grep -q '"state": *"\(error\|stopped\)"' "$st" 2>/dev/null && break; sleep 1
   done
-  cp "$st" "$WORK/$m.state" 2>/dev/null || echo '{}' > "$WORK/$m.state"
+  cp "$st" "$WORK/$m.state" 2>/dev/null || { echo '{}' > "$WORK/$m.state"; echo "$m: no state; nanosb run said:"; cat "$WORK/$m.run"; }
   sed 's/\x1b\[[0-9;]*m//g' "$HOME_DIR/sandboxes/relayfail-$m-$$/logs/supervisor.log" > "$WORK/$m.log" 2>/dev/null || true
   "$BIN" activity show "relayfail-$m-$$" --json > "$WORK/$m.jsonl" 2>/dev/null || : > "$WORK/$m.jsonl"
   if "$BIN" activity verify "relayfail-$m-$$" >/dev/null 2>&1; then echo ok > "$WORK/$m.verify"; else echo bad > "$WORK/$m.verify"; fi
   if [ -e "$HOME_DIR/sandboxes/relayfail-$m-$$/agent/ran" ]; then echo yes > "$WORK/$m.ran"; else echo no > "$WORK/$m.ran"; fi
   cat "$HOME_DIR/sandboxes/relayfail-$m-$$"/logs/*.log > "$WORK/$m.all" 2>/dev/null || : > "$WORK/$m.all"
+  "$BIN" stop "relayfail-$m-$$" >/dev/null 2>&1 || true
+}
+BATCH="${RELAY_FAILURE_BATCH:-3}"
+set -- $MODES
+while [ $# -gt 0 ]; do
+  batch=""
+  for _ in $(seq 1 "$BATCH"); do [ $# -gt 0 ] && { batch="$batch $1"; shift; }; done
+  for m in $batch; do start_case "$m"; done
+  for m in $batch; do collect_case "$m"; done
 done
 
 # Init's own ready deadline: freeze the supervisor so only the guest init can
