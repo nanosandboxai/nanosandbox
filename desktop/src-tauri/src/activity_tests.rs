@@ -313,11 +313,13 @@ fn an_unanswered_pause_takes_a_kill() {
 /// grace counted from when it was asked; over once the list says so.
 #[test]
 fn a_stop_from_before_the_launch_goes_on() {
-    for (age, late) in [(3, false), (40, true)] {
+    // Past the grace by 10 s (the grace is longer on Windows).
+    let late_age = OVERDUE + Duration::from_secs(10);
+    for (age, late) in [(Duration::from_secs(3), false), (late_age, true)] {
         let mut w = World::new(S::Running);
         // The test's clock must reach back that far.
-        w.now += Duration::from_secs(60);
-        w.acts.seed("web", 1, Duration::from_secs(age), w.now);
+        w.now += late_age + Duration::from_secs(20);
+        w.acts.seed("web", 1, age, w.now);
         assert_eq!(w.list(), Some((S::Stopping, late)));
         w.real(S::Stopped, 1);
         assert_eq!(w.list(), Some((S::Stopped, false)));
