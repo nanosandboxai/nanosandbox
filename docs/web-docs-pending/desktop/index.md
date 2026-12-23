@@ -27,7 +27,7 @@ rebuilds the grid and reattaches every pane whose sandbox still runs.
 | macOS Apple Silicon (arm64) | Supported — `.dmg` |
 | Linux x86_64 (KVM) | Supported — `.deb`, `.AppImage` |
 | Linux arm64, macOS Intel | No release build |
-| Windows 11 x64 | Supported — per-user `-setup.exe` (unsigned) |
+| Windows 11 x64 | Supported — per-user `-setup.exe` (unsigned); verified end to end (installer, runtime install, sandboxes, terminal, skills and MCP) on a Windows 11 x64 test machine |
 
 ## Install
 

@@ -54,7 +54,8 @@ On Windows (Git Bash, Rust 1.100.1) the input is
 Windows install layout: `nanosb-runtime.exe` and `gvproxy.exe` as sidecars,
 `krun.dll`, `libkrunfw.dll`, `krun-init` and `exec-agent` under the
 resources' `runtime\bin\`; the app installs them all into
-`%USERPROFILE%\.nanosandbox\bin` and runs the runtime from there.
+`%USERPROFILE%\.nanosandbox\desktop\runtime\<version>\bin` and runs the
+runtime from there (never `%USERPROFILE%\.nanosandbox\bin`, which is the CLI's).
 
 ```bash
 scripts/desktop/bundle-sidecars.sh dist/nanosandbox-runtime-windows-amd64.zip
