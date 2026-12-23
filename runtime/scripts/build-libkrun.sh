@@ -34,10 +34,11 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 #   - virtiofs: appends at the host's end of file, opens see the host's changes,
 #     and checks of what the guest asks for
 #   - activity records: virtio-net and virtiofs audit fds, and the init's
-#     relay for them (KRUN_MONITOR)
+#     relay for them (KRUN_MONITOR), failing closed, with the workload's
+#     cgroup (KRUN_MONITOR_CGROUPS)
 # Base upstream tag: v1.19.5.
 LIBKRUN_TAG="nanosandbox"
-LIBKRUN_SHA="46a493a76f51eaaf71dfc42478ed755825841d83"
+LIBKRUN_SHA="be5ecd8241aaa1382c4f65a5ceb59fd3aecd49fa"
 
 # Nanosandbox libkrun fork (source of truth)
 LIBKRUN_REPO="https://github.com/nanosandboxai/libkrun.git"

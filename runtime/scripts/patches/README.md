@@ -18,19 +18,23 @@
   virtio-net (`krun_set_net_audit_fd`) and of virtiofs (`krun_set_fs_audit_fd`),
   their relay started from init (`KRUN_MONITOR`), and the workload-user file made
   root-owned before the workload runs
-- `f357a6ff`, `0eb5eda6`, `de5e41b2` — virtiofs: a guest's append goes to the
+- `2570970f`..`ac1c9923` — the activity relay fails closed and ends the workload
+  on a graceful stop, the workload in a cgroup of its own with the controllers
+  the runtime lists (`KRUN_MONITOR_CGROUPS`); without `KRUN_MONITOR` nothing
+  changes
+- `1dba2194`, `0590ad9b`, `4f62a586` — virtiofs: a guest's append goes to the
   host's end of the file, not to the guest's offset (backports of upstream
   `5588fae1`, `c65ef3e1`, `34885dec`)
-- `2a0ba011` — virtiofs: a file the host replaced by rename is looked up again
+- `5494922d` — virtiofs: a file the host replaced by rename is looked up again
   (ESTALE) instead of failing, or on Linux opening the old file, for up to 5 s
-- `d124c2d2` — virtiofs: an open sees the size a file has on the host now, so an
+- `f0a08f48` — virtiofs: an open sees the size a file has on the host now, so an
   edit in the guest does not cut off what was just added there
-- `3f7d9641` — virtiofs: an open checks that the name still leads to the file (an
+- `6ffb9f03` — virtiofs: an open checks that the name still leads to the file (an
   editor's backup, a replaced folder)
-- `90fd6af9`..`1d732bbf` — virtiofs: at most one ESTALE for an open, how that fits
+- `1ff908e9`..`78382466` — virtiofs: at most one ESTALE for an open, how that fits
   the guest kernel's lookups, files without a name, sizes that another thread was
   told, and a clock that leaves pauses out
-- `789f789b`..`46a493a7` — virtiofs: plain names only, only regular files and folders are
+- `84152422`..`be5ecd82` — virtiofs: plain names only, only regular files and folders are
   opened, checked mapping ranges, errors for malformed requests, read-only shares,
   entries moved out of the share, a memory limit for each VM, and changes by name
   that reach only the file of that name
@@ -47,7 +51,7 @@
   `readlink` check and 21 µs per `check_change`, with the same answers.
 
 `runtime/scripts/build-libkrun.sh` fetches that branch's pinned commit by SHA
-(`46a493a7`, the virtiofs work on top of the `nanosandbox` tip `318bec16`; it
+(`be5ecd82`, the virtiofs work on top of the `nanosandbox` tip `ac1c9923`; it
 contains `78c8c5b7`)
 and no longer applies patches at build time. The patch file below
 is kept only as a historical record of the original next-mode change.
