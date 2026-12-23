@@ -62,6 +62,29 @@ answers `D` and the nonce. Only then does init power off (no answer within
 
 The hello announces this drain: `"drain": true` when init passed a socket.
 
+On the same socket the relay sends init a tick (`T`) every 100 ms from a
+thread of its own; without any byte for about 500 ms (5 checks at least
+100 ms apart) init stops the VM (122). The relay passes the host's `Stop`
+frame to init as `S`: init sends the workload SIGTERM, SIGKILL 3 s later,
+then its own kill, reap and drain run.
+
+## Host frames
+
+After the hello's Ack the host may send, on the same stream:
+
+| Kind | Payload | Meaning |
+|---|---|---|
+| 2 `Ack` | empty | the final heartbeat arrived (the relay waits up to 2 s for it before it answers init's `E`) |
+| 6 `Drain` | empty | a forced stop is coming (timeout, disk quota, `--force`, a second stop): send every record in the ring and a final heartbeat now, then go on forwarding. The host waits at most 2 s, then kills the VM; without the final heartbeat it records `sensor.gap` (`reason: "stopped by the host before the final drain"`) |
+| 7 `Stop` | empty | a graceful stop (`nanosb stop`, a stop signal, an in-place restart): the relay passes it to init (`S`), which ends the workload; init's drain follows, and the host waits up to 12 s for the VM to end on its own |
+
+A `poweroff` or `reboot` from an exec session (or a `reboot(2)` from the
+workload) ends the VM past init's drain: no final heartbeat, so a
+monitoring failure.
+
+The host sends them only to a relay that announced the drain. `Drain` and
+`Stop` from the guest are refused (`sensor.spoof`, the stream closed).
+
 In disk mode the relay also takes the image's root from `exec-agent boot`:
 boot connects first thing (the relay checks the peer then) and sends the
 root after its root switch. A rejected peer, no connection within 30 s of
@@ -118,6 +141,7 @@ boot or after an in-place restart) is never reported as `running`.
 | A `frame` number other than the one due (a gap, a repeat): over a reliable stream only a misbehaving relay does that | `sensor.spoof` (`reason: "frame N where M was due"`) | at once |
 | Another connection on the relay port during a boot (the first dialler is accepted, so a second one means something else got there, first or now) | `sensor.spoof` (`reason: "another connection on the relay port"`, `connections: 1`; further ones summed at the end) | at once |
 | A heartbeat with `programs` 0 or lower than before | `sensor.dead` (`reason`) | at once |
+| Reading the stream at the VM's own end takes longer than 2 s without the final heartbeat | `sensor.gap` (`reason: "the activity collector could not read … within 2 s of the VM's end"`), a failure | 2 s after the VM's end |
 | The VM ended on its own without the final heartbeat, from a relay that announced the drain (exit code 122: the guest init stopped it; any other: the VM ended past init's drain, e.g. a `reboot(2)` from the workload), or before any hello | `sensor.dead` (`reason`: "the guest init stopped the VM…" or "…without the kernel-sensor relay's final drain…", `exit_code`), or `coverage.missing` without a hello; unless a cause is already recorded | at the VM's exit |
 
 **Real bounds.** The collector checks its deadlines every **250 ms** and the
