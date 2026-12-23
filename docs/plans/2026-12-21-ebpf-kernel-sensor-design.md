@@ -370,7 +370,7 @@ Implementation (Task 5, `guest/crates/ksensor-ebpf`, pure parts in
   exec is recorded by `sched_process_exec`, which cannot take its operation
   from the saved syscall number on x86_64 (the ELF loader rewrites it to
   `execve`, `set_personality_64bit`): `lsm/file_open` notes the open of the
-  executable (`FMODE_EXEC`) during an `execveat` in `EXEC_AT`, keyed by the
+  executable (`__FMODE_EXEC` in `f_flags`) during an `execveat` in `EXEC_AT`, keyed by the
   thread the exec started under (`old_pid`). `lsm/file_truncate`
   joins the table for `ftruncate` and `open(O_TRUNC)`.
 - **Watched directories** are keyed by (kernel device number, inode)

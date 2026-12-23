@@ -35,8 +35,9 @@ use crate::{
 const EPERM: i32 = -1;
 /// `FMODE_WRITE` (`linux/fs.h`).
 const FMODE_WRITE: u32 = 0x2;
-/// `FMODE_EXEC` (`linux/fs.h`): the open of an executable by exec.
-const FMODE_EXEC: u32 = 0x20;
+/// `__FMODE_EXEC` (`linux/fs.h`): in `f_flags` (not `f_mode`) of the open
+/// of an executable by exec (`do_open_execat`).
+const FMODE_EXEC_FLAG: u32 = 0x20;
 /// `AT_FDCWD`.
 const AT_FDCWD: i64 = -100;
 /// Open flags that change a file (`O_WRONLY | O_RDWR | O_CREAT | O_TRUNC`).
@@ -387,7 +388,7 @@ pub fn file_open(ctx: LsmContext) -> i32 {
     }
     // The executable of an `execveat`: `sched_process_exec` cannot tell it
     // from `execve` by the saved syscall number on x86_64 (`EXEC_AT`).
-    if fmode & FMODE_EXEC != 0 && current_op() == op::EXECVEAT {
+    if field::<u32>(file, kern::FILE_FLAGS) & FMODE_EXEC_FLAG != 0 && current_op() == op::EXECVEAT {
         let _ = EXEC_AT.insert(&crate::kern::pid_tgid().0, &1, 0);
     }
     if fmode & FMODE_WRITE == 0 {

@@ -97,7 +97,8 @@ pub static TAG_REQ: Array<u32> = Array::with_max_entries(1, 0);
 pub static CALL_STATE: LruHashMap<u32, u32> = LruHashMap::with_max_entries(8192, 0);
 
 /// Thread id → 1: the exec in progress is an `execveat` (noted by
-/// `lsm/file_open` at the open of the executable). On x86_64 the ELF
+/// `lsm/file_open` at the open of the executable, `__FMODE_EXEC` in its
+/// `f_flags`). On x86_64 the ELF
 /// loader rewrites the saved syscall number to `execve` before
 /// `sched_process_exec` runs (`set_personality_64bit`), so the number can
 /// no longer tell. Taken by `sched_process_exec`, cleared at the call's
