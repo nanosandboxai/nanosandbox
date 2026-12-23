@@ -29,6 +29,7 @@ export class NsbBanner extends LitElement {
   static styles = [
     tokens,
     interaction,
+    // ::slotted(nsb-button): ghost buttons take the banner's colour.
     css`
       :host {
         --_c: var(--_err);
@@ -110,7 +111,6 @@ export class NsbBanner extends LitElement {
         display: flex;
         gap: 6px;
       }
-      /* ghost buttons take the banner's colour */
       ::slotted(nsb-button) {
         --text-subtle: var(--_c);
       }

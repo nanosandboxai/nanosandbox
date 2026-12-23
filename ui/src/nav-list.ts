@@ -37,6 +37,7 @@ export class NsbNavItem extends LitElement {
 
   static styles = [
     tokens,
+    // :host([variant="rail"]) .item: rail: a 36 px square, icon only.
     css`
       :host {
         display: block;
@@ -100,7 +101,6 @@ export class NsbNavItem extends LitElement {
         font: 10.5px var(--_mono);
         color: var(--_text-muted);
       }
-      /* rail: a 36 px square, icon only */
       :host([variant="rail"]) .item {
         width: 36px;
         height: 36px;

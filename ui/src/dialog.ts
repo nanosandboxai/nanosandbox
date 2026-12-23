@@ -25,6 +25,7 @@ export class NsbDialog extends OverlayElement {
   static styles = [
     tokens,
     OverlayElement.overlayStyles,
+    // .panel: a tall body scrolls; the heading and the actions stay in view.
     css`
       dialog[open] {
         place-items: center;
@@ -32,7 +33,6 @@ export class NsbDialog extends OverlayElement {
       .panel {
         width: var(--dialog-width, 400px);
         max-width: calc(100% - 32px);
-        /* A tall body scrolls; the heading and the actions stay in view. */
         max-height: calc(100dvh - 32px);
         display: flex;
         flex-direction: column;

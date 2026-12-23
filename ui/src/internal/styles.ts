@@ -6,6 +6,7 @@ import { css } from "lit";
  * component renders even where only part of the token set is defined (the
  * desktop app's own tokens.css defines the colour roles, not the new ones).
  */
+// --_reduce: 1 under reduced motion: loops (spinner, bars, skeleton, pulse) switch on it.
 export const tokens = css`
   :host {
     --_accent: var(--accent, #ff6b6b);
@@ -60,7 +61,6 @@ export const tokens = css`
     --_pop-y: var(--move-pop-y, -4px);
     --_move-ind: var(--move-indicator, var(--_base));
     --_toast-y: var(--move-toast-y, 8px);
-    /* 1 under reduced motion: loops (spinner, bars, skeleton, pulse) switch on it. */
     --_reduce: var(--motion-reduce, 0);
   }
   @media (prefers-reduced-motion: reduce) {

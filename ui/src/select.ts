@@ -96,6 +96,7 @@ export class NsbSelect extends FormElement {
     helpText,
     popoverMotion,
     listStyles,
+    // .chev: --move-indicator is 0 ms under reduced motion: the chevron flips instantly.
     css`
       :host {
         display: inline-flex;
@@ -163,7 +164,6 @@ export class NsbSelect extends FormElement {
       }
       .chev {
         margin-left: auto;
-        /* --move-indicator is 0 ms under reduced motion: the chevron flips instantly. */
         transition: transform var(--_move-ind) var(--_ease);
       }
       .trigger[aria-expanded="true"] .chev {

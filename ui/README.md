@@ -199,8 +199,12 @@ and of `tokens.css` into `dist/`, as an app's production build ships them, and
 [`scripts/size.mjs`](scripts/size.mjs) gzips that output; the build fails
 above **32 KB gz** (raised from 28 KB for input kinds and validation,
 decision K2, then to 32 KB for card slots, the interactive chip, the warning
-toast and undo-safe filtering, decision L2). The kit is at about **29.8 KB
+toast and undo-safe filtering, decision L2). The kit is at about **31.6 KB
 gz** of that budget; a change that would cross it plans a budget change
-(raise the gate deliberately, with the reason, or shrink something first). CSS inside the components' `css` templates is not
-minified (an app build does not minify it either). `dist/` is only for the
-gate: apps consume the sources.
+(raise the gate deliberately, with the reason, or shrink something first).
+The figure depends a little on the zlib of the Node that measures it (CI's
+Node 22 reads about 0.1 KB more than Node 26), so keep that much spare. CSS
+inside the components' `css` templates is not minified (an app build does not
+minify it either), so a CSS comment there ships: comment a rule in a `//` line
+above the template instead. `dist/` is only for the gate: apps consume the
+sources.

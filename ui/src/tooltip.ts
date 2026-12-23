@@ -74,6 +74,7 @@ export class NsbTooltip extends LitElement {
 
   static styles = [
     tokens,
+    // .kbd: the tooltip is dark in both themes: draw the key from its own text colour.
     css`
       :host {
         position: relative;
@@ -130,7 +131,6 @@ export class NsbTooltip extends LitElement {
       }
       .kbd {
         padding: 0 5px;
-        /* the tooltip is dark in both themes: draw the key from its own text colour */
         border: 1px solid color-mix(in srgb, currentColor 25%, transparent);
         border-radius: var(--_r-xs);
         font: 11px/16px var(--_mono);

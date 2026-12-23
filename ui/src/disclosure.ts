@@ -41,6 +41,7 @@ export class NsbDisclosure extends LitElement {
 
   static styles = [
     tokens,
+    // .chev: --move-indicator is 0 ms under reduced motion: the chevron turns instantly.
     css`
       :host {
         display: flex;
@@ -87,7 +88,6 @@ export class NsbDisclosure extends LitElement {
         height: 14px;
         flex: none;
         color: var(--_text-muted);
-        /* --move-indicator is 0 ms under reduced motion: the chevron turns instantly. */
         transition: transform var(--_move-ind) var(--_ease);
       }
       :host(:not([open])) .chev {

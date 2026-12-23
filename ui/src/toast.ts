@@ -49,6 +49,8 @@ export class NsbToast extends LitElement {
 
   static styles = [
     tokens,
+    // .text: the text column may shrink: long image names and paths wrap
+    // instead of running past the edge.
     css`
       :host {
         --_bar: var(--_info);
@@ -99,7 +101,6 @@ export class NsbToast extends LitElement {
         margin-top: 1px;
         color: var(--_bar);
       }
-      /* The text column may shrink: long image names and paths wrap instead of running past the edge. */
       .text {
         min-width: 0;
         overflow-wrap: anywhere;

@@ -34,6 +34,7 @@ export class NsbProgress extends LitElement {
 
   static styles = [
     tokens,
+    // .bar.indet: full motion: a 35 % bar sweeps across; reduced: the bar pulses in place.
     css`
       :host {
         display: block;
@@ -68,7 +69,6 @@ export class NsbProgress extends LitElement {
       .bar.indet::after {
         content: "";
       }
-      /* full motion: a 35 % bar sweeps across; reduced: the bar pulses in place */
       .bar.indet::before {
         width: 35%;
         opacity: calc(1 - var(--_reduce));

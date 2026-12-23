@@ -33,6 +33,7 @@ export class NsbSheet extends OverlayElement {
   static styles = [
     tokens,
     OverlayElement.overlayStyles,
+    // .panel: no shift under reduced motion: a fade only.
     css`
       :host {
         --_shift: 24px;
@@ -54,7 +55,6 @@ export class NsbSheet extends OverlayElement {
         min-height: 0;
         border-width: 0 0 0 1px;
         opacity: 0;
-        /* no shift under reduced motion: a fade only */
         transform: translateX(calc(var(--_shift) * (1 - var(--_reduce))));
         transition:
           opacity var(--_base) var(--_ease-acc),
