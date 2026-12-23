@@ -188,10 +188,7 @@ fn of_folder(sandbox: &str, folder: &Path, desktop: &Path) -> Vec<Group> {
     let mut skip = Vec::new();
     let mut off = None;
     match record {
-        None => {
-            off = (!folder_git::repositories(folder).is_empty())
-                .then(|| folder_git::NOT_NOTED.to_string());
-        }
+        None => {}
         Some(record) => {
             for (n, r) in record.repos.into_iter().enumerate() {
                 let Some(start) = r.start else {

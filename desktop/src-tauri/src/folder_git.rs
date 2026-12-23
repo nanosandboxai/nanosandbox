@@ -28,7 +28,7 @@ const MAX_REPOS: usize = 100;
 /// Where the app's own repository keeps what the dialog shows.
 pub const SEEN: &str = "refs/nanosb/seen";
 
-/// Why a folder's repository has no Create PR when nothing was noted.
+/// Why a push or Create PR can't run for a repository whose start was never noted.
 pub const NOT_NOTED: &str = "Only for sandboxes created with this version or later";
 
 /// A repository in a folder, as noted.

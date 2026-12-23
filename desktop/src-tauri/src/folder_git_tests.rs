@@ -435,7 +435,7 @@ fn without_a_record_it_is_a_list_of_files() {
         assert_eq!((all[0].kind, &*all[0].repo), (RepoKind::Files, ""));
         all[0].pr_off.clone()
     };
-    assert_eq!(off(&c).as_deref(), Some(NOT_NOTED));
+    assert_eq!(off(&c), None);
     write(&c.folder, "b.txt", "one\n");
     assert_eq!(paths(&c.changes()[0]), ["b.txt"]);
     let why = repos::target(&c.ws, &c.desktop(), c.id, "").unwrap_err();

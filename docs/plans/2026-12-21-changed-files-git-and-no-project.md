@@ -64,8 +64,8 @@ repository, a folder without Git, or a top folder of a sandbox with no project.
   its `origin` address, the default branch, the checked-out branch and the
   commit where it left the default branch.
   `$NANOSB_HOME/desktop/folder-git/<sandbox>.json`, 0600, removed with the
-  sandbox. A sandbox without this record lists files as today, and Create PR
-  is off with "Only for sandboxes created with this version or later".
+  sandbox. A sandbox without this record lists files as today, with no
+  Create PR and no note.
 - Reading uses `CloneGit`, also for a worktree whose `.git` is a file. The
   repository it points to is looked up once, at record time.
 - Create PR and Push take the commits into a repository of the app's own
