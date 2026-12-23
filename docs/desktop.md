@@ -3161,6 +3161,20 @@ splitter's 260–560 px:
   panel, the Changes screen and the dialog. On a window too narrow for
   both, it covers the panel and has a back arrow. The list no longer
   unfolds a preview under a row.
+  **Markdown preview** (sketch 3v): a `.md` / `.markdown` file opens in
+  **Preview**, the file drawn as a page in the app's fonts and colours
+  (`desktop/src/editor/markdown.ts`, `marked` with GFM: headings, lists,
+  task lists, quotes, tables, code), its own chunk fetched by `import()`
+  the first time a preview shows (`desktop/src/editor/preview.ts`).
+  **Preview | Edit** sits in the head (⌘E / Ctrl+E switches, the focus
+  going with it); the choice is kept while the drawer is open. The editor
+  stays under the preview, so its edits, undo and the unsaved dot are
+  kept, and Preview draws the edited text; ⌘S saves from either. Nothing
+  in the file runs or loads: raw HTML is shown as text, only `http(s)` and
+  `mailto` links are kept and open in the browser (others stay as their
+  text), and a picture shows its description instead of loading. A Git
+  file keeps Changes | Whole file beside it; Preview shows the file as it
+  is now.
   **Undo a block** (sketch 3t): in Changes mode each block of the diff
   has **Undo** (the merge view's reject control, `undoControl` in
   `desktop/src/editor/core.ts`, drawn from the app's tokens; none on a

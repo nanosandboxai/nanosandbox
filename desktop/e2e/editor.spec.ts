@@ -5,11 +5,21 @@ import { openScreen } from "./support/app";
 // Save with the hash the file was opened with, the conflict dialog, the
 // agent's changes, and the ask before closing with unsaved edits.
 
+/** Open report.md (a Markdown file: it opens in Preview) and switch to Edit. */
 async function openReport(page: Page) {
+  const view = await openReportPreview(page);
+  await view.getByRole("radio", { name: "Edit" }).click();
+  await expect(view.locator(".cm-content")).toBeVisible();
+  await expect(view.locator(".cm-content")).toContainText("# Quarterly report");
+  return view;
+}
+
+/** Open report.md as it first shows: the Preview (sketch 3v). */
+async function openReportPreview(page: Page) {
   await openScreen(page, "ws");
   await page.locator("nsb-workspace nsb-ws-drawer").getByRole("button", { name: /^report\.md/ }).click();
   const view = page.locator("nsb-workspace nsb-editor-view");
-  await expect(view.locator(".cm-content")).toContainText("# Quarterly report");
+  await expect(view.getByRole("document", { name: "Preview of report.md" }).getByRole("heading", { name: "Quarterly report" })).toBeVisible();
   return view;
 }
 
@@ -19,6 +29,29 @@ async function typeAtEnd(page: Page, view: ReturnType<Page["locator"]>, text: st
   await page.keyboard.press("ControlOrMeta+End");
   await page.keyboard.type(text);
 }
+
+test("a_markdown_file_opens_as_a_page_and_edit_edits_it", async ({ page }) => {
+  const view = await openReportPreview(page);
+  const doc = view.getByRole("document", { name: "Preview of report.md" });
+  // A page in the app's fonts: no line numbers, no editor.
+  await expect(view.locator(".cm-content")).toBeHidden();
+  const font = await doc.evaluate((el) => getComputedStyle(el).fontFamily);
+  expect(font).not.toContain("JetBrains Mono");
+  await expect(view.getByRole("radio", { name: "Preview" })).toBeChecked();
+  // Edit, type, back to Preview with ⌘E: the edited text, still unsaved.
+  await view.getByRole("radio", { name: "Edit" }).click();
+  await typeAtEnd(page, view, "\n\n## Added by me");
+  await page.keyboard.press("ControlOrMeta+e");
+  await expect(doc.getByRole("heading", { name: "Added by me" })).toBeVisible();
+  await expect(view.getByRole("img", { name: "Unsaved changes" })).toBeVisible();
+  await expect(doc).toBeFocused();
+  // ⌘S saves from the Preview too; ⌘E goes back to the editor.
+  await page.keyboard.press("ControlOrMeta+s");
+  await expect.poll(() => page.evaluate(() => window.__NSB_FILE_SAVES__?.length)).toBe(1);
+  await expect(view.getByRole("img", { name: "Unsaved changes" })).toHaveCount(0);
+  await page.keyboard.press("ControlOrMeta+e");
+  await expect(view.locator(".cm-content")).toBeFocused();
+});
 
 test("an_output_opens_edits_and_saves_with_its_hash", async ({ page }) => {
   const view = await openReport(page);

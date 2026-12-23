@@ -48,6 +48,13 @@ vi.mock("../src/editor/load", () => ({
   languageFor: vi.fn(async () => null)
 }));
 
+const opened = vi.hoisted(() => ({ urls: [] as string[] }));
+vi.mock("@tauri-apps/plugin-opener", () => ({
+  openUrl: vi.fn(async (url: string) => {
+    opened.urls.push(url);
+  })
+}));
+
 vi.mock("../src/ipc/client", async (orig) => ({
   ...(await orig<typeof import("../src/ipc/client")>()),
   onPaneFiles: vi.fn(async (cb: (paneId: number) => void) => {
@@ -446,7 +453,7 @@ describe("nsb-editor-view", () => {
   });
 
   it("a_read_only_file_with_a_base_keeps_changes_and_whole_file", async () => {
-    const el = await mount(() => ({ ...REPORT, editable: false, why: "Start the sandbox to edit its files.", base: "old\n" }));
+    const el = await mount(() => ({ ...APP_TS, editable: false, why: "Start the sandbox to edit its files.", base: "old\n" }));
     expect(root(el).querySelector("nsb-segmented")).not.toBeNull();
     expect(root(el).querySelector(".edtool")).not.toBeNull();
     expect(fake.setups.at(-1)).toMatchObject({ readOnly: true, changes: true, base: "old\n" });
@@ -456,13 +463,13 @@ describe("nsb-editor-view", () => {
 
   it("offers_previous_next_open_and_the_file_menu", async () => {
     const opened: Record<string, unknown>[] = [];
-    const el = await mount(() => ({ ...REPORT, base: "old\n" }));
-    stubIpc({ pane_look_now: () => null, pane_file_open: () => ({ ...REPORT, base: "old\n" }), pane_branch_open: (a) => opened.push(a) });
+    const el = await mount(() => ({ ...APP_TS, base: "old\n" }));
+    stubIpc({ pane_look_now: () => null, pane_file_open: () => ({ ...APP_TS, base: "old\n" }), pane_branch_open: (a) => opened.push(a) });
     button(el, "Next change")!.click();
     button(el, "Previous change")!.click();
     expect(fake.went).toEqual([1, -1]);
     button(el, "Open in editor")!.click();
-    await vi.waitFor(() => expect(opened).toEqual([{ id: 1, repo: "", path: "report.md", reveal: false }]));
+    await vi.waitFor(() => expect(opened).toEqual([{ id: 1, repo: "", path: "src/app.ts", reveal: false }]));
     const menu = root(el).querySelector<HTMLElement & { items: { value: string; label: string }[] }>("nsb-menu")!;
     expect(menu.items.map((i) => i.value)).toEqual(["copy", "reveal"]);
     expect(["Show in Finder", "Show in Explorer", "Open folder"]).toContain(menu.items[1].label);
@@ -672,5 +679,76 @@ describe("nsb-editor-view commit bar", () => {
     await el.updateComplete;
     expect(ipcCalls).not.toContain("pane_repos");
     expect(root(el).querySelector("nsb-commit-bar")).toBeNull();
+  });
+
+  describe("markdown preview (3v)", () => {
+    const md = (body: string): OpenedFile => ({ ...REPORT, text: body });
+    const preview = (el: Element) => root(el).querySelector<HTMLElement>(".md");
+    const editorBody = (el: Element) => root(el).querySelector<HTMLElement>(".body")!;
+    const mode = (el: Element) => root(el).querySelector<HTMLElement & { value: string }>("nsb-segmented.mode");
+
+    it("a_markdown_file_opens_as_a_page_and_edit_shows_the_editor", async () => {
+      const el = await mount(() => md("# Quarterly report\n\nSome **bold** text.\n\n| a | b |\n|---|---|\n| 1 | 2 |\n"));
+      await vi.waitFor(() => expect(preview(el)?.querySelector("h1")?.textContent).toBe("Quarterly report"));
+      expect(preview(el)!.querySelector("strong")?.textContent).toBe("bold");
+      expect(preview(el)!.querySelector("table")).not.toBeNull();
+      expect(editorBody(el).hidden).toBe(true);
+      expect(mode(el)?.value).toBe("preview");
+      // Edit: the editor, no page.
+      mode(el)!.dispatchEvent(new CustomEvent("change", { detail: { value: "edit" } }));
+      await el.updateComplete;
+      expect(preview(el)).toBeNull();
+      expect(editorBody(el).hidden).toBe(false);
+      // ⌘E / Ctrl+E inside the view goes back, with the edited text drawn.
+      type("# Edited\n");
+      el.dispatchEvent(new KeyboardEvent("keydown", { key: "e", metaKey: true, ctrlKey: true, bubbles: true, composed: true }));
+      await vi.waitFor(() => expect(preview(el)?.querySelector("h1")?.textContent).toBe("Edited"));
+      expect(el.dirty).toBe(true);
+      expect(button(el, "Save")).not.toBeNull();
+    });
+
+    it("the_choice_is_kept_for_the_next_file_and_other_files_get_no_preview", async () => {
+      const el = await mount(() => md("# One\n"));
+      mode(el)!.dispatchEvent(new CustomEvent("change", { detail: { value: "edit" } }));
+      stubIpc({ pane_look_now: () => null, pane_file_open: () => ({ ...md("# Two\n"), path: "two.md" }) });
+      el.target = { paneId: 1, repo: "", path: "two.md", reference: null };
+      await vi.waitFor(() => expect(el.opened?.path).toBe("two.md"));
+      await el.updateComplete;
+      expect(mode(el)?.value).toBe("edit");
+      expect(preview(el)).toBeNull();
+      stubIpc({ pane_look_now: () => null, pane_file_open: () => ({ ...REPORT, path: "src/app.ts", text: "let a;\n", language: "ts" }) });
+      el.target = { paneId: 1, repo: "", path: "src/app.ts", reference: null };
+      await vi.waitFor(() => expect(el.opened?.path).toBe("src/app.ts"));
+      await el.updateComplete;
+      expect(mode(el)).toBeNull();
+    });
+
+    it("nothing_in_the_file_runs_and_only_web_links_open", async () => {
+      opened.urls = [];
+      const el = await mount(() =>
+        md('<img src=x onerror="window.__pwned = 1">\n\n[site](https://example.com/x) [js](javascript:alert(1)) [rel](docs/a.md)\n\n![chart](chart.png)\n')
+      );
+      await vi.waitFor(() => expect(preview(el)?.querySelector("a")).not.toBeNull());
+      const page = preview(el)!;
+      expect(page.querySelector("img, script, [onerror]")).toBeNull();
+      expect(page.textContent).toContain('<img src=x onerror="window.__pwned = 1">');
+      expect(page.querySelector(".img")?.textContent).toBe("Picture: chart");
+      const links = [...page.querySelectorAll("a")];
+      expect(links.map((a) => a.getAttribute("href"))).toEqual(["https://example.com/x"]);
+      links[0].click();
+      await vi.waitFor(() => expect(opened.urls).toEqual(["https://example.com/x"]));
+      expect((window as unknown as { __pwned?: number }).__pwned).toBeUndefined();
+    });
+
+    it("a_reload_draws_the_new_version", async () => {
+      let body = "# First\n";
+      let sha = "aaa";
+      const el = await mount(() => ({ ...md(body), sha256: sha }));
+      await vi.waitFor(() => expect(preview(el)?.querySelector("h1")?.textContent).toBe("First"));
+      body = "# Second\n";
+      sha = "ccc";
+      fake.files?.(1);
+      await vi.waitFor(() => expect(preview(el)?.querySelector("h1")?.textContent).toBe("Second"));
+    });
   });
 });

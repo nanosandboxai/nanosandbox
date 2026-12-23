@@ -240,6 +240,10 @@ tab):
   (line numbers, undo, search and replace, colours for common languages).
   A file of a Git repository shows *Changes* (the diff against where the
   branch started, removed lines red, added green) or the *Whole file*.
+  A Markdown file (`.md`) opens in **Preview**, drawn as a page to read
+  (headings, lists, tables, code); **Edit** (or ⌘E / Ctrl+E) switches to
+  the text. HTML inside the file is shown as text, links open in your
+  browser, and pictures show their description.
   Edit and **Save** (⌘S / Ctrl+S): if the agent changed the file since you
   opened it, you choose **Reload** (take the agent's version) or
   **Overwrite** (keep yours). When the agent changes the open file, the

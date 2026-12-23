@@ -1099,9 +1099,11 @@ test.describe("parity", () => {
     await page.screenshot({ path: "design/parity/runtime-outdated-app.png" });
   });
 
-  // Outputs, Changes and the editor drawer (3r–3u): each sketch draws a dark
-  // and a light window; the app is captured in both themes.
-  for (const id of ["panel-outputs", "panel-editor-output", "panel-editor-repo", "panel-editor-conflict"]) {
+  // Outputs, Changes and the editor drawer (3r–3v): each sketch draws a dark
+  // and a light window; the app is captured in both themes (3v: Preview
+  // dark, Edit with an edit not saved light).
+  const EDITOR_SCENES = ["panel-outputs", "panel-editor-output", "panel-editor-repo", "panel-editor-conflict", "panel-editor-md"];
+  for (const id of EDITOR_SCENES) {
     test(`parity_${id.replace(/-/g, "_")}_sketch`, async ({ page }) => {
       await page.setViewportSize({ width: 1240, height: 900 });
       await page.addInitScript((s: string) => window.localStorage.setItem("nsb-sketch", s), id);
@@ -1115,17 +1117,27 @@ test.describe("parity", () => {
       await wins.nth(1).screenshot({ path: `design/parity/${id}-light-sketch.png` });
     });
   }
-  /** The ws screen as 3r–3u draw it: Sessions, Skills and MCP servers folded. */
-  async function editorScene(page: Page, id: string): Promise<void> {
+  /** The ws screen as 3r–3v draw it: Sessions, Skills and MCP servers folded. */
+  async function editorScene(page: Page, id: string, theme: "dark" | "light"): Promise<void> {
     await page.addInitScript(() => ["panel.sessions", "panel.skills", "panel.mcp"].forEach((k) => localStorage.setItem(`nsb-disclosure:${k}`, "closed")));
     await page.setViewportSize({ width: 1180, height: 720 });
     await openScreen(page, "ws");
     const drawer = page.locator("nsb-workspace nsb-ws-drawer");
     await drawer.locator(".brow").first().waitFor();
     const view = page.locator("nsb-workspace nsb-editor-view");
-    if (id === "panel-editor-output" || id === "panel-editor-conflict") {
+    if (id === "panel-editor-output" || id === "panel-editor-conflict" || id === "panel-editor-md") {
+      // report.md opens in Preview (3v); 3s and 3u show it in Edit.
       await drawer.getByRole("button", { name: /^report\.md/ }).click();
-      await view.locator(".cm-content").first().waitFor();
+      await view.locator(".md h1").waitFor();
+      if (id !== "panel-editor-md" || theme === "light") {
+        await view.getByRole("radio", { name: "Edit" }).click();
+        await view.locator(".cm-content").first().waitFor();
+      }
+    }
+    if (id === "panel-editor-md" && theme === "light") {
+      await view.locator(".cm-content").click();
+      await page.keyboard.press("ControlOrMeta+End");
+      await page.keyboard.type(" ");
     }
     if (id === "panel-editor-output") {
       // As the sketch: an edit not saved yet (the dot, Save as the primary button).
@@ -1148,11 +1160,11 @@ test.describe("parity", () => {
       await view.locator("nsb-dialog.conflict").getByRole("button", { name: "Overwrite" }).waitFor();
     }
   }
-  for (const id of ["panel-outputs", "panel-editor-output", "panel-editor-repo", "panel-editor-conflict"]) {
+  for (const id of EDITOR_SCENES) {
     for (const theme of ["dark", "light"] as const) {
       const file = theme === "dark" ? `${id}-app.png` : `${id}-light-app.png`;
       test(`parity_${file.replace(/\.png$/, "").replace(/-/g, "_")}`, async ({ page }) => {
-        await editorScene(page, id);
+        await editorScene(page, id, theme);
         if (theme === "light") await page.evaluate(() => (document.documentElement.dataset.theme = "light"));
         await page.mouse.move(0, 0);
         await page.waitForTimeout(800);

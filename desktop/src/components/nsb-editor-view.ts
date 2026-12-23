@@ -1,5 +1,7 @@
 import { LitElement, css, html, nothing, type PropertyValues } from "lit";
 import { live } from "lit/directives/live.js";
+import { unsafeHTML } from "lit/directives/unsafe-html.js";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { notify } from "../notices";
 import { errorText, notifyError } from "../errors";
@@ -9,6 +11,7 @@ import { paneBranchOpen, paneFileView, paneRepos } from "../ipc/branch";
 import type { OpenedFile } from "../ipc/bindings/OpenedFile";
 import type { RepoChanges } from "../ipc/bindings/RepoChanges";
 import { createEditor, type EditorHandle, type FileSetup } from "../editor/load";
+import { SAFE_LINK, isMarkdown, markdownHtml } from "../editor/preview";
 import { reportUnsaved } from "../quit-guard";
 import { barIcon, barIconStyles } from "./icons";
 import { boxSizing } from "../styles/shared";
@@ -107,7 +110,9 @@ export class NsbEditorView extends LitElement {
     leave: { state: true },
     picture: { state: true },
     stats: { state: true },
-    group: { state: true }
+    group: { state: true },
+    preview: { state: true },
+    previewHtml: { state: true }
   };
 
   target: FileTarget | null = null;
@@ -135,6 +140,11 @@ export class NsbEditorView extends LitElement {
   stats = { chunks: 0, added: 0, removed: 0 };
   /** The file's repository when the app cloned it (`RepoChanges.commit`): the commit bar. */
   group: RepoChanges | null = null;
+  /** A Markdown file shows as a page (Preview), else in the editor (Edit); kept while the drawer is open (sketch 3v). */
+  preview = true;
+  /** The preview's HTML (`editor/markdown`: nothing in it runs or loads); null until drawn. */
+  previewHtml: string | null = null;
+  private previewSeq = 0;
 
   private handle: EditorHandle | null = null;
   /** CodeMirror's parent: one node for the view's life, so a render never drops it. */
@@ -180,9 +190,25 @@ export class NsbEditorView extends LitElement {
   };
   /** ⌘S / Ctrl+S inside the view saves. */
   private readonly onOwnKey = (e: KeyboardEvent) => {
-    if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey || e.key.toLowerCase() !== "s") return;
+    if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey) return;
+    const key = e.key.toLowerCase();
+    if (key === "e" && this.markdown()) {
+      // ⌘E / Ctrl+E: Preview ⇄ Edit.
+      e.preventDefault();
+      this.setPreview(!this.preview);
+      return;
+    }
+    if (key !== "s") return;
     e.preventDefault();
     if (this.canSave()) void this.save();
+  };
+  /** A link in the preview opens in the browser (only the web and mail are links there). */
+  private readonly onPreviewClick = (e: MouseEvent) => {
+    const a = e.composedPath().find((n): n is HTMLAnchorElement => n instanceof HTMLAnchorElement);
+    if (!a) return;
+    e.preventDefault();
+    const href = a.getAttribute("href") ?? "";
+    if (SAFE_LINK.test(href)) void openUrl(href).catch((err: unknown) => notifyError("Could not open the link", err, { source: "editor" }));
   };
 
   static styles = css`
@@ -313,6 +339,138 @@ export class NsbEditorView extends LitElement {
       flex: 1;
       min-height: 0;
     }
+    .body[hidden] {
+      display: none;
+    }
+    /* Sketch 3v: the Markdown file as a page, in the app's fonts and colours. */
+    .md {
+      flex: 1;
+      min-height: 0;
+      overflow: auto;
+      padding: 18px 26px;
+      font: 13.5px/1.6 var(--sans);
+      color: var(--text);
+      background: var(--bg-surface);
+      overflow-wrap: anywhere;
+      user-select: text;
+    }
+    .md:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: -2px;
+    }
+    .md > :first-child {
+      margin-top: 0;
+    }
+    .md h1,
+    .md h2,
+    .md h3,
+    .md h4,
+    .md h5,
+    .md h6 {
+      margin: 18px 0 6px;
+      font-weight: 600;
+      line-height: 1.3;
+    }
+    .md h1 {
+      font-size: 20px;
+      padding-bottom: 8px;
+      border-bottom: 1px solid var(--border-subtle);
+      margin-bottom: 10px;
+    }
+    .md h2 {
+      font-size: 15px;
+    }
+    .md h3 {
+      font-size: 14px;
+    }
+    .md h4,
+    .md h5,
+    .md h6 {
+      font-size: 13.5px;
+    }
+    .md p,
+    .md ul,
+    .md ol,
+    .md blockquote,
+    .md table,
+    .md pre {
+      margin: 0 0 10px;
+    }
+    .md ul,
+    .md ol {
+      padding-left: 22px;
+    }
+    .md li:has(> input[type="checkbox"]) {
+      list-style: none;
+      margin-left: -20px;
+    }
+    .md input[type="checkbox"] {
+      margin: 0 8px 0 0;
+      vertical-align: -2px;
+      accent-color: var(--accent);
+    }
+    .md a {
+      color: var(--accent-ink);
+      text-decoration: underline;
+      text-underline-offset: 2px;
+      cursor: pointer;
+    }
+    .md code {
+      font: 12px var(--mono);
+      background: var(--bg-elevated);
+      border-radius: 4px;
+      padding: 1px 5px;
+    }
+    .md pre {
+      font: 12px/18px var(--mono);
+      background: var(--bg-term);
+      border: 1px solid var(--border-subtle);
+      border-radius: 6px;
+      padding: 10px 12px;
+      overflow: auto;
+    }
+    .md pre code {
+      background: none;
+      padding: 0;
+    }
+    .md blockquote {
+      padding: 2px 12px;
+      border-left: 3px solid var(--border);
+      color: var(--text-muted);
+    }
+    .md table {
+      border-collapse: collapse;
+      font-size: 12.5px;
+      display: block;
+      overflow: auto;
+    }
+    .md th,
+    .md td {
+      border: 1px solid var(--border-subtle);
+      padding: 4px 10px;
+      text-align: left;
+    }
+    .md th {
+      background: var(--bg-elevated);
+      font-weight: 600;
+    }
+    .md hr {
+      border: 0;
+      border-top: 1px solid var(--border-subtle);
+      margin: 14px 0;
+    }
+    .md .img {
+      display: block;
+      padding: 14px;
+      border: 1px dashed var(--border);
+      border-radius: 6px;
+      color: var(--text-muted);
+      font-size: 12px;
+      text-align: center;
+    }
+    .md .wait {
+      color: var(--text-muted);
+    }
     .note {
       margin: 0;
       padding: 8px 14px;
@@ -424,6 +582,8 @@ export class NsbEditorView extends LitElement {
     this.picture = null;
     this.stats = { chunks: 0, added: 0, removed: 0 };
     this.group = null;
+    this.previewHtml = null;
+    this.previewSeq++;
     if (!t) return;
     void this.loadGroup();
     try {
@@ -446,6 +606,7 @@ export class NsbEditorView extends LitElement {
       }
       this.handle = handle;
       this.stats = handle.stats();
+      void this.drawPreview();
     } catch (err) {
       if (gen === this.gen) this.error = errorText(err);
     }
@@ -498,6 +659,7 @@ export class NsbEditorView extends LitElement {
     this.handle.reset(this.setupOf(o));
     this.dirty = false;
     this.stats = this.handle.stats();
+    void this.drawPreview();
   }
 
   /** The banner's answer: take the agent's version, or keep the edits; the focus goes back to the text. */
@@ -649,6 +811,7 @@ export class NsbEditorView extends LitElement {
     this.handle.reset({ ...this.setupOf(o), text: this.clean });
     this.dirty = false;
     this.stats = this.handle.stats();
+    void this.drawPreview();
   }
 
   /** Close (asks first with unsaved edits); `refocus`: the focus goes back to the file's row. */
@@ -659,6 +822,43 @@ export class NsbEditorView extends LitElement {
   /** Close now. */
   close(refocus = true): void {
     this.dispatchEvent(new CustomEvent<{ refocus: boolean }>("nsb-editor-close", { detail: { refocus }, bubbles: true, composed: true }));
+  }
+
+  /** The open file is Markdown, shown as text (Preview | Edit is offered). */
+  private markdown(): boolean {
+    const o = this.opened;
+    return o !== null && o.text !== null && isMarkdown(this.target?.path ?? "", o.language);
+  }
+
+  private previewing(): boolean {
+    return this.preview && this.markdown();
+  }
+
+  /** Preview or Edit, asked for: the focus goes with it (so ⌘E / Ctrl+E switches back). */
+  private setPreview(on: boolean): void {
+    this.preview = on;
+    if (on) void this.drawPreview();
+    void this.updateComplete.then(() => {
+      if (this.preview !== on) return;
+      if (on) this.renderRoot.querySelector<HTMLElement>(".md")?.focus();
+      else this.handle?.focus();
+    });
+  }
+
+  /** Draw the preview of the text as it is now (unsaved edits included). */
+  private async drawPreview(): Promise<void> {
+    if (!this.previewing()) return;
+    const seq = ++this.previewSeq;
+    const text = this.handle?.text() ?? this.opened?.text ?? "";
+    try {
+      const html = await markdownHtml(text);
+      if (seq === this.previewSeq) this.previewHtml = html;
+    } catch (err) {
+      if (seq === this.previewSeq) {
+        this.preview = false;
+        notifyError("Could not show the preview", err, { source: "editor" });
+      }
+    }
   }
 
   private setChanges(on: boolean): void {
@@ -681,12 +881,25 @@ export class NsbEditorView extends LitElement {
     const diff = o?.base !== null && o?.base !== undefined;
     const own = t?.reference === null;
     const menu = [{ value: "copy", label: "Copy path" }, ...(own ? [{ value: "reveal", label: revealLabel(isMac() ? "mac" : isWindows() ? "windows" : "linux") }] : [])];
-    const nav = diff && this.changes && this.handle !== null;
+    const nav = diff && this.changes && this.handle !== null && !this.previewing();
     return html`<div class="head">
       ${this.cover ? html`<nsb-icon-button label="Back to the sandbox panel" title="Back to the sandbox panel (Esc)" @click=${() => void this.closeAsked()}>${barIcon("back")}</nsb-icon-button>` : nothing}
       <span class="where">${shortPath(t?.path ?? "", true)}${repo ? html`<span class="repo">&nbsp;· ${repo}</span>` : nothing}${this.dirty
           ? html`<span class="dirty" title="Unsaved changes" role="img" aria-label="Unsaved changes"></span>`
           : nothing}</span>
+      ${this.markdown()
+        ? html`<nsb-segmented
+            class="mode"
+            label="Preview or edit"
+            title=${`Preview or edit (${isMac() ? "⌘E" : "Ctrl+E"})`}
+            .options=${[
+              { value: "preview", label: "Preview" },
+              { value: "edit", label: "Edit" }
+            ]}
+            .value=${this.preview ? "preview" : "edit"}
+            @change=${(e: CustomEvent<{ value: string }>) => this.setPreview(e.detail.value === "preview")}
+          ></nsb-segmented>`
+        : nothing}
       ${diff
         ? html`<nsb-segmented
             label="Show"
@@ -714,7 +927,7 @@ export class NsbEditorView extends LitElement {
   }
 
   private renderTool() {
-    if (!this.changes || !this.opened?.base || !this.handle) return nothing;
+    if (!this.changes || !this.opened?.base || !this.handle || this.previewing()) return nothing;
     const s = this.stats;
     return html`<div class="edtool">
       <span>${s.chunks === 0 ? "No changes" : changeCount(s.chunks)}</span>
@@ -745,8 +958,15 @@ export class NsbEditorView extends LitElement {
         ? html`<div class="pic"><img alt=${o.path} src=${`data:${this.picture.mime};base64,${this.picture.data}`} /></div>`
         : html`<p class="note">${why ?? "It can't be shown as text."}</p>`;
     }
+    // The editor stays (hidden) under the preview: its edits and undo are kept.
+    const preview = this.previewing();
     return html`${why && !this.editable() ? html`<p class="why">${why}</p>` : nothing}
-      <div class="body">${this.host}</div>`;
+      ${preview
+        ? html`<div class="md" role="document" tabindex="0" aria-label=${`Preview of ${this.name()}`} @click=${this.onPreviewClick}>
+            ${this.previewHtml === null ? html`<p class="wait">Drawing the preview…</p>` : unsafeHTML(this.previewHtml)}
+          </div>`
+        : nothing}
+      <div class="body" ?hidden=${preview}>${this.host}</div>`;
   }
 
   private renderCommit() {
