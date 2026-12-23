@@ -938,15 +938,16 @@ pub(crate) fn agent_badge(agent_name: &str, theme: &Theme, enabled: bool) -> Opt
 }
 
 /// Name shown for a panel: its custom display name, else the agent profile's
-/// display name, else the raw agent name.
+/// display name, else the raw agent name. `/add` without `--name` stores the
+/// agent id as the display name, so a display name equal to the agent id
+/// counts as "no custom name".
 pub(crate) fn agent_label(panel: &AgentPanel) -> &str {
-    panel
-        .display_name
-        .as_deref()
-        .or_else(|| {
-            sandbox::agent_profiles::profile(&panel.agent_name).map(|p| p.display_name.as_str())
-        })
-        .unwrap_or(&panel.agent_name)
+    let profile_name =
+        sandbox::agent_profiles::profile(&panel.agent_name).map(|p| p.display_name.as_str());
+    match panel.display_name.as_deref() {
+        Some(custom) if custom != panel.agent_name => custom,
+        _ => profile_name.unwrap_or(&panel.agent_name),
+    }
 }
 
 /// Render the agent tab strip and the single active agent panel.

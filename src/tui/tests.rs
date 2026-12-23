@@ -2989,3 +2989,14 @@ async fn icons_command_toggles_rendering() {
         Some("Agent icons are on.")
     );
 }
+
+#[test]
+fn add_default_display_name_shows_product_name() {
+    // `/add claude` (no --name) stores display_name = "claude"; the label must
+    // still be the profile's product name.
+    let mut app = app_with_agents(&["claude"]);
+    app.panels[0].display_name = Some("claude".to_string());
+    let backend = render_backend(&mut app, 120, 40);
+    let tabs = row_text(backend.buffer(), 1);
+    assert!(tabs.contains("✻ Claude Code"), "tab row: {tabs:?}");
+}
