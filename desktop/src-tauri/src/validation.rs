@@ -148,7 +148,6 @@ pub fn name(v: &str) -> Result<(), String> {
     Ok(())
 }
 
-
 /// A secret's or a key's value: at most 32 KiB, no NUL (never repeats it).
 pub fn secret_value(v: &str) -> Result<(), String> {
     if v.len() > TEXT_MAX {
