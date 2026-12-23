@@ -803,21 +803,24 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         let _ = rt.block_on(sb.destroy());
     }
 
-    // The guest init stopped the VM because the kernel-sensor relay was not
-    // running (never ready, exited, or did not drain at the end): with the
-    // proc layer on that is a monitoring failure, whatever else it looks like.
-    if vm_exited_on_its_own
-        && !monitoring_stopped
-        && vm_exit_code == Some(runtime::MONITOR_STOP_EXIT)
-    {
-        if let Some(e) = capture
-            .as_ref()
-            .and_then(|c| c.guest_stopped_for_monitoring())
-        {
-            error!(
-                "Sandbox '{}' stopped by the guest init: {e}",
-                args.sandbox_name
-            );
+    // A VM that ended on its own was monitored to its end only if the
+    // kernel-sensor relay sent its final drain (proc layer on): otherwise
+    // the guest init stopped it (exit 122), or it ended past init's drain
+    // (a reboot from the workload). That is a monitoring failure.
+    if vm_exited_on_its_own && !monitoring_stopped {
+        let code = vm_exit_code.unwrap_or(255);
+        if let Some(e) = capture.as_ref().and_then(|c| c.vm_ended_on_its_own(code)) {
+            if code == runtime::MONITOR_STOP_EXIT {
+                error!(
+                    "Sandbox '{}' stopped by the guest init: {e}",
+                    args.sandbox_name
+                );
+            } else {
+                error!(
+                    "Sandbox '{}' ended without the kernel sensor's final drain: {e}",
+                    args.sandbox_name
+                );
+            }
             monitoring_stopped = true;
         }
     }

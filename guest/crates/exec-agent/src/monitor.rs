@@ -815,6 +815,7 @@ fn sensor_status(lost_per_cpu: &[u64], ringbuf_bytes: u32, programs: u32) -> Sen
         lost: lost_per_cpu.iter().fold(0u64, |a, b| a.saturating_add(*b)),
         ringbuf_bytes,
         programs,
+        last: false,
     }
 }
 
@@ -2137,7 +2138,8 @@ mod tests {
             SensorStatus {
                 lost: 9,
                 ringbuf_bytes: 8 << 20,
-                programs: 120
+                programs: 120,
+                last: false,
             }
         );
         let mut dec = wire::Decoder::new();

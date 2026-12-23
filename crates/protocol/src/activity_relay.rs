@@ -74,6 +74,13 @@ pub struct Hello {
     /// v2: the record ABI (`ksensor_common::ABI_VERSION`) the relay sends.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub abi: Option<u16>,
+    /// The guest init drains the relay at the workload's end (fork init
+    /// with a control socket): the relay then ends its stream with a final
+    /// heartbeat ([`SensorStatus::last`]), and a VM that ends on its own
+    /// without one is a monitoring failure. Absent (false) from a relay
+    /// started by an older init.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub drain: bool,
 }
 
 /// Why a kernel-sensor host refuses a relay's hello.
@@ -93,7 +100,14 @@ impl Hello {
             arch: arch.to_owned(),
             pid: Some(pid),
             abi: Some(abi),
+            drain: false,
         }
+    }
+
+    /// The same hello, announcing the end-of-workload drain.
+    pub fn with_drain(mut self, drain: bool) -> Self {
+        self.drain = drain;
+        self
     }
 
     pub fn version(&self) -> u32 {
@@ -124,6 +138,11 @@ pub struct SensorStatus {
     pub ringbuf_bytes: u32,
     /// eBPF programs attached.
     pub programs: u32,
+    /// The final heartbeat: the guest init asked the relay to drain at the
+    /// workload's end, and every record the ring held is sent before it.
+    /// The host answers it with an Ack; nothing follows it.
+    #[serde(default, rename = "final", skip_serializing_if = "std::ops::Not::not")]
+    pub last: bool,
 }
 
 /// Encode one frame.
@@ -270,10 +289,16 @@ mod tests {
             lost: 3,
             ringbuf_bytes: 8 << 20,
             programs: 120,
+            last: false,
+        };
+        let last = SensorStatus {
+            last: true,
+            ..status.clone()
         };
         let mut wire = v2_hello();
         wire.extend(sensor_record(1, 1, b"record body"));
         wire.extend(sensor_heartbeat(2, &status));
+        wire.extend(sensor_heartbeat(3, &last));
         wire.extend(encode(Kind::Error, b"sensor start: load failed"));
         let mut d = Decoder::new();
         let mut got = Vec::new();
@@ -293,6 +318,10 @@ mod tests {
                     bytes: b"record body".to_vec()
                 },
                 Frame::SensorHeartbeat { frame: 2, status },
+                Frame::SensorHeartbeat {
+                    frame: 3,
+                    status: last
+                },
                 Frame::Error("sensor start: load failed".into()),
             ]
         );
@@ -338,6 +367,7 @@ mod tests {
             arch: "x86_64".into(),
             pid: Some(9),
             abi: None,
+            drain: false,
         };
         assert_eq!(v1.version(), HELLO_V1);
         assert_eq!(v1.require_sensor(1), Err(HelloRefused::Version(1)));
@@ -359,6 +389,14 @@ mod tests {
             json,
             serde_json::json!({"v":2,"arch":"x86_64","pid":7,"abi":1})
         );
+        // The drain capability is announced only when present.
+        let json = serde_json::to_value(Hello::sensor("x86_64", 7, 1).with_drain(true)).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({"v":2,"arch":"x86_64","pid":7,"abi":1,"drain":true})
+        );
+        let h: Hello = serde_json::from_value(json).unwrap();
+        assert!(h.drain);
     }
 
     #[test]
@@ -367,6 +405,7 @@ mod tests {
             lost: u64::from(u32::MAX) + 5,
             ringbuf_bytes: 8 << 20,
             programs: 31,
+            last: false,
         };
         let mut wire = encode(
             Kind::Hello,

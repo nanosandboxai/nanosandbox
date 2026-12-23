@@ -504,28 +504,35 @@ impl Capture {
         }
     }
 
-    /// The VM ended on its own with [`runtime::MONITOR_STOP_EXIT`]: with the
-    /// `proc` layer on, the guest init stopped it because the kernel-sensor
-    /// relay was not running (never ready, exited, or did not drain at the
-    /// workload's end). Records the cause unless one is recorded already and
-    /// returns the failure; `None` when the `proc` layer is off (the code is
-    /// then the workload's own).
-    pub fn guest_stopped_for_monitoring(&self) -> Option<StartError> {
+    /// The VM ended on its own with `exit_code`. With the `proc` layer on,
+    /// the run was monitored to its end only if the relay sent its final
+    /// heartbeat (the guest init drained it, design §4.1). Otherwise, with
+    /// a relay that announced the drain or never started, the sensor did
+    /// not run to the end (the guest init stopped the VM, exit code
+    /// [`runtime::MONITOR_STOP_EXIT`]; or the VM ended without init's
+    /// drain, e.g. a `reboot(2)` from the workload): the cause is recorded
+    /// unless one is already, and the failure returned. `None`: monitored
+    /// to the end, an older init (no drain announced), or the `proc` layer
+    /// is off; the exit code is then the workload's own.
+    pub fn vm_ended_on_its_own(&self, exit_code: i32) -> Option<StartError> {
         #[cfg(unix)]
         if let Some(p) = &self.proc {
-            p.send(VmEvent::InitStopped);
-            let start = Instant::now();
-            while p.failure().is_none() && start.elapsed() < Duration::from_secs(2) {
-                std::thread::sleep(Duration::from_millis(10));
+            let (tx, rx) = std::sync::mpsc::channel();
+            p.send(VmEvent::Ended(exit_code, tx));
+            // The collector answers once the frames already received are
+            // read (the final heartbeat may still be in the socket).
+            let failed = rx.recv_timeout(Duration::from_secs(3)).unwrap_or(true);
+            if !failed {
+                return None;
             }
             return Some(unavailable(
                 MonitorSource::Proc,
                 p.failure().unwrap_or_else(|| {
-                    "the guest init stopped the VM: the kernel-sensor relay was not running"
-                        .to_string()
+                    "the VM ended before the kernel sensor's final drain".to_string()
                 }),
             ));
         }
+        let _ = exit_code;
         None
     }
 
@@ -1023,9 +1030,10 @@ enum VmEvent {
     Stopping,
     /// The VM is about to boot again: accept the new boot's relay.
     Rebooting,
-    /// The guest init stopped the VM because the relay was not running
-    /// (exit code [`runtime::MONITOR_STOP_EXIT`]).
-    InitStopped,
+    /// The VM ended on its own with this exit code; the answer says whether
+    /// the run counts as a monitoring failure
+    /// ([`ActivityCapture::vm_ended_on_its_own`]).
+    Ended(i32, std::sync::mpsc::Sender<bool>),
 }
 
 /// The proc collector's timers (design §4.3, `docs/protocol/activity-relay.md`).
@@ -1179,6 +1187,12 @@ struct RelayState {
     paused_at: Option<Instant>,
     stopping: bool,
     failure: Option<String>,
+    /// This boot's relay sent an accepted hello.
+    hello: bool,
+    /// It announced the guest init's end-of-workload drain (`Hello::drain`).
+    drain: bool,
+    /// Its final heartbeat arrived: the run was monitored to its end.
+    drained: bool,
 }
 
 #[cfg(unix)]
@@ -1198,6 +1212,9 @@ impl RelayState {
             paused_at: None,
             stopping: false,
             failure: None,
+            hello: false,
+            drain: false,
+            drained: false,
         }
     }
 
@@ -1230,22 +1247,42 @@ impl RelayState {
         self.end_stream(out);
         self.health.forget("proc");
         self.running = false;
+        self.hello = false;
+        self.drain = false;
+        self.drained = false;
         self.last_heartbeat = None;
         self.next_frame = 1;
         self.programs = 0;
         self.eof_at = None;
     }
 
-    /// The guest init stopped the VM because the relay was not running
-    /// (its exit code). The first recorded cause stands; otherwise this is
-    /// the cause, whether or not the VM is already gone.
-    fn init_stopped(&mut self, out: &mut Vec<RawEvent>) {
-        if self.failure.is_some() {
-            return;
+    /// The VM ended on its own with `code`: whether that is a monitoring
+    /// failure ([`ActivityCapture::vm_ended_on_its_own`]). The first
+    /// recorded cause stands; otherwise the cause is recorded here, whether
+    /// or not the supervisor is already stopping.
+    fn ended(&mut self, code: i32, out: &mut Vec<RawEvent>) -> bool {
+        if self.drained {
+            // Monitored to the end: `code` is the workload's (122 included).
+            return false;
         }
-        self.end_stream(out);
-        self.health.forget("proc");
-        let (kind, reason) = if self.running {
+        if self.failure.is_some() {
+            return true;
+        }
+        let stopped_by_init = code == runtime::MONITOR_STOP_EXIT;
+        let (kind, reason) = if !self.hello {
+            (
+                kind::COVERAGE_MISSING,
+                if stopped_by_init {
+                    "the guest init stopped the VM before the workload started: \
+                     the kernel-sensor relay did not become ready"
+                } else {
+                    "the VM ended before the kernel-sensor relay started"
+                },
+            )
+        } else if !self.drain {
+            // An older init: no drain, the VM's own end explains the relay's.
+            return false;
+        } else if stopped_by_init {
             (
                 kind::SENSOR_DEAD,
                 "the guest init stopped the VM: the kernel-sensor relay exited, \
@@ -1253,17 +1290,21 @@ impl RelayState {
             )
         } else {
             (
-                kind::COVERAGE_MISSING,
-                "the guest init stopped the VM before the workload started: \
-                 the kernel-sensor relay did not become ready",
+                kind::SENSOR_DEAD,
+                "the VM ended without the kernel-sensor relay's final drain \
+                 (not through the guest init's end of the workload)",
             )
         };
+        self.end_stream(out);
+        self.health.forget("proc");
         out.push(
             RawEvent::new(Source::Sensor, kind)
                 .field("source", "proc")
-                .field("reason", reason),
+                .field("reason", reason)
+                .field("exit_code", code as i64),
         );
         self.failure = Some(reason.to_string());
+        true
     }
 
     /// The VM process ended on its own: as when the supervisor stops it,
@@ -1371,6 +1412,8 @@ impl RelayState {
                 match (h.require_sensor(ABI_VERSION), arch) {
                     (Ok(()), Some(arch)) => {
                         self.parser = Some(KsensorParser::new(arch, h.pid));
+                        self.hello = true;
+                        self.drain = h.drain;
                         // Until the first heartbeat the boot deadline rules.
                         self.health.watch("proc", self.timings.boot, now);
                         Reply::Ack
@@ -1440,6 +1483,12 @@ impl RelayState {
                     self.fail(reason);
                 }
                 self.programs = self.programs.max(status.programs);
+                if status.last {
+                    // The end-of-workload drain is complete; the relay waits
+                    // for this Ack before it lets init power off.
+                    self.drained = true;
+                    return Reply::Ack;
+                }
                 Reply::Nothing
             }
             Ok(Frame::Error(text)) => {
@@ -1627,10 +1676,74 @@ struct ProcIo {
     failure: Arc<std::sync::Mutex<Option<String>>>,
 }
 
+/// What one read of the relay's stream gave.
+#[cfg(unix)]
+#[derive(PartialEq, Eq)]
+enum ReadOutcome {
+    /// Frames were read (more may follow).
+    Data,
+    /// Nothing within the read timeout.
+    Idle,
+    /// The stream ended or is not trusted any more: drop it.
+    Closed,
+}
+
+/// Read the relay's stream once (100 ms read timeout) and hand its frames
+/// to `state`, answering an Ack where `state` asks for one.
+#[cfg(unix)]
+fn read_stream(
+    s: &mut std::os::unix::net::UnixStream,
+    decoder: &mut nanosb_protocol::activity_relay::Decoder,
+    state: &mut RelayState,
+    buf: &mut [u8],
+    out: &mut Vec<RawEvent>,
+) -> ReadOutcome {
+    use nanosb_protocol::activity_relay::{self as wire, Kind};
+    use std::io::{Read as _, Write};
+    match s.read(buf) {
+        Ok(0) => {
+            info!("kernel-sensor relay stream ended");
+            state.eof(Instant::now(), out);
+            ReadOutcome::Closed
+        }
+        Ok(n) => {
+            decoder.push(&buf[..n]);
+            loop {
+                let f = match decoder.next_frame() {
+                    Ok(None) => return ReadOutcome::Data,
+                    Ok(Some(f)) => Ok(f),
+                    Err(e) => Err(e),
+                };
+                match state.frame(f, Instant::now(), out) {
+                    Reply::Nothing => {}
+                    Reply::Ack => {
+                        if s.write_all(&wire::encode(Kind::Ack, &[])).is_err() {
+                            state.eof(Instant::now(), out);
+                            return ReadOutcome::Closed;
+                        }
+                    }
+                    Reply::Close => return ReadOutcome::Closed,
+                }
+            }
+        }
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+            ) =>
+        {
+            ReadOutcome::Idle
+        }
+        Err(_) => {
+            state.eof(Instant::now(), out);
+            ReadOutcome::Closed
+        }
+    }
+}
+
 #[cfg(unix)]
 fn run_proc(io: ProcIo, timings: RelayTimings) {
-    use nanosb_protocol::activity_relay::{self as wire, Kind};
-    use std::io::{Read, Write};
+    use nanosb_protocol::activity_relay as wire;
 
     let ProcIo {
         listener,
@@ -1659,7 +1772,25 @@ fn run_proc(io: ProcIo, timings: RelayTimings) {
                     decoder = wire::Decoder::new();
                     state.reboot(&mut out);
                 }
-                VmEvent::InitStopped => state.init_stopped(&mut out),
+                VmEvent::Ended(code, answer) => {
+                    // Read what the relay already sent (its final heartbeat)
+                    // before deciding.
+                    if let Some(s) = stream.as_mut() {
+                        while read_stream(s, &mut decoder, &mut state, &mut buf, &mut out)
+                            == ReadOutcome::Data
+                        {}
+                    }
+                    let failed = state.ended(code, &mut out);
+                    for e in out.drain(..) {
+                        handle.record(e);
+                    }
+                    if let (Some(f), Ok(mut slot)) = (state.failure(), failure.lock()) {
+                        if slot.is_none() {
+                            *slot = Some(f.to_owned());
+                        }
+                    }
+                    let _ = answer.send(failed);
+                }
             }
         }
         // One relay per boot; anyone else dialling the port is refused.
@@ -1680,47 +1811,8 @@ fn run_proc(io: ProcIo, timings: RelayTimings) {
         }
 
         if let Some(s) = stream.as_mut() {
-            let mut close = false;
-            match s.read(&mut buf) {
-                Ok(0) => {
-                    info!("kernel-sensor relay stream ended");
-                    state.eof(Instant::now(), &mut out);
-                    close = true;
-                }
-                Ok(n) => {
-                    decoder.push(&buf[..n]);
-                    loop {
-                        let f = match decoder.next_frame() {
-                            Ok(None) => break,
-                            Ok(Some(f)) => Ok(f),
-                            Err(e) => Err(e),
-                        };
-                        match state.frame(f, Instant::now(), &mut out) {
-                            Reply::Nothing => {}
-                            Reply::Ack => {
-                                if s.write_all(&wire::encode(Kind::Ack, &[])).is_err() {
-                                    state.eof(Instant::now(), &mut out);
-                                    close = true;
-                                    break;
-                                }
-                            }
-                            Reply::Close => {
-                                close = true;
-                                break;
-                            }
-                        }
-                    }
-                }
-                Err(e)
-                    if matches!(
-                        e.kind(),
-                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-                    ) => {}
-                Err(_) => {
-                    state.eof(Instant::now(), &mut out);
-                    close = true;
-                }
-            }
+            let close =
+                read_stream(s, &mut decoder, &mut state, &mut buf, &mut out) == ReadOutcome::Closed;
             if close {
                 stream = None;
             }
@@ -2279,6 +2371,7 @@ mod tests {
                     lost,
                     ringbuf_bytes: 8 << 20,
                     programs: 120,
+                    last: false,
                 },
             )
         }
@@ -2405,6 +2498,7 @@ mod tests {
                 arch: "x86_64".into(),
                 pid: Some(50),
                 abi: None,
+                drain: false,
             },
         );
         // Whatever follows is never read.
@@ -2529,6 +2623,44 @@ mod tests {
             .any(|e| e.kind == "sensor.dead" && e.fields["source"] == "proc"));
     }
 
+    /// The VM ended on its own with `code`: whether the collector counts it
+    /// as a monitoring failure.
+    #[cfg(unix)]
+    fn ended(c: &ProcCollector, code: i32) -> bool {
+        let (tx, rx) = std::sync::mpsc::channel();
+        c.send(VmEvent::Ended(code, tx));
+        rx.recv_timeout(Duration::from_secs(5)).expect("answered")
+    }
+
+    #[cfg(unix)]
+    fn drain_hello(s: &mut std::os::unix::net::UnixStream) {
+        use std::io::Read;
+        relay::hello(
+            s,
+            &nanosb_protocol::activity_relay::Hello::sensor(
+                "aarch64",
+                50,
+                ksensor_common::ABI_VERSION,
+            )
+            .with_drain(true),
+        );
+        let mut ack = [0u8; 5];
+        s.read_exact(&mut ack).unwrap();
+    }
+
+    #[cfg(unix)]
+    fn final_beat(frame: u64) -> Vec<u8> {
+        nanosb_protocol::activity_relay::sensor_heartbeat(
+            frame,
+            &nanosb_protocol::activity_relay::SensorStatus {
+                lost: 0,
+                ringbuf_bytes: 8 << 20,
+                programs: 120,
+                last: true,
+            },
+        )
+    }
+
     /// The guest init stopped the VM (exit code `MONITOR_STOP_EXIT`) after
     /// the relay ran: the VM's end does not excuse the relay's, and the
     /// cause is recorded even though the supervisor is already stopping.
@@ -2540,15 +2672,15 @@ mod tests {
         let r = rig(QUICK);
         r.collector.vm_started(Some(me()));
         let mut s = r.connect();
-        open(&mut s);
+        drain_hello(&mut s);
         s.write_all(&beat(1, 0)).unwrap();
         std::thread::sleep(Duration::from_millis(300));
         drop(s); // the relay exits; init stops the VM at once
         r.collector.vm_stopping();
         std::thread::sleep(Duration::from_millis(400));
         assert_eq!(r.collector.failure(), None, "a stop explains the EOF");
-        r.collector.send(VmEvent::InitStopped);
-        let failure = r.wait_failure().expect("init's stop is a failure");
+        assert!(ended(&r.collector, runtime::MONITOR_STOP_EXIT));
+        let failure = r.collector.failure().expect("init's stop is a failure");
         assert!(failure.contains("relay exited"), "{failure}");
         let evs = r.finish();
         let dead: Vec<_> = evs.iter().filter(|e| e.kind == "sensor.dead").collect();
@@ -2565,8 +2697,8 @@ mod tests {
         let r = rig(QUICK);
         r.collector.vm_started(Some(me()));
         r.collector.vm_stopping();
-        r.collector.send(VmEvent::InitStopped);
-        let failure = r.wait_failure().expect("init's stop is a failure");
+        assert!(ended(&r.collector, runtime::MONITOR_STOP_EXIT));
+        let failure = r.collector.failure().expect("init's stop is a failure");
         assert!(failure.contains("did not become ready"), "{failure}");
         let evs = r.finish();
         assert!(evs
@@ -2578,15 +2710,14 @@ mod tests {
         let r = rig(QUICK);
         r.collector.vm_started(Some(me()));
         let mut s = r.connect();
-        open(&mut s);
+        drain_hello(&mut s);
         s.write_all(&nanosb_protocol::activity_relay::encode(
             nanosb_protocol::activity_relay::Kind::Error,
             b"sensor start: KOFF unresolved",
         ))
         .unwrap();
         let first = r.wait_failure().expect("Error frame");
-        r.collector.send(VmEvent::InitStopped);
-        std::thread::sleep(Duration::from_millis(400));
+        assert!(ended(&r.collector, runtime::MONITOR_STOP_EXIT));
         assert_eq!(r.collector.failure().as_deref(), Some(first.as_str()));
         let evs = r.finish();
         assert_eq!(
@@ -2595,6 +2726,94 @@ mod tests {
             "recorded once"
         );
         assert!(!evs.iter().any(|e| e.kind == "coverage.missing"));
+    }
+
+    /// The relay's final heartbeat (init's end-of-workload drain) is acked,
+    /// and then the VM's exit code is the workload's own, 122 included: no
+    /// sensor.dead, no failure.
+    #[cfg(unix)]
+    #[test]
+    fn a_drained_run_keeps_the_workloads_exit_code_even_122() {
+        use relay::*;
+        use std::io::{Read, Write};
+        let r = rig(QUICK);
+        r.collector.vm_started(Some(me()));
+        let mut s = r.connect();
+        drain_hello(&mut s);
+        s.write_all(&beat(1, 0)).unwrap();
+        s.write_all(&exec_record(2, 300, "/bin/true", &["true"]))
+            .unwrap();
+        s.write_all(&final_beat(3)).unwrap();
+        let mut ack = [0u8; 5];
+        s.read_exact(&mut ack).unwrap();
+        assert_eq!(
+            ack[0],
+            nanosb_protocol::activity_relay::Kind::Ack as u8,
+            "the final heartbeat is acked"
+        );
+        drop(s);
+        assert!(!ended(&r.collector, runtime::MONITOR_STOP_EXIT));
+        assert_eq!(r.collector.failure(), None);
+        let evs = r.finish();
+        assert!(evs.iter().any(|e| e.kind == "proc.exec"));
+        assert!(!evs
+            .iter()
+            .any(|e| e.kind == "sensor.dead" || e.kind == "coverage.missing"));
+    }
+
+    /// A relay that announced the drain, then a VM that ended on its own
+    /// without the final heartbeat (e.g. a reboot(2) from the workload): a
+    /// failure, whatever the exit code. The final heartbeat may still be in
+    /// the socket when the VM's end is reported: it is read first.
+    #[cfg(unix)]
+    #[test]
+    fn a_vm_end_without_the_final_drain_is_a_failure() {
+        use relay::*;
+        use std::io::Write;
+        let r = rig(QUICK);
+        r.collector.vm_started(Some(me()));
+        let mut s = r.connect();
+        drain_hello(&mut s);
+        s.write_all(&beat(1, 0)).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(ended(&r.collector, 0));
+        let f = r.collector.failure().expect("no final drain");
+        assert!(f.contains("final drain"), "{f}");
+        drop(s);
+        let evs = r.finish();
+        assert!(evs
+            .iter()
+            .any(|e| e.kind == "sensor.dead" && e.fields["exit_code"] == 0));
+
+        // The final heartbeat written just before the VM's end is seen.
+        let r = rig(QUICK);
+        r.collector.vm_started(Some(me()));
+        let mut s = r.connect();
+        drain_hello(&mut s);
+        s.write_all(&beat(1, 0)).unwrap();
+        s.write_all(&final_beat(2)).unwrap();
+        assert!(!ended(&r.collector, 0));
+        drop(s);
+        r.finish();
+    }
+
+    /// A relay started by an older init announces no drain: the VM's own
+    /// end explains the relay's, as before.
+    #[cfg(unix)]
+    #[test]
+    fn an_older_init_without_drain_keeps_the_vms_own_end() {
+        use relay::*;
+        use std::io::Write;
+        let r = rig(QUICK);
+        r.collector.vm_started(Some(me()));
+        let mut s = r.connect();
+        open(&mut s);
+        s.write_all(&beat(1, 0)).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!ended(&r.collector, 0));
+        assert_eq!(r.collector.failure(), None);
+        drop(s);
+        r.finish();
     }
 
     #[cfg(unix)]
@@ -2665,6 +2884,7 @@ mod tests {
                 lost,
                 ringbuf_bytes: 8 << 20,
                 programs: 120,
+                last: false,
             },
         }
     }
@@ -2819,6 +3039,7 @@ mod tests {
                     lost: 0,
                     ringbuf_bytes: 8 << 20,
                     programs: 119,
+                    last: false,
                 },
             }),
             t0,
