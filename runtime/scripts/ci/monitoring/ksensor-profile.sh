@@ -36,7 +36,7 @@ RNAME="ksprof-relay-$$"
 HOME_DIR="${NANOSB_HOME:-$HOME/.nanosandbox}"
 ARCH="$(ks_arch)"
 WORK="$(mktemp -d)"
-cleanup() { "$BIN" rm -f "$NAME" "$RNAME" >/dev/null 2>&1 || true; rm -rf "$WORK"; }
+cleanup() { for n in "$NAME" "$RNAME"; do "$BIN" rm -f "$n" >/dev/null 2>&1 || true; done; rm -rf "$WORK"; }
 trap cleanup EXIT
 
 TC="${KSENSOR_EBPF_TOOLCHAIN:-$(sed -n 's/^channel = "\(.*\)"/\1/p' "$ROOT/guest/crates/ksensor-ebpf/rust-toolchain.toml")}"
