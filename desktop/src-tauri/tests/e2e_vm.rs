@@ -1884,11 +1884,13 @@ fn folders_with_and_without_git() {
                 );
             }
             _ => {
+                // A folder without Git: the newest first, a deleted file
+                // (no time) after (`branch_changes::capped_newest`).
                 assert_eq!(
                     rows,
                     [
-                        ("D", "drop.txt", Some(0), Some(1)),
-                        ("M", "edit.txt", Some(1), Some(1))
+                        ("M", "edit.txt", Some(1), Some(1)),
+                        ("D", "drop.txt", Some(0), Some(1))
                     ]
                 );
                 let Ok(Group::Files(f)) = repos::group(&ws, state.path(), pane, "") else {
