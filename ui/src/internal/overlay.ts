@@ -249,16 +249,21 @@ export abstract class OverlayElement extends LitElement {
     // keeps `returnTo` for the next close.
     // Focus goes back only to a page it was taken from: not from a removed
     // overlay, and not once something else has it.
-    this.leaveTimer = setTimeout(() => {
+    const done = () => {
       this.dialog?.close();
       const back = this.returnTo;
       this.returnTo = null;
+      if (!this.isConnected) return;
       const now = deepActive();
       let at: Node | null = now;
       while (at && at !== this) at = at.parentNode ?? (at instanceof ShadowRoot ? at.host : null);
       const lost = !now || now === document.body || at === this;
-      if (back?.isConnected && this.isConnected && lost) back.focus();
-    }, this.leaveMs);
+      if (back?.isConnected && lost) back.focus();
+    };
+    // Removed (closed by disconnectedCallback): no motion to wait for, and no
+    // timer left behind that outlives it.
+    if (this.isConnected) this.leaveTimer = setTimeout(done, this.leaveMs);
+    else done();
     const value = this.closeValue;
     this.closeValue = "";
     // Like the native dialog's: it does not bubble, so a nested dialog's close

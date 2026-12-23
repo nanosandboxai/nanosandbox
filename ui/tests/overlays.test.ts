@@ -309,6 +309,8 @@ describe("overlay lifecycle", () => {
     await open(el);
     el.remove();
     await settle(el);
+    // Its close leaves no timer behind to run once it is gone.
+    expect(vi.getTimerCount()).toBe(0);
     document.body.append(el);
     await settle(el);
     await vi.advanceTimersByTimeAsync(300);
