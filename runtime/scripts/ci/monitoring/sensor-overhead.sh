@@ -97,6 +97,13 @@ done
 for v in $VARIANTS; do
   "$BIN" activity show "$(name "$v")" --json > "$WORK/$v.jsonl" 2>/dev/null || true
 done
+# Host CPU time of each sandbox's supervisor and VM process (vCPUs and
+# the VMM's device threads), informational: what B costs on the host.
+for v in $VARIANTS; do
+  sup="$(ps -eo pid=,args= | awk -v n="$(name "$v")" '$0 ~ n && /__supervise/ {print $1; exit}')"
+  [ -n "$sup" ] || continue
+  echo "info host cpu $v: supervisor $(ps -o time= -p "$sup" | tr -d ' '), VM process $(ps -o time= --ppid "$sup" 2>/dev/null | tr -d ' ' | paste -sd+ -)" >&2
+done
 remove_all
 done
 

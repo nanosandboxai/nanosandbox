@@ -12,7 +12,12 @@
 #   bpfcg  bpf, in the child cgroup
 #   extra  KSENSOR_PROFILE_VARIANTS="name=prog1,prog2 ..." (bpf without
 #          those programs)
-# The gate's B minus bpfcg is what the relay and the host transport add.
+#   relay  a second proc-off guest running the real relay
+#          (`exec-agent monitor --to-file /dev/null`: it loads and attaches
+#          the sensor, fills the watched directories, drains the ring and
+#          frames every record, but nothing reaches the host)
+# The gate's B minus relay is what the host transport (vsock, supervisor)
+# adds; relay minus bpf is the relay's own cost.
 # A last pass with kernel.bpf_stats_enabled=1 prints each program's run
 # count and run time per workload. Informational: it gates nothing, and
 # fails only when a run fails.
@@ -27,10 +32,11 @@ HERE="$ROOT/runtime/scripts/ci/monitoring"
 . "$HERE/lib-ksensor.sh"
 . "$HERE/overhead-workloads.sh"
 NAME="ksprof-$$"
+RNAME="ksprof-relay-$$"
 HOME_DIR="${NANOSB_HOME:-$HOME/.nanosandbox}"
 ARCH="$(ks_arch)"
 WORK="$(mktemp -d)"
-cleanup() { "$BIN" rm -f "$NAME" >/dev/null 2>&1 || true; rm -rf "$WORK"; }
+cleanup() { "$BIN" rm -f "$NAME" "$RNAME" >/dev/null 2>&1 || true; rm -rf "$WORK"; }
 trap cleanup EXIT
 
 TC="${KSENSOR_EBPF_TOOLCHAIN:-$(sed -n 's/^channel = "\(.*\)"/\1/p' "$ROOT/guest/crates/ksensor-ebpf/rust-toolchain.toml")}"
@@ -44,10 +50,14 @@ HTC="${KSENSOR_RUNCOUNT_TOOLCHAIN:-stable}"
     --target "$ARCH-unknown-linux-musl" --target-dir "$WORK/helper")
 
 printf 'layers:\n  proc: false\n' >"$WORK/policy.yml"
-NANOSB_MONITOR_POLICY="$WORK/policy.yml" "$BIN" run --name "$NAME" --exec --detach --run-as-root \
-  --cpus 2 --memory 2048 --timeout 7200 docker.io/library/python:3.12-alpine sleep 7100 >/dev/null
-ks_wait_exec "$BIN" "$NAME"
-"$BIN" exec "$NAME" --shell -- "$SETUP" | grep setup-ok >/dev/null || { echo "FAIL: setup"; exit 1; }
+for n in "$NAME" "$RNAME"; do
+  NANOSB_MONITOR_POLICY="$WORK/policy.yml" "$BIN" run --name "$n" --exec --detach --run-as-root \
+    --cpus 2 --memory 2048 --timeout 7200 docker.io/library/python:3.12-alpine sleep 7100 >/dev/null
+done
+for n in "$NAME" "$RNAME"; do
+  ks_wait_exec "$BIN" "$n"
+  "$BIN" exec "$n" --shell -- "$SETUP" | grep setup-ok >/dev/null || { echo "FAIL: setup in $n"; exit 1; }
+done
 
 AGENT="$HOME_DIR/sandboxes/$NAME/agent"
 cp "$WORK/ebpf/bpfel-unknown-none/release/ksensor-ebpf" "$AGENT/ks.o"
@@ -60,20 +70,28 @@ PIPE='yes 0123456789abcdef | head -c 268435456 >/dev/null'
   printf 'build-tmp\t%s\n' "$BUILDTMP"
   printf 'pipe\t%s\n' "$PIPE"
 } >"$AGENT/workloads.tsv"
+RAGENT="$HOME_DIR/sandboxes/$RNAME/agent"
+cp "$AGENT/ksensor-runcount" "$AGENT/workloads.tsv" "$RAGENT/"
+# The real relay, detached; it stays (the sensor refuses signals to it).
+"$BIN" exec "$RNAME" --shell -- 'setsid /.nanosb-bin/exec-agent monitor --to-file /dev/null 3 3>/tmp/relay-ready \
+  </dev/null >/tmp/relay.log 2>&1 &
+  for i in $(seq 1 100); do [ -s /tmp/relay-ready ] && break; sleep 0.2; done
+  [ -s /tmp/relay-ready ] && echo relay-ok || cat /tmp/relay.log' | grep relay-ok >/dev/null || { echo "FAIL: relay start"; exit 1; }
 "$BIN" exec "$NAME" --shell -- '
   grep -q " /sys/fs/cgroup cgroup2 " /proc/mounts || mount -t cgroup2 none /sys/fs/cgroup
   echo "+cpu +cpuset +pids" > /sys/fs/cgroup/cgroup.subtree_control
   mkdir -p /sys/fs/cgroup/nsb-prof && echo cg-ok' | grep cg-ok >/dev/null || { echo "FAIL: cgroup set-up"; exit 1; }
 
-VARIANTS="none cg bpf bpfcg"
+VARIANTS="none cg bpf bpfcg relay"
 for kv in ${KSENSOR_PROFILE_VARIANTS:-}; do VARIANTS="$VARIANTS ${kv%%=*}"; done
 set -- $VARIANTS
 NV=$#
 OUT="$WORK/times.txt"
 : >"$OUT"
 one() {  # variant [stats]
-  local env="RC_PROFILE=/agent/workloads.tsv" cg=""
+  local env="RC_PROFILE=/agent/workloads.tsv" cg="" box="$NAME"
   case "$1" in
+    relay) env="$env RC_ATTACH=0"; box="$RNAME" ;;
     none) env="$env RC_ATTACH=0" ;;
     cg) env="$env RC_ATTACH=0"; cg=1 ;;
     bpf) ;;
@@ -81,9 +99,10 @@ one() {  # variant [stats]
     *) for kv in ${KSENSOR_PROFILE_VARIANTS:-}; do [ "${kv%%=*}" = "$1" ] && env="$env RC_SKIP=${kv#*=}"; done ;;
   esac
   [ -n "${2:-}" ] && env="$env RC_STATS=1"
-  "$BIN" exec "$NAME" --shell -- "${cg:+echo \$\$ > /sys/fs/cgroup/nsb-prof/cgroup.procs;} exec env $env /agent/ksensor-runcount /agent/ks.o"
+  "$BIN" exec "$box" --shell -- "${cg:+echo \$\$ > /sys/fs/cgroup/nsb-prof/cgroup.procs;} exec env $env /agent/ksensor-runcount /agent/ks.o"
 }
 one none >/dev/null   # warm-up: page cache, pyc files, the compiler
+one relay >/dev/null
 for i in $(seq 1 "$RUNS"); do
   k=0
   for _ in $VARIANTS; do
