@@ -3160,6 +3160,26 @@ async fn handle_command_inner(app: &mut App, cmd: Command, tx: &mpsc::UnboundedS
                 _ => {} // parse_gitsync already validates
             }
         }
+        Command::Icons { enabled } => match enabled {
+            Some(on) => {
+                app.settings.ui.agent_icons = on;
+                // Don't persist during tests (would clobber the real config).
+                #[cfg(not(test))]
+                let _ = app.settings.save();
+                app.set_status_message(if on {
+                    "Agent icons on."
+                } else {
+                    "Agent icons off."
+                });
+            }
+            None => {
+                app.set_status_message(if app.settings.ui.agent_icons {
+                    "Agent icons are on."
+                } else {
+                    "Agent icons are off."
+                });
+            }
+        },
         Command::Theme { name } => {
             use crate::tui::theme::{Theme, ThemeName, ALL_THEME_NAMES};
             match name {

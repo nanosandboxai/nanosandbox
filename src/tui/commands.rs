@@ -150,6 +150,11 @@ pub enum Command {
         /// Theme name to switch to, or None to list available themes.
         name: Option<String>,
     },
+    /// Turn agent icons on/off, or report the current state (`None`).
+    Icons {
+        /// `Some(true)` = on, `Some(false)` = off, `None` = show current state.
+        enabled: Option<bool>,
+    },
     /// Toggle the skills sidebar / list skills.
     SkillsList,
     /// Show details of a skill.
@@ -256,6 +261,10 @@ pub static HELP_ENTRIES: &[CommandHelpEntry] = &[
     CommandHelpEntry {
         pattern: "/theme [name]",
         description: "Switch colour theme",
+    },
+    CommandHelpEntry {
+        pattern: "/icons [on|off]",
+        description: "Show/hide agent icons",
     },
     CommandHelpEntry {
         pattern: "/env [KEY=VALUE]",
@@ -424,6 +433,9 @@ const ALL_COMMANDS: &[&str] = &[
     "/sandboxes",
     "/sb",
     "/theme",
+    "/icons",
+    "/icons on",
+    "/icons off",
     "/theme nanosandbox",
     "/theme nanosandbox-light",
     "/theme dracula",
@@ -541,6 +553,7 @@ pub fn parse_command_with_icons(input: &str, icons: bool) -> ParseResult {
             ParseResult::Ok(Command::Open { target })
         }
         "/theme" => parse_theme(&parts),
+        "/icons" => parse_icons(&parts),
         "/skills" => parse_skills(&parts),
         "/agent" => parse_agent(&parts),
         "/projects" => parse_projects(input, &parts),
@@ -1040,6 +1053,16 @@ fn parse_target_command(
 ) -> ParseResult {
     ParseResult::Ok(build(parts.get(1).map(|s| s.to_string())))
 }
+fn parse_icons(parts: &[&str]) -> ParseResult {
+    let enabled = match parts.get(1).copied() {
+        None => None,
+        Some("on") => Some(true),
+        Some("off") => Some(false),
+        Some(_) => return ParseResult::Err("Usage: /icons [on|off]".to_string()),
+    };
+    ParseResult::Ok(Command::Icons { enabled })
+}
+
 fn parse_theme(parts: &[&str]) -> ParseResult {
     match parts.get(1) {
         None => ParseResult::Ok(Command::Theme { name: None }),

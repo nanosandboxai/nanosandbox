@@ -2915,3 +2915,77 @@ fn add_unknown_agent_error_follows_icon_setting() {
         _ => panic!("expected error"),
     }
 }
+
+// ── /icons ───────────────────────────────────────────────────────────────────
+
+#[test]
+fn parse_icons_variants() {
+    assert!(matches!(
+        commands::parse_command_verbose("/icons"),
+        ParseResult::Ok(Command::Icons { enabled: None })
+    ));
+    assert!(matches!(
+        commands::parse_command_verbose("/icons on"),
+        ParseResult::Ok(Command::Icons {
+            enabled: Some(true)
+        })
+    ));
+    assert!(matches!(
+        commands::parse_command_verbose("/icons off"),
+        ParseResult::Ok(Command::Icons {
+            enabled: Some(false)
+        })
+    ));
+    match commands::parse_command_verbose("/icons maybe") {
+        ParseResult::Err(msg) => assert!(msg.contains("/icons [on|off]"), "{msg}"),
+        _ => panic!("expected usage error"),
+    }
+}
+
+#[test]
+fn help_lists_icons() {
+    assert!(commands::HELP_ENTRIES
+        .iter()
+        .any(|e| e.pattern == "/icons [on|off]"));
+}
+
+#[tokio::test]
+async fn icons_command_toggles_rendering() {
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let mut app = app_with_agents(&["claude"]);
+
+    handle_command(
+        &mut app,
+        Command::Icons {
+            enabled: Some(false),
+        },
+        &tx,
+    )
+    .await;
+    assert!(!app.settings.ui.agent_icons);
+    assert_eq!(
+        app.status_message.as_ref().map(|(m, _)| m.as_str()),
+        Some("Agent icons off.")
+    );
+    assert!(!render_screen(&mut app, 120, 40).contains('✻'));
+
+    handle_command(
+        &mut app,
+        Command::Icons {
+            enabled: Some(true),
+        },
+        &tx,
+    )
+    .await;
+    assert_eq!(
+        app.status_message.as_ref().map(|(m, _)| m.as_str()),
+        Some("Agent icons on.")
+    );
+    assert!(render_screen(&mut app, 120, 40).contains("✻ Claude Code"));
+
+    handle_command(&mut app, Command::Icons { enabled: None }, &tx).await;
+    assert_eq!(
+        app.status_message.as_ref().map(|(m, _)| m.as_str()),
+        Some("Agent icons are on.")
+    );
+}
