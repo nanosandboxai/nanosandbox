@@ -37,11 +37,6 @@ export function runningMounts(v: VolumeRow, sandboxes: readonly SandboxRow[]): s
 /** Column widths (%) measured from the sketch's Volumes table (screen 5, 1118 px wide; the first is the bulk-delete checkbox). */
 export const VOLUME_COLUMNS = [2.5, 15.53, 20.93, 17.73, 29.67, 13.64] as const;
 
-/** A volume name the runtime accepts (no path separators, not `.`/`..`). */
-export function validVolumeName(name: string): boolean {
-  return name !== "" && problem(name, RULES.name) === "";
-}
-
 /** Why `name` cannot be created ("" when it can): empty, invalid, or a listed volume's name. */
 export function volumeNameError(name: string, rows: readonly VolumeRow[]): string {
   if (name === "") return "Type a volume name";

@@ -74,11 +74,6 @@ export function pullTotals(s: PullState): { done: number; layers: number; curren
   };
 }
 
-/** A reference the runtime can parse (non-empty, no whitespace). */
-export function validReference(ref: string): boolean {
-  return ref.trim().length > 0 && !/\s/.test(ref.trim());
-}
-
 /** Why `ref` cannot be pulled ("" when it can): empty, or has spaces. */
 export function referenceError(ref: string): string {
   const r = ref.trim();

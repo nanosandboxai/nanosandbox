@@ -10,7 +10,7 @@ import type { McpEntry } from "../src/ipc/bindings/McpEntry";
 import type { SandboxMcpView } from "../src/ipc/bindings/SandboxMcpView";
 import { clearIpc, stubIpc } from "./support/ipc";
 import { effectiveMcpIds, mcpApplyBar, mcpRestartTitle, tickMcp } from "../src/mcp-picks";
-import { agentHasMcp, agentSkips, inputOf, transportLabel } from "../src/mcp";
+import { agentHasMcp, inputOf, transportLabel } from "../src/mcp";
 
 const { noticeStore } = await import("../src/notices");
 const { resetMcpAuthForTests } = await import("../src/mcp-auth");
@@ -176,9 +176,6 @@ describe("mcp pick rules", () => {
     expect(agentHasMcp("aider")).toBe(false);
     expect(agentHasMcp("oh-my-claude")).toBe(false);
     expect(agentHasMcp("codex")).toBe(true);
-    expect(agentSkips("codex", SERVERS[2])).toBe(true);
-    expect(agentSkips("claude", SERVERS[2])).toBe(false);
-    expect(agentSkips("goose", SERVERS[1])).toBe(false);
     expect(transportLabel(SERVERS[1].transport)).toBe("Remote");
     expect(transportLabel(SERVERS[2].transport)).toBe("Remote · SSE");
     expect(transportLabel(SERVERS[0].transport)).toBe("Local");

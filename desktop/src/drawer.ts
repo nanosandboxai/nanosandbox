@@ -69,11 +69,6 @@ export function appendLines(lines: readonly LogLineDto[], more: readonly LogLine
   return all.length > MAX_LOG_LINES ? all.slice(all.length - MAX_LOG_LINES) : all;
 }
 
-/** `dir` + `name` as a guest path. */
-export function joinPath(dir: string, name: string): string {
-  return dir === "/" ? `/${name}` : `${dir.replace(/\/+$/, "")}/${name}`;
-}
-
 /** The parent of a guest path (`/` stays `/`). */
 export function parentPath(path: string): string {
   const trimmed = path.replace(/\/+$/, "");

@@ -444,8 +444,6 @@ describe("images helpers", () => {
     expect(lib.usedByLabel(IMAGES[0])).toBe("1 sandbox");
     expect(lib.usedByLabel(IMAGES[2])).toBeNull();
     expect(lib.imageSummary([])).toBe("0 cached · 0 MB");
-    expect(lib.validReference(" alpine ")).toBe(true);
-    expect(lib.validReference("a b")).toBe(false);
     expect(lib.referenceError("")).toBe("Type an image reference");
     expect(lib.referenceError(" alpine:3.20 ")).toBe("");
   });

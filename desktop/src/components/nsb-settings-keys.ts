@@ -4,7 +4,7 @@ import { errorText, notifyError } from "../errors";
 import { live } from "lit/directives/live.js";
 import { boxSizing } from "../styles/shared";
 import { RULES, fieldRules } from "../validation";
-import { RESERVED_NAMES, isReserved } from "../env-vars";
+import { isReserved } from "../env-vars";
 
 import type { CatalogKey } from "../ipc/bindings/CatalogKey";
 import type { KeySource } from "../ipc/bindings/KeySource";
@@ -60,8 +60,6 @@ export const SHELL_KEY_TIP = "Unset it in your shell to remove it";
 
 /** A name a non-catalog key may take (keys.rs `check_added_name`). */
 export const KEY_NAME_RULE = /^[A-Z_][A-Z0-9_]{1,63}$/;
-/** Names reserved for the sandbox or the runtime; `*` = the prefix (keys.rs `RESERVED_NAMES`). */
-export const RESERVED_KEY_NAMES = RESERVED_NAMES;
 
 /**
  * Why `name` cannot be added ("" when it can): a listed key is set from its

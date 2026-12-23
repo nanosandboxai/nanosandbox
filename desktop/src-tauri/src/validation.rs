@@ -148,16 +148,6 @@ pub fn name(v: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// A sandbox secret's name (`env-name` kind, at most 63).
-pub fn secret_name(v: &str) -> Result<(), String> {
-    if !v.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
-        return Err("Letters, digits and _ only".into());
-    }
-    if v.starts_with(|c: char| c.is_ascii_digit()) {
-        return Err("Start with a letter or _".into());
-    }
-    max_chars(v, NAME_MAX)
-}
 
 /// A secret's or a key's value: at most 32 KiB, no NUL (never repeats it).
 pub fn secret_value(v: &str) -> Result<(), String> {
@@ -601,7 +591,6 @@ mod tests {
             "model" => model(value),
             "env_key" => env_key(value),
             "prompt" => prompt(value),
-            "secret_name" => secret_name(value),
             "secret_value" => secret_value(value),
             "project" => project_path_for(value, false),
             "project_windows" => project_path_for(value, true),

@@ -164,16 +164,3 @@ export async function restartToUpdate(): Promise<void> {
   }
 }
 
-/** For tests: forget the state and the announced versions. */
-export function resetUpdatesForTests(): void {
-  current = null;
-  listeners.clear();
-  announced.clear();
-  started = false;
-}
-
-/** For tests: feed a state as if the core sent it. */
-export function applyForTests(info: UpdateInfo): void {
-  apply(info);
-}
-

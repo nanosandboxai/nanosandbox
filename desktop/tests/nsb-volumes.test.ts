@@ -382,8 +382,6 @@ describe("Remove volume dialog", () => {
 
 describe("volume helpers", () => {
   it("names_and_summary", () => {
-    expect(lib.validVolumeName("npm-cache")).toBe(true);
-    expect(lib.validVolumeName("..")).toBe(false);
     expect(lib.volumeNameError("", VOLUMES)).toBe("Type a volume name");
     expect(lib.volumeNameError("pg-data", VOLUMES)).toBe("A volume named pg-data already exists");
     expect(lib.volumeNameError("new", VOLUMES)).toBe("");

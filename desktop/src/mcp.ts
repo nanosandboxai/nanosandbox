@@ -25,11 +25,6 @@ export function transportSummary(t: McpTransportSetting | McpTransportInput): st
   return t.kind === "stdio" ? [t.command, ...t.args].join(" ") : t.url;
 }
 
-/** A server's env (local) or headers (remote). */
-export function transportItems(t: McpTransportSetting): McpItem[] {
-  return t.kind === "stdio" ? t.env : t.headers;
-}
-
 /** A server's Source chip: the catalog's name, "Catalog removed", "Custom" or "Imported". */
 export function mcpSourceChip(entry: McpEntry, catalogs: readonly McpCatalogEntry[] | null): { label: string; removed: boolean } {
   const s = entry.source;
@@ -43,17 +38,9 @@ export function mcpSourceChip(entry: McpEntry, catalogs: readonly McpCatalogEntr
 /** Agents that read no MCP servers (sandbox::deploy::McpConfigFormat::has_mcp). */
 export const NO_MCP_AGENTS: readonly string[] = ["aider", "oh-my-openagent", "oh-my-codex", "oh-my-claude"];
 
-/** Agents that skip `sse` servers (Codex and Goose have no SSE; OpenCode's remote is Streamable HTTP only). */
-export const NO_SSE_AGENTS: readonly string[] = ["codex", "goose", "opencode"];
-
 /** Whether `agent` reads MCP servers at all (an unknown agent: yes). */
 export function agentHasMcp(agent: string | null): boolean {
   return agent === null || !NO_MCP_AGENTS.includes(agent);
-}
-
-/** Whether `agent` skips `entry` (an `sse` server on Codex, Goose or OpenCode). */
-export function agentSkips(agent: string | null, entry: McpEntry): boolean {
-  return agent !== null && entry.transport.kind === "sse" && NO_SSE_AGENTS.includes(agent);
 }
 
 /** What the panel says for an agent with no MCP. */

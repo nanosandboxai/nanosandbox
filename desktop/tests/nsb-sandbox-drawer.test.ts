@@ -510,7 +510,6 @@ describe("drawer helpers", () => {
   it("formats_paths_sizes_and_lines", () => {
     expect(drawerLib.parentPath("/a/b/")).toBe("/a");
     expect(drawerLib.parentPath("/a")).toBe("/");
-    expect(drawerLib.joinPath("/", "x")).toBe("/x");
     expect(drawerLib.crumbs("/home/dev")).toEqual([
       ["/", "/"],
       ["home", "/home"],

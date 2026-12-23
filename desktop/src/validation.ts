@@ -188,8 +188,6 @@ export const RULES = {
   quotaGb: { kind: "integer", min: 1 } satisfies FieldRules,
   /** Sandbox / volume name. */
   name: { kind: "name", maxlength: NAME_MAX, validate: nameError } satisfies FieldRules,
-  /** A sandbox secret's name: env-style (the runtime's secret store), at most 63. */
-  secretName: { kind: "env-name", maxlength: NAME_MAX } satisfies FieldRules,
   /** A secret's or a provider key's value: ≤ 32 KiB, no NUL. */
   secretValue: { validate: envValueError } satisfies FieldRules,
   /** Branch. */
@@ -200,8 +198,6 @@ export const RULES = {
   project: { kind: "path", validate: (v: string) => projectError(v) } satisfies FieldRules,
   /** Headless prompt. */
   prompt: { validate: promptError } satisfies FieldRules,
-  /** Environment variable name (`taken`: names already listed). */
-  envName: (taken: readonly string[]): FieldRules => ({ kind: "env-name", validate: (v) => envNameError(v, taken) }),
   /** A store entry's Name (Secrets, Environment): its label, unique in its store. */
   entryName: { maxlength: ENTRY_NAME_MAX, required: true, validate: entryNameError } satisfies FieldRules,
   /** A store entry's Variable: the environment variable it sets. */

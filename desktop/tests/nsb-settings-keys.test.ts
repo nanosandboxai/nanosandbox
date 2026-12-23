@@ -4,7 +4,7 @@ import type { SecretStoreStatus } from "../src/ipc/bindings/SecretStoreStatus";
 import { clearIpc, savedSettings, stubIpc } from "./support/ipc";
 import "../src/components/nsb-settings-keys";
 import type { NsbSettingsKeys } from "../src/components/nsb-settings-keys";
-import { RESERVED_KEY_NAMES, SHELL_KEY_TIP, SOURCE_CHIP, keyNameError } from "../src/components/nsb-settings-keys";
+import { SHELL_KEY_TIP, SOURCE_CHIP, keyNameError } from "../src/components/nsb-settings-keys";
 import type { NsbCheckbox } from "@nanosandbox/ui/checkbox";
 import type { NsbChip } from "@nanosandbox/ui/chip";
 import type { NsbDialog } from "@nanosandbox/ui/dialog";
@@ -461,7 +461,6 @@ describe("provider keys section", () => {
     for (const r of ["HOME", "USER", "SHELL", "TERM", "LANG", "PWD", "TMPDIR", "LD_PRELOAD", "KRUN_INIT"]) {
       expect(keyNameError(r, d)).toContain("reserved");
     }
-    expect(RESERVED_KEY_NAMES).toHaveLength(12);
   });
 
   it("remove_and_save_ask_first", async () => {

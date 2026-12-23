@@ -26,8 +26,6 @@ function rule(field: string): FieldRules {
       return RULES.useEnv;
     case "prompt":
       return RULES.prompt;
-    case "secret_name":
-      return RULES.secretName;
     case "secret_value":
       return RULES.secretValue;
     case "project":
