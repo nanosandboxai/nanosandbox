@@ -50,6 +50,7 @@ export function undoControl(type: "reject" | "accept", action: (e: MouseEvent) =
 export function create(parent: HTMLElement, setup: EditorSetup, language: Extension | null): EditorHandle {
   const look = new Compartment();
   const diff = new Compartment();
+  const lock = new Compartment();
   let file: FileSetup = setup;
   const diffOf = (f: FileSetup): Extension =>
     f.changes && f.base !== null
@@ -61,7 +62,7 @@ export function create(parent: HTMLElement, setup: EditorSetup, language: Extens
       extensions: [
         // A file's own line breaks are kept: CRLF stays CRLF.
         EditorState.lineSeparator.of(f.text.includes("\r\n") ? "\r\n" : "\n"),
-        EditorState.readOnly.of(f.readOnly),
+        lock.of(EditorState.readOnly.of(f.readOnly)),
         lineNumbers(),
         highlightActiveLineGutter(),
         highlightSpecialChars(),
@@ -99,6 +100,11 @@ export function create(parent: HTMLElement, setup: EditorSetup, language: Extens
       // The diff is against the base and the text as it is now.
       file = { ...file, text: view.state.sliceDoc(), changes: on };
       view.dispatch({ effects: diff.reconfigure(diffOf(file)) });
+    },
+    setReadOnly(on) {
+      // The diff's Undo controls go with it.
+      file = { ...file, text: view.state.sliceDoc(), readOnly: on };
+      view.dispatch({ effects: [lock.reconfigure(EditorState.readOnly.of(on)), diff.reconfigure(diffOf(file))] });
     },
     stats() {
       const c = getChunks(view.state);

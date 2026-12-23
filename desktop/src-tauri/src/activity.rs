@@ -265,6 +265,14 @@ impl Activities {
         }
     }
 
+    /// Whether the app is removing `name` now (its stop included): its
+    /// files are not saved meanwhile (`pane_file_save`).
+    pub fn removing(&self, name: &str) -> bool {
+        self.entries
+            .get(name)
+            .is_some_and(|es| es.iter().any(|e| e.what == Activity::Remove && e.in_flight))
+    }
+
     /// `name` was removed: nothing is under way on it any more, and a list
     /// begun before now has it no longer ([`Activities::gone`]).
     pub fn removed(&mut self, name: &str) {

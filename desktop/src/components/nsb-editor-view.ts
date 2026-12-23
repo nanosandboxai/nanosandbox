@@ -9,6 +9,7 @@ import { paneBranchOpen, paneFileView, paneRepos } from "../ipc/branch";
 import type { OpenedFile } from "../ipc/bindings/OpenedFile";
 import type { RepoChanges } from "../ipc/bindings/RepoChanges";
 import { createEditor, type EditorHandle, type FileSetup } from "../editor/load";
+import { reportUnsaved } from "../quit-guard";
 import { barIcon, barIconStyles } from "./icons";
 import { boxSizing } from "../styles/shared";
 import { isMac, isWindows } from "../keymap";
@@ -39,6 +40,8 @@ const WIDTH_KEY = "fileView.width";
 const CHANGES_KEY = "editor.changes";
 /** The core's word for a file that changed since it was opened (`edit_file::CHANGED`). */
 const CHANGED = "changed since you opened it";
+/** Why the file of a sandbox the app is removing is read-only (`edit_file::BEING_REMOVED`). */
+export const BEING_REMOVED = "This sandbox is being removed.";
 /** Pictures: shown from their bytes (`pane_file_view`), never as text. */
 const PICTURE = /\.(png|jpe?g|gif|webp|bmp|ico)$/i;
 
@@ -77,7 +80,9 @@ type Leave = "save" | "discard" | "cancel";
  * Reload / Overwrite. It follows the file (`app://pane-files`): reopened
  * when nothing is unsaved, else the *Changed by the agent* banner with
  * Reload / Keep mine. Closing with unsaved edits asks Save / Discard /
- * Cancel ({@link requestClose}). A read-only file says why and offers no
+ * Cancel ({@link requestClose}; Discard puts the text back), and the view
+ * tells of unsaved edits (`nsb-editor-dirty`, for ⌘Q). While the app removes
+ * its sandbox (`removing`) it is read-only and says so. A read-only file says why and offers no
  * Save; a picture is drawn from its bytes. In Changes mode each block of
  * the diff has "↶ Undo" (it edits the text; Save writes it). A file of a
  * repository the app cloned has the commit bar under it (`nsb-commit-bar`,
@@ -91,6 +96,7 @@ export class NsbEditorView extends LitElement {
     max: { type: Number },
     width: { type: Number },
     cover: { type: Boolean, reflect: true },
+    removing: { type: Boolean },
     opened: { state: true },
     error: { state: true },
     dirty: { state: true },
@@ -109,6 +115,8 @@ export class NsbEditorView extends LitElement {
   max = 2000;
   width = savedWidth();
   cover = false;
+  /** The app is removing the pane's sandbox: read-only, saying so. */
+  removing = false;
   /** The file as opened or last saved (its `sha256` is what Save sends). */
   opened: OpenedFile | null = null;
   error: string | null = null;
@@ -360,6 +368,8 @@ export class NsbEditorView extends LitElement {
     this.handle = null;
     this.leaving?.(false);
     this.leaving = null;
+    // Closed with its edits (they were saved, discarded or said to be lost).
+    if (this.dirty) reportUnsaved(false);
   }
 
   protected willUpdate(changed: PropertyValues<this>): void {
@@ -371,13 +381,21 @@ export class NsbEditorView extends LitElement {
     }
   }
 
+  protected updated(changed: PropertyValues<this>): void {
+    if (changed.has("removing") && changed.get("removing") !== undefined) this.handle?.setReadOnly(!this.editable());
+    // The shell tells the core (⌘Q asks then: `quit-guard.ts`).
+    if (changed.has("dirty") && (changed.get("dirty") !== undefined || this.dirty)) {
+      this.dispatchEvent(new CustomEvent<boolean>("nsb-editor-dirty", { detail: this.dirty, bubbles: true, composed: true }));
+    }
+  }
+
   /** Whether it may save now. */
   private canSave(): boolean {
     return this.editable() && this.handle !== null && !this.saving;
   }
 
   private editable(): boolean {
-    return this.opened?.editable === true && this.target?.reference === null;
+    return this.opened?.editable === true && this.target?.reference === null && !this.removing;
   }
 
   private name(): string {
@@ -385,7 +403,7 @@ export class NsbEditorView extends LitElement {
   }
 
   private setupOf(o: OpenedFile): FileSetup {
-    const readOnly = !(o.editable && this.target?.reference === null);
+    const readOnly = !(o.editable && this.target?.reference === null && !this.removing);
     return { text: o.text ?? "", base: o.base, changes: this.changes && o.base !== null, readOnly };
   }
 
@@ -620,7 +638,17 @@ export class NsbEditorView extends LitElement {
     const done = this.leaving;
     this.leaving = null;
     const answer = (["save", "discard"].includes(value) ? value : "cancel") as Leave;
+    if (answer === "discard") this.discard();
     done?.(answer === "discard" ? true : answer === "save" ? await this.save() : false);
+  }
+
+  /** Drop the edits: the text as opened or last saved. */
+  discard(): void {
+    const o = this.opened;
+    if (!o || !this.handle) return;
+    this.handle.reset({ ...this.setupOf(o), text: this.clean });
+    this.dirty = false;
+    this.stats = this.handle.stats();
   }
 
   /** Close (asks first with unsaved edits); `refocus`: the focus goes back to the file's row. */
@@ -710,8 +738,8 @@ export class NsbEditorView extends LitElement {
     if (this.error) return html`<p class="note" role="alert">${this.error}</p>`;
     const o = this.opened;
     if (!o) return html`<p class="note" role="status">Reading the file…</p>`;
-    // A file of an earlier branch is read-only whatever the core says.
-    const why = this.target?.reference !== null ? (o.why ?? "It is on an earlier branch.") : o.why;
+    // A file of an earlier branch is read-only whatever the core says; so is one of a sandbox being removed.
+    const why = this.target?.reference !== null ? (o.why ?? "It is on an earlier branch.") : this.removing && o.editable ? BEING_REMOVED : o.why;
     if (o.text === null) {
       return this.picture
         ? html`<div class="pic"><img alt=${o.path} src=${`data:${this.picture.mime};base64,${this.picture.data}`} /></div>`

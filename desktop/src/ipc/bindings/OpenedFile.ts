@@ -13,7 +13,7 @@ text: string | null,
  */
 sha256: string, editable: boolean, 
 /**
- * Why it is read-only (binary, Git LFS, too large to edit, sandbox not running, earlier branch).
+ * Why it is read-only (binary, Git LFS, too large to edit, mixed line endings, sandbox not running or being removed, earlier branch).
  */
 why: string | null, 
 /**

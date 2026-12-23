@@ -279,7 +279,8 @@ export class NsbWorkspace extends LitElement {
   /**
    * The editor drawer's pane is gone (killed or removed elsewhere): it
    * closes, and unsaved edits in it are said to be lost (the app's own kill
-   * asks first, {@link askKill}).
+   * and remove ask first, {@link askKill}, {@link askUnsaved}: their edits
+   * are saved or discarded by then).
    */
   private dropGoneFile(): void {
     const f = this.file;
@@ -478,6 +479,50 @@ export class NsbWorkspace extends LitElement {
     const pane = this.snapshot.panes.find((p) => p.id === id);
     this.confirmKill = { id, label: label ?? pane?.display_name ?? pane?.agent ?? pane?.sandbox ?? String(id) };
     return true;
+  }
+
+  /**
+   * Unsaved edits in the editor drawer, when its file is of one of
+   * `sandboxes` (`null`: of any), asked about first (Save / Discard /
+   * Cancel; the drawer is shown while it asks); whether to go on. Asked by
+   * the app's own remove and by closing or quitting the app
+   * (`quit-guard.ts`).
+   */
+  async askUnsaved(sandboxes: readonly string[] | null): Promise<boolean> {
+    if (!this.hasUnsaved(sandboxes)) return true;
+    const editor = this.renderRoot.querySelector("nsb-editor-view");
+    if (!editor) return true;
+    this.fileAsking = true;
+    await this.updateComplete;
+    try {
+      return await editor.requestClose();
+    } finally {
+      this.fileAsking = false;
+    }
+  }
+
+  /** The name of the editor drawer's file, when it has unsaved edits. */
+  unsavedName(): string | null {
+    return this.file && this.renderRoot.querySelector("nsb-editor-view")?.dirty ? fileName(this.file.path) : null;
+  }
+
+  /** Save or discard the editor drawer's unsaved edits (asked from another view); whether that went. */
+  async settleUnsaved(answer: "save" | "discard"): Promise<boolean> {
+    const editor = this.renderRoot.querySelector("nsb-editor-view");
+    if (!editor?.dirty) return true;
+    if (answer === "discard") {
+      editor.discard();
+      return true;
+    }
+    return editor.save();
+  }
+
+  /** The editor drawer has unsaved edits to a file of one of `sandboxes` (`null`: of any). */
+  hasUnsaved(sandboxes: readonly string[] | null): boolean {
+    const f = this.file;
+    if (!f || !this.renderRoot.querySelector("nsb-editor-view")?.dirty) return false;
+    const sandbox = this.snapshot.panes.find((p) => p.id === f.paneId)?.sandbox;
+    return sandboxes === null || (sandbox !== undefined && sandboxes.includes(sandbox));
   }
 
   private async kill(id: number, label: string, keepClone = false): Promise<void> {
@@ -706,10 +751,13 @@ export class NsbWorkspace extends LitElement {
     const panes = Math.max(0, this.wsWidth - drawerW - 8);
     const cover = panes < FILE_VIEW_MIN;
     const width = cover ? drawerW : Math.min(this.fileWidth, panes);
+    const sandbox = this.snapshot.panes.find((p) => p.id === f.paneId)?.sandbox;
+    const removing = this.sandboxes.some((r) => r.name === sandbox && r.state === "removing");
     return html`<nsb-editor-view
       class="file ${cover ? "cover" : ""}"
       style=${cover ? `right: 0; width: ${drawerW}px` : `right: ${drawerW + 8}px; width: ${width}px`}
       .target=${f}
+      ?removing=${removing}
       .width=${this.fileWidth}
       .max=${panes}
       ?cover=${cover}

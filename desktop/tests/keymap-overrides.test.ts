@@ -209,7 +209,7 @@ describe("data-driven keymap", () => {
     const src = norm(libRs);
     for (const m of MAC_MENU_KEYS) expect(src, m.item).toContain(norm(m.source));
     // Every predefined item lib.rs installs with a key is listed.
-    for (const fn of ["hide", "hide_others", "quit", "undo", "redo", "cut", "copy", "paste", "select_all"]) {
+    for (const fn of ["hide", "hide_others", "undo", "redo", "cut", "copy", "paste", "select_all"]) {
       expect(MAC_MENU_KEYS.some((m) => m.source === `Item::${fn}(`), fn).toBe(true);
     }
     for (const m of MAC_MENU_KEYS) expect(desktopDoc, m.item).toContain(m.item);

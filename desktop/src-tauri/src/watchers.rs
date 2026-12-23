@@ -438,6 +438,11 @@ impl Watchers {
             .follow(name, what, run, Instant::now())
     }
 
+    /// [`Activities::removing`].
+    pub fn removing(&self, name: &str) -> bool {
+        self.lock().activities.removing(name)
+    }
+
     /// [`Activities::stop_asked_since`].
     pub fn stop_asked_since(&self, name: &str, generation: u64) -> bool {
         self.lock().activities.stop_asked_since(name, generation)

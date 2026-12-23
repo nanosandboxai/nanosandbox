@@ -287,6 +287,9 @@ mod tests {
             [
                 "core:window:allow-start-dragging",
                 "core:window:allow-close",
+                // The close asks about unsaved edits, then destroys the
+                // window itself (`onCloseRequested`, desktop/src/quit-guard.ts).
+                "core:window:allow-destroy",
                 "core:window:allow-minimize",
                 "core:window:allow-toggle-maximize",
                 "core:window:allow-set-fullscreen",

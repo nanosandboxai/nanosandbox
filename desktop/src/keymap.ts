@@ -224,7 +224,8 @@ export interface MenuKey {
 export const MAC_MENU_KEYS: readonly MenuKey[] = [
   { binding: "Meta+KeyH", item: "Hide", source: "Item::hide(" },
   { binding: "Meta+Alt+KeyH", item: "Hide Others", source: "Item::hide_others(" },
-  { binding: "Meta+KeyQ", item: "Quit", source: "Item::quit(" },
+  // Our own item (it asks about unsaved edits first: src-tauri/src/quit.rs).
+  { binding: "Meta+KeyQ", item: "Quit", source: 'item(quit::MENU_QUIT, &quit, Some("Cmd+Q"))' },
   { binding: "Meta+KeyZ", item: "Undo", source: "Item::undo(" },
   { binding: "Meta+Shift+KeyZ", item: "Redo", source: "Item::redo(" },
   { binding: "Meta+KeyX", item: "Cut", source: "Item::cut(" },

@@ -3117,9 +3117,18 @@ splitter's 260–560 px:
   **Keep mine** (Keep mine leaves the next Save to the dialog). A read
   that a save or a newer change overtook is dropped, never shown. Closing
   with unsaved edits (Close, a second click on the row, another file, the
-  app's Kill of that pane) asks Save / Discard / Cancel (Cancel keeps the
-  pane); a pane that goes another way says "Unsaved changes to <name>
-  were discarded". Esc closes only when nothing is unsaved (with edits it
+  app's Kill of that pane, the app's Remove or bulk Delete of its sandbox,
+  closing the window, ⌘Q) asks Save / Discard / Cancel (Cancel keeps the
+  pane, the sandbox or the app; Discard puts the text back). Asked from
+  another view (a remove on Sandboxes) the shell draws the same dialog
+  there (`unsaved-dialog.ts`), so that view stays. Closing the window goes
+  through the window's `onCloseRequested`; ⌘Q is the app's own menu item
+  (`quit::MENU_QUIT`: the stock one ends the process before anything can
+  ask), which asks only when the drawer told the core of unsaved edits
+  (`quit_guard_set`) and quits after Save or Discard (`app_quit`;
+  `desktop/src/quit-guard.ts`, `desktop/src-tauri/src/quit.rs`). Quit
+  from the Dock does not ask. A pane that goes another way says "Unsaved
+  changes to <name> were discarded". Esc closes only when nothing is unsaved (with edits it
   stays the editor's), and only when it comes from inside the drawer, from
   its file's row or with nothing focused (an Esc in a terminal stays the
   agent's; the search panel's Esc is its own). While another pane is
@@ -3127,8 +3136,15 @@ splitter's 260–560 px:
   with the reason above the text and no Save (Changes | Whole file still
   offered when it has a base): a
   file of an earlier branch, a Git LFS pointer, a file over 1 MiB or
-  20,000 lines (shown, not editable), a file in a sandbox with no project
-  that is not running. A binary file says so; a PNG, JPEG, GIF, WebP, BMP
+  20,000 lines (shown, not editable), a file whose line breaks are not
+  all one kind (a lone CR, or CRLF beside LF: "This file mixes line
+  endings; edit it in another editor.", since the editor keeps one kind,
+  LF or CRLF throughout), a file in a sandbox with no project that is
+  not running ("Start the sandbox to edit its files.") or paused ("Resume
+  the sandbox to edit its files."), and any file while the app removes its
+  sandbox ("This sandbox is being removed.": the row's `removing` state;
+  `pane_file_save` and `pane_commit` refuse then too, from the remove's
+  stop on, `Activities::removing`). A binary file says so; a PNG, JPEG, GIF, WebP, BMP
   or ICO is drawn as a picture from its bytes (`pane_file_view`, never SVG
   as markup); a file over 5 MB says it is too large to show. The width is
   remembered (`fileView.width`; its left edge drags, 320 px up to the

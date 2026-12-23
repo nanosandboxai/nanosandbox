@@ -474,12 +474,16 @@ pub fn file_view(client: &SandboxClient, sandbox: &str, path: &str) -> Result<Fi
     ))
 }
 
-/// Whether `sandbox` runs and answers: not paused, not held for a snapshot.
-pub fn running(client: &SandboxClient, sandbox: &str) -> bool {
-    client
-        .get(sandbox)
-        .map(|i| i.state == nanosb_protocol::SandboxState::Running && !i.paused && !i.held)
-        .unwrap_or(false)
+/// Why `sandbox`'s files can't be edited now ([`crate::edit_file::guest_edit_off`]):
+/// `None` while it runs; on hold for a snapshot or not known, as not running.
+pub fn edit_off(client: &SandboxClient, sandbox: &str) -> Option<&'static str> {
+    let (running, paused) = client.get(sandbox).map_or((false, false), |i| {
+        (
+            i.state == nanosb_protocol::SandboxState::Running && !i.held,
+            i.paused,
+        )
+    });
+    crate::edit_file::guest_edit_off(running, paused)
 }
 
 /// A listed file of `sandbox`, whole: its size and its bytes (`None`: larger

@@ -245,10 +245,13 @@ tab):
   **Overwrite** (keep yours). When the agent changes the open file, the
   editor shows the new version, or, with edits of yours not saved yet,
   says *Changed by the agent* with **Reload** / **Keep mine**. Closing
-  with unsaved edits asks Save / Discard / Cancel. A file of an earlier
-  branch, a Git LFS file or a very large file opens read-only and says
-  why; so does the file of a sandbox with no project while it is not
-  running. A file can be edited up to 1 MiB and 20,000 lines; a larger one
+  the file with unsaved edits asks Save / Discard / Cancel, and so do
+  killing its pane, removing its sandbox, closing the window and ⌘Q
+  (Quit from the Dock does not ask). A file of an earlier
+  branch, a Git LFS file, a very large file or a file that mixes line
+  endings opens read-only and says why; so does the file of a sandbox
+  with no project while it is not running or paused, and every file of a
+  sandbox while it is being removed. A file can be edited up to 1 MiB and 20,000 lines; a larger one
   is shown read-only. Pictures (PNG, JPEG, GIF, WebP) are shown as
   pictures. Esc in the
   editor (with nothing unsaved), *Close* or a second click on the file

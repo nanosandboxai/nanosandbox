@@ -41,6 +41,24 @@ pub const CHANGED: &str = "changed since you opened it";
 pub const EARLIER_BRANCH: &str = "It is on an earlier branch.";
 /// Why the file of a sandbox with no project that is not running is read-only.
 pub const START_TO_EDIT: &str = "Start the sandbox to edit its files.";
+/// Why the file of a paused sandbox with no project is read-only.
+pub const RESUME_TO_EDIT: &str = "Resume the sandbox to edit its files.";
+
+/// Why the files of a sandbox with no project can't be edited now (its
+/// guest is read and written): `None` while it runs.
+pub fn guest_edit_off(running: bool, paused: bool) -> Option<&'static str> {
+    match (running, paused) {
+        (_, true) => Some(RESUME_TO_EDIT),
+        (false, false) => Some(START_TO_EDIT),
+        (true, false) => None,
+    }
+}
+/// Why a file of a sandbox the app is removing is read-only.
+pub const BEING_REMOVED: &str = "This sandbox is being removed.";
+/// Why a file whose line breaks are not all one kind is read-only: the
+/// editor keeps one kind (LF, or CRLF throughout), so a save would change
+/// the others.
+pub const MIXED_LINE_ENDINGS: &str = "This file mixes line endings; edit it in another editor.";
 
 /// A file opened in the editor drawer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
@@ -52,7 +70,7 @@ pub struct OpenedFile {
     /// sha256 hex of the bytes read; Save sends it back.
     pub sha256: String,
     pub editable: bool,
-    /// Why it is read-only (binary, Git LFS, too large to edit, sandbox not running, earlier branch).
+    /// Why it is read-only (binary, Git LFS, too large to edit, mixed line endings, sandbox not running or being removed, earlier branch).
     pub why: Option<String>,
     /// What it is compared with in Changes mode: the base's text, `None` when new or none.
     pub base: Option<String>,
@@ -126,6 +144,10 @@ pub fn opened(
         out.why = Some("It is a Git LFS pointer: the file itself is not here.".to_string());
         return out;
     }
+    if mixes_line_endings(text) {
+        out.why = Some(MIXED_LINE_ENDINGS.to_string());
+        return out;
+    }
     match why_off {
         Some(why) => out.why = Some(why),
         // (Only an editable file is compared with its base: a read-only one,
@@ -133,6 +155,41 @@ pub fn opened(
         None => (out.editable, out.base) = (true, base),
     }
     out
+}
+
+/// Whether `text`'s line breaks are not all one kind: a lone CR, or CRLF
+/// beside a bare LF.
+fn mixes_line_endings(text: &str) -> bool {
+    let b = text.as_bytes();
+    let (mut crlf, mut lf) = (false, false);
+    for (i, c) in b.iter().enumerate() {
+        match c {
+            b'\r' if b.get(i + 1) != Some(&b'\n') => return true,
+            b'\n' if i > 0 && b[i - 1] == b'\r' => crlf = true,
+            b'\n' => lf = true,
+            _ => {}
+        }
+    }
+    crlf && lf
+}
+
+/// `Conflict` ([`BEING_REMOVED`]) while the app removes the sandbox.
+pub fn refuse_removing(removing: bool) -> Result<(), ApiError> {
+    match removing {
+        true => Err(ApiError::new(ApiErrorCode::Conflict, BEING_REMOVED)),
+        false => Ok(()),
+    }
+}
+
+/// `o` as it opens while the app removes its sandbox (`removing`):
+/// read-only, saying so, unless it is read-only already.
+pub fn while_removing(mut o: OpenedFile, removing: bool) -> OpenedFile {
+    if removing && o.editable {
+        o.editable = false;
+        o.base = None;
+        o.why = Some(BEING_REMOVED.to_string());
+    }
+    o
 }
 
 /// What a save of text that can't be edited says.

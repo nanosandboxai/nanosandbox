@@ -161,6 +161,124 @@ test("killing_the_pane_asks_about_unsaved_edits_first", async ({ page }) => {
   await expect(confirm).toBeVisible();
 });
 
+test("removing_the_sandbox_asks_about_unsaved_edits_first", async ({ page }) => {
+  const view = await openReport(page);
+  await typeAtEnd(page, view, "Draft.");
+  const sandboxes = page.locator("nsb-sandboxes");
+  const confirm = sandboxes.locator("nsb-dialog.confirm");
+  const drawer = sandboxes.locator("nsb-sandbox-drawer");
+  const heading = page.getByRole("heading", { name: "Save the changes to report.md?" });
+  await page.locator("nsb-rail").getByRole("button", { name: "Sandboxes" }).click();
+  await sandboxes.locator('tr[data-name="claude-a3f9c1"]').click();
+  const remove = async () => {
+    await drawer.getByRole("button", { name: /^More actions/ }).click();
+    await page.getByRole("menuitem", { name: "Remove" }).click();
+  };
+  // Asked where the remove was asked for; Cancel: no remove, the edits stay.
+  await remove();
+  await expect(heading).toBeVisible();
+  for (const name of ["Cancel", "Discard", "Save"]) await expect(page.getByRole("button", { name, exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Cancel" }).click();
+  await expect(heading).toHaveCount(0);
+  await expect(confirm.getByRole("button", { name: "Stop and remove" })).toHaveCount(0);
+  expect(await page.evaluate(() => window.__NSB_REMOVED__ ?? [])).toEqual([]);
+  // Discard: the remove's own confirm, then the remove, and no "discarded" warning after.
+  await remove();
+  await page.getByRole("button", { name: "Discard" }).click();
+  await confirm.getByRole("button", { name: "Stop and remove" }).click();
+  await expect.poll(() => page.evaluate(() => window.__NSB_REMOVED__)).toEqual(["claude-a3f9c1"]);
+  expect(await page.evaluate(() => window.__NSB_FILE_SAVES__ ?? [])).toEqual([]);
+  await expect(page.locator("nsb-app-toaster")).not.toContainText("were discarded");
+  // Discarded in the drawer too: the text is the file's again.
+  await page.locator("nsb-rail").getByRole("button", { name: "Workspace" }).click();
+  await expect(view.locator(".cm-content")).not.toContainText("Draft.");
+});
+
+test("a_bulk_delete_asks_only_when_it_holds_the_files_sandbox", async ({ page }) => {
+  const view = await openReport(page);
+  await typeAtEnd(page, view, "Draft.");
+  const sandboxes = page.locator("nsb-sandboxes");
+  const heading = page.getByRole("heading", { name: "Save the changes to report.md?" });
+  await page.locator("nsb-rail").getByRole("button", { name: "Sandboxes" }).click();
+  const bar = sandboxes.getByRole("group", { name: "Selection" });
+  // Another sandbox: its confirm at once.
+  await sandboxes.getByRole("checkbox", { name: "Select web-preview" }).click();
+  await bar.getByRole("button", { name: "Delete" }).click();
+  await expect(sandboxes.locator("nsb-dialog.confirm").getByRole("heading", { name: /^Delete / })).toBeVisible();
+  await expect(heading).toHaveCount(0);
+  await sandboxes.locator("nsb-dialog.confirm").getByRole("button", { name: "Cancel" }).click();
+  // With claude-a3f9c1: asked first; Cancel deletes nothing.
+  await sandboxes.getByRole("checkbox", { name: "Select claude-a3f9c1" }).click();
+  await bar.getByRole("button", { name: "Delete" }).click();
+  await expect(heading).toBeVisible();
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(sandboxes.locator("nsb-dialog.confirm").getByRole("heading", { name: /^Delete / })).toHaveCount(0);
+  expect(await page.evaluate(() => window.__NSB_REMOVED__ ?? [])).toEqual([]);
+});
+
+test("the_drawer_is_read_only_while_the_app_removes_its_sandbox", async ({ page }) => {
+  await page.addInitScript(() => (window.__NSB_SLOW_REMOVE__ = 3000));
+  const view = await openReport(page);
+  const sandboxes = page.locator("nsb-sandboxes");
+  await page.locator("nsb-rail").getByRole("button", { name: "Sandboxes" }).click();
+  await sandboxes.locator('tr[data-name="claude-a3f9c1"]').click();
+  await sandboxes.locator("nsb-sandbox-drawer").getByRole("button", { name: /^More actions/ }).click();
+  await page.getByRole("menuitem", { name: "Remove" }).click();
+  await sandboxes.locator("nsb-dialog.confirm").getByRole("button", { name: "Stop and remove" }).click();
+  await expect(sandboxes.locator('tr[data-name="claude-a3f9c1"] .st')).toHaveText("Removing");
+  // (The Workspace is behind the remove's busy dialog: its drawer is read
+  // as it is.)
+  await expect(view.locator(".why")).toHaveText("This sandbox is being removed.");
+  await expect(view.locator(".head nsb-button", { hasText: "Save" })).toHaveCount(0);
+  await expect(view.locator(".cm-content")).toHaveAttribute("aria-readonly", "true");
+});
+
+/** Send the core's event `name` (the window's close, or ⌘Q's ask). */
+async function coreEvent(page: Page, name: string) {
+  await page.evaluate((event) => {
+    const t = (window as unknown as { __TAURI_INTERNALS__: { invoke: (cmd: string, args: unknown) => Promise<unknown> } }).__TAURI_INTERNALS__;
+    return t.invoke("plugin:event|emit", { event, payload: null });
+  }, name);
+}
+const windowCalls = (page: Page) => page.evaluate(() => (window.__NSB_WINDOW_CALLS__ ?? []).filter((c) => c === "destroy" || c === "app_quit"));
+
+test("closing_the_window_with_unsaved_edits_asks_first", async ({ page }) => {
+  const view = await openReport(page);
+  await typeAtEnd(page, view, "Draft.");
+  const ask = view.locator("nsb-dialog.leave");
+  // Cancel keeps the window and the edits.
+  await coreEvent(page, "tauri://close-requested");
+  await expect(ask.getByRole("heading", { name: "Save the changes to report.md?" })).toBeVisible();
+  await ask.getByRole("button", { name: "Cancel" }).click();
+  await expect(view.locator(".cm-content")).toContainText("Draft.");
+  expect(await windowCalls(page)).toEqual([]);
+  // Discard closes it, unsaved.
+  await coreEvent(page, "tauri://close-requested");
+  await ask.getByRole("button", { name: "Discard" }).click();
+  await expect.poll(() => windowCalls(page)).toEqual(["destroy"]);
+  expect(await page.evaluate(() => window.__NSB_FILE_SAVES__ ?? [])).toEqual([]);
+});
+
+test("quit_with_unsaved_edits_saves_or_stays", async ({ page }) => {
+  const view = await openReport(page);
+  // The core knows of unsaved edits (⌘Q asks then), and of none again.
+  await typeAtEnd(page, view, "Draft.");
+  await expect.poll(() => page.evaluate(() => window.__NSB_EDITS_UNSAVED__)).toBe(true);
+  const ask = view.locator("nsb-dialog.leave");
+  await coreEvent(page, "app://quit-asked");
+  await ask.getByRole("button", { name: "Cancel" }).click();
+  expect(await windowCalls(page)).toEqual([]);
+  // Save: saved, then quit.
+  await coreEvent(page, "app://quit-asked");
+  await ask.getByRole("button", { name: "Save" }).click();
+  await expect.poll(() => windowCalls(page)).toEqual(["app_quit"]);
+  expect(await page.evaluate(() => window.__NSB_FILE_SAVES__?.length)).toBe(1);
+  await expect.poll(() => page.evaluate(() => window.__NSB_EDITS_UNSAVED__)).toBe(false);
+  // Nothing unsaved: a close goes at once.
+  await coreEvent(page, "tauri://close-requested");
+  await expect.poll(() => windowCalls(page)).toEqual(["app_quit", "destroy"]);
+});
+
 /** The Changes screen's client.rs in the editor, in Changes mode. */
 async function openClientRs(page: Page) {
   await openScreen(page, "ws");

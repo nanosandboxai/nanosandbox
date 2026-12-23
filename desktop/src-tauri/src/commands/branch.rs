@@ -20,6 +20,7 @@ use crate::pull_request::{self as pr, PrInfo, PrRequest, PrResult, Push};
 use crate::pushed::{self, OpenPr, Pushed};
 use crate::repos::{self, BranchTarget, Group, Of, RepoChanges};
 use crate::save_out::{self, SaveResult, UnsavedFiles};
+use crate::watchers::Watchers;
 
 async fn blocking<T: Send + 'static>(
     f: impl FnOnce() -> Result<T, ApiError> + Send + 'static,
@@ -220,17 +221,20 @@ pub async fn pane_file_open(
 ) -> Result<OpenedFile, ApiError> {
     blocking(move || {
         let work = app.state::<Workspace>().work_of(id)?;
+        let removing = app.state::<Watchers>().removing(&work.sandbox);
         if work.folder.is_none() && work.project.is_none() {
             let (client, _) = super::sandboxes::connect(&app)?;
-            if !guest_files::running(&client, &work.sandbox) {
-                return Ok(edit_file::unread(&path, edit_file::START_TO_EDIT));
+            if let Some(why) = guest_files::edit_off(&client, &work.sandbox) {
+                return Ok(edit_file::unread(&path, why));
             }
             let (size, bytes) =
                 guest_files::read_whole(&client, &work.sandbox, &path, file_view::MAX_BYTES)?;
-            return Ok(edit_file::opened(&path, bytes.as_deref(), size, None, None));
+            let o = edit_file::opened(&path, bytes.as_deref(), size, None, None);
+            return Ok(edit_file::while_removing(o, removing));
         }
         let group = repos::group(&app.state::<Workspace>(), &desktop(), id, &repo)?;
-        edit_file::open_in(&group, &path, reference.as_deref())
+        let o = edit_file::open_in(&group, &path, reference.as_deref())?;
+        Ok(edit_file::while_removing(o, removing))
     })
     .await
 }
@@ -239,7 +243,8 @@ pub async fn pane_file_open(
 /// it was opened with (`force`: whatever it holds); else a `Conflict`
 /// ([`edit_file::CHANGED`]) and nothing changes. Written where it was read,
 /// never through a link ([`edit_file::save_in`]); a sandbox with no project:
-/// in the guest, as its workload user ([`guest_files::write`]).
+/// in the guest, as its workload user ([`guest_files::write`]). Refused
+/// while the app removes the sandbox ([`edit_file::BEING_REMOVED`]).
 #[tauri::command]
 pub async fn pane_file_save(
     app: AppHandle,
@@ -255,14 +260,13 @@ pub async fn pane_file_save(
         edit_file::check_text(&text)?;
         let expect = (!force).then_some(sha256.as_str());
         let work = app.state::<Workspace>().work_of(id)?;
+        // Not into a clone or folder the remove is saving and deleting.
+        edit_file::refuse_removing(app.state::<Watchers>().removing(&work.sandbox))?;
         if work.folder.is_none() && work.project.is_none() {
             let (client, _) = super::sandboxes::connect(&app)?;
             super::sandboxes::refuse_paused(&client, &work.sandbox, "save its files")?;
-            if !guest_files::running(&client, &work.sandbox) {
-                return Err(ApiError::new(
-                    ApiErrorCode::Conflict,
-                    edit_file::START_TO_EDIT,
-                ));
+            if let Some(why) = guest_files::edit_off(&client, &work.sandbox) {
+                return Err(ApiError::new(ApiErrorCode::Conflict, why));
             }
             let sha256 = guest_files::write(&client, &work.sandbox, &path, &text, expect)?;
             return Ok(SavedFile { sha256 });
@@ -285,6 +289,8 @@ pub async fn pane_commit(
     message: String,
 ) -> Result<Committed, ApiError> {
     blocking(move || {
+        let sandbox = app.state::<Workspace>().sandbox_of(id)?;
+        edit_file::refuse_removing(app.state::<Watchers>().removing(&sandbox))?;
         let group = repos::group(&app.state::<Workspace>(), &desktop(), id, &repo)?;
         let done = match group {
             Group::Repo(t) => commit::commit_in(&t, &paths, &message),

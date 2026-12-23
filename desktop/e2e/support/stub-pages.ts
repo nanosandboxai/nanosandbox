@@ -28,11 +28,13 @@ declare global {
   interface Window {
     /** The window commands the toolbar's controls sent (e2e asserts on them). */
     __NSB_WINDOW_CALLS__?: string[];
+    /** The last `quit_guard_set`: the editor drawer has unsaved edits. */
+    __NSB_EDITS_UNSAVED__?: boolean;
   }
 }
 
 /** Window commands are recorded, never acted on. */
-const WINDOW_COMMANDS = new Set(["close", "minimize", "toggle_maximize", "set_fullscreen", "is_fullscreen", "is_maximized"]);
+const WINDOW_COMMANDS = new Set(["close", "destroy", "minimize", "toggle_maximize", "set_fullscreen", "is_fullscreen", "is_maximized"]);
 
 /** Stateful page data: the selected project sticks. */
 export class PagesStub {
@@ -99,6 +101,13 @@ export class PagesStub {
       case "window_zoom":
         // The core's zoom (macOS Fill); a bar double-click follows the system setting.
         (window.__NSB_WINDOW_CALLS__ ??= []).push(args.doubleClick ? "window_zoom:bar" : "window_zoom");
+        return null;
+      case "quit_guard_set":
+        // The editor drawer's unsaved edits, as ⌘Q would ask about them.
+        window.__NSB_EDITS_UNSAVED__ = args.unsaved === true;
+        return null;
+      case "app_quit":
+        (window.__NSB_WINDOW_CALLS__ ??= []).push("app_quit");
         return null;
       case "fs_upload_workspace":
         return this.upload(String(args.sandbox), Array.isArray(args.hostPaths) ? args.hostPaths.map(String) : [], "/home/developer/.uploads");

@@ -358,3 +358,24 @@ fn typed_commands_follow_the_buttons_rules() {
         assert_eq!(why.as_deref(), c["why"].as_str(), "{c}");
     }
 }
+
+/// While the app removes a sandbox (its stop included) its files are not
+/// saved: the editor's Save asks [`Activities::removing`].
+#[test]
+fn a_remove_under_way_is_known_until_it_ends() {
+    let mut w = World::new(S::Running);
+    assert!(!w.acts.removing("web"));
+    w.done(Activity::Stop);
+    assert!(!w.acts.removing("web"), "a stop is no remove");
+    let mut w = World::new(S::Running);
+    let id = w.begin(Activity::Remove).unwrap();
+    assert!(w.acts.removing("web"));
+    w.acts.stop_sent("web", w.now);
+    w.real(S::Stopped, 1);
+    w.list();
+    assert!(w.acts.removing("web"));
+    assert!(!w.acts.removing("other"));
+    // Refused or failed: its files can be saved again.
+    w.acts.end("web", id, false, w.now);
+    assert!(!w.acts.removing("web"));
+}

@@ -75,6 +75,8 @@ import { confirmFor, openHelperLog, runRuntimeAction, takeManualRestart, type Ru
 import { renderRuntimeConfirm } from "./runtime-confirm";
 import { settings } from "../settings";
 import { setHostLimits } from "../validation";
+import { appQuit, installQuitGuard, reportUnsaved, setUnsavedAsker } from "../quit-guard";
+import { renderUnsavedDialog, type UnsavedAnswer } from "./unsaved-dialog";
 import type { RecentProject } from "./nsb-first-run";
 
 export { projectName } from "./nsb-titlebar";
@@ -119,6 +121,7 @@ export class NsbShell extends LitElement {
     runtimeState: { attribute: false },
     runtimeFiles: { attribute: false },
     runtimeBusy: { state: true },
+    leaveAsk: { state: true },
     runtimeAsk: { state: true },
     runtimeAsking: { state: true },
     view: {},
@@ -190,6 +193,8 @@ export class NsbShell extends LitElement {
   private startupTimer: ReturnType<typeof setTimeout> | null = null;
 
   private unlisten: UnlistenFn[] = [];
+  /** Unsaved edits asked about from a view the editor drawer is not on. */
+  leaveAsk: { name: string; resolve: (a: UnsavedAnswer) => void } | null = null;
   private focused = true;
   private reported = "";
   private readonly onKey = (e: KeyboardEvent) => this.handleKey(e);
@@ -290,6 +295,14 @@ export class NsbShell extends LitElement {
     void this.load();
     void noticeStore.start();
     window.addEventListener(OPEN_ABOUT_EVENT, this.onOpenAbout);
+    // Unsaved edits in the editor drawer: asked about before a remove, a
+    // close of the window and ⌘Q (quit-guard.ts).
+    this.addEventListener("nsb-editor-dirty", this.onEditorDirty);
+    setUnsavedAsker(this.askUnsaved);
+    void installQuitGuard({ dirty: () => this.workspace()?.hasUnsaved(null) ?? false, ask: () => this.askUnsaved(null), quit: appQuit }).then((un) => {
+      if (this.isConnected) this.unlisten.push(un);
+      else un();
+    });
     // In-app updates: follow the core's state; the ready notification and
     // Settings → About read it (updates.ts).
     void startUpdates();
@@ -304,6 +317,8 @@ export class NsbShell extends LitElement {
     window.removeEventListener(OPEN_ABOUT_EVENT, this.onOpenAbout);
     window.removeEventListener(RUNTIME_ACTION_EVENT, this.onRuntimeAction);
     document.removeEventListener("visibilitychange", this.onFocusChange);
+    this.removeEventListener("nsb-editor-dirty", this.onEditorDirty);
+    setUnsavedAsker(null);
     for (const un of this.unlisten) un();
     this.unlisten = [];
     if (this.startupTimer) clearTimeout(this.startupTimer);
@@ -321,7 +336,7 @@ export class NsbShell extends LitElement {
       }),
       onMetrics((m) => (this.metrics = { ...this.metrics, [m.name]: m }))
     ]);
-    if (this.isConnected) this.unlisten = unlisteners;
+    if (this.isConnected) this.unlisten.push(...unlisteners);
     else for (const un of unlisteners) un();
     // MCP sign-ins (the page, pickers and panel follow them) and what the
     // sign-in proxy's start had to tell, pulled once it is listened for.
@@ -531,6 +546,26 @@ export class NsbShell extends LitElement {
       notifyError("Could not open sandbox.yml", err, { source: "shell" });
     }
   }
+
+  private readonly onEditorDirty = (e: Event): void => reportUnsaved((e as CustomEvent<boolean>).detail);
+
+  /**
+   * Ask about unsaved edits in the editor drawer of a file of `sandboxes`
+   * (`null`: of any); whether to go on. In the Workspace the drawer asks;
+   * from another view the shell draws the same dialog, so that view stays
+   * (a remove goes on from where it was asked).
+   */
+  private readonly askUnsaved = async (sandboxes: readonly string[] | null): Promise<boolean> => {
+    const ws = this.workspace();
+    if (!ws?.hasUnsaved(sandboxes)) return true;
+    if (this.view === "workspace") return ws.askUnsaved(sandboxes);
+    // (One ask at a time: an earlier one is cancelled.)
+    this.leaveAsk?.resolve("cancel");
+    let ask: NonNullable<NsbShell["leaveAsk"]> | null = null;
+    const answer = await new Promise<UnsavedAnswer>((resolve) => (ask = this.leaveAsk = { name: ws.unsavedName() ?? "the file", resolve }));
+    if (this.leaveAsk === ask) this.leaveAsk = null;
+    return answer === "cancel" ? false : ws.settleUnsaved(answer);
+  };
 
   private workspace(): NsbWorkspace | null {
     return this.shadowRoot?.querySelector<NsbWorkspace>("nsb-workspace") ?? null;
@@ -916,6 +951,7 @@ export class NsbShell extends LitElement {
         this.runtimeAsking = false;
         if (action) void this.runtimeAction(action);
       })}
+      ${renderUnsavedDialog(this.leaveAsk?.name ?? null, (a) => this.leaveAsk?.resolve(a))}
       <nsb-app-toaster></nsb-app-toaster>
     `;
   }

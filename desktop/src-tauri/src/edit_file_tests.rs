@@ -318,3 +318,72 @@ fn a_file_that_cannot_be_edited_is_never_replaced() {
     assert!(check_current(None, 6 << 20).is_err());
     assert!(check_current(Some(b"fine\n"), 5).is_ok());
 }
+
+/// One kind of line break is kept by the editor (LF, or CRLF throughout);
+/// a file that mixes them, or has a lone CR, would be saved with other
+/// line breaks than it had: it opens read-only, and is never replaced.
+#[test]
+fn a_file_that_mixes_line_endings_is_read_only() {
+    for ok in ["a\nb\n", "a\r\nb\r\n", "no break", ""] {
+        let o = opened("a.txt", Some(ok.as_bytes()), ok.len() as u64, None, None);
+        assert!(o.editable, "{ok:?}: {:?}", o.why);
+    }
+    for mixed in ["a\r\nb\n", "a\nb\r\n", "a\rb\r", "a\r", "a\r\nb\rc\r\n"] {
+        let o = opened(
+            "a.txt",
+            Some(mixed.as_bytes()),
+            mixed.len() as u64,
+            Some("a\n".into()),
+            None,
+        );
+        assert!(!o.editable && o.base.is_none(), "{mixed:?}");
+        assert_eq!(o.text.as_deref(), Some(mixed));
+        assert_eq!(o.why.as_deref(), Some(MIXED_LINE_ENDINGS), "{mixed:?}");
+    }
+    // Saving over one is refused, forced or not, and it stays as it was.
+    let tmp = tempfile::tempdir().unwrap();
+    let mixed = b"one\r\ntwo\nthree\r\n";
+    std::fs::write(tmp.path().join("m.txt"), mixed).unwrap();
+    let sha = crate::skill_store::sha256_hex(mixed);
+    for expect in [None, Some(sha.as_str())] {
+        let e = write_guarded(tmp.path(), "m.txt", b"one\ntwo\nthree\n", expect).unwrap_err();
+        assert_eq!(
+            (e.code, &*e.message),
+            (ApiErrorCode::InvalidInput, CANT_EDIT)
+        );
+    }
+    assert_eq!(std::fs::read(tmp.path().join("m.txt")).unwrap(), mixed);
+}
+
+/// A sandbox the app is removing: nothing is saved or committed, and a file
+/// opens read-only, saying why.
+#[test]
+fn a_sandbox_being_removed_is_read_only() {
+    assert!(refuse_removing(false).is_ok());
+    let e = refuse_removing(true).unwrap_err();
+    assert_eq!(
+        (e.code, &*e.message),
+        (ApiErrorCode::Conflict, BEING_REMOVED)
+    );
+    assert_eq!(BEING_REMOVED, "This sandbox is being removed.");
+    let o = opened("a.ts", Some(b"x\n"), 2, Some("y\n".into()), None);
+    assert_eq!(while_removing(o.clone(), false), o);
+    let ro = while_removing(o, true);
+    assert!(!ro.editable && ro.base.is_none());
+    assert_eq!(ro.text.as_deref(), Some("x\n"));
+    assert_eq!(ro.why.as_deref(), Some(BEING_REMOVED));
+    // A file read-only already keeps its own reason.
+    let bin = opened("b.bin", Some(b"\x00"), 1, None, None);
+    assert_eq!(while_removing(bin.clone(), true).why, bin.why);
+}
+
+/// A sandbox with no project: a paused one is resumed to edit its files, one
+/// that does not run is started.
+#[test]
+fn a_paused_sandbox_says_resume() {
+    assert_eq!(guest_edit_off(true, false), None);
+    assert_eq!(guest_edit_off(true, true), Some(RESUME_TO_EDIT));
+    assert_eq!(guest_edit_off(false, true), Some(RESUME_TO_EDIT));
+    assert_eq!(guest_edit_off(false, false), Some(START_TO_EDIT));
+    assert_eq!(RESUME_TO_EDIT, "Resume the sandbox to edit its files.");
+}

@@ -1,0 +1,78 @@
+// Closing the window or quitting with unsaved edits in the editor drawer
+// asks first (Save / Discard / Cancel): Save or Discard goes on, Cancel
+// keeps the window; nothing unsaved closes at once.
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { clearIpc, ipcCalls, stubIpc } from "./support/ipc";
+import { askUnsaved, mayLeave, onClose, onQuitAsked, reportUnsaved, setUnsavedAsker, type QuitDeps } from "../src/quit-guard";
+
+const deps = (dirty: boolean, answer: boolean) => {
+  const ask = vi.fn(async () => answer);
+  const quit = vi.fn(async () => {});
+  return { dirty: () => dirty, ask, quit } satisfies QuitDeps;
+};
+
+afterEach(() => {
+  setUnsavedAsker(null);
+  clearIpc();
+});
+
+describe("quit-guard", () => {
+  it("goes_on_with_nothing_unsaved_and_asks_otherwise", async () => {
+    const ask = vi.fn(async () => false);
+    expect(await mayLeave(false, ask)).toBe(true);
+    expect(ask).not.toHaveBeenCalled();
+    expect(await mayLeave(true, ask)).toBe(false);
+    expect(await mayLeave(true, async () => true)).toBe(true);
+  });
+
+  it("a_close_with_unsaved_edits_is_held_by_cancel_only", async () => {
+    for (const [dirty, answer, prevented, asked] of [
+      [false, false, false, false],
+      [true, true, false, true],
+      [true, false, true, true]
+    ] as const) {
+      const d = deps(dirty, answer);
+      const e = { preventDefault: vi.fn() };
+      await onClose(e, d);
+      expect(e.preventDefault).toHaveBeenCalledTimes(prevented ? 1 : 0);
+      expect(d.ask).toHaveBeenCalledTimes(asked ? 1 : 0);
+      expect(d.quit).not.toHaveBeenCalled();
+    }
+  });
+
+  it("quit_goes_on_after_save_or_discard", async () => {
+    const saved = deps(true, true);
+    await onQuitAsked(saved);
+    expect(saved.quit).toHaveBeenCalledTimes(1);
+    const cancelled = deps(true, false);
+    await onQuitAsked(cancelled);
+    expect(cancelled.quit).not.toHaveBeenCalled();
+    // Saved meanwhile (the core was told late): quits without asking.
+    const clean = deps(false, false);
+    await onQuitAsked(clean);
+    expect(clean.quit).toHaveBeenCalledTimes(1);
+    expect(clean.ask).not.toHaveBeenCalled();
+  });
+
+  it("the_shells_asker_answers_for_a_sandbox", async () => {
+    expect(await askUnsaved(["web"])).toBe(true);
+    const seen: (readonly string[] | null)[] = [];
+    setUnsavedAsker(async (s) => {
+      seen.push(s);
+      return false;
+    });
+    expect(await askUnsaved(["web"])).toBe(false);
+    expect(await askUnsaved()).toBe(false);
+    expect(seen).toEqual([["web"], null]);
+  });
+
+  it("tells_the_core_only_of_a_change", async () => {
+    const sent: unknown[] = [];
+    stubIpc({ quit_guard_set: (a) => void sent.push(a.unsaved) });
+    reportUnsaved(true);
+    reportUnsaved(true);
+    reportUnsaved(false);
+    await vi.waitFor(() => expect(sent).toEqual([true, false]));
+    expect(ipcCalls.filter((c) => c === "quit_guard_set")).toHaveLength(2);
+  });
+});

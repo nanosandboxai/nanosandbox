@@ -42,6 +42,7 @@ pub mod project_setup;
 pub mod pty_bridge;
 pub mod pull_request;
 pub mod pushed;
+pub mod quit;
 pub mod recent;
 pub mod reconcile;
 pub mod remove;
@@ -118,9 +119,13 @@ pub fn run() {
     #[cfg(target_os = "macos")]
     let builder = builder
         .menu(macos_menu)
-        .on_menu_event(|app, event| window_menu::on_menu_event(app, event.id().as_ref()));
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            quit::MENU_QUIT => quit::on_quit_menu(app),
+            id => window_menu::on_menu_event(app, id),
+        });
     builder
         .manage(watchers::Watchers::default())
+        .manage(quit::UnsavedEdits::default())
         .manage(commands::pty::PtyPanes::default())
         .manage(workspace)
         .manage(settings)
@@ -329,6 +334,8 @@ pub fn run() {
             commands::agents::project_setup_get,
             window_menu::window_zoom,
             window_menu::window_native_controls,
+            quit::quit_guard_set,
+            quit::app_quit,
             commands::skills::sandbox_skills_save_picks,
             commands::mcp::mcp_list,
             commands::mcp::mcp_save,
@@ -399,7 +406,8 @@ pub fn run() {
 
 /// Tauri's default macOS menu without "Close Window": ⌘W belongs to the
 /// Workspace (hide the focused pane, like the TUI's `/close`); the window's
-/// close control and ⌘Q still close/quit. Minimize (⌘M), Zoom and Toggle
+/// close control and ⌘Q still close/quit, both asking first about unsaved
+/// edits in the editor drawer ([`quit`]). Minimize (⌘M), Zoom and Toggle
 /// Full Screen (⌃⌘F) are our own items ([`window_menu`]): the window has no
 /// title bar, so AppKit's stock ones would do nothing.
 #[cfg(target_os = "macos")]
@@ -408,6 +416,7 @@ fn macos_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::
     let item =
         |id: &str, label: &str, accel: Option<&str>| MenuItem::with_id(app, id, label, true, accel);
     let name = app.package_info().name.clone();
+    let quit = format!("Quit {name}");
     Menu::with_items(
         app,
         &[
@@ -423,7 +432,9 @@ fn macos_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::
                     &Item::hide(app, None)?,
                     &Item::hide_others(app, None)?,
                     &Item::separator(app)?,
-                    &Item::quit(app, None)?,
+                    // Our own Quit (⌘Q): it asks about unsaved edits first
+                    // (the stock item ends the process at once).
+                    &item(quit::MENU_QUIT, &quit, Some("Cmd+Q"))?,
                 ],
             )?,
             &Submenu::with_items(

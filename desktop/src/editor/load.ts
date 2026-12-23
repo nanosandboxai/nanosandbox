@@ -30,6 +30,8 @@ export interface EditorHandle {
   reset(next: FileSetup): void;
   /** Changes (the diff) or the whole file. */
   setChanges(on: boolean): void;
+  /** Read-only now (the sandbox is being removed), or editable again; the text stays. */
+  setReadOnly(on: boolean): void;
   /** The diff's blocks and lines added / removed; zeros when not in Changes mode. */
   stats(): { chunks: number; added: number; removed: number };
   /** Move to the next (`1`) or previous (`-1`) block of the diff, in Changes mode. */

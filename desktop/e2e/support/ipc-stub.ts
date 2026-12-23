@@ -108,6 +108,8 @@ declare global {
     __NSB_SLOW_OPEN_ANSWER__?: number;
     /** Each step of a stub stop takes this many ms (default 300). */
     __NSB_SLOW_STOP__?: number;
+    /** How long a stub remove shows Removing, in ms (default 50). */
+    __NSB_SLOW_REMOVE__?: number;
     /** Why the project work of a killed pane can't be saved. */
     __NSB_UNSAVED__?: string;
     /** Remove of this sandbox answers UnsavedWork (Windows, sketch 2c⁗′) unless asked to remove it anyway. */
@@ -1335,7 +1337,7 @@ class StubBackend {
       await delay(100);
     }
     await this.setRow(name, { state: "removing" });
-    await delay(50);
+    await delay(window.__NSB_SLOW_REMOVE__ ?? 50);
     this.rows = this.rows.filter((r) => r.name !== name);
     await emit<SandboxesPatch>(SANDBOXES_EVENT, { revision: ++this.revision, upserted: [], removed: [name] });
     return null;

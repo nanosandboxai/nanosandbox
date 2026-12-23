@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { bootstrapFixture, setPlatform } from "./fixtures";
+import type { SandboxRow } from "../src/ipc/bindings/SandboxRow";
 import type { CommandOutcome } from "../src/ipc/bindings/CommandOutcome";
 import type { Pane } from "../src/ipc/bindings/Pane";
 import type { WorkspaceSnapshot } from "../src/ipc/bindings/WorkspaceSnapshot";
@@ -347,6 +348,31 @@ describe("nsb-workspace", () => {
     await el.updateComplete;
     expect(el.file).toBeNull();
     expect(noticeStore.items[0]).toMatchObject({ tone: "warning", title: "Unsaved changes to report.md were discarded" });
+    el.remove();
+  });
+
+  it("asks_about_unsaved_edits_only_for_its_sandbox_and_is_read_only_while_removed", async () => {
+    const el = await mount(snap(2));
+    el.file = { paneId: 1, repo: "", path: "out/report.md", reference: null };
+    await el.updateComplete;
+    const editor = el.shadowRoot!.querySelector("nsb-editor-view")!;
+    // Nothing unsaved: nothing to ask.
+    expect(el.hasUnsaved(null)).toBe(false);
+    expect(await el.askUnsaved(["sb-1"])).toBe(true);
+    editor.dirty = true;
+    expect([el.hasUnsaved(null), el.hasUnsaved(["sb-1"]), el.hasUnsaved(["sb-2"])]).toEqual([true, true, false]);
+    // Another sandbox's remove does not ask.
+    const asked = vi.spyOn(editor, "requestClose").mockResolvedValue(false);
+    expect(await el.askUnsaved(["sb-2"])).toBe(true);
+    expect(asked).not.toHaveBeenCalled();
+    // Its own: the drawer's answer (Cancel here).
+    expect(await el.askUnsaved(["sb-1"])).toBe(false);
+    expect(asked).toHaveBeenCalledTimes(1);
+    // The app removes sb-1: its file is read-only meanwhile.
+    expect(editor.removing).toBe(false);
+    el.sandboxes = [{ name: "sb-1", state: "removing" } as SandboxRow];
+    await el.updateComplete;
+    expect(editor.removing).toBe(true);
     el.remove();
   });
 

@@ -1,6 +1,7 @@
 import { LitElement, css, html, nothing } from "lit";
 import { live } from "lit/directives/live.js";
 import { repeat } from "lit/directives/repeat.js";
+import { askUnsaved } from "../quit-guard";
 import "@nanosandbox/ui/text-field";
 import "@nanosandbox/ui/progress";
 import "@nanosandbox/ui/splitter";
@@ -680,6 +681,8 @@ export class NsbSandboxes extends LitElement {
    * keeps a refusal.
    */
   private async askRemove(name: string, drawer: boolean): Promise<void> {
+    // A file of it open with unsaved edits: Save / Discard / Cancel first.
+    if (!(await askUnsaved([name]))) return;
     const row = this.rows.find((r) => r.name === name);
     const running = !!row && !isStopped(row);
     // If the core cannot tell, say so anyway (the save runs whenever there is a clone).
@@ -840,6 +843,7 @@ export class NsbSandboxes extends LitElement {
     const rows = this.visibleRows.filter((r) => this.picked.includes(r.name));
     if (rows.length === 0) return;
     const names = rows.map((r) => r.name);
+    if (!(await askUnsaved(names))) return;
     const running = rows.filter((r) => !isStopped(r)).map((r) => r.name);
     const one = rows.length === 1;
     const stops =

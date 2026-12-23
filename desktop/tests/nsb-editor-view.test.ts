@@ -14,6 +14,8 @@ const fake = vi.hoisted(() => ({
   setups: [] as EditorSetup[],
   buffer: "",
   changes: [] as boolean[],
+  /** `setReadOnly` calls. */
+  readOnly: [] as boolean[],
   /** `go` calls: 1 next, -1 previous. */
   went: [] as number[],
   /** onPaneFiles subscriptions still alive. */
@@ -35,6 +37,7 @@ vi.mock("../src/editor/load", () => ({
         fake.buffer = next.text;
       },
       setChanges: (on) => fake.changes.push(on),
+      setReadOnly: (on) => fake.readOnly.push(on),
       go: (step) => fake.went.push(step),
       stats: () => ({ chunks: 1, added: 1, removed: 1 }),
       searchOpen: () => false,
@@ -108,6 +111,7 @@ async function mount(files: (args: Record<string, unknown>) => OpenedFile, save:
 beforeEach(() => {
   fake.setups = [];
   fake.changes = [];
+  fake.readOnly = [];
   fake.went = [];
   noticeStore.reset();
 });
@@ -280,6 +284,46 @@ describe("nsb-editor-view", () => {
     ask().querySelector<HTMLElement>('nsb-button[data-close="discard"]')!.click();
     expect(await leaving).toBe(true);
     expect(el.calls).toHaveLength(1);
+  });
+
+  it("discard_puts_the_text_back_and_the_view_tells_of_unsaved_edits", async () => {
+    const el = await mount(() => REPORT);
+    const told: boolean[] = [];
+    el.addEventListener("nsb-editor-dirty", (e) => told.push((e as CustomEvent<boolean>).detail));
+    const ask = () => root(el).querySelector<HTMLElement & { open: boolean }>("nsb-dialog.leave")!;
+    type("mine\n");
+    await el.updateComplete;
+    const leaving = el.requestClose();
+    await vi.waitFor(() => expect(ask().open).toBe(true));
+    ask().querySelector<HTMLElement>('nsb-button[data-close="discard"]')!.click();
+    expect(await leaving).toBe(true);
+    await el.updateComplete;
+    // Discarded: the text is the file's again, nothing is unsaved.
+    expect(el.dirty).toBe(false);
+    expect(fake.buffer).toBe(REPORT.text);
+    expect(told).toEqual([true, false]);
+    expect(el.calls).toHaveLength(0);
+  });
+
+  it("a_sandbox_being_removed_is_read_only_and_says_why", async () => {
+    const el = await mount(() => REPORT);
+    expect(button(el, "Save")).not.toBeNull();
+    el.removing = true;
+    await el.updateComplete;
+    expect(button(el, "Save")).toBeNull();
+    expect(text(root(el).querySelector(".why"))).toBe("This sandbox is being removed.");
+    expect(fake.readOnly.at(-1)).toBe(true);
+    // ⌘S does nothing.
+    type("mine\n");
+    root(el).querySelector(".body")!.dispatchEvent(new KeyboardEvent("keydown", { key: "s", metaKey: true, bubbles: true, composed: true }));
+    await el.updateComplete;
+    expect(el.calls).toHaveLength(0);
+    expect(await el.save()).toBe(false);
+    // Not removed after all (refused): editable again.
+    el.removing = false;
+    await el.updateComplete;
+    expect(button(el, "Save")).not.toBeNull();
+    expect(fake.readOnly.at(-1)).toBe(false);
   });
 
   it("a_read_that_a_save_overtook_is_dropped", async () => {
