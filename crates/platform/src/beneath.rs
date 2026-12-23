@@ -183,7 +183,7 @@ impl Dir {
         tmp.push(name);
         let _ = self.remove(&tmp);
         let done = copy(from, self, &tmp, max)
-            .and_then(|()| self.file(&tmp)?.set_permissions(mode))
+            .and_then(|()| self.0.set_permissions(&tmp, mode))
             .and_then(|()| self.rename(&tmp, name));
         if done.is_err() {
             let _ = self.remove(&tmp);
@@ -308,6 +308,12 @@ mod imp {
             // Not blocking on a FIFO that has no writer.
             let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC;
             self.at(&c(name)?, flags, 0).map(File::from)
+        }
+
+        /// Set the permissions of the file `name` (`fchmod` on a read-only
+        /// descriptor of it).
+        pub fn set_permissions(&self, name: &OsStr, mode: std::fs::Permissions) -> io::Result<()> {
+            self.file(name)?.set_permissions(mode)
         }
 
         pub fn create(&self, name: &OsStr) -> io::Result<File> {
@@ -465,7 +471,7 @@ mod imp {
     use std::sync::Arc;
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-        FILE_SHARE_READ, FILE_SHARE_WRITE,
+        FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES,
     };
 
     /// The handles of this directory and those above it, up to the root: while
@@ -548,6 +554,20 @@ mod imp {
                 return Err(refused("a link"));
             }
             Ok(f)
+        }
+
+        /// Set the attributes of the file `name` (its read-only mark): through
+        /// a handle opened for them, since one opened for reading can't
+        /// change them (`Access is denied`).
+        pub fn set_permissions(&self, name: &OsStr, mode: std::fs::Permissions) -> io::Result<()> {
+            let f = OpenOptions::new()
+                .access_mode(FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(self.path.join(name))?;
+            if is_link(&f.metadata()?) {
+                return Err(refused("a link"));
+            }
+            f.set_permissions(mode)
         }
 
         pub fn create(&self, name: &OsStr) -> io::Result<File> {
