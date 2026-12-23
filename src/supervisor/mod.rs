@@ -447,12 +447,15 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
             .unwrap()
             .as_ref()
             .and_then(|sb| sb.vm_exit_code());
-        code.is_some_and(|c| {
-            capture
-                .as_ref()
-                .and_then(|cap| cap.vm_ended_on_its_own(c))
-                .is_some()
-        })
+        code.is_some_and(
+            |c| match capture.as_ref().and_then(|cap| cap.vm_ended_on_its_own(c)) {
+                Some(e) => {
+                    log_unmonitored_end(&args.sandbox_name, c, &e);
+                    true
+                }
+                None => false,
+            },
+        )
     };
     if monitoring_failed().is_none() && !ended_unmonitored() {
         let state = SupervisorState {
@@ -825,17 +828,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     if vm_exited_on_its_own && !monitoring_stopped {
         let code = vm_exit_code.unwrap_or(255);
         if let Some(e) = capture.as_ref().and_then(|c| c.vm_ended_on_its_own(code)) {
-            if code == runtime::MONITOR_STOP_EXIT {
-                error!(
-                    "Sandbox '{}' stopped by the guest init: {e}",
-                    args.sandbox_name
-                );
-            } else {
-                error!(
-                    "Sandbox '{}' ended without the kernel sensor's final drain: {e}",
-                    args.sandbox_name
-                );
-            }
+            log_unmonitored_end(&args.sandbox_name, code, &e);
             monitoring_stopped = true;
         }
     }
@@ -922,6 +915,15 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     }
 
     std::process::exit(exit_code);
+}
+
+/// Log a VM's own end that the collector reads as a monitoring failure.
+fn log_unmonitored_end(name: &str, code: i32, e: &impl std::fmt::Display) {
+    if code == runtime::MONITOR_STOP_EXIT {
+        error!("Sandbox '{name}' stopped by the guest init: {e}");
+    } else {
+        error!("Sandbox '{name}' ended without the kernel sensor's final drain: {e}");
+    }
 }
 
 /// Bind the control endpoint. A previous supervisor of the same sandbox
