@@ -1167,7 +1167,7 @@ pub fn request_resume(panes: &PtyPanes, id: u32, session_id: String) -> Result<(
 }
 
 /// The saved conversations of pane `id`'s agent, newest first
-/// ([`crate::sessions::list_sessions`]), and the one it has open
+/// ([`crate::sessions::read_sessions_touched`]), and the one it has open
 /// ([`open_conversation`]).
 /// `supported: false` (nothing listed) for a pane that can't open a saved
 /// conversation: a shell, a headless pane, an agent with no resume by id.

@@ -124,9 +124,6 @@ fn focus_skips_hidden() {
     assert_eq!(s.focused_id(), Some(ids[0]), "wraps, skipping hidden");
     s.focus_prev();
     assert_eq!(s.focused_id(), Some(ids[3]));
-    // ⌘2 = second *visible* pane.
-    assert_eq!(s.focus_nth_visible(1), Some(ids[3]));
-    assert_eq!(s.focus_nth_visible(5), None);
     s.hide(ids[0]).unwrap();
     s.hide(ids[3]).unwrap();
     assert_eq!(s.focused_id(), None, "nothing visible");

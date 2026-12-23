@@ -402,7 +402,7 @@ pub fn can_resume_by_id(agent: &str, cmd: &PaneCommand, folder: bool) -> bool {
 /// The command a pane opens with to resume conversation `id` of `agent`:
 /// [`resume_by_id_command`] once `id` is a valid session id
 /// ([`crate::sessions::valid_session_id`]) and still saved in the
-/// sandbox's working folder ([`crate::sessions::list_sessions`]); else
+/// sandbox's working folder ([`crate::sessions::find_session`]); else
 /// why not, in plain words.
 pub fn resume_by_id(
     agent: &str,

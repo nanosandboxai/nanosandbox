@@ -1474,14 +1474,6 @@ pub(crate) fn emit(app: &AppHandle) {
     }
 }
 
-/// Record a pane's terminal status (from the PTY bridge) and broadcast it.
-/// Unknown panes (closed meanwhile) are ignored.
-pub fn report_status(app: &AppHandle, id: u32, status: PaneStatus) {
-    if app.state::<Workspace>().set_status(id, status) {
-        emit(app);
-    }
-}
-
 /// Record how opening a pane's terminal went ([`Workspace::set_open_status`]).
 pub fn report_open_status(app: &AppHandle, id: u32, status: PaneStatus) {
     if app.state::<Workspace>().set_open_status(id, status) {

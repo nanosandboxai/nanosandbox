@@ -178,7 +178,8 @@ fn pump(mut stream: LogStream, last: Option<u64>, mut sink: impl LogSink, stoppi
     }
 }
 
-/// Start following `sandbox`'s logs on `client` (after `cursor`, if given).
+/// [`start_follow_tail`] with the default tail (the tests' way in).
+#[cfg(test)]
 pub fn start_follow(
     client: &SandboxClient,
     capabilities: &[String],
@@ -189,8 +190,9 @@ pub fn start_follow(
     start_follow_tail(client, capabilities, sandbox, cursor, None, sink)
 }
 
-/// [`start_follow`], where a fresh follow first sends the last `tail` lines
-/// (`None` = [`LOG_TAIL`]; `/logs n` asks for `n`).
+/// Start following `sandbox`'s logs on `client` (after `cursor`, if given);
+/// a fresh follow first sends the last `tail` lines (`None` = [`LOG_TAIL`];
+/// `/logs n` asks for `n`).
 pub fn start_follow_tail(
     client: &SandboxClient,
     capabilities: &[String],

@@ -3,16 +3,8 @@
 //! - [`simplify`] undoes the `\\?\` (verbatim) form that `canonicalize`
 //!   returns on Windows, when the plain form names the same file.
 //! - [`expand_home`] expands a leading `~`.
-//! - [`display_short`] shows a path under the home directory as `~\x`
-//!   (Windows) or `~/x` (Unix).
 
-use std::path::{Component, Path, PathBuf};
-
-/// Separator [`display_short`] joins with.
-#[cfg(windows)]
-const SEP: &str = r"\";
-#[cfg(unix)]
-const SEP: &str = "/";
+use std::path::{Path, PathBuf};
 
 /// `path` without a `\\?\` prefix where that is safe (Windows):
 /// `\\?\C:\x` becomes `C:\x` and `\\?\UNC\server\share\x` becomes
@@ -57,51 +49,6 @@ pub fn expand_home(s: &str, home: &Path) -> PathBuf {
         }
         None => PathBuf::from(s),
     }
-}
-
-/// `path` for display: under `home` it is shown as `~` plus the rest
-/// (`~\x` on Windows, `~/x` on Unix), else as is. Both are
-/// [`simplify`]-ed first; on Windows the comparison ignores case and the
-/// rest is joined with `\`.
-pub fn display_short(path: &Path, home: &Path) -> String {
-    let p = simplify(path);
-    let h = simplify(home);
-    match rest_under(&p, &h) {
-        Some(rest) if rest.is_empty() => "~".to_string(),
-        Some(rest) => format!("~{SEP}{}", rest.join(SEP)),
-        None => p.display().to_string(),
-    }
-}
-
-/// Components of `p` after `home`, or `None` if `p` is not under `home`.
-fn rest_under(p: &Path, home: &Path) -> Option<Vec<String>> {
-    if home.as_os_str().is_empty() {
-        return None;
-    }
-    let mut pc = p.components();
-    for hc in home.components() {
-        if !same_component(pc.next()?, hc) {
-            return None;
-        }
-    }
-    Some(
-        pc.map(|c| c.as_os_str().to_string_lossy().into_owned())
-            .collect(),
-    )
-}
-
-#[cfg(windows)]
-fn same_component(a: Component<'_>, b: Component<'_>) -> bool {
-    let (a, b) = (
-        a.as_os_str().to_string_lossy(),
-        b.as_os_str().to_string_lossy(),
-    );
-    a == b || a.to_lowercase() == b.to_lowercase()
-}
-
-#[cfg(unix)]
-fn same_component(a: Component<'_>, b: Component<'_>) -> bool {
-    a == b
 }
 
 /// Longest plain path that works without long-path opt-in (`MAX_PATH`
@@ -311,54 +258,6 @@ mod tests {
         }
     }
 
-    #[cfg(windows)]
-    #[test]
-    fn display_short_on_windows() {
-        let home = Path::new(r"C:\Users\Jan Vaća");
-        assert_eq!(
-            display_short(Path::new(r"C:\Users\Jan Vaća\x"), home),
-            r"~\x"
-        );
-        assert_eq!(display_short(home, home), "~");
-        assert_eq!(
-            display_short(Path::new(r"\\?\C:\Users\Jan Vaća\x"), home),
-            r"~\x"
-        );
-        assert_eq!(
-            display_short(Path::new(r"c:\users\JAN VAĆA\x"), home),
-            r"~\x",
-            "Windows paths compare case-insensitively"
-        );
-        assert_eq!(
-            display_short(Path::new("C:/Users/Jan Vaća/a/b"), home),
-            r"~\a\b"
-        );
-        assert_eq!(
-            display_short(Path::new(r"C:\Users\Jan Vaća2\x"), home),
-            r"C:\Users\Jan Vaća2\x"
-        );
-        assert_eq!(display_short(Path::new(r"D:\x"), home), r"D:\x");
-        assert_eq!(display_short(Path::new(r"\\?\D:\x"), home), r"D:\x");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn display_short_on_unix() {
-        let home = Path::new("/home/jan vaća");
-        assert_eq!(display_short(Path::new("/home/jan vaća/x"), home), "~/x");
-        assert_eq!(display_short(home, home), "~");
-        assert_eq!(
-            display_short(Path::new("/home/jan vaća2/x"), home),
-            "/home/jan vaća2/x"
-        );
-        assert_eq!(
-            display_short(Path::new("/home/JAN VAĆA/x"), home),
-            "/home/JAN VAĆA/x",
-            "Unix paths are case-sensitive"
-        );
-        assert_eq!(display_short(Path::new("/etc/x"), home), "/etc/x");
-    }
-
     #[test]
     fn home_relative_paths_round_trip() {
         let (home, sep) = if cfg!(windows) {
@@ -370,7 +269,6 @@ mod tests {
             let short = format!("~{sep}{tail}");
             let full = expand_home(&short, home);
             assert!(full.starts_with(home), "{}", full.display());
-            assert_eq!(display_short(&full, home), short);
             assert_eq!(simplify(&full), full);
         }
     }

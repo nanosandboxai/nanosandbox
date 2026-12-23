@@ -1068,9 +1068,6 @@ pub struct McpTestResult {
     pub needs_key: bool,
 }
 
-/// What a remote MCP server asks for when it signs in with OAuth.
-pub const OAUTH_NOTE: &str = "Signs in with OAuth: connect it once in the app.";
-
 /// Whether the server at `url`, which answered `status` with
 /// `www_authenticate`, signs in with OAuth: a 401 asking for a Bearer
 /// token (MCP authorization), or OAuth metadata at its origin: protected

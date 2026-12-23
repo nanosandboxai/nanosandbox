@@ -1,7 +1,7 @@
 //! The saved conversations of a pane's agent, for the pane's conversation
 //! picker (*Conversations*) and resume by id ([`crate::resume`]).
 //!
-//! [`read_sessions`] reads the agent's own store in the sandbox's state
+//! [`read_sessions_touched`] reads the agent's own store in the sandbox's state
 //! folder (or the project clone, Crush) and lists the conversations of the
 //! sandbox's working folder, newest first (store order), at most
 //! [`MAX_SESSIONS`]. A conversation without a user message (an agent
@@ -289,7 +289,9 @@ impl ListCaches {
 
 /// The saved conversations of `agent` (its `/add` name) in the working
 /// folder of the sandbox at `sandbox_dir`, newest first. `clone_dir`: the
-/// folder mounted at the workdir (Crush keeps its store there).
+/// folder mounted at the workdir (Crush keeps its store there). The app
+/// reads them with [`read_sessions_touched`]; the tests ask here.
+#[cfg(test)]
 pub fn read_sessions(agent: &str, sandbox_dir: &Path, clone_dir: Option<&Path>) -> Read {
     let mut out = read(agent, sandbox_dir, clone_dir, FULL)?;
     out.sort_by(|a, b| {
@@ -359,7 +361,9 @@ pub fn database_store(agent: &str) -> bool {
     matches!(agent, "opencode" | "goose" | "crush" | "cursor")
 }
 
-/// [`read_sessions`] and when each listed conversation was written: what
+/// The saved conversations of `agent` (its `/add` name) in the working
+/// folder of the sandbox at `sandbox_dir`, newest first, at most
+/// [`MAX_SESSIONS`], and when each listed conversation was written: what
 /// tells whether the pane's agent wrote to it since its session opened.
 /// `cache`: what the last listing parsed (`None`: all is read from disk).
 pub fn read_sessions_touched(
@@ -400,6 +404,7 @@ pub fn read_sessions_touched(
 }
 
 /// [`read_sessions`], an unreadable store as none.
+#[cfg(test)]
 pub fn list_sessions(
     agent: &str,
     sandbox_dir: &Path,
@@ -408,7 +413,7 @@ pub fn list_sessions(
     read_sessions(agent, sandbox_dir, clone_dir).unwrap_or_default()
 }
 
-/// The saved conversation `id`, if [`read_sessions`] would list it.
+/// The saved conversation `id`, if [`read_sessions_touched`] would list it.
 pub fn find_session(
     agent: &str,
     sandbox_dir: &Path,
@@ -427,7 +432,7 @@ pub fn find_session(
         .find(|s| s.id == id))
 }
 
-/// Whether [`read_sessions`] would list anything (stops at the first).
+/// Whether [`read_sessions_touched`] would list anything (stops at the first).
 pub fn any_session(
     agent: &str,
     sandbox_dir: &Path,

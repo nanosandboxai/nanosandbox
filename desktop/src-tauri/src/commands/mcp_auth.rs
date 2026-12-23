@@ -31,9 +31,6 @@ use crate::settings_store::SettingsStore;
 /// How long a sign-in waits for the browser.
 pub const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
-/// What an OAuth server's row says while the proxy is not running.
-pub const NOT_RUNNING: &str = "The app's MCP sign-in proxy isn't running";
-
 /// Why a sign-in is refused while the proxy is still starting (at launch).
 pub const STARTING: &str = "The app's MCP sign-in proxy is starting. Try again in a moment.";
 
@@ -336,7 +333,7 @@ fn entry(app: &AppHandle, id: &str) -> Result<McpEntry, ApiError> {
 /// new routes ([`reapply_after_start`]). [`BROKER_EVENT`] goes out when the
 /// start ends, either way (with what there is to tell, maybe nothing), so
 /// views read the sign-ins again. A failure is kept: every OAuth server
-/// then reads as [`NOT_RUNNING`].
+/// then reads as not running, with the reason.
 ///
 /// [`McpAuthState::Starting`]: crate::mcp_broker::McpAuthState::Starting
 pub fn start(app: &AppHandle, home: PathBuf) {

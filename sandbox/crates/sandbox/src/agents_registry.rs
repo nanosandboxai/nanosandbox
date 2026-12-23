@@ -404,14 +404,18 @@ impl AgentsRegistryClient {
     /// order (the nanosandbox source starts with the local index). Within
     /// one source a name is listed once (the entry `resolve_skill` would
     /// pick); the same name in two sources is two entries. A catalog that
-    /// cannot be fetched is skipped.
+    /// cannot be fetched is skipped (the tests' way in).
+    #[cfg(test)]
     pub fn list_catalog(&self) -> Vec<CatalogSkill> {
         self.list_catalog_with_errors().0
     }
 
-    /// [`list_catalog`](Self::list_catalog) and, for each catalog that
-    /// could not be fetched or parsed, its source id and why (empty when
-    /// every configured catalog was read; an empty URL is no catalog).
+    /// Every catalog entry, source by source in [`sources`](Self::sources)
+    /// order (the nanosandbox source starts with the local index; within
+    /// one source a name is listed once, the entry `resolve_skill` would
+    /// pick), and, for each catalog that could not be fetched or parsed,
+    /// its source id and why (empty when every configured catalog was read;
+    /// an empty URL is no catalog).
     pub fn list_catalog_with_errors(&self) -> (Vec<CatalogSkill>, Vec<(String, String)>) {
         let (remote, errors) = self.load_remote_skill_catalog_checked();
         let mut list = Vec::new();

@@ -478,7 +478,8 @@ pub fn credential_status_unresolved(req: &NewAgentReq, store_problem: String) ->
 
 /// The sheet's credentials check: what Create would answer for `req`, or
 /// `None` when the agent can start ([`credential_status`]'s `missing`).
-pub fn credentials_check(
+#[cfg(test)]
+fn credentials_check(
     req: &NewAgentReq,
     host: &dyn Fn(&str) -> Option<String>,
     custom: &[CustomKey],
@@ -742,7 +743,7 @@ pub enum CheckField {
     Memory,
     EnvFile,
     Picks,
-    /// The agent can't start without a provider key ([`credentials_check`]).
+    /// The agent can't start without a provider key ([`credential_status`]).
     Credentials,
 }
 

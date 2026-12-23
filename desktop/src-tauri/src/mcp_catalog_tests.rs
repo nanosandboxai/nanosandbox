@@ -752,14 +752,6 @@ fn check_probe_sees_oauth_behind_a_refused_token() {
 }
 
 #[test]
-fn oauth_note_says_connect_once_in_the_app() {
-    assert_eq!(
-        OAUTH_NOTE,
-        "Signs in with OAuth: connect it once in the app."
-    );
-}
-
-#[test]
 fn bare_bearer_without_a_sent_token_is_oauth() {
     // 2025-03-26 MCP auth: a bare Bearer challenge, no token sent.
     let bare = serve(Arc::new(|_r: &Req| {

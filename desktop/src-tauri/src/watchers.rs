@@ -336,6 +336,7 @@ impl Watchers {
     }
 
     /// The names currently subscribed.
+    #[cfg(test)]
     pub fn metrics_names(&self) -> Vec<String> {
         self.lock().metrics.clone()
     }

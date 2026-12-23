@@ -19,7 +19,8 @@
 //! A failed step stops the run: the steps after it are `Skipped` ("Waiting
 //! for the step above") and the phase is [`LaunchPhase::Failed`]. The screen
 //! shows at once for an install ([`LaunchReason::FirstLaunch`] /
-//! [`LaunchReason::Update`]) or a failure ([`LaunchChecks::shows_at_once`]);
+//! [`LaunchReason::Update`]) or a failure (the WebView's `showsAtOnce` in
+//! `desktop/src/startup-screen.ts`; the tests hold this side to the same rule);
 //! otherwise the WebView shows it only when the run is not over about a
 //! second after launch.
 
@@ -180,7 +181,9 @@ impl LaunchChecks {
         self.running_sandboxes = running;
     }
 
-    /// Whether the screen shows without waiting: an install, or a failure.
+    /// Whether the screen shows without waiting: an install, or a failure
+    /// (the rule `startup-screen.ts` applies, kept here for the tests).
+    #[cfg(test)]
     pub fn shows_at_once(&self) -> bool {
         self.reason != LaunchReason::Launch || self.phase == LaunchPhase::Failed
     }
@@ -245,14 +248,6 @@ impl LaunchChecks {
             s.progress = None;
         }
         self.note(format!("{label}: {detail}"));
-    }
-
-    /// A warning's fix (an older CLI: run the install script again).
-    pub fn advise(&mut self, id: &str, fix: Option<String>, command: Option<String>) {
-        if let Some(s) = self.step_mut(id) {
-            s.fix = fix;
-            s.command = command;
-        }
     }
 
     /// `id` failed: the steps after it are skipped and the run is over.

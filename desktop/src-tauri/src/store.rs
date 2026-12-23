@@ -124,7 +124,8 @@ pub struct NewPane {
 
 /// What the frontend renders. Panes keep their creation order; `hidden`
 /// panes and, while one is zoomed, every other pane are not shown. In
-/// [`Layout::Tabs`] only the active tab ([`Store::active_tab`]) is placed.
+/// [`Layout::Tabs`] only the active tab (the focused pane when visible, else
+/// the first visible) is placed.
 /// `rows` × `cols` is the grid for the placed panes ([`grid_dims`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
 #[ts(export, export_to = "../src/ipc/bindings/")]
@@ -138,6 +139,7 @@ pub struct WorkspaceSnapshot {
     pub layout: Layout,
 }
 
+#[cfg(test)]
 impl WorkspaceSnapshot {
     pub fn rows_cols(&self) -> (u32, u32) {
         (self.rows, self.cols)
@@ -295,7 +297,8 @@ impl Store {
 
     /// The tab the strip highlights (the TUI's `render_tabs_and_panel`): the
     /// focused pane when visible, else the first visible; `None` when no
-    /// pane is visible.
+    /// pane is visible. The snapshot places the same pane; the tests ask here.
+    #[cfg(test)]
     pub fn active_tab(&self) -> Option<u32> {
         self.focused_id()
             .or_else(|| self.visible().first().map(|p| p.id))
@@ -314,13 +317,6 @@ impl Store {
             self.zoomed = Some(idx);
         }
         Ok(())
-    }
-
-    /// Focus the `n`th (0-based) visible pane (⌘1–9).
-    pub fn focus_nth_visible(&mut self, n: usize) -> Option<u32> {
-        let id = self.visible().get(n).map(|p| p.id)?;
-        self.focus(id).ok()?;
-        Some(id)
     }
 
     /// The next visible index after `from`, wrapping; `None` if none visible.

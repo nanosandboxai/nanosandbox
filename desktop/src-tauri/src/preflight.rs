@@ -336,6 +336,7 @@ pub fn windows_file_checks(nanosb_home: &Path, search: &Search) -> Vec<doctor::C
 
 /// [`windows_file_checks`] as [`RuntimeFiles`] (Windows' [`runtime_files`];
 /// callable on every platform in the tests).
+#[cfg(test)]
 pub fn runtime_files_windows(
     nanosb_home: &Path,
     search: &Search,
