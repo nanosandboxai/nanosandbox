@@ -141,6 +141,23 @@ impl Stub {
         }
     }
 
+    /// A short `PATH` like the Dock's, with git and never a git-lfs: a folder
+    /// of its own holding only a link to git (`/usr/bin` has the real
+    /// git-lfs on machines that installed it, CI runners among them).
+    fn short_path(&self) -> OsString {
+        let folder = self.tmp.path().join("short-bin");
+        if !folder.exists() {
+            std::fs::create_dir(&folder).unwrap();
+            let path = std::env::var_os("PATH").unwrap_or_default();
+            let git = std::env::split_paths(&path)
+                .map(|d| d.join("git"))
+                .find(|p| p.is_file())
+                .expect("git on PATH");
+            std::os::unix::fs::symlink(git, folder.join("git")).unwrap();
+        }
+        folder.into_os_string()
+    }
+
     /// Found in a folder that is not on the short `PATH`.
     fn tools(&self, then: &str) -> Tools {
         let folder = self.tmp.path().join("homebrew/bin");
@@ -152,7 +169,7 @@ impl Stub {
                 self.calls.display()
             ),
         );
-        let tools = Tools::among(Some("/usr/bin:/bin".into()), &[folder]);
+        let tools = Tools::among(Some(self.short_path()), &[folder]);
         assert!(tools.lfs.is_some());
         tools
     }
@@ -232,7 +249,7 @@ fn the_projects_hook_finds_git_lfs() {
     // Which it does not without that folder.
     write(&s.clone, "a.txt", "more\n");
     git(&s.clone, &["commit", "-qam", "more"]);
-    tools.path = Some("/usr/bin:/bin".into());
+    tools.path = Some(s.short_path());
     let e = s.push(&tools).unwrap_err();
     assert!(e.message.contains("was not found"), "{}", e.message);
 }
