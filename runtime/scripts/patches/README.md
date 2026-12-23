@@ -98,7 +98,7 @@ the host keeps the old end-of-run rule).
 Linux virtiofs ownership, from fork branch `feat/linux-virtiofs-override-stat`
 (off `nanosandbox@be5ecd82`; user decision 2026-12-23: "Fork change"). **The
 merge into `nanosandbox` is pending** (it needs the user's OK once the branch
-passes); until then this repository pins the feature-branch commit:
+passes); until then this repository pins the feature-branch tip:
 
 - `9b03eb93` — a Linux virtiofs server without `CAP_SETUID` (an
   unprivileged host user) keeps the guest's owner, group and mode in the
@@ -112,12 +112,18 @@ passes); until then this repository pins the feature-branch commit:
   server are unchanged. The runtime writes the same xattr for image files
   when it extracts as an unprivileged Linux user (`set_ownership_xattrs`,
   `runtime/crates/runtime/src/image.rs`) and keeps it on rootfs copies.
+- `e207d8bec` — chown of a symlink (and of a fifo, socket or device node)
+  succeeds as well: Linux keeps no `user.*` xattr on them, so their guest
+  owner is kept in the server's memory by (device, inode), set by their
+  creation and by chown; it lasts one VM run (after a restart such a file
+  shows its host owner until chowned again). Without it apk warned for
+  every symlink and exited non-zero.
   Between `ac1c9923` and `be5ecd82` the `nanosandbox` branch carries the
   virtiofs commits listed by
   `git log --oneline ac1c9923..be5ecd82` in the fork.
 
 `runtime/scripts/build-libkrun.sh` fetches the pinned commit by SHA
-(`9b03eb93`, feature branch `feat/linux-virtiofs-override-stat`, merge
+(`e207d8be`, feature branch `feat/linux-virtiofs-override-stat`, merge
 pending; it contains `78c8c5b7`, `9fbc8426`, `be8be873`, `318bec16`, the
 fail-closed relay init above and the `nanosandbox` tip `be5ecd82`)
 and no longer applies patches at build time. The patch file below

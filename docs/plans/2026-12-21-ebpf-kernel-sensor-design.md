@@ -869,7 +869,9 @@ user); SEV, TDX and riscv64 firmware build and pass `--built`:
    the host user) and chown failed. User decision 2026-12-23: "Fork
    change": the Linux server keeps the guest's ownership in the
    `user.containers.override_stat` xattr like the macOS server (fork
-   branch `feat/linux-virtiofs-override-stat`, commit `9b03eb93`, merge
+   branch `feat/linux-virtiofs-override-stat`, commits `9b03eb93` and
+   `e207d8be` (symlinks, fifos and device nodes: in the server's memory,
+   one VM run), merge
    into `nanosandbox` pending; `runtime/scripts/patches/README.md`), and
    the runtime writes it for image files when it extracts as an
    unprivileged Linux user.
