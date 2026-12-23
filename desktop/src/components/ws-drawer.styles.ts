@@ -198,13 +198,13 @@ export const wsDrawerStyles = css`
     padding: 4px 0;
     border: 0;
     background: transparent;
-    color: var(--text-muted);
+    color: var(--accent-ink);
     font: 12px var(--sans);
     text-align: left;
     cursor: pointer;
   }
   button.more:hover {
-    color: var(--text);
+    color: var(--accent);
   }
   .file.plain {
     display: flex;
@@ -317,9 +317,10 @@ export const wsDrawerStyles = css`
     padding: 2px 4px 2px 2px;
     gap: 4px;
   }
+  /* Sketch 3r: the repository's name in mono, like the outputs above it. */
   .brow .nm {
     color: var(--text);
-    font-weight: 600;
+    font: 12px var(--mono);
     min-width: 4ch;
     flex: 0 1 auto;
     overflow: hidden;
