@@ -14,6 +14,9 @@
 #                (both measured from the relay's end, 10 s after its first
 #                heartbeat = the proc sensor.start event, to the VM's exit
 #                in supervisor.log)
+#   freeze       the relay stops itself (SIGSTOP, ticks included) -> init's
+#                watchdog stops the VM (122) 2.5 s after the relay's last
+#                tick: measured, between 2 and 3.5 s of the relay's stop
 #   hang         no more frames          -> sensor.gap (heartbeat)
 #   noheartbeat  records, no heartbeats  -> sensor.gap (heartbeat)
 #   nohello      dials the host too late -> coverage.missing (no relay); the
@@ -37,7 +40,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 . "$HERE/lib-ksensor.sh"
 ROOT="$(cd "$HERE/../../../.." && pwd)"
 HOME_DIR="${NANOSB_HOME:-$HOME/.nanosandbox}"
-MODES="error exit vanish hang noheartbeat nohello early"
+MODES="error exit vanish freeze hang noheartbeat nohello early"
 WORK="$(mktemp -d)"
 cleanup() {
   [ -n "${SUP:-}" ] && kill -CONT "$SUP" 2>/dev/null || true
@@ -123,6 +126,7 @@ def need(c, what):
     print(("PASS " if c else "FAIL ") + what)
     if not c: fail.append(what)
 want = {"error": ("sensor.dead",), "exit": ("sensor.dead",), "vanish": ("sensor.dead",),
+        "freeze": ("sensor.dead",),
         "hang": ("sensor.gap",),
         "noheartbeat": ("sensor.gap",), "nohello": ("coverage.missing",),
         "early": ("coverage.missing",), "initwait": ("coverage.missing",)}
@@ -148,9 +152,9 @@ for m in modes + ["initwait"]:
         need(ran, f"{m}: the workload ran (/agent/ran)")
         loops = [e for e in ev if e["kind"] == "fs.local.write" and "/tmp/loop" in e.get("paths", [])]
         need(bool(loops), f"{m}: the workload's writes were recorded until the failure ({len(loops)})")
-    if m in ("exit", "vanish", "early"):
+    if m in ("exit", "vanish", "freeze", "early"):
         need("stopped by the guest init" in log, f"{m}: the guest init stopped the VM (exit code 122)")
-    if m in ("exit", "vanish"):
+    if m in ("exit", "vanish", "freeze"):
         # The relay ends 10 s (TEST_AFTER) after its ready byte; its first
         # heartbeat, the proc sensor.start, follows the byte at once.
         start = [e for e in ev if e["kind"] == "sensor.start" and e.get("source") == "proc"]
@@ -159,8 +163,11 @@ for m in modes + ["initwait"]:
         if start and gone:
             t0 = datetime.datetime.fromisoformat(start[0]["ts"].replace("Z", "+00:00"))
             lat = round((gone - t0).total_seconds() - 10.0, 3)
-        need(lat is not None and lat <= 1.0,
-             f"{m}: VM stopped {lat} s after the relay's end (limit 1.0 s)")
+        lo, hi = (2.0, 3.5) if m == "freeze" else (0.0, 1.0)
+        need(lat is not None and lo <= lat <= hi,
+             f"{m}: VM stopped {lat} s after the relay's end (window {lo}-{hi} s)")
+        if m == "freeze":
+            need("stalled (no tick" in log, "freeze: init's watchdog stopped the VM")
     if m == "initwait":
         vmend = open(os.path.join(work, "initwait.vmend")).read().strip()
         need(vmend != "none" and 25 <= float(vmend) <= 40,

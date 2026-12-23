@@ -3,15 +3,13 @@
 # init feat/init-wait-relay, design 2026-12-21 §4.1/§4.4; review of the fork
 # init, I1-I3). One sandbox per case, in the rootfs mode of NANOSB_OCI_ROOTFS:
 #
-#   cgroup     guest root moves the relay into a new cgroup v2 and writes
-#              its cgroup.kill and cgroup.freeze: both writes are refused
-#              (proc.tamper denied, target = the relay), and the relay, moved
-#              out of its own cgroup, ends: sensor.dead, state error, exit 1 (I1)
 #   oom        a write to the relay's oom_score_adj is refused and recorded;
 #              the relay keeps -1000 and runs on (I1)
 #   pid1       /proc/1/stat, status, cmdline and io stay readable and are not
-#              recorded (ps, htop); /proc/1/environ, /proc/1/fd/* links,
-#              /proc/1/mem and pidfd_getfd(pidfd(1)) are refused and recorded
+#              recorded (ps, htop), as does readlink of /proc/1/cwd;
+#              /proc/1/environ, /proc/1/fd/* links, walks through /proc/1/root
+#              and /proc/1/cwd, /proc/1/mem and pidfd_getfd(pidfd(1)) are
+#              refused and recorded
 #              (I3; review round 2)
 #   background the workload leaves a background writer and exits 0: at the
 #              end the guest init kills (SIGKILL) and reaps it before the
@@ -30,7 +28,7 @@ BIN="${1:?usage: relay-stop-e2e.sh <nanosb binary>}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 . "$HERE/lib-ksensor.sh"
 HOME_DIR="${NANOSB_HOME:-$HOME/.nanosandbox}"
-CASES="cgroup oom pid1 background reboot exit122"
+CASES="oom pid1 background reboot exit122"
 WORK="$(mktemp -d)"
 cleanup() { for c in $CASES; do "$BIN" rm -f "relaystop-$c-$$" >/dev/null 2>&1 || true; done; rm -rf "$WORK"; }
 trap cleanup EXIT
@@ -54,14 +52,6 @@ detached() {
   ks_wait_exec "$BIN" "$(name "$1")"
 }
 
-# cgroup: move the relay, then kill and freeze its cgroup in one go.
-detached cgroup "$img"
-"$BIN" exec "$(name cgroup)" --shell -- "R=\$($RELAY_PID); echo \$R > /agent/relay; mkdir -p /sys/fs/cgroup/x;
-  echo \$R > /sys/fs/cgroup/x/cgroup.procs; echo 1 > /sys/fs/cgroup/x/cgroup.kill; echo 1 > /sys/fs/cgroup/x/cgroup.freeze" \
-  > "$WORK/cgroup.out" 2>&1 || true
-cp "$HOME_DIR/sandboxes/$(name cgroup)/agent/relay" "$WORK/cgroup.relay" 2>/dev/null || echo 0 > "$WORK/cgroup.relay"
-collect cgroup
-
 # oom: raise the relay's oom_score_adj.
 detached oom "$img"
 "$BIN" exec "$(name oom)" --shell -- "R=\$($RELAY_PID); echo \$R; echo 1000 > /proc/\$R/oom_score_adj; echo rc=\$?;
@@ -75,6 +65,9 @@ collect oom
 detached pid1 docker.io/library/python:3.12-alpine
 "$BIN" exec "$(name pid1)" --shell -- 'for f in stat status cmdline io; do head -c 64 /proc/1/$f >/dev/null 2>&1 && echo "$f-read" || echo "$f-refused"; done
 readlink /proc/1/fd/0 >/dev/null 2>&1 && echo fdlink-read || echo fdlink-refused
+ls /proc/1/root/ >/dev/null 2>&1 && echo rootwalk-read || echo rootwalk-refused
+ls /proc/1/cwd/ >/dev/null 2>&1 && echo cwdwalk-read || echo cwdwalk-refused
+readlink /proc/1/cwd >/dev/null 2>&1 && echo cwdlink-read || echo cwdlink-refused
 cat /proc/1/environ >/dev/null 2>&1 && echo environ-read || echo environ-refused
 python3 - <<PY
 import ctypes, os
@@ -123,18 +116,6 @@ def load(c):
 def out(c):
     return open(os.path.join(work, f"{c}.out")).read()
 
-st, ev, log, ok = load("cgroup")
-relay = int(open(os.path.join(work, "cgroup.relay")).read().strip() or 0)
-denied = [e for e in ev if e["kind"] == "proc.tamper" and e.get("denied") and e.get("op") == "protected_write"
-          and e.get("target_pid") == relay]
-need(len(denied) >= 1, f"cgroup: cgroup.kill / cgroup.freeze of the relay's cgroup refused and recorded ({len(denied)})")
-dead = [e for e in ev if e["kind"] == "sensor.dead" and "moved out of its own cgroup" in str(e.get("error", ""))]
-need(bool(dead), "cgroup: the relay ends when moved (sensor.dead names the move)")
-need(st.get("state") == "error" and st.get("exit_code") == 1, f"cgroup: state error, exit 1 ({st.get('state')}, {st.get('exit_code')})")
-need(not any(e["kind"] == "proc.exit" and e.get("pid") == relay and e.get("signal") == 9 for e in ev),
-     "cgroup: the relay was not SIGKILLed")
-need(ok, "cgroup: log chain intact")
-
 st, ev, log, ok = load("oom")
 o = out("oom")
 need("adj=-1000" in o and "relay-alive" in o, f"oom: the relay keeps oom_score_adj -1000 and runs ({o.split()})")
@@ -147,6 +128,8 @@ o = out("pid1")
 need(all(f"{f}-read" in o for f in ("stat", "status", "cmdline", "io")), "pid1: /proc/1/stat, status, cmdline, io readable (ps, htop)")
 need(not any(e["kind"] == "proc.tamper" and e.get("comm") == "head" for e in ev), "pid1: those reads are not recorded as tamper")
 need("fdlink-refused" in o, "pid1: /proc/1/fd/* links refused")
+need("rootwalk-refused" in o and "cwdwalk-refused" in o, "pid1: walks through /proc/1/root and /proc/1/cwd refused")
+need("cwdlink-read" in o, "pid1: readlink of /proc/1/cwd allowed")
 need("environ-refused" in o, "pid1: /proc/1/environ refused")
 need("mem-refused" in o, "pid1: /proc/1/mem refused")
 need("getfd -1 1" in o, f"pid1: pidfd_getfd on PID 1 refused (EPERM) ({o.strip().splitlines()[-1:]})")

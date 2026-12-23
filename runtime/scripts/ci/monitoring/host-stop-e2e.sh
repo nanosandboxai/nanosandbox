@@ -13,6 +13,14 @@
 #             final heartbeat before it kills the VM; no sensor.gap
 #   second    a workload that ignores SIGTERM, `nanosb stop` twice: the
 #             second stop is a forced one (Drain, final heartbeat, kill)
+#   rebootterm a workload that reboots on SIGTERM (`trap 'reboot -f' TERM`):
+#             the graceful stop ends the VM past init's drain, so no final
+#             heartbeat: sensor.dead "the VM ended during a graceful stop
+#             without the final drain", state error, exit 1
+#   init122   a relay whose main loop hangs (test hook `hang`) and a graceful
+#             stop before the host's heartbeat gap: init's drain gets no
+#             answer and init stops the VM (122): sensor.dead "the guest init
+#             stopped the VM during a graceful stop", state error
 #   nodrain   a relay that stops answering (test hook `hang`) and a timeout
 #             before the heartbeat gap: no final heartbeat within 2 s, so an
 #             explicit sensor.gap "stopped by the host before the final drain"
@@ -25,7 +33,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 . "$HERE/lib-ksensor.sh"
 HOME_DIR="${NANOSB_HOME:-$HOME/.nanosandbox}"
 AGENTS="${RELAY_TEST_AGENTS:?RELAY_TEST_AGENTS must name a directory with exec-agent.hang}"
-CASES="graceful restart timeout second nodrain"
+CASES="graceful restart timeout second rebootterm init122 nodrain"
 WORK="$(mktemp -d)"
 cleanup() { for c in $CASES; do "$BIN" rm -f "hoststop-$c-$$" >/dev/null 2>&1 || true; done; rm -rf "$WORK"; }
 trap cleanup EXIT
@@ -82,7 +90,31 @@ sleep 0.5
 wait
 collect second
 
+start rebootterm "trap 'reboot -f' TERM; $LOOP"
+sleep 2
+"$BIN" stop "$(name rebootterm)" >/dev/null 2>&1 || true
+collect rebootterm
+
 mkdir -p "$WORK/bin-hang"; cp "$AGENTS/exec-agent.hang" "$WORK/bin-hang/exec-agent"
+NANOSB_GUEST_BIN_DIR="$WORK/bin-hang" start init122 "$LOOP"
+# The hook hangs the relay's main loop 10 s after its first heartbeat (ticks
+# go on); stop 1 s later, well before the host's 6 s gap.
+t0=""
+for _ in $(seq 1 60); do
+  t0=$("$BIN" activity show "$(name init122)" --json 2>/dev/null | python3 -c '
+import json, sys, datetime
+for l in sys.stdin:
+    e = json.loads(l)
+    if e["kind"] == "sensor.start" and e.get("source") == "proc":
+        print(datetime.datetime.fromisoformat(e["ts"].replace("Z", "+00:00")).timestamp()); break')
+  [ -n "$t0" ] && break
+  sleep 0.5
+done
+# Stop 10.5 s after the relay's first heartbeat: its main loop has just hung.
+python3 -c "import time; time.sleep(max(0.0, $t0 + 10.5 - time.time()))"
+"$BIN" stop "$(name init122)" >/dev/null 2>&1 || true
+collect init122
+
 NANOSB_GUEST_BIN_DIR="$WORK/bin-hang" "$BIN" run --name "$(name nodrain)" --exec --memory 1024 --timeout 13 "$img" \
   /bin/sh -c "$LOOP" >/dev/null 2>&1 || true
 collect nodrain
@@ -128,6 +160,18 @@ need("relay drained (final heartbeat)" in log, "second: the forced stop drained 
 need(not any(e["kind"] == "proc.exit" and e.get("signal") == 15 for e in ev), "second: the workload ignored SIGTERM")
 need(st.get("state") == "stopped" and not gaps(ev), f"second: stopped, no sensor gap ({[e.get('reason') for e in gaps(ev)]})")
 need(ok, "second: log chain intact")
+
+st, ev, log, ok = load("rebootterm")
+need(any(e["kind"] == "sensor.dead" and "graceful stop without the final drain" in str(e.get("reason")) for e in ev),
+     f"rebootterm: sensor.dead for the VM's end without the final drain ({[e.get('reason') for e in gaps(ev)]})")
+need(st.get("state") == "error" and st.get("exit_code") == 1, f"rebootterm: state error, exit 1 ({st.get('state')}, {st.get('exit_code')})")
+need(ok, "rebootterm: log chain intact")
+
+st, ev, log, ok = load("init122")
+need(any(e["kind"] == "sensor.dead" and "guest init stopped the VM during a graceful stop" in str(e.get("reason")) for e in ev),
+     f"init122: sensor.dead for init's 122 during the stop ({[e.get('reason') for e in gaps(ev)]})")
+need(st.get("state") == "error" and st.get("exit_code") == 1, f"init122: state error, exit 1 ({st.get('state')}, {st.get('exit_code')})")
+need(ok, "init122: log chain intact")
 
 st, ev, log, ok = load("nodrain")
 g = [e for e in ev if e["kind"] == "sensor.gap" and e.get("reason") == "stopped by the host before the final drain"]
