@@ -1789,6 +1789,15 @@ const UNTRACKED_MAX_BYTES: u64 = 1 << 20;
 /// raw (unquoted) paths; a rename or copy is followed by its source path's
 /// record, which is skipped (the new path is shown).
 pub fn parse_porcelain(out: &str) -> Vec<ChangedFile> {
+    parse_porcelain_moves(out)
+        .into_iter()
+        .map(|(f, _)| f)
+        .collect()
+}
+
+/// [`parse_porcelain`], each file with the path a rename (`R`) moved it
+/// from (a copy, `C`, keeps its source: none).
+pub fn parse_porcelain_moves(out: &str) -> Vec<(ChangedFile, Option<String>)> {
     let mut files = Vec::new();
     let mut records = out.split('\0');
     while let Some(rec) = records.next() {
@@ -1796,8 +1805,12 @@ pub fn parse_porcelain(out: &str) -> Vec<ChangedFile> {
             continue;
         }
         let (xy, path) = (&rec[..2], &rec[3..]);
+        let mut from = None;
         if xy.contains('R') || xy.contains('C') {
-            records.next();
+            let source = records.next().filter(|p| !p.is_empty());
+            if xy.contains('R') {
+                from = source.map(str::to_string);
+            }
         }
         let status = if xy == "??" {
             "?"
@@ -1810,13 +1823,14 @@ pub fn parse_porcelain(out: &str) -> Vec<ChangedFile> {
         } else {
             "M"
         };
-        files.push(ChangedFile {
+        let file = ChangedFile {
             status: status.to_string(),
             path: path.to_string(),
             added: None,
             removed: None,
             changed_ms: None,
-        });
+        };
+        files.push((file, from));
     }
     files
 }

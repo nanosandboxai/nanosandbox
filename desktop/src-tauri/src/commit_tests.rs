@@ -7,6 +7,10 @@ fn refused(e: ApiError, code: ApiErrorCode) -> String {
     e.message
 }
 
+fn listed(bar: &CommitBar) -> Vec<&str> {
+    bar.files.iter().map(|f| &*f.path).collect()
+}
+
 fn paths(all: &[&str]) -> Vec<String> {
     all.iter().map(|p| p.to_string()).collect()
 }
@@ -111,12 +115,12 @@ fn the_row_lists_what_is_not_committed() {
         .commit
         .as_ref()
         .expect("a clone's repository can commit");
-    assert_eq!(bar.paths, paths(&["a.txt", "b.txt", "gone.txt"]));
+    assert_eq!(listed(bar), ["a.txt", "b.txt", "gone.txt"]);
     assert_eq!(bar.off, None);
     // Once committed, a file leaves the list (it stays a change of the branch).
     commit_in(&c.target("").unwrap(), &paths(&["a.txt", "gone.txt"]), "m").unwrap();
     let row = &c.changes()[0];
-    assert_eq!(row.commit.as_ref().unwrap().paths, paths(&["b.txt"]));
+    assert_eq!(listed(row.commit.as_ref().unwrap()), ["b.txt"]);
     assert!(row.files.iter().any(|f| f.path == "a.txt"));
 }
 
@@ -143,6 +147,14 @@ fn a_file_the_agent_staged_but_not_ticked_is_not_committed() {
     assert_eq!(git(&c.clone, &["status", "--porcelain"]), "A  b.txt");
 }
 
+/// An empty global git config, and no system one: the machine's own names
+/// have no say.
+fn no_config(c: &Case) -> std::path::PathBuf {
+    let empty = c.clone.parent().unwrap().join("empty.gitconfig");
+    std::fs::write(&empty, "").unwrap();
+    empty
+}
+
 #[test]
 fn with_no_git_name_the_commit_is_the_apps() {
     let c = Case::new(repository);
@@ -151,18 +163,84 @@ fn with_no_git_name_the_commit_is_the_apps() {
     let crate::repos::Of::Clone { source, .. } = &t.of else {
         panic!("a clone");
     };
-    // The project names nobody: a global name if the HOME has one (CI's
-    // fresh HOME has none), else the app's.
-    let (name, email) = crate::pull_request::identity_or(source, STAND_IN);
-    if std::env::var_os("HOME").is_some_and(|h| !h.as_os_str().is_empty()) {
-        let global = std::path::Path::new(&std::env::var_os("HOME").unwrap()).join(".gitconfig");
-        if !global.exists() {
-            assert_eq!((&*name, &*email), STAND_IN);
-        }
-    }
-    commit_in(&t, &paths(&["a.txt"]), "m").unwrap();
+    let global = no_config(&c);
+    let who = crate::pull_request::identity_or(source, STAND_IN, Some(&global));
+    assert_eq!((&*who.0, &*who.1), STAND_IN);
+    commit_as(&t, &paths(&["a.txt"]), "m", &who).unwrap();
     assert_eq!(
         git(&c.clone, &["log", "-1", "--format=%an|%ae"]),
-        format!("{name}|{email}")
+        "nanosandbox|nanosb@local"
     );
+}
+
+#[test]
+fn a_git_name_of_the_user_is_the_commits() {
+    let c = Case::new(repository);
+    write(&c.clone, "a.txt", "new\n");
+    let t = c.target("").unwrap();
+    let crate::repos::Of::Clone { source, .. } = &t.of else {
+        panic!("a clone");
+    };
+    // A global one, then the project's own over it.
+    let global = no_config(&c);
+    std::fs::write(
+        &global,
+        "[user]\n\tname = Glob\n\temail = glob@example.com\n",
+    )
+    .unwrap();
+    let who = crate::pull_request::identity_or(source, STAND_IN, Some(&global));
+    assert_eq!(who, ("Glob".to_string(), "glob@example.com".to_string()));
+    git(source.path(), &["config", "user.name", "Ada"]);
+    let who = crate::pull_request::identity_or(source, STAND_IN, Some(&global));
+    assert_eq!(who, ("Ada".to_string(), "glob@example.com".to_string()));
+    commit_as(&t, &paths(&["a.txt"]), "m", &who).unwrap();
+    assert_eq!(
+        git(&c.clone, &["log", "-1", "--format=%an|%ae"]),
+        "Ada|glob@example.com"
+    );
+}
+
+#[test]
+fn a_staged_rename_is_committed_as_one() {
+    let c = Case::new(repository);
+    git(&c.clone, &["mv", "a.txt", "moved.txt"]);
+    write(&c.clone, "other.txt", "staged\n");
+    git(&c.clone, &["add", "other.txt"]);
+    write(&c.clone, "gone.txt", "changed, not staged\n");
+    let index_before = git(&c.clone, &["ls-files", "--stage"]);
+    // The bar shows it as one row, from where it was.
+    let row = &c.changes()[0];
+    let bar = row.commit.as_ref().unwrap();
+    let moved = bar.files.iter().find(|f| f.path == "moved.txt").unwrap();
+    assert_eq!(moved.from.as_deref(), Some("a.txt"));
+    assert!(!bar.files.iter().any(|f| f.path == "a.txt"));
+    // Ticking where it went commits the rename.
+    commit_in(&c.target("").unwrap(), &paths(&["moved.txt"]), "m").unwrap();
+    let files = git(
+        &c.clone,
+        &["show", "--no-renames", "--name-status", "--format=", "HEAD"],
+    );
+    assert_eq!(files, "D\ta.txt\nA\tmoved.txt");
+    assert_eq!(
+        git(&c.clone, &["ls-tree", "--name-only", "HEAD"]),
+        "gone.txt\nmoved.txt"
+    );
+    // The agent's index is as it was: other.txt still staged, gone.txt not.
+    assert_eq!(git(&c.clone, &["ls-files", "--stage"]), index_before);
+    assert_eq!(
+        git(&c.clone, &["status", "--porcelain"]),
+        // (Trimmed: " M gone.txt".)
+        "M gone.txt\nA  other.txt"
+    );
+}
+
+#[test]
+fn a_staged_copy_keeps_its_source() {
+    let porcelain = "C  b.txt\0a.txt\0R  c.txt\0d.txt\0";
+    let got = crate::commands::workspace::parse_porcelain_moves(porcelain);
+    let got: Vec<_> = got
+        .iter()
+        .map(|(f, from)| (&*f.path, from.as_deref()))
+        .collect();
+    assert_eq!(got, [("b.txt", None), ("c.txt", Some("d.txt"))]);
 }

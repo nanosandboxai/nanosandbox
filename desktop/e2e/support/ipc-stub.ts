@@ -563,7 +563,15 @@ function repos(id: number): RepoChanges[] {
     saved_to: null,
     unsaved: false,
     // A clone the app made: its uncommitted files for the editor's commit bar.
-    commit: { paths: ["crates/host/src/supervisor/client.rs", "crates/host/tests/retry.rs", "docs/desktop.md"], off: null },
+    commit: {
+      files: [
+        { path: "crates/host/src/supervisor/client.rs", from: null },
+        { path: "crates/host/tests/retry.rs", from: null },
+        { path: "docs/desktop.md", from: null },
+        { path: "docs/retry.md", from: "docs/old-retry.md" }
+      ],
+      off: null
+    },
     ...over
   });
   if (window.__NSB_NO_PROJECT__) return guestRepos();

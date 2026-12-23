@@ -23,7 +23,7 @@ pub struct Committed {
 pub struct CommitBar {
     /// The files with changes that are not committed (`git status`), the first
     /// [`crate::branch_changes::MAX_LIST`].
-    pub paths: Vec<String>,
+    pub files: Vec<CommitFile>,
     /// Why Commit is off whatever is ticked (a merge under way).
     pub off: Option<String>,
 }
@@ -31,6 +31,16 @@ pub struct CommitBar {
 /// Whose a commit is when the user's git config names nobody: the app's own
 /// commits' name (`sandbox::project`'s snapshot commit).
 pub const STAND_IN: (&str, &str) = ("nanosandbox", "nanosb@local");
+
+/// A file of the commit bar.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub struct CommitFile {
+    pub path: String,
+    /// A staged rename: where it was. Committing `path` commits this too
+    /// (its removal), so a rename never becomes a copy.
+    pub from: Option<String>,
+}
 
 /// What a commit of a repository the sandbox works in directly says.
 pub const OWN_REPO: &str = "Commits in your own repository are made by the agent.";
@@ -61,6 +71,21 @@ fn sentence(why: &str) -> String {
 /// ([`crate::pull_request::identity_or`], else [`STAND_IN`]). Only a repository the app cloned; the
 /// index the agent uses is changed only for those paths (they are committed).
 pub fn commit_in(t: &BranchTarget, paths: &[String], message: &str) -> Result<Committed, ApiError> {
+    let who = match &t.of {
+        Of::Clone { source, .. } => crate::pull_request::identity_or(source, STAND_IN, None),
+        Of::Folder(_) => (String::new(), String::new()),
+    };
+    commit_as(t, paths, message, &who)
+}
+
+/// [`commit_in`] by `who` (name, e-mail). A ticked path a staged rename moved
+/// to brings the path it moved from: the commit has the rename, not a copy.
+pub fn commit_as(
+    t: &BranchTarget,
+    paths: &[String],
+    message: &str,
+    who: &(String, String),
+) -> Result<Committed, ApiError> {
     if message.trim().is_empty() {
         return Err(invalid(NO_MESSAGE));
     }
@@ -74,14 +99,23 @@ pub fn commit_in(t: &BranchTarget, paths: &[String], message: &str) -> Result<Co
     let Of::Clone { source, branch, .. } = &t.of else {
         return Err(invalid(OWN_REPO));
     };
-    let (name, email) = crate::pull_request::identity_or(source, STAND_IN);
-    let bytes: Vec<Vec<u8>> = paths.iter().map(|p| p.as_bytes().to_vec()).collect();
+    let moved = crate::branch_changes::renames(&t.place)?;
+    let mut all: Vec<&str> = Vec::new();
+    for p in paths {
+        all.push(p);
+        if let Some(from) = moved.get(p) {
+            all.push(from);
+        }
+    }
+    all.sort_unstable();
+    all.dedup();
+    let bytes: Vec<Vec<u8>> = all.iter().map(|p| p.as_bytes().to_vec()).collect();
     let done = sandbox::project::commit_files(
         source,
         &t.place.tree,
         branch,
         &bytes,
-        (message.trim_end(), &name, &email),
+        (message.trim_end(), &who.0, &who.1),
     )
     .map_err(|e| ApiError::new(ApiErrorCode::Conflict, sentence(&e)))?;
     // The panel's row and the bar's list are read again now.
@@ -94,7 +128,7 @@ pub fn commit_in(t: &BranchTarget, paths: &[String], message: &str) -> Result<Co
 
 /// The commit bar of `t`, a repository the app cloned (else `None`):
 /// `uncommitted` are the paths `git status` lists.
-pub fn bar_of(t: &BranchTarget, uncommitted: Vec<String>) -> Option<CommitBar> {
+pub fn bar_of(t: &BranchTarget, uncommitted: Vec<CommitFile>) -> Option<CommitBar> {
     let Of::Clone { branch, .. } = &t.of else {
         return None;
     };
@@ -111,9 +145,9 @@ pub fn bar_of(t: &BranchTarget, uncommitted: Vec<String>) -> Option<CommitBar> {
             _ => None,
         },
     };
-    let mut paths = uncommitted;
-    paths.truncate(crate::branch_changes::MAX_LIST);
-    Some(CommitBar { paths, off })
+    let mut files = uncommitted;
+    files.truncate(crate::branch_changes::MAX_LIST);
+    Some(CommitBar { files, off })
 }
 
 #[cfg(test)]

@@ -462,7 +462,13 @@ const CLONE: RepoChanges = {
   unpushed: false,
   saved_to: null,
   unsaved: false,
-  commit: { paths: ["src/app.ts", "src/retry.ts"], off: null }
+  commit: {
+    files: [
+      { path: "src/app.ts", from: null },
+      { path: "src/retry.ts", from: null }
+    ],
+    off: null
+  }
 };
 const APP_TS: OpenedFile = { path: "src/app.ts", text: "new\n", sha256: "aaa", editable: true, why: null, base: "old\n", language: "ts" };
 
@@ -537,6 +543,19 @@ describe("nsb-editor-view commit bar", () => {
     await vi.waitFor(() => expect(reads()).toBeGreaterThan(before));
   });
 
+  it("a_staged_rename_is_one_row_and_sends_where_it_went", async () => {
+    const moved = { ...CLONE, commit: { files: [...CLONE.commit!.files, { path: "src/new.ts", from: "src/old.ts" }], off: null } };
+    const { bar, commits } = await mountRepo(moved);
+    const boxes = [...barRoot(bar).querySelectorAll<HTMLElement & { checked: boolean; label: string }>("nsb-checkbox")];
+    expect(boxes.map((b) => b.label)).toEqual(["src/app.ts", "src/retry.ts", "src/old.ts → src/new.ts"]);
+    boxes[0].dispatchEvent(new CustomEvent("change", { detail: { checked: false } }));
+    boxes[2].dispatchEvent(new CustomEvent("change", { detail: { checked: true } }));
+    await writeMessage(bar, "Rename");
+    commitButton(bar).click();
+    await vi.waitFor(() => expect(commits).toEqual([{ id: 1, repo: "", paths: ["src/new.ts"], message: "Rename" }]));
+    await vi.waitFor(() => expect(noticeStore.items.map((n) => n.title)).toEqual(["Committed 1 file to nanosb/a3f9c1"]));
+  });
+
   it("a_refused_commit_says_why_and_reads_the_list_again", async () => {
     const { bar, reads } = await mountRepo(CLONE, () => {
       throw { code: "Conflict", message: "The clone could not take the commit: its index changed." };
@@ -562,7 +581,7 @@ describe("nsb-editor-view commit bar", () => {
     await bar.updateComplete;
     expect(commitButton(bar).getAttribute("title")).toBe("Tick the files to commit.");
     // A merge under way: off whatever is ticked.
-    const merging = await mountRepo({ ...CLONE, commit: { paths: CLONE.commit!.paths, off: "The repository is in the middle of a merge. Finish it first." } });
+    const merging = await mountRepo({ ...CLONE, commit: { files: CLONE.commit!.files, off: "The repository is in the middle of a merge. Finish it first." } });
     await writeMessage(merging.bar, "m");
     expect(commitButton(merging.bar).disabled).toBe(true);
     expect(text(barRoot(merging.bar).querySelector(".why"))).toContain("in the middle of a merge");

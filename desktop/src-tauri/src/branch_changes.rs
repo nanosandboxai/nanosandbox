@@ -57,10 +57,10 @@ pub struct BranchSummary {
     pub removed: u64,
     /// Past [`LARGE_FILES`] files or [`LARGE_LINES`] lines.
     pub large: bool,
-    /// The paths `git status` lists (the editor's commit bar; not sent).
+    /// The files `git status` lists (the editor's commit bar; not sent).
     #[serde(skip)]
     #[ts(skip)]
-    pub uncommitted_paths: Vec<String>,
+    pub uncommitted_paths: Vec<crate::commit::CommitFile>,
 }
 
 /// A branch kept from a killed sandbox of the project (`refs/nanosb/<id>`).
@@ -238,29 +238,47 @@ pub fn is_large(files: usize, added: u64, removed: u64) -> bool {
     files > LARGE_FILES || added + removed > LARGE_LINES
 }
 
-/// The files of `listed` (`git status`), a folder of new files as the files
-/// of `files` in it; a save the editor left behind is never one.
-fn uncommitted_paths(listed: Vec<ChangedFile>, files: &[ChangedFile]) -> Vec<String> {
+/// The files of `listed` (`git status`, each with what a rename moved it
+/// from), a folder of new files as the files of `files` in it; a save the
+/// editor left behind is never one.
+fn uncommitted_paths(
+    listed: Vec<(ChangedFile, Option<String>)>,
+    files: &[ChangedFile],
+) -> Vec<crate::commit::CommitFile> {
+    use crate::commit::CommitFile;
     let left = |p: &str| {
         let name = p.rsplit('/').next().unwrap_or(p);
         name.starts_with(crate::edit_file::SAVE_PREFIX)
     };
     let mut out = Vec::new();
-    for f in listed {
+    for (f, from) in listed {
         match f.path.strip_suffix('/') {
             Some(_) => out.extend(
                 files
                     .iter()
                     .filter(|g| g.path.starts_with(&f.path))
-                    .map(|g| g.path.clone()),
+                    .map(|g| CommitFile {
+                        path: g.path.clone(),
+                        from: None,
+                    }),
             ),
-            None => out.push(f.path),
+            None => out.push(CommitFile { path: f.path, from }),
         }
     }
-    out.retain(|p| !left(p));
-    out.sort();
-    out.dedup();
+    out.retain(|f| !left(&f.path));
+    out.sort_by(|a, b| a.path.cmp(&b.path));
+    out.dedup_by(|a, b| a.path == b.path);
     out
+}
+
+/// What each staged rename of the clone moved, by the path it moved to.
+pub fn renames(clone: &Place) -> Result<std::collections::HashMap<String, String>, ApiError> {
+    let git = crate::commands::workspace::open_clone(clone)?;
+    let status = ask(&git, &["status", "--porcelain", "-z", NO_SUBMODULES])?;
+    Ok(crate::commands::workspace::parse_porcelain_moves(&status)
+        .into_iter()
+        .filter_map(|(f, from)| Some((f.path, from?)))
+        .collect())
 }
 
 /// The summary of the clone's branch. `Err` when git can't say what is not
@@ -279,7 +297,7 @@ pub fn summary(
         .parse()
         .unwrap_or(0);
     let status = ask(&git, &["status", "--porcelain", "-z", NO_SUBMODULES])?;
-    let listed = crate::commands::workspace::parse_porcelain(&status);
+    let listed = crate::commands::workspace::parse_porcelain_moves(&status);
     let uncommitted = listed.len();
     let uncommitted_paths = uncommitted_paths(listed, files);
     let (added, removed) = totals(files);

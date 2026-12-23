@@ -521,14 +521,23 @@ fn who(t: &BranchTarget) -> Result<(String, String), ApiError> {
 /// The project repo's `user.name` / `user.email` (the user's own git
 /// config), with a stand-in when unset.
 fn identity(source: &UserRepo) -> (String, String) {
-    identity_or(source, ("Nanosandbox", "nanosandbox@localhost"))
+    identity_or(source, ("Nanosandbox", "nanosandbox@localhost"), None)
 }
 
-/// [`identity`], with `stand_in` for what is unset.
-pub(crate) fn identity_or(source: &UserRepo, stand_in: (&str, &str)) -> (String, String) {
+/// [`identity`], with `stand_in` for what is unset. `global`: the global
+/// git config file to read instead of the user's, and no system one (tests).
+pub(crate) fn identity_or(
+    source: &UserRepo,
+    stand_in: (&str, &str),
+    global: Option<&Path>,
+) -> (String, String) {
     let get = |key: &str| {
-        as_the_user("git", source)
-            .args(["config", "--get", key])
+        let mut git = as_the_user("git", source);
+        if let Some(global) = global {
+            git.env("GIT_CONFIG_GLOBAL", global)
+                .env("GIT_CONFIG_NOSYSTEM", "1");
+        }
+        git.args(["config", "--get", key])
             .output()
             .ok()
             .filter(|o| o.status.success())

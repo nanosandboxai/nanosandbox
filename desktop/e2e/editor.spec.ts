@@ -206,6 +206,8 @@ test("commit_sends_the_ticked_paths_and_message", async ({ page }) => {
   const bar = view.locator("nsb-commit-bar");
   await expect(bar.getByRole("checkbox", { name: "crates/host/src/supervisor/client.rs" })).toBeChecked();
   await expect(bar.getByRole("checkbox", { name: "docs/desktop.md" })).not.toBeChecked();
+  // A staged rename: one row, where it was and where it went.
+  await expect(bar.getByRole("checkbox", { name: "docs/old-retry.md → docs/retry.md" })).not.toBeChecked();
   const commit = bar.getByRole("button", { name: "Commit" });
   await expect(commit).toBeDisabled();
   await bar.getByRole("checkbox", { name: "docs/desktop.md" }).click();

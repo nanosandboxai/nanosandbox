@@ -3130,8 +3130,11 @@ splitter's 260–560 px:
   **Commit** (sketch 3t, `nsb-commit-bar`; `commit.rs`,
   `pane_commit(id, repo, paths, message)` → `Committed { commit }`) — only
   for a repository the app cloned: `RepoChanges.commit` (`CommitBar
-  { paths, off }`, from `pane_repos`) lists its files with changes that
-  are not committed (`git status`; a folder of new files as its files),
+  { files, off }`, each `CommitFile { path, from }`, from `pane_repos`)
+  lists its files with changes that are not committed (`git status`; a
+  folder of new files as its files; a staged rename is one row "old →
+  new" with one tick, and committing it commits the old path's removal
+  too, so it never becomes a copy; a copy keeps its source),
   and is `null` for a folder the sandbox works in directly (that
   repository is the user's own: its commits stay the agent's, and
   `pane_commit` refuses with "Commits in your own repository are made by
@@ -3147,8 +3150,10 @@ splitter's 260–560 px:
   (`CommitBar.off`), or the clone not on its branch. The commit holds the
   ticked files as they are in the working tree on top of HEAD, nothing
   else: what the agent staged and did not get ticked stays staged
-  (`CloneGit::commit_only`), and the clone is told of the commit
-  (`write_back`). It runs in the clone worker like a push's commit
+  (`CloneGit::commit_only`), the content of a new file in Git LFS goes
+  into the project's LFS store and the clone's (`give_new_lfs`), and the
+  clone is told of the commit (`write_back`; refused, changing nothing,
+  when the agent moved its branch meanwhile). It runs in the clone worker like a push's commit
   (`sandbox::project::commit_files`, job `Commit`), by the user's own git
   name and e-mail (`user.name` / `user.email` of the project's repository,
   global ones included; when unset the app's own, `nanosandbox` /

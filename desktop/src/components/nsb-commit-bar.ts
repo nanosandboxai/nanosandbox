@@ -4,6 +4,7 @@ import { notify } from "../notices";
 import { notifyError } from "../errors";
 import { paneCommit } from "../ipc/edit";
 import type { RepoChanges } from "../ipc/bindings/RepoChanges";
+import type { CommitFile } from "../ipc/bindings/CommitFile";
 import { boxSizing } from "../styles/shared";
 import { shareControl, shareStyles } from "./share-control";
 import "@nanosandbox/ui/button";
@@ -39,7 +40,8 @@ export interface ShareDetail {
 /**
  * The editor's commit bar (sketch 3t `.cbar`), for a repository the app
  * cloned (`RepoChanges.commit`): its files with changes that are not
- * committed as a checklist (the open file ticked), the message, Commit
+ * committed as a checklist (the open file ticked; a staged rename one row,
+ * "old → new"), the message, Commit
  * (`pane_commit`, off with a reason: nothing ticked, no message, the open
  * file unsaved, a merge under way), then the row's Create PR split button
  * (`nsb-share`, which the panel acts on). After a commit, or a failed one,
@@ -136,7 +138,7 @@ export class NsbCommitBar extends LitElement {
 
   protected willUpdate(changed: PropertyValues<this>): void {
     if (!changed.has("group") && !changed.has("path")) return;
-    const paths = this.group?.commit?.paths ?? [];
+    const paths = (this.group?.commit?.files ?? []).map((f) => f.path);
     const key = `${this.group?.repo ?? ""}\u0000${this.path}`;
     // The ticks that are still uncommitted stay; a new file opened is ticked.
     const kept = new Set([...this.ticked].filter((p) => paths.includes(p)));
@@ -167,7 +169,8 @@ export class NsbCommitBar extends LitElement {
   async commit(): Promise<void> {
     const g = this.group;
     if (!g || this.committing || this.off() !== null) return;
-    const paths = (g.commit?.paths ?? []).filter((p) => this.ticked.has(p));
+    // A rename's row is its new path; the core commits where it was with it.
+    const paths = (g.commit?.files ?? []).map((f) => f.path).filter((p) => this.ticked.has(p));
     this.committing = true;
     try {
       await paneCommit(this.paneId, g.repo, paths, this.message);
@@ -188,13 +191,16 @@ export class NsbCommitBar extends LitElement {
     this.dispatchEvent(new CustomEvent<ShareDetail>("nsb-share", { detail: { repo, value }, bubbles: true, composed: true }));
   }
 
-  private renderFile(path: string) {
+  /** One row; a staged rename is one row, "old → new", with one tick. */
+  private renderFile(file: CommitFile) {
+    const path = file.path;
     const f = this.group?.files.find((x) => x.path === path);
     const add = f?.added ? html`<span class="add">+${f.added}</span>` : nothing;
     const del = f?.removed ? html`<span class="del">−${f.removed}</span>` : nothing;
+    const shown = file.from === null ? path : `${file.from} → ${path}`;
     return html`<div class="it">
-      <nsb-checkbox .checked=${live(this.ticked.has(path))} label=${path} title=${path} @change=${(e: CustomEvent<{ checked: boolean }>) => this.tick(path, e.detail.checked)}
-        ><span class="p">${path}</span></nsb-checkbox
+      <nsb-checkbox .checked=${live(this.ticked.has(path))} label=${shown} title=${shown} @change=${(e: CustomEvent<{ checked: boolean }>) => this.tick(path, e.detail.checked)}
+        ><span class="p">${shown}</span></nsb-checkbox
       >
       <span class="r">${add} ${del}</span>
     </div>`;
@@ -203,19 +209,19 @@ export class NsbCommitBar extends LitElement {
   render() {
     const g = this.group;
     if (!g?.commit) return nothing;
-    const paths = g.commit.paths;
+    const files = g.commit.files;
     const off = this.off();
     // The reasons a tick or a word mends are the button's title; the others are said.
     const said = off === SAVE_FIRST || (off !== null && off === g.commit.off);
-    return html`${paths.length > 0
-        ? html`<div class="fl" role="group" aria-label="Files to commit">${paths.map((p) => this.renderFile(p))}</div>`
+    return html`${files.length > 0
+        ? html`<div class="fl" role="group" aria-label="Files to commit">${files.map((f) => this.renderFile(f))}</div>`
         : html`<p class="none">Every change is committed.</p>`}
       <!-- free text: a commit message is any text; the core refuses an empty one -->
       <nsb-text-field
         label="Commit message"
         placeholder="Commit message"
         .value=${live(this.message)}
-        ?disabled=${paths.length === 0}
+        ?disabled=${files.length === 0}
         @input=${(e: CustomEvent<{ value: string }>) => (this.message = e.detail.value)}
         @keydown=${(e: KeyboardEvent) => {
           if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) void this.commit();
