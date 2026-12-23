@@ -723,10 +723,9 @@ fn render_sandbox_list(frame: &mut Frame, area: Rect, app: &App) {
             lines.push(Line::from(vec![
                 Span::raw(format!(" [{}] ", i)),
                 status,
-                Span::styled(
-                    panel.display_name.as_deref().unwrap_or(&panel.agent_name),
-                    name_style,
-                ),
+                agent_badge(&panel.agent_name, theme, app.settings.ui.agent_icons)
+                    .unwrap_or_else(|| Span::raw("")),
+                Span::styled(agent_label(panel), name_style),
                 Span::styled(sid, Style::new().fg(theme.text_muted)),
                 sync_label,
                 hidden_label,
@@ -923,6 +922,33 @@ fn render_files_section(frame: &mut Frame, area: Rect, app: &App) {
     frame.render_widget(widget, area);
 }
 
+/// The agent's profile glyph followed by a space, in its brand colour (or the
+/// theme text colour when the profile has none). `None` when icons are off or
+/// the agent has no profile (e.g. a custom `--image` panel).
+pub(crate) fn agent_badge(agent_name: &str, theme: &Theme, enabled: bool) -> Option<Span<'static>> {
+    if !enabled {
+        return None;
+    }
+    let p = sandbox::agent_profiles::profile(agent_name)?;
+    let fg = match p.color {
+        Some((r, g, b)) => Color::Rgb(r, g, b),
+        None => theme.text,
+    };
+    Some(Span::styled(format!("{} ", p.glyph), Style::new().fg(fg)))
+}
+
+/// Name shown for a panel: its custom display name, else the agent profile's
+/// display name, else the raw agent name.
+pub(crate) fn agent_label(panel: &AgentPanel) -> &str {
+    panel
+        .display_name
+        .as_deref()
+        .or_else(|| {
+            sandbox::agent_profiles::profile(&panel.agent_name).map(|p| p.display_name.as_str())
+        })
+        .unwrap_or(&panel.agent_name)
+}
+
 /// Render the agent tab strip and the single active agent panel.
 fn render_tabs_and_panel(frame: &mut Frame, tabs_area: Rect, panel_area: Rect, app: &mut App) {
     // Collect visible panel indices.
@@ -949,10 +975,7 @@ fn render_tabs_and_panel(frame: &mut Frame, tabs_area: Rect, panel_area: Rect, a
     let show_index = {
         let mut seen = std::collections::HashSet::new();
         visible_indices.iter().any(|&i| {
-            let name = app.panels[i]
-                .display_name
-                .as_deref()
-                .unwrap_or(&app.panels[i].agent_name);
+            let name = agent_label(&app.panels[i]);
             !seen.insert(name)
         })
     };
@@ -1022,9 +1045,23 @@ fn render_agent_tabs(
             } else {
                 Span::styled("\u{25cb} ", Style::new().fg(theme.text_muted))
             };
-            let display = panel.display_name.as_deref().unwrap_or(&panel.agent_name);
-
-            let mut spans = vec![Span::raw(" "), status_indicator, Span::raw(display)];
+            let mut spans = vec![Span::raw(" "), status_indicator];
+            spans.extend(agent_badge(
+                &panel.agent_name,
+                theme,
+                app.settings.ui.agent_icons,
+            ));
+            // The active label carries the accent itself (rather than via the
+            // Tabs highlight style, which would also repaint the glyph and
+            // lose the agent's brand colour).
+            if i == active_idx {
+                spans.push(Span::styled(
+                    agent_label(panel),
+                    Style::new().fg(theme.accent),
+                ));
+            } else {
+                spans.push(Span::raw(agent_label(panel)));
+            }
             if show_index {
                 spans.push(Span::styled(
                     format!(" [{}]", i),
@@ -1042,7 +1079,7 @@ fn render_agent_tabs(
 
     let tabs = Tabs::new(titles)
         .select(active_pos)
-        .highlight_style(Style::new().fg(theme.accent).add_modifier(Modifier::BOLD))
+        .highlight_style(Style::new().add_modifier(Modifier::BOLD))
         .style(Style::new().fg(theme.text_muted))
         .divider("|");
     frame.render_widget(tabs, area);

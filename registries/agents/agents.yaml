@@ -57,7 +57,7 @@ agents:
     vendor: Google
     homepage: https://github.com/google-gemini/gemini-cli
     color: "#4796E3"
-    glyph: "✦"
+    glyph: "❈"
     icon: icons/gemini.svg
   - id: crush
     display_name: Crush
