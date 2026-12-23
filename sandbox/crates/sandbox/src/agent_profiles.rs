@@ -127,6 +127,18 @@ mod tests {
     }
 
     #[test]
+    fn oh_my_wrappers_share_the_wrapped_agents_icon() {
+        let claude = profile("claude").unwrap();
+        let omc = profile("oh-my-claude").unwrap();
+        assert_eq!(omc.icon, claude.icon);
+        assert_eq!(omc.color, claude.color);
+        let codex = profile("codex").unwrap();
+        let omx = profile("oh-my-codex").unwrap();
+        assert_eq!(omx.icon, codex.icon);
+        assert_eq!(omx.color, codex.color);
+    }
+
+    #[test]
     fn unknown_is_none() {
         assert!(profile("foo/bar").is_none());
         assert!(profile("Claude").is_none());

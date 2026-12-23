@@ -61,6 +61,8 @@ option to turn icons off.
   confirmed logo. If a repo has an explicit logo asset with a compatible
   licence we use it; otherwise we draw a neutral nanosandbox badge (monogram)
   and say so in the provenance.
+  Revised 2026-12-23 (user decision): oh-my-codex and oh-my-claude share the
+  Codex and Claude icons; only oh-my-openagent keeps a nanosandbox badge.
 - TUI tests are mandatory (`src/tui/tests.rs`); docs and web docs must move in
   the same change (AGENTS.md).
 

@@ -127,23 +127,23 @@ agents:
     display_name: Oh My Codex
     vendor: Yeachan-Heo
     homepage: https://github.com/Yeachan-Heo/oh-my-codex
-    color: "#FF6B6B"
+    color: null
     glyph: "✧"
-    icon: icons/oh-my-codex.svg
+    icon: icons/codex.png
     icon_source:
-      url: "nanosandbox monogram badge (no official logo published)"
+      url: "Codex icon, shared with the codex profile (oh-my-codex runs Codex)"
       retrieved: 2026-12-23
-      kind: nanosandbox-badge
-      terms: https://github.com/nanosandboxai/nanosandbox/blob/main/LICENSE
+      kind: official
+      terms: https://openai.com/brand/#usage-terms
   - id: oh-my-claude
     display_name: Oh My ClaudeCode
     vendor: Yeachan-Heo
     homepage: https://github.com/Yeachan-Heo/oh-my-claudecode
-    color: "#FF6B6B"
+    color: "#D97757"
     glyph: "✶"
-    icon: icons/oh-my-claude.svg
+    icon: icons/claude.svg
     icon_source:
-      url: "nanosandbox monogram badge (no official logo published)"
+      url: "Claude icon, shared with the claude profile (oh-my-claudecode runs Claude Code)"
       retrieved: 2026-12-23
-      kind: nanosandbox-badge
-      terms: https://github.com/nanosandboxai/nanosandbox/blob/main/LICENSE
+      kind: official
+      terms: https://www.anthropic.com/legal/trademark-guidelines

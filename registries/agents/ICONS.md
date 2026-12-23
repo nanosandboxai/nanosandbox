@@ -26,7 +26,9 @@ All product names, logos and brands are property of their respective owners. The
   `href`/`url(...)`. Enforced in CI by
   [`scripts/agents/check_icons.py`](../../scripts/agents/check_icons.py).
 - Every icon ships with `-64.png` and `-256.png` rasters.
-- Agents without a usable official mark get a nanosandbox monogram badge.
+- An agent that wraps another agent and has no mark of its own shares that
+  agent's icon (oh-my-codex → codex, oh-my-claude → claude). Other agents
+  without a usable official mark get a nanosandbox monogram badge.
 
 ## Provenance
 
@@ -43,5 +45,5 @@ Retrieved 2026-12-23.
 | gemini | `gemini.svg` | Google | https://geminicli.com/brand-kit/ `gemini-cli-icon_full-color.svg` | official | https://geminicli.com/brandassets/gemini_cli_logo_icon_guidelines.pdf |
 | crush | `crush.png` | Charm | https://github.com/charmbracelet/crush `internal/ui/notification/crush-icon-solo.png` | official | FSL-1.1-MIT (repo) |
 | oh-my-openagent | `oh-my-openagent.svg` | nanosandbox | Monogram badge. The project's own mark is under the Sustainable Use License, which restricts commercial use. | nanosandbox-badge | Apache-2.0 (this repo) |
-| oh-my-codex | `oh-my-codex.svg` | nanosandbox | Monogram badge; the project publishes no logo. | nanosandbox-badge | Apache-2.0 (this repo) |
-| oh-my-claude | `oh-my-claude.svg` | nanosandbox | Monogram badge; the project (oh-my-claudecode) publishes no logo. | nanosandbox-badge | Apache-2.0 (this repo) |
+| oh-my-codex | `codex.png` (shared) | OpenAI | The codex icon above: oh-my-codex runs Codex and publishes no logo of its own. | official | https://openai.com/brand/#usage-terms |
+| oh-my-claude | `claude.svg` (shared) | Anthropic | The claude icon above: oh-my-claudecode runs Claude Code and publishes no logo of its own. | official | https://www.anthropic.com/legal/trademark-guidelines |
