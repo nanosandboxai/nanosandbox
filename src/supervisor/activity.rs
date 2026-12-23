@@ -8,20 +8,26 @@
 //! Not visible from here: processes the workload starts inside the VM, and its
 //! file access. Both are reported as `coverage.missing`.
 
+#[cfg(unix)]
+use nanosb_monitor::net::FlowTracker;
 use nanosb_monitor::{
-    kind, net::FlowTracker, ActivityWriter, Detector, MonitorPolicy, PatternScope, Profile,
-    PtyLogWriter, RawEvent, Recorder, RecorderHandle, RecorderOptions, Redactor, Source,
-    WriterOptions, DEFAULT_PTY_SESSION_BYTES,
+    kind, ActivityWriter, Detector, MonitorPolicy, PatternScope, Profile, PtyLogWriter, RawEvent,
+    Recorder, RecorderHandle, RecorderOptions, Redactor, Source, WriterOptions,
+    DEFAULT_PTY_SESSION_BYTES,
 };
 use runtime::config::{FrontDoor, MonitorSource, SandboxConfig};
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+#[cfg(unix)]
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{sync_channel, RecvTimeoutError, SyncSender};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
-use tracing::{info, warn};
+#[cfg(unix)]
+use tracing::info;
+use tracing::warn;
 
 /// Set by `nanosb supervise`: the spec came from the node agent or the shim.
 pub const FRONT_DOOR_ENV: &str = "NANOSB_FRONT_DOOR";
@@ -50,6 +56,7 @@ pub struct Capture {
     dir: PathBuf,
     /// Layers that were on: `pty` records terminal output, `exec` records
     /// `exec.*` events (also the workload's own request and exit).
+    #[cfg_attr(not(unix), allow(dead_code))]
     pty: bool,
     exec_layer: bool,
     #[cfg(unix)]

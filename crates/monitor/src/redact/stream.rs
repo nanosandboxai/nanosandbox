@@ -913,7 +913,7 @@ fn emit(
     for &at in an.inserts.iter().filter(|&&at| at < p) {
         edits.push((at, at, 2, LITERAL_INSERT.to_owned()));
     }
-    edits.sort_by(|a, b| (a.0, a.2).cmp(&(b.0, b.2)));
+    edits.sort_by_key(|a| (a.0, a.2));
     let mut pos = 0;
     for (s, e, _, text) in edits {
         if s < pos {
