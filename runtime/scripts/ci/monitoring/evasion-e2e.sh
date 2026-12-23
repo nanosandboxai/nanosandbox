@@ -36,7 +36,20 @@ AWSKEY="wJalrXUtnFEMI/K7MDENG/bPxRfiCYzPLANTED42"
 
 WORK="$(mktemp -d)"
 cleanup() { "$BIN" rm -f "$NAME" >/dev/null 2>&1 || true; }
-trap 'cleanup; rm -rf "$WORK"' EXIT
+# On a failure, the sandbox's state, supervisor log and last events first:
+# why it stopped (CI keeps no sandbox directory once it is removed).
+on_exit() {
+  rc=$?
+  if [ "$rc" -ne 0 ]; then
+    d="${NANOSB_HOME:-$HOME/.nanosandbox}/sandboxes/$NAME"
+    echo "--- evasion failed (rc $rc): state, supervisor log, last events"
+    cat "$d/state.json" 2>/dev/null; echo
+    sed 's/\x1b\[[0-9;]*m//g' "$d/logs/supervisor.log" 2>/dev/null | grep -v DEBUG | tail -80
+    "$BIN" activity show "$NAME" --json 2>/dev/null | grep -E '"kind":"(sensor|coverage)\.' | tail -20
+  fi
+  cleanup; rm -rf "$WORK"
+}
+trap on_exit EXIT
 cleanup
 
 # Quotes do not survive the VM boot command line, so the script travels base64.
