@@ -1,5 +1,7 @@
 # Sandbox Drawer Redesign Implementation Plan
 
+> **Status:** implemented on the desktop branch (`claude/desktop-ui-tauri-design-8b02b8`) for 0.4.0.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Build the redesigned Sandboxes detail drawer that the user approved in sketches 2c, 2c′, 2c″ and 2c‴.

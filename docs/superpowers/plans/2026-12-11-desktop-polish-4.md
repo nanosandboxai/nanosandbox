@@ -1,5 +1,7 @@
 # Desktop polish 4 — plan (2026-12-11)
 
+> **Status:** implemented on the desktop branch (`claude/desktop-ui-tauri-design-8b02b8`) for 0.4.0.
+
 Source: user request with two screenshots (Sandboxes head "Import sandbox.yml |
 Prune stopped"; the New sandbox sheet's "✓ Agent · Configure · Review" chips).
 

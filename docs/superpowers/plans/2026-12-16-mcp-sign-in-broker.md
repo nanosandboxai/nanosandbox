@@ -1,6 +1,6 @@
 # MCP Sign-in Broker Implementation Plan
 
-> **Status:** Implemented on `claude/desktop-ui-tauri-design-8b02b8` on 2026-12-16; not committed.
+> **Status:** Implemented and committed on the desktop branch (`claude/desktop-ui-tauri-design-8b02b8`) for 0.4.0 (`crates/mcp-broker`, 2026-12-16).
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 

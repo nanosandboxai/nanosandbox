@@ -1,5 +1,7 @@
 # Skills store Implementation Plan
 
+> **Status:** implemented on the desktop branch (`claude/desktop-ui-tauri-design-8b02b8`) for 0.4.0. The checkboxes below were not ticked as the work went.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Manage agent skills in Nanosandbox Desktop like Secrets and Environment: a Skills store page, multi-add from catalogs, per-sandbox picks in the side panel, and Apply that updates files then restarts only after the user confirms.

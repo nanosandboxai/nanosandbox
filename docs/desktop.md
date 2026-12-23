@@ -4894,7 +4894,7 @@ On an Apple M3 Pro (macOS 26.6), with a fresh `NANOSB_HOME`, a release
   (no WKWebView WebDriver, and no screen-control permission on the test
   machine), so clicks, typing into xterm.js, the drawer tabs, palette
   commands, Settings and the New agent sheet (now New sandbox) were checked only through the
-  Rust functions above, the e2e test and Playwright on the mock IPC. `/kill`
+  Rust functions above, the e2e test and Playwright on the test-only stub. `/kill`
   of a pane with a project clone (clone teardown) was not run live.
 
 ## Known limitations

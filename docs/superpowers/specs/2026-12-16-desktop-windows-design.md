@@ -1,6 +1,6 @@
 # Nanosandbox Desktop on Windows — Design
 
-**Status:** draft for review, 2026-12-16.
+**Status:** implemented on the desktop branch for 0.4.0. The runtime is installed into the per-version folder `<NANOSB_HOME>\desktop\runtime\<version>\bin` (as on macOS and Linux), not `%USERPROFILE%\.nanosandbox\bin`; that layout is still to be re-verified on the Windows test machine (`docs/desktop.md`, Platforms).
 **Goal:** the desktop app (Tauri 2 + Lit) runs on Windows 11 x64 with the same features as on macOS: create, start, stop and remove sandboxes, the workspace terminals, the stores, MCP sign-in, and Import sandbox.yml. It must be verified on the Azure Windows VM as a normal user.
 
 ## 1. Where things stand

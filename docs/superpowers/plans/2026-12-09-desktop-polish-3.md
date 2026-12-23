@@ -1,5 +1,7 @@
 # Desktop polish 3 — plan of changes (2026-12-09)
 
+> **Status:** implemented on the desktop branch (`claude/desktop-ui-tauri-design-8b02b8`) for 0.4.0.
+
 Source: user feedback with four screenshots (New sandbox Model dropdown,
 the Workspace's right panel, a raw `invalid_state: host disk too full…`
 error strip, Settings → Provider keys → Environment card).

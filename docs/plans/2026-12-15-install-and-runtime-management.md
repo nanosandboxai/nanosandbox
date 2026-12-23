@@ -1,6 +1,11 @@
 # Installing Nanosandbox and managing its runtime (macOS, Linux)
 
-Status: **research and proposal**, not implemented. Date: 2026-12-15.
+Status: **Phase 0 implemented** for 0.4.0 (separate installations, the
+desktop's `desktop/runtime/<version>/`, `NANOSB_RUNTIME_DIR`, its own socket,
+`NANOSB_HOME` in the scripts, the shared-data check), and of Phase 2 the
+first-run screen and the Tauri updater. **Not implemented:** Phase 1
+(`nanosb self update`, signed checksums) and the rest of Phase 2 (Homebrew
+cask, `.deb` layout, the SDK provisioner's folder). Date: 2026-12-15.
 Revised: the CLI/TUI install and the desktop install are separate and never
 overwrite each other (section 3).
 

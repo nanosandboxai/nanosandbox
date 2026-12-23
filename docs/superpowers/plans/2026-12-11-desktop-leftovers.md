@@ -1,10 +1,11 @@
 # Desktop leftovers — plan (2026-12-11)
 
+> **Status:** a record of the leftovers as of 2026-12-11. The P3 items have not been checked off.
+
 Source: user request "add plan for fix the leftovers", plus the image-pull
 crash in their screenshot (`Pull 'ghcr.io/nanosandboxai/nanosandbox/claude:latest'
 failed: pull task: task 8 panicked with message "Attempted to create a NULL
-object."`). Everything below was parked during review (ledger
-`.superpowers/sdd/2026-12-07-desktop-app/progress.md`) or found since.
+object."`). Everything below was parked during review or found since.
 
 ## P0 — Image pulls crash in the runtime (user-visible, blocks sandboxes)
 

@@ -1,5 +1,7 @@
 # Desktop polish 2 — plan of changes (2026-12-09)
 
+> **Status:** implemented on the desktop branch (`claude/desktop-ui-tauri-design-8b02b8`) for 0.4.0.
+
 Source: user feedback with five screenshots (Settings → Sandboxes resources,
 Provider keys table, Volumes page, a drawer header's ⟳ ✕, the pane's start-up
 steps). Every UI change is sketched first in `desktop/design/sketches/`,

@@ -1,6 +1,7 @@
 # Skills store for Nanosandbox Desktop — design
 
-Status: approved direction (2026-12-14), not built. Builds on the desktop
+Status: approved direction (2026-12-14), built on the desktop branch for 0.4.0
+(`skill_store.rs`, the Skills page and the per-sandbox picker). Builds on the desktop
 branch `claude/desktop-ui-tauri-design-8b02b8` (the Secrets and Environment
 stores, the sandbox side panel, restart steps and conversation resume).
 

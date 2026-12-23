@@ -1,6 +1,8 @@
 # Updating the desktop app and its runtime: analysis
 
-Status: **analysis, decisions taken (section 8)**, not implemented. Date: 2026-12-16.
+Status: **U1–U3 implemented** for 0.4.0 (section 7; `updater.rs`, the
+manifest job); U4 (a real update test on macOS and AppImage) is open, and
+Windows has no in-app updates yet. Date: 2026-12-16.
 Builds on [the install and runtime plan](2026-12-15-install-and-runtime-management.md)
 (Phase 2: "Tauri updater switching runtime versions when idle"). File
 references point at branch `claude/install-phase0` (commit `718cc14`).

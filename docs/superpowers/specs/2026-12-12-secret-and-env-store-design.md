@@ -1,5 +1,7 @@
 # Secrets and Environment as stores — design
 
+> **Status:** implemented on the desktop branch (`claude/desktop-ui-tauri-design-8b02b8`) for 0.4.0.
+
 Date: 2026-12-12 · Scope: Nanosandbox Desktop (`desktop/`, kit `ui/` if a
 control is missing). The TUI, CLI, SDKs and the wire protocol are unchanged.
 

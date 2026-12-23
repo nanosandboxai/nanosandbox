@@ -1,6 +1,6 @@
 # Desktop Branch Integration Plan
 
-> **Status:** plan only. Nothing has been merged yet.
+> **Status:** done. The Windows branch, `origin/main` and `claude/awesome-jennings-6dbfbc` (with `install-phase0`) are merged into the desktop branch (`197b7e8a`, `53ec7bb1`, and later merges); what is left is the one pull request for 0.4.0.
 
 **Goal:** Bring the release, auto-update and Windows work into the desktop branch `claude/desktop-ui-tauri-design-8b02b8`, keeping every feature working and every check green.
 

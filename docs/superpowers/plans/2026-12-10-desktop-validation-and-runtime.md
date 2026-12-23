@@ -1,5 +1,7 @@
 # Field validation + desktop-owned runtime — plan (2026-12-10)
 
+> **Status:** implemented on the desktop branch (`claude/desktop-ui-tauri-design-8b02b8`) for 0.4.0.
+
 Source: user request — "make sure each field validates what kind of values
 are written there (in CPU you can't write letters, etc.) — all fields — and
 enrich the agent skills", and "the desktop should manage the nanosandbox

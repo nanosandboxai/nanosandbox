@@ -1,5 +1,7 @@
 # Desktop on Windows — P1: Platform Crate Additions
 
+> **Status:** implemented on the desktop branch (`claude/desktop-ui-tauri-design-8b02b8`) for 0.4.0. (`crates/platform`).
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Add to `nanosb-platform` the OS primitives the desktop app still needs, so that the desktop core can be ported without any `libc::` or `windows_sys::` outside the platform crate.

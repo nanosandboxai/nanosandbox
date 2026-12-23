@@ -1,5 +1,7 @@
 # Project workspaces on Windows
 
+> **Status:** implemented for 0.4.0: both modes (`isolated`, `shared`) ship; see `docs/windows.md`.
+
 A sandbox with a `project:` gets the project in one of two modes
 (`workspace.mode` in `sandbox.yml`):
 

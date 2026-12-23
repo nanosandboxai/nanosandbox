@@ -1,5 +1,7 @@
 # Secrets and Environment as stores — Implementation Plan
 
+> **Status:** implemented on the desktop branch (`claude/desktop-ui-tauri-design-8b02b8`) for 0.4.0. The checkboxes below were not ticked as the work went.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Turn the desktop's Secrets and Environment pages into stores of reusable entries (default for all sandboxes, or picked per sandbox), replacing per-sandbox typed variables and runtime in-memory secrets.

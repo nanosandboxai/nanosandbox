@@ -1,5 +1,7 @@
 # Changed files per Git repository and without a project
 
+> **Status:** implemented on the desktop branch (`claude/desktop-ui-tauri-design-8b02b8`) for 0.4.0, partly superseded (below).
+
 > **Partly superseded (2026-12-23):** the panel's Changed files section and
 > the read-only file view (`nsb-file-view`, sketch 3q) were replaced by
 > Outputs, Changes and the editor drawer

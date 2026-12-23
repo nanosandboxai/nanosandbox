@@ -1,5 +1,7 @@
 # Desktop UI kit + polish — plan of changes (2026-12-09)
 
+> **Status:** implemented on the desktop branch (`claude/desktop-ui-tauri-design-8b02b8`) for 0.4.0.
+
 Source: user feedback after the first native run (screenshots: title bar,
 runtime banner, Settings sidebar, Settings rows).
 

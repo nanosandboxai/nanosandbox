@@ -1,5 +1,7 @@
 # Nanosandbox Desktop Implementation Plan
 
+> **Status:** implemented on the desktop branch (`claude/desktop-ui-tauri-design-8b02b8`) for 0.4.0. The checkboxes below were not ticked as the work went.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Ship a Tauri 2 desktop app that gives the TUI's agent-panel workflow and a Docker-Desktop-style sandbox console in one window, backed by the Nanosandbox runtime.

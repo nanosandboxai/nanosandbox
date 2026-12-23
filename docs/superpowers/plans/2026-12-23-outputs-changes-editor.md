@@ -1,5 +1,7 @@
 # Outputs, Changes and the editor drawer — Implementation Plan
 
+> **Status:** implemented on the desktop branch (`claude/desktop-ui-tauri-design-8b02b8`) for 0.4.0. The checkboxes below were not ticked as the work went.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** The sandbox panel shows a short Outputs list and one compact Changes row per Git repository, and a file opens in a right-hand CodeMirror editor drawer (Save; in a cloned repository also undo a block and Commit).
