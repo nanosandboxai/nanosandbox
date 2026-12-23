@@ -99,7 +99,7 @@ after that, so nothing the workload does is unrecorded.
 
 **Pending pin.** What follows is the fork init on branch
 `feat/init-wait-relay` (commits `2570970f`, `00aebabc`, `bc8ecd2e`,
-`de44cc45`; user
+`de44cc45`, `dbc99606`; user
 decision D4, 2026-12-22). It takes effect only once that branch is merged
 to `nanosandbox` and `LIBKRUN_SHA` is bumped; until then the pinned init
 (`318bec16`) waits 10 s for the ready byte and starts the workload anyway.
@@ -129,11 +129,14 @@ unchanged:
   `task_work_run` runs newest first: checked in the 6.12 and 7.3 sources);
   the host's 6 s heartbeat gap is the backstop.
 - A relay that stalls without dying (frozen, starved of CPU, stuck): the
-  relay ticks init (`T`) every 100 ms from a thread of its own; while the
-  workload runs, init stops the VM (122) after 5 checks at least 100 ms
-  apart without any byte, about 500 ms. Checks, not elapsed time, are
-  counted, so a paused and resumed VM is not taken for a stall. Only the
-  relay holds the other end of the socket (init is protected, below).
+  relay ticks init (`T`) every 100 ms from a thread of its own at
+  `SCHED_FIFO` priority 1 (load inside the guest never delays it); while
+  the workload runs, init stops the VM (122) after 25 checks at least
+  100 ms apart without any byte, about 2.5 s: room for a host that
+  deschedules one vCPU (checked with every host core busy), well inside the
+  host's 6 s heartbeat gap. Checks, not elapsed time, are counted, so a
+  paused and resumed VM is not taken for a stall. Only the relay holds the
+  other end of the socket (init is protected, below).
 - Routes guest root has to kill, freeze or starve the relay without a
   signal it sends (`lsm/task_kill` sees only those): writes to the relay's
   `/proc/<pid>/oom_score_adj` are refused (as every write under
@@ -147,14 +150,27 @@ unchanged:
   of any cgroup that holds the relay or init, and any cgroup v1
   `freezer.state`, are refused at open (`lsm/file_open`) and again at every
   write (`lsm/file_permission`), so an fd opened before a move gains
-  nothing. No LSM hook can refuse a cgroup move: `tp_btf/cgroup_attach_task`
-  records one of the relay or init (`proc.tamper`, op `cgroup_move`, not
-  denied), and the relay checks the `0::` line of its `/proc/self/cgroup`
-  every 10 ms and ends itself (Error frame `tamper: the relay was moved out
-  of its own cgroup…`) when it left it. A cgroup v1 hierarchy mounted
-  meanwhile adds a line and is no move. "Starve, then move" (a cgroup
-  prepared with a low `cpu.max` or frozen before the relay is moved in)
-  ends in the relay's own check or init's watchdog.
+  nothing. Moves of init or the relay are refused: init puts the workload
+  (and so everything Docker and runc create) under
+  `/sys/fs/cgroup/nanosb-workload`, in a cgroup namespace rooted there with
+  its own cgroup2 view at `/sys/fs/cgroup` (its processes in `/init`, so
+  the namespace root stays empty and Docker enables controllers there);
+  init stays in the root cgroup and the relay in `/nanosb-relay`; and
+  `lsm/inode_permission` refuses `MAY_WRITE` on the root cgroup's
+  `cgroup.procs` and `cgroup.threads` to every process but init and the
+  relay. Every move of init or the relay has the root as common ancestor,
+  whose `cgroup.procs` the kernel checks for every migration
+  (`cgroup_procs_write_permission`), so "starve, then move" (cgroups frozen
+  or given a low `cpu.max` before init and the relay are moved in) is
+  refused at the move (`proc.tamper`, op `cgroup_move`, denied). A move of
+  either by init itself is recorded by `tp_btf/cgroup_attach_task`. As
+  defence in depth the relay checks the `0::` lines of `/proc/self/cgroup`
+  and `/proc/1/cgroup` every 10 ms and ends itself (Error frame `tamper: …
+  moved out of …`) when either changed. A cgroup v1 hierarchy cannot be
+  created from the workload's cgroup namespace (the kernel refuses it), and
+  a v1 line from one mounted before would be no move. The relay holds its
+  own `cpu.weight` at 10000 once the cpu controller is on. INIT_TASK is
+  noted when the relay loads the sensor (init is its parent).
 - At the workload's end init first kills (SIGKILL) and reaps every other
   process, repeating until none is left (bounded at 3 s, else 122), from
   the `/proc` it opened when it started the relay: in disk mode boot moves
@@ -185,17 +201,28 @@ unchanged:
   holds the boot env, so it may hold secrets) is refused at `file_open`,
   and `/proc/1/fd/*` at `inode_follow_link` and `inode_readlink`. Read-mode
   access that `ps` and `htop` need (`/proc/1/stat`, `status`, `cmdline`,
-  `io`) is neither refused nor recorded.
+  `io`, `readlink` of `root`, `cwd`, `exe`) is neither refused nor
+  recorded; a path walk through `/proc/1/root` or `/proc/1/cwd` is refused
+  (in disk mode, the boot directory under the image's root).
 - Host-initiated stops keep the last records too. A graceful stop
   (`nanosb stop`, a stop signal, an in-place restart) sends the relay a
   host `Stop` frame; the relay passes it to init (`S`), init sends the
   workload SIGTERM and SIGKILL 3 s later, and its own kill, reap and drain
-  follow; the host waits up to 12 s for the VM to end so. A forced stop
+  follow; the host waits up to 16 s for the VM to end so (init's worst case
+  of 12 s plus margin). The run was monitored to its end only with the
+  relay's final heartbeat: a VM that ends during a graceful stop without
+  it (init's own 122, or a workload that reboots on SIGTERM) is
+  `sensor.dead` ("the guest init stopped the VM during a graceful stop" /
+  "the VM ended during a graceful stop without the final drain") and a
+  monitoring failure (state `error`, exit 1); a restart then ends the run
+  instead of booting again. A forced stop
   (the timeout, the disk quota, `--force`, a second stop) sends a host
   `Drain` frame: the relay sends what its ring holds and a final
   heartbeat, the host waits at most 2 s for it, then kills the VM; without
   it the host records `sensor.gap` ("stopped by the host before the final
-  drain"). A monitoring-failure stop does not wait. A `poweroff` or
+  drain"). Records produced after the final heartbeat and before the kill
+  (the workload runs on meanwhile, at most about 20 ms) are not sent and
+  not counted. A monitoring-failure stop does not wait. A `poweroff` or
   `reboot` from an exec session ends past init's drain: a monitoring
   failure, like a `reboot(2)` from the workload.
 

@@ -26,7 +26,7 @@
 
 Pending on fork branch `feat/init-wait-relay` (off `nanosandbox@318bec16`,
 not merged, `LIBKRUN_SHA` not bumped yet; build it with
-`LIBKRUN_SHA=de44cc45… LIBKRUN_CACHE_DIR=<checkout>`):
+`LIBKRUN_SHA=dbc99606… LIBKRUN_CACHE_DIR=<checkout>`):
 
 - `2570970f` — init fails closed on the kernel-sensor relay. With
   `KRUN_MONITOR` set (the host's `proc` layer is on; no new env var), the
@@ -56,11 +56,18 @@ not merged, `LIBKRUN_SHA` not bumped yet; build it with
   answers. Init also checks the relay once more just before it forks the
   workload.
 - `de44cc45` — a watchdog: the relay ticks init (`T`) every 100 ms; with
-  no byte over 5 checks at least 100 ms apart (about 500 ms) init stops the
-  VM (122). The relay's `S` (the host's `Stop` frame, a graceful stop)
+  no byte over 5 checks at least 100 ms apart (about 500 ms; 25 checks,
+  about 2.5 s, since `dbc99606`) init stops the VM (122). The relay's `S` (the host's `Stop` frame, a graceful stop)
   makes init SIGTERM the workload and SIGKILL it 3 s later before its own
   drain. The drain skips ticks; a process that does not end within 3 s is
   named; the TIMESYNC worker closes init's control socket and /proc fd.
+- `dbc99606` — with the relay running, init puts the workload and the exec
+  agent under `/sys/fs/cgroup/nanosb-workload` (processes in its `/init`),
+  each in a cgroup namespace rooted there with its own cgroup2 view;
+  init stays in the root cgroup. The sensor refuses writes to the root's
+  `cgroup.procs` / `cgroup.threads` to all but init and the relay, so
+  neither can be moved; Docker and runc nest inside the namespace. The
+  watchdog bound is about 2.5 s.
 
 The relay side (`guest/crates/exec-agent/src/monitor.rs`) and init must
 match: an init from this branch with an older exec agent (which closes the

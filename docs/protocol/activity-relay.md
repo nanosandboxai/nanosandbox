@@ -63,8 +63,8 @@ answers `D` and the nonce. Only then does init power off (no answer within
 The hello announces this drain: `"drain": true` when init passed a socket.
 
 On the same socket the relay sends init a tick (`T`) every 100 ms from a
-thread of its own; without any byte for about 500 ms (5 checks at least
-100 ms apart) init stops the VM (122). The relay passes the host's `Stop`
+thread of its own (`SCHED_FIFO` 1); without any byte for about 2.5 s (25
+checks at least 100 ms apart) init stops the VM (122). The relay passes the host's `Stop`
 frame to init as `S`: init sends the workload SIGTERM, SIGKILL 3 s later,
 then its own kill, reap and drain run.
 
@@ -76,7 +76,7 @@ After the hello's Ack the host may send, on the same stream:
 |---|---|---|
 | 2 `Ack` | empty | the final heartbeat arrived (the relay waits up to 2 s for it before it answers init's `E`) |
 | 6 `Drain` | empty | a forced stop is coming (timeout, disk quota, `--force`, a second stop): send every record in the ring and a final heartbeat now, then go on forwarding. The host waits at most 2 s, then kills the VM; without the final heartbeat it records `sensor.gap` (`reason: "stopped by the host before the final drain"`) |
-| 7 `Stop` | empty | a graceful stop (`nanosb stop`, a stop signal, an in-place restart): the relay passes it to init (`S`), which ends the workload; init's drain follows, and the host waits up to 12 s for the VM to end on its own |
+| 7 `Stop` | empty | a graceful stop (`nanosb stop`, a stop signal, an in-place restart): the relay passes it to init (`S`), which ends the workload; init's drain follows, and the host waits up to 16 s for the VM to end on its own; without the final heartbeat by then that end is `sensor.dead` and a monitoring failure |
 
 A `poweroff` or `reboot` from an exec session (or a `reboot(2)` from the
 workload) ends the VM past init's drain: no final heartbeat, so a
