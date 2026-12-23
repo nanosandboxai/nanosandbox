@@ -18,7 +18,13 @@
 //!   [`SensorStatus`], every [`HEARTBEAT_SECS`] seconds
 //!   ([`Frame::SensorHeartbeat`]);
 //! - guest → host [`Kind::Error`]: UTF-8 text: the sensor is not running
-//!   (the relay exits after it).
+//!   (the relay exits after it);
+//! - host → guest [`Kind::Drain`]: empty: send every record the ring holds
+//!   and a final heartbeat now (the host is about to kill the VM), then go
+//!   on forwarding;
+//! - host → guest [`Kind::Stop`]: empty: ask the guest init to end the
+//!   workload, so that init's own end-of-workload drain runs (a graceful
+//!   stop).
 //!
 //! `frame` counts Record and Heartbeat frames from 1, so the host sees any
 //! gap in the stream. The [`Decoder`] rejects a second hello, and Record or
@@ -43,6 +49,8 @@ pub enum Kind {
     Record = 3,
     Heartbeat = 4,
     Error = 5,
+    Drain = 6,
+    Stop = 7,
 }
 
 impl Kind {
@@ -53,6 +61,8 @@ impl Kind {
             3 => Self::Record,
             4 => Self::Heartbeat,
             5 => Self::Error,
+            6 => Self::Drain,
+            7 => Self::Stop,
             _ => return None,
         })
     }
@@ -186,6 +196,10 @@ pub enum Frame {
         status: SensorStatus,
     },
     Error(String),
+    /// Host → guest: drain now ([`Kind::Drain`]).
+    Drain,
+    /// Host → guest: end the workload gracefully ([`Kind::Stop`]).
+    Stop,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -268,6 +282,8 @@ impl Decoder {
                     .map_err(|_| DecodeError::Malformed("heartbeat"))?,
             },
             Kind::Error => Frame::Error(String::from_utf8_lossy(&payload).into_owned()),
+            Kind::Drain => Frame::Drain,
+            Kind::Stop => Frame::Stop,
         }))
     }
 }
@@ -358,6 +374,18 @@ mod tests {
             assert!(matches!(d.next_frame(), Ok(Some(Frame::Hello(h))) if h.v == HELLO_V1));
             assert!(matches!(d.next_frame(), Err(DecodeError::Malformed(_))));
         }
+    }
+
+    #[test]
+    fn host_frames_decode_without_a_hello() {
+        let mut d = Decoder::new();
+        d.push(&encode(Kind::Ack, &[]));
+        d.push(&encode(Kind::Drain, &[]));
+        d.push(&encode(Kind::Stop, &[]));
+        assert_eq!(d.next_frame(), Ok(Some(Frame::Ack)));
+        assert_eq!(d.next_frame(), Ok(Some(Frame::Drain)));
+        assert_eq!(d.next_frame(), Ok(Some(Frame::Stop)));
+        assert_eq!(d.next_frame(), Ok(None));
     }
 
     #[test]

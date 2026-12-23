@@ -520,8 +520,17 @@ impl Capture {
             let (tx, rx) = std::sync::mpsc::channel();
             p.send(VmEvent::Ended(exit_code, tx));
             // The collector answers once the frames already received are
-            // read (the final heartbeat may still be in the socket).
-            let failed = rx.recv_timeout(Duration::from_secs(3)).unwrap_or(true);
+            // read (the final heartbeat may still be in the socket); it
+            // bounds that read itself (`END_READ`) and records the cause.
+            let failed = match rx.recv_timeout(END_READ + Duration::from_secs(5)) {
+                Ok(f) => f,
+                Err(_) => {
+                    return Some(unavailable(
+                        MonitorSource::Proc,
+                        "the activity collector did not answer at the VM's end".to_string(),
+                    ))
+                }
+            };
             if !failed {
                 return None;
             }
@@ -534,6 +543,35 @@ impl Capture {
         }
         let _ = exit_code;
         None
+    }
+
+    /// A graceful stop (`nanosb stop`, a restart): with a relay that
+    /// announced the guest init's drain, ask it to have init end the
+    /// workload, so that init's own drain runs before the VM ends. `false`:
+    /// not possible (no such relay); stop the VM directly.
+    pub fn request_guest_stop(&self) -> bool {
+        #[cfg(unix)]
+        if let Some(p) = &self.proc {
+            let (tx, rx) = std::sync::mpsc::channel();
+            p.send(VmEvent::GuestStop(tx));
+            return rx.recv_timeout(Duration::from_secs(2)).unwrap_or(false);
+        }
+        false
+    }
+
+    /// A forced stop (timeout, disk quota, a second or forced stop): ask the
+    /// relay to drain now and wait at most `wait` for its final heartbeat.
+    /// Without it the loss is recorded (`sensor.gap`, "stopped by the host
+    /// before the final drain"). Nothing to do without a relay that
+    /// announced the drain.
+    pub fn drain_before_kill(&self, wait: Duration) {
+        #[cfg(unix)]
+        if let Some(p) = &self.proc {
+            let (tx, rx) = std::sync::mpsc::channel();
+            p.send(VmEvent::DrainNow(wait, tx));
+            let _ = rx.recv_timeout(wait + Duration::from_secs(1));
+        }
+        let _ = wait;
     }
 
     /// A layer that is on stopped running: the sandbox must stop (fail
@@ -1034,6 +1072,12 @@ enum VmEvent {
     /// the run counts as a monitoring failure
     /// ([`ActivityCapture::vm_ended_on_its_own`]).
     Ended(i32, std::sync::mpsc::Sender<bool>),
+    /// A graceful stop: ask the relay to have the guest init end the
+    /// workload (a `Stop` frame); the answer says whether it was sent.
+    GuestStop(std::sync::mpsc::Sender<bool>),
+    /// A forced stop: ask the relay to drain now (a `Drain` frame); the
+    /// answer says whether its final heartbeat arrived within the wait.
+    DrainNow(Duration, std::sync::mpsc::Sender<bool>),
 }
 
 /// The proc collector's timers (design §4.3, `docs/protocol/activity-relay.md`).
@@ -1052,6 +1096,12 @@ struct RelayTimings {
     /// ends when the guest shuts down on its own).
     eof_grace: Duration,
 }
+
+/// How long the collector reads what the relay's stream still holds when
+/// the VM ended on its own, before it decides; reading longer is a failure
+/// with its own cause.
+#[cfg(unix)]
+const END_READ: Duration = Duration::from_secs(2);
 
 /// How often the proc collector checks its deadlines: a failure is seen at
 /// most this much after its deadline (plus the supervisor's 25 ms loop).
@@ -1307,6 +1357,32 @@ impl RelayState {
         true
     }
 
+    /// A forced stop came before the relay's final drain: what the ring
+    /// still held is lost, recorded so (not a failure: the host stops it).
+    fn drain_missed(&mut self, out: &mut Vec<RawEvent>) {
+        out.push(
+            RawEvent::new(Source::Sensor, kind::SENSOR_GAP)
+                .field("source", "proc")
+                .field("reason", "stopped by the host before the final drain"),
+        );
+    }
+
+    /// Reading the stream at the VM's end took longer than `END_READ`
+    /// without the final heartbeat: the run's end is not proven monitored.
+    fn end_read_overran(&mut self, out: &mut Vec<RawEvent>) {
+        if self.failure.is_some() {
+            return;
+        }
+        let reason = "the activity collector could not read the kernel-sensor relay's \
+                      stream to its end within 2 s of the VM's end";
+        out.push(
+            RawEvent::new(Source::Sensor, kind::SENSOR_GAP)
+                .field("source", "proc")
+                .field("reason", reason),
+        );
+        self.failure = Some(reason.to_string());
+    }
+
     /// The VM process ended on its own: as when the supervisor stops it,
     /// the stream's end and the silence that follow are expected.
     fn vm_gone(&mut self) {
@@ -1484,8 +1560,12 @@ impl RelayState {
                 }
                 self.programs = self.programs.max(status.programs);
                 if status.last {
-                    // The end-of-workload drain is complete; the relay waits
-                    // for this Ack before it lets init power off.
+                    // The end-of-workload drain (or the host's Drain) is
+                    // complete; the relay waits for this Ack before it lets
+                    // init power off.
+                    if !self.drained {
+                        info!("kernel-sensor relay drained (final heartbeat)");
+                    }
                     self.drained = true;
                     return Reply::Ack;
                 }
@@ -1512,6 +1592,9 @@ impl RelayState {
                 Reply::Close
             }
             Ok(Frame::Ack) => self.refuse("unexpected ack from the guest".into(), out),
+            Ok(Frame::Drain | Frame::Stop) => {
+                self.refuse("a host frame from the guest".into(), out)
+            }
             Err(e) => self.refuse(format!("{e:?}"), out),
         }
     }
@@ -1744,6 +1827,7 @@ fn read_stream(
 #[cfg(unix)]
 fn run_proc(io: ProcIo, timings: RelayTimings) {
     use nanosb_protocol::activity_relay as wire;
+    use std::io::Write;
 
     let ProcIo {
         listener,
@@ -1754,6 +1838,8 @@ fn run_proc(io: ProcIo, timings: RelayTimings) {
         failure,
     } = io;
     let mut state = RelayState::new(timings);
+    // A forced stop's Drain request: its deadline and who waits.
+    let mut pending_drain: Option<(Instant, std::sync::mpsc::Sender<bool>)> = None;
     let mut stream: Option<std::os::unix::net::UnixStream> = None;
     let mut accepted = false;
     let mut decoder = wire::Decoder::new();
@@ -1772,13 +1858,47 @@ fn run_proc(io: ProcIo, timings: RelayTimings) {
                     decoder = wire::Decoder::new();
                     state.reboot(&mut out);
                 }
+                VmEvent::GuestStop(answer) => {
+                    let sent = state.hello
+                        && state.drain
+                        && stream.as_mut().is_some_and(|s| {
+                            s.write_all(&wire::encode(wire::Kind::Stop, &[])).is_ok()
+                        });
+                    let _ = answer.send(sent);
+                }
+                VmEvent::DrainNow(wait, answer) => {
+                    let sent = state.hello
+                        && state.drain
+                        && !state.drained
+                        && stream.as_mut().is_some_and(|s| {
+                            s.write_all(&wire::encode(wire::Kind::Drain, &[])).is_ok()
+                        });
+                    if state.drained || !(state.hello && state.drain) {
+                        let _ = answer.send(true);
+                    } else if !sent {
+                        state.drain_missed(&mut out);
+                        let _ = answer.send(false);
+                    } else {
+                        pending_drain = Some((Instant::now() + wait, answer));
+                    }
+                }
                 VmEvent::Ended(code, answer) => {
                     // Read what the relay already sent (its final heartbeat)
                     // before deciding.
+                    let mut overran = false;
                     if let Some(s) = stream.as_mut() {
+                        let start = Instant::now();
                         while read_stream(s, &mut decoder, &mut state, &mut buf, &mut out)
                             == ReadOutcome::Data
-                        {}
+                        {
+                            if start.elapsed() >= END_READ {
+                                overran = !state.drained;
+                                break;
+                            }
+                        }
+                    }
+                    if overran {
+                        state.end_read_overran(&mut out);
                     }
                     let failed = state.ended(code, &mut out);
                     for e in out.drain(..) {
@@ -1834,6 +1954,17 @@ fn run_proc(io: ProcIo, timings: RelayTimings) {
                 state.resume(now);
             }
             state.tick(now, &mut out);
+        }
+        if let Some((deadline, _)) = &pending_drain {
+            let done = state.drained;
+            if done || Instant::now() >= *deadline {
+                if !done {
+                    state.drain_missed(&mut out);
+                }
+                if let Some((_, answer)) = pending_drain.take() {
+                    let _ = answer.send(done);
+                }
+            }
         }
         // Recorded before the failure is visible, so the log explains the
         // stop that follows.
@@ -2793,6 +2924,87 @@ mod tests {
         s.write_all(&beat(1, 0)).unwrap();
         s.write_all(&final_beat(2)).unwrap();
         assert!(!ended(&r.collector, 0));
+        drop(s);
+        r.finish();
+    }
+
+    /// A forced stop's Drain: the host writes the frame and waits for the
+    /// final heartbeat; without one within the wait, an explicit
+    /// sensor.gap. A graceful stop's Stop frame reaches the relay.
+    #[cfg(unix)]
+    #[test]
+    fn host_stops_ask_the_relay_to_drain_or_stop() {
+        use relay::*;
+        use std::io::{Read, Write};
+        let read_kind = |s: &mut std::os::unix::net::UnixStream| {
+            let mut h = [0u8; 5];
+            s.read_exact(&mut h).unwrap();
+            h[0]
+        };
+        let r = rig(QUICK);
+        r.collector.vm_started(Some(me()));
+        let mut s = r.connect();
+        drain_hello(&mut s);
+        s.write_all(&beat(1, 0)).unwrap();
+        // Stop: the frame arrives.
+        let (tx, rx) = std::sync::mpsc::channel();
+        r.collector.send(VmEvent::GuestStop(tx));
+        assert!(rx.recv_timeout(Duration::from_secs(2)).unwrap());
+        assert_eq!(
+            read_kind(&mut s),
+            nanosb_protocol::activity_relay::Kind::Stop as u8
+        );
+        // Drain answered by a final heartbeat in time.
+        let (tx, rx) = std::sync::mpsc::channel();
+        r.collector
+            .send(VmEvent::DrainNow(Duration::from_secs(2), tx));
+        assert_eq!(
+            read_kind(&mut s),
+            nanosb_protocol::activity_relay::Kind::Drain as u8
+        );
+        s.write_all(&final_beat(2)).unwrap();
+        assert!(rx.recv_timeout(Duration::from_secs(3)).unwrap(), "drained");
+        drop(s);
+        let evs = r.finish();
+        assert!(!evs.iter().any(|e| e.kind == "sensor.gap"));
+
+        // Drain without an answer: sensor.gap, not a failure.
+        let r = rig(QUICK);
+        r.collector.vm_started(Some(me()));
+        let mut s = r.connect();
+        drain_hello(&mut s);
+        s.write_all(&beat(1, 0)).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        r.collector
+            .send(VmEvent::DrainNow(Duration::from_millis(300), tx));
+        assert!(
+            !rx.recv_timeout(Duration::from_secs(3)).unwrap(),
+            "not drained"
+        );
+        assert_eq!(r.collector.failure(), None);
+        drop(s);
+        let evs = r.finish();
+        assert!(evs.iter().any(|e| e.kind == "sensor.gap"
+            && e.fields["reason"] == "stopped by the host before the final drain"));
+    }
+
+    /// The guest may not send the host's frames.
+    #[cfg(unix)]
+    #[test]
+    fn host_frames_from_the_guest_are_refused() {
+        use relay::*;
+        use std::io::Write;
+        let r = rig(QUICK);
+        r.collector.vm_started(Some(me()));
+        let mut s = r.connect();
+        drain_hello(&mut s);
+        s.write_all(&nanosb_protocol::activity_relay::encode(
+            nanosb_protocol::activity_relay::Kind::Drain,
+            &[],
+        ))
+        .unwrap();
+        let f = r.wait_failure().expect("refused");
+        assert!(f.contains("host frame from the guest"), "{f}");
         drop(s);
         r.finish();
     }

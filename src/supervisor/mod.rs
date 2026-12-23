@@ -212,6 +212,52 @@ static STOP_SIGNAL: AtomicBool = AtomicBool::new(false);
 /// that is on stopped running (its state is `error`).
 const MONITORING_FAILED_EXIT: i32 = 1;
 
+/// How the host ends a VM, for the kernel sensor's last records.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum HostStop {
+    /// The VM ended on its own, or a monitoring failure stops it at once.
+    None,
+    /// `nanosb stop`, a stop signal, a restart: the guest init ends the
+    /// workload and drains the relay itself.
+    Graceful,
+    /// A timeout, the disk quota, a forced or second stop: the relay drains
+    /// on the host's request, then the VM is killed.
+    Forced,
+}
+
+/// How long a graceful stop waits for the guest init to end the workload
+/// and drain the relay: init's grace for the workload (3 s), its kill and
+/// reap (3 s) and the drain (5 s), plus margin.
+const GUEST_STOP_WAIT: Duration = Duration::from_secs(12);
+
+/// How long a forced stop waits for the relay's final heartbeat.
+const FORCED_DRAIN_WAIT: Duration = Duration::from_secs(2);
+
+/// A graceful stop through the guest: ask the relay to have init end the
+/// workload, then wait for the VM to end on its own. `false`: not possible
+/// (no relay that announced the drain), a forced or second stop came, or
+/// the VM did not end within [`GUEST_STOP_WAIT`].
+fn end_in_guest(
+    c: &activity::Capture,
+    vm_threads: &[std::thread::JoinHandle<()>],
+    force_stop: &AtomicBool,
+) -> bool {
+    if !c.request_guest_stop() {
+        return false;
+    }
+    let deadline = Instant::now() + GUEST_STOP_WAIT;
+    while Instant::now() < deadline {
+        if vm_threads.iter().all(|t| t.is_finished()) {
+            return true;
+        }
+        if force_stop.load(Ordering::SeqCst) {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    false
+}
+
 /// Whether a monitoring layer's failure stops the sandbox. A VM that has
 /// already exited on its own wins: its end explains the relay's, so the run
 /// ends as the workload ended it (a normal exit is never turned into a
@@ -441,6 +487,8 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     // VM that already ended unmonitored (the guest init stops it when the
     // relay is not ready), never reports the sandbox as running: the loop
     // below ends it as a monitoring failure.
+    // Logged once: the post-loop check sees the same failure again.
+    let unmonitored_logged = std::cell::Cell::new(false);
     let ended_unmonitored = || {
         let code = sandbox
             .lock()
@@ -450,7 +498,9 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         code.is_some_and(
             |c| match capture.as_ref().and_then(|cap| cap.vm_ended_on_its_own(c)) {
                 Some(e) => {
-                    log_unmonitored_end(&args.sandbox_name, c, &e);
+                    if !unmonitored_logged.replace(true) {
+                        log_unmonitored_end(&args.sandbox_name, c, &e);
+                    }
                     true
                 }
                 None => false,
@@ -608,6 +658,8 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     let mut vm_exited_on_its_own = false;
     // A monitoring layer that is on stopped running (fail closed).
     let mut monitoring_stopped = false;
+    // How the host ends the VM, for the kernel sensor's last records.
+    let mut host_stop = HostStop::None;
     let mut restart_failed_at = Instant::now();
     loop {
         if let Some(e) = capture.as_ref().and_then(|c| c.layer_failure()) {
@@ -626,6 +678,11 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         }
         if stop_requested.load(Ordering::SeqCst) || STOP_SIGNAL.load(Ordering::SeqCst) {
             info!("Stop requested for sandbox '{}'", args.sandbox_name);
+            host_stop = if force_stop.load(Ordering::SeqCst) {
+                HostStop::Forced
+            } else {
+                HostStop::Graceful
+            };
             break;
         }
         if restart_requested.swap(false, Ordering::SeqCst) {
@@ -637,6 +694,12 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
             // A restart is a graceful stop: drain dockerd so its data disk is
             // synced before the VM goes down (the lock is not held meanwhile).
             drain_docker_if_needed(&sandbox, &sandbox_dir, false);
+            // Then let the guest init end the workload and drain the relay.
+            if let Some(c) = &capture {
+                if !end_in_guest(c, &vm_threads, &force_stop) {
+                    c.drain_before_kill(FORCED_DRAIN_WAIT);
+                }
+            }
             {
                 let mut guard = sandbox.lock().unwrap();
                 if let Some(sb) = guard.as_mut() {
@@ -749,6 +812,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
                 "Sandbox '{}' timed out after {}s, stopping VM",
                 args.sandbox_name, args.timeout_secs
             );
+            host_stop = HostStop::Forced;
             break;
         }
         if let Some(quota_mb) = disk_quota_mb {
@@ -765,6 +829,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
                         "Sandbox '{}' exceeded disk quota ({} MiB > {} MiB); stopping VM",
                         args.sandbox_name, used_mb, quota_mb
                     );
+                    host_stop = HostStop::Forced;
                     break;
                 }
             }
@@ -790,6 +855,21 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     // Drain dockerd first so its data disk is cleanly synced before the VM goes
     // down. Skipped on a forced stop/kill or when the guest agent is unreachable.
     drain_docker_if_needed(&sandbox, &sandbox_dir, force);
+    // The kernel sensor's last records: a graceful stop lets the guest init
+    // end the workload (its own drain runs); a forced one asks the relay to
+    // drain now. A monitoring-failure stop does not wait.
+    if let Some(c) = &capture {
+        match host_stop {
+            HostStop::Graceful => {
+                if !end_in_guest(c, &vm_threads, &force_stop) {
+                    c.drain_before_kill(FORCED_DRAIN_WAIT);
+                }
+            }
+            HostStop::Forced => c.drain_before_kill(FORCED_DRAIN_WAIT),
+            HostStop::None => {}
+        }
+    }
+    let force = force_stop.load(Ordering::SeqCst);
     {
         let mut guard = sandbox.lock().unwrap();
         if let Some(sb) = guard.as_mut() {
@@ -828,7 +908,9 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     if vm_exited_on_its_own && !monitoring_stopped {
         let code = vm_exit_code.unwrap_or(255);
         if let Some(e) = capture.as_ref().and_then(|c| c.vm_ended_on_its_own(code)) {
-            log_unmonitored_end(&args.sandbox_name, code, &e);
+            if !unmonitored_logged.get() {
+                log_unmonitored_end(&args.sandbox_name, code, &e);
+            }
             monitoring_stopped = true;
         }
     }
@@ -1884,10 +1966,12 @@ fn handle_connection(
                         let _ = stream.write_all(b"\n");
                     }
                     ControlRequest::Stop { force } => {
-                        if force.unwrap_or(false) {
+                        // A second stop while the first is under way is a
+                        // forced one.
+                        let again = stop_requested.swap(true, Ordering::SeqCst);
+                        if force.unwrap_or(false) || again {
                             force_stop.store(true, Ordering::SeqCst);
                         }
-                        stop_requested.store(true, Ordering::SeqCst);
                         let resp = serde_json::to_string(&ControlResponse::Ok {
                             version: PROTOCOL_VERSION.to_string(),
                         })

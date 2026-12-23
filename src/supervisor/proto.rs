@@ -699,10 +699,11 @@ fn ack_ok(stream: &mut LocalStream) -> std::io::Result<()> {
 }
 
 fn ack_stop(stream: &mut LocalStream, ctx: &Ctx, force: bool) -> std::io::Result<()> {
-    if force {
+    // A second stop while the first is under way is a forced one.
+    let again = ctx.stop_requested.swap(true, Ordering::SeqCst);
+    if force || again {
         ctx.force_stop.store(true, Ordering::SeqCst);
     }
-    ctx.stop_requested.store(true, Ordering::SeqCst);
     ack_ok(stream)
 }
 
