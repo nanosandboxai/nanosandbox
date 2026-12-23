@@ -473,7 +473,7 @@ sandboxes:
       layers:             # which layers run; every layer defaults to on
         net: true
         fs: true
-        proc: true
+        proc: true        # needs firmware with the current eBPF overlay (else the start is refused); while it is on, cgroups the workload creates can limit memory and I/O only with docker.enabled, and no new cgroup v1 hierarchy can be mounted
         exec: true
         pty: true         # record redacted terminal output (default: on locally, off via node agent / shim); `monitor.pty` is a deprecated alias
         console: true

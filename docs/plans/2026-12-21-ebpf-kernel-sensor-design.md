@@ -146,11 +146,16 @@ unchanged:
   process whether anything uses it, and `memory` and `io` together cost
   about one point of run time on a disk (ext4) root (with them the
   sensor measured +4.0 to +5.6 % on aarch64, at the 5 % gate of §7).
-  `cpu`, `cpuset` and `pids` cost nothing measurable. The consequence is user-visible: in a
-  monitored sandbox without Docker mode, cgroups the workload creates
-  itself cannot limit memory or I/O (a container runtime started by hand
-  there runs, and `--cpus` works, but `--memory` does not); Docker mode
-  has all of them. A listed controller
+  `cpu`, `cpuset` and `pids` cost nothing measurable. This is decided
+  behaviour (user decision 2026-12-23: `memory` and `io` only in Docker
+  mode), and it is user-visible: in a monitored sandbox without Docker
+  mode, cgroups the workload creates itself cannot limit memory or I/O.
+  A container runtime started by hand there (a `dockerd`, podman,
+  nerdctl, containerd) runs and `--cpus` works, but `--memory` and I/O
+  limits fail; k3s, kind and a kubelet do not start, because they need
+  the `memory` controller. Such workloads use Docker mode, which has
+  every controller, or turn the `proc` layer off. Limits a cloud Pod
+  sets apply to the VM on the host and are not affected. A listed controller
   that cannot be enabled is named on the guest console and the workload
   runs without it. Both need a guest kernel without `RT_GROUP_SCHED`
   (§4.5): with it, a realtime task outside the root cgroup makes `+cpu`
@@ -206,16 +211,28 @@ unchanged:
   kernel has no v1 memory controller (`MEMCG_V1` is off), and a v1
   `blkio` hierarchy limits only block I/O, which the relay does not
   depend on once it runs (a stall would still end in init's watchdog or
-  the host's heartbeat gap). The cgroup
-  namespace is not what closes it. It only has the side
-  effect that a new cgroup v1 hierarchy cannot be created from inside it
-  (the kernel refuses that from a non-initial cgroup namespace), and it is
+  the host's heartbeat gap). The workload's cgroup
+  namespace stays (user decision 2026-12-23), with its side effect: a new
+  cgroup v1 hierarchy cannot be created from inside it (the kernel
+  refuses that from a non-initial cgroup namespace), so an image that
+  mounts one, such as a systemd that wants `name=systemd` on v1, fails
+  that mount. The namespace is not what closes v1 starvation, and it is
   no security boundary: guest root can enter the initial cgroup namespace
-  through `/proc/1/ns/cgroup` (`setns`) and create a named v1 hierarchy
-  there. That is harmless: a named hierarchy has no controller, a v1 line
-  in `/proc/<pid>/cgroup` is no move (the relay compares the `0::` line),
-  and the refusal of moves depends on who writes and on the root cgroup's
-  kernfs node, not on the namespace the writer is in. The relay holds its
+  through `/proc/1/ns/cgroup` (`setns`) and mount v1 hierarchies there. A
+  named hierarchy has no controller. The controllers that have no cgroup
+  v2 side stay mountable on v1 from there: `devices`, `net_cls`,
+  `perf_event`, `cpuacct`, and on x86_64 `hugetlb`. Moves on a v1
+  hierarchy, the relay's and init's included, are allowed and recorded
+  nowhere: the move refusal checks the cgroup v2 root's `cgroup.procs`
+  and `cgroup.threads` only, and the relay compares only the `0::` line
+  of its membership. None of these controllers can stop or starve the
+  relay, which is why that is harmless: `devices` (`devices.deny a`)
+  refuses only device opens made afterwards, and the relay's vsock and
+  its other fds are open before the workload starts and it opens no
+  device later; `net_cls` and `perf_event` only tag or count; `cpuacct`
+  only accounts; `hugetlb` limits huge pages, which the relay does not
+  use. The move refusal itself depends on who writes and on the cgroup
+  v2 root's kernfs node, not on the namespace the writer is in. The relay holds its
   own `cpu.weight` at 10000 once the cpu controller is on. INIT_TASK is
   noted when the relay loads the sensor (init is its parent).
 - At the workload's end init first kills (SIGKILL) and reaps every other
@@ -581,6 +598,17 @@ frame (its text says the records were not sent).
 `libkrunfw.activity-audit` by `libkrunfw.activity-ebpf`;
 `runtime::firmware::activity_audit_supported()` becomes
 `kernel_sensor_supported()`).
+
+The marker carries the overlay's revision: the kernel version, then
+`overlay-revision=<N>` (`OVERLAY_REVISION` in `enable-activity-ebpf.py`,
+written by `write-netfilter-marker.sh`; `EBPF_OVERLAY_REVISION` in
+`runtime::firmware`). The runtime needs revision 2 or later (revision 2
+keeps `RT_GROUP_SCHED` off, below); a marker without the line is revision
+1. On a firmware with no marker or an earlier revision the `kernel_sensor`
+capability is not advertised and a sandbox with the `proc` layer on is
+refused at create, with the layer and the cause named ("…overlay is too
+old (…overlay revision 1, this runtime needs 2); rebuild the firmware…"),
+instead of the guest init stopping every monitored VM at boot.
 
 Turned on (with their Kconfig dependencies, which the `--built` check
 verifies survived `olddefconfig`): `SECURITY` (off on aarch64 today),

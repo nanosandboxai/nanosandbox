@@ -415,12 +415,17 @@ config overlay instead of a fork:
   run by the `rust` job of `ci.yml`; they fail without the libkrunfw submodule
   unless `NANOSB_ALLOW_NO_SUBMODULE=1`),
   and the `libkrunfw.activity-ebpf` marker (written by `write-netfilter-marker.sh`
-  after `--built` passes). BTF needs `pahole` (the `dwarves` package) in every
+  after `--built` passes: the kernel version, then `overlay-revision=<N>`, from
+  `OVERLAY_REVISION` in `enable-activity-ebpf.py`; raise it together with
+  `runtime::firmware::EBPF_OVERLAY_REVISION` when the runtime starts to depend
+  on an overlay change, so that a firmware from an earlier overlay refuses the
+  `proc` layer at create). BTF needs `pahole` (the `dwarves` package) in every
   kernel build: the `install-deps-*.sh` scripts, both workflows and the macOS
   builder install it. It runs next to the netfilter overlay in `build-all.sh`
   and the kernel-bundle steps of both workflows. The installers and the runtime
   bundle ship the marker, and `runtime::firmware::kernel_sensor_supported()`
-  gates the `kernel_sensor` capability and the `proc` layer on it. It replaced
+  gates the `kernel_sensor` capability and the `proc` layer on it and on its
+  overlay revision. It replaced
   the audit overlay; the old `libkrunfw.activity-audit` marker enables nothing
   and the installers remove it.
 - The CI cache key includes the submodule tree and the enable/check/marker scripts, so a
