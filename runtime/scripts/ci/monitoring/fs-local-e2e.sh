@@ -85,9 +85,13 @@ fail = []
 def need(c, what):
     print(("PASS " if c else "FAIL ") + what)
     if not c: fail.append(what)
+# The legacy calls are what busybox uses on x86_64 (open, unlink); aarch64
+# has only the *at forms.
+SAME = {"openat": {"openat", "open"}, "unlinkat": {"unlinkat", "unlink"}}
 def hits(suffix, success=None, op=None):
     return [e for e in fw if any(str(p).endswith(suffix) for p in e.get("paths", []))
-            and (success is None or e.get("success") is success) and (op is None or e.get("op") == op)]
+            and (success is None or e.get("success") is success)
+            and (op is None or e.get("op") in SAME.get(op, {op}))]
 def failed(op_kinds):
     return [e for e in fw if e.get("success") is False and e["kind"] in op_kinds]
 # R11
