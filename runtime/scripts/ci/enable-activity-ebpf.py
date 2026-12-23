@@ -13,7 +13,11 @@ Turns OFF audit (no longer the collector) and keeps OFF kernel attack
 surface a workload could use to blind the sensor: modules, kexec (both
 kexec_load and kexec_file_load), /dev/mem,
 /dev/port, /proc/kcore, magic SysRq, debugfs, kprobes, and on aarch64 the
-32-bit COMPAT syscall layer.
+32-bit COMPAT syscall layer. Also keeps OFF `RT_GROUP_SCHED` (on in the
+x86_64 config upstream): with it, cgroup v2 enables the `cpu` controller
+only while no realtime task sits outside the root cgroup, and a task in a
+cpu cgroup cannot become realtime; the relay's SCHED_FIFO tick thread and
+the workload's `cpu` controller need both (design §4.4).
 
 Kconfig dependencies the design names are listed too: `DEBUG_KERNEL` (the
 debug-info choice depends on it; off on aarch64/riscv64 upstream),
@@ -82,6 +86,10 @@ OFF = [
     "CONFIG_MAGIC_SYSRQ",
     "CONFIG_DEBUG_FS",
     "CONFIG_KPROBES",
+    # Realtime group scheduling: with it the relay's SCHED_FIFO tick thread
+    # (in its own cgroup) and the cgroup v2 `cpu` controller exclude each
+    # other (on in the x86_64 config upstream).
+    "CONFIG_RT_GROUP_SCHED",
 ]
 # Only where the architecture has it (aarch64 libkrunfw sets COMPAT=y).
 OFF_AARCH64 = ["CONFIG_COMPAT"]

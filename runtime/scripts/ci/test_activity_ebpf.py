@@ -217,6 +217,37 @@ class OverlayTest(unittest.TestCase):
         self.assertIn("CONFIG_SECURITY_PATH", out)
         self.assertIn("CONFIG_SECURITY_NETWORK", out)
 
+    def test_rt_group_sched_is_turned_off_and_checked(self):
+        # x86_64 ships CONFIG_RT_GROUP_SCHED=y upstream. With it the relay's
+        # SCHED_FIFO tick thread and the cgroup v2 cpu controller exclude
+        # each other (design §4.4), so the overlay turns it off everywhere.
+        p = self.path("config-libkrunfw_x86_64")
+        replace_line(p, "CONFIG_RT_GROUP_SCHED", "CONFIG_RT_GROUP_SCHED=y")
+        rc, out = check("--configs", p)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("CONFIG_RT_GROUP_SCHED must be off", out)
+        self.overlay_all()
+        for c in self.ov.CONFIGS:
+            with open(self.path(c)) as f:
+                text = f.read()
+            self.assertIn("# CONFIG_RT_GROUP_SCHED is not set\n", text, c)
+            self.assertNotIn("CONFIG_RT_GROUP_SCHED=", text, c)
+        rc, out = check("--configs", self.tmp)
+        self.assertEqual(rc, 0, out)
+        # A built kernel that still has it (an overlay that did not run).
+        built = self.path("built.config")
+        with open(p) as f:
+            body = f.read()
+        with open(built, "w") as f:
+            f.write("# Linux/x86 6.12.76 Kernel Configuration\n")
+            f.write(body)
+        rc, out = check("--built", built)
+        self.assertEqual(rc, 0, out)
+        replace_line(built, "CONFIG_RT_GROUP_SCHED", "CONFIG_RT_GROUP_SCHED=y")
+        rc, out = check("--built", built)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("CONFIG_RT_GROUP_SCHED", out)
+
 
 if __name__ == "__main__":
     unittest.main()

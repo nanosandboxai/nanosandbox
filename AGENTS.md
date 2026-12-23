@@ -405,7 +405,9 @@ config overlay instead of a fork:
   events, tracepoints, ftrace with direct calls (arm64 via call ops), DWARF
   `DEBUG_INFO` + `DEBUG_INFO_BTF`; off: `AUDIT`, `AUDITSYSCALL`; kept off:
   `MODULES`, `KEXEC` + `KEXEC_FILE`, `DEVMEM`, `DEVPORT`, `PROC_KCORE`, `MAGIC_SYSRQ`,
-  `DEBUG_FS`, `KPROBES`, aarch64 `COMPAT`), `check-activity-ebpf-config.py`
+  `DEBUG_FS`, `KPROBES`, aarch64 `COMPAT`, and `RT_GROUP_SCHED`, on in x86_64
+  upstream, which sets the relay's realtime tick thread against the cgroup v2
+  `cpu` controller), `check-activity-ebpf-config.py`
   (`--configs` / `--built`; `--built` catches an option `olddefconfig` dropped
   for a missing dependency), its tests `test_activity_ebpf.py`
   (`python3 -m unittest discover -s runtime/scripts/ci -p 'test_activity_ebpf.py'`;

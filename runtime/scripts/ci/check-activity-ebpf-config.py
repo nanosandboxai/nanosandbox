@@ -9,7 +9,8 @@ Prove the eBPF kernel-sensor overlay (enable-activity-ebpf.py) took effect.
                               BPF_EVENTS, DEBUG_INFO_BTF without pahole, ...):
                               this is the check that catches it.
 
-Every ON option must be =y, every OFF option must not be =y/=m, and
+Every ON option must be =y, every OFF option must not be =y/=m (the
+kept-off list includes `RT_GROUP_SCHED`, on in x86_64 upstream), and
 CONFIG_LSM must list `bpf`. Exits non-zero listing every option that is not
 as required.
 """

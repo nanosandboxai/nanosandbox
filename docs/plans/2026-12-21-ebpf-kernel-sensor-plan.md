@@ -98,7 +98,7 @@
 
 **Interfaces:**
 - Produces: `runtime::firmware::EBPF_MARKER = "libkrunfw.activity-ebpf"`, `kernel_sensor_supported() -> bool`; capability string `kernel_sensor` (replaces `activity_audit`, same hello-version rule).
-- Overlay option list: exactly design §4.5 (on: `SECURITY`, `BPF_LSM`, `CONFIG_LSM` with `bpf` appended, `BPF_JIT`, `BPF_JIT_ALWAYS_ON`, `PERF_EVENTS`, `UPROBES`, `UPROBE_EVENTS`, `BPF_EVENTS`, `TRACEPOINTS`, `FTRACE`, `FUNCTION_TRACER`, `DYNAMIC_FTRACE`, `DYNAMIC_FTRACE_WITH_DIRECT_CALLS` (arm64 also `DYNAMIC_FTRACE_WITH_CALL_OPS`), `DEBUG_INFO`, `DEBUG_INFO_DWARF_TOOLCHAIN_DEFAULT`, `DEBUG_INFO_BTF`, `SYSFS`; off: `AUDIT`, `AUDITSYSCALL`, `DEBUG_INFO_REDUCED`; kept off: `MODULES`, `KEXEC`, `DEVMEM`, `DEVPORT`, `PROC_KCORE`, `MAGIC_SYSRQ`, `DEBUG_FS`, `KPROBES`, aarch64 `COMPAT`).
+- Overlay option list: exactly design §4.5 (on: `SECURITY`, `BPF_LSM`, `CONFIG_LSM` with `bpf` appended, `BPF_JIT`, `BPF_JIT_ALWAYS_ON`, `PERF_EVENTS`, `UPROBES`, `UPROBE_EVENTS`, `BPF_EVENTS`, `TRACEPOINTS`, `FTRACE`, `FUNCTION_TRACER`, `DYNAMIC_FTRACE`, `DYNAMIC_FTRACE_WITH_DIRECT_CALLS` (arm64 also `DYNAMIC_FTRACE_WITH_CALL_OPS`), `DEBUG_INFO`, `DEBUG_INFO_DWARF_TOOLCHAIN_DEFAULT`, `DEBUG_INFO_BTF`, `SYSFS`; off: `AUDIT`, `AUDITSYSCALL`, `DEBUG_INFO_REDUCED`; kept off: `MODULES`, `KEXEC`, `DEVMEM`, `DEVPORT`, `PROC_KCORE`, `MAGIC_SYSRQ`, `DEBUG_FS`, `KPROBES`, aarch64 `COMPAT`, `RT_GROUP_SCHED`).
 
 - [ ] **Step 1: Write failing tests**
   - Python: `runtime/scripts/ci/test_activity_ebpf.py` (run with `python3 -m unittest`): overlay on a copy of each of the five configs, then `check --configs` passes; a config missing `BPF_LSM` fails naming it; `--built` on a `.config` where `olddefconfig` dropped `BPF_LSM` (no `BPF_EVENTS`) fails naming both.
