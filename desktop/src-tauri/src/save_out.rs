@@ -456,7 +456,7 @@ pub fn save(
                 return Ok((out, record));
             }
             record.made = previous.and_then(|p| p.made);
-            let replace: Vec<String> = out.differs.drain(..).collect();
+            let replace = std::mem::take(&mut out.differs);
             for rel in new.into_iter().chain(replace) {
                 let bytes =
                     read_rel(&stage, &rel).map_err(|e| conflict(format!("Not saved: {e}")))?;

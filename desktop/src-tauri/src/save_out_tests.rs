@@ -467,11 +467,14 @@ fn the_files_own_sizes_count_against_the_limit() {
     .is_err());
 }
 
-/// A guest whose files are `size` bytes each, whatever its listing said.
+/// A guest whose files are `size` bytes each, whatever its listing said
+/// (for the full-disk check, which needs `hdiutil`).
+#[cfg(target_os = "macos")]
 struct Big {
     size: u64,
 }
 
+#[cfg(target_os = "macos")]
 impl Source for Big {
     fn stat(&self, _: &str) -> Result<Stat, String> {
         Ok(Stat {
