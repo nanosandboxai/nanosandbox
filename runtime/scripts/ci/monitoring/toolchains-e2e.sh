@@ -65,6 +65,9 @@ for _ in $(seq 1 300); do
 done
 if [ "$ready" = 1 ]; then
   "$BIN" exec "$DK" -- docker run --rm docker.io/library/alpine:latest echo docker-ok > /tmp/tc-dk.txt 2>&1 || true
+  # Container limits: Docker mode keeps every cgroup controller on for the
+  # workload's cgroups (the guest init enables memory and io only for it).
+  "$BIN" exec "$DK" --shell -- 'docker run --rm --memory 64m --cpus 0.5 docker.io/library/alpine:latest sh -c "echo limits mem=\$(cat /sys/fs/cgroup/memory.max) cpu=\$(cat /sys/fs/cgroup/cpu.max)"; echo controllers=$(cat /sys/fs/cgroup/cgroup.controllers)' >> /tmp/tc-dk.txt 2>&1 || true
   # Guest-local file records the sensor makes during a Docker build.
   B_START=$(python3 -c "import time; print(time.time_ns())")
   "$BIN" exec "$DK" --shell -- 'mkdir -p /tmp/b && cd /tmp/b && printf "FROM docker.io/library/alpine:latest\nRUN apk add --no-cache curl && for i in \$(seq 1 200); do echo \$i > /tmp/f\$i; done\n" > Dockerfile && docker build --network host -q -t tc-build . && echo build-ok' >> /tmp/tc-dk.txt 2>&1 || true
@@ -94,6 +97,12 @@ need("python-ok" in open("/tmp/tc-py.txt").read(), "Python: asyncio, subprocess 
 need("rust-ok" in open("/tmp/tc-rs.txt").read(), "Rust: cargo build of a new crate works")
 need("docker-ok" in open("/tmp/tc-dk.txt").read(), "Docker mode: dockerd runs a container")
 need("build-ok" in open("/tmp/tc-dk.txt").read(), "Docker mode: docker build works with the kernel sensor on")
+dk = open("/tmp/tc-dk.txt").read()
+need("limits mem=67108864 cpu=50000 100000" in dk,
+     f"Docker mode: docker run --memory and --cpus take effect ({[l for l in dk.splitlines() if l.startswith('limits')]})")
+ctrl = [l for l in dk.splitlines() if l.startswith("controllers=")]
+need(bool(ctrl) and {"cpu", "memory", "io", "pids"} <= set(ctrl[0][len("controllers="):].split()),
+     f"Docker mode: cpu, memory, io and pids are on for the workload's cgroups ({ctrl[:1]})")
 raise SystemExit(1 if fail else 0)
 PYCHK
 echo "PASS: agent toolchains with guest hardening and the kernel sensor"

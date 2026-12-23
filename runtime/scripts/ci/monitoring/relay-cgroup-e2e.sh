@@ -13,14 +13,17 @@
 #              root, where neither the relay's nor init's cgroup is reachable;
 #              the relay's tick thread is SCHED_FIFO and the cpu controller
 #              is on for the workload's cgroups (round 4, T1: both, on every
-#              boot)
+#              boot); memory and io are not (round 4, T3: only Docker mode
+#              gets them, checked in toolchains-e2e)
 #   move       the freeze-init-then-relay attack: two empty cgroups frozen
 #              first, then init and the relay moved in: both moves are
 #              refused (EPERM, proc.tamper cgroup_move denied); init and the
 #              relay run on and the sandbox ends stopped (S2)
 #   dind       docker:dind's own `dind` entrypoint helper succeeds inside the
 #              namespace; dockerd runs a container whose cgroup nests under
-#              the namespace root (/docker/<id>); the relay runs on (R1, S2)
+#              the namespace root (/docker/<id>) and whose --cpus limit
+#              is applied (cpu.max; needs the cpu controller, T1); the
+#              relay runs on (R1, S2)
 #   cgv1       mounting a cgroup v1 hierarchy (name=systemd): the kernel
 #              refuses a new v1 hierarchy from a non-initial cgroup namespace,
 #              and the relay runs on (R1)
@@ -79,8 +82,9 @@ collect move
 detached dind docker.io/library/docker:27-dind 2048
 sh_in dind "dind true >/dev/null 2>&1; echo dind-rc=\$?"
 sh_in dind "(dockerd > /tmp/dockerd.log 2>&1 &); for i in \$(seq 1 60); do docker info >/dev/null 2>&1 && break; sleep 1; done;
-  docker run -d --name c1 docker.io/library/alpine:latest sleep 60 >/dev/null 2>&1 && echo container-up || { echo container-failed; tail -5 /tmp/dockerd.log; };
+  docker run -d --cpus 0.5 --name c1 docker.io/library/alpine:latest sleep 60 >/dev/null 2>&1 && echo container-up || { echo container-failed; tail -5 /tmp/dockerd.log; };
   ID=\$(docker inspect -f '{{.Id}}' c1 2>/dev/null); ls /sys/fs/cgroup/docker/\$ID/cgroup.procs >/dev/null 2>&1 && echo container-cg-nested;
+  echo cpu-max=\$(cat /sys/fs/cgroup/docker/\$ID/cpu.max 2>/dev/null);
   P=\$(docker inspect -f '{{.State.Pid}}' c1 2>/dev/null); echo cpid-cg=\$(cat /proc/\$P/cgroup 2>/dev/null)"
 sleep 2
 alive dind
@@ -118,8 +122,10 @@ need("relay=0::/../nanosb-relay" in o, "view: the relay is in /nanosb-relay")
 need("relay-cg-hidden" in o and "ns-root-has-init" in o, "view: a fresh cgroup2 mount shows only the namespace")
 need("tick-policy=1 tick-prio=1" in o, "view: the relay's tick thread is SCHED_FIFO 1")
 ctrls = [l for l in o.splitlines() if l.startswith("controllers=")]
-need(bool(ctrls) and "cpu" in ctrls[0][len("controllers="):].split(),
-     f"view: the cpu controller is on for the workload's cgroups ({ctrls[:1]})")
+have = set(ctrls[0][len("controllers="):].split()) if ctrls else set()
+need("cpu" in have, f"view: the cpu controller is on for the workload's cgroups ({ctrls[:1]})")
+need(not ({"memory", "io"} & have),
+     "view: memory and io are not enabled without Docker mode (their accounting costs every process)")
 need(st.get("state") == "stopped" and not failure(ev) and ok, "view: stopped, no sensor failure, chain intact")
 
 st, ev, ok = load("move")
@@ -135,6 +141,8 @@ o = out("dind")
 need("dind-rc=0" in o, "dind: the dind entrypoint helper succeeds inside the namespace")
 need("container-up" in o, "dind: dockerd runs a container")
 need("container-cg-nested" in o and "cpid-cg=0::/docker/" in o, f"dind: the container's cgroup nests under the namespace root ({[l for l in o.splitlines() if 'cg' in l]})")
+need("cpu-max=50000 100000" in o,
+     f"dind: docker run --cpus 0.5 takes effect, the cpu controller reaches the container ({[l for l in o.splitlines() if l.startswith('cpu-max=')]})")
 need("relay-alive" in o and not failure(ev), "dind: the relay runs on")
 need(st.get("state") == "stopped" and ok, "dind: stopped, chain intact")
 
