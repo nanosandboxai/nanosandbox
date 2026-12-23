@@ -14,6 +14,14 @@ export async function appIsMac(page: Page): Promise<boolean> {
   });
 }
 
+/** Whether the app in `page` takes itself for Windows (as `isWindows()` decides). */
+export async function appIsWindows(page: Page): Promise<boolean> {
+  return page.evaluate(() => {
+    const nav = navigator as Navigator & { userAgentData?: { platform?: string } };
+    return /^win/i.test(nav.userAgentData?.platform ?? nav.platform ?? "") || /Windows/.test(nav.userAgent);
+  });
+}
+
 /** A binding of the keymap ("Ctrl+Shift+KeyP") as a key Playwright presses. */
 export function asPress(binding: string): string {
   return binding
@@ -25,7 +33,7 @@ export function asPress(binding: string): string {
 /** Press `id`'s first default binding on the app's platform (⌘K, or Ctrl+Shift+P). */
 export async function pressAction(page: Page, id: ActionId): Promise<void> {
   const mac = await appIsMac(page);
-  const binding = defaultBindings(id, mac, false)[0];
+  const binding = defaultBindings(id, mac, !mac && (await appIsWindows(page)))[0];
   if (!binding) throw new Error(`${id} has no default binding here`);
   await page.keyboard.press(asPress(binding));
 }
