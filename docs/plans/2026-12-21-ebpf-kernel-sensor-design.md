@@ -130,7 +130,25 @@ unchanged:
   the host's 6 s heartbeat gap is the backstop.
 - A relay that stalls without dying (frozen, starved of CPU, stuck): the
   relay ticks init (`T`) every 100 ms from a thread of its own at
-  `SCHED_FIFO` priority 1 (load inside the guest never delays it); while
+  `SCHED_FIFO` priority 1, so that normal-priority load inside the guest
+  does not delay it. The thread becomes realtime during the relay's start,
+  before the ready byte, and a refusal fails the start (Error frame
+  `sensor start: tick thread: SCHED_FIFO refused …`, no ready byte, no
+  workload): init's bound is sized for a realtime tick, and with a
+  normal-priority one a busy guest could make init stop a healthy sandbox.
+  Init then enables the `cpu` controller for the root's children and
+  refuses the start (122) when the kernel refuses that: the relay's
+  `cpu.weight` hold and Docker's `--cpus` need it. Any other controller
+  that cannot be enabled is named on the guest console and the workload
+  runs without it. Both need a guest kernel without `RT_GROUP_SCHED`
+  (§4.5): with it, a realtime task outside the root cgroup makes `+cpu`
+  fail (EINVAL), and a task in a cpu cgroup cannot become realtime (EPERM).
+  Because the relay switches before the ready byte and init enables `cpu`
+  after it, such a kernel refuses every monitored start the same way
+  instead of losing one of the two by a race. Verified on aarch64 (test
+  hooks `nofifo` and `nocpu`); the x86_64 guest kernel, where upstream has
+  `RT_GROUP_SCHED=y`, is rerun on Linux/KVM (`host-load-e2e`,
+  `toolchains-e2e`). While
   the workload runs, init stops the VM (122) after 25 checks at least
   100 ms apart without any byte, about 2.5 s: room for a host that
   deschedules one vCPU (checked with every host core busy), well inside the
@@ -166,9 +184,21 @@ unchanged:
   either by init itself is recorded by `tp_btf/cgroup_attach_task`. As
   defence in depth the relay checks the `0::` lines of `/proc/self/cgroup`
   and `/proc/1/cgroup` every 10 ms and ends itself (Error frame `tamper: …
-  moved out of …`) when either changed. A cgroup v1 hierarchy cannot be
-  created from the workload's cgroup namespace (the kernel refuses it), and
-  a v1 line from one mounted before would be no move. The relay holds its
+  moved out of …`) when either changed. Starving the relay through a
+  cgroup v1 controller is closed by the controllers being bound to cgroup
+  v2: init enables them for the root's children before the workload
+  starts (`cpu` must come on, or init refuses the start), and the kernel
+  does not give a v1 hierarchy a controller that v2 uses; the v1-only
+  freezer is covered by the `freezer.state` refusal above. The cgroup
+  namespace is not what closes it. It only has the side
+  effect that a new cgroup v1 hierarchy cannot be created from inside it
+  (the kernel refuses that from a non-initial cgroup namespace), and it is
+  no security boundary: guest root can enter the initial cgroup namespace
+  through `/proc/1/ns/cgroup` (`setns`) and create a named v1 hierarchy
+  there. That is harmless: a named hierarchy has no controller, a v1 line
+  in `/proc/<pid>/cgroup` is no move (the relay compares the `0::` line),
+  and the refusal of moves depends on who writes and on the root cgroup's
+  kernfs node, not on the namespace the writer is in. The relay holds its
   own `cpu.weight` at 10000 once the cpu controller is on. INIT_TASK is
   noted when the relay loads the sensor (init is its parent).
 - At the workload's end init first kills (SIGKILL) and reaps every other
@@ -215,7 +245,11 @@ unchanged:
   `sensor.dead` ("the guest init stopped the VM during a graceful stop" /
   "the VM ended during a graceful stop without the final drain") and a
   monitoring failure (state `error`, exit 1); a restart then ends the run
-  instead of booting again. A forced stop
+  instead of booting again. A collector that does not say within 7 s
+  whether the final heartbeat came is a failure as well, recorded by the
+  supervisor as `sensor.gap` ("the activity collector did not answer
+  within 7 s of a graceful stop's end…"; the same at a VM's own end). A
+  forced stop
   (the timeout, the disk quota, `--force`, a second stop) sends a host
   `Drain` frame: the relay sends what its ring holds and a final
   heartbeat, the host waits at most 2 s for it, then kills the VM; without
@@ -546,7 +580,11 @@ build: CI images, `build-all.sh`, the macOS builder, and the Windows build
 in `nanosanbox-win`.
 Turned off: `AUDIT`, `AUDITSYSCALL` (no longer needed).
 Kept off: `MODULES`, `KEXEC` (every kexec path: `KEXEC` and `KEXEC_FILE`), `DEVMEM`, `DEVPORT`, `PROC_KCORE`,
-`MAGIC_SYSRQ`, `DEBUG_FS`, aarch64 `COMPAT`, `KPROBES` (not needed).
+`MAGIC_SYSRQ`, `DEBUG_FS`, aarch64 `COMPAT`, `KPROBES` (not needed), and
+`RT_GROUP_SCHED` (on in the x86_64, SEV and TDX configs upstream): with it
+the relay's realtime tick thread and the cgroup v2 `cpu` controller
+exclude each other (§4.1). The Windows firmware build in `nanosanbox-win`
+carries copies of these scripts and must follow.
 The `--built` check fails if any of these is wrong. The firmware size growth
 from BTF is measured and recorded in the report.
 
@@ -703,9 +741,11 @@ user); SEV, TDX and riscv64 firmware build and pass `--built`:
 4. Evasion suite, flood accounting (`sensor.lost` equals the kernel's lost
    counter), 32-bit binaries. Relay failures (`relay-failure-e2e`): every
    test hook ends in state `error` with the cause recorded; a relay that
-   never becomes ready (`nohello`, `early`, and `initwait`, where the
-   frozen supervisor leaves only init's own 30 s deadline) means the
-   workload never runs; a relay that exits, or ends like an uncatchable
+   never becomes ready (`nohello`, `early`, `nofifo`: a refused realtime
+   tick thread, and `initwait`, where the frozen supervisor leaves only
+   init's own 30 s deadline) means the workload never runs, and so does
+   an init that cannot enable the `cpu` controller (`nocpu`); a relay
+   that exits, or ends like an uncatchable
    SIGKILL (`vanish`), stops the VM within 1 s of its end. The
    end-of-workload drain (`drain-e2e`, 20 runs per rootfs mode): the last
    write before `exit` is in the log. Guest root against the relay and init
@@ -714,10 +754,12 @@ user); SEV, TDX and riscv64 firmware build and pass `--built`:
    to PID 1 is refused; a background process is killed and reaped before
    the drain; a `reboot(2)` from the workload is a monitoring failure; a
    workload's own exit 122 is not. Cgroups (`relay-cgroup-e2e`): the
-   `docker:dind` entrypoint and a cgroup v1 mount leave the relay running;
-   control writes on the relay's or init's cgroup are refused, also through
-   an fd opened before a move; a frozen or `cpu.max`-starved cgroup
-   prepared before the move stops the VM within 1.5 s (init's watchdog).
+   workload sees only its cgroup namespace; the relay's tick thread is
+   `SCHED_FIFO` 1 and the `cpu` controller is on for the workload's
+   cgroups; moves of init and the relay into frozen cgroups are refused;
+   the `docker:dind` entrypoint and a refused cgroup v1 mount leave the
+   relay running. A relay that stops ticking (`relay-failure-e2e`, hook
+   `freeze`) is stopped by init's watchdog 2 to 3.5 s later.
    Host stops (`host-stop-e2e`): a graceful stop and an in-place restart
    end the workload through init and drain; a timeout and a second stop
    drain on the host's request; a relay that cannot drain is a recorded

@@ -63,8 +63,12 @@ answers `D` and the nonce. Only then does init power off (no answer within
 The hello announces this drain: `"drain": true` when init passed a socket.
 
 On the same socket the relay sends init a tick (`T`) every 100 ms from a
-thread of its own (`SCHED_FIFO` 1); without any byte for about 2.5 s (25
-checks at least 100 ms apart) init stops the VM (122). The relay passes the host's `Stop`
+thread of its own (`SCHED_FIFO` 1, set before the ready byte; a refusal is
+a failed start: Error frame `sensor start: tick thread: SCHED_FIFO refused
+…` and no ready byte); without any byte for about 2.5 s (25
+checks at least 100 ms apart) init stops the VM (122). After the ready
+byte init enables the `cpu` cgroup controller for the workload's cgroups
+and stops the VM (122) before the workload starts when it cannot. The relay passes the host's `Stop`
 frame to init as `S`: init sends the workload SIGTERM, SIGKILL 3 s later,
 then its own kill, reap and drain run.
 
@@ -142,6 +146,7 @@ boot or after an in-place restart) is never reported as `running`.
 | Another connection on the relay port during a boot (the first dialler is accepted, so a second one means something else got there, first or now) | `sensor.spoof` (`reason: "another connection on the relay port"`, `connections: 1`; further ones summed at the end) | at once |
 | A heartbeat with `programs` 0 or lower than before | `sensor.dead` (`reason`) | at once |
 | Reading the stream at the VM's own end takes longer than 2 s without the final heartbeat | `sensor.gap` (`reason: "the activity collector could not read … within 2 s of the VM's end"`), a failure | 2 s after the VM's end |
+| The collector does not tell the supervisor within 7 s whether a VM's own end, or a graceful stop's end, came with the final heartbeat (the collector is busy or gone, so the supervisor records it) | `sensor.gap` (`reason: "the activity collector did not answer within 7 s of the VM's end…"` / `"…of a graceful stop's end…"`, `exit_code`), a failure | 7 s after the end |
 | The VM ended on its own without the final heartbeat, from a relay that announced the drain (exit code 122: the guest init stopped it; any other: the VM ended past init's drain, e.g. a `reboot(2)` from the workload), or before any hello | `sensor.dead` (`reason`: "the guest init stopped the VM…" or "…without the kernel-sensor relay's final drain…", `exit_code`), or `coverage.missing` without a hello; unless a cause is already recorded | at the VM's exit |
 
 **Real bounds.** The collector checks its deadlines every **250 ms** and the
