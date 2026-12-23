@@ -1078,12 +1078,40 @@ fn render_agent_tabs(
         .position(|&i| i == active_idx)
         .unwrap_or(0);
 
+    // `Tabs` does not scroll: when the labels do not fit, show the window of
+    // tabs around the active one so it is never clipped off the strip.
+    let (start, end) = tab_window(&titles, active_pos, area.width as usize);
+    let titles: Vec<Line> = titles.into_iter().skip(start).take(end - start).collect();
+
     let tabs = Tabs::new(titles)
-        .select(active_pos)
+        .select(active_pos - start)
         .highlight_style(Style::new().add_modifier(Modifier::BOLD))
         .style(Style::new().fg(theme.text_muted))
         .divider("|");
     frame.render_widget(tabs, area);
+}
+
+/// The `[start, end)` range of tab titles to draw in `width` cells: every tab
+/// when they all fit, else the active tab plus as many neighbours as fit
+/// (right first, then left). Each tab costs its label width plus the `Tabs`
+/// padding (one cell each side) and the one-cell divider.
+fn tab_window(titles: &[Line], active: usize, width: usize) -> (usize, usize) {
+    let cost = |l: &Line| l.width() + 3;
+    let total: usize = titles.iter().map(cost).sum();
+    if total <= width + 1 || titles.is_empty() {
+        return (0, titles.len());
+    }
+    let (mut start, mut end) = (active, active + 1);
+    let mut used = cost(&titles[active]);
+    while end < titles.len() && used + cost(&titles[end]) <= width + 1 {
+        used += cost(&titles[end]);
+        end += 1;
+    }
+    while start > 0 && used + cost(&titles[start - 1]) <= width + 1 {
+        start -= 1;
+        used += cost(&titles[start]);
+    }
+    (start, end)
 }
 
 /// Render a single agent panel.

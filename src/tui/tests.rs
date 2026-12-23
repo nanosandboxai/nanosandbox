@@ -3000,3 +3000,38 @@ fn add_default_display_name_shows_product_name() {
     let tabs = row_text(backend.buffer(), 1);
     assert!(tabs.contains("✻ Claude Code"), "tab row: {tabs:?}");
 }
+
+#[test]
+fn focused_last_tab_stays_visible_when_tabs_overflow() {
+    let mut app = app_with_agents(&[
+        "claude",
+        "codex",
+        "oh-my-openagent",
+        "oh-my-codex",
+        "oh-my-claude",
+        "gemini",
+    ]);
+    app.show_sandbox_sidebar = false;
+    app.focused_panel = 5;
+    for width in [60u16, 100] {
+        let backend = render_backend(&mut app, width, 20);
+        let tabs = row_text(backend.buffer(), 1);
+        assert!(
+            tabs.contains("❈ Gemini CLI"),
+            "focused tab must be visible at width {width}: {tabs:?}"
+        );
+    }
+}
+
+#[test]
+fn tabs_that_fit_are_all_shown() {
+    let mut app = app_with_agents(&["claude", "codex"]);
+    app.show_sandbox_sidebar = false;
+    app.focused_panel = 1;
+    let backend = render_backend(&mut app, 120, 20);
+    let tabs = row_text(backend.buffer(), 1);
+    assert!(
+        tabs.contains("✻ Claude Code") && tabs.contains("❂ Codex"),
+        "{tabs:?}"
+    );
+}
