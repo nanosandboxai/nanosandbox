@@ -8,6 +8,9 @@
 # color: "#RRGGBB" brand colour for the glyph, or null to use the theme's text
 #        colour (monochrome brands, or brands whose terms forbid recolouring).
 # glyph: one terminal cell, East-Asian-width neutral, unique across agents.
+# icon: SVG (or PNG when the owner publishes no SVG) for light backgrounds;
+#       icon_dark: optional variant for dark backgrounds (brands that require it).
+#       Each icon also has -64.png and -256.png rasters next to it.
 version: 1
 agents:
   - id: claude
@@ -17,13 +20,23 @@ agents:
     color: "#D97757"
     glyph: "✻"
     icon: icons/claude.svg
+    icon_source:
+      url: "https://www.anthropic.com/news (Media assets → press kit ZIP: Claude logos/3 Claude Spark/SVG/Claude Spark - Clay.svg)"
+      retrieved: 2026-12-23
+      kind: official
+      terms: https://www.anthropic.com/legal/trademark-guidelines
   - id: codex
     display_name: Codex
     vendor: OpenAI
     homepage: https://openai.com/codex
     color: null
     glyph: "❂"
-    icon: icons/codex.svg
+    icon: icons/codex.png
+    icon_source:
+      url: "https://openai.com/brand/ (Codex logo image OAI_Public_Guidelines_041.png; Blossom symbol cropped from the lockup, unaltered)"
+      retrieved: 2026-12-23
+      kind: official
+      terms: https://openai.com/brand/#usage-terms
   - id: goose
     display_name: Goose
     vendor: Block
@@ -31,6 +44,11 @@ agents:
     color: null
     glyph: "⟁"
     icon: icons/goose.svg
+    icon_source:
+      url: "https://github.com/aaif-goose/goose/blob/main/ui/desktop/src/images/icon.svg"
+      retrieved: 2026-12-23
+      kind: official
+      terms: https://github.com/aaif-goose/goose/blob/main/LICENSE
   - id: cursor
     display_name: Cursor
     vendor: Anysphere
@@ -38,6 +56,12 @@ agents:
     color: null
     glyph: "⬢"
     icon: icons/cursor.svg
+    icon_dark: icons/cursor-dark.svg
+    icon_source:
+      url: "https://cursor.com/en-US/brand (cursor-brand-assets.zip: General Logos/Cube/SVG/CUBE_2D_LIGHT.svg, CUBE_2D_DARK.svg)"
+      retrieved: 2026-12-23
+      kind: official
+      terms: https://cursor.com/en-US/brand
   - id: opencode
     display_name: OpenCode
     vendor: SST
@@ -45,13 +69,24 @@ agents:
     color: null
     glyph: "⎔"
     icon: icons/opencode.svg
+    icon_dark: icons/opencode-dark.svg
+    icon_source:
+      url: "https://opencode.ai/brand (opencode-logo-light.svg, opencode-logo-dark.svg)"
+      retrieved: 2026-12-23
+      kind: official
+      terms: https://opencode.ai/brand
   - id: aider
     display_name: Aider
     vendor: Aider
     homepage: https://aider.chat
     color: "#14B014"
     glyph: "⊛"
-    icon: icons/aider.svg
+    icon: icons/aider.png
+    icon_source:
+      url: "https://github.com/Aider-AI/aider/blob/main/aider/website/assets/icons/apple-touch-icon.png"
+      retrieved: 2026-12-23
+      kind: official
+      terms: https://github.com/Aider-AI/aider/blob/main/LICENSE.txt
   - id: gemini
     display_name: Gemini CLI
     vendor: Google
@@ -59,13 +94,23 @@ agents:
     color: "#4796E3"
     glyph: "❈"
     icon: icons/gemini.svg
+    icon_source:
+      url: "https://geminicli.com/brand-kit/ (gemini-cli-icon_full-color.svg)"
+      retrieved: 2026-12-23
+      kind: official
+      terms: https://geminicli.com/brandassets/gemini_cli_logo_icon_guidelines.pdf
   - id: crush
     display_name: Crush
     vendor: Charm
     homepage: https://charm.land/crush
     color: "#6B50FF"
     glyph: "⬟"
-    icon: icons/crush.svg
+    icon: icons/crush.png
+    icon_source:
+      url: "https://github.com/charmbracelet/crush/blob/main/internal/ui/notification/crush-icon-solo.png"
+      retrieved: 2026-12-23
+      kind: official
+      terms: https://github.com/charmbracelet/crush/blob/main/LICENSE.md
   - id: oh-my-openagent
     display_name: Oh My OpenAgent
     vendor: code-yeongyu
@@ -73,6 +118,11 @@ agents:
     color: "#FF6B6B"
     glyph: "⏣"
     icon: icons/oh-my-openagent.svg
+    icon_source:
+      url: "nanosandbox monogram badge (the project's own mark is under the Sustainable Use License, which limits commercial use)"
+      retrieved: 2026-12-23
+      kind: nanosandbox-badge
+      terms: https://github.com/nanosandboxai/nanosandbox/blob/main/LICENSE
   - id: oh-my-codex
     display_name: Oh My Codex
     vendor: Yeachan-Heo
@@ -80,6 +130,11 @@ agents:
     color: "#FF6B6B"
     glyph: "✧"
     icon: icons/oh-my-codex.svg
+    icon_source:
+      url: "nanosandbox monogram badge (no official logo published)"
+      retrieved: 2026-12-23
+      kind: nanosandbox-badge
+      terms: https://github.com/nanosandboxai/nanosandbox/blob/main/LICENSE
   - id: oh-my-claude
     display_name: Oh My ClaudeCode
     vendor: Yeachan-Heo
@@ -87,3 +142,8 @@ agents:
     color: "#FF6B6B"
     glyph: "✶"
     icon: icons/oh-my-claude.svg
+    icon_source:
+      url: "nanosandbox monogram badge (no official logo published)"
+      retrieved: 2026-12-23
+      kind: nanosandbox-badge
+      terms: https://github.com/nanosandboxai/nanosandbox/blob/main/LICENSE
