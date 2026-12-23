@@ -119,10 +119,25 @@ mod tests {
         }
     }
 
+    /// With the WHP support files (the Windows test VM, an install) the
+    /// driver is WHP; without them (a hosted CI runner) detection refuses
+    /// and names the missing files.
     #[cfg(windows)]
     #[tokio::test]
     async fn windows_driver_is_whp() {
-        let d = detect_driver().await.expect("WHP driver");
-        assert_eq!(d.name(), "whp");
+        match super::super::missing_support_files() {
+            None => {
+                let d = detect_driver().await.expect("WHP driver");
+                assert_eq!(d.name(), "whp");
+            }
+            Some(missing) => match detect_driver().await {
+                Ok(d) => panic!("driver {} without the support files", d.name()),
+                Err(e) => {
+                    let e = e.to_string();
+                    assert!(e.contains("WHP support files missing"), "{e}");
+                    assert!(e.contains(&missing), "{e}");
+                }
+            },
+        }
     }
 }
