@@ -138,7 +138,19 @@ unchanged:
   normal-priority one a busy guest could make init stop a healthy sandbox.
   Init then enables the `cpu` controller for the root's children and
   refuses the start (122) when the kernel refuses that: the relay's
-  `cpu.weight` hold and Docker's `--cpus` need it. Any other controller
+  `cpu.weight` hold and Docker's `--cpus` need it. Next to `cpu`, init
+  enables the controllers the runtime lists in `KRUN_MONITOR_CGROUPS`:
+  `cpuset` and `pids` for a sandbox without the Docker daemon, every
+  controller (the variable unset) for one with it. The reason is cost:
+  out of the root cgroup, an enabled controller accounts for every
+  process whether anything uses it, and `memory` and `io` together cost
+  about one point of run time on a disk (ext4) root (with them the
+  sensor measured +4.0 to +5.6 % on aarch64, at the 5 % gate of §7).
+  `cpu`, `cpuset` and `pids` cost nothing measurable. The consequence is user-visible: in a
+  monitored sandbox without Docker mode, cgroups the workload creates
+  itself cannot limit memory or I/O (a container runtime started by hand
+  there runs, and `--cpus` works, but `--memory` does not); Docker mode
+  has all of them. A listed controller
   that cannot be enabled is named on the guest console and the workload
   runs without it. Both need a guest kernel without `RT_GROUP_SCHED`
   (§4.5): with it, a realtime task outside the root cgroup makes `+cpu`
@@ -186,10 +198,15 @@ unchanged:
   and `/proc/1/cgroup` every 10 ms and ends itself (Error frame `tamper: …
   moved out of …`) when either changed. Starving the relay through a
   cgroup v1 controller is closed by the controllers being bound to cgroup
-  v2: init enables them for the root's children before the workload
-  starts (`cpu` must come on, or init refuses the start), and the kernel
-  does not give a v1 hierarchy a controller that v2 uses; the v1-only
-  freezer is covered by the `freezer.state` refusal above. The cgroup
+  v2: init enables `cpu` (it must come on, or init refuses the start),
+  `cpuset` and `pids` for the root's children before the workload starts
+  (`memory` and `io` too in Docker mode), and the kernel does not give a
+  v1 hierarchy a controller that v2 uses. Of the rest, the v1-only
+  freezer is covered by the `freezer.state` refusal above, the guest
+  kernel has no v1 memory controller (`MEMCG_V1` is off), and a v1
+  `blkio` hierarchy limits only block I/O, which the relay does not
+  depend on once it runs (a stall would still end in init's watchdog or
+  the host's heartbeat gap). The cgroup
   namespace is not what closes it. It only has the side
   effect that a new cgroup v1 hierarchy cannot be created from inside it
   (the kernel refuses that from a non-initial cgroup namespace), and it is

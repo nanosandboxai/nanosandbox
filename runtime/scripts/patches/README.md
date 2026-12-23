@@ -79,6 +79,14 @@ not merged, `LIBKRUN_SHA` not bumped yet; build it with
   activity overlay keeps it off (`enable-activity-ebpf.py`); a firmware
   built before that overlay change refuses every monitored start on x86_64
   with this init (`cgroup controller cpu not enabled: Invalid argument`).
+- `ac1c9923` — `KRUN_MONITOR_CGROUPS=<a,b,…>`: the controllers init
+  enables for the workload's cgroups next to `cpu` (always enabled); unset,
+  every controller the kernel lists. The runtime sets `cpuset,pids` for a
+  monitored sandbox without the Docker daemon and leaves it unset with it
+  (`monitor_cgroups_env` in `runtime/crates/runtime/src/runtime/libkrun.rs`):
+  `memory` and `io` account for every process and cost about a point of
+  run time on a disk root. Init unsets the variable before the exec agent
+  and the workload start.
 
 The relay side (`guest/crates/exec-agent/src/monitor.rs`) and init must
 match: an init from this branch with an older exec agent (which closes the
