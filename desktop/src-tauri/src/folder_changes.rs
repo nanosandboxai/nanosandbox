@@ -331,7 +331,7 @@ fn read_saved(desktop_dir: &Path, sandbox: &str, folder: &Path) -> Option<Baseli
 }
 
 /// The earlier copy of `path`, if one was kept (by handle, never a link).
-fn earlier(base: &Baseline, path: &str) -> Option<String> {
+pub(crate) fn earlier(base: &Baseline, path: &str) -> Option<String> {
     if !base.kept.contains(path) {
         return None;
     }

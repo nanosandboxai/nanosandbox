@@ -1,0 +1,253 @@
+use super::*;
+use crate::error::ApiErrorCode;
+
+fn sha(text: &str) -> String {
+    crate::skill_store::sha256_hex(text.as_bytes())
+}
+
+fn leftovers(dir: &Path) -> Vec<String> {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with(SAVE_PREFIX))
+        .collect()
+}
+
+#[test]
+fn a_saved_file_has_the_new_text_and_hash() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("a.txt"), "one").unwrap();
+    let new = write_guarded(root, "a.txt", b"two", Some(&sha("one"))).unwrap();
+    assert_eq!(new, sha("two"));
+    assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "two");
+    assert!(leftovers(root).is_empty());
+}
+
+#[test]
+fn a_file_in_a_folder_is_saved_there() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::create_dir_all(root.join("src/deep")).unwrap();
+    std::fs::write(root.join("src/deep/b.rs"), "fn a() {}\n").unwrap();
+    let new = write_guarded(
+        root,
+        "src/deep/b.rs",
+        b"fn b() {}\n",
+        Some(&sha("fn a() {}\n")),
+    );
+    assert_eq!(new.unwrap(), sha("fn b() {}\n"));
+    let now = std::fs::read_to_string(root.join("src/deep/b.rs")).unwrap();
+    assert_eq!(now, "fn b() {}\n");
+    assert!(leftovers(&root.join("src/deep")).is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_saved_file_keeps_its_mode() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let at = root.join("run.sh");
+    std::fs::write(&at, "#!/bin/sh\n").unwrap();
+    std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o755)).unwrap();
+    write_guarded(
+        root,
+        "run.sh",
+        b"#!/bin/sh\necho\n",
+        Some(&sha("#!/bin/sh\n")),
+    )
+    .unwrap();
+    let mode = std::fs::metadata(&at).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o755);
+}
+
+#[test]
+fn a_file_changed_since_open_is_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("a.txt"), "new").unwrap();
+    let e = write_guarded(root, "a.txt", b"mine", Some(&sha("old"))).unwrap_err();
+    assert_eq!(e.code, ApiErrorCode::Conflict);
+    assert_eq!(e.message, "changed since you opened it");
+    assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "new");
+    assert!(leftovers(root).is_empty());
+}
+
+#[test]
+fn a_file_made_since_open_is_refused_and_a_missing_one_is_made() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    // Opened while it was not there (an empty hash), then made by the agent.
+    std::fs::write(root.join("made.txt"), "agent").unwrap();
+    let e = write_guarded(root, "made.txt", b"mine", Some("")).unwrap_err();
+    assert_eq!(e.code, ApiErrorCode::Conflict);
+    assert_eq!(
+        std::fs::read_to_string(root.join("made.txt")).unwrap(),
+        "agent"
+    );
+    // Still not there: it is made.
+    write_guarded(root, "new.txt", b"mine", Some("")).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(root.join("new.txt")).unwrap(),
+        "mine"
+    );
+}
+
+#[test]
+fn force_overwrites() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("a.txt"), "theirs").unwrap();
+    let new = write_guarded(root, "a.txt", b"mine", None).unwrap();
+    assert_eq!(new, sha("mine"));
+    assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "mine");
+    assert!(leftovers(root).is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_is_never_followed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("root");
+    let outside = tmp.path().join("outside");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("secret.txt"), "keep").unwrap();
+    std::os::unix::fs::symlink(outside.join("secret.txt"), root.join("a.txt")).unwrap();
+    assert!(write_guarded(&root, "a.txt", b"x", None).is_err());
+    assert!(write_guarded(&root, "a.txt", b"x", Some(&sha("keep"))).is_err());
+    assert_eq!(
+        std::fs::read_to_string(outside.join("secret.txt")).unwrap(),
+        "keep"
+    );
+    assert!(std::fs::symlink_metadata(root.join("a.txt"))
+        .unwrap()
+        .file_type()
+        .is_symlink());
+    // A folder on the way that is a link.
+    std::os::unix::fs::symlink(&outside, root.join("sub")).unwrap();
+    assert!(write_guarded(&root, "sub/secret.txt", b"x", None).is_err());
+    assert!(write_guarded(&root, "sub/new.txt", b"x", None).is_err());
+    assert_eq!(
+        std::fs::read_to_string(outside.join("secret.txt")).unwrap(),
+        "keep"
+    );
+    assert!(!outside.join("new.txt").exists());
+    assert!(leftovers(&outside).is_empty() && leftovers(&root).is_empty());
+}
+
+#[test]
+fn a_path_that_leaves_the_folder_or_names_git_is_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("root");
+    std::fs::create_dir_all(root.join(".git/hooks")).unwrap();
+    for rel in [
+        "",
+        "../x.txt",
+        "a/../../x.txt",
+        "/etc/passwd",
+        ".git/hooks/pre-commit",
+        "sub/.GIT/config",
+        "./a.txt",
+    ] {
+        let e = write_guarded(&root, rel, b"x", None).unwrap_err();
+        assert_eq!(e.code, ApiErrorCode::NotFound, "{rel}");
+    }
+    assert!(!tmp.path().join("x.txt").exists());
+    assert!(!root.join(".git/hooks/pre-commit").exists());
+}
+
+#[test]
+fn opened_states() {
+    // Text that can be edited.
+    let o = opened(
+        "a.ts",
+        Some(b"let a = 1;\n"),
+        11,
+        Some("let a = 0;\n".into()),
+        None,
+    );
+    assert!(o.editable && o.why.is_none());
+    assert_eq!(o.text.as_deref(), Some("let a = 1;\n"));
+    assert_eq!(o.sha256, crate::skill_store::sha256_hex(b"let a = 1;\n"));
+    assert_eq!(o.base.as_deref(), Some("let a = 0;\n"));
+    assert_eq!(o.language, "ts");
+
+    // Binary.
+    let bin = b"\x00\x01\x02\x03";
+    let o = opened("x.bin", Some(bin), 4, None, None);
+    assert!(!o.editable && o.text.is_none());
+    assert!(o.why.as_deref().unwrap().contains("binary"), "{:?}", o.why);
+    let o = opened("x.txt", Some(b"\xff\xfe bad"), 6, None, None);
+    assert!(!o.editable && o.why.as_deref().unwrap().contains("binary"));
+
+    // Larger than can be edited, still shown.
+    let big = "a".repeat(MAX_EDIT as usize + 1);
+    let o = opened(
+        "big.txt",
+        Some(big.as_bytes()),
+        MAX_EDIT + 1,
+        Some("a".into()),
+        None,
+    );
+    assert!(!o.editable && o.text.is_some() && o.base.is_none());
+    assert!(o.why.as_deref().unwrap().contains("too large to edit"));
+    let lines = "x\n".repeat(MAX_EDIT_LINES + 1);
+    let o = opened(
+        "l.txt",
+        Some(lines.as_bytes()),
+        lines.len() as u64,
+        None,
+        None,
+    );
+    assert!(!o.editable && o.text.is_some());
+    assert!(o.why.as_deref().unwrap().contains("too large to edit"));
+    let lines = "x\n".repeat(MAX_EDIT_LINES);
+    let o = opened(
+        "l.txt",
+        Some(lines.as_bytes()),
+        lines.len() as u64,
+        None,
+        None,
+    );
+    assert!(o.editable, "{:?}", o.why);
+
+    // Larger than is shown: nothing read.
+    let o = opened("huge.txt", None, 6 << 20, None, None);
+    assert!(!o.editable && o.text.is_none());
+    assert!(o.why.as_deref().unwrap().contains("too large"));
+
+    // A Git LFS pointer.
+    let pointer = "version https://git-lfs.github.com/spec/v1\noid sha256:abc\nsize 9\n";
+    let o = opened(
+        "p.bin",
+        Some(pointer.as_bytes()),
+        pointer.len() as u64,
+        None,
+        None,
+    );
+    assert!(!o.editable && o.text.is_some());
+    assert!(o.why.as_deref().unwrap().contains("Git LFS"));
+
+    // Read-only for a reason of the caller's.
+    let o = opened("a.rs", Some(b"x"), 1, None, Some(EARLIER_BRANCH.into()));
+    assert!(!o.editable && o.text.is_some());
+    assert_eq!(o.why.as_deref(), Some(EARLIER_BRANCH));
+}
+
+#[test]
+fn language_from_extension() {
+    for (path, lang) in [
+        ("x.ts", "ts"),
+        ("src/a.RS", "rs"),
+        ("README.md", "md"),
+        ("Makefile", ""),
+        (".env", ""),
+        ("dir.d/file", ""),
+        ("a.tar.gz", "gz"),
+    ] {
+        assert_eq!(language(path), lang, "{path}");
+    }
+}

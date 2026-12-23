@@ -573,6 +573,11 @@ impl FilesTarget {
         fc::baseline(&self.desktop, &self.sandbox, &self.folder, &run, skip)
     }
 
+    /// The copy of `path` kept when the sandbox started, if one was.
+    pub fn earlier_copy(&self, path: &str) -> Option<String> {
+        fc::earlier(&self.baseline(), path)
+    }
+
     /// `path` of the list as the file view shows it.
     pub fn file_view(&self, path: &str, whole: bool) -> Result<FileView, ApiError> {
         fc::file_view(&self.baseline(), path, &self.skip, whole)

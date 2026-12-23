@@ -10,6 +10,7 @@ use tauri_plugin_opener::OpenerExt;
 
 use super::workspace::{ChangedFile, Workspace};
 use crate::branch_changes::{self as bc, BranchChanges};
+use crate::edit_file::{self, OpenedFile, SavedFile};
 use crate::error::{ApiError, ApiErrorCode};
 use crate::file_view::{self, FileView};
 use crate::guest_files;
@@ -199,6 +200,72 @@ pub async fn pane_file_view(
                 ))
             }
         }
+    })
+    .await
+}
+
+/// A file of the pane as the editor drawer opens it (`repo` and `path` as
+/// [`pane_file_view`] takes them; with `reference`, of an earlier branch,
+/// read-only): where the file view reads it, compared with what the Changes
+/// screen compares it with ([`edit_file::open_in`]). A sandbox with no project:
+/// read from the guest, read-only while it is not running.
+#[tauri::command]
+pub async fn pane_file_open(
+    app: AppHandle,
+    id: u32,
+    repo: String,
+    path: String,
+    reference: Option<String>,
+) -> Result<OpenedFile, ApiError> {
+    blocking(move || {
+        let work = app.state::<Workspace>().work_of(id)?;
+        if work.folder.is_none() && work.project.is_none() {
+            let (client, _) = super::sandboxes::connect(&app)?;
+            if !guest_files::running(&client, &work.sandbox) {
+                return Ok(edit_file::unread(&path, edit_file::START_TO_EDIT));
+            }
+            let (size, bytes) =
+                guest_files::read_whole(&client, &work.sandbox, &path, file_view::MAX_BYTES)?;
+            return Ok(edit_file::opened(&path, bytes.as_deref(), size, None, None));
+        }
+        let group = repos::group(&app.state::<Workspace>(), &desktop(), id, &repo)?;
+        edit_file::open_in(&group, &path, reference.as_deref())
+    })
+    .await
+}
+
+/// Save `text` as a file of the pane, only when it still has the `sha256`
+/// it was opened with (`force`: whatever it holds); else a `Conflict`
+/// ([`edit_file::CHANGED`]) and nothing changes. Written where it was read,
+/// never through a link ([`edit_file::save_in`]); a sandbox with no project:
+/// in the guest, as its workload user ([`guest_files::write`]).
+#[tauri::command]
+pub async fn pane_file_save(
+    app: AppHandle,
+    id: u32,
+    repo: String,
+    path: String,
+    text: String,
+    sha256: String,
+    force: bool,
+) -> Result<SavedFile, ApiError> {
+    blocking(move || {
+        let expect = (!force).then_some(sha256.as_str());
+        let work = app.state::<Workspace>().work_of(id)?;
+        if work.folder.is_none() && work.project.is_none() {
+            let (client, _) = super::sandboxes::connect(&app)?;
+            super::sandboxes::refuse_paused(&client, &work.sandbox, "save its files")?;
+            if !guest_files::running(&client, &work.sandbox) {
+                return Err(ApiError::new(
+                    ApiErrorCode::Conflict,
+                    edit_file::START_TO_EDIT,
+                ));
+            }
+            let sha256 = guest_files::write(&client, &work.sandbox, &path, &text, expect)?;
+            return Ok(SavedFile { sha256 });
+        }
+        let group = repos::group(&app.state::<Workspace>(), &desktop(), id, &repo)?;
+        edit_file::save_in(&group, &path, &text, expect)
     })
     .await
 }

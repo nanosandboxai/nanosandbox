@@ -773,7 +773,25 @@ impl Sandbox {
     /// background. `Some(code)` when the command ended by itself.
     pub fn exec_stream_until<F>(
         &self,
+        req: ExecRequest,
+        deadline: Instant,
+        on_event: F,
+    ) -> Result<Option<i32>>
+    where
+        F: FnMut(GuestEvent) -> bool,
+    {
+        self.exec_stream_with_input_until(req, "", deadline, on_event)
+    }
+
+    /// [`Sandbox::exec_stream_until`] with `input` sent to the command's
+    /// stdin first, as `exec_input` frames of at most [`EXEC_INPUT_CHUNK`]
+    /// bytes each (a frame stays well under the helper's line limit, JSON
+    /// escapes included). The wire has no end of input for an exec: the
+    /// command reads as many bytes as it is told (`head -c <n>`).
+    pub fn exec_stream_with_input_until<F>(
+        &self,
         mut req: ExecRequest,
+        input: &str,
         deadline: Instant,
         mut on_event: F,
     ) -> Result<Option<i32>>
@@ -785,6 +803,11 @@ impl Sandbox {
         }
         let mut conn = self.client.open()?;
         conn.call_stream(&ExecStream(Box::new(req)))?;
+        for data in input_chunks(input, EXEC_INPUT_CHUNK) {
+            conn.send(&ExecInput {
+                data: data.to_string(),
+            })?;
+        }
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
@@ -1521,6 +1544,27 @@ impl AttachSession {
         }
         Ok(None)
     }
+}
+
+/// The most text of one `exec_input` frame of
+/// [`Sandbox::exec_stream_with_input_until`].
+pub const EXEC_INPUT_CHUNK: usize = 64 * 1024;
+
+/// `text` in pieces of at most `max` bytes, each cut at a character's start.
+fn input_chunks(text: &str, max: usize) -> impl Iterator<Item = &str> {
+    let mut rest = text;
+    std::iter::from_fn(move || {
+        if rest.is_empty() {
+            return None;
+        }
+        let mut at = rest.len().min(max.max(4));
+        while !rest.is_char_boundary(at) {
+            at -= 1;
+        }
+        let (piece, tail) = rest.split_at(at);
+        rest = tail;
+        Some(piece)
+    })
 }
 
 /// A live tty exec session: drive stdin/resize and read guest events on the
@@ -2444,6 +2488,80 @@ mod tests {
         assert_eq!(closed_rx.recv_timeout(Duration::from_secs(5)), Ok(true));
         server.join().unwrap();
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// The input goes to the command's stdin before its output is read, in
+    /// frames the helper takes, cut only between characters.
+    #[test]
+    fn an_exec_gets_its_input_in_frames() {
+        use nanosb_platform::local::LocalListener;
+        use nanosb_protocol::{read_message, write_message};
+        use std::io::BufReader;
+        let path = std::env::temp_dir().join(format!("nanosb-input-{}.sock", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let listener = LocalListener::bind(&path).unwrap();
+        let input = "é".repeat(100_000) + "end";
+        let want = input.len();
+        let server = std::thread::spawn(move || {
+            let mut got = String::new();
+            let mut frames = 0;
+            for _ in 0..2 {
+                let stream = listener.accept().unwrap();
+                let mut w = stream.try_clone().unwrap();
+                let mut r = BufReader::new(stream);
+                let mut scratch = String::new();
+                while let Ok(Some(req)) = read_message::<_, Request>(&mut r, &mut scratch) {
+                    let ok = Response::Ok {
+                        version: "1".into(),
+                    };
+                    match req {
+                        Request::ExecStream(_) => write_message(&mut w, &ok).unwrap(),
+                        Request::ExecInput { data } => {
+                            assert!(data.len() <= EXEC_INPUT_CHUNK);
+                            frames += 1;
+                            got.push_str(&data);
+                            write_message(&mut w, &ok).unwrap();
+                            if got.len() == want {
+                                let out = Response::Guest(GuestEvent::Stdout {
+                                    data: "done".into(),
+                                });
+                                write_message(&mut w, &out).unwrap();
+                                let exit = Response::Guest(GuestEvent::Exit { code: 3 });
+                                write_message(&mut w, &exit).unwrap();
+                            }
+                        }
+                        _ => {
+                            let hello = Response::HelloOk(HelloResponse {
+                                protocol: nanosb_protocol::PROTOCOL_VERSION.to_string(),
+                                helper_version: "test".into(),
+                                capabilities: Capability::all().to_vec(),
+                            });
+                            write_message(&mut w, &hello).unwrap();
+                        }
+                    }
+                }
+            }
+            (got, frames)
+        });
+        let c = SandboxClient::connect(&path).unwrap();
+        let sb = c.sandbox("a");
+        let mut out = String::new();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let code = sb
+            .exec_stream_with_input_until(ExecRequest::new("head"), &input, deadline, |ev| {
+                if let GuestEvent::Stdout { data } = ev {
+                    out.push_str(&data);
+                }
+                true
+            })
+            .unwrap();
+        assert_eq!((code, &*out), (Some(3), "done"));
+        let (got, frames) = server.join().unwrap();
+        assert_eq!(got, input);
+        assert!(frames >= 4, "{frames}");
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(input_chunks("", 4).count(), 0);
+        assert_eq!(input_chunks("abcéd", 4).collect::<Vec<_>>(), ["abc", "éd"]);
     }
 
     #[test]

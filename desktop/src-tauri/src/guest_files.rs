@@ -167,6 +167,18 @@ fn run(
     script: String,
     deadline: Duration,
 ) -> Result<String, String> {
+    run_with(client, sandbox, script, "", deadline).map(|(out, _)| out)
+}
+
+/// [`run`] with `input` on the script's stdin; also its exit code, when it
+/// ended by itself.
+fn run_with(
+    client: &SandboxClient,
+    sandbox: &str,
+    script: String,
+    input: &str,
+    deadline: Duration,
+) -> Result<(String, Option<i32>), String> {
     let mut req = ExecRequest::new(script);
     req.name = Some(sandbox.to_string());
     req.shell = true;
@@ -174,13 +186,14 @@ fn run(
     req.timeout_secs = Some(deadline.as_secs() + 1);
     let sb = client.sandbox(sandbox.to_string());
     let until = std::time::Instant::now() + deadline;
-    capped(
+    let mut code = None;
+    let out = capped(
         |sink| {
-            sb.exec_stream_until(req, until, |ev| match ev {
+            sb.exec_stream_with_input_until(req, input, until, |ev| match ev {
                 nanosb_protocol::GuestEvent::Stdout { data } => sink(&data),
                 _ => true,
             })
-            .map(drop)
+            .map(|c| code = c)
             .map_err(|e| match e {
                 nanosb_client::Error::Timeout(_) => {
                     "The sandbox didn't answer in time.".to_string()
@@ -189,7 +202,8 @@ fn run(
             })
         },
         MAX_ANSWER,
-    )
+    )?;
+    Ok((out, code))
 }
 
 /// The sandboxes being asked for their files now: one listing at a time.
@@ -458,6 +472,141 @@ pub fn file_view(client: &SandboxClient, sandbox: &str, path: &str) -> Result<Fi
         &file,
         file_view::bytes_as('+', stat.size, bytes),
     ))
+}
+
+/// Whether `sandbox` runs and answers: not paused, not held for a snapshot.
+pub fn running(client: &SandboxClient, sandbox: &str) -> bool {
+    client
+        .get(sandbox)
+        .map(|i| i.state == nanosb_protocol::SandboxState::Running && !i.paused && !i.held)
+        .unwrap_or(false)
+}
+
+/// A listed file of `sandbox`, whole: its size and its bytes (`None`: larger
+/// than `max`). A link or a folder is not read.
+pub fn read_whole(
+    client: &SandboxClient,
+    sandbox: &str,
+    path: &str,
+    max: u64,
+) -> Result<(u64, Option<Vec<u8>>), ApiError> {
+    let (full, _) = listed(sandbox, path)?;
+    let sb = client.sandbox(sandbox.to_string());
+    let stat = sb.fs_stat(&full)?;
+    if stat.is_dir || stat.is_symlink {
+        return Err(ApiError::new(
+            ApiErrorCode::NotFound,
+            format!("{path} is no longer a file."),
+        ));
+    }
+    if stat.size > max {
+        return Ok((stat.size, None));
+    }
+    // Exactly its size (as Save to a folder reads it): an older guest agent
+    // answers nothing past the end.
+    let data = sb.fs_read_range(&full, 0, stat.size)?;
+    if data.len() as u64 != stat.size {
+        return Err(ApiError::new(
+            ApiErrorCode::Conflict,
+            "The sandbox did not send it whole. Restart the sandbox to open it.",
+        ));
+    }
+    Ok((stat.size, Some(data)))
+}
+
+/// The exit code of [`write_script`] for a file that changed since it was
+/// opened; 4: it is no longer a regular file (a link, a folder).
+pub const SAVE_CHANGED: i32 = 3;
+pub const SAVE_NOT_A_FILE: i32 = 4;
+
+/// `text` quoted for `sh`.
+fn quoted(text: &str) -> String {
+    format!("'{}'", text.replace('\'', r#"'\''"#))
+}
+
+/// The script that saves `text`, read from its stdin, as the guest file
+/// `full` (an absolute path): into a temp file beside it, checked against
+/// `text`'s sha256, then, when `full` still has the sha256 `expect` (`""`:
+/// not there; `None`: whatever it holds), renamed over it with its mode.
+/// Else it prints `changed` and ends with [`SAVE_CHANGED`]; nothing is
+/// replaced and the temp file goes. A link is never written through. POSIX
+/// `sh` with `head -c`, `mktemp`, `sha256sum` (or `shasum -a 256`), `stat`.
+pub fn write_script(full: &str, text: &str, expect: Option<&str>) -> String {
+    let new = crate::skill_store::sha256_hex(text.as_bytes());
+    let check = match expect {
+        Some(expect) => format!(
+            r#"c=""; [ -f "$t" ] && c=$(h "$t")
+[ "$c" = {e} ] || {{ echo changed; exit {SAVE_CHANGED}; }}
+"#,
+            e = quoted(expect)
+        ),
+        None => String::new(),
+    };
+    format!(
+        r#"t={t}
+h() {{ if command -v sha256sum >/dev/null 2>&1; then sha256sum; else shasum -a 256; fi < "$1" | cut -d ' ' -f 1; }}
+if [ -L "$t" ] || {{ [ -e "$t" ] && [ ! -f "$t" ]; }}; then echo notfile; exit {SAVE_NOT_A_FILE}; fi
+n=$(mktemp "${{t%/*}}/{prefix}XXXXXXXXXXXXXXXX") || {{ echo notmp; exit 5; }}
+trap 'rm -f "$n"' EXIT
+{read} > "$n" || exit 5
+[ "$(h "$n")" = '{new}' ] || {{ echo damaged; exit 6; }}
+{check}if [ -f "$t" ]; then m=$(stat -c %a "$t" 2>/dev/null || stat -f %Lp "$t" 2>/dev/null) && chmod "$m" "$n"; else chmod 644 "$n"; fi
+mv -f "$n" "$t" || exit 5
+trap - EXIT
+echo saved
+"#,
+        t = quoted(full),
+        prefix = crate::edit_file::SAVE_PREFIX,
+        // (Some `head` refuses a count of 0.)
+        read = match text.len() {
+            0 => ":".to_string(),
+            n => format!("head -c {n}"),
+        },
+    )
+}
+
+/// How long a save in the guest may take.
+pub const SAVE_SECS: u64 = 30;
+
+/// Save `text` as the listed file `path` of `sandbox` ([`write_script`],
+/// its bytes on the script's stdin over the exec channel). The new sha256;
+/// a file that changed since it was opened is a `Conflict`
+/// ([`crate::edit_file::CHANGED`]).
+pub fn write(
+    client: &SandboxClient,
+    sandbox: &str,
+    path: &str,
+    text: &str,
+    expect: Option<&str>,
+) -> Result<String, ApiError> {
+    if expect.is_some_and(|e| !e.bytes().all(|b| b.is_ascii_hexdigit())) {
+        return Err(ApiError::new(ApiErrorCode::Conflict, "not a sha256"));
+    }
+    let (full, _) = listed(sandbox, path)?;
+    let script = write_script(&full, text, expect);
+    let deadline = Duration::from_secs(SAVE_SECS);
+    let failed = |why: String| {
+        ApiError::new(
+            ApiErrorCode::Conflict,
+            format!("The sandbox didn't save {path}: {why}"),
+        )
+    };
+    let (out, code) = run_with(client, sandbox, script, text, deadline).map_err(failed)?;
+    match code {
+        Some(0) if out.trim() == "saved" => Ok(crate::skill_store::sha256_hex(text.as_bytes())),
+        Some(SAVE_CHANGED) => Err(ApiError::new(
+            ApiErrorCode::Conflict,
+            crate::edit_file::CHANGED,
+        )),
+        Some(SAVE_NOT_A_FILE) => Err(ApiError::new(
+            ApiErrorCode::NotFound,
+            format!("{path} is no longer a file."),
+        )),
+        _ => Err(failed(match out.trim() {
+            "" => "it ended early".to_string(),
+            why => why.to_string(),
+        })),
+    }
 }
 
 /// The hidden and generated folders and files of `group` that a listing

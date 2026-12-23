@@ -11,6 +11,7 @@ pub mod branch_changes;
 pub mod bundled;
 pub mod commands;
 pub mod dto;
+pub mod edit_file;
 pub mod entry_migrate;
 pub mod entry_store;
 pub mod env_vars;
@@ -238,6 +239,8 @@ pub fn run() {
             commands::branch::pane_earlier_files,
             commands::branch::pane_branch_open,
             commands::branch::pane_file_view,
+            commands::branch::pane_file_open,
+            commands::branch::pane_file_save,
             commands::branch::pane_save_files,
             commands::branch::pane_save_cancel,
             commands::branch::pane_saved_reveal,

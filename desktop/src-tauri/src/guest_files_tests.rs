@@ -214,3 +214,89 @@ fn a_second_ask_waits_for_the_running_listing_and_shares_its_answer() {
     drop(one);
     assert_eq!(asker.join().unwrap().unwrap(), listing);
 }
+
+#[cfg(unix)]
+use std::path::Path;
+
+/// [`write_script`] run with `sh` in a folder, `text` on its stdin: its exit
+/// code and output.
+#[cfg(unix)]
+fn save_with_sh(target: &Path, text: &str, expect: Option<&str>) -> (i32, String) {
+    use std::io::Write;
+    let script = write_script(&target.display().to_string(), text, expect);
+    let mut child = std::process::Command::new("sh")
+        .args(["-c", &script])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    // The bytes and then more, as a stream that does not end would: the
+    // script reads only its own.
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(text.as_bytes()).unwrap();
+    let _ = stdin.write_all(b"not part of it");
+    drop(stdin);
+    let out = child.wait_with_output().unwrap();
+    (
+        out.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+    )
+}
+
+#[cfg(unix)]
+fn temps(dir: &Path) -> Vec<String> {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with(crate::edit_file::SAVE_PREFIX))
+        .collect()
+}
+
+#[cfg(unix)]
+#[test]
+fn the_guest_save_replaces_only_what_was_opened() {
+    use std::os::unix::fs::PermissionsExt;
+    let sha = |t: &str| crate::skill_store::sha256_hex(t.as_bytes());
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("it's here");
+    std::fs::create_dir(&dir).unwrap();
+    let target = dir.join("a b.txt");
+    std::fs::write(&target, "agent\n").unwrap();
+    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o750)).unwrap();
+
+    // Changed since it was opened: exit 3, nothing replaced, no temp left.
+    let (code, out) = save_with_sh(&target, "mine\n", Some(&sha("old\n")));
+    assert_eq!((code, out.trim()), (SAVE_CHANGED, "changed"));
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "agent\n");
+    assert!(temps(&dir).is_empty());
+
+    // As opened: replaced, its mode kept.
+    let text = "mine é\n'quoted' $HOME `x`\n";
+    let (code, _) = save_with_sh(&target, text, Some(&sha("agent\n")));
+    assert_eq!(code, 0);
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), text);
+    let mode = std::fs::metadata(&target).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o750);
+    assert!(temps(&dir).is_empty());
+
+    // Whatever it holds.
+    let (code, _) = save_with_sh(&target, "forced\n", None);
+    assert_eq!(code, 0);
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "forced\n");
+
+    // One that is not there, opened as not there: made. Empty text too.
+    let new = dir.join("new.txt");
+    assert_eq!(save_with_sh(&new, "", Some("")).0, 0);
+    assert_eq!(std::fs::read_to_string(&new).unwrap(), "");
+
+    // A link is never written through.
+    let outside = tmp.path().join("outside.txt");
+    std::fs::write(&outside, "keep").unwrap();
+    let link = dir.join("link.txt");
+    std::os::unix::fs::symlink(&outside, &link).unwrap();
+    let (code, _) = save_with_sh(&link, "x", None);
+    assert_ne!(code, 0);
+    assert_eq!(std::fs::read_to_string(&outside).unwrap(), "keep");
+    assert!(temps(&dir).is_empty());
+}

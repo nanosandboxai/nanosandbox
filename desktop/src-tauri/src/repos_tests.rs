@@ -300,3 +300,70 @@ fn the_starts_are_saved_and_an_older_file_loads() {
     let groups = groups(&ws, &c.desktop(), c.id).unwrap();
     assert_eq!(rows(&changes(&groups, &|_, _| None)[0]), [("M", "a.txt")]);
 }
+
+/// The editor drawer reads and writes a clone's file in the clone, compared
+/// with the branch's start.
+#[test]
+fn a_clones_file_opens_against_its_start_and_saves_in_the_clone() {
+    use crate::edit_file::{open_in, root_of, save_in, CHANGED};
+    let c = Case::new(repository);
+    write(&c.clone, "a.txt", "new\nsame\n");
+    write(&c.clone, "added.rs", "fn a() {}\n");
+    let g = group(&c.ws, &c.desktop(), c.id, "").unwrap();
+    assert_eq!(root_of(&g), c.clone.as_path());
+    let o = open_in(&g, "a.txt", None).unwrap();
+    assert!(o.editable, "{:?}", o.why);
+    assert_eq!(o.text.as_deref(), Some("new\nsame\n"));
+    assert_eq!(o.base.as_deref(), Some("old\nsame\n"));
+    let added = open_in(&g, "added.rs", None).unwrap();
+    assert_eq!((added.base, &*added.language), (None, "rs"));
+
+    let saved = save_in(&g, "a.txt", "mine\n", Some(&o.sha256)).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(c.clone.join("a.txt")).unwrap(),
+        "mine\n"
+    );
+    let project = c.tmp.path().join("all/a.txt");
+    assert_eq!(std::fs::read_to_string(project).unwrap(), "old\nsame\n");
+    // The agent writes meanwhile: the old hash is refused.
+    write(&c.clone, "a.txt", "agent\n");
+    let e = save_in(&g, "a.txt", "again\n", Some(&saved.sha256)).unwrap_err();
+    assert_eq!((e.code, &*e.message), (ApiErrorCode::Conflict, CHANGED));
+    assert_eq!(
+        std::fs::read_to_string(c.clone.join("a.txt")).unwrap(),
+        "agent\n"
+    );
+    for git in [".git/config", ".git/HEAD"] {
+        assert!(open_in(&g, git, None).is_err() && save_in(&g, git, "x", None).is_err());
+    }
+}
+
+#[test]
+fn the_other_files_open_in_the_folder_and_not_a_repositorys() {
+    use crate::edit_file::{open_in, root_of, save_in};
+    let c = Case::several();
+    let g = group(&c.ws, &c.desktop(), c.id, OTHER_FILES).unwrap();
+    assert_eq!(root_of(&g), c.clone.as_path());
+    write(&c.clone, "Makefile", "all: x\n");
+    let o = open_in(&g, "Makefile", None).unwrap();
+    assert_eq!((o.text.as_deref(), &*o.language), (Some("all: x\n"), ""));
+    save_in(&g, "Makefile", "all: y\n", Some(&o.sha256)).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(c.clone.join("Makefile")).unwrap(),
+        "all: y\n"
+    );
+    // A repository's file is not one of these.
+    assert_eq!(
+        open_in(&g, "api/a.txt", None).unwrap_err().code,
+        ApiErrorCode::NotFound
+    );
+    let e = save_in(&g, "api/a.txt", "x", None).unwrap_err();
+    assert_eq!(e.code, ApiErrorCode::NotFound);
+    let e = open_in(&g, "Makefile", Some("refs/nanosb/x")).unwrap_err();
+    assert_eq!(e.code, ApiErrorCode::NotFound);
+    // A repository's group opens its own.
+    let api = group(&c.ws, &c.desktop(), c.id, "api").unwrap();
+    assert_eq!(root_of(&api), c.clone.join("api").as_path());
+    let o = open_in(&api, "a.txt", None).unwrap();
+    assert_eq!(o.base.as_deref(), Some("old\nsame\n"));
+}
