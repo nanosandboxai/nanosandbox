@@ -863,6 +863,17 @@ user); SEV, TDX and riscv64 firmware build and pass `--built`:
    web docs (`content/docs/cli/configuration.md` for `monitor.layers`, the
    architecture page for the sensor).
 
+   Directory mode on a Linux host running as an unprivileged user (CI's
+   x86_64 runner): libkrun's Linux virtiofs server could not chown, so the
+   guest saw host uids (the root-owned workload-user file stayed owned by
+   the host user) and chown failed. User decision 2026-12-23: "Fork
+   change": the Linux server keeps the guest's ownership in the
+   `user.containers.override_stat` xattr like the macOS server (fork
+   branch `feat/linux-virtiofs-override-stat`, commit `9b03eb93`, merge
+   into `nanosandbox` pending; `runtime/scripts/patches/README.md`), and
+   the runtime writes it for image files when it extracts as an
+   unprivileged Linux user.
+
 ## 8. Left to the builder
 
 - Ring-buffer size, parent-walk depth, record layouts (fixed, versioned,

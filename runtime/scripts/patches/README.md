@@ -95,9 +95,31 @@ ready pipe after the byte) stops every monitored sandbox at its end
 (the relay sees a pipe, closes it, and announces no drain in its hello, so
 the host keeps the old end-of-run rule).
 
-`runtime/scripts/build-libkrun.sh` fetches that branch's pinned commit by SHA
-(`ac1c9923`, the `nanosandbox` tip as of 2026-12-23; it contains `78c8c5b7`,
-`9fbc8426`, `be8be873`, `318bec16` and the fail-closed relay init above)
+Linux virtiofs ownership, from fork branch `feat/linux-virtiofs-override-stat`
+(off `nanosandbox@be5ecd82`; user decision 2026-12-23: "Fork change"). **The
+merge into `nanosandbox` is pending** (it needs the user's OK once the branch
+passes); until then this repository pins the feature-branch commit:
+
+- `9b03eb93` — a Linux virtiofs server without `CAP_SETUID` (an
+  unprivileged host user) keeps the guest's owner, group and mode in the
+  `user.containers.override_stat` xattr, in the macOS server's format
+  (`uid:gid:mode`, `x` = not kept), for regular files and folders: lookups,
+  getattr and access report it; chown writes it instead of `fchownat`
+  (which failed with EPERM); chmod keeps a stored mode in step; create,
+  mkdir and mknod record the caller as the owner; the guest cannot read,
+  set, remove or list the attribute. Symlinks keep no `user.*` xattr on
+  Linux, so their owner stays the host's. Privileged servers and the macOS
+  server are unchanged. The runtime writes the same xattr for image files
+  when it extracts as an unprivileged Linux user (`set_ownership_xattrs`,
+  `runtime/crates/runtime/src/image.rs`) and keeps it on rootfs copies.
+  Between `ac1c9923` and `be5ecd82` the `nanosandbox` branch carries the
+  virtiofs commits listed by
+  `git log --oneline ac1c9923..be5ecd82` in the fork.
+
+`runtime/scripts/build-libkrun.sh` fetches the pinned commit by SHA
+(`9b03eb93`, feature branch `feat/linux-virtiofs-override-stat`, merge
+pending; it contains `78c8c5b7`, `9fbc8426`, `be8be873`, `318bec16`, the
+fail-closed relay init above and the `nanosandbox` tip `be5ecd82`)
 and no longer applies patches at build time. The patch file below
 is kept only as a historical record of the original next-mode change.
 

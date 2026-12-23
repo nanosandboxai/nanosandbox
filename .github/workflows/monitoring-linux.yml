@@ -35,7 +35,7 @@ env:
   CARGO_TERM_COLOR: always
   LIBKRUN_TAG: nanosandbox
   # The pinned `nanosandbox` commit of the libkrun fork (see build-libkrun.sh).
-  LIBKRUN_SHA: ac1c9923d0bc1990f5d54d2427b8efc4be47b7a7
+  LIBKRUN_SHA: 9b03eb9330deae0eef8ba9ec49161a0f1f803d52
 
 jobs:
   kvm-probe:
@@ -158,6 +158,18 @@ jobs:
         with:
           path: krun-out
           key: ${{ steps.krun-cache.outputs.cache-primary-key }}
+
+      # The pinned fork commit's Linux virtiofs tests (ownership override,
+      # fork branch feat/linux-virtiofs-override-stat), as the runner user:
+      # an unprivileged server is the case they cover.
+      - name: libkrun Linux virtiofs tests (pinned fork commit)
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/libkrun-test"
+          git init -q "$d" && cd "$d"
+          git remote add origin https://github.com/nanosandboxai/libkrun.git
+          git fetch -q --depth=1 origin "$LIBKRUN_SHA" && git checkout -q FETCH_HEAD
+          cargo test -p krun-devices --lib virtio::fs::linux -- --nocapture
 
   live:
     name: Live checks (Linux/KVM x86_64, ${{ matrix.rootfs }} root)
