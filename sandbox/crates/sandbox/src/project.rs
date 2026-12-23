@@ -479,6 +479,12 @@ fn own_objects(objects: &Path) -> std::io::Result<()> {
                 others.push(dir);
             }
         }
+        // libgit2 never links a local clone's objects on Windows (its
+        // `can_link` is false there): they are copies already, and read-only
+        // ones, which a rename could not replace.
+        if n == 1 && cfg!(windows) {
+            continue;
+        }
         for dir in std::fs::read_dir(&from)?.flatten() {
             let name = dir.file_name();
             if name == "info" || !dir.path().is_dir() {
