@@ -374,6 +374,9 @@ PID-1 workload**, so exec works for a normal container that supplies a command
   copied as of the boot when the mount is read-only, with a notice. When it is
   writable, a mount with `file: true` fails the start and says why; a plain one
   is left out, with a notice, and the start goes on.
+  When a single mounted file is saved in place on the host, `stat`, and
+  programs that read exactly the size `fstat` reports, can see the old size for
+  up to 5 seconds; a plain read gets the whole file.
 - **One writer for each disk image.** The host locks the user's disk images
   (`disk_image`, and what a VMDK or qcow2 refers to) for the life of the VM: a
   writable one for that sandbox alone, a read-only one together with other

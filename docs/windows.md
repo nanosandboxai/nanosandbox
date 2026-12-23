@@ -245,8 +245,7 @@ check that the pipe's server is the same user before sending anything; see
 - **`shared` (best effort)**: the project directory itself is mounted over
   virtio-fs from NTFS. Guest writes land at once, but: names differing only by
   case become distinct files (the share is made case-sensitive), POSIX modes
-  and symlinks are emulated (`LX_SYMLINK` reparse points that Windows programs
-  do not follow), CRLF checkouts look modified to git in the guest, guest
+  and symlinks are emulated (see the symbolic links note below), CRLF checkouts look modified to git in the guest, guest
   inotify watchers do not see host edits (use polling), and trees with many
   small files are slow.
 
@@ -274,6 +273,35 @@ Limits:
   (`nanosb restart`, `/restart`) already takes the new guest agent. **So after an
   update of the command line, stop running sandboxes and start them again
   instead of restarting them.**
+- A file or folder you move with `mv` inside a shared folder keeps its owner,
+  and so does everything in the folder, also when it moves into or out of a
+  live mount.
+
+Other limits of shared folders:
+
+- Windows can't store file names that aren't valid UTF-8, so creating one in a
+  shared folder fails with "Invalid or incomplete multibyte or wide
+  character".
+- Symbolic links made in a sandbox always work there. Ordinary Windows
+  programs follow them only with Developer Mode on, and only if the link's
+  target doesn't contain `..`; Git Bash, Cygwin and WSL follow all of them.
+- Punching holes in files (`fallocate --punch-hole`) isn't supported in a
+  shared folder.
+- If a container in the sandbox uses one of your project files directly
+  (`docker run -v`), and your editor keeps a backup copy when it saves, the
+  container can stay on the old version. Restart the container to see the new
+  one.
+
+Drives other than NTFS:
+
+- On a FAT32 or exFAT drive, file names that differ only in upper and lower
+  case are the same file. A project with two such names (`Makefile` and
+  `makefile`) keeps only one of them there.
+- FAT32 and exFAT drives keep no Linux owners or permissions: `chmod` and
+  `chown` succeed but change nothing, and everything belongs to the sandbox's
+  user. Hard links, symbolic links and special files such as sockets can't be
+  made there.
+- A Dev Drive (ReFS) works like an NTFS drive.
 
 Details and the measured behaviour: [`plans/windows-workspaces.md`](plans/windows-workspaces.md).
 
