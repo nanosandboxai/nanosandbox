@@ -336,6 +336,20 @@ describe("nsb-workspace", () => {
     el.remove();
   });
 
+  it("a_pane_gone_with_unsaved_edits_in_the_editor_says_they_were_discarded", async () => {
+    const el = await mount(snap(2));
+    el.file = { paneId: 1, repo: "", path: "out/report.md", reference: null };
+    await el.updateComplete;
+    const editor = el.shadowRoot!.querySelector("nsb-editor-view")!;
+    editor.dirty = true;
+    noticeStore.reset();
+    ipc.onWorkspace?.({ ...snap(2), panes: [pane(2)], focused: 2 });
+    await el.updateComplete;
+    expect(el.file).toBeNull();
+    expect(noticeStore.items[0]).toMatchObject({ tone: "warning", title: "Unsaved changes to report.md were discarded" });
+    el.remove();
+  });
+
   it("offers_to_keep_the_clone_when_its_work_cannot_be_saved", async () => {
     ipc.calls = [];
     ipc.unsaved = "sb-1 is stopped, but its project work could not be saved: disk full. Its clone (/c/web) was kept.";

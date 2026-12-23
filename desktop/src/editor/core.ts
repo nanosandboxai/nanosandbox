@@ -7,7 +7,7 @@ import { EditorView, drawSelection, highlightActiveLine, highlightActiveLineGutt
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
 import { highlightSelectionMatches, search, searchKeymap, searchPanelOpen } from "@codemirror/search";
 import { bracketMatching, indentOnInput } from "@codemirror/language";
-import { getChunks, getOriginalDoc, unifiedMergeView } from "@codemirror/merge";
+import { getChunks, getOriginalDoc, goToNextChunk, goToPreviousChunk, unifiedMergeView } from "@codemirror/merge";
 import { editorTheme } from "./theme";
 import { THEME_EVENT } from "../theme";
 import { onSettings } from "../settings";
@@ -83,6 +83,10 @@ export function create(parent: HTMLElement, setup: EditorSetup, language: Extens
         removed += lines(original, ch.fromA, ch.toA);
       }
       return { chunks: c.chunks.length, added, removed };
+    },
+    go(step) {
+      (step === 1 ? goToNextChunk : goToPreviousChunk)(view);
+      view.focus();
     },
     searchOpen: () => searchPanelOpen(view.state),
     focus: () => view.focus(),

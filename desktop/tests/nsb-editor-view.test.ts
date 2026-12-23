@@ -13,6 +13,10 @@ const fake = vi.hoisted(() => ({
   setups: [] as EditorSetup[],
   buffer: "",
   changes: [] as boolean[],
+  /** `go` calls: 1 next, -1 previous. */
+  went: [] as number[],
+  /** onPaneFiles subscriptions still alive. */
+  live: 0,
   onChange: (() => {}) as () => void,
   /** The `app://pane-files` listener the view registered. */
   files: null as ((paneId: number) => void) | null
@@ -30,6 +34,7 @@ vi.mock("../src/editor/load", () => ({
         fake.buffer = next.text;
       },
       setChanges: (on) => fake.changes.push(on),
+      go: (step) => fake.went.push(step),
       stats: () => ({ chunks: 1, added: 1, removed: 1 }),
       searchOpen: () => false,
       focus: () => {},
@@ -43,7 +48,10 @@ vi.mock("../src/ipc/client", async (orig) => ({
   ...(await orig<typeof import("../src/ipc/client")>()),
   onPaneFiles: vi.fn(async (cb: (paneId: number) => void) => {
     fake.files = cb;
-    return () => (fake.files = null);
+    fake.live++;
+    return () => {
+      fake.live--;
+    };
   })
 }));
 
@@ -54,6 +62,15 @@ type View = HTMLElementTagNameMap["nsb-editor-view"];
 const REPORT: OpenedFile = { path: "report.md", text: "# Results\n", sha256: "aaa", editable: true, why: null, base: null, language: "md" };
 
 const root = (el: Element) => el.shadowRoot as ShadowRoot;
+
+/** A promise to answer later. */
+function later<T>(): { promise: Promise<T>; resolve: (v: T) => void; reject: (e: unknown) => void } {
+  let resolve!: (v: T) => void;
+  let reject!: (e: unknown) => void;
+  const promise = new Promise<T>((a, b) => ((resolve = a), (reject = b)));
+  return { promise, resolve, reject };
+}
+const tick = () => new Promise((r) => setTimeout(r, 10));
 const text = (n: Element | null | undefined) => (n?.textContent ?? "").replace(/\s+/g, " ").trim();
 const button = (el: Element, label: string) =>
   [...root(el).querySelectorAll<HTMLElement>("nsb-button, nsb-icon-button")].find((b) => !b.closest("nsb-dialog") && (text(b) === label || b.getAttribute("label") === label)) ?? null;
@@ -90,6 +107,7 @@ async function mount(files: (args: Record<string, unknown>) => OpenedFile, save:
 beforeEach(() => {
   fake.setups = [];
   fake.changes = [];
+  fake.went = [];
   noticeStore.reset();
 });
 
@@ -230,6 +248,10 @@ describe("nsb-editor-view", () => {
     expect(closed).toBe(0);
     root(el).querySelector(".body")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, composed: true }));
     expect(closed).toBe(1);
+    // With nothing focused (WebKit leaves a clicked row unfocused) Esc is the drawer's too.
+    document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(closed).toBe(2);
+    closed = 1;
     type("mine\n");
     await el.updateComplete;
     // Esc with edits does not close.
@@ -257,5 +279,157 @@ describe("nsb-editor-view", () => {
     ask().querySelector<HTMLElement>('nsb-button[data-close="discard"]')!.click();
     expect(await leaving).toBe(true);
     expect(el.calls).toHaveLength(1);
+  });
+
+  it("a_read_that_a_save_overtook_is_dropped", async () => {
+    const reads: ReturnType<typeof later<OpenedFile>>[] = [];
+    let first = true;
+    const saved = later<{ sha256: string }>();
+    const el = await mount(
+      (a) => {
+        if (a.id === undefined) return REPORT;
+        if (first) {
+          first = false;
+          return REPORT;
+        }
+        const r = later<OpenedFile>();
+        reads.push(r);
+        return r.promise as unknown as OpenedFile;
+      },
+      () => saved.promise
+    );
+    // Clean buffer: a follow starts, then the user types and saves.
+    fake.files!(1);
+    await vi.waitFor(() => expect(reads).toHaveLength(1));
+    type("mine\n");
+    button(el, "Save")!.click();
+    saved.resolve({ sha256: "mine-hash" });
+    await vi.waitFor(() => expect(el.dirty).toBe(false));
+    // The old read (the file before the save) lands now: dropped, read again.
+    reads[0].resolve({ ...REPORT, text: "before\n", sha256: "before-hash" });
+    await vi.waitFor(() => expect(reads).toHaveLength(2));
+    expect(fake.buffer).toBe("mine\n");
+    reads[1].resolve({ ...REPORT, text: "mine\n", sha256: "mine-hash" });
+    await tick();
+    expect(fake.buffer).toBe("mine\n");
+    expect(root(el).querySelector(".edbn")).toBeNull();
+    // Dirty: an overtaken read shows no banner either.
+    type("more\n");
+    fake.files!(1);
+    await vi.waitFor(() => expect(reads).toHaveLength(3));
+    const saving = el.save();
+    reads[2].resolve({ ...REPORT, text: "before\n", sha256: "before-hash" });
+    await tick();
+    expect(root(el).querySelector(".edbn")).toBeNull();
+    await saving;
+  });
+
+  it("only_the_latest_follow_is_applied", async () => {
+    const reads: ReturnType<typeof later<OpenedFile>>[] = [];
+    let first = true;
+    await mount((a) => {
+      if (a.id === undefined) return REPORT;
+      if (first) {
+        first = false;
+        return REPORT;
+      }
+      const r = later<OpenedFile>();
+      reads.push(r);
+      return r.promise as unknown as OpenedFile;
+    });
+    fake.files!(1);
+    fake.files!(1);
+    await vi.waitFor(() => expect(reads).toHaveLength(2));
+    reads[1].resolve({ ...REPORT, text: "newer\n", sha256: "n2" });
+    await vi.waitFor(() => expect(fake.buffer).toBe("newer\n"));
+    reads[0].resolve({ ...REPORT, text: "older\n", sha256: "n1" });
+    await tick();
+    expect(fake.buffer).toBe("newer\n");
+  });
+
+  it("a_quick_reconnect_keeps_one_file_subscription", async () => {
+    const el = await mount(() => REPORT);
+    await vi.waitFor(() => expect(fake.live).toBe(1));
+    el.remove();
+    document.body.append(el);
+    el.remove();
+    document.body.append(el);
+    await tick();
+    expect(fake.live).toBe(1);
+    el.remove();
+    await tick();
+    expect(fake.live).toBe(0);
+  });
+
+  it("another_file_has_its_own_save_while_an_old_save_finishes", async () => {
+    const old = later<{ sha256: string }>();
+    let n = 0;
+    const el = await mount(
+      (a) => (a.path === "b.md" ? { ...REPORT, path: "b.md", text: "b\n", sha256: "b0" } : REPORT),
+      () => (n++ === 0 ? old.promise : { sha256: "b1" })
+    );
+    type("a edit\n");
+    button(el, "Save")!.click();
+    await vi.waitFor(() => expect(el.saving).toBe(true));
+    el.target = { paneId: 1, repo: "", path: "b.md", reference: null };
+    await vi.waitFor(() => expect(el.opened?.path).toBe("b.md"));
+    await el.updateComplete;
+    expect(el.saving).toBe(false);
+    type("b edit\n");
+    // The old save ends: the new file's buffer and state are untouched.
+    old.resolve({ sha256: "a1" });
+    await tick();
+    expect(el.dirty).toBe(true);
+    expect(fake.buffer).toBe("b edit\n");
+    expect(el.opened?.sha256).toBe("b0");
+    button(el, "Save")!.click();
+    await vi.waitFor(() => expect(el.calls).toHaveLength(2));
+    expect(el.calls[1]).toMatchObject({ path: "b.md", sha256: "b0" });
+  });
+
+  it("esc_with_edits_stays_the_editors", async () => {
+    const el = await mount(() => REPORT);
+    type("mine\n");
+    await el.updateComplete;
+    const esc = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, composed: true, cancelable: true });
+    root(el).querySelector(".body")!.dispatchEvent(esc);
+    expect(esc.defaultPrevented).toBe(false);
+    const clean = await mount(() => REPORT);
+    const esc2 = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, composed: true, cancelable: true });
+    root(clean).querySelector(".body")!.dispatchEvent(esc2);
+    expect(esc2.defaultPrevented).toBe(true);
+  });
+
+  it("a_read_only_file_with_a_base_keeps_changes_and_whole_file", async () => {
+    const el = await mount(() => ({ ...REPORT, editable: false, why: "Start the sandbox to edit its files.", base: "old\n" }));
+    expect(root(el).querySelector("nsb-segmented")).not.toBeNull();
+    expect(root(el).querySelector(".edtool")).not.toBeNull();
+    expect(fake.setups.at(-1)).toMatchObject({ readOnly: true, changes: true, base: "old\n" });
+    root(el).querySelector("nsb-segmented")!.dispatchEvent(new CustomEvent("change", { detail: { value: "whole" } }));
+    expect(fake.changes).toEqual([false]);
+  });
+
+  it("offers_previous_next_open_and_the_file_menu", async () => {
+    const opened: Record<string, unknown>[] = [];
+    const el = await mount(() => ({ ...REPORT, base: "old\n" }));
+    stubIpc({ pane_look_now: () => null, pane_file_open: () => ({ ...REPORT, base: "old\n" }), pane_branch_open: (a) => opened.push(a) });
+    button(el, "Next change")!.click();
+    button(el, "Previous change")!.click();
+    expect(fake.went).toEqual([1, -1]);
+    button(el, "Open in editor")!.click();
+    await vi.waitFor(() => expect(opened).toEqual([{ id: 1, repo: "", path: "report.md", reveal: false }]));
+    const menu = root(el).querySelector<HTMLElement & { items: { value: string; label: string }[] }>("nsb-menu")!;
+    expect(menu.items.map((i) => i.value)).toEqual(["copy", "reveal"]);
+    expect(["Show in Finder", "Show in Explorer", "Open folder"]).toContain(menu.items[1].label);
+    menu.dispatchEvent(new CustomEvent("select", { detail: { value: "reveal" } }));
+    await vi.waitFor(() => expect(opened.at(-1)).toMatchObject({ reveal: true }));
+    // Whole file: no Previous / Next.
+    root(el).querySelector("nsb-segmented")!.dispatchEvent(new CustomEvent("change", { detail: { value: "whole" } }));
+    await el.updateComplete;
+    expect(button(el, "Next change")).toBeNull();
+    // An earlier branch's file: no Open in editor, no reveal.
+    const old = await mount(() => REPORT, undefined, "refs/nanosb/77c2e0");
+    expect(button(old, "Open in editor")).toBeNull();
+    expect(root(old).querySelector<HTMLElement & { items: { value: string }[] }>("nsb-menu")!.items.map((i) => i.value)).toEqual(["copy"]);
   });
 });

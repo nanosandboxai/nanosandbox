@@ -3079,8 +3079,11 @@ splitter's 260–560 px:
   numbers `--warn`, comments `--text-muted`, functions `--accent`; font
   `--mono` at the terminal's size from Settings → Terminal) and follows the
   app's dark / light theme and the font size live. The head shows the path
-  (· the repository's name), a dot while there are unsaved edits, **Save**
-  (⌘S / Ctrl+S) and Close. A file with a base (the branch's start for a
+  (· the repository's name), a dot while there are unsaved edits, in
+  Changes mode Previous / Next change, **Save** (⌘S / Ctrl+S), Open in
+  editor (the system's app for the file), More (Copy path, Show in Finder /
+  Show in Explorer / Open folder; neither Open nor Show for an earlier
+  branch's file) and Close. A file with a base (the branch's start for a
   clone, the folder's earlier copy for a folder: the Changes screen's) has
   **Changes | Whole file** (remembered, `editor.changes`): Changes is the
   unified diff in the editor (removed lines in an `--err` tint as their own
@@ -3096,13 +3099,18 @@ splitter's 260–560 px:
   report.md"). The drawer follows the file (`app://pane-files`): with
   nothing unsaved a newer version is shown in place (the scroll kept);
   with unsaved edits the banner "Changed by the agent" offers **Reload** /
-  **Keep mine** (Keep mine leaves the next Save to the dialog). Closing
-  with unsaved edits (Close, a second click on the row, another file)
-  asks Save / Discard / Cancel; Esc closes only when nothing is unsaved,
-  and only when it comes from inside the drawer or from its file's row (an
-  Esc in a terminal stays the agent's; the search panel's Esc is its own).
-  While another pane is focused the drawer is hidden, not closed: its
-  edits stay. **Read-only**, with the reason above the text and no Save: a
+  **Keep mine** (Keep mine leaves the next Save to the dialog). A read
+  that a save or a newer change overtook is dropped, never shown. Closing
+  with unsaved edits (Close, a second click on the row, another file, the
+  app's Kill of that pane) asks Save / Discard / Cancel (Cancel keeps the
+  pane); a pane that goes another way says "Unsaved changes to <name>
+  were discarded". Esc closes only when nothing is unsaved (with edits it
+  stays the editor's), and only when it comes from inside the drawer, from
+  its file's row or with nothing focused (an Esc in a terminal stays the
+  agent's; the search panel's Esc is its own). While another pane is
+  focused the drawer is hidden, not closed: its edits stay. **Read-only**,
+  with the reason above the text and no Save (Changes | Whole file still
+  offered when it has a base): a
   file of an earlier branch, a Git LFS pointer, a file over 1 MiB or
   20,000 lines (shown, not editable), a file in a sandbox with no project
   that is not running. A binary file says so; a PNG, JPEG, GIF, WebP, BMP

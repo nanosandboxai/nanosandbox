@@ -5,18 +5,20 @@ import { notify } from "../notices";
 import { errorText, notifyError } from "../errors";
 import { onPaneFiles, paneLookNow, toApiError } from "../ipc/client";
 import { paneFileOpen, paneFileSave } from "../ipc/edit";
-import { paneFileView } from "../ipc/branch";
+import { paneBranchOpen, paneFileView } from "../ipc/branch";
 import type { OpenedFile } from "../ipc/bindings/OpenedFile";
 import { createEditor, type EditorHandle, type FileSetup } from "../editor/load";
 import { barIcon, barIconStyles } from "./icons";
 import { boxSizing } from "../styles/shared";
-import { isMac } from "../keymap";
+import { isMac, isWindows } from "../keymap";
+import { revealLabel } from "../changed-files";
 import { shortPath } from "../path-parts";
 import { pathStyles } from "./path.styles";
 import type { NumberDetail } from "@nanosandbox/ui/slider";
 import "@nanosandbox/ui/button";
 import "@nanosandbox/ui/dialog";
 import "@nanosandbox/ui/icon-button";
+import "@nanosandbox/ui/menu";
 import "@nanosandbox/ui/segmented";
 import "@nanosandbox/ui/splitter";
 
@@ -126,14 +128,20 @@ export class NsbEditorView extends LitElement {
   /** The newest hash known on disk (a change the user already answered is not asked again). */
   private disk = "";
   private gen = 0;
+  /** Bumped by every save: a read of the file that started before it is stale. */
+  private saveSeq = 0;
+  /** Bumped by every follow: only the latest one's read is applied. */
+  private followSeq = 0;
+  /** Bumped by every connect and disconnect: a late `onPaneFiles` from an earlier connect is dropped. */
+  private subscription = 0;
   /** A file change came during a save: look again after it. */
   private recheck = false;
   private leaving: ((ok: boolean) => void) | null = null;
   private unlisten: UnlistenFn | null = null;
 
   /**
-   * Esc closes it only when it comes from inside the view or from the row of
-   * its file, and only with nothing unsaved; an Esc in a terminal is the
+   * Esc closes it only when it comes from inside the view, from the row of
+   * its file or from nowhere (nothing focused), and only with nothing unsaved; an Esc in a terminal is the
    * agent's (it interrupts Claude Code), the search panel's is its own.
    */
   private readonly onKey = (e: KeyboardEvent) => {
@@ -142,11 +150,15 @@ export class NsbEditorView extends LitElement {
     const path = e.composedPath();
     const inView = path.includes(this);
     const onRow = path.some((n) => n instanceof HTMLElement && n.matches("button.file.on, button.outf.on"));
-    if (!inView && !onRow) return;
+    // Nothing has the focus (WebKit does not focus a clicked button): not a terminal's Esc either.
+    const idle = e.target === document.body || e.target === document.documentElement;
+    if (!inView && !onRow && !idle) return;
     if (inView && this.handle?.searchOpen()) return;
+    // With unsaved edits Esc stays the editor's (it simplifies the selection).
+    if (this.dirty) return;
     // Before the Changes screen's own Esc (which goes back).
     e.preventDefault();
-    if (!this.dirty) this.close(true);
+    this.close(true);
   };
   /** ⌘S / Ctrl+S inside the view saves. */
   private readonly onOwnKey = (e: KeyboardEvent) => {
@@ -312,11 +324,14 @@ export class NsbEditorView extends LitElement {
     super.connectedCallback();
     window.addEventListener("keydown", this.onKey, true);
     this.addEventListener("keydown", this.onOwnKey);
+    this.unlisten?.();
+    this.unlisten = null;
+    const token = ++this.subscription;
     void onPaneFiles((id) => {
       if (id === this.target?.paneId && this.target.reference === null) void this.follow();
     })
       .then((un) => {
-        if (this.isConnected) this.unlisten = un;
+        if (this.isConnected && token === this.subscription) this.unlisten = un;
         else un();
       })
       .catch((err: unknown) => console.warn(`nanosb: the editor does not follow the file: ${toApiError(err).message}`));
@@ -326,6 +341,7 @@ export class NsbEditorView extends LitElement {
     super.disconnectedCallback();
     window.removeEventListener("keydown", this.onKey, true);
     this.removeEventListener("keydown", this.onOwnKey);
+    this.subscription++;
     this.unlisten?.();
     this.unlisten = null;
     this.handle?.destroy();
@@ -372,6 +388,9 @@ export class NsbEditorView extends LitElement {
     this.dirty = false;
     this.conflict = false;
     this.agentChanged = null;
+    // A save of the file before goes on, but this one's Save is free.
+    this.saving = false;
+    this.recheck = false;
     this.picture = null;
     this.stats = { chunks: 0, added: 0, removed: 0 };
     if (!t) return;
@@ -439,7 +458,11 @@ export class NsbEditorView extends LitElement {
     this.handle?.focus();
   }
 
-  /** The file changed on disk (`app://pane-files`): reopen it when nothing is unsaved, else the banner. */
+  /**
+   * The file changed on disk (`app://pane-files`): reopen it when nothing is
+   * unsaved, else the banner. A read that a save or a newer follow overtook
+   * is dropped (it may hold what the file was before them).
+   */
   private async follow(): Promise<void> {
     const t = this.target;
     if (!t || !this.opened) return;
@@ -448,6 +471,8 @@ export class NsbEditorView extends LitElement {
       return;
     }
     const gen = this.gen;
+    const seq = ++this.followSeq;
+    const saves = this.saveSeq;
     let next: OpenedFile;
     try {
       next = await paneFileOpen(t.paneId, t.repo, t.path, t.reference);
@@ -456,7 +481,13 @@ export class NsbEditorView extends LitElement {
       console.warn(`nanosb: could not read ${t.path} again: ${toApiError(err).message}`);
       return;
     }
-    if (gen !== this.gen || !this.opened || this.saving) return;
+    if (gen !== this.gen || seq !== this.followSeq || !this.opened) return;
+    if (saves !== this.saveSeq) {
+      // A save came between: read again once it is over.
+      if (this.saving) this.recheck = true;
+      else void this.follow();
+      return;
+    }
     if (next.sha256 === this.opened.sha256 || next.sha256 === this.disk) return;
     this.disk = next.sha256;
     if (this.dirty) this.agentChanged = next;
@@ -484,6 +515,8 @@ export class NsbEditorView extends LitElement {
     if (!t || !o || !h || !this.editable() || this.saving) return false;
     const text = h.text();
     const gen = this.gen;
+    const name = this.name();
+    this.saveSeq++;
     this.saving = true;
     try {
       const saved = await paneFileSave(t.paneId, t.repo, t.path, text, o.sha256, force);
@@ -493,19 +526,46 @@ export class NsbEditorView extends LitElement {
       this.disk = saved.sha256;
       this.agentChanged = null;
       this.dirty = h.text() !== text;
-      notify({ tone: "success", title: `Saved ${this.name()}`, source: "editor" });
+      notify({ tone: "success", title: `Saved ${name}`, source: "editor" });
       return true;
     } catch (err) {
       const e = toApiError(err);
-      if (e.code === "Conflict" && e.message.includes(CHANGED)) this.conflict = true;
-      else notifyError(`Could not save ${this.name()}`, err, { source: "editor" });
+      if (e.code === "Conflict" && e.message.includes(CHANGED)) {
+        if (gen === this.gen) this.conflict = true;
+      } else notifyError(`Could not save ${name}`, err, { source: "editor" });
       return false;
     } finally {
-      this.saving = false;
-      if (this.recheck) {
-        this.recheck = false;
-        void this.follow();
+      // Another file opened meanwhile has its own Save state.
+      if (gen === this.gen) {
+        this.saving = false;
+        if (this.recheck) {
+          this.recheck = false;
+          void this.follow();
+        }
       }
+    }
+  }
+
+  /** Open the file with the system's app for it, or show it in the file manager (`reveal`). */
+  private async openOutside(reveal: boolean): Promise<void> {
+    const t = this.target;
+    if (!t) return;
+    try {
+      await paneBranchOpen(t.paneId, t.path, reveal, t.repo);
+    } catch (err) {
+      notifyError(reveal ? `Could not show ${t.path}` : `Could not open ${t.path}`, err, { source: "editor" });
+    }
+  }
+
+  private async onMenu(value: string): Promise<void> {
+    const t = this.target;
+    if (!t) return;
+    if (value === "reveal") return this.openOutside(true);
+    try {
+      await navigator.clipboard.writeText(t.path);
+      notify({ tone: "success", title: "Path copied", source: "editor" });
+    } catch (err) {
+      notifyError("Could not copy the path", err, { source: "editor" });
     }
   }
 
@@ -558,7 +618,10 @@ export class NsbEditorView extends LitElement {
     const t = this.target;
     const o = this.opened;
     const repo = t && t.repo !== "" && t.repo !== "." ? fileName(t.repo) : "";
-    const diff = o?.base !== null && o?.base !== undefined && this.editable();
+    const diff = o?.base !== null && o?.base !== undefined;
+    const own = t?.reference === null;
+    const menu = [{ value: "copy", label: "Copy path" }, ...(own ? [{ value: "reveal", label: revealLabel(isMac() ? "mac" : isWindows() ? "windows" : "linux") }] : [])];
+    const nav = diff && this.changes && this.handle !== null;
     return html`<div class="head">
       ${this.cover ? html`<nsb-icon-button label="Back to the sandbox panel" title="Back to the sandbox panel (Esc)" @click=${() => void this.closeAsked()}>${barIcon("back")}</nsb-icon-button>` : nothing}
       <span class="where">${shortPath(t?.path ?? "", true)}${repo ? html`<span class="repo">&nbsp;· ${repo}</span>` : nothing}${this.dirty
@@ -575,15 +638,23 @@ export class NsbEditorView extends LitElement {
             @change=${(e: CustomEvent<{ value: string }>) => this.setChanges(e.detail.value === "changes")}
           ></nsb-segmented>`
         : nothing}
+      ${nav
+        ? html`<nsb-icon-button label="Previous change" title="Previous change" ?disabled=${this.stats.chunks === 0} @click=${() => this.handle?.go(-1)}>${barIcon("chevUp")}</nsb-icon-button>
+            <nsb-icon-button label="Next change" title="Next change" ?disabled=${this.stats.chunks === 0} @click=${() => this.handle?.go(1)}>${barIcon("chev")}</nsb-icon-button>`
+        : nothing}
       ${this.editable()
         ? html`<nsb-button size="sm" variant=${this.dirty ? "filled" : "outline"} kbd=${isMac() ? "⌘S" : "Ctrl+S"} ?loading=${this.saving} ?disabled=${!this.handle} @click=${() => void this.save()}>Save</nsb-button>`
         : nothing}
+      ${own ? html`<nsb-icon-button label="Open in editor" title="Open in editor" @click=${() => void this.openOutside(false)}>${barIcon("open")}</nsb-icon-button>` : nothing}
+      <nsb-menu label="File actions" align="end" .items=${menu} @select=${(e: CustomEvent<{ value: string }>) => void this.onMenu(e.detail.value)}>
+        <nsb-icon-button slot="trigger" label="More" title=${`More: ${menu.map((m) => m.label).join(", ")}`}>${barIcon("more")}</nsb-icon-button>
+      </nsb-menu>
       ${this.cover ? nothing : html`<nsb-icon-button label="Close" title="Close (Esc)" @click=${() => void this.closeAsked()}>${barIcon("x")}</nsb-icon-button>`}
     </div>`;
   }
 
   private renderTool() {
-    if (!this.changes || !this.opened?.base || !this.editable() || !this.handle) return nothing;
+    if (!this.changes || !this.opened?.base || !this.handle) return nothing;
     const s = this.stats;
     return html`<div class="edtool">
       <span>${s.chunks === 0 ? "No changes" : changeCount(s.chunks)}</span>

@@ -140,3 +140,23 @@ test("a_repository_file_shows_its_changes_or_the_whole_file", async ({ page }) =
   await expect(view.locator(".why")).toHaveText("It is on an earlier branch.");
   await expect(view.getByRole("button", { name: "Save" })).toHaveCount(0);
 });
+
+test("killing_the_pane_asks_about_unsaved_edits_first", async ({ page }) => {
+  const view = await openReport(page);
+  await typeAtEnd(page, view, "Draft.");
+  // The focused pane's Kill (the pane's own menu is under the drawer).
+  const kill = () => page.keyboard.press("ControlOrMeta+Shift+KeyK");
+  const ask = view.locator("nsb-dialog.leave");
+  const confirm = page.getByRole("alertdialog", { name: /^Kill / });
+  // Cancel: no kill asked, the edits stay.
+  await kill();
+  await expect(ask.getByRole("heading", { name: "Save the changes to report.md?" })).toBeVisible();
+  await ask.getByRole("button", { name: "Cancel" }).click();
+  await expect(confirm).toHaveCount(0);
+  await expect(view.locator(".cm-content")).toContainText("Draft.");
+  // Save: saved, then the kill's own confirm.
+  await kill();
+  await ask.getByRole("button", { name: "Save" }).click();
+  await expect.poll(() => page.evaluate(() => window.__NSB_FILE_SAVES__?.length)).toBe(1);
+  await expect(confirm).toBeVisible();
+});

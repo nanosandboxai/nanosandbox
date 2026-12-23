@@ -60,7 +60,7 @@ import "./nsb-first-run";
 import "./nsb-ws-bar";
 import "./nsb-ws-drawer";
 import "./nsb-editor-view";
-import { FILE_VIEW_MIN, savedWidth, type FileTarget } from "./nsb-editor-view";
+import { FILE_VIEW_MIN, fileName, savedWidth, type FileTarget } from "./nsb-editor-view";
 import type { OpenFileDetail } from "./nsb-ws-drawer";
 import "./nsb-cmd-output";
 import "@nanosandbox/ui/splitter";
@@ -272,6 +272,20 @@ export class NsbWorkspace extends LitElement {
       notifyError(`Could not start ${pane.sandbox}`, { code: "Internal", message: failureCause(pane) }, { source: "workspace" });
     }
     this.snapshot = snap;
+    this.dropGoneFile();
+  }
+
+  /**
+   * The editor drawer's pane is gone (killed or removed elsewhere): it
+   * closes, and unsaved edits in it are said to be lost (the app's own kill
+   * asks first, {@link askKill}).
+   */
+  private dropGoneFile(): void {
+    const f = this.file;
+    if (!f || this.snapshot.panes.some((p) => p.id === f.paneId)) return;
+    const editor = this.renderRoot.querySelector("nsb-editor-view");
+    if (editor?.dirty) notify({ tone: "warning", title: `Unsaved changes to ${fileName(f.path)} were discarded`, detail: "Its sandbox's pane was closed.", source: "workspace" });
+    this.file = null;
   }
 
   protected updated(changed: Map<PropertyKey, unknown>): void {
@@ -349,7 +363,7 @@ export class NsbWorkspace extends LitElement {
         if (focused !== null) paneHide(focused).catch((err: unknown) => this.report("Could not hide the pane", err));
         return;
       case "kill":
-        if (focused !== null) this.askKill(focused);
+        if (focused !== null) void this.askKill(focused);
         return;
     }
   }
@@ -427,7 +441,7 @@ export class NsbWorkspace extends LitElement {
         paneHide(d.id).catch((err: unknown) => this.report("Could not hide the pane", err));
         return;
       case "kill":
-        this.askKill(d.id);
+        void this.askKill(d.id);
         return;
     }
   }
@@ -446,13 +460,29 @@ export class NsbWorkspace extends LitElement {
     }
   }
 
-  private askKill(id: number, label?: string): void {
+  /**
+   * Ask before killing a pane. Unsaved edits in the editor drawer for that
+   * pane are asked about first (Save / Discard / Cancel); Cancel keeps the
+   * pane.
+   */
+  private async askKill(id: number, label?: string): Promise<boolean> {
+    const editor = this.file?.paneId === id ? this.renderRoot.querySelector("nsb-editor-view") : null;
+    if (editor?.dirty) {
+      this.fileAsking = true;
+      await this.updateComplete;
+      const ok = await editor.requestClose();
+      this.fileAsking = false;
+      if (!ok) return false;
+    }
     const pane = this.snapshot.panes.find((p) => p.id === id);
     this.confirmKill = { id, label: label ?? pane?.display_name ?? pane?.agent ?? pane?.sandbox ?? String(id) };
+    return true;
   }
 
   private async kill(id: number, label: string, keepClone = false): Promise<void> {
     this.confirmKill = null;
+    // Its edits were saved or discarded when the kill was asked for.
+    if (this.file?.paneId === id) this.file = null;
     try {
       const sandbox = this.snapshot.panes.find((p) => p.id === id)?.sandbox;
       const res = await paneKill(id, keepClone);
@@ -491,8 +521,9 @@ export class NsbWorkspace extends LitElement {
         this.output = null;
         return;
       case "ConfirmKill":
-        this.askKill(o.pane_id, o.label);
-        if (o.keep_clone && this.confirmKill) this.confirmKill = { ...this.confirmKill, unsaved: "The sandbox is stopped and its pane removed. Its work is not saved to the project: it stays in its clone only." };
+        if ((await this.askKill(o.pane_id, o.label)) && o.keep_clone && this.confirmKill) {
+          this.confirmKill = { ...this.confirmKill, unsaved: "The sandbox is stopped and its pane removed. Its work is not saved to the project: it stays in its clone only." };
+        }
         return;
       case "Copy":
         try {
@@ -617,7 +648,7 @@ export class NsbWorkspace extends LitElement {
   }
 
   private onPanelAction(d: PanelActionDetail): void {
-    if (d.action === "kill") this.askKill(d.id);
+    if (d.action === "kill") void this.askKill(d.id);
   }
 
   private renderDrawer(width: number) {

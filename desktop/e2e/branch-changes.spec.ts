@@ -13,6 +13,12 @@ test("the_repository_row_opens_the_changes_screen_and_back", async ({ page }) =>
   await expect(screen.locator(".head h3")).toHaveText("Changes");
   await expect(screen.locator(".sum")).toContainText("3 commits · 3 uncommitted · 5 files");
   await expect(screen.locator(".row")).toHaveCount(5 + 2);
+  // A file's row is a plain list row, not a native button.
+  const look = await screen.locator("button.file").first().evaluate((b) => {
+    const c = getComputedStyle(b);
+    return { bg: c.backgroundColor, left: c.borderLeftWidth, cursor: c.cursor, display: c.display };
+  });
+  expect(look).toEqual({ bg: "rgba(0, 0, 0, 0)", left: "0px", cursor: "pointer", display: "flex" });
   // The panel's sections are hidden, not removed (staged ticks stay).
   await expect(drawer.locator("nsb-sandbox-skills")).toBeHidden();
   // A file opens in the editor drawer beside the panel, not under its row: its changes against the branch's start.

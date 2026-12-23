@@ -146,6 +146,44 @@ export class NsbBranchChanges extends LitElement {
         flex-direction: column;
         gap: 8px;
       }
+      /* A file's row (sketch 3i); moved here from ws-drawer.styles.ts with the panel's file list. */
+      button.file {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        width: 100%;
+        margin: 0;
+        padding: 6px;
+        border: 0;
+        border-top: 1px solid var(--border-subtle);
+        border-radius: 0;
+        background: transparent;
+        color: var(--text-subtle);
+        font: 12.5px var(--sans);
+        text-align: left;
+        cursor: pointer;
+        min-width: 0;
+      }
+      button.file:first-child {
+        border-top: 0;
+      }
+      button.file:hover {
+        background: rgba(var(--accent-rgb), 0.05);
+      }
+      button.file.on {
+        background: rgba(var(--accent-rgb), 0.1);
+        border-radius: 6px;
+        border-top-color: transparent;
+        color: var(--text);
+      }
+      button.file.on + button.file {
+        border-top-color: transparent;
+      }
+      button.file:focus-visible {
+        outline: 1px solid var(--border-focus);
+        outline-offset: -1px;
+        border-radius: 6px;
+      }
       .row {
         display: flex;
         align-items: center;
