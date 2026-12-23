@@ -229,7 +229,7 @@ test.describe("parity", () => {
     for (const [sel, name] of [
       ["nsb-sandbox-skills", /^Skills/],
       ["nsb-sandbox-mcp", /^MCP servers/],
-      ["section.files", /^Changed files/]
+      ["section.files.chgs", /^Changes/]
     ] as const)
       await drawer.locator(`${sel} nsb-disclosure`).getByRole("button", { name }).first().click();
     await sessions.getByRole("button", { name: "Delete Fix the flaky upload test" }).click();
@@ -717,9 +717,9 @@ test.describe("parity", () => {
     });
     await openScreen(page, "ws");
     const drawer = page.locator("nsb-workspace nsb-ws-drawer");
-    // As sketch 3h: Skills open and empty, Changed files folded, one MCP server staged.
+    // As sketch 3h: Skills open and empty, Changes folded, one MCP server staged.
     await drawer.locator("nsb-sandbox-skills .empty").waitFor();
-    await drawer.locator("section.files nsb-disclosure").getByRole("button", { name: /^Changed files/ }).click();
+    await drawer.locator("section.files.chgs nsb-disclosure").getByRole("button", { name: /^Changes/ }).click();
     await panelAdd(drawer.locator("nsb-sandbox-mcp"), "Add servers", "nsb-mcp-add-sheet", "postgres");
     await drawer.locator(".changes.unapplied").waitFor();
     // sentry's check came back: its row ends in Connect.
@@ -745,7 +745,7 @@ test.describe("parity", () => {
     await openScreen(page, "ws");
     const drawer = page.locator("nsb-workspace nsb-ws-drawer");
     await drawer.locator("nsb-sandbox-skills .empty").waitFor();
-    await drawer.locator("section.files nsb-disclosure").getByRole("button", { name: /^Changed files/ }).click();
+    await drawer.locator("section.files.chgs nsb-disclosure").getByRole("button", { name: /^Changes/ }).click();
     await panelAdd(drawer.locator("nsb-sandbox-mcp"), "Add servers", "nsb-mcp-add-sheet", "postgres");
     await drawer.locator(".changes.unapplied").waitFor();
     await drawer.getByRole("button", { name: "Connect sentry" }).click();
@@ -769,7 +769,7 @@ test.describe("parity", () => {
     await openScreen(page, "ws");
     const drawer = page.locator("nsb-workspace nsb-ws-drawer");
     await drawer.locator("nsb-sandbox-skills .empty").waitFor();
-    await drawer.locator("section.files nsb-disclosure").getByRole("button", { name: /^Changed files/ }).click();
+    await drawer.locator("section.files.chgs nsb-disclosure").getByRole("button", { name: /^Changes/ }).click();
     await panelAdd(drawer.locator("nsb-sandbox-mcp"), "Add servers", "nsb-mcp-add-sheet", "postgres");
     await drawer.locator(".changes.unapplied").waitFor();
     await drawer.getByRole("button", { name: "Try refreshing sentry again" }).waitFor();

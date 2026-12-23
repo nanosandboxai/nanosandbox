@@ -55,7 +55,7 @@ import type { SaveProgress } from "../ipc/bindings/SaveProgress";
 import type { SaveResult } from "../ipc/bindings/SaveResult";
 import { homeDir } from "@tauri-apps/api/path";
 import { isMac, isWindows } from "../keymap";
-import { branchUrl, counts, foldKey, groupTitle, onlyNote, prMenu, prOff, revealLabel, rowNote, savedNotice, shortHome, statusName, totals } from "../changed-files";
+import { branchUrl, counts, groupTitle, onlyNote, OUTPUTS_SHOWN, outputName, panelSections, prMenu, prOff, revealLabel, rowNote, savedNotice, shortHome, statusName, totals, type OutputFile } from "../changed-files";
 import { shortPath } from "../path-parts";
 import type { FileTarget } from "./nsb-file-view";
 import { changesBar, changesRestartTitle, savedTitle, type Applied, type SectionPending } from "../panel-changes";
@@ -150,9 +150,9 @@ export function panelTone(pane: Pane, row: SandboxRow | null): StatusTone {
  *   `snapshots` capability), Open in Sandboxes, Copy name); project and
  *   branch; CPU and RAM meters from the `metrics` feed (only with the
  *   runtime's `metrics` capability).
- * - Four sections that fold (the kit `nsb-disclosure`, each remembered:
- *   `panel.sessions`, `panel.skills`, `panel.mcp`, `panel.files`), sketch
- *   3f–3h, 3k:
+ * - Sections that fold (the kit `nsb-disclosure`, each remembered:
+ *   `panel.sessions`, `panel.skills`, `panel.mcp`, `panel.outputs`,
+ *   `panel.changes`), sketch 3f–3h, 3k, 3r:
  *   - **Sessions:** `nsb-sandbox-sessions`, the pane's saved conversations
  *     (Attach switches the pane to one, Delete removes one after a
  *     confirm); not for a shell, a headless pane or a create that failed.
@@ -160,14 +160,16 @@ export function panelTone(pane: Pane, row: SandboxRow | null): StatusTone {
  *     picks (not for a create that failed).
  *   - **MCP servers:** `nsb-sandbox-mcp`, the MCP picker on the sandbox's
  *     store servers and its sandbox.yml's.
- *   - **Changed files:** one group for each Git repository of the project
- *     (`pane_repos`, sketches 3o / 3p): its row (fold, name, +/−, Create PR
- *     or Open PR #n with a menu: draft, Push branch only, Open on GitHub,
- *     Copy branch name; a click opens its Changes screen), then its files
- *     with +added in green and −removed in red; files beside the
- *     repositories come last. A folder without Git is one list with no
- *     row. A click on a file shows it beside the panel (`nsb-open-file`,
- *     the Workspace's `nsb-file-view`, sketch 3q); a second click closes it.
+ *   - **Outputs:** the files outside Git (folders without Git, a project's
+ *     files beside its repositories, a sandbox with no project), newest
+ *     first: icon and name (the folder only where names collide), five
+ *     rows then Show more (N); a click shows the file beside the panel
+ *     (`nsb-open-file`, the Workspace's `nsb-file-view`, sketch 3q); a
+ *     sandbox with no project keeps Save to a folder on each top folder.
+ *   - **Changes:** one row for each Git repository (`pane_repos`, sketches
+ *     3o / 3p / 3r): name, +/−, Create PR or Open PR #n with a menu: draft,
+ *     Push branch only, Open on GitHub, Copy branch name; no file list: a
+ *     click opens its Changes screen.
  * - **Changes bar** (above the actions, only when there is something to
  *   say): Skills and MCP servers stage their ticks (`shared-bar`, each
  *   reports `nsb-pending`); the bar reads "N changes not applied" with
@@ -201,7 +203,7 @@ export class NsbWsDrawer extends LitElement {
     files: { state: true },
     filesError: { state: true },
     groups: { state: true },
-    folded: { state: true },
+    allOutputs: { state: true },
     openFile: { attribute: false },
     env: { state: true },
     store: { state: true },
@@ -237,8 +239,8 @@ export class NsbWsDrawer extends LitElement {
   private followDue = false;
   /** The changes for each repository of the project (`pane_repos`); null: read the plain list. */
   groups: RepoChanges[] | null = null;
-  /** The groups whose files are folded away, by `foldKey`. */
-  folded: Set<string> = new Set();
+  /** Show all outputs, not the first few. */
+  allOutputs = false;
   /** The file the file view shows: its row is marked. */
   openFile: FileTarget | null = null;
   /** The sandbox's environment (null until read, or when it cannot be). */
@@ -444,7 +446,7 @@ export class NsbWsDrawer extends LitElement {
       this.restartAsk = null;
       this.screen = "panel";
       this.prFor = null;
-      this.folded = this.readFolds(pane);
+      this.allOutputs = false;
       void this.load();
     } else if (pane && status !== this.loadedStatus) {
       // The same pane started, stopped or was recreated: what Apply and
@@ -545,29 +547,6 @@ export class NsbWsDrawer extends LitElement {
     }
   }
 
-  /** The folded groups of `pane`'s project, as remembered. */
-  private readFolds(pane: Pane | null): Set<string> {
-    const out = new Set<string>();
-    for (let i = 0; i < localStorage.length; i++) {
-      const k = localStorage.key(i);
-      if (k?.startsWith(foldKey(pane?.project ?? null, "")) && localStorage.getItem(k) === "folded") out.add(k);
-    }
-    return out;
-  }
-
-  private fold(repo: string): void {
-    const key = foldKey(this.pane?.project ?? null, repo);
-    const next = new Set(this.folded);
-    if (next.has(key)) {
-      next.delete(key);
-      localStorage.removeItem(key);
-    } else {
-      next.add(key);
-      localStorage.setItem(key, "folded");
-    }
-    this.folded = next;
-  }
-
   /** Show `path` of `repo` beside the panel (a second click closes it). */
   private openOne(repo: string, path: string): void {
     this.dispatchEvent(new CustomEvent<OpenFileDetail>("nsb-open-file", { detail: { repo, path, reference: null }, bubbles: true, composed: true }));
@@ -575,7 +554,7 @@ export class NsbWsDrawer extends LitElement {
 
   /** Put the focus on the row of `path` of `repo` (the file view closed). */
   focusFile(repo: string, path: string): void {
-    const rows = this.renderRoot.querySelectorAll<HTMLButtonElement>("button.file");
+    const rows = this.renderRoot.querySelectorAll<HTMLButtonElement>("button.outf");
     [...rows].find((b) => b.dataset.repo === repo && b.dataset.path === path)?.focus();
   }
 
@@ -884,15 +863,12 @@ export class NsbWsDrawer extends LitElement {
     return pane.branch ? html`<span aria-hidden="true">·</span><nsb-chip tone="info" title=${pane.branch}>⎇ ${pane.branch}</nsb-chip>` : nothing;
   }
 
-  /** A file's row: a click shows it beside the panel (sketch 3q). */
-  private renderFile(repo: string, f: ChangedFile) {
-    const on = this.openFile?.repo === repo && this.openFile.path === f.path && this.openFile.reference === null;
-    const { add, del } = counts(f);
-    const st = f.status === "?" ? "Q" : f.status;
-    return html`<button class="file ${on ? "on" : ""}" aria-pressed=${on ? "true" : "false"} data-repo=${repo} data-path=${f.path} @click=${() => this.openOne(repo, f.path)}>
-      <span class="st ${st}" title=${statusName(f.status)} aria-label=${statusName(f.status)}>${f.status}</span>
-      ${shortPath(f.path)}
-      ${add || del ? html`<span class="delta">${add ? html`<span class="add">${add}</span>` : nothing}${add && del ? " " : ""}${del ? html`<span class="del">${del}</span>` : nothing}</span>` : nothing}
+  /** An output's row: a click shows it beside the panel (sketch 3r). */
+  private renderOutput(o: OutputFile, all: readonly OutputFile[]) {
+    const on = this.openFile?.repo === o.repo && this.openFile.path === o.path && this.openFile.reference === null;
+    const { name, folder } = outputName(o.path, all);
+    return html`<button class="outf ${on ? "on" : ""}" aria-pressed=${on ? "true" : "false"} data-repo=${o.repo} data-path=${o.path} title=${o.path} @click=${() => this.openOne(o.repo, o.path)}>
+      ${barIcon("file")}<span class="nm">${name}</span>${folder ? html`<span class="in">${folder}</span>` : nothing}
     </button>`;
   }
 
@@ -913,42 +889,26 @@ export class NsbWsDrawer extends LitElement {
     </span>`;
   }
 
-  /** A group: its row (fold, name, totals, actions), then its files (sketch 3o / 3p). */
-  private renderGroup(r: RepoChanges, project: string | null) {
-    const key = foldKey(project, r.repo);
-    const folded = this.folded.has(key);
+  /** A repository's row: its name, totals and Create PR; a click opens its Changes screen (sketch 3r). */
+  private renderChange(r: RepoChanges) {
     const { add, del } = totals(r.added, r.removed);
-    const repo = r.kind !== "Files";
     const tot = html`<span class="tot">${add ? html`<span class="add">${add}</span>` : nothing} ${del ? html`<span class="del">${del}</span>` : nothing}</span>`;
     return html`<div class="group">
       <div class="brow repo ${this.width < NARROW_PANEL ? "narrow" : ""}">
-        <nsb-icon-button class="fold" size="sm" label=${folded ? `Show the files of ${r.name}` : `Fold the files of ${r.name}`} aria-expanded=${folded ? "false" : "true"} @click=${() => this.fold(r.repo)}
-          >${barIcon(folded ? "chevRight" : "chev")}</nsb-icon-button
-        >
-        ${repo
-          ? html`<button class="bmain" title=${groupTitle(r)} @click=${() => (this.screen = { repo: r.repo })}>
-              ${barIcon("fork")}<span class="nm">${r.name}</span>${r.on_default ? html`<span class="on">On ${r.branch}</span>` : nothing}${tot}
-            </button>`
-          : html`<span class="bmain"><span class="nm">${r.name}</span>${tot}</span>`}
-        ${repo && !r.error ? this.renderShare(r) : nothing}
+        <button class="bmain" title=${groupTitle(r)} @click=${() => (this.screen = { repo: r.repo })}>
+          ${barIcon("fork")}<span class="nm">${r.name}</span>${r.on_default ? html`<span class="on">On ${r.branch}</span>` : nothing}${tot}
+        </button>
+        ${r.error ? nothing : this.renderShare(r)}
       </div>
       ${r.error ? html`<p class="note" role="alert">${r.error}</p>` : nothing}
-      ${repo && rowNote(r) ? html`<p class="note why">${withCode(rowNote(r) ?? "")}</p>` : nothing}
-      ${folded || r.error
-        ? nothing
-        : r.files.length === 0
-          ? html`<p class="note">No changes yet.</p>`
-          : html`<div class="list">${r.files.map((f) => this.renderFile(r.repo, f))}</div>
-              ${r.truncated ? html`<p class="note">Showing the first ${r.files.length} files.</p>` : nothing}`}
+      ${rowNote(r) ? html`<p class="note why">${withCode(rowNote(r) ?? "")}</p>` : nothing}
     </div>`;
   }
 
-  /** A top folder of a sandbox with no project (sketch 3l / 3m): its row with Save, where it is, its files. */
-  private renderGuest(r: RepoChanges, project: string | null) {
+  /** A top folder of a sandbox with no project (sketch 3l / 3m): its row with Save and where it is; its files are in the list of outputs. */
+  private renderGuest(r: RepoChanges) {
     if (r.error) return html`<p class="note">${r.error}</p>`;
     if (r.files.length === 0 && r.repo === "") return html`<p class="note">${GUEST_NONE}</p>`;
-    const key = foldKey(project ?? this.pane?.sandbox ?? null, r.repo);
-    const folded = this.folded.has(key);
     const { add, del } = totals(r.added, r.removed);
     const busy = this.saving.get(r.repo);
     const label = r.saved_to ? "Save again" : "Save to a folder";
@@ -960,9 +920,6 @@ export class NsbWsDrawer extends LitElement {
       : [];
     return html`<div class="group">
       <div class="brow repo onlyin ${this.width < NARROW_PANEL ? "narrow" : ""}">
-        <nsb-icon-button class="fold" size="sm" label=${folded ? `Show the files of ${r.name}` : `Fold the files of ${r.name}`} aria-expanded=${folded ? "false" : "true"} @click=${() => this.foldKey(key)}
-          >${barIcon(folded ? "chevRight" : "chev")}</nsb-icon-button
-        >
         <span class="bmain" title=${r.name}>${barIcon("folder")}<span class="nm">${r.name}</span><span class="tot">${add ? html`<span class="add">${add}</span>` : nothing} ${del ? html`<span class="del">${del}</span>` : nothing}</span></span>
         <span class="share">
           <nsb-button size="sm" class=${items.length > 0 ? "join" : ""} ?loading=${busy !== undefined} ?disabled=${busy !== undefined} title="Copy ${r.name} to a folder on this computer" @click=${() => void this.saveGroup(r, r.saved_to === null)}>${label}</nsb-button>
@@ -981,20 +938,7 @@ export class NsbWsDrawer extends LitElement {
           </div>`
         : nothing}
       ${r.truncated ? html`<p class="note why">The sandbox has more files than the app looks at: this list is partial.</p>` : nothing}
-      ${folded ? nothing : html`<div class="list">${r.files.map((f) => this.renderFile(r.repo, f))}</div>`}
     </div>`;
-  }
-
-  private foldKey(key: string): void {
-    const next = new Set(this.folded);
-    if (next.has(key)) {
-      next.delete(key);
-      localStorage.removeItem(key);
-    } else {
-      next.add(key);
-      localStorage.setItem(key, "folded");
-    }
-    this.folded = next;
   }
 
   private async onSaveMenu(r: RepoChanges, value: string): Promise<void> {
@@ -1074,22 +1018,54 @@ export class NsbWsDrawer extends LitElement {
     </nsb-dialog>`;
   }
 
+  /** The Outputs section's rows: five, then Show more (N). */
+  private renderOutputs(outputs: OutputFile[]) {
+    const shown = this.allOutputs ? outputs : outputs.slice(0, OUTPUTS_SHOWN);
+    const more = outputs.length - shown.length;
+    return html`<div class="list">${shown.map((o) => this.renderOutput(o, outputs))}</div>
+      ${more > 0 ? html`<button class="more" @click=${() => (this.allOutputs = true)}>Show more (${more})</button>` : nothing}`;
+  }
+
+  /** The panel's Outputs and Changes sections (sketch 3r); no groups yet: the plain list. */
   private renderFiles() {
-    if (this.filesError) return html`<p class="note">${this.filesError}</p>`;
-    const groups = this.groups;
-    const project = this.pane?.project ?? null;
-    // A folder without Git: one list with no row.
-    if (groups && groups.length === 1 && groups[0].kind === "Files") {
-      const g = groups[0];
-      const why = g.pr_off ? html`<p class="note">${g.pr_off}</p>` : nothing;
-      if (g.files.length === 0) return html`<p class="note">${FOLDER_NO_CHANGES}</p>${why}`;
-      return html`<div class="list">${g.files.map((f) => this.renderFile(g.repo, f))}</div>${why}`;
+    if (this.filesError) {
+      return html`<section class="files chgs" aria-label="Changes">
+        <nsb-disclosure heading="Changes" .count=${0} persist="panel.changes">
+          <nsb-icon-button slot="actions" label="Refresh changes" @click=${() => void this.loadFiles(true)}>${barIcon("refresh")}</nsb-icon-button>
+          <p class="note">${this.filesError}</p>
+        </nsb-disclosure>
+      </section>`;
     }
-    if (groups && groups.some((g) => g.kind === "Guest")) return html`${groups.map((g) => this.renderGuest(g, project))}`;
-    if (groups) return html`${groups.map((g) => this.renderGroup(g, project))}`;
-    if (this.files.length === 0) return html`<p class="note">${this.pane?.folder ? FOLDER_NO_CHANGES : "No uncommitted changes."}</p>`;
+    const groups = this.groups;
+    if (groups) {
+      const { outputs, changes } = panelSections(groups);
+      const guests = groups.filter((g) => g.kind === "Guest");
+      const lone = groups.length === 1 && groups[0].kind === "Files" ? groups[0] : null;
+      const refresh = (what: string) => html`<nsb-icon-button slot="actions" label="Refresh ${what}" @click=${() => void this.loadFiles(true)}>${barIcon("refresh")}</nsb-icon-button>`;
+      const none = outputs.length === 0 && changes.length === 0;
+      return html`
+        ${outputs.length > 0 || guests.length > 0 || lone
+          ? html`<section class="files outs" aria-label="Outputs">
+              <nsb-disclosure heading="Outputs" .count=${outputs.length} persist="panel.outputs">
+                ${refresh("outputs")} ${guests.map((g) => this.renderGuest(g))}
+                ${outputs.length > 0 ? this.renderOutputs(outputs) : lone ? html`<p class="note">${FOLDER_NO_CHANGES}</p>` : nothing}
+                ${lone?.pr_off ? html`<p class="note">${lone.pr_off}</p>` : nothing}
+              </nsb-disclosure>
+            </section>`
+          : nothing}
+        ${changes.length > 0
+          ? html`<section class="files chgs" aria-label="Changes">
+              <nsb-disclosure heading="Changes" .count=${changes.length} persist="panel.changes">
+                ${refresh("changes")} ${changes.map((g) => this.renderChange(g))}
+              </nsb-disclosure>
+            </section>`
+          : nothing}
+        ${none && guests.length === 0 && !lone ? html`<section class="files"><p class="note">No changes yet.</p></section>` : nothing}
+      `;
+    }
+    if (this.files.length === 0) return html`<section class="files"><p class="note">${this.pane?.folder ? FOLDER_NO_CHANGES : "No uncommitted changes."}</p></section>`;
     // Before the start of a clone is known: the files, not shown one by one yet.
-    return html`<div class="list">
+    return html`<section class="files chgs" aria-label="Changes"><nsb-disclosure heading="Changes" .count=${this.files.length} persist="panel.changes"><nsb-icon-button slot="actions" label="Refresh changes" @click=${() => void this.loadFiles(true)}>${barIcon("refresh")}</nsb-icon-button><div class="list">
       ${this.files.map((f) => {
         const { add, del } = counts(f);
         return html`<div class="file plain">
@@ -1098,7 +1074,7 @@ export class NsbWsDrawer extends LitElement {
           ${add || del ? html`<span class="delta">${add ? html`<span class="add">${add}</span>` : nothing}${add && del ? " " : ""}${del ? html`<span class="del">${del}</span>` : nothing}</span>` : nothing}
         </div>`;
       })}
-    </div>`;
+    </div></nsb-disclosure></section>`;
   }
 
   private renderUpload() {
@@ -1246,12 +1222,7 @@ export class NsbWsDrawer extends LitElement {
           ? nothing
           : html`<nsb-sandbox-skills class="skills" variant="panel" shared-bar .acting=${this.acting()} .sandbox=${pane.sandbox} .status=${pane.status.kind} .active=${this.active}></nsb-sandbox-skills>
               <nsb-sandbox-mcp class="mcp" variant="panel" shared-bar .acting=${this.acting()} .sandbox=${pane.sandbox} .status=${pane.status.kind} .active=${this.active}></nsb-sandbox-mcp>`}
-        <section class="files" aria-label="Changed files">
-          <nsb-disclosure heading="Changed files" .count=${this.groups ? this.groups.reduce((n, g) => n + g.files.length, 0) : this.files.length} persist="panel.files">
-            <nsb-icon-button slot="actions" label="Refresh changed files" @click=${() => void this.loadFiles(true)}>${barIcon("refresh")}</nsb-icon-button>
-            ${this.renderFiles()}
-          </nsb-disclosure>
-        </section>
+        ${this.renderFiles()}
       </div>
       ${this.renderChanges(pane)} ${this.renderUpload()} ${this.renderBar(pane)} ${this.renderSheets(pane)} ${this.renderConfirm()}
       ${this.renderRestart()} ${this.renderReplace()}

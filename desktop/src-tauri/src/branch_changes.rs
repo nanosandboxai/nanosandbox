@@ -161,6 +161,7 @@ pub fn diff_files(at: At<'_>, range: &str) -> Result<Vec<ChangedFile>, ApiError>
                 status,
                 added: c.map(|c| c.0),
                 removed: c.map(|c| c.1),
+                changed_ms: None,
                 path,
             }
         })
@@ -198,6 +199,7 @@ fn untracked(git: &CloneGit) -> Result<Vec<ChangedFile>, ApiError> {
                 path: p.to_string(),
                 added: lines,
                 removed: lines.map(|_| 0),
+                changed_ms: None,
             }
         })
         .collect())

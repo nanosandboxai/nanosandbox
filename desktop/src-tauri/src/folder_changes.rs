@@ -402,9 +402,19 @@ pub fn forget(desktop_dir: &Path, sandbox: &str) {
 }
 
 /// [`compare`] with what is there now, but for the top-level folders `skip`.
-fn differences(base: &Baseline, skip: &[String]) -> Vec<(&'static str, String)> {
-    let mut all = compare(&base.scan, &scan(&base.folder, skip));
-    all.retain(|(_, path)| {
+fn differences(base: &Baseline, skip: &[String]) -> Vec<(&'static str, String, Option<u64>)> {
+    let now = scan(&base.folder, skip);
+    let mut all: Vec<_> = compare(&base.scan, &now)
+        .into_iter()
+        .map(|(status, path)| {
+            let at = now
+                .files
+                .get(&path)
+                .and_then(|(_, m)| u64::try_from(*m).ok());
+            (status, path, at)
+        })
+        .collect();
+    all.retain(|(_, path, _)| {
         let top = path.split_once('/').map(|(top, _)| top);
         !top.is_some_and(|top| skip.iter().any(|s| s == top))
     });
@@ -420,7 +430,7 @@ pub fn changed_files(base: &Baseline, skip: &[String]) -> Vec<ChangedFile> {
     let mut diffs = 0usize;
     differences(base, skip)
         .into_iter()
-        .map(|(status, path)| {
+        .map(|(status, path, changed_ms)| {
             let now = || crate::commands::workspace::read_untracked(&base.folder, &path);
             let lines = |t: String| u32::try_from(t.lines().count()).unwrap_or(u32::MAX);
             let (added, removed) = match status {
@@ -447,6 +457,7 @@ pub fn changed_files(base: &Baseline, skip: &[String]) -> Vec<ChangedFile> {
                 status: status.to_string(),
                 added,
                 removed,
+                changed_ms,
                 path,
             }
         })

@@ -70,6 +70,8 @@ export const BAR_ICONS = {
   reset: svg`<path d="M2.7 8a5.3 5.3 0 1 0 1.5-3.8L2.7 5.7"/><path d="M2.7 2.7v3h3"/>`,
   // index.html b-snapshot (the panel's More → Snapshots).
   snapshot: svg`<circle cx="8" cy="8" r="5.5"/><path d="M8 5.2V8l2 1.4"/>`,
+  // index.html b-file (sketch 3r: an output's row).
+  file: svg`<path d="M4 1.8h5l3 3V14a.2.2 0 0 1-.2.2H4.2A.2.2 0 0 1 4 14z"/><path d="M9 1.8V5h3"/>`,
   // index.html b-fork (sketch 2c″: the Sandboxes drawer's More → Fork).
   fork: svg`<circle cx="4.5" cy="3.8" r="1.5"/><circle cx="11.5" cy="3.8" r="1.5"/><circle cx="8" cy="12.2" r="1.5"/><path d="M4.5 5.3v1.2A1.5 1.5 0 0 0 6 8h4a1.5 1.5 0 0 0 1.5-1.5V5.3M8 8v2.7"/>`,
   // Sketch 3f / 3i / 3j: the Changes screen's back arrow and Create PR (Open in editor uses `open`).

@@ -16,4 +16,9 @@ added: number | null,
 /**
  * Lines removed against `HEAD`; null like `added`.
  */
-removed: number | null, };
+removed: number | null, 
+/**
+ * When the file last changed (ms since 1970), where the source knows it
+ * (a folder's scan, a sandbox's listing); null for Git's lists.
+ */
+changed_ms: number | null, };

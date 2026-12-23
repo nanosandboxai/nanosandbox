@@ -334,3 +334,21 @@ fn a_listing_works_out_counts_for_so_many_files_only() {
         DIFF_FILES
     );
 }
+
+#[test]
+fn a_changed_file_says_when_it_changed() {
+    let d = tempfile::tempdir().unwrap();
+    let desk = tempfile::tempdir().unwrap();
+    let base = baseline(desk.path(), "sb", d.path(), "r", &[]);
+    write(d.path(), "new.txt", "x\n");
+    let now = u64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis(),
+    )
+    .unwrap();
+    let files = changed_files(&base, &[]);
+    let at = files[0].changed_ms.expect("a new file has a time");
+    assert!(now.abs_diff(at) < 5_000, "{at} vs {now}");
+}

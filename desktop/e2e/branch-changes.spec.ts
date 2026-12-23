@@ -115,8 +115,9 @@ test("without_gh_the_button_pushes_and_opens_github", async ({ page }) => {
 test("a_folder_without_git_has_no_repository_row", async ({ page }) => {
   await page.addInitScript(() => (window.__NSB_FOLDER_PANE__ = true));
   await openScreen(page, "ws");
-  await expect(page.locator("nsb-ws-drawer .files button.file")).toHaveCount(3);
+  await expect(page.locator("nsb-ws-drawer .outs button.outf")).toHaveCount(3);
   await expect(page.locator("nsb-ws-drawer .brow")).toHaveCount(0);
+  await expect(page.locator("nsb-ws-drawer .chgs")).toHaveCount(0);
   await expect(page.locator("nsb-ws-drawer .files")).toContainText("This folder is not a Git repository.");
 });
 
@@ -134,11 +135,8 @@ test("two_repositories_each_with_their_row_and_menu", async ({ page }) => {
   await page.getByRole("menuitem", { name: "Push branch only" }).click();
   await expect(page.locator("nsb-app-toaster")).toContainText("Pushed nanosb/a3f9c1");
   expect(await page.evaluate(() => window.__NSB_PUSHES__)).toEqual([{ repo: "api", shown: "nanosb/a3f9c1", head: "4f1c2d9" }]);
-  // Folding one keeps the other's files.
-  await rows.nth(0).getByRole("button", { name: "Fold the files of web" }).click();
-  await expect(drawer.locator("button.file")).toHaveCount(3);
-  await page.reload();
-  await expect(page.locator("nsb-ws-drawer button.file")).toHaveCount(3);
+  // A row has no file list: the files are on its Changes screen.
+  await expect(drawer.locator("button.file")).toHaveCount(0);
 });
 
 test("the_panel_at_260_px_keeps_the_row_whole", async ({ page }) => {

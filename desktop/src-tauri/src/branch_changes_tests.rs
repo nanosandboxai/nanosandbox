@@ -174,6 +174,7 @@ fn many_files_or_lines_make_a_large_diff_and_the_list_is_capped() {
     assert!(is_large(1, LARGE_LINES, 1));
     let many: Vec<ChangedFile> = (0..MAX_LIST + 3)
         .map(|i| ChangedFile {
+            changed_ms: None,
             status: "A".into(),
             path: format!("f{i}"),
             added: None,

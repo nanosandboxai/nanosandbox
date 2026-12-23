@@ -51,10 +51,10 @@ const ROW: SandboxRow = {
 };
 
 const FILES: ChangedFile[] = [
-  { status: "M", path: "src/supervisor/client.rs", added: 18, removed: 2 },
-  { status: "M", path: "src/lib.rs", added: 1, removed: 0 },
-  { status: "?", path: "tests/retry.rs", added: 42, removed: 0 },
-  { status: "M", path: "logo.png", added: null, removed: null }
+  { status: "M", path: "src/supervisor/client.rs", added: 18, removed: 2, changed_ms: null },
+  { status: "M", path: "src/lib.rs", added: 1, removed: 0, changed_ms: null },
+  { status: "?", path: "tests/retry.rs", added: 42, removed: 0, changed_ms: null },
+  { status: "M", path: "logo.png", added: null, removed: null, changed_ms: null }
 ];
 
 const ENV: SandboxEnv = {
@@ -133,7 +133,7 @@ async function mount(props: Partial<NsbWsDrawer> = {}, over: IpcHandlers = {}): 
   Object.assign(el, { pane: PANE, row: ROW, capabilities: ALL_CAPS, now: 1_000_000 + 14 * 60_000, ...props });
   document.body.append(el);
   await el.updateComplete;
-  await vi.waitFor(() => expect(root(el).querySelectorAll("button.file").length).toBeGreaterThan(0));
+  await vi.waitFor(() => expect(root(el).querySelectorAll(".brow, button.outf").length).toBeGreaterThan(0));
   await vi.waitFor(() => expect(el.env).not.toBeNull());
   return el;
 }
@@ -146,7 +146,7 @@ afterEach(() => {
   clearIpc();
 });
 
-const filesSection = (el: NsbWsDrawer) => root(el).querySelector<NsbDisclosure>("section.files nsb-disclosure")!;
+const filesSection = (el: NsbWsDrawer, which: "outputs" | "changes" = "changes") => root(el).querySelector<NsbDisclosure>(`section.files.${which === "outputs" ? "outs" : "chgs"} nsb-disclosure`)!;
 
 describe("nsb-ws-drawer", () => {
   it("keeps_the_skills_sections_staged_ticks_across_workspace_snapshots", async () => {
@@ -186,18 +186,18 @@ describe("nsb-ws-drawer", () => {
     }
   });
 
-  it("orders_the_sections_sessions_skills_mcp_servers_then_changed_files", async () => {
+  it("orders_the_sections_sessions_skills_mcp_servers_then_changes", async () => {
     const el = await mount();
     const body = root(el).querySelector(".body")!;
-    expect([...body.children].map((c) => `${c.localName}.${c.className}`)).toEqual(["nsb-sandbox-sessions.sessions", "nsb-sandbox-skills.skills", "nsb-sandbox-mcp.mcp", "section.files"]);
+    expect([...body.children].map((c) => `${c.localName}.${c.className}`)).toEqual(["nsb-sandbox-sessions.sessions", "nsb-sandbox-skills.skills", "nsb-sandbox-mcp.mcp", "section.files chgs"]);
     const sessions = body.querySelector<HTMLElement & { paneId: number; paneName: string; agent: string }>("nsb-sandbox-sessions")!;
     expect([sessions.paneId, sessions.agent]).toEqual([PANE.id, PANE.agent]);
     const mcp = body.querySelector<HTMLElement & { sandbox: string; variant: string; sharedBar: boolean }>("nsb-sandbox-mcp")!;
     expect([mcp.sandbox, mcp.variant, mcp.sharedBar]).toEqual([PANE.sandbox, "panel", true]);
-    // Changed files folds (remembered as panel.files); its Refresh stays on the header line.
+    // Changes folds (remembered as panel.changes); its Refresh stays on the header line.
     const files = filesSection(el);
-    expect([files.heading, files.count, files.persist, files.open]).toEqual(["Changed files", 4, "panel.files", true]);
-    expect(files.querySelector('nsb-icon-button[slot="actions"]')?.getAttribute("label")).toBe("Refresh changed files");
+    expect([files.heading, files.count, files.persist, files.open]).toEqual(["Changes", 1, "panel.changes", true]);
+    expect(files.querySelector('nsb-icon-button[slot="actions"]')?.getAttribute("label")).toBe("Refresh changes");
     // Its sandbox.yml server, read-only, under the panel's MCP servers cap.
     await vi.waitFor(() => expect(text(mcp.shadowRoot?.querySelector("nsb-mcp-picker")?.shadowRoot?.querySelector(".it.yml"))).toContain("github"));
   });
@@ -224,8 +224,8 @@ describe("nsb-ws-drawer", () => {
 
   it("a_folder_pane_lists_what_changed_since_the_sandbox_started", async () => {
     let files: ChangedFile[] = [
-      { status: "M", path: "sandbox.yml", added: null, removed: null },
-      { status: "A", path: "todo-app/new.rs", added: 2, removed: 0 }
+      { status: "M", path: "sandbox.yml", added: null, removed: null, changed_ms: null },
+      { status: "A", path: "todo-app/new.rs", added: 2, removed: 0, changed_ms: null }
     ];
     stubIpc(handlers({ pane_changed_files: () => files, pane_repos: () => [repo(files, { kind: "Files", name: "Files", branch: "" })] }));
     const el = document.createElement("nsb-ws-drawer");
@@ -233,12 +233,14 @@ describe("nsb-ws-drawer", () => {
     document.body.append(el);
     await el.updateComplete;
     const r = root(el);
-    await vi.waitFor(() => expect(r.querySelectorAll("button.file")).toHaveLength(2));
+    await vi.waitFor(() => expect(r.querySelectorAll("button.outf")).toHaveLength(2));
     expect(ipcCalls).toContain("pane_repos");
-    // A folder without Git: one list, no row.
+    // A folder without Git: Outputs only, no repository row.
     expect(r.querySelector(".brow")).toBeNull();
-    expect(filesSection(el).count).toBe(2);
-    expect(filesSection(el).querySelector('nsb-icon-button[slot="actions"]')?.getAttribute("label")).toBe("Refresh changed files");
+    expect(root(el).querySelector("section.files.chgs")).toBeNull();
+    expect(filesSection(el, "outputs").heading).toBe("Outputs");
+    expect(filesSection(el, "outputs").count).toBe(2);
+    expect(filesSection(el, "outputs").querySelector('nsb-icon-button[slot="actions"]')?.getAttribute("label")).toBe("Refresh outputs");
     expect(text(r.querySelector(".where"))).toBe("examples ·folder");
     // Diff (the whole clone diff) stays off: there is no clone.
     const diff = [...r.querySelectorAll<HTMLElement & { disabled: boolean }>(".bar nsb-button")].find((b) => b.textContent?.includes("Diff"));
@@ -286,52 +288,69 @@ describe("nsb-ws-drawer", () => {
     expect(r.querySelector<NsbMenu>("nsb-menu")?.items.some((i) => "value" in i && i.value === "snapshots")).toBe(false);
   });
 
-  it("lists_changed_files_with_both_counts_and_opens_a_file_beside_the_panel", async () => {
+  it("shows_one_row_for_a_repository_with_no_file_list_and_opens_its_changes_screen", async () => {
     const el = await mount();
     const r = root(el);
-    const rows = [...r.querySelectorAll<HTMLButtonElement>("button.file")];
-    expect(rows.map((b) => text(b))).toEqual(["M src/supervisor/client.rs +18 −2", "M src/lib.rs +1 −0", "? tests/retry.rs +42", "M logo.png"]);
-    expect([...rows[0].querySelectorAll(".delta span")].map((s) => [s.className, s.textContent])).toEqual([
-      ["add", "+18"],
-      ["del", "−2"]
-    ]);
-    // The status letter is named.
-    expect(rows[0].querySelector(".st")?.getAttribute("aria-label")).toBe("Changed");
-    expect(rows[2].querySelector(".st")?.getAttribute("title")).toBe("Added");
-    expect(rows[0]?.querySelector(".path")?.getAttribute("title")).toBe("src/supervisor/client.rs");
-    expect([filesSection(el).heading, filesSection(el).count]).toEqual(["Changed files", 4]);
+    expect(r.querySelectorAll("button.outf, button.file, .file")).toHaveLength(0);
+    expect(root(el).querySelector("section.files.outs")).toBeNull();
+    expect([filesSection(el).heading, filesSection(el).count]).toEqual(["Changes", 1]);
     // The repository's row: name, totals, Create PR with its menu.
     expect(text(r.querySelector(".brow .nm"))).toBe("examples");
     expect(text(r.querySelector(".brow .tot"))).toBe("+61 −2");
     expect(r.querySelector(".brow .bmain")?.getAttribute("title")).toBe("examples: nanosb/3cf31efa → main · 2 commits, 4 uncommitted");
-    // A click asks the Workspace to show the file; no preview opens under it.
-    const opened: unknown[] = [];
-    el.addEventListener("nsb-open-file", (e) => opened.push((e as CustomEvent).detail));
-    rows[0]?.click();
-    expect(opened).toEqual([{ repo: "", path: "src/supervisor/client.rs", reference: null }]);
+    expect(r.querySelector(".brow .fold")).toBeNull();
+    r.querySelector<HTMLElement>(".brow .bmain")?.click();
     await el.updateComplete;
-    expect(r.querySelector(".diffprev")).toBeNull();
-    // The file the view shows is marked.
-    el.openFile = { paneId: PANE.id, repo: "", path: "src/lib.rs", reference: null };
-    await el.updateComplete;
-    expect([...r.querySelectorAll("button.file")].map((b) => b.getAttribute("aria-pressed"))).toEqual(["false", "true", "false", "false"]);
+    expect(el.screen).toEqual({ repo: "" });
   });
 
-  it("folds_a_repository_and_remembers_it", async () => {
-    const el = await mount({}, { pane_repos: () => [repo(FILES.slice(0, 3)), repo(FILES.slice(0, 1), { repo: "web", name: "web" })] });
-    const r = root(el);
-    await vi.waitFor(() => expect(r.querySelectorAll(".group")).toHaveLength(2));
-    const fold = r.querySelectorAll<HTMLElement>(".brow nsb-icon-button.fold")[1];
-    expect(fold.getAttribute("aria-expanded")).toBe("true");
-    fold.click();
-    await el.updateComplete;
-    expect(r.querySelectorAll("button.file")).toHaveLength(3);
-    expect(localStorage.getItem("panel.repo./Users/me/code/examples:web")).toBe("folded");
-    // A new panel for the same project starts folded the same way.
-    el.remove();
-    const again = await mount({}, { pane_repos: () => [repo(FILES.slice(0, 3)), repo(FILES.slice(0, 1), { repo: "web", name: "web" })] });
-    await vi.waitFor(() => expect(root(again).querySelectorAll(".group")).toHaveLength(2));
-    await vi.waitFor(() => expect(root(again).querySelectorAll("button.file")).toHaveLength(3));
+  describe("outputs", () => {
+    const seven = (): ChangedFile[] => Array.from({ length: 7 }, (_, i) => ({ status: "A", path: `out/f${i}.md`, added: 1, removed: 0, changed_ms: 100 - i }));
+    const outputsOnly = (files: ChangedFile[], kind: RepoChanges["kind"] = "Files") => ({ pane_repos: () => [repo(files, { kind, name: kind === "Guest" ? "out" : "Files", repo: kind === "Guest" ? "out" : ".", branch: "" })] });
+
+    it("shows_five_rows_then_show_more_with_the_rest", async () => {
+      const el = await mount({}, outputsOnly(seven()));
+      const r = root(el);
+      await vi.waitFor(() => expect(r.querySelectorAll("button.outf")).toHaveLength(5));
+      expect(filesSection(el, "outputs").count).toBe(7);
+      expect(text(r.querySelector("button.more"))).toBe("Show more (2)");
+      r.querySelector<HTMLElement>("button.more")?.click();
+      await el.updateComplete;
+      expect(r.querySelectorAll("button.outf")).toHaveLength(7);
+      expect(r.querySelector("button.more")).toBeNull();
+    });
+
+    it("names_the_folder_only_where_two_names_collide_and_opens_the_file", async () => {
+      const files = ["report.md", "docs/notes.md", "drafts/notes.md"].map((path, i) => ({ status: "A", path, added: null, removed: null, changed_ms: 10 - i }));
+      const el = await mount({}, outputsOnly(files));
+      const r = root(el);
+      await vi.waitFor(() => expect(r.querySelectorAll("button.outf")).toHaveLength(3));
+      expect([...r.querySelectorAll("button.outf")].map((b) => text(b))).toEqual(["report.md", "notes.mddocs/", "notes.mddrafts/"]);
+      expect(r.querySelector("button.outf")?.getAttribute("title")).toBe("report.md");
+      const opened: unknown[] = [];
+      el.addEventListener("nsb-open-file", (e) => opened.push((e as CustomEvent).detail));
+      r.querySelectorAll<HTMLElement>("button.outf")[1].click();
+      expect(opened).toEqual([{ repo: ".", path: "docs/notes.md", reference: null }]);
+      el.openFile = { paneId: PANE.id, repo: ".", path: "report.md", reference: null };
+      await el.updateComplete;
+      expect([...r.querySelectorAll("button.outf")].map((b) => b.getAttribute("aria-pressed"))).toEqual(["true", "false", "false"]);
+    });
+
+    it("lists_outputs_and_changes_together_for_a_project_with_files_outside_git", async () => {
+      const el = await mount({}, { pane_repos: () => [repo(FILES), repo([{ status: "A", path: "a.md", added: 1, removed: 0, changed_ms: 5 }], { kind: "Files", repo: ".", name: "Files", branch: "" })] });
+      const r = root(el);
+      await vi.waitFor(() => expect(r.querySelectorAll("button.outf")).toHaveLength(1));
+      expect(r.querySelectorAll(".brow")).toHaveLength(1);
+      expect([filesSection(el, "outputs").heading, filesSection(el).heading]).toEqual(["Outputs", "Changes"]);
+    });
+
+    it("keeps_save_to_a_folder_on_the_outputs_of_a_sandbox_with_no_project", async () => {
+      const el = await mount({}, outputsOnly(seven(), "Guest"));
+      const r = root(el);
+      await vi.waitFor(() => expect(r.querySelectorAll("button.outf")).toHaveLength(5));
+      expect(r.querySelector("section.files.outs .brow.onlyin nsb-button")?.textContent?.trim()).toBe("Save to a folder");
+      expect(r.querySelector("section.files.chgs")).toBeNull();
+    });
   });
 
   it("offers_the_ways_to_share_a_branch_with_their_reasons", async () => {
@@ -474,26 +493,27 @@ describe("nsb-ws-drawer", () => {
   });
 
   it("reads_the_changed_files_again_in_place_when_the_clone_changes", async () => {
-    let files = FILES;
-    const el = await mount({}, { pane_changed_files: () => files });
+    let files: ChangedFile[] = FILES;
+    const el = await mount({}, { pane_repos: () => [repo(files, { kind: "Files", name: "Files", branch: "" })] });
     const r = root(el);
+    await vi.waitFor(() => expect(r.querySelectorAll("button.outf")).toHaveLength(4));
     // The agent wrote a new file: the list grows.
-    files = [...FILES, { status: "?", path: "src/new.rs", added: 3, removed: 0 }];
+    files = [...FILES, { status: "?", path: "src/new.rs", added: 3, removed: 0, changed_ms: null }];
     await el.refreshFiles();
     await el.updateComplete;
-    expect(r.querySelectorAll("button.file")).toHaveLength(5);
-    expect(filesSection(el).count).toBe(5);
+    expect(r.querySelectorAll("button.outf")).toHaveLength(5);
+    expect(filesSection(el, "outputs").count).toBe(5);
     // One is reverted.
     files = FILES.slice(1);
     await el.refreshFiles();
     await el.updateComplete;
-    expect(r.querySelectorAll("button.file")).toHaveLength(3);
+    expect(r.querySelectorAll("button.outf")).toHaveLength(3);
     // A failed read keeps the list as it was.
     files = undefined as unknown as ChangedFile[];
-    stubIpc(handlers({ pane_changed_files: () => Promise.reject({ code: "Internal", message: "git failed" }) }));
+    stubIpc(handlers({ pane_repos: () => Promise.reject({ code: "Internal", message: "git failed" }) }));
     await el.refreshFiles();
     await el.updateComplete;
-    expect(r.querySelectorAll("button.file")).toHaveLength(3);
+    expect(r.querySelectorAll("button.outf")).toHaveLength(3);
     expect(r.querySelector(".files .note")).toBeNull();
   });
 
@@ -514,11 +534,11 @@ describe("nsb-ws-drawer", () => {
     await el.refreshFiles();
     await el.updateComplete;
     expect(text(r.querySelector(".files .note"))).toContain("looked at again in 5 min");
-    expect(r.querySelectorAll("button.file")).toHaveLength(0);
+    expect(r.querySelectorAll(".brow")).toHaveLength(0);
     // Refresh asks at once, the app's own reads don't.
     refuse = false;
-    r.querySelector<HTMLElement>('nsb-icon-button[label="Refresh changed files"]')?.click();
-    await vi.waitFor(() => expect(r.querySelectorAll("button.file").length).toBeGreaterThan(0));
+    r.querySelector<HTMLElement>('nsb-icon-button[label="Refresh changes"]')?.click();
+    await vi.waitFor(() => expect(r.querySelectorAll(".brow").length).toBeGreaterThan(0));
     expect(asked).toEqual([false, false, true]);
   });
 

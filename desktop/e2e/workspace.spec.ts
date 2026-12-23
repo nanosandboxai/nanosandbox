@@ -163,28 +163,24 @@ test("panel_splitter_keeps_the_saved_width_on_a_narrow_window", async ({ page })
   await expect(split).toHaveAttribute("aria-valuenow", "560");
 });
 
-// The sandbox panel (panel-variants.html C): the changed files with +/−
-// counts; a click shows the file beside the panel (sketch 3q), a second
+// The sandbox panel (sketch 3r): the outputs; a click shows the file beside the panel (sketch 3q), a second
 // click, Close or Esc closes it and the focus goes back to the row.
 test("panel_opens_a_changed_file_beside_it", async ({ page }) => {
   await openScreen(page, "ws");
   const drawer = page.locator("nsb-workspace nsb-ws-drawer");
-  const row = drawer.getByRole("button", { name: /client\.rs/ });
-  await expect(row).toContainText("+18 −2");
+  const row = drawer.getByRole("button", { name: /^report\.md/ });
   const term = page.locator("nsb-workspace .col");
   const before = await term.boundingBox();
   await row.click();
   await expect(row).toHaveAttribute("aria-pressed", "true");
   const view = page.locator("nsb-workspace nsb-file-view");
-  await expect(view.locator(".code")).toContainText("retry(3, || UnixStream::connect(&self.sock))");
-  await expect(view.locator(".l.m").first()).toContainText("UnixStream::connect(&self.sock)");
-  await expect(view.locator(".l.p").first().locator("i").nth(1)).toHaveText("41");
+  await expect(view.locator(".code")).toContainText("pub mod retry;");
   // The terminal keeps its size.
   expect(await term.boundingBox()).toEqual(before);
   await expect(drawer.locator(".diffprev")).toHaveCount(0);
   // Changes only is remembered.
   await view.getByRole("radio", { name: "Changes only" }).click();
-  await expect.poll(() => page.evaluate(() => window.__NSB_FILE_VIEWS__?.at(-1))).toEqual({ path: "crates/host/src/supervisor/client.rs", whole: false });
+  await expect.poll(() => page.evaluate(() => window.__NSB_FILE_VIEWS__?.at(-1))).toEqual({ path: "report.md", whole: false });
   // Esc in the terminal is the agent's: it reaches it and the view stays.
   await page.locator("nsb-pane[data-id=\"1\"] .xterm").click({ position: { x: 40, y: 40 } });
   await page.evaluate(() => (window.__NSB_PTY_INPUT__ = []));
@@ -221,7 +217,7 @@ test("file_view_covers_the_panel_on_a_narrow_window", async ({ page }) => {
   await page.setViewportSize({ width: 640, height: 720 });
   await openScreen(page, "ws");
   const drawer = page.locator("nsb-workspace nsb-ws-drawer");
-  await drawer.getByRole("button", { name: /client\.rs/ }).click();
+  await drawer.getByRole("button", { name: /^report\.md/ }).click();
   const view = page.locator("nsb-workspace nsb-file-view");
   await expect(view).toHaveAttribute("cover", "");
   const [v, d] = await Promise.all([view.boundingBox(), drawer.boundingBox()]);

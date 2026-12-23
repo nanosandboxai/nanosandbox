@@ -134,37 +134,75 @@ export const wsDrawerStyles = css`
     display: flex;
     flex-direction: column;
   }
-  button.file {
+  /* An output's row (sketch 3r): icon, name, the folder muted only where names collide. */
+  button.outf {
     display: flex;
     align-items: center;
     gap: 8px;
     width: 100%;
     margin: 0;
-    padding: 6px;
+    padding: 5px 0;
     border: 0;
     border-top: 1px solid var(--border-subtle);
-    border-radius: 0;
     background: transparent;
-    color: var(--text-subtle);
-    font: 12.5px var(--sans);
+    color: var(--text);
+    font: 12px var(--sans);
     text-align: left;
     cursor: pointer;
     min-width: 0;
   }
-  button.file:first-child {
+  button.outf:first-child {
     border-top: 0;
   }
-  button.file:hover {
+  button.outf:hover {
     background: rgba(var(--accent-rgb), 0.05);
   }
-  button.file.on {
-    background: rgba(var(--accent-rgb), 0.1);
+  button.outf.on {
+    background: var(--bg-elevated);
     border-radius: 6px;
+    padding-left: 6px;
     border-top-color: transparent;
-    color: var(--text);
   }
-  button.file.on + button.file {
+  button.outf.on + button.outf {
     border-top-color: transparent;
+  }
+  button.outf svg {
+    flex: none;
+    color: var(--text-muted);
+  }
+  button.outf .nm {
+    font: 12px var(--mono);
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  button.outf .in {
+    font: 11.5px var(--mono);
+    color: var(--text-muted);
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  button.outf:focus-visible,
+  button.more:focus-visible {
+    outline: 1px solid var(--border-focus);
+    outline-offset: -1px;
+    border-radius: 6px;
+  }
+  button.more {
+    margin: 4px 0 0;
+    padding: 4px 0;
+    border: 0;
+    background: transparent;
+    color: var(--text-muted);
+    font: 12px var(--sans);
+    text-align: left;
+    cursor: pointer;
+  }
+  button.more:hover {
+    color: var(--text);
   }
   .file.plain {
     display: flex;
@@ -175,11 +213,6 @@ export const wsDrawerStyles = css`
     color: var(--text-subtle);
     font: 12.5px var(--sans);
     min-width: 0;
-  }
-  button.file:focus-visible {
-    outline: 1px solid var(--border-focus);
-    outline-offset: -1px;
-    border-radius: 6px;
   }
   .st {
     font: 600 11px var(--mono);

@@ -2998,25 +2998,35 @@ splitter's 260–560 px:
   applied; its list button — Refresh, *Add skills*, *Add servers*, Refresh —
   stays on the header line; the open state is remembered per section in
   `localStorage`, `nsb-disclosure:panel.sessions` / `panel.skills` /
-  `panel.mcp` / `panel.files`), sketch 3f–3h and 3k, top to bottom:
+  `panel.mcp` / `panel.outputs` / `panel.changes`), sketch 3f–3h, 3k and 3r, top to bottom:
 - **Sessions** — the pane's [saved conversations](#sessions-in-the-sandbox-panel)
   (not for a shell, a headless pane or a create that failed).
 - **Skills** — the [Skills section](#skills-in-the-sandbox-panel) (not for a
   create that failed).
 - **MCP servers** — the sandbox's [MCP servers](#mcp-servers-per-sandbox)
   (the MCP picker on its store servers and its sandbox.yml's).
-- **Changed files, one group for each repository** (`pane_repos` →
-  `RepoChanges`, `repos.rs`; sketches 3o / 3p): a row for each Git
-  repository of the project that has changes (its name, `+N −M` of its
-  branch against the commit it started from, commits and uncommitted work
-  together, new files counted), its files under it, then the files beside
-  the repositories under *Other files*. A project that is one repository
-  looks the same with one row; a Folder pane on a Git repository or
-  worktree gets the same row (on the default branch it says *On main*); a
-  folder without Git is one list with no row. The row's chevron folds its
-  files (remembered per project and repository, `localStorage`
-  `panel.repo.<project>:<repo>`); a click on the row opens that
-  repository's **Changes screen**; its tooltip names the branch, where it
+- **Outputs** (sketch 3r; only when there are some): the files the agent
+  produced outside Git — the files of a folder without Git, the files
+  beside the repositories of a project (`Files` groups of `pane_repos`) and
+  everything a sandbox with no project made (`Guest` groups) — newest first
+  by the file's last change (`ChangedFile.changed_ms`: a folder's scan time,
+  the guest listing's mtime; a file with no time keeps the backend order
+  after the dated ones; a deleted file is left out; `panelSections`,
+  `changed-files.ts`). Each row is a file icon and the name; the folder
+  shows muted only when two outputs share a name. Five rows show
+  (`OUTPUTS_SHOWN`), then **Show more (N)** lists the rest. A click shows
+  the file beside the panel (`nsb-open-file`, `nsb-file-view`, sketch 3q).
+  A sandbox with no project keeps one row for each top folder with *Save to
+  a folder* / *Save again* and where it was copied (sketches 3l / 3m).
+- **Changes, one row for each Git repository** (`pane_repos` →
+  `RepoChanges`, `repos.rs`; sketches 3o / 3p / 3r): a row for each Git
+  repository or worktree of the project (its name, `+N −M` of its branch
+  against the commit it started from, commits and uncommitted work
+  together, new files counted) and no file list under it: the files are on
+  its Changes screen. A project that is one repository looks the same with
+  one row; a Folder pane on a Git repository or worktree gets the same row
+  (on the default branch it says *On main*). A click on the row opens that
+  repository's **Changes screen; its tooltip names the branch, where it
   goes and its commits. At the row's right end: **Create PR** (the dialog
   below), or **Open PR #n** once one is open, and a menu: *Create draft
   PR*, *Push branch only* (`pane_push_branch`, with the commit the panel

@@ -21,7 +21,9 @@ test("a_sandbox_without_a_project_lists_its_files_and_saves_them", async ({ page
   await expect(row.locator(".nm")).toHaveText("todo-app");
   await expect(row.locator(".tot")).toHaveText("+425");
   await expect(drawer.locator(".note.only")).toHaveText("These files are only in this sandbox, not on your computer.");
-  await expect(drawer.locator("button.file")).toHaveCount(7);
+  await expect(drawer.locator(".outs button.outf")).toHaveCount(5);
+  await drawer.getByRole("button", { name: "Show more (2)" }).click();
+  await expect(drawer.locator(".outs button.outf")).toHaveCount(7);
   await row.getByRole("button", { name: "Save to a folder" }).click();
   const toaster = page.locator("nsb-app-toaster");
   await expect(toaster).toContainText("Saved todo-app to ~/code/new-project");

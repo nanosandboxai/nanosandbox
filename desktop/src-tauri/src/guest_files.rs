@@ -303,6 +303,7 @@ pub fn groups(listing: &Listing) -> Vec<RepoChanges> {
             path: f.path.clone(),
             added: f.lines,
             removed: f.lines.map(|_| 0),
+            changed_ms: f.mtime.map(|s| s.saturating_mul(1000)),
         });
     }
     let loose = by.remove(OTHER_FILES);
@@ -425,6 +426,7 @@ pub fn file_view(client: &SandboxClient, sandbox: &str, path: &str) -> Result<Fi
         path: path.to_string(),
         added: found.lines,
         removed: found.lines.map(|_| 0),
+        changed_ms: found.mtime.map(|s| s.saturating_mul(1000)),
     };
     if stat.is_dir || stat.is_symlink {
         return Ok(FileView::of(

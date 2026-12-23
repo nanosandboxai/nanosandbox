@@ -167,7 +167,7 @@ test("the_skills_section_is_aligned", async ({ page }) => {
   const add = await section.getByRole("button", { name: "Add skills" }).boundingBox();
   const row = await section.locator("nsb-skill-picker .it").first().boundingBox();
   expect(Math.abs(add!.x + add!.width - (row!.x + row!.width))).toBeLessThan(1);
-  const files = await page.locator("nsb-ws-drawer section.files").boundingBox();
+  const files = await page.locator("nsb-ws-drawer section.files").first().boundingBox();
   expect(Math.abs(row!.x - files!.x)).toBeLessThan(1);
 });
 

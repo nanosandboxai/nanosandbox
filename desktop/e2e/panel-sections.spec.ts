@@ -1,5 +1,5 @@
 // The sandbox panel's sections (sketch 3f–3h): Sessions, Skills, MCP servers, then
-// Changed files, each folding (kit nsb-disclosure, remembered), and the one
+// Outputs and Changes, each folding (kit nsb-disclosure, remembered), and the one
 // changes bar above the actions for what Skills and MCP servers hold, on the
 // test-only IPC stub (stub-skills.ts, stub-mcp.ts).
 import { expect, test, type Page } from "@playwright/test";
@@ -21,7 +21,7 @@ async function openPanel(page: Page) {
 test("sections_come_in_order_fold_and_stay_folded", async ({ page }) => {
   const drawer = await openPanel(page);
   const tops = await Promise.all(
-    ["nsb-sandbox-sessions", "nsb-sandbox-skills", "nsb-sandbox-mcp", "section.files"].map(async (sel) => (await drawer.locator(`.body > ${sel}`).boundingBox())!.y)
+    ["nsb-sandbox-sessions", "nsb-sandbox-skills", "nsb-sandbox-mcp", "section.files.outs", "section.files.chgs"].map(async (sel) => (await drawer.locator(`.body > ${sel}`).boundingBox())!.y)
   );
   expect([...tops].sort((a, b) => a - b)).toEqual(tops);
   // No count chips, no Shell.
@@ -38,7 +38,7 @@ test("sections_come_in_order_fold_and_stay_folded", async ({ page }) => {
   // Remembered: a reload opens it folded.
   await page.reload();
   await expect(drawerOf(page).locator("nsb-sandbox-skills nsb-disclosure").getByRole("button", { name: /^Skills/ })).toHaveAttribute("aria-expanded", "false");
-  await expect(drawerOf(page).locator("section.files nsb-disclosure").getByRole("button", { name: /^Changed files/ })).toHaveAttribute("aria-expanded", "true");
+  await expect(drawerOf(page).locator("section.files.chgs nsb-disclosure").getByRole("button", { name: /^Changes/ })).toHaveAttribute("aria-expanded", "true");
 });
 
 test("a_folded_section_with_changes_shows_its_dot", async ({ page }) => {
@@ -101,7 +101,7 @@ test("the_sections_and_the_bar_are_aligned", async ({ page }) => {
     [
       drawer.locator("nsb-sandbox-skills nsb-disclosure").getByRole("button", { name: /^Skills/ }),
       drawer.locator("nsb-sandbox-mcp nsb-disclosure").getByRole("button", { name: /^MCP servers/ }),
-      drawer.locator("section.files nsb-disclosure").getByRole("button", { name: /^Changed files/ })
+      drawer.locator("section.files.chgs nsb-disclosure").getByRole("button", { name: /^Changes/ })
     ].map(async (l) => (await l.boundingBox())!.x)
   );
   expect(Math.max(...heads) - Math.min(...heads)).toBeLessThan(1);

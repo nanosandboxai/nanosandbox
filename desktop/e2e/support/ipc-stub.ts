@@ -420,16 +420,16 @@ function headlessLogs(): LogLineDto[] {
 const SIGN_IN = "\r\nhttps://claude.ai/oauth/authorize?code=true&client_id=9d1c250a&state=nsb\r\n\r\n";
 
 const FILES: ChangedFile[] = [
-  { status: "M", path: "crates/host/src/supervisor/client.rs", added: 18, removed: 2 },
-  { status: "M", path: "crates/host/src/lib.rs", added: 1, removed: 0 },
-  { status: "A", path: "crates/host/tests/retry.rs", added: 42, removed: 0 }
+  { status: "M", path: "crates/host/src/supervisor/client.rs", added: 18, removed: 2, changed_ms: null },
+  { status: "M", path: "crates/host/src/lib.rs", added: 1, removed: 0, changed_ms: null },
+  { status: "A", path: "crates/host/tests/retry.rs", added: 42, removed: 0, changed_ms: null }
 ];
 
 /** Sketch 3i: the claude pane's branch (its commits and uncommitted files against main). */
 const BRANCH_FILES: ChangedFile[] = [
   ...FILES,
-  { status: "M", path: "docs/desktop.md", added: 4, removed: 1 },
-  { status: "D", path: "crates/host/src/old_retry.rs", added: 0, removed: 2 }
+  { status: "M", path: "docs/desktop.md", added: 4, removed: 1, changed_ms: null },
+  { status: "D", path: "crates/host/src/old_retry.rs", added: 0, removed: 2, changed_ms: null }
 ];
 const BRANCH: BranchSummary = { project: "nanosandbox", branch: "nanosb/a3f9c1", base_name: "main", commits: 3, uncommitted: 3, files: 5, added: 65, removed: 5, large: false };
 const NOW_MS = Date.now();
@@ -509,9 +509,9 @@ function prInfoDoubts(): PrInfo {
       commit_count: 2,
       earlier_commits: 1,
       files: [
-        { status: "M", path: "a.txt", added: 2, removed: 1 },
-        { status: "D", path: "gone.txt", added: 0, removed: 1 },
-        { status: "A", path: "notes-app/server.js", added: 78, removed: 0 }
+        { status: "M", path: "a.txt", added: 2, removed: 1, changed_ms: null },
+        { status: "D", path: "gone.txt", added: 0, removed: 1, changed_ms: null },
+        { status: "A", path: "notes-app/server.js", added: 78, removed: 0, changed_ms: null }
       ],
       file_count: 3,
       only_in_history: [".env"],
@@ -565,9 +565,9 @@ function repos(id: number): RepoChanges[] {
         push_off: "The project's repo has no origin remote to push to. Add one with `git remote add origin <url>`.",
         github: null,
         files: [
-          { status: "M", path: "crates/host/src/client.rs", added: 18, removed: 2 },
-          { status: "A", path: "crates/host/tests/retry.rs", added: 42, removed: 0 },
-          { status: "M", path: "Cargo.lock", added: 0, removed: 3 }
+          { status: "M", path: "crates/host/src/client.rs", added: 18, removed: 2, changed_ms: null },
+          { status: "A", path: "crates/host/tests/retry.rs", added: 42, removed: 0, changed_ms: null },
+          { status: "M", path: "Cargo.lock", added: 0, removed: 3, changed_ms: null }
         ]
       })
     ];
@@ -582,9 +582,9 @@ function repos(id: number): RepoChanges[] {
         added: 412,
         removed: 38,
         files: [
-          { status: "M", path: "src/App.tsx", added: 96, removed: 12 },
-          { status: "A", path: "src/Status.tsx", added: 210, removed: 0 },
-          { status: "M", path: "src/api.ts", added: 106, removed: 26 }
+          { status: "M", path: "src/App.tsx", added: 96, removed: 12, changed_ms: null },
+          { status: "A", path: "src/Status.tsx", added: 210, removed: 0, changed_ms: null },
+          { status: "M", path: "src/api.ts", added: 106, removed: 26, changed_ms: null }
         ]
       }),
       group({
@@ -594,14 +594,17 @@ function repos(id: number): RepoChanges[] {
         removed: 5,
         uncommitted: 2,
         files: [
-          { status: "M", path: "src/client.rs", added: 18, removed: 2 },
-          { status: "A", path: "tests/retry.rs", added: 42, removed: 0 },
-          { status: "M", path: "Cargo.lock", added: 0, removed: 3 }
+          { status: "M", path: "src/client.rs", added: 18, removed: 2, changed_ms: null },
+          { status: "A", path: "tests/retry.rs", added: 42, removed: 0, changed_ms: null },
+          { status: "M", path: "Cargo.lock", added: 0, removed: 3, changed_ms: null }
         ]
       })
     ];
   }
-  return [group({})];
+  // Sketch 3r: the repository's Changes row, and the files the agent wrote beside it (Outputs, newest first).
+  const out = (path: string, ago: number): ChangedFile => ({ status: "A", path, added: null, removed: null, changed_ms: NOW_MS - ago * 60_000 });
+  const outputs = [out("report.md", 1), out("out/summary.csv", 2), out("out/chart.png", 3), out("docs/notes.md", 4), out("drafts/notes.md", 5), out("data/raw.json", 6), out("data/clean.json", 7)];
+  return [group({}), group({ kind: "Files", repo: ".", name: "Files", branch: "", head: "", commits: 0, uncommitted: 0, added: 0, removed: 0, files: outputs, github: null })];
 }
 
 /** The saved copy of each group (`pane_save_files`). */
@@ -617,7 +620,7 @@ function guestRepos(): RepoChanges[] {
     ["src/App.jsx", 148],
     ["src/main.jsx", 10],
     ["vite.config.js", 7]
-  ].map(([p, n]) => ({ status: "A", path: `todo-app/${p}`, added: n as number, removed: 0 }));
+  ].map(([p, n]) => ({ status: "A", path: `todo-app/${p}`, added: n as number, removed: 0, changed_ms: null }));
   const group = (repo: string, name: string, files: ChangedFile[]): RepoChanges => ({
     kind: "Guest",
     repo,
@@ -1550,7 +1553,7 @@ class StubBackend {
       case "pane_branch_changes":
         return BRANCH_CHANGES;
       case "pane_earlier_files":
-        return [{ status: "A", path: "crates/host/src/old_retry.rs", added: 12, removed: 0 }];
+        return [{ status: "A", path: "crates/host/src/old_retry.rs", added: 12, removed: 0, changed_ms: null }];
       case "pane_branch_open":
         return null;
       case "pane_pr_info":

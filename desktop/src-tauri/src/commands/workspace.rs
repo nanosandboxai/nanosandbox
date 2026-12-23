@@ -1776,6 +1776,10 @@ pub struct ChangedFile {
     pub added: Option<u32>,
     /// Lines removed against `HEAD`; null like `added`.
     pub removed: Option<u32>,
+    /// When the file last changed (ms since 1970), where the source knows it
+    /// (a folder's scan, a sandbox's listing); null for Git's lists.
+    #[ts(type = "number | null")]
+    pub changed_ms: Option<u64>,
 }
 
 /// Largest untracked file the panel counts.
@@ -1811,6 +1815,7 @@ pub fn parse_porcelain(out: &str) -> Vec<ChangedFile> {
             path: path.to_string(),
             added: None,
             removed: None,
+            changed_ms: None,
         });
     }
     files
@@ -3137,12 +3142,14 @@ mod tests {
                     path: "README".into(),
                     added: Some(1),
                     removed: Some(1),
+                    changed_ms: None,
                 },
                 ChangedFile {
                     status: "?".into(),
                     path: "new.txt".into(),
                     added: Some(1),
                     removed: Some(0),
+                    changed_ms: None,
                 },
             ]
         );

@@ -93,9 +93,38 @@ export function branchUrl(r: RepoChanges, branch: string): string | null {
   return r.github ? `https://github.com/${r.github}/tree/${encodeURI(branch)}` : null;
 }
 
-/** The key under which a group's folding is remembered. */
-export function foldKey(project: string | null, repo: string): string {
-  return `panel.repo.${project ?? ""}:${repo}`;
+/** How many outputs the panel lists before Show more. */
+export const OUTPUTS_SHOWN = 5;
+
+/** A file the agent produced outside Git, as the panel's Outputs lists it. */
+export interface OutputFile {
+  repo: string;
+  path: string;
+  status: string;
+  changed_ms: number | null;
+}
+
+/**
+ * The panel's two sections from its groups: the files of folders without Git
+ * and of a sandbox with no project (Files, Guest; newest first, a deleted one
+ * left out, no time known keeps the backend order after the known ones), and
+ * the Git repositories (Repository, Worktree) one row each.
+ */
+export function panelSections(groups: RepoChanges[]): { outputs: OutputFile[]; changes: RepoChanges[] } {
+  const changes = groups.filter((g) => g.kind === "Repository" || g.kind === "Worktree");
+  const outputs: OutputFile[] = groups
+    .filter((g) => g.kind === "Files" || g.kind === "Guest")
+    .flatMap((g) => g.files.filter((f) => f.status !== "D").map((f) => ({ repo: g.repo, path: f.path, status: f.status, changed_ms: f.changed_ms })));
+  const known = outputs.filter((o) => o.changed_ms !== null).sort((a, b) => (b.changed_ms ?? 0) - (a.changed_ms ?? 0));
+  return { outputs: [...known, ...outputs.filter((o) => o.changed_ms === null)], changes };
+}
+
+/** A file's name and, only when another output has the same name, its folder (with the slash). */
+export function outputName(path: string, all: readonly OutputFile[]): { name: string; folder: string | null } {
+  const i = path.lastIndexOf("/");
+  const name = path.slice(i + 1);
+  const clash = all.some((o) => o.path !== path && o.path.slice(o.path.lastIndexOf("/") + 1) === name);
+  return { name, folder: clash && i >= 0 ? path.slice(0, i + 1) : null };
 }
 
 /** What removing a sandbox loses, in one sentence (3n / 3n′). */

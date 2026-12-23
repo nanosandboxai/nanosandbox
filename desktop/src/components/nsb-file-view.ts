@@ -119,7 +119,7 @@ export class NsbFileView extends LitElement {
     if (e.key !== "Escape" || e.defaultPrevented || document.querySelector("nsb-dialog[open], nsb-sheet[open]")) return;
     const path = e.composedPath();
     const inView = path.includes(this);
-    const onRow = path.some((n) => n instanceof HTMLElement && n.matches("button.file.on"));
+    const onRow = path.some((n) => n instanceof HTMLElement && n.matches("button.file.on, button.outf.on"));
     if (!inView && !onRow) return;
     e.preventDefault();
     this.close(true);
