@@ -387,11 +387,15 @@ into `libkrun.a` (linked by `runtime/crates/libkrun-sys`). The fork carries
 nanosandbox commits on top of a pinned upstream tag: the guest-init hooks
 (`KRUN_NEXT_MODE`, `KRUN_EXTRA_MOUNTS`, `KRUN_NET_CONFIG`, `KRUN_EXEC_AGENT`,
 `NANOSB_ENV_FILE`, `KRUN_SCRUB_ENV`) and
-macOS virtiofs hardening. The fork's `main` follows upstream (libkrun 2.0) with
-the Windows (WHP) work on top; the Windows build (`krun.dll`, built in
-`nanosanbox-win`) pins a `main` commit. The macOS/Linux build stays on
-`nanosandbox` (v1.19.5): never move it to `main`, and never put `nanosandbox`
-commits on `main`.
+macOS virtiofs hardening. The macOS/Linux build stays on the fork's
+`nanosandbox` branch (v1.19.5); never move it to the fork's `main`
+(libkrun 2.0, which no build uses), and never put `nanosandbox` commits there.
+
+Windows does not use the fork. `krun.dll` is built in `nanosanbox-win`
+(`deps/build-libkrun.ps1`) from upstream `containers/libkrun` at a pinned
+commit plus the patch files in `deps/libkrun-patches/`; this repository
+pins `nanosanbox-win` by `rev` (`runtime/crates/runtime/Cargo.toml`,
+`desktop/src-tauri/Cargo.toml`, the same commit in both).
 
 Before you touch the VM boot path, the guest init, vsock/console/networking FFI,
 or any pinned-libkrun feature, you MUST:
@@ -414,16 +418,17 @@ or any pinned-libkrun feature, you MUST:
    [`runtime/scripts/patches/README.md`](runtime/scripts/patches/README.md), and
    re-verify boot/exec on the Linux/KVM host.
 4. **Before a PR, every pin is pushed and on its branch.** A PR that changes or
-   depends on a libkrun pin opens only once each pinned commit is on the
-   fork's GitHub branch for it: `LIBKRUN_SHA` on `nanosandbox`, the Windows
-   pin on `main`. A pin that exists only on someone's machine, or only on a
-   side branch of the fork, blocks the PR. Check both:
+   depends on a pin opens only once each pinned commit is on GitHub, on the
+   branch it belongs to: `LIBKRUN_SHA` on the fork's `nanosandbox`, and the
+   `nanosanbox-win` `rev` on that repository's `main`. A pin that exists only
+   on someone's machine, or only on a side branch, blocks the PR. Check both:
    ```bash
    sha=$(sed -n 's/^LIBKRUN_SHA="\(.*\)"/\1/p' runtime/scripts/build-libkrun.sh)
    gh api "repos/nanosandboxai/libkrun/compare/nanosandbox...$sha" --jq .status
+   rev=$(sed -n 's/.*nanosanbox-win", rev = "\([0-9a-f]*\)".*/\1/p' desktop/src-tauri/Cargo.toml)
+   gh api "repos/nanosandboxai/nanosanbox-win/compare/main...$rev" --jq .status
    # "identical" or "behind": on the branch. "ahead" / "diverged", or 404
-   # (not on GitHub at all): push it to `nanosandbox` first. Same for the
-   # Windows pin against `main`.
+   # (not on GitHub): push or merge it to that branch first.
    ```
 
 ### libkrunfw (guest kernel firmware) — upstream submodule + Docker overlay
