@@ -122,16 +122,40 @@ pub fn opened(
         ));
         return out;
     }
-    out.base = base;
     if is_lfs_pointer(bytes) {
         out.why = Some("It is a Git LFS pointer: the file itself is not here.".to_string());
         return out;
     }
     match why_off {
         Some(why) => out.why = Some(why),
-        None => out.editable = true,
+        // (Only an editable file is compared with its base: a read-only one,
+        // whatever the reason, is shown as it is.)
+        None => (out.editable, out.base) = (true, base),
     }
     out
+}
+
+/// What a save of text that can't be edited says.
+pub const TOO_LARGE_TO_EDIT: &str = "This file is too large to edit here.";
+/// What a save over a file that can't be edited says.
+pub const CANT_EDIT: &str = "This file can't be edited here.";
+
+/// `text` is within what can be edited ([`MAX_EDIT`], [`MAX_EDIT_LINES`]).
+pub fn check_text(text: &str) -> Result<(), ApiError> {
+    match text.len() as u64 > MAX_EDIT || text.lines().count() > MAX_EDIT_LINES {
+        true => Err(ApiError::new(ApiErrorCode::InvalidInput, TOO_LARGE_TO_EDIT)),
+        false => Ok(()),
+    }
+}
+
+/// The file a save would replace, as it is now (`bytes`: `None` when larger
+/// than read), is one that can be edited: text, no Git LFS pointer, within
+/// the limits. `force` does not change this.
+pub fn check_current(bytes: Option<&[u8]>, size: u64) -> Result<(), ApiError> {
+    match opened("", bytes, size, None, None).editable {
+        true => Ok(()),
+        false => Err(ApiError::new(ApiErrorCode::InvalidInput, CANT_EDIT)),
+    }
 }
 
 /// A file that could not be read, read-only, and why.
@@ -217,6 +241,10 @@ pub fn write_guarded(
     expect: Option<&str>,
 ) -> Result<String, ApiError> {
     let path = checked(rel)?;
+    check_text(
+        std::str::from_utf8(bytes)
+            .map_err(|_| ApiError::new(ApiErrorCode::InvalidInput, CANT_EDIT))?,
+    )?;
     let failed = |e: std::io::Error| match nanosb_platform::beneath::is_refusal(&e) {
         true => not_here(rel, format!("refused: {e}")),
         false => ApiError::new(ApiErrorCode::Conflict, format!("{rel} can't be saved: {e}")),
@@ -224,7 +252,19 @@ pub fn write_guarded(
     let top = Dir::open(root).map_err(failed)?;
     let (dir, name) = top.parent(path).map_err(failed)?;
     let mode = match dir.kind(name) {
-        Ok(Kind::File { .. }) => Some(dir.file(name).map_err(failed)?.metadata().map_err(failed)?),
+        Ok(Kind::File { .. }) => {
+            let mut now = dir.file(name).map_err(failed)?;
+            let meta = now.metadata().map_err(failed)?;
+            let mut held = Vec::new();
+            std::io::Read::read_to_end(
+                &mut std::io::Read::take(&mut now, file_view::MAX_BYTES + 1),
+                &mut held,
+            )
+            .map_err(failed)?;
+            let read = (held.len() as u64 <= file_view::MAX_BYTES).then_some(&held[..]);
+            check_current(read, meta.len())?;
+            Some(meta)
+        }
         Ok(Kind::Link) => return Err(not_here(rel, "refused: it is a link")),
         Ok(_) => return Err(not_here(rel, "not a regular file")),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
@@ -316,11 +356,11 @@ impl BranchTarget {
         Ok(blob(At::Clone(&git), &start, path))
     }
 
-    /// `path` of an earlier branch `reference`, read-only, compared with
-    /// where it left the project.
+    /// `path` of an earlier branch `reference`, read-only (shown as it is
+    /// there: its diff is the file view's).
     fn earlier(&self, path: &str, reference: &str) -> Result<OpenedFile, ApiError> {
         let source = self.source()?;
-        let (fork, files) =
+        let (_, files) =
             crate::branch_changes::earlier_files(source, reference, &self.base_name())?;
         file_view::listed(&files, path)?;
         let at = At::Own(source);
@@ -330,7 +370,7 @@ impl BranchTarget {
             path,
             text.as_deref().map(str::as_bytes),
             size,
-            blob(at, &fork, path),
+            None,
             Some(EARLIER_BRANCH.to_string()),
         );
         if text.is_none() {
@@ -384,12 +424,7 @@ pub fn save_in(
     text: &str,
     expect: Option<&str>,
 ) -> Result<SavedFile, ApiError> {
-    if text.len() as u64 > file_view::MAX_BYTES {
-        return Err(ApiError::new(
-            ApiErrorCode::Conflict,
-            format!("{path} is too large to save from the editor."),
-        ));
-    }
+    check_text(text)?;
     if let Group::Files(f) = group {
         f.has(path)?;
     }

@@ -300,3 +300,83 @@ fn the_guest_save_replaces_only_what_was_opened() {
     assert_eq!(std::fs::read_to_string(&outside).unwrap(), "keep");
     assert!(temps(&dir).is_empty());
 }
+
+#[test]
+fn a_hash_that_is_not_hex_is_a_bad_request_and_temp_files_are_not_listed() {
+    let e = check_hash(Some("abc; rm -rf ~")).unwrap_err();
+    assert_eq!(e.code, ApiErrorCode::InvalidInput);
+    assert!(check_hash(Some("")).is_ok() && check_hash(None).is_ok());
+    assert!(check_hash(Some("0123abcdef")).is_ok());
+    assert!(!accepts(b"./notes/.nsb-save-0123456789abcdef"));
+    assert!(!accepts(b"./.nsb-save-0123456789abcdef"));
+}
+
+/// A save in the guest refuses what can't be edited before it sends a byte.
+#[test]
+fn the_guest_save_checks_the_text_first() {
+    let many = "x\n".repeat(crate::edit_file::MAX_EDIT_LINES + 1);
+    let e = crate::edit_file::check_text(&many).unwrap_err();
+    assert_eq!(e.code, ApiErrorCode::InvalidInput);
+    let e = crate::edit_file::check_current(Some(b"\x00"), 1).unwrap_err();
+    assert_eq!(e.message, crate::edit_file::CANT_EDIT);
+}
+
+#[cfg(unix)]
+#[test]
+fn the_guest_save_clears_old_temp_files_and_has_a_mode_without_stat() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("work");
+    std::fs::create_dir(&dir).unwrap();
+    let target = dir.join("a.txt");
+    std::fs::write(&target, "old\n").unwrap();
+    // One left by a save that was killed a while ago, one under way now.
+    let stale = dir.join(".nsb-save-00000000000000aa");
+    let fresh = dir.join(".nsb-save-00000000000000bb");
+    std::fs::write(&stale, "x").unwrap();
+    std::fs::write(&fresh, "y").unwrap();
+    let ago = std::time::SystemTime::now() - std::time::Duration::from_secs(300);
+    std::fs::File::options()
+        .write(true)
+        .open(&stale)
+        .unwrap()
+        .set_modified(ago)
+        .unwrap();
+    assert_eq!(save_with_sh(&target, "new\n", None).0, 0);
+    assert!(!stale.exists() && fresh.exists());
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "new\n");
+
+    // No `stat` that works: the file is 644, never mktemp's 600.
+    let bin = tmp.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    std::fs::write(bin.join("stat"), "#!/bin/sh\nexit 1\n").unwrap();
+    std::fs::set_permissions(bin.join("stat"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o640)).unwrap();
+    let path = format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let script = write_script(&target.display().to_string(), "again\n", None);
+    let out = std::process::Command::new("sh")
+        .args(["-c", &script])
+        .env("PATH", path)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .and_then(|mut c| {
+            use std::io::Write;
+            c.stdin.take().unwrap().write_all(b"again\n")?;
+            c.wait_with_output()
+        })
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let mode = std::fs::metadata(&target).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o644);
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "again\n");
+}

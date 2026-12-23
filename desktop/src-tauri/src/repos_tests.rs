@@ -367,3 +367,14 @@ fn the_other_files_open_in_the_folder_and_not_a_repositorys() {
     let o = open_in(&api, "a.txt", None).unwrap();
     assert_eq!(o.base.as_deref(), Some("old\nsame\n"));
 }
+
+#[test]
+fn a_temp_file_of_a_save_is_never_a_change() {
+    let c = Case::new(repository);
+    write(&c.clone, ".nsb-save-0123456789abcdef", "x");
+    write(&c.clone, "sub/.nsb-save-0123456789abcdef", "x");
+    assert!(c.changes()[0].files.is_empty());
+    let s = Case::several();
+    write(&s.clone, ".nsb-save-0123456789abcdef", "x");
+    assert_eq!(s.changes(), vec![]);
+}

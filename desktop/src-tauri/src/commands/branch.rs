@@ -250,6 +250,8 @@ pub async fn pane_file_save(
     force: bool,
 ) -> Result<SavedFile, ApiError> {
     blocking(move || {
+        // The edit rules hold whatever `force` says: it only skips the hash.
+        edit_file::check_text(&text)?;
         let expect = (!force).then_some(sha256.as_str());
         let work = app.state::<Workspace>().work_of(id)?;
         if work.folder.is_none() && work.project.is_none() {

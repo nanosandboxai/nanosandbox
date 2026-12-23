@@ -352,3 +352,15 @@ fn a_changed_file_says_when_it_changed() {
     let at = files[0].changed_ms.expect("a new file has a time");
     assert!(now.abs_diff(at) < 5_000, "{at} vs {now}");
 }
+
+#[test]
+fn a_temp_file_of_a_save_is_never_recorded() {
+    let tmp = tempfile::tempdir().unwrap();
+    let f = tmp.path();
+    std::fs::create_dir(f.join("sub")).unwrap();
+    std::fs::write(f.join("a.txt"), "a").unwrap();
+    std::fs::write(f.join(".nsb-save-0123456789abcdef"), "x").unwrap();
+    std::fs::write(f.join("sub/.nsb-save-0123456789abcdef"), "x").unwrap();
+    let keys: Vec<_> = scan(f, &[]).files.into_keys().collect();
+    assert_eq!(keys, ["a.txt"]);
+}

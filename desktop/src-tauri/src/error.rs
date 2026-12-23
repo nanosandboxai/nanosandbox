@@ -27,6 +27,9 @@ pub enum ApiErrorCode {
     UnsavedWorkStuck,
     /// The connected helper does not advertise the capability a call needs.
     Unsupported,
+    /// What the app sent can't be used (a value of the wrong form, text an
+    /// action refuses): the message says what.
+    InvalidInput,
     Internal,
 }
 

@@ -75,6 +75,7 @@ const API_ERROR_CODES: readonly ApiErrorCode[] = [
   "UnsavedWork",
   "UnsavedWorkStuck",
   "Unsupported",
+  "InvalidInput",
   "Internal"
 ];
 

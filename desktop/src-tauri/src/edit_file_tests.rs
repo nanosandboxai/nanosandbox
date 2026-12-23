@@ -230,10 +230,18 @@ fn opened_states() {
     );
     assert!(!o.editable && o.text.is_some());
     assert!(o.why.as_deref().unwrap().contains("Git LFS"));
+    let o = opened("p.bin", Some(pointer.as_bytes()), 9, Some("b".into()), None);
+    assert!(o.base.is_none(), "a read-only file has no base");
 
     // Read-only for a reason of the caller's.
-    let o = opened("a.rs", Some(b"x"), 1, None, Some(EARLIER_BRANCH.into()));
-    assert!(!o.editable && o.text.is_some());
+    let o = opened(
+        "a.rs",
+        Some(b"x"),
+        1,
+        Some("y".into()),
+        Some(EARLIER_BRANCH.into()),
+    );
+    assert!(!o.editable && o.text.is_some() && o.base.is_none());
     assert_eq!(o.why.as_deref(), Some(EARLIER_BRANCH));
 }
 
@@ -250,4 +258,63 @@ fn language_from_extension() {
     ] {
         assert_eq!(language(path), lang, "{path}");
     }
+}
+
+#[test]
+fn text_past_the_edit_limits_is_refused() {
+    let many = "x\n".repeat(MAX_EDIT_LINES + 1);
+    let big = "a".repeat(MAX_EDIT as usize + 1);
+    for text in [&many, &big] {
+        let e = check_text(text).unwrap_err();
+        assert_eq!(
+            (e.code, &*e.message),
+            (ApiErrorCode::InvalidInput, TOO_LARGE_TO_EDIT)
+        );
+    }
+    assert!(check_text(&"x\n".repeat(MAX_EDIT_LINES)).is_ok());
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("a.txt"), "one").unwrap();
+    for text in [&many, &big] {
+        let e = write_guarded(root, "a.txt", text.as_bytes(), None).unwrap_err();
+        assert_eq!(e.code, ApiErrorCode::InvalidInput);
+    }
+    let e = write_guarded(root, "a.txt", b"\xff\xfe", None).unwrap_err();
+    assert_eq!(e.code, ApiErrorCode::InvalidInput);
+    assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "one");
+    assert!(leftovers(root).is_empty());
+}
+
+/// What is there now must be editable, also for a save that is forced.
+#[test]
+fn a_file_that_cannot_be_edited_is_never_replaced() {
+    let pointer = "version https://git-lfs.github.com/spec/v1\noid sha256:abc\nsize 9\n";
+    let big = "a".repeat(MAX_EDIT as usize + 1);
+    let lines = "x\n".repeat(MAX_EDIT_LINES + 1);
+    let huge = vec![b'a'; (crate::file_view::MAX_BYTES + 1) as usize];
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let cases: [(&str, &[u8]); 5] = [
+        ("bin.dat", b"\x00\x01"),
+        ("p.bin", pointer.as_bytes()),
+        ("big.txt", big.as_bytes()),
+        ("lines.txt", lines.as_bytes()),
+        ("huge.txt", &huge),
+    ];
+    for (name, bytes) in cases {
+        std::fs::write(root.join(name), bytes).unwrap();
+        let sha = crate::skill_store::sha256_hex(bytes);
+        for expect in [None, Some(sha.as_str())] {
+            let e = write_guarded(root, name, b"text", expect).unwrap_err();
+            assert_eq!(
+                (e.code, &*e.message),
+                (ApiErrorCode::InvalidInput, CANT_EDIT),
+                "{name}"
+            );
+        }
+        assert_eq!(std::fs::read(root.join(name)).unwrap(), bytes, "{name}");
+    }
+    assert!(leftovers(root).is_empty());
+    assert!(check_current(None, 6 << 20).is_err());
+    assert!(check_current(Some(b"fine\n"), 5).is_ok());
 }

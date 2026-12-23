@@ -546,11 +546,13 @@ pub fn write_script(full: &str, text: &str, expect: Option<&str>) -> String {
         r#"t={t}
 h() {{ if command -v sha256sum >/dev/null 2>&1; then sha256sum; else shasum -a 256; fi < "$1" | cut -d ' ' -f 1; }}
 if [ -L "$t" ] || {{ [ -e "$t" ] && [ ! -f "$t" ]; }}; then echo notfile; exit {SAVE_NOT_A_FILE}; fi
+find "${{t%/*}}" -maxdepth 1 -name '{prefix}*' -type f -mmin +1 -exec rm -f {{}} \; 2>/dev/null
 n=$(mktemp "${{t%/*}}/{prefix}XXXXXXXXXXXXXXXX") || {{ echo notmp; exit 5; }}
 trap 'rm -f "$n"' EXIT
 {read} > "$n" || exit 5
 [ "$(h "$n")" = '{new}' ] || {{ echo damaged; exit 6; }}
-{check}if [ -f "$t" ]; then m=$(stat -c %a "$t" 2>/dev/null || stat -f %Lp "$t" 2>/dev/null) && chmod "$m" "$n"; else chmod 644 "$n"; fi
+{check}m=644; [ -f "$t" ] && m=$(stat -c %a "$t" 2>/dev/null || stat -f %Lp "$t" 2>/dev/null || echo 644)
+chmod "$m" "$n" 2>/dev/null || chmod 644 "$n" || exit 5
 mv -f "$n" "$t" || exit 5
 trap - EXIT
 echo saved
@@ -563,6 +565,14 @@ echo saved
             n => format!("head -c {n}"),
         },
     )
+}
+
+/// `expect` is a sha256 in hex (or `""`, a file that was not there).
+pub fn check_hash(expect: Option<&str>) -> Result<(), ApiError> {
+    match expect.is_some_and(|e| !e.bytes().all(|b| b.is_ascii_hexdigit())) {
+        true => Err(ApiError::new(ApiErrorCode::InvalidInput, "not a sha256")),
+        false => Ok(()),
+    }
 }
 
 /// How long a save in the guest may take.
@@ -579,10 +589,15 @@ pub fn write(
     text: &str,
     expect: Option<&str>,
 ) -> Result<String, ApiError> {
-    if expect.is_some_and(|e| !e.bytes().all(|b| b.is_ascii_hexdigit())) {
-        return Err(ApiError::new(ApiErrorCode::Conflict, "not a sha256"));
-    }
+    check_hash(expect)?;
+    crate::edit_file::check_text(text)?;
     let (full, _) = listed(sandbox, path)?;
+    // What is there now must be a file that can be edited (`force` too).
+    match read_whole(client, sandbox, path, crate::file_view::MAX_BYTES) {
+        Ok((size, bytes)) => crate::edit_file::check_current(bytes.as_deref(), size)?,
+        Err(e) if e.code == ApiErrorCode::NotFound => {}
+        Err(e) => return Err(e),
+    }
     let script = write_script(&full, text, expect);
     let deadline = Duration::from_secs(SAVE_SECS);
     let failed = |why: String| {

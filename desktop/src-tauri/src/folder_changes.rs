@@ -114,6 +114,13 @@ pub fn scan(folder: &Path, skip: &[String]) -> Scan {
                 }
                 continue;
             }
+            // A save the editor left behind is never a change.
+            if name
+                .to_string_lossy()
+                .starts_with(crate::edit_file::SAVE_PREFIX)
+            {
+                continue;
+            }
             if out.files.len() >= MAX_FILES {
                 out.truncated = true;
                 return out;

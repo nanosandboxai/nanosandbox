@@ -210,7 +210,12 @@ fn untracked(git: &CloneGit) -> Result<Vec<ChangedFile>, ApiError> {
 pub fn branch_files(clone: &Place, base: &str) -> Result<Vec<ChangedFile>, ApiError> {
     let git = crate::commands::workspace::open_clone(clone)?;
     let mut files = diff_files(At::Clone(&git), base)?;
-    files.extend(untracked(&git)?);
+    // (A save the editor left behind is never a change.)
+    let left = |f: &ChangedFile| {
+        let name = f.path.rsplit('/').next().unwrap_or(&f.path);
+        name.starts_with(crate::edit_file::SAVE_PREFIX)
+    };
+    files.extend(untracked(&git)?.into_iter().filter(|f| !left(f)));
     files.sort_by(|a, b| a.path.cmp(&b.path));
     files.dedup_by(|a, b| a.path == b.path);
     Ok(files)
