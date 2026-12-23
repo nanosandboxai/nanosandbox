@@ -18,8 +18,12 @@ All product names, logos and brands are property of their respective owners. The
   permitted changes are removing comments/metadata, padding the canvas to a
   square, and cropping a symbol out of an official lockup where the owner's
   guidelines allow the symbol to stand alone (OpenAI Blossom).
-- SVGs must not contain `<script>`, `<foreignObject>`, `on*=` handlers,
-  `@import`, or any non-`#fragment` `href`/`url(...)`. Enforced in CI by
+- SVGs may only use plain drawing elements (`svg`, `g`, `path`, `rect`,
+  `circle`, `ellipse`, `line`, `polyline`, `polygon`, `defs`, `clipPath`,
+  `mask`, `linearGradient`, `radialGradient`, `stop`, `style`, `title`), and
+  must not contain processing instructions, `<!DOCTYPE>`/`<!ENTITY>`, `on*=`
+  handlers, `@import`, CSS escape sequences, or any non-`#fragment`
+  `href`/`url(...)`. Enforced in CI by
   [`scripts/agents/check_icons.py`](../../scripts/agents/check_icons.py).
 - Every icon ships with `-64.png` and `-256.png` rasters.
 - Agents without a usable official mark get a nanosandbox monogram badge.

@@ -40,8 +40,9 @@ The schema is [`agents/agents.schema.json`](agents/agents.schema.json).
   [`agents/ICONS.md`](agents/ICONS.md).
 - **Adding an agent** requires a profile and an icon. CI (`agents` job) runs
   [`scripts/agents/check_icons.py`](../scripts/agents/check_icons.py): every profile has
-  its icon and rasters, no SVG contains script, event handlers, `<foreignObject>` or
-  external references, glyphs are unique single-cell characters, and the ids match
+  its icon and rasters, SVGs use only an allowlist of plain drawing elements and
+  contain no script, event handlers, processing instructions, CSS escapes or external
+  references, glyphs are unique single-cell characters, and the ids match
   `config/agent_defaults.yaml` and `models/models.json`.
 
 ## MCP Registry Sources

@@ -65,13 +65,18 @@ def test_rejects_event_handler(tmp_path):
 
 def test_rejects_external_href(tmp_path):
     reg = _copy(tmp_path)
-    _set_svg(reg, '<use href="https://x/y.svg#a"/>')
+    _set_svg(reg, '<path href="https://x/y.svg#a" d="M0 0"/>')
     assert any("external" in e for e in check_icons.check(reg, tmp_path))
 
 
 def test_allows_fragment_href(tmp_path):
     reg = _copy(tmp_path)
-    _set_svg(reg, '<defs><path id="a" d="M0 0"/></defs><use href="#a" fill="url(#a)"/>')
+    _set_svg(
+        reg,
+        '<defs><linearGradient id="a"><stop offset="0"/></linearGradient>'
+        '<clipPath id="c"><rect width="1" height="1"/></clipPath></defs>'
+        '<path d="M0 0" fill="url(#a)" clip-path="url(#c)"/>',
+    )
     assert check_icons.check(reg, tmp_path) == []
 
 
@@ -137,3 +142,51 @@ def test_bad_color(tmp_path):
 
     _edit_profiles(reg, bad)
     assert any("color" in e for e in check_icons.check(reg, tmp_path))
+
+
+def _set_raw(reg: Path, text: str) -> None:
+    (reg / "icons" / "claude.svg").write_text(text)
+
+
+def test_rejects_xml_stylesheet_pi(tmp_path):
+    reg = _copy(tmp_path)
+    _set_raw(
+        reg,
+        '<?xml-stylesheet href="https://evil.example/x.css"?>'
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><path d="M0 0"/></svg>',
+    )
+    assert any("processing instruction" in e for e in check_icons.check(reg, tmp_path))
+
+
+def test_rejects_doctype_entity(tmp_path):
+    reg = _copy(tmp_path)
+    _set_raw(
+        reg,
+        '<!DOCTYPE svg [<!ENTITY x "y">]>'
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><path d="M0 0"/></svg>',
+    )
+    assert any("DOCTYPE" in e for e in check_icons.check(reg, tmp_path))
+
+
+def test_rejects_animate_href(tmp_path):
+    reg = _copy(tmp_path)
+    _set_svg(reg, '<a><animate attributeName="href" values="javascript:alert(1)"/></a>')
+    assert any("not allowed" in e for e in check_icons.check(reg, tmp_path))
+
+
+def test_rejects_set_element(tmp_path):
+    reg = _copy(tmp_path)
+    _set_svg(reg, '<set attributeName="href" to="https://evil.example/a"/>')
+    assert any("<set>" in e for e in check_icons.check(reg, tmp_path))
+
+
+def test_rejects_css_escapes(tmp_path):
+    reg = _copy(tmp_path)
+    _set_svg(reg, '<style>@\\69mport "x"; rect{fill:u\\72l(https://e/x)}</style>')
+    assert any("escape" in e for e in check_icons.check(reg, tmp_path))
+
+
+def test_rejects_css_escape_in_style_attribute(tmp_path):
+    reg = _copy(tmp_path)
+    _set_svg(reg, '<rect style="fill:u\\72l(https://e/x)"/>')
+    assert any("escape" in e for e in check_icons.check(reg, tmp_path))

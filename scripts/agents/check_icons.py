@@ -24,6 +24,12 @@ import yaml
 REQUIRED = ("id", "display_name", "vendor", "homepage", "glyph", "icon", "icon_source")
 SOURCE_KINDS = {"official", "community", "nanosandbox-badge"}
 HEX = re.compile(r"^#[0-9A-Fa-f]{6}$")
+# Only plain drawing elements are allowed (an allowlist is stronger than a
+# denylist: it also rules out <a>, <animate>, <set>, <image>, <use>, ...).
+ALLOWED_ELEMENTS = {
+    "svg", "g", "path", "rect", "circle", "ellipse", "line", "polyline", "polygon",
+    "defs", "clipPath", "mask", "linearGradient", "radialGradient", "stop", "style", "title",
+}
 URL_FN = re.compile(r"url\(\s*['\"]?\s*([^'\")\s]*)", re.I)
 
 
@@ -38,6 +44,12 @@ def _svg_errors(path: Path) -> list[str]:
     name = path.name
     text = path.read_text(encoding="utf-8")
     errors = []
+    # ElementTree silently drops processing instructions and expands DTDs, so
+    # check the raw text for them first.
+    if re.search(r"<\?(?!xml\s)", text):
+        errors.append(f"{name}: processing instruction (e.g. <?xml-stylesheet?>) is not allowed")
+    if "<!DOCTYPE" in text or "<!ENTITY" in text:
+        errors.append(f"{name}: <!DOCTYPE>/<!ENTITY> is not allowed")
     try:
         root = ET.fromstring(text)
     except ET.ParseError as exc:
@@ -46,6 +58,12 @@ def _svg_errors(path: Path) -> list[str]:
         errors.append(f"{name}: root element is not <svg>")
     for el in root.iter():
         tag = el.tag.rsplit("}", 1)[-1]
+        if tag not in ALLOWED_ELEMENTS:
+            errors.append(f"{name}: element <{tag}> is not allowed")
+        if tag == "style" and el.text and "\\" in el.text:
+            errors.append(f"{name}: CSS escape sequence in <style>")
+        if "\\" in el.attrib.get("style", ""):
+            errors.append(f"{name}: CSS escape sequence in style attribute")
         if tag == "script":
             errors.append(f"{name}: contains <script>")
         if tag == "foreignObject":
