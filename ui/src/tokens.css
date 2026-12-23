@@ -111,14 +111,12 @@
   --motion-slow: 320ms;
   --ease-standard: cubic-bezier(0.2, 0, 0, 1);
   --ease-emphasized: cubic-bezier(0.05, 0.7, 0.1, 1);
-  --ease-emphasized-decelerate: var(--ease-emphasized);
   --ease-decelerate: cubic-bezier(0, 0, 0, 1);
   --ease-accelerate: cubic-bezier(0.3, 0, 1, 1);
   /* movement amounts, zeroed by reduced motion */
   --move-pop-scale: 0.96;
   --move-pop-y: -4px;
   --move-toast-y: 8px;
-  --move-sheet-x: 100%;
   --move-indicator: var(--motion-base);
   /* 1 under reduced motion: loops slow down (spinner), pulse (bars) or stop */
   --motion-reduce: 0;
@@ -208,7 +206,6 @@
   --move-pop-scale: 1;
   --move-pop-y: 0px;
   --move-toast-y: 0px;
-  --move-sheet-x: 0px;
   --move-indicator: 0ms;
   --motion-reduce: 1;
 }
@@ -220,7 +217,6 @@
     --move-pop-scale: 1;
     --move-pop-y: 0px;
     --move-toast-y: 0px;
-    --move-sheet-x: 0px;
     --move-indicator: 0ms;
     --motion-reduce: 1;
   }

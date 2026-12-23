@@ -19,7 +19,6 @@ describe("tokens.css", () => {
     expect(value(root, "--motion-slow")).toBe("320ms");
     expect(value(root, "--ease-standard")).toBe("cubic-bezier(0.2, 0, 0, 1)");
     expect(value(root, "--ease-emphasized")).toBe("cubic-bezier(0.05, 0.7, 0.1, 1)");
-    expect(value(root, "--ease-emphasized-decelerate")).toBe("var(--ease-emphasized)");
     expect(value(root, "--ease-decelerate")).toBe("cubic-bezier(0, 0, 0, 1)");
     expect(value(root, "--ease-accelerate")).toBe("cubic-bezier(0.3, 0, 1, 1)");
   });
