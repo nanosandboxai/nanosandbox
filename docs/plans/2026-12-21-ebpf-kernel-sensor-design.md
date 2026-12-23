@@ -97,12 +97,12 @@ the workload. The relay now loads and attaches the eBPF programs instead of
 configuring audit, then writes the ready byte. Init starts the workload only
 after that, so nothing the workload does is unrecorded.
 
-**Pending pin.** What follows is the fork init on branch
+**Pinned init.** What follows is the fork init from branch
 `feat/init-wait-relay` (commits `2570970f`, `00aebabc`, `bc8ecd2e`,
-`de44cc45`, `dbc99606`; user
-decision D4, 2026-12-22). It takes effect only once that branch is merged
-to `nanosandbox` and `LIBKRUN_SHA` is bumped; until then the pinned init
-(`318bec16`) waits 10 s for the ready byte and starts the workload anyway.
+`de44cc45`, `dbc99606`, `38ee9840`, `ac1c9923`; user decision D4,
+2026-12-22), fast-forwarded into `nanosandbox` and pinned as `ac1c9923`
+on 2026-12-23. The earlier pin (`318bec16`) waited 10 s for the ready byte
+and started the workload anyway.
 `KRUN_MONITOR` set means the `proc` layer is on; the env contract is
 unchanged:
 

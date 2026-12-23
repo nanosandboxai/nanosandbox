@@ -71,9 +71,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 120
     env:
-      # The tap lives on a fork branch until it is merged into `nanosandbox`.
+      # The pinned `nanosandbox` commit of the libkrun fork (see build-libkrun.sh).
       LIBKRUN_TAG: nanosandbox
-      LIBKRUN_SHA: 318bec16d744bde3e11309ed352df126ab6a6e71
+      LIBKRUN_SHA: ac1c9923d0bc1990f5d54d2427b8efc4be47b7a7
       NANOSB_HOME: /home/runner/.nanosandbox
     steps:
       - name: Enable KVM for the runner user

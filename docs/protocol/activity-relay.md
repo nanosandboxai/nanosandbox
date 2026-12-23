@@ -47,8 +47,9 @@ the VM) is an Error frame (`late start: init stopped waiting`) and an exit as
 well. Every later fail path sends the records still in the ring before its
 Error frame.
 
-With the fork init of branch `feat/init-wait-relay` (pending pin: the
-pinned init still passes a pipe and starts the workload after 10 s), the
+With the pinned fork init (`nanosandbox@ac1c9923`, from branch
+`feat/init-wait-relay`; the earlier pin `318bec16` passed a pipe and started
+the workload after 10 s), the
 ready fd is the relay's end of a unix socket pair with init; a pipe from an
 older init is closed after the byte, as before. The relay moves it to its
 highest fd, keeps it open, and shuts it down when it ends; its end reaches
@@ -120,11 +121,9 @@ from it, and the sandbox is stopped (below).
 
 ## Host behaviour: the `proc` layer fails closed
 
-A layer that is on must run. With the fork init (pending pin, above) the
-guest init holds the workload back until the relay is ready and stops the VM
-when the relay ends (exit code 122, `runtime::MONITOR_STOP_EXIT`); with the
-pinned init it starts the workload after 10 s whether or not the relay is
-ready. The host is the last line: with the `proc` layer on, the supervisor
+A layer that is on must run. The pinned fork init (above) holds the
+workload back until the relay is ready and stops the VM when the relay ends
+(exit code 122, `runtime::MONITOR_STOP_EXIT`). The host is the last line: with the `proc` layer on, the supervisor
 **stops the sandbox** when the sensor is not running. The collector records
 the cause in the activity log first; the supervisor then tears the VM down
 without a Docker drain, logs `ERROR Stopping sandbox '<name>': monitoring

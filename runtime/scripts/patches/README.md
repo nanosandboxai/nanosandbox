@@ -24,9 +24,9 @@
 - `318bec16` — virtiofs file activity records, `krun_set_fs_audit_fd`
   (`src/devices/src/virtio/fs/audit.rs`)
 
-Pending on fork branch `feat/init-wait-relay` (off `nanosandbox@318bec16`,
-not merged, `LIBKRUN_SHA` not bumped yet; build it with
-`LIBKRUN_SHA=<the branch tip> LIBKRUN_CACHE_DIR=<checkout>`):
+Fail-closed relay init, from fork branch `feat/init-wait-relay` (off
+`nanosandbox@318bec16`; fast-forwarded into `nanosandbox` and pinned as
+`ac1c9923` on 2026-12-23):
 
 - `2570970f` — init fails closed on the kernel-sensor relay. With
   `KRUN_MONITOR` set (the host's `proc` layer is on; no new env var), the
@@ -96,8 +96,8 @@ ready pipe after the byte) stops every monitored sandbox at its end
 the host keeps the old end-of-run rule).
 
 `runtime/scripts/build-libkrun.sh` fetches that branch's pinned commit by SHA
-(`318bec16`, the `nanosandbox` tip as of 2026-12-21; it contains `78c8c5b7`,
-`9fbc8426` and `be8be873`)
+(`ac1c9923`, the `nanosandbox` tip as of 2026-12-23; it contains `78c8c5b7`,
+`9fbc8426`, `be8be873`, `318bec16` and the fail-closed relay init above)
 and no longer applies patches at build time. The patch file below
 is kept only as a historical record of the original next-mode change.
 
