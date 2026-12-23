@@ -2345,6 +2345,7 @@ mod tests {
 
     #[test]
     fn a_connection_closed_before_the_root_is_an_error() {
+        let _fork = no_fork();
         let mut sv = [0; 2];
         assert_eq!(
             unsafe {
@@ -2413,6 +2414,7 @@ mod tests {
 
     #[test]
     fn serve_signals_ready_only_after_start_and_never_after_a_failed_one() {
+        let _fork = no_fork();
         // A failing start: one Error frame, no ready byte, pipe closed.
         let (r, w) = pipe();
         let mut out = Vec::new();
@@ -2646,6 +2648,7 @@ mod tests {
 
     #[test]
     fn init_requests_are_read_with_their_nonce_and_strays_ignored() {
+        let _fork = no_fork();
         let mut sv = [0; 2];
         assert_eq!(
             unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_STREAM, 0, sv.as_mut_ptr()) },
@@ -2721,8 +2724,19 @@ mod tests {
         }
     }
 
+    /// Tests that read a peer's close as EOF hold this shared; the test
+    /// that forks holds it exclusively: its child holds a copy of every fd
+    /// of the test process (other tests' sockets and pipes too) until it
+    /// is gone, so a close in a test running alongside would not be seen.
+    static FORK: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
+    fn no_fork() -> std::sync::RwLockReadGuard<'static, ()> {
+        FORK.read().unwrap_or_else(|p| p.into_inner())
+    }
+
     #[test]
     fn a_fatal_signal_shuts_the_control_socket_down_first() {
+        let _fork = FORK.write().unwrap_or_else(|p| p.into_inner());
         // The child holds one end; the parent keeps a dup of it, so the
         // parent's end reads EOF only if the child shut the socket down
         // (its exit alone would leave the socket open through the dup).
@@ -2735,6 +2749,9 @@ mod tests {
         let pid = unsafe { libc::fork() };
         assert!(pid >= 0);
         if pid == 0 {
+            // No core dump: the child ends at once (a core_pattern pipe on
+            // the host would keep it, and its fds, alive meanwhile).
+            unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0) };
             CTL_FD.store(sv[1], std::sync::atomic::Ordering::SeqCst);
             end_ctl_on_fatal_signals();
             unsafe { libc::raise(libc::SIGSEGV) };
