@@ -10,7 +10,10 @@
 #   view       the workload sees its namespace: /proc/self/cgroup is
 #              0::/init, init is one level up (0::/..), the relay in
 #              ../nanosb-relay; a fresh cgroup2 mount shows the namespace
-#              root, where neither the relay's nor init's cgroup is reachable
+#              root, where neither the relay's nor init's cgroup is reachable;
+#              the relay's tick thread is SCHED_FIFO and the cpu controller
+#              is on for the workload's cgroups (round 4, T1: both, on every
+#              boot)
 #   move       the freeze-init-then-relay attack: two empty cgroups frozen
 #              first, then init and the relay moved in: both moves are
 #              refused (EPERM, proc.tamper cgroup_move denied); init and the
@@ -57,7 +60,9 @@ detached view "$img"
 sh_in view "R=\$($RELAY_PID); echo self=\$(cat /proc/self/cgroup); echo init=\$(cat /proc/1/cgroup);
   echo relay=\$(cat /proc/\$R/cgroup); mkdir -p /mnt/cg; mount -t cgroup2 cgroup2 /mnt/cg;
   ls /mnt/cg | grep -q nanosb-relay && echo relay-cg-visible || echo relay-cg-hidden;
-  [ -e /mnt/cg/init ] && echo ns-root-has-init"
+  [ -e /mnt/cg/init ] && echo ns-root-has-init;
+  for t in /proc/\$R/task/*; do [ \"\$(cat \$t/comm)\" = ctl-tick ] && echo tick-policy=\$(awk '{print \$41}' \$t/stat) tick-prio=\$(awk '{print \$40}' \$t/stat); done;
+  echo controllers=\$(cat /sys/fs/cgroup/cgroup.controllers)"
 ks_stop "$BIN" "$(name view)"
 collect view
 
@@ -111,6 +116,10 @@ need("self=0::/init" in o, "view: the workload sits in /init of its namespace")
 need("init=0::/.." in o, "view: init is in the root cgroup, one level above the namespace root")
 need("relay=0::/../nanosb-relay" in o, "view: the relay is in /nanosb-relay")
 need("relay-cg-hidden" in o and "ns-root-has-init" in o, "view: a fresh cgroup2 mount shows only the namespace")
+need("tick-policy=1 tick-prio=1" in o, "view: the relay's tick thread is SCHED_FIFO 1")
+ctrls = [l for l in o.splitlines() if l.startswith("controllers=")]
+need(bool(ctrls) and "cpu" in ctrls[0][len("controllers="):].split(),
+     f"view: the cpu controller is on for the workload's cgroups ({ctrls[:1]})")
 need(st.get("state") == "stopped" and not failure(ev) and ok, "view: stopped, no sensor failure, chain intact")
 
 st, ev, ok = load("move")

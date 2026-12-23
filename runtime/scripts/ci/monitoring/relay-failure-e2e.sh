@@ -23,6 +23,16 @@
 #                workload never runs (no /agent/ran)
 #   early        exits before ready      -> coverage.missing; the guest init
 #                stops the VM at once, the workload never runs
+#   nofifo       the tick thread's SCHED_FIFO request is refused (as on a
+#                kernel with RT_GROUP_SCHED once the cpu controller is on)
+#                -> the relay's start fails before the ready byte with that
+#                cause recorded (sensor.dead, relay error); the workload
+#                never runs
+#   nocpu        the cpu controller cannot be enabled (bound to a cgroup v1
+#                hierarchy by the hook; on a kernel with RT_GROUP_SCHED the
+#                realtime tick thread has the same effect) -> the guest init
+#                names it on the console and stops the VM (122) before the
+#                workload starts
 # Then init's own 30 s ready deadline (fork init, KRUN_MONITOR): a nohello
 # sandbox whose supervisor is frozen (SIGSTOP) is still stopped by the guest
 # init about 30 s after the VM's start; once thawed, the supervisor reads
@@ -40,7 +50,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 . "$HERE/lib-ksensor.sh"
 ROOT="$(cd "$HERE/../../../.." && pwd)"
 HOME_DIR="${NANOSB_HOME:-$HOME/.nanosandbox}"
-MODES="error exit vanish freeze hang noheartbeat nohello early"
+MODES="error exit vanish freeze hang noheartbeat nohello early nofifo nocpu"
 WORK="$(mktemp -d)"
 cleanup() {
   [ -n "${SUP:-}" ] && kill -CONT "$SUP" 2>/dev/null || true
@@ -77,6 +87,7 @@ for m in $MODES; do
   "$BIN" activity show "relayfail-$m-$$" --json > "$WORK/$m.jsonl" 2>/dev/null || : > "$WORK/$m.jsonl"
   if "$BIN" activity verify "relayfail-$m-$$" >/dev/null 2>&1; then echo ok > "$WORK/$m.verify"; else echo bad > "$WORK/$m.verify"; fi
   if [ -e "$HOME_DIR/sandboxes/relayfail-$m-$$/agent/ran" ]; then echo yes > "$WORK/$m.ran"; else echo no > "$WORK/$m.ran"; fi
+  cat "$HOME_DIR/sandboxes/relayfail-$m-$$"/logs/*.log > "$WORK/$m.all" 2>/dev/null || : > "$WORK/$m.all"
 done
 
 # Init's own ready deadline: freeze the supervisor so only the guest init can
@@ -129,8 +140,9 @@ want = {"error": ("sensor.dead",), "exit": ("sensor.dead",), "vanish": ("sensor.
         "freeze": ("sensor.dead",),
         "hang": ("sensor.gap",),
         "noheartbeat": ("sensor.gap",), "nohello": ("coverage.missing",),
-        "early": ("coverage.missing",), "initwait": ("coverage.missing",)}
-never_ready = ("nohello", "early", "initwait")
+        "early": ("coverage.missing",), "initwait": ("coverage.missing",),
+        "nofifo": ("sensor.dead",), "nocpu": ("sensor.dead",)}
+never_ready = ("nohello", "early", "initwait", "nofifo", "nocpu")
 def at(log, text):
     for line in log.splitlines():
         if text in line:
@@ -152,7 +164,21 @@ for m in modes + ["initwait"]:
         need(ran, f"{m}: the workload ran (/agent/ran)")
         loops = [e for e in ev if e["kind"] == "fs.local.write" and "/tmp/loop" in e.get("paths", [])]
         need(bool(loops), f"{m}: the workload's writes were recorded until the failure ({len(loops)})")
-    if m in ("exit", "vanish", "freeze", "early"):
+    if m == "nofifo":
+        said = [str(e.get("error", "")) + " " + str(e.get("reason", "")) for e in cause]
+        need(any("SCHED_FIFO refused" in r for r in said),
+             f"nofifo: the refused realtime tick thread is named ({said[:1]})")
+        # No check of init's 122 here: the supervisor acts on the Error
+        # frame at once and may stop the VM first (`early` covers init's
+        # own stop for a relay that exits before its ready byte).
+    if m == "nocpu":
+        console = open(os.path.join(work, "nocpu.all"), errors="replace").read()
+        need("cgroup controller cpu not enabled" in console,
+             "nocpu: the guest init names the cpu controller on the console")
+        need("not usable (no cpu controller" in console, "nocpu: the guest init refuses the start for it")
+        need(any("no cpu controller" in e.get("reason", "") for e in cause),
+             "nocpu: the recorded cause covers it")
+    if m in ("exit", "vanish", "freeze", "early", "nocpu"):
         need("stopped by the guest init" in log, f"{m}: the guest init stopped the VM (exit code 122)")
     if m in ("exit", "vanish", "freeze"):
         # The relay ends 10 s (TEST_AFTER) after its ready byte; its first
