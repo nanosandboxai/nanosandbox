@@ -369,10 +369,17 @@ impl Capture {
                         .map_err(|e| unavailable(MonitorSource::Proc, e.to_string()))?,
                 );
             }
+            // No collector for the relay's stream on this target: the
+            // firmware check above already refuses; should it ever pass,
+            // the layer still cannot run, and the reason says so.
             #[cfg(not(unix))]
             return Err(unavailable(
                 MonitorSource::Proc,
-                kernel_sensor_unavailable().unwrap_or_default(),
+                match kernel_sensor_unavailable() {
+                    Some(reason) => reason,
+                    None => "the kernel sensor's collector is not available on this platform"
+                        .to_string(),
+                },
             ));
         }
         if on(MonitorSource::Fs) {
