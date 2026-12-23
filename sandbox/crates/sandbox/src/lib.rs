@@ -12,6 +12,7 @@
 #![allow(missing_docs)]
 #![warn(clippy::all)]
 
+pub mod agent_profiles;
 pub mod agent_sandbox;
 pub mod agents_registry;
 pub mod config;

@@ -1,0 +1,89 @@
+# Code-agent profiles: how each supported agent is identified in the UI.
+#
+# Source of truth for display names, icons, brand colours and terminal glyphs.
+# Embedded into the `sandbox` crate (sandbox/crates/sandbox/src/agent_profiles.rs)
+# and validated in CI by scripts/agents/check_icons.py. Icon provenance and the
+# trademark notice live in ICONS.md.
+#
+# color: "#RRGGBB" brand colour for the glyph, or null to use the theme's text
+#        colour (monochrome brands, or brands whose terms forbid recolouring).
+# glyph: one terminal cell, East-Asian-width neutral, unique across agents.
+version: 1
+agents:
+  - id: claude
+    display_name: Claude Code
+    vendor: Anthropic
+    homepage: https://code.claude.com
+    color: "#D97757"
+    glyph: "✻"
+    icon: icons/claude.svg
+  - id: codex
+    display_name: Codex
+    vendor: OpenAI
+    homepage: https://openai.com/codex
+    color: null
+    glyph: "❂"
+    icon: icons/codex.svg
+  - id: goose
+    display_name: Goose
+    vendor: Block
+    homepage: https://block.github.io/goose
+    color: null
+    glyph: "⟁"
+    icon: icons/goose.svg
+  - id: cursor
+    display_name: Cursor
+    vendor: Anysphere
+    homepage: https://cursor.com
+    color: null
+    glyph: "⬢"
+    icon: icons/cursor.svg
+  - id: opencode
+    display_name: OpenCode
+    vendor: SST
+    homepage: https://opencode.ai
+    color: null
+    glyph: "⎔"
+    icon: icons/opencode.svg
+  - id: aider
+    display_name: Aider
+    vendor: Aider
+    homepage: https://aider.chat
+    color: "#14B014"
+    glyph: "⊛"
+    icon: icons/aider.svg
+  - id: gemini
+    display_name: Gemini CLI
+    vendor: Google
+    homepage: https://github.com/google-gemini/gemini-cli
+    color: "#4796E3"
+    glyph: "✦"
+    icon: icons/gemini.svg
+  - id: crush
+    display_name: Crush
+    vendor: Charm
+    homepage: https://charm.land/crush
+    color: "#6B50FF"
+    glyph: "⬟"
+    icon: icons/crush.svg
+  - id: oh-my-openagent
+    display_name: Oh My OpenAgent
+    vendor: code-yeongyu
+    homepage: https://github.com/code-yeongyu/oh-my-openagent
+    color: "#FF6B6B"
+    glyph: "⏣"
+    icon: icons/oh-my-openagent.svg
+  - id: oh-my-codex
+    display_name: Oh My Codex
+    vendor: Yeachan-Heo
+    homepage: https://github.com/Yeachan-Heo/oh-my-codex
+    color: "#FF6B6B"
+    glyph: "✧"
+    icon: icons/oh-my-codex.svg
+  - id: oh-my-claude
+    display_name: Oh My ClaudeCode
+    vendor: Yeachan-Heo
+    homepage: https://github.com/Yeachan-Heo/oh-my-claudecode
+    color: "#FF6B6B"
+    glyph: "✶"
+    icon: icons/oh-my-claude.svg
