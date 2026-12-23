@@ -3122,6 +3122,43 @@ splitter's 260–560 px:
   panel, the Changes screen and the dialog. On a window too narrow for
   both, it covers the panel and has a back arrow. The list no longer
   unfolds a preview under a row.
+  **Undo a block** (sketch 3t): in Changes mode each block of the diff
+  has **Undo** (the merge view's reject control, `undoControl` in
+  `desktop/src/editor/core.ts`, drawn from the app's tokens; none on a
+  read-only file): it puts that block back as it is in the base, in the
+  text only; the file is then unsaved and **Save** writes it as above.
+  **Commit** (sketch 3t, `nsb-commit-bar`; `commit.rs`,
+  `pane_commit(id, repo, paths, message)` → `Committed { commit }`) — only
+  for a repository the app cloned: `RepoChanges.commit` (`CommitBar
+  { paths, off }`, from `pane_repos`) lists its files with changes that
+  are not committed (`git status`; a folder of new files as its files),
+  and is `null` for a folder the sandbox works in directly (that
+  repository is the user's own: its commits stay the agent's, and
+  `pane_commit` refuses with "Commits in your own repository are made by
+  the agent."), for files with no repository and for a sandbox with no
+  project. Under the editor the bar shows them as a checklist (the open
+  file ticked), the message field and **Commit** (⌘Enter / Ctrl+Enter in
+  the field), then the row's Create PR split button (`shareControl`,
+  `desktop/src/components/share-control.ts`, the same as the panel's; it
+  asks the panel, which opens Create PR or acts on the menu item). Commit
+  is off with its reason: nothing ticked, no message, unsaved edits in the
+  open file while it is ticked ("Save first: this file has unsaved
+  edits."), git in the middle of a merge, rebase, cherry-pick or revert
+  (`CommitBar.off`), or the clone not on its branch. The commit holds the
+  ticked files as they are in the working tree on top of HEAD, nothing
+  else: what the agent staged and did not get ticked stays staged
+  (`CloneGit::commit_only`), and the clone is told of the commit
+  (`write_back`). It runs in the clone worker like a push's commit
+  (`sandbox::project::commit_files`, job `Commit`), by the user's own git
+  name and e-mail (`user.name` / `user.email` of the project's repository,
+  global ones included; when unset the app's own, `nanosandbox` /
+  `nanosb@local`, `commit::STAND_IN`). Nothing new to commit in the ticked files
+  is refused ("Nothing to commit in the ticked files."); a path that is
+  absolute, has `..` or names `.git` is refused. A commit reports "Committed
+  N files to <branch>"; one that fails (the agent committed or changed the
+  index at the same moment) reports why; either way the panel's row and
+  the bar's list are read again (`sandbox::looks::no_wait`,
+  `app://pane-files`).
 - **Create PR** (`nsb-pr-dialog`, sketch 3j / 3j′; `pull_request.rs`) — a kit
   dialog for one repository. The line under the heading says where it
   goes (not naming an address that changed: the ticks show it) and that

@@ -64,6 +64,24 @@ export function editorTheme(): Extension {
       ".cm-deletedChunk .cm-deletedText, &.cm-merge-b .cm-deletedText": { background: tint("--err", 30) },
       ".cm-changedLineGutter, .cm-changedLineGutter.cm-changedLineGutter": { background: "var(--ok)" },
       ".cm-deletedLineGutter": { background: "var(--err)" },
+      // A block's Undo (sketch 3t `.undo`): the app's small button.
+      ".cm-deletedChunk .cm-chunkButtons": { insetInlineEnd: "14px", zIndex: "1" },
+      ".cm-deletedChunk button.cm-undo, .cm-deletedChunk button.cm-undo[name=reject]": {
+        font: "500 11px var(--sans)",
+        color: "var(--text)",
+        background: "var(--bg-elevated)",
+        border: "1px solid var(--border)",
+        borderRadius: "var(--radius-sm)",
+        padding: "1px 8px",
+        margin: "0",
+        cursor: "default",
+        display: "inline-flex",
+        alignItems: "center",
+        gap: "4px"
+      },
+      ".cm-deletedChunk button.cm-undo svg": { width: "11px", height: "11px" },
+      ".cm-deletedChunk button.cm-undo:hover": { borderColor: "var(--accent)", color: "var(--accent)" },
+      ".cm-deletedChunk button.cm-undo:focus-visible": { outline: "2px solid var(--accent)", outlineOffset: "1px" },
       ".cm-collapsedLines": { color: "var(--text-muted)", background: "var(--bg-surface)", fontFamily: "var(--sans)", fontSize: "12px" }
     },
     { dark }

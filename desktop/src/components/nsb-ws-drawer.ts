@@ -55,12 +55,13 @@ import type { SaveProgress } from "../ipc/bindings/SaveProgress";
 import type { SaveResult } from "../ipc/bindings/SaveResult";
 import { homeDir } from "@tauri-apps/api/path";
 import { isMac, isWindows } from "../keymap";
-import { branchUrl, counts, groupTitle, onlyNote, OUTPUTS_SHOWN, outputName, panelSections, prMenu, prOff, revealLabel, rowNote, savedNotice, shortHome, statusName, totals, type OutputFile } from "../changed-files";
+import { branchUrl, counts, groupTitle, onlyNote, OUTPUTS_SHOWN, outputName, panelSections, revealLabel, rowNote, savedNotice, shortHome, statusName, totals, type OutputFile } from "../changed-files";
 import { shortPath } from "../path-parts";
 import type { FileTarget } from "./nsb-editor-view";
 import { changesBar, changesRestartTitle, savedTitle, type Applied, type SectionPending } from "../panel-changes";
 import { RESTART_BODY, RESTART_TO_LOAD, unappliedText } from "../skill-picks";
 import { wsDrawerStyles } from "./ws-drawer.styles";
+import { shareControl } from "./share-control";
 
 /** Detail of `nsb-show`: text for the workspace's output area. */
 export interface ShowDetail {
@@ -558,6 +559,17 @@ export class NsbWsDrawer extends LitElement {
     [...rows].find((b) => b.dataset.repo === repo && b.dataset.path === path)?.focus();
   }
 
+  /**
+   * A repository's split button, here or in the editor's commit bar:
+   * `create` opens Create PR, else an item of its menu (`prMenu`).
+   */
+  share(repo: string, value: string): void {
+    const r = this.groups?.find((g) => g.repo === repo);
+    if (!r) return;
+    if (value === "create") this.prFor = { repo, draft: false };
+    else void this.onGroupMenu(r, value);
+  }
+
   /** A group's split-button menu item. */
   private async onGroupMenu(r: RepoChanges, value: string): Promise<void> {
     const pane = this.pane;
@@ -874,19 +886,7 @@ export class NsbWsDrawer extends LitElement {
 
   /** A repository's actions: Open PR #n, else Create PR, with the menu of the rest. */
   private renderShare(r: RepoChanges) {
-    const off = prOff(r);
-    const busy = this.pushing === r.repo;
-    const main = r.pr
-      ? html`<nsb-button size="sm" class="join" title="Open pull request #${r.pr.number} on GitHub" @click=${() => r.pr && void openUrl(r.pr.url)}>Open PR #${r.pr.number}</nsb-button>`
-      : html`<nsb-button size="sm" class="join" ?disabled=${off !== null} ?loading=${busy} title=${off ?? "Push the branch and open a pull request"} @click=${() => (this.prFor = { repo: r.repo, draft: false })}
-          >Create PR</nsb-button
-        >`;
-    return html`<span class="share">
-      ${main}
-      <nsb-menu label="More ways to share ${r.branch}" align="end" .items=${prMenu(r)} @select=${(e: CustomEvent<{ value: string }>) => void this.onGroupMenu(r, e.detail.value)}>
-        <nsb-icon-button slot="trigger" size="sm" class="join" label="More ways to share this branch" title="More ways to share this branch">${barIcon("chev")}</nsb-icon-button>
-      </nsb-menu>
-    </span>`;
+    return shareControl(r, { busy: this.pushing === r.repo, create: () => this.share(r.repo, "create"), menu: (value) => this.share(r.repo, value) });
   }
 
   /** A repository's row: its name, totals and Create PR; a click opens its Changes screen (sketch 3r). */

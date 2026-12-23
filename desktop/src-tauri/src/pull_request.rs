@@ -521,6 +521,11 @@ fn who(t: &BranchTarget) -> Result<(String, String), ApiError> {
 /// The project repo's `user.name` / `user.email` (the user's own git
 /// config), with a stand-in when unset.
 fn identity(source: &UserRepo) -> (String, String) {
+    identity_or(source, ("Nanosandbox", "nanosandbox@localhost"))
+}
+
+/// [`identity`], with `stand_in` for what is unset.
+pub(crate) fn identity_or(source: &UserRepo, stand_in: (&str, &str)) -> (String, String) {
     let get = |key: &str| {
         as_the_user("git", source)
             .args(["config", "--get", key])
@@ -531,8 +536,8 @@ fn identity(source: &UserRepo) -> (String, String) {
             .filter(|s| !s.is_empty())
     };
     (
-        get("user.name").unwrap_or_else(|| "Nanosandbox".to_string()),
-        get("user.email").unwrap_or_else(|| "nanosandbox@localhost".to_string()),
+        get("user.name").unwrap_or_else(|| stand_in.0.to_string()),
+        get("user.email").unwrap_or_else(|| stand_in.1.to_string()),
     )
 }
 

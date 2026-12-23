@@ -74,6 +74,8 @@ export const BAR_ICONS = {
   file: svg`<path d="M4 1.8h5l3 3V14a.2.2 0 0 1-.2.2H4.2A.2.2 0 0 1 4 14z"/><path d="M9 1.8V5h3"/>`,
   // index.html b-fork (sketch 2c″: the Sandboxes drawer's More → Fork).
   fork: svg`<circle cx="4.5" cy="3.8" r="1.5"/><circle cx="11.5" cy="3.8" r="1.5"/><circle cx="8" cy="12.2" r="1.5"/><path d="M4.5 5.3v1.2A1.5 1.5 0 0 0 6 8h4a1.5 1.5 0 0 0 1.5-1.5V5.3M8 8v2.7"/>`,
+  // Sketch 3t: a diff block's Undo in the editor (the sketch's "↶").
+  undo: svg`<path d="M5.5 3.5 2.5 6.5l3 3"/><path d="M2.5 6.5h7a3.5 3.5 0 0 1 0 7H7"/>`,
   // Sketch 3f / 3i / 3j: the Changes screen's back arrow and Create PR (Open in editor uses `open`).
   back: svg`<path d="M13 8H3M7 4 3 8l4 4"/>`,
   // The pane's More / Start menus: Conversations, Choose conversation.

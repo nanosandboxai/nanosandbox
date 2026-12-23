@@ -2187,6 +2187,57 @@ fn publish(
     said.pop().ok_or_else(|| "no answer".to_string())
 }
 
+/// Commit `paths` of the clone at `clone` (relative to it, as git names them)
+/// as they are in its working tree, onto its branch `branch`, with `commit`'s
+/// message, name and e-mail; the clone is told of it. Refused when the clone
+/// is not on `branch` or git is in the middle of a merge or the like there.
+/// `None`: there was nothing to commit in them.
+pub fn commit_files(
+    source: &UserRepo,
+    clone: &Path,
+    branch: &str,
+    paths: &[Vec<u8>],
+    commit: (&str, &str, &str),
+) -> Result<Option<String>, String> {
+    let (message, name, email) = commit;
+    let job = Job::Commit {
+        source: source.path().to_path_buf(),
+        clone: clone.to_path_buf(),
+        branch: branch.to_string(),
+        paths: paths.to_vec(),
+        commit: (message.to_string(), name.to_string(), email.to_string()),
+    };
+    Ok(job.done().into_result()?.pop())
+}
+
+/// [`commit_files`], in this process.
+pub(crate) fn commit_here(
+    source: &UserRepo,
+    clone: &Path,
+    branch: &str,
+    paths: &[Vec<u8>],
+    commit: (&str, &str, &str),
+) -> Result<Option<String>, String> {
+    let (message, name, email) = commit;
+    let git = CloneGit::open_to_save(clone, source)?;
+    if git.branch() != Some(branch) {
+        let on = git.branch().unwrap_or("a detached HEAD");
+        return Err(format!("the clone is on {on} instead of {branch}"));
+    }
+    if let Some(what) = git.in_the_middle_of() {
+        return Err(format!(
+            "the repository is in the middle of {what}. Finish it first"
+        ));
+    }
+    let Some(id) = git.commit_only(paths, message, name, email)? else {
+        return Ok(None);
+    };
+    let store = Store::of(&source.open()?);
+    git.write_back_with(false, Some(&store))
+        .map_err(|e| format!("the clone could not take the commit: {e}"))?;
+    Ok(Some(id.to_string()))
+}
+
 /// [`publish_branch`], in this process.
 pub(crate) fn publish_here(
     source: &UserRepo,

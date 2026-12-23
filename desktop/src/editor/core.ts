@@ -1,6 +1,6 @@
 // The editor itself (CodeMirror 6, trimmed): line numbers, undo / redo,
 // search and replace, bracket matching, the language's colours, and the
-// unified diff against the base in Changes mode. Loaded only through
+// unified diff against the base in Changes mode, each block with Undo. Loaded only through
 // `load.ts` (`import()`), never statically: it is its own chunk.
 import { Compartment, EditorState, type Extension, type Text } from "@codemirror/state";
 import { EditorView, drawSelection, highlightActiveLine, highlightActiveLineGutter, highlightSpecialChars, keymap, lineNumbers } from "@codemirror/view";
@@ -8,7 +8,9 @@ import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirro
 import { highlightSelectionMatches, search, searchKeymap, searchPanelOpen } from "@codemirror/search";
 import { bracketMatching, indentOnInput } from "@codemirror/language";
 import { getChunks, getOriginalDoc, goToNextChunk, goToPreviousChunk, unifiedMergeView } from "@codemirror/merge";
+import { html, render } from "lit";
 import { editorTheme } from "./theme";
+import { kitIcon } from "../components/icons";
 import { THEME_EVENT } from "../theme";
 import { onSettings } from "../settings";
 import type { EditorHandle, EditorSetup, FileSetup } from "./load";
@@ -19,13 +21,39 @@ function lines(doc: Text, from: number, to: number): number {
   return doc.lineAt(Math.max(from, to - 1)).number - doc.lineAt(from).number + 1;
 }
 
+/**
+ * The merge view's control on a block of the diff: only its reject, as
+ * Undo with its arrow (sketch 3t `.undo`), which puts the block back as it was in the
+ * base. It edits the text only; Save writes it.
+ */
+export function undoControl(type: "reject" | "accept", action: (e: MouseEvent) => void): HTMLElement {
+  if (type === "accept") {
+    const none = document.createElement("span");
+    none.hidden = true;
+    return none;
+  }
+  const b = document.createElement("button");
+  b.type = "button";
+  b.name = "reject";
+  b.className = "cm-undo";
+  render(html`${kitIcon("undo")}<span>Undo</span>`, b);
+  b.title = "Put this block back as it was";
+  b.setAttribute("aria-label", "Undo this change");
+  b.onmousedown = action;
+  // A key (Enter, Space) clicks with no mouse down before it.
+  b.onclick = (e) => {
+    if (e.detail === 0) action(e);
+  };
+  return b;
+}
+
 export function create(parent: HTMLElement, setup: EditorSetup, language: Extension | null): EditorHandle {
   const look = new Compartment();
   const diff = new Compartment();
   let file: FileSetup = setup;
   const diffOf = (f: FileSetup): Extension =>
     f.changes && f.base !== null
-      ? unifiedMergeView({ original: f.base, mergeControls: false, highlightChanges: false, gutter: true, syntaxHighlightDeletions: true, collapseUnchanged: { margin: 3, minSize: 4 } })
+      ? unifiedMergeView({ original: f.base, mergeControls: f.readOnly ? false : undoControl, highlightChanges: false, gutter: true, syntaxHighlightDeletions: true, collapseUnchanged: { margin: 3, minSize: 4 } })
       : [];
   const stateOf = (f: FileSetup) =>
     EditorState.create({

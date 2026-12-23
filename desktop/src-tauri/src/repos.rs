@@ -89,6 +89,8 @@ pub struct RepoChanges {
     pub saved_to: Option<String>,
     /// A sandbox's files: some were never saved or changed since.
     pub unsaved: bool,
+    /// The editor's commit bar: only for a repository the app cloned.
+    pub commit: Option<crate::commit::CommitBar>,
 }
 
 /// A repository of a pane, and what the branch work needs of it.
@@ -558,6 +560,7 @@ impl BranchTarget {
                 out.branch = s.branch;
                 out.base_name = s.base_name;
                 (out.commits, out.uncommitted) = (s.commits, s.uncommitted);
+                out.commit = crate::commit::bar_of(self, s.uncommitted_paths);
                 out.list(files);
             }
             Err(e) => out.error = Some(e.message),
@@ -616,6 +619,7 @@ impl RepoChanges {
             unpushed: false,
             saved_to: None,
             unsaved: false,
+            commit: None,
         }
     }
 

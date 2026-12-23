@@ -6,6 +6,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { clearIpc, ipcCalls, stubIpc } from "./support/ipc";
 import type { OpenedFile } from "../src/ipc/bindings/OpenedFile";
+import type { RepoChanges } from "../src/ipc/bindings/RepoChanges";
 import type { EditorHandle, EditorSetup } from "../src/editor/load";
 
 /** The fake editor of the last mount: its buffer and what it was set up with. */
@@ -431,5 +432,173 @@ describe("nsb-editor-view", () => {
     const old = await mount(() => REPORT, undefined, "refs/nanosb/77c2e0");
     expect(button(old, "Open in editor")).toBeNull();
     expect(root(old).querySelector<HTMLElement & { items: { value: string }[] }>("nsb-menu")!.items.map((i) => i.value)).toEqual(["copy"]);
+  });
+});
+
+/** A repository the app cloned, as `pane_repos` gives it: `src/app.ts` and `src/retry.ts` not committed. */
+const CLONE: RepoChanges = {
+  kind: "Repository",
+  repo: "",
+  name: "nanosandbox",
+  branch: "nanosb/a3f9c1",
+  on_default: false,
+  head: "4f1c2d9",
+  base_name: "main",
+  commits: 1,
+  uncommitted: 2,
+  added: 25,
+  removed: 1,
+  large: false,
+  files: [
+    { status: "M", path: "src/app.ts", added: 1, removed: 1, changed_ms: null },
+    { status: "A", path: "src/retry.ts", added: 24, removed: 0, changed_ms: null }
+  ],
+  truncated: false,
+  error: null,
+  pr: null,
+  pr_off: null,
+  github: "acme/nanosandbox",
+  push_off: null,
+  unpushed: false,
+  saved_to: null,
+  unsaved: false,
+  commit: { paths: ["src/app.ts", "src/retry.ts"], off: null }
+};
+const APP_TS: OpenedFile = { path: "src/app.ts", text: "new\n", sha256: "aaa", editable: true, why: null, base: "old\n", language: "ts" };
+
+/** The editor on `src/app.ts` of `group`; `commit` answers `pane_commit`. */
+async function mountRepo(group: RepoChanges, commit: (a: Record<string, unknown>) => unknown = () => ({ commit: "c0ffee" })) {
+  const commits: Record<string, unknown>[] = [];
+  let reads = 0;
+  stubIpc({
+    pane_look_now: () => null,
+    pane_file_open: () => APP_TS,
+    pane_file_save: () => ({ sha256: "bbb" }),
+    pane_repos: () => {
+      reads++;
+      return [group];
+    },
+    pane_commit: (a) => {
+      commits.push(a);
+      return commit(a);
+    }
+  });
+  const el = document.createElement("nsb-editor-view") as View;
+  el.target = { paneId: 1, repo: "", path: "src/app.ts", reference: null };
+  document.body.append(el);
+  await vi.waitFor(() => expect(root(el).querySelector("nsb-commit-bar")).not.toBeNull());
+  const bar = root(el).querySelector("nsb-commit-bar")!;
+  await bar.updateComplete;
+  return { el, bar, commits, reads: () => reads };
+}
+
+const barRoot = (bar: Element) => bar.shadowRoot as ShadowRoot;
+const commitButton = (bar: Element) => [...barRoot(bar).querySelectorAll<HTMLElement & { disabled: boolean }>("nsb-button")].find((b) => text(b) === "Commit")!;
+async function writeMessage(bar: Element, message: string) {
+  const field = barRoot(bar).querySelector("nsb-text-field")!;
+  field.dispatchEvent(new CustomEvent("input", { detail: { value: message } }));
+  await (bar as HTMLElement & { updateComplete: Promise<unknown> }).updateComplete;
+}
+
+describe("nsb-editor-view commit bar", () => {
+  it("undo_is_the_merge_views_reject_control", async () => {
+    const { undoControl } = await import("../src/editor/core");
+    const undone = vi.fn();
+    expect(undoControl("accept", undone).hidden).toBe(true);
+    const b = undoControl("reject", undone);
+    expect(b.textContent?.trim()).toBe("Undo");
+    expect(b.querySelector("svg")).not.toBeNull();
+    expect(b.getAttribute("aria-label")).toBe("Undo this change");
+    b.dispatchEvent(new MouseEvent("mousedown"));
+    // A key press clicks with no mouse down (detail 0); a mouse click's own click is not a second undo.
+    b.dispatchEvent(new MouseEvent("click", { detail: 0 }));
+    b.dispatchEvent(new MouseEvent("click", { detail: 1 }));
+    expect(undone).toHaveBeenCalledTimes(2);
+  });
+
+  it("lists_the_uncommitted_files_with_this_one_ticked_and_commits_them", async () => {
+    const { bar, commits, reads } = await mountRepo(CLONE);
+    const boxes = [...barRoot(bar).querySelectorAll<HTMLElement & { checked: boolean; label: string }>("nsb-checkbox")];
+    expect(boxes.map((b) => [b.label, b.checked])).toEqual([
+      ["src/app.ts", true],
+      ["src/retry.ts", false]
+    ]);
+    // No message yet: off, and why.
+    expect(commitButton(bar).disabled).toBe(true);
+    expect(commitButton(bar).getAttribute("title")).toBe("Write a commit message.");
+    boxes[1].dispatchEvent(new CustomEvent("change", { detail: { checked: true } }));
+    await writeMessage(bar, "Add a retry");
+    expect(commitButton(bar).disabled).toBe(false);
+    const before = reads();
+    commitButton(bar).click();
+    await vi.waitFor(() => expect(commits).toEqual([{ id: 1, repo: "", paths: ["src/app.ts", "src/retry.ts"], message: "Add a retry" }]));
+    await vi.waitFor(() => expect(noticeStore.items.map((n) => n.title)).toEqual(["Committed 2 files to nanosb/a3f9c1"]));
+    // The list is read again.
+    await vi.waitFor(() => expect(reads()).toBeGreaterThan(before));
+  });
+
+  it("a_refused_commit_says_why_and_reads_the_list_again", async () => {
+    const { bar, reads } = await mountRepo(CLONE, () => {
+      throw { code: "Conflict", message: "The clone could not take the commit: its index changed." };
+    });
+    await writeMessage(bar, "m");
+    const before = reads();
+    commitButton(bar).click();
+    await vi.waitFor(() => expect(noticeStore.items.map((n) => [n.tone, n.title])).toEqual([["error", "Could not commit"]]));
+    await vi.waitFor(() => expect(reads()).toBeGreaterThan(before));
+  });
+
+  it("commit_is_off_with_nothing_ticked_unsaved_edits_or_a_merge", async () => {
+    const { el, bar } = await mountRepo(CLONE);
+    await writeMessage(bar, "m");
+    // This file has unsaved edits: Save first, said under the field.
+    type("edited\n");
+    await el.updateComplete;
+    await bar.updateComplete;
+    expect(commitButton(bar).disabled).toBe(true);
+    expect(text(barRoot(bar).querySelector(".why"))).toBe("Save first: this file has unsaved edits.");
+    // Unticked, it is nothing ticked.
+    barRoot(bar).querySelector("nsb-checkbox")!.dispatchEvent(new CustomEvent("change", { detail: { checked: false } }));
+    await bar.updateComplete;
+    expect(commitButton(bar).getAttribute("title")).toBe("Tick the files to commit.");
+    // A merge under way: off whatever is ticked.
+    const merging = await mountRepo({ ...CLONE, commit: { paths: CLONE.commit!.paths, off: "The repository is in the middle of a merge. Finish it first." } });
+    await writeMessage(merging.bar, "m");
+    expect(commitButton(merging.bar).disabled).toBe(true);
+    expect(text(barRoot(merging.bar).querySelector(".why"))).toContain("in the middle of a merge");
+  });
+
+  it("the_create_pr_button_is_the_rows_and_asks_the_panel", async () => {
+    const { el, bar } = await mountRepo(CLONE);
+    const shared: unknown[] = [];
+    el.addEventListener("nsb-share", (e) => shared.push((e as CustomEvent).detail));
+    const create = [...barRoot(bar).querySelectorAll<HTMLElement>(".share nsb-button")].find((b) => text(b) === "Create PR")!;
+    create.click();
+    const menu = barRoot(bar).querySelector<HTMLElement & { items: { value: string }[] }>(".share nsb-menu")!;
+    expect(menu.items.map((i) => i.value)).toEqual(["draft", "push", "github", "copy"]);
+    menu.dispatchEvent(new CustomEvent("select", { detail: { value: "draft" } }));
+    expect(shared).toEqual([
+      { repo: "", value: "create" },
+      { repo: "", value: "draft" }
+    ]);
+  });
+
+  it("a_folder_repository_or_an_earlier_branch_has_no_commit_bar", async () => {
+    stubIpc({ pane_look_now: () => null, pane_file_open: () => APP_TS, pane_repos: () => [{ ...CLONE, kind: "Worktree", commit: null }] });
+    const el = document.createElement("nsb-editor-view") as View;
+    el.target = { paneId: 1, repo: "", path: "src/app.ts", reference: null };
+    document.body.append(el);
+    await vi.waitFor(() => expect(ipcCalls).toContain("pane_repos"));
+    await tick();
+    await el.updateComplete;
+    expect(root(el).querySelector("nsb-commit-bar")).toBeNull();
+    // An earlier branch's file never asks.
+    stubIpc({ pane_look_now: () => null, pane_file_open: () => APP_TS, pane_repos: () => [CLONE] });
+    el.target = { paneId: 1, repo: "", path: "src/app.ts", reference: "refs/nanosb/77c2e0" };
+    await vi.waitFor(() => expect(el.opened).not.toBeNull());
+    await tick();
+    await el.updateComplete;
+    expect(ipcCalls).not.toContain("pane_repos");
+    expect(root(el).querySelector("nsb-commit-bar")).toBeNull();
   });
 });

@@ -1,6 +1,7 @@
 import { css } from "lit";
 import { boxSizing } from "../styles/shared";
 import { barIconStyles } from "./icons";
+import { shareStyles } from "./share-control";
 
 /**
  * The sandbox panel (`nsb-ws-drawer`), variant C of
@@ -12,6 +13,7 @@ import { barIconStyles } from "./icons";
 export const wsDrawerStyles = css`
   ${boxSizing}
   ${barIconStyles}
+  ${shareStyles}
   :host {
     display: flex;
     flex-direction: column;
@@ -344,22 +346,7 @@ export const wsDrawerStyles = css`
   .brow span.bmain {
     cursor: default;
   }
-  /* One split button, as the sketch: the action and its menu joined. */
-  .share {
-    flex: none;
-    display: inline-flex;
-    align-items: center;
-    margin-left: 8px;
-  }
-  .share nsb-button.join::part(control) {
-    border-top-right-radius: 0;
-    border-bottom-right-radius: 0;
-  }
-  .share nsb-icon-button.join::part(control) {
-    border: 1px solid var(--border);
-    border-left: 0;
-    border-radius: 0 6px 6px 0;
-  }
+  /* The split button: shareStyles (share-control.ts). */
   .note.why {
     margin: 2px 0 6px 28px;
     font-size: 11.5px;

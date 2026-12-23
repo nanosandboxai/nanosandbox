@@ -57,6 +57,10 @@ pub struct BranchSummary {
     pub removed: u64,
     /// Past [`LARGE_FILES`] files or [`LARGE_LINES`] lines.
     pub large: bool,
+    /// The paths `git status` lists (the editor's commit bar; not sent).
+    #[serde(skip)]
+    #[ts(skip)]
+    pub uncommitted_paths: Vec<String>,
 }
 
 /// A branch kept from a killed sandbox of the project (`refs/nanosb/<id>`).
@@ -234,6 +238,31 @@ pub fn is_large(files: usize, added: u64, removed: u64) -> bool {
     files > LARGE_FILES || added + removed > LARGE_LINES
 }
 
+/// The files of `listed` (`git status`), a folder of new files as the files
+/// of `files` in it; a save the editor left behind is never one.
+fn uncommitted_paths(listed: Vec<ChangedFile>, files: &[ChangedFile]) -> Vec<String> {
+    let left = |p: &str| {
+        let name = p.rsplit('/').next().unwrap_or(p);
+        name.starts_with(crate::edit_file::SAVE_PREFIX)
+    };
+    let mut out = Vec::new();
+    for f in listed {
+        match f.path.strip_suffix('/') {
+            Some(_) => out.extend(
+                files
+                    .iter()
+                    .filter(|g| g.path.starts_with(&f.path))
+                    .map(|g| g.path.clone()),
+            ),
+            None => out.push(f.path),
+        }
+    }
+    out.retain(|p| !left(p));
+    out.sort();
+    out.dedup();
+    out
+}
+
 /// The summary of the clone's branch. `Err` when git can't say what is not
 /// committed: Create PR would leave it out.
 pub fn summary(
@@ -250,7 +279,9 @@ pub fn summary(
         .parse()
         .unwrap_or(0);
     let status = ask(&git, &["status", "--porcelain", "-z", NO_SUBMODULES])?;
-    let uncommitted = crate::commands::workspace::parse_porcelain(&status).len();
+    let listed = crate::commands::workspace::parse_porcelain(&status);
+    let uncommitted = listed.len();
+    let uncommitted_paths = uncommitted_paths(listed, files);
     let (added, removed) = totals(files);
     Ok(BranchSummary {
         project: project.to_string(),
@@ -262,6 +293,7 @@ pub fn summary(
         added,
         removed,
         large: is_large(files.len(), added, removed),
+        uncommitted_paths,
     })
 }
 

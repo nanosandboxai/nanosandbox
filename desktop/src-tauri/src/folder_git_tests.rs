@@ -71,7 +71,7 @@ impl Case {
         self.tmp.path().join("desktop")
     }
 
-    fn changes(&self) -> Vec<RepoChanges> {
+    pub fn changes(&self) -> Vec<RepoChanges> {
         let groups = repos::groups(&self.ws, &self.desktop(), self.id).unwrap();
         repos::changes(&groups, &|_, _| None)
     }

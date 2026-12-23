@@ -26,16 +26,16 @@ fn remote(repo: &Path, bare: &Path) {
     git(repo, &["config", &to, URL]);
 }
 
-struct Case {
+pub(crate) struct Case {
     tmp: tempfile::TempDir,
     ws: Workspace,
     id: u32,
-    clone: PathBuf,
+    pub clone: PathBuf,
 }
 
 impl Case {
     /// The project `all`, which `make` fills, in a sandbox.
-    fn new(make: impl FnOnce(&Path)) -> Self {
+    pub fn new(make: impl FnOnce(&Path)) -> Self {
         let tmp = tempfile::tempdir().unwrap();
         let all = tmp.path().join("all");
         std::fs::create_dir(&all).unwrap();
@@ -68,12 +68,12 @@ impl Case {
         self.tmp.path().join("desktop")
     }
 
-    fn changes(&self) -> Vec<RepoChanges> {
+    pub fn changes(&self) -> Vec<RepoChanges> {
         let groups = groups(&self.ws, &self.desktop(), self.id).unwrap();
         changes(&groups, &|_, _| None)
     }
 
-    fn target(&self, repo: &str) -> Result<BranchTarget, ApiError> {
+    pub fn target(&self, repo: &str) -> Result<BranchTarget, ApiError> {
         target(&self.ws, &self.desktop(), self.id, repo)
     }
 }

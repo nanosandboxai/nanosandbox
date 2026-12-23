@@ -674,7 +674,19 @@ impl CloneGit {
         name: &str,
         email: &str,
     ) -> Result<Option<Oid>, String> {
-        self.commit_paths_or(paths, message, name, email, &[])
+        self.commit_paths_or(paths, message, name, email, &[], false)
+    }
+
+    /// [`CloneGit::commit_paths`], but the commit holds only `paths` on top of
+    /// HEAD: what else is staged stays staged, not committed.
+    pub fn commit_only(
+        &self,
+        paths: &[Vec<u8>],
+        message: &str,
+        name: &str,
+        email: &str,
+    ) -> Result<Option<Oid>, String> {
+        self.commit_paths_or(paths, message, name, email, &[], true)
     }
 
     /// [`CloneGit::commit_all`], but one of `known` if it is that very commit
@@ -686,9 +698,10 @@ impl CloneGit {
         email: &str,
         known: &[Oid],
     ) -> Result<Option<Oid>, String> {
-        self.commit_paths_or(&self.uncommitted()?, message, name, email, known)
+        self.commit_paths_or(&self.uncommitted()?, message, name, email, known, false)
     }
 
+    /// `only`: see [`CloneGit::commit_only`].
     fn commit_paths_or(
         &self,
         paths: &[Vec<u8>],
@@ -696,6 +709,7 @@ impl CloneGit {
         name: &str,
         email: &str,
         known: &[Oid],
+        only: bool,
     ) -> Result<Option<Oid>, String> {
         let by = &git2::Signature::now(name, email).map_err(|e| e.to_string())?;
         let repo = self.repo()?;
@@ -710,13 +724,38 @@ impl CloneGit {
         if paths.is_empty() {
             return Ok(None);
         }
-        let tree = index.write_tree().map_err(e("writing its tree"))?;
-        index.write().map_err(e("writing its index"))?;
         let parent = match repo.head() {
             Ok(h) => Some(h.peel_to_commit().map_err(e("its HEAD commit"))?),
             Err(e) if e.code() == git2::ErrorCode::UnbornBranch => None,
             Err(x) => return Err(e("its HEAD")(x)),
         };
+        let tree = match only {
+            false => index.write_tree().map_err(e("writing its tree"))?,
+            true => {
+                // HEAD's tree with each of `paths` as the index has it now.
+                let mut on_head = git2::Index::new().map_err(e("an index"))?;
+                if let Some(p) = &parent {
+                    let tree = p.tree().map_err(e("its HEAD tree"))?;
+                    on_head.read_tree(&tree).map_err(e("its HEAD tree"))?;
+                }
+                for path in paths {
+                    let Some(rel) = path_of(path.strip_suffix(b"/").unwrap_or(path)) else {
+                        continue;
+                    };
+                    match index.get_path(&rel, 0) {
+                        Some(entry) => on_head.add(&entry).map_err(e("its tree"))?,
+                        None => {
+                            let _ = on_head.remove_path(&rel);
+                            let _ = on_head.remove_dir(&rel, 0);
+                        }
+                    }
+                }
+                on_head
+                    .write_tree_to(&repo)
+                    .map_err(e("writing its tree"))?
+            }
+        };
+        index.write().map_err(e("writing its index"))?;
         if parent.as_ref().is_some_and(|p| p.tree_id() == tree) {
             return Ok(None);
         }

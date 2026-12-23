@@ -10,6 +10,7 @@ use tauri_plugin_opener::OpenerExt;
 
 use super::workspace::{ChangedFile, Workspace};
 use crate::branch_changes::{self as bc, BranchChanges};
+use crate::commit::{self, Committed};
 use crate::edit_file::{self, OpenedFile, SavedFile};
 use crate::error::{ApiError, ApiErrorCode};
 use crate::file_view::{self, FileView};
@@ -268,6 +269,32 @@ pub async fn pane_file_save(
         }
         let group = repos::group(&app.state::<Workspace>(), &desktop(), id, &repo)?;
         edit_file::save_in(&group, &path, &text, expect)
+    })
+    .await
+}
+
+/// Commit `paths` of `repo` (relative to it) with `message`: only for a
+/// repository the app cloned, as they are in its working tree, by the user's
+/// own git name ([`commit::commit_in`]). The panel's row is read again.
+#[tauri::command]
+pub async fn pane_commit(
+    app: AppHandle,
+    id: u32,
+    repo: String,
+    paths: Vec<String>,
+    message: String,
+) -> Result<Committed, ApiError> {
+    blocking(move || {
+        let group = repos::group(&app.state::<Workspace>(), &desktop(), id, &repo)?;
+        let done = match group {
+            Group::Repo(t) => commit::commit_in(&t, &paths, &message),
+            Group::Files(_) => Err(ApiError::new(
+                ApiErrorCode::InvalidInput,
+                "These files are not in a repository.",
+            )),
+        }?;
+        let _ = app.emit(crate::files_watch::FILES_EVENT, id);
+        Ok(done)
     })
     .await
 }

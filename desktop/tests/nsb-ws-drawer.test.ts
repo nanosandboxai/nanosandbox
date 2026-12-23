@@ -103,6 +103,7 @@ function repo(files: ChangedFile[], over: Partial<RepoChanges> = {}): RepoChange
     unpushed: false,
     saved_to: null,
     unsaved: false,
+    commit: null,
     ...over
   };
 }

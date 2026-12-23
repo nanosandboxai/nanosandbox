@@ -246,6 +246,17 @@ tab):
   why; pictures (PNG, JPEG, GIF, WebP) are shown as pictures. Esc in the
   editor (with nothing unsaved), *Close* or a second click on the file
   closes it; an Esc in the terminal stays the agent's.
+  In *Changes*, each block has **Undo**: it puts that block back as it was
+  where the branch started, in the editor only; **Save** writes it.
+  A file of a repository the app cloned has the **commit bar** under the
+  editor: the repository's files with changes not committed yet (the open
+  file ticked), a message, **Commit** and the row's *Create PR*. Commit
+  commits the ticked files as they are, nothing else, under your own git
+  name (`user.name` / `user.email`). It is off, with the reason, while
+  nothing is ticked, the message is empty, the open file has unsaved edits
+  ("Save first"), or the repository is in the middle of a merge or rebase.
+  In a folder the sandbox works in directly the repository is your own:
+  you can edit and undo blocks there, but commits stay the agent's.
   The list updates by itself as the agent edits files.
   A sandbox that works directly in its folder (*Folder*, below) and the
   folder is a Git repository or worktree gets the same row, against the

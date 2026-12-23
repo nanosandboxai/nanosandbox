@@ -62,6 +62,7 @@ import "./nsb-ws-drawer";
 import "./nsb-editor-view";
 import { FILE_VIEW_MIN, fileName, savedWidth, type FileTarget } from "./nsb-editor-view";
 import type { OpenFileDetail } from "./nsb-ws-drawer";
+import type { ShareDetail } from "./nsb-commit-bar";
 import "./nsb-cmd-output";
 import "@nanosandbox/ui/splitter";
 import type { NumberDetail } from "@nanosandbox/ui/slider";
@@ -715,6 +716,7 @@ export class NsbWorkspace extends LitElement {
       ?hidden=${!shown}
       @nsb-editor-width=${(e: CustomEvent<number>) => (this.fileWidth = e.detail)}
       @nsb-editor-close=${(e: CustomEvent<{ refocus: boolean }>) => this.closeFile(e.detail.refocus)}
+      @nsb-share=${(e: CustomEvent<ShareDetail>) => this.renderRoot.querySelector("nsb-ws-drawer")?.share(e.detail.repo, e.detail.value)}
     ></nsb-editor-view>`;
   }
 

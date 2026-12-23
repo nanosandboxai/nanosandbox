@@ -160,3 +160,96 @@ test("killing_the_pane_asks_about_unsaved_edits_first", async ({ page }) => {
   await expect.poll(() => page.evaluate(() => window.__NSB_FILE_SAVES__?.length)).toBe(1);
   await expect(confirm).toBeVisible();
 });
+
+/** The Changes screen's client.rs in the editor, in Changes mode. */
+async function openClientRs(page: Page) {
+  await openScreen(page, "ws");
+  const drawer = page.locator("nsb-workspace nsb-ws-drawer");
+  await drawer.locator(".brow .bmain").first().click();
+  await drawer.locator("nsb-branch-changes button.file", { hasText: "client.rs" }).click();
+  const view = page.locator("nsb-workspace nsb-editor-view");
+  await expect(view.locator(".cm-deletedChunk", { hasText: "UnixStream::connect(&self.sock)" })).toHaveCount(1);
+  return view;
+}
+
+test("undo_a_block_then_save_sends_the_text_without_it", async ({ page }) => {
+  const view = await openClientRs(page);
+  await expect(view.locator(".edtool")).toContainText("2 changes");
+  const undo = view.locator(".cm-deletedChunk", { hasText: "UnixStream::connect(&self.sock)" }).getByRole("button", { name: "Undo this change" });
+  await expect(undo).toHaveText("Undo");
+  await expect(undo.locator("svg")).toHaveCount(1);
+  // Our button, in the app's colours: not the merge view's red one.
+  const look = await undo.evaluate((b) => {
+    const probe = document.createElement("span");
+    probe.style.background = "var(--bg-elevated)";
+    b.parentElement!.append(probe);
+    const want = getComputedStyle(probe).backgroundColor;
+    probe.remove();
+    return [getComputedStyle(b).backgroundColor, want];
+  });
+  expect(look[0]).toBe(look[1]);
+  await undo.click();
+  // Only the buffer changed: one block left, unsaved, nothing written yet.
+  await expect(view.locator(".edtool")).toContainText("1 change");
+  await expect(view.getByRole("img", { name: "Unsaved changes" })).toBeVisible();
+  expect(await page.evaluate(() => window.__NSB_FILE_SAVES__ ?? [])).toEqual([]);
+  await view.getByRole("button", { name: "Save" }).click();
+  await expect.poll(() => page.evaluate(() => window.__NSB_FILE_SAVES__?.length)).toBe(1);
+  const saved = await page.evaluate(() => window.__NSB_FILE_SAVES__![0].text);
+  expect(saved).toContain("        UnixStream::connect(&self.sock)\n");
+  expect(saved).not.toContain("retry(3,");
+  expect(saved).toContain("fn again(e: &io::Error)");
+});
+
+test("commit_sends_the_ticked_paths_and_message", async ({ page }) => {
+  const view = await openClientRs(page);
+  const bar = view.locator("nsb-commit-bar");
+  await expect(bar.getByRole("checkbox", { name: "crates/host/src/supervisor/client.rs" })).toBeChecked();
+  await expect(bar.getByRole("checkbox", { name: "docs/desktop.md" })).not.toBeChecked();
+  const commit = bar.getByRole("button", { name: "Commit" });
+  await expect(commit).toBeDisabled();
+  await bar.getByRole("checkbox", { name: "docs/desktop.md" }).click();
+  await bar.getByRole("textbox", { name: "Commit message" }).fill("Add a retry to the supervisor connect");
+  await expect(commit).toBeEnabled();
+  // The row's own split button beside it.
+  await expect(bar.locator(".share").getByRole("button", { name: "Create PR" })).toBeVisible();
+  const reads = await page.evaluate(() => window.__NSB_REPOS_READS__ ?? 0);
+  await commit.click();
+  await expect.poll(() => page.evaluate(() => window.__NSB_COMMITS__)).toEqual([
+    { repo: "", paths: ["crates/host/src/supervisor/client.rs", "docs/desktop.md"], message: "Add a retry to the supervisor connect" }
+  ]);
+  await expect(page.locator("nsb-app-toaster")).toContainText("Committed 2 files to nanosb/a3f9c1");
+  await expect.poll(() => page.evaluate(() => window.__NSB_REPOS_READS__ ?? 0)).toBeGreaterThan(reads);
+  await expect(bar.getByRole("textbox", { name: "Commit message" })).toHaveValue("");
+  // Create PR asks the panel, which opens its dialog.
+  await bar.locator(".share").getByRole("button", { name: "Create PR" }).click();
+  await expect(page.locator("nsb-ws-drawer nsb-pr-dialog nsb-dialog")).toContainText("Pushes nanosb/a3f9c1 to origin");
+});
+
+test("a_refused_commit_says_why_and_reads_the_list_again", async ({ page }) => {
+  await page.addInitScript(() => (window.__NSB_COMMIT_FAILS__ = true));
+  const view = await openClientRs(page);
+  const bar = view.locator("nsb-commit-bar");
+  await bar.getByRole("textbox", { name: "Commit message" }).fill("m");
+  const reads = await page.evaluate(() => window.__NSB_REPOS_READS__ ?? 0);
+  await bar.getByRole("button", { name: "Commit" }).click();
+  await expect(page.locator("nsb-app-toaster")).toContainText("Could not commit");
+  await expect.poll(() => page.evaluate(() => window.__NSB_REPOS_READS__ ?? 0)).toBeGreaterThan(reads);
+  // Unsaved edits of the ticked file: Save first.
+  await view.locator(".cm-content").click();
+  await page.keyboard.type("x");
+  await expect(bar.locator(".why")).toHaveText("Save first: this file has unsaved edits.");
+  await expect(bar.getByRole("button", { name: "Commit" })).toBeDisabled();
+});
+
+test("a_folder_repository_shows_no_commit_bar", async ({ page }) => {
+  await page.addInitScript(() => (window.__NSB_FOLDER_GIT__ = true));
+  await openScreen(page, "ws");
+  const drawer = page.locator("nsb-workspace nsb-ws-drawer");
+  await drawer.locator(".brow .bmain").first().click();
+  await drawer.locator("nsb-branch-changes button.file", { hasText: "client.rs" }).click();
+  const view = page.locator("nsb-workspace nsb-editor-view");
+  await expect(view.locator(".cm-content")).toContainText("retry(3");
+  await expect.poll(() => page.evaluate(() => window.__NSB_REPOS_READS__ ?? 0)).toBeGreaterThan(1);
+  await expect(view.locator("nsb-commit-bar")).toHaveCount(0);
+});

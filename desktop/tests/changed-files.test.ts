@@ -65,7 +65,8 @@ describe("changed-files", () => {
     push_off: null,
     unpushed: false,
     saved_to: null,
-    unsaved: false
+    unsaved: false,
+    commit: null
   };
   it("offers_what_fits_the_branch", () => {
     expect(prMenu(g).map((i) => i.value)).toEqual(["draft", "push", "github", "copy"]);

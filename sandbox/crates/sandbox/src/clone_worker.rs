@@ -166,6 +166,15 @@ pub(crate) enum Job {
         /// See [`project::publish_branch_after`].
         known: Option<String>,
     },
+    /// See [`project::commit_files`].
+    Commit {
+        source: PathBuf,
+        clone: PathBuf,
+        branch: String,
+        paths: Vec<Vec<u8>>,
+        /// Message, name and e-mail.
+        commit: (String, String, String),
+    },
     /// See [`project::lfs_files`].
     LfsFiles {
         repo: PathBuf,
@@ -242,7 +251,8 @@ impl Job {
             Job::Save { clone, .. }
             | Job::Suspend { clone, .. }
             | Job::Sync { clone, .. }
-            | Job::Publish { clone, .. } => clone,
+            | Job::Publish { clone, .. }
+            | Job::Commit { clone, .. } => clone,
             Job::LfsFiles { repo, .. } => repo,
             Job::Start { tree, .. } => tree,
             Job::Take(take) => &take.place.tree,
@@ -280,6 +290,24 @@ impl Job {
                 clone,
                 branch,
             } => project::sync_here(&source, &clone, &branch).into(),
+            Job::Commit {
+                source,
+                clone,
+                branch,
+                paths,
+                commit: (message, name, email),
+            } => UserRepo::of(&source, Some(&clone))
+                .and_then(|source| {
+                    project::commit_here(
+                        &source,
+                        &clone,
+                        &branch,
+                        &paths,
+                        (&message, &name, &email),
+                    )
+                })
+                .map(|id| id.into_iter().collect())
+                .into(),
             Job::LfsFiles { repo, branch, base } => UserRepo::of(&repo, None)
                 .and_then(|repo| crate::bring::lfs_files(&repo.open()?, &branch, &base))
                 .into(),
@@ -482,7 +510,8 @@ fn free_locks(job: &Job, since: std::time::SystemTime) -> Vec<PathBuf> {
         Job::Save { source, .. }
         | Job::Suspend { source, .. }
         | Job::Sync { source, .. }
-        | Job::Publish { source, .. } => source,
+        | Job::Publish { source, .. }
+        | Job::Commit { source, .. } => source,
         Job::LfsFiles { .. } => return Vec::new(),
         // A folder a sandbox works in: its locks are left as they are.
         Job::Start { .. } | Job::Take(_) => return Vec::new(),

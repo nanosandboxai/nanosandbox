@@ -5,8 +5,9 @@ import { notify } from "../notices";
 import { errorText, notifyError } from "../errors";
 import { onPaneFiles, paneLookNow, toApiError } from "../ipc/client";
 import { paneFileOpen, paneFileSave } from "../ipc/edit";
-import { paneBranchOpen, paneFileView } from "../ipc/branch";
+import { paneBranchOpen, paneFileView, paneRepos } from "../ipc/branch";
 import type { OpenedFile } from "../ipc/bindings/OpenedFile";
+import type { RepoChanges } from "../ipc/bindings/RepoChanges";
 import { createEditor, type EditorHandle, type FileSetup } from "../editor/load";
 import { barIcon, barIconStyles } from "./icons";
 import { boxSizing } from "../styles/shared";
@@ -21,6 +22,7 @@ import "@nanosandbox/ui/icon-button";
 import "@nanosandbox/ui/menu";
 import "@nanosandbox/ui/segmented";
 import "@nanosandbox/ui/splitter";
+import "./nsb-commit-bar";
 
 /** What the editor drawer shows: a file of a group of the panel, or of an earlier branch (read-only). */
 export interface FileTarget {
@@ -76,7 +78,10 @@ type Leave = "save" | "discard" | "cancel";
  * when nothing is unsaved, else the *Changed by the agent* banner with
  * Reload / Keep mine. Closing with unsaved edits asks Save / Discard /
  * Cancel ({@link requestClose}). A read-only file says why and offers no
- * Save; a picture is drawn from its bytes. Its left edge drags
+ * Save; a picture is drawn from its bytes. In Changes mode each block of
+ * the diff has "↶ Undo" (it edits the text; Save writes it). A file of a
+ * repository the app cloned has the commit bar under it (`nsb-commit-bar`,
+ * its group read with `pane_repos`). Its left edge drags
  * (`FILE_VIEW_MIN` to `max`, `nsb-editor-width`, remembered); `cover`: the
  * window is too narrow for both, so it covers the panel with a back arrow.
  */
@@ -95,7 +100,8 @@ export class NsbEditorView extends LitElement {
     agentChanged: { state: true },
     leave: { state: true },
     picture: { state: true },
-    stats: { state: true }
+    stats: { state: true },
+    group: { state: true }
   };
 
   target: FileTarget | null = null;
@@ -119,6 +125,8 @@ export class NsbEditorView extends LitElement {
   leave = false;
   picture: { mime: string; data: string } | null = null;
   stats = { chunks: 0, added: 0, removed: 0 };
+  /** The file's repository when the app cloned it (`RepoChanges.commit`): the commit bar. */
+  group: RepoChanges | null = null;
 
   private handle: EditorHandle | null = null;
   /** CodeMirror's parent: one node for the view's life, so a render never drops it. */
@@ -128,6 +136,8 @@ export class NsbEditorView extends LitElement {
   /** The newest hash known on disk (a change the user already answered is not asked again). */
   private disk = "";
   private gen = 0;
+  /** Bumped by every read of the group: only the latest one is applied. */
+  private groupSeq = 0;
   /** Bumped by every save: a read of the file that started before it is stale. */
   private saveSeq = 0;
   /** Bumped by every follow: only the latest one's read is applied. */
@@ -328,7 +338,9 @@ export class NsbEditorView extends LitElement {
     this.unlisten = null;
     const token = ++this.subscription;
     void onPaneFiles((id) => {
-      if (id === this.target?.paneId && this.target.reference === null) void this.follow();
+      if (id !== this.target?.paneId || this.target.reference !== null) return;
+      void this.follow();
+      void this.loadGroup();
     })
       .then((un) => {
         if (this.isConnected && token === this.subscription) this.unlisten = un;
@@ -393,7 +405,9 @@ export class NsbEditorView extends LitElement {
     this.recheck = false;
     this.picture = null;
     this.stats = { chunks: 0, added: 0, removed: 0 };
+    this.group = null;
     if (!t) return;
+    void this.loadGroup();
     try {
       // Asked for by a click: the clone is read now, also after a slow read.
       await paneLookNow(t.paneId);
@@ -416,6 +430,24 @@ export class NsbEditorView extends LitElement {
       this.stats = handle.stats();
     } catch (err) {
       if (gen === this.gen) this.error = errorText(err);
+    }
+  }
+
+  /** The open file's repository, when the app cloned it (else no commit bar). */
+  async loadGroup(): Promise<void> {
+    const t = this.target;
+    const seq = ++this.groupSeq;
+    if (!t || t.reference !== null) {
+      this.group = null;
+      return;
+    }
+    try {
+      const all = await paneRepos(t.paneId);
+      if (seq !== this.groupSeq) return;
+      this.group = all.find((g) => g.repo === t.repo && g.commit !== null) ?? null;
+    } catch (err) {
+      // The bar keeps what it showed.
+      console.info(`nanosb: the commit bar of ${t.path} not read: ${toApiError(err).message}`);
     }
   }
 
@@ -689,6 +721,12 @@ export class NsbEditorView extends LitElement {
       <div class="body">${this.host}</div>`;
   }
 
+  private renderCommit() {
+    const t = this.target;
+    if (!t || !this.group?.commit) return nothing;
+    return html`<nsb-commit-bar .paneId=${t.paneId} .group=${this.group} .path=${t.path} ?dirty=${this.dirty} @nsb-committed=${() => void this.loadGroup()}></nsb-commit-bar>`;
+  }
+
   private renderDialogs() {
     const name = this.name();
     return html`<nsb-dialog
@@ -727,7 +765,7 @@ export class NsbEditorView extends LitElement {
             @input=${(e: CustomEvent<NumberDetail>) => this.setWidth(e.detail.value, false)}
             @change=${(e: CustomEvent<NumberDetail>) => this.setWidth(e.detail.value, true)}
           ></nsb-splitter>`}
-      ${this.renderHead()} ${this.renderBanner()} ${this.renderTool()} ${this.renderContent()} ${this.renderDialogs()}`;
+      ${this.renderHead()} ${this.renderBanner()} ${this.renderTool()} ${this.renderContent()} ${this.renderCommit()} ${this.renderDialogs()}`;
   }
 }
 

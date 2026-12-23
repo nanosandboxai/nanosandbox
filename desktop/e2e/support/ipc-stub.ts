@@ -169,6 +169,12 @@ declare global {
     __NSB_FILE_OPENS__?: { path: string; reference: string | null }[];
     /** `pane_file_save` calls in order. */
     __NSB_FILE_SAVES__?: { path: string; text: string; sha256: string; force: boolean }[];
+    /** `pane_commit` calls in order. */
+    __NSB_COMMITS__?: { repo: string; paths: string[]; message: string }[];
+    /** Set: `pane_commit` is refused (the agent changed the index meanwhile). */
+    __NSB_COMMIT_FAILS__?: boolean;
+    /** How often `pane_repos` was asked. */
+    __NSB_REPOS_READS__?: number;
     /** The agent writes `text` into `path` of the claude pane (`app://pane-files` follows). */
     __NSB_AGENT_WRITES__?: (path: string, text: string) => void;
     /** `pane_push_branch` calls in order. */
@@ -556,6 +562,8 @@ function repos(id: number): RepoChanges[] {
     unpushed: false,
     saved_to: null,
     unsaved: false,
+    // A clone the app made: its uncommitted files for the editor's commit bar.
+    commit: { paths: ["crates/host/src/supervisor/client.rs", "crates/host/tests/retry.rs", "docs/desktop.md"], off: null },
     ...over
   });
   if (window.__NSB_NO_PROJECT__) return guestRepos();
@@ -563,6 +571,7 @@ function repos(id: number): RepoChanges[] {
     return [
       group({
         kind: "Worktree",
+        commit: null,
         branch: "feat/retry",
         commits: 1,
         uncommitted: 2,
@@ -579,7 +588,7 @@ function repos(id: number): RepoChanges[] {
       })
     ];
   }
-  if (window.__NSB_FOLDER_PANE__) return [group({ kind: "Files", name: "Files", branch: "", head: "", commits: 0, uncommitted: 0, files: FILES, added: 61, removed: 2, github: null, pr_off: "This folder is not a Git repository." })];
+  if (window.__NSB_FOLDER_PANE__) return [group({ kind: "Files", commit: null, name: "Files", branch: "", head: "", commits: 0, uncommitted: 0, files: FILES, added: 61, removed: 2, github: null, pr_off: "This folder is not a Git repository." })];
   if (window.__NSB_REPOS__) {
     return [
       group({
@@ -611,7 +620,7 @@ function repos(id: number): RepoChanges[] {
   // Sketch 3r: the repository's Changes row, and the files the agent wrote beside it (Outputs, newest first).
   const out = (path: string, ago: number): ChangedFile => ({ status: "A", path, added: null, removed: null, changed_ms: NOW_MS - ago * 60_000 });
   const outputs = [out("report.md", 1), out("out/summary.csv", 2), out("out/chart.png", 3), out("docs/notes.md", 4), out("drafts/notes.md", 5), out("data/raw.json", 6), out("data/clean.json", 7)];
-  return [group({}), group({ kind: "Files", repo: ".", name: "Files", branch: "", head: "", commits: 0, uncommitted: 0, added: 0, removed: 0, files: outputs, github: null })];
+  return [group({}), group({ kind: "Files", commit: null, repo: ".", name: "Files", branch: "", head: "", commits: 0, uncommitted: 0, added: 0, removed: 0, files: outputs, github: null })];
 }
 
 /** The saved copy of each group (`pane_save_files`). */
@@ -650,7 +659,8 @@ function guestRepos(): RepoChanges[] {
     push_off: null,
     unpushed: false,
     saved_to: SAVED.get(repo) ?? null,
-    unsaved: !SAVED.has(repo)
+    unsaved: !SAVED.has(repo),
+    commit: null
   });
   return [group("todo-app", "todo-app", todo)];
 }
@@ -1613,7 +1623,12 @@ class StubBackend {
       case "pane_pr_info":
         return window.__NSB_PR_DOUBTS__ ? prInfoDoubts() : prInfo();
       case "pane_repos":
+        window.__NSB_REPOS_READS__ = (window.__NSB_REPOS_READS__ ?? 0) + 1;
         return repos(id);
+      case "pane_commit":
+        (window.__NSB_COMMITS__ ??= []).push({ repo: String(args.repo), paths: args.paths as string[], message: String(args.message) });
+        if (window.__NSB_COMMIT_FAILS__) throw { code: "Conflict", message: "The clone could not take the commit: its index changed meanwhile." } satisfies ApiError;
+        return { commit: "c0ffee1" };
       case "pane_save_files": {
         const group = String(args.group);
         const dest = args.dest === null ? null : String(args.dest);
