@@ -19,7 +19,60 @@ pub const NETFILTER_MARKER: &str = "libkrunfw.docker-netfilter";
 /// --built` passed. Gates the guest kernel sensor (the `proc` layer; eBPF
 /// sensor design §4.5). The marker of the replaced audit overlay
 /// (`libkrunfw.activity-audit`) enables nothing.
+///
+/// Content: the kernel version, then `overlay-revision=<N>`
+/// (`write-netfilter-marker.sh`), the revision of the overlay the kernel was
+/// built with. The sensor runs only on [`EBPF_OVERLAY_REVISION`] or later.
 pub const EBPF_MARKER: &str = "libkrunfw.activity-ebpf";
+
+/// The eBPF overlay revision this runtime needs (`OVERLAY_REVISION` in
+/// `runtime/scripts/ci/enable-activity-ebpf.py`; raise both together).
+/// Revision 2 keeps `RT_GROUP_SCHED` off: with it, the guest init cannot
+/// enable the cpu controller next to the relay's realtime tick thread and
+/// stops every monitored VM at boot. Markers written before revision 2 have
+/// no revision line and count as revision 1.
+pub const EBPF_OVERLAY_REVISION: u32 = 2;
+
+/// The key of the revision line in [`EBPF_MARKER`].
+const OVERLAY_REVISION_KEY: &str = "overlay-revision=";
+
+/// What the installed firmware offers the guest kernel sensor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KernelSensorFirmware {
+    /// The marker is there at the revision this runtime needs, or a later one.
+    Supported,
+    /// No [`EBPF_MARKER`] next to the firmware: it has no eBPF overlay.
+    Missing,
+    /// The firmware was built from an earlier overlay (`found`; 1 for a
+    /// marker without a revision line): it must be rebuilt or updated.
+    Outdated { found: u32 },
+}
+
+impl KernelSensorFirmware {
+    /// Why the `proc` layer cannot run on this firmware (`None`: it can).
+    pub fn unavailable_reason(self) -> Option<String> {
+        match self {
+            Self::Supported => None,
+            Self::Missing => Some(format!(
+                "the guest firmware has no eBPF sensor ({EBPF_MARKER} missing); update the runtime"
+            )),
+            Self::Outdated { found } => Some(format!(
+                "the guest firmware's eBPF sensor overlay is too old ({EBPF_MARKER}: overlay \
+                 revision {found}, this runtime needs {EBPF_OVERLAY_REVISION}); rebuild the \
+                 firmware with the current overlay or update the runtime dependencies"
+            )),
+        }
+    }
+}
+
+/// The overlay revision a marker's content states (1 without a revision
+/// line; 0 for a line that is not a number, which no runtime accepts).
+fn overlay_revision(marker: &str) -> u32 {
+    marker
+        .lines()
+        .find_map(|l| l.trim().strip_prefix(OVERLAY_REVISION_KEY))
+        .map_or(1, |n| n.trim().parse().unwrap_or(0))
+}
 
 /// True for a libkrunfw library file (`libkrunfw.5.dylib`, `libkrunfw.so.5`,
 /// `libkrunfw.dll`, ...). Only library names count: no marker (current or
@@ -135,14 +188,41 @@ pub fn named_marker_in(dirs: &[PathBuf], marker: &str) -> bool {
         .is_some_and(|d| d.join(marker).is_file())
 }
 
-/// Whether the installed libkrunfw carries the eBPF kernel-sensor overlay.
+/// Whether the installed libkrunfw carries the eBPF kernel-sensor overlay
+/// at the revision this runtime needs.
 pub fn kernel_sensor_supported() -> bool {
     kernel_sensor_supported_in(&search_dirs())
 }
 
 /// [`kernel_sensor_supported`] over an explicit directory list.
 pub fn kernel_sensor_supported_in(dirs: &[PathBuf]) -> bool {
-    named_marker_in(dirs, EBPF_MARKER)
+    kernel_sensor_firmware_in(dirs) == KernelSensorFirmware::Supported
+}
+
+/// What the installed libkrunfw offers the kernel sensor, with the cause
+/// when it cannot run ([`KernelSensorFirmware::unavailable_reason`]).
+pub fn kernel_sensor_firmware() -> KernelSensorFirmware {
+    kernel_sensor_firmware_in(&search_dirs())
+}
+
+/// [`kernel_sensor_firmware`] over an explicit directory list: the marker
+/// next to the first libkrunfw library counts, as for [`marker_in`].
+pub fn kernel_sensor_firmware_in(dirs: &[PathBuf]) -> KernelSensorFirmware {
+    let Some(marker) = dirs
+        .iter()
+        .find(|d| dir_has_firmware(d))
+        .map(|d| d.join(EBPF_MARKER))
+        .filter(|m| m.is_file())
+    else {
+        return KernelSensorFirmware::Missing;
+    };
+    // An unreadable marker states nothing: treated as the first revision.
+    let found = overlay_revision(&std::fs::read_to_string(marker).unwrap_or_default());
+    if found >= EBPF_OVERLAY_REVISION {
+        KernelSensorFirmware::Supported
+    } else {
+        KernelSensorFirmware::Outdated { found }
+    }
 }
 
 /// Whether the installed libkrunfw was built with the Docker netfilter overlay.
@@ -160,7 +240,87 @@ mod tests {
     use super::*;
 
     fn touch(dir: &Path, name: &str) {
-        std::fs::write(dir.join(name), b"x").unwrap();
+        // The eBPF marker as the current build writes it; any other file
+        // only has to exist.
+        let content = if name == EBPF_MARKER {
+            format!("6.12.76\n{OVERLAY_REVISION_KEY}{EBPF_OVERLAY_REVISION}\n")
+        } else {
+            "x".to_string()
+        };
+        std::fs::write(dir.join(name), content).unwrap();
+    }
+
+    #[test]
+    fn kernel_sensor_needs_the_current_overlay_revision() {
+        let a = tempfile::tempdir().unwrap();
+        touch(a.path(), "libkrunfw.so.5");
+        let dirs = vec![a.path().to_path_buf()];
+        let marker = a.path().join(EBPF_MARKER);
+        let state = || kernel_sensor_firmware_in(&dirs);
+
+        // No marker: no overlay at all.
+        assert_eq!(state(), KernelSensorFirmware::Missing);
+        assert!(!kernel_sensor_supported_in(&dirs));
+        let why = state().unavailable_reason().unwrap();
+        assert!(why.contains("libkrunfw.activity-ebpf missing"), "{why}");
+
+        // A marker from before the revision line (kernel version only), an
+        // explicit older revision, and a revision that is not a number.
+        for (content, found) in [
+            ("6.12.76\n", 1),
+            ("6.12.76\noverlay-revision=1\n", 1),
+            ("6.12.76\noverlay-revision=two\n", 0),
+            ("", 1),
+        ] {
+            std::fs::write(&marker, content).unwrap();
+            assert_eq!(
+                state(),
+                KernelSensorFirmware::Outdated { found },
+                "{content:?}"
+            );
+            assert!(!kernel_sensor_supported_in(&dirs), "{content:?}");
+            let why = state().unavailable_reason().unwrap();
+            assert!(
+                why.contains("too old")
+                    && why.contains(&format!("revision {found}"))
+                    && why.contains(&format!("needs {EBPF_OVERLAY_REVISION}"))
+                    && why.contains("rebuild the firmware"),
+                "{why}"
+            );
+        }
+
+        // The current revision, and a later one (a newer firmware).
+        for rev in [EBPF_OVERLAY_REVISION, EBPF_OVERLAY_REVISION + 1] {
+            std::fs::write(&marker, format!("6.12.76\noverlay-revision={rev}\n")).unwrap();
+            assert_eq!(state(), KernelSensorFirmware::Supported, "{rev}");
+            assert!(kernel_sensor_supported_in(&dirs));
+            assert_eq!(state().unavailable_reason(), None);
+        }
+        // Windows line ends and spaces around the number.
+        std::fs::write(
+            &marker,
+            format!("7.3.0\r\noverlay-revision= {EBPF_OVERLAY_REVISION} \r\n"),
+        )
+        .unwrap();
+        assert_eq!(state(), KernelSensorFirmware::Supported);
+        // Reads the real search path; only must not panic.
+        let _ = kernel_sensor_firmware();
+    }
+
+    #[test]
+    fn the_overlay_script_and_the_runtime_agree_on_the_revision() {
+        // enable-activity-ebpf.py is the build's source of the revision.
+        let script =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/ci/enable-activity-ebpf.py");
+        let text = std::fs::read_to_string(&script).unwrap();
+        let rev: u32 = text
+            .lines()
+            .find_map(|l| l.strip_prefix("OVERLAY_REVISION = "))
+            .expect("OVERLAY_REVISION in enable-activity-ebpf.py")
+            .trim()
+            .parse()
+            .unwrap();
+        assert_eq!(rev, EBPF_OVERLAY_REVISION);
     }
 
     #[test]

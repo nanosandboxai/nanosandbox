@@ -248,6 +248,27 @@ class OverlayTest(unittest.TestCase):
         self.assertEqual(rc, 1, out)
         self.assertIn("CONFIG_RT_GROUP_SCHED", out)
 
+    def test_marker_carries_the_overlay_revision(self):
+        # write-netfilter-marker.sh: the eBPF marker (any name ending in
+        # activity-ebpf) gets the overlay revision; the netfilter one does not.
+        writer = os.path.join(HERE, "write-netfilter-marker.sh")
+        built = self.path("built.config")
+        with open(built, "w") as f:
+            f.write("#\n# Linux/x86 6.12.76 Kernel Configuration\n#\n")
+        rev = self.ov.OVERLAY_REVISION
+        self.assertGreaterEqual(rev, 2)
+        r = subprocess.run([sys.executable, ENABLE, "--revision"], capture_output=True, text=True)
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, str(rev)))
+        for name in ("libkrunfw.activity-ebpf", "kernel-x86_64.activity-ebpf"):
+            marker = self.path(name)
+            subprocess.run(["bash", writer, built, marker], check=True, capture_output=True)
+            with open(marker) as f:
+                self.assertEqual(f.read(), f"6.12.76\noverlay-revision={rev}\n", name)
+        marker = self.path("libkrunfw.docker-netfilter")
+        subprocess.run(["bash", writer, built, marker], check=True, capture_output=True)
+        with open(marker) as f:
+            self.assertEqual(f.read(), "6.12.76\n")
+
 
 if __name__ == "__main__":
     unittest.main()

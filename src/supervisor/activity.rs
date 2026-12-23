@@ -115,9 +115,6 @@ impl From<std::io::Error> for StartError {
     }
 }
 
-const NO_EBPF_SENSOR: &str =
-    "the guest firmware has no eBPF sensor (libkrunfw.activity-ebpf missing); update the runtime";
-
 fn unavailable(layer: MonitorSource, reason: impl Into<String>) -> StartError {
     StartError::LayerUnavailable {
         layer,
@@ -220,8 +217,10 @@ impl Capture {
         }
         // Checked before anything is created: a layer that is on but cannot
         // run refuses the start (there is no fallback).
-        if on(MonitorSource::Proc) && !kernel_sensor_available() {
-            return Err(unavailable(MonitorSource::Proc, NO_EBPF_SENSOR));
+        if on(MonitorSource::Proc) {
+            if let Some(reason) = kernel_sensor_unavailable() {
+                return Err(unavailable(MonitorSource::Proc, reason));
+            }
         }
         let redactor = seeded_redactor(sandbox_dir, config);
         redactor
@@ -371,7 +370,10 @@ impl Capture {
                 );
             }
             #[cfg(not(unix))]
-            return Err(unavailable(MonitorSource::Proc, NO_EBPF_SENSOR));
+            return Err(unavailable(
+                MonitorSource::Proc,
+                kernel_sensor_unavailable().unwrap_or_default(),
+            ));
         }
         if on(MonitorSource::Fs) {
             #[cfg(unix)]
@@ -770,24 +772,25 @@ fn start_detector(
         })
 }
 
-/// Whether the installed firmware has the guest kernel sensor. Tests never
-/// look at the host's firmware, so they do not depend on the machine they run
-/// on; the collector itself is tested directly.
+/// Why the guest kernel sensor cannot run on the installed firmware (`None`:
+/// it can): no eBPF overlay, or one older than this runtime needs. Tests
+/// never look at the host's firmware, so they do not depend on the machine
+/// they run on; the collector itself is tested directly.
 #[cfg(not(test))]
-fn kernel_sensor_available() -> bool {
+fn kernel_sensor_unavailable() -> Option<String> {
     #[cfg(unix)]
     {
-        runtime::firmware::kernel_sensor_supported()
+        runtime::firmware::kernel_sensor_firmware().unavailable_reason()
     }
     #[cfg(not(unix))]
     {
-        false
+        runtime::firmware::KernelSensorFirmware::Missing.unavailable_reason()
     }
 }
 
 #[cfg(test)]
-fn kernel_sensor_available() -> bool {
-    false
+fn kernel_sensor_unavailable() -> Option<String> {
+    runtime::firmware::KernelSensorFirmware::Missing.unavailable_reason()
 }
 
 /// The DNS servers the runtime gives this sandbox.

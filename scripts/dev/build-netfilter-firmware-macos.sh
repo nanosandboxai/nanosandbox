@@ -325,5 +325,5 @@ cp "$WORK_DIR/$EBPF_MARKER" "$INSTALL_DIR/$EBPF_MARKER"
 
 log "installed $INSTALL_DIR/$FIRMWARE ($(shasum -a 256 "$INSTALL_DIR/$FIRMWARE" | cut -d' ' -f1))"
 log "installed $INSTALL_DIR/$MARKER (kernel $(cat "$INSTALL_DIR/$MARKER"))"
-log "installed $INSTALL_DIR/$EBPF_MARKER (kernel $(cat "$INSTALL_DIR/$EBPF_MARKER"))"
+log "installed $INSTALL_DIR/$EBPF_MARKER (kernel $(head -n1 "$INSTALL_DIR/$EBPF_MARKER"), $(sed -n 2p "$INSTALL_DIR/$EBPF_MARKER"))"
 echo "$INSTALL_DIR/$FIRMWARE"

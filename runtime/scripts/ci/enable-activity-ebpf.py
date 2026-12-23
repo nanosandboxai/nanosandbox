@@ -30,13 +30,28 @@ options, "=y"/"=m" -> "not set" for OFF options, absent options appended.
 an option whose dependency is missing (DEBUG_INFO_BTF without `pahole`, for
 example); prove the result with `check-activity-ebpf-config.py --built`.
 
+The firmware's `libkrunfw.activity-ebpf` marker carries OVERLAY_REVISION
+(write-netfilter-marker.sh), and the runtime refuses the `proc` layer on a
+firmware whose revision is lower than the one it needs
+(runtime/crates/runtime/src/firmware.rs, EBPF_OVERLAY_REVISION).
+
 Usage:
   python3 enable-activity-ebpf.py <config-file> [...]
   python3 enable-activity-ebpf.py --all
+  python3 enable-activity-ebpf.py --revision
 """
 
 import os
 import sys
+
+# The overlay's revision. Raise it, together with EBPF_OVERLAY_REVISION in
+# runtime/crates/runtime/src/firmware.rs, whenever the runtime or the guest
+# starts to depend on a change of the lists below, so that a firmware built
+# from an earlier overlay is told apart from a current one.
+#   1  the first eBPF overlay (markers without a revision line)
+#   2  RT_GROUP_SCHED off (the relay's realtime tick thread and the cgroup v2
+#      cpu controller need both)
+OVERLAY_REVISION = 2
 
 ON = [
     "CONFIG_SECURITY",
@@ -164,8 +179,11 @@ def apply_config(path):
 def main():
     args = sys.argv[1:]
     if not args:
-        print(f"Usage: {sys.argv[0]} <config-file> [...] | --all", file=sys.stderr)
+        print(f"Usage: {sys.argv[0]} <config-file> [...] | --all | --revision", file=sys.stderr)
         sys.exit(1)
+    if args == ["--revision"]:
+        print(OVERLAY_REVISION)
+        return
     if args == ["--all"]:
         base = os.path.normpath(
             os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "deps", "libkrunfw")
