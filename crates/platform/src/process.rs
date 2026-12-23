@@ -375,7 +375,7 @@ mod tests {
     /// `NANOSB_STAMP_PID` names, as `stamp=<n> created=<time>`. Used to
     /// confirm on Windows that a clock step leaves the stamp unchanged.
     #[test]
-    #[ignore]
+    #[ignore = "manual check: needs NANOSB_STAMP_PID"]
     fn print_creation_stamp() {
         let pid: i32 = std::env::var("NANOSB_STAMP_PID").unwrap().parse().unwrap();
         let h = ProcessHandle::open(pid).unwrap();

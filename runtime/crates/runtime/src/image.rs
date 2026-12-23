@@ -3514,7 +3514,7 @@ mod tests {
     ///   cargo test --release -p runtime --lib rootfs_timing -- --ignored --nocapture
     /// ```
     #[tokio::test]
-    #[ignore]
+    #[ignore = "manual timing: needs NANOSB_TIMING_CACHE and the network"]
     async fn rootfs_timing() {
         let cache =
             PathBuf::from(std::env::var("NANOSB_TIMING_CACHE").expect("NANOSB_TIMING_CACHE"));
