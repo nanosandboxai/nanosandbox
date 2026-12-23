@@ -15,6 +15,28 @@ fn paths(all: &[&str]) -> Vec<String> {
     all.iter().map(|p| p.to_string()).collect()
 }
 
+/// `git status --porcelain` in the clone, with the line endings its files
+/// were checked out with. libgit2 made the clone and follows the machine's
+/// system git config (Git for Windows sets `core.autocrlf = true`, so the
+/// files are CRLF there), which the `git` of these tests otherwise ignores:
+/// without it, every file the clone checked out would read as changed.
+fn status(clone: &std::path::Path) -> String {
+    let machine = std::process::Command::new("git")
+        .args(["config", "--get", "core.autocrlf"])
+        .current_dir(clone)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .output()
+        .unwrap();
+    let autocrlf = String::from_utf8_lossy(&machine.stdout).trim().to_string();
+    let autocrlf = if autocrlf.is_empty() {
+        "false".into()
+    } else {
+        autocrlf
+    };
+    let setting = format!("core.autocrlf={autocrlf}");
+    git(clone, &["-c", &setting, "status", "--porcelain"])
+}
+
 #[test]
 fn commits_only_the_ticked_files() {
     let c = Case::new(|all| {
@@ -32,7 +54,7 @@ fn commits_only_the_ticked_files() {
         git(&c.clone, &["log", "-1", "--format=%s|%an|%ae"]),
         "Change a|Ada|ada@example.com"
     );
-    let status = git(&c.clone, &["status", "--porcelain"]);
+    let status = status(&c.clone);
     assert_eq!(status, "?? b.txt", "b stays uncommitted");
     // Its branch is still the clone's.
     assert_eq!(git(&c.clone, &["branch", "--show-current"]), "nanosb/x");
@@ -144,7 +166,7 @@ fn a_file_the_agent_staged_but_not_ticked_is_not_committed() {
     let files = git(&c.clone, &["show", "--name-only", "--format=", "HEAD"]);
     assert_eq!(files, "a.txt");
     // The agent's index still has b staged.
-    assert_eq!(git(&c.clone, &["status", "--porcelain"]), "A  b.txt");
+    assert_eq!(status(&c.clone), "A  b.txt");
 }
 
 /// An empty global git config, and no system one: the machine's own names
@@ -228,7 +250,7 @@ fn a_staged_rename_is_committed_as_one() {
     // The agent's index is as it was: other.txt still staged, gone.txt not.
     assert_eq!(git(&c.clone, &["ls-files", "--stage"]), index_before);
     assert_eq!(
-        git(&c.clone, &["status", "--porcelain"]),
+        status(&c.clone),
         // (Trimmed: " M gone.txt".)
         "M gone.txt\nA  other.txt"
     );
