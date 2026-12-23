@@ -145,15 +145,31 @@ pub struct Argv {
 /// last byte becomes NUL) and counted; more than [`MAX_ARGS`] words are cut
 /// at that many. Either sets `truncated`. Bytes after `len` are zeroed.
 ///
-/// Written without data-dependent branches (masks instead), so the eBPF
-/// verifier walks each 4096-step loop once instead of once per outcome.
+/// Written without data-dependent branches inside the loops (masks
+/// instead), so the eBPF verifier walks each loop once instead of once per
+/// outcome. The loops run over the smallest of 256, 1024 or 4096 bytes
+/// that holds `copied` (most argument areas are short; the sensor runs
+/// this at every exec), and what lies beyond is zeroed by one fill.
 pub fn pack_argv(buf: &mut [u8; ARGV_LEN], copied: usize, full: u64) -> Argv {
-    let copied = if copied > ARGV_LEN { ARGV_LEN } else { copied } as u64;
+    let copied = if copied > ARGV_LEN { ARGV_LEN } else { copied };
+    if copied <= 256 {
+        pack_within::<256>(buf, copied as u64, full)
+    } else if copied <= 1024 {
+        pack_within::<1024>(buf, copied as u64, full)
+    } else {
+        pack_within::<ARGV_LEN>(buf, copied as u64, full)
+    }
+}
+
+/// [`pack_argv`] for `copied <= N` (`N` a power of two, at most
+/// `ARGV_LEN`).
+#[inline(always)]
+fn pack_within<const N: usize>(buf: &mut [u8; ARGV_LEN], copied: u64, full: u64) -> Argv {
     let max = MAX_ARGS as u64;
     let (mut argc, mut end) = (0u64, 0u64);
     let mut i = 0u64;
-    while i < ARGV_LEN as u64 {
-        let b = buf[(i as usize) & (ARGV_LEN - 1)] as u64;
+    while i < N as u64 {
+        let b = buf[(i as usize) & (N - 1)] as u64;
         // Sign bits of differences; `black_box` keeps the compiler from
         // turning them back into compares and branches.
         let nul = bb(b.wrapping_sub(1)) >> 63; // b == 0
@@ -169,17 +185,20 @@ pub fn pack_argv(buf: &mut [u8; ARGV_LEN], copied: usize, full: u64) -> Argv {
     // final NUL): keep the word, NUL-terminated.
     let partial = argc < max && end < copied;
     if partial {
-        buf[((copied - 1) as usize) & (ARGV_LEN - 1)] = 0;
+        buf[((copied - 1) as usize) & (N - 1)] = 0;
         argc += 1;
         end = copied;
     }
     let truncated = partial || end < full;
     let mut j = 0u64;
-    while j < ARGV_LEN as u64 {
+    while j < N as u64 {
         let keep = bb(0u64.wrapping_sub(bb(j.wrapping_sub(end)) >> 63)); // j < end
-        let k = (j as usize) & (ARGV_LEN - 1);
+        let k = (j as usize) & (N - 1);
         buf[k] &= keep as u8;
         j += 1;
+    }
+    if N < ARGV_LEN {
+        buf[N..].fill(0);
     }
     Argv {
         argc: argc as u16,
@@ -279,6 +298,35 @@ mod tests {
         let (a, _) = packed(&raw, raw.len() as u64);
         assert!(!a.truncated);
         assert_eq!(usize::from(a.argc), MAX_ARGS);
+    }
+
+    #[test]
+    fn argv_at_every_loop_bound_matches_the_whole_buffer_walk() {
+        // Areas that end at, just below and just above each loop bound,
+        // with and without a final NUL, and garbage after `copied`.
+        for n in [1, 255, 256, 257, 1023, 1024, 1025, ARGV_LEN - 1, ARGV_LEN] {
+            for nul in [false, true] {
+                let mut raw: Vec<u8> = (0..n)
+                    .map(|i| if i % 31 == 30 { 0 } else { b'a' })
+                    .collect();
+                if nul {
+                    raw[n - 1] = 0;
+                }
+                let (a, b) = packed(&raw, n as u64);
+                let words = raw.iter().filter(|&&x| x == 0).count();
+                let last = raw.iter().rposition(|&x| x == 0).map_or(0, |p| p + 1);
+                let partial = last < n;
+                assert_eq!(usize::from(a.argc), words + partial as usize, "{n} {nul}");
+                assert_eq!(usize::from(a.len), n, "{n} {nul}");
+                assert_eq!(a.truncated, partial, "{n} {nul}");
+                assert_eq!(&b[..n - 1], &raw[..n - 1], "{n} {nul}");
+                assert_eq!(b[n - 1], 0, "{n} {nul}");
+                assert!(
+                    b[n..].iter().all(|&x| x == 0),
+                    "{n} {nul}: zeroed after len"
+                );
+            }
+        }
     }
 
     #[test]
