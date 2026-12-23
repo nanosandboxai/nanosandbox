@@ -2162,8 +2162,8 @@ replaced.
 
 #### Skills in the sandbox panel
 
-The sandbox panel's **Skills** section (its first, above MCP servers and
-Changed files) and the Sandboxes drawer's **Skills** tab are one component
+The sandbox panel's **Skills** section (below Sessions, above MCP servers,
+Outputs and Changes) and the Sandboxes drawer's **Skills** tab are one component
 (`desktop/src/components/nsb-sandbox-skills.ts`, sketch 3f / 3g) around the
 skill picker (`nsb-skill-picker.ts`), which the New sandbox sheet's Skills
 group uses too. It reads `sandbox_skills_get` and the store
@@ -2993,7 +2993,7 @@ splitter's 260–560 px:
   capability; they show the metrics as they arrive even before the sandbox's
   Sandboxes row is loaded. There are no count chips: Env is in the actions
   bar, MCP servers is its own section, Snapshots is in More.
-- Four sections, each folding (the kit's `nsb-disclosure`: a header button
+- Five sections, each folding (the kit's `nsb-disclosure`: a header button
   with a chevron, the title, the count and a dot while it holds changes not
   applied; its list button — Refresh, *Add skills*, *Add servers*, Refresh —
   stays on the header line; the open state is remembered per section in
@@ -3042,7 +3042,7 @@ splitter's 260–560 px:
   actions move to a line of their own. With several repositories the
   summary says "<project> · N repositories"; a Folder pane on Git shows
   `folder` or `worktree` and its branch.
-  Every file row, in every group, shows its added lines in green and
+  Every file row on the Changes screen shows its added lines in green and
   removed ones in red (`+18 −2`; a changed file both numbers whenever they
   are known), and its status letter is named in its tooltip and for a
   screen reader (Added, Changed, Deleted, Renamed). The **Changes
@@ -3091,7 +3091,18 @@ splitter's 260–560 px:
   names them) with "N changes +A −R" above it; Whole file is the text
   alone. **Save** sends the text and the sha256 the file was opened with;
   the core writes a temp file beside it, checks the hash again and renames
-  it over (`edit_file::save_in`; a sandbox with no project: in the guest).
+  it over (`edit_file::save_in`, through the `beneath` `Dir`, never a
+  link; the temp file is `.nsb-save-<16 hex>` and a failed save leaves none).
+  A sandbox with no project saves in the guest, as its workload user
+  (`guest_files::write`): one POSIX `sh` script (`write_script`: `head -c`,
+  `mktemp`, `sha256sum` or `shasum -a 256`, `stat`) reads the text from its
+  stdin, sent over the exec channel's input frames
+  (`Sandbox::exec_stream_with_input_until`, no protocol change), checks its
+  sha256, then the target's, and renames the temp file over it with the
+  file's mode; at most 30 s. It runs on BusyBox (Alpine) and dash with GNU
+  tools (Debian), checked live by `e2e_vm`'s
+  `an_edit_the_agent_raced_is_not_lost`. The edit limits (1 MiB, 20,000
+  lines) and what can be edited are checked again at Save, `force` or not.
   A file that changed meanwhile is a `Conflict` "changed since you opened
   it": the dialog "<name> changed since you opened it" offers **Reload**
   (takes the new version, drops the edits) or **Overwrite** (saves with
@@ -3215,7 +3226,7 @@ splitter's 260–560 px:
   and opens the remote's compare page in the browser. A project with no
   `origin`, or one not on GitHub, says so in the dialog and Create stays
   off; git's or gh's own error stays in the dialog.
-- **Changed files without a repository group** — `pane_changed_files`
+- **Changes without a repository group** — `pane_changed_files`
   (shown when `pane_repos` has no group): `git status --porcelain -z` (raw,
   unquoted paths, so non-ASCII and quoted names get counts) of the
   pane's project clone with +/− line counts from `git diff --numstat -z
@@ -3992,7 +4003,7 @@ one is not watched, and links inside it are not followed (the guest writes
 these folders; on Linux a followed link would walk the host's files). A
 folder that can't be watched is tried again after 4 s, then up to 2 min
 apart. The watch of Codex's, Gemini's and Cursor's folders covers every
-real subfolder: `notify` has no depth limit. Changed files' watcher
+real subfolder: `notify` has no depth limit. The Outputs and Changes watcher
 (`files_watch.rs`) doesn't follow links either; a project opened through a
 link works (its folder is resolved first). A change sends `app://pane-sessions` with the pane id, after
 400 ms of quiet and at most every 2 s (files) or 5 s (databases) per pane,

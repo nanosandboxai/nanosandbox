@@ -51,7 +51,7 @@ async function panelSketch(page: Page, file: string): Promise<void> {
   await page.locator("#C .win").screenshot({ path: `design/parity/${file}` });
 }
 
-/** The app's sandbox panel at 1180 × 640 (the sketch window), the first changed file open beside it. */
+/** The app's sandbox panel at 1180 × 640 (the sketch window), client.rs open beside it from the Changes screen. */
 async function panelApp(page: Page, file: string, width?: number): Promise<void> {
   await page.setViewportSize({ width: 1180, height: 640 });
   await openScreen(page, "ws");
@@ -61,7 +61,9 @@ async function panelApp(page: Page, file: string, width?: number): Promise<void>
     await split.focus();
     await page.keyboard.press(width <= 260 ? "Home" : "End");
   }
-  await drawer.getByRole("button", { name: /client\.rs/ }).click();
+  // A repository's file opens from its Changes screen (the panel lists no repository files).
+  await drawer.locator(".brow .bmain").click();
+  await drawer.locator("nsb-branch-changes button.file", { hasText: "client.rs" }).click();
   await page.locator("nsb-workspace nsb-editor-view .cm-content").first().waitFor();
   await page.waitForTimeout(1200);
   await page.locator("nsb-workspace .ws").screenshot({ path: `design/parity/${file}` });
@@ -839,7 +841,7 @@ test.describe("parity", () => {
     });
   }
 
-  // Changed files per repository (3o, 3p) and the file view (3q), at 1180 px and narrow.
+  // Changes per repository (3o, 3p) and a repository file in the editor drawer (3q, now 3t), at 1180 px and narrow.
   for (const [file, width, flag, panel] of [
     ["panel-repos-app.png", 1180, "repos", 0],
     ["panel-folder-git-app.png", 1180, "folder-git", 0],
@@ -873,7 +875,9 @@ test.describe("parity", () => {
     test(`parity_${file.replace(/\.png$/, "").replace(/-/g, "_")}`, async ({ page }) => {
       await page.setViewportSize({ width, height: 720 });
       await openScreen(page, "ws");
-      await page.locator("nsb-workspace nsb-ws-drawer").getByRole("button", { name: /client\.rs/ }).click();
+      const drawer = page.locator("nsb-workspace nsb-ws-drawer");
+      await drawer.locator(".brow .bmain").click();
+      await drawer.locator("nsb-branch-changes button.file", { hasText: "client.rs" }).click();
       await page.locator("nsb-workspace nsb-editor-view .cm-content").first().waitFor();
       if (file.includes("light")) await page.evaluate(() => (document.documentElement.dataset.theme = "light"));
       await page.waitForTimeout(800);
@@ -1094,4 +1098,66 @@ test.describe("parity", () => {
     await page.waitForTimeout(800);
     await page.screenshot({ path: "design/parity/runtime-outdated-app.png" });
   });
+
+  // Outputs, Changes and the editor drawer (3r–3u): each sketch draws a dark
+  // and a light window; the app is captured in both themes.
+  for (const id of ["panel-outputs", "panel-editor-output", "panel-editor-repo", "panel-editor-conflict"]) {
+    test(`parity_${id.replace(/-/g, "_")}_sketch`, async ({ page }) => {
+      await page.setViewportSize({ width: 1240, height: 900 });
+      await page.addInitScript((s: string) => window.localStorage.setItem("nsb-sketch", s), id);
+      await page.goto("/design/sketches/index.html");
+      await page.addStyleTag({
+        content: ".sk-nav,.sk-note{display:none!important}.sk-stage{padding:0!important}.win{border:0!important;border-radius:0!important;box-shadow:none!important;margin-top:0!important}"
+      });
+      await page.waitForTimeout(600);
+      const wins = page.locator(".screen.on .win");
+      await wins.nth(0).screenshot({ path: `design/parity/${id}-sketch.png` });
+      await wins.nth(1).screenshot({ path: `design/parity/${id}-light-sketch.png` });
+    });
+  }
+  /** The ws screen as 3r–3u draw it: Sessions, Skills and MCP servers folded. */
+  async function editorScene(page: Page, id: string): Promise<void> {
+    await page.addInitScript(() => ["panel.sessions", "panel.skills", "panel.mcp"].forEach((k) => localStorage.setItem(`nsb-disclosure:${k}`, "closed")));
+    await page.setViewportSize({ width: 1180, height: 720 });
+    await openScreen(page, "ws");
+    const drawer = page.locator("nsb-workspace nsb-ws-drawer");
+    await drawer.locator(".brow").first().waitFor();
+    const view = page.locator("nsb-workspace nsb-editor-view");
+    if (id === "panel-editor-output" || id === "panel-editor-conflict") {
+      await drawer.getByRole("button", { name: /^report\.md/ }).click();
+      await view.locator(".cm-content").first().waitFor();
+    }
+    if (id === "panel-editor-output") {
+      // As the sketch: an edit not saved yet (the dot, Save as the primary button).
+      await view.locator(".cm-content").click();
+      await page.keyboard.press("ControlOrMeta+End");
+      await page.keyboard.type(" ");
+    }
+    if (id === "panel-editor-repo") {
+      await drawer.locator(".brow .bmain").click();
+      await drawer.locator("nsb-branch-changes button.file", { hasText: "client.rs" }).click();
+      await view.locator("nsb-commit-bar").getByRole("textbox", { name: "Commit message" }).fill("Add a retry to the supervisor connect");
+    }
+    if (id === "panel-editor-conflict") {
+      await view.locator(".cm-content").click();
+      await page.keyboard.press("ControlOrMeta+End");
+      await page.keyboard.type("Mine.");
+      await page.evaluate(() => window.__NSB_AGENT_WRITES__?.("report.md", "# Quarterly report\n\nRewritten by the agent.\n"));
+      await view.locator(".edbn").waitFor();
+      await page.keyboard.press("ControlOrMeta+s");
+      await view.locator("nsb-dialog.conflict").getByRole("button", { name: "Overwrite" }).waitFor();
+    }
+  }
+  for (const id of ["panel-outputs", "panel-editor-output", "panel-editor-repo", "panel-editor-conflict"]) {
+    for (const theme of ["dark", "light"] as const) {
+      const file = theme === "dark" ? `${id}-app.png` : `${id}-light-app.png`;
+      test(`parity_${file.replace(/\.png$/, "").replace(/-/g, "_")}`, async ({ page }) => {
+        await editorScene(page, id);
+        if (theme === "light") await page.evaluate(() => (document.documentElement.dataset.theme = "light"));
+        await page.mouse.move(0, 0);
+        await page.waitForTimeout(800);
+        await page.screenshot({ path: `design/parity/${file}` });
+      });
+    }
+  }
 });

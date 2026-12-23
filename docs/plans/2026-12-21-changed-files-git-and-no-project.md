@@ -1,5 +1,11 @@
 # Changed files per Git repository and without a project
 
+> **Partly superseded (2026-12-23):** the panel's Changed files section and
+> the read-only file view (`nsb-file-view`, sketch 3q) were replaced by
+> Outputs, Changes and the editor drawer
+> (`docs/superpowers/specs/2026-12-23-outputs-changes-editor-design.md`;
+> current behaviour in `docs/desktop.md`, Sandbox panel).
+
 **Goal:** the sandbox panel's Changed files shows, for every kind of sandbox,
 what the agent changed, with a way to bring it out: a pull request for a Git
 repository, *Save to a folder* for a sandbox with no project.

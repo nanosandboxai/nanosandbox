@@ -181,7 +181,7 @@ tab):
   branch; CPU and RAM meters (when the runtime reports metrics).
   **More** (the ⋯ button) offers *Restart*, *Stop* and *Kill* (both ask
   first), *Snapshots*, *Open in Sandboxes* and *Copy name*.
-- Four sections, top to bottom. Click a section's title to fold it or open
+- Five sections, top to bottom. Click a section's title to fold it or open
   it again; the app remembers it. A folded section that holds changes not
   applied shows a dot.
 - **Sessions** — the agent's saved conversations in this sandbox, newest
@@ -206,14 +206,17 @@ tab):
   *Skills in a sandbox* under Skills).
 - **MCP servers** — the MCP servers this sandbox uses (see *MCP servers in
   a sandbox*).
-- **Changed files** — what the agent changed, as one group for each Git
-  repository of the project (a project that is one repository has one
-  group; files outside the repositories come last, under *Other files*).
-  Each group's row shows its name and the lines added (green) and removed
-  (red) by everything on its branch, commits and uncommitted work
-  together; the chevron folds its files. Click the row for the whole change
-  list (*Changes*): each file, *Open in editor*, *Copy path* and *Show in
-  Finder*, and **Earlier work**, the branches kept from this project's
+- **Outputs** — the files the agent made outside Git: the files of a
+  folder without Git, the files beside the repositories of a project, and
+  everything a sandbox with no project made. Newest first, five at a
+  time (*Show more* lists the rest); the folder is shown only when two
+  files share a name. Click one to open it in the editor.
+- **Changes** — one row for each Git repository or worktree of the project
+  (a project that is one repository has one row). Each row shows its name
+  and the lines added (green) and removed (red) by everything on its
+  branch, commits and uncommitted work together. Click the row for its
+  **Changes** screen: each file, *Open in editor*, *Copy path* and *Show
+  in Finder*, and **Earlier work**, the branches kept from this project's
   killed sandboxes. At the row's end:
   - **Create PR** — pushes the branch to the repository's `origin` and
     opens a pull request with the GitHub CLI (`gh`), as your `gh` account;
@@ -230,8 +233,8 @@ tab):
     *Push new changes*.
   When a pull request or a push isn't possible (no `origin`, a remote not
   on GitHub), the reason and what to do are under the row.
-  Every file shows its lines added and removed, and its letter (A, M, D)
-  is named for screen readers. Click a file to open it in the **editor**
+  On the Changes screen every file shows its lines added and removed, and
+  its letter (A, M, D) is named for screen readers. Click a file to open it in the **editor**
   beside the panel, over the terminal: a text editor in the app's colours
   (line numbers, undo, search and replace, colours for common languages).
   A file of a Git repository shows *Changes* (the diff against where the
@@ -243,7 +246,10 @@ tab):
   says *Changed by the agent* with **Reload** / **Keep mine**. Closing
   with unsaved edits asks Save / Discard / Cancel. A file of an earlier
   branch, a Git LFS file or a very large file opens read-only and says
-  why; pictures (PNG, JPEG, GIF, WebP) are shown as pictures. Esc in the
+  why; so does the file of a sandbox with no project while it is not
+  running. A file can be edited up to 1 MiB and 20,000 lines; a larger one
+  is shown read-only. Pictures (PNG, JPEG, GIF, WebP) are shown as
+  pictures. Esc in the
   editor (with nothing unsaved), *Close* or a second click on the file
   closes it; an Esc in the terminal stays the agent's.
   In *Changes*, each block has **Undo**: it puts that block back as it was
@@ -257,19 +263,21 @@ tab):
   ("Save first"), or the repository is in the middle of a merge or rebase.
   In a folder the sandbox works in directly the repository is your own:
   you can edit and undo blocks there, but commits stay the agent's.
-  The list updates by itself as the agent edits files.
+  Outputs and Changes update by themselves as the agent edits files.
   A sandbox that works directly in its folder (*Folder*, below) and the
   folder is a Git repository or worktree gets the same row, against the
-  branch it left. A folder without Git lists what changed since the
+  branch it left. A folder without Git lists under Outputs what changed since the
   sandbox was created (a restart, Stop / Start or Kill keeps the list;
-  removing the sandbox clears it): new, changed and deleted files
-  (generated folders such as `node_modules` are left out). For a sandbox
+  removing the sandbox clears it): new and changed files (a deleted
+  file is not an output; generated folders such as `node_modules` are
+  left out). For a sandbox
   the app created, it keeps an earlier copy of each text file before the
   sandbox starts, so a changed file has a real diff and a deleted one its
   old lines; otherwise a changed file is shown as it is now.
   A sandbox **with no project** keeps its files on its own disk: the panel
   asks it what is new in its home folder (hidden files and generated
-  folders left out), one group per folder, with the line "These files are
+  folders left out) and lists it under Outputs, with a row for each top
+  folder and the line "These files are
   only in this sandbox". **Save to a folder** copies a group to a folder on
   your computer (a new folder, or the one it made the last time; a folder
   of that name of yours gets `<name> 2`; nothing there is ever deleted);
