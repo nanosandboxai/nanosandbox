@@ -5,12 +5,14 @@
 #
 #   cgroup     guest root moves the relay into a new cgroup v2 and writes
 #              its cgroup.kill and cgroup.freeze: both writes are refused
-#              (proc.tamper denied, target = the relay), and the relay, seeing
-#              itself moved, ends: sensor.dead, state error, exit 1 (I1)
+#              (proc.tamper denied, target = the relay), and the relay, moved
+#              out of its own cgroup, ends: sensor.dead, state error, exit 1 (I1)
 #   oom        a write to the relay's oom_score_adj is refused and recorded;
 #              the relay keeps -1000 and runs on (I1)
-#   pid1       ptrace-class access to PID 1 is refused and recorded:
-#              /proc/1/environ, /proc/1/mem, pidfd_getfd(pidfd(1)) (I3)
+#   pid1       /proc/1/stat, status, cmdline and io stay readable and are not
+#              recorded (ps, htop); /proc/1/environ, /proc/1/fd/* links,
+#              /proc/1/mem and pidfd_getfd(pidfd(1)) are refused and recorded
+#              (I3; review round 2)
 #   background the workload leaves a background writer and exits 0: at the
 #              end the guest init kills (SIGKILL) and reaps it before the
 #              drain; its proc.exit is in the log, nothing of it after that,
@@ -71,7 +73,9 @@ collect oom
 
 # pid1: ptrace-class access to init.
 detached pid1 docker.io/library/python:3.12-alpine
-"$BIN" exec "$(name pid1)" --shell -- 'cat /proc/1/environ >/dev/null 2>&1 && echo environ-read || echo environ-refused
+"$BIN" exec "$(name pid1)" --shell -- 'for f in stat status cmdline io; do head -c 64 /proc/1/$f >/dev/null 2>&1 && echo "$f-read" || echo "$f-refused"; done
+readlink /proc/1/fd/0 >/dev/null 2>&1 && echo fdlink-read || echo fdlink-refused
+cat /proc/1/environ >/dev/null 2>&1 && echo environ-read || echo environ-refused
 python3 - <<PY
 import ctypes, os
 libc = ctypes.CDLL(None, use_errno=True)
@@ -124,7 +128,7 @@ relay = int(open(os.path.join(work, "cgroup.relay")).read().strip() or 0)
 denied = [e for e in ev if e["kind"] == "proc.tamper" and e.get("denied") and e.get("op") == "protected_write"
           and e.get("target_pid") == relay]
 need(len(denied) >= 1, f"cgroup: cgroup.kill / cgroup.freeze of the relay's cgroup refused and recorded ({len(denied)})")
-dead = [e for e in ev if e["kind"] == "sensor.dead" and "moved to another cgroup" in str(e.get("error", ""))]
+dead = [e for e in ev if e["kind"] == "sensor.dead" and "moved out of its own cgroup" in str(e.get("error", ""))]
 need(bool(dead), "cgroup: the relay ends when moved (sensor.dead names the move)")
 need(st.get("state") == "error" and st.get("exit_code") == 1, f"cgroup: state error, exit 1 ({st.get('state')}, {st.get('exit_code')})")
 need(not any(e["kind"] == "proc.exit" and e.get("pid") == relay and e.get("signal") == 9 for e in ev),
@@ -140,6 +144,9 @@ need(ok, "oom: log chain intact")
 
 st, ev, log, ok = load("pid1")
 o = out("pid1")
+need(all(f"{f}-read" in o for f in ("stat", "status", "cmdline", "io")), "pid1: /proc/1/stat, status, cmdline, io readable (ps, htop)")
+need(not any(e["kind"] == "proc.tamper" and e.get("comm") == "head" for e in ev), "pid1: those reads are not recorded as tamper")
+need("fdlink-refused" in o, "pid1: /proc/1/fd/* links refused")
 need("environ-refused" in o, "pid1: /proc/1/environ refused")
 need("mem-refused" in o, "pid1: /proc/1/mem refused")
 need("getfd -1 1" in o, f"pid1: pidfd_getfd on PID 1 refused (EPERM) ({o.strip().splitlines()[-1:]})")
