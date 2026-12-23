@@ -799,12 +799,20 @@ mod tests {
         }
     }
 
+    /// The VM pid `state.json` records. The process table here is made up,
+    /// but the VM check after a stop (`supervisor::vm::end_vm`) asks the
+    /// real OS about the recorded pid, so it must be one no process can
+    /// have: above Linux's `PID_MAX_LIMIT` (2^22) and macOS's 99 999, and
+    /// far past any Windows pid in use. (A small pid such as 20 is a kernel
+    /// thread on Linux, which then reads as a VM that may still run.)
+    const RECORDED_VM: i32 = i32::MAX & !3;
+
     fn sandbox(state: &str, supervisor: i32) -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(
             dir.path().join("state.json"),
             format!(
-                r#"{{"sandbox_name":"box","state":"{state}","pid":20,"exit_code":null,"started_at":"t","config_hash":"h","supervisor_pid":{supervisor}}}"#
+                r#"{{"sandbox_name":"box","state":"{state}","pid":{RECORDED_VM},"exit_code":null,"started_at":"t","config_hash":"h","supervisor_pid":{supervisor}}}"#
             ),
         )
         .unwrap();
