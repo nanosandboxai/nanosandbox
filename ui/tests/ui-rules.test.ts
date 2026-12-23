@@ -13,7 +13,7 @@ function allowed(violation: string): boolean {
   const m = /^(.+):(\d+) (.+)$/.exec(violation);
   if (!m || m[1] !== "../src/chip.ts" || !["●", "○"].includes(m[3])) return false;
   // The SOURCES preset row itself: `<source>: ["<tone>", "<Label>", "●|○"]`.
-  const line = SOURCES[m[1]]?.split("\n")[Number(m[2]) - 1] ?? "";
+  const line = SOURCES[m[1]]?.split(/\r?\n/)[Number(m[2]) - 1] ?? "";
   return /^\s*"?[\w-]+"?: \["\w+", "[^"]+", "[●○]"\],?$/.test(line);
 }
 
