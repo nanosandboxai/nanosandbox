@@ -273,6 +273,13 @@ jobs:
       - name: "Build nanosb (default features; the network tap is on for Unix)"
         run: LIBKRUN_LIB_DIR="$PWD/krun-out" cargo build -p nanosb-cli
 
+      # The gates measure the shipped build: a debug supervisor spends about
+      # 270 µs of host CPU per recorded event on this runner (30 s per
+      # overhead round against 1 s with the proc layer off), which on 4
+      # cores competes with the guest's vCPUs.
+      - name: "Build nanosb (release, for the overhead and throughput gates)"
+        run: LIBKRUN_LIB_DIR="$PWD/krun-out" cargo build --release -p nanosb-cli
+
       - name: Network tap live check
         run: |
           export PATH="$NANOSB_HOME/bin:$PATH"
@@ -427,21 +434,21 @@ jobs:
         run: |
           export PATH="$NANOSB_HOME/bin:$PATH"
           export DOCKER_CONFIG="$(mktemp -d)"; echo '{}' > "$DOCKER_CONFIG/config.json"
-          runtime/scripts/ci/monitoring/ksensor-profile.sh "$PWD/target/debug/nanosb"
+          runtime/scripts/ci/monitoring/ksensor-profile.sh "$PWD/target/release/nanosb"
 
       - name: Kernel sensor overhead
         if: success() || failure()
         run: |
           export PATH="$NANOSB_HOME/bin:$PATH"
           export DOCKER_CONFIG="$(mktemp -d)"; echo '{}' > "$DOCKER_CONFIG/config.json"
-          runtime/scripts/ci/monitoring/sensor-overhead.sh "$PWD/target/debug/nanosb"
+          runtime/scripts/ci/monitoring/sensor-overhead.sh "$PWD/target/release/nanosb"
 
       - name: Exec proxy throughput gate
         if: success() || failure()
         run: |
           export PATH="$NANOSB_HOME/bin:$PATH"
           export DOCKER_CONFIG="$(mktemp -d)"; echo '{}' > "$DOCKER_CONFIG/config.json"
-          runtime/scripts/ci/monitoring/exec-throughput.sh "$PWD/target/debug/nanosb"
+          runtime/scripts/ci/monitoring/exec-throughput.sh "$PWD/target/release/nanosb"
 
       - name: Upload reports
         if: success() || failure()

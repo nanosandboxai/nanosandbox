@@ -826,7 +826,10 @@ user); SEV, TDX and riscv64 firmware build and pass `--built`:
    `sensor.gap`.
 5. Overhead ≤ 5 % on the realistic workload and exec-throughput loss ≤ 3 %,
    in every one of 3 rounds of fresh sandboxes (`SENSOR_OVERHEAD_ROUNDS`),
-   with the per-round values, their mean and spread reported. CI runs every
+   with the per-round values, their mean and spread reported, measured with
+   the shipped (release) `nanosb`: a debug supervisor's per-event host cost
+   (about 270 µs on the 4-core x86_64 runner) competes with the guest's
+   vCPUs and is not what users run. CI runs every
    check of this list in both rootfs modes (`monitoring-linux.yml`, one job
    per mode). `ksensor-profile.sh` (informational) splits the overhead: the
    same workloads in one proc-off guest with nothing loaded, with the
