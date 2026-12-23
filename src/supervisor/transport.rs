@@ -42,8 +42,10 @@ fn read_line_waiting<R: BufRead>(
                 Ok(a) => a,
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                 Err(e)
-                    if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut)
-                        && begun.is_some_and(|t| t.elapsed() < mid_line) =>
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                    ) && begun.is_some_and(|t| t.elapsed() < mid_line) =>
                 {
                     continue
                 }
@@ -133,7 +135,13 @@ mod tests {
 
     #[test]
     fn a_timeout_inside_a_line_keeps_what_was_read() {
-        let steps = [None, Some(&b"{\"data\":\"ab"[..]), None, None, Some(&b"cd\"}\nnext"[..])];
+        let steps = [
+            None,
+            Some(&b"{\"data\":\"ab"[..]),
+            None,
+            None,
+            Some(&b"cd\"}\nnext"[..]),
+        ];
         let mut r = BufReader::new(Steps(steps.into_iter().collect()));
         let mut line = String::new();
         // Before the line begins, the timeout is the caller's (it polls).
