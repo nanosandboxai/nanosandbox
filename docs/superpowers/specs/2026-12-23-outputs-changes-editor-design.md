@@ -50,7 +50,8 @@ repository.
 | No project | — | the guest's files, with Save to a folder |
 
 Files the agent creates inside a repository belong to that repository's row, because
-they are part of its branch. Outputs shows 5 files, newest first, then "Show more (N)".
+they are part of its branch. Outputs shows 5 files, newest first, then "Show more (N)"; a list the core cut at its
+limit keeps the newest and says "Showing the newest N files."
 A file of Outputs shows a file-type icon, its name, and its folder when two share a
 name. A deleted file is not an output.
 
@@ -103,16 +104,20 @@ Output file                                Repository file
   the file still has the content it opened; if the agent changed it, a dialog says so
   and offers Reload or Overwrite. Saved and failed saves report through `notify()`.
 - **Read-only cases**: a binary file, a file over the editor's limit (show the
-  existing "too large" note), a file in Git LFS, a no-project sandbox that is
-  not running, or any sandbox being removed (a clone's or folder's files on the host
+  existing "too large" note), a file in Git LFS, a file that mixes line endings
+  (the editor keeps one kind), a no-project sandbox that is not running or is paused,
+  or any sandbox being removed (a clone's or folder's files on the host
   stay editable while the sandbox is stopped). The drawer says why and offers nothing it can't do.
-- **Repository file**: Changes / Whole file switch (as today). Undo a block writes the
-  file without that block (same check as Save). The commit bar lists the
-  repository's changed files with check boxes (this file ticked), a message field and
+- **Repository file**: Changes / Whole file switch (as today). Undo a block edits the
+  buffer only (the block goes back as it is in the base; the file is then unsaved);
+  Save writes it, with Save's check. The commit bar lists the
+  repository's uncommitted files with check boxes (this file ticked; names only, no
+  +/− counts), a message field and
   Commit; after a commit, Push / Create PR as on the row. Commit is off with a reason
   when nothing is ticked, the message is empty, or the repository is in the middle of
   a merge or rebase (`CloneGit::in_the_middle_of`).
-- Closing with unsaved edits asks Save / Discard / Cancel. Esc closes when clean.
+- Closing with unsaved edits asks Save / Discard / Cancel, also before the app removes
+  its sandbox, closes the window or quits. Esc closes when clean.
 
 ## Writing a file
 
@@ -133,7 +138,7 @@ Each is a call, not something the user decided; the user can change any of them.
    file beside it and renames it. Nothing new on the wire, so local, cloud and shim
    stay compatible. Binary files are read-only anyway.
 2. **"Changed since opened" is a content hash.** Opening a file returns its sha256;
-   Save and Undo a block send it back. The write goes to a temp file beside the
+   Save sends it back. The write goes to a temp file beside the
    target, the target's hash is checked again, then the temp file is renamed over
    it. A different hash → the Reload / Overwrite dialog. The short window between
    the last check and the rename is accepted.
@@ -157,6 +162,8 @@ Each is a call, not something the user decided; the user can change any of them.
    as today.
 7. **One PR, three steps in order:** the panel's Outputs and Changes, then the
    editor drawer with Save, then Undo a block and Commit.
+8. **Ruling: Undo a block edits the buffer; Save writes it** — keeps one write path
+   with the hash check.
 
 ## Approaches considered
 
