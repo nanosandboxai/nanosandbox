@@ -33,6 +33,9 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
+  LIBKRUN_TAG: nanosandbox
+  # The pinned `nanosandbox` commit of the libkrun fork (see build-libkrun.sh).
+  LIBKRUN_SHA: ac1c9923d0bc1990f5d54d2427b8efc4be47b7a7
 
 jobs:
   kvm-probe:
@@ -74,13 +77,6 @@ jobs:
     name: Guest firmware + libkrun (x86_64)
     runs-on: ubuntu-latest
     timeout-minutes: 90
-    env:
-      LIBKRUN_TAG: nanosandbox
-      # The pinned `nanosandbox` commit of the libkrun fork (see build-libkrun.sh).
-      LIBKRUN_SHA: ac1c9923d0bc1990f5d54d2427b8efc4be47b7a7
-    outputs:
-      fw-key: ${{ steps.fw-cache.outputs.cache-primary-key }}
-      krun-key: ${{ steps.krun-cache.outputs.cache-primary-key }}
     steps:
       - name: Checkout (with submodules)
         uses: actions/checkout@v4
@@ -211,14 +207,15 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: fw-out
-          key: ${{ needs.deps.outputs.fw-key }}
+          # The deps job's key (the same files, this checkout).
+          key: libkrunfw-x86_64-ebpf-fw-v2-${{ hashFiles('runtime/deps/libkrunfw/Makefile', 'runtime/deps/libkrunfw/config-libkrunfw_x86_64', 'runtime/deps/libkrunfw/patches/**', 'runtime/scripts/ci/enable-activity-ebpf.py', 'runtime/scripts/ci/check-activity-ebpf-config.py', 'runtime/scripts/ci/write-netfilter-marker.sh', 'runtime/scripts/ci/enable-docker-netfilter.py') }}
           fail-on-cache-miss: true
 
       - name: Restore libkrun build
         uses: actions/cache/restore@v4
         with:
           path: krun-out
-          key: ${{ needs.deps.outputs.krun-key }}
+          key: libkrun-${{ env.LIBKRUN_SHA }}
           fail-on-cache-miss: true
 
       # Disk-mode boots copy the guest exec agent into every VM, so it must be
