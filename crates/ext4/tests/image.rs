@@ -601,6 +601,27 @@ fn journaled(size: u64) -> ImageOptions {
     }
 }
 
+/// An image too small for a journal (under 2048 blocks) is made without
+/// one, as `mke2fs` does, and still holds files; from 2048 blocks on it has
+/// one.
+#[test]
+fn a_small_image_gets_no_journal() {
+    let dir = tempfile::tempdir().unwrap();
+    for (mib, journal) in [(1u64, false), (4, false), (8, true)] {
+        let path = dir.path().join(format!("s{mib}.ext4"));
+        let mut b = ImageBuilder::create(&path, journaled(mib * MIB)).unwrap();
+        b.add_file("a/b", &meta(0o644, 1, 2), &mut &b"hello"[..])
+            .unwrap();
+        b.finish().unwrap();
+        assert_fsck_clean(&path);
+        assert_eq!(
+            nanosb_ext4::has_journal(&path).unwrap(),
+            journal,
+            "{mib} MiB"
+        );
+    }
+}
+
 /// A journaled image of every size class is clean for `e2fsck`, which reads
 /// the journal's superblock, inode and backup; an image without one is
 /// unchanged.

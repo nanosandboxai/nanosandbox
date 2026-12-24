@@ -78,7 +78,9 @@ pub struct ImageOptions {
     /// Superblock creation/write time.
     pub timestamp: u32,
     /// Give the image a journal, so it survives its VM being killed while
-    /// the guest writes. Any image mounted read-write needs one.
+    /// the guest writes. Any image mounted read-write needs one. An image of
+    /// fewer than 2048 blocks (8 MiB) gets none, as with `mke2fs`: the
+    /// smallest journal would fill it.
     pub journal: bool,
 }
 
@@ -291,6 +293,10 @@ impl ImageBuilder {
             ..Default::default()
         }));
         b.link(ROOT_INO, b"lost+found".to_vec(), lf);
+        // As `mke2fs`: an image too small for a journal gets none.
+        if b.opts.journal && journal::default_blocks(b.geo.blocks_count) == 0 {
+            b.opts.journal = false;
+        }
         if b.opts.journal {
             b.add_journal()?;
         }

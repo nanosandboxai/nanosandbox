@@ -21,9 +21,14 @@ const JBD2_MAGIC: u32 = 0xC03B_3998;
 const JBD2_SUPERBLOCK_V2: u32 = 4;
 
 /// The journal's size in blocks for an image of `blocks`: what `mke2fs`
-/// picks (its `ext2fs_default_journal_size`), at most 64 MiB. Only its first
-/// block is written up front; the rest costs host space once used.
+/// picks (its `ext2fs_default_journal_size`), at most 64 MiB; 0 (no journal)
+/// for an image of fewer than 2048 blocks, which the smallest journal (1024
+/// blocks) would all but fill. Only its first block is written up front; the
+/// rest costs host space once used.
 pub fn default_blocks(blocks: u64) -> u32 {
+    if blocks < 2048 {
+        return 0;
+    }
     match (blocks * BLOCK_SIZE) >> 20 {
         0..128 => 1024,
         128..1024 => 4096,
