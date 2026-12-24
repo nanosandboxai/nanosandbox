@@ -124,6 +124,12 @@ scripts/ci/install-ksensor-ebpf-toolchain.sh
 # run counts and times. KSENSOR_PROFILE_VARIANTS="name=prog1,prog2" adds a
 # variant without those programs. Same needs as ksensor-runcount.sh.
 #   runtime/scripts/ci/monitoring/ksensor-profile.sh target/debug/nanosb [runs]
+# Where the exec throughput gate's time goes in the guest (informational;
+# writes exec-throughput-perf.md): `perf record -a` (cpu-clock) inside a
+# proc-off and a proc-on sandbox while the gate's stream runs; needs the
+# network for `apk add perf`. The Linux/KVM workflow's workflow_dispatch
+# input `only` ("profile perf overhead throughput") runs just those steps.
+#   runtime/scripts/ci/monitoring/exec-throughput-perf.sh target/release/nanosb [MiB] [runs]
 # Resolve the sensor's relocation table against a real kernel's BTF (a copy
 # of a guest's /sys/kernel/btf/vmlinux); skipped when the variable is unset.
 (cd guest/crates/ksensor-common && KSENSOR_TEST_BTF=/path/vmlinux.btf cargo test real_kernel)

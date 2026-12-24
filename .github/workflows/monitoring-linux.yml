@@ -34,6 +34,11 @@ on:
       - "src/supervisor/**"
       - "crates/monitor/**"
   workflow_dispatch:
+    inputs:
+      only:
+        description: "Run only these live steps (space-separated: profile perf overhead throughput); empty runs every step"
+        required: false
+        default: ""
 
 env:
   CARGO_TERM_COLOR: always
@@ -297,6 +302,7 @@ jobs:
         run: LIBKRUN_LIB_DIR="$PWD/krun-out" cargo build --release -p nanosb-cli
 
       - name: Network tap live check
+        if: (success() || failure()) && !inputs.only
         run: |
           export PATH="$NANOSB_HOME/bin:$PATH"
           export DOCKER_CONFIG="$(mktemp -d)"; echo '{}' > "$DOCKER_CONFIG/config.json"
@@ -304,21 +310,21 @@ jobs:
           runtime/scripts/ci/monitoring/net-tap-e2e.sh "$PWD/target/debug/nanosb"
 
       - name: Exec channel recording live check
-        if: success() || failure()
+        if: (success() || failure()) && !inputs.only
         run: |
           export PATH="$NANOSB_HOME/bin:$PATH"
           export DOCKER_CONFIG="$(mktemp -d)"; echo '{}' > "$DOCKER_CONFIG/config.json"
           runtime/scripts/ci/monitoring/exec-e2e.sh "$PWD/target/debug/nanosb"
 
       - name: Guest kernel sensor (eBPF)
-        if: success() || failure()
+        if: (success() || failure()) && !inputs.only
         run: |
           export PATH="$NANOSB_HOME/bin:$PATH"
           export DOCKER_CONFIG="$(mktemp -d)"; echo '{}' > "$DOCKER_CONFIG/config.json"
           runtime/scripts/ci/monitoring/proc-e2e.sh "$PWD/target/debug/nanosb"
 
       - name: Kernel sensor relocations against the guest kernel's BTF
-        if: success() || failure()
+        if: (success() || failure()) && !inputs.only
         run: |
           set -euo pipefail
           export PATH="$NANOSB_HOME/bin:$PATH"
@@ -330,133 +336,140 @@ jobs:
           ./target/debug/nanosb rm -f "$n" >/dev/null
           (cd guest/crates/ksensor-common && KSENSOR_TEST_BTF="$d/vmlinux.btf" cargo test real_kernel -- --nocapture)
       - name: Every syscall-exit program runs (D2 run counts)
-        if: success() || failure()
+        if: (success() || failure()) && !inputs.only
         run: |
           export PATH="$NANOSB_HOME/bin:$PATH"
           export DOCKER_CONFIG="$(mktemp -d)"; echo '{}' > "$DOCKER_CONFIG/config.json"
           runtime/scripts/ci/monitoring/ksensor-runcount.sh "$PWD/target/debug/nanosb"
 
       - name: Monitoring layers (settings, refusals, old firmware)
-        if: success() || failure()
+        if: (success() || failure()) && !inputs.only
         run: |
           export PATH="$NANOSB_HOME/bin:$PATH"
           export DOCKER_CONFIG="$(mktemp -d)"; echo '{}' > "$DOCKER_CONFIG/config.json"
           runtime/scripts/ci/monitoring/layers-e2e.sh "$PWD/target/debug/nanosb"
 
       - name: Relay failures fail closed
-        if: success() || failure()
+        if: (success() || failure()) && !inputs.only
         run: |
           export PATH="$NANOSB_HOME/bin:$PATH"
           export DOCKER_CONFIG="$(mktemp -d)"; echo '{}' > "$DOCKER_CONFIG/config.json"
           runtime/scripts/ci/monitoring/relay-failure-e2e.sh "$PWD/target/debug/nanosb"
 
       - name: Relay stop and init protections
-        if: success() || failure()
+        if: (success() || failure()) && !inputs.only
         run: |
           export PATH="$NANOSB_HOME/bin:$PATH"
           export DOCKER_CONFIG="$(mktemp -d)"; echo '{}' > "$DOCKER_CONFIG/config.json"
           runtime/scripts/ci/monitoring/relay-stop-e2e.sh "$PWD/target/debug/nanosb"
 
       - name: Relay and workload cgroups
-        if: success() || failure()
+        if: (success() || failure()) && !inputs.only
         run: |
           export PATH="$NANOSB_HOME/bin:$PATH"
           export DOCKER_CONFIG="$(mktemp -d)"; echo '{}' > "$DOCKER_CONFIG/config.json"
           runtime/scripts/ci/monitoring/relay-cgroup-e2e.sh "$PWD/target/debug/nanosb"
 
       - name: Host stops drain the relay
-        if: success() || failure()
+        if: (success() || failure()) && !inputs.only
         run: |
           export PATH="$NANOSB_HOME/bin:$PATH"
           export DOCKER_CONFIG="$(mktemp -d)"; echo '{}' > "$DOCKER_CONFIG/config.json"
           runtime/scripts/ci/monitoring/host-stop-e2e.sh "$PWD/target/debug/nanosb"
 
       - name: No false stop under host load
-        if: success() || failure()
+        if: (success() || failure()) && !inputs.only
         run: |
           export PATH="$NANOSB_HOME/bin:$PATH"
           export DOCKER_CONFIG="$(mktemp -d)"; echo '{}' > "$DOCKER_CONFIG/config.json"
           runtime/scripts/ci/monitoring/host-load-e2e.sh "$PWD/target/debug/nanosb"
 
       - name: The workload's last actions are recorded
-        if: success() || failure()
+        if: (success() || failure()) && !inputs.only
         run: |
           export PATH="$NANOSB_HOME/bin:$PATH"
           export DOCKER_CONFIG="$(mktemp -d)"; echo '{}' > "$DOCKER_CONFIG/config.json"
           runtime/scripts/ci/monitoring/drain-e2e.sh "$PWD/target/debug/nanosb"
 
       - name: Kernel sensor tamper protection
-        if: success() || failure()
+        if: (success() || failure()) && !inputs.only
         run: |
           export PATH="$NANOSB_HOME/bin:$PATH"
           export DOCKER_CONFIG="$(mktemp -d)"; echo '{}' > "$DOCKER_CONFIG/config.json"
           runtime/scripts/ci/monitoring/ksensor-tamper-e2e.sh "$PWD/target/debug/nanosb"
 
       - name: Audit rule set v1 parity
-        if: success() || failure()
+        if: (success() || failure()) && !inputs.only
         run: |
           export PATH="$NANOSB_HOME/bin:$PATH"
           export DOCKER_CONFIG="$(mktemp -d)"; echo '{}' > "$DOCKER_CONFIG/config.json"
           runtime/scripts/ci/monitoring/parity-e2e.sh "$PWD/target/debug/nanosb"
 
       - name: Guest-local file changes
-        if: success() || failure()
+        if: (success() || failure()) && !inputs.only
         run: |
           export PATH="$NANOSB_HOME/bin:$PATH"
           export DOCKER_CONFIG="$(mktemp -d)"; echo '{}' > "$DOCKER_CONFIG/config.json"
           runtime/scripts/ci/monitoring/fs-local-e2e.sh "$PWD/target/debug/nanosb"
 
       - name: Spike D and plan 4 (identity, read-only agent binary)
-        if: success() || failure()
+        if: (success() || failure()) && !inputs.only
         run: |
           export PATH="$NANOSB_HOME/bin:$PATH"
           export DOCKER_CONFIG="$(mktemp -d)"; echo '{}' > "$DOCKER_CONFIG/config.json"
           runtime/scripts/ci/monitoring/spike-d-e2e.sh "$PWD/target/debug/nanosb"
 
       - name: Virtiofs file activity (plan 3, spike C)
-        if: success() || failure()
+        if: (success() || failure()) && !inputs.only
         run: |
           export PATH="$NANOSB_HOME/bin:$PATH"
           export DOCKER_CONFIG="$(mktemp -d)"; echo '{}' > "$DOCKER_CONFIG/config.json"
           runtime/scripts/ci/monitoring/fs-e2e.sh "$PWD/target/debug/nanosb" spike-c-report.md
 
       - name: Guest kernel hardening
-        if: success() || failure()
+        if: (success() || failure()) && !inputs.only
         run: |
           export PATH="$NANOSB_HOME/bin:$PATH"
           export DOCKER_CONFIG="$(mktemp -d)"; echo '{}' > "$DOCKER_CONFIG/config.json"
           runtime/scripts/ci/monitoring/hardening-e2e.sh "$PWD/target/debug/nanosb"
 
       - name: Agent toolchains with hardening (spike B Q9)
-        if: success() || failure()
+        if: (success() || failure()) && !inputs.only
         run: |
           export PATH="$NANOSB_HOME/bin:$PATH"
           export DOCKER_CONFIG="$(mktemp -d)"; echo '{}' > "$DOCKER_CONFIG/config.json"
           runtime/scripts/ci/monitoring/toolchains-e2e.sh "$PWD/target/debug/nanosb"
 
       - name: Evasion suite
-        if: success() || failure()
+        if: (success() || failure()) && !inputs.only
         run: |
           export PATH="$NANOSB_HOME/bin:$PATH"
           export DOCKER_CONFIG="$(mktemp -d)"; echo '{}' > "$DOCKER_CONFIG/config.json"
           runtime/scripts/ci/monitoring/evasion-e2e.sh "$PWD/target/debug/nanosb"
 
       - name: Kernel sensor cost per program (profile, informational)
-        if: success() || failure()
+        if: (success() || failure()) && (!inputs.only || contains(inputs.only, 'profile'))
         run: |
           export PATH="$NANOSB_HOME/bin:$PATH"
           export DOCKER_CONFIG="$(mktemp -d)"; echo '{}' > "$DOCKER_CONFIG/config.json"
           runtime/scripts/ci/monitoring/ksensor-profile.sh "$PWD/target/release/nanosb"
 
+      - name: Exec throughput guest profile (perf, informational)
+        if: (success() || failure()) && (!inputs.only || contains(inputs.only, 'perf'))
+        run: |
+          export PATH="$NANOSB_HOME/bin:$PATH"
+          export DOCKER_CONFIG="$(mktemp -d)"; echo '{}' > "$DOCKER_CONFIG/config.json"
+          runtime/scripts/ci/monitoring/exec-throughput-perf.sh "$PWD/target/release/nanosb"
+
       - name: Kernel sensor overhead
-        if: success() || failure()
+        if: (success() || failure()) && (!inputs.only || contains(inputs.only, 'overhead'))
         run: |
           export PATH="$NANOSB_HOME/bin:$PATH"
           export DOCKER_CONFIG="$(mktemp -d)"; echo '{}' > "$DOCKER_CONFIG/config.json"
           runtime/scripts/ci/monitoring/sensor-overhead.sh "$PWD/target/release/nanosb"
 
       - name: Exec proxy throughput gate
-        if: success() || failure()
+        if: (success() || failure()) && (!inputs.only || contains(inputs.only, 'throughput'))
         run: |
           export PATH="$NANOSB_HOME/bin:$PATH"
           export DOCKER_CONFIG="$(mktemp -d)"; echo '{}' > "$DOCKER_CONFIG/config.json"
@@ -474,6 +487,7 @@ jobs:
             exec-throughput.md
             exec-throughput.txt
             ksensor-profile.md
+            exec-throughput-perf.md
           if-no-files-found: ignore
           retention-days: 30
 
