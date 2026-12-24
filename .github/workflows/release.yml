@@ -190,7 +190,7 @@ jobs:
         run: bash runtime/scripts/ci/install-deps-apt.sh
 
       - name: Install cargo-zigbuild
-        run: pip3 install ziglang && cargo install cargo-zigbuild
+        run: pip3 install ziglang==0.17.1 && cargo install --locked cargo-zigbuild@0.25.1
 
       - name: Set up Go
         uses: actions/setup-go@v7
@@ -493,7 +493,7 @@ jobs:
             python3 python3-pyelftools bc flex bison libelf-dev cpio libssl-dev
 
       - name: Install cargo-zigbuild
-        run: pip3 install ziglang && cargo install cargo-zigbuild
+        run: pip3 install ziglang==0.17.1 && cargo install --locked cargo-zigbuild@0.25.1
 
       - name: Build upstream libkrun
         run: bash runtime/scripts/build-libkrun.sh
@@ -563,7 +563,7 @@ jobs:
             python3 python3-pyelftools bc flex bison libelf-dev cpio libssl-dev
 
       - name: Install cargo-zigbuild
-        run: pip3 install ziglang && cargo install cargo-zigbuild
+        run: pip3 install ziglang==0.17.1 && cargo install --locked cargo-zigbuild@0.25.1
 
       - name: Build upstream libkrun
         run: bash runtime/scripts/build-libkrun.sh
