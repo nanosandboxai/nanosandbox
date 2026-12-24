@@ -1,0 +1,35 @@
+{
+  "id": "volumes_host_crud",
+  "description": "host-level create, list, get and remove of a volume: no sandbox name, served by the helper's registry",
+  "capabilities": ["lifecycle", "volumes"],
+  "steps": [
+    {
+      "expect": {
+        "type": "volume_create",
+        "volume": { "name": "data" }
+      },
+      "respond": { "type": "volume", "name": "data", "dir": "/host/volumes/data/data", "used_bytes": 0 }
+    },
+    {
+      "expect": { "type": "volume_list" },
+      "respond": {
+        "type": "volumes",
+        "volumes": [{ "name": "data", "dir": "/host/volumes/data/data", "used_bytes": 0 }]
+      }
+    },
+    {
+      "expect": { "type": "volume_get", "volume": "data" },
+      "respond": { "type": "volume", "name": "data", "dir": "/host/volumes/data/data", "used_bytes": 0 }
+    },
+    {
+      "expect": { "type": "volume_remove", "volume": "data" },
+      "respond": { "type": "ok", "version": "1.0.0" }
+    }
+  ],
+  "assert": {
+    "volume_created": "data",
+    "volumes_contain": ["data"],
+    "volume_get_name": "data",
+    "remove_acked": true
+  }
+}

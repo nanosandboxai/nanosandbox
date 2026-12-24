@@ -9,7 +9,7 @@
 
 use std::path::{Path, PathBuf};
 
-use nanosb_protocol::{VolumeInfo, VolumeSpec};
+use nanosb_protocol::{ProtocolError, Request, Response, VolumeInfo, VolumeSpec};
 
 /// Default size of an owned raw disk-image volume when no quota is given.
 const DEFAULT_DISK_IMAGE_BYTES: u64 = 64 * 1024 * 1024;
@@ -43,6 +43,9 @@ pub fn volumes_root() -> PathBuf {
 pub enum VolumeError {
     NotFound(String),
     AlreadyExists(String),
+    /// A marker directory without `volume.json` (a create that was cut
+    /// short) holds the name.
+    Incomplete(String),
     Invalid(String),
     Unsupported(String),
     Io(std::io::Error),
@@ -53,6 +56,9 @@ impl std::fmt::Display for VolumeError {
         match self {
             VolumeError::NotFound(name) => write!(f, "volume '{name}' not found"),
             VolumeError::AlreadyExists(name) => write!(f, "volume '{name}' already exists"),
+            VolumeError::Incomplete(name) => {
+                write!(f, "an incomplete volume '{name}' exists; remove it")
+            }
             VolumeError::Invalid(msg) => write!(f, "invalid volume: {msg}"),
             VolumeError::Unsupported(msg) => write!(f, "unsupported volume backing: {msg}"),
             VolumeError::Io(e) => write!(f, "volume io error: {e}"),
@@ -71,6 +77,9 @@ impl VolumeError {
             }
             VolumeError::AlreadyExists(name) => nanosb_protocol::ProtocolError::invalid_state(
                 format!("volume '{name}' already exists"),
+            ),
+            VolumeError::Incomplete(name) => nanosb_protocol::ProtocolError::invalid_state(
+                format!("an incomplete volume '{name}' exists; remove it"),
             ),
             VolumeError::Invalid(msg) => nanosb_protocol::ProtocolError::bad_request(msg.clone()),
             VolumeError::Unsupported(msg) => {
@@ -113,15 +122,50 @@ impl VolumeRegistry {
 
     /// Create a volume. Only dir-backed volumes are supported; disk-image and
     /// quota requests return [`VolumeError::Unsupported`].
+    ///
+    /// The marker directory is claimed with a single `mkdir`, so two
+    /// concurrent creates of the same name (the helper and a supervisor share
+    /// this directory) cannot both succeed; a create that fails after claiming
+    /// it removes the marker again, leaving no half-created volume behind.
     pub fn create(&self, spec: &VolumeSpec) -> Result<VolumeInfo, VolumeError> {
         let name = validate_name(&spec.name)?;
         let marker = self.root.join(&name);
-        if marker.exists() {
-            return Err(VolumeError::AlreadyExists(name));
+        std::fs::create_dir_all(&self.root).map_err(VolumeError::Io)?;
+        match std::fs::create_dir(&marker) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                // No `volume.json` on a marker that is not fresh: left by a
+                // create that was cut short (a fresh one is a create still
+                // running, which a racing create must see as "exists").
+                // Never listed, so say how to free the name.
+                if is_incomplete(&marker) {
+                    return Err(VolumeError::Incomplete(name));
+                }
+                return Err(VolumeError::AlreadyExists(name));
+            }
+            Err(e) => return Err(VolumeError::Io(e)),
         }
-        if let Some(format) = &spec.disk_image {
-            return self.create_disk_image(spec, &name, &marker, format);
+        let created = match &spec.disk_image {
+            Some(format) => self.create_disk_image(spec, &name, &marker, format),
+            None => self.create_dir_backed(spec, name, &marker),
+        };
+        if created.is_err() {
+            if let Err(e) = std::fs::remove_dir_all(&marker) {
+                eprintln!(
+                    "nanosb: cannot remove half-created volume {}: {e}",
+                    marker.display()
+                );
+            }
         }
+        created
+    }
+
+    fn create_dir_backed(
+        &self,
+        spec: &VolumeSpec,
+        name: String,
+        marker: &Path,
+    ) -> Result<VolumeInfo, VolumeError> {
         let backing = match &spec.dir {
             Some(dir) => {
                 let p = PathBuf::from(dir);
@@ -140,7 +184,6 @@ impl VolumeRegistry {
                 p
             }
         };
-        std::fs::create_dir_all(&marker).map_err(VolumeError::Io)?;
         let meta = serde_json::json!({
             "dir": backing.to_string_lossy(),
             "quota_bytes": spec.quota_bytes,
@@ -178,7 +221,6 @@ impl VolumeRegistry {
             "vmdk" => "vmdk",
             _ => "raw",
         };
-        std::fs::create_dir_all(marker).map_err(VolumeError::Io)?;
         let backing = match &spec.dir {
             Some(dir) => {
                 let p = PathBuf::from(dir);
@@ -298,10 +340,48 @@ impl VolumeRegistry {
     }
 }
 
+/// Answer a volume verb (`volume_create` / `volume_list` / `volume_get` /
+/// `volume_remove`) from `registry`, mapping a [`VolumeError`] with
+/// [`VolumeError::to_protocol`]. Shared by a sandbox's supervisor and the
+/// runtime helper (which serves the verbs without a sandbox name), so both
+/// answer alike. The request's sandbox `name` is ignored: the registry is
+/// host-wide. Any other verb is a `bad_request`.
+pub fn respond(registry: &VolumeRegistry, req: &Request) -> Response {
+    let result = match req {
+        Request::VolumeCreate(s) => registry.create(&s.volume).map(Response::Volume),
+        Request::VolumeList { .. } => Ok(Response::Volumes {
+            volumes: registry.list(),
+        }),
+        Request::VolumeGet(r) => registry.get(&r.volume).map(Response::Volume),
+        Request::VolumeRemove(r) => registry.remove(&r.volume).map(|()| Response::Ok {
+            version: env!("CARGO_PKG_VERSION").to_string(),
+        }),
+        _ => return Response::Error(ProtocolError::bad_request("not a volume verb".to_string())),
+    };
+    result.unwrap_or_else(|e| Response::Error(e.to_protocol()))
+}
+
 impl Default for VolumeRegistry {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// How long a create may take before its marker without `volume.json` is
+/// treated as cut short rather than in progress.
+const INCOMPLETE_AFTER: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// `marker` has no `volume.json` and was last modified over
+/// [`INCOMPLETE_AFTER`] ago.
+fn is_incomplete(marker: &Path) -> bool {
+    if marker.join("volume.json").exists() {
+        return false;
+    }
+    std::fs::metadata(marker)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.elapsed().ok())
+        .is_some_and(|age| age > INCOMPLETE_AFTER)
 }
 
 fn validate_name(name: &str) -> Result<String, VolumeError> {
@@ -342,6 +422,13 @@ fn dir_size(path: &Path) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Backdate `dir`'s mtime past [`INCOMPLETE_AFTER`].
+    fn age(dir: &Path) {
+        let old = std::time::SystemTime::now() - INCOMPLETE_AFTER * 2;
+        // `filetime` opens a directory on Windows too (`File::open` cannot).
+        filetime::set_file_mtime(dir, filetime::FileTime::from_system_time(old)).unwrap();
+    }
 
     fn temp_registry() -> (tempfile::TempDir, VolumeRegistry) {
         let dir = tempfile::tempdir().unwrap();
@@ -444,6 +531,82 @@ mod tests {
         reg.create(&spec("dup")).unwrap();
         let err = reg.create(&spec("dup")).unwrap_err();
         assert!(matches!(err, VolumeError::AlreadyExists(_)), "{err}");
+    }
+
+    /// Two creates of one name racing (helper + supervisor share the root):
+    /// exactly one wins, the other is `AlreadyExists`.
+    #[test]
+    fn concurrent_creates_of_one_name_have_one_winner() {
+        for round in 0..20 {
+            let (_tmp, reg) = temp_registry();
+            let reg = std::sync::Arc::new(reg);
+            let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+            let handles: Vec<_> = (0..2)
+                .map(|_| {
+                    let reg = std::sync::Arc::clone(&reg);
+                    let barrier = std::sync::Arc::clone(&barrier);
+                    std::thread::spawn(move || {
+                        barrier.wait();
+                        reg.create(&spec("race"))
+                    })
+                })
+                .collect();
+            let results: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+            let ok = results.iter().filter(|r| r.is_ok()).count();
+            assert_eq!(ok, 1, "round {round}: {results:?}");
+            assert!(results
+                .iter()
+                .any(|r| matches!(r, Err(VolumeError::AlreadyExists(_)))));
+        }
+    }
+
+    /// A create refused after the marker was claimed leaves nothing behind,
+    /// so the name stays free.
+    #[test]
+    fn failed_create_leaves_no_marker() {
+        let (_tmp, reg) = temp_registry();
+        let mut s = spec("img");
+        s.disk_image = Some("qcow2".to_string());
+        assert!(matches!(reg.create(&s), Err(VolumeError::Unsupported(_))));
+        assert!(!reg.root().join("img").exists(), "orphan marker left");
+
+        let mut s = spec("img");
+        s.disk_image = Some("raw".to_string());
+        s.dir = Some(reg.root().join("missing.raw").to_string_lossy().to_string());
+        assert!(matches!(reg.create(&s), Err(VolumeError::Invalid(_))));
+        assert!(!reg.root().join("img").exists(), "orphan marker left");
+
+        let file = reg.root().join("not-a-dir");
+        std::fs::write(&file, b"x").unwrap();
+        let mut s = spec("ext");
+        s.dir = Some(file.to_string_lossy().to_string());
+        assert!(matches!(reg.create(&s), Err(VolumeError::Invalid(_))));
+        assert!(!reg.root().join("ext").exists(), "orphan marker left");
+
+        reg.create(&spec("img")).unwrap();
+    }
+
+    /// A marker without `volume.json` (cut-short create): create says it is
+    /// incomplete, the list hides it, and remove frees the name.
+    #[test]
+    fn incomplete_volume_is_reported_and_removable() {
+        let (_tmp, reg) = temp_registry();
+        let marker = reg.root().join("half");
+        std::fs::create_dir_all(&marker).unwrap();
+        // Fresh: a create still in progress, so another create sees "exists".
+        assert!(matches!(
+            reg.create(&spec("half")),
+            Err(VolumeError::AlreadyExists(_))
+        ));
+        age(&marker);
+        let err = reg.create(&spec("half")).unwrap_err();
+        assert!(matches!(err, VolumeError::Incomplete(_)), "{err}");
+        let p = err.to_protocol();
+        assert_eq!(p.code, nanosb_protocol::ErrorCode::InvalidState);
+        assert_eq!(p.message, "an incomplete volume 'half' exists; remove it");
+        assert!(reg.list().is_empty());
+        reg.remove("half").unwrap();
+        reg.create(&spec("half")).unwrap();
     }
 
     #[test]

@@ -74,6 +74,10 @@ pub mod kind {
     pub const SESSION_INFO: u8 = 0x25;
     /// guest -> host: JSON `{"sessions": [SessionInfo]}`.
     pub const SESSION_LIST_RESP: u8 = 0x26;
+    /// host -> guest: JSON [`super::Flush`]; write everything to the disks.
+    pub const FLUSH: u8 = 0x30;
+    /// guest -> host: JSON [`super::Flushed`].
+    pub const FLUSHED: u8 = 0x31;
 
     /// True for kinds whose payload is raw bytes rather than JSON.
     pub fn is_data(k: u8) -> bool {
@@ -122,6 +126,62 @@ impl HelloAck {
             version: EXEC_CHANNEL_VERSION,
         }
     }
+}
+
+/// How long a stop, a restart or a snapshot waits for [`Flush`], in seconds.
+/// Every wait for a stop to end includes it.
+pub const FLUSH_WITHIN_SECS: u64 = 15;
+
+/// How long a stop gives the VM to end after SIGTERM (the stop event on
+/// Windows) before it is killed, in seconds.
+pub const VM_END_SECS: u64 = 10;
+
+/// How long a stop on Windows lets the isolated workspace's last save go
+/// without progress, before the flush, in seconds. A save that moves on goes on
+/// (up to 2 h); every wait for a stop waits while one moves on (`save-progress.json`).
+pub const WORKSPACE_SAVE_IDLE_SECS: u64 = 20;
+
+/// The longest a save of the workspace at a stop runs, in seconds.
+pub const WORKSPACE_SAVE_MAX_SECS: u64 = 2 * 60 * 60;
+
+/// How long a kill on Windows gives the workspace's save in all, in seconds.
+pub const KILL_SAVE_SECS: u64 = 30;
+
+/// How long a kill gives the guest's flush in all, in seconds.
+pub const KILL_FLUSH_SECS: u64 = 1;
+
+/// The longest a normal stop takes on this OS once any Docker drain is done:
+/// Windows' workspace save (one that stays idle that long ends), the guest's
+/// flush and the VM's end.
+pub const fn stop_budget_secs(windows: bool) -> u64 {
+    let save = if windows { WORKSPACE_SAVE_IDLE_SECS } else { 0 };
+    save + FLUSH_WITHIN_SECS + VM_END_SECS
+}
+
+/// The longest a kill takes on this OS: Windows' save, the flush, the VM's end.
+pub const fn kill_budget_secs(windows: bool) -> u64 {
+    let save = if windows { KILL_SAVE_SECS } else { 0 };
+    save + KILL_FLUSH_SECS + VM_END_SECS
+}
+
+/// Write everything the guest still keeps in memory to its disks.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Flush {
+    /// The VM ends right after this: also hold the disks, so that a write waits
+    /// instead of being lost.
+    #[serde(default)]
+    pub hold: bool,
+}
+
+/// The answer to [`Flush`], once it is done.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Flushed {
+    /// Where something could not be written, and why.
+    #[serde(default)]
+    pub errors: Vec<String>,
+    /// Every disk is held.
+    #[serde(default)]
+    pub held: bool,
 }
 
 /// What happens to a persistent session when its connection goes away.
@@ -292,6 +352,16 @@ impl Decoder {
 
 #[cfg(test)]
 mod tests {
+
+    /// Every wait for a stop or a kill is derived from these: Windows saves its
+    /// workspace before the flush, the others have nothing to save.
+    #[test]
+    fn stop_and_kill_budgets_add_up() {
+        assert_eq!(stop_budget_secs(false), 25);
+        assert_eq!(stop_budget_secs(true), 45);
+        assert_eq!(kill_budget_secs(false), 11);
+        assert_eq!(kill_budget_secs(true), 41);
+    }
     use super::*;
 
     /// Deterministic xorshift so the roundtrip test needs no dependency.
@@ -378,6 +448,8 @@ mod tests {
             (kind::SESSION_CLOSE, 0x24),
             (kind::SESSION_INFO, 0x25),
             (kind::SESSION_LIST_RESP, 0x26),
+            (kind::FLUSH, 0x30),
+            (kind::FLUSHED, 0x31),
         ];
         for (k, v) in pinned {
             assert_eq!(k, v);

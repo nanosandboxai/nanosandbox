@@ -10,7 +10,8 @@
 //!   nanosecond timestamps and extended attributes. Features: 4 KiB blocks,
 //!   256-byte inodes, extents (with extent trees), `filetype`, `ext_attr`,
 //!   `sparse_super`, `large_file`, `huge_file`, `dir_nlink`, `extra_isize`;
-//!   no journal, linear directories.
+//!   linear directories; a journal ([`ImageOptions::journal`]) for an image
+//!   the guest writes to.
 //! * [`MergedTree`] / [`build_image`] (WIN-27) apply ordered OCI layers
 //!   (plain, gzip or zstd tar) with whiteouts, opaque directories and hard
 //!   links, and write the result with [`ImageBuilder`].
@@ -18,6 +19,7 @@
 //!   mode, owner, link target, size and SHA-256 for file-for-file comparison.
 
 mod error;
+mod journal;
 mod layout;
 pub mod manifest;
 mod oci;
@@ -28,6 +30,7 @@ mod writer;
 mod xattr;
 
 pub use error::{DisplayPath, Error, Result};
+pub use journal::has_journal;
 pub use layout::BLOCK_SIZE;
 pub use oci::{build_image, decompress, Compression, MergedTree};
 pub use writer::{ImageBuilder, ImageOptions, ImageStats, Metadata, Special, Timestamp};

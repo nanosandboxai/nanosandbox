@@ -302,16 +302,126 @@ fn default_enabled() -> bool {
     true
 }
 
+/// How an agent reaches an MCP server.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum McpTransport {
+    /// A local command the agent starts inside the guest (the default).
+    #[default]
+    Stdio,
+    /// A remote server over Streamable HTTP.
+    Http,
+    /// A remote server over the older HTTP + Server-Sent Events transport.
+    Sse,
+}
+
+impl McpTransport {
+    /// True for the remote transports (`http`, `sse`).
+    pub fn is_remote(self) -> bool {
+        !matches!(self, McpTransport::Stdio)
+    }
+
+    /// The `sandbox.yml` spelling.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            McpTransport::Stdio => "stdio",
+            McpTransport::Http => "http",
+            McpTransport::Sse => "sse",
+        }
+    }
+}
+
 /// MCP server definition for agent tooling inside the sandbox.
+///
+/// A `stdio` server (the default) needs `command` (and optional `args`/`env`);
+/// an `http` or `sse` server needs `url` (and optional `headers`). Use
+/// [`McpServerConfig::validate`] to check that the fields fit the type.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct McpServerConfig {
+    #[serde(rename = "type", default)]
+    pub transport: McpTransport,
+    #[serde(default)]
     pub command: String,
+    #[serde(default)]
     pub args: Vec<String>,
     #[serde(default)]
     pub env: HashMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub headers: HashMap<String, String>,
     #[serde(default = "default_enabled")]
     pub enabled: bool,
+}
+
+impl Default for McpServerConfig {
+    fn default() -> Self {
+        Self {
+            transport: McpTransport::Stdio,
+            command: String::new(),
+            args: Vec::new(),
+            env: HashMap::new(),
+            url: None,
+            headers: HashMap::new(),
+            enabled: true,
+        }
+    }
+}
+
+impl McpServerConfig {
+    /// Check that the fields fit the server's `type`.
+    pub fn validate(&self, name: &str) -> Result<(), String> {
+        if self.transport.is_remote() {
+            let url = self.url.as_deref().unwrap_or("").trim();
+            if url.is_empty() {
+                return Err(format!(
+                    "MCP server '{}': type {} needs a url",
+                    name,
+                    self.transport.as_str()
+                ));
+            }
+            if !(url.starts_with("https://") || url.starts_with("http://")) {
+                return Err(format!(
+                    "MCP server '{}': url must start with https:// or http://",
+                    name
+                ));
+            }
+            if !self.command.is_empty() || !self.args.is_empty() || !self.env.is_empty() {
+                return Err(format!(
+                    "MCP server '{}': type {} takes url and headers, not command, args or env",
+                    name,
+                    self.transport.as_str()
+                ));
+            }
+        } else {
+            if self.command.trim().is_empty() {
+                return Err(format!("MCP server '{}': type stdio needs a command", name));
+            }
+            if self.url.is_some() || !self.headers.is_empty() {
+                return Err(format!(
+                    "MCP server '{}': url and headers need type http or sse",
+                    name
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// One line for listings: the command line, or the URL and type.
+    pub fn summary(&self) -> String {
+        if self.transport.is_remote() {
+            format!(
+                "{} ({})",
+                self.url.as_deref().unwrap_or(""),
+                self.transport.as_str()
+            )
+        } else if self.args.is_empty() {
+            self.command.clone()
+        } else {
+            format!("{} {}", self.command, self.args.join(" "))
+        }
+    }
 }
 
 /// Skill definition resolved from registry.
@@ -410,7 +520,7 @@ pub struct ResolvedAgentConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentSandboxConfig {
     /// VM-level sandbox configuration.
-    pub sandbox: runtime::SandboxConfig,
+    pub sandbox: runtime_config::SandboxConfig,
     /// MCP server definitions.
     pub mcp_servers: HashMap<String, McpServerConfig>,
     /// Agent definition name from registry.
@@ -448,7 +558,7 @@ pub struct AgentSandboxConfig {
 impl Default for AgentSandboxConfig {
     fn default() -> Self {
         Self {
-            sandbox: runtime::SandboxConfig::default(),
+            sandbox: runtime_config::SandboxConfig::default(),
             mcp_servers: HashMap::new(),
             agent: None,
             skills: Vec::new(),
@@ -508,7 +618,7 @@ impl AgentSandboxConfigBuilder {
         self
     }
     pub fn project(mut self, path: impl Into<std::path::PathBuf>, branch: Option<&str>) -> Self {
-        self.config.sandbox.project = Some(runtime::ProjectConfig {
+        self.config.sandbox.project = Some(runtime_config::ProjectConfig {
             path: path.into(),
             branch: branch.map(String::from),
             mount_point: "/home/developer".to_string(),

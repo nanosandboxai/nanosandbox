@@ -1,0 +1,521 @@
+use std::cell::RefCell;
+
+use super::*;
+use crate::supervisor::SupervisorState;
+
+#[test]
+fn sha256_hex_is_the_lowercase_digest() {
+    assert_eq!(
+        sha256_hex("abc"),
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
+}
+
+#[test]
+fn decide_action_mirrors_nanosb_apply() {
+    use ApplyAction::*;
+    assert_eq!(decide_action(None, "h", false, false), Created);
+    assert_eq!(decide_action(None, "h", true, true), Created);
+    assert_eq!(decide_action(Some("h"), "h", true, true), Recreated);
+    assert_eq!(decide_action(Some("old"), "h", true, false), Recreated);
+    assert_eq!(decide_action(Some("old"), "h", false, false), Recreated);
+    assert_eq!(decide_action(Some("h"), "h", true, false), Unchanged);
+    assert_eq!(decide_action(Some("h"), "h", false, false), Started);
+    assert_eq!(Recreated.as_str(), "recreated");
+}
+
+fn config(name: &str) -> sandbox::AgentSandboxConfig {
+    let mut c = sandbox::AgentSandboxConfig::default();
+    c.sandbox.name = name.to_string();
+    c.sandbox.image = "alpine".to_string();
+    c
+}
+
+fn write_state(dir: &Path, hash: &str, state: SandboxState) {
+    std::fs::create_dir_all(dir).unwrap();
+    let s = SupervisorState {
+        sandbox_name: "x".into(),
+        state,
+        pid: None,
+        exit_code: Some(0),
+        started_at: "t".into(),
+        config_hash: hash.into(),
+        exited_at_ms: None,
+        supervisor_pid: None,
+        supervisor_created: None,
+        boot: None,
+        failure: None,
+        workload_ended: false,
+        notices: Vec::new(),
+        exec_ready: false,
+    };
+    std::fs::write(dir.join("state.json"), serde_json::to_string(&s).unwrap()).unwrap();
+}
+
+#[test]
+fn plan_apply_reads_the_saved_state() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("web");
+    let p = plan_apply(&config("web"), &dir, false).unwrap();
+    assert_eq!(p.action, ApplyAction::Created);
+    assert!(!p.running);
+    assert!(!dir.exists(), "planning has no side effects");
+
+    // Same config, stopped → started; `force` → recreated.
+    write_state(&dir, &p.desired_hash, SandboxState::Stopped);
+    assert_eq!(
+        plan_apply(&config("web"), &dir, false).unwrap().action,
+        ApplyAction::Started
+    );
+    assert_eq!(
+        plan_apply(&config("web"), &dir, true).unwrap().action,
+        ApplyAction::Recreated
+    );
+    // A changed config → recreated.
+    write_state(&dir, "other", SandboxState::Stopped);
+    assert_eq!(
+        plan_apply(&config("web"), &dir, false).unwrap().action,
+        ApplyAction::Recreated
+    );
+}
+
+#[test]
+fn config_hash_ignores_env_and_front_end_labels() {
+    let base = r#"{"name":"web","image":"alpine","env":{},"labels":{}}"#;
+    let h = config_hash(base);
+    assert_eq!(
+        h,
+        config_hash(r#"{"name":"web","image":"alpine","env":{"K":"v"}}"#)
+    );
+    assert_eq!(
+        h,
+        config_hash(r#"{"name":"web","image":"alpine","labels":{"nanosb.agent":"claude"}}"#)
+    );
+    assert_ne!(
+        h,
+        config_hash(r#"{"name":"web","image":"alpine","labels":{"team":"a"}}"#),
+        "user labels are configuration"
+    );
+    assert_ne!(h, config_hash(r#"{"name":"web","image":"debian"}"#));
+    assert_eq!(config_hash("not json"), sha256_hex("not json"));
+}
+
+#[test]
+fn unchanged_running_entry_with_env_plans_unchanged() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("web");
+    let mut c = config("web");
+    c.sandbox.env.insert("API_KEY".into(), "sekret".into());
+    let p = plan_apply(&c, &dir, false).unwrap();
+    // What the supervisor records for the config_json and env apply hands it
+    // (no salt yet: the config hash alone).
+    write_state(&dir, &config_hash(&p.config_json), SandboxState::Running);
+    let _sock = nanosb_platform::local::LocalListener::bind(&dir.join("control.sock")).unwrap();
+    let again = plan_apply(&c, &dir, false).unwrap();
+    assert!(again.running);
+    assert_eq!(again.action, ApplyAction::Unchanged);
+    // A real config change still recreates.
+    c.sandbox.cpus += 1;
+    assert_eq!(
+        plan_apply(&c, &dir, false).unwrap().action,
+        ApplyAction::Recreated
+    );
+}
+
+/// The supervisor's recorded hash for `c` in `dir` (with its salt).
+fn record(c: &sandbox::AgentSandboxConfig, dir: &Path, state: SandboxState) {
+    let p = plan_apply(c, dir, false).unwrap();
+    let salt = read_env_salt(dir);
+    let h = recorded_hash(&p.config_json, &p.rc.env, salt.as_ref());
+    assert_eq!(h, p.desired_hash);
+    write_state(dir, &h, state);
+}
+
+#[test]
+fn env_change_recreates() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("web");
+    let mut c = config("web");
+    c.sandbox.env.insert("API_KEY".into(), "sekret".into());
+    ensure_env_salt(&dir).unwrap();
+    record(&c, &dir, SandboxState::Running);
+    let _sock = nanosb_platform::local::LocalListener::bind(&dir.join("control.sock")).unwrap();
+    c.sandbox.env.insert("API_KEY".into(), "rotated".into());
+    assert_eq!(
+        plan_apply(&c, &dir, false).unwrap().action,
+        ApplyAction::Recreated,
+        "env changes are detected again"
+    );
+    // An added variable too.
+    c.sandbox.env.insert("API_KEY".into(), "sekret".into());
+    c.sandbox.env.insert("OTHER".into(), "x".into());
+    assert_eq!(
+        plan_apply(&c, &dir, false).unwrap().action,
+        ApplyAction::Recreated
+    );
+}
+
+#[test]
+fn same_env_is_unchanged() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("web");
+    let mut c = config("web");
+    c.sandbox.env.insert("B".into(), "2".into());
+    c.sandbox.env.insert("A".into(), "1".into());
+    ensure_env_salt(&dir).unwrap();
+    record(&c, &dir, SandboxState::Running);
+    let _sock = nanosb_platform::local::LocalListener::bind(&dir.join("control.sock")).unwrap();
+    assert_eq!(
+        plan_apply(&c, &dir, false).unwrap().action,
+        ApplyAction::Unchanged
+    );
+    // Stopped with the same env: started, not recreated.
+    record(&c, &dir, SandboxState::Stopped);
+    drop(_sock);
+    let _ = std::fs::remove_file(dir.join("control.sock"));
+    assert_eq!(
+        plan_apply(&c, &dir, false).unwrap().action,
+        ApplyAction::Started
+    );
+}
+
+#[test]
+fn missing_salt_is_unchanged() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("web");
+    let mut c = config("web");
+    c.sandbox.env.insert("API_KEY".into(), "sekret".into());
+    // Recorded by a supervisor with a salt, then the salt went missing
+    // (or: recorded before env digests, then a salt appeared).
+    ensure_env_salt(&dir).unwrap();
+    record(&c, &dir, SandboxState::Running);
+    std::fs::remove_file(dir.join(ENV_SALT_FILE)).unwrap();
+    // Planned three times: each plan connects, as to a live supervisor.
+    let _sock = crate::test_endpoint::serve(&dir.join("control.sock"));
+    c.sandbox.env.insert("API_KEY".into(), "rotated".into());
+    assert_eq!(
+        plan_apply(&c, &dir, false).unwrap().action,
+        ApplyAction::Unchanged,
+        "unknown env: no spurious recreate"
+    );
+    // A pre-digest hash (config only) with a salt present: also unknown.
+    write_state(
+        &dir,
+        &config_hash(&plan_apply(&c, &dir, false).unwrap().config_json),
+        SandboxState::Running,
+    );
+    ensure_env_salt(&dir).unwrap();
+    assert_eq!(
+        plan_apply(&c, &dir, false).unwrap().action,
+        ApplyAction::Unchanged
+    );
+}
+
+#[test]
+fn state_json_contains_no_env_values() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("web");
+    let mut c = config("web");
+    c.sandbox
+        .env
+        .insert("API_KEY".into(), "sekret-value-123".into());
+    ensure_env_salt(&dir).unwrap();
+    record(&c, &dir, SandboxState::Running);
+    let state = std::fs::read_to_string(dir.join("state.json")).unwrap();
+    assert!(state.contains("+env:"), "{state}");
+    assert!(!state.contains("sekret-value-123"), "{state}");
+    assert!(!state.contains("API_KEY"), "{state}");
+}
+
+#[test]
+fn env_salt_is_private_and_stable() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("web");
+    assert_eq!(read_env_salt(&dir), None);
+    ensure_env_salt(&dir).unwrap();
+    let salt = read_env_salt(&dir).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(dir.join(ENV_SALT_FILE))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+    ensure_env_salt(&dir).unwrap();
+    assert_eq!(read_env_salt(&dir), Some(salt), "never replaced");
+    // A damaged salt is replaced.
+    std::fs::write(dir.join(ENV_SALT_FILE), "short").unwrap();
+    ensure_env_salt(&dir).unwrap();
+    assert!(read_env_salt(&dir).is_some());
+    // Different salts give different digests of the same env.
+    let other = root.path().join("other");
+    ensure_env_salt(&other).unwrap();
+    let env: std::collections::HashMap<String, String> =
+        [("K".to_string(), "v".to_string())].into();
+    assert_ne!(
+        env_digest(&read_env_salt(&dir).unwrap(), &env),
+        env_digest(&read_env_salt(&other).unwrap(), &env)
+    );
+}
+
+#[test]
+fn hmac_matches_rfc_4231() {
+    // RFC 4231 test case 2.
+    let mac: String = hmac_sha256(b"Jefe", b"what do ya want for nothing?")
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    assert_eq!(
+        mac,
+        "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
+    );
+}
+
+#[test]
+fn legacy_hash_of_running_sandbox_plans_unchanged() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("web");
+    let mut c = config("web");
+    c.sandbox.env.insert("API_KEY".into(), "sekret".into());
+    let p = plan_apply(&c, &dir, false).unwrap();
+    // What a pre-upgrade supervisor recorded for the config_json apply handed it.
+    assert_eq!(
+        legacy_config_hash(&p.config_json),
+        sha256_hex(&p.config_json)
+    );
+    assert_ne!(legacy_config_hash(&p.config_json), p.desired_hash);
+    write_state(&dir, &sha256_hex(&p.config_json), SandboxState::Running);
+    let _sock = nanosb_platform::local::LocalListener::bind(&dir.join("control.sock")).unwrap();
+    let again = plan_apply(&c, &dir, false).unwrap();
+    assert!(again.running);
+    assert_eq!(
+        again.action,
+        ApplyAction::Unchanged,
+        "the upgrade recreates nothing"
+    );
+    assert_eq!(
+        plan_apply(&c, &dir, true).unwrap().action,
+        ApplyAction::Recreated,
+        "--force still recreates"
+    );
+    // A changed config is still a recreate.
+    c.sandbox.cpus += 1;
+    assert_eq!(
+        plan_apply(&c, &dir, false).unwrap().action,
+        ApplyAction::Recreated
+    );
+}
+
+/// Records the backend calls.
+#[derive(Default)]
+struct Fake {
+    calls: RefCell<Vec<String>>,
+    spawned: RefCell<Option<SupervisorSpawn>>,
+    fail_wait: bool,
+}
+
+impl ApplyBackend for Fake {
+    fn stop(&self, name: &str, _dir: &Path) -> anyhow::Result<()> {
+        self.calls.borrow_mut().push(format!("stop {name}"));
+        Ok(())
+    }
+    fn materialize(&self, _dir: &Path, _plan: &sandbox::deploy::DeployPlan) -> anyhow::Result<()> {
+        self.calls.borrow_mut().push("materialize".into());
+        Ok(())
+    }
+    fn spawn(&self, sp: &SupervisorSpawn) -> anyhow::Result<u32> {
+        self.calls.borrow_mut().push(format!("spawn {}", sp.name));
+        *self.spawned.borrow_mut() = Some(sp.clone());
+        Ok(42)
+    }
+    fn wait_running(&self, name: &str, _dir: &Path) -> anyhow::Result<()> {
+        self.calls.borrow_mut().push(format!("wait {name}"));
+        if self.fail_wait {
+            anyhow::bail!("timed out waiting for sandbox to start")
+        }
+        Ok(())
+    }
+    fn abort(&self, name: &str, pid: u32) -> String {
+        self.calls.borrow_mut().push(format!("abort {name} {pid}"));
+        "the supervisor was stopped".into()
+    }
+}
+
+fn planned(action: ApplyAction, running: bool) -> ApplyPlan {
+    let root = tempfile::tempdir().unwrap();
+    let mut c = config("web");
+    c.sandbox.env.insert("API_KEY".into(), "sekret".into());
+    let mut p = plan_apply(&c, &root.path().join("web"), false).unwrap();
+    p.action = action;
+    p.running = running;
+    p
+}
+
+#[test]
+fn apply_planned_runs_the_cli_sequence() {
+    let fake = Fake::default();
+    let pid = apply_planned(
+        &planned(ApplyAction::Recreated, true),
+        "/p/sandbox.yml",
+        &fake,
+        false,
+    )
+    .unwrap();
+    assert_eq!(pid, Some(42));
+    assert_eq!(
+        *fake.calls.borrow(),
+        ["stop web", "materialize", "spawn web", "wait web"]
+    );
+    let sp = fake.spawned.borrow().clone().unwrap();
+    let origin: Origin = serde_json::from_str(&sp.origin_json).unwrap();
+    assert_eq!(origin.source, "manifest");
+    assert_eq!(origin.manifest_path.as_deref(), Some("/p/sandbox.yml"));
+    assert_eq!(origin.env_keys, ["API_KEY"]);
+    assert!(
+        !sp.config_json.contains("sekret") && !sp.origin_json.contains("sekret"),
+        "env values go to the boot env only"
+    );
+    assert!(sp.boot_env_json.contains("sekret"));
+}
+
+#[test]
+fn started_and_unchanged_skip_steps() {
+    let fake = Fake::default();
+    apply_planned(&planned(ApplyAction::Started, false), "f", &fake, false).unwrap();
+    assert_eq!(*fake.calls.borrow(), ["spawn web", "wait web"]);
+
+    let fake = Fake::default();
+    let pid = apply_planned(&planned(ApplyAction::Unchanged, true), "f", &fake, false).unwrap();
+    assert_eq!(pid, None);
+    assert!(fake.calls.borrow().is_empty());
+}
+
+#[test]
+fn a_failed_start_is_aborted_only_when_asked() {
+    let fake = Fake {
+        fail_wait: true,
+        ..Fake::default()
+    };
+    let err = apply_planned(&planned(ApplyAction::Created, false), "f", &fake, false).unwrap_err();
+    assert_eq!(err.spawned, Some(42), "nanosb apply leaves it running");
+    assert!(!fake.calls.borrow().iter().any(|c| c.starts_with("abort")));
+
+    let fake = Fake {
+        fail_wait: true,
+        ..Fake::default()
+    };
+    let err = apply_planned(&planned(ApplyAction::Created, false), "f", &fake, true).unwrap_err();
+    assert_eq!(err.spawned, None);
+    assert_eq!(fake.calls.borrow().last().unwrap(), "abort web 42");
+    let msg = err.error.to_string();
+    assert!(
+        msg.contains("timed out") && msg.contains("supervisor was stopped"),
+        "{msg}"
+    );
+}
+
+#[test]
+fn resolve_agent_configs_errors_on_unknown_skill_with_registry() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path();
+    std::fs::write(
+        base.join("index.json"),
+        r#"{ "version": "1.0", "agents": [], "skills": [
+            { "name": "tdd", "description": "TDD", "tags": [], "path": "skills/tdd.md" } ] }"#,
+    )
+    .unwrap();
+    std::fs::create_dir_all(base.join("skills")).unwrap();
+    std::fs::write(
+        base.join("skills/tdd.md"),
+        "---\nname: tdd\ndescription: TDD\nversion: \"1.0\"\ntags: []\n---\n\n# TDD\n",
+    )
+    .unwrap();
+    let registry = sandbox::AgentsRegistryClient::from_path(base).unwrap();
+    let mut c = config("s");
+    c.skills = vec!["definitely-not-a-skill".to_string()];
+    let err = resolve_agent_configs(Some(&registry), vec![("s".into(), c.clone())]).unwrap_err();
+    assert!(err.to_string().contains("definitely-not-a-skill"));
+
+    c.skills = vec!["tdd".to_string()];
+    let ok = resolve_agent_configs(Some(&registry), vec![("s".into(), c)]).unwrap();
+    assert!(ok[0].1.resolved_agent.is_some());
+}
+
+fn docker_config() -> sandbox::AgentSandboxConfig {
+    let mut c = config("d");
+    c.sandbox.docker = Some(runtime_config::DockerConfig {
+        enabled: true,
+        data_size_bytes: runtime_config::DOCKER_MIN_DATA_SIZE_BYTES,
+        ..Default::default()
+    });
+    c
+}
+
+/// `nanosb apply` on a running, unchanged Docker sandbox must not touch its
+/// live `exec.sock` (the libkrun listener) or the staged exec-agent the
+/// guest is executing: planning is pure, and the plan carries the Docker
+/// wiring so the hash covers it.
+#[test]
+fn plan_of_an_unchanged_docker_sandbox_has_no_side_effects() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("d");
+    std::fs::create_dir_all(dir.join("agent")).unwrap();
+    std::fs::write(dir.join("exec.sock"), b"live listener").unwrap();
+    std::fs::write(dir.join("agent/exec-agent"), b"running agent").unwrap();
+    let c = docker_config();
+    let first = plan_apply(&c, &dir, false).unwrap();
+    assert!(first
+        .rc
+        .mounts
+        .iter()
+        .any(|m| m.container_path == "/var/lib/docker" && m.disk_image.is_some()));
+    // Unix: Docker plans the resident exec agent. Windows: the exec
+    // channel is always wired and the agent boots the disk image.
+    let agent = cfg!(unix).then_some("/agent/exec-agent");
+    assert_eq!(first.rc.exec_agent.as_deref(), agent);
+    assert_eq!(first.docker.agent_mount.is_some(), cfg!(unix));
+    if cfg!(unix) {
+        assert!(first.extra_mounts_json.starts_with(r#"[{"tag":"agent""#));
+    }
+    write_state(&dir, &first.desired_hash, SandboxState::Running);
+    let again = plan_apply(&c, &dir, false).unwrap();
+    assert_eq!(again.desired_hash, first.desired_hash);
+    assert_eq!(
+        std::fs::read(dir.join("exec.sock")).unwrap(),
+        b"live listener"
+    );
+    assert_eq!(
+        std::fs::read(dir.join("agent/exec-agent")).unwrap(),
+        b"running agent"
+    );
+    assert!(!dir.join("docker-data.img").exists());
+}
+
+/// A real apply creates the Docker files only right before the spawn, and
+/// creating them does not change the plan: a later dry run plans the same
+/// hash.
+#[test]
+fn apply_materializes_docker_before_the_spawn_and_keeps_the_hash() {
+    let _env = crate::GUEST_BIN_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let root = tempfile::tempdir().unwrap();
+    let guest_bin = root.path().join("guest-bin");
+    std::fs::create_dir_all(&guest_bin).unwrap();
+    std::fs::write(guest_bin.join("exec-agent"), b"#!/bin/sh\n").unwrap();
+    std::env::set_var("NANOSB_GUEST_BIN_DIR", &guest_bin);
+    let dir = root.path().join("d");
+    let c = docker_config();
+    let first = plan_apply(&c, &dir, false).unwrap();
+    assert_eq!(first.action, ApplyAction::Created);
+    let fake = Fake::default();
+    let res = apply_planned(&first, "/p/sandbox.yml", &fake, false);
+    let dry = plan_apply(&c, &dir, false);
+    std::env::remove_var("NANOSB_GUEST_BIN_DIR");
+    assert_eq!(res.unwrap(), Some(42));
+    assert!(dir.join("docker-data.img").exists());
+    assert_eq!(dir.join("agent/exec-agent").exists(), cfg!(unix));
+    assert_eq!(dry.unwrap().desired_hash, first.desired_hash);
+}

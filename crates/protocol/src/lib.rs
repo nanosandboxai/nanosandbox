@@ -65,5 +65,11 @@ pub const EXEC_SOCKET_FILE: &str = "exec.sock";
 /// The global helper daemon socket file name, relative to `$HOME/.nanosandbox`.
 pub const HELPER_SOCKET_FILE: &str = "helper.sock";
 
+/// The lock file in the runtime's support files folder (`$NANOSB_HOME\bin`
+/// on Windows) that guards the set of runtime files against a swap: a
+/// sandbox start holds it shared while it loads them, an install of a new
+/// set holds it exclusive while it renames them into place.
+pub const RUNTIME_SWAP_LOCK_FILE: &str = "runtime.swap.lock";
+
 /// The state directory (`state.json`) file name.
 pub const STATE_FILE: &str = "state.json";

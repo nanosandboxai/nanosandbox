@@ -1,0 +1,122 @@
+<!-- target: content/docs/cli/tui-mode.md (add as a section; the rest of the page is unchanged) -->
+## Start-up progress
+
+While a new panel's sandbox starts, the panel's loading line names the boot
+phase it is in, so a slow start (a large image pull, a cold root filesystem)
+shows where the time goes instead of a fixed "Booting microVM...". The line
+reads `Booting microVM: <phase>` or `Booting microVM: <phase> (<detail>)` and
+moves through the phases in order:
+
+| Loading line | What is happening |
+|---|---|
+| `Booting microVM: Checking resources...` | The host checks it has room for the sandbox (CPU / memory admission) and starts its supervisor |
+| `Booting microVM: Image (cached)...` | The agent image is already in the local image cache |
+| `Booting microVM: Image (pulling <ref> 45/120 MB)...` | The image is being pulled; the megabytes update a few times a second |
+| `Booting microVM: Root filesystem...` | The sandbox's root filesystem is prepared from the image |
+| `Booting microVM: Network...` | The VM configuration, mounts and network sidecar are set up |
+| `Booting microVM: Starting microVM...` | The VM process starts and the guest kernel boots |
+| `Booting microVM: Guest boot...` | Waiting for the agent inside the guest to answer |
+
+When the guest answers, the panel switches to the agent's terminal as before.
+If the sandbox fails to start, the panel shows the error in place of the
+loading line, as soon as it happens: when the VM exits during boot (for
+example because it cannot load `libkrunfw`), the supervisor stops waiting for
+the guest at once and records why in `state.json` (`failure`: the phase and
+the VM's last log lines), and the panel shows that reason instead of waiting
+out the guest's limit (90 seconds; set `NANOSB_GUEST_WAIT_SECS` to change
+it). A VM that runs but whose guest agent never answers fails after that
+limit with "the guest agent did not answer within 90 s" and the VM's last
+lines, instead of showing as running. While a sandbox
+starts, `nanosb stop` already works: the start ends at once (or as
+soon as the image pull or boot step under way returns) and the sandbox is
+stopped. Phases that finish instantly may not appear; a sandbox started
+by an older runtime shows `Booting microVM: Checking resources...` until it is
+running.
+
+The phase comes from the sandbox's `state.json` (`boot`: the phase id, its
+detail and, while pulling, the bytes), which the supervisor writes while the
+sandbox is `starting`; the Nanosandbox desktop app shows the same phases in its
+start-up checklist. No command, flag, `sandbox.yml` field or environment
+variable changed.
+
+<!-- target: content/docs/cli/tui-mode.md (add as a section) -->
+## Project clones
+
+`/add <agent> --project <path>` gives the sandbox its own clone of the
+project (`git clone --local`, on a `nanosb/<id>` branch), and that clone is
+what the sandbox mounts at `/home/developer`. The agent's edits stay in the
+clone: your folder changes only when you bring them over with `/sync` (fetches
+the agent's commits to `refs/nanosb/<id>`) or `/apply`. `/diff`, `/status`
+and `/discard` work on the clone. A folder that is not a git repository is
+mounted directly instead (`/add` says "Not a git repository — the agent works
+in the folder directly."), so nothing the agent does there is lost at `/kill`.
+A panel from `sandbox.yml` whose `project:` is such a folder says the same; one
+with `workspace.mode: shared` says "Shared workspace — the agent works in the
+folder directly.". Note that `nanosb apply` (and the desktop's Import
+sandbox.yml) is different: it mounts a `project:` folder directly, with no
+clone, whatever `workspace.mode` says.
+For a folder holding several repositories, the top-level files are copied into
+the clone: changes to them are not carried back. A symlink, a file over 50 MB,
+one that is not a regular file, or one past 200 MB of top-level files in all is
+left out; a line names each with the reason ("Not copied into the sandbox:
+big.bin (over 50 MB), link.txt (a symlink)"). `/restart` of a sandbox whose
+clone was removed says "This sandbox's project clone was removed; recreate the
+sandbox." 
+
+At teardown (`/kill`, `/destroy`, a sandbox that ended) each clone is
+auto-committed and its branch fetched back to `refs/nanosb/<id>`. If the agent
+left a clone on another branch or a detached HEAD with commits the branch
+lacks, that HEAD is saved too, under a new `refs/nanosb/<id>-moved-<n>` (never
+an existing ref), and the kill message says so. So is the HEAD of a clone whose
+branch the agent renamed or deleted, and every other branch and stash with
+commits of its own. A clone whose work could not be saved is kept with its
+panel (the message names its path and why) while the other repositories of a
+multi-repo project are still saved and removed. `/kill` tries again;
+`/kill --keep-clone` removes the panel and leaves the clone, which nothing but
+`nanosb cleanup` removes then (`nanosb cleanup --clone <path>` for that one,
+also after the project was moved: run it in the project folder or add
+`--project`; `--no-limits` also saves one that is too large for a normal save,
+or takes too long). While a `/kill` waits for its sandbox, Ctrl+C quits. The
+save runs in the background: while it does, Esc stops it, and the panel goes
+with its clone kept as it is (what was saved stays saved). `/diff` and
+`/status` also run in the background. `/branches` and `nanosb cleanup` list
+the saved work under `refs/nanosb/` too.
+Files in Git LFS are saved with their content. Merge such work, or give it a
+branch (`git branch <name> refs/nanosb/<id>`), before you run `git lfs prune`,
+which later removes content that only `refs/nanosb/*` points to.
+`nanosb cleanup` and `nanosb gc` save leftover clones the same way: the
+sandbox's branch (its `nanosb.branch` label, else `nanosb/<id>`) to
+`refs/nanosb/<branch>` when that ref is new or moves forward, otherwise (and
+for a moved HEAD) a new `-moved-<n>` ref, never a ref named after the clone's
+HEAD; a clone they cannot fully save is kept and listed. `nanosb gc` skips
+clones the desktop app's panes hold.
+Clones live in `$NANOSB_HOME/clones` (default `~/.nanosandbox/clones`);
+with a custom `NANOSB_HOME`, clones made before this release stay in
+`~/.nanosandbox/clones`, and `nanosb cleanup` / `nanosb gc` look in both.
+A deferred `/sync` (single or multi-repo) fetches the clone's own branch name;
+a clone the agent moved off it is not synced, and `/sync` says where it is.
+
+Behaviour change: earlier builds mounted the project folder itself (the clone
+was created but not used), so agents edited your folder directly. Sandboxes
+created by those builds keep their old mount until they are recreated.
+
+<!-- target: content/docs/cli/tui-mode.md, section "Prerequisite validation" (update in place) -->
+## Prerequisite validation
+
+`/add` checks the agent's credentials before it creates the sandbox. A missing
+key is **advisory** (a hint; the panel still starts) for the agents that can
+sign in or set up keys inside the agent: `claude`, `codex`, `cursor`, `goose`,
+`opencode`, `crush`, `aider` (browser sign-in, the TUI opens the sign-in URL)
+and `oh-my-openagent` (OpenCode-based: set a key per provider in its own UI).
+It is **blocking** for `oh-my-codex` and `oh-my-claude`, which cannot start
+without their API key, and for `gemini`: Google ended Gemini CLI sign-in for
+personal Google accounts on 2026-06-18, so it needs `GEMINI_API_KEY` (Gemini
+API), or `GOOGLE_API_KEY` with `GOOGLE_CLOUD_PROJECT` or
+`GOOGLE_GENAI_USE_VERTEXAI=true` (Vertex AI). Then the sandbox's
+`~/.gemini/settings.json` gets `security.auth.selectedType` (`vertex-ai` for
+that Vertex setup, else `gemini-api-key`; a `GOOGLE_API_KEY` alone selects
+nothing), so Gemini CLI starts without its auth menu. A type the user picked
+is kept; one of these two follows the keys when they change. A headless start always needs a key.
+An interactive `goose` panel with no provider set (`GOOSE_PROVIDER`) or saved
+in the sandbox's goose config opens `goose configure` first, then the session;
+headless Goose never runs `goose configure`.

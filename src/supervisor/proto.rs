@@ -20,10 +20,10 @@ use nanosb_protocol::{
 use runtime::exec::{ExecClient, ExecEvent, ExecHandle, ExecOptions};
 
 use crate::supervisor::secrets::SecretStore;
-use crate::supervisor::volumes::{VolumeError, VolumeRegistry};
+use crate::supervisor::volumes::{self, VolumeRegistry};
 use crate::supervisor::{now_ms, read_current_state, ScrollbackRing, Subscribers};
 
-fn map_state(s: crate::supervisor::SandboxState) -> nanosb_protocol::SandboxState {
+pub(crate) fn map_state(s: crate::supervisor::SandboxState) -> nanosb_protocol::SandboxState {
     use crate::supervisor::SandboxState as S;
     use nanosb_protocol::SandboxState as P;
     match s {
@@ -250,13 +250,17 @@ fn docker_status_in(sandbox_dir: &std::path::Path) -> Option<DockerStatus> {
     }
     let client =
         ExecClient::new(sandbox_dir.join("exec.sock")).with_io_timeout(DOCKER_STATUS_TIMEOUT);
-    match client.fs_read_to_string(runtime::config::DOCKER_STATUS_PATH) {
-        Ok(raw) => Some(serde_json::from_str(&raw).unwrap_or_else(|_| DockerStatus {
-            state: nanosb_protocol::DockerState::Failed,
-            error: Some("unreadable docker status".into()),
-            restarts: 0,
-            updated_ms: now_ms(),
-        })),
+    match super::guest_text::read_file(&client, runtime::config::DOCKER_STATUS_PATH) {
+        Some(raw) => {
+            let mut status = serde_json::from_slice(&raw).unwrap_or_else(|_| DockerStatus {
+                state: nanosb_protocol::DockerState::Failed,
+                error: Some("unreadable docker status".into()),
+                restarts: 0,
+                updated_ms: now_ms(),
+            });
+            status.error = status.error.map(|e| super::guest_text::clean(&e));
+            Some(status)
+        }
         _ => Some(DockerStatus {
             state: nanosb_protocol::DockerState::Starting,
             error: None,
@@ -269,7 +273,7 @@ fn docker_status_in(sandbox_dir: &std::path::Path) -> Option<DockerStatus> {
 /// True when `pid` is stopped (a `pause`d VM: SIGSTOP on Unix,
 /// `NtSuspendProcess` on Windows). If the state cannot be read, the VM counts
 /// as not stopped and the guest read relies on [`DOCKER_STATUS_TIMEOUT`].
-fn process_is_stopped(pid: i32) -> bool {
+pub fn process_is_stopped(pid: i32) -> bool {
     nanosb_platform::process::is_suspended(pid).unwrap_or(false)
 }
 
@@ -343,6 +347,7 @@ fn handle(
         Request::Pause { .. } => pause_vm(stream, ctx),
         Request::Resume { .. } => resume_vm(stream, ctx),
         Request::Exec(spec) => {
+            let identity = exec_identity(spec.user.as_deref(), spec.workload_user);
             let (command, args) =
                 as_user(spec.user.as_deref(), spec.command, spec.args, spec.shell);
             exec_buffered(
@@ -355,6 +360,7 @@ fn handle(
                 spec.shell,
                 spec.timeout_secs,
                 spec.rlimits,
+                identity,
             )
         }
         Request::Shell(spec) => exec_buffered(
@@ -367,6 +373,7 @@ fn handle(
             true,
             spec.timeout_secs,
             Vec::new(),
+            ExecIdentity::Sandbox,
         ),
         Request::ExecDefault(spec) => exec_default(stream, ctx, *spec),
         Request::ExecStream(spec) => {
@@ -390,8 +397,8 @@ fn handle(
                 tty: spec.tty,
                 cols: spec.cols,
                 rows: spec.rows,
-                // SDK exec runs as the exec agent's identity (unchanged).
-                workload_user: false,
+                workload_user: spec.workload_user,
+                agent_identity: false,
             };
             let args: Vec<String> = spec.args.clone();
             let argrefs: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -475,7 +482,7 @@ fn handle(
             }
         }
         Request::FsMkdir(p) => {
-            let c = exec_client(ctx);
+            let c = exec_client(ctx).files_as_workload_user(p.workload_user);
             match c.fs_mkdir(&p.path, p.recursive, p.mode) {
                 Ok(()) => ack_ok(stream),
                 Err(e) => Err(send_agent_error(stream, e)),
@@ -514,21 +521,10 @@ fn handle(
         Request::Create(_) => unsupported(stream, "verb is served by the helper daemon"),
         Request::Start { .. } => handle_start(stream, ctx),
         Request::Modify { spec, .. } => handle_modify(stream, ctx, spec),
-        Request::VolumeCreate(spec) => handle_volume_create(stream, ctx, spec),
-        Request::VolumeList { .. } => send(
-            stream,
-            &Response::Volumes {
-                volumes: ctx.volumes.list(),
-            },
-        ),
-        Request::VolumeGet(r) => match ctx.volumes.get(&r.volume) {
-            Ok(v) => send(stream, &Response::Volume(v)),
-            Err(e) => send_volume_error(stream, e),
-        },
-        Request::VolumeRemove(r) => match ctx.volumes.remove(&r.volume) {
-            Ok(()) => ack_ok(stream),
-            Err(e) => send_volume_error(stream, e),
-        },
+        req @ (Request::VolumeCreate(_)
+        | Request::VolumeList { .. }
+        | Request::VolumeGet(_)
+        | Request::VolumeRemove(_)) => send(stream, &volumes::respond(ctx.volumes, &req)),
         #[cfg(windows)]
         Request::MountAdd(spec) => match mount_add(ctx, &spec.mount) {
             Ok(()) => ack_ok(stream),
@@ -560,6 +556,13 @@ fn handle(
                 snapshots: Vec::new(),
             },
         ),
+        Request::ImageList
+        | Request::ImagePull(_)
+        | Request::ImageRemove(_)
+        | Request::ImagePrune => unsupported(
+            stream,
+            "image verbs are served by the nanosb-runtime helper, not a sandbox supervisor",
+        ),
         Request::MetricsStream { interval_ms, .. } => stream_metrics(stream, ctx, interval_ms),
         Request::AttachInput { data } => attach_input(stream, ctx, data),
         Request::AttachResize { cols, rows } => attach_resize(stream, ctx, cols, rows),
@@ -588,6 +591,7 @@ fn handle(
 /// `/.nanosb/hot` from boot. A live bind mount links the host path into it
 /// with a directory junction (no privilege needed; virtio-fs follows it) and
 /// bind-mounts the link at the target in the guest over the exec channel.
+/// What is mounted is given to the workload user there, the share itself is not.
 /// A tmpfs mount is made in the guest directly. Disk images cannot be added
 /// live (no block-device hotplug).
 #[cfg(windows)]
@@ -611,8 +615,10 @@ fn mount_add(
         ));
     }
     let client = exec_client(ctx).with_io_timeout(Duration::from_secs(30));
+    // Mounting takes root, whoever the sandbox's workload runs as.
+    let as_root = || ExecOptions::new().agent_identity(true);
     let run = |cmd: &str, args: &[&str]| -> std::result::Result<(), (C, String)> {
-        match client.exec(cmd, args) {
+        match client.exec_with(cmd, args, as_root()) {
             Ok(r) if r.exit_code == 0 => Ok(()),
             Ok(r) => Err((
                 C::Internal,
@@ -643,6 +649,15 @@ fn mount_add(
     } else {
         (host.clone(), None)
     };
+    if m.readonly {
+        // The link sits in a share that root in the guest can write to.
+        return Err((
+            C::Unsupported,
+            "a running sandbox cannot get a read-only mount on Windows: root in the sandbox \
+             could still write to it. Add the mount when you create the sandbox"
+                .into(),
+        ));
+    }
     // `mklink` wants a plain drive path, not the `\\?\` form.
     let dir_s = dir.to_string_lossy().to_string();
     let dir_s = dir_s.strip_prefix(r"\\?\").unwrap_or(&dir_s).to_string();
@@ -676,11 +691,68 @@ fn mount_add(
         None => run("mkdir", &["-p", target])?,
     }
     run("mount", &["-o", "bind", &source, target])?;
-    if m.readonly {
-        run("mount", &["-o", "remount,bind,ro", target])?;
-    }
+    give_live_mount(ctx, target, &source, (m.uid, m.gid));
     Ok(())
 }
+
+/// Give what was mounted to the spec's owner, else to the workload user: the hot
+/// share is root's, and so is all in it without an owner of its own. A failure
+/// is a notice, as at boot. A folder with many files takes a while, so this goes
+/// on in the background once [`GIVE_WAIT`] is over.
+#[cfg(windows)]
+fn give_live_mount(ctx: &Ctx, target: &str, source: &str, owner: (Option<u32>, Option<u32>)) {
+    let dir = ctx.sandbox_dir.to_path_buf();
+    let boot = super::current_boot();
+    let what = format!("the owner of the live mount {target} is not changed");
+    // An agent kept from an earlier version takes the verb for a start.
+    let agent = std::fs::read(dir.join("agent").join("exec-agent")).unwrap_or_default();
+    if !knows_give(&agent) {
+        super::add_notice(
+            &dir,
+            boot,
+            &format!("{what}: this sandbox's guest agent is older"),
+        );
+        return;
+    }
+    let id = |id: Option<u32>| id.map_or("-".to_string(), |id| id.to_string());
+    let args = [
+        "give".to_string(),
+        source.to_string(),
+        id(owner.0),
+        id(owner.1),
+    ];
+    let client = exec_client(ctx).with_io_timeout(Duration::from_secs(3600));
+    let (done, wait) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let root = ExecOptions::new().agent_identity(true);
+        let failed = match client.exec_with(GUEST_AGENT, &args, root) {
+            Ok(r) if r.exit_code == 0 => None,
+            Ok(r) => Some(r.stderr.trim().to_string()),
+            Err(e) => Some(e.to_string()),
+        };
+        if let Some(why) = failed {
+            super::add_notice(&dir, boot, &format!("{what}: {why}"));
+        }
+        let _ = done.send(());
+    });
+    let _ = wait.recv_timeout(GIVE_WAIT);
+}
+
+/// How long `mount_add` waits for the owner before it answers.
+#[cfg(windows)]
+const GIVE_WAIT: Duration = Duration::from_secs(10);
+
+/// Whether the guest agent in `file` knows the verb `give`.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn knows_give(file: &[u8]) -> bool {
+    let mark = runtime::config::AGENT_KNOWS_GIVE.as_bytes();
+    file.windows(mark.len()).any(|w| w == mark)
+}
+
+/// The agent's copy in the guest's tmpfs.
+#[cfg(windows)]
+const GUEST_AGENT: &str = "/.nanosb/exec-agent";
 
 fn ack_ok(stream: &mut LocalStream) -> std::io::Result<()> {
     send(
@@ -693,6 +765,7 @@ fn ack_ok(stream: &mut LocalStream) -> std::io::Result<()> {
 
 fn ack_stop(stream: &mut LocalStream, ctx: &Ctx, force: bool) -> std::io::Result<()> {
     if force {
+        super::KILLS.fetch_add(1, Ordering::SeqCst);
         ctx.force_stop.store(true, Ordering::SeqCst);
     }
     ctx.stop_requested.store(true, Ordering::SeqCst);
@@ -766,12 +839,40 @@ fn handle_wait(
     }
 }
 
+/// Pausing a paused VM changes nothing: Windows counts suspends, so a second
+/// one would need a second resume.
 fn pause_vm(stream: &mut LocalStream, ctx: &Ctx) -> std::io::Result<()> {
-    control_vm(stream, ctx, process::suspend)
+    // Not while a snapshot has the VM suspended: it resumes it afterwards.
+    let Some(_hold) = snapshot_hold(stream, ctx) else {
+        return Ok(());
+    };
+    control_vm(stream, ctx, |pid| {
+        if process_is_stopped(pid) {
+            return Ok(());
+        }
+        process::suspend(pid)
+    })
 }
 
 fn resume_vm(stream: &mut LocalStream, ctx: &Ctx) -> std::io::Result<()> {
+    // The guest would write to the disks while they are copied.
+    let Some(_hold) = snapshot_hold(stream, ctx) else {
+        return Ok(());
+    };
     control_vm(stream, ctx, process::resume)
+}
+
+/// The sandbox's snapshot hold; while a snapshot has it, `None` and the
+/// client is told.
+fn snapshot_hold(stream: &mut LocalStream, ctx: &Ctx) -> Option<super::snapshots::Hold> {
+    match super::snapshots::hold(ctx.sandbox_dir) {
+        Ok(hold) => Some(hold),
+        Err(e) => {
+            let e = e.to_protocol();
+            send_error(stream, e.code, e.message);
+            None
+        }
+    }
 }
 
 /// Apply `op` to the VM pid from the persisted state. Like the previous raw
@@ -852,7 +953,7 @@ fn handle_restart(stream: &mut LocalStream, ctx: &Ctx) -> std::io::Result<()> {
 
     // Starting is written before the flag so an in-flight `wait` never observes
     // a terminal state during the re-boot.
-    super::write_state(
+    super::next_boot(
         ctx.sandbox_dir,
         &crate::supervisor::SupervisorState {
             sandbox_name: ctx.sandbox_name.to_string(),
@@ -863,6 +964,11 @@ fn handle_restart(stream: &mut LocalStream, ctx: &Ctx) -> std::io::Result<()> {
             config_hash: ctx.config_hash.to_string(),
             exited_at_ms: None,
             supervisor_pid: Some(std::process::id() as i32),
+            supervisor_created: crate::supervisor::own_creation_stamp(),
+            boot: None,
+            failure: None,
+            workload_ended: false,
+            notices: Vec::new(),
             exec_ready: false,
         },
     );
@@ -932,21 +1038,6 @@ fn handle_secret_set(
 ) -> std::io::Result<()> {
     ctx.secrets.set(spec.key, spec.value);
     ack_ok(stream)
-}
-
-fn handle_volume_create(
-    stream: &mut LocalStream,
-    ctx: &Ctx,
-    spec: nanosb_protocol::VolumeCreateSpec,
-) -> std::io::Result<()> {
-    match ctx.volumes.create(&spec.volume) {
-        Ok(v) => send(stream, &Response::Volume(v)),
-        Err(e) => send_volume_error(stream, e),
-    }
-}
-
-fn send_volume_error(stream: &mut LocalStream, e: VolumeError) -> std::io::Result<()> {
-    send(stream, &Response::Error(e.to_protocol()))
 }
 
 fn handle_secret_remove(
@@ -1100,6 +1191,8 @@ fn sandbox_info(ctx: &Ctx) -> SandboxInfo {
         .unwrap_or(serde_json::Value::Null);
     let live = matches!(state.state, crate::supervisor::SandboxState::Running)
         && state.pid.map(|p| p > 0).unwrap_or(false);
+    let suspended = live && state.pid.is_some_and(process_is_stopped);
+    let snapshotting = live && super::snapshots::being_taken(ctx.sandbox_dir);
     SandboxInfo {
         name: ctx.sandbox_name.to_string(),
         state: map_state(state.state),
@@ -1118,10 +1211,38 @@ fn sandbox_info(ctx: &Ctx) -> SandboxInfo {
             .and_then(|v| v.as_bool())
             .unwrap_or(false),
         labels: std::collections::HashMap::new(),
+        paused: suspended && !snapshotting,
+        snapshotting,
+        held: suspended && snapshotting,
     }
 }
 
-/// Windows: run an exec as `user` (the exec agent runs commands as root)
+/// The identity a buffered exec runs with in the guest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ExecIdentity {
+    /// The sandbox's own: the workload user, or root beside a spec `command`
+    /// and with Docker (the guest agent decides, `workload_user.rs`).
+    Sandbox,
+    /// The workload user, asked for (`ExecRequest.workload_user`).
+    Workload,
+    /// The guest agent's: what [`as_user`]'s `su` starts from.
+    Agent,
+}
+
+/// The identity of an `exec` request. An explicit `user` is honoured on
+/// Windows only, through `su` ([`as_user`]), which needs root; elsewhere it
+/// is ignored, as it always was.
+fn exec_identity(user: Option<&str>, workload_user: bool) -> ExecIdentity {
+    if cfg!(windows) && user.is_some_and(|u| !u.is_empty()) {
+        ExecIdentity::Agent
+    } else if workload_user {
+        ExecIdentity::Workload
+    } else {
+        ExecIdentity::Sandbox
+    }
+}
+
+/// Windows: run an exec as `user` (started as root, see [`exec_identity`])
 /// by wrapping it in `su`, which keeps the environment and the working
 /// directory. Root, or no user, runs the command as is.
 #[cfg(windows)]
@@ -1174,6 +1295,7 @@ fn exec_buffered(
     shell: bool,
     timeout_secs: Option<u64>,
     rlimits: Vec<nanosb_protocol::Rlimit>,
+    identity: ExecIdentity,
 ) -> std::io::Result<()> {
     let c = exec_client(ctx);
     if !c.is_available() {
@@ -1200,6 +1322,8 @@ fn exec_buffered(
                 )
             })
             .collect(),
+        workload_user: identity == ExecIdentity::Workload,
+        agent_identity: identity == ExecIdentity::Agent,
         ..ExecOptions::default()
     };
     let argrefs: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -1258,6 +1382,7 @@ fn exec_default(
         false,
         spec.timeout_secs,
         spec.rlimits,
+        ExecIdentity::Sandbox,
     )
 }
 
@@ -1356,6 +1481,40 @@ fn exec_output_loop(handle: &mut ExecHandle, out: &Mutex<LocalStream>) -> std::i
     send_locked(out, &Response::Guest(exit))
 }
 
+/// How long a guest has to answer a Kill with its exit once the client is gone.
+const EXIT_GRACE: Duration = Duration::from_millis(1500);
+
+/// What ends an exec whose client went away.
+trait EndExec {
+    fn kill(&mut self);
+    /// Close the exec socket: the output loop then reads its end.
+    fn shutdown(&mut self);
+}
+
+impl EndExec for runtime::exec::ExecWriter {
+    fn kill(&mut self) {
+        let _ = runtime::exec::ExecWriter::kill(self);
+    }
+    fn shutdown(&mut self) {
+        let _ = runtime::exec::ExecWriter::shutdown(self);
+    }
+}
+
+/// The client is gone: Kill the guest's process, give it `grace` to say it
+/// exited (`done`: the output loop ended), else close the exec socket, so no
+/// thread or connection waits on a guest that stays silent.
+fn end_after_client_left(exec: &mut impl EndExec, done: &AtomicBool, grace: Duration) {
+    exec.kill();
+    let until = Instant::now() + grace;
+    while Instant::now() < until {
+        if done.load(Ordering::SeqCst) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    exec.shutdown();
+}
+
 /// Forward `exec_input`/`exec_resize` frames from the shared control reader to
 /// the exec handle while [`exec_output_loop`] streams. Acks only a successful
 /// write; a failed write errors the client instead of a false `ok`.
@@ -1376,9 +1535,10 @@ fn exec_input_reader(
             super::transport::MAX_CONTROL_LINE,
         ) {
             // Client gone (exec-scoped kill or timeout): stop the guest process
-            // so the single-threaded agent can serve the next exec.
+            // so the single-threaded agent can serve the next exec, and end
+            // the stream even if the guest never says it exited.
             Ok(0) => {
-                let _ = writer.kill();
+                end_after_client_left(&mut writer, done, EXIT_GRACE);
                 break;
             }
             Ok(_) => {
@@ -1633,22 +1793,39 @@ fn stream_metrics(
     send(stream, &Response::Event(StreamEvent::Done))
 }
 
+/// The VM process's CPU use between two samples, whoever asks for them.
+static CPU: nanosb_platform::usage::CpuMeter = nanosb_platform::usage::CpuMeter::new();
+
+/// How long a sample waits for the guest to say what it uses.
+const GUEST_MEMORY_TIMEOUT: Duration = Duration::from_millis(500);
+
 fn sample_metrics(ctx: &Ctx) -> Metrics {
     let state = read_current_state(ctx.sandbox_dir);
-    let (rss_bytes, cpu_percent) = match state.pid {
-        Some(pid) if pid > 0 => sample_process(pid),
-        _ => (0, 0.0),
-    };
-    // Windows has no `ps`: the guest reports its own memory.
-    #[cfg(windows)]
-    let (rss_bytes, memory_total) = guest_memory(ctx).unwrap_or((rss_bytes, 0));
-    #[cfg(not(windows))]
-    let memory_total = 0;
+    let used = state.pid.and_then(|pid| {
+        let used = nanosb_platform::usage::of(pid)?;
+        Some((CPU.percent(pid, used.cpu, Instant::now()), used.memory))
+    });
+    let (cpu_percent, host_memory) = used.unwrap_or_default();
+    // A paused guest answers nothing: no wait for it.
+    let guest = state
+        .pid
+        .filter(|pid| !process_is_stopped(*pid))
+        .and_then(|_| guest_memory(ctx));
+    let (cpus, memory_size) = size_of_sandbox(ctx.sandbox_dir);
     Metrics {
         cpu_percent,
-        memory_used_bytes: rss_bytes,
-        memory_total_bytes: memory_total,
-        disk_used_bytes: dir_size(ctx.sandbox_dir),
+        cpus,
+        memory_used_bytes: match guest {
+            // The system does not say what the VM process holds there.
+            Some((used, _)) if cfg!(windows) => used,
+            _ => host_memory,
+        },
+        guest_memory_used_bytes: guest.map(|(used, _)| used),
+        memory_total_bytes: match memory_size {
+            0 => guest.map_or(0, |(_, total)| total),
+            size => size,
+        },
+        disk_used_bytes: disk_use(ctx.sandbox_dir),
         disk_total_bytes: 0,
         net_rx_bytes: 0,
         net_tx_bytes: 0,
@@ -1659,54 +1836,51 @@ fn sample_metrics(ctx: &Ctx) -> Metrics {
     }
 }
 
-/// `(used, total)` bytes from the guest's `/proc/meminfo`.
-#[cfg(windows)]
+/// The vCPUs and the memory in bytes the sandbox was made with (0: not known).
+fn size_of_sandbox(dir: &std::path::Path) -> (u32, u64) {
+    let config: serde_json::Value = std::fs::read(dir.join("config.json"))
+        .ok()
+        .and_then(|text| serde_json::from_slice(&text).ok())
+        .unwrap_or_default();
+    let number = |key: &str| config[key].as_u64().unwrap_or(0);
+    (
+        u32::try_from(number("cpus")).unwrap_or(0),
+        number("memory_mb").saturating_mul(1024 * 1024),
+    )
+}
+
+/// `(used, total)` bytes of the guest's memory.
 fn guest_memory(ctx: &Ctx) -> Option<(u64, u64)> {
     let text = exec_client(ctx)
-        .with_io_timeout(Duration::from_secs(5))
+        .with_io_timeout(GUEST_MEMORY_TIMEOUT)
         .fs_read_to_string("/proc/meminfo")
         .ok()?;
+    memory_in_use(&text)
+}
+
+/// `(used, total)` bytes of a `/proc/meminfo`: used is what is not available
+/// to a program that asks for more, so without the file cache.
+fn memory_in_use(meminfo: &str) -> Option<(u64, u64)> {
     let field = |name: &str| {
-        text.lines()
-            .find(|l| l.starts_with(name))
-            .and_then(|l| l.split_whitespace().nth(1))
-            .and_then(|v| v.parse::<u64>().ok())
-            .map(|kb| kb * 1024)
+        let line = meminfo.lines().find(|l| l.starts_with(name))?;
+        let kb: u64 = line.split_whitespace().nth(1)?.parse().ok()?;
+        kb.checked_mul(1024)
     };
     let total = field("MemTotal:")?;
-    let avail = field("MemAvailable:").unwrap_or(0);
-    Some((total.saturating_sub(avail), total))
+    Some((total.saturating_sub(field("MemAvailable:")?), total))
 }
 
-fn sample_process(pid: i32) -> (u64, f64) {
-    let out = std::process::Command::new("ps")
-        .args(["-o", "rss=,%cpu=", "-p", &pid.to_string()])
-        .output();
-    if let Ok(out) = out {
-        let text = String::from_utf8_lossy(&out.stdout);
-        let mut parts = text.split_whitespace();
-        let rss_kb: u64 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
-        let cpu: f64 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0.0);
-        return (rss_kb * 1024, cpu);
-    }
-    (0, 0.0)
-}
-
-fn dir_size(path: &std::path::Path) -> u64 {
-    let mut total = 0;
-    if let Ok(entries) = std::fs::read_dir(path) {
-        for entry in entries.flatten() {
-            let p = entry.path();
-            if let Ok(meta) = entry.metadata() {
-                if meta.is_dir() {
-                    total += dir_size(&p);
-                } else {
-                    total += meta.len();
-                }
-            }
-        }
-    }
-    total
+/// What the files below `path` take on the disk. A disk image has holes: its
+/// size is the most it can hold.
+fn disk_use(path: &std::path::Path) -> u64 {
+    let entries = std::fs::read_dir(path).into_iter().flatten().flatten();
+    entries
+        .map(|entry| match entry.metadata() {
+            Ok(meta) if meta.is_dir() => disk_use(&entry.path()),
+            Ok(meta) => nanosb_platform::sparse::allocated(&entry.path(), &meta),
+            Err(_) => 0,
+        })
+        .sum()
 }
 
 fn fs_copy_from_host(
@@ -1793,7 +1967,7 @@ fn fs_write_stream(
     ctx: &Ctx,
     spec: FsWriteStreamSpec,
 ) -> std::io::Result<()> {
-    let c = exec_client(ctx);
+    let c = exec_client(ctx).files_as_workload_user(spec.workload_user);
     if !c.is_available() {
         send_error(
             stream,
@@ -1903,8 +2077,70 @@ fn send_agent_error(stream: &mut LocalStream, e: runtime::exec::ExecError) -> st
 
 #[cfg(test)]
 mod tests {
+    /// A guest that ignores the Kill: its socket is closed after the grace;
+    /// one that exits in time keeps it.
+    #[test]
+    fn a_guest_that_stays_silent_after_its_client_left_is_closed() {
+        #[derive(Default)]
+        struct Seen(Vec<&'static str>);
+        impl super::EndExec for Seen {
+            fn kill(&mut self) {
+                self.0.push("kill");
+            }
+            fn shutdown(&mut self) {
+                self.0.push("shutdown");
+            }
+        }
+        let done = std::sync::atomic::AtomicBool::new(false);
+        let mut seen = Seen::default();
+        let t = std::time::Instant::now();
+        super::end_after_client_left(&mut seen, &done, std::time::Duration::from_millis(100));
+        assert_eq!(seen.0, ["kill", "shutdown"]);
+        assert!(t.elapsed() < std::time::Duration::from_secs(1));
+        done.store(true, std::sync::atomic::Ordering::SeqCst);
+        let mut honest = Seen::default();
+        super::end_after_client_left(&mut honest, &done, std::time::Duration::from_secs(5));
+        assert_eq!(honest.0, ["kill"]);
+    }
+
     use super::*;
     use std::io::BufRead;
+
+    #[test]
+    fn memory_in_use_leaves_out_what_the_guest_can_free() {
+        let text = "MemTotal:  2033724 kB\nMemFree:  1287472 kB\nMemAvailable:  1588740 kB\n";
+        let kb = 1024;
+        assert_eq!(
+            memory_in_use(text),
+            Some(((2033724 - 1588740) * kb, 2033724 * kb))
+        );
+        assert_eq!(memory_in_use("MemTotal: 5 kB\n"), None);
+        assert_eq!(memory_in_use(""), None);
+    }
+
+    #[test]
+    fn a_disk_image_counts_with_what_it_holds() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir(d.path().join("logs")).unwrap();
+        std::fs::write(d.path().join("logs/a.log"), vec![1; 100_000]).unwrap();
+        let image = std::fs::File::create(d.path().join("rw.ext4")).unwrap();
+        nanosb_platform::sparse::mark_sparse(&image);
+        image.set_len(8 << 30).unwrap();
+        let used = disk_use(d.path());
+        assert!((100_000..64 << 20).contains(&used), "{used}");
+    }
+
+    #[test]
+    fn the_size_of_a_sandbox_comes_from_its_config() {
+        let d = tempfile::tempdir().unwrap();
+        assert_eq!(size_of_sandbox(d.path()), (0, 0));
+        std::fs::write(
+            d.path().join("config.json"),
+            r#"{"cpus": 2, "memory_mb": 2048}"#,
+        )
+        .unwrap();
+        assert_eq!(size_of_sandbox(d.path()), (2, 2 << 30));
+    }
 
     #[test]
     fn console_input_close_signals_eof() {
@@ -2007,6 +2243,11 @@ mod tests {
                 config_hash: "hash".into(),
                 exited_at_ms: Some(1234),
                 supervisor_pid: None,
+                supervisor_created: None,
+                boot: None,
+                failure: None,
+                workload_ended: false,
+                notices: Vec::new(),
                 exec_ready: false,
             };
             crate::supervisor::write_state(&self.dir, &s);
@@ -2037,6 +2278,32 @@ mod tests {
         let mut reader = BufReader::new(stream.try_clone().unwrap());
         reader.read_line(&mut line).unwrap();
         serde_json::from_str(line.trim()).unwrap()
+    }
+
+    /// A caller's exec gets the sandbox's identity, or the workload user on
+    /// request. Only Windows acts on `user`, through `su`, which takes root.
+    #[test]
+    fn an_older_agent_is_not_asked_to_give() {
+        assert!(!knows_give(b""));
+        assert!(!knows_give(b"\x7fELF exec-agent give boot relay"));
+        let mark = runtime::config::AGENT_KNOWS_GIVE;
+        assert!(knows_give(format!("\x7fELF..{mark}..").as_bytes()));
+    }
+
+    #[test]
+    fn exec_identity_per_request() {
+        assert_eq!(exec_identity(None, false), ExecIdentity::Sandbox);
+        assert_eq!(exec_identity(Some(""), false), ExecIdentity::Sandbox);
+        assert_eq!(exec_identity(None, true), ExecIdentity::Workload);
+        let (plain, asked) = if cfg!(windows) {
+            (ExecIdentity::Agent, ExecIdentity::Agent)
+        } else {
+            (ExecIdentity::Sandbox, ExecIdentity::Workload)
+        };
+        for user in ["nobody", "root"] {
+            assert_eq!(exec_identity(Some(user), false), plain, "{user}");
+            assert_eq!(exec_identity(Some(user), true), asked, "{user}");
+        }
     }
 
     #[test]
@@ -2156,6 +2423,101 @@ mod tests {
         assert!(paused.is_none(), "paused VM must not be probed");
     }
 
+    /// `get` and `list` say `paused` while the VM process is suspended (the
+    /// state stays `running`), and no longer once it is resumed.
+    #[test]
+    fn get_and_list_report_a_paused_vm() {
+        let h = TestHarness::new();
+        let mut child = if cfg!(windows) {
+            let mut c = std::process::Command::new("ping");
+            c.args(["-n", "30", "127.0.0.1"]);
+            c
+        } else {
+            let mut c = std::process::Command::new("sleep");
+            c.arg("30");
+            c
+        }
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+        let pid = child.id() as i32;
+        let mut s = crate::supervisor::read_current_state(&h.dir);
+        s.state = crate::supervisor::SandboxState::Running;
+        s.pid = Some(pid);
+        crate::supervisor::write_state(&h.dir, &s);
+        let ask = |req: Request| {
+            let ctx = h.ctx();
+            let (mut server, mut client) = pair();
+            let mut reader = BufReader::new(server.try_clone().unwrap());
+            handle(&mut server, &mut reader, &ctx, req).unwrap();
+            recv_resp(&mut client)
+        };
+        // What get and list say, once they agree. They can disagree for a
+        // moment: a process another test forks while this one probes the
+        // snapshot lock (`being_taken`) holds a copy of that probe's lock
+        // until it has started its program.
+        let seen = || {
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            loop {
+                let Response::Sandbox(get) = ask(Request::Get { name: "t".into() }) else {
+                    panic!("not a sandbox")
+                };
+                let Response::List(mut list) = ask(Request::List {
+                    all: true,
+                    label: None,
+                    limit: None,
+                    cursor: None,
+                }) else {
+                    panic!("not a list")
+                };
+                let listed = list.sandboxes.remove(0);
+                assert_eq!(get.state, nanosb_protocol::SandboxState::Running);
+                let agree = (get.paused, get.snapshotting) == (listed.paused, listed.snapshotting);
+                if (agree && !get.snapshotting) || std::time::Instant::now() > deadline {
+                    assert_eq!((get.state, get.paused), (listed.state, listed.paused));
+                    return get.paused;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        let wait_for = |want: bool| {
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            while process_is_stopped(pid) != want && std::time::Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            seen()
+        };
+        let before = seen();
+        let paused = {
+            assert!(matches!(
+                ask(Request::Pause { name: None }),
+                Response::Ok { .. }
+            ));
+            let paused = wait_for(true);
+            // Twice: one resume is still enough (Windows counts suspends).
+            assert!(matches!(
+                ask(Request::Pause { name: None }),
+                Response::Ok { .. }
+            ));
+            paused
+        };
+        let resumed = {
+            assert!(matches!(
+                ask(Request::Resume { name: None }),
+                Response::Ok { .. }
+            ));
+            wait_for(false)
+        };
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(
+            (before, paused, resumed),
+            (false, true, false),
+            "pid {pid} stopped now: {}",
+            process_is_stopped(pid)
+        );
+    }
+
     /// `Capability` exactly as `nanosb-protocol` 1.0.0 shipped it (before the
     /// Docker capabilities): strict, no `#[serde(other)]`. Consumers built
     /// against it (cloud node agent, containerd shim) fail on any newer value.
@@ -2249,6 +2611,7 @@ mod tests {
         }
         assert!(!caps.contains(&Capability::Signal));
         assert!(!caps.contains(&Capability::Snapshots));
+        assert!(!caps.contains(&Capability::Images));
     }
 
     #[test]
@@ -2578,6 +2941,7 @@ mod tests {
                     path: "/tmp/guest.bin".to_string(),
                     append: false,
                     mode: None,
+                    workload_user: false,
                 }),
             );
             assert!(matches!(

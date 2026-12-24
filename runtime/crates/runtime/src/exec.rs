@@ -58,6 +58,11 @@ pub struct ExecOptions {
     /// agent's own identity. A root exec agent (resident, as with Docker)
     /// drops to that uid/gid for this session; otherwise it is a no-op.
     pub workload_user: bool,
+    /// Run with the agent's own identity (root on a disk root) where the
+    /// channel serves as the workload user by default, i.e. a sandbox with no
+    /// workload command and no Docker. For the host's own administration of
+    /// the guest, never for a caller's command.
+    pub agent_identity: bool,
 }
 
 impl ExecOptions {
@@ -105,6 +110,12 @@ impl ExecOptions {
     /// Run the command as the sandbox's workload user (see the field).
     pub fn workload_user(mut self, workload_user: bool) -> Self {
         self.workload_user = workload_user;
+        self
+    }
+
+    /// Run the command with the agent's own identity (see the field).
+    pub fn agent_identity(mut self, agent_identity: bool) -> Self {
+        self.agent_identity = agent_identity;
         self
     }
 }
@@ -390,6 +401,8 @@ pub enum RawExecEvent {
     SessionInfo(SessionInfo),
     /// Reply to a session listing (v2 only).
     SessionList(Vec<SessionInfo>),
+    /// The disks are written (v2 only).
+    Flushed(exec_v2::Flushed),
 }
 
 #[derive(Serialize)]
@@ -408,6 +421,8 @@ struct ExecRequestWire<'a> {
     rows: u16,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     workload_user: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    agent_identity: bool,
 }
 
 #[derive(Deserialize)]
@@ -430,12 +445,19 @@ enum Open<'a> {
     SessionAttach { id: &'a str, since: u64 },
 }
 
+/// The most output [`ExecClient::exec_with`] buffers.
+pub const MAX_BUFFERED: usize = 64 << 20;
+
 /// Host-side exec client bound to one sandbox's exec socket.
 pub struct ExecClient {
     socket: PathBuf,
     protocol: ExecProtocol,
     /// Read/write timeout applied to every connection (None = unbounded).
     io_timeout: Option<Duration>,
+    /// Make directories and streamed files as the sandbox's workload user.
+    files_as_user: bool,
+    /// Set by [`Self::within`]: its connections are cut when time is up.
+    cut: Option<std::sync::Arc<Cut>>,
 }
 
 impl ExecClient {
@@ -450,7 +472,17 @@ impl ExecClient {
             socket: socket.into(),
             protocol,
             io_timeout: None,
+            files_as_user: false,
+            cut: None,
         }
+    }
+
+    /// Make directories ([`Self::fs_mkdir`]) and streamed files
+    /// ([`Self::fs_write_stream_open`]) as the sandbox's workload user, also
+    /// where file operations are root's (Docker, or a spec `command`).
+    pub fn files_as_workload_user(mut self, on: bool) -> Self {
+        self.files_as_user = on;
+        self
     }
 
     /// Choose which exec channel versions to offer.
@@ -472,12 +504,14 @@ impl ExecClient {
         self.socket.exists()
     }
 
-    /// Run a command and buffer all output.
+    /// Run a command and buffer its output (see [`Self::exec_with`]).
     pub fn exec(&self, command: &str, args: &[&str]) -> ExecResultT<ExecResult> {
         self.exec_with(command, args, ExecOptions::default())
     }
 
-    /// Run a command with options and buffer all output.
+    /// Run a command with options and buffer its output, at most
+    /// [`MAX_BUFFERED`] bytes of stdout and stderr together: past that the
+    /// call ends with an error (stream the output instead).
     pub fn exec_with(
         &self,
         command: &str,
@@ -490,10 +524,18 @@ impl ExecClient {
         let mut stderr = String::new();
         loop {
             match handle.next_event(None)? {
-                Some(ExecEvent::Output(chunk)) => match chunk.stream {
-                    Stream::Stdout => stdout.push_str(&chunk.data),
-                    Stream::Stderr => stderr.push_str(&chunk.data),
-                },
+                Some(ExecEvent::Output(chunk)) => {
+                    if stdout.len() + stderr.len() + chunk.data.len() > MAX_BUFFERED {
+                        return Err(ExecError::Protocol(format!(
+                            "the command's output is larger than {} MB",
+                            MAX_BUFFERED >> 20
+                        )));
+                    }
+                    match chunk.stream {
+                        Stream::Stdout => stdout.push_str(&chunk.data),
+                        Stream::Stderr => stderr.push_str(&chunk.data),
+                    }
+                }
                 Some(ExecEvent::Exit { code }) => {
                     return Ok(ExecResult {
                         exit_code: code,
@@ -555,6 +597,7 @@ impl ExecClient {
             cols: options.cols,
             rows: options.rows,
             workload_user: options.workload_user,
+            agent_identity: options.agent_identity,
         };
         serde_json::to_vec(&req)
             .map_err(|e| ExecError::Protocol(format!("serialize request: {}", e)))
@@ -612,6 +655,29 @@ impl ExecClient {
         }
     }
 
+    /// See [`flush_guest`].
+    fn flush(&self, hold: bool) -> ExecResultT<()> {
+        let mut h = self.connect_v2()?;
+        h.send_raw(&exec_v2::encode_json(kind::FLUSH, &exec_v2::Flush { hold }))?;
+        loop {
+            match h.next_raw_event(None)? {
+                Some(RawExecEvent::Flushed(done)) => {
+                    if hold && !done.held {
+                        // Written, but a program may still write after this.
+                        tracing::warn!("the guest's disks are written, but not all held");
+                    }
+                    return match done.errors.as_slice() {
+                        [] => Ok(()),
+                        errors => Err(ExecError::Io(std::io::Error::other(errors.join("; ")))),
+                    };
+                }
+                Some(RawExecEvent::Error { message }) => return Err(ExecError::Agent(message)),
+                Some(_) => {}
+                None => return Err(ExecError::NotAvailable("connection closed".into())),
+            }
+        }
+    }
+
     /// Kill and forget session `id`.
     pub fn session_close(&self, id: &str) -> ExecResultT<SessionInfo> {
         let mut h = self.connect_v2()?;
@@ -635,7 +701,9 @@ impl ExecClient {
 
     fn open_with_retry(&self, open: &Open<'_>) -> ExecResultT<ExecHandle> {
         // No socket means the VM is not up: fail fast. Retry only when the
-        // socket exists but the resident agent is not listening yet.
+        // socket exists but the resident agent is not listening yet; within a
+        // time limit the agent is known to be up, so a connection that ends
+        // means that the VM went away.
         if !self.socket.exists() {
             return Err(ExecError::NotAvailable(format!(
                 "no exec socket at {}",
@@ -648,7 +716,11 @@ impl ExecClient {
             attempt += 1;
             match self.try_open(open) {
                 Ok(handle) => return Ok(handle),
-                Err(e) if e.is_transient() && Instant::now() < deadline => {
+                Err(e)
+                    if e.is_transient()
+                        && Instant::now() < deadline
+                        && (self.cut.is_none() || matches!(e, ExecError::Busy(_))) =>
+                {
                     std::thread::sleep(retry_backoff(attempt));
                 }
                 Err(e) => return Err(e),
@@ -732,6 +804,9 @@ impl ExecClient {
                 .and_then(|_| stream.set_write_timeout(Some(timeout)))
                 .map_err(|e| ExecError::NotAvailable(format!("set socket timeout: {e}")))?;
         }
+        if let Some(cut) = &self.cut {
+            cut.track(&stream)?;
+        }
         Ok(stream)
     }
 }
@@ -758,6 +833,146 @@ impl ExecClient {
             ExecProtocol::V1 => self.fs_exists("/").map(|_| 1),
         }
     }
+}
+
+/// Cuts an exec short: its connections, and none after.
+#[derive(Default)]
+struct Cut {
+    done: std::sync::atomic::AtomicBool,
+    streams: std::sync::Mutex<Vec<LocalStream>>,
+}
+
+impl Cut {
+    fn cut(&self) {
+        self.done.store(true, std::sync::atomic::Ordering::SeqCst);
+        let mut streams = self.streams.lock().unwrap_or_else(|p| p.into_inner());
+        for s in streams.drain(..) {
+            let _ = s.shutdown(std::net::Shutdown::Both);
+        }
+    }
+
+    /// Keep a copy of `stream` to cut; `Err` once cut.
+    fn track(&self, stream: &LocalStream) -> ExecResultT<()> {
+        let mut streams = self.streams.lock().unwrap_or_else(|p| p.into_inner());
+        if self.done.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(ExecError::NotAvailable("out of time".into()));
+        }
+        streams.push(stream.try_clone()?);
+        Ok(())
+    }
+}
+
+impl ExecClient {
+    /// Run `f` with this client on a thread of its own and wait for it at most
+    /// `within` in all, then close its connections. The guest decides how long
+    /// an exec takes and how much it says (a socket timeout only bounds each
+    /// read): what must go on without it calls this.
+    pub fn within<T: Send + 'static>(
+        mut self,
+        within: Duration,
+        f: impl FnOnce(&ExecClient) -> ExecResultT<T> + Send + 'static,
+    ) -> ExecResultT<T> {
+        let cut = std::sync::Arc::new(Cut::default());
+        self.cut = Some(cut.clone());
+        self.io_timeout = Some(self.io_timeout.map_or(within, |t| t.min(within)));
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::Builder::new()
+            .name("guest-exec".into())
+            .spawn(move || {
+                let _ = tx.send(f(&self));
+            })?;
+        let out = rx.recv_timeout(within).unwrap_or_else(|_| {
+            Err(ExecError::NotAvailable(format!(
+                "no answer within {} ms",
+                within.as_millis()
+            )))
+        });
+        cut.cut();
+        out
+    }
+}
+
+impl ExecClient {
+    /// [`ExecClient::within`] for work whose length is not known: it goes on as
+    /// long as `moved` changes at least once every `idle`, for `max` in all.
+    /// `Err` and its connections cut otherwise.
+    pub fn while_moving<T: Send + 'static>(
+        mut self,
+        idle: Duration,
+        max: Duration,
+        moved: impl Fn() -> u64,
+        cancel: &dyn Fn() -> bool,
+        f: impl FnOnce(&ExecClient) -> ExecResultT<T> + Send + 'static,
+    ) -> ExecResultT<T> {
+        let cut = std::sync::Arc::new(Cut::default());
+        self.cut = Some(cut.clone());
+        self.io_timeout = Some(self.io_timeout.map_or(max, |t| t.min(max)));
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::Builder::new()
+            .name("guest-exec".into())
+            .spawn(move || {
+                let _ = tx.send(f(&self));
+            })?;
+        let start = std::time::Instant::now();
+        let (mut last, mut since) = (moved(), start);
+        let tick = idle.min(Duration::from_millis(200));
+        let out = loop {
+            match rx.recv_timeout(tick) {
+                Ok(out) => break out,
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                    break Err(ExecError::NotAvailable("it ended without an answer".into()))
+                }
+                Err(_) => {}
+            }
+            if cancel() {
+                break Err(ExecError::NotAvailable("it was ended".into()));
+            }
+            if start.elapsed() > max {
+                break Err(ExecError::NotAvailable(format!(
+                    "it took longer than {} s",
+                    max.as_secs()
+                )));
+            }
+            let now = moved();
+            if now != last {
+                (last, since) = (now, std::time::Instant::now());
+            } else if since.elapsed() >= idle {
+                break Err(ExecError::NotAvailable(format!(
+                    "no progress for {} s",
+                    idle.as_secs()
+                )));
+            }
+        };
+        cut.cut();
+        out
+    }
+}
+
+/// How long a stop, a restart or a snapshot waits for the guest to write its disks.
+/// Longer than a page cache of some GiB takes, and shorter than what a stop may take.
+pub const FLUSH_WITHIN: Duration = Duration::from_secs(exec_v2::FLUSH_WITHIN_SECS);
+
+/// Ask the guest behind `sock` to write everything to its disks, for `within` in all.
+/// `hold`: the VM ends right after this, so the disks take no more writes; a program that
+/// writes waits, and is never told that something is written which is then lost.
+///
+/// The agent does it. An agent without that request runs the image's `sync` program,
+/// which holds nothing, and fails if there is none.
+pub fn flush_guest(sock: &std::path::Path, hold: bool, within: Duration) -> ExecResultT<()> {
+    ExecClient::new(sock).within(within, move |client| match client.flush(hold) {
+        Err(ExecError::Unsupported(_) | ExecError::Agent(_)) => {
+            match client.exec_stream("sync", &[], ExecOptions::default(), |_| {})? {
+                0 => Ok(()),
+                code => Err(ExecError::Agent(format!("`sync` ended with code {code}"))),
+            }
+        }
+        done => done,
+    })
+}
+
+/// For the user: what a failed [`flush_guest`] can mean.
+pub fn flush_notice(what: &str, e: &ExecError) -> String {
+    format!("The last changes before the {what} may be missing from the sandbox's disk ({e}).")
 }
 
 /// How long session list/close/info replies may take.
@@ -967,6 +1182,10 @@ impl ExecHandle {
                         })?;
                         RawExecEvent::SessionList(l.sessions)
                     }
+                    kind::FLUSHED => RawExecEvent::Flushed(
+                        serde_json::from_slice(&f.payload)
+                            .map_err(|e| ExecError::Protocol(format!("decode flushed: {e}")))?,
+                    ),
                     // Unknown kinds from a newer agent are skipped.
                     _ => continue,
                 }));
@@ -1076,7 +1295,9 @@ impl ExecHandle {
                     }
                 }
                 RawExecEvent::Error { message } => ExecEvent::Error { message },
-                RawExecEvent::SessionInfo(_) | RawExecEvent::SessionList(_) => continue,
+                RawExecEvent::SessionInfo(_)
+                | RawExecEvent::SessionList(_)
+                | RawExecEvent::Flushed(_) => continue,
             }));
         }
     }
@@ -1254,6 +1475,7 @@ impl ExecClient {
                 path: path.to_string(),
                 append,
                 mode,
+                workload_user: self.files_as_user,
             },
         )?)?;
         Ok(FsWriteStream { stream })
@@ -1317,6 +1539,7 @@ impl ExecClient {
             path: path.to_string(),
             recursive,
             mode,
+            workload_user: self.files_as_user,
         })?)
     }
 
@@ -1377,6 +1600,71 @@ impl FsWriteStream {
 
 #[cfg(test)]
 mod tests {
+    /// Work that moves on is waited for; work that stalls is not.
+    #[test]
+    fn work_is_waited_for_while_it_moves_on() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        let moved = std::sync::Arc::new(AtomicU64::new(0));
+        let counter = moved.clone();
+        let client = ExecClient::new("/nonexistent/exec.sock");
+        let done = client.while_moving(
+            Duration::from_millis(100),
+            Duration::from_secs(10),
+            || moved.load(Ordering::SeqCst),
+            &|| false,
+            move |_| {
+                for _ in 0..6 {
+                    std::thread::sleep(Duration::from_millis(50));
+                    counter.fetch_add(1, Ordering::SeqCst);
+                }
+                Ok(7)
+            },
+        );
+        assert_eq!(done.unwrap(), 7);
+        let stalled = ExecClient::new("/nonexistent/exec.sock").while_moving(
+            Duration::from_millis(100),
+            Duration::from_secs(10),
+            || 0,
+            &|| false,
+            |_| {
+                std::thread::sleep(Duration::from_millis(600));
+                Ok(())
+            },
+        );
+        assert!(stalled.is_err());
+        // Ended from outside at once, whatever it does.
+        let t = std::time::Instant::now();
+        let ended = ExecClient::new("/nonexistent/exec.sock").while_moving(
+            Duration::from_secs(5),
+            Duration::from_secs(10),
+            || 0,
+            &|| t.elapsed() > Duration::from_millis(300),
+            |_| {
+                std::thread::sleep(Duration::from_secs(3));
+                Ok(())
+            },
+        );
+        assert!(ended.is_err() && t.elapsed() < Duration::from_secs(2));
+        // And within its time in all, though it moves on.
+        let busy = std::sync::Arc::new(AtomicU64::new(0));
+        let ticks = busy.clone();
+        let t = std::time::Instant::now();
+        let long = ExecClient::new("/nonexistent/exec.sock").while_moving(
+            Duration::from_secs(5),
+            Duration::from_millis(500),
+            || busy.load(Ordering::SeqCst),
+            &|| false,
+            move |_| {
+                for _ in 0..60 {
+                    std::thread::sleep(Duration::from_millis(50));
+                    ticks.fetch_add(1, Ordering::SeqCst);
+                }
+                Ok(())
+            },
+        );
+        assert!(long.is_err() && t.elapsed() < Duration::from_secs(2));
+    }
+
     #[test]
     fn io_timeout_bounds_a_silent_agent() {
         // Short path: Unix socket paths are length-limited on macOS.
@@ -1409,6 +1697,37 @@ mod tests {
     use nanosb_platform::local::LocalListener;
     use std::io::Write;
     /// Spawn a fake agent on a temp socket; returns (path, join-handle).
+    /// The same for each of the next `n` connections.
+    fn fake_agents<F>(n: usize, handler: F) -> (PathBuf, std::thread::JoinHandle<()>)
+    where
+        F: Fn(&mut LocalStream) + Send + Sync + 'static,
+    {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let k = SEQ.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!("nsb-y{}-{}.sock", std::process::id(), k));
+        let _ = std::fs::remove_file(&path);
+        let listener = LocalListener::bind(&path).unwrap();
+        let handler = std::sync::Arc::new(handler);
+        let h = std::thread::spawn(move || {
+            let mut served = Vec::new();
+            for _ in 0..n {
+                let Ok(mut s) = listener.accept() else {
+                    break;
+                };
+                let handler = handler.clone();
+                served.push(std::thread::spawn(move || {
+                    answer_hello_like_v1_guest(&mut s);
+                    handler(&mut s);
+                }));
+            }
+            for t in served {
+                let _ = t.join();
+            }
+        });
+        (path, h)
+    }
+
     fn fake_agent<F>(handler: F) -> (PathBuf, std::thread::JoinHandle<()>)
     where
         F: FnOnce(&mut LocalStream) + Send + 'static,
@@ -1429,6 +1748,88 @@ mod tests {
             }
         });
         (path_c, h)
+    }
+
+    /// A guest that says nothing, and one that never stops talking, are waited
+    /// for the given time in all, not per read.
+    #[test]
+    fn a_flush_ends_in_time_whatever_the_guest_does() {
+        let done = Duration::from_secs(1);
+        let (sock, _hung) = fake_agent(|_| std::thread::sleep(Duration::from_secs(20)));
+        let t = Instant::now();
+        assert!(flush_guest(&sock, true, Duration::from_millis(300)).is_err());
+        assert!(t.elapsed() < done, "{:?}", t.elapsed());
+
+        // An old agent: the flush is refused, then `sync` runs on another connection.
+        let (sock, talking) = fake_agents(2, |s| {
+            let mut len = [0u8; 4];
+            if s.read_exact(&mut len).is_err() {
+                return;
+            }
+            let _ = std::io::copy(
+                &mut s.try_clone().unwrap().take(u32::from_le_bytes(len) as u64),
+                &mut std::io::sink(),
+            );
+            let line = serde_json::json!({"type": "stdout", "data": "x".repeat(60_000)});
+            let body = serde_json::to_vec(&line).unwrap();
+            let started = Instant::now();
+            while started.elapsed() < Duration::from_secs(2)
+                && s.write_all(&(body.len() as u32).to_le_bytes()).is_ok()
+                && s.write_all(&body).is_ok()
+            {}
+        });
+        let t = Instant::now();
+        assert!(flush_guest(&sock, true, Duration::from_millis(300)).is_err());
+        assert!(t.elapsed() < done, "{:?}", t.elapsed());
+        // Its connection was closed: the guest can't go on talking.
+        talking.join().unwrap();
+        assert!(t.elapsed() < done, "{:?}", t.elapsed());
+    }
+
+    /// A v2 agent writes its disks and says what failed; the host waits for that.
+    #[test]
+    fn a_flush_waits_for_the_agent_and_says_what_failed() {
+        for (errors, ok) in [
+            (vec![], true),
+            (vec!["/data: Input/output error".to_string()], false),
+        ] {
+            let path = std::env::temp_dir().join(format!("nsb-f{}-{ok}.sock", std::process::id()));
+            let _ = std::fs::remove_file(&path);
+            let listener = LocalListener::bind(&path).unwrap();
+            let reply = errors.clone();
+            let agent = std::thread::spawn(move || {
+                let mut s = listener.accept().unwrap();
+                let _hello = read_frame(&mut s);
+                write_frame(
+                    &mut s,
+                    &serde_json::to_value(exec_v2::HelloAck::v2()).unwrap(),
+                );
+                let mut head = [0u8; exec_v2::HEADER_LEN];
+                s.read_exact(&mut head).unwrap();
+                let mut body = vec![0; u32::from_le_bytes(head[2..6].try_into().unwrap()) as usize];
+                s.read_exact(&mut body).unwrap();
+                assert_eq!(head[0], kind::FLUSH);
+                let asked: exec_v2::Flush = serde_json::from_slice(&body).unwrap();
+                assert!(asked.hold);
+                // It takes a while, but answers within the time.
+                std::thread::sleep(Duration::from_millis(300));
+                let done = exec_v2::Flushed {
+                    errors: reply,
+                    held: true,
+                };
+                s.write_all(&exec_v2::encode_json(kind::FLUSHED, &done))
+                    .unwrap();
+            });
+            let got = flush_guest(&path, true, Duration::from_secs(5));
+            assert_eq!(got.is_ok(), ok, "{got:?}");
+            if !ok {
+                assert!(got
+                    .unwrap_err()
+                    .to_string()
+                    .contains("/data: Input/output error"));
+            }
+            agent.join().unwrap();
+        }
     }
 
     /// If the next frame is the v2 hello, consume it and answer exactly like a
@@ -1506,6 +1907,66 @@ mod tests {
         h.join().unwrap();
     }
 
+    /// A guest that ignores Kill and stays silent: closing the exec socket
+    /// from the writer half ends the reader's wait, so its thread returns.
+    #[test]
+    fn closing_the_exec_socket_ends_a_silent_guests_stream() {
+        let (path, guest) = fake_agent(|s| {
+            let _req = read_frame(s);
+            // Reads what comes (the Kill) and never answers.
+            let mut buf = [0u8; 4096];
+            while matches!(std::io::Read::read(s, &mut buf), Ok(n) if n > 0) {}
+        });
+        let client = ExecClient::new(&path);
+        let mut handle = client
+            .start("sleep", &["1000"], ExecOptions::default())
+            .unwrap();
+        let mut writer = handle.try_clone_writer().unwrap();
+        let reader = std::thread::spawn(move || while let Ok(Some(_)) = handle.next_event(None) {});
+        writer.kill().unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(
+            !reader.is_finished(),
+            "a silent guest keeps the reader waiting"
+        );
+        writer.shutdown().unwrap();
+        let t = Instant::now();
+        while !reader.is_finished() && t.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(reader.is_finished(), "the reader still waits");
+        reader.join().unwrap();
+        // The guest reads its end once the writer is gone too, as in the
+        // supervisor, which drops it right after the shutdown (Windows: a
+        // named pipe cannot half-close, so its peer sees the end only when
+        // every clone is closed; Unix: already at the shutdown). Bounded, so
+        // a regression fails here instead of hanging the run.
+        drop(writer);
+        let t = Instant::now();
+        while !guest.is_finished() && t.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(guest.is_finished(), "the guest never read its end");
+        guest.join().unwrap();
+    }
+
+    #[test]
+    fn buffered_output_has_a_limit() {
+        let (path, h) = fake_agent(|s| {
+            let _req = read_frame(s);
+            let chunk = "x".repeat(1 << 20);
+            for _ in 0..(MAX_BUFFERED >> 20) + 2 {
+                write_frame(s, &serde_json::json!({"type":"stdout","data":chunk}));
+            }
+            write_frame(s, &serde_json::json!({"type":"exit","code":0}));
+        });
+        let client = ExecClient::new(&path);
+        let err = client.exec("yes", &[]).unwrap_err();
+        assert!(err.to_string().contains("larger than 64 MB"), "{err}");
+        drop(client);
+        let _ = h.join();
+    }
+
     #[test]
     fn exec_stream_reports_chunks_and_code() {
         let (path, h) = fake_agent(|s| {
@@ -1543,6 +2004,21 @@ mod tests {
             err
         );
         h.join().unwrap();
+    }
+
+    /// The identity flags are on the wire only when asked for: the guest's
+    /// own default (`exec-agent` `identity.rs`) applies otherwise.
+    #[test]
+    fn exec_request_carries_an_identity_only_when_asked() {
+        let json = |o: ExecOptions| {
+            String::from_utf8(ExecClient::request_json("id", &[], &o).unwrap()).unwrap()
+        };
+        let plain = json(ExecOptions::new());
+        assert!(!plain.contains("workload_user") && !plain.contains("agent_identity"));
+        let user = json(ExecOptions::new().workload_user(true));
+        assert!(user.contains(r#""workload_user":true"#) && !user.contains("agent_identity"));
+        let agent = json(ExecOptions::new().agent_identity(true));
+        assert!(agent.contains(r#""agent_identity":true"#) && !agent.contains("workload_user"));
     }
 
     #[test]

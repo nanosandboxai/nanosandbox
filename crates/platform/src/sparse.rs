@@ -46,6 +46,26 @@ pub fn mark_sparse(file: &File) {
 #[cfg(not(windows))]
 pub fn mark_sparse(_file: &File) {}
 
+/// The bytes a file takes on the disk; `meta` is its own. Less than its size
+/// when it has holes.
+#[cfg(unix)]
+pub fn allocated(_path: &Path, meta: &std::fs::Metadata) -> u64 {
+    use std::os::unix::fs::MetadataExt;
+    meta.blocks().saturating_mul(512)
+}
+
+/// The bytes a file takes on the disk; `meta` is its own. Less than its size
+/// when it has holes.
+#[cfg(not(unix))]
+pub fn allocated(path: &Path, meta: &std::fs::Metadata) -> u64 {
+    /// Only disk images have holes here: no other file is opened for it.
+    const SMALL: u64 = 64 << 20;
+    match meta.len() {
+        len if len < SMALL => len,
+        len => data_bytes(path).unwrap_or(len),
+    }
+}
+
 #[cfg(windows)]
 fn allocated_ranges(file: &File, len: u64) -> io::Result<Vec<(u64, u64)>> {
     use std::os::windows::io::AsRawHandle;
@@ -182,6 +202,17 @@ fn try_clone(src: &Path, dst: &Path) -> io::Result<bool> {
 #[cfg(not(target_os = "macos"))]
 fn try_clone(_src: &Path, _dst: &Path) -> io::Result<bool> {
     Ok(false)
+}
+
+/// Whether [`copy_sparse`] to `dst` (a file that does not exist yet) clones
+/// `src` in one step: tried, and the copy removed. If not, a copy takes time,
+/// and a file written meanwhile comes out mixed.
+pub fn clones(src: &Path, dst: &Path) -> bool {
+    let cloned = try_clone(src, dst).unwrap_or(false);
+    if cloned {
+        let _ = std::fs::remove_file(dst);
+    }
+    cloned
 }
 
 /// Copy the disk image `src` to `dst` (replaced if it exists), keeping it

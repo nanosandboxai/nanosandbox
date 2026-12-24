@@ -17,7 +17,11 @@
 mod boot;
 mod conn_limit;
 mod docker;
+mod flush;
 mod fs;
+#[cfg(target_os = "linux")]
+mod home;
+mod identity;
 mod peer;
 mod process;
 mod proto;
@@ -29,6 +33,8 @@ mod vsock;
 mod wire;
 mod workspace;
 
+#[cfg(all(test, target_os = "linux"))]
+mod mount_tests;
 #[cfg(test)]
 mod tests;
 
@@ -45,6 +51,16 @@ fn main() {
     if args.get(1).map(String::as_str) == Some("relay") {
         relay::main(&args[2..]);
     }
+    // `exec-agent give PATH UID GID` (`-`: the workload user's): a live mount.
+    #[cfg(target_os = "linux")]
+    if args.get(1).map(String::as_str) == Some("give") {
+        if let Err(e) = give(&args[2..]) {
+            // Named by the constant the host looks for in the agent's file.
+            diag(&format!("{}: {e}", runtime_config::AGENT_KNOWS_GIVE));
+            std::process::exit(1);
+        }
+        return;
+    }
     // `idle`: the placeholder workload when the agent itself runs resident
     // (as root, e.g. for Docker) and the spec has no command. It keeps the
     // VM's PID-1 workload alive and does nothing else.
@@ -53,11 +69,101 @@ fn main() {
             unsafe { libc::pause() };
         }
     }
-    let port: u32 = args.get(1).and_then(|p| p.parse().ok()).unwrap_or(1024);
+    // Anything else is a verb of a newer host. Refused: taken for a start, it
+    // would apply the mounts of this sandbox a second time.
+    let Some(port) = port_arg(args.get(1).map(String::as_str)) else {
+        diag(&format!("exec-agent: unknown command {:?}", args[1]));
+        std::process::exit(2);
+    };
 
     if let Err(e) = run(port) {
         diag(&format!("exec-agent: {}", e));
         std::process::exit(1);
+    }
+}
+
+/// The vsock port to serve: 1024 unless one is given; `None` if that is no port.
+fn port_arg(arg: Option<&str>) -> Option<u32> {
+    arg.map_or(Some(1024), |a| a.parse().ok())
+}
+
+/// Make the guest kernel refuse a user a hard link to a file that is not theirs
+/// to write, as most distributions do. Not every kernel has the setting.
+#[cfg(target_os = "linux")]
+fn protect_hardlinks() {
+    if let Err(e) = std::fs::write("/proc/sys/fs/protected_hardlinks", "1") {
+        if e.kind() != std::io::ErrorKind::NotFound {
+            diag(&format!("exec-agent: protected_hardlinks: {e}"));
+        }
+    }
+}
+
+/// Give a folder or file mounted into the running sandbox to the spec's owner,
+/// else to the workload user, by the rules of a Windows share at boot: a
+/// folder's root whoever has it, below it (and a single file) only what is
+/// root's. The folder it is mounted from (`/.nanosb/hot`) stays root's.
+#[cfg(target_os = "linux")]
+fn give(args: &[String]) -> Result<(), String> {
+    use exec_agent::tree::{give_below, give_file, open_at, open_dir, set_owner, stat};
+    use exec_agent::workload_user::{recorded_user, WORKLOAD_USER_FILE};
+    let [path, uid, gid] = args else {
+        return Err("needs PATH UID GID".into());
+    };
+    let id = |s: &str| match s {
+        "-" => Ok(None),
+        s => s.parse::<u32>().map(Some).map_err(|e| format!("{s}: {e}")),
+    };
+    let (uid, gid) = (id(uid)?, id(gid)?);
+    let user = recorded_user(std::fs::read_to_string(WORKLOAD_USER_FILE), false)?;
+    let path = std::path::Path::new(path);
+    let failed = |e: std::io::Error| format!("{}: {e}", path.display());
+    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+        return Err("needs a path in a folder".into());
+    };
+    let entry = open_at(&open_dir(parent).map_err(failed)?, name, 0).map_err(failed)?;
+    let kind = stat(&entry).map_err(failed)?.st_mode & libc::S_IFMT;
+    let owner = (uid.or(user.map(|u| u.0)), gid.or(user.map(|u| u.1)));
+    match kind {
+        libc::S_IFDIR => {
+            set_owner(&entry, owner.0, owner.1).map_err(failed)?;
+            if let (Some(uid), Some(gid)) = owner {
+                give_below(&entry, uid, gid).map_err(failed)?;
+            }
+        }
+        libc::S_IFREG => {
+            set_owner(&entry, uid, gid).map_err(failed)?;
+            if let (Some(uid), Some(gid)) = owner {
+                give_file(&entry, uid, gid).map_err(failed)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// What the user should know about this boot: a mount that failed, an entry
+/// that was moved. On the console at once; the host reads them all from
+/// [`runtime_config::BOOT_NOTICES_PATH`] once the agent answers.
+#[cfg(target_os = "linux")]
+fn notice(what: &str) {
+    diag(&format!("exec-agent: {what}"));
+    let mut all = NOTICES.lock().unwrap_or_else(|p| p.into_inner());
+    all.push(what.to_string());
+}
+
+#[cfg(target_os = "linux")]
+static NOTICES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// Write what [`notice`] collected, for the host.
+#[cfg(target_os = "linux")]
+fn write_notices() {
+    let all = NOTICES.lock().unwrap_or_else(|p| p.into_inner());
+    if all.is_empty() {
+        return;
+    }
+    let json = serde_json::to_string(&*all).unwrap_or_default();
+    if let Err(e) = std::fs::write(runtime_config::BOOT_NOTICES_PATH, json) {
+        diag(&format!("exec-agent: {}: {e}", runtime_config::BOOT_NOTICES_PATH));
     }
 }
 
@@ -153,6 +259,33 @@ struct MountPlan {
     gid: Option<u32>,
     #[serde(default)]
     readonly: bool,
+    /// Give what root owns in this share to the workload user (the host's
+    /// choice: its own `state/` folders; on Windows every share).
+    #[serde(default)]
+    give: bool,
+    /// Whatever owner the share's root has now, make it the spec's `uid` /
+    /// `gid`, else the workload user. Only the Windows driver sends this: its
+    /// virtio-fs server reports files without a stored owner as the root's.
+    #[serde(default)]
+    give_root: bool,
+}
+
+/// What applying the startup config leaves to do.
+#[cfg(target_os = "linux")]
+struct Started {
+    docker: Option<runtime_config::DockerConfig>,
+    /// The mounted shares to give to the workload user.
+    give: Vec<Given>,
+}
+
+#[cfg(target_os = "linux")]
+struct Given {
+    /// What was really mounted: its path may lead to something else, or to
+    /// nothing.
+    mounted: std::os::fd::OwnedFd,
+    /// The owner the spec asks for, instead of the user.
+    uid: Option<u32>,
+    gid: Option<u32>,
 }
 
 /// The guest device of a `disk` mount: its `source` when that is a guest
@@ -169,19 +302,42 @@ fn disk_source(plan: &MountPlan) -> Result<String, String> {
     }
 }
 
-fn apply_one_mount(plan: &MountPlan) -> Result<(), String> {
-    if plan.kind == "file" {
-        // A file is bind-mounted over a file: create an empty one to cover.
-        if let Some(parent) = std::path::Path::new(&plan.target).parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        if std::fs::symlink_metadata(&plan.target).is_err() {
-            let _ = std::fs::File::create(&plan.target);
-        }
+/// Mount one entry of the plan. Its target is walked as `home::make` does, so
+/// no link the workload user left there moves the mount somewhere else, and
+/// the mount itself goes onto the entry that walk found.
+#[cfg(target_os = "linux")]
+fn apply_one_mount(
+    plan: &MountPlan,
+    tree: &exec_agent::tree::Tree,
+) -> Result<std::os::fd::OwnedFd, String> {
+    use exec_agent::tree::{open_at, proc_path, InTheWay, Want};
+    use std::os::unix::ffi::OsStrExt;
+    let path_c = |p: std::path::PathBuf| {
+        std::ffi::CString::new(p.as_os_str().as_bytes()).map_err(|e| e.to_string())
+    };
+    // A file is bind-mounted over a file: an empty one is created to cover.
+    let want = if plan.kind == "file" {
+        Want::File
     } else {
-        let _ = std::fs::create_dir_all(&plan.target);
-    }
-    let target = std::ffi::CString::new(plan.target.clone()).map_err(|e| e.to_string())?;
+        Want::Dir
+    };
+    // The file itself, wherever its name leads by now; held until the mount,
+    // and opened first: without it nothing is prepared.
+    let source_file = match &plan.source {
+        Some(p) if plan.kind == "file" => {
+            Some(open_bind_source(std::path::Path::new(p)).map_err(|e| format!("{p}: {e}"))?)
+        }
+        _ => None,
+    };
+    let found = home::make(
+        tree,
+        std::path::Path::new(&plan.target),
+        want,
+        InTheWay::MoveAside,
+    )
+    .map_err(|e| e.to_string())?;
+    let (dir, name) = found.at.as_ref().ok_or("the target is the root")?;
+    let target = path_c(found.proc_path())?;
     let mut flags: libc::c_ulong = 0;
     for opt in &plan.options {
         match opt.as_str() {
@@ -220,21 +376,47 @@ fn apply_one_mount(plan: &MountPlan) -> Result<(), String> {
         "tmpfs" => plan.options.join(","),
         _ => String::new(),
     };
+    let source = match &source_file {
+        Some(fd) => proc_path(fd).to_string_lossy().into_owned(),
+        None => source,
+    };
     let c_source = std::ffi::CString::new(source).map_err(|e| e.to_string())?;
     let c_fstype = std::ffi::CString::new(fstype).map_err(|e| e.to_string())?;
-    let c_data = std::ffi::CString::new(data).map_err(|e| e.to_string())?;
-    let rc = unsafe {
-        libc::mount(
-            c_source.as_ptr(),
-            target.as_ptr(),
-            c_fstype.as_ptr(),
-            flags | extra,
-            c_data.as_ptr() as *const libc::c_void,
-        )
+    let mount = |data: &str| -> Result<(), std::io::Error> {
+        let c_data = std::ffi::CString::new(data)?;
+        let rc = unsafe {
+            libc::mount(
+                c_source.as_ptr(),
+                target.as_ptr(),
+                c_fstype.as_ptr(),
+                flags | extra,
+                c_data.as_ptr() as *const libc::c_void,
+            )
+        };
+        match rc {
+            0 => Ok(()),
+            _ => Err(std::io::Error::last_os_error()),
+        }
     };
-    if rc != 0 {
-        return Err(std::io::Error::last_os_error().to_string());
+    match mount(&data) {
+        // ext4's answer to a journal that needs recovery on a device that cannot
+        // be written: the last sandbox with this disk was stopped by force. The
+        // host lets no other one write to it meanwhile. What the journal holds is
+        // missing, so parts of the file system may not fit together.
+        Err(e) if skips_journal(plan, &e) => {
+            mount("noload").map_err(|e| e.to_string())?;
+            notice(&format!(
+                "{} was not closed cleanly, and it is mounted read-only without a repair: \
+                 files or folders can be damaged, and the last writes missing. To repair it, \
+                 stop every sandbox that uses it, then mount it writable in one",
+                plan.target
+            ));
+        }
+        r => r.map_err(|e| e.to_string())?,
     }
+    // Opened again by name, the entry is what was mounted.
+    let mounted = open_at(dir, name, 0).map_err(|e| format!("open the mount: {e}"))?;
+    let target = path_c(proc_path(&mounted))?;
     // The kernel ignores MS_RDONLY on a new bind mount; it takes a remount.
     if extra & libc::MS_BIND != 0 && flags & (libc::MS_RDONLY as libc::c_ulong) != 0 {
         let rc = unsafe {
@@ -253,22 +435,114 @@ fn apply_one_mount(plan: &MountPlan) -> Result<(), String> {
             ));
         }
     }
-    if plan.uid.is_some() || plan.gid.is_some() {
+    if gives_root(plan, dir) {
+        // Here, before anything looks a file up: what has no stored owner
+        // follows the root, and the kernel keeps the first answer for a while.
+        let user = tree.user.as_ref();
+        let uid = plan.uid.or(user.map(|u| u.uid));
+        let gid = plan.gid.or(user.map(|u| u.gid));
+        if let Err(e) = exec_agent::tree::set_owner(&mounted, uid, gid) {
+            notice(&format!("the owner of {} is not changed: {e}", plan.target));
+        }
+    } else if plan.readonly && (plan.uid.is_some() || plan.gid.is_some()) {
+        let st = exec_agent::tree::stat(&mounted).map_err(|e| e.to_string())?;
+        if plan.uid.is_some_and(|u| u != st.st_uid) || plan.gid.is_some_and(|g| g != st.st_gid) {
+            notice(&format!(
+                "the uid and gid set for {} have no effect: it is mounted read-only",
+                plan.target
+            ));
+        }
+    } else if plan.uid.is_some() || plan.gid.is_some() {
         let uid = plan.uid.map(|u| u as libc::uid_t).unwrap_or(u32::MAX);
         let gid = plan.gid.map(|g| g as libc::gid_t).unwrap_or(u32::MAX);
         unsafe {
             libc::chown(target.as_ptr(), uid, gid);
         }
     }
-    Ok(())
+    Ok(mounted)
+}
+
+/// Whether a mount that failed with `e` is tried again without the journal: only
+/// a read-only ext4 disk, and only for the error of a recovery it cannot do.
+#[cfg(target_os = "linux")]
+fn skips_journal(plan: &MountPlan, e: &std::io::Error) -> bool {
+    plan.kind == "disk"
+        && plan.readonly
+        && plan.fstype.as_deref() == Some("ext4")
+        && e.raw_os_error() == Some(libc::EROFS)
+}
+
+/// Where the folders that single files are shared from are mounted.
+#[cfg(target_os = "linux")]
+const STAGING_DIR: &str = "/.nanosb/mnt";
+
+/// Close [`STAGING_DIR`] to everyone but root before anything is mounted in it.
+/// The files are bound to their targets, so nobody needs the path, and who
+/// owns a folder there could add, replace and remove files in it by path. A
+/// link in its place is refused: it would close some other folder.
+#[cfg(target_os = "linux")]
+fn close_staging(tree: &exec_agent::tree::Tree) -> std::io::Result<()> {
+    use exec_agent::tree::{InTheWay, Want};
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::path::Path::new(STAGING_DIR);
+    let found = home::make(tree, dir, Want::Dir, InTheWay::Refuse)?;
+    if found.path != dir {
+        return Err(std::io::Error::other("a link is in its place"));
+    }
+    std::fs::set_permissions(found.proc_path(), std::fs::Permissions::from_mode(0o700))
+}
+
+/// Whether the root of a mounted share gets an owner whatever it has now.
+/// `parent` is the folder it is mounted in. Of the runtime's own folders only
+/// those of single files, and only if no user can get there.
+#[cfg(target_os = "linux")]
+fn gives_root(plan: &MountPlan, parent: &std::os::fd::OwnedFd) -> bool {
+    let closed = || {
+        plan.target.starts_with(&format!("{STAGING_DIR}/"))
+            && exec_agent::tree::stat(parent)
+                .is_ok_and(|st| st.st_uid == 0 && st.st_mode & 0o077 == 0)
+    };
+    plan.give_root && !plan.readonly && (!plan.target.starts_with("/.nanosb/") || closed())
+}
+
+/// Whether a mounted share is given to the workload user. Not a read-only one,
+/// nor the ones below `/.nanosb` (the folders single files are shared from, the
+/// live mounts): those expose more than what was mounted.
+#[cfg(target_os = "linux")]
+fn to_give(plan: &MountPlan) -> bool {
+    plan.give
+        && !plan.readonly
+        && matches!(plan.kind.as_str(), "virtiofs" | "file")
+        && !plan.target.starts_with("/.nanosb/")
+}
+
+/// The file to bind for a single-file mount, out of its folder's share. The
+/// share is writable in the guest, so a link there must not lead out of it.
+#[cfg(target_os = "linux")]
+fn open_bind_source(path: &std::path::Path) -> std::io::Result<std::os::fd::OwnedFd> {
+    use exec_agent::tree::{open_dir, stat};
+    use std::os::unix::fs::OpenOptionsExt;
+    let share = stat(&open_dir(path.parent().unwrap_or(path))?)?.st_dev;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_PATH)
+        .open(path)?;
+    let fd = std::os::fd::OwnedFd::from(file);
+    if stat(&fd)?.st_dev != share {
+        return Err(std::io::Error::other("the file is a link out of its share"));
+    }
+    Ok(fd)
 }
 
 /// Apply the startup config (rlimits, hostname, mounts) and return the
 /// Docker config to bootstrap, if Docker is enabled. The caller starts the
 /// bootstrap ([`start_docker`]) in the process that keeps serving the exec
 /// channel: `exec-agent boot` forks before it, so a thread spawned here
-/// would not survive in the serving child.
-fn apply_startup_config() -> Option<runtime_config::DockerConfig> {
+/// would not survive in the serving child. `tree` is the root, see
+/// `home::make`.
+#[cfg(target_os = "linux")]
+fn apply_startup_config(tree: &exec_agent::tree::Tree) -> Started {
+    protect_hardlinks();
     if let Ok(specs) = std::env::var("NANOSB_RLIMITS") {
         let limits: Vec<String> = serde_json::from_str(&specs).unwrap_or_default();
         for (resource, limit) in parse_rlimits(&limits) {
@@ -290,28 +564,6 @@ fn apply_startup_config() -> Option<runtime_config::DockerConfig> {
             }
         }
     }
-    let docker_enabled = std::env::var("NANOSB_DOCKER")
-        .ok()
-        .and_then(|d| serde_json::from_str::<runtime_config::DockerConfig>(&d).ok())
-        .is_some_and(|d| d.enabled);
-    if let Ok(mounts) = std::env::var("NANOSB_MOUNTS") {
-        match serde_json::from_str::<Vec<MountPlan>>(&mounts) {
-            Ok(plans) => {
-                for plan in &plans {
-                    // The Docker bootstrap owns the data disk: it formats a
-                    // blank one, mounts it and grows the file system after
-                    // the host grew the image.
-                    if docker_enabled && plan.kind == "disk" && plan.target == "/var/lib/docker" {
-                        continue;
-                    }
-                    if let Err(e) = apply_one_mount(plan) {
-                        diag(&format!("exec-agent: mount {} failed: {}", plan.target, e));
-                    }
-                }
-            }
-            Err(e) => diag(&format!("exec-agent: bad NANOSB_MOUNTS: {}", e)),
-        }
-    }
     // Registry credentials ride the boot env (secrets channel), never
     // NANOSB_DOCKER. Drop the var from our env while still single-threaded so
     // exec sessions do not inherit it; docker.rs writes them to the /run tmpfs.
@@ -324,7 +576,7 @@ fn apply_startup_config() -> Option<runtime_config::DockerConfig> {
         })
         .unwrap_or_default();
     std::env::remove_var(runtime_config::DOCKER_AUTH_ENV);
-    match std::env::var("NANOSB_DOCKER") {
+    let docker = match std::env::var("NANOSB_DOCKER") {
         Ok(docker) => match serde_json::from_str::<runtime_config::DockerConfig>(&docker) {
             Ok(mut cfg) => {
                 cfg.registry_auths = registry_auths;
@@ -336,7 +588,47 @@ fn apply_startup_config() -> Option<runtime_config::DockerConfig> {
             }
         },
         Err(_) => None,
+    };
+    let docker_enabled = docker.as_ref().is_some_and(|d| d.enabled);
+    // What root writes to `/etc` goes there before anything is mounted: a file
+    // the user mounts over it is the user's, on the host.
+    if let Some(cfg) = docker.as_ref().filter(|d| d.enabled) {
+        docker::write_daemon_json(cfg);
     }
+    let mut give = Vec::new();
+    if let Ok(mounts) = std::env::var("NANOSB_MOUNTS") {
+        match serde_json::from_str::<Vec<MountPlan>>(&mounts) {
+            Ok(plans) => {
+                let staging = format!("{STAGING_DIR}/");
+                // An agent that is not root cannot, and mounts nothing either.
+                let root = unsafe { libc::geteuid() } == 0;
+                if root && plans.iter().any(|p| p.target.starts_with(&staging)) {
+                    if let Err(e) = close_staging(tree) {
+                        notice(&format!("{STAGING_DIR} is not closed to the user: {e}"));
+                    }
+                }
+                for plan in &plans {
+                    // The Docker bootstrap owns the data disk: it formats a
+                    // blank one, mounts it and grows the file system after
+                    // the host grew the image.
+                    if docker_enabled && plan.kind == "disk" && plan.target == "/var/lib/docker" {
+                        continue;
+                    }
+                    match apply_one_mount(plan, tree) {
+                        Ok(mounted) if to_give(plan) => give.push(Given {
+                            mounted,
+                            uid: plan.uid,
+                            gid: plan.gid,
+                        }),
+                        Ok(_) => {}
+                        Err(e) => notice(&format!("{} is not mounted: {}", plan.target, e)),
+                    }
+                }
+            }
+            Err(e) => diag(&format!("exec-agent: bad NANOSB_MOUNTS: {}", e)),
+        }
+    }
+    Started { docker, give }
 }
 
 /// Start the Docker bootstrap on a background thread so the vsock listener
@@ -358,17 +650,26 @@ static CONN_LIMIT: conn_limit::ConnLimit = conn_limit::ConnLimit::new(conn_limit
 
 #[cfg(target_os = "linux")]
 fn run(port: u32) -> Result<(), String> {
-    start_docker(apply_startup_config());
-    serve_forever(port)
+    // A directory root: the host prepared it, and nothing is moved in it.
+    let tree = exec_agent::tree::Tree::open(std::path::Path::new("/"), None, None, notice)
+        .map_err(|e| format!("open /: {e}"))?;
+    start_docker(apply_startup_config(&tree).docker);
+    serve_forever(port, || true)
 }
 
-/// Serve the exec channel on vsock `port` until the process ends.
+/// Serve the exec channel on vsock `port` until the process ends. The host takes
+/// the first answer as "the sandbox runs", so nothing is answered until
+/// `may_answer` returns, and nothing at all if it says no. A host that connects
+/// meanwhile waits in the backlog.
 #[cfg(target_os = "linux")]
-fn serve_forever(port: u32) -> Result<(), String> {
+fn serve_forever(port: u32, may_answer: impl FnOnce() -> bool) -> Result<(), String> {
     diag(&format!("exec-agent: listening on vsock port {}", port));
     // The guest SERVES a vsock listener and the host connects in (libkrun's
     // `listen=true` acceptor bridges the host's unix socket to us).
     let listener = vsock::VsockListener::bind(port)?;
+    if !may_answer() {
+        return Err("the workload does not run: the exec channel is not served".into());
+    }
     std::thread::Builder::new()
         .name("session-reaper".into())
         .spawn(|| loop {

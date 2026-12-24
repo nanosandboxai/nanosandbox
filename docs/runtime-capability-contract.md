@@ -43,12 +43,14 @@ must check that a capability is present before calling the verbs it gates
 | `signal` | reserved — never advertised. `kill` accepts only SIGTERM/SIGKILL |
 | `wait` | blocking `wait` verb (returns exit code) |
 | `exec_pty` | `exec_stream` with a PTY + live stdin/resize frames |
+| `images` | `image_list` / `image_pull` (streamed, cancellable) / `image_remove` / `image_prune` over the helper's OCI image cache — **helper only** |
 | `docker` | helper advertises Docker-in-VM config support; clients gate on it. Container operations use `exec`; bridge networking needs `docker_bridge`. Advertised only on a `1.1.0` hello (see below). |
 | `docker_bridge` | helper advertises Docker-in-VM bridge networking (Epic 8 Tier 2). Clients gate `docker.network: bridge` on it; without it use `host` (`none` is rejected). Advertised only when the installed libkrunfw carries the `libkrunfw.docker-netfilter` marker (the Docker netfilter kernel overlay); `docker` is advertised regardless of the firmware. Both are advertised only on a `1.1.0` hello (see below). |
 
 Clients MUST tolerate capability strings they do not know (a newer helper) and
-treat them as unsupported; the Rust client maps them to `Capability::Unknown`,
-which is never advertised and never satisfies `supports`. Rust clients built
+treat them as unsupported; the Rust client drops them from the `hello_ok`
+list (a lone unknown string parses as `Capability::Unknown`, which is never
+advertised and never satisfies `supports`). Rust clients built
 against `nanosb-protocol` 1.0.0 (an older shim or node agent) parse
 capabilities strictly, so a helper advertises `docker`/`docker_bridge` only when
 the hello negotiates `1.1.0` (`protocol_max` >= `1.1.0`, as
@@ -61,30 +63,66 @@ advertised: the shim's `kill` path uses SIGTERM then SIGKILL, both of which the
 supervisor honours. A consumer that gates on `Signal` must be updated to gate on
 `lifecycle` instead — recorded here as the compatibility note for that surface.
 
+`images` is advertised only by the `nanosb-runtime` helper (it owns the shared
+image cache); per-sandbox supervisors never advertise it and answer the image
+verbs `unsupported`. It is additive: the node agent and the containerd shim
+spawn `nanosb supervise` and never call image verbs, so they are unaffected.
+
+A buffered `exec` (and `shell`) answer holds at most 64 MB of stdout and
+stderr together; past that the supervisor answers an error and ends the
+command. `exec_stream` streams the output and has no limit. The cloud node
+agent and the containerd shim, which run commands through the same
+supervisor, use `exec_stream` for anything that may print more.
+
 `exec` and `exec_pty` are advertised **only when the exec channel is configured**
 (the resident agent is up); a consumer should treat their absence as "no exec
 here" rather than retrying. See §3.3.
 
-**On Windows VM sandboxes are not supported yet** (no VM driver), so the helper
-advertises only `lifecycle`, `handles`, `volumes` and `wait`. It omits `exec`,
-`exec_pty`, `fs`, `logs`, `metrics`, `networking`, `ephemeral`, `secrets`,
-`snapshots`, `pause` and `restart`, because no sandbox can be created or run
-there. See §3 for how the verbs behave.
+**On Windows** VM sandboxes run through the WHP driver (`whp.rs`), and the
+helper advertises the same capabilities as on macOS and Linux. Only when the
+driver is unavailable (its support files `krun.dll`, `libkrunfw.dll`,
+`krun-init` are missing, or Windows Hypervisor Platform is off) does it
+advertise just `lifecycle`, `handles` and `wait`, omitting everything that needs
+a sandbox to be created or run. See §3 for how the verbs behave then.
 
 ## 3. Process contract
 
 - The runtime helper binary is **`nanosb-runtime`** (`src/bin/nanosb_runtime.rs`).
   It serves the protocol on a local socket and is the only process a consumer
   needs to speak to. On macOS/Linux the control endpoint is a Unix socket.
-  On Windows (where VM sandboxes are not supported yet) it is a per-user
-  named pipe derived from the same path, and, lacking a VM driver, the helper
+  On Windows it is a per-user named pipe derived from the same path. When
+  the WHP driver is unavailable there, the helper
   serves `volumes/*`, `ping`, `list`, `get`, `remove`, `status`, `wait` and snapshot
   list/remove itself. Verbs that need a VM (`create`, `start`, `restart`,
   `exec*`, `shell`, `attach*`, `pause`/`resume`, `fs/*`, `metrics*`,
   `mount_add`, `snapshot` create/restore/fork) answer `unsupported`. Verbs
   proxied to a sandbox's supervisor (`stop`, `kill`, `drain`, `touch`,
   `modify`, `logs`, `secrets/*`) answer `invalid_state`, since no supervisor
-  can be running.
+  can be running. With the driver, every verb behaves as on macOS and Linux.
+- `nanosb-runtime serve [--socket PATH]` is idempotent. If a live helper
+  already accepts connections on the socket, it prints
+  `nanosb-runtime: already serving on <path>` and exits 0 without unlinking the
+  socket. It removes the socket file and rebinds only when the file is stale,
+  meaning nothing is accepting on it. Front ends that start the helper on demand,
+  such as the desktop app, also serialize their start-up through an exclusive
+  `flock` on a spawn lock beside their socket (the desktop app's own socket
+  and lock are `$NANOSB_HOME/desktop/helper.sock` and
+  `$NANOSB_HOME/desktop/helper.spawn.lock`).
+- **`NANOSB_RUNTIME_DIR`** (optional, additive): a folder holding a complete
+  runtime (`bin/gvproxy`, `libs/libkrunfw*` and the
+  `libkrunfw.docker-netfilter` marker, `guest-bin/exec-agent`). When it names
+  an existing absolute folder, the helper and every supervisor use only those
+  files: gvproxy is not looked up on `PATH`, the firmware folder (also the
+  macOS Seatbelt allow-list and the Linux `LD_LIBRARY_PATH`) is `<dir>/libs`,
+  and the exec agent comes from `<dir>/guest-bin` unless
+  `NANOSB_GUEST_BIN_DIR` is set. On Windows the runtime keeps every support
+  file (`krun.dll`, `libkrunfw.dll`, `krun-init`, `gvproxy.exe`, the marker,
+  `exec-agent`) in `<dir>\bin`, its WHP support folder unless
+  `NANOSB_DEPS_DIR` is set. Supervisors inherit it from the process that
+  starts them. The desktop app sets it to its own runtime folder so it never
+  uses another installation's files. Unset (the CLI, the cloud node agent and
+  the containerd shim), every lookup is unchanged: no impact on those front
+  doors.
 - The **supervisor** for a sandbox is a separate process; control flows over
   `$NANOSB_HOME/<sandbox>/control.sock` (see `supervisor::client`).
 
@@ -117,6 +155,136 @@ Without `--foreground` the supervisor is spawned **detached** (`setsid`; the chi
 is re-parented to init) and the command prints the pid and returns immediately —
 use this when the caller does not need to own the process.
 
+**Boot phases in `state.json`.** While a sandbox is `starting`, the supervisor
+records its current boot phase in `<sandbox_dir>/state.json` as an optional
+`boot` object: `{ "phase", "detail"?, "phase_started_at", "bytes_done"?,
+"bytes_total"? }`. Phase ids, in order: `image` (detail `cached`, or
+`pulling <ref> <done>/<total> MB` with the pull's bytes, written at most 4
+times a second), `rootfs`, `network` (VM configuration and the gvproxy
+sidecar), `vm` (the VM subprocess spawned, kernel boot), `guest` (waiting for
+the guest exec agent). A non-OCI rootfs skips `image` and `rootfs`. The key is
+absent once the sandbox is `running` or terminal, and in a `state.json` written
+before boot phases; readers that do not know it ignore it. `admission` (the
+capacity check) is reported by the host front ends, not written: the
+supervisor checks admission before it writes any state. The ids and the
+throttled writer live in `nanosb_host::supervisor::boot`
+(`crates/host/src/supervisor/boot.rs`); the runtime SDK reports `image` …
+`vm` through `Sandbox::create_with_boot_progress` (every other constructor
+reports nothing). Additive only: the `SandboxSpec`, the protocol and the
+`nanosb supervise` contract are unchanged, so the node agent and the shim need
+no change and may read the field to show progress.
+
+**A failed start in `state.json`.** When a start fails, the supervisor writes
+a terminal `error` state with an optional `failure` object:
+`{ "phase", "reason" }` — the boot phase id that failed and why, in the
+runtime's words. A boot error before the VM runs records the phase it was in
+and the runtime's error. While the supervisor waits for the guest exec agent
+(`guest`, capped for a VM that runs: see below), it watches the VM subprocess:
+if the VM exits first, the wait ends at once and the failure is `guest` with
+`the VM exited (code N) before its guest agent answered: <the VM's last log
+lines>`. Those lines are quoted from the stderr of the VM boot subprocess
+(`internal-boot-vm`: libkrun's own messages, e.g. "Couldn't find or load
+libkrunfw.5.dylib", and the boot child's), not from the guest console; they
+are kept in memory from the forwarded stderr, so the reason does not depend
+on where the supervisor log goes. `nanosb supervise` then exits 1
+right away (before, it went on to `running` and only stopped after the
+guest wait, ending as `stopped`). Every host front end (`nanosb_host::deploy`
+`wait_for_running*`, `wait_for_exec_channel*`, `apply::wait_running`, the
+TUI and the helper's restart) ends its wait as soon as the state is terminal
+or a `starting` state's supervisor process is gone, and quotes the reason
+(`SupervisorState::start_failure_message`). The key is absent otherwise and
+in older files. Cloud / shim impact: additive only; the node agent and the
+shim see the same exit code 1 they see for any boot error, only sooner, and
+may read `failure` to report why.
+
+**What a stop keeps.** A Stop, a Restart and a Kill first ask the guest agent to
+write everything to the disks and to hold them (exec channel `FLUSH`; see
+`docs/protocol/exec-channel.md`). What a program had written by then is on the
+disk afterwards; a program that writes later waits until the VM ends. A snapshot
+writes the disks the same way and holds nothing; where the host clones files
+(APFS) the VM goes on meanwhile, and a sandbox's disks are copied one after
+another, so a program that writes to two of them can find them a moment apart. A Stop waits up to 15 s for it,
+a Kill 1 s; when that is not enough, the sandbox's notices (and a snapshot's
+`notice`) say that the last changes may be missing. Up to v0.3.0 the host ran the
+image's `sync` program, and an image without one lost what had been written in
+the last half minute. Cloud / shim impact: none; `nanosb supervise` does it.
+
+**A VM ends with its supervisor.** The process that boots the VM watches the
+supervisor that started it (`NANOSB_VM_OWNER`; on Windows a job object) and
+ends itself within a second once that is gone, however it ended. What the
+guest had not synced is lost then, as in a power cut; its disk stays sound
+(ext4 journal). While it runs it holds an exclusive lock on
+`<sandbox>/vm.lock` (its pid and creation stamp are in it), so two VMs never
+share a disk; `$NANOSB_HOME` must be on a file system with file locks
+(`flock`), and the error says so when it is not. Cloud / shim impact: `nanosb
+supervise` must live as long as its sandbox. The node agent and the shim must
+not kill it to detach, nor expect a VM to survive their restart if the
+supervisor goes with them (a service manager that kills the whole control
+group takes the sandboxes along).
+
+**A restart is a new run.** An in-place `restart` writes `starting` with a
+new `started_at` (the restart handler), and the supervisor keeps that
+`started_at` in every state it then writes for the run: `running`, the
+`error` of a failed boot and the final `stopped` (before, `running` got a
+third timestamp and the final states kept the supervisor's first one). A
+client can so tell the runs apart and match a run's end to it (the desktop
+app's restart wait and its requested-stop record). Cloud / shim impact: none;
+`started_at` is an internal `state.json` field they do not read, and its
+format is unchanged. A restart in place that fails ends its supervisor at once:
+`state.json` keeps the `error` with its reason, `control.sock` goes with the
+supervisor, and its exit code is not 0 (1 when the VM gave none).
+
+**The guest agent must answer.** The guest wait ends `Ready` only when the
+exec agent answers the exec channel's handshake on `exec.sock`
+(`ExecClient::probe`: the v2 negotiation, or an `fs_exists /` round trip
+with `NANOSB_EXEC_PROTOCOL=1`): libkrun's end of that socket accepts as soon
+as the VM runs, whether or not the agent listens in the guest, so a connect
+proves nothing. Polls back off from 10 ms to 500 ms; the socket is set to
+0600 as soon as it appears. A start that gets past the wait records
+`exec_ready: true` in `state.json`.
+A VM that runs but whose agent does not answer within the cap now
+fails the start: `error`, exit code 1, failure `guest` with `the guest agent
+did not answer within N s; the VM's last lines: <…>`, and the supervisor
+exits 1 (before, it wrote `running` with no agent to talk to). The cap is
+**90 s** by default (it was 30 s, after which the sandbox went `running`
+anyway); `NANOSB_GUEST_WAIT_SECS` (whole seconds, > 0; an invalid value is
+logged and ignored) in the supervisor's environment overrides it. The
+supervisor logs how long the agent took to answer ("the guest agent
+answered after N ms"). The host restart waits (`nanosb restart`, the
+helper's `start` / `restart` of a stopped sandbox) wait as a create does, so
+they outlast the cap: a start is given up after 300 s **without getting any
+further** (a new boot phase, more image bytes, or in a phase without bytes
+another detail; `nanosb_host::deploy::StartWatch`), however long it takes in
+all, and the error names the phase and how far it got. Cloud / shim impact: a
+guest that needs longer than 90 s fails the start unless the node agent /
+shim sets `NANOSB_GUEST_WAIT_SECS` for `nanosb supervise`. A sandbox
+with no exec channel (no `vsock_socket`) has nothing to wait for.
+
+**The control socket while the sandbox starts.** The supervisor binds
+`control.sock` right after it writes `starting`, before the image pull and
+the VM boot (replacing a stale file a killed supervisor left, which used to
+make every connect fail with "Connection refused" until the boot ended). A
+socket that a live supervisor answers on is never taken: a second
+supervisor for the same sandbox exits 1 at once ("… is already supervised";
+on Windows also when every pipe instance stays busy) without writing
+`state.json`. An endpoint owned by another user (for example a socket file a
+`sudo` run left) is never taken either: the supervisor exits 1 with "the
+control socket is owned by another user". A supervisor only ever removes the
+socket file it bound itself (same device and inode). The boot-time server's
+accept loop is the endpoint's only one: once the start is over it passes
+every connection on to the full server. Until
+the guest agent answers it serves only: `ping`, `status` (`starting`, with
+the boot phases in `state.json`), and `stop` / `kill` / `remove` / `drain`,
+which are acknowledged at once; every other verb answers `invalid_state`
+"sandbox '<name>' is starting; … works once it runs". A stop during the start
+takes effect as soon as the current boot step returns (at once during the
+guest wait) and ends the sandbox `stopped` (exit code 0, no `failure`),
+never `running`; a start that ends removes the socket. Both framings (legacy
+`ControlRequest` and `hello`-first protocol) are served. Cloud / shim impact:
+none to the `SandboxSpec` or the protocol; a consumer that connects during
+`starting` now gets an answer instead of a refused or missing socket, and can
+stop a sandbox that is still starting.
+
 ### 3.2 Non-OCI rootfs (containerd snapshotter mounts)
 
 A `SandboxSpec.rootfs` of `{ "kind": "local_dir", "path": "<dir>" }` (or
@@ -148,6 +316,195 @@ PID-1 workload**, so exec works for a normal container that supplies a command
   (`ExecClient::probe`), not just for the socket to exist. It records the
   result as `exec_ready` in `state.json`: an additive boolean that older state
   files read as `false`. It also restricts `exec.sock` to mode `0600`.
+- **Supervisor identity.** With `supervisor_pid` the supervisor writes
+  `supervisor_created`, its own process creation stamp (an opaque `u64` from
+  the kernel: `GetProcessTimes` on Windows, `proc_pidinfo` on macOS,
+  `/proc/<pid>/stat` ticks and the boot id on Linux). A client that must act
+  on the recorded pid (the desktop's force stop on Windows) acts only when the
+  live process's stamp is **equal**, so a reused pid is never signalled,
+  whatever the clock did. The field is optional and additive: older files read
+  as absent, it is omitted when unreadable, and the node agent and the shim,
+  which read `state.json` only through `nanosb supervise`, need no change.
+- **The guest agent is the runtime's.** Right before every boot (first start,
+  in-place restart, a start after an update, a restored or forked sandbox) the
+  supervisor puts the agent of the runtime it belongs to into
+  `<sandbox_dir>/agent/exec-agent`: an identical copy is left alone, another
+  one is replaced by rename, and never while the sandbox's VM runs. A sandbox
+  made by an earlier version therefore starts after an update. A supervisor
+  reads the agent once, when it starts: a restart in place keeps that one, also
+  when an update has replaced the installed file. When the runtime's agent is
+  missing or unreadable, the sandbox keeps its copy and the supervisor logs a
+  warning. A node needs `exec-agent` where `nanosb supervise` already looks for
+  it; nothing else changes for the node agent or the shim.
+- **The user's home on a disk root.** Every boot prepares the root as guest
+  root. Inside the spec `user`'s home, the directories it creates for mounts and
+  the `workdir`, and what rootfs patches create, belong to that user; what the
+  image ships keeps its owner. A symlink on the way to a mount, the home, the
+  `workdir` or a patch is followed where the user cannot have made it (in a
+  folder only root can write, or the same link is in the image), and where it
+  leads to an existing place in the home on the sandbox's own disk (dotfiles
+  setups), or in the same share. Anything else in the way is renamed to
+  `<name>.nanosb-moved-<n>`, only on the sandbox's own disk and in a folder the
+  user can write. **In a share nothing is removed, renamed, replaced or given
+  another owner:** it holds the user's files on the host, such as a project
+  mounted at the home. Only a missing folder for a mount is created there. If
+  something is in the way, that one mount fails. Without a workload user every
+  link is followed and nothing is moved.
+- **Notices of a boot.** A mount that failed or an entry that was moved is in
+  `state.json` `notices` (additive, strings), for as long as that run's state is
+  kept, and in `supervisor.log`. At most 20, each one plain line of at most 300
+  characters: guest text is cleaned before it is stored or shown, as are the VM's
+  last log lines in `failure` and the Docker status. The CLI prints them (`run`, `restart`,
+  `describe`), the TUI and the desktop show them.
+- **Read-only mounts** (folders and single files) are read-only at the virtio-fs
+  device, on the host's side: root in the guest can remount the share, but not
+  write through it. A live read-only mount (`mount_add`) cannot be, so it is
+  refused on Windows; macOS and Linux have no live mounts.
+- **Single-file mounts** (`MountSpec.file`, `agent_config`, and a plain mount
+  whose source is a file, such as a Pod's `/etc/hosts`). virtio-fs shares
+  folders, so on every platform the file gets a folder of its own
+  (`<bundle>/files`, for the user only), made on every boot and removed at stop:
+  nothing beside the file is in the guest. In the guest the folder is mounted
+  below `/.nanosb/mnt`, which only root can enter (0700, on every platform); the
+  file is bound to its target from there. The host's folder holds a hard link,
+  so changes show on both sides. **A file that the host replaces while the sandbox
+  runs, as most editors do when they save, is another file from then on:** the
+  guest keeps the old one until the next boot, and what it writes there is lost.
+  A file that cannot be hard-linked (another disk, another user's file) is
+  copied as of the boot when the mount is read-only, with a notice. When it is
+  writable, a mount with `file: true` fails the start and says why; a plain one
+  is left out, with a notice, and the start goes on.
+  When a single mounted file is saved in place on the host, `stat`, and
+  programs that read exactly the size `fstat` reports, can see the old size for
+  up to 5 seconds; a plain read gets the whole file.
+- **One writer for each disk image.** The host locks the user's disk images
+  (`disk_image`, and what a VMDK or qcow2 refers to) for the life of the VM: a
+  writable one for that sandbox alone, a read-only one together with other
+  readers. A start that finds one locked otherwise fails and names the other
+  sandbox. So a fork, or a restored snapshot, of a sandbox with a writable disk
+  volume cannot run beside its source. (Up to v0.3.0 nothing kept two sandboxes from writing to one image,
+  which destroys its file system.) A file system that cannot lock gives a notice,
+  and the start goes on. On macOS and Linux the lock is an advisory one (`flock`)
+  on the image file, held by the VM process. On Windows, and for an image on a
+  Windows share (SMB/CIFS) from macOS or Linux, where a lock would keep the VM
+  itself out, it is on a file under `$NANOSB_HOME/locks/disks`: another nanosandbox
+  home, another computer or another path to the same file is not seen then.
+- **Read-only disk images after a forced stop.** An ext4 image whose sandbox was
+  killed has a journal to recover, and a read-only device cannot take that. It is
+  mounted without the journal (`noload`) then, with a notice: files or folders can
+  be damaged, and the last writes missing. Mounted writable, once no other sandbox
+  uses it, it is repaired.
+- **Open files.** Each file that a program has open in a share is an open file of
+  the VM process, on Linux each file that the guest knows. The helper, the
+  supervisor and the VM process raise their soft limit (`ulimit -n`; 256 for an app
+  that macOS starts) to the hard one, on macOS at most `kern.maxfilesperproc`. A
+  low hard limit gives a notice with the number, also in `nanosb doctor`.
+- **What the host changes in a share.** The guest can go by what it knows for up
+  to 5 s: `stat` can show the old size, or a file that was deleted, so `set -C` in
+  a shell can say "File exists". For a single mounted file (`file: true`),
+  `fstat`, `SEEK_END` and `sendfile` can give the old size too.
+  A change by a path (`chmod`, `chown`, `truncate`, `utimes`, xattrs) of a file
+  that the host has replaced, while a program in the sandbox still has the old
+  one open, can reach the old file: the guest's kernel sends such calls with the
+  inode only, as it does for `fchmod`. A small patch to the guest kernel, so that
+  calls by a descriptor pass its handle, would let the server tell them apart.
+  What the host moves out of the share is gone for the guest, unless a program has
+  it open. A network drive shared from macOS may give the number of a deleted file to
+  a new one, and the guest can then take the one for the other.
+- **Owners set by the spec.** `MountSpec.uid` / `gid` change the owner of the
+  mounted folder or file itself, also on the host when that is a share. This is
+  the one case in which a boot does so, because the spec asks for it. On a
+  read-only mount they have no effect, and a notice says so.
+- **What root writes to `/etc`** (`hostname`, `resolv.conf`, `passwd`, `group`,
+  Docker's `daemon.json`) is written before the mounts. A file mounted over one
+  of them is used as it is and never written. So a `daemon.json` of the user's
+  replaces the pinned Docker storage settings (`data-root`, storage driver) too.
+- **A start with a workload command.** The guest agent answers only once the
+  workload's program was executed, so a sandbox that is `running` really runs it.
+  A program that cannot be executed is a failed start (or restart), and the
+  reason names it, however late its VM ends.
+- **A workload that ends at once.** It may be over before the guest agent was
+  asked. That sandbox has run: `create` and `start` succeed, and it is `stopped`
+  with the workload's exit code (`state.json` `workload_ended`, additive). A VM
+  that ended without running the workload is still a failed start: no firmware, a
+  root that could not be set up, a program that does not exist (126, 127). On a
+  disk root the guest reports that the workload ran. A directory root gives no
+  such sign, so there only exit code 0 counts, and its agent may answer before
+  a program that does not exist has ended the VM.
+- **A workload that ends on Windows with an isolated workspace.** The work is on
+  the guest's disk alone, so the guest keeps the VM up after the workload ended
+  (Windows only, isolated workspace only; the host sets
+  `NANOSB_WORKLOAD_HOLD_SECS`, 120, in the guest agent's boot environment, never
+  the workload's). The guest agent writes the workload's exit code to
+  `<ran file>.ended` in the share that holds the ran sign; the supervisor then
+  writes `state.json` with `workload_ended: true` and a notice that the work is
+  being saved, saves it as a Stop does, writing a new word to `<ran file>.saving`
+  every 2 s meanwhile (the guest holds on while that word changed within the last
+  30 s by its own clock, 2 h at most),
+  and writes `<ran file>.release`; the guest ends the VM with the workload's
+  exit code, which stays the sandbox's. The guest ends the workload's process
+  group first, reaps every orphan, and takes only a release written after its
+  word. A host that does not answer within the 120 s leaves the run recorded as
+  unsaved. One such save per run; a Stop or Restart during it ends it and keeps
+  the guest held for its own save, a Kill releases it. A guest that runs on for
+  more than 20 s after its release had said too early that its workload ended:
+  the run is recorded as unsaved. From the guest's word until its VM is gone,
+  the supervisor keeps `.saving` fresh, so a Stop's or Restart's own save holds
+  the guest as long as it moves on. Processes outside the workload's group (an
+  interactive shell's jobs, `setsid` daemons, containers under dockerd) can
+  still write during the save; it takes what is there when it reads. macOS, Linux, the shared mode, the cloud node agent and the shim
+  are unchanged, and so is the `SandboxSpec`.
+- **A start only to save (Windows).** A `save-only` file in the sandbox's folder
+  (written by the desktop's Save and remove) makes the next start boot without
+  its workload, if that start comes within 2 minutes: the guest agent serves,
+  `state.json` says so in a notice, and the stop after it saves. The file is
+  used once, and removed by any start or by a Save and remove that failed.
+- **Owners in shares.** On macOS and Linux, files that root left in the
+  sandbox's own `state/` folders are given to the user at boot; the supervisor
+  marks those shares (`ExtraMount.give`). A project or any other mounted folder
+  is never walked or changed. On Windows every writable share is walked, because
+  the host's files appear as root's in the guest: the boot costs at least one
+  request to the share per file and folder. (On a Mac a project of 300,000 files
+  took 19 s; Windows is not measured.)
+- **Owners in shares on Windows.** NTFS has no POSIX owner. `krun.dll` with
+  libkrun patch 0007 reports a file without a stored owner as the owner of its
+  share's root. So the guest first makes the root of every writable share
+  the spec's `uid` / `gid`, or the workload user's where one is not given,
+  whoever owned it before (`give_root` in the guest plan; only the Windows
+  driver sends it, so macOS and Linux are unchanged). Files that the host adds,
+  replaces or saves while the sandbox runs are then the user's at once. The walk
+  after it still gives the user what is stored as root's (`0:0`). An entry with
+  another stored owner stays that owner's. Read-only shares are left alone, and
+  an owner that cannot be changed is a notice, not a failed start. Without a
+  workload user only the spec's `uid` / `gid` are applied. Limits:
+  - For up to 5 s after an owner changed, `ls` may show the old one, calls for
+    the owner only, such as `chmod`, can fail with `EPERM`, and access that was
+    taken away can last. Access the user has now is not refused.
+  - Of two running sandboxes with different users on one folder, each has the
+    folder and the files without a stored owner. A file that one of them creates
+    stays its own.
+  - A **single file** mounted writable stays the user's (or the spec's owner's)
+    when a program on the host saves it in place and drops the stored owner
+    (`echo x> file` in `cmd`): the folder it is shared from has that owner too.
+    A single file with another user's stored owner stays that user's.
+  - A **live mount** (`mount_add`) comes through a share that stays root's. The
+    supervisor has the guest agent give the folder (or file) and what is root's
+    in it to the spec's `uid` / `gid`, else to the workload user, when it is
+    added. What the host adds or replaces there later is root's.
+  - **The guest agent and `krun.dll` ship together.** After an update, stop and
+    start running sandboxes; a restart in place keeps the supervisor's old
+    `krun.dll` and boots the new agent. A new agent with a
+    `krun.dll` without 0007: files that the host adds or replaces are root's
+    until the next boot, as before, and a second sandbox with another user takes
+    the folder from the one that runs. An old agent with a `krun.dll` with 0007
+    is worse than before: where the folder belongs to another user than this
+    run's, or only `gid` is set, the user cannot write any file without a stored
+    owner, and a restart does not help.
+- **Sandboxes from builds between v0.3.0 and v0.4.0.** Their agents ran as root
+  with `HOME=/root`. What an agent kept there (on the sandbox's own disk) is not
+  moved to the user's home, and files it created in a mounted project may stay
+  root's inside the guest: recreate such a sandbox, or copy the data with a root
+  session.
 - **Exec channel v2** (epic #288). The agent serves connections concurrently
   (up to 64) and only from the host vsock CID. A host may negotiate v2: binary
   framing, exact bytes, and persistent sessions that survive a disconnect. The
@@ -156,11 +513,16 @@ PID-1 workload**, so exec works for a normal container that supplies a command
   node agent and the shim reach the guest only through `nanosb supervise`'s
   `ExecClient`, so they get the same negotiation with no change on their
   side.
-- A resident agent runs as root (the init starts it before the drop to the spec
-  `user`). An exec request may set `workload_user: true` to run that session as
-  the workload user instead (the uid/gid in `/.nanosb_user.json`); it is a no-op
-  when the agent is not root or no user is configured. SDK exec does not set it
-  (sessions keep the agent's identity); the TUI's agent PTY does. With Docker
+- **Identity of exec and file verbs.** With a spec `user`, no `command` and no
+  Docker, they run as that user with its home; beside a `command`, with Docker,
+  or without a `user` they run as root. That is what v0.3.0 did without Docker.
+  The guest agent of a disk root is always root and drops per request. A command
+  without a `cwd` starts in the `workdir` as it is mounted. An exec request may set
+  `workload_user: true` to run as the workload user (the uid/gid in
+  `/.nanosb_user.json`) in every sandbox that has one: the TUI's and the
+  desktop's agent terminals do. It is also an optional field of the wire
+  `ExecRequest`. The node agent and the shim need no change: a Pod with a
+  `command` keeps root exec, a spec without one gets its `user` again. With Docker
   enabled and no workload `command`, the agent runs resident with an `idle`
   placeholder workload, because the Docker bootstrap needs root.
 
@@ -182,7 +544,7 @@ pulling in the TUI or the VM engine (libkrun FFI):
 
 ```
 nanosb-protocol  (pure wire types)
-  └─ nanosb-host (spec→config, deploy, supervisor client/state; no TUI, no FFI)
+  └─ nanosb-host (spec→config, deploy, agent create path, supervisor client/state; no TUI, no FFI)
        └─ nanosb-cli (adds TUI)   ·   runtime (engine, libkrun FFI)
 ```
 
@@ -200,6 +562,26 @@ Target consumer dependencies: **`nanosb-protocol` + `nanosb-host` only**.
   `deploy` helpers (`EXEC_VSOCK_PORT`, `stage_exec_agent`, `Origin`,
   `extract_boot_env`). `nanosb-cli` re-exports them for compatibility. The
   engine-coupled `sandbox` (`AgentSandbox`, `runtime::Sandbox`) stays in the CLI.
+- ✅ **DSK-2** — the agent create path lives in `nanosb_host::agent`
+  (`crates/host/src/agent/`): `deploy_plan_for`, `materialize_plan`,
+  `extra_mounts_from_plan`, `prepare_agent_spawn`, project-mount setup,
+  `spawn_supervisor_with_pid` / `spawn_supervisor_foreground` (explicit
+  supervisor executable; `supervisor_exe_default()` = `NANOSB_BINARY_PATH`, else
+  the current executable), and the blocking `create_agent` orchestration. It
+  depends on `sandbox` with `default-features = false`, so it links no libkrun
+  (`scripts/check-no-ffi.sh sandbox nanosb-host`). The TUI and `src/deploy.rs`
+  call into it; the desktop app uses `create_agent`.
+- ✅ **DSK-15** — the `nanosb apply` orchestration lives in
+  `nanosb_host::apply` (`crates/host/src/apply.rs`): `resolve_agent_configs`
+  (registry agents/skills), `plan_apply` (deploy plan + the
+  created/recreated/started/unchanged action from `state.json`'s config hash —
+  `config_hash`, the one function the supervisor also records it with (env
+  and `nanosb.*` labels excluded; a pre-upgrade `legacy_config_hash` of the
+  same config_json is accepted too) —
+  the `--dry-run` answer), and the blocking `apply_planned` (stop → materialize
+  → spawn with a `manifest` origin → wait for `Running`) behind an
+  `ApplyBackend` seam. `nanosb apply` and the desktop's Import sandbox.yml both
+  call it; `--prune` stays CLI-only.
 - ✅ **H4** — TUI deps gated behind the optional `tui` feature; the `runtime-host`
   profile builds with no TUI dependencies.
 - ✅ **H5** (completed by Epic 11 M2/M3) — `nanosb supervise --foreground
@@ -224,4 +606,4 @@ supervisor control — with no TUI and no libkrun.
 | Wire protocol | `docs/protocol/protocol.md`, `crates/protocol` |
 | Capabilities / handshake | `crates/protocol/src/hello.rs` |
 | Config types (FFI-free) | `runtime/crates/runtime-config/src/lib.rs` |
-| Host layer (client/state/spec/deploy) | `crates/host/src/` |
+| Host layer (client/state/spec/deploy/agent create path) | `crates/host/src/` |

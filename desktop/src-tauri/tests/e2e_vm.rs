@@ -1,0 +1,2086 @@
+//! Opt-in VM end-to-end test for the desktop app's Rust core.
+//!
+//! Drives the same code the app's commands run, against a real runtime and a
+//! real microVM, through the desktop lifecycle (macOS, Linux and Windows):
+//!
+//! 1. start (or reuse) the `nanosb-runtime` helper (`runtime_mgr::ensure`);
+//! 2. New agent with a plain shell image (`new_agent::prepare` + `run_create`
+//!    over the shared `nanosb_host::agent::create_agent` path); the pane's
+//!    start-up steps advance in order (Checking resources … Attaching
+//!    terminal, the supervisor's boot phases in between);
+//! 3. open the pane's terminal (`exec_pty` on the supervisor's
+//!    `control.sock`, the pane command the create wrote), type
+//!    `echo nanosb-e2e-$((6*7))` and see `nanosb-e2e-42`;
+//! 4. "quit": save `workspace.json` and drop the in-memory workspace — the
+//!    sandbox keeps running;
+//! 5. "relaunch": load `workspace.json`, restore panes against the runtime
+//!    (the pane is reattached, not dropped), and type into it again;
+//! 6. Apply skills and MCP servers to the running sandbox
+//!    (`sandbox_skills::apply`, `sandbox_mcp::apply`): the files land in its
+//!    `state/` and a restart is pending; the MCP server signs in through the
+//!    app, so its URL in the agent's file is a route through the app's
+//!    sign-in proxy (`mcp_broker::Broker`);
+//! 7. the MCP proxy reached from inside the guest: the pane's shell fetches
+//!    that URL (`http://192.168.127.254:<port>/r/<token>/mcp`) and a tiny
+//!    HTTP server on the host's loopback answers, with the bearer the
+//!    proxy added;
+//! 8. `/kill` (`agents::kill_and_teardown`) and see the sandbox gone;
+//! 9. a second sandbox: the safe remove (`remove::stop_and_remove` over
+//!    `ProtocolOps`: stop, wait, confirm, remove);
+//! 10. a third sandbox: `force_stop` (the fallback for a supervisor that
+//!     does not answer; it acts only on the processes `state.json` records
+//!     and proves are this sandbox's), then the safe remove of the stopped
+//!     sandbox.
+//!
+//! Three more tests, on sandboxes of their own: the pane runs as the workload
+//! user with its state on the host, and every start brings this runtime's
+//! guest agent; the OpenCode image keeps its database in `state/`; and a
+//! row's state follows a real pause, resume, kill, start, stop and remove.
+//!
+//! Three more cover the panel's changed files: a sandbox with no project on an
+//! Alpine and a Debian image (the listing from the guest, Save to a folder
+//! byte by byte, Save again, what a remove would lose, the remove), a project
+//! with two repositories (a group for each, the Create PR dialog's data, one
+//! branch pushed to a local bare remote), and Folder sandboxes in a Git
+//! worktree and in a folder without Git (its earlier copies' real diff).
+//!
+//! One more covers the editor drawer's Save check: a file the agent changed
+//! after it was opened is a `Conflict` and nothing is replaced, Overwrite
+//! saves the user's text, in a Folder sandbox and through the guest's save
+//! script in a sandbox with no project (Alpine BusyBox, Debian dash).
+//!
+//! The WebView itself is not driven: Tauri's WebDriver (`tauri-driver`) has no
+//! macOS (WKWebView) driver, and the frontend flows are covered by Vitest and
+//! Playwright (`npm --prefix desktop run test:e2e`) against a test-only IPC stub.
+//!
+//! ## Run command
+//!
+//! ```text
+//! NANOSB_BINARY_PATH="$PWD/target/release/nanosb-runtime" \
+//!   cargo test -p nanosb-desktop --test e2e_vm -- --ignored --nocapture --test-threads=1
+//! ```
+//!
+//! Windows: `NANOSB_BINARY_PATH` = the installed helper
+//! `%NANOSB_HOME%\desktop\runtime\<version>\bin\nanosb-runtime.exe`, with `krun.dll`, `libkrunfw.dll`,
+//! `krun-init`, `gvproxy.exe` and `exec-agent` beside it.
+//!
+//! ## Requirements (like `src/tui/vm_test.rs`)
+//!
+//! - `NANOSB_BINARY_PATH` pointing at a `nanosb-runtime` (macOS: codesigned
+//!   with the `com.apple.security.hypervisor` entitlement). It is used for
+//!   the helper when none is already listening, and to spawn the supervisor.
+//! - The runtime files under `$NANOSB_HOME` (`scripts/install.sh`, the SDK
+//!   runtime bundle, or on Windows the files above).
+//! - Network access to pull `alpine:latest`.
+//!
+//! The test uses `$NANOSB_HOME` for sandboxes (the supervisor needs its
+//! runtime files), but keeps `workspace.json`, `recent.json`, the settings,
+//! the secret store, the skills and the MCP records in a temp dir so the
+//! app's own state is never touched.
+
+mod vm_common;
+
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use nanosb_desktop::activity::Activity;
+use nanosb_desktop::agents::{kill_and_teardown, ProtocolKiller, Teardown};
+use nanosb_desktop::commands::pty::pane_command;
+use nanosb_desktop::commands::workspace::Workspace;
+use nanosb_desktop::dto::SandboxRowState as Row;
+use nanosb_desktop::entry_store::EntryPicks;
+use nanosb_desktop::force_stop::{self, Forced};
+use nanosb_desktop::mcp_broker::{Broker, EntryLookup};
+use nanosb_desktop::mcp_store::{McpAuth, McpEntry, McpTransportSetting};
+use nanosb_desktop::new_agent::NewAgentReq;
+use nanosb_desktop::persist::{self, ProtocolProbe};
+use nanosb_desktop::remove::{self, ProtocolOps, Removed};
+use nanosb_desktop::sandbox_skills::Target;
+use nanosb_desktop::settings_store::{settings_file, SettingsStore};
+use nanosb_desktop::vault::VaultStore;
+use nanosb_desktop::watchers::{rows_from_infos, Watchers};
+use nanosb_desktop::{sandbox_mcp, sandbox_skills, skill_store};
+use nanosb_mcp_broker::{ClientCreds, Grant, TokenSet};
+use nanosb_protocol::SandboxState;
+use vm_common::{
+    create, create_shell, helper, listed, recreate, run_and_expect, shell_command, type_and_expect,
+    wait_for, KillOnDrop,
+};
+
+const MARKER: &str = "nanosb-e2e-42";
+const MCP_ID: &str = "00000000000000e2";
+const UPSTREAM_BODY: &str = "nanosb-upstream-answered";
+const BEARER: &str = "at-nanosb-e2e";
+
+#[test]
+#[ignore = "needs a nanosb-runtime (NANOSB_BINARY_PATH; macOS: codesigned), the runtime files and network"]
+fn desktop_vm_end_to_end() {
+    // 1. Runtime.
+    let status = helper();
+    let socket = status.helper_socket.clone();
+
+    // 2. New agent (shell image). Whether the image must be pulled: a
+    // stored image passes the Image phase faster than the supervisor's
+    // throttled `state.json` boot writer, so the pane may mark it done
+    // without ever showing it as the active step.
+    let pulled = {
+        let client = nanosb_client::SandboxClient::connect(&socket).expect("helper");
+        let caps = status.capabilities.clone();
+        !nanosb_desktop::commands::images::list(&client, &caps)
+            .expect("images")
+            .iter()
+            .any(|i| i.name == "alpine" && i.tag == "latest")
+    };
+    let state = tempfile::tempdir().unwrap();
+    let ws = Workspace::default();
+    let seen = Mutex::default();
+    let (name, _pane) = create_shell(&status, &ws, state.path(), &seen);
+    let guard = KillOnDrop {
+        name: name.clone(),
+        socket: socket.clone(),
+    };
+    // The start-up steps advanced in order, through the boot phases.
+    let order = [
+        "Preparing sandbox",
+        "Checking resources",
+        "Image",
+        "Root filesystem",
+        "Network",
+        "Starting microVM",
+        "Guest boot",
+        "Starting agent",
+        "Attaching terminal",
+    ];
+    let seen = seen.into_inner().unwrap();
+    eprintln!("start-up steps: {seen:?}");
+    let at: Vec<usize> = seen
+        .iter()
+        .map(|l| order.iter().position(|o| o == l).expect("a known step"))
+        .collect();
+    assert!(at.windows(2).all(|w| w[0] < w[1]), "out of order: {seen:?}");
+    for must in ["Checking resources", "Attaching terminal"] {
+        assert!(seen.iter().any(|l| l == must), "{must} not seen: {seen:?}");
+    }
+    if pulled {
+        assert!(
+            seen.iter().any(|l| l == "Image"),
+            "Image not seen: {seen:?}"
+        );
+    }
+
+    // 3. Terminal round trip.
+    let echo = "echo nanosb-e2e-$((6*7))";
+    type_and_expect(&name, echo, MARKER, "first attach");
+
+    // 4. Quit: persist and drop the in-memory state; the sandbox keeps running.
+    let file = state.path().join("workspace.json");
+    persist::write_atomic(&file, &ws.persisted()).expect("save workspace.json");
+    drop(ws);
+
+    // 5. Relaunch: the pane comes back and reattaches.
+    let loaded = persist::load(&file);
+    assert!(loaded.warning.is_none(), "{:?}", loaded.warning);
+    let ws = Workspace::from_persisted(loaded.workspace);
+    let probe = ProtocolProbe::connect(&socket).expect("probe");
+    let report = persist::restore_panes(&ws, &probe);
+    assert_eq!(report.reattached.len(), 1, "pane reattached: {report:?}");
+    assert!(report.dropped.is_empty(), "{report:?}");
+    type_and_expect(&name, echo, MARKER, "after relaunch");
+
+    // 6. + 7. Skills, MCP and the sign-in proxy reached from the guest.
+    apply_and_reach_the_proxy(&name, state.path());
+
+    // 8. Kill: the sandbox is gone.
+    let project = ws.take_project(report.reattached[0]);
+    assert!(
+        project.is_none(),
+        "a shell agent without a project has no clone"
+    );
+    let killer = ProtocolKiller::new(socket.clone());
+    let outcome = kill_and_teardown(&killer, &name, None).expect("kill");
+    assert_eq!(outcome, Teardown::NoClone);
+    wait_for(&socket, &name, Duration::from_secs(60), "killed", |s| {
+        !matches!(s, Some(SandboxState::Running | SandboxState::Starting))
+    });
+    drop(guard);
+
+    // 9. Safe remove of a running sandbox: stop, wait, confirm, remove.
+    let ws = Workspace::default();
+    let (name, _) = create_shell(&status, &ws, state.path(), &Mutex::default());
+    let guard = KillOnDrop {
+        name: name.clone(),
+        socket: socket.clone(),
+    };
+    type_and_expect(&name, echo, MARKER, "before the safe remove");
+    let client = nanosb_client::SandboxClient::connect(&socket).expect("helper");
+    let ops = ProtocolOps {
+        client: &client,
+        forced: std::cell::Cell::new(false),
+    };
+    let mut saved = 0;
+    let removed = remove::stop_and_remove(&ops, &name, remove::STOP_WAIT, &mut || {
+        saved += 1;
+        Ok(())
+    })
+    .expect("stop and remove");
+    assert_eq!(removed, Removed::Removed);
+    assert_eq!(
+        saved, 1,
+        "the project work is saved once, before the remove"
+    );
+    assert!(!ops.forced.get(), "the supervisor answered the stop");
+    assert_eq!(listed(&socket, &name), None, "{name} still listed");
+    drop(guard);
+
+    // 10. Force stop (the supervisor's processes, proven to be this
+    // sandbox's), then the safe remove of the stopped sandbox.
+    let (name, _) = create_shell(&status, &ws, state.path(), &Mutex::default());
+    let guard = KillOnDrop {
+        name: name.clone(),
+        socket: socket.clone(),
+    };
+    type_and_expect(&name, echo, MARKER, "before the force stop");
+    let dir = nanosb_client::sandbox_dir(&name);
+    let started = Instant::now();
+    let forced = force_stop::force_stop(
+        &dir,
+        &name,
+        &force_stop::SystemProcesses,
+        force_stop::TERM_GRACE,
+        force_stop::KILL_GRACE,
+    )
+    .expect("force stop");
+    eprintln!(
+        "force stop of {name}: {forced:?} in {:.1} s",
+        started.elapsed().as_secs_f64()
+    );
+    assert_eq!(forced, Forced::Stopped);
+    wait_for(&socket, &name, Duration::from_secs(60), "stopped", |s| {
+        matches!(s, Some(SandboxState::Stopped | SandboxState::Error))
+    });
+    let removed = remove::stop_and_remove(&ops, &name, remove::STOP_WAIT, &mut || Ok(()))
+        .expect("remove the stopped sandbox");
+    assert_eq!(removed, Removed::Removed);
+    assert_eq!(listed(&socket, &name), None, "{name} still listed");
+    drop(guard);
+}
+
+/// The state a row shows ([`nanosb_desktop::activity`] over the runtime's
+/// list) follows a real VM: paused once paused and running once resumed; a
+/// kill, which the runtime acknowledges while the VM still runs, reads
+/// Stopping until it has stopped; a start from outside does not inherit it;
+/// a paused sandbox still stops, and is removed.
+#[test]
+#[ignore = "needs a nanosb-runtime (NANOSB_BINARY_PATH; macOS: codesigned), the runtime files and network"]
+fn a_rows_state_follows_the_sandbox() {
+    let status = helper();
+    let socket = status.helper_socket.clone();
+    let state = tempfile::tempdir().unwrap();
+    let ws = Workspace::default();
+    let (name, _) = create_shell(&status, &ws, state.path(), &Mutex::default());
+    let _guard = KillOnDrop {
+        name: name.clone(),
+        socket: socket.clone(),
+    };
+    let client = nanosb_client::SandboxClient::connect(&socket).expect("helper");
+    let sandbox = client.sandbox(name.clone());
+    let watchers = Watchers::default();
+    // One list, as the watcher takes it: what the runtime says, what the row shows.
+    let list = || {
+        let start = watchers.begin_list();
+        let raw = rows_from_infos(&client.list(true).expect("list"));
+        let real = raw.iter().find(|r| r.name == name).cloned();
+        watchers.advance(raw, start);
+        (
+            real.as_ref().map(|r| r.state),
+            watchers.shown(&name).map(|r| r.state),
+            real.and_then(|r| r.started_at_ms),
+        )
+    };
+    // Lists until the row shows `end`; every state on the way, real and shown.
+    let until = |end: Option<Row>, what: &str| {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let mut seen: Vec<(Option<Row>, Option<Row>)> = Vec::new();
+        loop {
+            let (real, shown, _) = list();
+            if seen.last() != Some(&(real, shown)) {
+                seen.push((real, shown));
+            }
+            if shown == end {
+                eprintln!("{what}: {seen:?}");
+                return seen;
+            }
+            assert!(Instant::now() < deadline, "{what}: {seen:?}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let act = |what: Activity, request: &dyn Fn()| {
+        let id = watchers.begin(&name, what, true, None).expect("allowed");
+        let before = watchers.shown(&name).map(|r| r.state);
+        request();
+        if what == Activity::Remove {
+            watchers.removed(&name);
+        } else {
+            watchers.end(&name, id, true);
+        }
+        before
+    };
+
+    until(Some(Row::Running), "created");
+    type_and_expect(
+        &name,
+        "echo nanosb-e2e-$((6*7))",
+        MARKER,
+        "before the pause",
+    );
+
+    // Pause, then resume.
+    let asked = act(Activity::Pause, &|| sandbox.pause().expect("pause"));
+    assert_eq!(asked, Some(Row::Pausing));
+    until(Some(Row::Paused), "pause");
+    assert!(client.get(&name).expect("get").paused);
+    let t = Instant::now();
+    sandbox.metrics().expect("metrics of a paused sandbox");
+    eprintln!("paused: metrics in {:?}", t.elapsed());
+    assert!(
+        t.elapsed() < Duration::from_secs(2),
+        "not asked of the guest"
+    );
+    let asked = act(Activity::Resume, &|| sandbox.resume().expect("resume"));
+    assert_eq!(asked, Some(Row::Resuming));
+    until(Some(Row::Running), "resume");
+    assert!(!client.get(&name).expect("get").paused);
+    type_and_expect(
+        &name,
+        "echo nanosb-e2e-$((6*7))",
+        MARKER,
+        "after the resume",
+    );
+
+    // Kill: acknowledged at once, Stopping until it has stopped.
+    let asked = act(Activity::Stop, &|| sandbox.kill().expect("kill"));
+    assert_eq!(asked, Some(Row::Stopping));
+    let seen = until(Some(Row::Stopped), "kill");
+    assert!(
+        seen.iter()
+            .all(|(_, shown)| matches!(shown, Some(Row::Stopping | Row::Stopped))),
+        "never the running buttons again: {seen:?}"
+    );
+    assert!(
+        seen.contains(&(Some(Row::Running), Some(Row::Stopping))),
+        "the runtime still said running after the ack: {seen:?}"
+    );
+
+    // Started from outside the app: never Stopping. Paused, it still stops.
+    sandbox.start().expect("start");
+    let seen = until(Some(Row::Running), "start outside the app");
+    assert!(
+        !seen.iter().any(|(_, s)| *s == Some(Row::Stopping)),
+        "{seen:?}"
+    );
+    act(Activity::Pause, &|| sandbox.pause().expect("pause"));
+    until(Some(Row::Paused), "pause again");
+    act(Activity::Stop, &|| sandbox.stop(false).expect("stop"));
+    until(Some(Row::Stopped), "stop while paused");
+
+    // Remove a paused one.
+    sandbox.start().expect("start");
+    until(Some(Row::Running), "started again");
+    act(Activity::Pause, &|| sandbox.pause().expect("pause"));
+    until(Some(Row::Paused), "pause before the remove");
+    let ops = ProtocolOps {
+        client: &client,
+        forced: std::cell::Cell::new(false),
+    };
+    act(Activity::Remove, &|| {
+        remove::stop_and_remove(&ops, &name, remove::STOP_WAIT, &mut || Ok(())).expect("remove");
+    });
+    until(None, "remove while paused");
+    assert!(!ops.forced.get());
+}
+
+/// The pane's session runs as the sandbox's workload user, with that user's
+/// home: it can create folders beside the mounted ones, what it writes into a
+/// mounted state folder is on the host, and every start brings this
+/// runtime's guest agent, also over one an earlier version left.
+/// (`NANOSB_OLD_AGENT`: that older agent; else a file that is no agent.)
+#[test]
+#[ignore = "needs a nanosb-runtime (NANOSB_BINARY_PATH; macOS: codesigned), the runtime files and network"]
+fn a_pane_runs_as_the_workload_user_and_starts_bring_the_agent() {
+    let status = helper();
+    let socket = status.helper_socket.clone();
+    let state = tempfile::tempdir().unwrap();
+    let ws = Workspace::default();
+    // An agent's mounts (its `state/` folders) on a small image.
+    let req = NewAgentReq {
+        agent: "opencode".into(),
+        image: Some("alpine:latest".into()),
+        cpus: Some(1),
+        memory_mb: Some(512),
+        timeout_secs: Some(900),
+        ..NewAgentReq::default()
+    };
+    let (name, _) = create(&status, &ws, state.path(), &Mutex::default(), &req);
+    let _guard = KillOnDrop {
+        name: name.clone(),
+        socket: socket.clone(),
+    };
+    let dir = nanosb_client::sandbox_dir(&name);
+    let data = mounted_state(&dir, "/home/developer/.local/share/opencode");
+    let check = |when: &str| {
+        let file = format!("e2e-{}", when.replace(' ', "-"));
+        let out = run_and_expect(
+            &name,
+            shell_command(),
+            Some(&format!(
+                "echo who=$(id -un) home=$HOME; mkdir -p ~/.local/share/{file} && echo made-$((6*7)); \
+                 echo $(id -un) > ~/.local/share/opencode/{file}; sync; echo end-$((6*8))"
+            )),
+            when,
+            |seen| seen.contains("end-48"),
+        );
+        assert!(
+            out.contains("who=developer home=/home/developer"),
+            "{when}: {out:?}"
+        );
+        assert!(out.contains("made-42"), "{when}: {out:?}");
+        let host = data.join(&file);
+        assert_eq!(
+            std::fs::read_to_string(&host)
+                .unwrap_or_else(|e| panic!("{when}: {}: {e}", host.display()))
+                .trim(),
+            "developer"
+        );
+        eprintln!("{when}: the pane runs as developer; its state is on the host");
+    };
+    check("first start");
+
+    let client = nanosb_client::SandboxClient::connect(&socket).expect("helper");
+    let sandbox = client.sandbox(name.clone());
+    let agent = dir.join("agent").join("exec-agent");
+    let current = std::fs::read(&agent).expect("the staged guest agent");
+    let old = match std::env::var_os("NANOSB_OLD_AGENT") {
+        Some(p) => std::fs::read(p).expect("NANOSB_OLD_AGENT"),
+        None => b"not an agent\n".to_vec(),
+    };
+    assert_ne!(old, current);
+
+    sandbox.stop(false).expect("stop");
+    wait_for(&socket, &name, Duration::from_secs(60), "stopped", |s| {
+        s == Some(SandboxState::Stopped)
+    });
+    std::fs::write(&agent, &old).unwrap();
+    sandbox.start().expect("start");
+    assert!(
+        std::fs::read(&agent).unwrap() == current,
+        "the start kept the old guest agent"
+    );
+    check("after a start with an old agent");
+
+    std::fs::write(&agent, &old).unwrap();
+    sandbox.restart().expect("restart");
+    assert!(
+        std::fs::read(&agent).unwrap() == current,
+        "the restart kept the old guest agent"
+    );
+    check("after a restart with an old agent");
+}
+
+/// The real OpenCode image: started in a pane, it keeps its database in the
+/// sandbox's `state/` on the host. No credentials are needed for that.
+#[test]
+#[ignore = "pulls the OpenCode image; needs what the other tests here need"]
+fn opencode_keeps_its_database_in_the_sandboxs_state() {
+    let status = helper();
+    let state = tempfile::tempdir().unwrap();
+    let ws = Workspace::default();
+    let req = NewAgentReq {
+        agent: "opencode".into(),
+        cpus: Some(2),
+        memory_mb: Some(2048),
+        timeout_secs: Some(1800),
+        ..NewAgentReq::default()
+    };
+    let (name, _) = create(&status, &ws, state.path(), &Mutex::default(), &req);
+    let _guard = KillOnDrop {
+        name: name.clone(),
+        socket: status.helper_socket.clone(),
+    };
+    let dir = nanosb_client::sandbox_dir(&name);
+    let db = mounted_state(&dir, "/home/developer/.local/share/opencode").join("opencode.db");
+    let cmd = pane_command(&dir, None).expect("pane command");
+    eprintln!("pane command: {cmd:?}");
+    let out = run_and_expect(&name, cmd, None, "opencode", |_| db.is_file());
+    eprintln!("opencode wrote {} bytes to its terminal", out.len());
+    let size = std::fs::metadata(&db).unwrap().len();
+    eprintln!("{}: {size} bytes", db.display());
+    assert!(size > 0);
+    let out = run_and_expect(
+        &name,
+        shell_command(),
+        Some(
+            "ps -o user,args 2>/dev/null | grep -i [o]pencode | head -3; ls -la ~/.local/share; \
+             ls -la /root/.local/share/opencode 2>&1 | tail -3; echo end-$((6*8))",
+        ),
+        "after opencode",
+        |seen| seen.contains("end-48"),
+    );
+    eprintln!("{out}");
+}
+
+/// An agent writes and commits without a pause until its VM is gone. After
+/// the kill every commit it made, and the last file it synced, are on the
+/// project's branch: the clone is saved only once the sandbox is down.
+#[test]
+#[ignore = "needs a nanosb-runtime (NANOSB_BINARY_PATH; macOS: codesigned), the runtime files and network"]
+fn a_kill_saves_what_the_agent_wrote_until_the_end() {
+    let status = helper();
+    let state = tempfile::tempdir().unwrap();
+    let git = |dir: &std::path::Path, args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    let src = state.path().canonicalize().unwrap().join("project");
+    std::fs::create_dir(&src).unwrap();
+    git(&src, &["init", "-q", "-b", "main"]);
+    git(&src, &["commit", "-q", "--allow-empty", "-m", "init"]);
+    for round in 0..3 {
+        let ws = Workspace::default();
+        let req = NewAgentReq {
+            agent: "opencode".into(),
+            project: Some(src.clone()),
+            cpus: Some(2),
+            memory_mb: Some(1024),
+            timeout_secs: Some(900),
+            ..NewAgentReq::default()
+        };
+        let (name, pane) = create(&status, &ws, state.path(), &Mutex::default(), &req);
+        let _guard = KillOnDrop {
+            name: name.clone(),
+            socket: status.helper_socket.clone(),
+        };
+        let dir = nanosb_client::sandbox_dir(&name);
+        // What it made, told outside the clone.
+        let told = mounted_state(&dir, "/home/developer/.local/share/opencode");
+        let work = "cat > /tmp/w <<'E'\n\
+             t=~/.local/share/opencode; i=0\n\
+             while :; do i=$((i+1)); echo $i > n; git add n; git commit -qm $i && git rev-parse HEAD >> $t/commits\n\
+             echo $i > .last.new; mv .last.new last; sync last; echo $i >> $t/done; echo $i > $t/last.new; mv $t/last.new $t/last; done\nE\n\
+             git config user.name a; git config user.email a@a; nohup sh /tmp/w >/tmp/log 2>&1 & \
+             sleep 3; echo loop-$((6*7))";
+        run_and_expect(&name, shell_command(), Some(work), "loop", |s| {
+            s.contains("loop-42")
+        });
+        std::thread::sleep(Duration::from_secs(2));
+        let killer = ProtocolKiller::new(status.helper_socket.clone());
+        let t = Instant::now();
+        let snap = ws.snapshot();
+        let shown = snap.panes.iter().find(|p| p.id == pane).unwrap();
+        let branch = shown.branch.clone().expect("a branch");
+        let (_, teardown) = ws.kill_pane(pane, &killer).expect("kill");
+        let took = t.elapsed();
+        assert!(matches!(teardown, Teardown::Done { .. }), "{teardown:?}");
+        let commits = std::fs::read_to_string(told.join("commits")).unwrap();
+        let commits: Vec<&str> = commits.lines().filter(|l| l.len() == 40).collect();
+        let last: u32 = std::fs::read_to_string(told.join("last"))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap_or(0);
+        // Each `last` is whole (written aside, then renamed): every value the
+        // agent finished, and the one it may have renamed just before the kill.
+        let done: Vec<u32> = std::fs::read_to_string(told.join("done"))
+            .unwrap()
+            .lines()
+            .filter_map(|l| l.trim().parse().ok())
+            .collect();
+        let saved = format!("refs/nanosb/{}", branch.trim_start_matches("nanosb/"));
+        for c in &commits {
+            git(&src, &["merge-base", "--is-ancestor", c, &saved]);
+        }
+        let shown = git(&src, &["show", &format!("{saved}:last")]);
+        let kept: u32 = shown
+            .parse()
+            .unwrap_or_else(|e| panic!("the saved `last` is {shown:?}: {e}"));
+        let newest = done.iter().copied().max().unwrap_or(0);
+        assert!(
+            done.contains(&kept) || kept == newest + 1,
+            "the saved `last` ({kept}) is no value the agent wrote (last finished {newest})"
+        );
+        eprintln!(
+            "round {round}: {} commits, last synced file {last}, saved {kept}, in {took:?}",
+            commits.len()
+        );
+        assert!(commits.len() > 5 && kept >= last, "{kept} < {last}");
+    }
+}
+
+/// A shallow project with files in Git LFS: what the agent commits, a new
+/// file in Git LFS with its content in the clone's store among it, reaches
+/// the project at the kill, content included and checked; the project stays
+/// shallow and whole. A second sandbox on the saved branch gets the content.
+/// Then a kill whose save the user ends with Close pane, keep the clone: the
+/// clone stays, marked as kept.
+#[test]
+#[ignore = "needs a nanosb-runtime (NANOSB_BINARY_PATH; macOS: codesigned), the runtime files, git-lfs and network"]
+fn a_shallow_lfs_project_is_saved_whole() {
+    use sha2::{Digest, Sha256};
+    let status = helper();
+    sandbox::clone_worker::use_program(std::env::var_os("NANOSB_BINARY_PATH").unwrap().into());
+    let state = tempfile::tempdir().unwrap();
+    let root = state.path().canonicalize().unwrap();
+    let git = |dir: &std::path::Path, args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(["-c", "protocol.file.allow=always"])
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    let origin = root.join("origin");
+    std::fs::create_dir(&origin).unwrap();
+    git(&origin, &["init", "-q", "-b", "main"]);
+    git(&origin, &["lfs", "install", "--local"]);
+    git(&origin, &["lfs", "track", "*.bin"]);
+    std::fs::write(origin.join("old.bin"), "old content\n").unwrap();
+    git(&origin, &["add", "-A"]);
+    git(&origin, &["commit", "-q", "-m", "one"]);
+    std::fs::write(origin.join("README"), "two").unwrap();
+    git(&origin, &["add", "-A"]);
+    git(&origin, &["commit", "-q", "-m", "two"]);
+    let url = format!("file://{}", origin.display());
+    git(&root, &["clone", "-q", "--depth", "1", &url, "project"]);
+    let src = root.join("project");
+    git(&src, &["lfs", "install", "--local"]);
+    git(&src, &["lfs", "pull"]);
+    assert_eq!(git(&src, &["rev-parse", "--is-shallow-repository"]), "true");
+
+    let content = "made in the sandbox\n";
+    let oid: String = Sha256::digest(content.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let req = NewAgentReq {
+        agent: "opencode".into(),
+        project: Some(src.clone()),
+        cpus: Some(2),
+        memory_mb: Some(1024),
+        timeout_secs: Some(900),
+        ..NewAgentReq::default()
+    };
+    let killer = ProtocolKiller::new(status.helper_socket.clone());
+    let ws = Workspace::default();
+    let (name, pane) = create(&status, &ws, state.path(), &Mutex::default(), &req);
+    let _guard = KillOnDrop {
+        name: name.clone(),
+        socket: status.helper_socket.clone(),
+    };
+    // As git-lfs does it: the pointer is committed, the content is in the
+    // clone's store.
+    let work = format!(
+        "git config user.name a; git config user.email a@a; \
+         test \"$(cat old.bin)\" = 'old content' && echo had-old; \
+         d=.git/lfs/objects/{a}/{b}; mkdir -p $d; printf '{content_esc}' > $d/{oid}; \
+         printf 'version https://git-lfs.github.com/spec/v1\\noid sha256:{oid}\\nsize {size}\\n' > new.bin; \
+         git add new.bin; git commit -qm lfs; echo did-$((6*7))",
+        a = &oid[..2],
+        b = &oid[2..4],
+        content_esc = "made in the sandbox\\n",
+        size = content.len(),
+    );
+    run_and_expect(&name, shell_command(), Some(&work), "lfs work", |s| {
+        s.contains("did-42")
+    });
+    let shown = ws.snapshot();
+    let branch = shown
+        .panes
+        .iter()
+        .find(|p| p.id == pane)
+        .and_then(|p| p.branch.clone())
+        .expect("a branch");
+    let (_, teardown) = ws.kill_pane(pane, &killer).expect("kill");
+    assert!(matches!(teardown, Teardown::Done { .. }), "{teardown:?}");
+    let saved = format!("refs/nanosb/{}", branch.trim_start_matches("nanosb/"));
+    let store = src
+        .join(".git/lfs/objects")
+        .join(&oid[..2])
+        .join(&oid[2..4])
+        .join(&oid);
+    assert_eq!(std::fs::read_to_string(&store).unwrap(), content);
+    git(&src, &["cat-file", "-e", &format!("{saved}:new.bin")]);
+    assert_eq!(git(&src, &["rev-parse", "--is-shallow-repository"]), "true");
+    git(&src, &["fsck", "--connectivity-only", "--no-dangling"]);
+
+    // Merged, the next sandbox has the content in its working file.
+    git(&src, &["merge", "-q", "--ff-only", &saved]);
+    assert_eq!(
+        std::fs::read_to_string(src.join("new.bin")).unwrap(),
+        content
+    );
+    let ws = Workspace::default();
+    let (name, pane) = create(&status, &ws, state.path(), &Mutex::default(), &req);
+    let _guard2 = KillOnDrop {
+        name: name.clone(),
+        socket: status.helper_socket.clone(),
+    };
+    run_and_expect(
+        &name,
+        shell_command(),
+        Some("cat new.bin; echo end-$((6*7))"),
+        "content",
+        |s| s.contains("made in the sandbox") && s.contains("end-42"),
+    );
+    // A save that takes long (300 MB that is nowhere else), which the user
+    // ends by keeping the clone as it is.
+    run_and_expect(
+        &name,
+        shell_command(),
+        Some("head -c 300000000 /dev/urandom > big.dat; sync; echo big-$((6*7))"),
+        "big",
+        |s| s.contains("big-42"),
+    );
+    let clone = ws.referenced_clones().into_iter().next().unwrap();
+    let saving = std::thread::scope(|scope| {
+        let kill = scope.spawn(|| ws.kill_pane(pane, &killer));
+        // Once the save runs.
+        let until = Instant::now() + Duration::from_secs(60);
+        while !ws.is_saving(pane) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        std::thread::sleep(Duration::from_secs(1));
+        let t = Instant::now();
+        let kept = ws.kill_pane_keeping_clone(pane, &killer);
+        let took = t.elapsed();
+        let killed = kill.join().unwrap();
+        eprintln!("the kill that saved: {killed:?}");
+        (kept.map(|(_, t)| t), took)
+    });
+    eprintln!(
+        "keep the clone during a save: {:?} after {:?}",
+        saving.0, saving.1
+    );
+    assert!(saving.0.is_ok(), "{:?}", saving.0);
+    assert!(saving.1 < Duration::from_secs(30), "{:?}", saving.1);
+    assert!(sandbox::project::is_kept_clone(std::path::Path::new(
+        &clone
+    )));
+    let _ = std::fs::remove_dir_all(&clone);
+}
+
+/// The meters of a sandbox: its vCPUs busy and idle, the memory its programs
+/// take and give back, and its disk without the holes of its image.
+#[test]
+#[ignore = "needs a nanosb-runtime (NANOSB_BINARY_PATH; macOS: codesigned), the runtime files and network"]
+fn the_meters_say_what_a_sandbox_uses() {
+    let status = helper();
+    let state = tempfile::tempdir().unwrap();
+    let req = NewAgentReq {
+        agent: "shell".into(),
+        image: Some("alpine:latest".into()),
+        cpus: Some(2),
+        memory_mb: Some(1024),
+        timeout_secs: Some(600),
+        ..NewAgentReq::default()
+    };
+    let (name, _) = create(
+        &status,
+        &Workspace::default(),
+        state.path(),
+        &Mutex::default(),
+        &req,
+    );
+    let _guard = KillOnDrop {
+        name: name.clone(),
+        socket: status.helper_socket.clone(),
+    };
+    let client = nanosb_client::SandboxClient::connect(&status.helper_socket).expect("helper");
+    let sandbox = client.sandbox(name.clone());
+    let config = std::fs::read(nanosb_client::sandbox_dir(&name).join("config.json")).unwrap();
+    let config: serde_json::Value = serde_json::from_slice(&config).unwrap();
+    let vcpus = config["cpus"].as_u64().unwrap();
+    // Over two seconds, not since whoever looked before.
+    let look = |what: &str| {
+        sandbox.metrics().expect("metrics");
+        std::thread::sleep(Duration::from_secs(2));
+        let m = sandbox.metrics().expect("metrics");
+        eprintln!("{what}: {:.0} % of its vCPUs, {m:?}", m.cpu_share());
+        m
+    };
+    let sh = |line: &str| {
+        let line = format!("{line}; echo ready-$((6*7))");
+        run_and_expect(&name, shell_command(), Some(&line), "ready", |s| {
+            s.contains("ready-42")
+        });
+    };
+    std::thread::sleep(Duration::from_secs(3));
+    let idle = look("idle");
+    assert_eq!(u64::from(idle.cpus), vcpus);
+    assert_eq!(
+        idle.memory_total_bytes,
+        config["memory_mb"].as_u64().unwrap() << 20
+    );
+    assert!(idle.cpu_share() < 50.0);
+    let before = idle.guest_memory_used_bytes.expect("the guest says it");
+    assert!(before > 0 && before < idle.memory_total_bytes);
+    assert!(idle.disk_used_bytes < 4 << 30, "without the holes");
+
+    // One vCPU busy is its share of all, and all of them are never over 100.
+    sh("sh -c 'while :; do :; done' & echo $! > /tmp/one");
+    let one = look("one busy");
+    let share = 100.0 / vcpus as f64;
+    assert!(one.cpu_share() > share * 0.5, "{one:?}");
+    assert!(one.cpu_share() < share * 1.5, "{one:?}");
+    sh(&format!(
+        "for i in $(seq 1 {vcpus}); do sh -c 'while :; do :; done' & echo $! >> /tmp/one; done"
+    ));
+    let all = look("all busy");
+    assert!(all.cpu_percent > one.cpu_percent, "{all:?}");
+    assert!((50.0..=100.0).contains(&all.cpu_share()), "{all:?}");
+    sh("kill $(cat /tmp/one)");
+    assert!(look("idle again").cpu_share() < 50.0);
+
+    // 200 MB held by a program count; as a file's cache they do not.
+    let mb = 1 << 20;
+    sh("head -c 200000000 /dev/zero > ~/big; sync; cat ~/big > /dev/null");
+    let cached = look("200 MB cached").guest_memory_used_bytes.unwrap();
+    assert!(cached < before + 120 * mb, "{before} {cached}");
+    sh("(head -c 200000000 /dev/zero | tail -c 200000000 | (sleep 8; cat > /dev/null)) & sleep 1");
+    let held = look("200 MB held").guest_memory_used_bytes.unwrap();
+    assert!(held > cached + 120 * mb, "{cached} {held}");
+}
+
+/// Everything the app does with a clone, on one a real agent's shell worked in:
+/// a large repository; changed files, diff, sync, discard, Create PR (pushed to a
+/// repository on this machine), the files a clone shares with the project, and
+/// the save when it is killed. Then a project of several repositories with a
+/// submodule, removed and created again. `NANOSB_E2E_FILES` (default 20000)
+/// is the size of the large one; the times are printed.
+#[test]
+#[ignore = "needs a nanosb-runtime (NANOSB_BINARY_PATH; macOS: codesigned), the runtime files and network"]
+fn the_work_of_a_real_sandbox_reaches_the_project() {
+    use nanosb_desktop::commands::{workflow, workspace};
+    use nanosb_desktop::pull_request;
+    let status = helper();
+    sandbox::clone_worker::use_program(std::env::var_os("NANOSB_BINARY_PATH").unwrap().into());
+    let state = tempfile::tempdir().unwrap();
+    let root = state.path().canonicalize().unwrap();
+    let git = |dir: &std::path::Path, args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(["-c", "protocol.file.allow=always", "-c", "gc.auto=0"])
+            .args(["-c", "maintenance.auto=false"])
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    let repo = |name: &str| {
+        let dir = root.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        git(&dir, &["init", "-q", "-b", "main"]);
+        std::fs::write(dir.join("README"), name).unwrap();
+        git(&dir, &["add", "-A"]);
+        git(&dir, &["commit", "-q", "-m", "init"]);
+        dir
+    };
+    let src = repo("large");
+    let files: u32 = std::env::var("NANOSB_E2E_FILES")
+        .ok()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(20_000);
+    for n in 0..files {
+        let dir = src.join(format!("d{}", n % 200));
+        if n < 200 {
+            std::fs::create_dir(&dir).unwrap();
+        }
+        std::fs::write(dir.join(format!("f{n}")), format!("{n}\n").repeat(200)).unwrap();
+    }
+    git(&src, &["add", "-A"]);
+    git(&src, &["commit", "-q", "-m", "many"]);
+    git(&src, &["gc", "-q"]);
+    let remote = root.join("remote.git");
+    std::fs::create_dir(&remote).unwrap();
+    git(&remote, &["init", "-q", "--bare"]);
+    let url = "https://github.com/acme/app.git";
+    git(&src, &["remote", "add", "origin", url]);
+    let push = format!("url.{}.pushInsteadOf", remote.display());
+    git(&src, &["config", &push, url]);
+    let main = git(&src, &["rev-parse", "main"]);
+
+    let ws = Workspace::default();
+    let request = |project: &std::path::Path| NewAgentReq {
+        agent: "opencode".into(),
+        project: Some(project.to_path_buf()),
+        cpus: Some(2),
+        memory_mb: Some(1024),
+        timeout_secs: Some(1800),
+        ..NewAgentReq::default()
+    };
+    let killer = ProtocolKiller::new(status.helper_socket.clone());
+    let client = nanosb_client::SandboxClient::connect(&status.helper_socket).unwrap();
+    let down = |name: &str| {
+        nanosb_host::supervisor::client::SupervisorClient::new(name)
+            .wait_down(Duration::from_secs(30))
+    };
+    let t = Instant::now();
+    let (name, pane) = create(
+        &status,
+        &ws,
+        state.path(),
+        &Mutex::default(),
+        &request(&src),
+    );
+    eprintln!("create, {files} files: {:?}", t.elapsed());
+    let _guard = KillOnDrop {
+        name: name.clone(),
+        socket: status.helper_socket.clone(),
+    };
+    let clone = ws.referenced_clones().into_iter().next().unwrap();
+    let ask = |name: &str, line: &str| {
+        let line = format!("{line}; echo did-$((6*7))");
+        run_and_expect(name, shell_command(), Some(&line), "shell", |s| {
+            s.contains("did-42")
+        })
+    };
+    ask(
+        &name,
+        "git config user.name a; git config user.email a@a; echo one > d1/new.txt; \
+         git add -A; git commit -qm one; git tag agents-tag; echo two > d2/late.txt; rm d3/f3; sync",
+    );
+
+    // Looking at it.
+    let t = Instant::now();
+    let changed = workspace::changed_files(&ws, pane).unwrap();
+    eprintln!("changed files: {:?}", t.elapsed());
+    let names: Vec<&str> = changed.iter().map(|f| f.path.as_str()).collect();
+    assert_eq!(names, ["d3/f3", "d2/late.txt"]);
+    assert!(!changed.is_empty());
+    // Sync, and what came with it.
+    let t = Instant::now();
+    let said = format!(
+        "{:?}",
+        workflow::sync(&ws, pane, false, Some("now")).unwrap()
+    );
+    eprintln!("sync: {:?}", t.elapsed());
+    assert!(said.contains("Synced to"), "{said}");
+    let branch = {
+        let snap = ws.snapshot();
+        let p = snap.panes.iter().find(|p| p.id == pane).unwrap();
+        p.branch.clone().unwrap()
+    };
+    let review = format!("refs/nanosb/{}", branch.trim_start_matches("nanosb/"));
+    assert_eq!(git(&src, &["show", &format!("{review}:d1/new.txt")]), "one");
+    assert_eq!(git(&src, &["tag"]), "");
+    assert!(workspace::diff(&ws, pane, false)
+        .unwrap()
+        .contains("d1/new.txt"));
+
+    // A clone from an earlier version shares its object files with the
+    // project: can the guest write to them? Then: not after its next start.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let probe = "nanosb probe";
+        std::fs::write(root.join("probe"), probe).unwrap();
+        let path = root.join("probe").display().to_string();
+        let id = git(&src, &["hash-object", "-w", "--no-filters", &path]);
+        let rel = format!(".git/objects/{}/{}", &id[..2], &id[2..]);
+        let (theirs, mine) = (src.join(&rel), clone.join(&rel));
+        std::fs::create_dir_all(mine.parent().unwrap()).unwrap();
+        std::fs::hard_link(&theirs, &mine).unwrap();
+        // As an older version left it: never given files of its own.
+        let name_of = clone.file_name().unwrap().to_string_lossy().to_string();
+        let _ = std::fs::remove_file(clone.with_file_name(format!(".own-{name_of}")));
+        let before = std::fs::read(&theirs).unwrap();
+        let shown = ask(
+            &name,
+            &format!(
+                "id -u; ls -ln {rel}; chmod u+w {rel}; echo changed > {rel}; ls -ln {rel}; sync"
+            ),
+        );
+        eprintln!("{shown}");
+        let reached = std::fs::read(&theirs).unwrap() != before;
+        eprintln!("the guest changed the project's object through a shared file: {reached}");
+        client.sandbox(name.clone()).stop(false).unwrap();
+        assert!(down(&name));
+        assert_eq!(mine.metadata().unwrap().nlink(), 2);
+        let t = Instant::now();
+        client.sandbox(name.clone()).start().unwrap();
+        eprintln!("start that gives it files of its own: {:?}", t.elapsed());
+        assert_eq!(mine.metadata().unwrap().nlink(), 1);
+        std::fs::remove_file(&theirs).unwrap();
+        std::fs::write(&theirs, &before).unwrap();
+        ask(&name, &format!("echo again > {rel}; rm -f {rel}; sync"));
+        assert_eq!(std::fs::read(&theirs).unwrap(), before);
+    }
+
+    // Create PR: what is not committed too; the clone has the commit then.
+    let target = nanosb_desktop::repos::target(&ws, state.path(), pane, "").unwrap();
+    let shown = pull_request::info(&target, &pull_request::Tools::default(), |_| None).unwrap();
+    assert_eq!((shown.review.commit_count, shown.uncommitted), (1, 2));
+    let req = pull_request::PrRequest {
+        title: "Two".into(),
+        body: String::new(),
+        base: "main".into(),
+        draft: false,
+        commit_first: true,
+        branch: branch.clone(),
+        head: shown.review.head,
+        uncommitted_state: shown.review.uncommitted_state,
+        new_branch: None,
+        confirmed: Vec::new(),
+    };
+    let t = Instant::now();
+    pull_request::create(
+        &target,
+        &req,
+        &pull_request::Tools::default(),
+        None,
+        &|_| {},
+    )
+    .unwrap();
+    eprintln!("create PR: {:?}", t.elapsed());
+    let pushed = git(
+        &remote,
+        &["show", &format!("refs/heads/{branch}:d2/late.txt")],
+    );
+    assert_eq!(pushed, "two");
+    let shown = ask(
+        &name,
+        "git log -1 --format=last-%s; git status --porcelain | wc -l",
+    );
+    assert!(shown.contains("last-Two"), "{shown:?}");
+
+    // Discard by the host: not while it runs.
+    let never = |_: &str, _: &[&str]| false;
+    let e = workflow::discard(&ws, pane, never).unwrap_err();
+    assert!(
+        e.message.contains("did not reset its clone"),
+        "{}",
+        e.message
+    );
+    client.sandbox(name.clone()).stop(false).unwrap();
+    assert!(down(&name));
+    workflow::discard(&ws, pane, never).unwrap();
+    assert!(!clone.join("d1/new.txt").exists() && clone.join("d3/f3").exists());
+    client.sandbox(name.clone()).start().unwrap();
+    ask(
+        &name,
+        "test -z \"$(git status --porcelain)\" && echo three > d4/three.txt; sync",
+    );
+
+    let t = Instant::now();
+    let (_, teardown) = ws.kill_pane(pane, &killer).unwrap();
+    eprintln!("kill and save, {files} files: {:?}", t.elapsed());
+    // What was synced and then discarded is on the branch the PR made, so it
+    // needs no other ref.
+    assert!(
+        matches!(&teardown, Teardown::Done { notes, .. } if notes.is_empty()),
+        "{teardown:?}"
+    );
+    let kept = format!("refs/heads/{branch}:d1/new.txt");
+    assert_eq!(git(&src, &["show", &kept]), "one");
+    assert_eq!(
+        git(&src, &["show", &format!("{review}:d4/three.txt")]),
+        "three"
+    );
+    assert!(!clone.exists());
+    assert_eq!(git(&src, &["rev-parse", "main"]), main);
+    git(&src, &["fsck"]);
+
+    // Several repositories, one with a submodule.
+    let lib = repo("lib");
+    let (a, b) = (repo("all/a"), repo("all/b"));
+    git(
+        &a,
+        &["submodule", "add", "-q", &lib.display().to_string(), "lib"],
+    );
+    git(&a, &["commit", "-qm", "lib"]);
+    let ws = Workspace::default();
+    let mut req = request(&root.join("all"));
+    let (name, pane) = create(&status, &ws, state.path(), &Mutex::default(), &req);
+    let _guard = KillOnDrop {
+        name: name.clone(),
+        socket: status.helper_socket.clone(),
+    };
+    ask(&name, "for r in a b; do echo $r > $r/of-$r; done; sync");
+    let branch = {
+        let snap = ws.snapshot();
+        let p = snap.panes.iter().find(|p| p.id == pane).unwrap();
+        p.branch.clone().unwrap()
+    };
+    ws.stop_for_recreate(pane, &killer).expect("save the work");
+    let review = format!("refs/nanosb/{}", branch.trim_start_matches("nanosb/"));
+    for (r, n) in [(&a, "a"), (&b, "b")] {
+        assert_eq!(git(r, &["show", &format!("{review}:of-{n}")]), n);
+    }
+    assert!(git(&a, &["ls-tree", &review, "lib"]).starts_with("160000"));
+    req.name = Some(name.clone());
+    req.branch = Some(branch);
+    let (again, _) = recreate(&status, &ws, state.path(), &req);
+    assert_eq!(again, name);
+    let shown = ask(&name, "cat a/of-a b/of-b; echo more >> a/of-a; sync");
+    assert!(shown.contains('a') && shown.contains('b'), "{shown:?}");
+    let ids: Vec<u32> = ws.snapshot().panes.iter().map(|p| p.id).collect();
+    let ops = ProtocolOps {
+        client: &client,
+        forced: std::cell::Cell::new(false),
+    };
+    let mut notes = Vec::new();
+    let mut save = || remove::save_pane_work(&ws, &ids, &mut notes);
+    let removed = remove::stop_and_remove(&ops, &name, Duration::from_secs(30), &mut save).unwrap();
+    assert_eq!(removed, Removed::Removed);
+    assert_eq!(git(&a, &["show", &format!("{review}:of-a")]), "a\nmore");
+    assert!(ws.referenced_clones().is_empty(), "{notes:?}");
+}
+
+/// Recreate of a sandbox whose own disk is damaged, by the core's steps: its
+/// work goes to its branch, the disk is replaced and the damaged one is gone
+/// once it runs, `state/` stays, and the new clone has the work. Then the F1
+/// case: with its supervisor killed, nothing is saved while its VM may run.
+#[test]
+#[ignore = "needs a nanosb-runtime (NANOSB_BINARY_PATH; macOS: codesigned), the runtime files, network and NANOSB_E2FSCK"]
+fn a_recreate_replaces_a_damaged_disk_and_keeps_the_rest() {
+    use nanosb_host::supervisor::{disk_damaged, disk_swap};
+    let fsck = std::path::PathBuf::from(std::env::var_os("NANOSB_E2FSCK").expect("NANOSB_E2FSCK"));
+    let status = helper();
+    let state = tempfile::tempdir().unwrap();
+    let git = |dir: &std::path::Path, args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    let src = state.path().canonicalize().unwrap().join("project");
+    std::fs::create_dir(&src).unwrap();
+    git(&src, &["init", "-q", "-b", "main"]);
+    git(&src, &["commit", "-q", "--allow-empty", "-m", "init"]);
+    let ws = Workspace::default();
+    let mut req = NewAgentReq {
+        agent: "opencode".into(),
+        project: Some(src.clone()),
+        image: Some("alpine:latest".into()),
+        cpus: Some(1),
+        memory_mb: Some(512),
+        timeout_secs: Some(900),
+        ..NewAgentReq::default()
+    };
+    let (name, pane) = create(&status, &ws, state.path(), &Mutex::default(), &req);
+    let _guard = KillOnDrop {
+        name: name.clone(),
+        socket: status.helper_socket.clone(),
+    };
+    let dir = nanosb_client::sandbox_dir(&name);
+    let talk = mounted_state(&dir, "/home/developer/.local/share/opencode").join("talk");
+    let ask = |line: &str, end: &str| {
+        run_and_expect(&name, shell_command(), Some(line), "shell", |s| {
+            s.contains(end)
+        })
+    };
+    ask(
+        "echo w > work.txt; echo t > ~/.local/share/opencode/talk; echo p > /tmp/pkg; sync; echo did-$((6*7))",
+        "did-42",
+    );
+    let killer = ProtocolKiller::new(status.helper_socket.clone());
+    let down = |name: &str| {
+        nanosb_host::supervisor::client::SupervisorClient::new(name)
+            .wait_down(Duration::from_secs(30))
+    };
+    nanosb_client::SandboxClient::connect(&status.helper_socket)
+        .unwrap()
+        .sandbox(name.clone())
+        .stop(false)
+        .unwrap();
+    assert!(down(&name));
+
+    // Its disk's root directory is gone.
+    let disk = dir.join("rw.ext4");
+    let tool = |bin: &str, args: &[&str]| {
+        let run = std::process::Command::new(fsck.with_file_name(bin))
+            .args(args)
+            .arg(&disk)
+            .output();
+        run.unwrap();
+    };
+    tool("e2fsck", &["-fy"]);
+    tool("debugfs", &["-w", "-R", "clri <2>"]);
+    let start = nanosb_client::SandboxClient::connect(&status.helper_socket)
+        .unwrap()
+        .sandbox(name.clone())
+        .start();
+    eprintln!("{}", start.expect_err("a damaged disk starts"));
+    assert!(disk_damaged(&dir));
+
+    // Recreate, as `commands::env::start_recreate` does it.
+    let branch = {
+        let snap = ws.snapshot();
+        let shown = snap.panes.iter().find(|p| p.id == pane).unwrap();
+        shown.branch.clone().expect("a branch")
+    };
+    ws.stop_for_recreate(pane, &killer).expect("save the work");
+    let saved = format!(
+        "refs/nanosb/{}:work.txt",
+        branch.trim_start_matches("nanosb/")
+    );
+    assert_eq!(git(&src, &["show", &saved]), "w");
+    let swap = disk_swap::set_aside(&dir).unwrap().expect("damaged");
+    let kept = swap.kept_at().expect("kept").to_path_buf();
+    assert!(kept.exists() && !disk.exists());
+    req.name = Some(name.clone());
+    req.branch = Some(branch);
+    let (again, _) = recreate(&status, &ws, state.path(), &req);
+    assert_eq!(again, name);
+    swap.done();
+    assert!(disk.exists() && !kept.exists());
+    assert_eq!(std::fs::read_to_string(&talk).unwrap().trim(), "t");
+    let out = ask("cat work.txt; ls /tmp/pkg; echo end-$((6*7))", "end-42");
+    assert!(out.contains("No such file"), "a new disk: {out:?}");
+
+    // Its supervisor is killed: the VM ends too, before anything is saved.
+    let raw = std::fs::read_to_string(dir.join("state.json")).unwrap();
+    let json: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    let sup = json["supervisor_pid"].as_i64().unwrap() as i32;
+    let vm = json["pid"].as_i64().unwrap() as i32;
+    nanosb_platform::process::terminate(sup, nanosb_platform::process::StopKind::Force).unwrap();
+    let forced = force_stop::force_stop(
+        &dir,
+        &name,
+        &force_stop::SystemProcesses,
+        force_stop::TERM_GRACE,
+        force_stop::KILL_GRACE,
+    )
+    .expect("force stop");
+    eprintln!("supervisor {sup} killed: {forced:?}");
+    let gone = nanosb_platform::process::ProcessHandle::open(vm).is_err();
+    assert!(gone && down(&name), "its VM {vm} still runs");
+}
+
+/// The host folder mounted at `target` in the sandbox at `dir`.
+fn mounted_state(dir: &std::path::Path, target: &str) -> std::path::PathBuf {
+    let deploy: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("deploy.json")).unwrap()).unwrap();
+    let mounts: Vec<serde_json::Value> =
+        serde_json::from_str(deploy["extra_mounts_json"].as_str().unwrap()).unwrap();
+    let host = mounts
+        .iter()
+        .find(|m| m["target"] == target)
+        .unwrap_or_else(|| panic!("no mount at {target}: {mounts:?}"))["host_path"]
+        .as_str()
+        .unwrap();
+    let host = std::path::PathBuf::from(host);
+    assert!(host.starts_with(dir.join("state")), "{}", host.display());
+    host
+}
+
+/// Steps 6 and 7 for the running sandbox `name`; the app's own state lives
+/// under `app_home` (a temp dir).
+fn apply_and_reach_the_proxy(name: &str, app_home: &std::path::Path) {
+    let sandbox_dir = nanosb_client::sandbox_dir(name);
+    let settings = SettingsStore::open(settings_file(app_home));
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+
+    // Skills: one store skill applied for a Claude agent.
+    let skill = skill_store::save(
+        &settings,
+        app_home,
+        skill_store::SkillInput {
+            id: None,
+            name: "e2e-skill".into(),
+            description: "e2e skill".into(),
+            when_to_use: String::new(),
+            allowed_tools: Vec::new(),
+            paths: Vec::new(),
+            body: "# e2e\n\nSay nanosb-e2e-skill.\n".into(),
+            default: false,
+        },
+    )
+    .expect("save skill");
+    let picks = EntryPicks {
+        picked: vec![skill.id.clone()],
+        excluded: Vec::new(),
+    };
+    let target = Target {
+        agent_type: sandbox::AgentType::Claude,
+        prompt: String::new(),
+    };
+    let applied = sandbox_skills::apply(
+        app_home,
+        &sandbox_dir,
+        name,
+        std::slice::from_ref(&skill),
+        &picks,
+        Some(&target),
+        true,
+        now,
+    )
+    .expect("apply skills");
+    assert!(applied.written >= 1, "{applied:?}");
+    assert!(applied.running);
+    let record = sandbox_skills::load(app_home, name)
+        .expect("skills record")
+        .expect("saved");
+    assert!(record.restart_pending);
+    for rel in &record.written {
+        let file = sandbox_dir.join("state").join(rel);
+        let text =
+            std::fs::read_to_string(&file).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
+        assert!(text.contains("nanosb-e2e-skill"), "{}", file.display());
+    }
+    eprintln!("skills applied: {:?}", record.written);
+
+    // The upstream MCP server: a tiny HTTP server on the host's loopback.
+    let upstream = TcpListener::bind("127.0.0.1:0").expect("upstream listener");
+    let up_port = upstream.local_addr().unwrap().port();
+    let requests: Arc<Mutex<Vec<String>>> = Arc::default();
+    {
+        let requests = requests.clone();
+        std::thread::spawn(move || {
+            for conn in upstream.incoming() {
+                let Ok(mut conn) = conn else { continue };
+                conn.set_read_timeout(Some(Duration::from_secs(10))).ok();
+                let mut head = Vec::new();
+                let mut buf = [0u8; 4096];
+                while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match conn.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => head.extend_from_slice(&buf[..n]),
+                    }
+                }
+                requests
+                    .lock()
+                    .unwrap()
+                    .push(String::from_utf8_lossy(&head).into_owned());
+                let reply = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{UPSTREAM_BODY}",
+                    UPSTREAM_BODY.len()
+                );
+                conn.write_all(reply.as_bytes()).ok();
+            }
+        });
+    }
+    let upstream_url = format!("http://127.0.0.1:{up_port}/mcp");
+
+    // MCP: a store server that signs in through the app, signed in.
+    let entry = McpEntry {
+        id: MCP_ID.into(),
+        name: "e2e".into(),
+        transport: McpTransportSetting::Http {
+            url: upstream_url.clone(),
+            headers: Vec::new(),
+        },
+        auth: McpAuth::OAuth {
+            client_id: None,
+            client_secret_id: None,
+            scopes: Vec::new(),
+        },
+        changed_ms: 1,
+        ..Default::default()
+    };
+    let entries = vec![entry.clone()];
+    let lookup: EntryLookup = {
+        let entries = entries.clone();
+        Arc::new(move |id: &str| entries.iter().find(|e| e.id == id).cloned())
+    };
+    let vault = Arc::new(VaultStore::for_home(app_home));
+    let (broker, _) =
+        tauri::async_runtime::block_on(Broker::start(app_home, vault.clone(), &settings, lookup))
+            .expect("start the sign-in proxy");
+    broker
+        .keeper
+        .signed_in(
+            MCP_ID,
+            Grant {
+                issuer: url::Url::parse("https://auth.example/").unwrap(),
+                token_endpoint: url::Url::parse("https://auth.example/token").unwrap(),
+                resource: url::Url::parse(&upstream_url).unwrap(),
+                client: ClientCreds {
+                    client_id: "e2e".into(),
+                    client_secret: None,
+                },
+                tokens: TokenSet {
+                    access_token: BEARER.into(),
+                    refresh_token: None,
+                    // Far from expiry: no refresh.
+                    expires_ms: u64::MAX / 2,
+                    scope: String::new(),
+                },
+            },
+        )
+        .expect("sign in");
+    let picks = EntryPicks {
+        picked: vec![MCP_ID.into()],
+        excluded: Vec::new(),
+    };
+    let applied = sandbox_mcp::apply(
+        app_home,
+        &sandbox_dir,
+        name,
+        &entries,
+        &picks,
+        vault.as_ref(),
+        Some(&broker),
+        Some(sandbox::AgentType::Claude),
+        true,
+        now,
+    )
+    .expect("apply MCP");
+    assert_eq!(applied.servers, 1, "{applied:?}");
+    let record = sandbox_mcp::load(app_home, name)
+        .expect("MCP record")
+        .expect("saved");
+    assert!(record.restart_pending);
+    let rel = record.file.clone().expect("the agent's MCP file");
+    let text = std::fs::read_to_string(sandbox_dir.join("state").join(&rel)).expect("MCP file");
+    let prefix = format!("http://192.168.127.254:{}/r/", broker.port);
+    let start = text
+        .find(&prefix)
+        .unwrap_or_else(|| panic!("no proxy route in {rel}: {text}"));
+    let url: String = text[start..]
+        .chars()
+        .take_while(|c| !matches!(c, '"' | '\'' | ' ' | '\n'))
+        .collect();
+    assert!(url.ends_with("/mcp"), "{url}");
+    assert_eq!(broker.routes.entries_of(name), vec![MCP_ID.to_string()]);
+    eprintln!("MCP applied: {rel} routes {url}");
+
+    // 7. From inside the guest, through gvproxy's host alias.
+    let out = type_and_expect(
+        name,
+        &format!("wget -q -O - '{url}'; echo; echo proxy-done-$((40+3))"),
+        "proxy-done-43",
+        "MCP proxy from the guest",
+    );
+    assert!(
+        out.contains(UPSTREAM_BODY),
+        "the upstream's answer did not reach the guest: {out:?}"
+    );
+    let seen = requests.lock().unwrap().clone();
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    assert!(seen[0].starts_with("GET /mcp "), "{:?}", seen[0]);
+    assert!(
+        seen[0].to_ascii_lowercase().contains(&format!(
+            "authorization: bearer {}",
+            BEARER.to_ascii_lowercase()
+        )),
+        "the proxy did not add the bearer: {:?}",
+        seen[0]
+    );
+    eprintln!("MCP proxy reached from the guest: upstream answered");
+
+    // A token the proxy does not know gets nothing from the upstream.
+    let bad = format!("{prefix}{}/mcp", "0".repeat(64));
+    let out = type_and_expect(
+        name,
+        &format!("wget -q -S -O - '{bad}' 2>&1; echo; echo proxy-bad-$((40+4))"),
+        "proxy-bad-44",
+        "unknown route",
+    );
+    assert!(out.contains("404"), "{out:?}");
+    assert_eq!(
+        requests.lock().unwrap().len(),
+        1,
+        "the upstream was reached"
+    );
+
+    sandbox_mcp::forget(app_home, name, Some(&broker)).expect("forget MCP");
+    assert!(broker.routes.entries_of(name).is_empty());
+    tauri::async_runtime::block_on(broker.shutdown());
+}
+
+// ── Changed files of every kind of sandbox (the plan's Task 7) ──────────────
+
+/// `git` in `dir` with a test identity and local file transport only.
+fn tgit(dir: &std::path::Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("git")
+        .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+        .args(["-c", "protocol.file.allow=always", "-c", "gc.auto=0"])
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "git {args:?}: {out:?}");
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+/// A repository with one commit on `main`.
+fn trepo(dir: &std::path::Path) {
+    std::fs::create_dir_all(dir).unwrap();
+    tgit(dir, &["init", "-q", "-b", "main"]);
+    std::fs::write(dir.join("README"), "start\n").unwrap();
+    tgit(dir, &["add", "-A"]);
+    tgit(dir, &["commit", "-q", "-m", "start"]);
+}
+
+/// Type `line` into a shell of `name` and wait for it to finish.
+fn in_guest(name: &str, line: &str) {
+    let line = format!("{line}; echo done-$((6*7))");
+    run_and_expect(name, shell_command(), Some(&line), "guest", |s| {
+        s.contains("done-42")
+    });
+}
+
+/// A sandbox with no project, on an Alpine (BusyBox) and a Debian (GNU)
+/// image: the listing from the guest, Save to a folder byte by byte, Save
+/// again into the app's own folder, what a remove would lose, and the remove.
+#[test]
+#[ignore = "needs a nanosb-runtime (NANOSB_BINARY_PATH; macOS: codesigned), the runtime files and network"]
+fn a_sandbox_without_a_project_lists_and_saves_its_files() {
+    use nanosb_desktop::guest_files;
+    use nanosb_desktop::save_out::{self, Guest};
+    let status = helper();
+    let client = nanosb_client::SandboxClient::connect(&status.helper_socket).unwrap();
+    for image in ["alpine:latest", "debian:12-slim"] {
+        let state = tempfile::tempdir().unwrap();
+        let desktop = state.path();
+        let ws = Workspace::default();
+        let req = NewAgentReq {
+            agent: "shell".into(),
+            image: Some(image.into()),
+            cpus: Some(1),
+            memory_mb: Some(512),
+            timeout_secs: Some(900),
+            ..NewAgentReq::default()
+        };
+        let (name, _pane) = create(&status, &ws, desktop, &Mutex::default(), &req);
+        let _guard = KillOnDrop {
+            name: name.clone(),
+            socket: status.helper_socket.clone(),
+        };
+        in_guest(
+            &name,
+            "cd ~ && mkdir -p todo-app/src todo-app/.git/hooks todo-app/node_modules/x \
+             && printf 'line one\\nline two\\n' > todo-app/README.md \
+             && printf '#!/bin/sh\\necho hi\\n' > todo-app/src/run.sh && chmod +x todo-app/src/run.sh \
+             && echo hook > todo-app/.git/hooks/pre-commit && echo m > todo-app/node_modules/x/i.js \
+             && printf 'odd\\n' > \"todo-app/a b\" && echo n > notes.txt && sync",
+        );
+        let t = Instant::now();
+        let listing = guest_files::list(&client, &name).expect("listing");
+        eprintln!(
+            "{image}: listed {} files in {:?}",
+            listing.files.len(),
+            t.elapsed()
+        );
+        let paths: Vec<&str> = listing.files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(
+            paths,
+            [
+                "notes.txt",
+                "todo-app/README.md",
+                "todo-app/a b",
+                "todo-app/src/run.sh"
+            ],
+            "{image}"
+        );
+        assert_eq!(listing.files[1].lines, Some(2), "{image}");
+        assert!(!listing.partial, "{image}");
+
+        // The file view reads it whole, also from an older guest agent.
+        let view = guest_files::file_view(&client, &name, "todo-app/README.md").unwrap();
+        let nanosb_desktop::file_view::FileContent::Text { lines, .. } = view.content else {
+            panic!("{image}: {view:?}")
+        };
+        let shown: Vec<String> = lines
+            .iter()
+            .map(|l| format!("{}{}", l.kind, l.text))
+            .collect();
+        assert_eq!(shown, ["+line one", "+line two"], "{image}");
+        // Save to a folder: byte by byte, nothing hidden, nothing executable.
+        let out = tempfile::tempdir().unwrap();
+        let files = save_out::of_group(&listing, "todo-app");
+        let from = Guest {
+            client: &client,
+            sandbox: &name,
+        };
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let (res, saved) = save_out::save(
+            &from,
+            &listing.home,
+            &name,
+            "todo-app",
+            &files,
+            out.path(),
+            None,
+            &[],
+            save_out::MAX_BYTES,
+            &cancel,
+            &|_, _| {},
+        )
+        .expect("save");
+        assert_eq!((res.saved, res.skipped.len()), (3, 0), "{image}: {res:?}");
+        let copy = out.path().join("todo-app");
+        assert_eq!(
+            std::fs::read(copy.join("README.md")).unwrap(),
+            b"line one\nline two\n"
+        );
+        assert_eq!(std::fs::read(copy.join("a b")).unwrap(), b"odd\n");
+        assert!(!copy.join(".git").exists() && !copy.join("node_modules").exists());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(copy.join("src/run.sh"))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o111, 0, "{image}");
+        }
+        save_out::remember(desktop, &name, "todo-app", saved.clone()).unwrap();
+        let lost = save_out::unsaved_of(desktop, &name, Some(&listing)).unwrap();
+        assert_eq!(
+            lost.groups
+                .iter()
+                .map(|g| g.group.as_str())
+                .collect::<Vec<_>>(),
+            ["."]
+        );
+
+        // The agent changes a file: Save again asks, then replaces it.
+        in_guest(&name, "cd ~ && echo three >> todo-app/README.md && sync");
+        let listing = guest_files::list(&client, &name).unwrap();
+        assert!(save_out::unsaved_of(desktop, &name, Some(&listing))
+            .unwrap()
+            .groups
+            .iter()
+            .any(|g| g.group == "todo-app"));
+        let files = save_out::of_group(&listing, "todo-app");
+        let (ask, _) = save_out::save(
+            &from,
+            &listing.home,
+            &name,
+            "todo-app",
+            &files,
+            out.path(),
+            Some(&saved),
+            &[],
+            save_out::MAX_BYTES,
+            &cancel,
+            &|_, _| {},
+        )
+        .unwrap();
+        assert_eq!(ask.differs, ["README.md"], "{image}");
+        let (again, _) = save_out::save(
+            &from,
+            &listing.home,
+            &name,
+            "todo-app",
+            &files,
+            out.path(),
+            Some(&saved),
+            &["README.md".to_string()],
+            save_out::MAX_BYTES,
+            &cancel,
+            &|_, _| {},
+        )
+        .unwrap();
+        assert_eq!((again.saved, again.same), (1, 2), "{image}");
+        assert!(
+            again.dest.ends_with("todo-app"),
+            "the same folder: {}",
+            again.dest
+        );
+        assert_eq!(
+            std::fs::read(copy.join("README.md")).unwrap(),
+            b"line one\nline two\nthree\n"
+        );
+
+        // Removed: the guest is gone, the records with it.
+        let ops = ProtocolOps {
+            client: &client,
+            forced: std::cell::Cell::new(false),
+        };
+        remove::stop_and_remove(&ops, &name, remove::STOP_WAIT, &mut || Ok(())).expect("remove");
+        assert_eq!(listed(&status.helper_socket, &name), None);
+    }
+}
+
+/// A Git repo project with two repositories: a group for each, the Create PR
+/// dialog's data for one, and its branch pushed to a local bare remote.
+#[test]
+#[ignore = "needs a nanosb-runtime (NANOSB_BINARY_PATH; macOS: codesigned), the runtime files and network"]
+fn two_repositories_each_push_their_own_branch() {
+    use nanosb_desktop::pull_request::{self as pr, Push, Tools};
+    use nanosb_desktop::repos::{self, Group};
+    let status = helper();
+    sandbox::clone_worker::use_program(std::env::var_os("NANOSB_BINARY_PATH").unwrap().into());
+    let state = tempfile::tempdir().unwrap();
+    let root = state.path().canonicalize().unwrap();
+    let shop = root.join("shop");
+    for r in ["api", "web"] {
+        trepo(&shop.join(r));
+    }
+    let bare = root.join("api.git");
+    std::fs::create_dir(&bare).unwrap();
+    tgit(&bare, &["init", "-q", "--bare"]);
+    let url = "https://github.com/acme/api.git";
+    tgit(&shop.join("api"), &["remote", "add", "origin", url]);
+    let rule = format!("url.{}.pushInsteadOf", bare.display());
+    tgit(&shop.join("api"), &["config", &rule, url]);
+    let ws = Workspace::default();
+    let req = NewAgentReq {
+        agent: "shell".into(),
+        image: Some("alpine:latest".into()),
+        project: Some(shop.clone()),
+        cpus: Some(1),
+        memory_mb: Some(512),
+        timeout_secs: Some(900),
+        ..NewAgentReq::default()
+    };
+    let (name, pane) = create(&status, &ws, state.path(), &Mutex::default(), &req);
+    let _guard = KillOnDrop {
+        name: name.clone(),
+        socket: status.helper_socket.clone(),
+    };
+    in_guest(
+        &name,
+        "echo api > api/new.rs && echo web >> web/README && sync",
+    );
+    let groups = repos::groups(&ws, state.path(), pane).unwrap();
+    let all = repos::changes(&groups, &|_, _| None);
+    let shown: Vec<_> = all
+        .iter()
+        .map(|g| {
+            (
+                g.repo.as_str(),
+                g.files
+                    .iter()
+                    .map(|f| (f.path.as_str(), f.added, f.removed))
+                    .collect::<Vec<_>>(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            ("api", vec![("new.rs", Some(1), Some(0))]),
+            ("web", vec![("README", Some(1), Some(0))]),
+        ]
+    );
+    let Ok(Group::Repo(api)) = repos::group(&ws, state.path(), pane, "api") else {
+        panic!("api")
+    };
+    let tools = Tools::default();
+    let info = pr::info(&api, &tools, |_| None).unwrap();
+    assert_eq!(info.problem, None, "{info:?}");
+    assert_eq!(info.remote.as_deref(), Some("github.com/acme/api"));
+    assert_eq!(info.review.uncommitted, ["new.rs"]);
+    let what = Push {
+        shown: &info.branch,
+        head: &info.review.head,
+        new_branch: None,
+        commit: Some(("Add new.rs", &info.review.uncommitted_state)),
+        confirmed: &info.confirm,
+    };
+    let (done, _) = pr::push(&api, what, &tools, None).expect("push");
+    let tip = tgit(
+        &bare,
+        &["rev-parse", &format!("refs/heads/{}", done.branch)],
+    );
+    assert_eq!(tgit(&bare, &["show", &format!("{tip}:new.rs")]), "api");
+    // The other repository is not pushed.
+    assert_eq!(tgit(&bare, &["branch", "--list"]).lines().count(), 1);
+    let ops = ProtocolOps {
+        client: &nanosb_client::SandboxClient::connect(&status.helper_socket).unwrap(),
+        forced: std::cell::Cell::new(false),
+    };
+    let _ = remove::stop_and_remove(&ops, &name, remove::STOP_WAIT, &mut || Ok(()));
+}
+
+/// A Folder sandbox in a Git worktree, and one in a folder without Git whose
+/// earlier copies give a real diff.
+#[test]
+#[ignore = "needs a nanosb-runtime (NANOSB_BINARY_PATH; macOS: codesigned), the runtime files and network"]
+fn folders_with_and_without_git() {
+    use nanosb_desktop::file_view::FileContent;
+    use nanosb_desktop::new_agent::ProjectMode;
+    use nanosb_desktop::repos::{self, Group, RepoKind};
+    let status = helper();
+    let state = tempfile::tempdir().unwrap();
+    let root = state.path().canonicalize().unwrap();
+    let main = root.join("app");
+    trepo(&main);
+    let tree = root.join("app-feature");
+    tgit(
+        &main,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "feature",
+            tree.to_str().unwrap(),
+        ],
+    );
+    let plain = root.join("notes");
+    std::fs::create_dir_all(&plain).unwrap();
+    std::fs::write(plain.join("edit.txt"), "one\ntwo\nthree\n").unwrap();
+    std::fs::write(plain.join("drop.txt"), "gone\n").unwrap();
+    let client = nanosb_client::SandboxClient::connect(&status.helper_socket).unwrap();
+    for (folder, kind) in [(&tree, RepoKind::Worktree), (&plain, RepoKind::Files)] {
+        let ws = Workspace::default();
+        let req = NewAgentReq {
+            agent: "shell".into(),
+            image: Some("alpine:latest".into()),
+            project: Some(folder.clone()),
+            project_mode: ProjectMode::Folder,
+            cpus: Some(1),
+            memory_mb: Some(512),
+            timeout_secs: Some(900),
+            ..NewAgentReq::default()
+        };
+        let (name, pane) = create(&status, &ws, state.path(), &Mutex::default(), &req);
+        let _guard = KillOnDrop {
+            name: name.clone(),
+            socket: status.helper_socket.clone(),
+        };
+        // The earlier copies are made beside the start.
+        std::thread::sleep(Duration::from_secs(2));
+        match kind {
+            RepoKind::Worktree => {
+                in_guest(&name, "echo more >> README && echo n > new.txt && sync")
+            }
+            _ => in_guest(
+                &name,
+                "printf 'one\\n2\\nthree\\n' > edit.txt && rm drop.txt && sync",
+            ),
+        }
+        let groups = repos::groups(&ws, state.path(), pane).unwrap();
+        let all = repos::changes(&groups, &|_, _| None);
+        assert_eq!(all.len(), 1, "{all:?}");
+        assert_eq!(all[0].kind, kind);
+        let rows: Vec<_> = all[0]
+            .files
+            .iter()
+            .map(|f| (f.status.as_str(), f.path.as_str(), f.added, f.removed))
+            .collect();
+        match kind {
+            RepoKind::Worktree => {
+                assert_eq!(all[0].branch, "feature");
+                assert_eq!(
+                    rows,
+                    [
+                        ("M", "README", Some(1), Some(0)),
+                        ("A", "new.txt", Some(1), Some(0))
+                    ]
+                );
+            }
+            _ => {
+                // A folder without Git: the newest first, a deleted file
+                // (no time) after (`branch_changes::capped_newest`).
+                assert_eq!(
+                    rows,
+                    [
+                        ("M", "edit.txt", Some(1), Some(1)),
+                        ("D", "drop.txt", Some(0), Some(1))
+                    ]
+                );
+                let Ok(Group::Files(f)) = repos::group(&ws, state.path(), pane, "") else {
+                    panic!("files")
+                };
+                let view = f.file_view("edit.txt", true).unwrap();
+                let FileContent::Text { lines, .. } = view.content else {
+                    panic!("{view:?}")
+                };
+                let got: Vec<String> = lines
+                    .iter()
+                    .map(|l| format!("{}{}", l.kind, l.text))
+                    .collect();
+                assert_eq!(got, [" one", "-two", "+2", " three"]);
+            }
+        }
+        let ops = ProtocolOps {
+            client: &client,
+            forced: std::cell::Cell::new(false),
+        };
+        remove::stop_and_remove(&ops, &name, remove::STOP_WAIT, &mut || Ok(())).expect("remove");
+    }
+}
+
+/// The editor drawer's Save check against a real guest: a Folder sandbox's
+/// file the agent changed after it was opened is a `Conflict` and keeps the
+/// agent's line; Overwrite then saves the user's text. A sandbox with no
+/// project, on an Alpine (BusyBox) and a Debian (GNU) image: the same through
+/// the guest's save script, which writes the guest's own file.
+#[test]
+#[ignore = "needs a nanosb-runtime (NANOSB_BINARY_PATH; macOS: codesigned), the runtime files and network"]
+fn an_edit_the_agent_raced_is_not_lost() {
+    use nanosb_desktop::edit_file;
+    use nanosb_desktop::error::ApiErrorCode;
+    use nanosb_desktop::guest_files;
+    use nanosb_desktop::new_agent::ProjectMode;
+    use nanosb_desktop::repos;
+    let status = helper();
+    let client = nanosb_client::SandboxClient::connect(&status.helper_socket).unwrap();
+    let mine = "first\nmine\n";
+
+    // A Folder sandbox: the file is the host's, the guest shares it.
+    let state = tempfile::tempdir().unwrap();
+    let folder = state.path().canonicalize().unwrap().join("notes");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("notes.md"), "first\n").unwrap();
+    let ws = Workspace::default();
+    let req = NewAgentReq {
+        agent: "shell".into(),
+        image: Some("alpine:latest".into()),
+        project: Some(folder.clone()),
+        project_mode: ProjectMode::Folder,
+        cpus: Some(1),
+        memory_mb: Some(512),
+        timeout_secs: Some(900),
+        ..NewAgentReq::default()
+    };
+    let (name, pane) = create(&status, &ws, state.path(), &Mutex::default(), &req);
+    let _guard = KillOnDrop {
+        name: name.clone(),
+        socket: status.helper_socket.clone(),
+    };
+    let group = repos::group(&ws, state.path(), pane, "").expect("the folder's group");
+    let open = edit_file::open_in(&group, "notes.md", None).expect("open");
+    assert!(open.editable, "{open:?}");
+    assert_eq!(open.text.as_deref(), Some("first\n"));
+    in_guest(&name, "echo agent >> notes.md && sync");
+    let raced = edit_file::save_in(&group, "notes.md", mine, Some(&open.sha256))
+        .expect_err("the agent changed it");
+    assert_eq!(raced.code, ApiErrorCode::Conflict, "{raced:?}");
+    assert!(raced.message.contains(edit_file::CHANGED), "{raced:?}");
+    assert_eq!(
+        std::fs::read_to_string(folder.join("notes.md")).unwrap(),
+        "first\nagent\n",
+        "nothing replaced"
+    );
+    let forced = edit_file::save_in(&group, "notes.md", mine, None).expect("overwrite");
+    assert_eq!(
+        std::fs::read_to_string(folder.join("notes.md")).unwrap(),
+        mine
+    );
+    let seen = run_and_expect(
+        &name,
+        shell_command(),
+        Some("cat notes.md; echo done-$((6*7))"),
+        "guest",
+        |s| s.contains("done-42"),
+    );
+    assert!(seen.contains("mine"), "the guest sees the save: {seen}");
+    // Saved again from the new hash: no conflict, no temp file left.
+    edit_file::save_in(
+        &group,
+        "notes.md",
+        "first\nmine\nmore\n",
+        Some(&forced.sha256),
+    )
+    .expect("save after overwrite");
+    let left: Vec<_> = std::fs::read_dir(&folder)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(left, ["notes.md"], "{left:?}");
+    let ops = ProtocolOps {
+        client: &client,
+        forced: std::cell::Cell::new(false),
+    };
+    remove::stop_and_remove(&ops, &name, remove::STOP_WAIT, &mut || Ok(())).expect("remove");
+
+    // No project: the file is the guest's, saved by its own script.
+    for image in ["alpine:latest", "debian:12-slim"] {
+        let state = tempfile::tempdir().unwrap();
+        let ws = Workspace::default();
+        let req = NewAgentReq {
+            agent: "shell".into(),
+            image: Some(image.into()),
+            cpus: Some(1),
+            memory_mb: Some(512),
+            timeout_secs: Some(900),
+            ..NewAgentReq::default()
+        };
+        let (name, _pane) = create(&status, &ws, state.path(), &Mutex::default(), &req);
+        let _guard = KillOnDrop {
+            name: name.clone(),
+            socket: status.helper_socket.clone(),
+        };
+        let shell = run_and_expect(
+            &name,
+            shell_command(),
+            Some("readlink -f /bin/sh; echo done-$((6*7))"),
+            "guest",
+            |s| s.contains("done-42"),
+        );
+        eprintln!("{image}: /bin/sh is {}", shell.trim());
+        // The save's script runs under each image's own /bin/sh: BusyBox on
+        // Alpine, dash on Debian (the echoed command names neither).
+        let want = match image {
+            "alpine:latest" => "/bin/busybox",
+            _ => "bin/dash",
+        };
+        assert!(
+            shell.lines().any(|l| l.trim().ends_with(want)),
+            "{image}: /bin/sh is not {want}: {shell}"
+        );
+        in_guest(
+            &name,
+            "cd ~ && mkdir -p todo && printf 'first\\n' > todo/notes.md && chmod 600 todo/notes.md && sync",
+        );
+        guest_files::list(&client, &name).expect("listing");
+        let (size, bytes) =
+            guest_files::read_whole(&client, &name, "todo/notes.md", 1 << 20).expect("read");
+        let open = edit_file::opened("todo/notes.md", bytes.as_deref(), size, None, None);
+        assert!(open.editable, "{image}: {open:?}");
+        in_guest(&name, "cd ~ && echo agent >> todo/notes.md && sync");
+        let raced = guest_files::write(&client, &name, "todo/notes.md", mine, Some(&open.sha256))
+            .expect_err("the agent changed it");
+        assert_eq!(raced.code, ApiErrorCode::Conflict, "{image}: {raced:?}");
+        assert!(
+            raced.message.contains(edit_file::CHANGED),
+            "{image}: {raced:?}"
+        );
+        let (_, now) = guest_files::read_whole(&client, &name, "todo/notes.md", 1 << 20).unwrap();
+        assert_eq!(now.as_deref(), Some(&b"first\nagent\n"[..]), "{image}");
+        let sha =
+            guest_files::write(&client, &name, "todo/notes.md", mine, None).expect("overwrite");
+        let (_, now) = guest_files::read_whole(&client, &name, "todo/notes.md", 1 << 20).unwrap();
+        assert_eq!(now.as_deref(), Some(mine.as_bytes()), "{image}");
+        assert_eq!(
+            sha,
+            nanosb_desktop::skill_store::sha256_hex(mine.as_bytes()),
+            "{image}"
+        );
+        // The guest's hash is the host's: a save from it is no conflict.
+        let more = "first\nmine\nmore\n";
+        guest_files::write(&client, &name, "todo/notes.md", more, Some(&sha))
+            .expect("save after overwrite");
+        let after = run_and_expect(
+            &name,
+            shell_command(),
+            Some("cd ~/todo && stat -c %a notes.md && ls -A && cat notes.md; echo done-$((6*7))"),
+            "guest",
+            |s| s.contains("done-42"),
+        );
+        eprintln!("{image}: after the saves: {after}");
+        assert!(after.contains("600"), "{image}: the mode is kept: {after}");
+        assert!(!after.contains(edit_file::SAVE_PREFIX), "{image}: {after}");
+        assert!(after.contains("more"), "{image}: {after}");
+        let ops = ProtocolOps {
+            client: &client,
+            forced: std::cell::Cell::new(false),
+        };
+        remove::stop_and_remove(&ops, &name, remove::STOP_WAIT, &mut || Ok(())).expect("remove");
+    }
+}

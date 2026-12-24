@@ -1,0 +1,551 @@
+//! `nanosb apply` orchestration, shared by the CLI (`nanosb apply`) and the
+//! desktop app (Import sandbox.yml), with no VM engine (libkrun) linked.
+//!
+//! Per manifest entry: [`plan_apply`] builds the deploy plan and decides the
+//! [`ApplyAction`] from the sandbox's saved state (the `--dry-run` answer),
+//! then [`apply_planned`] stops a running sandbox, materializes the plan,
+//! spawns the supervisor and waits for `Running` through an
+//! [`ApplyBackend`] (a seam so the sequence is testable without a VM).
+//! [`resolve_agent_configs`] resolves agent definitions and skills from the
+//! agents registry first, as `nanosb apply` and the TUI do.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use crate::deploy::{extract_boot_env, Origin, SupervisorSpawn, SUPERVISOR_START_TIMEOUT_SECS};
+use crate::supervisor::client::SupervisorClient;
+use crate::supervisor::SandboxState;
+
+/// How long a stopped sandbox gets to reach a terminal state; one still
+/// running then is not recreated. The supervisor's `GRACEFUL_STOP_WAIT`:
+/// the worst-case dockerd drain (25 s) plus the longest stop (the guest's
+/// flush, the VM's end after SIGTERM, Windows' workspace sync: 50 s).
+pub const STOP_WAIT_SECS: u64 = 25 + nanosb_protocol::exec_v2::stop_budget_secs(true) + 5;
+
+/// SHA-256 hex digest of a string (used for deploy config hashing).
+pub fn sha256_hex(data: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(data.as_bytes());
+    hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{:02x}", b))
+        .collect()
+}
+
+/// Label keys the desktop app adds for its own views (`nanosb.agent`, …):
+/// not part of a sandbox's configuration, so not part of [`config_hash`].
+pub const FRONT_END_LABEL_PREFIX: &str = "nanosb.";
+
+/// The configuration hash of a supervisor `config_json`: SHA-256 of the
+/// config without its `env` (secret values live in the boot env, never in
+/// `config_json`) and without front-end labels ([`FRONT_END_LABEL_PREFIX`]).
+///
+/// The ONE implementation: the supervisor records it in `state.json` and
+/// [`plan_apply`] compares against it, so the two cannot drift. A config
+/// that is not a JSON object hashes as-is.
+pub fn config_hash(config_json: &str) -> String {
+    let Ok(mut value) = serde_json::from_str::<serde_json::Value>(config_json) else {
+        return sha256_hex(config_json);
+    };
+    let Some(obj) = value.as_object_mut() else {
+        return sha256_hex(config_json);
+    };
+    obj.remove("env");
+    let labels_empty = match obj.get_mut("labels").and_then(|l| l.as_object_mut()) {
+        Some(labels) => {
+            labels.retain(|k, _| !k.starts_with(FRONT_END_LABEL_PREFIX));
+            labels.is_empty()
+        }
+        None => false,
+    };
+    if labels_empty {
+        obj.remove("labels");
+    }
+    sha256_hex(&value.to_string())
+}
+
+/// The config hash supervisors recorded before [`config_hash`]: SHA-256 of
+/// the raw `config_json` they were handed. `nanosb apply` hands over the
+/// env-stripped `config_json` from the same serializer
+/// ([`extract_boot_env`]), so for an unchanged config these bytes are
+/// identical; [`plan_apply`] accepts it so the upgrade does not recreate
+/// running sandboxes. Supervisors started by this version record
+/// [`config_hash`] on every state write, so the fallback fades out.
+pub fn legacy_config_hash(config_json: &str) -> String {
+    sha256_hex(config_json)
+}
+
+/// Per-sandbox random key for the env digest (`<sandbox_dir>/env.salt`,
+/// 32 bytes, mode 0600). Created when a sandbox is materialized or its
+/// supervisor is spawned; never leaves the host.
+pub const ENV_SALT_FILE: &str = "env.salt";
+
+/// Separates [`config_hash`] from the env digest in a recorded hash.
+const ENV_HASH_SEP: &str = "+env:";
+
+/// HMAC-SHA256 (RFC 2104) of `msg` under `key`.
+pub fn hmac_sha256(key: &[u8], msg: &[u8]) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    const BLOCK: usize = 64;
+    let mut k = [0u8; BLOCK];
+    if key.len() > BLOCK {
+        k[..32].copy_from_slice(&Sha256::digest(key));
+    } else {
+        k[..key.len()].copy_from_slice(key);
+    }
+    let pad = |byte: u8| k.map(|b| b ^ byte);
+    let mut inner = Sha256::new();
+    inner.update(pad(0x36));
+    inner.update(msg);
+    let inner = inner.finalize();
+    let mut outer = Sha256::new();
+    outer.update(pad(0x5c));
+    outer.update(inner);
+    outer.finalize().into()
+}
+
+/// Keyed digest of an env map: HMAC-SHA256 under the sandbox's salt over the
+/// canonical (key-sorted JSON) map, as hex. Without the salt the digest
+/// reveals nothing about the values, so it may be stored in `state.json`.
+pub fn env_digest<'a>(
+    salt: &[u8; 32],
+    env: impl IntoIterator<Item = (&'a String, &'a String)>,
+) -> String {
+    let sorted: std::collections::BTreeMap<&String, &String> = env.into_iter().collect();
+    let canonical = serde_json::to_string(&sorted).unwrap_or_default();
+    hmac_sha256(salt, canonical.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// The sandbox's env salt, when [`ENV_SALT_FILE`] holds exactly 32 bytes.
+pub fn read_env_salt(sandbox_dir: &Path) -> Option<[u8; 32]> {
+    std::fs::read(sandbox_dir.join(ENV_SALT_FILE))
+        .ok()?
+        .try_into()
+        .ok()
+}
+
+/// Create [`ENV_SALT_FILE`] (32 random bytes, 0600) unless it exists.
+pub fn ensure_env_salt(sandbox_dir: &Path) -> std::io::Result<()> {
+    use std::io::Write;
+    let path = sandbox_dir.join(ENV_SALT_FILE);
+    if read_env_salt(sandbox_dir).is_some() {
+        return Ok(());
+    }
+    let mut salt = [0u8; 32];
+    getrandom::fill(&mut salt).map_err(|e| std::io::Error::other(e.to_string()))?;
+    std::fs::create_dir_all(sandbox_dir)?;
+    let tmp = sandbox_dir.join(format!("{ENV_SALT_FILE}.{}.tmp", std::process::id()));
+    let _ = std::fs::remove_file(&tmp); // left by a crashed earlier attempt
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+    let mut f = opts.open(&tmp)?;
+    // Windows has no mode bits: owner-only access comes from the DACL.
+    #[cfg(windows)]
+    nanosb_platform::sys::restrict_to_user(&tmp, false)?;
+    f.write_all(&salt)?;
+    f.sync_all()?;
+    drop(f);
+    // `hard_link` fails when a salt already exists, so a concurrent creator
+    // never has its salt replaced; only a damaged (wrong-length) file is.
+    let res = match std::fs::hard_link(&tmp, &path) {
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            if read_env_salt(sandbox_dir).is_some() {
+                Ok(())
+            } else {
+                std::fs::rename(&tmp, &path)
+            }
+        }
+        other => other,
+    };
+    let _ = std::fs::remove_file(&tmp);
+    res
+}
+
+/// The hash a supervisor records in `state.json`: [`config_hash`], plus
+/// `+env:<digest>` ([`env_digest`]) when the sandbox has an env salt. Env
+/// values never appear in it.
+pub fn recorded_hash<'a>(
+    config_json: &str,
+    env: impl IntoIterator<Item = (&'a String, &'a String)>,
+    salt: Option<&[u8; 32]>,
+) -> String {
+    let cfg = config_hash(config_json);
+    match salt {
+        Some(salt) => format!("{cfg}{ENV_HASH_SEP}{}", env_digest(salt, env)),
+        None => cfg,
+    }
+}
+
+/// `(config part, env digest)` of a recorded hash.
+fn split_recorded(hash: &str) -> (&str, Option<&str>) {
+    match hash.split_once(ENV_HASH_SEP) {
+        Some((cfg, env)) => (cfg, Some(env)),
+        None => (hash, None),
+    }
+}
+
+/// Merge registry resolution (full agent or skills-only) into sandbox config for bootstrap.
+fn merge_resolved_agent_into_config(
+    config: &mut sandbox::AgentSandboxConfig,
+    mut resolved: sandbox::ResolvedAgentConfig,
+) {
+    // Merge: sandbox.yml MCPs override registry MCPs
+    for (name, mcp) in &config.mcp_servers {
+        resolved.mcp_servers.insert(name.clone(), mcp.clone());
+    }
+    config.mcp_servers = resolved.mcp_servers.clone();
+    resolved.auto_mode = config.auto_mode;
+    resolved.permissions = config.permissions;
+    resolved.agent_type = config.agent_type;
+    resolved.claude_settings = config.claude_settings.clone();
+    config.resolved_agent = Some(resolved);
+}
+
+/// Resolve agent definitions + skills from the registry for every sandbox
+/// config. An unknown skill is fatal: it would otherwise surface later as a
+/// microVM timeout, so bail before any microVM is created. The `(None, None)`
+/// no-registry hint stays non-fatal.
+pub fn resolve_agent_configs(
+    registry: Option<&sandbox::AgentsRegistryClient>,
+    sandbox_configs: Vec<(String, sandbox::AgentSandboxConfig)>,
+) -> anyhow::Result<Vec<(String, sandbox::AgentSandboxConfig)>> {
+    resolve_agent_configs_with_env(registry, sandbox_configs, &|name| std::env::var(name).ok())
+}
+
+/// [`resolve_agent_configs`] expanding `${VAR}` in registry MCP env through
+/// `lookup` (e.g. the process env plus a manifest's `env_file` values from
+/// `sandbox::load_sandbox_files_isolated`) instead of the process env.
+pub fn resolve_agent_configs_with_env(
+    registry: Option<&sandbox::AgentsRegistryClient>,
+    sandbox_configs: Vec<(String, sandbox::AgentSandboxConfig)>,
+    lookup: &dyn Fn(&str) -> Option<String>,
+) -> anyhow::Result<Vec<(String, sandbox::AgentSandboxConfig)>> {
+    let mut resolved_configs: Vec<(String, sandbox::AgentSandboxConfig)> = Vec::new();
+    for (key, mut config) in sandbox_configs {
+        match (registry, config.agent.as_ref()) {
+            (Some(registry), Some(agent_name)) => {
+                match registry.resolve_full_with_env(agent_name, &config.skills, lookup) {
+                    Ok(resolved) => merge_resolved_agent_into_config(&mut config, resolved),
+                    Err(e) => {
+                        return Err(anyhow::anyhow!(
+                            "failed to resolve agent '{}': {}",
+                            agent_name,
+                            e
+                        ));
+                    }
+                }
+            }
+            (Some(registry), None) if !config.skills.is_empty() => {
+                match registry.resolve_skills_only(&config.skills) {
+                    Ok(resolved) => merge_resolved_agent_into_config(&mut config, resolved),
+                    Err(e) => {
+                        return Err(anyhow::anyhow!("failed to resolve sandbox skills: {}", e));
+                    }
+                }
+            }
+            (None, None) if !config.skills.is_empty() => {
+                eprintln!(
+                    "Warning: sandbox lists skills but no agents registry was found. \
+Set NANOSB_REGISTRY_PATH or install the registry at ~/.nanosandbox/registries/ \
+(sibling ../registries is also checked from the current directory)."
+                );
+            }
+            _ => {}
+        }
+        resolved_configs.push((key, config));
+    }
+    Ok(resolved_configs)
+}
+
+/// What applying a manifest entry does to its sandbox.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ApplyAction {
+    /// No sandbox of that name has state: create it.
+    Created,
+    /// It exists and its config changed (or `--force`): stop it if running,
+    /// re-materialize and start it again.
+    Recreated,
+    /// It exists, is stopped and its config is unchanged: start it.
+    Started,
+    /// It is running with the same config: nothing to do.
+    Unchanged,
+}
+
+impl ApplyAction {
+    /// The word `nanosb apply` prints (`created`, `recreated`, …).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ApplyAction::Created => "created",
+            ApplyAction::Recreated => "recreated",
+            ApplyAction::Started => "started",
+            ApplyAction::Unchanged => "unchanged",
+        }
+    }
+}
+
+/// The action for an entry: no saved state → create; `force` or a changed
+/// config hash → recreate; running → unchanged; else start.
+pub fn decide_action(
+    state_hash: Option<&str>,
+    desired_hash: &str,
+    running: bool,
+    force: bool,
+) -> ApplyAction {
+    match state_hash {
+        None => ApplyAction::Created,
+        Some(_) if force => ApplyAction::Recreated,
+        Some(hash) if hash != desired_hash => ApplyAction::Recreated,
+        Some(_) if running => ApplyAction::Unchanged,
+        Some(_) => ApplyAction::Started,
+    }
+}
+
+/// A planned manifest entry: the deploy plan, the supervisor payload and the
+/// action ([`plan_apply`]).
+pub struct ApplyPlan {
+    pub name: String,
+    pub sandbox_dir: PathBuf,
+    pub plan: sandbox::deploy::DeployPlan,
+    pub rc: runtime_config::SandboxConfig,
+    pub config_json: String,
+    pub boot_env_json: String,
+    pub extra_mounts_json: String,
+    pub action: ApplyAction,
+    /// The Docker wiring planned into `rc` ([`crate::deploy::plan_docker`]);
+    /// its files are created only right before a spawn
+    /// ([`crate::deploy::materialize_docker`]).
+    pub docker: crate::deploy::DockerWiring,
+    /// The sandbox's supervisor was alive when planned.
+    pub running: bool,
+    /// [`recorded_hash`] of `config_json` and the env under the sandbox's
+    /// current salt (what its supervisor records once the salt exists).
+    pub desired_hash: String,
+}
+
+/// Plan one entry against the sandbox state in `sandbox_dir` (its state
+/// directory). No side effects: this is the `--dry-run` answer.
+pub fn plan_apply(
+    config: &sandbox::AgentSandboxConfig,
+    sandbox_dir: &Path,
+    force: bool,
+) -> anyhow::Result<ApplyPlan> {
+    let (plan, mut rc) = crate::agent::deploy_plan_for(config, sandbox_dir)?;
+    let mut extra_mounts = crate::agent::extra_mounts_from_plan(&plan);
+    // Pure: Docker wiring is planned (and hashed) here, so `--dry-run`
+    // reports the same action as a real apply.
+    let docker = crate::deploy::plan_docker(&mut rc, sandbox_dir)?;
+    if let Some(agent_mount) = docker.agent_mount.clone() {
+        // The guest init aborts the extra-mount loop on the first failure;
+        // `/agent` always resolves, so mount it first.
+        extra_mounts.insert(0, agent_mount);
+    }
+    let config_json_full = serde_json::to_string(&rc)?;
+    let (config_json, boot_env_json) = extract_boot_env(&config_json_full)?;
+    // What the supervisor records for this config_json and env.
+    let salt = read_env_salt(sandbox_dir);
+    let desired_hash = recorded_hash(&config_json, &rc.env, salt.as_ref());
+    let (desired_cfg, desired_env) = split_recorded(&desired_hash);
+    let extra_mounts_json = serde_json::to_string(&extra_mounts)?;
+
+    let client = SupervisorClient::at(sandbox_dir.to_path_buf());
+    let state = client.read_state();
+    let running = client.is_running();
+    // Same config when the config parts match, or a pre-upgrade supervisor
+    // recorded the legacy hash of this very config_json. Same env when both
+    // sides have an env digest and they match; a side without one (no salt
+    // yet, or recorded before env digests) is "unknown" and never forces a
+    // recreate.
+    let stored = state.as_ref().map(|s| {
+        let (stored_cfg, stored_env) = split_recorded(&s.config_hash);
+        let same_config =
+            stored_cfg == desired_cfg || s.config_hash == legacy_config_hash(&config_json);
+        let same_env = match (stored_env, desired_env) {
+            (Some(a), Some(b)) => a == b,
+            _ => true,
+        };
+        if same_config && same_env {
+            desired_hash.as_str()
+        } else {
+            s.config_hash.as_str()
+        }
+    });
+    let action = decide_action(stored, &desired_hash, running, force);
+    Ok(ApplyPlan {
+        name: config.sandbox.name.clone(),
+        sandbox_dir: sandbox_dir.to_path_buf(),
+        plan,
+        rc,
+        config_json,
+        boot_env_json,
+        extra_mounts_json,
+        action,
+        docker,
+        running,
+        desired_hash,
+    })
+}
+
+/// The steps [`apply_planned`] performs (a seam so the sequence is testable).
+pub trait ApplyBackend {
+    /// Stop sandbox `name` (state in `dir`) and wait for it to stop.
+    fn stop(&self, name: &str, dir: &Path) -> anyhow::Result<()>;
+    /// Materialize the deploy plan into the sandbox state dir.
+    fn materialize(&self, dir: &Path, plan: &sandbox::deploy::DeployPlan) -> anyhow::Result<()>;
+    /// Spawn the supervisor; returns its pid.
+    fn spawn(&self, sp: &SupervisorSpawn) -> anyhow::Result<u32>;
+    /// Wait until the sandbox reports `Running`.
+    fn wait_running(&self, name: &str, dir: &Path) -> anyhow::Result<()>;
+    /// Stop a supervisor spawned by this apply whose start failed; returns
+    /// what was done, for the error message.
+    fn abort(&self, name: &str, pid: u32) -> String;
+}
+
+/// The real backend: the supervisor control socket, the on-disk plan and a
+/// detached supervisor process spawned from `exe` (the default supervisor
+/// executable when `None`, as `nanosb apply`).
+#[derive(Debug, Clone, Default)]
+pub struct SupervisorBackend {
+    pub exe: Option<PathBuf>,
+}
+
+impl ApplyBackend for SupervisorBackend {
+    fn stop(&self, _name: &str, dir: &Path) -> anyhow::Result<()> {
+        let client = SupervisorClient::at(dir.to_path_buf());
+        client.stop(true).map_err(|e| anyhow::anyhow!("{}", e))?;
+        wait_stopped(&client, STOP_WAIT_SECS);
+        // Never stage files or respawn over a live VM: that would unlink its
+        // exec socket and rewrite its agent.
+        if client.is_running() {
+            anyhow::bail!("sandbox is still running after {STOP_WAIT_SECS}s; not recreating it");
+        }
+        Ok(())
+    }
+
+    fn materialize(&self, dir: &Path, plan: &sandbox::deploy::DeployPlan) -> anyhow::Result<()> {
+        crate::agent::materialize_plan(dir, plan)
+    }
+
+    fn spawn(&self, sp: &SupervisorSpawn) -> anyhow::Result<u32> {
+        let exe = match &self.exe {
+            Some(exe) => exe.clone(),
+            None => crate::agent::supervisor_exe_default()?,
+        };
+        // What an earlier run ended with is not how this one goes. (Before the
+        // state that names it goes: the VM a killed supervisor left.)
+        crate::supervisor::vm::end_orphan(&sp.sandbox_dir).map_err(anyhow::Error::msg)?;
+        let _ = std::fs::remove_file(sp.sandbox_dir.join("state.json"));
+        crate::agent::spawn_supervisor_with_pid(&exe, sp)
+    }
+
+    fn wait_running(&self, _name: &str, dir: &Path) -> anyhow::Result<()> {
+        crate::deploy::wait_for_running_at(
+            &SupervisorClient::at(dir.to_path_buf()),
+            Duration::from_secs(SUPERVISOR_START_TIMEOUT_SECS),
+            &mut |_| {},
+        )
+    }
+
+    fn abort(&self, name: &str, pid: u32) -> String {
+        crate::agent::abort_spawned(&crate::agent::ControlStopper::default(), name, pid, None)
+    }
+}
+
+/// Poll until the supervisor has stopped (no state, `Stopped` or `Error`) or
+/// `timeout_secs` elapse; it returns either way.
+pub fn wait_stopped(client: &SupervisorClient, timeout_secs: u64) {
+    // And as long as a save of its work moves on (Windows).
+    let mut wait =
+        crate::supervisor::save_progress::StopWait::new(Duration::from_secs(timeout_secs));
+    loop {
+        match client.read_state() {
+            None => return,
+            Some(state) if matches!(state.state, SandboxState::Stopped | SandboxState::Error) => {
+                return;
+            }
+            _ => {}
+        }
+        if wait.over(client.sandbox_dir()) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+/// A failed [`apply_planned`]: the error, and the pid of a supervisor it
+/// spawned (still running unless the apply aborted it).
+#[derive(Debug)]
+pub struct ApplyFailure {
+    pub error: anyhow::Error,
+    pub spawned: Option<u32>,
+}
+
+/// Apply a planned entry: nothing for [`ApplyAction::Unchanged`]; otherwise
+/// stop it if it was running, materialize the plan (not for
+/// [`ApplyAction::Started`]), spawn the supervisor with a `manifest` origin
+/// (`manifest_path`, env key names only) and wait for `Running`. Returns the
+/// spawned supervisor's pid (`None` when unchanged).
+///
+/// With `abort_on_failure`, a supervisor whose start failed after the spawn
+/// is stopped again ([`ApplyBackend::abort`]) and the error says so;
+/// `nanosb apply` leaves it be.
+pub fn apply_planned(
+    p: &ApplyPlan,
+    manifest_path: &str,
+    backend: &dyn ApplyBackend,
+    abort_on_failure: bool,
+) -> Result<Option<u32>, ApplyFailure> {
+    let fail = |error: anyhow::Error| ApplyFailure {
+        error,
+        spawned: None,
+    };
+    if p.action == ApplyAction::Unchanged {
+        return Ok(None);
+    }
+    if p.running {
+        backend.stop(&p.name, &p.sandbox_dir).map_err(fail)?;
+    }
+    if p.action != ApplyAction::Started {
+        backend.materialize(&p.sandbox_dir, &p.plan).map_err(fail)?;
+    }
+    // No VM runs now (stopped above, or never started).
+    crate::deploy::materialize_docker(&p.rc, &p.sandbox_dir, &p.docker).map_err(fail)?;
+    let origin = Origin::manifest(
+        Some(manifest_path.to_string()),
+        p.rc.env.keys().cloned().collect(),
+    );
+    let sp = SupervisorSpawn {
+        name: p.name.clone(),
+        sandbox_dir: p.sandbox_dir.clone(),
+        config_json: p.config_json.clone(),
+        extra_mounts_json: p.extra_mounts_json.clone(),
+        boot_env_json: p.boot_env_json.clone(),
+        origin_json: origin.to_json(),
+        timeout_secs: p.rc.timeout_secs,
+    };
+    let pid = backend.spawn(&sp).map_err(fail)?;
+    match backend.wait_running(&p.name, &p.sandbox_dir) {
+        Ok(()) => Ok(Some(pid)),
+        Err(e) if abort_on_failure => {
+            let cleanup = backend.abort(&p.name, pid);
+            Err(ApplyFailure {
+                error: anyhow::anyhow!("{e} ({cleanup})"),
+                spawned: None,
+            })
+        }
+        Err(error) => Err(ApplyFailure {
+            error,
+            spawned: Some(pid),
+        }),
+    }
+}
+
+#[cfg(test)]
+#[path = "apply_tests.rs"]
+mod tests;

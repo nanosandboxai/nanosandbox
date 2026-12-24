@@ -3,7 +3,7 @@
 
 mod common;
 
-use std::io::Read;
+use std::io::{Read, Seek, SeekFrom};
 
 use common::*;
 use nanosb_ext4::reader::Ext4Image;
@@ -592,4 +592,79 @@ fn deep_paths_and_names_illegal_on_ntfs() {
     assert_debugfs_content(&img, "/names/a:b", &sha(b"6"));
     assert_debugfs_content(&img, "/names/foo", &sha(b"1"));
     assert_debugfs_content(&img, "/names/FOO", &sha(b"2"));
+}
+
+fn journaled(size: u64) -> ImageOptions {
+    ImageOptions {
+        journal: true,
+        ..ImageOptions::new(size)
+    }
+}
+
+/// An image too small for a journal (under 2048 blocks) is made without
+/// one, as `mke2fs` does, and still holds files; from 2048 blocks on it has
+/// one.
+#[test]
+fn a_small_image_gets_no_journal() {
+    let dir = tempfile::tempdir().unwrap();
+    for (mib, journal) in [(1u64, false), (4, false), (8, true)] {
+        let path = dir.path().join(format!("s{mib}.ext4"));
+        let mut b = ImageBuilder::create(&path, journaled(mib * MIB)).unwrap();
+        b.add_file("a/b", &meta(0o644, 1, 2), &mut &b"hello"[..])
+            .unwrap();
+        b.finish().unwrap();
+        assert_fsck_clean(&path);
+        assert_eq!(
+            nanosb_ext4::has_journal(&path).unwrap(),
+            journal,
+            "{mib} MiB"
+        );
+    }
+}
+
+/// A journaled image of every size class is clean for `e2fsck`, which reads
+/// the journal's superblock, inode and backup; an image without one is
+/// unchanged.
+#[test]
+fn journal_is_valid_at_every_size() {
+    let dir = tempfile::tempdir().unwrap();
+    for (mib, blocks) in [(64u64, 1024u64), (256, 4096), (1536, 8192), (16384, 16384)] {
+        let path = dir.path().join(format!("j{mib}.ext4"));
+        let mut b = ImageBuilder::create(&path, journaled(mib * MIB)).unwrap();
+        b.add_file("a/b", &meta(0o644, 1, 2), &mut &b"hello"[..])
+            .unwrap();
+        b.finish().unwrap();
+        assert_fsck_clean(&path);
+        assert!(nanosb_ext4::has_journal(&path).unwrap());
+        let mut img = Ext4Image::open(&path).unwrap();
+        let j = img.inode(8).unwrap();
+        assert_eq!((j.size, j.mode), (blocks * 4096, 0o100600), "{mib} MiB");
+        let extents = img.extents(&j).unwrap();
+        assert!(extents.len() <= 4, "in the inode: {extents:?}");
+        let mut file = std::fs::File::open(&path).unwrap();
+        file.seek(SeekFrom::Start(extents[0].1 * 4096)).unwrap();
+        let mut head = [0u8; 32];
+        file.read_exact(&mut head).unwrap();
+        assert_eq!(head[..4], [0xc0, 0x3b, 0x39, 0x98]);
+        assert_eq!(head[16..20], (blocks as u32).to_be_bytes());
+        // Sparse: the journal costs no host space until it is used (APFS
+        // fills holes of up to 16 MiB).
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let used = std::fs::metadata(&path).unwrap().blocks() * 512;
+            let filled = Some(blocks * 4096).filter(|b| *b <= 16 * MIB).unwrap_or(0);
+            assert!(
+                used < 12 * MIB + filled,
+                "{mib} MiB image uses {used} bytes"
+            );
+        }
+        std::fs::remove_file(&path).unwrap();
+    }
+    let plain = dir.path().join("plain.ext4");
+    ImageBuilder::create(&plain, ImageOptions::new(64 * MIB))
+        .unwrap()
+        .finish()
+        .unwrap();
+    assert!(!nanosb_ext4::has_journal(&plain).unwrap());
 }

@@ -15,6 +15,28 @@ pub enum AppEvent {
     Terminal(CrosstermEvent),
     /// Periodic tick for UI refresh.
     Tick,
+    /// A panel's project work was saved, in the background, or why not. `mount`:
+    /// the panel's project mount as the save left it.
+    PanelSaved {
+        panel_id: u64,
+        mount: Box<sandbox::ProjectMount>,
+        saved: Result<Vec<String>, String>,
+        /// Its sandbox ended by itself (else it is being killed).
+        ended: bool,
+    },
+    /// What git said for a panel (`/diff`, `/status`), off the event loop; `Err`
+    /// goes to the status line.
+    PanelText {
+        panel_id: Option<u64>,
+        text: Result<String, String>,
+    },
+    /// A kill of a panel's sandbox is over: it stopped, or why it did not.
+    PanelDown {
+        /// Stable panel id (never changes when other panels are removed).
+        panel_id: u64,
+        /// `Err`: it still runs.
+        down: Result<(), String>,
+    },
     /// Sandbox creation started for a panel: index and status message.
     SandboxCreating {
         /// Stable panel id (never changes when other panels are removed).
@@ -118,15 +140,16 @@ pub enum AppEvent {
     },
     /// Sidebar file lists refreshed off the event loop (git subprocesses).
     SidebarFilesUpdated {
-        /// Modified files (`git status --porcelain`) for the focused panel.
-        modified: Vec<String>,
-        /// Committed files (`git diff <base>..HEAD`) for the focused panel.
-        committed: Vec<String>,
-        /// Refusal message when the clone's `.git` is not a real directory.
-        refusal: Option<String>,
+        /// The panel they are of.
+        panel_id: u64,
+        /// Modified and committed files, or why they were not read
+        /// ([`super::app::look_at_files`]).
+        looked: Result<(Vec<String>, Vec<String>), String>,
     },
     /// Commit auto-sync pass completed off the event loop.
     CommitSyncResult(super::app::CommitSyncResult),
+    /// Something the user should know of a panel that is gone.
+    Notice(String),
 }
 
 /// Fold a paste that arrived as key presses into one `Paste` event.

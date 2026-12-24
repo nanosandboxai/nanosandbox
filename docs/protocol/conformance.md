@@ -17,7 +17,9 @@ Unix socket, and prints a `READY <socket-path>` line to stdout. A **driver** (on
 per SDK) launches the harness, connects its SDK client to that socket, drives
 the scripted operations, and evaluates the scenario's `assert` block.
 
-The harness auto-answers `hello`, matches incoming requests against scripted
+The harness auto-answers `hello` (like the helper, it advertises capabilities
+added after 0.3.0, such as `images`, only when the hello sent
+`accept_unknown_capabilities: true`), matches incoming requests against scripted
 steps in order, enforces capability gating, applies per-step timeouts, and
 flushes streaming response arrays up to a terminal frame. See SPEC.md §3 for the
 full server semantics.

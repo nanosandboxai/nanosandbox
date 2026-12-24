@@ -1,0 +1,95 @@
+[package]
+name = "nanosb-desktop"
+version.workspace = true
+edition = "2021"
+description = "Nanosandbox Desktop: Tauri app shell over the nanosandbox protocol (no FFI)"
+license = "Apache-2.0"
+repository = "https://github.com/nanosandboxai/nanosandbox"
+authors = ["DevDone Labs"]
+publish = false
+
+[lib]
+name = "nanosb_desktop"
+path = "src/lib.rs"
+
+[[bin]]
+name = "nanosb-desktop"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "=2.7.6", features = [] }
+
+[dependencies]
+# The desktop app talks to the runtime only over the protocol; it must never
+# link libkrun (scripts/check-no-ffi.sh nanosb-desktop).
+nanosb-protocol = { path = "../../crates/protocol" }
+nanosb-client = { path = "../../crates/client" }
+nanosb-host = { path = "../../crates/host" }
+nanosb-commands = { path = "../../crates/commands" }
+# OAuth sign-in for MCP servers and the proxy sandboxes reach them through
+# (`mcp_broker.rs`); no Tauri, no FFI. Its async parts run on Tauri's tokio.
+nanosb-mcp-broker = { path = "../../crates/mcp-broker" }
+# Every OS call on Windows (named pipes, process control, file locks and
+# replacement, the home folder) goes through the platform crate.
+nanosb-platform = { path = "../../crates/platform" }
+tokio = { version = "1", features = ["sync", "net", "time", "macros"] }
+# FFI-free (`vm` feature off): project clones (`ProjectMount`) and
+# `sandbox.yml` parsing.
+sandbox = { path = "../../sandbox/crates/sandbox", default-features = false }
+tauri = { version = "=2.12.7", features = [] }
+# Opens detected sign-in links in the default browser (http/https only; see
+# capabilities/default.json).
+tauri-plugin-opener = "=2.7.3"
+# The Files tab's "Upload…" picker (open dialog only; capabilities/default.json
+# grants `dialog:allow-open` and nothing else).
+tauri-plugin-dialog = "=2.8.0"
+tauri-plugin-updater = { version = "=2.14.1", default-features = false, features = ["rustls-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ts-rs = "=12.0.1"
+anyhow = "1"
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+# The conversation picker (`sessions.rs`) reads agents' SQLite stores
+# (OpenCode, Goose, Crush, Cursor) read-only. Bundled C SQLite, not libkrun.
+rusqlite = { version = "0.40", features = ["bundled", "hooks"] }
+# The Skills store's `content_hash` (`skill_store.rs`); already in the tree
+# through nanosb-host and sandbox.
+sha2 = "0.11"
+# The MCP store's Apply merges only the MCP section into an agent's own
+# config (Codex TOML keeps its formatting; Goose YAML) — both already in the
+# tree through the sandbox crate and the build tooling. Its catalog client
+# and Test connection use the HTTP client the sandbox crate uses.
+toml_edit = "0.25"
+serde_yaml = { package = "yaml_serde", version = "0.10" }
+ureq = { version = "3", default-features = true }
+toml = "1"
+url = "2"
+
+# The app's own secret store (`vault.rs`): XChaCha20-Poly1305 from RustCrypto
+# (shares `aead`/`chacha20` with the gateway's tree), random nonces and keys
+# from the OS RNG (`getrandom`), values wiped from memory (`zeroize`).
+chacha20poly1305 = { version = "=0.11.0", default-features = false, features = ["alloc", "getrandom", "zeroize"] }
+zeroize = "=1.9.0"
+notify = "9.0.0"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+# The machine checks `nanosb doctor` runs on Windows (Windows 11, x64,
+# firmware virtualization, Windows Hypervisor Platform, a WHP partition),
+# run before the app starts a helper (`preflight.rs`). Same pin as the
+# runtime's; it loads WinHvPlatform.dll at run time and links no libkrun.
+nanosb-win-setup = { git = "https://github.com/nanosandboxai/nanosanbox-win", rev = "878a3c42af218c6e7b691a7c15280918bd3e4612" }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Hide AppKit's standard window buttons (our own controls replace them while
+# the window keeps its native frame): `window_menu::hide_native_buttons`.
+# Already in the tree through tao. The quit check (`quit::watch_terminate`)
+# adds `applicationShouldTerminate:` to the app delegate.
+objc2 = "=0.6.4"
+objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "NSWindow", "NSButton", "NSControl", "NSView", "NSResponder", "NSScreen", "NSMenu", "NSApplication"] }
+objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSString", "NSUserDefaults"] }
+
+[dev-dependencies]
+tempfile = "3"

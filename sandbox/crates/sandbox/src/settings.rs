@@ -208,13 +208,24 @@ pub const KNOWN_TOOLS: &[ToolInfo] = &[
 
 /// Check whether a binary is available on `$PATH` using the `which` command.
 pub fn is_tool_available(name: &str) -> bool {
-    std::process::Command::new("which")
-        .arg(name)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
+    tool_probe(name)
         .status()
         .map(|s| s.success())
         .unwrap_or(false)
+}
+
+/// The `which <name>` command [`is_tool_available`] runs: no console window
+/// on Windows, and none of the caller's descriptors on macOS (a GUI front
+/// end such as the desktop may be making a socket on another thread).
+fn tool_probe(name: &str) -> std::process::Command {
+    let mut cmd = std::process::Command::new("which");
+    cmd.arg(name)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    nanosb_platform::process::command_no_window(&mut cmd);
+    nanosb_platform::process::no_inherited_fds(&mut cmd);
+    cmd
 }
 
 /// Resolve an editor preference to a `(binary, is_tui)` pair.
@@ -311,5 +322,49 @@ mod tests {
     #[test]
     fn test_detect_tool_returns_false_for_fake() {
         assert!(!is_tool_available("definitely_not_a_real_tool_xyz_123"));
+    }
+
+    /// The probe is `which <name>` with no stdin, and it still runs with
+    /// the descriptor guard (`no_inherited_fds`: on macOS a `pre_exec`
+    /// hook) in place.
+    #[test]
+    fn tool_probe_runs_which_without_inherited_descriptors() {
+        let cmd = tool_probe("sh");
+        assert_eq!(cmd.get_program(), "which");
+        assert_eq!(cmd.get_args().collect::<Vec<_>>(), ["sh"]);
+        #[cfg(unix)]
+        assert!(is_tool_available("sh"), "sh is on PATH on every Unix host");
+    }
+
+    /// A socket of the caller that is not close-on-exec (what a macOS
+    /// socket is between `socket` and `fcntl`) is not handed to the probe:
+    /// a stand-in `which` on `PATH` reports whether it holds the fd.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn tool_probe_holds_no_caller_socket() {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let fd = listener.as_raw_fd();
+        // SAFETY: flags of a descriptor this test owns.
+        unsafe {
+            let flags = libc::fcntl(fd, libc::F_GETFD);
+            assert_ne!(flags, -1);
+            assert_eq!(libc::fcntl(fd, libc::F_SETFD, flags & !libc::FD_CLOEXEC), 0);
+        }
+        // `which` exits 0 only when fd is closed in it.
+        let which = dir.path().join("which");
+        std::fs::write(
+            &which,
+            format!("#!/bin/sh\nif [ -e /dev/fd/{fd} ]; then exit 1; fi\nexit 0\n"),
+        )
+        .unwrap();
+        std::fs::set_permissions(&which, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut cmd = tool_probe("anything");
+        cmd.env("PATH", dir.path());
+        let status = cmd.status().unwrap();
+        assert!(status.success(), "fd {fd} was handed to the probe");
+        drop(listener);
     }
 }

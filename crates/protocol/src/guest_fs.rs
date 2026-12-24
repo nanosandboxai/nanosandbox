@@ -35,6 +35,10 @@ pub enum FsRequest {
         append: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         mode: Option<u32>,
+        /// Act as the sandbox's workload user also where file requests are
+        /// root's (Docker, or a spec `command`).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        workload_user: bool,
     },
     /// One chunk of a streamed write (base64).
     FsWriteChunk {
@@ -57,6 +61,10 @@ pub enum FsRequest {
         recursive: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         mode: Option<u32>,
+        /// Act as the sandbox's workload user also where file requests are
+        /// root's (Docker, or a spec `command`).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        workload_user: bool,
     },
     FsRemove {
         path: String,
@@ -135,6 +143,7 @@ mod tests {
             path: "/tmp/x".into(),
             append: false,
             mode: Some(0o600),
+            workload_user: false,
         };
         let s = serde_json::to_string(&open).unwrap();
         assert!(s.contains("\"type\":\"fs_write_stream_open\""));

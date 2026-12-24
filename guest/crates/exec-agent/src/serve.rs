@@ -3,7 +3,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use nanosb_protocol::exec_v2::{self, kind, Hello, HelloAck, SessionAttach, SessionOpen};
+use nanosb_protocol::exec_v2::{self, kind, Flush, Hello, HelloAck, SessionAttach, SessionOpen};
 use nanosb_protocol::FsRequest;
 
 use crate::fs::{handle_fs, FsStreamState};
@@ -282,6 +282,10 @@ fn serve_v2<R: std::io::Read>(
                 }
                 Ok(())
             }
+            kind::FLUSH => match json::<Flush>(&frame.payload) {
+                Ok(f) => writer.v2_json(kind::FLUSHED, &crate::flush::run(f.hold)),
+                Err(e) => Err(e),
+            },
             kind::SESSION_LIST => writer.v2_json(
                 kind::SESSION_LIST_RESP,
                 &serde_json::json!({ "sessions": registry.list() }),

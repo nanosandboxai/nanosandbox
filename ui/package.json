@@ -1,0 +1,63 @@
+{
+  "name": "@nanosandbox/ui",
+  "private": true,
+  "version": "0.3.0",
+  "description": "Nanosandbox UI kit: small Lit components and design tokens.",
+  "type": "module",
+  "license": "Apache-2.0",
+  "sideEffects": [
+    "./src/*.ts",
+    "./src/*.css"
+  ],
+  "exports": {
+    ".": "./src/index.ts",
+    "./tokens.css": "./src/tokens.css",
+    "./button": "./src/button.ts",
+    "./icon-button": "./src/icon-button.ts",
+    "./text-field": "./src/text-field.ts",
+    "./select": "./src/select.ts",
+    "./combobox": "./src/combobox.ts",
+    "./switch": "./src/switch.ts",
+    "./checkbox": "./src/checkbox.ts",
+    "./segmented": "./src/segmented.ts",
+    "./slider": "./src/slider.ts",
+    "./shortcut-field": "./src/shortcut-field.ts",
+    "./card": "./src/card.ts",
+    "./section": "./src/section.ts",
+    "./disclosure": "./src/disclosure.ts",
+    "./divider": "./src/divider.ts",
+    "./splitter": "./src/splitter.ts",
+    "./row": "./src/row.ts",
+    "./chip": "./src/chip.ts",
+    "./badge": "./src/badge.ts",
+    "./status-dot": "./src/status-dot.ts",
+    "./tooltip": "./src/tooltip.ts",
+    "./toast": "./src/toast.ts",
+    "./banner": "./src/banner.ts",
+    "./progress": "./src/progress.ts",
+    "./step": "./src/step.ts",
+    "./skeleton": "./src/skeleton.ts",
+    "./sparkline": "./src/sparkline.ts",
+    "./dialog": "./src/dialog.ts",
+    "./menu": "./src/menu.ts",
+    "./sheet": "./src/sheet.ts",
+    "./tabs": "./src/tabs.ts",
+    "./nav-list": "./src/nav-list.ts",
+    "./table": "./src/table.ts"
+  },
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build && node scripts/size.mjs",
+    "test": "vitest run"
+  },
+  "peerDependencies": {
+    "lit": "3.3.3"
+  },
+  "devDependencies": {
+    "happy-dom": "21.0.4",
+    "lit": "3.3.3",
+    "typescript": "6.0.3",
+    "vite": "8.3.8",
+    "vitest": "5.1.0"
+  }
+}

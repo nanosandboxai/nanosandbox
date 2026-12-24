@@ -141,6 +141,42 @@ sandboxes:
     skills: [git-workflow, tdd]
 ```
 
+### Custom skill catalogs
+
+Nanosandbox Desktop can list skills from catalogs the user adds next to the
+built-in `public` catalog (the app does not offer the runtime's `nanosandbox`
+list; the CLI and TUI still use both). A custom catalog is a URL —
+`https://`, or `http://` only on `localhost` / `127.0.0.1` — serving a JSON
+list (at most 5 MiB) in either shape the built-ins use:
+
+- **Nanosandbox shape** — each `path` is read relative to the catalog's
+  base URL (by default the folder of the list's URL):
+
+  ```json
+  [{ "name": "tdd", "description": "Test-driven development", "tags": ["testing"], "path": "skills/tdd/SKILL.md" }]
+  ```
+
+- **Public shape** — each `sourceUrl` points at the skill's source (a
+  GitHub tree/blob URL or a repository), bare or wrapped as
+  `{"skills": [...]}`:
+
+  ```json
+  {"skills": [{ "name": "git-workflow", "description": "Git workflow", "tags": ["git"], "sourceUrl": "https://github.com/org/repo/tree/main/skills/git-workflow" }]}
+  ```
+
+Every skill file is fetched under the same URL rule as the catalog
+(`https://`, or `http://` only on `localhost` / `127.0.0.1`); any other URL
+is refused for that skill. A `sourceUrl` ending in `.md` is fetched directly
+(on any host but `github.com`); GitHub tree, blob and repository URLs are
+turned into `raw.githubusercontent.com` files. A `path`
+is resolved (`..` included) and must stay on the base URL's host.
+
+Entries without a `name` are ignored; anything else is refused when the
+catalog is added. No auth headers are sent. The CLI and TUI resolve
+`sandbox.yml` skills through the runtime's built-in catalogs only; the desktop's
+*Import sandbox.yml* maps them to its Skills store, looking a missing name
+up in every switched-on catalog, custom ones included.
+
 ## Docker Images
 
 This directory also contains the Docker images for running agents inside nanosandbox VMs.
@@ -174,7 +210,8 @@ per-agent Docker files: the variant is the same `Dockerfile.<agent>` built on
 
 ### Base Image Contents
 
-- `node:26-slim` with minimal system deps (curl, ca-certificates, git, bash)
+- `node:26-slim` with minimal system deps (curl, ca-certificates, git, bash,
+  procps — Codex checks its background app server with `ps`)
 - Python 3 + uv/uvx (runtime for Python-based MCP servers like mcp-server-fetch)
 - Pure installation: no user/group, no `/workspace`, no `CMD`/`ENTRYPOINT`
 - No nanosb runtime code: sandbox setup happens at the microVM layer
@@ -258,7 +295,12 @@ builds and publishes every image to GHCR:
   manual `workflow_dispatch` (optionally a single `agent`).
 - **Order** — `base` first, then `docker-base` on top of it, then every agent
   image twice in parallel (plain on `base`, `<agent>-docker` on `docker-base`),
-  for `linux/amd64` and `linux/arm64`.
+  for `linux/amd64` and `linux/arm64`. Each architecture is built natively on a
+  runner of its own (`ubuntu-24.04`, `ubuntu-24.04-arm`; no QEMU, under which
+  some agents' packages crash), pushed by digest and run from the registry once,
+  then a merge job joins both into one multi-arch tag set with
+  `docker buildx imagetools create`. An image whose one architecture failed gets
+  no new tags.
 - **Target** — `ghcr.io/nanosandboxai/nanosandbox/<agent>` and
   `ghcr.io/nanosandboxai/nanosandbox/<agent>-docker`. `latest` is pushed only
   on a clean `v*` tag; other runs publish the semver/sha tags.

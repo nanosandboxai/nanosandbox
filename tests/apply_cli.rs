@@ -1,0 +1,88 @@
+//! `nanosb apply` against a sandbox whose supervisor recorded the config hash:
+//! env values (boot env) and front-end labels are not part of the hash, so a
+//! running sandbox with the same config is `unchanged`, not recreated.
+
+use std::path::Path;
+use std::process::Command;
+
+fn write_state(dir: &Path, hash: &str) {
+    std::fs::create_dir_all(dir).unwrap();
+    let state = serde_json::json!({
+        "sandbox_name": "web", "state": "running", "pid": null, "exit_code": null,
+        "started_at": "t", "config_hash": hash, "supervisor_pid": null
+    });
+    std::fs::write(dir.join("state.json"), state.to_string()).unwrap();
+}
+
+/// A live supervisor's control endpoint: every connect is accepted, as its
+/// loop does (a Windows pipe instance takes one client per accept; a Unix
+/// socket would queue them). Served until the test process exits.
+fn serve(path: &Path) {
+    let listener = nanosb_platform::local::LocalListener::bind(path).unwrap();
+    std::thread::spawn(move || {
+        for conn in listener.incoming() {
+            if conn.is_err() {
+                break;
+            }
+        }
+    });
+}
+
+fn dry_run(home: &Path, file: &Path) -> String {
+    let out = Command::new(env!("CARGO_BIN_EXE_nanosb"))
+        .args(["apply", "--dry-run", "-f"])
+        .arg(file)
+        .env("HOME", home)
+        .env("USERPROFILE", home)
+        .env("NANOSB_HOME", home.join(".nanosandbox"))
+        .env("NANOSB_REGISTRY_PATH", home.join("no-registry"))
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    String::from_utf8(out.stdout).unwrap()
+}
+
+#[test]
+fn apply_keeps_a_running_sandbox_with_env_unchanged() {
+    let home = tempfile::tempdir().unwrap();
+    let file = home.path().join("sandbox.yml");
+    std::fs::write(
+        &file,
+        "sandboxes:\n  web:\n    image: alpine\n    env:\n      API_KEY: sekret\n",
+    )
+    .unwrap();
+    let configs = sandbox::load_sandbox_files(std::slice::from_ref(&file)).unwrap();
+    let dir = home.path().join(".nanosandbox/sandboxes/web");
+    let plan = nanosb_host::apply::plan_apply(&configs[0].1, &dir, false).unwrap();
+    assert!(plan.boot_env_json.contains("sekret"));
+
+    // The hash the supervisor records for the config_json apply hands it.
+    write_state(&dir, &nanosb_host::apply::config_hash(&plan.config_json));
+    serve(&dir.join("control.sock"));
+    let out = dry_run(home.path(), &file);
+    assert!(out.contains("unchanged") && out.contains("web"), "{out}");
+
+    // A real config change is still a recreate.
+    std::fs::write(
+        &file,
+        "sandboxes:\n  web:\n    image: alpine\n    cpus: 3\n    env:\n      API_KEY: sekret\n",
+    )
+    .unwrap();
+    let out = dry_run(home.path(), &file);
+    assert!(out.contains("recreated"), "{out}");
+}
+
+#[test]
+fn apply_after_upgrade_keeps_a_running_sandbox_with_a_legacy_hash() {
+    let home = tempfile::tempdir().unwrap();
+    let file = home.path().join("sandbox.yml");
+    std::fs::write(&file, "sandboxes:\n  web:\n    image: alpine\n").unwrap();
+    let configs = sandbox::load_sandbox_files(std::slice::from_ref(&file)).unwrap();
+    let dir = home.path().join(".nanosandbox/sandboxes/web");
+    let plan = nanosb_host::apply::plan_apply(&configs[0].1, &dir, false).unwrap();
+    // A supervisor from before the upgrade hashed the raw config_json.
+    write_state(&dir, &nanosb_host::apply::sha256_hex(&plan.config_json));
+    serve(&dir.join("control.sock"));
+    let out = dry_run(home.path(), &file);
+    assert!(out.contains("unchanged"), "{out}");
+}

@@ -26,9 +26,9 @@
 //!
 //! # Conversion seam
 //!
-//! [`PlannedMount`] is a local type with a `readonly` field that `runtime::Mount`
+//! [`PlannedMount`] is a local type with a `readonly` field that `runtime_config::Mount`
 //! does not expose as a separate concept (it has `readonly` on the struct).
-//! Conversion to `runtime::Mount` is via `Into<runtime::Mount>`.
+//! Conversion to `runtime_config::Mount` is via `Into<runtime_config::Mount>`.
 
 mod agent_cmd;
 mod config_gen;
@@ -61,10 +61,56 @@ pub struct DeployPlan {
     /// Inline agent-config files (absolute host paths under the sandbox state
     /// dir). Written after `config_files` so user overrides win.
     pub agent_config_files: Vec<PlannedFile>,
+    /// Settings filled into JSON files under the sandbox state dir (written
+    /// last): keys the file does not set yet, plus values we manage
+    /// ([`JsonDefaults::managed`]); every other setting kept. Gemini's auth
+    /// type when a key selects one.
+    pub json_defaults: Vec<JsonDefaults>,
     /// Agent command to boot inside the VM.
     pub agent_command: AgentCommand,
     /// Environment variables for the VM boot (includes resolved secrets).
     pub env: HashMap<String, String>,
+}
+
+/// Settings to fill into a JSON file (an absolute host path under the sandbox
+/// state dir): each key of `value` the file does not set yet is added, nested
+/// objects are filled the same way. A value the file already sets is kept,
+/// unless it is one of `managed` (a value we wrote earlier, e.g. for keys
+/// that have changed since): then it is updated. A missing file is created
+/// with `value`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct JsonDefaults {
+    pub host_path: std::path::PathBuf,
+    pub value: serde_json::Value,
+    /// Leaf values this planner may have written and so may replace.
+    pub managed: Vec<serde_json::Value>,
+}
+
+/// The Gemini CLI auth types [`gemini_auth_type`] writes, and so may replace
+/// when the keys change. A type the user picked (`oauth-personal`,
+/// `compute-default-credentials`, …) is never touched.
+pub const GEMINI_MANAGED_AUTH_TYPES: &[&str] = &["gemini-api-key", "vertex-ai"];
+
+/// The Gemini CLI auth type a sandbox environment selects, so the CLI skips
+/// its auth menu. Vertex AI (`vertex-ai`) only when `GOOGLE_API_KEY` is set
+/// and Vertex is asked for (`GOOGLE_GENAI_USE_VERTEXAI` true/1, or a
+/// `GOOGLE_CLOUD_PROJECT`); else `GEMINI_API_KEY` is the Gemini API
+/// (`gemini-api-key`). `None` otherwise — a `GOOGLE_API_KEY` alone may be an
+/// AI Studio key, which Vertex refuses, so the CLI's own menu decides.
+pub fn gemini_auth_type(env: &HashMap<String, String>) -> Option<&'static str> {
+    let vertex_asked = env
+        .get("GOOGLE_GENAI_USE_VERTEXAI")
+        .is_some_and(|v| v.eq_ignore_ascii_case("true") || v == "1")
+        || env
+            .get("GOOGLE_CLOUD_PROJECT")
+            .is_some_and(|v| !v.is_empty());
+    if env.contains_key("GOOGLE_API_KEY") && vertex_asked {
+        Some("vertex-ai")
+    } else if env.contains_key("GEMINI_API_KEY") {
+        Some("gemini-api-key")
+    } else {
+        None
+    }
 }
 
 /// Top-level planner that orchestrates mount planning, config generation,
@@ -93,7 +139,15 @@ impl DeployPlanner {
         let mut config_files = Vec::new();
 
         // MCP config files
-        let mcp_configs = ConfigGenerator::generate_all(&resolved.mcp_servers, &agent_type);
+        // The agent's folder (the project's mount point) is trusted too.
+        let workspace = config
+            .sandbox
+            .project
+            .as_ref()
+            .map(|p| p.mount_point.as_str())
+            .unwrap_or(GUEST_HOME);
+        let mcp_configs =
+            ConfigGenerator::generate_all_for(&resolved.mcp_servers, &agent_type, workspace);
         config_files.extend(mcp_configs);
 
         // Skills config files
@@ -147,6 +201,30 @@ impl DeployPlanner {
             }
         }
 
+        // Gemini: with a key, preselect its auth type in ~/.gemini/settings.json
+        // (`security.auth.selectedType`) so the CLI skips the auth menu. Google
+        // sign-in no longer works for personal accounts, and without a
+        // selected type the CLI stops at the menu even when a key is set.
+        let mut json_defaults = Vec::new();
+        if agent_type == AgentType::Gemini {
+            if let Some(auth) = gemini_auth_type(&config.sandbox.env) {
+                let host_path = resolve_agent_config_host_path(
+                    sandbox_dir,
+                    ".gemini/settings.json",
+                    agent_type,
+                )
+                .map_err(|e| format!("Sandbox '{}': {}", name, e))?;
+                json_defaults.push(JsonDefaults {
+                    host_path,
+                    value: serde_json::json!({ "security": { "auth": { "selectedType": auth } } }),
+                    managed: GEMINI_MANAGED_AUTH_TYPES
+                        .iter()
+                        .map(|t| serde_json::Value::from(*t))
+                        .collect(),
+                });
+            }
+        }
+
         // Agent command
         let agent_cmd = AgentCommandBuilder::build_with_session(
             &agent_type,
@@ -169,6 +247,7 @@ impl DeployPlanner {
             mounts,
             config_files,
             agent_config_files,
+            json_defaults,
             agent_command: agent_cmd,
             env,
         })
@@ -193,16 +272,17 @@ mod tests {
                 ],
                 env: [("GITHUB_TOKEN".to_string(), "${GITHUB_TOKEN}".to_string())].into(),
                 enabled: true,
+                ..Default::default()
             },
         );
 
         let config = AgentSandboxConfig {
-            sandbox: runtime::SandboxConfig {
+            sandbox: runtime_config::SandboxConfig {
                 name: "test-sandbox".to_string(),
                 image: "test:latest".to_string(),
                 cpus: 2,
                 memory_mb: 4096,
-                ..runtime::SandboxConfig::default()
+                ..runtime_config::SandboxConfig::default()
             },
             mcp_servers: mcp.clone(),
             agent: Some("python-developer".to_string()),
@@ -280,6 +360,85 @@ mod tests {
             String::from_utf8(file.content.clone()).unwrap(),
             "{\"categories\":{\"default\":{\"model\":\"x\"}}}"
         );
+    }
+
+    #[test]
+    fn test_gemini_auth_type_follows_the_key() {
+        let env = |keys: &[&str]| -> HashMap<String, String> {
+            keys.iter()
+                .map(|k| (k.to_string(), "x".to_string()))
+                .collect()
+        };
+        assert_eq!(gemini_auth_type(&env(&[])), None);
+        assert_eq!(
+            gemini_auth_type(&env(&["GEMINI_API_KEY"])),
+            Some("gemini-api-key")
+        );
+        // A GOOGLE_API_KEY alone may be an AI Studio key: nothing selected.
+        assert_eq!(gemini_auth_type(&env(&["GOOGLE_API_KEY"])), None);
+        assert_eq!(
+            gemini_auth_type(&env(&["GOOGLE_API_KEY", "GEMINI_API_KEY"])),
+            Some("gemini-api-key")
+        );
+        let with = |pairs: &[(&str, &str)]| -> HashMap<String, String> {
+            pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect()
+        };
+        for vertex in [
+            ("GOOGLE_GENAI_USE_VERTEXAI", "true"),
+            ("GOOGLE_GENAI_USE_VERTEXAI", "1"),
+            ("GOOGLE_CLOUD_PROJECT", "my-project"),
+        ] {
+            assert_eq!(
+                gemini_auth_type(&with(&[("GOOGLE_API_KEY", "k"), vertex])),
+                Some("vertex-ai"),
+                "{vertex:?}"
+            );
+            assert_eq!(
+                gemini_auth_type(&with(&[("GEMINI_API_KEY", "k"), vertex])),
+                Some("gemini-api-key"),
+                "Vertex needs GOOGLE_API_KEY too ({vertex:?})"
+            );
+        }
+        assert_eq!(
+            gemini_auth_type(&with(&[
+                ("GOOGLE_API_KEY", "k"),
+                ("GOOGLE_GENAI_USE_VERTEXAI", "false")
+            ])),
+            None
+        );
+    }
+
+    #[test]
+    fn test_deploy_plan_gemini_with_a_key_selects_its_auth_type() {
+        let (mut config, resolved) = sample_config();
+        config.agent_type = Some(AgentType::Gemini);
+        let sandbox_dir = std::path::Path::new("/tmp/.nanosandbox/sandboxes/test-sandbox");
+        let plan = DeployPlanner::plan(&config, &resolved, sandbox_dir, None).unwrap();
+        assert!(plan.json_defaults.is_empty(), "no key: the CLI's own menu");
+
+        config
+            .sandbox
+            .env
+            .insert("GEMINI_API_KEY".to_string(), "k".to_string());
+        let plan = DeployPlanner::plan(&config, &resolved, sandbox_dir, None).unwrap();
+        assert_eq!(
+            plan.json_defaults,
+            vec![JsonDefaults {
+                host_path: sandbox_dir.join("state/.gemini/settings.json"),
+                value: serde_json::json!({
+                    "security": { "auth": { "selectedType": "gemini-api-key" } }
+                }),
+                managed: vec!["gemini-api-key".into(), "vertex-ai".into()],
+            }]
+        );
+
+        // Other agents never get it.
+        config.agent_type = Some(AgentType::Claude);
+        let plan = DeployPlanner::plan(&config, &resolved, sandbox_dir, None).unwrap();
+        assert!(plan.json_defaults.is_empty());
     }
 
     #[test]

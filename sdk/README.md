@@ -136,6 +136,15 @@ this image uses `CODEX_API_KEY` for API-key auth. For Claude, use
 <https://nanosandbox.ai/docs/sdk/agents> for the full guide and per-language
 adapters.
 
+## Not yet in the SDKs
+
+The helper-only `images` capability (`image_list` / `image_pull` /
+`image_remove` / `image_prune`, see
+[`docs/protocol/protocol.md`](../docs/protocol/protocol.md)) is wrapped only by
+the Rust reference client (`SandboxClient::image_*`, so also the Rust SDK). The
+other language SDKs do not expose it yet; its conformance scenario lives in
+`crates/conformance/scenarios/` (helper-only), outside the shared corpus.
+
 ## Error handling
 
 Wire errors are `{type:"error", code, message}` with stable codes:
@@ -144,6 +153,12 @@ Wire errors are `{type:"error", code, message}` with stable codes:
 Retry only `timeout`/`transport` for idempotent calls; treat `not_found` as a
 missing sandbox; check `supports()` before optional verbs; re-raise unknown
 errors. A non-zero `exec` exit code is a result, not a protocol error.
+
+`exec`, `shell` and the file calls run in the guest as the sandbox's `user`
+when the spec has one and neither a `command` nor Docker; otherwise as root.
+For a sandbox with a `command` or Docker, add the optional
+`"workload_user": true` to the request passed to `exec_with` / `exec_stream`
+(Rust: `ExecRequest::workload_user`) to run as the `user` there as well.
 
 Each SDK exposes the code plus helpers (`is_not_found`/`isNotFound`, …). Full
 table, accessors, and per-language handlers:

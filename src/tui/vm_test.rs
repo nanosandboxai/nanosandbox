@@ -186,7 +186,15 @@ async fn test_tui_vm_end_to_end() {
     }
 
     // ── Phase 4: /kill ──────────────────────────────────────────────────
-    handle_command(&mut app, Command::Kill { panel: None }, &tx).await;
+    handle_command(
+        &mut app,
+        Command::Kill {
+            panel: None,
+            keep_clone: false,
+        },
+        &tx,
+    )
+    .await;
     assert!(
         app.panels.is_empty(),
         "expected all panels to be removed after /kill"

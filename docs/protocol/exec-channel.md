@@ -48,10 +48,40 @@ length from the header alone, without allocating.
 
 | Direction | Frame |
 |---|---|
-| host → guest | `ExecRequest` `{command, args, shell, cwd?, env, timeout_secs, rlimits, tty, cols, rows, workload_user?}` starts a command (`workload_user: true` runs it as the sandbox's workload user when the agent is root; omitted = `false`) |
+| host → guest | `ExecRequest` `{command, args, shell, cwd?, env, timeout_secs, rlimits, tty, cols, rows, workload_user?, agent_identity?}` starts a command, with the identity described in [Identity](#identity) |
 | host → guest | control: `{"type":"stdin","data":…,"data_b64"?:…}`, `stdin_close`, `signal {signal}`, `resize {cols,rows}`, `kill` |
 | host → guest | `FsRequest` (see [`protocol.md` §8](protocol.md#8-guest-filesystem-frames)) |
 | guest → host | `started {pid}`, `stdout {data}`, `stderr {data}`, `exit {code}`, `error {message}`, `FsResponse` |
+
+### Identity
+
+Who a command, a session or a file operation runs as in the guest:
+
+| Sandbox | By default | `workload_user: true` | `agent_identity: true` |
+|---|---|---|---|
+| spec `user`, no `command`, no Docker | the user | the user | the agent: root |
+| spec `user` and a `command`, or Docker | root | the user | root |
+| no spec `user` | root | root | root |
+
+The agent of a disk root stays root, so it drops per request: a command gets
+the user's uid, gid and home (`HOME` from `KRUN_HOME`), and its PTY and pipes
+belong to that user. An `FsRequest` is not handed to that user's process: the
+agent's thread takes the user's uid and gid for file access only (`setfsuid`),
+so what it creates is the user's and permissions are checked as for the user,
+while the process itself stays root. On a directory root the init starts the
+agent as the user when it is the workload, and nothing can be asked back from it.
+
+`FsMkdir` and `FsWriteStreamOpen` take the optional `workload_user` as well: the
+desktop's uploads into the user's home set it, so the pane's agent can edit them
+in a Docker sandbox.
+
+`agent_identity` is for the host's own work in the guest, on Windows: live
+mounts, port relays, the isolated workspace's git, and the `su` an `exec` with
+an explicit `user` starts from. No caller can ask for it by itself. All these
+flags are optional, omitted = `false`.
+
+On a disk root, a request that is to run as the workload user fails when that
+user is not known; it never runs as root instead.
 
 v1 strings are JSON, so they can't carry arbitrary bytes:
 
@@ -90,6 +120,8 @@ reserved and set to 0. The header and payload are always written with a single
 | `SESSION_CLOSE` | `0x24` | h→g | JSON `{id}` (reply `SESSION_INFO`) |
 | `SESSION_INFO` | `0x25` | g→h | JSON `SessionInfo {id, pid, offset, ring_start, exited?, attached}` |
 | `SESSION_LIST_RESP` | `0x26` | g→h | JSON `{sessions: [SessionInfo]}` |
+| `FLUSH` | `0x30` | h→g | JSON `{hold}` (reply `FLUSHED`) |
+| `FLUSHED` | `0x31` | g→h | JSON `{errors: [string], held}` |
 
 There are three payload limits:
 
@@ -104,6 +136,31 @@ skips unknown kinds it receives. These codes are pinned by
 
 Host filesystem calls (`fs_*`, uploads) still use v1 framing. `FS_REQ` exists
 so a v2 connection can make them, and streamed `FS_DATA` is reserved for later.
+
+## Writing the disks before a stop (v2)
+
+Before a stop, a kill, a restart or a snapshot the host sends `FLUSH`. The
+agent writes what the guest keeps in memory to its file systems itself
+(`syncfs` on each writable disk, the overlay root and the shares, then `sync`),
+so the image need not have a `sync` program, and answers `FLUSHED` when it is
+done: `errors` names what could not be written. With `hold: true` (a stop, a
+kill, a restart: the VM ends right after) it also freezes each disk
+(`FIFREEZE`): a program that writes after that waits until the VM ends, and is
+never told that something is written which is then lost. `held` says whether
+every disk could be frozen (a disk whose mount point another mount covers is
+not). Disks are frozen in the reverse order of their mounting, the sandbox's own
+disk last, so an image on a disk is frozen before the disk it lies on. One flush
+runs at a time: the agent answers within 20 s whatever the file systems do (a
+`sync` can wait for a network server that is gone), and a `FLUSH` while an
+earlier one still runs gets an error at once.
+
+The host waits 15 s for the answer (`exec_v2::FLUSH_WITHIN_SECS`; 1 s for a
+kill, and only a sandbox with disks: what is in a share is with the host at
+once). Every wait for a stop to end includes the 15 s.
+After that, or with an error, the VM still stops, and the sandbox's notices say
+that the last changes may be missing. An agent without `FLUSH` answers with an
+`ERROR`; the host then runs the image's `sync` program as before, which holds
+nothing and fails where there is none.
 
 ## Persistent sessions (v2)
 

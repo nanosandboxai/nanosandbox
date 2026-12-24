@@ -656,18 +656,23 @@ impl LocalStream {
         Ok(())
     }
 
-    /// Named pipes cannot half-close. `Read` is a no-op. `Write`/`Both`
-    /// flush pending data to the peer, then disconnect (server side) or mark
-    /// this stream and its clones closed and cancel their pending I/O
-    /// (client side; the peer sees EOF once every clone is dropped).
+    /// Named pipes cannot half-close. `Read` is a no-op. `Write`/`Both`:
+    /// server side, flush pending data to the peer, then disconnect (which
+    /// would discard what the client has not read); client side, mark this
+    /// stream and its clones closed and cancel their pending I/O, so a read
+    /// waiting in another thread ends at once (the peer sees EOF once every
+    /// clone is dropped). The client side never waits for its peer: what it
+    /// wrote is in the pipe already and stays readable after it closes,
+    /// while `FlushFileBuffers` would block until the peer has read it all,
+    /// for ever if the peer stopped reading (a silent guest).
     pub fn shutdown(&self, how: Shutdown) -> io::Result<()> {
         if how == Shutdown::Read {
             return Ok(());
         }
         let h = handle_of(&self.handle);
         unsafe {
-            FlushFileBuffers(h);
             if self.server {
+                FlushFileBuffers(h);
                 if DisconnectNamedPipe(h) == 0 {
                     return Err(io::Error::last_os_error());
                 }
@@ -826,6 +831,21 @@ impl LocalStream {
         })
         .map(|n| n as usize)
     }
+}
+
+/// See [`crate::local::server_pid`]. Only meaningful while the connection
+/// is live; use it before dropping the stream.
+pub fn server_pid(stream: &LocalStream) -> io::Result<u32> {
+    let h = handle_of(&stream.handle);
+    if !stream.server {
+        // Same check as `connect`: never name an impostor server.
+        verify_server_user(h, "server")?;
+    }
+    let mut pid = 0u32;
+    if unsafe { GetNamedPipeServerProcessId(h, &mut pid) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(pid)
 }
 
 fn timeout_ms(t: Option<Duration>) -> io::Result<u32> {

@@ -140,7 +140,8 @@ pub fn guest_command(
 /// the size of `quota_mb` and return its path and size. A changed quota or
 /// `fresh` recreates it (ext4 cannot shrink in place); an empty disk is a
 /// spare from `spare_dir` when one of that size is ready (see
-/// [`disk_image::make_spare_writable_disk`]).
+/// [`disk_image::make_spare_writable_disk`]). A kept disk is used as it is
+/// and never read here: a guest wrote it.
 pub fn prepare_writable_disk(
     id: &str,
     disk_dir: &Path,
@@ -258,6 +259,40 @@ mod tests {
         std::fs::hard_link(&rw, &marker).unwrap();
         prepare_writable_disk("t", d.path(), 128, true, None).unwrap();
         assert!(!same_file(&rw, &marker));
+    }
+
+    /// A kept disk boots as it is, whatever is on it: a guest wrote it, so
+    /// the host does not read it. A spare without a journal is not used.
+    #[cfg(unix)]
+    #[test]
+    fn a_kept_disk_is_never_read() {
+        use nanosb_ext4::{has_journal, ImageBuilder, ImageOptions};
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let rw = d.path().join(RW_DISK);
+        let mode = |m| std::fs::set_permissions(&rw, PermissionsExt::from_mode(m)).unwrap();
+        let garbage = vec![0xff; 64 << 20];
+        std::fs::write(&rw, &garbage).unwrap();
+        // Not even readable (root reads it all the same).
+        mode(0o000);
+        prepare_writable_disk("t", d.path(), 64, false, None).unwrap();
+        mode(0o600);
+        assert!(std::fs::read(&rw).unwrap() == garbage, "changed");
+        let names: Vec<_> = std::fs::read_dir(d.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, [RW_DISK], "nothing beside it");
+
+        let dir = d.path().join("spare");
+        std::fs::create_dir_all(&dir).unwrap();
+        let spare = disk_image::spare_writable_disk_path(&dir, 64 << 20);
+        ImageBuilder::create(&spare, ImageOptions::new(64 << 20))
+            .unwrap()
+            .finish()
+            .unwrap();
+        let (rw, _) = prepare_writable_disk("t", d.path(), 64, true, Some(&dir)).unwrap();
+        assert!(has_journal(&rw).unwrap() && !spare.exists());
     }
 
     #[cfg(unix)]

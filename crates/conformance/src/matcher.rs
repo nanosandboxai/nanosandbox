@@ -47,6 +47,7 @@ pub fn required_capability(ty: &str) -> Option<Capability> {
         "secret_set" | "secret_list" | "secret_remove" => Capability::Secrets,
         "snapshot_create" | "snapshot_list" | "snapshot_restore" | "snapshot_fork"
         | "snapshot_remove" => Capability::Snapshots,
+        "image_list" | "image_pull" | "image_remove" | "image_prune" => Capability::Images,
         _ => return None,
     })
 }
@@ -115,6 +116,8 @@ mod tests {
             Some(Capability::Snapshots)
         );
         assert_eq!(required_capability("pause"), Some(Capability::Pause));
+        assert_eq!(required_capability("image_pull"), Some(Capability::Images));
+        assert_eq!(required_capability("image_prune"), Some(Capability::Images));
         assert_eq!(required_capability("bogus_verb"), None);
     }
 

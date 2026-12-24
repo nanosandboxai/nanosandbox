@@ -809,7 +809,10 @@ fn volumes_mount_add(c: &Ctx) -> R {
         .mount_add(MountSpec::bind(host.to_string_lossy(), "/mnt/data"))
         .map_err(e)?;
     let out = sh(&c.boxed, "cat /mnt/data/from-host.txt")?;
-    check(out.stdout == "live\n", format!("{out:?}"))
+    check(out.stdout == "live\n", format!("{out:?}"))?;
+    let mut readonly = MountSpec::bind(host.to_string_lossy(), "/mnt/ro");
+    readonly.readonly = true;
+    expect_code(c.boxed.mount_add(readonly), ErrorCode::Unsupported)
 }
 
 fn snapshots_crud(c: &Ctx) -> R {

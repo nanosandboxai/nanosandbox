@@ -45,6 +45,19 @@ pub enum Capability {
     Wait,
     /// exec_stream with a PTY + live stdin/resize frames.
     ExecPty,
+    /// image_list / image_pull / image_remove / image_prune (OCI image cache).
+    /// Advertised by the `nanosb-runtime` helper only; per-sandbox supervisors
+    /// never advertise it.
+    Images,
+    /// `fs_write_stream` through the `nanosb-runtime` helper relays the
+    /// client's `fs_data` frames (uploads through a 0.3.0 helper hang).
+    /// Advertised by the helper only.
+    FsWriteRelay,
+    /// The `nanosb-runtime` helper serves `volume_create` / `volume_list` /
+    /// `volume_get` / `volume_remove` without a sandbox `name`, from the host
+    /// registry (older helpers answer "sandbox name is required").
+    /// Advertised by the helper only.
+    HostVolumes,
     /// docker-in-VM configuration surface (Epic 7 D5).
     Docker,
     /// docker-in-VM bridge networking support (Epic 8 Tier 2).
@@ -82,9 +95,24 @@ impl Capability {
             Capability::Signal,
             Capability::Wait,
             Capability::ExecPty,
+            Capability::Images,
+            Capability::FsWriteRelay,
+            Capability::HostVolumes,
             Capability::Docker,
             Capability::DockerBridge,
         ]
+    }
+
+    /// Whether this capability is advertised only to a client that sent
+    /// `accept_unknown_capabilities: true`. Rust clients up to and including
+    /// 0.3.0 (the `nanosb` CLI/TUI, the Rust SDK) reject a capability string
+    /// they do not know in `hello_ok`; every capability added after 0.3.0 is
+    /// therefore withheld from a hello that did not opt in.
+    pub fn requires_opt_in(self) -> bool {
+        matches!(
+            self,
+            Capability::Images | Capability::FsWriteRelay | Capability::HostVolumes
+        )
     }
 
     /// Stable wire string.
@@ -106,6 +134,9 @@ impl Capability {
             Capability::Signal => "signal",
             Capability::Wait => "wait",
             Capability::ExecPty => "exec_pty",
+            Capability::Images => "images",
+            Capability::FsWriteRelay => "fs_write_relay",
+            Capability::HostVolumes => "host_volumes",
             Capability::Docker => "docker",
             Capability::DockerBridge => "docker_bridge",
             Capability::Unknown => "unknown",
@@ -125,6 +156,13 @@ pub struct HelloRequest {
     pub protocol_min: String,
     /// Inclusive upper bound of protocol versions the client understands.
     pub protocol_max: String,
+    /// The client ignores capability strings it does not know, so the helper
+    /// may advertise capabilities added after 0.3.0
+    /// ([`Capability::requires_opt_in`]). Absent (older clients) means
+    /// `false`: those clients reject unknown capabilities and get the 0.3.0
+    /// list. Additive; never changes the protocol version.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub accept_unknown_capabilities: bool,
 }
 
 impl HelloRequest {
@@ -134,7 +172,20 @@ impl HelloRequest {
             sdk_version: env!("CARGO_PKG_VERSION").to_string(),
             protocol_min: protocol.to_string(),
             protocol_max: protocol.to_string(),
+            // This crate's `HelloResponse` drops unknown capabilities.
+            accept_unknown_capabilities: true,
         }
+    }
+
+    /// The capabilities to advertise to this client out of `offered`:
+    /// everything when it opted in to unknown capabilities, else only those
+    /// a 0.3.0 client knows.
+    pub fn offered_capabilities(&self, offered: &[Capability]) -> Vec<Capability> {
+        offered
+            .iter()
+            .copied()
+            .filter(|c| self.accept_unknown_capabilities || !c.requires_opt_in())
+            .collect()
     }
 
     /// Whether this client's range intersects a single server version.
@@ -150,6 +201,8 @@ impl HelloRequest {
             sdk_version: env!("CARGO_PKG_VERSION").to_string(),
             protocol_min: PROTOCOL_VERSION.to_string(),
             protocol_max: PROTOCOL_VERSION_MAX.to_string(),
+            // This crate's `HelloResponse` drops unknown capabilities.
+            accept_unknown_capabilities: true,
         }
     }
 
@@ -170,8 +223,23 @@ pub struct HelloResponse {
     pub protocol: String,
     /// Helper build version (informational).
     pub helper_version: String,
-    /// Verbs the helper implements.
+    /// Verbs the helper implements. Unknown capability strings (from a newer
+    /// helper) are ignored when parsing, so adding a capability never breaks
+    /// clients built from this version on.
+    #[serde(deserialize_with = "known_capabilities")]
     pub capabilities: Vec<Capability>,
+}
+
+/// Parse a capability list, dropping strings this version does not know.
+fn known_capabilities<'de, D>(de: D) -> Result<Vec<Capability>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let names: Vec<String> = Vec::deserialize(de)?;
+    Ok(names
+        .iter()
+        .filter_map(|n| Capability::all().iter().find(|c| c.as_str() == n).copied())
+        .collect())
 }
 
 impl HelloResponse {
@@ -295,6 +363,82 @@ mod tests {
             );
             assert!(Capability::all().contains(&cap));
         }
+    }
+
+    #[test]
+    fn unknown_capabilities_are_ignored() {
+        // A newer helper advertising capabilities this client does not know
+        // must still negotiate; the unknown ones are dropped.
+        let hello: HelloResponse = serde_json::from_str(
+            r#"{"protocol":"1.0.0","helper_version":"9.9.9","capabilities":["lifecycle","teleport","images","x_future"]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            hello.capabilities,
+            vec![Capability::Lifecycle, Capability::Images]
+        );
+        // Serialization of known capabilities is unchanged.
+        assert_eq!(
+            serde_json::to_string(&hello).unwrap(),
+            r#"{"protocol":"1.0.0","helper_version":"9.9.9","capabilities":["lifecycle","images"]}"#
+        );
+        // Also through the tagged `hello_ok` frame clients actually read.
+        let frame: crate::Response = serde_json::from_str(
+            r#"{"type":"hello_ok","protocol":"1.0.0","helper_version":"9","capabilities":["exec","teleport"]}"#,
+        )
+        .unwrap();
+        assert!(
+            matches!(frame, crate::Response::HelloOk(h) if h.capabilities == vec![Capability::Exec])
+        );
+    }
+
+    #[test]
+    fn images_capability_is_on_the_wire() {
+        assert_eq!(Capability::Images.as_str(), "images");
+        assert_eq!(
+            serde_json::from_str::<Capability>("\"images\"").unwrap(),
+            Capability::Images
+        );
+        assert!(Capability::all().contains(&Capability::Images));
+    }
+
+    #[test]
+    fn opt_in_capabilities_are_withheld_from_old_clients() {
+        // A pre-0.3.1 client's hello has no `accept_unknown_capabilities`.
+        let old: HelloRequest = serde_json::from_str(
+            r#"{"client":"nanosb-client","sdk_version":"0.3.0","protocol_min":"1.0.0","protocol_max":"1.0.0"}"#,
+        )
+        .unwrap();
+        assert!(!old.accept_unknown_capabilities);
+        let offered = [Capability::Lifecycle, Capability::Images];
+        assert_eq!(
+            old.offered_capabilities(&offered),
+            vec![Capability::Lifecycle]
+        );
+
+        // Clients built from this crate opt in and see everything.
+        let new = HelloRequest::new("nanosb-client", "1.0.0");
+        assert!(new.accept_unknown_capabilities);
+        assert_eq!(new.offered_capabilities(&offered), offered.to_vec());
+        let wire = serde_json::to_string(&new).unwrap();
+        assert!(
+            wire.contains(r#""accept_unknown_capabilities":true"#),
+            "{wire}"
+        );
+
+        // Every capability a 0.3.0 client knew is still sent to it.
+        for c in Capability::all() {
+            // Docker / DockerBridge are newer too, but gated by the
+            // negotiated protocol version instead ([`capabilities_for`]).
+            let opt_in = matches!(
+                c,
+                Capability::Images | Capability::FsWriteRelay | Capability::HostVolumes
+            );
+            assert_eq!(c.requires_opt_in(), opt_in, "{c:?}");
+        }
+        assert_eq!(Capability::FsWriteRelay.as_str(), "fs_write_relay");
+        assert_eq!(Capability::HostVolumes.as_str(), "host_volumes");
+
         // Unknown strings are tolerated (forward compatibility), never errors.
         assert_eq!(
             serde_json::from_str::<Capability>("\"not_a_capability\"").unwrap(),
@@ -315,13 +459,15 @@ mod tests {
         let json = r#"{"protocol":"1.0.0","helper_version":"9.9.9",
             "capabilities":["lifecycle","teleport","docker"]}"#;
         let h: HelloResponse = serde_json::from_str(json).expect("tolerates unknown caps");
+        // The list drops what this version does not know (`known_capabilities`);
+        // a lone unknown string still parses as `Unknown`.
         assert_eq!(
             h.capabilities,
-            vec![
-                Capability::Lifecycle,
-                Capability::Unknown,
-                Capability::Docker
-            ]
+            vec![Capability::Lifecycle, Capability::Docker]
+        );
+        assert_eq!(
+            serde_json::from_str::<Capability>("\"teleport\"").unwrap(),
+            Capability::Unknown
         );
         assert!(h.supports(Capability::Lifecycle));
         assert!(!h.supports(Capability::Unknown));

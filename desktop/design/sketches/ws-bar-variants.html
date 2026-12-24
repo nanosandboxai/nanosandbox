@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Workspace Bar Variants</title>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+:root{
+  --bg-app:#08070d; --bg-surface:#121018; --bg-elevated:#1a1722; --bg-header:#15121b; --bg-input:#1e1c26; --bg-term:#0c0b11;
+  --accent:#ff6b6b; --accent-2:#8b7bff; --accent-rgb:255,107,107;
+  --text:#f0eded; --text-subtle:#c9c4d4; --text-muted:#8f8999;
+  --ok:#6ee7b7; --warn:#fcd34d; --err:#f14c4c;
+  --border:rgba(255,255,255,.08); --border-subtle:rgba(255,255,255,.05); --border-focus:rgba(255,107,107,.55);
+  --sans:Inter,system-ui,sans-serif; --mono:"JetBrains Mono",ui-monospace,monospace;
+}
+*{box-sizing:border-box} html,body{margin:0}
+body{background:#030306;color:var(--text);font:13px/1.45 var(--sans);-webkit-font-smoothing:antialiased;padding:20px 24px 60px}
+h1{font-size:15px;font-weight:600;margin:0 0 4px}
+.lead{color:var(--text-muted);font-size:12.5px;max-width:1100px;margin:0 0 22px}
+.lead b{color:var(--text-subtle);font-weight:500}
+.cell{max-width:1180px;margin-bottom:30px}
+.cap{font-size:11.5px;text-transform:uppercase;letter-spacing:.07em;color:var(--text-subtle);margin-bottom:4px}
+.why{font-size:12px;color:var(--text-muted);margin:0 0 10px;max-width:980px}
+.why b{color:var(--text-subtle);font-weight:500}
+.scene{position:relative;height:210px;background:var(--bg-app);border:1px solid var(--border);border-radius:12px;overflow:visible}
+.scene.tall{height:300px}
+.panes{position:absolute;inset:50px 12px 12px;display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.panes .p{border:1px solid var(--border);border-radius:8px;background:var(--bg-term)}
+.panes .p.f{border-color:var(--border-focus)}
+.panes .p .h{height:26px;border-bottom:1px solid var(--border-subtle);display:flex;align-items:center;gap:6px;padding:0 9px;font-size:11.5px;color:var(--text-subtle)}
+svg.i{width:14px;height:14px;stroke:currentColor;fill:none;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.bar{height:40px;display:flex;align-items:center;gap:8px;padding:0 10px;border-bottom:1px solid var(--border-subtle);border-radius:12px 12px 0 0;background:var(--bg-app);position:relative}
+.btn{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--border);background:transparent;color:var(--text);border-radius:7px;padding:4px 9px;font:500 12px var(--sans);white-space:nowrap}
+.btn.icon{padding:4px 6px;color:var(--text-muted)}
+.btn.on{background:var(--bg-elevated);color:var(--text)}
+.ghost{border:0;background:transparent;color:var(--text-muted);font:500 12px var(--sans);padding:4px 7px;border-radius:6px;display:inline-flex;align-items:center;gap:5px}
+.muted{color:var(--text-muted)}
+.mono{font-family:var(--mono);font-size:11px}
+.sp{flex:1}
+.sep{width:1px;height:18px;background:var(--border)}
+.dot{width:7px;height:7px;border-radius:50%;display:inline-block;flex:none}
+.ok{background:var(--ok)}.wa{background:var(--warn)}.v{background:var(--accent-2)}.off{background:#4a4552}
+.kbd{font:10.5px var(--mono);padding:0 5px;border:1px solid var(--border);border-radius:4px;color:var(--text-muted)}
+.badge{display:inline-grid;place-items:center;min-width:16px;height:16px;padding:0 4px;border-radius:999px;background:var(--accent);color:#1a0a0c;font:600 10px var(--sans)}
+/* segmented */
+.seg{display:inline-flex;padding:2px;gap:2px;border-radius:8px;background:var(--bg-input);border:1px solid var(--border-subtle)}
+.seg span{display:inline-flex;align-items:center;gap:5px;padding:3px 9px;border-radius:6px;font-size:12px;color:var(--text-muted)}
+.seg span.on{background:var(--bg-elevated);color:var(--text);box-shadow:0 1px 2px rgba(0,0,0,.4)}
+.seg.ic span{padding:4px 7px}
+/* menu */
+.menu{position:absolute;top:38px;z-index:5;min-width:220px;background:var(--bg-elevated);border:1px solid var(--border);border-radius:9px;box-shadow:0 18px 40px rgba(0,0,0,.6);padding:5px;font-size:12px}
+.menu .gl{font-size:10.5px;text-transform:uppercase;letter-spacing:.07em;color:var(--text-muted);padding:6px 8px 3px}
+.menu .it{display:flex;align-items:center;gap:8px;padding:5px 8px;border-radius:5px}
+.menu .it.on{background:rgba(var(--accent-rgb),.1)}
+.menu .it .r{margin-left:auto}
+.menu hr{border:0;border-top:1px solid var(--border-subtle);margin:4px 2px}
+.ck{width:14px;display:inline-flex}
+/* pane pills (C) */
+.pill{display:inline-flex;align-items:center;gap:6px;padding:3px 6px 3px 9px;border-radius:7px;font-size:12px;color:var(--text-subtle);border:1px solid transparent}
+.pill.on{background:var(--bg-elevated);border-color:var(--border);color:var(--text)}
+.pill.hid{opacity:.5;border-style:dashed;border-color:var(--border)}
+.pill .eye{color:var(--text-muted);opacity:.0}
+.pill:hover .eye,.pill.hid .eye{opacity:1}
+/* layout thumbs (B) */
+.thumbs{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;padding:4px}
+.th{border:1px solid var(--border);border-radius:6px;padding:5px;display:flex;flex-direction:column;align-items:center;gap:4px;font-size:10.5px;color:var(--text-muted)}
+.th.on{border-color:var(--border-focus);color:var(--text)}
+.th svg{width:30px;height:20px}
+.th rect{fill:rgba(255,255,255,.08);stroke:rgba(255,255,255,.25);stroke-width:1}
+.th.on rect{fill:rgba(255,107,107,.15);stroke:var(--accent)}
+.tip{position:absolute;font-size:11px;color:var(--text-muted);background:var(--bg-surface);border:1px dashed var(--border);border-radius:6px;padding:3px 7px}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute">
+  <symbol id="tabs" viewBox="0 0 16 16"><rect x="2" y="4.5" width="12" height="9" rx="1.5"/><path d="M2 7h12M6 4.5V3h4v1.5"/></symbol>
+  <symbol id="grid" viewBox="0 0 16 16"><rect x="2.5" y="2.5" width="4.5" height="4.5" rx="1"/><rect x="9" y="2.5" width="4.5" height="4.5" rx="1"/><rect x="2.5" y="9" width="4.5" height="4.5" rx="1"/><rect x="9" y="9" width="4.5" height="4.5" rx="1"/></symbol>
+  <symbol id="zoom" viewBox="0 0 16 16"><path d="M3 6V3h3M10 3h3v3M13 10v3h-3M6 13H3v-3"/></symbol>
+  <symbol id="chev" viewBox="0 0 16 16"><path d="m4.5 6.5 3.5 3.5 3.5-3.5"/></symbol>
+  <symbol id="check" viewBox="0 0 16 16"><path d="m3.5 8.5 3 3 6-7"/></symbol>
+  <symbol id="eye" viewBox="0 0 16 16"><path d="M1.5 8S4 3.5 8 3.5 14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8z"/><circle cx="8" cy="8" r="2"/></symbol>
+  <symbol id="eyeoff" viewBox="0 0 16 16"><path d="M2 2l12 12M6.5 6.6A2 2 0 0 0 9.4 9.5M4.2 4.7C2.6 5.9 1.5 8 1.5 8S4 12.5 8 12.5c1.3 0 2.4-.4 3.4-1M7 3.6c.3 0 .7-.1 1-.1 4 0 6.5 4.5 6.5 4.5s-.5 1-1.5 2"/></symbol>
+  <symbol id="drawer" viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="10" rx="1.5"/><path d="M10 3v10"/></symbol>
+  <symbol id="plus" viewBox="0 0 16 16"><path d="M8 3v10M3 8h10"/></symbol>
+  <symbol id="more" viewBox="0 0 16 16"><circle cx="4" cy="8" r=".8"/><circle cx="8" cy="8" r=".8"/><circle cx="12" cy="8" r=".8"/></symbol>
+  <symbol id="layout" viewBox="0 0 16 16"><rect x="2" y="2.5" width="12" height="11" rx="1.5"/><path d="M8 2.5v11M8 8h6"/></symbol>
+</svg>
+
+<h1>Workspace bar (<span class="mono">nsb-ws-bar</span>) · 4 options</h1>
+<p class="lead">Today: <span class="mono">Tabs · Grid · Zoom</span> + "2 panels · 0 hidden" on the left, <span class="mono">Layout ▾</span> + <span class="mono">Show hidden (0)</span> on the right. Problems: <b>Layout ▾ repeats Tabs/Grid</b>, <b>"Show hidden (0)" is a dead button most of the time</b>, the hidden count is said twice, and the bar doesn't show <i>which</i> panes are up.</p>
+
+<!-- A -->
+<div class="cell">
+  <div class="cap">A · One segmented control, hidden only when it exists</div>
+  <p class="why">Smallest change. Tabs/Grid/Zoom become a <b>real segmented control with icons</b> (keys in tooltips). "Layout ▾" goes away: its only extra item, the side drawer, is an <b>icon toggle</b>. The count becomes "2 panels", and a <b>"1 hidden" chip</b> appears only when something is hidden; it opens the restore menu.</p>
+  <div class="scene">
+    <div class="bar">
+      <span class="seg"><span><svg class="i"><use href="#tabs"/></svg>Tabs</span><span class="on"><svg class="i"><use href="#grid"/></svg>Grid</span><span><svg class="i"><use href="#zoom"/></svg>Zoom</span></span>
+      <span class="muted" style="font-size:12px;margin-left:4px">2 panels</span>
+      <button class="btn" style="border-style:dashed;color:var(--text-subtle)"><svg class="i"><use href="#eyeoff"/></svg>1 hidden<svg class="i"><use href="#chev"/></svg></button>
+      <span class="sp"></span>
+      <button class="btn icon on" title="Side drawer (/mcp)"><svg class="i"><use href="#drawer"/></svg></button>
+      <div class="menu" style="left:270px;min-width:230px">
+        <div class="gl">Hidden panes</div>
+        <div class="it"><i class="dot ok"></i>claude · <span class="mono muted">a91c22e0</span><span class="r ghost" style="padding:0">Show</span></div>
+        <hr><div class="it muted">Show all</div>
+      </div>
+    </div>
+    <div class="panes"><div class="p f"><div class="h"><i class="dot ok"></i>goose</div></div><div class="p"><div class="h"><i class="dot ok"></i>codex</div></div></div>
+  </div>
+</div>
+
+<!-- B -->
+<div class="cell">
+  <div class="cap">B · View menu with layout thumbnails</div>
+  <p class="why">The whole left side collapses into <b>one "View" button</b> that names the current mode ("Grid · 2×1"). Its menu shows <b>layout thumbnails</b> (Tabs, auto grid, columns, rows), Zoom, the drawer toggle and hidden panes in one place, so the bar stays quiet and leaves room for panes' own controls.</p>
+  <div class="scene tall">
+    <div class="bar">
+      <button class="btn on"><svg class="i"><use href="#grid"/></svg>Grid <span class="muted">· 2×1</span><svg class="i muted"><use href="#chev"/></svg></button>
+      <span class="muted" style="font-size:12px">2 panels</span><span class="badge" title="1 hidden" style="background:var(--bg-elevated);color:var(--text-subtle);border:1px solid var(--border)">+1</span>
+      <span class="sp"></span>
+      <span class="kbd">⌘\</span>
+      <div class="menu" style="left:10px;width:330px">
+        <div class="gl">Layout</div>
+        <div class="thumbs">
+          <div class="th"><svg viewBox="0 0 30 20"><rect x="1" y="1" width="28" height="4" rx="1"/><rect x="1" y="6" width="28" height="13" rx="1"/></svg>Tabs</div>
+          <div class="th on"><svg viewBox="0 0 30 20"><rect x="1" y="1" width="13.5" height="18" rx="1"/><rect x="15.5" y="1" width="13.5" height="18" rx="1"/></svg>Auto grid</div>
+          <div class="th"><svg viewBox="0 0 30 20"><rect x="1" y="1" width="17" height="18" rx="1"/><rect x="19" y="1" width="10" height="8.5" rx="1"/><rect x="19" y="10.5" width="10" height="8.5" rx="1"/></svg>Main + side</div>
+          <div class="th"><svg viewBox="0 0 30 20"><rect x="1" y="1" width="28" height="8.5" rx="1"/><rect x="1" y="10.5" width="28" height="8.5" rx="1"/></svg>Rows</div>
+        </div>
+        <hr>
+        <div class="it"><span class="ck"></span><svg class="i"><use href="#zoom"/></svg>Zoom focused pane<span class="r kbd">⌘↵</span></div>
+        <div class="it"><span class="ck"><svg class="i"><use href="#check"/></svg></span><svg class="i"><use href="#drawer"/></svg>Side drawer<span class="r kbd">/mcp</span></div>
+        <hr>
+        <div class="gl">Hidden (1)</div>
+        <div class="it"><span class="ck"></span><i class="dot ok"></i>claude · <span class="mono muted">a91c22e0</span><span class="r ghost" style="padding:0">Show</span></div>
+      </div>
+    </div>
+    <div class="panes"><div class="p f"><div class="h"><i class="dot ok"></i>goose</div></div><div class="p"><div class="h"><i class="dot ok"></i>codex</div></div></div>
+  </div>
+</div>
+
+<!-- C -->
+<div class="cell">
+  <div class="cap">C · Pane strip (the bar lists the panes)</div>
+  <p class="why">The bar becomes a <b>strip of pane pills</b>: agent, status dot, focus. Hidden panes stay in the strip, <b>dimmed and dashed</b>; click one to bring it back, and the eye on hover hides one. That replaces both the "N panels · M hidden" count and "Show hidden". Mode icons on the left, <b>+ New</b> on the right. In Tabs mode the same strip <i>is</i> the tab row.</p>
+  <div class="scene">
+    <div class="bar">
+      <span class="seg ic"><span title="Tabs"><svg class="i"><use href="#tabs"/></svg></span><span class="on" title="Grid"><svg class="i"><use href="#grid"/></svg></span><span title="Zoom"><svg class="i"><use href="#zoom"/></svg></span></span>
+      <span class="sep"></span>
+      <span class="pill on"><i class="dot ok"></i>goose<span class="mono muted">e612</span><svg class="i eye"><use href="#eye"/></svg></span>
+      <span class="pill"><i class="dot wa"></i>codex<span class="mono muted">d794</span><svg class="i eye"><use href="#eye"/></svg></span>
+      <span class="pill hid" title="Hidden: click to show"><i class="dot off"></i>claude<span class="mono muted">a91c</span><svg class="i eye"><use href="#eyeoff"/></svg></span>
+      <button class="ghost"><svg class="i"><use href="#plus"/></svg>New</button>
+      <span class="sp"></span>
+      <button class="btn icon on" title="Side drawer (/mcp)"><svg class="i"><use href="#drawer"/></svg></button>
+    </div>
+    <div class="panes"><div class="p f"><div class="h"><i class="dot ok"></i>goose</div></div><div class="p"><div class="h"><i class="dot wa"></i>codex</div></div></div>
+  </div>
+</div>
+
+<!-- D -->
+<div class="cell">
+  <div class="cap">D · Split: view on the left, pane actions on the right</div>
+  <p class="why">Groups the controls by what they act on. <b>Left:</b> how the workspace is laid out (icon segmented control + a <b>grid-shape dropdown</b> that only shows in Grid mode). <b>Right:</b> what the <b>focused pane</b> can do (Zoom, Hide, ⋯) with its name, so Zoom stops looking like a third layout. Hidden panes collapse into an <b>eye counter</b> next to them.</p>
+  <div class="scene">
+    <div class="bar">
+      <span class="seg ic"><span title="Tabs"><svg class="i"><use href="#tabs"/></svg></span><span class="on" title="Grid"><svg class="i"><use href="#grid"/></svg></span></span>
+      <button class="ghost">Auto · 2 panels<svg class="i"><use href="#chev"/></svg></button>
+      <span class="sp"></span>
+      <span style="font-size:12px;color:var(--text-subtle);display:inline-flex;align-items:center;gap:6px"><i class="dot ok"></i>goose <span class="mono muted">e612fa68</span></span>
+      <span class="sep"></span>
+      <button class="btn icon" title="Zoom (⌘↵)"><svg class="i"><use href="#zoom"/></svg></button>
+      <button class="btn icon" title="Hide pane"><svg class="i"><use href="#eyeoff"/></svg></button>
+      <button class="btn icon"><svg class="i"><use href="#more"/></svg></button>
+      <span class="sep"></span>
+      <button class="btn icon" title="1 hidden pane" style="color:var(--text-subtle)"><svg class="i"><use href="#eye"/></svg><span style="font-size:11.5px">1</span></button>
+      <button class="btn icon on" title="Side drawer"><svg class="i"><use href="#drawer"/></svg></button>
+    </div>
+    <div class="panes"><div class="p f"><div class="h"><i class="dot ok"></i>goose</div></div><div class="p"><div class="h"><i class="dot ok"></i>codex</div></div></div>
+  </div>
+</div>
+
+</body>
+</html>

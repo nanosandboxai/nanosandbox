@@ -70,12 +70,94 @@ in `crates/runtime/src/lib.rs`.
 |----------|---------|------------|--------|
 | **macOS** | libkrun FFI | HVF (Hypervisor.framework) | **Stable** |
 | **Linux** | libkrun FFI | KVM | **Live-verified (x86_64)** |
+| **Windows 11 x64** | libkrun (`krun.dll`) | WHP (Windows Hypervisor Platform) | **Live-verified (test VM)** |
 
 ### Platform Notes
 
 - **macOS Apple Silicon (M1/M2/M3/M4)**: Stable. Use the install script for setup.
 - **Linux x86_64**: Live-verified on KVM. Requires `/dev/kvm` accessible to the user.
-- **Windows 11 x64**: Host crates and the slim helper build and pass tests; no VM driver yet (WHP driver in progress).
+- **Windows 11 x64**: Windows Hypervisor Platform (WHP) driver (`crates/runtime/src/runtime/whp.rs`), run as the normal user; needs firmware virtualization and the Windows Hypervisor Platform feature (see [`docs/windows.md`](../docs/windows.md)).
+
+### Registry TLS trust
+
+Image pulls verify registry certificates against an explicit root store: the
+OS trust store (macOS keychains with their trust settings; on Linux the
+system CA bundle, or `SSL_CERT_FILE` / `SSL_CERT_DIR`), so corporate or
+locally added CAs work. When the OS set is empty or cannot be loaded, the
+bundled Mozilla roots are used. The same code serves every front door
+(`nanosb pull`/`run`, `nanosb supervise`, the `nanosb-runtime` helper and the
+desktop app). Pulls no longer use the macOS platform verifier, so revocation
+is not checked through the OS; a registry configured with `skip_tls_verify`
+still skips verification. See `crates/runtime/src/tls_roots.rs`.
+
+### Broken and silent downloads
+
+A registry connection must be made within 15 s and may not go 30 s without a
+byte. A layer or the config blob that breaks off is tried again, from where it
+stopped if the registry sends parts, until three tries in a row bring nothing
+new; the progress never runs backwards. Not tried again: an answer that will be
+the same the next time (401, 403, 404, a wrong digest). A pull that fails keeps
+the layers that came, and the next one goes on with them. See
+`crates/runtime/src/blob_download.rs`.
+
+### Firmware library (`libkrunfw`)
+
+The VM boot child loads `libkrunfw` (`libkrunfw.5.dylib` / `libkrunfw.so.5`)
+from one folder, `runtime_config::firmware_dir()`:
+
+- `NANOSB_HOME` unset, empty, relative or not an existing folder:
+  `~/.nanosandbox/libs`;
+- otherwise `$NANOSB_HOME/libs` if the library is there, else
+  `~/.nanosandbox/libs` if it is there, else `$NANOSB_HOME/libs` (so a
+  missing library is reported where it is expected).
+
+On macOS that folder is the only one besides system paths that the boot
+child's deny-default Seatbelt profile may read, and `preload_libkrunfw`
+loads from it (then `/opt/homebrew/lib`, `/usr/local/lib`); on Linux it
+leads the boot child's `LD_LIBRARY_PATH`. The doctor checks
+(`runtime/validation.rs`) and the desktop pre-flight look in the same
+folder. The exec agent follows the same `NANOSB_HOME` rule
+(`NANOSB_GUEST_BIN_DIR`, else `$NANOSB_HOME/guest-bin` for an existing
+absolute `NANOSB_HOME`, else `~/.nanosandbox/guest-bin`); `gvproxy` is
+taken from `PATH`, then `$NANOSB_HOME/bin`, then `~/.nanosandbox/bin`.
+
+Behaviour note (local and cloud): installs that set `NANOSB_HOME` load the
+library from `$NANOSB_HOME/libs` on macOS too (before, only the folder under
+`HOME` was readable to the VM there, so such installs failed to boot);
+setups that set `NANOSB_HOME` but keep the library in `~/.nanosandbox/libs`
+keep working on both OSes. The cloud node agent and the containerd shim run
+`nanosb supervise`, which inherits their environment; nothing in this repo
+sets `NANOSB_HOME` for them (`crates/host/src/agent/spawn.rs` passes only
+`NANOSB_BOOT_ENV`), so without it they keep loading from
+`~/.nanosandbox/libs` (Linux: plus the system library folders) as before.
+
+### Root filesystem cache
+
+Every sandbox gets its own rootfs (`bundles/<id>/rootfs` under the image
+cache, `~/.nanosandbox`), built from the image layers in order. OCI
+whiteouts are applied while extracting (`.wh.<name>` deletes `<name>` from
+lower layers, `.wh..wh..opq` empties the directory of lower-layer content)
+and are never written, and a whiteout never acts through a symlink. Each
+entry's image uid/gid/mode is stored in the `user.containers.override_stat`
+xattr on macOS, which libkrun's virtiofs reports to the guest; on the host
+every file stays readable (and every directory writable) by its owner, so a
+`0000` file in the image reads as `0400` on Linux.
+
+The first create of an image extracts it once into the rootfs cache,
+`extracted/<image config digest>/rootfs` plus a `format` stamp. The tree is
+built in a temp dir beside it and renamed into place, so the cache is always
+a pristine extraction (never a sandbox's modified rootfs) and a failed build
+leaves nothing behind; an entry without the current stamp (older versions,
+which kept whiteout files in the tree) is rebuilt. Every create then clones
+the cached tree: APFS `clonefile` on macOS (copy-on-write, about 0.1–0.3 s
+for the 1.2 GB Claude image; hard links become separate copy-on-write
+files), a file copy on Linux (`copy_file_range`, which reflinks on
+btrfs/XFS; hard links, fifos and the ownership xattr are kept, sockets and
+device nodes skipped). Extraction streams each layer straight from its blob,
+decompressing on a read-ahead thread; it no longer writes decompressed
+`<layer>.tar` files (ones left by older versions are still used, and
+`nanosb cache prune` removes them). Removing the image (`image_remove`) or
+`nanosb cache prune --all` removes the cache entry. See `crates/runtime/src/image.rs` (`create_rootfs`).
 
 ## Build Instructions
 

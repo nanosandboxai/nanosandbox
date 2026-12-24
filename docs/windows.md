@@ -43,6 +43,7 @@ Each release (`vX.Y.Z`) carries, next to the macOS and Linux assets:
 | `nanosb-windows-amd64.zip` | The CLI/TUI install zip: `bin\` with `nanosb.exe`, `nanosb-runtime.exe` (SDK helper), `nanosb-win-setup.exe` (machine check), `krun.dll`, `libkrunfw.dll` (guest kernel), `libkrunfw.docker-netfilter`, `gvproxy.exe` (networking), `krun-init` and `exec-agent` (guest side); `install.ps1`, `uninstall.ps1`, `SHA256SUMS`, licenses |
 | `nanosandbox-runtime-windows-amd64.zip` | The runtime bundle the language SDKs install on their own (see [SDKs](#sdks)) |
 | `install.ps1`, `uninstall.ps1` | The per-user installer, also inside the zip |
+| `nanosandbox-desktop-windows-amd64-setup.exe`, `install-desktop.ps1`, `uninstall-desktop.ps1`, `checksums-desktop.sha256` | The desktop app's installer and its scripts (see [Desktop app](#desktop-app)) |
 | `*.sha256`, `checksums-windows-amd64.sha256`, `checksums.sha256` | SHA-256 checksums |
 
 ### One line
@@ -136,6 +137,46 @@ if nothing else uses it.
 | `<home>\bin` | `nanosb.exe` and its support files; `nanosb-runtime.exe` loads `krun.dll`, `libkrunfw.dll` and `krun-init` from its own directory (`NANOSB_DEPS_DIR` overrides) |
 | `<home>\bin\exec-agent` | the in-guest exec agent (`NANOSB_GUEST_BIN_DIR` or `<home>\guest-bin` take precedence) |
 
+## Desktop app
+
+The desktop app (see [`desktop.md`](desktop.md)) is a separate per-user
+installation with its own bundled runtime; it shares sandboxes and images
+with the CLI and never writes the CLI's `<home>\bin`. Install it in
+PowerShell as your normal user (no admin):
+
+```powershell
+powershell -ExecutionPolicy Bypass -c "irm https://github.com/nanosandboxai/nanosandbox/releases/latest/download/install-desktop.ps1 | iex"
+```
+
+If that URL answers 404 (GitHub's "latest" release can be an `sdk-v*` one),
+use the versioned form, e.g.
+`irm https://github.com/nanosandboxai/nanosandbox/releases/download/v0.4.0/install-desktop.ps1 | iex`.
+
+`install-desktop.ps1` refuses anything but Windows 11 x64 (Arm64 is not
+supported), downloads `nanosandbox-desktop-windows-amd64-setup.exe` and
+`checksums-desktop.sha256` from the release (`$env:NANOSB_VERSION` picks one,
+default the latest) and refuses a mismatch, then runs the NSIS installer
+silently. The app goes to `%LOCALAPPDATA%\Nanosandbox` and registers under
+`HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Nanosandbox`.
+`Invoke-WebRequest` marks nothing as downloaded from the internet, so the
+unsigned installer starts without the SmartScreen prompt. If the Windows
+Hypervisor Platform is off it prints the `Enable-WindowsOptionalFeature`
+command above and, like `install.ps1`, asks whether to run it in an
+elevated window, only in an interactive console (`-EnableHypervisorPlatform
+No`, or `$env:NANOSB_DESKTOP_ENABLE_WHP = 'No'` under `iex`, skips it; it
+never elevates on its own); declining that prompt leaves the app installed. A local build installs
+with `-Asset <setup.exe> -Checksums <file>` (or `-SkipVerify`).
+
+```powershell
+powershell -ExecutionPolicy Bypass -c "irm https://github.com/nanosandboxai/nanosandbox/releases/latest/download/uninstall-desktop.ps1 | iex"
+```
+
+`uninstall-desktop.ps1` runs the app's own uninstaller silently and keeps
+`<home>\desktop` (the app's runtime copy, settings and secret store) unless
+`-RemoveData` or `PURGE_DESKTOP_DATA=1`; sandboxes, images and the CLI are
+always kept. Both scripts refuse while the app runs. Details:
+[`desktop.md`](desktop.md#install).
+
 ## SDKs
 
 Every language SDK's `ManagedRuntime` provisions the runtime on Windows by
@@ -164,17 +205,103 @@ check that the pipe's server is the same user before sending anything; see
 `workspace.mode` in `sandbox.yml` picks how a `project:` reaches the sandbox:
 
 - **`isolated` (default)**: the sandbox works on its own git clone on the
-  guest's disk. Changes move by git (`refs/remotes/host/*` into the guest, the
-  sandbox branch back into your repository), every 2 s with
-  `auto_sync: true`. None of the share limits below apply. Recommended on
-  Windows.
+  guest's disk. Changes move by git, every 2 s with `auto_sync: true`: your
+  branches into the guest (`refs/remotes/host/*`), the sandbox's branch into
+  your repository's `refs/nanosb/<id>`. No branch of yours is written; merge
+  that ref (`/apply`, or `git merge refs/nanosb/<id>`) as on macOS and Linux. None of the share limits below apply. Recommended on
+  Windows. Every stop first commits what is not committed yet (in each
+  worktree, as the sandbox's user, without hooks) and brings the sandbox's
+  branch to `refs/nanosb/<id>`, its other branches, a detached HEAD, stashes
+  and other worktrees with work of their own to `refs/nanosb-more/<id>/…`, and
+  its contents in Git LFS to your LFS store, each checked (up to 64 GB at
+  once). A stop goes on as long as the host makes progress (20 s without any
+  end it); a kill does the same within 30 s, and a second kill ends it at
+  once: a large save then usually stays on the sandbox's disk until its next
+  Stop. After the save the guest writes its disks and holds them (`FLUSH`, 15 s
+  at most, a kill's 1 s), then the VM ends (10 s). While the save runs, the
+  supervisor writes how far it got to `save-progress.json` in the sandbox's
+  folder (`started_ms`, `moved_bytes`, `moved_ms`), and every wait for a stop
+  goes by it the same way (`nanosb_host::supervisor::save_progress`): `nanosb
+  stop`, `nanosb apply`, the desktop's Stop, Remove and Recreate wait their
+  usual time (75 s; the desktop's "taking longer than usual" after 50 s), and
+  beyond it as long as the save moves on (it grew in the last 20 s, for 2 h at
+  most), then 30 s for the flush and the VM's end. Meanwhile the desktop says
+  "Saving its work · 12 MB", not that it is late; only a save that stalls is.
+  A kill keeps its 30 s. A start that never brings the guest up changes nothing. When a
+  headless workload ends by itself, the guest keeps the VM up (2 minutes at
+  most if the host does not answer, as long as it saves otherwise) while the
+  host saves, then the VM ends with the workload's exit code. A save the host
+  can't finish then stays on the disk, and *Save and remove* does it later.
+  The desktop's *Save and remove* starts the sandbox without its workload,
+  only for its stop to save. Repositories inside the project (a clone, a submodule) with work of
+  their own are named, not brought. Each complete save is recorded for its
+  run; without one (a forced stop, a supervisor or a computer that stopped
+  meanwhile, or a save that could not bring everything) the sandbox's work
+  counts as unsaved: `nanosb rm`, `nanosb gc`, the TUI's `/gc` and the
+  desktop's Remove, Prune and clean-up keep it. Start it, then stop it, to
+  save its work (the desktop's *Save and remove* does both, then removes it);
+  `nanosb rm --discard-unsaved` or the desktop's *Remove and lose its work*
+  removes it anyway.
 - **`shared` (best effort)**: the project directory itself is mounted over
   virtio-fs from NTFS. Guest writes land at once, but: names differing only by
   case become distinct files (the share is made case-sensitive), POSIX modes
-  and symlinks are emulated (`LX_SYMLINK` reparse points that Windows programs
-  do not follow), CRLF checkouts look modified to git in the guest, guest
+  and symlinks are emulated (see the symbolic links note below), CRLF checkouts look modified to git in the guest, guest
   inotify watchers do not see host edits (use polling), and trees with many
   small files are slow.
+
+Windows stores no Linux owner for its files. In a writable shared folder they
+belong to the sandbox's user (or to the `uid` / `gid` set for the mount), also
+those that an editor or git on Windows adds or replaces while the sandbox runs.
+Limits:
+
+- For up to 5 s after an owner changed, `ls` may show the old one, `chmod` and
+  other calls for the owner only can fail with "Operation not permitted", and
+  access that was taken away can last. Reading and writing are not refused.
+- Files that a sandbox creates are stored as its user's. Another sandbox with a
+  different user on the same folder cannot change them.
+- A folder added to a running sandbox (`mount_add`) is given to the user with
+  what is in it then. **What a program on Windows adds or replaces there later is
+  root's**, so the user can read it but not change it. Add the folder when you
+  create the sandbox to avoid that; a restart removes live mounts.
+  In a folder with many files the change of owner goes on after `mount_add`
+  has answered; if it fails, the sandbox's notices say so.
+- `uid` and `gid` have no effect on a read-only mount. The sandbox's notices say
+  so.
+- This needs the `krun.dll` and the guest agent of the same release. Don't mix
+  them: with only one of the two updated, files can stay read-only for the user.
+  A running sandbox keeps the `krun.dll` it started with, but a restart in place
+  (`nanosb restart`, `/restart`) already takes the new guest agent. **So after an
+  update of the command line, stop running sandboxes and start them again
+  instead of restarting them.**
+- A file or folder you move with `mv` inside a shared folder keeps its owner,
+  and so does everything in the folder, also when it moves into or out of a
+  live mount.
+
+Other limits of shared folders:
+
+- Windows can't store file names that aren't valid UTF-8, so creating one in a
+  shared folder fails with "Invalid or incomplete multibyte or wide
+  character".
+- Symbolic links made in a sandbox always work there. Ordinary Windows
+  programs follow them only with Developer Mode on, and only if the link's
+  target doesn't contain `..`; Git Bash, Cygwin and WSL follow all of them.
+- Punching holes in files (`fallocate --punch-hole`) isn't supported in a
+  shared folder.
+- If a container in the sandbox uses one of your project files directly
+  (`docker run -v`), and your editor keeps a backup copy when it saves, the
+  container can stay on the old version. Restart the container to see the new
+  one.
+
+Drives other than NTFS:
+
+- On a FAT32 or exFAT drive, file names that differ only in upper and lower
+  case are the same file. A project with two such names (`Makefile` and
+  `makefile`) keeps only one of them there.
+- FAT32 and exFAT drives keep no Linux owners or permissions: `chmod` and
+  `chown` succeed but change nothing, and everything belongs to the sandbox's
+  user. Hard links, symbolic links and special files such as sockets can't be
+  made there.
+- A Dev Drive (ReFS) works like an NTFS drive.
 
 Details and the measured behaviour: [`plans/windows-workspaces.md`](plans/windows-workspaces.md).
 

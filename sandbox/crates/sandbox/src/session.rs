@@ -225,6 +225,45 @@ impl Session {
         Some(session)
     }
 
+    /// Every session saved in `dir` (a [`session_dir`]), failing on the first
+    /// entry that cannot be read or parsed. For destructive callers that must
+    /// fail closed: a session file it cannot read may reference the clone it
+    /// is about to delete. Unlike [`Session::list`], sessions written by a
+    /// newer version are included (they parsed, so their clone paths count).
+    /// A missing directory is "no sessions".
+    pub fn try_list_in(dir: &Path) -> Result<Vec<Session>, String> {
+        let entries = match fs::read_dir(dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(format!("cannot read {}: {e}", dir.display())),
+        };
+        let mut sessions = Vec::new();
+        for entry in entries {
+            let path = entry
+                .map_err(|e| format!("cannot read {}: {e}", dir.display()))?
+                .path();
+            let is_session = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .and_then(parse_session_id_from_filename)
+                .is_some();
+            if !is_session || path.is_dir() {
+                continue;
+            }
+            let content = fs::read_to_string(&path)
+                .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+            let session = serde_json::from_str::<Session>(&content)
+                .map_err(|e| format!("cannot parse {}: {e}", path.display()))?;
+            sessions.push(session);
+        }
+        Ok(sessions)
+    }
+
+    /// [`Session::try_list_in`] for the project's [`session_dir`].
+    pub fn try_list(project_path: &Path) -> Result<Vec<Session>, String> {
+        Self::try_list_in(&session_dir(project_path))
+    }
+
     /// List all persisted sessions for a project (latest first).
     pub fn list(project_path: &Path) -> Vec<SessionListEntry> {
         let dir = session_dir(project_path);
@@ -348,7 +387,8 @@ impl Session {
                             .trim_start_matches("refs/heads/")
                             .trim_start_matches("nanosb/");
                         let refname = format!("refs/nanosb/{}", short);
-                        git2::Repository::open(repo)
+                        crate::user_repo::UserRepo::of(repo, Some(clone_path))
+                            .and_then(|r| r.open())
                             .ok()
                             .and_then(|r| r.find_reference(&refname).ok().map(|_| ()))
                             .is_some()
@@ -430,7 +470,7 @@ mod tests {
                 display_name: None,
                 sandbox_short_id: "abcd1234".to_string(),
                 config: crate::config::AgentSandboxConfig {
-                    sandbox: runtime::SandboxConfig::builder()
+                    sandbox: runtime_config::SandboxConfig::builder()
                         .name("test")
                         .image("test:latest")
                         .build(),
@@ -449,6 +489,32 @@ mod tests {
                 selected_agent_session_id: None,
             }],
         }
+    }
+
+    #[test]
+    fn try_list_in_fails_closed_on_unparseable_session() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let dir = tmp.path().join("sessions");
+        // Missing dir: no sessions.
+        assert!(Session::try_list_in(&dir).unwrap().is_empty());
+        std::fs::create_dir_all(&dir).unwrap();
+        let s = make_test_session(Path::new("/tmp/p"));
+        std::fs::write(
+            dir.join("session-1.json"),
+            serde_json::to_string(&s).unwrap(),
+        )
+        .unwrap();
+        std::fs::write(dir.join("unrelated.txt"), "x").unwrap();
+        let got = Session::try_list_in(&dir).unwrap();
+        assert_eq!(got.len(), 1);
+        assert_eq!(
+            got[0].panels[0].clone_path,
+            Some(PathBuf::from("/tmp/nanosb-test-clone"))
+        );
+        // A corrupt session file is an error, not "skip".
+        std::fs::write(dir.join("session-2.json"), "{not json").unwrap();
+        let err = Session::try_list_in(&dir).unwrap_err();
+        assert!(err.contains("session-2.json"), "{err}");
     }
 
     #[test]
@@ -496,6 +562,8 @@ mod tests {
 
     #[test]
     fn test_session_save_and_load() {
+        // (Others change it meanwhile.)
+        let _home = crate::project::tests::TestHome::new();
         let tmp = tempfile::TempDir::new().unwrap();
         let project_path = tmp.path().join("my-project");
         std::fs::create_dir_all(&project_path).unwrap();
@@ -518,6 +586,8 @@ mod tests {
 
     #[test]
     fn test_list_and_load_by_id() {
+        // (Others change it meanwhile.)
+        let _home = crate::project::tests::TestHome::new();
         let tmp = tempfile::TempDir::new().unwrap();
         let project_path = tmp.path().join("my-project");
         std::fs::create_dir_all(&project_path).unwrap();
@@ -548,6 +618,8 @@ mod tests {
 
     #[test]
     fn test_save_with_id_overwrites_existing_session_file() {
+        // (Others change it meanwhile.)
+        let _home = crate::project::tests::TestHome::new();
         let tmp = tempfile::TempDir::new().unwrap();
         let project_path = tmp.path().join("my-project");
         std::fs::create_dir_all(&project_path).unwrap();
@@ -603,6 +675,8 @@ mod tests {
 
     #[test]
     fn test_delete_session() {
+        // (Others change it meanwhile.)
+        let _home = crate::project::tests::TestHome::new();
         let tmp = tempfile::TempDir::new().unwrap();
         let project_path = tmp.path().join("my-project");
         std::fs::create_dir_all(&project_path).unwrap();

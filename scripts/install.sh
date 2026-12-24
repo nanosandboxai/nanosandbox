@@ -30,7 +30,8 @@
 # Environment variables:
 #   NANOSB_VERSION   - CLI version to install (default: "latest")
 #   DEPS_VERSION     - Dependencies version (default: "latest")
-#   NANOSANDBOX_HOME - Base directory (default: ~/.nanosandbox)
+#   NANOSB_HOME      - Base directory (default: ~/.nanosandbox; NANOSANDBOX_HOME
+#                      is still accepted)
 #   NANOSB_BINARY    - Path to a local binary to install (skips download)
 #
 
@@ -42,7 +43,10 @@ NANOSB_VERSION="${NANOSB_VERSION:-latest}"
 NANOSB_VERSION="${NANOSB_VERSION#v}"   # strip leading "v" — tags use v-prefix internally
 DEPS_VERSION="${DEPS_VERSION:-latest}"
 RELEASE_REPO="nanosandboxai/nanosandbox"
-NANOSANDBOX_HOME="${NANOSANDBOX_HOME:-$HOME/.nanosandbox}"
+# NANOSB_HOME is the name every nanosb component reads; NANOSANDBOX_HOME is
+# still accepted (older docs and scripts).
+NANOSANDBOX_HOME="${NANOSB_HOME:-${NANOSANDBOX_HOME:-$HOME/.nanosandbox}}"
+export NANOSB_HOME="$NANOSANDBOX_HOME"
 INSTALL_DIR="${NANOSANDBOX_HOME}/bin"
 
 # ─── Helpers ─────────────────────────────────────────────────────────────────
@@ -85,7 +89,8 @@ resolve_latest_tag() {
             | sed -E 's/.*"tag_name": *"([^"]+)".*/\1/' \
             || true
     )"
-    if [[ -n "$tag" ]]; then
+    # An SDK release marked as latest is not a product release: fall back.
+    if [[ -n "$tag" && "$tag" != sdk-* ]]; then
         printf '%s\n' "$tag"
         return 0
     fi

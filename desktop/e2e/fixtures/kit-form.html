@@ -1,0 +1,25 @@
+<!doctype html>
+<!-- Test-only page (e2e/kit-form.spec.ts): kit controls inside a native <form>.
+     Served by the Playwright run's vite dev server; not part of the app build
+     (vite builds index.html only). -->
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Kit form fixture</title>
+  </head>
+  <body>
+    <form id="form">
+      <fieldset id="set">
+        <nsb-text-field id="title" name="title" value="first"></nsb-text-field>
+        <nsb-select id="agent" name="agent" value="claude"></nsb-select>
+      </fieldset>
+      <nsb-text-field id="note" name="note"></nsb-text-field>
+    </form>
+    <!-- kit-undo.spec.ts: a kind that filters what is typed or pasted. -->
+    <nsb-text-field id="cpus" kind="integer"></nsb-text-field>
+    <nsb-text-field id="memory" kind="decimal"></nsb-text-field>
+    <!-- kit-undo.spec.ts: a drag source that carries "5x6" as text/plain. -->
+    <span id="drag" draggable="true">5x6</span>
+    <script type="module" src="./kit-form.ts"></script>
+  </body>
+</html>

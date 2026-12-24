@@ -5,12 +5,12 @@
 //! `runtime::Sandbox` and adds the sandbox-layer concerns, starting with
 //! project-mount lifecycle (git clone + auto-commit on teardown).
 
-use crate::project::{BranchStrategy, ProjectMount};
+use crate::project::ProjectMount;
 use runtime::{ProgressFn, Result, RuntimeMode, SandboxConfig};
 use std::ops::{Deref, DerefMut};
 use std::path::PathBuf;
 use std::sync::Arc;
-use tracing::{error, info, warn};
+use tracing::{info, warn};
 
 /// Agent-layer sandbox: a `runtime::Sandbox` plus a project mount and gateway client.
 ///
@@ -430,7 +430,7 @@ impl Sandbox {
         self.inner.stop().await
     }
 
-    /// Destroy the sandbox: tear down project mount, stop gateway, then destroy the VM.
+    /// Destroy the sandbox: stop the gateway, destroy the VM, then tear down the project mount.
     pub async fn destroy(mut self) -> Result<()> {
         // Stop the gateway gracefully.
         if let Some(ref gw) = self.gateway {
@@ -439,19 +439,22 @@ impl Sandbox {
             }
         }
 
-        // Teardown project mount (auto-commit and remove clone) before VM destroy.
-        if let Some(mut pm) = self.project_mount.take() {
-            if let Err(e) = pm.teardown() {
-                tracing::warn!("Failed to teardown project mount: {}", e);
-            }
-        }
-
         // Clean up SSH keys.
         if let Some(ref key_path) = self.ssh_key_path {
             gateway::cleanup_ssh_keys(key_path);
         }
 
-        self.inner.destroy().await
+        let project = self.project_mount.take();
+        self.inner.destroy().await?;
+        // The agent writes until its VM is gone: only now is the clone saved
+        // (auto-commit, fetch back) and removed. A VM that could not be
+        // destroyed keeps it.
+        if let Some(mut pm) = project {
+            if let Err(e) = pm.teardown() {
+                tracing::warn!("Failed to teardown project mount: {}", e);
+            }
+        }
+        Ok(())
     }
 }
 
@@ -479,58 +482,14 @@ fn allocate_ephemeral_port() -> Option<u16> {
 
 /// Detect and set up the project mount declared by `config.project`.
 ///
-/// Mutates `config.mounts` to include the virtiofs mount. Returns the
-/// `ProjectMount` so the caller can manage its lifecycle (teardown on destroy).
+/// Thin `vm` wrapper over [`crate::project::setup_project_mount`] that maps
+/// its FFI-free error onto `runtime::Error` for existing callers.
 pub fn setup_project_mount(
     config: &mut SandboxConfig,
     on_progress: Option<&ProgressFn>,
 ) -> Result<Option<ProjectMount>> {
-    let Some(proj_config) = config.project.clone() else {
-        return Ok(None);
-    };
-
-    if let Some(cb) = on_progress {
-        cb("Setting up project...");
-    }
-
-    // Generate a per-mount id independent of the VM's uuid — ProjectMount uses
-    // this purely for branch/clone naming and doesn't need to match sandbox.id.
-    let id = uuid::Uuid::new_v4().to_string();
-
-    let mut pm = ProjectMount::detect(&proj_config.path).map_err(|e| {
-        error!(mount_id = %id, "Project detection failed: {}", e);
-        runtime::Error::SandboxCreationFailed(format!("Project detection failed: {}", e))
-    })?;
-
-    let strategy = match &proj_config.branch {
-        Some(name) => BranchStrategy::Named(name.clone()),
-        None => BranchStrategy::Auto,
-    };
-
-    let wt_path = if proj_config.auto_sync {
-        pm.setup(&id, &strategy).map_err(|e| {
-            error!(mount_id = %id, "Project clone setup failed: {}", e);
-            runtime::Error::SandboxCreationFailed(format!("Project clone setup failed: {}", e))
-        })?
-    } else {
-        pm.setup_deferred(&id, &strategy).map_err(|e| {
-            error!(mount_id = %id, "Project clone setup (deferred) failed: {}", e);
-            runtime::Error::SandboxCreationFailed(format!(
-                "Project clone setup (deferred) failed: {}",
-                e
-            ))
-        })?
-    };
-
-    info!(
-        "Project mounted: {} -> {}",
-        wt_path.display(),
-        proj_config.mount_point
-    );
-
-    if let Some(mount) = pm.mount_config(&proj_config.mount_point) {
-        config.mounts.push(mount);
-    }
-
-    Ok(Some(pm))
+    crate::project::setup_project_mount(config, on_progress).map_err(|e| match e {
+        crate::Error::ProjectMount(msg) => runtime::Error::SandboxCreationFailed(msg),
+        other => runtime::Error::SandboxCreationFailed(other.to_string()),
+    })
 }

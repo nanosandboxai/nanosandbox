@@ -526,7 +526,8 @@ pub async fn connect_exec_pty_resume(
                 }
                 Ok(Some(RawExecEvent::Started { .. }))
                 | Ok(Some(RawExecEvent::SessionInfo(_)))
-                | Ok(Some(RawExecEvent::SessionList(_))) => continue,
+                | Ok(Some(RawExecEvent::SessionList(_)))
+                | Ok(Some(RawExecEvent::Flushed(_))) => continue,
                 Ok(Some(RawExecEvent::Exit { code })) => {
                     (code != 0).then(|| format!("agent exited with code {}", code))
                 }
@@ -863,9 +864,11 @@ const AUTH_DOMAINS: &[&str] = &[
     "cursor.sh",               // Cursor IDE (legacy domain)
     "cursor.com",              // Cursor IDE (device flow sign-in)
     "www.cursor.com",          // Cursor IDE (www redirect)
-    // Gemini CLI (Google OAuth)
-    "accounts.google.com",   // Gemini CLI OAuth authorize
-    "oauth2.googleapis.com", // Gemini CLI OAuth token refresh
+    // Google OAuth (Gemini CLI sign-in for Workspace / Code Assist licences;
+    // personal Google accounts can no longer sign in since 2026-06-18, so
+    // the TUI requires a Gemini key and never relies on this flow)
+    "accounts.google.com",   // Google OAuth authorize
+    "oauth2.googleapis.com", // Google OAuth token refresh
     // Goose
     "block.github.io", // Goose OAuth authorize
     "goose.ai",        // Goose OAuth callback/redirect host
@@ -1488,12 +1491,11 @@ mod tests {
 
     #[test]
     fn test_is_auth_url_covers_all_builtin_agents() {
-        // Every built-in agent that supports browser sign-in must have at
-        // least one whitelisted auth domain, otherwise its advisory hint can
-        // never be acted on.
+        // Every built-in agent that signs in through the browser must have
+        // at least one whitelisted auth domain, otherwise its advisory hint
+        // can never be acted on. (oh-my-openagent sets up its keys inside the
+        // agent and needs no sign-in host.)
         for domain in [
-            "accounts.google.com", // gemini
-            "oauth2.googleapis.com",
             "block.github.io", // goose
             "goose.ai",
             "opencode.ai", // opencode

@@ -22,7 +22,10 @@ resolution. One transport carries everything: `exec_stream`, `attach`,
 - **Socket:** a Unix stream socket. Three well-known socket files are defined in
   `crates/protocol/src/lib.rs`:
   - `control.sock` — per-sandbox control socket, relative to a sandbox's state
-    directory.
+    directory. It is served from the moment the supervisor writes `starting`;
+    until the guest agent answers only `ping`, `status` and `stop` / `kill` /
+    `remove` / `drain` are served, every other verb answers `invalid_state`
+    ("… is starting") (see `docs/runtime-capability-contract.md` §3.1).
   - `exec.sock` — per-sandbox exec bridge socket.
   - `helper.sock` — the global helper daemon socket, relative to
     `$HOME/.nanosandbox`.
@@ -201,7 +204,8 @@ check capabilities before calling an optional verb.
   "client": "nanosb-client",
   "sdk_version": "0.3.0",
   "protocol_min": "1.0.0",
-  "protocol_max": "1.1.0"
+  "protocol_max": "1.1.0",
+  "accept_unknown_capabilities": true
 }
 ```
 
@@ -213,6 +217,11 @@ check capabilities before calling an optional verb.
   a disjoint range gets an `incompatible_version` error. Every SDK (the Rust
   client via `HelloRequest::current`) sends `1.0.0`..`1.1.0` and accepts
   either answer.
+- `accept_unknown_capabilities` — optional, default `false`. `true` says the
+  client ignores capability strings it does not know, so the helper may
+  advertise capabilities added after 0.3.0 (today: `images`, `fs_write_relay`, `host_volumes`). A hello without
+  it gets only the capabilities a 0.3.0 client knows. Additive: it never
+  changes the protocol version.
 
 ### `hello_ok` response
 
@@ -221,7 +230,7 @@ check capabilities before calling an optional verb.
   "type": "hello_ok",
   "protocol": "1.1.0",
   "helper_version": "0.3.0",
-  "capabilities": ["lifecycle", "exec", "fs", "logs", "metrics", "volumes", "secrets", "snapshots", "pause", "restart", "networking", "handles", "ephemeral", "signal", "wait", "exec_pty", "docker", "docker_bridge"]
+  "capabilities": ["lifecycle", "exec", "fs", "logs", "metrics", "volumes", "secrets", "snapshots", "pause", "restart", "networking", "handles", "ephemeral", "signal", "wait", "exec_pty", "images", "fs_write_relay", "host_volumes", "docker", "docker_bridge"]
 }
 ```
 
@@ -247,13 +256,28 @@ Clients gate optional verbs on these. The full set (`Capability::all()`):
 | `signal` | reserved — never advertised. `kill` accepts only `SIGTERM`/`SIGKILL` |
 | `wait` | blocking `wait` verb |
 | `exec_pty` | tty `exec_stream` + live stdin/`exec_resize` frames |
+| `images` | `image_list` / `image_pull` / `image_remove` / `image_prune` — advertised by the `nanosb-runtime` helper only, never by a sandbox supervisor |
+| `fs_write_relay` | `fs_write_stream` through the `nanosb-runtime` helper relays the client's `fs_data` frames (a 0.3.0 helper does not, so an upload through it hangs) — advertised by the helper only; clients gate uploads through the helper on it |
+| `host_volumes` | `volume_create` / `volume_list` / `volume_get` / `volume_remove` **without** a sandbox `name`, served by the `nanosb-runtime` helper from the host registry (an older helper answers "sandbox name is required") — advertised by the helper only; clients gate the name-less form on it |
 | `docker` | helper advertises Docker-in-VM config support; clients gate on it. Container operations use `exec`; bridge networking needs `docker_bridge`. Advertised only on a `1.1.0` hello (see below). |
 | `docker_bridge` | helper advertises Docker-in-VM bridge networking (Epic 8 Tier 2). Clients gate `docker.network: bridge` on it; without it use `host`. Advertised only when the installed libkrunfw carries the `libkrunfw.docker-netfilter` marker. `docker.runtime` must be `dockerd`, `storage_driver` `overlay2`/`vfs`, `network` `host`/`bridge`, `data_size_bytes` >= 1 GiB, `socket` under `/run` or `/var/run`; other values are rejected. Like `docker`, it also needs a `1.1.0` hello (see below). |
 
+Clients must **ignore capability strings they do not know**: new
+capabilities are additive and never change the protocol version. Rust clients
+up to and including 0.3.0 (`nanosb-protocol` ≤ 0.3.0 — the `nanosb` CLI/TUI,
+the Rust SDK) reject an unknown capability in `hello_ok`, so the helper
+withholds every capability added after 0.3.0 (today: `images`, `fs_write_relay`, `host_volumes`) unless the
+`hello` sent `accept_unknown_capabilities: true`. Clients built from this
+release on (`HelloRequest::new` in `nanosb-protocol`, and so `nanosb-client`,
+the Rust SDK, the desktop app and the CLI) opt in. The other language SDKs
+keep capabilities as plain strings and tolerate unknown ones; they may send
+`accept_unknown_capabilities: true` to see `images`.
+
 **Unknown capabilities.** A helper may advertise capabilities newer than the
 client. Clients MUST tolerate unknown capability strings in `hello_ok` and
-treat them as unsupported (never fail the handshake). The Rust client maps them
-to `Capability::Unknown` (`#[serde(other)]`), which is never advertised, is not
+treat them as unsupported (never fail the handshake). The Rust client drops
+them from the `hello_ok` list; a lone unknown string parses as
+`Capability::Unknown` (`#[serde(other)]`), which is never advertised, is not
 in `Capability::all()`, never satisfies `supports`/`require`, and is filtered
 out of `SandboxClient::capabilities()`.
 
@@ -341,6 +365,10 @@ The complete inventory, matching `crates/protocol/src/verbs.rs` 1:1.
 | `snapshot_restore` | `SnapshotRestoreSpec` | snapshots |
 | `snapshot_fork` | `SnapshotRestoreSpec` | snapshots |
 | `snapshot_remove` | `{ snapshot }` | snapshots |
+| `image_list` | — | images |
+| `image_pull` | `ImagePullSpec` — streams progress (§6) | images |
+| `image_remove` | `ImageRemoveSpec` | images |
+| `image_prune` | — | images |
 
 ### 4.2 Response variants
 
@@ -369,6 +397,8 @@ The complete inventory, matching `crates/protocol/src/verbs.rs` 1:1.
 | `secrets` | `{ secrets: [SecretEntry] }` |
 | `snapshot` | `SnapshotInfo` |
 | `snapshots` | `{ snapshots: [SnapshotInfo] }` |
+| `images` | `{ images: [ImageInfo] }` |
+| `image_pruned` | `ImagePruneResult` |
 | `guest` | `GuestEvent` |
 | `event` | `StreamEvent` |
 
@@ -377,13 +407,29 @@ The complete inventory, matching `crates/protocol/src/verbs.rs` 1:1.
 These are the body types referenced above.
 
 **`ExecRequest`** — `{ name?, command, args, cwd?, env, user?, shell,
-timeout_secs?, stdin?, rlimits, tty?, cols?, rows? }`. `shell: true` runs the
-command through a shell. `tty: true` allocates a PTY (initial size `cols`×
-`rows`) and makes `exec_stream` a bidirectional session (see §6).
+timeout_secs?, stdin?, rlimits, tty?, cols?, rows?, workload_user? }`.
+`shell: true` runs the command through a shell. `tty: true` allocates a PTY
+(initial size `cols`×`rows`) and makes `exec_stream` a bidirectional session
+(see §6).
+
+**Who it runs as.** `exec`, `exec_stream`, `exec_default`, `shell` and the
+`fs_*` verbs run as the spec `user`, with that user's home, when the spec has
+no `command` and no Docker; beside a `command`, with Docker, or without a spec
+`user` they run as root. `attach` is the workload's own console.
+`workload_user: true` (optional, for `exec` and `exec_stream`; additive, an
+older helper ignores it) asks for the spec `user` in every sandbox that has
+one; `fs_mkdir` and `fs_write_stream` take it too. `user` is honoured by `exec` on Windows hosts only; elsewhere it is
+ignored.
 
 **`ShellRequest`** — `{ name?, script, cwd?, env, user?, timeout_secs? }`.
 
-**`FsPathSpec`** — `{ name?, path, offset?, length? }`.
+**`FsPathSpec`** — `{ name?, path, offset?, length? }`. For `fs_read`,
+`offset`/`length` select a window clamped to the end of the file: a `length`
+past the end returns the rest of the file, an `offset` past the end returns no
+bytes.
+Runtimes whose guest exec agent predates this clamp return **no bytes** for a
+window that runs past the end of the file; the fix ships with the next runtime
+bundle / exec-agent release.
 
 **`FsWriteSpec`** — `{ name?, path, data_base64, append, mode? }`.
 
@@ -406,6 +452,21 @@ a streamed write; `fs_data` frames follow.
 
 **`VolumeRef`** — `{ name?, volume }`.
 
+The volume registry is host-wide (`$NANOSB_HOME/volumes`), so `name` on
+`volume_create` / `volume_list` / `volume_get` / `volume_remove` only picks
+which sandbox's supervisor answers. Without `name` the runtime helper serves
+the host registry directly, with no sandbox running; the responses and errors
+are the same (`volume_create` of a taken name → `invalid_state`, unknown
+volume → `not_found`), except that the helper refuses `volume_remove`
+(`invalid_state`, naming the sandboxes) while a running sandbox mounts the
+volume's backing path. That running-mount refusal applies only to the
+helper's name-less `volume_remove`; a supervisor (a request with `name`)
+removes as before. The helper advertises the name-less form with the
+`host_volumes` capability. `mount_add` always needs a sandbox.
+Only Windows has live mounts, and only writable ones: a read-only mount, whose
+protection would end at the guest's root, answers `unsupported`; declare it at
+create time.
+
 **`MountAddSpec`** — `{ name?, mount: MountSpec }`.
 
 **`SecretSetSpec`** — `{ name?, key, value }`.
@@ -417,6 +478,10 @@ a streamed write; `fs_data` frames follow.
 **`SnapshotRestoreSpec`** — `{ snapshot, name }` (used by both
 `snapshot_restore` and `snapshot_fork`).
 
+**`ImagePullSpec`** — `{ reference }`.
+
+**`ImageRemoveSpec`** — `{ reference, force }`. `force` defaults to `false`.
+
 ## 5. Shared message types
 
 Defined in `crates/protocol/src/types.rs`. These are language-neutral and do not
@@ -424,17 +489,45 @@ depend on the runtime crate.
 
 - **`SandboxState`** — `starting` | `running` | `stopped` | `error`.
 - **`SandboxInfo`** — `{ name, state, image, pid?, exit_code?, started_at?,
-  config_hash?, detached, ephemeral, labels }`. `config_hash` is the SHA-256
+  config_hash?, detached, ephemeral, labels, paused?, snapshotting?, held? }`. `paused` is `true`
+  after `pause` until `resume` (or a stop) and left out otherwise, also by a
+  helper that does not report it; `state` stays `running` meanwhile (there is
+  no `paused` state value, so older clients keep decoding `list` and `get`).
+  `pause` on a paused sandbox is acknowledged and changes nothing: one
+  `resume` is always enough. `paused` is read from the VM process itself (stopped by a signal, or every thread
+  suspended on Windows), not remembered. `snapshotting` is `true` while a
+  snapshot of the running sandbox is being taken (`paused` is
+  then left out), `held` while its VM is suspended for the copy, and `pause`, `resume` and another
+  `snapshot_create` answer `invalid_state`; `stop`, `kill` and `restart` go
+  ahead, and the snapshot fails. `config_hash` is the SHA-256
   of the sandbox's effective runtime config (boot env merged back into `env`,
   serialized with sorted keys); `nanosb apply` compares it to decide
   `unchanged`/`started` versus `recreated`. Sandboxes started by an older
   release recorded a different hash and are `recreated` once on the first apply.
-- **`ExecResult`** — `{ exit_code, stdout, stderr, duration_ms }`.
+- **`ExecResult`** — `{ exit_code, stdout, stderr, duration_ms }`. The
+  supervisor buffers at most 64 MB of `stdout` and `stderr` together for
+  `exec` and `shell`; past that the call answers an error (use
+  `exec_stream` for more).
 - **`Stream`** — `stdout` | `stderr`.
 - **`FsEntry`** — `{ name, path, is_dir, is_symlink, size, mode? }`.
 - **`FsStat`** — `{ path, is_dir, is_symlink, size, mode?, modified_ms? }`.
-- **`Metrics`** — `{ cpu_percent, memory_used_bytes, memory_total_bytes,
-  disk_used_bytes, disk_total_bytes, net_rx_bytes, net_tx_bytes, timestamp_ms }`.
+- **`Metrics`** — `{ cpu_percent, cpus?, memory_used_bytes,
+  guest_memory_used_bytes?, memory_total_bytes, disk_used_bytes,
+  disk_total_bytes, net_rx_bytes, net_tx_bytes, timestamp_ms }`.
+  - `cpu_percent`: CPU use of the VM process since the previous sample (of
+    any client), in percent of **one** CPU; the first sample says 0. Divide
+    by `cpus` (the sandbox's vCPUs) for the share of the whole sandbox: 110
+    with two vCPUs is 55 %. The VM's own device work can take it over
+    `cpus * 100`.
+  - `memory_used_bytes`: the host memory the sandbox takes, with the guest's
+    file cache (Windows: as `guest_memory_used_bytes`).
+    `guest_memory_used_bytes`: what the guest's programs use (`MemTotal` −
+    `MemAvailable`); absent when the guest does not answer within 500 ms.
+    `memory_total_bytes`: the sandbox's memory size.
+  - `disk_used_bytes`: what the sandbox's folder takes on the disk; holes in
+    its disk image don't count.
+  - `cpus` and `guest_memory_used_bytes` are new in 0.4.0; an older runtime
+    leaves them out and says 0 for `memory_total_bytes` on macOS and Linux.
 - **`LogLine`** — `{ cursor, timestamp_ms, source, data }`. `cursor` is
   monotonic; the client passes it back to resume after this line.
 - **`LogSource`** — `stdout` | `stderr` | `pty` | `system`.
@@ -453,7 +546,18 @@ depend on the runtime crate.
 - **`SecretEntry`** — `{ key, value? }`. Values are never returned in responses
   and never persisted.
 - **`SnapshotInfo`** — `{ id, sandbox, image?, path?, hash?, created_at_ms,
-  includes_memory }`.
+  includes_memory, notice? }`. `notice` says that the last changes before the
+  snapshot may be missing, and why.
+- **`ImageInfo`** — `{ reference, digest, size_bytes, pulled_at_ms, used_by,
+  used_by_unknown? }`. `reference` is fully qualified
+  (`docker.io/library/alpine:3.20`); `used_by` names every sandbox (running or
+  stopped) whose persisted config uses the image. `used_by_unknown` (optional,
+  omitted when `false`) says `used_by` may be incomplete: a sandbox dir has no
+  readable `config.json` (a create in progress), so the helper cannot tell
+  which image it uses.
+- **`ImagePullProgress`** — `{ layer, current, total, done }`: bytes of one
+  layer (blob digest) received so far; `done` marks that layer complete.
+- **`ImagePruneResult`** — `{ removed: [reference], freed_bytes }`.
 - **`ModifySpec`** — `{ idle_timeout_secs?, max_duration_secs?, labels }`.
 - **`SandboxSpec`** — the full creation spec: `{ name?, image, cpus?,
   memory_mb?, env, mounts, network, workdir?, timeout_secs?, user?, home?,
@@ -513,7 +617,8 @@ depend on the runtime crate.
 Streaming verbs receive an opening ack, then frames until a terminal frame.
 
 The streaming verbs are: `exec_stream`, `attach`, `metrics_stream`, `logs` with
-`follow: true`, and `fs_write_stream` (+ its `fs_data` body frames).
+`follow: true`, `image_pull`, and `fs_write_stream` (+ its `fs_data` body
+frames).
 
 The contract:
 
@@ -522,7 +627,8 @@ The contract:
    `error`).
 3. The helper then emits frames until a **terminal frame**:
    - `{"type":"guest","event":"exit"|"error",...}` for exec/attach streams.
-   - `{"type":"event","event":"done"}` for logs-follow / metrics_stream.
+   - `{"type":"event","event":"done"}` for logs-follow / metrics_stream /
+     image_pull (a failed pull ends with an `error` frame instead).
 4. The client must not send another request on the same connection until the
    stream has terminated.
 
@@ -543,9 +649,39 @@ that dies without a clean exit is reconciled to a deterministic terminal code
 (`128 + signal`, e.g. `137` for `SIGKILL`; `255` when unknowable) — a sandbox is
 never left stuck in `running`.
 
+While `starting`, the persisted `state.json` may also carry an optional `boot`
+object with the current boot phase (`image`, `rootfs`, `network`, `vm`,
+`guest`); it is omitted once the sandbox is `running` or terminal. See
+`docs/runtime-capability-contract.md` §3.1. It is a file field only: no
+protocol frame changes.
+
 `state.json` also carries `exec_ready` (boolean, default `false`). It becomes
 `true` once the in-guest exec agent answered a handshake on `exec.sock`. This
 field is additive, and readers that don't know it must ignore it.
+
+Next to `supervisor_pid`, `state.json` may carry `supervisor_created`, an
+optional unsigned 64-bit integer: the supervisor process's own creation
+stamp, which it reads from the kernel at start. The encoding is fixed; a
+different encoding would need a new field name:
+
+- **Windows:** the `GetProcessTimes` creation FILETIME (100 ns ticks since
+  1601-01-01 UTC) as `(dwHighDateTime << 32) | dwLowDateTime`.
+- **macOS:** `pbi_start_tvsec * 1_000_000 + pbi_start_tvusec` from
+  `proc_pidinfo(PROC_PIDTBSDINFO)`.
+- **Linux:** FNV-1a 64 (offset basis `0xcbf29ce484222325`, prime
+  `0x100000001b3`) over the bytes of the trimmed text of
+  `/proc/sys/kernel/random/boot_id`, followed by the process's `starttime`
+  (`/proc/<pid>/stat` field 22, clock ticks since boot) as 8 little-endian
+  bytes. When the boot id cannot be read there is no stamp and the field is
+  omitted.
+
+Compare it only for equality with the same stamp read from a live process
+(`nanosb_platform::process::ProcessHandle::creation_stamp`): equal means that
+pid is still this supervisor, different means the pid was reused. Clock
+changes do not affect it. A reader that cannot read a stamp (or finds none in
+the file) must not treat that as a mismatch. It is omitted when it could not
+be read, and files written before it existed read as absent; it is a file
+field only.
 
 `fs_write_stream` is the inverse: the client sends the opening request, reads
 the ack, then sends one `fs_data` frame per chunk (each answered with an `ok`
@@ -583,6 +719,53 @@ never after a delivered request, so it cannot race an in-place restart.
 `nanosb gc` may reclaim it, after which `restart`/`start` answer
 `invalid_state` because there is no spec left to boot.
 
+### images
+
+`image_*` verbs operate on the helper's shared OCI image cache
+(`~/.nanosandbox`). `image_pull` acks, then emits `event: image_pull` frames
+until `event: done`. **Closing the connection cancels the pull**: the helper
+notices the hang-up, aborts the download tasks and removes their temp files;
+an image's cache entry (its manifest) is written only after every blob is
+downloaded and verified, so a cancelled pull leaves nothing marked as cached.
+
+`image_remove` answers `invalid_state` (naming the sandboxes) when any sandbox,
+running or stopped, uses the image; `force: true` removes it anyway **unless a
+running sandbox uses it**, which is always refused. Removing deletes the
+cache entry plus the blobs, decompressed layers and golden rootfs no other
+cached image references. `image_prune` removes every image no sandbox uses and
+reports the bytes actually freed. `used_by` is computed from the sandbox
+configs in the helper's state dir. Supervisors answer these verbs
+`unsupported`.
+
+References are normalized the way sandbox configs are (`normalize_image`:
+agent short names such as `claude` resolve to the agent image registry, other
+bare names to `docker.io/library/`), so `image_pull claude` and a config that
+says `claude` name the same image.
+
+`image_list` tolerates such a config-less sandbox dir: it lists every image
+with `used_by_unknown: true` instead of failing. Removal **fails closed**:
+`image_remove` and `image_prune` answer an error and
+delete nothing when the helper cannot tell which images are in use — the
+sandboxes dir cannot be read (`io`), or a sandbox dir has a missing,
+unreadable or half-written `config.json` (`invalid_state`, naming the dir). A
+sandbox whose `state.json` cannot be parsed counts as running. They also
+refuse (`invalid_state`) when the helper's state root (`$NANOSB_HOME`) is not
+the image cache's root (`~/.nanosandbox`), since sandboxes under the other
+root would be invisible to `used_by`.
+
+**Cache lock.** Every pull — `image_pull` and the pull a sandbox create does —
+holds an advisory `flock` on `~/.nanosandbox/images.lock` **shared** from its
+cached-layer check through its manifest write (pulls are safe with each other:
+each blob lands by atomic rename). `image_remove` / `image_prune` take it
+**exclusively** and run the in-use scan and the deletions inside it, so a
+pull can never count a blob as cached that removal then deletes. Removal waits
+up to 10 s for running pulls, then answers `invalid_state` ("the image cache
+is busy"). Remaining window: after its pull, a create extracts the rootfs
+outside the lock; it is protected only because the sandbox's `config.json`
+already exists by then and marks the image in use. A sandbox created by a
+front end that pulls before writing `config.json` into this state dir is not
+protected during that gap.
+
 ### `StreamEvent`
 
 A generic stream event, tagged by `event`:
@@ -591,6 +774,7 @@ A generic stream event, tagged by `event`:
 |---|---|
 | `log` | `LogLine` |
 | `metrics` | `Metrics` |
+| `image_pull` | `ImagePullProgress` |
 | `done` | — (the stream ended cleanly) |
 
 ## 7. Error codes

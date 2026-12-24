@@ -49,12 +49,53 @@ pub struct SupervisorClient {
     sandbox_dir: PathBuf,
 }
 
+/// Whether the supervisor process `state` names still runs. Not one that
+/// ended and is not reaped yet, nor a later process with its pid (known by its
+/// creation stamp, or, where an older state has none, by being younger than
+/// the run and another program).
+fn supervisor_alive(state: &SupervisorState) -> bool {
+    use nanosb_platform::process::ProcessHandle;
+    let Some(pid) = state.supervisor_pid.filter(|p| *p > 0) else {
+        return false;
+    };
+    match ProcessHandle::open(pid) {
+        Ok(p) => match (state.supervisor_created, p.creation_stamp()) {
+            (Some(recorded), Ok(stamp)) => recorded == stamp,
+            _ => {
+                let started = chrono::DateTime::parse_from_rfc3339(&state.started_at)
+                    .map(std::time::SystemTime::from);
+                // A supervisor computes `started_at` after it was created, but
+                // the clock may have been set back since: alone it proves nothing.
+                let younger = match (started, p.creation_time()) {
+                    (Ok(started), Ok(created)) => created > started + Duration::from_secs(1),
+                    _ => false,
+                };
+                !younger || super::vm::may_be_ours(pid)
+            }
+        },
+        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+    }
+}
+
 impl SupervisorClient {
     /// Create a new client for the given sandbox name.
     pub fn new(sandbox_name: &str) -> Self {
         let sandbox_dir = sandboxes_root().join(sandbox_name);
         Self {
             sandbox_name: sandbox_name.to_string(),
+            sandbox_dir,
+        }
+    }
+
+    /// A client for the sandbox whose state directory is `sandbox_dir` (any
+    /// state root, e.g. one a gc scan walks), named after the directory.
+    pub fn at(sandbox_dir: PathBuf) -> Self {
+        let sandbox_name = sandbox_dir
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        Self {
+            sandbox_name,
             sandbox_dir,
         }
     }
@@ -90,16 +131,26 @@ impl SupervisorClient {
         // never report it running even if its reaped PID was reused by an
         // unrelated process (which would make `kill(pid, 0)` falsely succeed).
         match self.read_state() {
-            Some(state) if state.state.is_active() => Self::pid_alive(state.supervisor_pid),
+            Some(state) if state.state.is_active() => supervisor_alive(&state),
             _ => false,
         }
     }
 
-    fn pid_alive(pid: Option<i32>) -> bool {
-        let Some(pid) = pid else {
-            return false;
-        };
-        nanosb_platform::process::is_alive(pid)
+    /// Wait up to `within` until nothing of the sandbox runs any more: both
+    /// its supervisor and its VM ([`super::vm`]) are gone. Only then
+    /// has its guest written its last byte to the shared folders. A stop or
+    /// kill is acknowledged long before that.
+    pub fn wait_down(&self, within: Duration) -> bool {
+        let deadline = std::time::Instant::now() + within;
+        loop {
+            if !self.is_running() && super::vm::vm_of(&self.sandbox_dir) == super::vm::Vm::Gone {
+                return true;
+            }
+            if std::time::Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
 
     /// Read the current state from state.json (works even when supervisor is stopped).
@@ -108,6 +159,12 @@ impl SupervisorClient {
         std::fs::read_to_string(&state_path)
             .ok()
             .and_then(|s| serde_json::from_str(&s).ok())
+    }
+
+    /// What the sandbox's last boot wants the user to know
+    /// ([`SupervisorState::notices`]), one line each.
+    pub fn boot_notices(&self) -> Vec<String> {
+        self.read_state().map(|s| s.notices).unwrap_or_default()
     }
 
     /// Connect to the control socket.
@@ -169,9 +226,12 @@ impl SupervisorClient {
 
     /// Stop the sandbox. Idempotent: a sandbox that already reached a terminal
     /// state is reported as successfully stopped instead of "not running".
+    /// A VM whose supervisor died is ended here ([`super::vm::end_orphan`]).
     pub fn stop(&self, force: bool) -> ClientResult<()> {
         if !self.is_running() {
-            return Ok(());
+            return super::vm::end_orphan(&self.sandbox_dir)
+                .map(|_| ())
+                .map_err(ClientError::RequestFailed);
         }
         match self.send_request(&ControlRequest::Stop { force: Some(force) }) {
             Ok(ControlResponse::Ok { .. }) => Ok(()),

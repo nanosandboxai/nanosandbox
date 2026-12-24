@@ -39,6 +39,19 @@ pub struct SandboxInfo {
     pub ephemeral: bool,
     #[serde(default)]
     pub labels: HashMap<String, String>,
+    /// The VM is paused (`pause`): `state` still reads `running`, so a client
+    /// that does not know this field keeps decoding. Left out when false, and
+    /// by a helper that does not report it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub paused: bool,
+    /// A snapshot of the running sandbox is being taken (`paused` is then
+    /// false: `pause` and `resume` are refused). Left out when false, and by
+    /// an older helper.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub snapshotting: bool,
+    /// Its VM is suspended for that snapshot's copy, right now.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub held: bool,
 }
 
 /// Result of a buffered command execution.
@@ -91,12 +104,26 @@ pub struct FsStat {
 /// Resource usage snapshot returned by `metrics`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Metrics {
+    /// CPU use since the last sample, in percent of **one** CPU: a sandbox
+    /// with two vCPUs, both busy, is at 200. See [`Metrics::cpu_share`].
     #[serde(default)]
     pub cpu_percent: f64,
+    /// The sandbox's vCPUs; 0 from a runtime that does not say.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub cpus: u32,
+    /// The host memory the sandbox takes: its VM process's resident memory,
+    /// with the guest's file cache and what the guest freed (Windows: as
+    /// `guest_memory_used_bytes`).
     #[serde(default)]
     pub memory_used_bytes: u64,
+    /// What the programs in the sandbox use: the guest's memory without what
+    /// it can free at once. `None` when the guest does not answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guest_memory_used_bytes: Option<u64>,
+    /// The sandbox's memory size.
     #[serde(default)]
     pub memory_total_bytes: u64,
+    /// What the sandbox's folder takes on the host's disk.
     #[serde(default)]
     pub disk_used_bytes: u64,
     #[serde(default)]
@@ -107,6 +134,18 @@ pub struct Metrics {
     pub net_tx_bytes: u64,
     #[serde(default)]
     pub timestamp_ms: u64,
+}
+
+impl Metrics {
+    /// CPU use in percent of all the sandbox's vCPUs, 0 to 100. The VM's own
+    /// work for its devices can go over what its vCPUs can do: that is 100.
+    pub fn cpu_share(&self) -> f64 {
+        (self.cpu_percent / f64::from(self.cpus.max(1))).clamp(0.0, 100.0)
+    }
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 /// A structured log line returned by `logs`.
@@ -353,6 +392,52 @@ pub struct SnapshotInfo {
     /// Whether memory/process state was captured (currently always false).
     #[serde(default)]
     pub includes_memory: bool,
+    /// What the user should know: the last changes may be missing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice: Option<String>,
+}
+
+/// A cached OCI image (`images` capability, helper-only).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ImageInfo {
+    /// Fully-qualified reference, e.g. `docker.io/library/alpine:3.20`.
+    pub reference: String,
+    /// Manifest digest (`sha256:…`) recorded at pull time.
+    pub digest: String,
+    /// Sum of the image's (compressed) layer sizes.
+    pub size_bytes: u64,
+    /// When the image was pulled (Unix ms).
+    pub pulled_at_ms: u64,
+    /// Names of sandboxes (running or stopped) whose config uses this image.
+    #[serde(default)]
+    pub used_by: Vec<String>,
+    /// `used_by` may be incomplete: a sandbox dir has no readable
+    /// `config.json` (a create in progress, a half-written file), so the
+    /// helper cannot tell which image it uses. Removal still refuses.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub used_by_unknown: bool,
+}
+
+/// One `image_pull` progress frame: bytes of one layer received so far.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ImagePullProgress {
+    /// Layer (or config blob) digest.
+    pub layer: String,
+    /// Bytes received so far for this layer.
+    pub current: u64,
+    /// Expected size of this layer in bytes (0 when unknown).
+    pub total: u64,
+    /// This layer is complete (downloaded and verified, or already cached).
+    pub done: bool,
+}
+
+/// Result of `image_prune`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ImagePruneResult {
+    /// References of the removed images.
+    pub removed: Vec<String>,
+    /// Bytes actually freed on disk.
+    pub freed_bytes: u64,
 }
 
 /// How the guest rootfs is sourced (Epic 5 §4.8).
@@ -785,6 +870,27 @@ pub enum GuestEvent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `paused` is additive: an older helper's info (no field) reads as not
+    /// paused, a running one's is written without it, and a client that
+    /// does not know it still decodes the state as `running`.
+    #[test]
+    fn paused_is_optional_and_left_out_when_false() {
+        let old = r#"{"name":"a","state":"running","image":"alpine","labels":{}}"#;
+        let mut info: SandboxInfo = serde_json::from_str(old).unwrap();
+        assert!(!info.paused);
+        assert!(!serde_json::to_string(&info).unwrap().contains("paused"));
+        info.paused = true;
+        let wire = serde_json::to_value(&info).unwrap();
+        assert_eq!(wire["paused"], true);
+        assert_eq!(wire["state"], "running");
+        #[derive(serde::Deserialize)]
+        struct OldInfo {
+            state: SandboxState,
+        }
+        let back: OldInfo = serde_json::from_value(wire).unwrap();
+        assert_eq!(back.state, SandboxState::Running);
+    }
 
     #[test]
     fn sandbox_spec_new_fields_roundtrip() {

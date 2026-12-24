@@ -36,7 +36,7 @@ The agent has a RW virtiofs share over its clone, so it can rewrite the clone's
 clone, which made agent-controlled config a host-code-execution vector
 (`core.fsmonitor`). This is now closed:
 
-- **All host git calls** go through `src/tui/gitcmd.rs::host_git()`, which
+- **All host git calls** go through `crates/host/src/gitcmd.rs::host_git()` (re-exported as `nanosb_cli::gitcmd`), which
   disables `core.fsmonitor`, `core.hooksPath`, `core.pager/editor/sshCommand/
   gitProxy/askPass/alternateRefsCommand`, `core.attributesFile`, `diff.external`,
   `uploadpack.packObjectsHook`, plus `--no-optional-locks`. Covers the sidebar
@@ -52,9 +52,9 @@ clone, which made agent-controlled config a host-code-execution vector
 - **`/edit`** sanitizes the clone's `.git/config` before opening it in a
   git-aware tool.
 - **`--env-file`** rejects symlinks/non-regular files and caps size before read.
-- **`nanosb gc`** reclaims dead supervisor dirs and clone trees not referenced
-  by a saved session; `nanosb cleanup` skips session-referenced clones and
-  supports `--dry-run`.
+- **`nanosb gc`** reclaims supervisor dirs proven stopped (the root README's
+  fail-safe liveness rule) and clone trees not referenced by a saved session;
+  `nanosb cleanup` skips session-referenced clones and supports `--dry-run`.
 
 
 ## Evidence

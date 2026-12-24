@@ -179,7 +179,8 @@ printf 'old\n' > "$NSB_D/bin/gvproxy"
 printf 'old-marker\n' > "$NSB_D/libs/libkrunfw.docker-netfilter"
 
 run_deps() { # $1 = tarball
-  HOME="$HOME_D" NANOSANDBOX_HOME="$NSB_D" DEPS_VERSION="v0.0.0-test" \
+  # The old name, NANOSANDBOX_HOME, is still accepted (NANOSB_HOME unset).
+  env -u NANOSB_HOME HOME="$HOME_D" NANOSANDBOX_HOME="$NSB_D" DEPS_VERSION="v0.0.0-test" \
     MOCK_TARBALL="$1" PATH="$MOCKBIN:$PATH" bash "$DEPS_INSTALLER" > "$D/out" 2>&1
 }
 
@@ -269,7 +270,7 @@ I="$SANDBOX/cli"
 mkdir -p "$I/home"
 printf '#!/bin/sh\n' > "$I/local-nanosb"
 run_cli_install() { # $1 = install root, $2 = tarball
-  HOME="$I/home" NANOSANDBOX_HOME="$1" NANOSB_VERSION="0.0.0-test" \
+  HOME="$I/home" NANOSB_HOME="$1" NANOSB_VERSION="0.0.0-test" \
     DEPS_VERSION="v0.0.0-test" NANOSB_BINARY="$I/local-nanosb" \
     MOCK_TARBALL="$2" PATH="$MOCKBIN:$PATH" bash "$CLI_INSTALLER" > "$I/out" 2>&1
 }

@@ -12,7 +12,8 @@
 #   curl -fsSL https://github.com/nanosandboxai/nanosandbox/releases/latest/download/uninstall.sh | bash
 #
 # Environment variables:
-#   NANOSANDBOX_HOME - Base directory (default: ~/.nanosandbox)
+#   NANOSB_HOME      - Base directory (default: ~/.nanosandbox; NANOSANDBOX_HOME
+#                      is still accepted)
 #   DEPS_VERSION     - install-deps version to use for uninstall (default: latest)
 #   KEEP_DEPS        - If set to "1", keep libkrunfw + gvproxy installed
 #
@@ -23,7 +24,10 @@ set -eo pipefail
 # Configuration
 # =============================================================================
 
-NANOSANDBOX_HOME="${NANOSANDBOX_HOME:-$HOME/.nanosandbox}"
+# NANOSB_HOME is the name every nanosb component reads; NANOSANDBOX_HOME is
+# still accepted (older docs and scripts).
+NANOSANDBOX_HOME="${NANOSB_HOME:-${NANOSANDBOX_HOME:-$HOME/.nanosandbox}}"
+export NANOSB_HOME="$NANOSANDBOX_HOME"
 INSTALL_DIR="${NANOSANDBOX_HOME}/bin"
 DEPS_VERSION="${DEPS_VERSION:-latest}"
 KEEP_DEPS="${KEEP_DEPS:-0}"
@@ -111,8 +115,10 @@ resolve_deps_version() {
         -H "Accept: application/vnd.github+json" \
         "https://api.github.com/repos/nanosandboxai/nanosandbox/releases" \
         2>/dev/null \
-        | grep -m1 '"tag_name":' \
-        | sed -E 's/.*"tag_name": *"([^"]+)".*/\1/')"
+        | grep '"tag_name":' \
+        | sed -E 's/.*"tag_name": *"([^"]+)".*/\1/' \
+        | grep -v '^sdk-' \
+        | head -n 1)"
     printf '%s' "$resolved"
 }
 

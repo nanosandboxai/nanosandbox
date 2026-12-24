@@ -18,3 +18,14 @@ nanosb-protocol = { path = "../protocol" }
 nanosb-platform = { path = "../platform" }
 runtime-config = { path = "../../runtime/crates/runtime-config" }
 anyhow = "1"
+sha2 = "0.11"
+getrandom = "0.3"
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+# FFI-free agent config/deploy planning (no libkrun: `vm` feature off).
+sandbox = { path = "../../sandbox/crates/sandbox", default-features = false }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3"

@@ -47,11 +47,11 @@ on:
 env:
   CARGO_TERM_COLOR: always
   WIN_REPO: nanosandboxai/nanosanbox-win
-  # deps-windows-amd64.zip: release-deps.yml run 49844866540 on nanosanbox-win
-  # 5a5937f (== the crates' rev). Its artifact expires 2027-03-16.
-  WIN_DEPS_RUN_ID: '49844866540'
+  # deps-windows-amd64.zip: release-deps.yml run 51438196848 on nanosanbox-win
+  # 878a3c42 (== the crates' rev; tree 446f63e0). Its artifact expires 2027-03-23.
+  WIN_DEPS_RUN_ID: '51438196848'
   WIN_DEPS_RELEASE: ''
-  WIN_DEPS_SHA256: 'cdb1204c029b6d949beee86b69462adbf2a70cf07f5445a09a40ee91ed1f19fc'
+  WIN_DEPS_SHA256: 'cd41f757d0c1a6d082ab76842c7e61233ae1ea900436129ab0910f0aab02ecfa'
 
 permissions:
   contents: read
@@ -61,14 +61,19 @@ jobs:
   exec-agent:
     name: exec-agent (x86_64 musl)
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.94.0
         with:
           targets: x86_64-unknown-linux-musl
-      - name: Set version from tag
-        if: startsWith(github.ref, 'refs/tags/v')
-        run: bash scripts/set-version.sh "${GITHUB_REF#refs/tags/v}"
+      - name: Set version from tag (or the dispatch input)
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.version != ''
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          v="${INPUT_VERSION:-${GITHUB_REF#refs/tags/v}}"
+          bash scripts/set-version.sh "${v#v}"
       - name: Build
         working-directory: guest/crates/exec-agent
         env:
@@ -88,6 +93,7 @@ jobs:
     name: Build + package (windows-amd64)
     needs: exec-agent
     runs-on: windows-latest
+    timeout-minutes: 30
     env:
       # The Windows backend crates (nanosanbox-win: libkrun 2.0) need Rust
       # 1.100, as in ci.yml's windows-host job.
@@ -114,8 +120,8 @@ jobs:
           "win_rev=$($revs[0])" >> $env:GITHUB_OUTPUT
           Write-Host "version $v, nanosanbox-win $($revs[0])"
 
-      - name: Set version from tag
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Set version from tag (or the dispatch input)
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.version != ''
         shell: bash
         run: bash scripts/set-version.sh "${{ steps.version.outputs.version }}"
 
@@ -201,6 +207,7 @@ jobs:
     name: Install test (windows-amd64)
     needs: build
     runs-on: windows-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

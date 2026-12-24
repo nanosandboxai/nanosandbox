@@ -1,24 +1,78 @@
 //! FFI-free deploy helpers shared by the CLI and host-side consumers.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 /// Guest vsock port the exec agent listens on (bridged to a host socket).
 pub const EXEC_VSOCK_PORT: u32 = 1024;
 
-/// Default budget for a sandbox to reach `Running` and for its exec channel to
-/// come up. A cold start includes the image pull and rootfs extraction, which
-/// can exceed one minute for large agent images, so allow five.
+/// How long a start may go without getting any further ([`StartWatch`]) before
+/// it is given up, and how long its exec channel may take to come up. The start
+/// as a whole has no limit: a large image on a slow connection takes its time.
 pub const SUPERVISOR_START_TIMEOUT_SECS: u64 = 300;
 
 /// Host directory holding the cross-compiled guest binaries (exec agent).
 ///
-/// Resolution order: `NANOSB_GUEST_BIN_DIR`, then `<nanosb home>/guest-bin`
-/// (see [`nanosb_platform::sys::nanosb_home`]).
+/// Resolution order: `NANOSB_GUEST_BIN_DIR`, then `<NANOSB_RUNTIME_DIR>/guest-bin`
+/// (an installation with its own files, `runtime_config::RUNTIME_DIR_ENV`),
+/// then `$NANOSB_HOME/guest-bin` when `NANOSB_HOME` is an install root
+/// (absolute, existing: `runtime_config::install_root`, the rule `libkrunfw`
+/// follows too), then `~/.nanosandbox/guest-bin` (on Windows
+/// `%USERPROFILE%\.nanosandbox\guest-bin`). A `NANOSB_HOME` that is not an
+/// install root is ignored on every OS.
+#[cfg(unix)]
 pub fn guest_bin_dir() -> PathBuf {
-    if let Ok(dir) = std::env::var("NANOSB_GUEST_BIN_DIR") {
+    guest_bin_dir_in(
+        std::env::var_os("NANOSB_GUEST_BIN_DIR").as_deref(),
+        runtime_config::runtime_dir().as_deref(),
+        std::env::var_os("NANOSB_HOME").as_deref(),
+        std::env::var_os("HOME").as_deref(),
+    )
+}
+
+/// [`guest_bin_dir`] on Windows: the same order and the same `NANOSB_HOME`
+/// rule, with the user's profile directory
+/// ([`nanosb_platform::sys::user_home`]) in place of `$HOME`.
+#[cfg(windows)]
+pub fn guest_bin_dir() -> PathBuf {
+    guest_bin_dir_in(
+        std::env::var_os("NANOSB_GUEST_BIN_DIR").as_deref(),
+        runtime_config::runtime_dir().as_deref(),
+        std::env::var_os("NANOSB_HOME").as_deref(),
+        Some(nanosb_platform::sys::user_home().as_os_str()),
+    )
+}
+
+/// [`guest_bin_dir`] for explicit values: `NANOSB_GUEST_BIN_DIR`, then
+/// `<runtime_dir>/guest-bin`, then [`guest_bin_dir_for`]'s rules.
+pub fn guest_bin_dir_in(
+    guest_bin: Option<&std::ffi::OsStr>,
+    runtime_dir: Option<&Path>,
+    nanosb_home: Option<&std::ffi::OsStr>,
+    home: Option<&std::ffi::OsStr>,
+) -> PathBuf {
+    match (guest_bin, runtime_dir) {
+        (None, Some(dir)) => dir.join("guest-bin"),
+        _ => guest_bin_dir_for(guest_bin, nanosb_home, home),
+    }
+}
+/// [`guest_bin_dir`] for explicit `NANOSB_GUEST_BIN_DIR`, `NANOSB_HOME` and
+/// `HOME` values.
+pub fn guest_bin_dir_for(
+    guest_bin: Option<&std::ffi::OsStr>,
+    nanosb_home: Option<&std::ffi::OsStr>,
+    home: Option<&std::ffi::OsStr>,
+) -> PathBuf {
+    if let Some(dir) = guest_bin {
         return PathBuf::from(dir);
     }
-    nanosb_platform::sys::nanosb_home().join("guest-bin")
+    if let Some(root) = runtime_config::install_root(nanosb_home) {
+        return root.join("guest-bin");
+    }
+    let home = home
+        .filter(|h| !h.is_empty())
+        .unwrap_or(std::ffi::OsStr::new("/tmp"));
+    Path::new(home).join(".nanosandbox").join("guest-bin")
 }
 
 /// Where the exec agent is looked for, in order.
@@ -28,20 +82,34 @@ pub fn guest_bin_dir() -> PathBuf {
 /// alias): the Windows release zip ships the x86_64 musl agent as
 /// `bin\exec-agent` next to `nanosb.exe`, `krun.dll` and `krun-init`, and the
 /// installer copies `bin\` as is, so a normal install needs no `guest-bin`.
+/// Then `<NANOSB_RUNTIME_DIR>\bin\exec-agent`: the desktop app's runtime
+/// folder (`desktop\runtime\<version>`, every file in `bin\`), for the
+/// app's own process (`nanosb-desktop.exe` lives in another folder). Then
+/// `%NANOSB_HOME%\bin\exec-agent` (the CLI installation's `bin\`).
 pub fn exec_agent_candidates() -> Vec<PathBuf> {
     #[allow(unused_mut)]
     let mut c = vec![guest_bin_dir().join("exec-agent")];
     #[cfg(windows)]
-    if let Ok(exe) = std::env::current_exe() {
-        let resolved = std::fs::canonicalize(&exe).ok();
-        for e in std::iter::once(exe).chain(resolved) {
-            if let Some(dir) = e.parent() {
-                let p = dir.join("exec-agent");
-                if !c.contains(&p) {
-                    c.push(p);
+    {
+        let mut add = |p: PathBuf| {
+            if !c.contains(&p) {
+                c.push(p);
+            }
+        };
+        if let Ok(exe) = std::env::current_exe() {
+            let resolved = std::fs::canonicalize(&exe).ok();
+            for e in std::iter::once(exe).chain(resolved) {
+                if let Some(dir) = e.parent() {
+                    add(dir.join("exec-agent"));
                 }
             }
         }
+        if let Some(dir) = runtime_config::runtime_dir() {
+            add(dir.join("bin").join("exec-agent"));
+        }
+        add(nanosb_platform::sys::nanosb_home()
+            .join("bin")
+            .join("exec-agent"));
     }
     c
 }
@@ -90,21 +158,45 @@ pub const EXEC_AGENT_GUEST_PATH: &str = "/agent/exec-agent";
 /// Argument that turns the exec agent into an idle placeholder workload.
 pub const EXEC_AGENT_IDLE_ARG: &str = "idle";
 
-/// Install `src` at `target` (mode 0755) without disturbing a running guest:
+/// Install `src` at `target` (mode 0755) without disturbing a running guest;
+/// see [`install_bytes`].
+fn install_file_atomically(src: &Path, target: &Path) -> anyhow::Result<()> {
+    install_bytes(&std::fs::read(src)?, target)
+}
+
+/// Install `body` at `target` (mode 0755) without disturbing a running guest:
 /// identical content is left alone, and new content is written to a temp file
 /// and renamed over `target`, so a process executing the old file over
 /// virtiofs keeps its open inode instead of seeing it truncated.
-fn install_file_atomically(src: &Path, target: &Path) -> anyhow::Result<()> {
-    let body = std::fs::read(src)?;
-    let unchanged = std::fs::read(target).is_ok_and(|cur| cur == body);
+fn install_bytes(body: &[u8], target: &Path) -> anyhow::Result<()> {
+    // The guest can write to this folder (the `agent` share): never read,
+    // chmod or write through a link it may have left there, and read nothing
+    // that cannot be identical.
+    let current = std::fs::symlink_metadata(target).ok();
+    let unchanged = current
+        .as_ref()
+        .is_some_and(|m| m.is_file() && m.len() == body.len() as u64)
+        && std::fs::read(target).is_ok_and(|cur| cur == body);
     if !unchanged {
+        if current.is_some_and(|m| m.is_dir()) {
+            std::fs::remove_dir_all(target)?;
+        }
         let file_name = target
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_default();
         let tmp = target.with_file_name(format!(".{file_name}.tmp.{}", std::process::id()));
         let staged = (|| -> std::io::Result<()> {
-            std::fs::write(&tmp, &body)?;
+            if std::fs::symlink_metadata(&tmp).is_ok_and(|m| m.is_dir()) {
+                std::fs::remove_dir_all(&tmp)?;
+            }
+            let _ = std::fs::remove_file(&tmp);
+            let mut f = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&tmp)?;
+            std::io::Write::write_all(&mut f, body)?;
+            drop(f);
             nanosb_platform::sys::set_executable(&tmp)?;
             std::fs::rename(&tmp, target)
         })();
@@ -360,6 +452,7 @@ pub fn plan_exec_agent(
         host_path: agent_dir.to_string_lossy().to_string(),
         target: "/agent".to_string(),
         readonly: false,
+        give: false,
     }
 }
 
@@ -373,6 +466,329 @@ pub fn materialize_exec_agent(sandbox_dir: &Path) -> anyhow::Result<()> {
     stage_exec_agent(&sandbox_dir.join("agent"))?;
     let _ = std::fs::remove_file(sandbox_dir.join("exec.sock"));
     Ok(())
+}
+
+/// The guest agent of the running runtime, read once: a supervisor keeps
+/// booting its sandbox with the agent it started with, also when an update
+/// replaces the installed file before an in-place restart.
+pub struct RuntimeAgent(Result<Vec<u8>, String>);
+
+impl RuntimeAgent {
+    /// Read the installed agent.
+    pub fn load() -> Self {
+        Self(match exec_agent_path() {
+            Some(p) => std::fs::read(&p).map_err(|e| format!("{}: {e}", p.display())),
+            None => Err(format!("none in {}", guest_bin_dir().display())),
+        })
+    }
+}
+
+/// Give a sandbox the guest agent of the runtime that is about to boot its
+/// VM. The supervisor calls it before every boot (the first one and an
+/// in-place restart), so a sandbox made by an earlier version never boots
+/// with that version's agent, which may not know how this runtime boots it.
+///
+/// The `agent` share always ends up at `<sandbox_dir>/agent`: a restored or
+/// forked sandbox never shares another sandbox's copy. A no-op without that
+/// share. When this runtime's agent is missing or cannot be read, the
+/// sandbox's own copy is kept ([`AgentRefresh::Kept`]).
+pub fn refresh_exec_agent(
+    sandbox_dir: &Path,
+    extra_mounts: &mut [runtime_config::ExtraMount],
+    vm_running: bool,
+    agent: &RuntimeAgent,
+) -> anyhow::Result<AgentRefresh> {
+    let Some(mount) = extra_mounts.iter_mut().find(|m| m.tag == "agent") else {
+        return Ok(AgentRefresh::NotUsed);
+    };
+    if vm_running {
+        anyhow::bail!("the sandbox's VM is still running; its guest agent was not replaced");
+    }
+    let dir = sandbox_dir.join("agent");
+    let target = dir.join("exec-agent");
+    mount.host_path = dir.to_string_lossy().to_string();
+    match &agent.0 {
+        Ok(body) => {
+            std::fs::create_dir_all(&dir)?;
+            install_bytes(body, &target)?;
+            Ok(AgentRefresh::Current)
+        }
+        // A link is not a copy: it could name any file of the host.
+        Err(why) if std::fs::symlink_metadata(&target).is_ok_and(|m| m.is_file()) => {
+            Ok(AgentRefresh::Kept(why.clone()))
+        }
+        Err(why) => anyhow::bail!("this runtime's guest agent cannot be used: {why}"),
+    }
+}
+
+/// What [`refresh_exec_agent`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AgentRefresh {
+    /// The sandbox does not use the exec agent share.
+    NotUsed,
+    /// The copy is this runtime's agent.
+    Current,
+    /// This runtime's agent is missing or unreadable (why); the sandbox keeps
+    /// its copy.
+    Kept(String),
+}
+
+/// Mark the shares that are the sandbox's own (`<sandbox_dir>/state/…`), whose
+/// root-owned files the guest gives to the workload user at boot
+/// ([`runtime_config::ExtraMount::give`]). A project, a clone or any other
+/// folder stays unmarked.
+pub fn mark_state_shares(sandbox_dir: &Path, extra_mounts: &mut [runtime_config::ExtraMount]) {
+    let state = std::fs::canonicalize(sandbox_dir.join("state")).ok();
+    for m in extra_mounts {
+        m.give = match (&state, std::fs::canonicalize(&m.host_path)) {
+            (Some(state), Ok(host)) => host.starts_with(state),
+            _ => false,
+        };
+    }
+}
+
+/// The file in a sandbox's folder that says what became of the work only its
+/// guest holds (Windows' isolated workspace), run by run: `{run, state:
+/// running|saved|unsaved, head?, why?}`. `run` is the run's `started_at`.
+const WORK_RECORD: &str = "work.json";
+
+/// The run `run` has a guest that works: until a save says otherwise, its work
+/// is only on its disk. Only for a sandbox that keeps such work.
+pub fn record_work_running(sandbox_dir: &Path, run: &str) -> std::io::Result<()> {
+    record_work_running_on(sandbox_dir, run, cfg!(windows))
+}
+
+fn record_work_running_on(sandbox_dir: &Path, run: &str, windows: bool) -> std::io::Result<()> {
+    if !holds_work(sandbox_dir, windows) {
+        return Ok(());
+    }
+    let text = serde_json::json!({ "run": run, "state": "running" }).to_string();
+    write_whole(&sandbox_dir.join(WORK_RECORD), text.as_bytes())
+}
+
+/// Record what the save at the end of the run `run` came to: `Ok(head)`, all
+/// of it, the sandbox's branch at commit `head`; or why not.
+///
+/// `Err((why, stuck))`: `stuck` when saving again does not change it (see
+/// [`work_stuck`]).
+pub fn record_work(
+    sandbox_dir: &Path,
+    run: &str,
+    work: Result<String, (String, bool)>,
+) -> std::io::Result<()> {
+    let text = match work {
+        Ok(head) => serde_json::json!({ "run": run, "state": "saved", "head": head }),
+        Err((why, stuck)) => {
+            serde_json::json!({ "run": run, "state": "unsaved", "why": plain(&why), "stuck": stuck })
+        }
+    };
+    write_whole(&sandbox_dir.join(WORK_RECORD), text.to_string().as_bytes())
+}
+
+/// The workload of the run `run` ran, whether its guest answered or not:
+/// unless a save says otherwise, its work is only on its disk. Leaves a
+/// record of that run as it is.
+pub fn record_work_ran(sandbox_dir: &Path, run: &str) -> std::io::Result<()> {
+    record_work_ran_on(sandbox_dir, run, cfg!(windows))
+}
+
+fn record_work_ran_on(sandbox_dir: &Path, run: &str, windows: bool) -> std::io::Result<()> {
+    let record = std::fs::read_to_string(sandbox_dir.join(WORK_RECORD)).unwrap_or_default();
+    let this_run = serde_json::from_str::<serde_json::Value>(&record)
+        .ok()
+        .and_then(|v| v.get("run")?.as_str().map(str::to_string))
+        .is_some_and(|r| r == run);
+    match this_run {
+        true => Ok(()),
+        false => record_work_running_on(sandbox_dir, run, windows),
+    }
+}
+
+/// The VM of the run `run` ended by itself before a save: its work stayed on
+/// its disk. Only where that run's guest worked ([`record_work_running`]).
+pub fn record_work_ended(sandbox_dir: &Path, run: &str) -> std::io::Result<()> {
+    let record = std::fs::read_to_string(sandbox_dir.join(WORK_RECORD))
+        .ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
+    let running = record.as_ref().is_some_and(|r| {
+        r.get("run").and_then(|v| v.as_str()) == Some(run)
+            && r.get("state").and_then(|v| v.as_str()) == Some("running")
+    });
+    match running {
+        true => record_work(sandbox_dir, run, Err((ENDED_WITH_WORKLOAD.into(), false))),
+        false => Ok(()),
+    }
+}
+
+/// The file that asks the next start of a sandbox to run without its workload,
+/// only for its work to be saved at the stop after it.
+const SAVE_ONLY: &str = "save-only";
+
+/// Ask the next start of the sandbox in `sandbox_dir` to boot without its
+/// workload, only to save the work its disk alone holds. Only where it holds
+/// such work (Windows' isolated workspace).
+pub fn ask_save_only(sandbox_dir: &Path) -> std::io::Result<bool> {
+    if !holds_work(sandbox_dir, cfg!(windows)) {
+        return Ok(false);
+    }
+    std::fs::write(sandbox_dir.join(SAVE_ONLY), b"").map(|()| true)
+}
+
+/// Whether this start, of a supervisor that began at `began`, is one
+/// [`ask_save_only`] asked for: only a request of the last two minutes counts,
+/// and it counts once; an older one (a start that never came) is dropped.
+pub fn take_save_only(sandbox_dir: &Path, began: std::time::SystemTime) -> bool {
+    let file = sandbox_dir.join(SAVE_ONLY);
+    let asked = std::fs::symlink_metadata(&file)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| began.duration_since(t).ok().or(Some(Duration::ZERO)))
+        .is_some_and(|age| age < SAVE_ONLY_FRESH);
+    let _ = std::fs::remove_file(&file);
+    asked && holds_work(sandbox_dir, cfg!(windows))
+}
+
+/// Forget a start only to save that was asked for and did not come.
+pub fn drop_save_only(sandbox_dir: &Path) {
+    let _ = std::fs::remove_file(sandbox_dir.join(SAVE_ONLY));
+}
+
+/// How long a request for a start only to save waits for that start.
+const SAVE_ONLY_FRESH: Duration = Duration::from_secs(120);
+
+/// Whether what keeps the sandbox's work on its disk is something saving again
+/// does not change (a commit that fails, a repository inside the project,
+/// names git refuses): it has to be fixed in the sandbox first.
+pub fn work_stuck(sandbox_dir: &Path) -> bool {
+    std::fs::read_to_string(sandbox_dir.join(WORK_RECORD))
+        .ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .is_some_and(|v| v.get("stuck").and_then(|s| s.as_bool()) == Some(true))
+}
+
+const ENDED_WITH_WORKLOAD: &str =
+    "its VM ended before its work could be saved: its workload ended, or the VM stopped by itself";
+
+/// Write `path` whole or not at all: by a new file renamed over it.
+fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let tmp = path.with_extension(format!("new-{}", std::process::id()));
+    let done = std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, path));
+    if done.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    done
+}
+
+/// Unicode's format characters (Cf) that change how text shows: bidi controls,
+/// zero widths, the byte order mark.
+fn is_format(c: char) -> bool {
+    matches!(c, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}')
+}
+
+/// Text the guest had a say in, without control characters, and not long.
+fn plain(text: &str) -> String {
+    text.chars()
+        .filter(|c| (!c.is_control() || *c == '\n') && !is_format(*c))
+        .take(4000)
+        .collect()
+}
+
+/// [`holds_work`] on this system.
+pub fn holds_work_here(sandbox_dir: &Path) -> bool {
+    holds_work(sandbox_dir, cfg!(windows))
+}
+
+/// Whether the sandbox in `sandbox_dir` keeps work that only its guest holds:
+/// a project in an isolated workspace, on Windows.
+fn holds_work(sandbox_dir: &Path, windows: bool) -> bool {
+    if !windows {
+        return false;
+    }
+    let Ok(text) = std::fs::read_to_string(sandbox_dir.join("config.json")) else {
+        return false;
+    };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else {
+        // Unreadable: it may.
+        return true;
+    };
+    let project = v.get("project").is_some_and(|p| !p.is_null());
+    let shared = v.get("workspace_mode").and_then(|m| m.as_str()) == Some("shared");
+    project && !shared
+}
+
+/// Why the sandbox in `sandbox_dir` has work its project lacks, if it has: a
+/// remove asks before it deletes that. A run whose guest never came up did no
+/// work, and leaves the record of the one before as it was.
+pub fn unsaved_work(sandbox_dir: &Path) -> Option<String> {
+    unsaved_work_on(sandbox_dir, cfg!(windows))
+}
+
+fn unsaved_work_on(sandbox_dir: &Path, windows: bool) -> Option<String> {
+    let told = |why: &str| {
+        format!(
+            "its work is not all in the project ({}). Start it, then stop it, to save its work, or remove it anyway",
+            plain(why).trim()
+        )
+    };
+    let record = std::fs::read_to_string(sandbox_dir.join(WORK_RECORD))
+        .ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
+    let field = |k: &str| {
+        record
+            .as_ref()
+            .and_then(|r| r.get(k)?.as_str().map(str::to_string))
+    };
+    if field("state").as_deref() == Some("unsaved") {
+        return Some(told(&field("why").unwrap_or_default()));
+    }
+    if !holds_work(sandbox_dir, windows) {
+        return None;
+    }
+    let Some(state) = field("state") else {
+        return Some(told(
+            "it was made before the app recorded saves of its work",
+        ));
+    };
+    let last =
+        crate::supervisor::client::SupervisorClient::at(sandbox_dir.to_path_buf()).read_state();
+    let this_run = last.as_ref().map(|s| s.started_at.clone()) == field("run");
+    // A later run whose guest never came up changed nothing.
+    let idle = !this_run && last.as_ref().is_some_and(|s| !s.exec_ready);
+    match state.as_str() {
+        "saved" if this_run || idle => None,
+        _ => Some(told(
+            "no complete save of its last run is recorded: it was stopped by force, or its supervisor or this computer stopped meanwhile",
+        )),
+    }
+}
+
+/// Before a boot: the project clones of the sandbox in `sandbox_dir` have
+/// object files of their own, no second names of the user's repository's.
+///
+/// Once done for a clone, later boots skip it. `done` hears how many files were
+/// looked at, now and then: an old clone may have many.
+pub fn own_clone_files(sandbox_dir: &Path, done: &dyn Fn(usize)) -> Result<usize, String> {
+    let mut files = 0;
+    for clone in crate::clone_ops::clones_of(sandbox_dir) {
+        if sandbox::project::is_owned(&clone) {
+            continue;
+        }
+        sandbox::clone_worker::met_a_limit();
+        files += sandbox::clone_git::own_files(&clone, done).map_err(|e| {
+            let why = format!("its project clone shares files with your repository, and could not be given its own: {e}");
+            // Too large to check within the limits: it can't start, but its
+            // work can be saved.
+            match sandbox::clone_worker::met_a_limit() {
+                true => format!(
+                    "{why}. `nanosb cleanup --no-limits --clone {}`, run in the project folder, saves its work to the project; then remove this sandbox and create it again",
+                    clone.display()
+                ),
+                false => why,
+            }
+        })?;
+        sandbox::project::mark_owned(&clone);
+    }
+    Ok(files)
 }
 
 /// [`plan_exec_agent`] + [`materialize_exec_agent`], for front doors that
@@ -556,36 +972,182 @@ pub fn add_docker_data_mount(
     Ok(())
 }
 
-/// Block until the sandbox reports `Running`; fail on `Stopped`/`Error`/timeout.
-pub fn wait_for_running(name: &str, timeout_secs: u64) -> anyhow::Result<()> {
-    use crate::supervisor::client::SupervisorClient;
-    use crate::supervisor::SandboxState;
-    let client = SupervisorClient::new(name);
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(timeout_secs);
-    loop {
-        if let Some(state) = client.read_state() {
-            match state.state {
-                SandboxState::Running => return Ok(()),
-                SandboxState::Stopped | SandboxState::Error => {
-                    anyhow::bail!("sandbox failed to start (state: {:?})", state.state)
+/// Follows a start by the state its supervisor writes: every wait for one uses
+/// it, so all of them end alike.
+#[derive(Debug)]
+pub struct StartWatch {
+    last: Option<crate::supervisor::BootProgress>,
+    /// The most bytes seen in this phase.
+    bytes: u64,
+    /// When it last got further.
+    moved: std::time::Instant,
+    quiet: std::time::Duration,
+}
+
+impl StartWatch {
+    /// `quiet`: how long the start may go without getting any further.
+    pub fn new(quiet: std::time::Duration) -> Self {
+        Self {
+            last: None,
+            bytes: 0,
+            moved: std::time::Instant::now(),
+            quiet,
+        }
+    }
+
+    /// Look at `state` (`None`: none is written yet), calling `on_boot` when
+    /// the recorded phase or detail is another one. `Ok(true)` once the sandbox
+    /// runs, or ran to its end. `Err` when the start ended ([`start_ended`]),
+    /// with its reason, or got no further for too long, with where it is: a new
+    /// phase, more bytes, or in a phase without bytes another detail is
+    /// further.
+    pub fn look(
+        &mut self,
+        state: Option<&crate::supervisor::SupervisorState>,
+        on_boot: &mut dyn FnMut(&crate::supervisor::BootProgress),
+    ) -> anyhow::Result<bool> {
+        let now = std::time::Instant::now();
+        if let Some(state) = state {
+            let boot = state.boot.as_ref();
+            if let Some(boot) = boot.filter(|b| self.last.as_ref() != Some(*b)) {
+                let same = self.last.as_ref().filter(|l| l.phase == boot.phase);
+                if same.is_none() {
+                    self.bytes = 0;
                 }
-                SandboxState::Starting => {}
+                let done = boot.bytes_done.unwrap_or(0);
+                let further = match same {
+                    None => true,
+                    Some(_) if boot.bytes_done.is_some() => done > self.bytes,
+                    Some(last) => last.detail != boot.detail,
+                };
+                self.bytes = self.bytes.max(done);
+                if further {
+                    self.moved = now;
+                }
+                on_boot(boot);
+                self.last = Some(boot.clone());
+            }
+            if state.state == crate::supervisor::SandboxState::Running || state.workload_ended {
+                return Ok(true);
+            }
+            if let Some(why) = start_ended(state) {
+                anyhow::bail!("{why}");
             }
         }
-        if std::time::Instant::now() >= deadline {
-            anyhow::bail!("timed out waiting for sandbox to start");
+        if now.duration_since(self.moved) >= self.quiet {
+            let at = match &self.last {
+                None => "its supervisor reported nothing".to_string(),
+                Some(b) => {
+                    let label = crate::supervisor::boot::phase_label(&b.phase).unwrap_or(&b.phase);
+                    match &b.detail {
+                        Some(detail) => format!("it stayed at \"{label}\" ({detail})"),
+                        None => format!("it stayed at \"{label}\""),
+                    }
+                }
+            };
+            anyhow::bail!(
+                "the sandbox did not get any further with its start for {} s: {at}",
+                self.quiet.as_secs()
+            );
+        }
+        Ok(false)
+    }
+}
+
+/// Block until the sandbox reports `Running`; fail on `Stopped`/`Error`, or
+/// when the start gets no further for `timeout_secs` ([`StartWatch`]).
+pub fn wait_for_running(name: &str, timeout_secs: u64) -> anyhow::Result<()> {
+    wait_for_running_progress(name, timeout_secs, &mut |_| {})
+}
+
+/// [`wait_for_running`], calling `on_boot` with each new boot phase / detail
+/// the supervisor records in `state.json` while `Starting` (polled every
+/// 100 ms; an unchanged phase is not reported again). Fails at once when the
+/// start ends ([`start_ended`]), with the recorded reason. A sandbox whose
+/// workload has already run to its end has started.
+pub fn wait_for_running_progress(
+    name: &str,
+    timeout_secs: u64,
+    on_boot: &mut dyn FnMut(&crate::supervisor::BootProgress),
+) -> anyhow::Result<()> {
+    let client = crate::supervisor::client::SupervisorClient::new(name);
+    wait_for_running_at(
+        &client,
+        std::time::Duration::from_secs(timeout_secs),
+        on_boot,
+    )
+}
+
+/// [`wait_for_running_progress`] for the sandbox `client` reads.
+pub fn wait_for_running_at(
+    client: &crate::supervisor::client::SupervisorClient,
+    quiet: std::time::Duration,
+    on_boot: &mut dyn FnMut(&crate::supervisor::BootProgress),
+) -> anyhow::Result<()> {
+    let mut watch = StartWatch::new(quiet);
+    let mut seen = false;
+    loop {
+        let state = client.read_state();
+        if state.is_none() && seen && !client.sandbox_dir().exists() {
+            anyhow::bail!("the sandbox was removed while it started");
+        }
+        seen |= state.is_some();
+        if watch.look(state.as_ref(), on_boot)? {
+            return Ok(());
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
 }
 
-/// Block until the guest exec channel (`exec.sock`) appears, or fail on timeout.
+/// Why a start that is still waited for has ended: a terminal state (its
+/// recorded failure, see [`crate::supervisor::SupervisorState::start_failure_message`]),
+/// or a live state whose supervisor process is gone (it crashed before it
+/// could write one). `None` while the sandbox may still come up.
+pub fn start_ended(state: &crate::supervisor::SupervisorState) -> Option<String> {
+    if !state.state.is_active() {
+        return Some(state.start_failure_message());
+    }
+    let gone = state
+        .supervisor_pid
+        .is_some_and(|pid| pid > 0 && !pid_alive(pid));
+    gone.then(|| "sandbox failed to start: its supervisor exited (see supervisor.log)".to_string())
+}
+
+fn pid_alive(pid: i32) -> bool {
+    nanosb_platform::process::is_alive(pid)
+}
+
+/// Block until the guest exec channel (`exec.sock`) appears, or fail on
+/// timeout, or at once when the sandbox stops meanwhile ([`start_ended`]).
 pub fn wait_for_exec_channel(name: &str, timeout_secs: u64) -> anyhow::Result<()> {
-    let exec_sock = crate::supervisor::sandboxes_root()
-        .join(name)
-        .join("exec.sock");
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(timeout_secs);
+    let client = crate::supervisor::client::SupervisorClient::new(name);
+    wait_for_exec_channel_at(&client, std::time::Duration::from_secs(timeout_secs))
+}
+
+/// [`wait_for_exec_channel`] for the sandbox `client` reads.
+pub fn wait_for_exec_channel_at(
+    client: &crate::supervisor::client::SupervisorClient,
+    timeout: std::time::Duration,
+) -> anyhow::Result<()> {
+    let exec_sock = client.sandbox_dir().join("exec.sock");
+    let deadline = std::time::Instant::now() + timeout;
+    let mut polls = 0u32;
     while !exec_sock.exists() {
+        // The state is read every 200 ms (the socket every 50 ms).
+        if polls.is_multiple_of(4) {
+            let state = client.read_state();
+            if state.as_ref().is_some_and(|s| s.workload_ended) {
+                // Nothing left to talk to, and nothing wrong.
+                return Ok(());
+            }
+            if state.is_none() && !client.sandbox_dir().exists() {
+                anyhow::bail!("the sandbox was removed while it started");
+            }
+            if let Some(why) = state.as_ref().and_then(start_ended) {
+                anyhow::bail!("{why}");
+            }
+        }
+        polls = polls.wrapping_add(1);
         if std::time::Instant::now() >= deadline {
             anyhow::bail!("timed out waiting for the guest exec channel to come up");
         }
@@ -596,7 +1158,327 @@ pub fn wait_for_exec_channel(name: &str, timeout_secs: u64) -> anyhow::Result<()
 
 #[cfg(test)]
 mod tests {
+    /// A start only to save is asked for where work is on the sandbox's disk
+    /// alone, and used once.
+    #[test]
+    fn a_save_only_start_is_asked_for_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        std::fs::write(dir.join("config.json"), r#"{"project":{"path":"/p"}}"#).unwrap();
+        assert_eq!(super::ask_save_only(dir).unwrap(), cfg!(windows));
+        let now = std::time::SystemTime::now();
+        assert_eq!(super::take_save_only(dir, now), cfg!(windows));
+        assert!(!super::take_save_only(dir, now));
+        // One left from a start that never came counts not, and goes.
+        std::fs::write(dir.join("save-only"), "").unwrap();
+        let later = now + std::time::Duration::from_secs(600);
+        assert!(!super::take_save_only(dir, later));
+        assert!(!dir.join("save-only").exists());
+    }
+
+    /// What a stop's save came to is recorded for its run; a later run, a
+    /// missing record or a failed save counts as unsaved, where work only the
+    /// guest holds.
+    #[test]
+    fn work_counts_as_saved_only_with_a_record_of_its_last_run() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let state = |run: &str, ready: bool| {
+            let s = format!(
+                r#"{{"sandbox_name":"a","state":"stopped","pid":null,"exit_code":0,"started_at":"{run}","config_hash":"h","exec_ready":{ready}}}"#
+            );
+            std::fs::write(dir.join("state.json"), s).unwrap();
+        };
+        let why = |windows| super::unsaved_work_on(dir, windows).unwrap_or_default();
+        state("t1", true);
+        // No project: nothing to keep.
+        std::fs::write(dir.join("config.json"), r#"{"project":null}"#).unwrap();
+        assert!(super::unsaved_work_on(dir, true).is_none());
+        std::fs::write(dir.join("config.json"), r#"{"project":{"path":"/p"}}"#).unwrap();
+        // Elsewhere the host holds the work.
+        assert!(super::unsaved_work_on(dir, false).is_none());
+        // From before saves were recorded.
+        assert!(
+            why(true).contains("made before the app recorded saves"),
+            "{}",
+            why(true)
+        );
+        let record = |run: &str| {
+            let text = format!(r#"{{"run":"{run}","state":"running"}}"#);
+            std::fs::write(dir.join("work.json"), text).unwrap();
+        };
+        record("t1");
+        assert!(why(true).contains("no complete save"));
+        super::record_work(dir, "t1", Ok("abc".into())).unwrap();
+        assert!(super::unsaved_work_on(dir, true).is_none());
+        // A later run whose guest never came up: still saved.
+        state("t2", false);
+        assert!(super::unsaved_work_on(dir, true).is_none());
+        // A later run whose guest never came up, but whose workload ran.
+        super::record_work_ran_on(dir, "t2b", true).unwrap();
+        state("t2b", false);
+        assert!(super::unsaved_work_on(dir, true).is_some());
+        super::record_work(dir, "t2b", Ok("abc".into())).unwrap();
+        super::record_work_ran_on(dir, "t2b", true).unwrap();
+        assert!(super::unsaved_work_on(dir, true).is_none());
+        // One that came up and left no record of a save.
+        state("t3", true);
+        assert!(super::unsaved_work_on(dir, true).is_some());
+        super::record_work(
+            dir,
+            "t3",
+            Err(("no progress for 20 s\u{1b}[2J\u{202e}".into(), false)),
+        )
+        .unwrap();
+        // Its reason, plain, also after a later run that did nothing.
+        state("t4", false);
+        assert!(
+            why(false).contains("(no progress for 20 s[2J)"),
+            "{}",
+            why(false)
+        );
+        super::record_work(dir, "t4", Ok("def".into())).unwrap();
+        assert!(super::unsaved_work_on(dir, true).is_none());
+        // Shared: the project folder itself.
+        std::fs::write(
+            dir.join("config.json"),
+            r#"{"project":{"path":"/p"},"workspace_mode":"shared"}"#,
+        )
+        .unwrap();
+        std::fs::remove_file(dir.join("work.json")).unwrap();
+        assert!(super::unsaved_work_on(dir, true).is_none());
+    }
+
     use super::*;
+
+    #[test]
+    fn guest_bin_follows_the_runtime_dir_unless_set_explicitly() {
+        use std::ffi::OsStr;
+        let rt = Path::new("/app/runtime/0.4.0");
+        assert_eq!(
+            guest_bin_dir_in(
+                None,
+                Some(rt),
+                Some(OsStr::new("/n")),
+                Some(OsStr::new("/h"))
+            ),
+            rt.join("guest-bin")
+        );
+        // NANOSB_GUEST_BIN_DIR still wins.
+        assert_eq!(
+            guest_bin_dir_in(Some(OsStr::new("/g")), Some(rt), None, None),
+            PathBuf::from("/g")
+        );
+        // Without a runtime dir: unchanged.
+        assert_eq!(
+            guest_bin_dir_in(None, None, None, Some(OsStr::new("/h"))),
+            guest_bin_dir_for(None, None, Some(OsStr::new("/h")))
+        );
+    }
+
+    use crate::supervisor::client::SupervisorClient;
+    use crate::supervisor::{SandboxState, StartFailure, SupervisorState};
+
+    fn state_dir(tag: &str, state: &SupervisorState) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("nanosb-wait-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("state.json"),
+            serde_json::to_string(state).unwrap(),
+        )
+        .unwrap();
+        dir
+    }
+
+    fn st(
+        state: SandboxState,
+        supervisor_pid: Option<i32>,
+        failure: Option<StartFailure>,
+    ) -> SupervisorState {
+        SupervisorState {
+            sandbox_name: "w".into(),
+            state,
+            pid: None,
+            exit_code: None,
+            started_at: "t".into(),
+            config_hash: "h".into(),
+            exited_at_ms: None,
+            supervisor_pid,
+            supervisor_created: None,
+            boot: None,
+            failure,
+            workload_ended: false,
+            notices: Vec::new(),
+            exec_ready: false,
+        }
+    }
+
+    fn dead_pid() -> i32 {
+        #[cfg(unix)]
+        let mut cmd = std::process::Command::new("true");
+        #[cfg(windows)]
+        let mut cmd = {
+            let mut c = std::process::Command::new("cmd");
+            c.args(["/C", "exit", "0"]);
+            c
+        };
+        let mut child = cmd.spawn().unwrap();
+        let pid = child.id() as i32;
+        child.wait().unwrap();
+        pid
+    }
+
+    #[test]
+    fn a_failed_start_ends_the_wait_at_once_with_its_reason() {
+        let failed = st(
+            SandboxState::Error,
+            None,
+            Some(StartFailure {
+                phase: "guest".into(),
+                reason: "the VM exited before its guest agent answered: Couldn't find or load libkrunfw.5.dylib".into(),
+            }),
+        );
+        let dir = state_dir("failed", &failed);
+        let client = SupervisorClient::at(dir.clone());
+        let t0 = std::time::Instant::now();
+        let err = wait_for_running_at(&client, std::time::Duration::from_secs(30), &mut |_| {})
+            .unwrap_err()
+            .to_string();
+        assert!(t0.elapsed() < std::time::Duration::from_secs(1));
+        assert!(err.contains("libkrunfw.5.dylib"), "{err}");
+        let err = wait_for_exec_channel_at(&client, std::time::Duration::from_secs(30))
+            .unwrap_err()
+            .to_string();
+        assert!(t0.elapsed() < std::time::Duration::from_secs(1));
+        assert!(err.contains("libkrunfw.5.dylib"), "{err}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A start that gets further has all the time it needs; one that does not
+    /// ends with where it is. Bytes that only go back and forth are no progress.
+    #[test]
+    fn a_start_is_given_up_only_when_it_gets_no_further() {
+        use crate::supervisor::BootProgress;
+        let quiet = std::time::Duration::from_millis(200);
+        let nap = || std::thread::sleep(quiet * 3 / 5);
+        let at = |phase: &str, detail: Option<&str>, bytes: Option<u64>| {
+            let me = Some(std::process::id() as i32);
+            let mut state = st(SandboxState::Starting, me, None);
+            state.boot = Some(BootProgress {
+                phase: phase.into(),
+                detail: detail.map(str::to_string),
+                phase_started_at: "t".into(),
+                bytes_done: bytes,
+                bytes_total: bytes.map(|_| 100),
+            });
+            state
+        };
+        let mut watch = StartWatch::new(quiet);
+        let mut told = 0;
+        let mut look = |s: &SupervisorState| watch.look(Some(s), &mut |_| told += 1);
+        // Five times as long as it may be quiet.
+        for state in [
+            at("image", None, None),
+            at("image", Some("pulling x 10/100 MB"), Some(10)),
+            at("image", Some("pulling x 20/100 MB"), Some(20)),
+            at("rootfs", None, None),
+            at("rootfs", Some("copying 1"), None),
+            at("rootfs", Some("copying 2"), None),
+            at("image", Some("pulling x 45/100 MB"), Some(45)),
+        ] {
+            assert!(!look(&state).unwrap());
+            nap();
+        }
+        let less = at("image", Some("pulling x 30/100 MB"), Some(30));
+        assert!(!look(&less).unwrap());
+        nap();
+        let back = at("image", Some("pulling x 45/100 MB"), Some(45));
+        let why = look(&back).unwrap_err().to_string();
+        assert!(
+            why.ends_with("it stayed at \"Image\" (pulling x 45/100 MB)"),
+            "{why}"
+        );
+        assert_eq!(told, 9);
+
+        let mut watch = StartWatch::new(quiet);
+        assert!(!watch.look(None, &mut |_| {}).unwrap());
+        std::thread::sleep(quiet);
+        let why = watch.look(None, &mut |_| {}).unwrap_err().to_string();
+        assert!(why.ends_with("its supervisor reported nothing"), "{why}");
+    }
+
+    /// A workload that is over before anyone looked has started. A sandbox that
+    /// is removed while it starts has not.
+    #[test]
+    fn a_workload_that_ran_to_its_end_is_not_a_failed_start() {
+        let mut ended = st(SandboxState::Stopped, None, None);
+        ended.workload_ended = true;
+        let dir = state_dir("ended", &ended);
+        let client = SupervisorClient::at(dir.clone());
+        let wait = std::time::Duration::from_secs(5);
+        wait_for_running_at(&client, wait, &mut |_| {}).unwrap();
+        wait_for_exec_channel_at(&client, wait).unwrap();
+
+        let starting = st(
+            SandboxState::Starting,
+            Some(std::process::id() as i32),
+            None,
+        );
+        std::fs::write(
+            dir.join("state.json"),
+            serde_json::to_string(&starting).unwrap(),
+        )
+        .unwrap();
+        let gone = dir.clone();
+        let t = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            std::fs::remove_dir_all(gone).unwrap();
+        });
+        let t0 = std::time::Instant::now();
+        let e = wait_for_running_at(&client, wait, &mut |_| {}).unwrap_err();
+        assert!(e.to_string().contains("was removed"), "{e}");
+        assert!(t0.elapsed() < wait);
+        t.join().unwrap();
+        assert!(wait_for_exec_channel_at(&client, wait).is_err());
+    }
+
+    #[test]
+    fn a_supervisor_that_died_while_starting_ends_the_wait() {
+        let dir = state_dir("died", &st(SandboxState::Starting, Some(dead_pid()), None));
+        let client = SupervisorClient::at(dir.clone());
+        let t0 = std::time::Instant::now();
+        let err = wait_for_running_at(&client, std::time::Duration::from_secs(30), &mut |_| {})
+            .unwrap_err()
+            .to_string();
+        assert!(t0.elapsed() < std::time::Duration::from_secs(1));
+        assert!(err.contains("supervisor exited"), "{err}");
+        // A stopped sandbox ends the exec wait too (no reason recorded).
+        std::fs::write(
+            dir.join("state.json"),
+            serde_json::to_string(&st(SandboxState::Stopped, None, None)).unwrap(),
+        )
+        .unwrap();
+        let err = wait_for_exec_channel_at(&client, std::time::Duration::from_secs(30))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("supervisor.log"), "{err}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_live_start_keeps_waiting() {
+        let me = std::process::id() as i32;
+        assert_eq!(
+            start_ended(&st(SandboxState::Starting, Some(me), None)),
+            None
+        );
+        assert_eq!(
+            start_ended(&st(SandboxState::Running, Some(me), None)),
+            None
+        );
+        assert_eq!(start_ended(&st(SandboxState::Starting, None, None)), None);
+    }
 
     #[test]
     fn docker_without_command_runs_the_agent_resident_as_root() {
@@ -622,7 +1504,75 @@ mod tests {
 
     /// `prepare_supervisor_spawn` reads process-global env vars, so the tests
     /// that exercise it must not run concurrently.
-    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    /// The exec agent comes from the same root as `libkrunfw`: the shared
+    /// `runtime_config` cases, `install_root` column.
+    #[test]
+    fn guest_bin_follows_the_install_root_rule() {
+        use std::ffi::OsStr;
+        let cases: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../runtime/crates/runtime-config/tests/firmware-dir-cases.json"
+        ))
+        .unwrap();
+        for case in cases.as_array().unwrap() {
+            let name = case["name"].as_str().unwrap();
+            let tmp = tempfile::tempdir().unwrap();
+            let root = tmp.path();
+            for dir in case["dirs"].as_array().unwrap() {
+                std::fs::create_dir_all(root.join(dir.as_str().unwrap())).unwrap();
+            }
+            for who in case["libs"].as_array().unwrap() {
+                let dir = match who.as_str().unwrap() {
+                    "nsb" => root.join("nsb/libs"),
+                    _ => root.join("home/.nanosandbox/libs"),
+                };
+                std::fs::create_dir_all(dir).unwrap();
+            }
+            let nanosb_home: Option<std::ffi::OsString> = match case["nanosb_home"].as_str() {
+                None => None,
+                Some("relative") => Some("nsb".into()),
+                Some("empty") => Some("".into()),
+                Some(rel) => Some(root.join(rel).into_os_string()),
+            };
+            let home = case["home"]
+                .as_str()
+                .map(|_| root.join("home").into_os_string());
+            let want = if case["install_root"].as_bool().unwrap() {
+                root.join("nsb/guest-bin")
+            } else if let Some(home) = &home {
+                Path::new(home).join(".nanosandbox/guest-bin")
+            } else {
+                PathBuf::from("/tmp/.nanosandbox/guest-bin")
+            };
+            let got = guest_bin_dir_for(None, nanosb_home.as_deref(), home.as_deref());
+            assert_eq!(got, want, "{name}");
+            // NANOSB_GUEST_BIN_DIR always wins.
+            let explicit = guest_bin_dir_for(
+                Some(OsStr::new("/x")),
+                nanosb_home.as_deref(),
+                home.as_deref(),
+            );
+            assert_eq!(explicit, PathBuf::from("/x"), "{name}");
+        }
+    }
+
+    /// Shared with the other test modules that set `NANOSB_GUEST_BIN_DIR`.
+    use crate::GUEST_BIN_ENV_LOCK as ENV_LOCK;
+
+    /// A `NANOSB_HOME` that is not an install root (here: relative) is
+    /// ignored on every OS; the user's home decides.
+    #[test]
+    fn guest_bin_dir_ignores_a_non_install_root_nanosb_home() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        std::env::remove_var("NANOSB_GUEST_BIN_DIR");
+        std::env::set_var("NANOSB_HOME", "relative-home");
+        let got = guest_bin_dir();
+        std::env::remove_var("NANOSB_HOME");
+        #[cfg(unix)]
+        let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_else(|| "/tmp".into()));
+        #[cfg(windows)]
+        let home = nanosb_platform::sys::user_home();
+        assert_eq!(got, home.join(".nanosandbox").join("guest-bin"));
+    }
 
     #[test]
     fn exec_agent_is_looked_for_in_guest_bin_first() {
@@ -633,11 +1583,18 @@ mod tests {
         assert_eq!(c[0], Path::new("gb").join("exec-agent"));
         #[cfg(unix)]
         assert_eq!(c.len(), 1);
-        // Windows: then next to the executable (the release zip's bin\).
+        // Windows: then next to the executable (the release zip's bin\),
+        // then the runtime the desktop app installs into %NANOSB_HOME%\bin.
         #[cfg(windows)]
         {
             let exe = std::env::current_exe().unwrap();
-            assert!(c.contains(&exe.parent().unwrap().join("exec-agent")));
+            let next_to_exe = exe.parent().unwrap().join("exec-agent");
+            let installed = nanosb_platform::sys::nanosb_home()
+                .join("bin")
+                .join("exec-agent");
+            let at = |p: &Path| c.iter().position(|x| x == p);
+            assert!(at(&next_to_exe).is_some(), "{c:?}");
+            assert!(at(&installed) > at(&next_to_exe), "{c:?}");
         }
     }
 
@@ -708,6 +1665,140 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
+    /// Only the sandbox's own `state/` is given away: not the project, nor a
+    /// folder that merely looks like it, nor one a link leads to.
+    #[test]
+    fn only_state_shares_are_marked() {
+        let tmp = std::env::temp_dir().join(format!("nanosb-host-mark-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let sandbox = tmp.join("box");
+        for d in ["box/state/.claude", "box/state-old", "project"] {
+            std::fs::create_dir_all(tmp.join(d)).unwrap();
+        }
+        let link = sandbox.join("state/link");
+        let dirs = [
+            (sandbox.join("state/.claude"), true),
+            (sandbox.join("state-old"), false),
+            (tmp.join("project"), false),
+            (sandbox.join("state/gone"), false),
+            // Made on Unix only; missing elsewhere, with the same result.
+            (link.clone(), false),
+        ];
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(tmp.join("project"), &link).unwrap();
+        let mut mounts: Vec<_> = dirs
+            .iter()
+            .map(|(d, _)| runtime_config::ExtraMount {
+                tag: "t".into(),
+                host_path: d.to_string_lossy().into_owned(),
+                target: "/t".into(),
+                readonly: false,
+                // A stored mark is never trusted.
+                give: true,
+            })
+            .collect();
+        mark_state_shares(&sandbox, &mut mounts);
+        for (m, (d, give)) in mounts.iter().zip(&dirs) {
+            assert_eq!(m.give, *give, "{}", d.display());
+        }
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// Every boot gets this runtime's agent: an older copy is replaced, an
+    /// identical one left, and a running VM's copy never touched.
+    #[test]
+    fn refresh_gives_the_sandbox_this_runtimes_agent() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        let tmp = std::env::temp_dir().join(format!("nanosb-host-refresh-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let guest_bin = tmp.join("guest-bin");
+        let sandbox = tmp.join("sandboxes").join("box");
+        let staged = sandbox.join("agent").join("exec-agent");
+        std::fs::create_dir_all(&guest_bin).unwrap();
+        std::fs::create_dir_all(sandbox.join("agent")).unwrap();
+        std::fs::write(guest_bin.join("exec-agent"), b"new").unwrap();
+        std::fs::write(&staged, b"old").unwrap();
+        std::env::set_var("NANOSB_GUEST_BIN_DIR", &guest_bin);
+        let mount = |tag: &str, host: &Path| runtime_config::ExtraMount {
+            tag: tag.into(),
+            host_path: host.to_string_lossy().into_owned(),
+            target: format!("/{tag}"),
+            readonly: false,
+            give: false,
+        };
+
+        let new = RuntimeAgent::load();
+
+        // Running: refused, the copy stays.
+        let mut mounts = vec![mount("agent", &sandbox.join("agent"))];
+        assert!(refresh_exec_agent(&sandbox, &mut mounts, true, &new).is_err());
+        assert_eq!(std::fs::read(&staged).unwrap(), b"old");
+
+        // Older: replaced. A fork whose spec still names its source's folder
+        // gets its own, and the source's copy stays.
+        let source = tmp.join("sandboxes").join("source").join("agent");
+        std::fs::create_dir_all(&source).unwrap();
+        std::fs::write(source.join("exec-agent"), b"old").unwrap();
+        let mut mounts = vec![mount("state", &source), mount("agent", &source)];
+        assert_eq!(
+            refresh_exec_agent(&sandbox, &mut mounts, false, &new).unwrap(),
+            AgentRefresh::Current
+        );
+        assert_eq!(std::fs::read(&staged).unwrap(), b"new");
+        assert_eq!(std::fs::read(source.join("exec-agent")).unwrap(), b"old");
+        assert_eq!(mounts[0].host_path, source.to_string_lossy());
+        assert_eq!(mounts[1].host_path, sandbox.join("agent").to_string_lossy());
+
+        // Identical: left as it is.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let ino = std::fs::metadata(&staged).unwrap().ino();
+            refresh_exec_agent(&sandbox, &mut mounts, false, &new).unwrap();
+            assert_eq!(std::fs::metadata(&staged).unwrap().ino(), ino);
+        }
+
+        // An update of the installed file meanwhile: a restart in place keeps
+        // the agent the supervisor started with.
+        std::fs::write(guest_bin.join("exec-agent"), b"newer").unwrap();
+        refresh_exec_agent(&sandbox, &mut mounts, false, &new).unwrap();
+        assert_eq!(std::fs::read(&staged).unwrap(), b"new");
+
+        // Something else in its place, or a huge file, is replaced.
+        std::fs::remove_file(&staged).unwrap();
+        std::fs::create_dir_all(staged.join("sub")).unwrap();
+        refresh_exec_agent(&sandbox, &mut mounts, false, &new).unwrap();
+        assert_eq!(std::fs::read(&staged).unwrap(), b"new");
+
+        // Unreadable (a folder here) or missing: the copy is kept, but never a
+        // link; without one it is an error.
+        std::fs::remove_file(guest_bin.join("exec-agent")).unwrap();
+        std::fs::create_dir(guest_bin.join("exec-agent")).unwrap();
+        let unreadable = RuntimeAgent::load();
+        let kept = refresh_exec_agent(&sandbox, &mut mounts, false, &unreadable).unwrap();
+        assert!(matches!(kept, AgentRefresh::Kept(_)), "{kept:?}");
+        assert_eq!(std::fs::read(&staged).unwrap(), b"new");
+        std::fs::remove_dir(guest_bin.join("exec-agent")).unwrap();
+        #[cfg(unix)]
+        {
+            let missing = RuntimeAgent::load();
+            let kept = refresh_exec_agent(&sandbox, &mut mounts, false, &missing).unwrap();
+            assert!(matches!(kept, AgentRefresh::Kept(_)), "{kept:?}");
+            std::fs::remove_file(&staged).unwrap();
+            assert!(refresh_exec_agent(&sandbox, &mut mounts, false, &missing).is_err());
+            std::os::unix::fs::symlink(source.join("exec-agent"), &staged).unwrap();
+            assert!(refresh_exec_agent(&sandbox, &mut mounts, false, &missing).is_err());
+        }
+        std::env::remove_var("NANOSB_GUEST_BIN_DIR");
+
+        // A sandbox without the share is not touched.
+        assert_eq!(
+            refresh_exec_agent(&sandbox, &mut [], false, &new).unwrap(),
+            AgentRefresh::NotUsed
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
     /// Restaging never truncates the file a running guest executes: new
     /// content is renamed over it (new inode), identical content is skipped
     /// (same inode).
@@ -750,6 +1841,18 @@ mod tests {
         let mut old = Vec::new();
         std::io::Read::read_to_end(&mut &held, &mut old).unwrap();
         assert_eq!(old, b"v1");
+        // The guest can write to the share: a link it left at the target or
+        // the temp name is replaced, never written through.
+        let outside = tmp.join("outside");
+        std::fs::write(&outside, b"keep").unwrap();
+        std::fs::remove_file(&staged).unwrap();
+        std::os::unix::fs::symlink(&outside, &staged).unwrap();
+        let tmp_name = format!(".exec-agent.tmp.{}", std::process::id());
+        std::os::unix::fs::symlink(&outside, dest.join(&tmp_name)).unwrap();
+        install_file_atomically(&guest_bin.join("exec-agent"), &staged).unwrap();
+        assert_eq!(std::fs::read(&outside).unwrap(), b"keep");
+        assert!(std::fs::symlink_metadata(&staged).unwrap().is_file());
+        assert_eq!(std::fs::read(&staged).unwrap(), b"v2-longer");
         let leftovers: Vec<_> = std::fs::read_dir(&dest)
             .unwrap()
             .flatten()
@@ -816,7 +1919,11 @@ mod tests {
         assert_eq!(cfg.exec_agent.as_deref(), Some("/agent/exec-agent"));
         assert_eq!(cfg.vsock_port, Some(EXEC_VSOCK_PORT));
         assert!(sandbox_dir.join("agent/exec-agent").exists());
-        assert!(sandbox_dir.join("docker-data.img").exists());
+        let image = sandbox_dir.join("docker-data.img");
+        let meta = std::fs::metadata(&image).unwrap();
+        assert_eq!(meta.len(), runtime_config::DOCKER_MIN_DATA_SIZE_BYTES);
+        // Sparse: only what the guest writes takes host space.
+        assert!(nanosb_platform::sys::file_usage_bytes(&image, &meta) < meta.len() / 4);
         let disks: Vec<_> = cfg
             .mounts
             .iter()

@@ -4,6 +4,7 @@ use std::io::Write;
 
 use nanosb_protocol::{FsEntry, FsRequest, FsResponse, FsStat};
 
+use crate::identity::{self, FsIds};
 use crate::wire::Writer;
 
 /// An open streamed fs write: the file handle is kept across `FsWriteChunk`
@@ -21,6 +22,14 @@ pub fn handle_fs(
     use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
 
+    // Files are the workload user's when the channel serves as that user, or
+    // the request asks for it.
+    let asked = match &req {
+        FsRequest::FsMkdir { workload_user, .. }
+        | FsRequest::FsWriteStreamOpen { workload_user, .. } => *workload_user,
+        _ => false,
+    };
+    let _ids = FsIds::enter(identity::for_request(asked, false)?)?;
     match req {
         FsRequest::FsRead {
             path,
@@ -28,12 +37,7 @@ pub fn handle_fs(
             length,
         } => {
             let data = std::fs::read(&path).map_err(|e| format!("read {}: {}", path, e))?;
-            let start = offset.unwrap_or(0) as usize;
-            let end = match length {
-                Some(l) => start.saturating_add(l as usize),
-                None => data.len(),
-            };
-            let slice = data.get(start..end).unwrap_or(&[]);
+            let slice = read_range(&data, offset, length);
             w.fs(&FsResponse::FsData {
                 data_base64: nanosb_protocol::base64_encode(slice),
             })
@@ -63,7 +67,9 @@ pub fn handle_fs(
             }
             w.fs(&FsResponse::Ok)
         }
-        FsRequest::FsWriteStreamOpen { path, append, mode } => {
+        FsRequest::FsWriteStreamOpen {
+            path, append, mode, ..
+        } => {
             if fs_stream.is_some() {
                 return Err("a streamed write is already open".to_string());
             }
@@ -151,6 +157,7 @@ pub fn handle_fs(
             path,
             recursive,
             mode,
+            ..
         } => {
             if recursive {
                 std::fs::create_dir_all(&path).map_err(|e| format!("mkdir {}: {}", path, e))?;
@@ -204,5 +211,40 @@ fn copy_path(from: std::path::PathBuf, to: std::path::PathBuf) -> Result<(), Str
         std::fs::copy(&from, &to)
             .map(|_| ())
             .map_err(|e| format!("copy {}: {}", from.display(), e))
+    }
+}
+
+/// The `offset`/`length` window of `data`, clamped to its end: a `length`
+/// past the end reads what is there (not nothing), an `offset` past it reads
+/// nothing.
+fn read_range(data: &[u8], offset: Option<u64>, length: Option<u64>) -> &[u8] {
+    let start = usize::try_from(offset.unwrap_or(0))
+        .unwrap_or(usize::MAX)
+        .min(data.len());
+    let end = match length {
+        Some(l) => start
+            .saturating_add(usize::try_from(l).unwrap_or(usize::MAX))
+            .min(data.len()),
+        None => data.len(),
+    };
+    &data[start..end]
+}
+
+#[cfg(test)]
+mod read_range_tests {
+    use super::read_range;
+
+    #[test]
+    fn read_range_clamps_a_length_past_the_end() {
+        let data = b"hello from dsk16\n";
+        // Regression: a window longer than the file read nothing, so the
+        // desktop's file preview (and chunked reads' last chunk) came back empty.
+        assert_eq!(read_range(data, Some(0), Some(1024)), data);
+        assert_eq!(read_range(data, Some(6), Some(1024)), b"from dsk16\n");
+        assert_eq!(read_range(data, Some(0), Some(5)), b"hello");
+        assert_eq!(read_range(data, None, None), data);
+        assert_eq!(read_range(data, Some(100), Some(4)), b"");
+        assert_eq!(read_range(data, Some(17), None), b"");
+        assert_eq!(read_range(data, Some(u64::MAX), Some(u64::MAX)), b"");
     }
 }

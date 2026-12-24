@@ -1,0 +1,386 @@
+//! Supervisor spawning with an explicit supervisor executable, plus the
+//! agent-specific spawn payload (interactive exec agent, boot env, mounts).
+
+use std::path::{Path, PathBuf};
+
+use crate::deploy::{
+    extract_boot_env, stage_exec_agent, wire_docker, Origin, SupervisorSpawn, EXEC_AGENT_IDLE_ARG,
+    EXEC_VSOCK_PORT,
+};
+
+/// The supervisor executable used when the caller does not supply one:
+/// `NANOSB_BINARY_PATH` when set and non-empty, else the current executable.
+///
+/// Tests run under the cargo test harness binary, which does not know the
+/// `__supervise` subcommand; honoring `NANOSB_BINARY_PATH` (as the runtime
+/// does) lets them spawn the real `nanosb` binary.
+pub fn supervisor_exe_default() -> anyhow::Result<PathBuf> {
+    match std::env::var("NANOSB_BINARY_PATH") {
+        Ok(path) if !path.is_empty() => Ok(PathBuf::from(path)),
+        _ => Ok(std::env::current_exe()?),
+    }
+}
+
+/// Spawn a detached supervisor process via `exe` and return its pid. The child
+/// is re-parented to init; use [`spawn_supervisor_foreground`] when the caller
+/// must own and reap it.
+pub fn spawn_supervisor_with_pid(exe: &Path, sp: &SupervisorSpawn) -> anyhow::Result<u32> {
+    let child = spawn_supervisor_child(exe, sp, false)?;
+    let pid = child.id();
+    drop(child);
+    Ok(pid)
+}
+
+/// Spawn the supervisor via `exe` as a live child of the caller (no `setsid`,
+/// no `drop`), so an external parent (the shim) owns and reaps it. Used by
+/// `nanosb supervise --foreground`.
+pub fn spawn_supervisor_foreground(
+    exe: &Path,
+    sp: &SupervisorSpawn,
+) -> anyhow::Result<std::process::Child> {
+    spawn_supervisor_child(exe, sp, true)
+}
+
+fn spawn_supervisor_child(
+    exe: &Path,
+    sp: &SupervisorSpawn,
+    foreground: bool,
+) -> anyhow::Result<std::process::Child> {
+    let supervisor_log = admit_then_write(sp, || {
+        let (need_mb, need_cpus) = sandbox_resources(&sp.config_json);
+        crate::capacity::reserve(&sp.name, need_mb, need_cpus).map_err(|e| anyhow::anyhow!("{e}"))
+    })?;
+    let supervisor_log_err = match supervisor_log.try_clone() {
+        Ok(f) => f,
+        Err(e) => {
+            crate::capacity::release_reservation(&sp.name);
+            return Err(e.into());
+        }
+    };
+
+    let mut cmd = std::process::Command::new(exe);
+    cmd.arg("__supervise")
+        .arg(&sp.name)
+        .arg(&sp.config_json)
+        .arg("--extra-mounts-json")
+        .arg(&sp.extra_mounts_json)
+        .arg("--timeout-secs")
+        .arg(sp.timeout_secs.to_string())
+        .env("NANOSB_BOOT_ENV", &sp.boot_env_json)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::from(supervisor_log))
+        .stderr(std::process::Stdio::from(supervisor_log_err));
+    if foreground {
+        cmd.arg("--foreground");
+    } else {
+        nanosb_platform::process::configure_detached(&mut cmd);
+    }
+    // The supervisor outlives its caller: it must hold none of the
+    // caller's descriptors (macOS: a socket being made on another thread).
+    nanosb_platform::process::no_inherited_fds(&mut cmd);
+    match cmd.spawn() {
+        Ok(child) => Ok(child),
+        Err(e) => {
+            crate::capacity::release_reservation(&sp.name);
+            Err(anyhow::anyhow!("failed to spawn supervisor: {}", e))
+        }
+    }
+}
+
+/// Admit the sandbox (`reserve`) **before** writing its `config.json`,
+/// `deploy.json`, `origin.json` and supervisor log, so an admission
+/// rejection leaves none of them behind (a config-only dir would look like a
+/// sandbox to reconcile and `nanosb gc`). A write failure after admission
+/// releases the reservation. Returns the open supervisor log.
+fn admit_then_write(
+    sp: &SupervisorSpawn,
+    reserve: impl FnOnce() -> anyhow::Result<()>,
+) -> anyhow::Result<std::fs::File> {
+    reserve()?;
+    write_spawn_files(sp).inspect_err(|_| crate::capacity::release_reservation(&sp.name))
+}
+
+/// Write the files a supervisor reads at start; returns its log file.
+fn write_spawn_files(sp: &SupervisorSpawn) -> anyhow::Result<std::fs::File> {
+    std::fs::create_dir_all(sp.sandbox_dir.join("logs"))?;
+    // Every front door gets an env salt, so the supervisor records an env
+    // digest `nanosb apply` can compare.
+    crate::apply::ensure_env_salt(&sp.sandbox_dir)?;
+    let config_path = sp.sandbox_dir.join("config.json");
+    std::fs::write(&config_path, &sp.config_json)?;
+    let deploy = serde_json::json!({
+        "config_json": sp.config_json,
+        "extra_mounts_json": sp.extra_mounts_json,
+    });
+    let deploy_path = sp.sandbox_dir.join("deploy.json");
+    std::fs::write(&deploy_path, deploy.to_string())?;
+    let origin_path = sp.sandbox_dir.join("origin.json");
+    std::fs::write(&origin_path, &sp.origin_json)?;
+    let supervisor_log_path = sp.sandbox_dir.join("logs").join("supervisor.log");
+    let supervisor_log = std::fs::File::create(&supervisor_log_path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        for path in [
+            &config_path,
+            &deploy_path,
+            &origin_path,
+            &supervisor_log_path,
+        ] {
+            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644));
+        }
+    }
+    Ok(supervisor_log)
+}
+
+/// Why a stopped sandbox's restart would fail on its saved mounts: the
+/// `deploy.json` extra mounts a restart re-uses point at host paths that are
+/// gone. A missing project clone (under `.nanosandbox/clones`) gets
+/// [`CLONE_REMOVED`]. `Ok` when every path exists, or there is no readable
+/// `deploy.json` (nothing to check; the runtime reports its own error).
+pub fn check_restart_mounts(sandbox_dir: &Path) -> Result<(), String> {
+    let Ok(raw) = std::fs::read_to_string(sandbox_dir.join("deploy.json")) else {
+        return Ok(());
+    };
+    let Some(mounts) = serde_json::from_str::<serde_json::Value>(&raw)
+        .ok()
+        .and_then(|v| v.get("extra_mounts_json")?.as_str().map(str::to_string))
+        .and_then(|m| serde_json::from_str::<Vec<runtime_config::ExtraMount>>(&m).ok())
+    else {
+        return Ok(());
+    };
+    for m in mounts {
+        let host = Path::new(&m.host_path);
+        if host.exists() {
+            continue;
+        }
+        let in_clones = sandbox::project::clones_roots()
+            .iter()
+            .any(|r| host.starts_with(r))
+            || host
+                .components()
+                .collect::<Vec<_>>()
+                .windows(2)
+                .any(|w| w[0].as_os_str() == ".nanosandbox" && w[1].as_os_str() == "clones");
+        return Err(if in_clones {
+            CLONE_REMOVED.to_string()
+        } else {
+            format!(
+                "This sandbox's mount {} no longer exists; recreate the sandbox.",
+                host.display()
+            )
+        });
+    }
+    Ok(())
+}
+
+/// [`check_restart_mounts`]'s answer for a removed project clone.
+pub const CLONE_REMOVED: &str = "This sandbox's project clone was removed; recreate the sandbox.";
+
+/// Extract `(memory_mb, cpus)` from a serialized sandbox config JSON.
+fn sandbox_resources(config_json: &str) -> (u64, u32) {
+    let v: serde_json::Value = serde_json::from_str(config_json).unwrap_or_default();
+    let memory_mb = v.get("memory_mb").and_then(|x| x.as_u64()).unwrap_or(0);
+    let cpus = v.get("cpus").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
+    (memory_mb, cpus)
+}
+
+/// The exec-PTY wiring of an interactive agent: the host exec socket, and the
+/// program + args the panel runs over the PTY.
+pub type ExecPty = (PathBuf, String, Vec<String>);
+
+/// A ready-to-spawn agent sandbox: the supervisor payload plus, for an
+/// interactive agent, how to launch it over the exec PTY.
+#[derive(Debug, Clone)]
+pub struct AgentSpawn {
+    pub spawn: SupervisorSpawn,
+    pub exec_pty: Option<ExecPty>,
+}
+
+/// Build the supervisor payload for a planned agent sandbox.
+///
+/// Interactive mode: the real TTY comes from the in-guest exec agent's PTY, not
+/// the VM console (krun_add_console_port_tty is unusable here). Stage the agent,
+/// bridge a host vsock socket, and make it PID 1 so the caller can run the
+/// agent through `ExecClient` with a PTY. Env is split off into the boot env so
+/// secrets never hit disk or the supervisor command line.
+pub fn prepare_agent_spawn(
+    config: &sandbox::AgentSandboxConfig,
+    name: &str,
+    sandbox_dir: &Path,
+    plan: &sandbox::deploy::DeployPlan,
+    mut rc: runtime_config::SandboxConfig,
+) -> anyhow::Result<AgentSpawn> {
+    let mut interactive_exec: Option<(String, Vec<String>)> = None;
+    let mut exec_agent_mount: Option<runtime_config::ExtraMount> = None;
+    if config.interactive {
+        // The program launched over the PTY. An explicit `sandbox.command`
+        // (e.g. a shell for tests) overrides the agent command.
+        let (program, args) = match &config.sandbox.command {
+            Some(c) => (c.clone(), config.sandbox.command_args.clone()),
+            None => (
+                plan.agent_command.binary.clone(),
+                plan.agent_command.args.clone(),
+            ),
+        };
+        let agent_dir = sandbox_dir.join("agent");
+        let guest_path = stage_exec_agent(&agent_dir)
+            .map_err(|e| anyhow::anyhow!("Interactive mode needs the exec agent: {}", e))?;
+        let exec_sock = sandbox_dir.join("exec.sock");
+        let _ = std::fs::remove_file(&exec_sock);
+        wire_interactive_exec(&mut rc, guest_path, &exec_sock);
+        exec_agent_mount = Some(runtime_config::ExtraMount {
+            tag: "agent".to_string(),
+            host_path: agent_dir.to_string_lossy().to_string(),
+            target: "/agent".to_string(),
+            readonly: false,
+            give: false,
+        });
+        interactive_exec = Some((program, args));
+    }
+
+    // Docker: same wiring as the spec path. Provisions the `/var/lib/docker`
+    // data disk and, when the exec agent is not already PID 1 (interactive),
+    // stages it resident so it can bootstrap dockerd.
+    if let Some(mount) = wire_docker(&mut rc, sandbox_dir)
+        .map_err(|e| anyhow::anyhow!("Failed to set up Docker: {}", e))?
+    {
+        exec_agent_mount = Some(mount);
+    }
+
+    // A single file mounted into the project's clone needs an empty file there
+    // to cover; the clone's automatic commit must not pick it up.
+    let files: Vec<&str> = rc
+        .mounts
+        .iter()
+        .filter(|m| m.file || m.host_path.is_file())
+        .map(|m| m.container_path.as_str())
+        .collect();
+    let clones = sandbox::project::clones_roots();
+    for m in &plan.mounts {
+        if clones.iter().any(|c| m.host_path.starts_with(c)) {
+            sandbox::project::exclude_file_mounts(&m.host_path, &m.guest_path, &files);
+        }
+    }
+
+    let config_json = serde_json::to_string(&rc)
+        .map_err(|e| anyhow::anyhow!("Failed to serialize config: {}", e))?;
+    let (config_json, boot_env_json) = extract_boot_env(&config_json)
+        .map_err(|e| anyhow::anyhow!("Failed to prepare boot env: {}", e))?;
+    let mut extra_mounts = super::extra_mounts_from_plan(plan);
+    if let Some(mount) = exec_agent_mount {
+        // Mount the exec agent FIRST: the guest init aborts the whole extra-mount
+        // loop on the first failure, and agent-state mounts (e.g.
+        // /home/developer/.claude) fail on images that lack that home dir. The
+        // agent mount target (/agent) always resolves, so it must not be skipped.
+        extra_mounts.insert(0, mount);
+    }
+    let extra_mounts_json = serde_json::to_string(&extra_mounts)
+        .map_err(|e| anyhow::anyhow!("Failed to serialize mounts: {}", e))?;
+
+    Ok(AgentSpawn {
+        spawn: SupervisorSpawn {
+            name: name.to_string(),
+            sandbox_dir: sandbox_dir.to_path_buf(),
+            config_json,
+            extra_mounts_json,
+            boot_env_json,
+            origin_json: Origin::cli(Vec::new(), Vec::new()).to_json(),
+            timeout_secs: rc.timeout_secs,
+        },
+        exec_pty: interactive_exec
+            .map(|(program, args)| (sandbox_dir.join("exec.sock"), program, args)),
+    })
+}
+
+/// Wire the runtime config for interactive mode: bridge the exec vsock socket
+/// and launch the exec agent. With Docker the agent runs resident (root, started
+/// by init before the drop to the sandbox user) with an idle workload; otherwise
+/// it is PID 1 serving on the vsock port.
+pub fn wire_interactive_exec(
+    rc: &mut runtime_config::SandboxConfig,
+    guest_path: String,
+    exec_sock: &Path,
+) {
+    rc.vsock_socket = Some(exec_sock.to_string_lossy().to_string());
+    rc.vsock_port = Some(EXEC_VSOCK_PORT);
+    if rc.docker.as_ref().is_some_and(|d| d.enabled) {
+        rc.exec_agent = Some(guest_path.clone());
+        rc.command = Some(guest_path);
+        rc.command_args = vec![EXEC_AGENT_IDLE_ARG.to_string()];
+    } else {
+        rc.command = Some(guest_path);
+        rc.command_args = vec![EXEC_VSOCK_PORT.to_string()];
+    }
+}
+
+#[cfg(test)]
+mod admission_tests {
+    use super::*;
+
+    fn spawn_in(dir: &Path) -> SupervisorSpawn {
+        SupervisorSpawn {
+            name: "nanosb-test-admit".into(),
+            sandbox_dir: dir.to_path_buf(),
+            config_json: r#"{"memory_mb":512,"cpus":1}"#.into(),
+            extra_mounts_json: "[]".into(),
+            boot_env_json: "{}".into(),
+            origin_json: "{}".into(),
+            timeout_secs: 30,
+        }
+    }
+
+    /// An admission rejection writes nothing: no config-only dir that
+    /// reconcile or `nanosb gc` would have to reason about.
+    #[test]
+    fn admission_rejection_leaves_nothing_behind() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("sandboxes/nanosb-test-admit");
+        let err =
+            admit_then_write(&spawn_in(&dir), || anyhow::bail!("VM cap reached")).unwrap_err();
+        assert!(err.to_string().contains("VM cap"), "{err}");
+        assert!(!dir.exists(), "nothing written on rejection");
+    }
+
+    #[test]
+    fn a_restart_with_a_removed_clone_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("sandboxes/sb");
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(check_restart_mounts(&dir), Ok(()), "no deploy.json");
+        let clone = tmp.path().join(".nanosandbox/clones/abcd/1234");
+        std::fs::create_dir_all(&clone).unwrap();
+        let write = |host: &Path| {
+            let mounts = serde_json::json!([{
+                "tag": "ws", "host_path": host.display().to_string(),
+                "target": "/home/developer", "readonly": false
+            }]);
+            let deploy =
+                serde_json::json!({"config_json": "{}", "extra_mounts_json": mounts.to_string()});
+            std::fs::write(dir.join("deploy.json"), deploy.to_string()).unwrap();
+        };
+        write(&clone);
+        assert_eq!(check_restart_mounts(&dir), Ok(()));
+        std::fs::remove_dir_all(&clone).unwrap();
+        assert_eq!(check_restart_mounts(&dir), Err(CLONE_REMOVED.to_string()));
+        write(&tmp.path().join("gone"));
+        assert!(check_restart_mounts(&dir)
+            .unwrap_err()
+            .contains("no longer exists"));
+    }
+
+    #[test]
+    fn admitted_spawn_writes_its_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("sandboxes/nanosb-test-admit");
+        admit_then_write(&spawn_in(&dir), || Ok(())).unwrap();
+        for f in [
+            "config.json",
+            "deploy.json",
+            "origin.json",
+            "logs/supervisor.log",
+        ] {
+            assert!(dir.join(f).exists(), "{f}");
+        }
+    }
+}

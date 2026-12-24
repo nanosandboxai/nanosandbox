@@ -3,7 +3,7 @@
 
 Reads the clap definitions in ``src/main.rs`` (subcommands, long/short flags,
 global flags, aliases, nested subcommands) and the TUI slash-command surface in
-``src/tui/commands.rs`` (``HELP_ENTRIES`` + the slash-command parser literals)
+``crates/commands/src/lib.rs`` (``HELP_ENTRIES`` + the slash-command parser literals)
 and writes ``scripts/docs/cli-surface.json``.
 
 Deterministic: the same source files always produce the same JSON (no
@@ -20,7 +20,7 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 CLI_RS = os.path.join(ROOT, "src", "main.rs")
-TUI_RS = os.path.join(ROOT, "src", "tui", "commands.rs")
+TUI_RS = os.path.join(ROOT, "crates", "commands", "src", "lib.rs")
 DEFAULT_OUT = os.path.join(ROOT, "scripts", "docs", "cli-surface.json")
 
 
@@ -35,6 +35,62 @@ def read(path: str) -> str:
             return fh.read()
     except OSError as exc:
         fail(f"cannot read {path}: {exc}")
+
+
+def without_tests(text: str) -> str:
+    """``text`` without its ``#[cfg(test)]`` items: from each such attribute
+    to the end of the item it marks (the brace that closes its block, or its
+    ``;``). Test code is full of string literals (paths, sample input) that
+    are not part of the surface. Strings, chars and comments are skipped
+    while counting braces."""
+    out = []
+    pos = 0
+    marker = "#[cfg(test)]"
+    while True:
+        start = text.find(marker, pos)
+        if start < 0:
+            out.append(text[pos:])
+            return "".join(out)
+        out.append(text[pos:start])
+        i, n, depth = start + len(marker), len(text), 0
+        while i < n:
+            c = text[i]
+            if text.startswith("//", i):
+                j = text.find("\n", i)
+                i = n if j < 0 else j + 1
+                continue
+            if text.startswith("/*", i):
+                j = text.find("*/", i + 2)
+                i = n if j < 0 else j + 2
+                continue
+            raw = re.match(r'r(#*)"', text[i:i + 260]) if c == "r" and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_")) else None
+            if raw:
+                end = '"' + raw.group(1)
+                j = text.find(end, i + len(raw.group(0)))
+                i = n if j < 0 else j + len(end)
+                continue
+            if c == '"':
+                i += 1
+                while i < n and text[i] != '"':
+                    i += 2 if text[i] == "\\" else 1
+                i += 1
+                continue
+            if c == "'":
+                m = re.match(r"'(\\.[^']*|[^'\\])'", text[i:i + 12])
+                i += len(m.group(0)) if m else 1
+                continue
+            if c == "{":
+                depth += 1
+            elif c == "}":
+                depth -= 1
+                if depth == 0:
+                    i += 1
+                    break
+            elif c == ";" and depth == 0:
+                i += 1
+                break
+            i += 1
+        pos = i
 
 
 def kebab(name: str) -> str:
@@ -343,11 +399,11 @@ def main():
         "about": "Machine-readable CLI + TUI surface for docs-accuracy checks.",
         "sources": {
             "cli": "src/main.rs",
-            "tui": "src/tui/commands.rs",
+            "tui": "crates/commands/src/lib.rs",
             "extractor": "scripts/docs/extract-cli-surface.py",
         },
-        "cli": build_cli(tokenize(read(CLI_RS))),
-        "tui": build_tui(read(TUI_RS)),
+        "cli": build_cli(tokenize(without_tests(read(CLI_RS)))),
+        "tui": build_tui(without_tests(read(TUI_RS))),
     }
     os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
     with open(out, "w", encoding="utf-8") as fh:

@@ -162,6 +162,13 @@ extern "C" {
 
     // --- Filesystem ---
     pub fn krun_add_virtiofs(ctx_id: c_uint, tag: *const c_char, path: *const c_char) -> c_int;
+    pub fn krun_add_virtiofs3(
+        ctx_id: c_uint,
+        tag: *const c_char,
+        path: *const c_char,
+        shm_size: u64,
+        read_only: bool,
+    ) -> c_int;
     pub fn krun_add_virtiofs2(
         ctx_id: c_uint,
         tag: *const c_char,
@@ -502,12 +509,27 @@ pub fn safe_set_root_disk(ctx_id: u32, disk_path: &str) -> Result<(), String> {
 // Safe Rust wrappers — Filesystem
 // ---------------------------------------------------------------------------
 
-pub fn safe_add_virtiofs(ctx_id: u32, tag: &str, path: &str) -> Result<(), String> {
+/// Share a host folder. `read_only` is enforced by the device, on the host: a
+/// root guest that remounts the share still cannot write to it.
+pub fn safe_add_virtiofs(
+    ctx_id: u32,
+    tag: &str,
+    path: &str,
+    read_only: bool,
+) -> Result<(), String> {
     let c_tag = to_cstring(tag).ok_or_else(|| "Invalid virtiofs tag".to_string())?;
     let c_path = to_cstring(path).ok_or_else(|| "Invalid virtiofs path".to_string())?;
-    let ret = unsafe { krun_add_virtiofs(ctx_id as c_uint, c_tag.as_ptr(), c_path.as_ptr()) };
+    let ret = unsafe {
+        krun_add_virtiofs3(
+            ctx_id as c_uint,
+            c_tag.as_ptr(),
+            c_path.as_ptr(),
+            0,
+            read_only,
+        )
+    };
     if ret < 0 {
-        Err(format!("krun_add_virtiofs failed with code {}", ret))
+        Err(format!("krun_add_virtiofs3 failed with code {}", ret))
     } else {
         Ok(())
     }

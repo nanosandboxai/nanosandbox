@@ -186,8 +186,8 @@ half and a side-effect half in `nanosb_host::deploy`:
   `dockerd`). With no workload `command`, the workload is the agent's `idle`
   placeholder (run as the spec user). Exec sessions run as root unless the
   request sets `workload_user`, which drops that session to the workload user
-  (`/.nanosb_user.json`); the TUI's agent PTY always asks for it, so the code
-  agent still runs as `developer`. Without this a `developer` workload made
+  (`/.nanosb_user.json`); the TUI's agent PTY and the desktop's terminal always
+  ask for it, so the code agent still runs as `developer`. Without this a `developer` workload made
   the agent itself non-root, and Docker could not start at all.
 - `materialize_docker` creates/grows the sparse data disk and, when planned,
   stages the exec-agent binary. Staging writes a temp file and renames it over
@@ -210,7 +210,7 @@ the guest-bin dir, the same as `nanosb exec`.
 
 **Tier 1 is implemented.** Setting `docker.enabled: true` provisions a sparse
 raw data disk (`disk_image: "raw"`, `fstype: "ext4"`) attached as virtio-blk
-with block_id `diskN`, mounts it at `/var/lib/docker`, writes `/etc/docker/daemon.json`, and starts
+with block_id `diskN`, mounts it at `/var/lib/docker`, writes `/etc/docker/daemon.json` (one that the user mounts there replaces it, the pinned storage settings included), and starts
 `dockerd` in the guest at boot with `--bridge=none --iptables=false
 --ip6tables=false`. `DOCKER_HOST` is set in the boot environment by the
 host runtime (the exec-agent no longer sets it). The guest exec-agent links

@@ -23,6 +23,8 @@ pub enum SnapshotError {
     NotFound(String),
     AlreadyExists(String),
     Invalid(String),
+    /// Not now: why.
+    Busy(String),
     Io(std::io::Error),
 }
 
@@ -32,6 +34,7 @@ impl std::fmt::Display for SnapshotError {
             SnapshotError::NotFound(id) => write!(f, "snapshot '{id}' not found"),
             SnapshotError::AlreadyExists(id) => write!(f, "snapshot '{id}' already exists"),
             SnapshotError::Invalid(msg) => write!(f, "invalid snapshot: {msg}"),
+            SnapshotError::Busy(why) => write!(f, "{why}"),
             SnapshotError::Io(e) => write!(f, "snapshot io error: {e}"),
         }
     }
@@ -50,6 +53,7 @@ impl SnapshotError {
                 format!("snapshot '{id}' already exists"),
             ),
             SnapshotError::Invalid(msg) => nanosb_protocol::ProtocolError::bad_request(msg.clone()),
+            SnapshotError::Busy(why) => nanosb_protocol::ProtocolError::invalid_state(why.clone()),
             SnapshotError::Io(e) => nanosb_protocol::ProtocolError::io(e.to_string()),
         }
     }
@@ -89,13 +93,40 @@ impl SnapshotStore {
             None => format!("{}-{}", validate_id(sandbox)?, created_at_ms),
         };
         let dir = self.root.join(&id);
+        let hold = hold(sandbox_dir)?;
+        // Also one of this name that a helper left unfinished.
+        self.sweep_partial(sandbox);
         if dir.exists() {
             return Err(SnapshotError::AlreadyExists(id));
         }
+        // Disk mode: the sandbox's writes live on its disk; flush the guest's
+        // page cache first (best effort; a stopped or paused one can't).
+        let exec = sandbox_dir.join("exec.sock");
+        let mut notice = None;
+        if exec.exists() && !vm_paused(sandbox_dir) {
+            // The sandbox goes on, so nothing is held.
+            let flushed = runtime::exec::flush_guest(&exec, false, runtime::exec::FLUSH_WITHIN);
+            notice = flushed
+                .err()
+                .map(|e| runtime::exec::flush_notice("snapshot", &e));
+            if let Some(n) = &notice {
+                tracing::warn!("{n}");
+            }
+        }
         std::fs::create_dir_all(&dir).map_err(SnapshotError::Io)?;
+        std::fs::write(dir.join(PARTIAL_FILE), sandbox).map_err(SnapshotError::Io)?;
 
         let state = dir.join("state");
-        copy_tree(sandbox_dir, &state)?;
+        let copied = Frozen::new(sandbox_dir, &dir.join(".clone-probe")).and_then(|frozen| {
+            copy_tree(sandbox_dir, &state, &|| frozen.check())?;
+            frozen.check()
+        });
+        drop(hold);
+        if let Err(e) = copied {
+            // Never kept: it may be no state its disks ever had.
+            let _ = std::fs::remove_dir_all(&dir);
+            return Err(e);
+        }
 
         // Hashed once: a sandbox disk is large, the state never changes.
         let hash = hash_dir(&dir);
@@ -106,12 +137,14 @@ impl SnapshotStore {
             "created_at_ms": created_at_ms,
             "includes_memory": false,
             "hash": hash,
+            "notice": notice,
         });
         std::fs::write(
             dir.join("manifest.json"),
             serde_json::to_string_pretty(&manifest).unwrap_or_default(),
         )
         .map_err(SnapshotError::Io)?;
+        let _ = std::fs::remove_file(dir.join(PARTIAL_FILE));
 
         Ok(SnapshotInfo {
             id,
@@ -121,7 +154,23 @@ impl SnapshotStore {
             hash: Some(hash),
             created_at_ms,
             includes_memory: false,
+            notice,
         })
+    }
+
+    /// Delete what a helper that died left of its snapshot of `sandbox`. The
+    /// caller has the sandbox's [`hold`]: nobody else is taking one.
+    fn sweep_partial(&self, sandbox: &str) {
+        for entry in std::fs::read_dir(&self.root)
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            let of = std::fs::read_to_string(entry.path().join(PARTIAL_FILE));
+            if of.is_ok_and(|s| s == sandbox) {
+                let _ = std::fs::remove_dir_all(entry.path());
+            }
+        }
     }
 
     /// List all snapshots, sorted by id.
@@ -171,6 +220,10 @@ impl SnapshotStore {
                 .and_then(|v| v.as_u64())
                 .unwrap_or(0),
             includes_memory: false,
+            notice: manifest
+                .get("notice")
+                .and_then(|v| v.as_str())
+                .map(String::from),
         })
     }
 
@@ -196,7 +249,7 @@ impl SnapshotStore {
         let src = self.get(id)?;
         let src_state = self.root.join(&src.id).join("state");
         let _ = new_sandbox; // name rewrite handled by the caller's deploy path
-        copy_tree(&src_state, new_sandbox_dir)?;
+        copy_tree(&src_state, new_sandbox_dir, &|| Ok(()))?;
         Ok(src)
     }
 }
@@ -229,6 +282,190 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
+/// In a snapshot's folder until it is complete: the sandbox it is of.
+const PARTIAL_FILE: &str = ".partial";
+
+use nanosb_host::supervisor::disk_swap::is_aside;
+use nanosb_host::supervisor::vm::LOCK_FILE as VM_LOCK;
+
+/// The file in a sandbox's folder that is locked while a snapshot of it is
+/// taken. The lock ends with its holder, however that ends.
+const HOLD_FILE: &str = "snapshot.lock";
+
+/// How long a request waits for the hold: Pause and Resume take it for an
+/// instant each, a snapshot for its whole copy.
+const HOLD_WAIT: std::time::Duration = std::time::Duration::from_millis(300);
+
+/// The sandbox's snapshot hold ([`hold`]), until dropped.
+pub struct Hold(#[allow(dead_code)] std::fs::File);
+
+/// Take the snapshot hold of the sandbox in `dir`: nobody else suspends or
+/// resumes its VM meanwhile. [`SnapshotError::Busy`] while a snapshot has it.
+pub fn hold(dir: &Path) -> Result<Hold, SnapshotError> {
+    let deadline = std::time::Instant::now() + HOLD_WAIT;
+    loop {
+        match nanosb_platform::sys::try_lock_exclusive(&dir.join(HOLD_FILE)) {
+            Ok(Some(f)) => return Ok(Hold(f)),
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Ok(None) => {
+                return Err(SnapshotError::Busy(format!(
+                    "a snapshot of '{}' is being taken. Try again when it is done",
+                    dir.file_name().unwrap_or_default().to_string_lossy()
+                )))
+            }
+            Err(e) => return Err(SnapshotError::Io(e)),
+        }
+    }
+}
+
+/// Whether a snapshot of the sandbox in `dir` is being taken.
+///
+/// It asks by taking a shared lock for a moment. A process forked in that
+/// moment holds a copy of it (flock locks belong to the open file, which a
+/// fork shares) until it runs its program, whose start closes the descriptor
+/// (opened close-on-exec, as every file std opens): microseconds, or as long
+/// as a test's bare fork lives. [`hold`] waits [`HOLD_WAIT`] for such a
+/// lock, so a Pause, Resume or snapshot at most waits that moment.
+pub fn being_taken(dir: &Path) -> bool {
+    // One that can't be locked could not be taken either.
+    nanosb_platform::sys::is_locked(&dir.join(HOLD_FILE)).unwrap_or(false)
+}
+
+/// What must not change while a sandbox's disks are copied.
+enum Still {
+    /// The host clones a file in one step: the guest may go on.
+    Cloned,
+    /// Nothing runs: `state.json` as it was (a start writes it).
+    Stopped(Option<String>),
+    /// Its VM is suspended; `resume`d afterwards unless the user had paused it.
+    Suspended {
+        pid: i32,
+        run: Option<String>,
+        resume: bool,
+    },
+}
+
+/// The sandbox, held still for a copy; it runs on when this is dropped.
+struct Frozen<'a> {
+    dir: &'a Path,
+    still: Still,
+}
+
+/// How long a VM may take to stand still.
+const SUSPEND_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+impl<'a> Frozen<'a> {
+    /// `probe`: a path beside the copy, to try a clone at. The caller has the
+    /// [`hold`].
+    fn new(dir: &'a Path, probe: &Path) -> Result<Self, SnapshotError> {
+        let supervisor = nanosb_host::supervisor::client::SupervisorClient::at(dir.to_path_buf());
+        let state = supervisor.read_state();
+        let live = state
+            .as_ref()
+            .filter(|s| s.state.is_active() && supervisor.is_running());
+        let name = dir.file_name().unwrap_or_default().to_string_lossy();
+        let still = match live {
+            None => Still::Stopped(run_of(dir)),
+            Some(s) if s.state == crate::supervisor::SandboxState::Starting => {
+                return Err(SnapshotError::Busy(format!(
+                    "sandbox '{name}' is still starting. Take the snapshot once it runs"
+                )))
+            }
+            _ if nanosb_platform::sparse::clones(&dir.join("state.json"), probe) => Still::Cloned,
+            Some(s) => suspended(s.pid.unwrap_or(0), run_of(dir))
+                .ok_or_else(|| SnapshotError::Busy(format!(
+                    "the VM of '{name}' could not be suspended for the copy, so no snapshot was taken"
+                )))?,
+        };
+        Ok(Self { dir, still })
+    }
+
+    /// Whether nothing has written to the sandbox's disks since: a Stop, a
+    /// Kill, a restart or a start goes ahead at any time, and ends the copy.
+    fn check(&self) -> Result<(), SnapshotError> {
+        let same = match &self.still {
+            Still::Cloned => true,
+            Still::Stopped(run) => run_of(self.dir) == *run,
+            Still::Suspended { pid, run, .. } => {
+                run_of(self.dir) == *run
+                    && nanosb_platform::process::is_suspended(*pid).unwrap_or(false)
+            }
+        };
+        if same {
+            return Ok(());
+        }
+        Err(SnapshotError::Busy(
+            "the sandbox was stopped, restarted or started while it was copied, so the snapshot was discarded"
+                .into(),
+        ))
+    }
+}
+
+/// Suspend VM `pid`; `None` when it did not stand still in time (it goes on).
+fn suspended(pid: i32, run: Option<String>) -> Option<Still> {
+    use nanosb_platform::process::{is_suspended, resume, suspend};
+    if pid <= 0 {
+        return None;
+    }
+    if is_suspended(pid).ok()? {
+        // The user paused it.
+        return Some(Still::Suspended {
+            pid,
+            run,
+            resume: false,
+        });
+    }
+    suspend(pid).ok()?;
+    let deadline = std::time::Instant::now() + SUSPEND_WAIT;
+    // The signal is delivered asynchronously.
+    while !is_suspended(pid).unwrap_or(false) {
+        if std::time::Instant::now() >= deadline {
+            let _ = resume(pid);
+            return None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    Some(Still::Suspended {
+        pid,
+        run,
+        resume: true,
+    })
+}
+
+/// The run and state `state.json` names: another once it is started, stopped
+/// or restarted.
+fn run_of(dir: &Path) -> Option<String> {
+    nanosb_host::supervisor::client::SupervisorClient::at(dir.to_path_buf())
+        .read_state()
+        .map(|s| format!("{:?} {:?} {}", s.state, s.pid, s.started_at))
+}
+
+impl Drop for Frozen<'_> {
+    fn drop(&mut self) {
+        if let Still::Suspended {
+            pid, resume: true, ..
+        } = &self.still
+        {
+            let _ = nanosb_platform::process::resume(*pid);
+        }
+    }
+}
+
+fn vm_paused(dir: &Path) -> bool {
+    nanosb_host::supervisor::client::SupervisorClient::at(dir.to_path_buf())
+        .read_state()
+        .filter(|s| s.state.is_active())
+        .and_then(|s| s.pid)
+        .is_some_and(|p| nanosb_platform::process::is_suspended(p).unwrap_or(false))
+}
+
+/// Whether `path` is a disk a guest writes to.
+fn is_disk(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e == "ext4" || e == "img")
+}
+
 /// Copy one file of a sandbox. A disk-mode sandbox's writable disk
 /// (`rw.ext4`, sparse, sized to the disk quota) copies its data ranges only
 /// (an APFS clone on macOS), and stays sparse.
@@ -249,7 +486,12 @@ const ENDPOINT_FILES: [&str; 2] = ["control.sock", "exec.sock"];
 /// Recursively copy `src` into `dst`, skipping IPC endpoints (`control.sock`,
 /// `exec.sock`), symlinks and the per-boot staged `agent/` mount. Only regular
 /// files and directories are copied, so any other special file is skipped too.
-fn copy_tree(src: &Path, dst: &Path) -> Result<(), SnapshotError> {
+/// `check` runs before and after each disk ([`is_disk`]), and ends the copy.
+fn copy_tree(
+    src: &Path,
+    dst: &Path,
+    check: &dyn Fn() -> Result<(), SnapshotError>,
+) -> Result<(), SnapshotError> {
     if !src.exists() {
         return Ok(());
     }
@@ -260,7 +502,12 @@ fn copy_tree(src: &Path, dst: &Path) -> Result<(), SnapshotError> {
     };
     for entry in entries.flatten() {
         let name = entry.file_name();
-        if name == "agent" || ENDPOINT_FILES.iter().any(|e| name == *e) {
+        if name == "agent"
+            || name == HOLD_FILE
+            || name == VM_LOCK
+            || is_aside(&name.to_string_lossy())
+            || ENDPOINT_FILES.iter().any(|e| name == *e)
+        {
             continue;
         }
         let path = entry.path();
@@ -273,9 +520,16 @@ fn copy_tree(src: &Path, dst: &Path) -> Result<(), SnapshotError> {
         }
         let target = dst.join(&name);
         if ft.is_dir() {
-            copy_tree(&path, &target)?;
+            copy_tree(&path, &target, check)?;
         } else if ft.is_file() {
+            let disk = is_disk(&path);
+            if disk {
+                check()?;
+            }
             copy_file(&path, &target)?;
+            if disk {
+                check()?;
+            }
         }
     }
     Ok(())
@@ -287,6 +541,7 @@ fn hash_dir(dir: &Path) -> String {
     let mut files: Vec<PathBuf> = Vec::new();
     collect_files(dir, &mut files);
     files.sort();
+    files.retain(|f| *f != dir.join(PARTIAL_FILE));
     for f in files {
         if let Ok(rel) = f.strip_prefix(dir) {
             hasher.update(rel.to_string_lossy().as_bytes());
@@ -491,6 +746,151 @@ mod tests {
             .join("marker.txt");
         assert_eq!(std::fs::read_to_string(&snap_copy).unwrap(), "payload-123");
         assert!(!info.includes_memory);
+    }
+
+    /// A `sleep` standing in for a VM whose supervisor answers.
+    #[cfg(unix)]
+    struct FakeVm {
+        dir: tempfile::TempDir,
+        child: std::process::Child,
+        _socket: nanosb_platform::local::LocalListener,
+    }
+
+    #[cfg(unix)]
+    impl FakeVm {
+        fn new() -> Self {
+            let dir = tempfile::Builder::new().prefix("nsb").tempdir().unwrap();
+            let child = std::process::Command::new("sleep")
+                .arg("60")
+                .spawn()
+                .unwrap();
+            let socket =
+                nanosb_platform::local::LocalListener::bind(&dir.path().join("control.sock"))
+                    .unwrap();
+            let vm = Self {
+                dir,
+                child,
+                _socket: socket,
+            };
+            vm.state("running", "t1");
+            std::fs::write(vm.dir.path().join("rw.ext4"), "disk").unwrap();
+            vm
+        }
+        fn state(&self, state: &str, started: &str) {
+            let pid = self.pid();
+            let me = std::process::id();
+            let json = format!(
+                r#"{{"sandbox_name":"s","state":"{state}","pid":{pid},"exit_code":null,"started_at":"{started}","config_hash":"","supervisor_pid":{me}}}"#
+            );
+            std::fs::write(self.dir.path().join("state.json"), json).unwrap();
+        }
+        fn pid(&self) -> i32 {
+            self.child.id() as i32
+        }
+        fn suspended(&self) -> bool {
+            nanosb_platform::process::is_suspended(self.pid()).unwrap()
+        }
+        fn settles(&self, want: bool) -> bool {
+            (0..200).any(|_| {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                self.suspended() == want
+            })
+        }
+        /// Held still as on a host that can't clone (`/dev/null` takes none).
+        fn freeze(&self) -> Result<Frozen<'_>, SnapshotError> {
+            Frozen::new(self.dir.path(), Path::new("/dev/null/x"))
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for FakeVm {
+        fn drop(&mut self) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+
+    /// The VM stands still while its disks are copied; one the user had
+    /// paused stays paused; a sandbox still starting has no snapshot.
+    #[cfg(unix)]
+    #[test]
+    fn a_vm_is_suspended_only_for_the_copy() {
+        let vm = FakeVm::new();
+        let frozen = vm.freeze().unwrap();
+        assert!(vm.suspended());
+        frozen.check().unwrap();
+        drop(frozen);
+        assert!(vm.settles(false));
+        nanosb_platform::process::suspend(vm.pid()).unwrap();
+        assert!(vm.settles(true));
+        let frozen = vm.freeze().unwrap();
+        frozen.check().unwrap();
+        drop(frozen);
+        assert!(!vm.settles(false), "the user's Pause was lost");
+        vm.state("starting", "t1");
+        let e = vm.freeze().err().unwrap().to_string();
+        assert!(e.contains("still starting"), "{e}");
+    }
+
+    /// Whatever may have written to the disks meanwhile ends the copy.
+    #[cfg(unix)]
+    #[test]
+    fn a_change_during_the_copy_discards_it() {
+        // Resumed (a Stop does that), killed, restarted.
+        let vm = FakeVm::new();
+        let frozen = vm.freeze().unwrap();
+        nanosb_platform::process::resume(vm.pid()).unwrap();
+        assert!(vm.settles(false) && frozen.check().is_err());
+        drop(frozen);
+        let frozen = vm.freeze().unwrap();
+        vm.state("running", "t2");
+        assert!(frozen.check().is_err());
+        drop(frozen);
+        let mut vm = FakeVm::new();
+        let pid = vm.pid();
+        let dir = vm.dir.path().to_path_buf();
+        let still = suspended(pid, run_of(&dir)).unwrap();
+        let frozen = Frozen { dir: &dir, still };
+        vm.child.kill().unwrap();
+        vm.child.wait().unwrap();
+        assert!(frozen.check().is_err());
+        drop(frozen);
+        // Started while it was copied.
+        vm.state("stopped", "t2");
+        let frozen = Frozen::new(&dir, Path::new("/dev/null/x")).unwrap();
+        frozen.check().unwrap();
+        vm.state("starting", "t3");
+        assert!(frozen.check().is_err());
+    }
+
+    /// A second snapshot, a Pause and a Resume are refused while one is taken;
+    /// the failed one leaves nothing behind.
+    #[test]
+    fn a_held_sandbox_is_busy() {
+        let (_t, sb) = sandbox_dir();
+        let (_s, store) = store();
+        assert!(!being_taken(&sb));
+        let held = hold(&sb).unwrap();
+        assert!(being_taken(&sb));
+        let e = store.create(&sb, "box", None, None).unwrap_err();
+        assert!(e.to_string().contains("is being taken"), "{e}");
+        assert!(store.list().is_empty());
+        drop(held);
+        // A process another test forks meanwhile holds a copy of the lock
+        // until it has started its program: a moment.
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while being_taken(&sb) && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(!being_taken(&sb));
+        // What a helper that died left behind goes with the next one.
+        let left = store.root().join("mine");
+        std::fs::create_dir_all(&left).unwrap();
+        std::fs::write(left.join(PARTIAL_FILE), "box").unwrap();
+        let info = store.create(&sb, "box", None, Some("mine".into())).unwrap();
+        assert!(left.join("manifest.json").exists());
+        let copied = store.root().join(&info.id).join("state").join(HOLD_FILE);
+        assert!(!copied.exists());
     }
 
     #[test]

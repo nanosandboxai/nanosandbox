@@ -1,0 +1,707 @@
+//! Git workflow slash commands on the focused pane's project clone — `/sync`,
+//! `/discard`, `/apply`, `/mounts` — and the commit poller behind auto-sync.
+//! The git work is the TUI's own ([`nanosb_host::clone_ops`]); this module
+//! only maps it onto the desktop's outcomes. `/discard` and `/apply --force`
+//! answer with a [`CommandOutcome::Confirm`]; [`command_confirm`] runs them.
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use nanosb_host::clone_ops;
+use nanosb_host::gitcmd::UserRepo;
+use tauri::{AppHandle, Manager};
+
+use super::sandboxes::blocking;
+use super::workspace::{
+    message, no_clone, pane_label, target, CommandOutcome, ConfirmAction, Field, Plan, Workspace,
+};
+use crate::error::{ApiError, ApiErrorCode};
+
+/// How often the commit poller looks at the clones' `HEAD`s.
+pub const POLL_INTERVAL: Duration = Duration::from_secs(3);
+
+fn conflict(msg: impl Into<String>) -> ApiError {
+    ApiError::new(ApiErrorCode::Conflict, msg)
+}
+
+/// Run a planned workflow command on the focused pane.
+pub fn run(app: &AppHandle, plan: Plan) -> Result<CommandOutcome, ApiError> {
+    let ws = app.state::<Workspace>();
+    let ws: &Workspace = &ws;
+    let id = target(ws, None)?;
+    if let Some(folder) = folder_of(ws, id) {
+        return Ok(in_folder(ws, id, &folder, &plan));
+    }
+    match plan {
+        Plan::Sync { dry_run, action } => sync(ws, id, dry_run, action.as_deref()),
+        Plan::Discard => ask_discard(ws, id),
+        Plan::Apply { force: false } => apply(ws, id, false),
+        Plan::Apply { force: true } => ask_apply_force(ws, id),
+        Plan::Mounts => mounts(ws, id),
+        other => Err(ApiError::internal(format!(
+            "not a workflow command: {other:?}"
+        ))),
+    }
+}
+
+/// The guest folder `sandbox`'s project is mounted at: its `workdir`
+/// (`config.json`), the guest home for sandboxes from before projects got
+/// their own folder.
+pub(crate) fn guest_workspace(sandbox: &str) -> String {
+    let client = nanosb_host::supervisor::client::SupervisorClient::new(sandbox);
+    crate::resume::workdir(client.sandbox_dir())
+}
+
+/// The folder pane `id` works in directly (no clone), if it does.
+pub(crate) fn folder_of(ws: &Workspace, id: u32) -> Option<String> {
+    ws.snapshot()
+        .panes
+        .into_iter()
+        .find(|p| p.id == id && p.folder)
+        .and_then(|p| p.project)
+}
+
+/// A workflow command on a pane that works directly in `folder`: `/mounts`
+/// lists the folder's mount; `/sync`, `/apply` and `/discard` don't apply
+/// (there is no clone or branch: the agent's edits are already in the
+/// folder).
+fn in_folder(ws: &Workspace, id: u32, folder: &str, plan: &Plan) -> CommandOutcome {
+    let name = pane_label(ws, id);
+    let verb = match plan {
+        Plan::Sync { .. } => "/sync",
+        Plan::Discard => "/discard",
+        Plan::Apply { .. } => "/apply",
+        _ => {
+            return CommandOutcome::Table {
+                title: format!("Mounts · {name}"),
+                columns: vec!["Mode".into(), "Host".into(), "Guest".into()],
+                rows: vec![vec![
+                    "RW".into(),
+                    folder.to_string(),
+                    ws.sandbox_of(id)
+                        .map(|s| guest_workspace(&s))
+                        .unwrap_or_else(|_| sandbox::deploy::GUEST_HOME.to_string()),
+                ]],
+                note: Some(format!(
+                    "{name} works directly in this folder (no clone).\nAlso: {}",
+                    clone_ops::MOUNTS_NOTE
+                )),
+            }
+        }
+    };
+    message(format!(
+        "{verb} doesn't apply: {name} works directly in {folder}, so there is no clone or branch. Its changes are already in the folder."
+    ))
+}
+
+/// `/sync [--dry-run] [on|off|now]`, like the TUI.
+pub fn sync(
+    ws: &Workspace,
+    id: u32,
+    dry_run: bool,
+    action: Option<&str>,
+) -> Result<CommandOutcome, ApiError> {
+    if dry_run {
+        let text = ws.with_project(id, |p| clone_ops::sync_dry_run(p.map(|p| &p.mount)))?;
+        return Ok(message(text));
+    }
+    match action {
+        None => {
+            let auto = ws.auto_sync(id);
+            let notify = ws.gitsync().notify_on_commit;
+            let (sync, notify, branch) = ws.with_project(id, |p| {
+                clone_ops::sync_status_fields(auto, notify, p.map(|p| &p.mount))
+            })?;
+            Ok(CommandOutcome::Details {
+                title: format!("Git sync · {}", pane_label(ws, id)),
+                fields: vec![
+                    Field::new("Git sync", sync),
+                    Field::new("Notify on commit", notify),
+                    Field::new(
+                        "Branch",
+                        branch.unwrap_or_else(|| clone_ops::NO_SOURCE_BRANCH.to_string()),
+                    ),
+                ],
+                body: None,
+            })
+        }
+        Some("on") => {
+            ws.set_sync_override(id, true)?;
+            let created = ws.with_project(id, |p| {
+                p.map(|p| clone_ops::ensure_source_branch(&mut p.mount))
+            })?;
+            Ok(message(match created {
+                Some(Err(e)) => format!("{}\n{e}", clone_ops::AUTO_SYNC_ON),
+                _ => clone_ops::AUTO_SYNC_ON.to_string(),
+            }))
+        }
+        Some("off") => {
+            ws.set_sync_override(id, false)?;
+            Ok(message(clone_ops::AUTO_SYNC_OFF))
+        }
+        Some("now") => sync_now(ws, id),
+        Some(other) => Ok(CommandOutcome::Invalid {
+            message: format!("Unknown /sync action '{other}' (use on, off or now)."),
+        }),
+    }
+}
+
+/// `/sync now`: create the source branch if deferred, then fetch the clone
+/// into `refs/nanosb/<id>` (the fetch runs without the workspace lock).
+fn sync_now(ws: &Workspace, id: u32) -> Result<CommandOutcome, ApiError> {
+    let target = ws.with_project(id, |p| {
+        let p = p.ok_or_else(|| {
+            ApiError::new(ApiErrorCode::NotFound, "No project mount for this panel.")
+        })?;
+        clone_ops::ensure_source_branch(&mut p.mount).map_err(conflict)?;
+        Ok::<_, ApiError>(clone_ops::sync_targets(&p.mount))
+    })??;
+    if target.is_empty() {
+        return Ok(message("Nothing to sync (no clone/branch yet)."));
+    }
+    // One fetch per clone (each sub-repo of a multi-repo project).
+    clone_ops::sync_all(&target).map(message).map_err(conflict)
+}
+
+/// The pane's clone directory and `/diff` base (`/discard`'s inputs).
+fn clone_and_base(ws: &Workspace, id: u32) -> Result<(PathBuf, String), ApiError> {
+    let (clone, base) = ws
+        .with_project(id, |p| {
+            p.map(|p| (p.mount.worktree_base.clone(), p.base.clone()))
+        })?
+        .and_then(|(clone, base)| clone.map(|c| (c, base)))
+        .ok_or_else(no_clone)?;
+    let base = base.ok_or_else(|| conflict("No base commit to discard to."))?;
+    Ok((clone, base))
+}
+
+/// `/discard`: ask first — it throws the agent's work away.
+pub fn ask_discard(ws: &Workspace, id: u32) -> Result<CommandOutcome, ApiError> {
+    let (clone, base) = clone_and_base(ws, id)?;
+    let label = pane_label(ws, id);
+    Ok(CommandOutcome::Confirm {
+        action: ConfirmAction::Discard { pane_id: id },
+        title: format!("Discard {label}'s changes?"),
+        body: format!(
+            "The project clone is reset to its base commit {}: every agent commit and uncommitted change since then is lost. The source project and its refs/nanosb review refs are not touched.",
+            clone_ops::short_sha(&base)
+        ),
+        items: vec![
+            format!("clone {}", clone.display()),
+            format!("reset --hard {}", clone_ops::short_sha(&base)),
+        ],
+        confirm: "Discard".into(),
+    })
+}
+
+/// Run `/discard` after the confirm: the in-guest reset first (host git
+/// never touches agent-writable state when the guest can do it), else the
+/// hardened host reset. `guest_reset` runs `git <args>` in `sandbox` and
+/// says whether it exited 0 (`false` when exec is unavailable).
+pub fn discard(
+    ws: &Workspace,
+    id: u32,
+    guest_reset: impl FnOnce(&str, &[&str]) -> bool,
+) -> Result<CommandOutcome, ApiError> {
+    let (clone, base) = clone_and_base(ws, id)?;
+    let sandbox = ws.sandbox_of(id)?;
+    let workspace = guest_workspace(&sandbox);
+    if guest_reset(
+        &sandbox,
+        &clone_ops::discard_guest_args_at(&workspace, &base),
+    ) {
+        return Ok(message(clone_ops::discarded_in_guest(&base)));
+    }
+    clone_ops::discard_host(&clone, &base, Some(&sandbox))
+        .map(message)
+        .map_err(conflict)
+}
+
+/// `git <args>` in `sandbox` over the protocol `exec` verb, when the
+/// runtime advertises it.
+fn protocol_guest_reset(app: &AppHandle) -> impl FnOnce(&str, &[&str]) -> bool + '_ {
+    move |sandbox, args| {
+        let Ok((client, status)) = super::sandboxes::connect(app) else {
+            return false;
+        };
+        if !status.capabilities.iter().any(|c| c == "exec") {
+            return false;
+        }
+        // Paused: the reset would time out here and still run once it is
+        // resumed, over newer work. What is said then: resume or stop it.
+        if super::sandboxes::refuse_paused(&client, sandbox, "reset its clone").is_err() {
+            return false;
+        }
+        client
+            .sandbox(sandbox.to_string())
+            .exec("git", args)
+            .map(|r| r.exit_code == 0)
+            .unwrap_or(false)
+    }
+}
+
+/// `/apply`: what it merges, or why there is nothing yet.
+fn apply_target(ws: &Workspace, id: u32) -> Result<(UserRepo, String), ApiError> {
+    ws.with_project(id, |p| {
+        p.ok_or_else(|| clone_ops::NOTHING_TO_APPLY.to_string())
+            .and_then(|p| clone_ops::apply_target(&p.mount))
+    })?
+    .map_err(conflict)
+}
+
+/// `/apply [--force]`: merge the review ref into the source repo's branch.
+pub fn apply(ws: &Workspace, id: u32, force: bool) -> Result<CommandOutcome, ApiError> {
+    let (source, nanosb_ref) = apply_target(ws, id)?;
+    clone_ops::apply(&source, &nanosb_ref, force)
+        .map(message)
+        .map_err(conflict)
+}
+
+/// `/apply --force`: ask first — it can create a merge commit on the
+/// user's own branch.
+pub fn ask_apply_force(ws: &Workspace, id: u32) -> Result<CommandOutcome, ApiError> {
+    let (source, nanosb_ref) = apply_target(ws, id)?;
+    Ok(CommandOutcome::Confirm {
+        action: ConfirmAction::ApplyForce { pane_id: id },
+        title: format!("Force-apply {}'s commits?", pane_label(ws, id)),
+        body: "Merges the agent's synced commits into your current branch even when it cannot fast-forward (a merge commit). Conflicts stop the merge for you to resolve.".into(),
+        items: vec![
+            format!("merge {nanosb_ref}"),
+            format!("into the current branch of {}", source.path().display()),
+        ],
+        confirm: "Force apply".into(),
+    })
+}
+
+/// `/mounts`: the clone's mount and its source repos.
+pub fn mounts(ws: &Workspace, id: u32) -> Result<CommandOutcome, ApiError> {
+    let guest = ws
+        .sandbox_of(id)
+        .map(|s| guest_workspace(&s))
+        .unwrap_or_else(|_| sandbox::deploy::GUEST_HOME.to_string());
+    let m = ws.with_project(id, |p| clone_ops::mounts_at(p.map(|p| &p.mount), &guest))?;
+    let mut note: Vec<String> = m
+        .sources
+        .iter()
+        .map(|s| format!("Source repo: {}", s.display()))
+        .collect();
+    if m.rows.is_empty() {
+        note.insert(
+            0,
+            "No project mount; the sandbox has its own rootfs only.".into(),
+        );
+    }
+    note.push(format!("Also: {}", clone_ops::MOUNTS_NOTE));
+    Ok(CommandOutcome::Table {
+        title: format!("Mounts · {}", pane_label(ws, id)),
+        columns: vec!["Mode".into(), "Host".into(), "Guest".into()],
+        rows: m
+            .rows
+            .iter()
+            .map(|r| vec![r.mode.into(), r.host.display().to_string(), r.guest.clone()])
+            .collect(),
+        note: Some(note.join("\n")),
+    })
+}
+
+/// Run a confirmed destructive command.
+#[tauri::command]
+pub async fn command_confirm(
+    app: AppHandle,
+    action: ConfirmAction,
+) -> Result<CommandOutcome, ApiError> {
+    blocking(move || {
+        let ws = app.state::<Workspace>();
+        match action {
+            ConfirmAction::Discard { pane_id } => discard(&ws, pane_id, protocol_guest_reset(&app)),
+            ConfirmAction::ApplyForce { pane_id } => apply(&ws, pane_id, true),
+            ConfirmAction::Destroy { pane_ids } => super::projects_cmd::destroy(&app, &pane_ids),
+            ConfirmAction::Gc {
+                sandboxes,
+                pane_ids,
+            } => super::gc::confirm(&app, &sandboxes, &pane_ids),
+        }
+    })
+    .await
+}
+
+/// One commit-poller pass: auto-sync (or announce) new commits in every
+/// pane's clone, like the TUI's tick. Returns `(pane, text)` notices.
+pub fn poll_commits(ws: &Workspace) -> Vec<(u32, String)> {
+    let inputs = ws.commit_inputs();
+    if inputs.is_empty() {
+        return Vec::new();
+    }
+    let (ids, inputs): (Vec<u32>, Vec<_>) = inputs.into_iter().unzip();
+    let gitsync = ws.gitsync();
+    let result =
+        clone_ops::compute_project_commits(&inputs, gitsync.auto_sync, gitsync.notify_on_commit);
+    let mut bases: std::collections::HashMap<usize, String> =
+        result.updated_bases.into_iter().collect();
+    for (idx, head) in result.updated_heads {
+        ws.record_head(ids[idx], Some(head), bases.remove(&idx));
+    }
+    for (idx, base) in bases {
+        ws.record_head(ids[idx], None, Some(base));
+    }
+    result
+        .notifications
+        .into_iter()
+        .map(|(idx, text)| (ids[idx], text))
+        .collect()
+}
+
+/// Start the commit poller (a named thread; notices go to the WebView).
+pub fn spawn_commit_poller(app: AppHandle) -> std::io::Result<()> {
+    std::thread::Builder::new()
+        .name("commit-poller".into())
+        .spawn(move || loop {
+            std::thread::sleep(POLL_INTERVAL);
+            let ws = app.state::<Workspace>();
+            for (id, text) in poll_commits(&ws) {
+                let label = pane_label(&ws, id);
+                super::app::notify(&app, format!("{label}: {text}"));
+            }
+        })?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::*;
+    use crate::store::NewPane;
+
+    fn git(dir: &Path, args: &[&str]) -> String {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@t")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@t")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    fn commit(dir: &Path, file: &str) {
+        std::fs::write(dir.join(file), file).unwrap();
+        git(dir, &["add", file]);
+        git(dir, &["commit", "-q", "-m", file]);
+    }
+
+    /// A workspace with one pane whose clone lives under a temp dir (never
+    /// the real `~/.nanosandbox/clones`). Returns `(tmp, ws, id, src, clone)`.
+    fn pane_with_clone() -> (tempfile::TempDir, Workspace, u32, PathBuf, PathBuf) {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("src");
+        std::fs::create_dir(&src).unwrap();
+        git(&src, &["init", "-q", "-b", "main"]);
+        commit(&src, "README");
+        let mut pm = sandbox::ProjectMount::detect(&src).unwrap();
+        let clone = pm
+            .setup_in(
+                &tmp.path().join("clones"),
+                "flow01",
+                &sandbox::BranchStrategy::Auto,
+            )
+            .unwrap();
+        let ws = Workspace::default();
+        let id = ws.add(
+            NewPane {
+                sandbox: "sb".into(),
+                agent: Some("claude".into()),
+                project: Some(src.display().to_string()),
+                ..NewPane::default()
+            },
+            Some(pm),
+        );
+        (tmp, ws, id, src, clone)
+    }
+
+    fn text(out: CommandOutcome) -> String {
+        match out {
+            CommandOutcome::Message { text } => text,
+            other => panic!("expected a message, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn git_commands_say_they_do_not_apply_to_a_folder_pane() {
+        let ws = Workspace::default();
+        let id = ws.add(
+            NewPane {
+                sandbox: "sb".into(),
+                agent: Some("claude".into()),
+                project: Some("/code/app".into()),
+                folder: true,
+                ..NewPane::default()
+            },
+            None,
+        );
+        let folder = folder_of(&ws, id).unwrap();
+        assert_eq!(folder, "/code/app");
+        for (plan, verb) in [
+            (
+                Plan::Sync {
+                    dry_run: false,
+                    action: Some("now".into()),
+                },
+                "/sync",
+            ),
+            (Plan::Apply { force: false }, "/apply"),
+            (Plan::Discard, "/discard"),
+        ] {
+            assert_eq!(
+                text(in_folder(&ws, id, &folder, &plan)),
+                format!("{verb} doesn't apply: claude works directly in /code/app, so there is no clone or branch. Its changes are already in the folder.")
+            );
+        }
+        match in_folder(&ws, id, &folder, &Plan::Mounts) {
+            CommandOutcome::Table { rows, .. } => {
+                assert_eq!(
+                    rows,
+                    vec![vec![
+                        "RW".to_string(),
+                        "/code/app".into(),
+                        "/home/developer".into()
+                    ]]
+                );
+            }
+            other => panic!("expected a table, got {other:?}"),
+        }
+        // A git pane is not a folder pane.
+        let git = ws.add(
+            NewPane {
+                sandbox: "sb2".into(),
+                project: Some("/code/app".into()),
+                ..NewPane::default()
+            },
+            None,
+        );
+        assert_eq!(folder_of(&ws, git), None);
+    }
+
+    fn review_ref(ws: &Workspace, id: u32) -> String {
+        apply_target(ws, id).unwrap().1
+    }
+
+    #[test]
+    fn sync_toggles_and_syncs_now_like_the_tui() {
+        let (_tmp, ws, id, src, clone) = pane_with_clone();
+        let CommandOutcome::Details { fields, .. } = sync(&ws, id, false, None).unwrap() else {
+            panic!("details")
+        };
+        assert_eq!(fields[0], Field::new("Git sync", "OFF (safe)"));
+        assert_eq!(fields[1], Field::new("Notify on commit", "ON"));
+        assert!(text(sync(&ws, id, true, None).unwrap()).starts_with("dry-run: would fetch"));
+
+        assert_eq!(
+            text(sync(&ws, id, false, Some("on")).unwrap()),
+            clone_ops::AUTO_SYNC_ON
+        );
+        assert!(ws.auto_sync(id));
+        commit(&clone, "agent.txt");
+        let nanosb_ref = review_ref(&ws, id);
+        assert_eq!(
+            text(sync(&ws, id, false, Some("now")).unwrap()),
+            format!("Synced to '{nanosb_ref}'.")
+        );
+        assert_eq!(
+            git(&src, &["rev-parse", &nanosb_ref]),
+            git(&clone, &["rev-parse", "HEAD"])
+        );
+        assert_eq!(
+            text(sync(&ws, id, false, Some("off")).unwrap()),
+            clone_ops::AUTO_SYNC_OFF
+        );
+        assert!(!ws.auto_sync(id));
+        assert!(matches!(
+            sync(&ws, id, false, Some("sideways")).unwrap(),
+            CommandOutcome::Invalid { .. }
+        ));
+        // A pane without a clone: now says so.
+        let bare = ws.add(NewPane::default(), None);
+        assert_eq!(
+            sync(&ws, bare, false, Some("now")).unwrap_err().message,
+            "No project mount for this panel."
+        );
+    }
+
+    /// `/sync now` on a multi-repo pane fetches each sub-clone to its own
+    /// ref and reports per repo; a failed one makes it an error that still
+    /// names what synced.
+    #[test]
+    fn sync_now_fetches_every_sub_repo_of_a_multi_repo_pane() {
+        let tmp = tempfile::tempdir().unwrap();
+        let project = tmp.path().join("multi");
+        for r in ["repo-a", "repo-b"] {
+            let dir = project.join(r);
+            std::fs::create_dir_all(&dir).unwrap();
+            git(&dir, &["init", "-q", "-b", "main"]);
+            commit(&dir, "README");
+        }
+        let mut pm = sandbox::ProjectMount::detect(&project).unwrap();
+        let base = pm
+            .setup_in(
+                &tmp.path().join("clones"),
+                "flowmr01",
+                &sandbox::BranchStrategy::Auto,
+            )
+            .unwrap();
+        let ws = Workspace::default();
+        let id = ws.add(
+            NewPane {
+                sandbox: "sb".into(),
+                project: Some(project.display().to_string()),
+                ..NewPane::default()
+            },
+            Some(pm),
+        );
+        commit(&base.join("repo-a"), "a.txt");
+        commit(&base.join("repo-b"), "b.txt");
+        let synced = "Synced to 'refs/nanosb/flowmr01'.";
+        assert_eq!(
+            text(sync(&ws, id, false, Some("now")).unwrap()),
+            format!("2 of 2 synced.\nrepo-a: {synced}\nrepo-b: {synced}")
+        );
+        for r in ["repo-a", "repo-b"] {
+            assert_eq!(
+                git(&project.join(r), &["rev-parse", "refs/nanosb/flowmr01"]),
+                git(&base.join(r), &["rev-parse", "HEAD"])
+            );
+        }
+        let b = base.join("repo-b");
+        git(&b, &["checkout", "-q", "--detach"]);
+        git(&b, &["branch", "-D", "nanosb/flowmr01"]);
+        assert_eq!(
+            sync(&ws, id, false, Some("now")).unwrap_err().message,
+            format!("1 of 2 synced.\nrepo-a: {synced}\nrepo-b: Sync failed: its clone has no branch nanosb/flowmr01.")
+        );
+    }
+
+    #[test]
+    fn the_commit_poller_auto_syncs_or_announces() {
+        let (_tmp, ws, id, src, clone) = pane_with_clone();
+        // First pass records the head; nothing to say.
+        assert!(poll_commits(&ws).is_empty());
+        commit(&clone, "one.txt");
+        let notices = poll_commits(&ws);
+        assert_eq!(notices.len(), 1);
+        assert!(notices[0].1.contains("one.txt"), "{notices:?}");
+        assert!(
+            notices[0].1.starts_with("New commit"),
+            "auto-sync is off: {notices:?}"
+        );
+
+        sync(&ws, id, false, Some("on")).unwrap();
+        commit(&clone, "two.txt");
+        let notices = poll_commits(&ws);
+        let nanosb_ref = review_ref(&ws, id);
+        assert!(notices[0].1.starts_with("Synced "), "{notices:?}");
+        assert_eq!(
+            git(&src, &["rev-parse", &nanosb_ref]),
+            git(&clone, &["rev-parse", "HEAD"])
+        );
+        assert!(poll_commits(&ws).is_empty(), "no new commit, no notice");
+    }
+
+    #[test]
+    fn discard_confirms_then_resets_in_guest_or_on_the_host() {
+        let (_tmp, ws, id, _src, clone) = pane_with_clone();
+        let base = git(&clone, &["rev-parse", "HEAD"]);
+        let CommandOutcome::Confirm {
+            action,
+            items,
+            confirm,
+            ..
+        } = ask_discard(&ws, id).unwrap()
+        else {
+            panic!("confirm")
+        };
+        assert_eq!(action, ConfirmAction::Discard { pane_id: id });
+        assert_eq!(confirm, "Discard");
+        assert!(items[0].contains(&clone.display().to_string()));
+
+        // The guest reset wins when it works (host git is not run).
+        commit(&clone, "agent.txt");
+        let out = discard(&ws, id, |sandbox, args| {
+            assert_eq!(sandbox, "sb");
+            assert_eq!(args, clone_ops::discard_guest_args(&base));
+            true
+        })
+        .unwrap();
+        assert_eq!(text(out), clone_ops::discarded_in_guest(&base));
+        assert!(clone.join("agent.txt").exists());
+
+        // Without exec: the hardened host reset.
+        let out = discard(&ws, id, |_, _| false).unwrap();
+        assert!(text(out).starts_with("Discarded agent changes; clone reset to"));
+        assert!(!clone.join("agent.txt").exists());
+
+        let bare = ws.add(NewPane::default(), None);
+        assert_eq!(
+            ask_discard(&ws, bare).unwrap_err().code,
+            ApiErrorCode::NotFound
+        );
+    }
+
+    #[test]
+    fn apply_fast_forwards_and_force_asks_first() {
+        let (_tmp, ws, id, src, clone) = pane_with_clone();
+        sync(&ws, id, false, Some("now")).unwrap();
+        commit(&clone, "agent.txt");
+        sync(&ws, id, false, Some("now")).unwrap();
+        let nanosb_ref = review_ref(&ws, id);
+        assert_eq!(
+            text(apply(&ws, id, false).unwrap()),
+            format!("Applied {nanosb_ref} into your branch (fast-forward).")
+        );
+        assert!(src.join("agent.txt").exists());
+        let CommandOutcome::Confirm { action, items, .. } = ask_apply_force(&ws, id).unwrap()
+        else {
+            panic!("confirm")
+        };
+        assert_eq!(action, ConfirmAction::ApplyForce { pane_id: id });
+        assert_eq!(items[0], format!("merge {nanosb_ref}"));
+
+        let bare = ws.add(NewPane::default(), None);
+        assert_eq!(
+            apply(&ws, bare, false).unwrap_err().message,
+            clone_ops::NOTHING_TO_APPLY
+        );
+    }
+
+    #[test]
+    fn mounts_show_the_clone_and_its_source() {
+        let (_tmp, ws, id, src, clone) = pane_with_clone();
+        let CommandOutcome::Table { rows, note, .. } = mounts(&ws, id).unwrap() else {
+            panic!("table")
+        };
+        assert_eq!(
+            rows,
+            vec![vec![
+                "RW".to_string(),
+                clone.display().to_string(),
+                sandbox::deploy::GUEST_HOME.to_string()
+            ]]
+        );
+        let note = note.unwrap();
+        let src = src.canonicalize().unwrap();
+        assert!(
+            note.contains(&format!("Source repo: {}", src.display())),
+            "{note}"
+        );
+        let bare = ws.add(NewPane::default(), None);
+        let CommandOutcome::Table { rows, note, .. } = mounts(&ws, bare).unwrap() else {
+            panic!("table")
+        };
+        assert!(rows.is_empty());
+        assert!(note.unwrap().starts_with("No project mount"));
+    }
+}

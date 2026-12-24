@@ -13,7 +13,13 @@
 //! - **writable disk** (WIN-30): one sparse ext4 file per sandbox; the guest
 //!   stacks it over the base with overlayfs (`exec-agent boot`), so writes
 //!   never touch the base. Deleting it resets the sandbox root
-//!   (`fresh_rootfs`).
+//!   (`fresh_rootfs`). It has a journal: the VM process can go at any
+//!   moment (Kill, a crash) with the guest's writes half way out, and only a
+//!   journal makes the next mount see all or nothing of each change.
+//!
+//! The host writes these images and never reads one a guest has written: its
+//! content is the guest's to choose. A damaged disk is the guest kernel's to
+//! find; it fails the start.
 //!
 //! Images are built with `nanosb-ext4`, in user space on every host OS.
 
@@ -174,12 +180,19 @@ mod build {
         Ok(out)
     }
 
-    /// An empty ext4 file system of `bytes` (sparse) at `path`.
-    pub fn create_writable_disk(path: &Path, bytes: u64) -> Result<()> {
-        let tmp = path.with_extension("tmp");
+    /// A writable disk of `bytes`: with a journal, whatever kills its VM.
+    fn writable_options(bytes: u64) -> ImageOptions {
         let mut opts = ImageOptions::new(bytes);
         opts.label = b"nanosb-rw".to_vec();
-        let b = ImageBuilder::create(&tmp, opts).map_err(|e| ext4_err("create disk", e))?;
+        opts.journal = true;
+        opts
+    }
+
+    /// An empty ext4 file system of `bytes` (sparse, with a journal) at `path`.
+    pub fn create_writable_disk(path: &Path, bytes: u64) -> Result<()> {
+        let tmp = path.with_extension("tmp");
+        let b = ImageBuilder::create(&tmp, writable_options(bytes))
+            .map_err(|e| ext4_err("create disk", e))?;
         b.finish().map_err(|e| ext4_err("create disk", e))?;
         std::fs::rename(&tmp, path)?;
         Ok(())
@@ -191,6 +204,12 @@ mod build {
     pub fn take_spare_writable_disk(spare_dir: &Path, bytes: u64, path: &Path) -> bool {
         let spare = super::spare_writable_disk_path(spare_dir, bytes);
         if !std::fs::metadata(&spare).is_ok_and(|m| m.len() == bytes) {
+            return false;
+        }
+        // No guest has had it: a spare leaves `spare_dir` when it is taken.
+        if !nanosb_ext4::has_journal(&spare).unwrap_or(false) {
+            // Made by an earlier version.
+            let _ = std::fs::remove_file(&spare);
             return false;
         }
         std::fs::rename(&spare, path).is_ok()
@@ -222,9 +241,7 @@ mod build {
         static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let tmp = spare.with_extension(format!("partial-{}-{n}", std::process::id()));
-        let mut opts = ImageOptions::new(bytes);
-        opts.label = b"nanosb-rw".to_vec();
-        let built = ImageBuilder::create(&tmp, opts)
+        let built = ImageBuilder::create(&tmp, writable_options(bytes))
             .and_then(|b| b.finish())
             .map_err(|e| ext4_err("spare disk", e));
         if let Err(e) = built {

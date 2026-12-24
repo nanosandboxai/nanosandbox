@@ -12,6 +12,25 @@ pub use crate::local_unix::{Incoming, LocalListener, LocalStream};
 #[cfg(windows)]
 pub use crate::local_windows::{endpoint_name, Incoming, LocalListener, LocalStream};
 
+/// Process id of the server end of `stream`: the process that bound the
+/// [`LocalListener`] the stream is connected to.
+///
+/// On an accepted stream this is the current process. On a connected
+/// stream it is the peer: `LOCAL_PEERPID` on macOS, `SO_PEERCRED` on Linux,
+/// `GetNamedPipeServerProcessId` on Windows. On Windows the server's user is
+/// checked again first (as in [`LocalStream::connect`]), so the pid of an
+/// impostor pipe server is never returned (`PermissionDenied`).
+///
+/// The pid is only meaningful while the connection is live: once the
+/// stream is dropped (or the server exits) the pid may be reused by an
+/// unrelated process. Read it, and act on it, before dropping the stream.
+pub fn server_pid(stream: &LocalStream) -> std::io::Result<u32> {
+    #[cfg(unix)]
+    return crate::local_unix::server_pid(stream);
+    #[cfg(windows)]
+    return crate::local_windows::server_pid(stream);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -99,10 +118,10 @@ mod tests {
     #[test]
     fn endpoint_name_is_stable_across_spellings() {
         use std::path::Path;
-        let a = endpoint_name(Path::new(r"C:\Users\Jan\.nanosandbox\x\control.sock"));
-        let b = endpoint_name(Path::new(r"c:\users\jan\.nanosandbox\x\control.sock"));
-        let c = endpoint_name(Path::new(r"\\?\C:\Users\Jan\.nanosandbox\x\control.sock"));
-        let d = endpoint_name(Path::new("C:/Users/Jan/.nanosandbox/x/control.sock"));
+        let a = endpoint_name(Path::new(r"C:\Users\Me\.nanosandbox\x\control.sock"));
+        let b = endpoint_name(Path::new(r"c:\users\me\.nanosandbox\x\control.sock"));
+        let c = endpoint_name(Path::new(r"\\?\C:\Users\Me\.nanosandbox\x\control.sock"));
+        let d = endpoint_name(Path::new("C:/Users/Me/.nanosandbox/x/control.sock"));
         assert_eq!(a, b);
         assert_eq!(a, c);
         assert_eq!(a, d);
@@ -114,7 +133,7 @@ mod tests {
     #[test]
     fn endpoint_name_handles_non_ascii() {
         use std::path::Path;
-        let a = endpoint_name(Path::new(r"C:\Users\Jan Vaća\.nanosandbox\x\control.sock"));
+        let a = endpoint_name(Path::new(r"C:\Users\Mé Ünï\.nanosandbox\x\control.sock"));
         assert!(a.is_ascii());
     }
 
@@ -348,6 +367,80 @@ mod tests {
         (dir, server, client)
     }
 
+    /// A write on a clone never waits behind a read pending on the original
+    /// (Windows: the pipe is opened for overlapped I/O, so I/O on one file
+    /// object is not serialised).
+    #[test]
+    fn a_clone_writes_while_the_original_waits_in_a_read() {
+        let (_d, mut server, client) = pair();
+        let mut writer = client.try_clone().unwrap();
+        let reader = std::thread::spawn(move || {
+            let mut c = client;
+            let mut buf = [0u8; 4];
+            c.read_exact(&mut buf).map(|()| buf)
+        });
+        std::thread::sleep(Duration::from_millis(200));
+        let t = Instant::now();
+        writer.write_all(b"kill").unwrap();
+        assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
+        let mut got = [0u8; 4];
+        server.read_exact(&mut got).unwrap();
+        assert_eq!(&got, b"kill");
+        server.write_all(b"done").unwrap();
+        assert_eq!(&reader.join().unwrap().unwrap(), b"done");
+    }
+
+    /// `shutdown` on a clone ends a read pending on the original at once.
+    /// The peer reads its end once every clone is dropped (Windows: a named
+    /// pipe cannot half-close; Unix: already at the shutdown).
+    #[test]
+    fn shutdown_of_a_clone_ends_a_pending_read_and_the_peer_ends_once_all_are_dropped() {
+        let (_d, mut server, client) = pair();
+        let writer = client.try_clone().unwrap();
+        let reader = std::thread::spawn(move || {
+            let mut c = client;
+            // Ok(0) or an error: either ends the wait.
+            let _ = c.read(&mut [0u8; 16]);
+        });
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!reader.is_finished(), "nothing came yet");
+        writer.shutdown(std::net::Shutdown::Both).unwrap();
+        let t = Instant::now();
+        while !reader.is_finished() && t.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(reader.is_finished(), "the read still waits");
+        reader.join().unwrap();
+        drop(writer);
+        let peer = std::thread::spawn(move || server.read(&mut [0u8; 16]).map_err(|e| e.kind()));
+        let t = Instant::now();
+        while !peer.is_finished() && t.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(peer.is_finished(), "the peer still waits for the end");
+        assert!(matches!(peer.join().unwrap(), Ok(0) | Err(_)));
+    }
+
+    /// A client's `shutdown` never waits for a peer that stopped reading:
+    /// what it wrote is left unread (Windows: no `FlushFileBuffers` there).
+    #[test]
+    fn a_clients_shutdown_returns_while_its_peer_reads_nothing() {
+        let (_d, server, mut client) = pair();
+        client.write_all(&[7u8; 1024]).unwrap();
+        let done = std::thread::spawn(move || {
+            client
+                .shutdown(std::net::Shutdown::Both)
+                .map_err(|e| e.kind())
+        });
+        let t = Instant::now();
+        while !done.is_finished() && t.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(done.is_finished(), "shutdown waits for the peer to read");
+        assert_eq!(done.join().unwrap(), Ok(()));
+        drop(server);
+    }
+
     #[test]
     fn wait_readable_times_out_without_data() {
         let (_d, server, _client) = pair();
@@ -504,5 +597,65 @@ mod tests {
         assert!(start.elapsed() < Duration::from_secs(2));
         done_tx.send(()).unwrap();
         t.join().unwrap();
+    }
+
+    #[test]
+    fn server_pid_is_the_listener_process() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.sock");
+        let l = LocalListener::bind(&path).unwrap();
+        let t = std::thread::spawn(move || l.accept().unwrap());
+        let client = LocalStream::connect(&path).unwrap();
+        let server = t.join().unwrap();
+        let me = std::process::id();
+        assert_eq!(server_pid(&client).unwrap(), me, "client side");
+        assert_eq!(server_pid(&server).unwrap(), me, "server side");
+    }
+
+    const LISTEN_ENV: &str = "NANOSB_PLATFORM_TEST_LISTEN";
+
+    /// Re-entry point for [`server_pid_names_another_process`]: binds the
+    /// endpoint named by `LISTEN_ENV`, prints "ready", serves one client.
+    #[test]
+    fn listen_child() {
+        let Some(path) = std::env::var_os(LISTEN_ENV) else {
+            return;
+        };
+        let l = LocalListener::bind(std::path::Path::new(&path)).unwrap();
+        println!("ready");
+        let mut s = l.accept().unwrap();
+        let mut buf = [0u8; 1];
+        let _ = s.read(&mut buf); // until the parent hangs up
+    }
+
+    #[test]
+    fn server_pid_names_another_process() {
+        use std::io::{BufRead, BufReader};
+        use std::process::{Command, Stdio};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("child.sock");
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "local::tests::listen_child",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(LISTEN_ENV, &path)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let out = child.stdout.take().unwrap();
+        let ready = BufReader::new(out)
+            .lines()
+            .any(|l| l.unwrap().trim().ends_with("ready"));
+        assert!(ready, "child exited before ready");
+        let c = LocalStream::connect(&path).unwrap();
+        let pid = server_pid(&c);
+        drop(c);
+        let _ = child.wait();
+        assert_eq!(pid.unwrap(), child.id());
+        assert_ne!(child.id(), std::process::id());
     }
 }

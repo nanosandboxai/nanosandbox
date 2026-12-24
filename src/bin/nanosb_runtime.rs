@@ -26,11 +26,24 @@ fn send(writer: &mut LocalStream, resp: &Response) -> anyhow::Result<()> {
 }
 
 fn main() -> anyhow::Result<()> {
+    sandbox::clone_worker::run_if_asked();
     let args: Vec<String> = std::env::args().collect();
+    // The helper, a supervisor or the VM itself.
+    nanosb_platform::open_files::raise();
 
     #[cfg(unix)]
     if args.get(1).map(String::as_str) == Some("internal-boot-vm") {
         sandbox::handle_boot_vm_subprocess();
+    }
+    // Can this executable, signed as it is, load the VM firmware?
+    #[cfg(target_os = "macos")]
+    if args.get(1).map(String::as_str) == Some("internal-check-firmware") {
+        if let Err(e) = runtime::runtime::check_firmware_loads() {
+            eprintln!("nanosb-runtime: cannot load the VM firmware: {e}");
+            std::process::exit(1);
+        }
+        println!("ok");
+        return Ok(());
     }
     // Windows: the WHP driver re-launches this executable as the VM boot
     // subprocess (`--spec <run dir>\vm-spec.json`).
@@ -63,6 +76,13 @@ fn main() -> anyhow::Result<()> {
         });
     }
 
+    if args.get(1).map(String::as_str) == Some("--version") {
+        // Read by the desktop app to pick the newer of its bundled and an
+        // installed helper (0.3.0 helpers exit 2 here: "unknown command").
+        println!("nanosb-runtime {HELPER_VERSION}");
+        return Ok(());
+    }
+
     let socket = if let Some(path) = named_arg(&args, "--socket") {
         PathBuf::from(path)
     } else {
@@ -93,6 +113,11 @@ fn sandboxes_dir() -> PathBuf {
 }
 
 fn capabilities() -> Vec<Capability> {
+    capabilities_with_driver(cfg!(unix) || driver_unavailable().is_none())
+}
+
+/// The capabilities of a helper that has (`driver`) or lacks a VM driver.
+fn capabilities_with_driver(driver: bool) -> Vec<Capability> {
     let mut all = vec![
         Capability::Lifecycle,
         Capability::Exec,
@@ -108,6 +133,9 @@ fn capabilities() -> Vec<Capability> {
         Capability::Pause,
         Capability::Restart,
         Capability::Wait,
+        Capability::Images,
+        Capability::FsWriteRelay,
+        Capability::HostVolumes,
     ];
     all.extend(nanosb_cli::supervisor::proto::docker_capabilities(
         runtime::firmware::docker_netfilter_supported(),
@@ -118,7 +146,7 @@ fn capabilities() -> Vec<Capability> {
     // create/start answer `unsupported`), handles (labelled, paginated
     // list/get) and wait (answered from the on-disk state). Volume verbs are
     // served by a sandbox's supervisor, as on Unix, so they need a driver.
-    if cfg!(unix) || driver_unavailable().is_none() {
+    if driver {
         all
     } else {
         all.into_iter()
@@ -153,13 +181,25 @@ fn driver_unavailable() -> Option<ProtocolError> {
 }
 
 /// Answer a `hello`: negotiate the protocol and advertise the capabilities it
-/// allows (no `docker`/`docker_bridge` for a 1.0.0-only peer).
+/// allows (no `docker`/`docker_bridge` for a 1.0.0-only peer, none added
+/// after 0.3.0 for a client that did not opt in to unknown capabilities).
 fn hello_response(hello: &nanosb_protocol::HelloRequest) -> Response {
+    hello_response_with(hello, capabilities())
+}
+
+/// [`hello_response`] for a helper serving `served`.
+fn hello_response_with(hello: &nanosb_protocol::HelloRequest, served: Vec<Capability>) -> Response {
     match hello.negotiate() {
         Some(protocol) => Response::HelloOk(HelloResponse {
             protocol: protocol.to_string(),
             helper_version: HELPER_VERSION.to_string(),
-            capabilities: nanosb_protocol::capabilities_for(protocol, capabilities()),
+            // Capabilities added after 0.3.0 only for clients that ignore
+            // unknown ones (older Rust clients reject them); docker ones only
+            // from protocol 1.1.0.
+            capabilities: nanosb_protocol::capabilities_for(
+                protocol,
+                hello.offered_capabilities(&served),
+            ),
         }),
         None => Response::Error(ProtocolError::new(
             ErrorCode::IncompatibleVersion,
@@ -171,13 +211,30 @@ fn hello_response(hello: &nanosb_protocol::HelloRequest) -> Response {
     }
 }
 
+/// Bind the helper socket, unless a live helper already answers on it.
+///
+/// Returns `Ok(None)` when a connection to `socket` succeeds: another helper
+/// (started by another front end) owns it and must not be replaced. Only a
+/// stale endpoint (nothing accepting) is replaced by the bind.
+fn bind_unless_served(socket: &Path) -> std::io::Result<Option<LocalListener>> {
+    if LocalStream::connect(socket).is_ok() {
+        return Ok(None);
+    }
+    LocalListener::bind(socket).map(Some)
+}
+
 fn serve(socket: &Path) -> anyhow::Result<()> {
     if let Some(parent) = socket.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    // `bind` replaces a stale endpoint and restricts it to the current user.
-    let listener = LocalListener::bind(socket)?;
+    // `bind_unless_served` leaves a live helper alone; its `bind` replaces a
+    // stale endpoint and restricts it to the current user.
+    let Some(listener) = bind_unless_served(socket)? else {
+        eprintln!("nanosb-runtime: already serving on {}", socket.display());
+        return Ok(());
+    };
     eprintln!("nanosb-runtime: listening on {}", socket.display());
+    runtime::image::warm_registry_roots();
     for conn in listener.incoming() {
         match conn {
             Ok(stream) => {
@@ -222,7 +279,23 @@ fn handle(stream: LocalStream) -> anyhow::Result<()> {
             continue;
         }
 
-        if let Err(e) = dispatch(&mut writer, req) {
+        let result = match req {
+            // The client streams `fs_data` frames after the opening ack, so
+            // this verb needs the client's side too (`dispatch` only relays
+            // the sandbox's responses).
+            Request::FsWriteStream(mut s) => match require_name(s.name.take()) {
+                Ok(n) => relay_fs_write(
+                    &mut reader,
+                    &mut writer,
+                    &sandbox_facing_socket(&n),
+                    &n,
+                    Request::FsWriteStream(s),
+                ),
+                Err(e) => Err(e),
+            },
+            req => dispatch(&mut writer, req),
+        };
+        if let Err(e) = result {
             let _ = write_message(
                 &mut writer,
                 &Response::Error(ProtocolError::internal(e.to_string())),
@@ -267,7 +340,11 @@ fn start_or_restart(writer: &mut LocalStream, name: String, restart: bool) -> an
         };
         return proxy(writer, name, req);
     }
-    match nanosb_cli::deploy::restart_sandbox(&name, false, 60) {
+    match nanosb_cli::deploy::restart_sandbox(
+        &name,
+        false,
+        nanosb_cli::deploy::SUPERVISOR_START_TIMEOUT_SECS,
+    ) {
         Ok(()) => send(
             writer,
             &Response::Ok {
@@ -370,16 +447,20 @@ fn dispatch(writer: &mut LocalStream, req: Request) -> anyhow::Result<()> {
                 }
             }
         }
-        Request::Stop { name, force } => proxy(
-            writer,
-            require_name(name)?,
-            Request::Stop { name: None, force },
-        ),
-        Request::Kill { name, signal } => proxy(
-            writer,
-            require_name(name)?,
-            Request::Kill { name: None, signal },
-        ),
+        Request::Stop { name, force } => {
+            let name = require_name(name)?;
+            match end_orphan(&name) {
+                Some(done) => send(writer, &done),
+                None => proxy(writer, name, Request::Stop { name: None, force }),
+            }
+        }
+        Request::Kill { name, signal } => {
+            let name = require_name(name)?;
+            match end_orphan(&name) {
+                Some(done) => send(writer, &done),
+                None => proxy(writer, name, Request::Kill { name: None, signal }),
+            }
+        }
         Request::Drain { name } => {
             proxy(writer, require_name(name)?, Request::Drain { name: None })
         }
@@ -457,11 +538,6 @@ fn dispatch(writer: &mut LocalStream, req: Request) -> anyhow::Result<()> {
             s.name = None;
             proxy(writer, n, Request::FsWrite(s))
         }
-        Request::FsWriteStream(mut s) => {
-            let n = require_name(s.name.clone())?;
-            s.name = None;
-            proxy(writer, n, Request::FsWriteStream(s))
-        }
         Request::FsList(mut s) => {
             let n = require_name(s.name.clone())?;
             s.name = None;
@@ -527,6 +603,17 @@ fn dispatch(writer: &mut LocalStream, req: Request) -> anyhow::Result<()> {
             s.name = None;
             proxy(writer, n, Request::SecretRemove(s))
         }
+        // Without a sandbox name the helper serves the host volume registry
+        // itself; with one it proxies to that sandbox's supervisor as before.
+        req @ (Request::VolumeCreate(_)
+        | Request::VolumeList { .. }
+        | Request::VolumeGet(_)
+        | Request::VolumeRemove(_))
+            if volume_sandbox(&req).is_none() =>
+        {
+            let registry = nanosb_cli::supervisor::volumes::VolumeRegistry::new();
+            send(writer, &host_volume(&registry, &sandboxes_dir(), &req))
+        }
         Request::VolumeCreate(mut s) => {
             let n = require_name(s.name.clone())?;
             s.name = None;
@@ -558,6 +645,10 @@ fn dispatch(writer: &mut LocalStream, req: Request) -> anyhow::Result<()> {
         Request::SnapshotRestore(spec) | Request::SnapshotFork(spec) => {
             snapshot_materialize(writer, spec)
         }
+        Request::ImageList => image_list(writer),
+        Request::ImagePull(spec) => image_pull(writer, spec.reference),
+        Request::ImageRemove(spec) => image_remove(writer, &spec.reference, spec.force),
+        Request::ImagePrune => image_prune(writer),
         other => send(
             writer,
             &Response::Error(ProtocolError::unsupported(format!(
@@ -650,6 +741,9 @@ fn create(writer: &mut LocalStream, spec: nanosb_protocol::SandboxSpec) -> anyho
             );
         }
         stop_sandbox(&name);
+        if let Some(refused @ Response::Error(_)) = end_orphan(&name) {
+            return send(writer, &refused);
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
     nanosb_cli::helper::create_sandbox(&spec)?;
@@ -659,6 +753,49 @@ fn create(writer: &mut LocalStream, spec: nanosb_protocol::SandboxSpec) -> anyho
             version: HELPER_VERSION.to_string(),
         },
     )
+}
+
+/// The sandbox a volume verb targets (`None` = the host registry).
+fn volume_sandbox(req: &Request) -> Option<&str> {
+    match req {
+        Request::VolumeCreate(s) => s.name.as_deref(),
+        Request::VolumeList { name } => name.as_deref(),
+        Request::VolumeGet(r) | Request::VolumeRemove(r) => r.name.as_deref(),
+        _ => None,
+    }
+}
+
+/// Answer a name-less volume verb from the host `registry`, exactly as a
+/// supervisor would ([`volumes::respond`]), except that removing a volume a
+/// running sandbox under `sandboxes_root` mounts is refused (`invalid_state`,
+/// naming the sandboxes).
+///
+/// [`volumes::respond`]: nanosb_cli::supervisor::volumes::respond
+fn host_volume(
+    registry: &nanosb_cli::supervisor::volumes::VolumeRegistry,
+    sandboxes_root: &Path,
+    req: &Request,
+) -> Response {
+    if let Request::VolumeRemove(r) = req {
+        if let Ok(info) = registry.get(&r.volume) {
+            if let Some(backing) = info.disk_image.or(info.dir) {
+                let mut users: Vec<String> =
+                    nanosb_host::mounts::running_mounts_of(sandboxes_root, Path::new(&backing))
+                        .into_iter()
+                        .map(|m| m.sandbox)
+                        .collect();
+                users.dedup();
+                if !users.is_empty() {
+                    return Response::Error(ProtocolError::invalid_state(format!(
+                        "volume '{}' is mounted by running sandbox(es): {}; stop them first",
+                        info.name,
+                        users.join(", ")
+                    )));
+                }
+            }
+        }
+    }
+    nanosb_cli::supervisor::volumes::respond(registry, req)
 }
 
 fn require_name(name: Option<String>) -> anyhow::Result<String> {
@@ -678,15 +815,6 @@ fn snapshot_create(
     let dir = sandboxes_dir().join(&name);
     if !dir.exists() {
         return send(writer, &Response::Error(not_found(&name)));
-    }
-    // Disk mode: the sandbox's writes live on its disk (`rw.ext4`); flush
-    // the guest's page cache first so a running sandbox's disk is consistent
-    // on the host (best effort; a stopped one has no channel).
-    let exec_sock = dir.join("exec.sock");
-    if dir.join("rw.ext4").exists() && exec_sock.exists() {
-        let client = runtime::exec::ExecClient::new(&exec_sock)
-            .with_io_timeout(std::time::Duration::from_secs(10));
-        let _ = client.exec("sync", &[]);
     }
     let image = std::fs::read_to_string(dir.join("config.json"))
         .ok()
@@ -743,6 +871,119 @@ fn snapshot_materialize(
             )
         }
         Err(e) => send(writer, &Response::Error(e.to_protocol())),
+    }
+}
+
+fn image_store() -> Result<nanosb_cli::images::RuntimeImageStore, ProtocolError> {
+    nanosb_cli::images::RuntimeImageStore::open_default()
+        .map_err(|e| ProtocolError::io(format!("open image cache: {e}")))
+}
+
+fn image_list(writer: &mut LocalStream) -> anyhow::Result<()> {
+    use nanosb_cli::images;
+    let res = image_store().and_then(|store| {
+        // Listing tolerates a config-less sandbox dir (a create in
+        // progress): `used_by` is then marked unknown. Removal fails closed.
+        let scan = images::scan_sandbox_uses(&sandboxes_dir())?;
+        images::list(&store, &scan.uses, !scan.unknown.is_empty())
+    });
+    match res {
+        Ok(images) => send(writer, &Response::Images { images }),
+        Err(e) => send(writer, &Response::Error(e)),
+    }
+}
+
+fn image_remove(writer: &mut LocalStream, reference: &str, force: bool) -> anyhow::Result<()> {
+    use nanosb_cli::images;
+    let res = image_store().and_then(|store| {
+        images::check_same_root(store.cache_root(), &sys::nanosb_home())?;
+        images::remove_locked(
+            &store,
+            || images::sandbox_uses(&sandboxes_dir()),
+            reference,
+            force,
+        )
+    });
+    match res {
+        Ok(_) => send(
+            writer,
+            &Response::Ok {
+                version: HELPER_VERSION.to_string(),
+            },
+        ),
+        Err(e) => send(writer, &Response::Error(e)),
+    }
+}
+
+fn image_prune(writer: &mut LocalStream) -> anyhow::Result<()> {
+    use nanosb_cli::images;
+    let res = image_store().and_then(|store| {
+        images::check_same_root(store.cache_root(), &sys::nanosb_home())?;
+        images::prune_locked(&store, || images::sandbox_uses(&sandboxes_dir()))
+    });
+    match res {
+        Ok(r) => send(writer, &Response::ImagePruned(r)),
+        Err(e) => send(writer, &Response::Error(e)),
+    }
+}
+
+/// Whether the peer of `stream` has hung up (EOF on a non-consuming peek).
+fn peer_closed(stream: &LocalStream) -> bool {
+    // Poll without blocking; a pending byte is left for the reader.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1);
+    match stream.wait_readable(deadline) {
+        Ok(false) => false,
+        Ok(true) => {
+            let mut byte = [0u8; 1];
+            !matches!(stream.peek(&mut byte), Ok(n) if n > 0)
+        }
+        Err(e) => !matches!(
+            e.kind(),
+            std::io::ErrorKind::WouldBlock
+                | std::io::ErrorKind::TimedOut
+                | std::io::ErrorKind::Interrupted
+        ),
+    }
+}
+
+/// `image_pull`: ack, stream `event: image_pull` frames, end with
+/// `event: done` (or an `error`). A client hang-up aborts the pull.
+fn image_pull(writer: &mut LocalStream, reference: String) -> anyhow::Result<()> {
+    use nanosb_cli::images::{run_cancellable_pull, start_runtime_pull, PullOutcome};
+    use nanosb_protocol::StreamEvent;
+    if reference.trim().is_empty() {
+        return send(
+            writer,
+            &Response::Error(ProtocolError::bad_request("reference is required")),
+        );
+    }
+    send(
+        writer,
+        &Response::Ok {
+            version: HELPER_VERSION.to_string(),
+        },
+    )?;
+    let sink_stream = std::sync::Mutex::new(writer.try_clone()?);
+    let probe = writer.try_clone()?;
+    let outcome = run_cancellable_pull(
+        start_runtime_pull(reference.clone()),
+        move |p| {
+            let mut w = sink_stream.lock().unwrap_or_else(|e| e.into_inner());
+            write_message(&mut *w, &Response::Event(StreamEvent::ImagePull(p))).is_ok()
+        },
+        move || peer_closed(&probe),
+        std::time::Duration::from_millis(200),
+    );
+    match outcome {
+        PullOutcome::Completed => send(writer, &Response::Event(StreamEvent::Done)),
+        PullOutcome::Failed(msg) => send(
+            writer,
+            &Response::Error(ProtocolError::io(format!("pull '{reference}': {msg}"))),
+        ),
+        PullOutcome::Cancelled => {
+            eprintln!("nanosb-runtime: pull of '{reference}' cancelled by the client");
+            Ok(())
+        }
     }
 }
 
@@ -857,7 +1098,69 @@ fn proxy(writer: &mut LocalStream, name: String, req: Request) -> anyhow::Result
             break;
         }
     }
+    if first {
+        // It is stopping: say so, or the client would wait for an answer that
+        // never comes.
+        return send(
+            writer,
+            &Response::Error(ProtocolError::new(
+                ErrorCode::Transport,
+                format!("transport: sandbox '{name}' closed the connection without an answer"),
+            )),
+        );
+    }
     Ok(())
+}
+
+/// Relay a streamed fs write (`fs_write_stream`, then the client's `fs_data`
+/// frames) to the sandbox at `socket`: each frame goes up, its ack comes back
+/// down. Ends after the `eof` frame's ack, on an error or on either side's EOF.
+fn relay_fs_write(
+    client: &mut BufReader<LocalStream>,
+    writer: &mut LocalStream,
+    socket: &Path,
+    name: &str,
+    req: Request,
+) -> anyhow::Result<()> {
+    let stream = match LocalStream::connect(socket) {
+        Ok(s) => s,
+        Err(e) => {
+            return send(
+                writer,
+                &Response::Error(ProtocolError::invalid_state(format!(
+                    "sandbox '{name}' is not running ({e})"
+                ))),
+            )
+        }
+    };
+    let mut upstream_writer = stream.try_clone()?;
+    let mut upstream_reader = BufReader::new(stream);
+    let mut scratch = String::new();
+    write_message(
+        &mut upstream_writer,
+        &Request::Hello(nanosb_protocol::HelloRequest::new(
+            "nanosb-runtime",
+            nanosb_protocol::PROTOCOL_VERSION,
+        )),
+    )?;
+    let _hello_ok = read_message::<_, Response>(&mut upstream_reader, &mut scratch)?;
+    let mut frame = req;
+    loop {
+        let last = matches!(frame, Request::FsData { eof: true, .. });
+        write_message(&mut upstream_writer, &frame)?;
+        let Some(resp) = read_message::<_, Response>(&mut upstream_reader, &mut scratch)? else {
+            return Ok(());
+        };
+        let failed = !matches!(resp, Response::Ok { .. });
+        send(writer, &resp)?;
+        if failed || last {
+            return Ok(());
+        }
+        frame = match read_message::<_, Request>(client, &mut scratch)? {
+            Some(f) => f,
+            None => return Ok(()),
+        };
+    }
 }
 
 /// A request that yields a multi-frame stream (an opening `ok` ack followed by
@@ -895,7 +1198,7 @@ fn list_sandboxes(
     if let Ok(entries) = std::fs::read_dir(sandboxes_dir()) {
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().to_string();
-            if let Some(info) = sandbox_info(&name) {
+            if let Some(info) = sandbox_info_unpaused(&sandboxes_dir().join(&name), &name) {
                 if !all && !matches!(info.state, nanosb_protocol::SandboxState::Running) {
                     continue;
                 }
@@ -917,6 +1220,17 @@ fn list_sandboxes(
         None => 0,
     };
     let mut page: Vec<SandboxInfo> = out[start..].to_vec();
+    // One look at the process table for all of them.
+    let pids: Vec<i32> = page
+        .iter()
+        .filter(|i| !i.detached)
+        .filter_map(|i| i.pid)
+        .collect();
+    let paused = nanosb_platform::process::suspended_among(&pids).unwrap_or_default();
+    for info in &mut page {
+        let suspended = !info.detached && info.pid.is_some_and(|p| paused.contains(&p));
+        tell_suspended(info, &sandboxes_dir().join(&info.name), suspended);
+    }
     let next_cursor = match limit {
         Some(n) if page.len() > n => {
             page.truncate(n);
@@ -939,7 +1253,30 @@ fn selector_matches(labels: &std::collections::HashMap<String, String>, selector
 }
 
 fn sandbox_info(name: &str) -> Option<SandboxInfo> {
-    let dir = sandboxes_dir().join(name);
+    sandbox_info_in(&sandboxes_dir().join(name), name)
+}
+
+/// What the sandbox folder `dir` of `name` says about it.
+fn sandbox_info_in(dir: &Path, name: &str) -> Option<SandboxInfo> {
+    let mut info = sandbox_info_unpaused(dir, name)?;
+    let suspended = !info.detached
+        && info
+            .pid
+            .is_some_and(nanosb_cli::supervisor::proto::process_is_stopped);
+    tell_suspended(&mut info, dir, suspended);
+    Some(info)
+}
+
+/// Whether the sandbox in `dir` is paused, or suspended for a snapshot that
+/// is being taken (nobody may resume it then).
+fn tell_suspended(info: &mut SandboxInfo, dir: &Path, suspended: bool) {
+    info.snapshotting = !info.detached && nanosb_cli::supervisor::snapshots::being_taken(dir);
+    info.paused = suspended && !info.snapshotting;
+    info.held = suspended && info.snapshotting;
+}
+
+/// [`sandbox_info_in`] without looking whether its VM is paused.
+fn sandbox_info_unpaused(dir: &Path, name: &str) -> Option<SandboxInfo> {
     let state_raw = std::fs::read_to_string(dir.join(nanosb_protocol::STATE_FILE)).ok()?;
     let state: serde_json::Value = serde_json::from_str(&state_raw).ok()?;
     let config: serde_json::Value = std::fs::read_to_string(dir.join("config.json"))
@@ -990,7 +1327,22 @@ fn sandbox_info(name: &str) -> Option<SandboxInfo> {
             .and_then(|v| v.as_bool())
             .unwrap_or(false),
         labels,
+        paused: false,
+        snapshotting: false,
+        held: false,
     })
+}
+
+/// The answer to a stop of `name` whose supervisor died and left its VM: it
+/// is ended here. `None`: there is no such VM, ask the supervisor.
+fn end_orphan(name: &str) -> Option<Response> {
+    match nanosb_host::supervisor::vm::end_orphan(&sandboxes_dir().join(name)) {
+        Ok(nanosb_host::supervisor::vm::Orphan::None) => None,
+        Ok(_) => Some(Response::Ok {
+            version: HELPER_VERSION.to_string(),
+        }),
+        Err(e) => Some(Response::Error(ProtocolError::invalid_state(e))),
+    }
 }
 
 fn remove_sandbox(writer: &mut LocalStream, name: &str, force: bool) -> anyhow::Result<()> {
@@ -998,6 +1350,10 @@ fn remove_sandbox(writer: &mut LocalStream, name: &str, force: bool) -> anyhow::
         stop_sandbox(name);
     }
     let dir = sandboxes_dir().join(name);
+    // Never under a VM that still writes to it.
+    if let Some(refused @ Response::Error(_)) = end_orphan(name) {
+        return send(writer, &refused);
+    }
     if dir.exists() {
         std::fs::remove_dir_all(&dir)?;
         send(
@@ -1040,10 +1396,241 @@ fn stop_sandbox(name: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::{capabilities, driver_unavailable, hello_response, security_rejection};
+    use super::{
+        bind_unless_served, capabilities, driver_unavailable, hello_response, relay_fs_write,
+        security_rejection,
+    };
     use nanosb_protocol::{
         Capability, ErrorCode, HelloRequest, Response, SandboxSpec, SecurityContext,
     };
+
+    /// A connected client/server pair of local streams (a Unix socket or a
+    /// named pipe), and the directory holding the endpoint.
+    fn local_pair() -> (
+        tempfile::TempDir,
+        nanosb_platform::local::LocalStream,
+        nanosb_platform::local::LocalStream,
+    ) {
+        use nanosb_platform::local::{LocalListener, LocalStream};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pair.sock");
+        let listener = LocalListener::bind(&path).unwrap();
+        let client = LocalStream::connect(&path).unwrap();
+        let server = listener.accept().unwrap();
+        (dir, client, server)
+    }
+
+    /// Send `hello` to a helper connection and return the advertised
+    /// capability strings.
+    fn hello_caps(hello: serde_json::Value) -> Vec<String> {
+        use std::io::{BufRead, Write};
+        let (_dir, mut client, server) = local_pair();
+        let t = std::thread::spawn(move || super::handle(server));
+        writeln!(client, "{hello}").unwrap();
+        let mut line = String::new();
+        std::io::BufReader::new(client.try_clone().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        drop(client);
+        let _ = t.join();
+        let v: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(v["type"], "hello_ok", "{line}");
+        v["capabilities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c.as_str().unwrap().to_string())
+            .collect()
+    }
+
+    /// Rust clients up to 0.3.0 reject unknown capabilities: an old-style
+    /// hello gets the 0.3.0 list, a client that opts in gets `images`.
+    #[test]
+    fn images_is_advertised_only_to_opted_in_clients() {
+        let v = nanosb_protocol::PROTOCOL_VERSION;
+        let old = serde_json::json!({
+            "type": "hello", "client": "nanosb-client", "sdk_version": "0.3.0",
+            "protocol_min": v, "protocol_max": v,
+        });
+        let caps = hello_caps(old.clone());
+        assert!(caps.contains(&"lifecycle".to_string()), "{caps:?}");
+        assert!(!caps.contains(&"images".to_string()), "{caps:?}");
+        assert!(!caps.contains(&"fs_write_relay".to_string()), "{caps:?}");
+        assert!(!caps.contains(&"host_volumes".to_string()), "{caps:?}");
+
+        let new = serde_json::to_value(nanosb_protocol::Request::Hello(
+            nanosb_protocol::HelloRequest::new("nanosb-client", v),
+        ))
+        .unwrap();
+        let caps = hello_caps(new.clone());
+        if cfg!(unix) || driver_unavailable().is_none() {
+            assert!(caps.contains(&"images".to_string()), "{caps:?}");
+            assert!(caps.contains(&"fs_write_relay".to_string()), "{caps:?}");
+            assert!(caps.contains(&"host_volumes".to_string()), "{caps:?}");
+        } else {
+            // A Windows host without WHP support files: only the verbs the
+            // helper serves itself, to every client.
+            assert_eq!(caps, ["lifecycle", "handles", "wait"], "{caps:?}");
+        }
+
+        // The opt-in itself, on a helper with a driver (every host).
+        let offered = |hello: serde_json::Value| -> Vec<Capability> {
+            let req: nanosb_protocol::Request = serde_json::from_value(hello).unwrap();
+            let nanosb_protocol::Request::Hello(h) = req else {
+                panic!("not a hello");
+            };
+            match super::hello_response_with(&h, super::capabilities_with_driver(true)) {
+                Response::HelloOk(ok) => ok.capabilities,
+                other => panic!("{other:?}"),
+            }
+        };
+        let opted_in = offered(new);
+        for c in [
+            Capability::Images,
+            Capability::FsWriteRelay,
+            Capability::HostVolumes,
+        ] {
+            assert!(opted_in.contains(&c), "{opted_in:?}");
+        }
+        let legacy = offered(old);
+        assert!(legacy.contains(&Capability::Lifecycle), "{legacy:?}");
+        for c in [
+            Capability::Images,
+            Capability::FsWriteRelay,
+            Capability::HostVolumes,
+        ] {
+            assert!(!legacy.contains(&c), "{legacy:?}");
+        }
+    }
+
+    /// Regression: the helper relayed only the sandbox's side of
+    /// `fs_write_stream`, so the client's `fs_data` frames were never read and
+    /// every upload through the helper hung until the client timed out.
+    #[test]
+    fn fs_write_stream_relays_the_clients_data_frames() {
+        use nanosb_platform::local::LocalListener;
+        use nanosb_protocol::{
+            base64_decode, base64_encode, read_message, write_message, FsWriteStreamSpec, Request,
+            Response,
+        };
+        use std::io::BufReader;
+
+        let ok = || Response::Ok {
+            version: "test".into(),
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("control.sock");
+        let listener = LocalListener::bind(&socket).unwrap();
+        // A fake supervisor: hello, the stream request, then data until eof.
+        let sandbox = std::thread::spawn(move || {
+            let stream = listener.accept().unwrap();
+            let mut w = stream.try_clone().unwrap();
+            let mut r = BufReader::new(stream);
+            let mut s = String::new();
+            let hello: Request = read_message(&mut r, &mut s).unwrap().unwrap();
+            assert!(matches!(hello, Request::Hello(_)));
+            write_message(&mut w, &ok()).unwrap();
+            let open: Request = read_message(&mut r, &mut s).unwrap().unwrap();
+            assert!(matches!(open, Request::FsWriteStream(ref o) if o.name.is_none()));
+            write_message(&mut w, &ok()).unwrap();
+            let mut got = Vec::new();
+            loop {
+                match read_message::<_, Request>(&mut r, &mut s).unwrap().unwrap() {
+                    Request::FsData { data_base64, eof } => {
+                        got.extend(base64_decode(&data_base64).unwrap());
+                        write_message(&mut w, &ok()).unwrap();
+                        if eof {
+                            return got;
+                        }
+                    }
+                    other => panic!("unexpected {other:?}"),
+                }
+            }
+        });
+
+        let (_pair_dir, mut app, helper_side) = local_pair();
+        let relay = std::thread::spawn(move || {
+            let mut w = helper_side.try_clone().unwrap();
+            let mut r = BufReader::new(helper_side);
+            let req = Request::FsWriteStream(FsWriteStreamSpec {
+                name: None,
+                path: "/tmp/f".into(),
+                append: false,
+                mode: None,
+                workload_user: false,
+            });
+            relay_fs_write(&mut r, &mut w, &socket, "sb", req).unwrap();
+        });
+        let mut app_r = BufReader::new(app.try_clone().unwrap());
+        let mut s = String::new();
+        let mut ack = || {
+            read_message::<_, Response>(&mut app_r, &mut s)
+                .unwrap()
+                .unwrap()
+        };
+        assert!(matches!(ack(), Response::Ok { .. }), "open ack");
+        for (chunk, eof) in [(&b"hello "[..], false), (&b"world"[..], true)] {
+            let frame = Request::FsData {
+                data_base64: base64_encode(chunk),
+                eof,
+            };
+            write_message(&mut app, &frame).unwrap();
+            assert!(matches!(ack(), Response::Ok { .. }), "chunk ack");
+        }
+        relay.join().unwrap();
+        assert_eq!(sandbox.join().unwrap(), b"hello world");
+    }
+
+    #[test]
+    fn serve_leaves_a_live_helper_socket_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("helper.sock");
+        let live =
+            std::sync::Arc::new(nanosb_platform::local::LocalListener::bind(&socket).unwrap());
+        // Accept like a live helper: a Windows pipe instance serves one
+        // client (the probe), a Unix socket queues connects without accept.
+        let accepting = live.clone();
+        let server = std::thread::spawn(move || {
+            for _ in 0..2 {
+                accepting.accept().unwrap();
+            }
+        });
+        assert!(bind_unless_served(&socket).unwrap().is_none());
+        assert!(
+            nanosb_platform::local::LocalStream::connect(&socket).is_ok(),
+            "the live helper's endpoint must not be replaced"
+        );
+        server.join().unwrap();
+        drop(live);
+    }
+
+    /// A Unix socket file outlives its listener; a named pipe does not.
+    #[cfg(unix)]
+    #[test]
+    fn serve_replaces_a_stale_socket_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("helper.sock");
+        drop(std::os::unix::net::UnixListener::bind(&socket).unwrap());
+        assert!(socket.exists(), "stale socket file left behind");
+        // A child another test is starting holds a copy of the closed listener
+        // until it execs.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let mut listener = bind_unless_served(&socket).unwrap();
+        while listener.is_none() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            listener = bind_unless_served(&socket).unwrap();
+        }
+        assert!(listener.is_some(), "a stale file must be replaced");
+        assert!(nanosb_platform::local::LocalStream::connect(&socket).is_ok());
+    }
+
+    #[test]
+    fn serve_binds_a_fresh_path() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(bind_unless_served(&dir.path().join("helper.sock"))
+            .unwrap()
+            .is_some());
+    }
 
     /// `Capability` as `nanosb-protocol` 1.0.0 shipped it: strict, no
     /// `#[serde(other)]` (cloud node agent / shim built before Docker).
@@ -1078,7 +1665,14 @@ mod tests {
 
     #[test]
     fn helper_hello_from_v1_peer_parses_with_the_v1_capability_enum() {
-        let resp = hello_response(&HelloRequest::new("old-node-agent", "1.0.0"));
+        // The hello a 1.0.0 consumer sends: no `accept_unknown_capabilities`
+        // (`HelloRequest::new` opts in, as this crate's client does).
+        let hello: HelloRequest = serde_json::from_str(
+            r#"{"client":"old-node-agent","sdk_version":"0.2.0","protocol_min":"1.0.0","protocol_max":"1.0.0"}"#,
+        )
+        .unwrap();
+        assert!(!hello.accept_unknown_capabilities);
+        let resp = hello_response(&hello);
         let line = serde_json::to_string(&resp).unwrap();
         let ok: V1HelloOk = serde_json::from_str(&line)
             .unwrap_or_else(|e| panic!("a 1.0.0 consumer must parse {line}: {e}"));
@@ -1114,6 +1708,223 @@ mod tests {
             caps.contains(&Capability::DockerBridge),
             driver && runtime::firmware::docker_netfilter_supported()
         );
+    }
+
+    /// The helper's `list` / `get` say `paused` while the VM process named
+    /// by `state.json` is suspended; a stopped sandbox never is.
+    #[test]
+    fn sandbox_info_reports_a_paused_vm() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut child = std::process::Command::new(if cfg!(windows) { "ping" } else { "sleep" })
+            .args(if cfg!(windows) {
+                &["-n", "30", "127.0.0.1"][..]
+            } else {
+                &["30"][..]
+            })
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let pid = child.id() as i32;
+        let write = |state: &str| {
+            std::fs::write(
+                dir.path().join(nanosb_protocol::STATE_FILE),
+                format!(r#"{{"state":"{state}","pid":{pid},"started_at":"t"}}"#),
+            )
+            .unwrap();
+        };
+        write("running");
+        let paused = || super::sandbox_info_in(dir.path(), "a").unwrap().paused;
+        let before = paused();
+        nanosb_platform::process::suspend(pid).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !paused() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let during = paused();
+        write("stopped");
+        let stopped = paused();
+        let _ = nanosb_platform::process::resume(pid);
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!((before, during, stopped), (false, true, false));
+    }
+
+    mod volumes {
+        use super::super::{host_volume, volume_sandbox};
+        use nanosb_cli::supervisor::volumes::VolumeRegistry;
+        use nanosb_protocol::{
+            ErrorCode, Request, Response, VolumeCreateSpec, VolumeRef, VolumeSpec,
+        };
+
+        /// A scratch `$NANOSB_HOME`: its registry and sandboxes root.
+        fn home() -> (tempfile::TempDir, VolumeRegistry, std::path::PathBuf) {
+            let dir = tempfile::tempdir().unwrap();
+            let reg = VolumeRegistry::with_root(dir.path().join("volumes"));
+            let sandboxes = dir.path().join("sandboxes");
+            (dir, reg, sandboxes)
+        }
+
+        fn create(name: &str) -> Request {
+            Request::VolumeCreate(VolumeCreateSpec {
+                name: None,
+                volume: VolumeSpec {
+                    name: name.into(),
+                    dir: None,
+                    disk_image: None,
+                    fstype: None,
+                    quota_bytes: None,
+                },
+            })
+        }
+
+        fn vref(volume: &str) -> VolumeRef {
+            VolumeRef {
+                name: None,
+                volume: volume.into(),
+            }
+        }
+
+        fn error_code(resp: Response) -> ErrorCode {
+            match resp {
+                Response::Error(e) => e.code,
+                other => panic!("expected an error, got {other:?}"),
+            }
+        }
+
+        #[test]
+        fn named_requests_go_to_the_sandbox_and_nameless_to_the_host() {
+            let named = Request::VolumeList {
+                name: Some("sb".into()),
+            };
+            assert_eq!(volume_sandbox(&named), Some("sb"));
+            let mut r = vref("v");
+            r.name = Some("sb".into());
+            assert_eq!(volume_sandbox(&Request::VolumeRemove(r)), Some("sb"));
+            assert_eq!(volume_sandbox(&Request::VolumeList { name: None }), None);
+            assert_eq!(volume_sandbox(&Request::VolumeGet(vref("v"))), None);
+            assert_eq!(volume_sandbox(&create("v")), None);
+        }
+
+        #[test]
+        fn create_list_get_remove_without_a_sandbox() {
+            let (_home, reg, sandboxes) = home();
+            let run = |req: &Request| host_volume(&reg, &sandboxes, req);
+            assert!(matches!(
+                run(&Request::VolumeList { name: None }),
+                Response::Volumes { ref volumes } if volumes.is_empty()
+            ));
+            let Response::Volume(v) = run(&create("data")) else {
+                panic!("create failed")
+            };
+            assert_eq!(v.name, "data");
+            assert!(std::path::Path::new(v.dir.as_deref().unwrap()).is_dir());
+            match run(&Request::VolumeList { name: None }) {
+                Response::Volumes { volumes } => {
+                    assert_eq!(volumes.len(), 1);
+                    assert_eq!(volumes[0].name, "data");
+                }
+                other => panic!("{other:?}"),
+            }
+            assert!(matches!(
+                run(&Request::VolumeGet(vref("data"))),
+                Response::Volume(ref g) if g.name == "data"
+            ));
+            assert!(matches!(
+                run(&Request::VolumeRemove(vref("data"))),
+                Response::Ok { .. }
+            ));
+            assert_eq!(
+                error_code(run(&Request::VolumeGet(vref("data")))),
+                ErrorCode::NotFound
+            );
+            assert_eq!(
+                error_code(run(&Request::VolumeRemove(vref("data")))),
+                ErrorCode::NotFound
+            );
+        }
+
+        #[test]
+        fn duplicate_create_is_invalid_state() {
+            let (_home, reg, sandboxes) = home();
+            assert!(matches!(
+                host_volume(&reg, &sandboxes, &create("dup")),
+                Response::Volume(_)
+            ));
+            assert_eq!(
+                error_code(host_volume(&reg, &sandboxes, &create("dup"))),
+                ErrorCode::InvalidState
+            );
+        }
+
+        /// A volume whose create was cut short (no `volume.json`): create
+        /// says so, and a name-less remove frees the name.
+        #[test]
+        fn an_incomplete_volume_can_be_removed_without_a_sandbox() {
+            let (_home, reg, sandboxes) = home();
+            let marker = reg.root().join("half");
+            std::fs::create_dir_all(&marker).unwrap();
+            // Backdate it: a fresh marker is a create still in progress.
+            let old = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+            // `filetime` opens a directory on Windows too (`File::open` cannot).
+            filetime::set_file_mtime(&marker, filetime::FileTime::from_system_time(old)).unwrap();
+            match host_volume(&reg, &sandboxes, &create("half")) {
+                Response::Error(e) => {
+                    assert_eq!(e.code, ErrorCode::InvalidState);
+                    assert!(e.message.contains("incomplete"), "{}", e.message);
+                }
+                other => panic!("{other:?}"),
+            }
+            assert!(matches!(
+                host_volume(&reg, &sandboxes, &Request::VolumeRemove(vref("half"))),
+                Response::Ok { .. }
+            ));
+            assert!(matches!(
+                host_volume(&reg, &sandboxes, &create("half")),
+                Response::Volume(_)
+            ));
+        }
+
+        /// A sandbox counts as running while its control socket is served.
+        #[test]
+        fn remove_is_refused_while_a_running_sandbox_mounts_the_volume() {
+            let (_home, reg, sandboxes) = home();
+            let Response::Volume(v) = host_volume(&reg, &sandboxes, &create("pg")) else {
+                panic!("create failed")
+            };
+            let backing = v.dir.unwrap();
+            for (name, guest) in [("pg-test", "/var/lib/pg"), ("idle", "/data")] {
+                let dir = sandboxes.join(name);
+                std::fs::create_dir_all(&dir).unwrap();
+                let cfg = serde_json::json!({
+                    "mounts": [{"host_path": backing, "container_path": guest}]
+                });
+                std::fs::write(dir.join("config.json"), cfg.to_string()).unwrap();
+            }
+            let socket = sandboxes
+                .join("pg-test")
+                .join(nanosb_protocol::CONTROL_SOCKET_FILE);
+            let live = nanosb_platform::local::LocalListener::bind(&socket).unwrap();
+
+            match host_volume(&reg, &sandboxes, &Request::VolumeRemove(vref("pg"))) {
+                Response::Error(e) => {
+                    assert_eq!(e.code, ErrorCode::InvalidState);
+                    assert!(e.message.contains("pg-test"), "{}", e.message);
+                    assert!(!e.message.contains("idle"), "{}", e.message);
+                }
+                other => panic!("expected a refusal, got {other:?}"),
+            }
+            assert!(
+                reg.get("pg").is_ok(),
+                "a refused remove must keep the volume"
+            );
+
+            drop(live);
+            let _ = std::fs::remove_file(&socket);
+            assert!(matches!(
+                host_volume(&reg, &sandboxes, &Request::VolumeRemove(vref("pg"))),
+                Response::Ok { .. }
+            ));
+        }
     }
 
     #[test]

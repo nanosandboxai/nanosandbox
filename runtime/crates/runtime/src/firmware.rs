@@ -31,24 +31,41 @@ fn dir_has_firmware(dir: &Path) -> bool {
 
 /// Directories searched for libkrunfw, in priority order. Mirrors
 /// `preload_libkrunfw()` (macOS), plus the system library dirs on Linux.
+/// With `NANOSB_RUNTIME_DIR` set (an installation with its own files,
+/// `runtime_config::RUNTIME_DIR_ENV`), only its `libs/`: the firmware and the
+/// netfilter marker never come from another installation.
 #[cfg(unix)]
 pub fn search_dirs() -> Vec<PathBuf> {
     // The state root (`NANOSB_HOME`, else `~/.nanosandbox`) comes from the
     // platform crate, like every other state path.
-    search_dirs_from(
+    search_dirs_in(
+        crate::config::runtime_dir().as_deref(),
         Some(&nanosb_platform::sys::nanosb_home().to_string_lossy()),
         std::env::var("HOME").ok().as_deref(),
     )
 }
 
 /// Windows: libkrun loads `libkrunfw.dll` from the WHP support files
-/// directory only (`NANOSB_DEPS_DIR`, else the executable's directory; the
-/// release zip ships the marker there, next to the DLL).
+/// directory only (`NANOSB_DEPS_DIR`, else `<NANOSB_RUNTIME_DIR>\bin`, else
+/// the executable's directory; the release zip and the desktop app's runtime
+/// folder ship the marker there, next to the DLL).
 #[cfg(windows)]
 pub fn search_dirs() -> Vec<PathBuf> {
     vec![crate::runtime::support_dir()]
 }
 
+/// [`search_dirs`] for explicit values: only `<runtime_dir>/libs` when given,
+/// else [`search_dirs_from`].
+pub fn search_dirs_in(
+    runtime_dir: Option<&Path>,
+    nanosb_home: Option<&str>,
+    home: Option<&str>,
+) -> Vec<PathBuf> {
+    match runtime_dir {
+        Some(dir) => vec![dir.join("libs")],
+        None => search_dirs_from(nanosb_home, home),
+    }
+}
 /// [`search_dirs`] with the `NANOSB_HOME` and `HOME` values passed in.
 pub fn search_dirs_from(nanosb_home: Option<&str>, home: Option<&str>) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
@@ -129,6 +146,17 @@ pub fn docker_netfilter_supported_in(dirs: &[PathBuf]) -> bool {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_runtime_dir_is_the_only_firmware_folder() {
+        use super::*;
+        let dirs = search_dirs_in(Some(Path::new("/app/rt/0.4.0")), Some("/n"), Some("/h"));
+        assert_eq!(dirs, vec![PathBuf::from("/app/rt/0.4.0/libs")]);
+        assert_eq!(
+            search_dirs_in(None, Some("/n"), Some("/h")),
+            search_dirs_from(Some("/n"), Some("/h"))
+        );
+    }
     use super::*;
 
     fn touch(dir: &Path, name: &str) {
@@ -239,7 +267,12 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn windows_searches_the_whp_support_dir() {
+        // Both read NANOSB_DEPS_DIR, which the driver tests change.
+        let env = crate::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         assert_eq!(search_dirs(), vec![crate::runtime::support_dir()]);
+        drop(env);
         let dir = tempfile::tempdir().unwrap();
         touch(dir.path(), "libkrunfw.dll");
         let dirs = vec![dir.path().to_path_buf()];

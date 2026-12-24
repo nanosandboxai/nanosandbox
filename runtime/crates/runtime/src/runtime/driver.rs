@@ -5,6 +5,28 @@ use crate::error::Result;
 use std::path::Path;
 
 /// A hypervisor backend that can create, run and tear down sandbox VMs.
+/// What the host tells a guest that holds its VM up after the workload.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HoldSignal {
+    /// The save goes on: hold on.
+    Saving,
+    /// It is over: end the VM.
+    Release,
+}
+
+/// What the last save of a sandbox's work that only its guest holds came to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorkState {
+    /// All of it is in the project, the sandbox's branch at commit `head`.
+    Saved { head: String },
+    /// Not all of it: why, and what stayed in the sandbox.
+    Unsaved(String),
+    /// Not all of it, for what saving again does not change (a commit that
+    /// fails, a repository inside the project, names git refuses): what to fix
+    /// in the sandbox.
+    Stuck(String),
+}
+
 #[async_trait::async_trait]
 pub trait VmDriver: Send + Sync {
     fn name(&self) -> &'static str;
@@ -33,6 +55,42 @@ pub trait VmDriver: Send + Sync {
     fn is_vm_running(&self, id: &str) -> bool;
     fn vm_pid(&self, id: &str) -> Option<i32>;
     fn vm_exit_code(&self, id: &str) -> Option<i32>;
+    /// Whether the workload of a VM that has ended ran at all: if not, the
+    /// sandbox failed to start.
+    fn workload_ran(&self, id: &str) -> bool;
+    /// What the last boot's host side wants the user to know: a mount left
+    /// out, a copy shared instead of a file.
+    fn boot_notices(&self, id: &str) -> Vec<String>;
+    /// [`VmDriver::stop`] asks the guest nothing from now on: its VM was
+    /// killed.
+    fn killed(&self, _id: &str) {}
+    /// Whether the guest of `id` keeps writes in memory that go to a disk:
+    /// what is in a share is with the host at once.
+    fn writes_to_disks(&self, _id: &str) -> bool {
+        true
+    }
+    /// Before a stop or kill: bring the sandbox's work that only its guest has
+    /// to the project (Windows' isolated workspace). Elsewhere the host has it.
+    /// A `kill` gives it little time; `cancel` ends it at once.
+    fn save_work(&self, _id: &str, _kill: bool, _cancel: &dyn Fn() -> bool) {}
+    /// What the last save of the sandbox's work came to; `None` where only
+    /// the guest never holds work (no isolated workspace).
+    fn work_state(&self, _id: &str) -> Option<WorkState> {
+        None
+    }
+    /// While a save of the sandbox's work runs: what the host has received of
+    /// it so far, in bytes. `None` otherwise, and where nothing is saved.
+    fn save_moved(&self, _id: &str) -> Option<u64> {
+        None
+    }
+    /// The workload's exit code, and when the guest said so, once it ended
+    /// while the guest holds the VM up for the save
+    /// ([`runtime_config::WORKLOAD_HOLD_ENV`]).
+    fn workload_ended(&self, _id: &str) -> Option<(i32, std::time::SystemTime)> {
+        None
+    }
+    /// Tell the guest that holds the VM after its workload what the host does.
+    fn signal_workload(&self, _id: &str, _signal: HoldSignal) {}
     async fn stop(&self, id: &str) -> Result<()>;
     async fn destroy(&self, id: &str) -> Result<()>;
 }
@@ -82,6 +140,20 @@ impl VmDriver for super::LibkrunRuntime {
     fn vm_exit_code(&self, id: &str) -> Option<i32> {
         super::LibkrunRuntime::vm_exit_code(self, id)
     }
+
+    fn workload_ran(&self, id: &str) -> bool {
+        super::LibkrunRuntime::workload_ran(self, id)
+    }
+
+    fn boot_notices(&self, id: &str) -> Vec<String> {
+        super::LibkrunRuntime::boot_notices(self, id)
+    }
+    fn killed(&self, id: &str) {
+        super::LibkrunRuntime::killed(self, id)
+    }
+    fn writes_to_disks(&self, id: &str) -> bool {
+        super::LibkrunRuntime::writes_to_disks(self, id)
+    }
     async fn stop(&self, id: &str) -> Result<()> {
         super::LibkrunRuntime::stop(self, id).await
     }
@@ -119,10 +191,102 @@ mod tests {
         }
     }
 
+    /// `NANOSB_DEPS_DIR` set to `dir` while the guard lives (the crate's
+    /// env lock held, the previous value restored on drop).
     #[cfg(windows)]
-    #[tokio::test]
-    async fn windows_driver_is_whp() {
-        let d = detect_driver().await.expect("WHP driver");
+    struct DepsDir {
+        prev: Option<std::ffi::OsString>,
+        _lock: std::sync::MutexGuard<'static, ()>,
+    }
+
+    #[cfg(windows)]
+    impl DepsDir {
+        fn set(dir: &std::path::Path) -> Self {
+            let lock = crate::TEST_ENV_LOCK
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let prev = std::env::var_os("NANOSB_DEPS_DIR");
+            std::env::set_var("NANOSB_DEPS_DIR", dir);
+            Self { prev, _lock: lock }
+        }
+    }
+
+    #[cfg(windows)]
+    impl Drop for DepsDir {
+        fn drop(&mut self) {
+            match self.prev.take() {
+                Some(v) => std::env::set_var("NANOSB_DEPS_DIR", v),
+                None => std::env::remove_var("NANOSB_DEPS_DIR"),
+            }
+        }
+    }
+
+    /// `detect_driver()` run to completion (no lock held across an await).
+    #[cfg(windows)]
+    fn detect() -> Result<Box<dyn VmDriver>> {
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(detect_driver())
+    }
+
+    /// The support files the WHP driver needs in its deps dir.
+    #[cfg(windows)]
+    const SUPPORT_FILES: [&str; 3] = [
+        nanosb_win_vmm::spec::KRUN_DLL,
+        nanosb_win_vmm::spec::KRUNFW_DLL,
+        nanosb_win_vmm::spec::KRUN_INIT,
+    ];
+
+    /// Every support file in the deps dir: `detect_driver` is the WHP
+    /// driver (WHP itself is first used when a VM boots).
+    #[cfg(windows)]
+    #[test]
+    fn windows_driver_is_whp() {
+        let deps = tempfile::tempdir().unwrap();
+        for f in SUPPORT_FILES {
+            std::fs::write(deps.path().join(f), b"").unwrap();
+        }
+        let _env = DepsDir::set(deps.path());
+        let d = detect().expect("the WHP driver");
         assert_eq!(d.name(), "whp");
+    }
+
+    /// No support files (GitHub's hosted runner, a fresh machine): exactly
+    /// the typed error naming the folder and every missing file, never
+    /// another driver.
+    #[cfg(windows)]
+    #[test]
+    fn windows_driver_without_support_files_is_unsupported() {
+        let deps = tempfile::tempdir().unwrap();
+        let _env = DepsDir::set(deps.path());
+        let err = detect().err().expect("no support files: an error");
+        let want = format!(
+            "WHP support files missing from {} (set NANOSB_DEPS_DIR): {}",
+            deps.path().display(),
+            SUPPORT_FILES.join(", ")
+        );
+        assert!(
+            matches!(&err, crate::error::Error::UnsupportedPlatform { platform } if *platform == want),
+            "{err:?}"
+        );
+
+        // One file missing: named alone.
+        for f in [
+            nanosb_win_vmm::spec::KRUN_DLL,
+            nanosb_win_vmm::spec::KRUN_INIT,
+        ] {
+            std::fs::write(deps.path().join(f), b"").unwrap();
+        }
+        let err = detect().err().expect("libkrunfw.dll missing: an error");
+        let want = format!(
+            "WHP support files missing from {} (set NANOSB_DEPS_DIR): {}",
+            deps.path().display(),
+            nanosb_win_vmm::spec::KRUNFW_DLL
+        );
+        assert!(
+            matches!(&err, crate::error::Error::UnsupportedPlatform { platform } if *platform == want),
+            "{err:?}"
+        );
     }
 }

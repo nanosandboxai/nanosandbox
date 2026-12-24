@@ -42,6 +42,11 @@ pub struct ExecRequest {
     /// the agent's own identity. Only a root agent can drop; otherwise no-op.
     #[serde(default)]
     pub workload_user: bool,
+    /// Run with the agent's own identity (root on a disk root), where the
+    /// channel serves as the workload user by default: the host's own
+    /// administration (mounts, port relays). See `identity`.
+    #[serde(default)]
+    pub agent_identity: bool,
 }
 
 /// Host -> guest: control an in-flight session (sent as a subsequent frame).

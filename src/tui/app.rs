@@ -1,5 +1,6 @@
 //! Application state for the TUI.
 
+use crate::gitcmd::{At, CloneGit, NO_SUBMODULES};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
@@ -230,6 +231,24 @@ pub enum InputFocus {
     Panel,
 }
 
+/// A panel to remove once its sandbox is down.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Kill {
+    pub panel_id: u64,
+    /// What to say once it is gone.
+    pub said: String,
+    /// The user asked for it (`/kill`), not a sandbox that ended by itself.
+    /// Keys are dropped meanwhile: the next panel takes the focus then, and
+    /// an Enter meant for this one must not confirm something there.
+    pub asked: bool,
+    /// `/kill --keep-clone`: leave the clone as it is, unsaved.
+    pub keep_clone: bool,
+}
+
+/// Saves of panels' project work that run in the background: the panel and its
+/// clone.
+pub type Saving = HashMap<u64, std::path::PathBuf>;
+
 /// Which file list tab is active in the sidebar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SidebarFilesTab {
@@ -289,18 +308,18 @@ pub enum PanelBackend {
 
 /// Live resource sample for a single sandbox, formatted for sidebar display.
 ///
-/// `memory_used_bytes` is the supervisor/VMM process RSS (host-side), not the
-/// guest's internal usage; `disk_used_bytes` is the logical size of the sandbox
-/// state directory. `memory_limit_bytes` is the configured VM memory limit.
+/// `memory_used_bytes` is what the programs in the guest use (the VM process's
+/// memory on the host when the guest does not say); `disk_used_bytes` is what
+/// the sandbox's folder takes on the disk. `memory_limit_bytes` is the configured VM memory limit.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct SandboxMetrics {
-    /// Supervisor process CPU utilization (percent).
+    /// CPU use in percent of all the sandbox's vCPUs (0 to 100).
     pub cpu_percent: f64,
-    /// Supervisor process resident set size (bytes).
+    /// Memory in use (bytes).
     pub memory_used_bytes: u64,
     /// Configured VM memory limit (bytes); 0 when unknown.
     pub memory_limit_bytes: u64,
-    /// Logical size of the sandbox state directory (bytes).
+    /// Disk space the sandbox's folder takes (bytes).
     pub disk_used_bytes: u64,
 }
 
@@ -525,6 +544,13 @@ pub struct App {
     pub focused_panel: usize,
     /// Whether the application should exit.
     pub should_quit: bool,
+    /// The panel whose sandbox is being killed.
+    pub killing: Option<Kill>,
+    /// See [`Saving`].
+    pub saving: Saving,
+    /// Panels whose sandbox ended while another was being killed: they are
+    /// next, one at a time.
+    pub kill_next: std::collections::VecDeque<Kill>,
     /// Whether the MCP sidebar is visible.
     pub show_mcp_sidebar: bool,
     /// Whether the sandbox sidebar is visible.
@@ -555,6 +581,16 @@ pub struct App {
     pub sidebar_modified_files: Vec<String>,
     /// Cached list of committed files for the focused panel's project mount.
     pub sidebar_committed_files: Vec<String>,
+    /// Why there are none: git was not run on the clone, or was stopped.
+    pub sidebar_files_note: Option<String>,
+    /// The panel (its `panel_id`) those lists are of.
+    pub sidebar_files_of: Option<u64>,
+    /// They are to be read at the next tick, once no look runs.
+    pub sidebar_files_due: bool,
+    /// A look at the focused panel's files runs.
+    pub files_look: InFlight,
+    /// A look for new commits runs.
+    pub commits_look: InFlight,
     /// Active tab in the files section of the sidebar.
     pub sidebar_files_tab: SidebarFilesTab,
     /// Scroll offset for the committed files section.
@@ -615,191 +651,64 @@ impl Default for App {
     }
 }
 
-/// Snapshot of the per-panel data needed to detect and sync new commits.
-/// Built on the async side and consumed by [`compute_project_commits`] on
-/// a blocking thread, so git subprocesses never run on the event loop.
-pub struct CommitSyncInput {
-    /// Clone worktree path (None when the panel has no project mount).
-    pub worktree: Option<std::path::PathBuf>,
-    /// (source repo, branch) pairs created for this panel's clone.
-    pub created_branches: Vec<(std::path::PathBuf, String)>,
-    /// Last known HEAD SHA in the clone.
-    pub last_known_head: Option<String>,
-    /// Per-panel sync override (None = use global setting).
-    pub sync_override: Option<bool>,
-}
+/// Moved to [`nanosb_host::clone_ops`] (shared with the desktop app).
+pub use nanosb_host::clone_ops::{compute_project_commits, CommitSyncInput, CommitSyncResult};
 
-/// Result of a commit-sync pass, applied back to the app on the async side.
-pub struct CommitSyncResult {
-    /// (panel_idx, message) pairs for system notifications.
-    pub notifications: Vec<(usize, String)>,
-    /// (panel_idx, new_head) pairs to record as `last_known_head`.
-    pub updated_heads: Vec<(usize, String)>,
-    /// (panel_idx, new_base) pairs to record as `base_commit` (first poll).
-    pub updated_bases: Vec<(usize, String)>,
-}
+/// A kind of look at the clones that runs in the background: at most one.
+#[derive(Debug, Clone, Default)]
+pub struct InFlight(Arc<AtomicBool>);
 
-/// Compute the modified files list for a worktree without touching `App`.
-/// Returns (files, refusal message) where the refusal message is set when
-/// the clone's `.git` is not a real directory.
-pub fn compute_sidebar_modified_files(
-    worktree_path: Option<&std::path::Path>,
-) -> (Vec<String>, Option<String>) {
-    if let Some(wt) = worktree_path {
-        if !crate::gitcmd::has_real_git_dir(wt) {
-            return (
-                Vec::new(),
-                Some("Refusing: clone .git is not a real directory".to_string()),
-            );
-        }
+impl InFlight {
+    /// `None` while one runs; else this one does, until that is dropped.
+    pub fn begin(&self) -> Option<Running> {
+        let ran = self.0.swap(true, std::sync::atomic::Ordering::SeqCst);
+        (!ran).then(|| Running(self.0.clone()))
     }
-    let files = match worktree_path {
-        Some(wt) => {
-            let output = crate::gitcmd::host_git()
-                .args(["status", "--porcelain"])
-                .current_dir(wt)
-                .output();
-            match output {
-                Ok(out) => String::from_utf8_lossy(&out.stdout)
-                    .lines()
-                    .filter(|l| !l.is_empty())
-                    .map(|l| l.to_string())
-                    .collect(),
-                Err(_) => Vec::new(),
-            }
-        }
-        None => Vec::new(),
-    };
-    (files, None)
 }
 
-/// Compute the committed files list (`git diff <base>..HEAD`) for a
-/// worktree without touching `App`.
-pub fn compute_sidebar_committed_files(
+/// The look [`InFlight::begin`] let run.
+#[derive(Debug)]
+pub struct Running(Arc<AtomicBool>);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.0.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// The files of a clone for the sidebar: those with uncommitted changes
+/// (`git status --porcelain`), and those its commits since `base` changed.
+/// Never on the event loop: it runs git. `Err`: why git was not run, or was
+/// stopped.
+pub fn look_at_files(
     worktree_path: Option<&std::path::Path>,
     base: Option<&str>,
-) -> Vec<String> {
-    if let Some(wt) = worktree_path {
-        if !crate::gitcmd::has_real_git_dir(wt) {
-            return Vec::new();
-        }
-    }
-    match (worktree_path, base) {
-        (Some(wt), Some(base_sha)) => {
-            let range = format!("{}..HEAD", base_sha);
-            let output = crate::gitcmd::host_git()
-                .args(["diff", "--name-only", &range])
-                .current_dir(wt)
-                .output();
-            match output {
-                Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout)
-                    .lines()
-                    .filter(|l| !l.is_empty())
-                    .map(|l| l.to_string())
-                    .collect(),
-                _ => Vec::new(),
-            }
-        }
-        _ => Vec::new(),
-    }
-}
-
-/// Detect new commits in each panel's clone and sync them to source repos,
-/// without touching `App`. Returns the notifications plus the per-panel
-/// head/base updates that the async side must apply.
-pub fn compute_project_commits(
-    panels: &[CommitSyncInput],
-    global_auto_sync: bool,
-    notify_on_commit: bool,
-) -> CommitSyncResult {
-    let mut result = CommitSyncResult {
-        notifications: Vec::new(),
-        updated_heads: Vec::new(),
-        updated_bases: Vec::new(),
+) -> Result<(Vec<String>, Vec<String>), String> {
+    let Some(clone) = worktree_path else {
+        return Ok(Default::default());
     };
-    for (panel_idx, panel) in panels.iter().enumerate() {
-        let wt_base = match panel.worktree.as_ref() {
-            Some(wt) => wt,
-            None => continue,
-        };
-        if !crate::gitcmd::has_real_git_dir(wt_base) {
-            continue;
-        }
-        let output = match crate::gitcmd::host_git()
-            .args(["rev-parse", "HEAD"])
-            .current_dir(wt_base)
-            .output()
-        {
-            Ok(out) if out.status.success() => out,
-            _ => continue,
-        };
-        let current_head = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        if current_head.is_empty() {
-            continue;
-        }
-        if panel.last_known_head.is_none() {
-            result.updated_bases.push((panel_idx, current_head.clone()));
-            result.updated_heads.push((panel_idx, current_head));
-            continue;
-        }
-        if panel.last_known_head.as_deref() == Some(&current_head) {
-            continue;
-        }
-        let auto_sync = panel.sync_override.unwrap_or(global_auto_sync);
-        let subject = crate::gitcmd::host_git()
-            .args(["log", "--format=%s", "-1"])
-            .current_dir(wt_base)
-            .output()
-            .ok()
-            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-            .unwrap_or_default();
-        let short_sha = &current_head[..7.min(current_head.len())];
-        if auto_sync {
-            let (source_path, branch_name) = match panel.created_branches.first() {
-                Some((src, branch)) => (src.clone(), branch.clone()),
-                None => {
-                    if notify_on_commit {
-                        result.notifications.push((
-                            panel_idx,
-                            format!(
-                                "New commit {}: {} (use /gitsync now to sync)",
-                                short_sha, subject
-                            ),
-                        ));
-                    }
-                    result.updated_heads.push((panel_idx, current_head));
-                    continue;
-                }
-            };
-            let short_id = branch_name
-                .trim_start_matches("refs/heads/")
-                .trim_start_matches("nanosb/");
-            let nanosb_ref = format!("refs/nanosb/{}", short_id);
-            let refspec = format!("+refs/heads/{}:{}", branch_name, nanosb_ref);
-            let fetch_ok = crate::gitcmd::host_git()
-                .args(["fetch", &wt_base.to_string_lossy(), &refspec])
-                .current_dir(&source_path)
-                .output()
-                .map(|o| o.status.success())
-                .unwrap_or(false);
-            if fetch_ok {
-                result.notifications.push((
-                    panel_idx,
-                    format!("Synced {} to {}: {}", short_sha, nanosb_ref, subject),
-                ));
-            }
-        } else if notify_on_commit {
-            result.notifications.push((
-                panel_idx,
-                format!(
-                    "New commit {}: {} (use /gitsync now to sync)",
-                    short_sha, subject
-                ),
-            ));
-        }
-        result.updated_heads.push((panel_idx, current_head));
-    }
-    result
+    let git = CloneGit::look(clone)?;
+    let lines = |args: &[&str]| -> Result<Vec<String>, String> {
+        let out = At::Clone(&git).git().args(args).output();
+        let out = out.map_err(|e| e.to_string())?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        let lines = text.lines().filter(|l| !l.is_empty());
+        Ok(match out.status.success() {
+            true => lines.map(str::to_string).collect(),
+            false => Vec::new(),
+        })
+    };
+    let modified = lines(&["status", "--porcelain", NO_SUBMODULES])?;
+    let committed = match base {
+        Some(base) => lines(&[
+            "diff",
+            "--name-only",
+            NO_SUBMODULES,
+            &format!("{base}..HEAD"),
+        ])?,
+        None => Vec::new(),
+    };
+    Ok((modified, committed))
 }
 
 impl App {
@@ -812,6 +721,9 @@ impl App {
             next_panel_id: 1,
             focused_panel: 0,
             should_quit: false,
+            killing: None,
+            saving: HashMap::new(),
+            kill_next: Default::default(),
             show_mcp_sidebar: false,
             show_sandbox_sidebar: true,
             zoomed: false,
@@ -827,6 +739,11 @@ impl App {
             sidebar_files_focused: false,
             sidebar_modified_files: Vec::new(),
             sidebar_committed_files: Vec::new(),
+            sidebar_files_note: None,
+            sidebar_files_of: None,
+            sidebar_files_due: false,
+            files_look: InFlight::default(),
+            commits_look: InFlight::default(),
             sidebar_files_tab: SidebarFilesTab::Modified,
             sidebar_committed_scroll: 0,
             sidebar_tick_counter: 0,
@@ -897,39 +814,47 @@ impl App {
         self.system_message_ticks = Some(ticks);
     }
 
-    /// Refresh the cached modified files list from the focused panel's project mount.
-    pub fn refresh_sidebar_modified_files(&mut self) {
-        let worktree_path = self
-            .panels
-            .get(self.focused_panel)
-            .and_then(|p| p.project_mount.as_ref())
-            .and_then(|pm| pm.worktree_base.as_deref());
-        let (files, refusal) = compute_sidebar_modified_files(worktree_path);
-        self.sidebar_modified_files = files;
-        // Reset scroll if list shrank
-        if self.sidebar_files_scroll >= self.sidebar_modified_files.len() {
-            self.sidebar_files_scroll = 0;
-        }
-        if let Some(msg) = refusal {
-            self.set_status_message(msg);
+    /// Have the sidebar's file lists read for the focused panel, at the next
+    /// tick and off the event loop. Those of another panel go at once.
+    pub fn look_at_files_soon(&mut self) {
+        self.sidebar_files_due = true;
+        let focused = self.panels.get(self.focused_panel).map(|p| p.panel_id);
+        if self.sidebar_files_of != focused {
+            self.sidebar_modified_files.clear();
+            self.sidebar_committed_files.clear();
+            self.sidebar_files_note = None;
+            self.sidebar_files_of = focused;
         }
     }
 
-    /// Refresh the cached committed files list from the focused panel's project mount.
-    ///
-    /// Runs `git diff --name-only <base_commit>..HEAD` in the clone to find all
-    /// files changed by sandbox commits since the branch starting point.
-    pub fn refresh_sidebar_committed_files(&mut self) {
-        let (worktree_path, base) = {
-            let panel = self.panels.get(self.focused_panel);
-            let wt = panel
-                .and_then(|p| p.project_mount.as_ref())
-                .and_then(|pm| pm.worktree_base.as_deref());
-            let base = panel.and_then(|p| p.base_commit.as_deref());
-            (wt, base)
-        };
-        self.sidebar_committed_files = compute_sidebar_committed_files(worktree_path, base);
-        // Reset scroll if list shrank
+    /// Show what a look at the clone of panel `panel_id` found, if that is
+    /// still the focused one.
+    pub fn show_files(
+        &mut self,
+        panel_id: u64,
+        looked: Result<(Vec<String>, Vec<String>), String>,
+    ) {
+        let focused = self.panels.get(self.focused_panel).map(|p| p.panel_id);
+        if focused != Some(panel_id) {
+            return;
+        }
+        self.sidebar_files_of = focused;
+        match looked {
+            Ok((modified, committed)) => {
+                self.sidebar_modified_files = modified;
+                self.sidebar_committed_files = committed;
+                self.sidebar_files_note = None;
+            }
+            // What was listed is old now.
+            Err(why) => {
+                self.sidebar_modified_files.clear();
+                self.sidebar_committed_files.clear();
+                self.sidebar_files_note = Some(why);
+            }
+        }
+        if self.sidebar_files_scroll >= self.sidebar_modified_files.len() {
+            self.sidebar_files_scroll = 0;
+        }
         if self.sidebar_committed_scroll >= self.sidebar_committed_files.len() {
             self.sidebar_committed_scroll = 0;
         }
@@ -1013,7 +938,7 @@ impl App {
             self.focused_panel = next;
             self.input_focus = InputFocus::Panel;
             if self.show_sandbox_sidebar {
-                self.refresh_sidebar_modified_files();
+                self.look_at_files_soon();
             }
         }
     }
@@ -1024,7 +949,7 @@ impl App {
             self.focused_panel = prev;
             self.input_focus = InputFocus::Panel;
             if self.show_sandbox_sidebar {
-                self.refresh_sidebar_modified_files();
+                self.look_at_files_soon();
             }
         }
     }
