@@ -3364,9 +3364,10 @@ mod tests {
         assert!(!build.exists(), "abandoned build removed");
     }
 
-    /// Unix: the symlink is unpacked and the whiteouts skip it. Windows
-    /// (no symlinks without privileges; a rootfs there is an ext4 image):
-    /// the layer is refused. Either way the outside file is untouched.
+    /// Where symlinks can be made (Unix; Windows elevated or in Developer
+    /// Mode) the symlink is unpacked and the whiteouts skip it; where they
+    /// can't (Windows otherwise; a rootfs there is an ext4 image) the layer
+    /// is refused. Either way the outside file is untouched.
     #[test]
     fn whiteouts_never_reach_through_a_symlink() {
         let tmp = tempfile::TempDir::new().unwrap();
@@ -3391,14 +3392,35 @@ mod tests {
         ];
         let dest = tmp.path().join("rootfs");
         let made = manager.create_rootfs(&layers, &dest, None);
-        #[cfg(unix)]
-        made.unwrap();
-        #[cfg(windows)]
-        assert!(
-            matches!(made, Err(Error::LayerExtractionFailed(_))),
-            "{made:?}"
-        );
+        // Where this process may make symlinks (Unix; Windows elevated or in
+        // Developer Mode, as CI runners are) the link is unpacked and the
+        // whiteouts through it are skipped; elsewhere on Windows the link
+        // itself can't be made and the unpack fails. Either way nothing
+        // outside the root is touched.
+        if can_make_symlinks(tmp.path()) {
+            made.unwrap();
+            let esc = fs::symlink_metadata(dest.join("esc")).unwrap();
+            assert!(esc.file_type().is_symlink(), "the link was unpacked");
+        } else {
+            assert!(
+                matches!(made, Err(Error::LayerExtractionFailed(_))),
+                "{made:?}"
+            );
+        }
         assert_eq!(fs::read_to_string(outside.join("victim")).unwrap(), "v");
+    }
+
+    /// Whether this process may create a symlink (always on Unix; on Windows
+    /// only elevated or with Developer Mode on).
+    fn can_make_symlinks(scratch: &Path) -> bool {
+        let link = scratch.join("symlink-probe");
+        #[cfg(unix)]
+        let made = std::os::unix::fs::symlink(scratch, &link);
+        #[cfg(windows)]
+        let made = std::os::windows::fs::symlink_dir(scratch, &link);
+        let ok = made.is_ok();
+        let _ = fs::remove_dir(&link).or_else(|_| fs::remove_file(&link));
+        ok
     }
 
     // The golden-rootfs cache serves directory rootfs boots, which Windows
