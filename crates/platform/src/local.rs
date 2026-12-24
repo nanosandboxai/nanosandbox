@@ -367,6 +367,80 @@ mod tests {
         (dir, server, client)
     }
 
+    /// A write on a clone never waits behind a read pending on the original
+    /// (Windows: the pipe is opened for overlapped I/O, so I/O on one file
+    /// object is not serialised).
+    #[test]
+    fn a_clone_writes_while_the_original_waits_in_a_read() {
+        let (_d, mut server, client) = pair();
+        let mut writer = client.try_clone().unwrap();
+        let reader = std::thread::spawn(move || {
+            let mut c = client;
+            let mut buf = [0u8; 4];
+            c.read_exact(&mut buf).map(|()| buf)
+        });
+        std::thread::sleep(Duration::from_millis(200));
+        let t = Instant::now();
+        writer.write_all(b"kill").unwrap();
+        assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
+        let mut got = [0u8; 4];
+        server.read_exact(&mut got).unwrap();
+        assert_eq!(&got, b"kill");
+        server.write_all(b"done").unwrap();
+        assert_eq!(&reader.join().unwrap().unwrap(), b"done");
+    }
+
+    /// `shutdown` on a clone ends a read pending on the original at once.
+    /// The peer reads its end once every clone is dropped (Windows: a named
+    /// pipe cannot half-close; Unix: already at the shutdown).
+    #[test]
+    fn shutdown_of_a_clone_ends_a_pending_read_and_the_peer_ends_once_all_are_dropped() {
+        let (_d, mut server, client) = pair();
+        let writer = client.try_clone().unwrap();
+        let reader = std::thread::spawn(move || {
+            let mut c = client;
+            // Ok(0) or an error: either ends the wait.
+            let _ = c.read(&mut [0u8; 16]);
+        });
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!reader.is_finished(), "nothing came yet");
+        writer.shutdown(std::net::Shutdown::Both).unwrap();
+        let t = Instant::now();
+        while !reader.is_finished() && t.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(reader.is_finished(), "the read still waits");
+        reader.join().unwrap();
+        drop(writer);
+        let peer = std::thread::spawn(move || server.read(&mut [0u8; 16]).map_err(|e| e.kind()));
+        let t = Instant::now();
+        while !peer.is_finished() && t.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(peer.is_finished(), "the peer still waits for the end");
+        assert!(matches!(peer.join().unwrap(), Ok(0) | Err(_)));
+    }
+
+    /// A client's `shutdown` never waits for a peer that stopped reading:
+    /// what it wrote is left unread (Windows: no `FlushFileBuffers` there).
+    #[test]
+    fn a_clients_shutdown_returns_while_its_peer_reads_nothing() {
+        let (_d, server, mut client) = pair();
+        client.write_all(&[7u8; 1024]).unwrap();
+        let done = std::thread::spawn(move || {
+            client
+                .shutdown(std::net::Shutdown::Both)
+                .map_err(|e| e.kind())
+        });
+        let t = Instant::now();
+        while !done.is_finished() && t.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(done.is_finished(), "shutdown waits for the peer to read");
+        assert_eq!(done.join().unwrap(), Ok(()));
+        drop(server);
+    }
+
     #[test]
     fn wait_readable_times_out_without_data() {
         let (_d, server, _client) = pair();
