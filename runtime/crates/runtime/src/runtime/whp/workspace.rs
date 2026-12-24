@@ -122,11 +122,26 @@ fn guest_git_as_owner<'a>(target: &'a str, args: &[&'a str]) -> Vec<&'a str> {
 /// [`Workspace::commit_guest`]'s script: `$1` is the checkout, `$2` says
 /// what ends the sandbox (`stop`, `kill`). Each line `LEFT <what>` on its
 /// output names work it could not take: that stays in the sandbox alone.
+/// A repository inside the checkout with no commit yet (a `git init` in a
+/// folder) is left out of the save, which `git add -A` would refuse as a
+/// whole; it is named below with the other repositories inside it. The
+/// checkout's own worktree is told apart by git's spelling of its path
+/// (`rev-parse --show-toplevel`), the one `worktree list` uses.
 const COMMIT_GUEST: &str = r#"cd "$1" || exit 1
 why=$2
 g() { git -c safe.directory=* -c core.hooksPath=/dev/null "$@"; }
+unborn() {
+  find . -mindepth 2 -maxdepth 8 -name .git -not -path './.git/*' 2>/dev/null | while IFS= read -r d; do
+    r=${d%/.git}
+    g -C "$r" rev-parse -q --verify HEAD >/dev/null 2>&1 || printf '%s\n' "${r#./}"
+  done
+}
 save() {
-  g add -A && { g diff --cached --quiet || g -c user.name=nanosandbox \
+  set -- .
+  while IFS= read -r x; do [ -n "$x" ] && set -- "$@" ":(exclude)$x"; done <<EOF
+$(unborn)
+EOF
+  g add -A -- "$@" && { g diff --cached --quiet || g -c user.name=nanosandbox \
     -c user.email=nanosandbox@localhost commit -q --no-verify \
     -m "nanosb: auto-save on sandbox $why"; }
 }
@@ -135,7 +150,7 @@ for r in $(g for-each-ref --format='%(refname)' refs/nanosb-out); do g update-re
 g symbolic-ref -q HEAD >/dev/null || g update-ref refs/nanosb-out/head HEAD
 i=0
 for s in $(g stash list --format=%H); do g update-ref "refs/nanosb-out/stash-$i" "$s"; i=$((i+1)); done
-here=$(pwd -P)
+here=$(g rev-parse --show-toplevel)
 g worktree list --porcelain | sed -n 's/^worktree //p' | while IFS= read -r w; do
   [ "$w" = "$here" ] && continue
   ( cd "$w" 2>/dev/null && save ) || { echo "LEFT the changes in the worktree $w could not be committed"; continue; }
@@ -684,7 +699,13 @@ mod tests {
         );
         let said = git(&repo, &["log", "-1", "--format=%s"]);
         assert_eq!(said.trim(), "nanosb: auto-save on sandbox kill");
-        assert!(git(&repo, &["status", "--porcelain"]).trim().is_empty());
+        // All but the repository inside it, which git can't add (it has no
+        // commit) and which is named above.
+        assert_eq!(git(&repo, &["status", "--porcelain"]).trim(), "?? inner/");
+        assert_eq!(
+            git(&repo, &["show", "--name-only", "--format=", "HEAD"]).trim(),
+            "u"
+        );
         assert!(git(&repo, &["-C", &wt, "status", "--porcelain"])
             .trim()
             .is_empty());
