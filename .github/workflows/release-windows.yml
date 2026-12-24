@@ -64,6 +64,7 @@ jobs:
   exec-agent:
     name: exec-agent (x86_64 musl)
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.94.0
@@ -95,6 +96,7 @@ jobs:
     name: Build + package (windows-amd64)
     needs: exec-agent
     runs-on: windows-latest
+    timeout-minutes: 30
     env:
       # The Windows backend crates (nanosanbox-win: libkrun 2.0) need Rust
       # 1.100, as in ci.yml's windows-host job.
@@ -208,6 +210,7 @@ jobs:
     name: Install test (windows-amd64)
     needs: build
     runs-on: windows-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

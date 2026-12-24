@@ -13,10 +13,13 @@ on:
 env:
   CARGO_TERM_COLOR: always
 
+# Every job has a timeout-minutes of about twice its usual time (with room for
+# a cold cache), so a hang fails fast instead of running to GitHub's 6 h limit.
 jobs:
   workspace-check:
     name: Workspace check (no libkrun build)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -51,6 +54,7 @@ jobs:
   rust:
     name: Rust workspace checks
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -172,6 +176,7 @@ jobs:
   desktop-frontend:
     name: Desktop frontend + UI kit (Vitest + Playwright + build)
     runs-on: ubuntu-latest
+    timeout-minutes: 35
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -253,6 +258,7 @@ jobs:
   host-layer:
     name: Host layer (FFI/TUI-free)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -284,6 +290,7 @@ jobs:
   windows-host:
     name: Windows host crates + slim helper
     runs-on: windows-latest
+    timeout-minutes: 30
     env:
       # The Windows backend crates (nanosanbox-win: libkrun 2.0) need Rust
       # 1.100; this overrides rust-toolchain.toml for this job only.
@@ -336,6 +343,7 @@ jobs:
   desktop-windows:
     name: Desktop app on Windows (core tests, frontend, NSIS installer)
     runs-on: windows-latest
+    timeout-minutes: 75
     env:
       # Same toolchain as windows-host (the Windows backend crates need 1.100).
       RUSTUP_TOOLCHAIN: "1.100.1"
@@ -472,6 +480,7 @@ jobs:
   docker-coverage:
     name: Docker-only modules at 100% line coverage
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -545,6 +554,7 @@ jobs:
   exec-agent:
     name: Guest exec-agent (tests + musl cross-builds)
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -595,6 +605,7 @@ jobs:
   docs:
     name: Docs accuracy gate
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -626,6 +637,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -639,6 +651,7 @@ jobs:
   agent-image-deps:
     name: Agent image dependency gate
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -671,6 +684,7 @@ jobs:
   models:
     name: Models registry gate
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout
         uses: actions/checkout@v4
