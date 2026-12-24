@@ -248,6 +248,31 @@ fn set_ownership_xattrs<R: Read>(archive: &mut Archive<R>, dest: &Path) {
         let xattr_value = format!("{}:{}:{:o}", uid, gid, mode);
         if let Err(e) = xattr::set(&path, XATTR_KEY, xattr_value.as_bytes()) {
             tracing::trace!("Failed to set xattr on {}: {}", path.display(), e);
+            continue;
+        }
+        // Linux: the guest sees the image's mode from the xattr, and libkrun's
+        // Linux virtiofs server, an unprivileged host user, needs its own
+        // owner access to act for the guest (a read-only folder of the image
+        // would refuse the guest root's writes on the host).
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if let Ok(meta) = std::fs::symlink_metadata(&path) {
+                let owner = if meta.is_dir() {
+                    0o700
+                } else if meta.is_file() {
+                    0o600
+                } else {
+                    0
+                };
+                let cur = meta.permissions().mode() & 0o7777;
+                if owner != 0 && cur & owner != owner {
+                    let _ = std::fs::set_permissions(
+                        &path,
+                        std::fs::Permissions::from_mode(cur | owner),
+                    );
+                }
+            }
         }
     }
 }
