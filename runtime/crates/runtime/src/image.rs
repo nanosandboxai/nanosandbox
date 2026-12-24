@@ -250,27 +250,25 @@ fn set_ownership_xattrs<R: Read>(archive: &mut Archive<R>, dest: &Path) {
             tracing::trace!("Failed to set xattr on {}: {}", path.display(), e);
             continue;
         }
-        // Linux: the guest sees the image's mode from the xattr, and libkrun's
-        // Linux virtiofs server, an unprivileged host user, needs its own
-        // owner access to act for the guest (a read-only folder of the image
-        // would refuse the guest root's writes on the host).
+        // Linux: the guest sees the image's mode from the xattr; on the host a
+        // regular file or folder whose ownership is kept there gets exactly
+        // the server's own access (0600 / 0700), as libkrun's Linux server
+        // keeps what it makes on the root share: no setuid, group or other
+        // bits on the host. Entries without an override keep their host mode
+        // (stripping it would lock the workload out).
         #[cfg(target_os = "linux")]
         {
             use std::os::unix::fs::PermissionsExt;
             if let Ok(meta) = std::fs::symlink_metadata(&path) {
-                let owner = if meta.is_dir() {
+                let host = if meta.is_dir() {
                     0o700
                 } else if meta.is_file() {
                     0o600
                 } else {
                     0
                 };
-                let cur = meta.permissions().mode() & 0o7777;
-                if owner != 0 && cur & owner != owner {
-                    let _ = std::fs::set_permissions(
-                        &path,
-                        std::fs::Permissions::from_mode(cur | owner),
-                    );
+                if host != 0 && meta.permissions().mode() & 0o7777 != host {
+                    let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(host));
                 }
             }
         }
@@ -2103,6 +2101,12 @@ mod tests {
         h.set_gid(42);
         h.set_cksum();
         b.append(&h, &b"x"[..]).unwrap();
+        let mut h = tar::Header::new_gnu();
+        h.set_path("usr/bin/su").unwrap();
+        h.set_size(1);
+        h.set_mode(0o4755);
+        h.set_cksum();
+        b.append(&h, &b"x"[..]).unwrap();
         let bytes = b.into_inner().unwrap();
         let dest = tempfile::tempdir().unwrap();
         let mut a = Archive::new(std::io::Cursor::new(bytes.clone()));
@@ -2117,6 +2121,22 @@ mod tests {
             }
         };
         assert_eq!(got.as_deref(), Some(&b"0:42:640"[..]));
+        // On the host: the server's own access only, whatever the image says.
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &str| {
+            std::fs::metadata(dest.path().join(p))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o7777
+        };
+        assert_eq!((mode("etc/shadow"), mode("usr/bin/su")), (0o600, 0o600));
+        assert_eq!(
+            xattr::get(dest.path().join("usr/bin/su"), KEY)
+                .unwrap()
+                .as_deref(),
+            Some(&b"0:0:4755"[..])
+        );
         let copy = tempfile::tempdir().unwrap();
         copy_dir_recursive(dest.path(), &copy.path().join("r")).unwrap();
         assert_eq!(
