@@ -309,6 +309,11 @@ jobs:
   build-runtime-macos:
     name: Runtime deps macOS arm64
     runs-on: macos-latest
+    # macOS paused: GitHub's hosted macOS arm64 runners are short on capacity.
+    # The job runs only when the repository variable MACOS_RELEASE_JOBS is
+    # `on` (Settings > Secrets and variables > Actions > Variables); turn it
+    # on once the self-hosted Mac runner is in place (#413).
+    if: vars.MACOS_RELEASE_JOBS == 'on'
     needs:
       - build-kernels
       - build-exec-agent
@@ -606,6 +611,11 @@ jobs:
   build-cli-macos:
     name: Build CLI (macOS arm64)
     runs-on: macos-latest
+    # macOS paused: GitHub's hosted macOS arm64 runners are short on capacity.
+    # The job runs only when the repository variable MACOS_RELEASE_JOBS is
+    # `on` (Settings > Secrets and variables > Actions > Variables); turn it
+    # on once the self-hosted Mac runner is in place (#413).
+    if: vars.MACOS_RELEASE_JOBS == 'on'
     env:
       HAS_SIGNING: ${{ secrets.MACOS_CERT_P12 != '' }}
       HAS_NOTARY: ${{ secrets.APPLE_ID != '' && secrets.APPLE_APP_PASSWORD != '' }}
@@ -759,6 +769,11 @@ jobs:
   build-sdk-bundles:
     name: Build SDK bundles (macOS arm64)
     runs-on: macos-latest
+    # macOS paused: GitHub's hosted macOS arm64 runners are short on capacity.
+    # The job runs only when the repository variable MACOS_RELEASE_JOBS is
+    # `on` (Settings > Secrets and variables > Actions > Variables); turn it
+    # on once the self-hosted Mac runner is in place (#413).
+    if: vars.MACOS_RELEASE_JOBS == 'on'
     continue-on-error: true
     needs:
       - build-runtime-macos
@@ -830,6 +845,11 @@ jobs:
   build-desktop-macos:
     name: Build desktop app (macOS arm64)
     runs-on: macos-latest
+    # macOS paused: GitHub's hosted macOS arm64 runners are short on capacity.
+    # The job runs only when the repository variable MACOS_RELEASE_JOBS is
+    # `on` (Settings > Secrets and variables > Actions > Variables); turn it
+    # on once the self-hosted Mac runner is in place (#413).
+    if: vars.MACOS_RELEASE_JOBS == 'on'
     needs:
       - build-runtime-macos
     env:
@@ -1275,10 +1295,10 @@ jobs:
       && startsWith(github.ref, 'refs/tags/v') && !inputs.dry_run
       && needs.build-windows.result == 'success'
       && needs.build-runtime-linux.result == 'success'
-      && needs.build-runtime-macos.result == 'success'
+      && contains(fromJSON('["success", "skipped"]'), needs.build-runtime-macos.result)
       && needs.build-cli-linux.result == 'success'
       && needs.build-cli-linux-arm64.result == 'success'
-      && needs.build-cli-macos.result == 'success'
+      && contains(fromJSON('["success", "skipped"]'), needs.build-cli-macos.result)
       && needs.build-exec-agent.result == 'success'
     permissions:
       contents: write
@@ -1296,7 +1316,11 @@ jobs:
           mkdir -p release
 
           # CLI binaries
-          cp artifacts/nanosb-darwin-arm64/nanosb release/nanosb
+          if [ -f artifacts/nanosb-darwin-arm64/nanosb ]; then
+            cp artifacts/nanosb-darwin-arm64/nanosb release/nanosb
+          else
+            echo "::warning::No macOS CLI (build-cli-macos did not run)"
+          fi
           cp artifacts/nanosb-linux-amd64/nanosb-linux-amd64 release/nanosb-linux-amd64
           cp artifacts/nanosb-linux-arm64/nanosb-linux-arm64 release/nanosb-linux-arm64
 
@@ -1329,7 +1353,9 @@ jobs:
           cp artifacts/release-windows-amd64/* release/
 
           # Runtime deps bundles + standalone runtime/gvproxy archives
-          find artifacts/release-linux-amd64 artifacts/release-linux-arm64 artifacts/release-darwin-arm64 \
+          deps=(artifacts/release-linux-amd64 artifacts/release-linux-arm64)
+          if [ -d artifacts/release-darwin-arm64 ]; then deps+=(artifacts/release-darwin-arm64); fi
+          find "${deps[@]}" \
             -type f \( -name '*.tar.gz' -o -name 'checksums-*.sha256' -o -name 'nanosandbox-runtime-*.tar.gz.sha256' \) -exec cp {} release/ \;
 
           chmod +x release/install.sh release/uninstall.sh release/install-deps.sh release/uninstall-deps.sh
@@ -1378,7 +1404,7 @@ jobs:
       always()
       && startsWith(github.ref, 'refs/tags/v') && !inputs.dry_run
       && needs.publish.result == 'success'
-      && needs.build-desktop-macos.result == 'success'
+      && contains(fromJSON('["success", "skipped"]'), needs.build-desktop-macos.result)
       && needs.build-desktop-linux.result == 'success'
     permissions:
       contents: write
@@ -1399,7 +1425,12 @@ jobs:
       - name: Stage installers
         run: |
           mkdir -p release
-          cp artifacts/desktop-darwin-arm64/nanosandbox-desktop-darwin-arm64.dmg release/
+          dmg=artifacts/desktop-darwin-arm64/nanosandbox-desktop-darwin-arm64.dmg
+          if [ -f "$dmg" ]; then
+            cp "$dmg" release/
+          else
+            echo "::warning::No macOS desktop installer (build-desktop-macos did not run)"
+          fi
           cp artifacts/desktop-linux-amd64/nanosandbox-desktop-linux-amd64.deb release/
           cp artifacts/desktop-linux-amd64/nanosandbox-desktop-linux-amd64.AppImage release/
           win=artifacts/desktop-windows-amd64/nanosandbox-desktop-windows-amd64-setup.exe

@@ -15,6 +15,13 @@ transcript to the release issue.
 - Apple secrets present for a signed+notarized macOS build:
   `MACOS_CERT_P12`, `MACOS_CERT_PASSWORD`, `APPLE_ID`, `APPLE_TEAM_ID`,
   `APPLE_APP_PASSWORD`. Without them the macOS binary is ad-hoc signed only.
+- The macOS jobs (runtime deps, CLI, SDK bundles, desktop app) run only when
+  the repository variable `MACOS_RELEASE_JOBS` is `on`. While it is unset the
+  release publishes without any macOS files (no `nanosb` macOS CLI, no
+  `darwin-arm64` bundles, no `.dmg`) and §2, §5 and the macOS half of §8
+  cannot be checked. It is off until the self-hosted Mac runner is in place
+  (#413), since GitHub's hosted macOS arm64 runners keep cancelling the jobs
+  for lack of capacity.
 
 ## 1. Verify the release contains every asset
 
