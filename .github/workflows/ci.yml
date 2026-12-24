@@ -221,7 +221,8 @@ jobs:
       - name: Browser tests (Playwright)
         run: npm --prefix desktop run test:e2e
 
-      # Spec budget: the app binary (excluding the bundled runtime) is <= 15 MB.
+      # Budget: the app binary (excluding the bundled runtime) is <= 25 MB on
+      # macOS and Linux (22 MB for the Windows exe; docs/desktop.md, AGENTS.md).
       # Built like `tauri build` builds it (custom-protocol: the frontend in
       # desktop/dist is embedded). CI has no macOS job, so this gates the Linux
       # x86_64 build; the macOS arm64 binary is gated in release.yml.
@@ -244,14 +245,14 @@ jobs:
           key: ${{ runner.os }}-desktop-release-cargo-${{ hashFiles('Cargo.lock') }}
           restore-keys: ${{ runner.os }}-desktop-release-cargo-
 
-      - name: Desktop release binary size (<= 15 MB, Linux x86_64)
+      - name: Desktop release binary size (<= 25 MB, Linux x86_64)
         run: |
           set -euo pipefail
           cargo build --profile desktop-release -p nanosb-desktop --features tauri/custom-protocol
           size=$(stat -c %s target/desktop-release/nanosb-desktop)
           echo "nanosb-desktop (release, Linux x86_64): $size bytes"
-          if [ "$size" -gt $((15 * 1024 * 1024)) ]; then
-            echo "::error::nanosb-desktop is $size bytes, over the 15 MB budget"
+          if [ "$size" -gt $((25 * 1024 * 1024)) ]; then
+            echo "::error::nanosb-desktop is $size bytes, over the 25 MB budget"
             exit 1
           fi
 

@@ -351,7 +351,7 @@ protocol capability" banner and lists nothing).
 | Metric | Target |
 |---|---|
 | Installer (macOS arm64 dmg, incl. runtime sidecars) | ≤ 40 MB |
-| App binary (excl. runtime) | ≤ 15 MB |
+| App binary (excl. runtime) | ≤ 15 MB (superseded: raised to ≤ 25 MB on macOS / Linux and ≤ 22 MB for the Windows exe; see `docs/desktop.md`) |
 | Idle RSS, app with 4 panes (excl. VMs) | ≤ 150 MB |
 | Cold start to interactive shell | ≤ 400 ms (runtime already up) |
 | Keystroke echo latency added by app | ≤ 5 ms p95 |

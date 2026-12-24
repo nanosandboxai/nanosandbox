@@ -24,7 +24,7 @@
 - Protocol changes are additive and capability-gated; update `docs/protocol/protocol.md`, `crates/protocol`, the helper, and SDK conformance together.
 - Single version source: `VERSION`; `scripts/set-version.sh` must also rewrite `desktop/package.json` and `desktop/src-tauri/tauri.conf.json`.
 - Docs move with the code: README, `docs/**`, AGENTS.md layout table, and web docs (`nanosandboxai/nanosandbox.github.io`) for user-visible surfaces.
-- Performance budgets (spec §6): installer ≤ 40 MB (macOS arm64, incl. sidecars); app binary ≤ 15 MB; idle RSS ≤ 150 MB with 4 panes; cold start ≤ 400 ms with runtime up; added keystroke echo ≤ 5 ms p95; PTY ≥ 20 MB/s at 60 fps.
+- Performance budgets (spec §6): installer ≤ 40 MB (macOS arm64, incl. sidecars); app binary ≤ 15 MB (superseded: ≤ 25 MB on macOS / Linux, ≤ 22 MB Windows, `docs/desktop.md`); idle RSS ≤ 150 MB with 4 panes; cold start ≤ 400 ms with runtime up; added keystroke echo ≤ 5 ms p95; PTY ≥ 20 MB/s at 60 fps.
 - No libkrun fork change is required by this plan. If any task ends up touching boot/guest-init/vsock, follow the AGENTS.md libkrun-fork procedure first (a local checkout of the fork `nanosandboxai/libkrun`, branch `nanosandbox`; note the local checkout must `git fetch` — it does not yet contain the pinned `LIBKRUN_SHA` `a35080e9`).
 
 ## Review Focus
@@ -273,7 +273,7 @@ Resolution order (spec §4.1): `NANOSB_RUNTIME_BIN` → `$NANOSB_HOME/bin/nanosb
 
 **Files:** `desktop/src-tauri/tauri.conf.json` (bundle, sidecars `nanosb-runtime`, `gvproxy`; resources `libkrunfw*.dylib`, `guest-bin/exec-agent`, `entitlements.plist`), `.github/workflows/release.yml` (desktop job), `.github/workflows/ci.yml` (desktop build/test job), `scripts/desktop/bundle-sidecars.sh`, `desktop/tests/e2e/*.rs` (opt-in WebDriver), README, AGENTS.md (layout + commands), `docs/desktop.md`, web docs `content/docs/desktop/*.md` + `_meta.json`.
 
-- [ ] **Step 1:** CI job: `cargo test -p nanosb-desktop`, `npm --prefix desktop ci && npm --prefix desktop test`, `cargo tree` FFI guard (Global Constraints), size check of release binary ≤ 15 MB.
+- [ ] **Step 1:** CI job: `cargo test -p nanosb-desktop`, `npm --prefix desktop ci && npm --prefix desktop test`, `cargo tree` FFI guard (Global Constraints), size check of release binary ≤ 15 MB (now ≤ 25 MB, `docs/desktop.md`).
 - [ ] **Step 2:** Bundle script reuses the runtime bundle layout (`bin/nanosb-runtime`, `bin/gvproxy`, `libs/libkrunfw*.dylib`, `guest-bin/exec-agent`, `entitlements.plist`); dev builds ad-hoc sign with `com.apple.security.hypervisor`. Release signs with Developer ID + notarizes (requires secrets `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_ID`, `APPLE_TEAM_ID`, `APPLE_APP_PASSWORD` — prerequisite, ask maintainer).
 - [ ] **Step 3:** E2E (opt-in, `--ignored`, like `tui::vm_test`): launch app → New agent (shell image) → type `echo hi` → see `hi` → quit → relaunch → pane reattached → kill → sandbox gone.
 - [ ] **Step 4:** Verify budgets (installer ≤ 40 MB, RSS ≤ 150 MB with 4 panes, cold start ≤ 400 ms); record in `docs/desktop.md`.
