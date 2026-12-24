@@ -112,6 +112,10 @@ fn capabilities() -> Vec<Capability> {
     all.extend(nanosb_cli::supervisor::proto::docker_capabilities(
         runtime::firmware::docker_netfilter_supported(),
     ));
+    all.push(Capability::ActivityHost);
+    if runtime::firmware::kernel_sensor_supported() {
+        all.push(Capability::KernelSensor);
+    }
     // Without a VM driver (a Windows host without WHP support files) no
     // sandbox can be created or run, so only capabilities whose verbs the
     // helper serves locally are advertised: lifecycle (list/get/ping;
@@ -431,6 +435,22 @@ fn dispatch(writer: &mut LocalStream, req: Request) -> anyhow::Result<()> {
             s.name = None;
             proxy(writer, n, Request::Logs(s))
         }
+        // Read from disk: works for a stopped sandbox too.
+        Request::Activity(s) => {
+            let n = require_name(s.name.clone())?;
+            match activity_dir(&sandboxes_dir(), &n) {
+                Ok(dir) => send(
+                    writer,
+                    &nanosb_cli::supervisor::proto::activity_page(&dir, &s),
+                ),
+                Err(e) => send(writer, &Response::Error(e)),
+            }
+        }
+        Request::ActivityStream(mut s) => {
+            let n = require_name(s.name.clone())?;
+            s.name = None;
+            proxy(writer, n, Request::ActivityStream(s))
+        }
         Request::Metrics { name } => {
             proxy(writer, require_name(name)?, Request::Metrics { name: None })
         }
@@ -650,7 +670,7 @@ fn create(writer: &mut LocalStream, spec: nanosb_protocol::SandboxSpec) -> anyho
             );
         }
         stop_sandbox(&name);
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = nanosb_host::supervisor::remove_sandbox_dir(&dir);
     }
     nanosb_cli::helper::create_sandbox(&spec)?;
     send(
@@ -659,6 +679,22 @@ fn create(writer: &mut LocalStream, spec: nanosb_protocol::SandboxSpec) -> anyho
             version: HELPER_VERSION.to_string(),
         },
     )
+}
+
+/// The sandbox directory a name refers to, refusing anything that is not one
+/// path component (the name comes from a client).
+fn activity_dir(root: &std::path::Path, name: &str) -> Result<PathBuf, ProtocolError> {
+    if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\\', '\0']) {
+        return Err(ProtocolError::bad_request(format!(
+            "invalid sandbox name {name:?}"
+        )));
+    }
+    let dir = root.join(name);
+    if dir.is_dir() {
+        Ok(dir)
+    } else {
+        Err(not_found(name))
+    }
 }
 
 fn require_name(name: Option<String>) -> anyhow::Result<String> {
@@ -776,8 +812,10 @@ fn rebind_restored(new_dir: &Path, old_dir: &Path, old_name: &str, new_name: &st
     // Snapshots leave out the per-boot staged agent; stage it again when the
     // spec boots through it.
     let spec = std::fs::read_to_string(new_dir.join("deploy.json")).unwrap_or_default();
-    if spec.contains("exec-agent") && !new_dir.join("agent").exists() {
-        if let Err(e) = nanosb_cli::deploy::stage_exec_agent(&new_dir.join("agent")) {
+    let bin = nanosb_host::deploy::agent_bin_dir(new_dir);
+    if spec.contains("exec-agent") && !bin.exists() {
+        let _ = std::fs::create_dir_all(new_dir.join("agent"));
+        if let Err(e) = nanosb_cli::deploy::stage_exec_agent(&bin) {
             eprintln!("nanosb-runtime: restore: stage exec agent: {e}");
         }
     }
@@ -870,6 +908,7 @@ fn request_streams(req: &Request) -> bool {
             | Request::MetricsStream { .. }
             | Request::FsWriteStream(_)
             | Request::Logs(nanosb_protocol::LogsSpec { follow: true, .. })
+            | Request::ActivityStream(_)
     )
 }
 
@@ -999,7 +1038,7 @@ fn remove_sandbox(writer: &mut LocalStream, name: &str, force: bool) -> anyhow::
     }
     let dir = sandboxes_dir().join(name);
     if dir.exists() {
-        std::fs::remove_dir_all(&dir)?;
+        nanosb_host::supervisor::remove_sandbox_dir(&dir)?;
         send(
             writer,
             &Response::Ok {
@@ -1040,6 +1079,20 @@ fn stop_sandbox(name: &str) {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn activity_names_cannot_leave_the_sandboxes_dir() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join("box")).unwrap();
+        assert!(super::activity_dir(d.path(), "box").is_ok());
+        for bad in ["", ".", "..", "../etc", "a/b", "a\\b"] {
+            let e = super::activity_dir(d.path(), bad).unwrap_err();
+            assert_eq!(e.code, nanosb_protocol::ErrorCode::BadRequest, "{bad}");
+        }
+        let e = super::activity_dir(d.path(), "missing").unwrap_err();
+        assert_eq!(e.code, nanosb_protocol::ErrorCode::NotFound);
+    }
+
     use super::{capabilities, driver_unavailable, hello_response, security_rejection};
     use nanosb_protocol::{
         Capability, ErrorCode, HelloRequest, Response, SandboxSpec, SecurityContext,

@@ -241,6 +241,90 @@ fn frame_sandbox_sidebar() {
 }
 
 #[test]
+fn frame_sandbox_sidebar_shows_findings_badge_by_severity() {
+    let mut app = App::new();
+    let mut panel = AgentPanel::new("claude");
+    panel.mode = PanelMode::Terminal;
+    panel.findings = Some(super::app::FindingsBadge {
+        count: 3,
+        highest: "high".into(),
+    });
+    app.panels.push(panel);
+    app.focused_panel = 0;
+    app.show_welcome = false;
+    app.show_sandbox_sidebar = true;
+
+    let backend = render_backend(&mut app, 100, 40);
+    let text = screen_text(backend.buffer());
+    assert!(text.contains("⚑3"), "badge missing: {text:?}");
+    let buf = backend.buffer();
+    let (x, y) = (0..buf.area.height)
+        .flat_map(|y| (0..buf.area.width).map(move |x| (x, y)))
+        .find(|&(x, y)| buf[(x, y)].symbol() == "⚑")
+        .unwrap();
+    assert_eq!(buf[(x, y)].fg, app.theme.error, "high findings are red");
+
+    app.panels[0].findings = None;
+    let text = render_screen(&mut app, 100, 40);
+    assert!(!text.contains('⚑'), "no badge without findings");
+}
+
+#[test]
+fn findings_badge_reads_count_and_highest_severity() {
+    let d = tempfile::tempdir().unwrap();
+    assert_eq!(super::app::read_findings_badge(d.path()), None);
+    std::fs::create_dir_all(d.path().join("activity")).unwrap();
+    std::fs::write(
+        d.path().join("activity/findings.jsonl"),
+        concat!(
+            r#"{"finding":{"rule":"a","severity":"low"},"events":[]}"#,
+            "\n",
+            r#"{"finding":{"rule":"b","severity":"medium"},"events":[]}"#,
+            "\n",
+            "torn line\n",
+            r#"{"suppressed":{"a":4}}"#,
+            "\n",
+        ),
+    )
+    .unwrap();
+    assert_eq!(
+        super::app::read_findings_badge(d.path()),
+        Some(super::app::FindingsBadge {
+            count: 2,
+            highest: "medium".into()
+        })
+    );
+}
+
+#[tokio::test]
+async fn findings_updated_event_sets_the_matching_panel_badge() {
+    let mut app = App::new();
+    let mut a = AgentPanel::new("claude");
+    a.backend = Some(super::app::PanelBackend::Supervisor {
+        name: "box-a".into(),
+    });
+    let mut b = AgentPanel::new("codex");
+    b.backend = Some(super::app::PanelBackend::Supervisor {
+        name: "box-b".into(),
+    });
+    app.panels.push(a);
+    app.panels.push(b);
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let badge = super::app::FindingsBadge {
+        count: 1,
+        highest: "high".into(),
+    };
+    handle_event(
+        &mut app,
+        AppEvent::FindingsUpdated(vec![("box-b".into(), Some(badge.clone()))]),
+        &tx,
+    )
+    .await;
+    assert_eq!(app.panels[0].findings, None);
+    assert_eq!(app.panels[1].findings, Some(badge));
+}
+
+#[test]
 fn sandbox_sidebar_open_by_default() {
     let app = App::new();
     assert!(
@@ -1397,6 +1481,37 @@ async fn handler_logs_no_supervisor_reports() {
         app.status_message.is_some(),
         "/logs should report with no sandbox"
     );
+}
+
+#[tokio::test]
+async fn handler_activity_no_supervisor_reports() {
+    let mut app = App::new();
+    app.panels.push(AgentPanel::new("claude"));
+    app.focused_panel = 0;
+    let (tx, _rx) = mpsc::unbounded_channel();
+    handle_command(&mut app, Command::Activity { count: Some(5) }, &tx).await;
+    assert!(
+        app.status_message.is_some(),
+        "/activity should report with no sandbox"
+    );
+}
+
+#[test]
+fn parse_activity_command() {
+    assert_eq!(
+        commands::parse_command("/activity"),
+        Some(Command::Activity { count: None })
+    );
+    assert_eq!(
+        commands::parse_command("/activity 7"),
+        Some(Command::Activity { count: Some(7) })
+    );
+    for bad in ["/activity x", "/activity 0"] {
+        assert!(
+            matches!(commands::parse_command_verbose(bad), ParseResult::Err(_)),
+            "{bad}"
+        );
+    }
 }
 
 #[tokio::test]

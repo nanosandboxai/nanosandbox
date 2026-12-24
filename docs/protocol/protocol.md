@@ -1,7 +1,7 @@
 # Nanosandbox Control Protocol
 
 Version `1.0.0`, with the additive revision `1.1.0` (negotiated in `hello`; it
-only lets the capability list carry `docker` / `docker_bridge`). This is the wire contract between the `nanosb-runtime` helper
+only lets the capability list carry `docker` / `docker_bridge` / `activity_host` / `kernel_sensor`). This is the wire contract between the `nanosb-runtime` helper
 and every language SDK. It is the frozen reference for Epic 1 (Multi-language
 Sandbox SDK). The authoritative implementation lives in
 `crates/protocol/src/`; this document mirrors it and must stay in sync.
@@ -221,7 +221,7 @@ check capabilities before calling an optional verb.
   "type": "hello_ok",
   "protocol": "1.1.0",
   "helper_version": "0.3.0",
-  "capabilities": ["lifecycle", "exec", "fs", "logs", "metrics", "volumes", "secrets", "snapshots", "pause", "restart", "networking", "handles", "ephemeral", "signal", "wait", "exec_pty", "docker", "docker_bridge"]
+  "capabilities": ["lifecycle", "exec", "fs", "logs", "metrics", "volumes", "secrets", "snapshots", "pause", "restart", "networking", "handles", "ephemeral", "signal", "wait", "exec_pty", "docker", "docker_bridge", "activity_host", "kernel_sensor"]
 }
 ```
 
@@ -248,6 +248,8 @@ Clients gate optional verbs on these. The full set (`Capability::all()`):
 | `wait` | blocking `wait` verb |
 | `exec_pty` | tty `exec_stream` + live stdin/`exec_resize` frames |
 | `docker` | helper advertises Docker-in-VM config support; clients gate on it. Container operations use `exec`; bridge networking needs `docker_bridge`. Advertised only on a `1.1.0` hello (see below). |
+| `activity_host` | helper advertises host-side activity monitoring and the `activity` / `activity_stream` verbs: it honours the sandbox `monitor` block (refusing a sandbox whose `monitor.require` sources are unavailable) and the host monitor policy floor. Consumers that need `monitor.require` honoured must check for it; an older runtime ignores the unknown `monitor` field. Advertised only on a `1.1.0` hello. |
+| `kernel_sensor` | the installed guest firmware carries the eBPF kernel-sensor overlay (`libkrunfw.activity-ebpf`: BPF LSM, BTF) at the overlay revision this runtime needs (the marker's `overlay-revision=` line; a firmware from an earlier overlay does not count), so the `proc` monitoring layer can run (process activity, `proc.*` and `fs.local.*`, from the in-guest eBPF sensor). Without it, a sandbox with the `proc` layer on is refused (turn it off with `monitor.layers.proc: false`). Replaces `activity_audit` (the audit overlay and its `libkrunfw.activity-audit` marker are gone; a client that still knows `activity_audit` never sees it again). Advertised only on a `1.1.0` hello. |
 | `docker_bridge` | helper advertises Docker-in-VM bridge networking (Epic 8 Tier 2). Clients gate `docker.network: bridge` on it; without it use `host`. Advertised only when the installed libkrunfw carries the `libkrunfw.docker-netfilter` marker. `docker.runtime` must be `dockerd`, `storage_driver` `overlay2`/`vfs`, `network` `host`/`bridge`, `data_size_bytes` >= 1 GiB, `socket` under `/run` or `/var/run`; other values are rejected. Like `docker`, it also needs a `1.1.0` hello (see below). |
 
 **Unknown capabilities.** A helper may advertise capabilities newer than the
@@ -257,10 +259,10 @@ to `Capability::Unknown` (`#[serde(other)]`), which is never advertised, is not
 in `Capability::all()`, never satisfies `supports`/`require`, and is filtered
 out of `SandboxClient::capabilities()`.
 
-**`docker` / `docker_bridge` need protocol `1.1.0`.** Rust consumers built
+**`docker` / `docker_bridge` / `activity_host` / `kernel_sensor` need protocol `1.1.0`.** Rust consumers built
 against `nanosb-protocol` 1.0.0 (for example an older cloud node agent or
 containerd shim) parse `Capability` strictly. A helper therefore advertises
-`docker` and `docker_bridge` only when the hello negotiates `1.1.0`
+`docker`, `docker_bridge` and `activity_host` only when the hello negotiates `1.1.0`
 (`protocol_max` >= `1.1.0`); a `1.0.0`-only peer gets `protocol: "1.0.0"` and
 the capability list without them (`nanosb_protocol::capabilities_for`). Old and
 new clients and helpers can be upgraded in any order.
@@ -326,6 +328,8 @@ The complete inventory, matching `crates/protocol/src/verbs.rs` 1:1.
 | `fs_copy_from_host` | `FsTransferSpec` | fs |
 | `fs_copy_to_host` | `FsTransferSpec` | fs |
 | `logs` | `LogsSpec` | logs |
+| `activity` | `ActivitySpec` | activity_host |
+| `activity_stream` | `ActivitySpec` | activity_host |
 | `metrics` | `{ name? }` | metrics |
 | `metrics_stream` | `{ name?, interval_ms? }` | metrics |
 | `volume_create` | `VolumeCreateSpec` | volumes |
@@ -364,6 +368,7 @@ The complete inventory, matching `crates/protocol/src/verbs.rs` 1:1.
 | `fs_exists` | `{ exists }` |
 | `metrics` | `Metrics` |
 | `logs` | `{ lines: [LogLine], next_cursor? }` |
+| `activity` | `{ events: [object], next_seq? }` — stored activity events (redacted; their strings are guest-chosen, so sanitise before display) |
 | `volumes` | `{ volumes: [VolumeInfo] }` |
 | `volume` | `VolumeInfo` |
 | `secrets` | `{ secrets: [SecretEntry] }` |
@@ -401,6 +406,8 @@ a streamed write; `fs_data` frames follow.
 `fs_copy_from_host` / `fs_copy_to_host`).
 
 **`LogsSpec`** — `{ name?, follow, tail?, cursor?, source? }`.
+
+**`ActivitySpec`** — `{ name?, since?, limit? }`: events with `seq >= since` (default 0), at most `limit` (default 1000, max 10000). The helper serves `activity` from disk, so it also works for a stopped sandbox; `activity_stream` needs the running supervisor.
 
 **`VolumeCreateSpec`** — `{ name?, volume: VolumeSpec }`.
 
@@ -513,7 +520,8 @@ depend on the runtime crate.
 Streaming verbs receive an opening ack, then frames until a terminal frame.
 
 The streaming verbs are: `exec_stream`, `attach`, `metrics_stream`, `logs` with
-`follow: true`, and `fs_write_stream` (+ its `fs_data` body frames).
+`follow: true`, `activity_stream`, and `fs_write_stream` (+ its `fs_data` body
+frames).
 
 The contract:
 
@@ -591,6 +599,7 @@ A generic stream event, tagged by `event`:
 |---|---|
 | `log` | `LogLine` |
 | `metrics` | `Metrics` |
+| `activity` | `{ record }` — one stored activity event (`activity_stream`) |
 | `done` | — (the stream ended cleanly) |
 
 ## 7. Error codes

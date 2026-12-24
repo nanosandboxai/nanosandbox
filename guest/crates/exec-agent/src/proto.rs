@@ -40,8 +40,10 @@ pub struct ExecRequest {
     pub rows: u16,
     /// Run as the sandbox's workload user (`/.nanosb_user.json`) instead of
     /// the agent's own identity. Only a root agent can drop; otherwise no-op.
+    /// Omitted: the sandbox decides (`process::default_workload_user`), never
+    /// the client.
     #[serde(default)]
-    pub workload_user: bool,
+    pub workload_user: Option<bool>,
 }
 
 /// Host -> guest: control an in-flight session (sent as a subsequent frame).

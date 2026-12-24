@@ -26,6 +26,13 @@ in-repo [Sandbox SDK](../sandbox).
 - **TSI Networking** — Transparent Socket Impersonation for seamless network access
 - **Next-Mode Console Boot** — console I/O fds, extra virtiofs mounts, and microVM-layer network bring-up for vanilla images
 - **Cross-Platform** — macOS Apple Silicon (stable), Linux x86_64 KVM (live-verified)
+- **Guest kernel hardening** — every boot sets `kernel.unprivileged_bpf_disabled=1`,
+  `kernel.perf_event_paranoid=3`, `vm.unprivileged_userfaultfd=0`,
+  `kernel.dmesg_restrict=1`, `kernel.kptr_restrict=2` and
+  `kernel.io_uring_disabled=2` as `sysctl.*` kernel parameters
+  (`GUEST_SYSCTLS` in `src/runtime/libkrun.rs`), so workloads cannot use
+  unprivileged BPF, io_uring or userfaultfd, or read kernel pointers and the
+  kernel log. Applies to every front door (local CLI, node agent, shim).
 
 ## Architecture
 

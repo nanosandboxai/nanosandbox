@@ -14,9 +14,123 @@
   on failure) and unset the `KRUN_SCRUB_ENV` names (plus `NANOSB_ENV_FILE` /
   `KRUN_SCRUB_ENV`) in the PID-1 workload before exec; the exec agent, spawned
   first, keeps them
+- `be8be873` — virtio-net activity tap, `krun_set_net_audit_fd` (see "Network
+  activity tap" below)
+- `45d236e3` — start the activity-monitoring audit relay from init
+  (`KRUN_MONITOR="<path>:<port>"`, `<path> monitor <port> <ready-fd>`; init
+  waits for the ready byte before the workload)
+- `4fb8691a` — make the workload-user file (`KRUN_CONFIG`) root-owned 0444
+  before the workload runs
+- `318bec16` — virtiofs file activity records, `krun_set_fs_audit_fd`
+  (`src/devices/src/virtio/fs/audit.rs`)
 
-`runtime/scripts/build-libkrun.sh` fetches that branch's pinned commit by SHA
-(`9fbc8426`, the `nanosandbox` tip as of 2026-12-09; it contains `78c8c5b7`)
+Fail-closed relay init, from fork branch `feat/init-wait-relay` (off
+`nanosandbox@318bec16`; fast-forwarded into `nanosandbox` and pinned as
+`ac1c9923` on 2026-12-23):
+
+- `2570970f` — init fails closed on the kernel-sensor relay. With
+  `KRUN_MONITOR` set (the host's `proc` layer is on; no new env var), the
+  relay gets one end of a unix socket pair as `<ctl-fd>` (was a pipe).
+  Init waits at most 30 s (the host's own deadline) for the ready byte and
+  starts nothing if the relay exits first or the byte does not come; the
+  relay is PID 1's child, and its end while the VM runs stops the VM at
+  once; at the workload's end init kills every other process, sends `E`
+  and waits at most 5 s for the relay's `D` (ring drained, last heartbeat
+  sent) before it powers off. Each such stop is exit code **122**
+  (`MONITOR_STOP_EXIT`; host: `runtime::MONITOR_STOP_EXIT`), which the
+  supervisor reads as a `proc` monitoring failure. `KRUN_INIT_PID1` is
+  ignored while the relay runs. Without `KRUN_MONITOR` nothing changes.
+- `00aebabc` — while the relay runs, PID 1 polls the control socket with a
+  signalfd for SIGCHLD and stops the VM when the socket ends: a dying relay
+  is unreapable for seconds (its ~120 eBPF link detaches each wait for an
+  RCU grace period). The relay keeps the socket as its highest fd, so an
+  exiting relay releases it first, an uncatchable SIGKILL included, and it
+  shuts the socket down itself on every exit path it can catch
+  (`exec-agent monitor`, `move_high`, `end_ctl`).
+- `bc8ecd2e` — at the workload's end init kills and reaps every other
+  process (from the `/proc` it opened when it started the relay: in disk
+  mode boot moves init's `/proc` mount), repeating until none is left (3 s
+  bound, else 122), drops stale bytes on the socket, and sends `E` with a
+  nonce that the relay's `D` must repeat. The relay sends its final
+  heartbeat (`"final": true`) and waits for the host's Ack before it
+  answers. Init also checks the relay once more just before it forks the
+  workload.
+- `de44cc45` — a watchdog: the relay ticks init (`T`) every 100 ms; with
+  no byte for about 2.5 s (25 checks at least 100 ms apart) init stops the
+  VM (122). (This commit counted 5 checks, about 500 ms; `dbc99606` made
+  it 25.) The relay's `S` (the host's `Stop` frame, a graceful stop)
+  makes init SIGTERM the workload and SIGKILL it 3 s later before its own
+  drain. The drain skips ticks; a process that does not end within 3 s is
+  named; the TIMESYNC worker closes init's control socket and /proc fd.
+- `dbc99606` — with the relay running, init puts the workload and the exec
+  agent under `/sys/fs/cgroup/nanosb-workload` (processes in its `/init`),
+  each in a cgroup namespace rooted there with its own cgroup2 view;
+  init stays in the root cgroup. The sensor refuses writes to the root's
+  `cgroup.procs` / `cgroup.threads` to all but init and the relay, so
+  neither can be moved; Docker and runc nest inside the namespace. The
+  watchdog bound is about 2.5 s.
+- `38ee9840` — init writes `+cpu` to the root's `cgroup.subtree_control`
+  first and stops the VM (122, before the exec agent and the workload) when
+  the kernel refuses it, printing the kernel's error; every other
+  controller that cannot be enabled is named on the console. The relay
+  makes its tick thread `SCHED_FIFO` before the ready byte and fails its
+  start when that is refused. A guest kernel with `RT_GROUP_SCHED` (the
+  x86_64 config upstream) allows only one of the two, so the firmware's
+  activity overlay keeps it off (`enable-activity-ebpf.py`); a firmware
+  built before that overlay change refuses every monitored start on x86_64
+  with this init (`cgroup controller cpu not enabled: Invalid argument`).
+- `ac1c9923` — `KRUN_MONITOR_CGROUPS=<a,b,…>`: the controllers init
+  enables for the workload's cgroups next to `cpu` (always enabled); unset,
+  every controller the kernel lists. The runtime sets `cpuset,pids` for a
+  monitored sandbox without the Docker daemon and leaves it unset with it
+  (`monitor_cgroups_env` in `runtime/crates/runtime/src/runtime/libkrun.rs`):
+  `memory` and `io` account for every process and cost about a point of
+  run time on a disk root. Init unsets the variable before the exec agent
+  and the workload start.
+
+The relay side (`guest/crates/exec-agent/src/monitor.rs`) and init must
+match: an init from this branch with an older exec agent (which closes the
+ready pipe after the byte) stops every monitored sandbox at its end
+(exit 122, no `D`); an older init with this exec agent behaves as before
+(the relay sees a pipe, closes it, and announces no drain in its hello, so
+the host keeps the old end-of-run rule).
+
+Linux virtiofs ownership, from fork branch `feat/linux-virtiofs-override-stat`
+(off `nanosandbox@be5ecd82`; user decision 2026-12-23: "Fork change"). **The
+merge into `nanosandbox` is pending** (it needs the user's OK once the branch
+passes); until then this repository pins the feature-branch tip:
+
+- `9b03eb93` — a Linux virtiofs server without `CAP_SETUID` (an
+  unprivileged host user) keeps the guest's owner, group and mode in the
+  `user.containers.override_stat` xattr, in the macOS server's format
+  (`uid:gid:mode`, `x` = not kept), for regular files and folders: lookups,
+  getattr and access report it; chown writes it instead of `fchownat`
+  (which failed with EPERM); chmod keeps a stored mode in step; create,
+  mkdir and mknod record the caller as the owner; the guest cannot read,
+  set, remove or list the attribute. Symlinks keep no `user.*` xattr on
+  Linux, so their owner stays the host's. Privileged servers and the macOS
+  server are unchanged. The runtime writes the same xattr for image files
+  when it extracts as an unprivileged Linux user (`set_ownership_xattrs`,
+  `runtime/crates/runtime/src/image.rs`) and keeps it on rootfs copies.
+- `e207d8bec` — chown of a symlink (and of a fifo, socket or device node)
+  succeeds as well: Linux keeps no `user.*` xattr on them, so their guest
+  owner is kept in the server's memory by (device, inode), set by their
+  creation and by chown; it lasts one VM run (after a restart such a file
+  shows its host owner until chowned again). Without it apk warned for
+  every symlink and exited non-zero.
+- `81b90379` — `trusted.*` attributes, which an unprivileged host user
+  cannot set, are kept as `user.virtiofs.trusted.*` (as virtiofsd's
+  `--xattrmap`); the guest cannot use `user.virtiofs.*` names itself.
+  overlayfs in the guest (Docker's storage driver on a directory root)
+  needs them.
+  Between `ac1c9923` and `be5ecd82` the `nanosandbox` branch carries the
+  virtiofs commits listed by
+  `git log --oneline ac1c9923..be5ecd82` in the fork.
+
+`runtime/scripts/build-libkrun.sh` fetches the pinned commit by SHA
+(`81b90379`, feature branch `feat/linux-virtiofs-override-stat`, merge
+pending; it contains `78c8c5b7`, `9fbc8426`, `be8be873`, `318bec16`, the
+fail-closed relay init above and the `nanosandbox` tip `be5ecd82`)
 and no longer applies patches at build time. The patch file below
 is kept only as a historical record of the original next-mode change.
 
@@ -109,3 +223,18 @@ Set these in the VM's kernel cmdline (via `krun_set_exec` → `KRUN_INIT` env):
    virtiofs ioctl. No patch needed.
 4. **DHCP**: Already implemented via `KRUN_DHCP=1` + `do_dhcp()`. No patch
    needed for DHCP, but we add static IP as an alternative.
+
+## Network activity tap (`krun_set_net_audit_fd`)
+
+Not a build-time patch — it lives on the fork, like every other libkrun change.
+
+- Commit `be8be87`, developed on `feat/net-audit-tap` from the `nanosandbox`
+  tip `9fbc842` and fast-forwarded into `nanosandbox` on 2026-12-21.
+- Adds `krun_set_net_audit_fd(ctx, fd)` and an off-path virtio-net frame tap
+  (`src/devices/src/virtio/net/audit.rs`); see the commit message.
+- **Status: merged and pinned.** Verified on macOS and on Linux/KVM x86_64 in
+  CI (`.github/workflows/monitoring-linux.yml`: network tap, exec, evasion,
+  hardening live checks); `LIBKRUN_SHA` points at it. Without an audit fd set,
+  libkrun behaves as before.
+- The host side records network activity on every Unix build; the `net-audit`
+  feature is a no-op kept for existing build commands.

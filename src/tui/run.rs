@@ -1283,6 +1283,15 @@ async fn handle_event_inner(
         AppEvent::CommitSyncResult(result) => {
             app.apply_commit_sync(result);
         }
+        AppEvent::FindingsUpdated(badges) => {
+            for (name, badge) in badges {
+                for p in app.panels.iter_mut() {
+                    if p.supervisor_name() == Some(name.as_str()) {
+                        p.findings = badge.clone();
+                    }
+                }
+            }
+        }
         AppEvent::Tick => {
             // Increment loading animation counter and tick down panel notifications.
             for panel in app.panels.iter_mut() {
@@ -1368,7 +1377,7 @@ async fn handle_event_inner(
                         let base = panel.and_then(|p| p.base_commit.clone());
                         (wt, base)
                     };
-                    let tx = tx.clone();
+                    let files_tx = tx.clone();
                     tokio::task::spawn_blocking(move || {
                         let (modified, refusal) =
                             super::app::compute_sidebar_modified_files(worktree.as_deref());
@@ -1376,12 +1385,31 @@ async fn handle_event_inner(
                             worktree.as_deref(),
                             base.as_deref(),
                         );
-                        let _ = tx.send(AppEvent::SidebarFilesUpdated {
+                        let _ = files_tx.send(AppEvent::SidebarFilesUpdated {
                             modified,
                             committed,
                             refusal,
                         });
                     });
+                    let names: Vec<String> = app
+                        .panels
+                        .iter()
+                        .filter_map(|p| p.supervisor_name().map(str::to_string))
+                        .collect();
+                    if !names.is_empty() {
+                        let tx = tx.clone();
+                        tokio::task::spawn_blocking(move || {
+                            let root = nanosb_host::supervisor::sandboxes_root();
+                            let badges = names
+                                .into_iter()
+                                .map(|n| {
+                                    let b = super::app::read_findings_badge(&root.join(&n));
+                                    (n, b)
+                                })
+                                .collect();
+                            let _ = tx.send(AppEvent::FindingsUpdated(badges));
+                        });
+                    }
                 }
                 // Update the dedicated metrics poller's target list. The
                 // poller thread is sequential, so polls never overlap.
@@ -1718,7 +1746,8 @@ async fn spawn_supervisor_panel(
             ),
         };
         let agent_dir = sandbox_dir.join("agent");
-        match deploy::stage_exec_agent(&agent_dir) {
+        let _ = std::fs::create_dir_all(&agent_dir);
+        match deploy::stage_exec_agent(&nanosb_host::deploy::agent_bin_dir(&sandbox_dir)) {
             Ok(guest_path) => {
                 let exec_sock = sandbox_dir.join("exec.sock");
                 let _ = std::fs::remove_file(&exec_sock);
@@ -1789,6 +1818,7 @@ async fn spawn_supervisor_panel(
         // /home/developer/.claude) fail on images that lack that home dir. The
         // agent mount target (/agent) always resolves, so it must not be skipped.
         extra_mounts.insert(0, mount);
+        extra_mounts.insert(1, nanosb_host::deploy::agent_bin_mount(&sandbox_dir));
     }
     let extra_mounts_json = match serde_json::to_string(&extra_mounts) {
         Ok(json) => json,
@@ -3327,6 +3357,9 @@ async fn handle_command_inner(app: &mut App, cmd: Command, tx: &mpsc::UnboundedS
         Command::Logs { count } => {
             handle_logs(app, count);
         }
+        Command::Activity { count } => {
+            handle_activity(app, count);
+        }
         Command::Stop { target } => {
             let idx = match app.resolve_panel_target(target.as_deref()) {
                 Some(i) => i,
@@ -3875,6 +3908,26 @@ fn handle_logs(app: &mut App, count: Option<usize>) {
         }
         Err(e) => app.set_status_message(format!("Failed to read logs: {}", e)),
     }
+}
+
+/// Show the focused sandbox's recorded activity and findings (read from the
+/// sandbox directory, so a stopped sandbox works too).
+fn handle_activity(app: &mut App, count: Option<usize>) {
+    let Some(name) = app
+        .panels
+        .get(app.focused_panel)
+        .and_then(|p| p.supervisor_name())
+        .map(str::to_string)
+    else {
+        app.set_status_message("No supervised sandbox for this panel.");
+        return;
+    };
+    let text = crate::supervisor::activity::activity_summary(
+        &nanosb_host::supervisor::sandboxes_root().join(&name),
+        &nanosb_host::supervisor::nanosb_home().join("monitor"),
+        count.unwrap_or(20),
+    );
+    push_panel_message(app, text);
 }
 
 /// Copy focused panel content to the system clipboard.

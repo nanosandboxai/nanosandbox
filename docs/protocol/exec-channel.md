@@ -9,6 +9,13 @@ directly.
 - **Transport.** The agent listens on vsock port 1024 inside the guest. libkrun
   bridges it to the host unix socket `<sandbox_dir>/exec.sock`. The supervisor
   chmods that socket to `0600` as soon as it appears.
+- **Recording proxy.** When activity monitoring is on (the default), libkrun
+  listens on a private `<sandbox_dir>/exec-raw.sock` instead, and the supervisor
+  owns `exec.sock`: it forwards every connection byte for byte to
+  `exec-raw.sock` and records the channel off the hot path (`exec.*` events,
+  redacted PTY output; see `src/supervisor/exec_proxy.rs` and `exec_tap.rs`).
+  Clients see the same path and wire protocol. Both sockets are `0600`. With
+  monitoring off, libkrun listens on `exec.sock` directly, as before.
 - **Admission.** The agent serves only connections whose vsock peer is the host
   (CID 2). Connections from inside the guest (loopback CID 1) are closed. See
   [`../architecture/terminal-transport-security.md`](../architecture/terminal-transport-security.md).
@@ -48,7 +55,7 @@ length from the header alone, without allocating.
 
 | Direction | Frame |
 |---|---|
-| host → guest | `ExecRequest` `{command, args, shell, cwd?, env, timeout_secs, rlimits, tty, cols, rows, workload_user?}` starts a command (`workload_user: true` runs it as the sandbox's workload user when the agent is root; omitted = `false`) |
+| host → guest | `ExecRequest` `{command, args, shell, cwd?, env, timeout_secs, rlimits, tty, cols, rows, workload_user?}` starts a command (`workload_user: true` runs it as the sandbox's workload user, `false` as the agent's own identity (root). Omitted: the sandbox decides, never the client: the workload user when the sandbox has one and Docker is off, else root. The agent reads the workload user once at start; init makes `/.nanosb_user.json` root-owned and read-only before the workload runs) |
 | host → guest | control: `{"type":"stdin","data":…,"data_b64"?:…}`, `stdin_close`, `signal {signal}`, `resize {cols,rows}`, `kill` |
 | host → guest | `FsRequest` (see [`protocol.md` §8](protocol.md#8-guest-filesystem-frames)) |
 | guest → host | `started {pid}`, `stdout {data}`, `stderr {data}`, `exit {code}`, `error {message}`, `FsResponse` |

@@ -167,6 +167,57 @@ fn sandbox_resources(config_json: &str) -> (u64, u32) {
 }
 
 /// Poll until the supervisor reports `Running`, `Error`, or the timeout elapses.
+/// Why the supervisor failed to start: its last `ERROR` line in
+/// `logs/supervisor.log` (escape sequences and the log prefix removed), or a
+/// pointer to the log when there is none.
+pub fn startup_error(sandbox_dir: &std::path::Path) -> String {
+    const TAIL: u64 = 64 * 1024;
+    let path = sandbox_dir.join("logs").join("supervisor.log");
+    let fallback = format!("see {}", path.display());
+    let Ok(bytes) = std::fs::read(&path) else {
+        return fallback;
+    };
+    let start = bytes.len().saturating_sub(TAIL as usize);
+    let text = String::from_utf8_lossy(&bytes[start..]);
+    let Some(line) = text
+        .lines()
+        .rev()
+        .find(|l| strip_ansi(l).contains(" ERROR "))
+    else {
+        return fallback;
+    };
+    let line = strip_ansi(line);
+    // `<time> ERROR <target>: <message>`
+    let after = line.split_once(" ERROR ").map_or(line.as_str(), |(_, m)| m);
+    let msg = after.split_once(": ").map_or(after, |(_, m)| m).trim();
+    let msg: String = msg.chars().filter(|c| !c.is_control()).take(500).collect();
+    if msg.is_empty() {
+        fallback
+    } else {
+        format!("{msg} (details in {})", path.display())
+    }
+}
+
+fn strip_ansi(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            if chars.peek() == Some(&'[') {
+                chars.next();
+                for d in chars.by_ref() {
+                    if d.is_ascii_alphabetic() {
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        out.push(c);
+    }
+    out
+}
+
 pub async fn wait_supervisor_running(
     client: &SupervisorClient,
     timeout_secs: u64,
@@ -177,7 +228,10 @@ pub async fn wait_supervisor_running(
             match state.state {
                 crate::supervisor::SandboxState::Running => return Ok(()),
                 crate::supervisor::SandboxState::Error => {
-                    anyhow::bail!("sandbox failed to start (see supervisor.log)")
+                    anyhow::bail!(
+                        "sandbox failed to start: {}",
+                        startup_error(client.sandbox_dir())
+                    )
                 }
                 _ => {}
             }
@@ -375,6 +429,7 @@ pub fn apply_plan_for(
         // The guest init aborts the extra-mount loop on the first failure;
         // `/agent` always resolves, so mount it first.
         extra_mounts.insert(0, agent_mount);
+        extra_mounts.insert(1, nanosb_host::deploy::agent_bin_mount(sandbox_dir));
     }
     let config_json_full = serde_json::to_string(&rc)?;
     let (config_json, boot_env_json) = extract_boot_env(&config_json_full)?;
@@ -645,7 +700,10 @@ pub fn restart_sandbox(
             match state.state {
                 crate::supervisor::SandboxState::Running => return Ok(()),
                 crate::supervisor::SandboxState::Error => {
-                    anyhow::bail!("sandbox failed to start (see supervisor.log)")
+                    anyhow::bail!(
+                        "sandbox failed to start: {}",
+                        startup_error(client.sandbox_dir())
+                    )
                 }
                 _ => {}
             }
@@ -659,6 +717,29 @@ pub fn restart_sandbox(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn startup_error_reports_the_last_supervisor_error() {
+        let d = tempfile::tempdir().unwrap();
+        assert!(startup_error(d.path()).starts_with("see "));
+        std::fs::create_dir_all(d.path().join("logs")).unwrap();
+        std::fs::write(
+            d.path().join("logs/supervisor.log"),
+            "2026-12-21T10:00:00Z  INFO nanosb_cli::supervisor: booting\n\
+             \u{1b}[2m2026-12-21T10:00:01Z\u{1b}[0m \u{1b}[31mERROR\u{1b}[0m \u{1b}[2mnanosb_cli::supervisor\u{1b}[0m: \
+             Failed to start activity monitoring: host monitor policy requires activity monitoring; \
+             the sandbox may not disable it\n",
+        )
+        .unwrap();
+        let msg = startup_error(d.path());
+        assert!(
+            msg.starts_with("Failed to start activity monitoring: host monitor policy requires activity monitoring"),
+            "{msg}"
+        );
+        assert!(!msg.contains('\u{1b}'));
+        assert!(msg.contains("supervisor.log"));
+    }
+
     use super::*;
 
     #[test]
@@ -800,9 +881,9 @@ mod tests {
             std::env::temp_dir().join(format!("nanosb-apply-unchanged-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         let sandbox_dir = tmp.join("sb");
-        std::fs::create_dir_all(sandbox_dir.join("agent")).unwrap();
+        std::fs::create_dir_all(sandbox_dir.join("agent-bin")).unwrap();
         std::fs::write(sandbox_dir.join("exec.sock"), b"live listener").unwrap();
-        std::fs::write(sandbox_dir.join("agent/exec-agent"), b"running agent").unwrap();
+        std::fs::write(sandbox_dir.join("agent-bin/exec-agent"), b"running agent").unwrap();
 
         let ap = apply_plan_for(&docker_agent_config(), &sandbox_dir).unwrap();
         // The hash covers the Docker wiring...
@@ -813,7 +894,7 @@ mod tests {
             .any(|m| m.container_path == "/var/lib/docker" && m.disk_image.is_some()));
         // Unix: Docker plans the resident exec agent. Windows: the exec
         // channel is always wired and the agent boots the disk image.
-        let agent = cfg!(unix).then_some("/agent/exec-agent");
+        let agent = cfg!(unix).then_some("/.nanosb-bin/exec-agent");
         assert_eq!(ap.rc.exec_agent.as_deref(), agent);
         assert_eq!(ap.docker.agent_mount.is_some(), cfg!(unix));
         // ...so a sandbox running that config is `unchanged`, and apply does
@@ -827,7 +908,7 @@ mod tests {
             b"live listener"
         );
         assert_eq!(
-            std::fs::read(sandbox_dir.join("agent/exec-agent")).unwrap(),
+            std::fs::read(sandbox_dir.join("agent-bin/exec-agent")).unwrap(),
             b"running agent"
         );
         assert!(!sandbox_dir.join("docker-data.img").exists());
@@ -857,7 +938,10 @@ mod tests {
         );
         apply_side_effects(&first, &sandbox_dir).unwrap();
         assert!(sandbox_dir.join("docker-data.img").exists());
-        assert_eq!(sandbox_dir.join("agent/exec-agent").exists(), cfg!(unix));
+        assert_eq!(
+            sandbox_dir.join("agent-bin/exec-agent").exists(),
+            cfg!(unix)
+        );
         // The supervisor records this hash; a later dry run and real run plan
         // the same config, so both see `unchanged` (running) / `started`.
         let recorded = supervisor_recorded_hash(&first);
@@ -978,13 +1062,13 @@ mod tests {
 
         // Unix: Docker wires the resident exec agent. Windows: the exec
         // channel is always wired and the agent boots the disk image.
-        let agent = cfg!(unix).then_some("/agent/exec-agent");
+        let agent = cfg!(unix).then_some("/.nanosb-bin/exec-agent");
         assert_eq!(
             agent_mount.map(|m| m.tag).as_deref(),
             agent.map(|_| "agent")
         );
         assert_eq!(rc.exec_agent.as_deref(), agent);
-        assert!(rc.command.is_some_and(|c| c != "/agent/exec-agent"));
+        assert!(rc.command.is_some_and(|c| c != "/.nanosb-bin/exec-agent"));
         assert!(rc
             .mounts
             .iter()

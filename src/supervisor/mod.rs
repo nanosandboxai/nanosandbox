@@ -36,6 +36,11 @@
 //! Newline-delimited JSON over Unix stream socket.
 //! See the plan §5 for verb definitions.
 
+pub mod activity;
+#[cfg(unix)]
+pub mod exec_proxy;
+#[cfg(unix)]
+pub mod exec_tap;
 pub mod proto;
 pub mod secrets;
 pub mod snapshots;
@@ -203,6 +208,86 @@ pub struct SuperviseArgs {
 // cleanup path as a graceful stop instead of orphaning the gvproxy sidecar.
 static STOP_SIGNAL: AtomicBool = AtomicBool::new(false);
 
+/// Exit code of a sandbox the supervisor stopped because a monitoring layer
+/// that is on stopped running (its state is `error`).
+const MONITORING_FAILED_EXIT: i32 = 1;
+
+/// How the host ends a VM, for the kernel sensor's last records.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum HostStop {
+    /// The VM ended on its own, or a monitoring failure stops it at once.
+    None,
+    /// `nanosb stop`, a stop signal, a restart: the guest init ends the
+    /// workload and drains the relay itself.
+    Graceful,
+    /// A timeout, the disk quota, a forced or second stop: the relay drains
+    /// on the host's request, then the VM is killed.
+    Forced,
+}
+
+/// Init's worst case for a graceful stop (fork init `init.c`): the
+/// workload's SIGTERM grace (`MONITOR_STOP_GRACE_MS`, 3 s), the kill and
+/// reap of every other process (`MONITOR_REAP_MS`, 3 s), the drain
+/// (`MONITOR_DRAIN_MS`, 5 s) and the nonce (1 s).
+const GUEST_STOP_WORST: Duration = Duration::from_secs(3 + 3 + 5 + 1);
+
+/// How long a graceful stop waits for the guest init to end the workload
+/// and drain the relay: init's worst case plus 4 s of margin.
+const GUEST_STOP_WAIT: Duration = Duration::from_secs(GUEST_STOP_WORST.as_secs() + 4);
+
+/// How long a forced stop waits for the relay's final heartbeat.
+const FORCED_DRAIN_WAIT: Duration = Duration::from_secs(2);
+
+/// The VM's exit code once its threads ended (the boot thread records it
+/// shortly after), 255 if it is still unknown after 2 s.
+fn exit_code_soon(sandbox: &Arc<Mutex<Option<RuntimeSandbox>>>) -> i32 {
+    for _ in 0..20 {
+        if let Some(code) = sandbox
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(|sb| sb.vm_exit_code())
+        {
+            return code;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    255
+}
+
+/// A graceful stop through the guest: ask the relay to have init end the
+/// workload, then wait for the VM to end on its own. `false`: not possible
+/// (no relay that announced the drain), a forced or second stop came, or
+/// the VM did not end within [`GUEST_STOP_WAIT`].
+fn end_in_guest(
+    c: &activity::Capture,
+    vm_threads: &[std::thread::JoinHandle<()>],
+    force_stop: &AtomicBool,
+) -> bool {
+    if !c.request_guest_stop() {
+        return false;
+    }
+    let deadline = Instant::now() + GUEST_STOP_WAIT;
+    while Instant::now() < deadline {
+        if vm_threads.iter().all(|t| t.is_finished()) {
+            return true;
+        }
+        if force_stop.load(Ordering::SeqCst) {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    false
+}
+
+/// Whether a monitoring layer's failure stops the sandbox. A VM that has
+/// already exited on its own wins: its end explains the relay's, so the run
+/// ends as the workload ended it (a normal exit is never turned into a
+/// monitoring failure).
+fn monitoring_failure_stops(vm_exited: bool) -> bool {
+    !vm_exited
+}
+
 /// Compute the supervisor deadline for a timeout in seconds. `0` means
 /// "no timeout" (unlimited) and yields `None`.
 fn deadline_for(timeout_secs: u64) -> Option<Instant> {
@@ -280,7 +365,8 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     }
 
     // Parse extra mounts
-    let extra_mounts: Vec<ExtraMount> =
+    #[allow(unused_mut)]
+    let mut extra_mounts: Vec<ExtraMount> =
         serde_json::from_str(&args.extra_mounts_json).unwrap_or_default();
 
     // Canonical hash of the config this supervisor runs (boot env merged in),
@@ -334,6 +420,84 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         }
     };
 
+    // Before the boot, so the first packet is recorded. The capture maps
+    // virtiofs share tags to guest paths, so it sees the extra mounts too.
+    let capture_config = {
+        let mut c = config.clone();
+        c.extra_mounts = extra_mounts.clone();
+        c
+    };
+    let capture = match activity::Capture::start(&sandbox_dir, &capture_config) {
+        Ok(c) => c,
+        Err(e) => {
+            error!("Failed to start activity monitoring: {e:#}");
+            write_error_state(&sandbox_dir, &args.sandbox_name, &started_at, &config_hash);
+            std::process::exit(1);
+        }
+    };
+    #[allow(unused_mut)]
+    let mut capture = capture;
+    // The kernel-sensor relay is the guest agent, which init runs from its
+    // read-only share: a front door that did not stage it (`nanosb run`
+    // without `--exec`, `nanosb apply`) gets it here whenever the `proc`
+    // layer is on, in every rootfs mode. Without it the layer cannot run.
+    if capture.as_ref().is_some_and(|c| c.kernel_sensor_on())
+        && !extra_mounts
+            .iter()
+            .any(|m| m.tag == runtime::config::AGENT_BIN_MOUNT_TAG)
+    {
+        match nanosb_host::deploy::stage_exec_agent(&nanosb_host::deploy::agent_bin_dir(
+            &sandbox_dir,
+        )) {
+            Ok(_) => extra_mounts.push(nanosb_host::deploy::agent_bin_mount(&sandbox_dir)),
+            Err(e) => {
+                error!(
+                    "Failed to start activity monitoring: monitoring layer 'proc' is on but \
+                     cannot run: the guest agent that runs the kernel-sensor relay: {e:#}"
+                );
+                if let Some(c) = capture.take() {
+                    c.abort();
+                }
+                write_error_state(&sandbox_dir, &args.sandbox_name, &started_at, &config_hash);
+                std::process::exit(1);
+            }
+        }
+    }
+    let console_tap = capture.as_ref().and_then(|c| c.console());
+    // With monitoring on, the supervisor owns exec.sock and libkrun listens on
+    // a private socket next to it (design §6.2); clients see no difference.
+    #[allow(unused_mut)]
+    let mut boot_config = config.clone();
+    #[cfg(unix)]
+    let exec_proxy = match (capture.as_mut(), config.vsock_socket.as_deref()) {
+        (Some(c), Some(public)) => {
+            let public = PathBuf::from(public);
+            let raw = exec_proxy::raw_path(&public);
+            match c.start_exec_proxy(&public, &raw) {
+                Ok(Some(p)) => {
+                    boot_config.vsock_socket = Some(raw.to_string_lossy().into_owned());
+                    Some(p)
+                }
+                Ok(None) => None,
+                Err(e) => {
+                    // A layer that is on and cannot run refuses the start.
+                    error!("Failed to start activity monitoring: {e:#}");
+                    if let Some(c) = capture.take() {
+                        c.abort();
+                    }
+                    write_error_state(&sandbox_dir, &args.sandbox_name, &started_at, &config_hash);
+                    std::process::exit(1);
+                }
+            }
+        }
+        _ => None,
+    };
+    // Redacts every persisted copy of workload output, monitored or not.
+    let log_redactor = match &capture {
+        Some(c) => c.redactor(),
+        None => activity::seeded_redactor(&sandbox_dir, &config),
+    };
+
     let config_disk_quota_mb = (config.disk_quota_mb > 0).then_some(config.disk_quota_mb);
 
     // The sandbox handle is shared with the control-socket handler thread so it
@@ -342,7 +506,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     // `Option` lets the owner `take()` the sandbox out for the consuming
     // `destroy()` while the handle stays shared.
     let sandbox: Arc<Mutex<Option<RuntimeSandbox>>> = Arc::new(Mutex::new(None));
-    let booted = match first_boot(&rt, &sandbox, config.clone(), extra_mounts.clone()) {
+    let booted = match first_boot(&rt, &sandbox, boot_config, extra_mounts.clone()) {
         Ok(booted) => booted,
         Err(e) => {
             error!("Failed to start sandbox (next mode): {}", e);
@@ -354,28 +518,58 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         }
     };
     let vm_pid = booted.vm_pid;
+    if let Some(c) = &capture {
+        c.workload_started(&config, vm_pid);
+    }
+    let monitoring_failed = || capture.as_ref().and_then(|c| c.layer_failure());
     let exec_ready = wait_for_guest_exec(&sandbox_dir, &config, || {
-        sandbox
+        monitoring_failed().is_some()
+            || sandbox
+                .lock()
+                .unwrap()
+                .as_ref()
+                .and_then(|sb| sb.vm_exit_code())
+                .is_some()
+    });
+
+    // Update state with PID. A monitoring layer that already failed, or a
+    // VM that already ended unmonitored (the guest init stops it when the
+    // relay is not ready), never reports the sandbox as running: the loop
+    // below ends it as a monitoring failure.
+    // Logged once: the post-loop check sees the same failure again.
+    let unmonitored_logged = std::cell::Cell::new(false);
+    let ended_unmonitored = || {
+        let code = sandbox
             .lock()
             .unwrap()
             .as_ref()
-            .and_then(|sb| sb.vm_exit_code())
-            .is_some()
-    });
-
-    // Update state with PID
-    let state = SupervisorState {
-        sandbox_name: args.sandbox_name.clone(),
-        state: SandboxState::Running,
-        pid: vm_pid,
-        exit_code: None,
-        started_at: started_at.clone(),
-        config_hash: config_hash.clone(),
-        exited_at_ms: None,
-        supervisor_pid,
-        exec_ready,
+            .and_then(|sb| sb.vm_exit_code());
+        code.is_some_and(
+            |c| match capture.as_ref().and_then(|cap| cap.vm_ended_on_its_own(c)) {
+                Some(e) => {
+                    if !unmonitored_logged.replace(true) {
+                        log_unmonitored_end(&args.sandbox_name, c, &e);
+                    }
+                    true
+                }
+                None => false,
+            },
+        )
     };
-    write_state(&sandbox_dir, &state);
+    if monitoring_failed().is_none() && !ended_unmonitored() {
+        let state = SupervisorState {
+            sandbox_name: args.sandbox_name.clone(),
+            state: SandboxState::Running,
+            pid: vm_pid,
+            exit_code: None,
+            started_at: started_at.clone(),
+            config_hash: config_hash.clone(),
+            exited_at_ms: None,
+            supervisor_pid,
+            exec_ready,
+        };
+        write_state(&sandbox_dir, &state);
+    }
 
     // Start the timeout clock only now that the VM is running, so image pull,
     // rootfs extraction, and boot time are not charged against the budget.
@@ -440,6 +634,8 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
             logs_dir.clone(),
             subscribers.clone(),
             nanosb_protocol::LogSource::Stdout,
+            console_tap.clone(),
+            log_redactor.clone(),
         ),
         spawn_output_reader(
             booted.stderr_read,
@@ -450,6 +646,8 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
             logs_dir.clone(),
             subscribers.clone(),
             nanosb_protocol::LogSource::Stderr,
+            console_tap.clone(),
+            log_redactor.clone(),
         ),
     ];
 
@@ -507,18 +705,64 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     let mut restart_failed = false;
     // The VM ended without a stop request (workload exit or a VMM crash).
     let mut vm_exited_on_its_own = false;
+    // A monitoring layer that is on stopped running (fail closed).
+    let mut monitoring_stopped = false;
+    // How the host ends the VM, for the kernel sensor's last records.
+    let mut host_stop = HostStop::None;
     let mut restart_failed_at = Instant::now();
     loop {
+        if let Some(e) = capture.as_ref().and_then(|c| c.layer_failure()) {
+            let vm_exited = !restart_failed && vm_threads.iter().all(|t| t.is_finished());
+            if monitoring_failure_stops(vm_exited) {
+                // The cause is already in the activity log; the workload
+                // must not go on unmonitored, so the VM goes down without a
+                // drain.
+                error!("Stopping sandbox '{}': {e}", args.sandbox_name);
+                monitoring_stopped = true;
+                force_stop.store(true, Ordering::SeqCst);
+                break;
+            }
+            // Otherwise the VM's own exit, handled below, explains the
+            // relay's end: the run ends as the workload ended it.
+        }
         if stop_requested.load(Ordering::SeqCst) || STOP_SIGNAL.load(Ordering::SeqCst) {
             info!("Stop requested for sandbox '{}'", args.sandbox_name);
+            host_stop = if force_stop.load(Ordering::SeqCst) {
+                HostStop::Forced
+            } else {
+                HostStop::Graceful
+            };
             break;
         }
         if restart_requested.swap(false, Ordering::SeqCst) {
             info!("Restart requested for sandbox '{}'", args.sandbox_name);
+            if let Some(c) = &capture {
+                c.vm_stopping();
+            }
             resume_vm_for_stop(&sandbox);
             // A restart is a graceful stop: drain dockerd so its data disk is
             // synced before the VM goes down (the lock is not held meanwhile).
             drain_docker_if_needed(&sandbox, &sandbox_dir, false);
+            // Then let the guest init end the workload and drain the relay;
+            // a restart whose end was not monitored ends the run instead.
+            if let Some(c) = &capture {
+                if end_in_guest(c, &vm_threads, &force_stop) {
+                    if let Some(e) = c.graceful_end(exit_code_soon(&sandbox)) {
+                        error!(
+                            "Sandbox '{}' ended unmonitored during a restart: {e}",
+                            args.sandbox_name
+                        );
+                        monitoring_stopped = true;
+                        force_stop.store(true, Ordering::SeqCst);
+                        if let Some(tx) = restart_reply.lock().unwrap().take() {
+                            let _ = tx.send(Err(format!("monitoring failure: {e}")));
+                        }
+                        break;
+                    }
+                } else {
+                    c.drain_before_kill(FORCED_DRAIN_WAIT);
+                }
+            }
             {
                 let mut guard = sandbox.lock().unwrap();
                 if let Some(sb) = guard.as_mut() {
@@ -530,8 +774,14 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
             }
             *exec_session.lock().unwrap() = None;
             restore_docker_data_disk(&config, &sandbox_dir);
+            if let Some(c) = &capture {
+                c.vm_rebooting();
+            }
             let outcome = match boot_existing(&rt, &sandbox, extra_mounts.clone()) {
                 Ok(booted) => {
+                    if let Some(c) = &capture {
+                        c.vm_started(booted.vm_pid);
+                    }
                     *stdin_writer.lock().unwrap() = booted.stdin_writer;
                     vm_threads = vec![
                         spawn_output_reader(
@@ -543,6 +793,8 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
                             logs_dir.clone(),
                             subscribers.clone(),
                             nanosb_protocol::LogSource::Stdout,
+                            console_tap.clone(),
+                            log_redactor.clone(),
                         ),
                         spawn_output_reader(
                             booted.stderr_read,
@@ -553,30 +805,42 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
                             logs_dir.clone(),
                             subscribers.clone(),
                             nanosb_protocol::LogSource::Stderr,
+                            console_tap.clone(),
+                            log_redactor.clone(),
                         ),
                     ];
-                    let exec_ready = wait_for_guest_exec(&sandbox_dir, &config, || {
-                        sandbox
-                            .lock()
-                            .unwrap()
+                    let failed = || {
+                        capture
                             .as_ref()
-                            .and_then(|sb| sb.vm_exit_code())
-                            .is_some()
+                            .is_some_and(|c| c.layer_failure().is_some())
+                    };
+                    let exec_ready = wait_for_guest_exec(&sandbox_dir, &config, || {
+                        failed()
+                            || sandbox
+                                .lock()
+                                .unwrap()
+                                .as_ref()
+                                .and_then(|sb| sb.vm_exit_code())
+                                .is_some()
                     });
-                    write_state(
-                        &sandbox_dir,
-                        &SupervisorState {
-                            sandbox_name: args.sandbox_name.clone(),
-                            state: SandboxState::Running,
-                            pid: booted.vm_pid,
-                            exit_code: None,
-                            started_at: chrono::Utc::now().to_rfc3339(),
-                            config_hash: config_hash.clone(),
-                            exited_at_ms: None,
-                            supervisor_pid,
-                            exec_ready,
-                        },
-                    );
+                    // As at the first boot: a sandbox whose monitoring
+                    // already failed is never reported as running.
+                    if !failed() && !ended_unmonitored() {
+                        write_state(
+                            &sandbox_dir,
+                            &SupervisorState {
+                                sandbox_name: args.sandbox_name.clone(),
+                                state: SandboxState::Running,
+                                pid: booted.vm_pid,
+                                exit_code: None,
+                                started_at: chrono::Utc::now().to_rfc3339(),
+                                config_hash: config_hash.clone(),
+                                exited_at_ms: None,
+                                supervisor_pid,
+                                exec_ready,
+                            },
+                        );
+                    }
                     deadline = deadline_for(args.timeout_secs);
                     restart_failed = false;
                     Ok(())
@@ -611,6 +875,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
                 "Sandbox '{}' timed out after {}s, stopping VM",
                 args.sandbox_name, args.timeout_secs
             );
+            host_stop = HostStop::Forced;
             break;
         }
         if let Some(quota_mb) = disk_quota_mb {
@@ -627,6 +892,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
                         "Sandbox '{}' exceeded disk quota ({} MiB > {} MiB); stopping VM",
                         args.sandbox_name, used_mb, quota_mb
                     );
+                    host_stop = HostStop::Forced;
                     break;
                 }
             }
@@ -640,6 +906,9 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     // get EOF and the endpoint lives until teardown ends; see
     // `serve_control_endpoint`.
     running.store(false, Ordering::SeqCst);
+    if let Some(c) = &capture {
+        c.vm_stopping();
+    }
     if let Some(tx) = restart_reply.lock().unwrap().take() {
         let _ = tx.send(Err("sandbox is stopping".to_string()));
     }
@@ -649,6 +918,30 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     // Drain dockerd first so its data disk is cleanly synced before the VM goes
     // down. Skipped on a forced stop/kill or when the guest agent is unreachable.
     drain_docker_if_needed(&sandbox, &sandbox_dir, force);
+    // The kernel sensor's last records: a graceful stop lets the guest init
+    // end the workload (its own drain runs); a forced one asks the relay to
+    // drain now. A monitoring-failure stop does not wait.
+    if let Some(c) = &capture {
+        match host_stop {
+            HostStop::Graceful => {
+                if end_in_guest(c, &vm_threads, &force_stop) {
+                    // Monitored to the end only with the final heartbeat.
+                    if let Some(e) = c.graceful_end(exit_code_soon(&sandbox)) {
+                        error!(
+                            "Sandbox '{}' ended unmonitored during a graceful stop: {e}",
+                            args.sandbox_name
+                        );
+                        monitoring_stopped = true;
+                    }
+                } else {
+                    c.drain_before_kill(FORCED_DRAIN_WAIT);
+                }
+            }
+            HostStop::Forced => c.drain_before_kill(FORCED_DRAIN_WAIT),
+            HostStop::None => {}
+        }
+    }
+    let force = force_stop.load(Ordering::SeqCst);
     {
         let mut guard = sandbox.lock().unwrap();
         if let Some(sb) = guard.as_mut() {
@@ -680,6 +973,20 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         let _ = rt.block_on(sb.destroy());
     }
 
+    // A VM that ended on its own was monitored to its end only if the
+    // kernel-sensor relay sent its final drain (proc layer on): otherwise
+    // the guest init stopped it (exit 122), or it ended past init's drain
+    // (a reboot from the workload). That is a monitoring failure.
+    if vm_exited_on_its_own && !monitoring_stopped {
+        let code = vm_exit_code.unwrap_or(255);
+        if let Some(e) = capture.as_ref().and_then(|c| c.vm_ended_on_its_own(code)) {
+            if !unmonitored_logged.get() {
+                log_unmonitored_end(&args.sandbox_name, code, &e);
+            }
+            monitoring_stopped = true;
+        }
+    }
+
     // A VM that ended on its own reports its status; a requested stop
     // (graceful or kill, on every OS) records 0. See `final_exit_code`.
     let exit_code = final_exit_code(vm_exited_on_its_own, vm_exit_code);
@@ -690,6 +997,22 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
             exit_code - 128
         );
     }
+
+    #[cfg(unix)]
+    if let Some(p) = exec_proxy {
+        p.stop();
+    }
+    drop(console_tap);
+    if let Some(c) = capture {
+        c.finish(exit_code);
+    }
+    // The activity log keeps the VM's own status; the run failed, whatever
+    // that status was.
+    let exit_code = if monitoring_stopped {
+        MONITORING_FAILED_EXIT
+    } else {
+        exit_code
+    };
 
     broadcast_exit(&subscribers, exit_code);
 
@@ -717,7 +1040,11 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     if owned && !restart_failed {
         let final_state = SupervisorState {
             sandbox_name: args.sandbox_name.clone(),
-            state: SandboxState::Stopped,
+            state: if monitoring_stopped {
+                SandboxState::Error
+            } else {
+                SandboxState::Stopped
+            },
             pid: None,
             exit_code: Some(exit_code),
             started_at,
@@ -742,6 +1069,15 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     }
 
     std::process::exit(exit_code);
+}
+
+/// Log a VM's own end that the collector reads as a monitoring failure.
+fn log_unmonitored_end(name: &str, code: i32, e: &impl std::fmt::Display) {
+    if code == runtime::MONITOR_STOP_EXIT {
+        error!("Sandbox '{name}' stopped by the guest init: {e}");
+    } else {
+        error!("Sandbox '{name}' ended without the kernel sensor's final drain: {e}");
+    }
 }
 
 /// Bind the control endpoint. A previous supervisor of the same sandbox
@@ -1328,8 +1664,14 @@ fn spawn_output_reader<R: Read + Send + 'static>(
     logs_dir: PathBuf,
     subscribers: Subscribers,
     source: nanosb_protocol::LogSource,
+    activity: Option<activity::ConsoleTap>,
+    log_redactor: Arc<nanosb_monitor::Redactor>,
 ) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
+        // Every persisted copy of workload output is redacted (design §8.9).
+        // The live attach stream and the in-memory scrollback stay raw: they
+        // only go to the sandbox owner and never touch disk.
+        let mut redact = log_redactor.stream();
         let source_name = log_source_str(source);
         let mut source_file = std::fs::OpenOptions::new()
             .create(true)
@@ -1356,17 +1698,24 @@ fn spawn_output_reader<R: Read + Send + 'static>(
                 Ok(n) => {
                     let data = &buf[..n];
 
+                    if let Some(tap) = &activity {
+                        let stream = matches!(source, nanosb_protocol::LogSource::Stderr);
+                        tap.push(usize::from(stream), data);
+                    }
+
                     if let Ok(mut sb) = scrollback.lock() {
                         sb.push(data);
                     }
 
+                    let safe = redact.push(data).into_inner();
                     if let Some(f) = source_file.as_mut() {
-                        let _ = f.write_all(data);
+                        let _ = f.write_all(&safe);
                         let _ = f.flush();
                     }
 
                     let text = carry.decode(data);
-                    pending.push_str(&text);
+                    let safe_text = String::from_utf8_lossy(&safe);
+                    pending.push_str(&safe_text);
                     while let Some(idx) = pending.find('\n') {
                         let line: String = pending.drain(..=idx).collect();
                         let line = line.trim_end_matches(['\n', '\r']);
@@ -1410,7 +1759,7 @@ fn spawn_output_reader<R: Read + Send + 'static>(
                                 drop(size);
                                 drop(lf);
                                 if let Ok(mut lf2) = log_file.lock() {
-                                    let _ = lf2.write_all(data);
+                                    let _ = lf2.write_all(&safe);
                                     let _ = lf2.flush();
                                 }
                             }
@@ -1422,6 +1771,38 @@ fn spawn_output_reader<R: Read + Send + 'static>(
                 Err(ref e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
                 Err(_) => break,
             }
+        }
+
+        // The stream ended: release what the redactor still holds.
+        let tail = redact.finish().into_inner();
+        if !tail.is_empty() {
+            if let Some(f) = source_file.as_mut() {
+                let _ = f.write_all(&tail);
+                let _ = f.flush();
+            }
+            if let Ok(mut lf) = log_file.lock() {
+                let _ = lf.write_all(&tail);
+                let _ = lf.flush();
+            }
+            pending.push_str(&String::from_utf8_lossy(&tail));
+        }
+        let mut lines: Vec<String> = pending.split('\n').map(str::to_owned).collect();
+        if lines.last().is_some_and(|l| l.is_empty()) {
+            lines.pop();
+        }
+        if let Some(j) = jsonl_file.as_mut() {
+            // Same shared cursor and one-record-per-locked-write rule as above.
+            for line in lines {
+                let mut cursor = jsonl_cursor().lock().unwrap_or_else(|p| p.into_inner());
+                let rec = serde_json::json!({
+                    "cursor": *cursor,
+                    "source": source_name,
+                    "data": line.trim_end_matches(['\n', '\r']),
+                });
+                let _ = j.write_all(format!("{rec}\n").as_bytes());
+                *cursor += 1;
+            }
+            let _ = j.flush();
         }
     })
 }
@@ -1657,10 +2038,12 @@ fn handle_connection(
                         let _ = stream.write_all(b"\n");
                     }
                     ControlRequest::Stop { force } => {
-                        if force.unwrap_or(false) {
+                        // A second stop while the first is under way is a
+                        // forced one.
+                        let again = stop_requested.swap(true, Ordering::SeqCst);
+                        if force.unwrap_or(false) || again {
                             force_stop.store(true, Ordering::SeqCst);
                         }
-                        stop_requested.store(true, Ordering::SeqCst);
                         let resp = serde_json::to_string(&ControlResponse::Ok {
                             version: PROTOCOL_VERSION.to_string(),
                         })
@@ -1895,7 +2278,19 @@ mod tests {
     #[test]
     fn graceful_stop_wait_covers_drain_and_stop() {
         assert!(GRACEFUL_STOP_WAIT >= DOCKER_DRAIN_IO_TIMEOUT + STOP_BASE_WAIT);
+        // The guest's own graceful end, then a forced drain, fit the stop.
+        assert!(GUEST_STOP_WAIT > GUEST_STOP_WORST);
+        assert!(STOP_BASE_WAIT >= GUEST_STOP_WAIT + FORCED_DRAIN_WAIT);
         assert!(DOCKER_DRAIN_IO_TIMEOUT.as_secs() > DOCKER_DRAIN_SCRIPT_TIMEOUT_SECS);
+    }
+
+    #[test]
+    fn a_vm_exit_wins_over_a_monitoring_failure() {
+        // The failure and the VM's exit seen in the same loop iteration:
+        // the exit decides, in either order of arrival.
+        assert!(!monitoring_failure_stops(true));
+        // The VM still runs: the failure stops it.
+        assert!(monitoring_failure_stops(false));
     }
 
     #[test]
@@ -2087,6 +2482,62 @@ exit 0
             deadline_for(300).is_some(),
             "explicit timeouts must still produce a deadline"
         );
+    }
+
+    /// Yields one chunk per read, so a secret can straddle two reads.
+    struct ChunkReader(std::collections::VecDeque<Vec<u8>>);
+    impl Read for ChunkReader {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            match self.0.pop_front() {
+                Some(c) => {
+                    buf[..c.len()].copy_from_slice(&c);
+                    Ok(c.len())
+                }
+                None => Ok(0),
+            }
+        }
+    }
+
+    #[test]
+    fn persisted_raw_logs_are_redacted() {
+        let dir = tempfile::tempdir().unwrap();
+        let logs = dir.path().to_path_buf();
+        let console = std::fs::File::create(logs.join("console.log")).unwrap();
+        let redactor = Arc::new(nanosb_monitor::Redactor::with_random_key());
+        redactor.add_env("API_TOKEN", "SuperSecretValue123456");
+        let reader = ChunkReader(
+            [
+                b"token=SuperSecret".to_vec(),
+                b"Value123456 done\nnext line\npartial".to_vec(),
+            ]
+            .into(),
+        );
+        spawn_output_reader(
+            reader,
+            Arc::new(AtomicBool::new(true)),
+            Arc::new(Mutex::new(ScrollbackRing::new(4096))),
+            Arc::new(Mutex::new(console)),
+            Arc::new(Mutex::new(0)),
+            logs.clone(),
+            Arc::new(Mutex::new(Vec::new())),
+            nanosb_protocol::LogSource::Stdout,
+            None,
+            redactor,
+        )
+        .join()
+        .unwrap();
+        for f in ["console.log", "stdout.log", "console.jsonl"] {
+            let body = std::fs::read_to_string(logs.join(f)).unwrap();
+            assert!(!body.contains("SuperSecret"), "{f} leaked: {body}");
+            assert!(body.contains("[REDACTED:"), "{f}: {body}");
+            assert!(
+                body.contains("next line") && body.contains("partial"),
+                "{f}: {body}"
+            );
+        }
+        // jsonl keeps one record per line, including the final partial line.
+        let jsonl = std::fs::read_to_string(logs.join("console.jsonl")).unwrap();
+        assert_eq!(jsonl.lines().count(), 3, "{jsonl}");
     }
 
     #[test]

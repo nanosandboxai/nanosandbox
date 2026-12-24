@@ -69,6 +69,10 @@ jobs:
       - name: Set version from tag
         if: startsWith(github.ref, 'refs/tags/v')
         run: bash scripts/set-version.sh "${GITHUB_REF#refs/tags/v}"
+      # The agent embeds the eBPF kernel sensor (built by its build.rs).
+      - name: Install the eBPF sensor toolchain
+        run: bash scripts/ci/install-ksensor-ebpf-toolchain.sh
+
       - name: Build
         working-directory: guest/crates/exec-agent
         env:
@@ -77,6 +81,11 @@ jobs:
       - run: |
           cp guest/crates/exec-agent/target/x86_64-unknown-linux-musl/release/exec-agent exec-agent-x86_64
           file exec-agent-x86_64
+          # A build made with NANOSB_RELAY_TEST (relay-failure-e2e.sh) fails
+          # the kernel sensor on cue: never ship one.
+          if grep -aq 'relay test hook' exec-agent-x86_64; then
+            echo "exec-agent built with NANOSB_RELAY_TEST" >&2; exit 1
+          fi
       - uses: actions/upload-artifact@v7
         with:
           name: windows-exec-agent

@@ -52,6 +52,12 @@ jobs:
       - name: Install build dependencies
         run: bash runtime/scripts/ci/install-deps-apt.sh
 
+      # The guest-kernel eBPF overlay (enable/check-activity-ebpf) against the
+      # five libkrunfw configs of the checked-out submodule. The tests fail,
+      # rather than skip, when the submodule is missing.
+      - name: Test the eBPF firmware overlay scripts
+        run: python3 -m unittest discover -v -s runtime/scripts/ci -p 'test_activity_ebpf.py'
+
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@1.94.0
 
@@ -88,7 +94,7 @@ jobs:
         run: cargo test -p nanosb-cli
 
       - name: Unit tests (sandbox SDK + gateway)
-        run: cargo test -p sandbox -p gateway
+        run: cargo test -p sandbox -p gateway -p nanosb-monitor -p nanosb-monitor-export
 
       - name: Unit tests (runtime)
         run: cargo test -p runtime --lib
@@ -168,13 +174,17 @@ jobs:
 
       # Hosted runners have no WHP, so the live microVM tests run on the
       # Windows test VM; the driver's and CLI's unit tests run here.
+      # pwsh fails a step only on its last command's exit code: a failing
+      # command must stop the step (multi-command steps below).
       - name: Test the WHP driver and the CLI (unit)
         run: |
+          $ErrorActionPreference = 'Stop'; $PSNativeCommandUseErrorActionPreference = $true
           cargo test -p runtime --lib
           cargo test -p nanosb-cli --no-default-features --features runtime-host --lib --bins
 
       - name: Clippy (Windows)
         run: |
+          $ErrorActionPreference = 'Stop'; $PSNativeCommandUseErrorActionPreference = $true
           cargo clippy -p runtime --lib --tests -- -D warnings
           cargo clippy -p nanosb-client -p nanosb-host -p nanosb-platform -p nanosb-ext4 --all-targets -- -D warnings
           cargo clippy -p nanosb-cli --no-default-features --features runtime-host --all-targets -- -D warnings
@@ -232,6 +242,11 @@ jobs:
       - name: Coverage (runtime firmware)
         run: cargo llvm-cov --lib -p runtime --json --output-path cov-runtime.json
 
+      # exec-agent's build.rs builds the eBPF kernel sensor (nightly +
+      # rust-src + bpf-linker) for Linux targets.
+      - name: Install the eBPF sensor toolchain
+        run: bash scripts/ci/install-ksensor-ebpf-toolchain.sh
+
       # The exec-agent is excluded from the workspace (see root Cargo.toml), so
       # cargo resolves it standalone here; its pure modules live in the lib target.
       - name: Coverage (guest exec-agent pure modules)
@@ -268,12 +283,21 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             guest/crates/exec-agent/target
-          key: ${{ runner.os }}-exec-agent-${{ hashFiles('guest/crates/exec-agent/Cargo.lock') }}
+          key: ${{ runner.os }}-exec-agent-${{ hashFiles('guest/crates/exec-agent/Cargo.lock', 'guest/crates/ksensor-ebpf/Cargo.lock') }}
           restore-keys: ${{ runner.os }}-exec-agent-
+
+      # exec-agent's build.rs builds the eBPF kernel sensor (nightly +
+      # rust-src + bpf-linker) for Linux targets.
+      - name: Install the eBPF sensor toolchain
+        run: bash scripts/ci/install-ksensor-ebpf-toolchain.sh
 
       - name: Unit tests (lib + bin)
         working-directory: guest/crates/exec-agent
         run: cargo test --lib --bins
+
+      - name: Kernel-sensor record ABI (ksensor-common, own workspace)
+        working-directory: guest/crates/ksensor-common
+        run: cargo test && cargo clippy --all-targets -- -D warnings
 
       - name: Build release (aarch64-unknown-linux-musl)
         working-directory: guest/crates/exec-agent

@@ -42,6 +42,9 @@ and "known limitation" never count as done.
 | `crates/protocol` | Versioned NDJSON protocol types (source of truth for the wire) |
 | `crates/client` | `SandboxClient` + live conformance tests |
 | `crates/conformance` | CI-safe protocol conformance harness |
+| `crates/monitor` | Activity monitoring core: event schema, secret redaction, tamper-evident log (`nanosb-monitor`; no TUI, no FFI) |
+| `crates/monitor-export` | Export of the activity log: OCSF mapping, archive to S3 / Google Cloud Storage / Azure Blob (`nanosb-monitor-export`; feature `monitor-export` of the CLI, not in the slim helper) |
+| `fuzz` | cargo-fuzz targets for the parsers of guest-controlled bytes (own workspace, nightly) |
 | `crates/host` | Thin host layer: supervisor client + state (no TUI, no FFI) |
 | `runtime/` | MicroVM engine (libkrun FFI), OCI images; `runtime/crates/runtime-config` is the FFI-free config-types crate (re-exported as `runtime::config`) |
 | `sandbox/` | Agent-aware sandbox SDK + `deploy` module + `sandbox.yml` parsing |
@@ -50,6 +53,8 @@ and "known limitation" never count as done.
 | `examples/` | Runnable sample sandboxes (`sandbox.yml`) across all agent types |
 | `install-deps/` | Runtime dependency (libkrunfw + gvproxy) installer |
 | `guest/crates/exec-agent` | In-guest exec agent (linux/aarch64, cross-compiled) |
+| `guest/crates/ksensor-common` | Kernel-sensor binary record ABI (`#![no_std]`, no deps; shared by the eBPF programs, the relay and `crates/monitor`; own workspace, test from its directory), plus the sensor's pure decisions (tamper rules, argv packing), syscall tables, program/attach list and the BTF relocation resolver |
+| `guest/crates/ksensor-ebpf` | eBPF kernel-sensor programs (`aya-ebpf`, target `bpfel-unknown-none`, nightly; own workspace). Built and embedded by `guest/crates/exec-agent/build.rs` |
 | `docs/` | Protocol spec, ADRs, epics/plans, live-verification reports |
 | `scripts/` | Install, packaging, and smoke-test scripts |
 | `test/` | Shell-based CLI/config integration tests |
@@ -69,11 +74,11 @@ cargo build --release -p nanosb-cli
 # TUI + CLI tests (no TTY, no VM) — runs in CI
 #   nanosb-cli includes the headless TUI suite (src/tui/tests.rs, ratatui TestBackend)
 cargo test -p nanosb-cli
-cargo test -p sandbox -p gateway
+cargo test -p sandbox -p gateway -p nanosb-monitor -p nanosb-monitor-export
 cargo test -p runtime --lib
 
 # Workspace checks (what CI runs)
-cargo check -p nanosb-cli -p sandbox -p gateway -p runtime
+cargo check -p nanosb-cli -p sandbox -p gateway -p runtime -p nanosb-monitor -p nanosb-monitor-export
 
 # Format and lint
 cargo fmt --all
@@ -99,11 +104,54 @@ python3 scripts/ci/check-coverage.py --json cov-runtime.json cov-guest.json --re
   guest/crates/exec-agent/src/workload_user.rs \
   runtime/crates/runtime/src/firmware.rs
 
+# Kernel-sensor record ABI (own workspace, no_std)
+(cd guest/crates/ksensor-common && cargo test)
+
+# eBPF kernel sensor (guest/crates/ksensor-ebpf, own workspace): needs the
+# nightly pinned in its rust-toolchain.toml with rust-src, and bpf-linker
+# (same LLVM major as that nightly). Install both with:
+scripts/ci/install-ksensor-ebpf-toolchain.sh
+# exec-agent's build.rs builds it for every Linux target (the macOS host gets
+# an empty object); KSENSOR_EBPF_TOOLCHAIN=<name> picks another toolchain,
+# KSENSOR_EBPF_OBJECT=<file> uses a prebuilt object. By hand
+# (bpf_target_arch = the guest arch):
+(cd guest/crates/ksensor-ebpf && \
+  RUSTFLAGS='--cfg bpf_target_arch="aarch64" -C debuginfo=2 -C link-arg=--btf' \
+  cargo +nightly-2026-12-21 build --release --target bpfel-unknown-none -Z build-std=core)
+# Where the sensor's overhead goes, in one proc-off guest (informational;
+# writes ksensor-profile.md): the overhead workloads with nothing loaded, in
+# the init's cgroup set-up, with every program attached, and per-program
+# run counts and times. KSENSOR_PROFILE_VARIANTS="name=prog1,prog2" adds a
+# variant without those programs. Same needs as ksensor-runcount.sh.
+#   runtime/scripts/ci/monitoring/ksensor-profile.sh target/debug/nanosb [runs]
+# Resolve the sensor's relocation table against a real kernel's BTF (a copy
+# of a guest's /sys/kernel/btf/vmlinux); skipped when the variable is unset.
+(cd guest/crates/ksensor-common && KSENSOR_TEST_BTF=/path/vmlinux.btf cargo test real_kernel)
+# Run the relay in a guest without a running sensor (proc layer off), frames
+# to a file (hello v2 first) instead of the host; 3>file receives the ready byte:
+#   exec-agent monitor --to-file /agent/frames.bin 3 3>/tmp/ready
+# Build-time only: NANOSB_RELAY_TEST=error|exit|vanish|freeze|nodrain|hang|noheartbeat|nohello|early|nofifo|nocpu makes
+# the relay fail on cue (runtime/scripts/ci/monitoring/relay-failure-e2e.sh).
+# Such a build prints "relay test hook"; release.yml, release-windows.yml and
+# scripts/sdk/build-runtime-bundle.sh refuse it. Never export it for a release.
+
 # In-guest exec-agent as CI runs it (job `exec-agent`; excluded from the workspace,
-# so run from its own directory). Needs both musl targets via rustup.
+# so run from its own directory). Needs both musl targets via rustup, and the
+# eBPF toolchain above (build.rs builds the sensor for Linux targets).
 (cd guest/crates/exec-agent && cargo test --lib --bins)
 (cd guest/crates/exec-agent && RUSTFLAGS="-D warnings -C linker=rust-lld" \
   cargo build --release --target aarch64-unknown-linux-musl)   # and x86_64-unknown-linux-musl
+
+# Cloud archive against a real or emulated bucket (credentials from the environment)
+NANOSB_TEST_EXPORT_CONFIG=/path/export.yml \
+  cargo test -p nanosb-monitor-export --test live -- --ignored
+
+# Fuzz the supervisor's guest-input parsers (nightly + cargo-fuzz; CI runs
+# each for 60 s in .github/workflows/monitor-fuzz.yml). Targets: net_datagram,
+# exec_v2_decoder, exec_tap, redact_stream, ksensor_records, relay_frames,
+# fs_records. cargo-fuzz runs the `cargo` on PATH: put the
+# nightly toolchain's first if `cargo` is not rustup's proxy.
+(cd fuzz && cargo +nightly fuzz run exec_tap -- -max_total_time=60)
 
 # Protocol conformance harness
 cargo build -p nanosb-conformance
@@ -112,7 +160,8 @@ cargo build -p nanosb-conformance
 scripts/tui-smoke.sh
 
 # In-guest exec-agent tests (aarch64 musl build; runs in an alpine container on
-# macOS). Needs: rustup target add aarch64-unknown-linux-musl
+# macOS). Needs: rustup target add aarch64-unknown-linux-musl; installs the
+# eBPF toolchain unless KSENSOR_EBPF_TOOLCHAIN / KSENSOR_EBPF_OBJECT is set
 scripts/guest-test.sh
 
 # Terminal latency / throughput harness (VM-free; numbers go to docs/reports/)
@@ -291,9 +340,20 @@ The runtime boots via a **fork** of libkrun — `nanosandboxai/libkrun`, branch
 into `libkrun.a` (linked by `runtime/crates/libkrun-sys`). The fork carries
 nanosandbox commits on top of a pinned upstream tag: the guest-init hooks
 (`KRUN_NEXT_MODE`, `KRUN_EXTRA_MOUNTS`, `KRUN_NET_CONFIG`, `KRUN_EXEC_AGENT`,
-`NANOSB_ENV_FILE`, `KRUN_SCRUB_ENV`) and
+`NANOSB_ENV_FILE`, `KRUN_SCRUB_ENV`, `KRUN_MONITOR`, `KRUN_MONITOR_CGROUPS`) and
 macOS virtiofs hardening. The fork's `main` tracks upstream and has diverged from
 `nanosandbox` — never build from or push customizations to `main`.
+
+**Every change to libkrun MUST live in the fork (`nanosandboxai/libkrun`), never
+as a build-time patch of a vendored checkout and never only on a local machine.**
+We own the fork, so a libkrun change is a commit on it: develop on a fork feature
+branch off `nanosandbox`, push it, and (once verified on Linux/KVM and reviewed)
+merge to `nanosandbox` and bump `LIBKRUN_SHA` here. Record the branch/commit in
+[`runtime/scripts/patches/README.md`](runtime/scripts/patches/README.md). Do not
+add `.patch` files under `runtime/scripts/patches/` that re-implement a fork
+change, and do not edit `runtime/deps/**`. The only build-time edits allowed are
+the idempotent, regenerable overlays already documented (musl statx, libkrunfw
+netfilter) — new behavior goes in the fork.
 
 Before you touch the VM boot path, the guest init, vsock/console/networking FFI,
 or any pinned-libkrun feature, you MUST:
@@ -345,6 +405,34 @@ config overlay instead of a fork:
   `docker_netfilter_supported()`) gates the `docker_bridge` capability, the
   bridge create-time check, and the guest pre-check on it. Keep the marker name
   in sync across the script, workflows, installer and `firmware.rs`.
+- The activity-monitoring (eBPF kernel sensor) overlay works the same way:
+  `runtime/scripts/ci/enable-activity-ebpf.py` (on: `SECURITY`, `BPF_LSM` with
+  `bpf` appended to `CONFIG_LSM`, `BPF_JIT` + `BPF_JIT_ALWAYS_ON`, uprobe/BPF
+  events, tracepoints, ftrace with direct calls (arm64 via call ops), DWARF
+  `DEBUG_INFO` + `DEBUG_INFO_BTF`; off: `AUDIT`, `AUDITSYSCALL`; kept off:
+  `MODULES`, `KEXEC` + `KEXEC_FILE`, `DEVMEM`, `DEVPORT`, `PROC_KCORE`, `MAGIC_SYSRQ`,
+  `DEBUG_FS`, `KPROBES`, aarch64 `COMPAT`, and `RT_GROUP_SCHED`, on in x86_64
+  upstream, which sets the relay's realtime tick thread against the cgroup v2
+  `cpu` controller), `check-activity-ebpf-config.py`
+  (`--configs` / `--built`; `--built` catches an option `olddefconfig` dropped
+  for a missing dependency), its tests `test_activity_ebpf.py`
+  (`python3 -m unittest discover -s runtime/scripts/ci -p 'test_activity_ebpf.py'`;
+  run by the `rust` job of `ci.yml`; they fail without the libkrunfw submodule
+  unless `NANOSB_ALLOW_NO_SUBMODULE=1`),
+  and the `libkrunfw.activity-ebpf` marker (written by `write-netfilter-marker.sh`
+  after `--built` passes: the kernel version, then `overlay-revision=<N>`, from
+  `OVERLAY_REVISION` in `enable-activity-ebpf.py`; raise it together with
+  `runtime::firmware::EBPF_OVERLAY_REVISION` when the runtime starts to depend
+  on an overlay change, so that a firmware from an earlier overlay refuses the
+  `proc` layer at create). BTF needs `pahole` (the `dwarves` package) in every
+  kernel build: the `install-deps-*.sh` scripts, both workflows and the macOS
+  builder install it. It runs next to the netfilter overlay in `build-all.sh`
+  and the kernel-bundle steps of both workflows. The installers and the runtime
+  bundle ship the marker, and `runtime::firmware::kernel_sensor_supported()`
+  gates the `kernel_sensor` capability and the `proc` layer on it and on its
+  overlay revision. It replaced
+  the audit overlay; the old `libkrunfw.activity-audit` marker enables nothing
+  and the installers remove it.
 - The CI cache key includes the submodule tree and the enable/check/marker scripts, so a
   script change invalidates cached kernels.
 - Windows: `libkrunfw.dll` is built in `nanosanbox-win` (`deps/libkrunfw/build-dll.sh`)
@@ -394,14 +482,20 @@ Before finishing any runtime change, exercise it through the **local CLI**
 | Concern | Source of truth |
 |---------|-----------------|
 | CLI commands, flags, subcommands | `src/main.rs` (clap definitions) |
+| Activity monitoring (event schema, redaction, log) | `crates/monitor` + `docs/plans/2026-12-13-microvm-activity-monitoring-design.md` |
+| Activity detection rules (signature, consistency, sequence) and baselines | `crates/monitor/src/{detect,profile}.rs` + design §9; CLI `nanosb activity status/detect/learn` (`src/activity_cmd.rs`) |
+| Activity export (`export.yml`, OCSF mapping, archive layout) | `crates/monitor-export/src/{config,ocsf,segment}.rs` + design §10A |
+| Activity export sinks (Prometheus, OCSF file, OTLP) | `crates/monitor-export/src/sinks.rs` + design §10A.4–6 |
 | TUI slash-commands | `src/tui/commands.rs` (`HELP_ENTRIES`) |
 | TUI tests (frames/handlers/E2E) | `src/tui/tests.rs` (ratatui `TestBackend`) + `src/tui/vm_test.rs` |
 | `sandbox.yml` schema / defaults | `sandbox/crates/sandbox/src/config/file.rs` + `config/mod.rs` |
 | Runtime `SandboxConfig` defaults | `runtime/crates/runtime/src/config/mod.rs` |
 | Wire protocol | `docs/protocol/protocol.md` + `crates/protocol` |
-| Host ↔ guest exec channel (v1/v2 framing, sessions) | `docs/protocol/exec-channel.md` + `crates/protocol/src/exec_v2.rs` + `guest/crates/exec-agent/src/serve.rs` + `runtime/crates/runtime/src/exec.rs` |
+| Guest sensor relay channel (vsock 1025, hello v1/v2, kernel-sensor records) | `docs/protocol/activity-relay.md` + `crates/protocol/src/activity_relay.rs` + `guest/crates/ksensor-common` + host parser `crates/monitor/src/ksensor.rs` |
+| Guest sensor relay (loads/attaches the eBPF sensor, watched dirs, start-up tags, disk-mode root handoff) | `guest/crates/exec-agent/src/monitor.rs` (`exec-agent monitor`; aya 0.14) + design §4.1–4.4 |
+| Host ↔ guest exec channel (v1/v2 framing, sessions) | `docs/protocol/exec-channel.md` + `crates/protocol/src/exec_v2.rs` + `guest/crates/exec-agent/src/serve.rs` + `runtime/crates/runtime/src/exec.rs` + recording proxy `src/supervisor/{exec_proxy,exec_tap}.rs` |
 | Terminal transport threat model | `docs/architecture/terminal-transport-security.md` |
-| Environment variables | `src/deploy.rs`, `src/supervisor/mod.rs`, `src/tui/run.rs`, `src/tui/terminal.rs` (`NANOSB_SESSION_IDLE_SECS`), `runtime/crates/runtime/src/exec.rs` (`NANOSB_EXEC_PROTOCOL`), `sandbox/crates/sandbox/src/agents_registry.rs`, `scripts/install.sh` |
+| Environment variables | `src/deploy.rs`, `src/supervisor/mod.rs`, `src/tui/run.rs`, `src/tui/terminal.rs` (`NANOSB_SESSION_IDLE_SECS`), `runtime/crates/runtime/src/exec.rs` (`NANOSB_EXEC_PROTOCOL`), `sandbox/crates/sandbox/src/agents_registry.rs`, `scripts/install.sh`, `crates/monitor/src/policy.rs` (`NANOSB_MONITOR_POLICY`), `crates/monitor-export/src/config.rs` (`NANOSB_MONITOR_EXPORT`) |
 | Agent model catalog + per-agent providers | `registries/models/models.json` (schema `models.schema.json`, provider map `providers.yaml`, sync `scripts/models/`, adapters `scripts/models/sources/`) |
 | Install paths / bundles | `scripts/install.sh`, `install-deps/install.sh`, `scripts/package-sdk.sh`, `scripts/sdk/build-runtime-bundle.sh` |
 | Host/shim supervisor entrypoint (`nanosb supervise`) | `src/main.rs` (`cmd_supervise`), `crates/host/src/deploy.rs`, `docs/runtime-capability-contract.md` |
@@ -437,7 +531,9 @@ provisioner to download, verify, and install it. Rules:
    attach `nanosandbox-runtime-<os>-<arch>.tar.gz` for each supported platform.
    Bundle layout: `bin/nanosb-runtime`, `bin/gvproxy`, `libs/libkrunfw*.dylib`,
    `libs/libkrunfw.docker-netfilter` (when the firmware carries the Docker
-   netfilter overlay), `guest-bin/exec-agent`, and `entitlements.plist`.
+   netfilter overlay), `libs/libkrunfw.activity-ebpf` (when it carries the
+   eBPF kernel-sensor overlay), `guest-bin/exec-agent`, and
+   `entitlements.plist`.
 5. **macOS: re-sign with the hypervisor entitlement.** After unpacking, the
    provisioner ad-hoc re-signs `nanosb-runtime` with the
    `com.apple.security.hypervisor` entitlement (from `entitlements.plist`) so

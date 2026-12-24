@@ -18,3 +18,4 @@ nanosb-protocol = { path = "../protocol" }
 nanosb-platform = { path = "../platform" }
 runtime-config = { path = "../../runtime/crates/runtime-config" }
 anyhow = "1"
+nanosb-monitor = { path = "../monitor" }

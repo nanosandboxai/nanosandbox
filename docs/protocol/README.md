@@ -31,6 +31,9 @@ implementation is the frozen `crates/protocol` crate; these documents mirror it.
   exec-agent channel: v1 length-prefixed JSON, the negotiated v2 binary
   framing, persistent PTY sessions with replay, limits and the compatibility
   matrix.
+- **[`activity-relay.md`](activity-relay.md)** — the private guest sensor
+  relay → host channel (vsock 1025): framing, hello v1/v2, and the binary
+  kernel-sensor records with their event mapping.
 
 ## Related
 

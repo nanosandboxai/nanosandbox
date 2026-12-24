@@ -31,9 +31,13 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 #   - macOS virtiofs raw-FUSE traversal hardening
 #   - background workload exec agent (KRUN_EXEC_AGENT)
 #   - workload env from NANOSB_ENV_FILE (unlinked once loaded) + KRUN_SCRUB_ENV
+#   - fail-closed kernel-sensor relay init (KRUN_MONITOR, KRUN_MONITOR_CGROUPS)
 # Base upstream tag: v1.19.5.
-LIBKRUN_TAG="nanosandbox"
-LIBKRUN_SHA="9fbc842609e00e42d4b55b6f96909f2e655e89e8"
+LIBKRUN_TAG="${LIBKRUN_TAG:-nanosandbox}"
+LIBKRUN_SHA="${LIBKRUN_SHA:-81b90379cfc188eacc428aefe9f1e36770c9423d}"
+# Both can be overridden to build a fork feature branch for verification (CI
+# does this for branches not yet merged to `nanosandbox`); release builds use
+# the defaults above.
 
 # Nanosandbox libkrun fork (source of truth)
 LIBKRUN_REPO="https://github.com/nanosandboxai/libkrun.git"

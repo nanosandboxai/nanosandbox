@@ -2,4 +2,5 @@
 
 pub mod docker_plan;
 pub mod guest_user;
+pub mod ksensor_object;
 pub mod workload_user;

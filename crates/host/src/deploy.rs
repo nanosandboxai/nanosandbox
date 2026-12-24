@@ -84,8 +84,29 @@ pub fn stage_exec_agent(dest: &Path) -> anyhow::Result<String> {
     Ok(EXEC_AGENT_GUEST_PATH.to_string())
 }
 
-/// Guest-visible path of the staged exec agent (the `agent` share at `/agent`).
-pub const EXEC_AGENT_GUEST_PATH: &str = "/agent/exec-agent";
+/// Guest-visible path of the staged exec agent: its own read-only share, so
+/// the workload cannot replace the binary init later runs as root (the exec
+/// agent and the kernel-sensor relay; activity-monitoring design §6.6 item 2). The
+/// writable `agent` share at `/agent` only carries the boot env file.
+pub const EXEC_AGENT_GUEST_PATH: &str = "/.nanosb-bin/exec-agent";
+/// Host directory (under the sandbox directory) and guest target of that share.
+pub const AGENT_BIN_DIR: &str = "agent-bin";
+pub const AGENT_BIN_TARGET: &str = "/.nanosb-bin";
+
+/// Where to stage the exec agent for `sandbox_dir`.
+pub fn agent_bin_dir(sandbox_dir: &Path) -> std::path::PathBuf {
+    sandbox_dir.join(AGENT_BIN_DIR)
+}
+
+/// The read-only share holding the exec agent.
+pub fn agent_bin_mount(sandbox_dir: &Path) -> runtime_config::ExtraMount {
+    runtime_config::ExtraMount {
+        tag: runtime_config::AGENT_BIN_MOUNT_TAG.to_string(),
+        host_path: agent_bin_dir(sandbox_dir).to_string_lossy().to_string(),
+        target: AGENT_BIN_TARGET.to_string(),
+        readonly: true,
+    }
+}
 
 /// Argument that turns the exec agent into an idle placeholder workload.
 pub const EXEC_AGENT_IDLE_ARG: &str = "idle";
@@ -301,7 +322,10 @@ pub fn prepare_supervisor_spawn(
         }
     }
 
-    let mut extra_mounts = vec![wire_exec_agent(&mut config, &sandbox_dir)?];
+    let mut extra_mounts = vec![
+        wire_exec_agent(&mut config, &sandbox_dir)?,
+        agent_bin_mount(&sandbox_dir),
+    ];
     // The exec channel is already wired above, so this only adds the data disk;
     // it is the same call the local front doors (`apply`, the TUI) make.
     extra_mounts.extend(wire_docker(&mut config, &sandbox_dir)?);
@@ -370,7 +394,8 @@ pub fn plan_exec_agent(
 /// it for a running sandbox: that socket is the live libkrun listener (libkrun
 /// itself also unlinks the path right before binding at boot).
 pub fn materialize_exec_agent(sandbox_dir: &Path) -> anyhow::Result<()> {
-    stage_exec_agent(&sandbox_dir.join("agent"))?;
+    std::fs::create_dir_all(sandbox_dir.join("agent"))?;
+    stage_exec_agent(&agent_bin_dir(sandbox_dir))?;
     let _ = std::fs::remove_file(sandbox_dir.join("exec.sock"));
     Ok(())
 }
@@ -383,6 +408,42 @@ pub fn wire_exec_agent(
 ) -> anyhow::Result<runtime_config::ExtraMount> {
     materialize_exec_agent(sandbox_dir)?;
     Ok(plan_exec_agent(config, sandbox_dir))
+}
+
+/// Config -> wire `monitor` block (inverse of the mapping in
+/// [`crate::spec::spec_to_config`]). Helper for builders that turn a
+/// `SandboxConfig` into a `SandboxSpec`, so the block reaches `nanosb
+/// supervise` intact. No production builder exists in this repo today (the
+/// cloud node agent and shim build specs in their own repositories).
+pub fn monitor_spec_from_config(
+    c: &runtime_config::SandboxConfig,
+) -> Option<nanosb_protocol::MonitorConfig> {
+    c.monitor.as_ref().map(|m| nanosb_protocol::MonitorConfig {
+        enabled: m.enabled,
+        layers: nanosb_protocol::MonitorLayers {
+            net: m.layers.net,
+            fs: m.layers.fs,
+            proc: m.layers.proc,
+            exec: m.layers.exec,
+            pty: m.layers.pty,
+            console: m.layers.console,
+        },
+        require: m
+            .require
+            .iter()
+            .map(|s| match s {
+                runtime_config::MonitorSource::Net => nanosb_protocol::MonitorSource::Net,
+                runtime_config::MonitorSource::Fs => nanosb_protocol::MonitorSource::Fs,
+                runtime_config::MonitorSource::Proc => nanosb_protocol::MonitorSource::Proc,
+                runtime_config::MonitorSource::Exec => nanosb_protocol::MonitorSource::Exec,
+                runtime_config::MonitorSource::Pty => nanosb_protocol::MonitorSource::Pty,
+                runtime_config::MonitorSource::Console => nanosb_protocol::MonitorSource::Console,
+            })
+            .collect(),
+        keep: m.keep,
+        max_size_bytes: m.max_size_bytes,
+        redact_extra_patterns: m.redact_extra_patterns.clone(),
+    })
 }
 
 /// What [`plan_docker`] decided; feed it to [`materialize_docker`].
@@ -663,14 +724,19 @@ mod tests {
             .vsock_socket
             .as_deref()
             .is_some_and(|s| s.ends_with("exec.sock")));
-        assert_eq!(cfg.command.as_deref(), Some("/agent/exec-agent"));
+        assert_eq!(cfg.command.as_deref(), Some("/.nanosb-bin/exec-agent"));
 
         let mounts: Vec<runtime_config::ExtraMount> =
             serde_json::from_str(&sp.extra_mounts_json).unwrap();
-        assert_eq!(mounts.len(), 1);
+        assert_eq!(mounts.len(), 2);
         assert_eq!(mounts[0].tag, "agent");
         assert_eq!(mounts[0].target, "/agent");
-        assert!(sp.sandbox_dir.join("agent/exec-agent").exists());
+        // The binary init runs as root is on its own read-only share.
+        assert_eq!(mounts[1].tag, "agent-bin");
+        assert_eq!(mounts[1].target, "/.nanosb-bin");
+        assert!(mounts[1].readonly);
+        assert!(sp.sandbox_dir.join("agent-bin/exec-agent").exists());
+        assert!(!sp.sandbox_dir.join("agent/exec-agent").exists());
 
         std::env::remove_var("NANOSB_GUEST_BIN_DIR");
         std::env::remove_var("NANOSB_HOME");
@@ -701,7 +767,7 @@ mod tests {
         let cfg: runtime_config::SandboxConfig = serde_json::from_str(&sp.config_json).unwrap();
         assert_eq!(cfg.command.as_deref(), Some("/bin/sleep"));
         assert_eq!(cfg.command_args, vec!["60".to_string()]);
-        assert_eq!(cfg.exec_agent.as_deref(), Some("/agent/exec-agent"));
+        assert_eq!(cfg.exec_agent.as_deref(), Some("/.nanosb-bin/exec-agent"));
 
         std::env::remove_var("NANOSB_GUEST_BIN_DIR");
         std::env::remove_var("NANOSB_HOME");
@@ -813,9 +879,9 @@ mod tests {
         assert_eq!(mount.tag, "agent");
         assert_eq!(mount.target, "/agent");
         assert_eq!(cfg.command.as_deref(), Some("claude"));
-        assert_eq!(cfg.exec_agent.as_deref(), Some("/agent/exec-agent"));
+        assert_eq!(cfg.exec_agent.as_deref(), Some("/.nanosb-bin/exec-agent"));
         assert_eq!(cfg.vsock_port, Some(EXEC_VSOCK_PORT));
-        assert!(sandbox_dir.join("agent/exec-agent").exists());
+        assert!(sandbox_dir.join("agent-bin/exec-agent").exists());
         assert!(sandbox_dir.join("docker-data.img").exists());
         let disks: Vec<_> = cfg
             .mounts
@@ -845,6 +911,40 @@ mod tests {
 
         std::env::remove_var("NANOSB_GUEST_BIN_DIR");
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn monitor_spec_from_config_round_trips_through_spec_to_config() {
+        assert_eq!(
+            monitor_spec_from_config(&runtime_config::SandboxConfig::default()),
+            None
+        );
+        let cfg = runtime_config::SandboxConfig {
+            monitor: Some(runtime_config::MonitorConfig {
+                enabled: false,
+                layers: runtime_config::MonitorLayers {
+                    pty: Some(false),
+                    exec: Some(false),
+                    ..Default::default()
+                },
+                require: vec![runtime_config::MonitorSource::Fs],
+                keep: true,
+                max_size_bytes: Some(33_554_432),
+                redact_extra_patterns: vec!["ACME-[0-9]+".into()],
+            }),
+            ..Default::default()
+        };
+        let mut spec = nanosb_protocol::SandboxSpec::new("alpine");
+        spec.monitor = monitor_spec_from_config(&cfg);
+        let m = spec.monitor.clone().unwrap();
+        assert_eq!(m.layers.pty, Some(false));
+        assert_eq!(m.layers.exec, Some(false));
+        assert!(!m.enabled && m.keep);
+        let back = crate::spec::spec_to_config(&spec).unwrap();
+        assert_eq!(back.monitor, cfg.monitor);
+        // The helper's output is what prepare_supervisor_spawn forwards.
+        let json = serde_json::to_string(&spec).unwrap();
+        assert!(json.contains("\"monitor\""));
     }
 
     #[test]

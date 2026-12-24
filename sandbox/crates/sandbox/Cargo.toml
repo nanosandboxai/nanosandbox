@@ -21,6 +21,9 @@ runtime = { path = "../../../runtime/crates/runtime" }
 # FFI-free config/types (image normalization, SandboxConfig, ...).
 runtime-config = { path = "../../../runtime/crates/runtime-config" }
 
+# Activity monitoring: redaction-pattern validation for `monitor.redact`.
+nanosb-monitor = { path = "../../../crates/monitor" }
+
 # Legacy gateway client (legacy-mode sandboxes only)
 gateway = { path = "../gateway" }
 

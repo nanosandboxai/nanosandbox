@@ -24,6 +24,7 @@ $SUDO apt-get install -y --no-install-recommends \
     python3-pyelftools \
     bc \
     flex \
+    dwarves \
     bison \
     libelf-dev \
     pkg-config \

@@ -105,6 +105,10 @@ fn capabilities(ctx: &Ctx) -> Vec<Capability> {
     caps.extend(docker_capabilities(
         runtime::firmware::docker_netfilter_supported(),
     ));
+    caps.push(Capability::ActivityHost);
+    if runtime::firmware::kernel_sensor_supported() {
+        caps.push(Capability::KernelSensor);
+    }
     if exec_configured(ctx) {
         caps.push(Capability::Exec);
         caps.push(Capability::ExecPty);
@@ -390,7 +394,8 @@ fn handle(
                 tty: spec.tty,
                 cols: spec.cols,
                 rows: spec.rows,
-                // SDK exec runs as the exec agent's identity (unchanged).
+                // Omitted on the wire: the guest agent decides (the
+                // workload user when the sandbox has one and Docker is off).
                 workload_user: false,
             };
             let args: Vec<String> = spec.args.clone();
@@ -401,6 +406,8 @@ fn handle(
             stream_attach(stream, reader, ctx)
         }
         Request::Logs(spec) => handle_logs(stream, ctx, spec),
+        Request::Activity(spec) => send(stream, &activity_page(ctx.sandbox_dir, &spec)),
+        Request::ActivityStream(spec) => stream_activity(stream, ctx, spec),
         Request::Metrics { .. } => send(stream, &Response::Metrics(sample_metrics(ctx))),
         Request::FsRead(p) if !p.path.starts_with('/') => {
             send_error(
@@ -692,10 +699,11 @@ fn ack_ok(stream: &mut LocalStream) -> std::io::Result<()> {
 }
 
 fn ack_stop(stream: &mut LocalStream, ctx: &Ctx, force: bool) -> std::io::Result<()> {
-    if force {
+    // A second stop while the first is under way is a forced one.
+    let again = ctx.stop_requested.swap(true, Ordering::SeqCst);
+    if force || again {
         ctx.force_stop.store(true, Ordering::SeqCst);
     }
-    ctx.stop_requested.store(true, Ordering::SeqCst);
     ack_ok(stream)
 }
 
@@ -1616,6 +1624,83 @@ fn handle_logs(
     send(stream, &Response::Event(StreamEvent::Done))
 }
 
+/// Default and maximum events per `activity` page.
+pub const ACTIVITY_PAGE: usize = 1000;
+pub const ACTIVITY_PAGE_MAX: usize = 10_000;
+
+/// One page of a sandbox's activity log: events with `seq >= since`. Served
+/// from disk, so it also works for a stopped sandbox (the helper uses it).
+pub fn activity_page(
+    sandbox_dir: &std::path::Path,
+    spec: &nanosb_protocol::ActivitySpec,
+) -> Response {
+    let since = spec.since.unwrap_or(0);
+    let limit = spec
+        .limit
+        .unwrap_or(ACTIVITY_PAGE)
+        .clamp(1, ACTIVITY_PAGE_MAX);
+    let dir = sandbox_dir.join("activity");
+    let reader = match nanosb_monitor::ActivityReader::open(&dir) {
+        Ok(r) => r,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Response::Activity {
+                events: Vec::new(),
+                next_seq: Some(since),
+            }
+        }
+        Err(e) => {
+            return Response::Error(nanosb_protocol::ProtocolError::internal(format!(
+                "read activity log: {e}"
+            )))
+        }
+    };
+    let mut events = Vec::new();
+    let mut next = since;
+    // Unreadable lines are skipped here; `nanosb activity verify` reports them.
+    for ev in reader.iter_from(since).flatten().take(limit) {
+        next = ev.seq + 1;
+        if let Ok(v) = serde_json::to_value(&ev) {
+            events.push(v);
+        }
+    }
+    Response::Activity {
+        events,
+        next_seq: Some(next),
+    }
+}
+
+/// The backlog from `since`, then new events every half second until the
+/// sandbox stops.
+fn stream_activity(
+    stream: &mut LocalStream,
+    ctx: &Ctx,
+    spec: nanosb_protocol::ActivitySpec,
+) -> std::io::Result<()> {
+    ack_ok(stream)?;
+    let mut next = spec.since.unwrap_or(0);
+    loop {
+        let page = activity_page(
+            ctx.sandbox_dir,
+            &nanosb_protocol::ActivitySpec {
+                since: Some(next),
+                limit: Some(ACTIVITY_PAGE_MAX),
+                ..Default::default()
+            },
+        );
+        if let Response::Activity { events, next_seq } = page {
+            for record in events {
+                send(stream, &Response::Event(StreamEvent::Activity { record }))?;
+            }
+            next = next_seq.unwrap_or(next);
+        }
+        if !ctx.running.load(Ordering::SeqCst) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    send(stream, &Response::Event(StreamEvent::Done))
+}
+
 fn stream_metrics(
     stream: &mut LocalStream,
     ctx: &Ctx,
@@ -1903,6 +1988,48 @@ fn send_agent_error(stream: &mut LocalStream, e: runtime::exec::ExecError) -> st
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn activity_page_reads_ranges_and_handles_a_missing_log() {
+        use nanosb_monitor::{kind, ActivityWriter, RawEvent, Redactor, Source, WriterOptions};
+        let d = tempfile::tempdir().unwrap();
+        let none = activity_page(d.path(), &nanosb_protocol::ActivitySpec::default());
+        assert_eq!(
+            none,
+            Response::Activity {
+                events: vec![],
+                next_seq: Some(0)
+            }
+        );
+        let r = Redactor::with_random_key();
+        let mut w =
+            ActivityWriter::open(&d.path().join("activity"), WriterOptions::default()).unwrap();
+        for i in 0..5 {
+            w.append(r.apply(RawEvent::new(Source::Exec, kind::EXEC_REQUEST).field("n", i)))
+                .unwrap();
+        }
+        let page = |since, limit| {
+            activity_page(
+                d.path(),
+                &nanosb_protocol::ActivitySpec {
+                    name: None,
+                    since,
+                    limit,
+                },
+            )
+        };
+        let Response::Activity { events, next_seq } = page(Some(2), Some(2)) else {
+            panic!()
+        };
+        let seqs: Vec<u64> = events.iter().map(|e| e["seq"].as_u64().unwrap()).collect();
+        assert_eq!((seqs, next_seq), (vec![2, 3], Some(4)));
+        assert_eq!(events[0]["kind"], "exec.request");
+        let Response::Activity { events, next_seq } = page(Some(4), None) else {
+            panic!()
+        };
+        assert_eq!((events.len(), next_seq), (2, Some(6)));
+    }
+
     use super::*;
     use std::io::BufRead;
 

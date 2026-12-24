@@ -1,0 +1,44 @@
+# The eBPF kernel sensor (design docs/plans/2026-12-21-ebpf-kernel-sensor-design.md
+# §4.2/§4.4): LSM, tp_btf, fentry and fexit programs that write
+# `ksensor-common` records into one ring buffer.
+#
+# Built only for `bpfel-unknown-none` with nightly + `rust-src` +
+# `bpf-linker`, by `guest/crates/exec-agent/build.rs` (which embeds the
+# object in the relay). Excluded from the root workspace, like exec-agent.
+# By hand (bpf_target_arch selects the guest arch's syscall table and
+# register layout):
+#
+#   RUSTFLAGS='--cfg bpf_target_arch="aarch64" -C debuginfo=2 -C link-arg=--btf' \
+#     cargo +nightly-2026-12-21 build --release --target bpfel-unknown-none -Z build-std=core
+[package]
+name = "ksensor-ebpf"
+version = "0.0.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+description = "eBPF programs of the nanosandbox kernel sensor"
+
+[[bin]]
+name = "ksensor-ebpf"
+path = "src/main.rs"
+
+[dependencies]
+aya-ebpf = "0.3.0"
+ksensor-common = { path = "../ksensor-common" }
+
+[profile.dev]
+panic = "abort"
+opt-level = 3
+debug = 2
+
+[profile.release]
+panic = "abort"
+debug = 2
+codegen-units = 1
+lto = true
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(bpf_target_arch, values("x86_64", "aarch64"))'] }
+
+# Its own workspace root (see ksensor-common).
+[workspace]

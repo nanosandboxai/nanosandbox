@@ -13,10 +13,76 @@ use std::path::{Path, PathBuf};
 /// netfilter overlay. Its content is the kernel version.
 pub const NETFILTER_MARKER: &str = "libkrunfw.docker-netfilter";
 
+/// Written next to a libkrunfw built with the eBPF kernel-sensor overlay
+/// (`runtime/scripts/ci/enable-activity-ebpf.py`: BPF LSM, BTF, tracepoints
+/// on; audit and attack surface off), after `check-activity-ebpf-config.py
+/// --built` passed. Gates the guest kernel sensor (the `proc` layer; eBPF
+/// sensor design §4.5). The marker of the replaced audit overlay
+/// (`libkrunfw.activity-audit`) enables nothing.
+///
+/// Content: the kernel version, then `overlay-revision=<N>`
+/// (`write-netfilter-marker.sh`), the revision of the overlay the kernel was
+/// built with. The sensor runs only on [`EBPF_OVERLAY_REVISION`] or later.
+pub const EBPF_MARKER: &str = "libkrunfw.activity-ebpf";
+
+/// The eBPF overlay revision this runtime needs (`OVERLAY_REVISION` in
+/// `runtime/scripts/ci/enable-activity-ebpf.py`; raise both together).
+/// Revision 2 keeps `RT_GROUP_SCHED` off: with it, the guest init cannot
+/// enable the cpu controller next to the relay's realtime tick thread and
+/// stops every monitored VM at boot. Markers written before revision 2 have
+/// no revision line and count as revision 1.
+pub const EBPF_OVERLAY_REVISION: u32 = 2;
+
+/// The key of the revision line in [`EBPF_MARKER`].
+const OVERLAY_REVISION_KEY: &str = "overlay-revision=";
+
+/// What the installed firmware offers the guest kernel sensor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KernelSensorFirmware {
+    /// The marker is there at the revision this runtime needs, or a later one.
+    Supported,
+    /// No [`EBPF_MARKER`] next to the firmware: it has no eBPF overlay.
+    Missing,
+    /// The firmware was built from an earlier overlay (`found`; 1 for a
+    /// marker without a revision line): it must be rebuilt or updated.
+    Outdated { found: u32 },
+}
+
+impl KernelSensorFirmware {
+    /// Why the `proc` layer cannot run on this firmware (`None`: it can).
+    pub fn unavailable_reason(self) -> Option<String> {
+        match self {
+            Self::Supported => None,
+            Self::Missing => Some(format!(
+                "the guest firmware has no eBPF sensor ({EBPF_MARKER} missing); update the runtime"
+            )),
+            Self::Outdated { found } => Some(format!(
+                "the guest firmware's eBPF sensor overlay is too old ({EBPF_MARKER}: overlay \
+                 revision {found}, this runtime needs {EBPF_OVERLAY_REVISION}); rebuild the \
+                 firmware with the current overlay or update the runtime dependencies"
+            )),
+        }
+    }
+}
+
+/// The overlay revision a marker's content states (1 without a revision
+/// line; 0 for a line that is not a number, which no runtime accepts).
+fn overlay_revision(marker: &str) -> u32 {
+    marker
+        .lines()
+        .find_map(|l| l.trim().strip_prefix(OVERLAY_REVISION_KEY))
+        .map_or(1, |n| n.trim().parse().unwrap_or(0))
+}
+
 /// True for a libkrunfw library file (`libkrunfw.5.dylib`, `libkrunfw.so.5`,
-/// ...) but not for the marker, which shares the `libkrunfw.` prefix.
+/// `libkrunfw.dll`, ...). Only library names count: no marker (current or
+/// stale, e.g. the old `libkrunfw.activity-audit`) shares a library suffix.
 fn is_firmware_file(name: &str) -> bool {
-    name.starts_with("libkrunfw") && name != NETFILTER_MARKER
+    name.starts_with("libkrunfw")
+        && (name.ends_with(".dylib")
+            || name.ends_with(".dll")
+            || name.ends_with(".so")
+            || name.contains(".so."))
 }
 
 fn dir_has_firmware(dir: &Path) -> bool {
@@ -112,9 +178,51 @@ pub fn firmware_read_dirs(dir: &Path, file: &str) -> Vec<PathBuf> {
 /// Whether the marker sits in the first directory of `dirs` that contains a
 /// libkrunfw library. A stale marker in a lower-priority directory is ignored.
 pub fn marker_in(dirs: &[PathBuf]) -> bool {
+    named_marker_in(dirs, NETFILTER_MARKER)
+}
+
+/// As [`marker_in`], for any marker file name.
+pub fn named_marker_in(dirs: &[PathBuf], marker: &str) -> bool {
     dirs.iter()
         .find(|d| dir_has_firmware(d))
-        .is_some_and(|d| d.join(NETFILTER_MARKER).is_file())
+        .is_some_and(|d| d.join(marker).is_file())
+}
+
+/// Whether the installed libkrunfw carries the eBPF kernel-sensor overlay
+/// at the revision this runtime needs.
+pub fn kernel_sensor_supported() -> bool {
+    kernel_sensor_supported_in(&search_dirs())
+}
+
+/// [`kernel_sensor_supported`] over an explicit directory list.
+pub fn kernel_sensor_supported_in(dirs: &[PathBuf]) -> bool {
+    kernel_sensor_firmware_in(dirs) == KernelSensorFirmware::Supported
+}
+
+/// What the installed libkrunfw offers the kernel sensor, with the cause
+/// when it cannot run ([`KernelSensorFirmware::unavailable_reason`]).
+pub fn kernel_sensor_firmware() -> KernelSensorFirmware {
+    kernel_sensor_firmware_in(&search_dirs())
+}
+
+/// [`kernel_sensor_firmware`] over an explicit directory list: the marker
+/// next to the first libkrunfw library counts, as for [`marker_in`].
+pub fn kernel_sensor_firmware_in(dirs: &[PathBuf]) -> KernelSensorFirmware {
+    let Some(marker) = dirs
+        .iter()
+        .find(|d| dir_has_firmware(d))
+        .map(|d| d.join(EBPF_MARKER))
+        .filter(|m| m.is_file())
+    else {
+        return KernelSensorFirmware::Missing;
+    };
+    // An unreadable marker states nothing: treated as the first revision.
+    let found = overlay_revision(&std::fs::read_to_string(marker).unwrap_or_default());
+    if found >= EBPF_OVERLAY_REVISION {
+        KernelSensorFirmware::Supported
+    } else {
+        KernelSensorFirmware::Outdated { found }
+    }
 }
 
 /// Whether the installed libkrunfw was built with the Docker netfilter overlay.
@@ -132,7 +240,87 @@ mod tests {
     use super::*;
 
     fn touch(dir: &Path, name: &str) {
-        std::fs::write(dir.join(name), b"x").unwrap();
+        // The eBPF marker as the current build writes it; any other file
+        // only has to exist.
+        let content = if name == EBPF_MARKER {
+            format!("6.12.76\n{OVERLAY_REVISION_KEY}{EBPF_OVERLAY_REVISION}\n")
+        } else {
+            "x".to_string()
+        };
+        std::fs::write(dir.join(name), content).unwrap();
+    }
+
+    #[test]
+    fn kernel_sensor_needs_the_current_overlay_revision() {
+        let a = tempfile::tempdir().unwrap();
+        touch(a.path(), "libkrunfw.so.5");
+        let dirs = vec![a.path().to_path_buf()];
+        let marker = a.path().join(EBPF_MARKER);
+        let state = || kernel_sensor_firmware_in(&dirs);
+
+        // No marker: no overlay at all.
+        assert_eq!(state(), KernelSensorFirmware::Missing);
+        assert!(!kernel_sensor_supported_in(&dirs));
+        let why = state().unavailable_reason().unwrap();
+        assert!(why.contains("libkrunfw.activity-ebpf missing"), "{why}");
+
+        // A marker from before the revision line (kernel version only), an
+        // explicit older revision, and a revision that is not a number.
+        for (content, found) in [
+            ("6.12.76\n", 1),
+            ("6.12.76\noverlay-revision=1\n", 1),
+            ("6.12.76\noverlay-revision=two\n", 0),
+            ("", 1),
+        ] {
+            std::fs::write(&marker, content).unwrap();
+            assert_eq!(
+                state(),
+                KernelSensorFirmware::Outdated { found },
+                "{content:?}"
+            );
+            assert!(!kernel_sensor_supported_in(&dirs), "{content:?}");
+            let why = state().unavailable_reason().unwrap();
+            assert!(
+                why.contains("too old")
+                    && why.contains(&format!("revision {found}"))
+                    && why.contains(&format!("needs {EBPF_OVERLAY_REVISION}"))
+                    && why.contains("rebuild the firmware"),
+                "{why}"
+            );
+        }
+
+        // The current revision, and a later one (a newer firmware).
+        for rev in [EBPF_OVERLAY_REVISION, EBPF_OVERLAY_REVISION + 1] {
+            std::fs::write(&marker, format!("6.12.76\noverlay-revision={rev}\n")).unwrap();
+            assert_eq!(state(), KernelSensorFirmware::Supported, "{rev}");
+            assert!(kernel_sensor_supported_in(&dirs));
+            assert_eq!(state().unavailable_reason(), None);
+        }
+        // Windows line ends and spaces around the number.
+        std::fs::write(
+            &marker,
+            format!("7.3.0\r\noverlay-revision= {EBPF_OVERLAY_REVISION} \r\n"),
+        )
+        .unwrap();
+        assert_eq!(state(), KernelSensorFirmware::Supported);
+        // Reads the real search path; only must not panic.
+        let _ = kernel_sensor_firmware();
+    }
+
+    #[test]
+    fn the_overlay_script_and_the_runtime_agree_on_the_revision() {
+        // enable-activity-ebpf.py is the build's source of the revision.
+        let script =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/ci/enable-activity-ebpf.py");
+        let text = std::fs::read_to_string(&script).unwrap();
+        let rev: u32 = text
+            .lines()
+            .find_map(|l| l.strip_prefix("OVERLAY_REVISION = "))
+            .expect("OVERLAY_REVISION in enable-activity-ebpf.py")
+            .trim()
+            .parse()
+            .unwrap();
+        assert_eq!(rev, EBPF_OVERLAY_REVISION);
     }
 
     #[test]
@@ -283,6 +471,82 @@ mod tests {
         assert!(!docker_netfilter_supported_in(&dirs));
         touch(a.path(), NETFILTER_MARKER);
         assert!(docker_netfilter_supported_in(&dirs));
+    }
+
+    #[test]
+    fn ebpf_marker_detected() {
+        let a = tempfile::tempdir().unwrap();
+        touch(a.path(), "libkrunfw.so.5");
+        touch(a.path(), NETFILTER_MARKER);
+        let dirs = vec![a.path().to_path_buf()];
+        assert!(!kernel_sensor_supported_in(&dirs));
+        touch(a.path(), EBPF_MARKER);
+        assert!(kernel_sensor_supported_in(&dirs));
+        assert_eq!(EBPF_MARKER, "libkrunfw.activity-ebpf");
+        // Reads the real search path; only must not panic.
+        let _ = kernel_sensor_supported();
+    }
+
+    #[test]
+    fn audit_marker_alone_is_not_supported() {
+        // The replaced audit overlay's marker enables nothing any more.
+        let a = tempfile::tempdir().unwrap();
+        touch(a.path(), "libkrunfw.so.5");
+        touch(a.path(), "libkrunfw.activity-audit");
+        assert!(!kernel_sensor_supported_in(&[a.path().to_path_buf()]));
+    }
+
+    #[test]
+    fn only_library_names_are_firmware() {
+        for lib in [
+            "libkrunfw.5.dylib",
+            "libkrunfw.dylib",
+            "libkrunfw.so",
+            "libkrunfw.so.5",
+            "libkrunfw.so.5.1.0",
+            "libkrunfw.dll",
+        ] {
+            assert!(is_firmware_file(lib), "{lib}");
+        }
+        for marker in [
+            NETFILTER_MARKER,
+            EBPF_MARKER,
+            "libkrunfw.activity-audit",
+            "libkrunfw.some-future-marker",
+            "other.so",
+        ] {
+            assert!(!is_firmware_file(marker), "{marker}");
+        }
+    }
+
+    #[test]
+    fn a_dir_holding_only_stale_markers_is_not_the_firmware_dir() {
+        let stale = tempfile::tempdir().unwrap();
+        touch(stale.path(), "libkrunfw.activity-audit");
+        touch(stale.path(), NETFILTER_MARKER);
+        touch(stale.path(), EBPF_MARKER);
+        let fw = tempfile::tempdir().unwrap();
+        touch(fw.path(), "libkrunfw.so.5");
+        let dirs = vec![stale.path().to_path_buf(), fw.path().to_path_buf()];
+        // The firmware dir is `fw`, which has no markers.
+        assert!(!kernel_sensor_supported_in(&dirs));
+        assert!(!docker_netfilter_supported_in(&dirs));
+        touch(fw.path(), EBPF_MARKER);
+        assert!(kernel_sensor_supported_in(&dirs));
+    }
+
+    #[test]
+    fn a_marker_alone_is_not_firmware() {
+        // A stale marker without the library must not make its directory
+        // the firmware directory.
+        let markers_only = tempfile::tempdir().unwrap();
+        touch(markers_only.path(), EBPF_MARKER);
+        let fw = tempfile::tempdir().unwrap();
+        touch(fw.path(), "libkrunfw.so.5");
+        let dirs = vec![markers_only.path().to_path_buf(), fw.path().to_path_buf()];
+        assert!(!kernel_sensor_supported_in(&dirs));
+        touch(fw.path(), EBPF_MARKER);
+        assert!(kernel_sensor_supported_in(&dirs));
     }
 
     #[test]

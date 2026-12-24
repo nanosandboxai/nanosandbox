@@ -221,6 +221,46 @@ pub fn spec_to_config(spec: &SandboxSpec) -> anyhow::Result<SandboxConfig> {
             .map_err(|msg| anyhow::anyhow!("{msg}"))?;
         config.docker = Some(docker_config);
     }
+    if let Some(m) = &spec.monitor {
+        nanosb_monitor::validate_monitor(m.max_size_bytes, &m.redact_extra_patterns).map_err(
+            |e| match e {
+                nanosb_monitor::MonitorConfigError::MaxSizeTooSmall { min } => anyhow::anyhow!(
+                    "monitor.max_size_bytes must be at least {min} (one 16 MiB segment)"
+                ),
+                nanosb_monitor::MonitorConfigError::Pattern { index, reason } => {
+                    anyhow::anyhow!("monitor.redact_extra_patterns[{index}]: {reason}")
+                }
+            },
+        )?;
+        config.monitor = Some(runtime_config::MonitorConfig {
+            enabled: m.enabled,
+            layers: runtime_config::MonitorLayers {
+                net: m.layers.net,
+                fs: m.layers.fs,
+                proc: m.layers.proc,
+                exec: m.layers.exec,
+                pty: m.layers.pty,
+                console: m.layers.console,
+            },
+            require: m
+                .require
+                .iter()
+                .map(|s| match s {
+                    nanosb_protocol::MonitorSource::Net => runtime_config::MonitorSource::Net,
+                    nanosb_protocol::MonitorSource::Fs => runtime_config::MonitorSource::Fs,
+                    nanosb_protocol::MonitorSource::Proc => runtime_config::MonitorSource::Proc,
+                    nanosb_protocol::MonitorSource::Exec => runtime_config::MonitorSource::Exec,
+                    nanosb_protocol::MonitorSource::Pty => runtime_config::MonitorSource::Pty,
+                    nanosb_protocol::MonitorSource::Console => {
+                        runtime_config::MonitorSource::Console
+                    }
+                })
+                .collect(),
+            keep: m.keep,
+            max_size_bytes: m.max_size_bytes,
+            redact_extra_patterns: m.redact_extra_patterns.clone(),
+        });
+    }
     if let Some(rootfs) = &spec.rootfs {
         use nanosb_protocol::RootfsKind as K;
         config.rootfs = Some(runtime_config::RootfsConfig {
@@ -310,6 +350,82 @@ mod tests {
 
     fn spec(json: &str) -> SandboxSpec {
         serde_json::from_str(json).expect("valid spec json")
+    }
+
+    #[test]
+    fn spec_to_config_carries_monitor_block() {
+        let mut sp = spec(r#"{"name":"t","image":"alpine"}"#);
+        assert!(spec_to_config(&sp).unwrap().monitor.is_none());
+        sp.monitor = Some(nanosb_protocol::MonitorConfig {
+            layers: nanosb_protocol::MonitorLayers {
+                pty: Some(false),
+                proc: Some(false),
+                ..Default::default()
+            },
+            require: vec![nanosb_protocol::MonitorSource::Net],
+            keep: true,
+            max_size_bytes: Some(33_554_432),
+            redact_extra_patterns: vec!["ACME-[0-9]+".into()],
+            ..Default::default()
+        });
+        let m = spec_to_config(&sp).unwrap().monitor.unwrap();
+        assert_eq!(m.layers.pty, Some(false));
+        assert!(m.layers.proc == Some(false) && m.layers.net.is_none() && m.layers.exec.is_none());
+        assert!(m.enabled && m.keep);
+        assert_eq!(m.require, vec![runtime_config::MonitorSource::Net]);
+        assert_eq!(m.max_size_bytes, Some(33_554_432));
+        assert_eq!(m.redact_extra_patterns, vec!["ACME-[0-9]+".to_string()]);
+    }
+
+    fn monitor_spec(max: Option<u64>, patterns: &[&str]) -> SandboxSpec {
+        let mut sp = spec(r#"{"name":"t","image":"alpine"}"#);
+        sp.monitor = Some(nanosb_protocol::MonitorConfig {
+            max_size_bytes: max,
+            redact_extra_patterns: patterns.iter().map(|s| s.to_string()).collect(),
+            ..Default::default()
+        });
+        sp
+    }
+
+    #[test]
+    fn spec_to_config_rejects_too_small_monitor_cap() {
+        let err = spec_to_config(&monitor_spec(Some(1), &[])).unwrap_err();
+        assert!(err.to_string().contains("monitor.max_size_bytes"), "{err}");
+    }
+
+    #[test]
+    fn spec_to_config_rejects_broad_monitor_pattern() {
+        let err = spec_to_config(&monitor_spec(None, &["ACME-[0-9]+", ".+"])).unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("monitor.redact_extra_patterns[1]"), "{msg}");
+    }
+
+    #[test]
+    fn spec_to_config_rejects_first_bad_monitor_pattern_index() {
+        let err = spec_to_config(&monitor_spec(None, &[".+"])).unwrap_err();
+        assert!(err.to_string().contains("[0]"), "{err}");
+    }
+
+    #[test]
+    fn spec_to_config_accepts_valid_monitor_block() {
+        let cfg = spec_to_config(&monitor_spec(Some(16_777_216), &["ACME-[0-9]{6}"])).unwrap();
+        assert!(cfg.monitor.is_some());
+    }
+
+    #[test]
+    fn monitor_default_size_matches_runtime_config_constant() {
+        assert_eq!(
+            nanosb_monitor::DEFAULT_MAX_TOTAL_BYTES,
+            runtime_config::MONITOR_DEFAULT_MAX_SIZE_BYTES
+        );
+    }
+
+    #[test]
+    fn monitor_min_size_matches_runtime_config_constant() {
+        assert_eq!(
+            nanosb_monitor::MIN_MAX_SIZE_BYTES,
+            runtime_config::MONITOR_MIN_MAX_SIZE_BYTES
+        );
     }
 
     #[test]

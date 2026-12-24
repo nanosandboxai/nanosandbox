@@ -63,6 +63,11 @@ pub struct BootVmRequest {
     /// Run agent processes as root inside guest.
     #[serde(default)]
     pub run_as_root: bool,
+    /// `network.enabled`. When false the VM gets no TSI either (the implicit
+    /// vsock device would proxy guest sockets through the host). Defaults to
+    /// true so an older request keeps its behaviour.
+    #[serde(default = "default_true")]
+    pub network_enabled: bool,
     /// User to run the PID 1 command as (`UID`, `UID:GID`, or username).
     #[serde(default)]
     pub user: Option<String>,
@@ -175,6 +180,21 @@ struct DiskMode {
 
 /// The guest path of the boot env file in disk mode (in the boot dir).
 const DISK_ENV_FILE: &str = "/.nanosb/env";
+
+/// Guest kernel hardening (activity-monitoring design §6.6.6): shrink what a
+/// non-root workload can reach in the kernel, since a kernel bug would make
+/// it guest root. libkrun puts boot variables on the kernel command line,
+/// and the kernel (5.8+) applies `sysctl.*` parameters itself at boot, before
+/// init or the workload runs; dotted parameters are not passed on to init's
+/// environment. Set in every boot path, monitoring on or off.
+pub const GUEST_SYSCTLS: &[&str] = &[
+    "sysctl.kernel.unprivileged_bpf_disabled=1",
+    "sysctl.kernel.perf_event_paranoid=3",
+    "sysctl.vm.unprivileged_userfaultfd=0",
+    "sysctl.kernel.dmesg_restrict=1",
+    "sysctl.kernel.kptr_restrict=2",
+    "sysctl.kernel.io_uring_disabled=2",
+];
 /// Where staged patch sources sit in the boot dir (read by `exec-agent boot`
 /// before it switches root).
 const DISK_STAGE_DIR: &str = "/.nanosb/stage";
@@ -267,6 +287,10 @@ fn printable_cmdline(s: &str) -> String {
     s.chars()
         .map(|c| if (' '..='~').contains(&c) { c } else { ' ' })
         .collect()
+}
+
+fn default_true() -> bool {
+    true
 }
 
 fn default_runtime_mode() -> String {
@@ -362,6 +386,47 @@ fn remove_boot_env_file(path: &Path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => warn!("Failed to remove boot env file {}: {}", path.display(), e),
     }
+}
+
+/// The cgroup controllers the guest init enables for the workload's cgroups
+/// next to `cpu` when the kernel sensor runs and the sandbox has no Docker
+/// daemon (`KRUN_MONITOR_CGROUPS`). With the relay running, init keeps the
+/// workload out of the root cgroup, and a controller enabled there accounts
+/// for every process, used or not: `memory` and `io` together cost about one
+/// point of run time on a disk root, a fifth of the sensor's overhead budget
+/// (design 2026-12-21 §4.1). Without them the workload's own cgroups cannot
+/// limit memory or I/O; a sandbox that runs containers turns Docker on.
+const MONITOR_CGROUPS: &str = "cpuset,pids";
+
+/// The guest path init runs the kernel-sensor relay from: in disk mode the
+/// boot agent; with a directory root the resident exec agent, else the
+/// agent share ([`crate::config::AGENT_BIN_MOUNT_TAG`]: the agent as PID 1,
+/// or no exec channel at all). `None`: no agent in the VM.
+fn relay_agent(
+    disk: bool,
+    exec_agent: Option<&str>,
+    extra_mounts: &[ExtraMount],
+) -> Option<String> {
+    if disk {
+        return Some(super::disk_boot::GUEST_AGENT.to_string());
+    }
+    exec_agent.map(str::to_string).or_else(|| {
+        extra_mounts
+            .iter()
+            .find(|m| m.tag == crate::config::AGENT_BIN_MOUNT_TAG)
+            .map(|m| format!("{}/exec-agent", m.target.trim_end_matches('/')))
+    })
+}
+
+/// Build the `KRUN_MONITOR_CGROUPS` init hook for a monitored sandbox.
+/// `None` (the variable unset: every controller) for a sandbox with the
+/// Docker daemon, whose containers need `memory` and `io`.
+fn monitor_cgroups_env(env: &HashMap<String, String>) -> Option<String> {
+    let docker = env
+        .get("NANOSB_DOCKER")
+        .and_then(|json| serde_json::from_str::<DockerConfig>(json).ok())
+        .is_some_and(|d| d.enabled);
+    (!docker).then(|| format!("KRUN_MONITOR_CGROUPS={MONITOR_CGROUPS}"))
 }
 
 /// Build the `KRUN_SCRUB_ENV` init hook: the env names the guest init unsets in
@@ -625,6 +690,63 @@ fn resolve_guest_user(
     Ok((uid, gid, home))
 }
 
+#[cfg(unix)]
+static NET_AUDIT: std::sync::Mutex<Option<std::os::fd::OwnedFd>> = std::sync::Mutex::new(None);
+
+/// Opens the supervisor's network activity socket, when there is one. Failing to
+/// record must not stop the VM.
+#[cfg(unix)]
+fn connect_net_audit() {
+    let Some(path) = std::env::var_os(crate::NET_AUDIT_SOCKET_ENV) else {
+        return;
+    };
+    let socket = std::os::unix::net::UnixDatagram::unbound()
+        .and_then(|s| s.connect(&path).map(|()| s.into()));
+    match socket {
+        Ok(fd) => *NET_AUDIT.lock().unwrap() = Some(fd),
+        Err(e) => eprintln!("internal-boot-vm: network activity is not recorded: {e}"),
+    }
+}
+
+/// Opens the supervisor's file activity socket and hands it to libkrun
+/// (before the VM starts; every virtiofs share takes a copy). Failing to
+/// record must not stop the VM.
+#[cfg(unix)]
+static FS_AUDIT: Mutex<Option<std::os::fd::OwnedFd>> = Mutex::new(None);
+
+/// Connected before confinement, which would deny it.
+#[cfg(unix)]
+fn connect_fs_audit() {
+    let Some(path) = std::env::var_os(crate::FS_AUDIT_SOCKET_ENV) else {
+        return;
+    };
+    let socket = std::os::unix::net::UnixDatagram::unbound()
+        .and_then(|s| s.connect(&path).map(|()| std::os::fd::OwnedFd::from(s)));
+    match socket {
+        Ok(fd) => *FS_AUDIT.lock().unwrap() = Some(fd),
+        Err(e) => eprintln!("internal-boot-vm: file activity is not recorded: {e}"),
+    }
+}
+
+#[cfg(unix)]
+fn attach_fs_audit(ctx: u32) {
+    if let Some(fd) = FS_AUDIT.lock().unwrap().take() {
+        if let Err(e) = libkrun_sys::safe_set_fs_audit_fd(ctx, fd) {
+            eprintln!("internal-boot-vm: file activity is not recorded: {e}");
+        }
+    }
+}
+
+/// Hands the socket to libkrun, after the network device was added.
+#[cfg(unix)]
+fn attach_net_audit(ctx: u32) {
+    if let Some(fd) = NET_AUDIT.lock().unwrap().take() {
+        if let Err(e) = libkrun_sys::safe_set_net_audit_fd(ctx, fd) {
+            eprintln!("internal-boot-vm: network activity is not recorded: {e}");
+        }
+    }
+}
+
 /// Entry point for the `internal-boot-vm` subprocess.
 ///
 /// Called by the nanosb binary when invoked with the hidden `internal-boot-vm`
@@ -650,6 +772,12 @@ pub fn handle_boot_vm_subprocess() -> ! {
             std::process::exit(1);
         }
     };
+
+    // Connected before confinement, which would deny it.
+    #[cfg(unix)]
+    connect_net_audit();
+    #[cfg(unix)]
+    connect_fs_audit();
 
     // Confine the in-process virtiofs server (defense-in-depth): the guest is
     // untrusted and libkrun's virtiofs has no path confinement of its own.
@@ -854,6 +982,7 @@ pub fn handle_boot_vm_subprocess() -> ! {
             config.rootfs_read_only,
             &config.disk_mounts,
             config.disk_boot.as_ref(),
+            config.network_enabled,
         ),
         _ => LibkrunRuntime::configure_and_start_vm(
             &config.rootfs_path,
@@ -1098,6 +1227,8 @@ struct BootConfig {
 }
 
 struct SandboxState {
+    /// `network.enabled` (false: no virtio-net and no TSI).
+    network_enabled: bool,
     /// Path to the rootfs directory (derived from bundle_path/rootfs)
     rootfs_path: PathBuf,
     /// Number of vCPUs
@@ -1239,6 +1370,8 @@ impl LibkrunRuntime {
                 ffi::COMPAT_NET_FEATURES,
                 ffi::NET_FLAG_VFKIT,
             )?;
+            #[cfg(unix)]
+            attach_net_audit(ctx);
         }
         // When no net device is added, libkrun uses TSI networking (fallback).
 
@@ -1288,6 +1421,7 @@ impl LibkrunRuntime {
         if !env.contains_key("TERM") {
             env_vars.push("TERM=xterm-256color".to_string());
         }
+        env_vars.extend(GUEST_SYSCTLS.iter().map(|s| s.to_string()));
 
         // Build the exec command.
         // IMPORTANT: Do NOT include exec_path as argv[0]. libkrun stores exec_path
@@ -1355,9 +1489,13 @@ impl LibkrunRuntime {
         rootfs_read_only: bool,
         disk_mounts: &[(String, String, String, bool)],
         disk: Option<&DiskBootRequest>,
+        network_enabled: bool,
     ) -> std::result::Result<(), String> {
         // Create VM context
         let ctx = ffi::create_ctx()?;
+        // Every virtiofs share added below takes a copy (design §6.5).
+        #[cfg(unix)]
+        attach_fs_audit(ctx);
 
         // Configure VM resources
         let max_vcpus = ffi::get_max_vcpus().unwrap_or(8);
@@ -1389,6 +1527,8 @@ impl LibkrunRuntime {
                 ffi::COMPAT_NET_FEATURES,
                 ffi::NET_FLAG_VFKIT,
             )?;
+            #[cfg(unix)]
+            attach_net_audit(ctx);
         }
         if gvproxy_socket.is_none() && !port_mappings.is_empty() {
             let mapping_strings: Vec<String> = port_mappings
@@ -1415,6 +1555,14 @@ impl LibkrunRuntime {
             ffi::add_disk(ctx, block_id, path, format, *read_only)?;
         }
 
+        // Networking off: no virtio-net, and no TSI. Without this libkrun's
+        // implicit vsock device would proxy the guest's sockets through the
+        // host (activity-monitoring design §6.6). The exec and audit-relay
+        // ports below add an explicit vsock device without TSI features.
+        if !network_enabled {
+            ffi::disable_implicit_vsock(ctx).map_err(|e| format!("disable TSI: {e}"))?;
+        }
+
         // Dedicated host↔guest exec channel: bridge a host unix socket to a
         // guest vsock port. Independent of the network stack (works with
         // networking disabled), matching the microsandbox/Modal model.
@@ -1435,6 +1583,37 @@ impl LibkrunRuntime {
             ffi::add_vsock_port2(ctx, port, sock, true)
                 .map_err(|e| format!("add_vsock_port2: {e}"))?;
         }
+
+        // Guest audit relay (activity monitoring, design §6.7): it dials
+        // vsock AUDIT_RELAY_PORT (`listen=false`: libkrun connects that to the
+        // supervisor's socket). Init starts it as root before the workload.
+        let relay_agent = relay_agent(disk.is_some(), exec_agent, extra_mounts);
+        let monitor_socket = std::env::var(crate::MONITOR_SOCKET_ENV).ok();
+        if monitor_socket.is_some() && relay_agent.is_none() {
+            // The `proc` layer is on: never boot a workload it cannot see.
+            return Err(
+                "monitoring layer 'proc' is on but cannot run: the guest agent that \
+                        runs the kernel-sensor relay is not shared into this VM"
+                    .to_string(),
+            );
+        }
+        let relay = match (monitor_socket, relay_agent) {
+            (Some(sock), Some(agent)) => {
+                match ffi::add_vsock(ctx, 0) {
+                    Ok(()) => {}
+                    Err(e) if e.contains("-17") || e.contains("EEXIST") => {}
+                    Err(e) => return Err(format!("add_vsock: {}", e)),
+                }
+                ffi::add_vsock_port2(ctx, crate::AUDIT_RELAY_PORT, &sock, false)
+                    .map_err(|e| format!("add_vsock_port2 (audit relay): {e}"))?;
+                Some(format!(
+                    "KRUN_MONITOR={}:{}",
+                    agent,
+                    crate::AUDIT_RELAY_PORT
+                ))
+            }
+            _ => None,
+        };
 
         // Set working directory (disk mode: `exec-agent boot --workdir`)
         if let (Some(wd), None) = (workdir, disk) {
@@ -1520,6 +1699,11 @@ impl LibkrunRuntime {
 
         // Next-mode env vars for the patched init (see runtime/scripts/patches/README.md)
         env_vars.push("KRUN_NEXT_MODE=1".to_string());
+        if relay.is_some() {
+            env_vars.extend(monitor_cgroups_env(env));
+        }
+        env_vars.extend(relay);
+        env_vars.extend(GUEST_SYSCTLS.iter().map(|s| s.to_string()));
 
         // Resident exec agent: the guest init backgrounds this binary so it
         // serves the host vsock exec channel *alongside* the PID-1 workload.
@@ -1551,7 +1735,7 @@ impl LibkrunRuntime {
         let dns_list: Vec<&str> = if !dns.is_empty() {
             dns.iter().map(|s| s.as_str()).collect()
         } else {
-            vec!["8.8.8.8", "1.1.1.1"]
+            crate::DEFAULT_DNS.to_vec()
         };
         let net_config = serde_json::json!({
             "ip": "192.168.127.2/24",
@@ -1879,7 +2063,7 @@ impl LibkrunRuntime {
         let dns = if !config.network.dns.is_empty() {
             config.network.dns.clone()
         } else if config.network.enabled {
-            vec!["8.8.8.8".to_string(), "1.1.1.1".to_string()]
+            crate::DEFAULT_DNS.map(String::from).to_vec()
         } else {
             vec![]
         };
@@ -1991,6 +2175,7 @@ impl LibkrunRuntime {
             memory_mb: config.memory_mb,
             dns,
             network_scope: config.network.scope,
+            network_enabled: config.network.enabled,
             port_mappings,
             mounts,
             dns_zones: config.network.dns_zones.clone(),
@@ -2249,6 +2434,7 @@ impl LibkrunRuntime {
         exec_agent: Option<&str>,
         boot: BootConfig,
         exit_code_slot: Arc<Mutex<Option<i32>>>,
+        network_enabled: bool,
     ) -> std::result::Result<i32, String> {
         // Disk mode: rebuild the boot dir, make sure the writable disk is
         // there, and stage the patch sources the guest copies in.
@@ -2323,6 +2509,7 @@ impl LibkrunRuntime {
             dns: dns.to_vec(),
             gvproxy_socket: gvproxy_socket.map(|s| s.to_string()),
             run_as_root: false,
+            network_enabled,
             user: user.map(|s| s.to_string()),
             home: home.map(|s| s.to_string()),
             workdir: workdir.map(|s| s.to_string()),
@@ -2513,6 +2700,7 @@ impl LibkrunRuntime {
             mounts: mounts.to_vec(),
             dns: dns.to_vec(),
             gvproxy_socket: gvproxy_socket.map(|s| s.to_string()),
+            network_enabled: true,
             run_as_root: false,
             user: user.map(|s| s.to_string()),
             home: home.map(|s| s.to_string()),
@@ -2692,6 +2880,7 @@ impl LibkrunRuntime {
             exec_agent,
             boot,
             exit_code_slot,
+            network_enabled,
         ) = {
             let sandboxes = self.lock_sandboxes();
             let state = sandboxes
@@ -2718,6 +2907,7 @@ impl LibkrunRuntime {
                 state.exec_agent.clone(),
                 state.boot.clone(),
                 state.exit_code.clone(),
+                state.network_enabled,
             )
         };
 
@@ -2753,6 +2943,7 @@ impl LibkrunRuntime {
                 exec_agent.as_deref(),
                 boot,
                 exit_code_slot,
+                network_enabled,
             )
         })
         .await
@@ -3482,6 +3673,62 @@ mod tests {
     }
 
     #[test]
+    fn monitor_cgroups_lists_the_cheap_controllers_unless_docker_is_on() {
+        // No Docker: memory and io stay off for the workload's cgroups.
+        let mut env = HashMap::from([("PATH".to_string(), "/bin".to_string())]);
+        assert_eq!(
+            monitor_cgroups_env(&env).as_deref(),
+            Some("KRUN_MONITOR_CGROUPS=cpuset,pids")
+        );
+        // A Docker section that is off counts as no Docker.
+        let mut docker = DockerConfig::default();
+        let (key, json) = docker_guest_env(Some(&docker), &mut HashMap::new()).unwrap();
+        env.insert(key, json);
+        assert_eq!(
+            monitor_cgroups_env(&env).as_deref(),
+            Some("KRUN_MONITOR_CGROUPS=cpuset,pids")
+        );
+        // Docker on: the variable is not set, so init enables every controller.
+        docker.enabled = true;
+        let (key, json) = docker_guest_env(Some(&docker), &mut HashMap::new()).unwrap();
+        env.insert(key, json);
+        assert_eq!(monitor_cgroups_env(&env), None);
+    }
+
+    #[test]
+    fn the_relay_runs_from_the_resident_agent_or_the_agent_share() {
+        let share = ExtraMount {
+            tag: crate::config::AGENT_BIN_MOUNT_TAG.to_string(),
+            host_path: "/sb/agent-bin".to_string(),
+            target: "/.nanosb-bin".to_string(),
+            readonly: true,
+        };
+        let other = ExtraMount {
+            tag: "agent".to_string(),
+            host_path: "/sb/agent".to_string(),
+            target: "/agent".to_string(),
+            readonly: false,
+        };
+        // Disk mode: the boot agent, whatever is configured.
+        assert_eq!(
+            relay_agent(true, None, &[]).as_deref(),
+            Some(super::super::disk_boot::GUEST_AGENT)
+        );
+        // Directory root: the resident exec agent first.
+        assert_eq!(
+            relay_agent(false, Some("/x/exec-agent"), std::slice::from_ref(&share)).as_deref(),
+            Some("/x/exec-agent")
+        );
+        // The agent as PID 1, or no exec channel: from its share.
+        assert_eq!(
+            relay_agent(false, None, &[other.clone(), share]).as_deref(),
+            Some("/.nanosb-bin/exec-agent")
+        );
+        // No agent in the VM: none (the boot then refuses a monitored start).
+        assert_eq!(relay_agent(false, None, &[other]), None);
+    }
+
+    #[test]
     fn boot_env_file_path_comes_from_the_agent_mount() {
         let mount = |tag: &str, host: &str| ExtraMount {
             tag: tag.to_string(),
@@ -3633,5 +3880,61 @@ mod tests {
         let (key, value) = docker_host_env(Some(&docker)).expect("docker host env pair");
         assert_eq!(key, "DOCKER_HOST");
         assert_eq!(value, "unix:///run/docker.sock");
+    }
+}
+
+#[cfg(test)]
+mod guest_sysctl_tests {
+    use super::{printable_cmdline, GUEST_SYSCTLS};
+
+    #[test]
+    fn hardening_sysctls_are_valid_kernel_parameters() {
+        let keys: Vec<&str> = GUEST_SYSCTLS
+            .iter()
+            .map(|s| s.split_once('=').unwrap().0)
+            .collect();
+        for want in [
+            "sysctl.kernel.unprivileged_bpf_disabled",
+            "sysctl.kernel.perf_event_paranoid",
+            "sysctl.vm.unprivileged_userfaultfd",
+            "sysctl.kernel.dmesg_restrict",
+            "sysctl.kernel.kptr_restrict",
+            "sysctl.kernel.io_uring_disabled",
+        ] {
+            assert!(keys.contains(&want), "{want}");
+        }
+        for s in GUEST_SYSCTLS {
+            // One space-free token that survives the cmdline filter as is.
+            assert_eq!(printable_cmdline(s), *s);
+            assert!(!s.contains(' '));
+        }
+        // Well inside the x86 2048-byte command line.
+        assert!(GUEST_SYSCTLS.iter().map(|s| s.len() + 1).sum::<usize>() < 256);
+    }
+}
+
+#[cfg(test)]
+mod network_flag_tests {
+    use super::BootVmRequest;
+
+    #[test]
+    fn an_older_boot_request_keeps_networking_on() {
+        let mut v = serde_json::to_value(BootVmRequest {
+            network_enabled: false,
+            ..serde_json::from_value(serde_json::json!({
+                "sandbox_id": "s", "rootfs_path": "/r", "cpus": 1, "memory_mb": 64,
+                "command": "/bin/true", "command_args": [], "network_scope": "public",
+                "port_mappings": [], "mounts": [], "dns": []
+            }))
+            .unwrap()
+        })
+        .unwrap();
+        assert_eq!(v["network_enabled"], false);
+        v.as_object_mut().unwrap().remove("network_enabled");
+        let older: BootVmRequest = serde_json::from_value(v).unwrap();
+        assert!(
+            older.network_enabled,
+            "absent means the old behaviour (TSI allowed)"
+        );
     }
 }

@@ -246,7 +246,7 @@ scripts/tui-smoke.sh
 ```bash
 nanosb pull <image>            # Pull an image (full registry path required)
 nanosb images                  # List cached images
-nanosb run <image> [cmd]       # Run a command in a new sandbox
+nanosb run <image> [cmd]       # Run a command in a new sandbox (--no-monitor turns activity monitoring off)
 nanosb exec <sandbox> <cmd>    # Execute a command in a running sandbox
 nanosb ps [-a]                 # List sandboxes (running, or all with -a)
 nanosb logs <sandbox> [-f]     # Tail a sandbox console log
@@ -257,7 +257,7 @@ nanosb resume <sandbox>        # Resume a paused sandbox
 nanosb restart <sandbox>       # Restart a sandbox (in place when running)
 nanosb rm [-f] <sandbox>       # Remove a sandbox
 nanosb describe <sandbox>      # Show a sandbox's resolved configuration (and `docker: <state>` when Docker is enabled)
-nanosb apply [-f sandbox.yml]  # Apply sandbox.yml (redeploy); supports --dry-run/--prune
+nanosb apply [-f sandbox.yml]  # Apply sandbox.yml (redeploy); supports --dry-run/--prune/--no-monitor
 nanosb doctor                  # Check runtime prerequisites
 nanosb capacity                # Show host capacity, admission budget, and usage
 nanosb cleanup [--dry-run]     # Clean up stale project clones
@@ -265,6 +265,20 @@ nanosb sessions [--project P]  # List saved sessions
 nanosb projects                # List registered projects
 nanosb projects-forget <path>  # Forget a registered project
 nanosb gc [--dry-run]          # Reclaim dead supervisor state
+nanosb monitor upload [sandbox] [--include-active]  # Archive activity logs to cloud storage once
+nanosb monitor serve           # Keep archiving finished log segments
+nanosb monitor status [--json] # What is archived and what is waiting
+nanosb monitor verify-archive <sandbox>  # Check an archive for changes or missing parts
+nanosb monitor metrics [sandbox]          # Prometheus/OpenMetrics text for recorded activity
+nanosb monitor export-file <dir> [sandbox]# Write OCSF JSON lines (one file per run)
+nanosb monitor otlp <endpoint> [sandbox]  # Push OCSF logs to an OTLP/HTTP collector (SIEM)
+nanosb monitor features [sandbox]         # One feature row per run (analysis / ML training)
+nanosb activity show <sandbox>            # Print recorded events (control chars escaped; --raw, --json)
+nanosb activity verify <sandbox>          # Check the log's hash chain and head anchor
+nanosb activity scan <sandbox>            # Report any secret-shaped value stored unredacted
+nanosb activity status <sandbox>          # Which monitoring layers ran (net/fs/proc/exec/pty/console on|off)
+nanosb activity detect <sandbox>          # Run detection rules and report findings (--json)
+nanosb activity learn <sandbox>           # Add the run to its agent's behaviour baseline (~/.nanosandbox/monitor/profiles/)
 nanosb cache prune [--all]     # Reclaim disk space from image cache
 nanosb supervise [--foreground] --name <n> --spec <spec.json>  # Spawn a supervisor (host/shim entrypoint)
 ```
@@ -294,6 +308,8 @@ nanosb supervise [--foreground] --name <n> --spec <spec.json>  # Spawn a supervi
 | Variable | Description |
 |---|---|
 | `NANOSANDBOX_HOME` | Base install directory (default: `~/.nanosandbox`) |
+| `NANOSB_MONITOR_EXPORT` | Path of the activity export configuration (default `~/.nanosandbox/monitor/export.yml`) |
+| `NANOSB_MONITOR_POLICY` | Path of the host monitor policy defaults (default `~/.nanosandbox/monitor/policy.yml`) |
 | `INSTALL_DIR` | CLI binary directory (default: `$NANOSANDBOX_HOME/bin`) |
 | `NANOSB_VERSION` | Version to install (default: latest) |
 | `DEPS_VERSION` | Runtime-deps version to install (default: latest) |
@@ -313,6 +329,68 @@ nanosb supervise [--foreground] --name <n> --spec <spec.json>  # Spawn a supervi
 | `NANOSB_ADMISSION` | Set to `off` to disable admission control |
 | `NANOSB_SESSION_IDLE_SECS` | How long a detached interactive agent session keeps running in the guest before it is killed (seconds; default `3600`, `0` = never) |
 | `NANOSB_EXEC_PROTOCOL` | Set to `1` to never offer exec channel v2 to the guest agent (compatibility escape hatch; disables persistent sessions) |
+
+### Host monitor policy
+
+The person who launches a sandbox decides what is monitored, through its own
+`monitor:` settings (`layers`, `enabled`, `max_size_bytes`). A host policy file
+at `~/.nanosandbox/monitor/policy.yml` (`chmod 600`; the node agent and shim can
+point `NANOSB_MONITOR_POLICY` at their own) only supplies defaults; it never
+refuses a sandbox.
+
+```yaml
+layers: {proc: false}         # default layer settings, applied only to layers the sandbox does not set
+max_size_bytes: 67108864      # default log size cap, used only when the sandbox sets none
+redact_patterns: []           # host redaction patterns, applied everywhere (additive)
+```
+
+The old floor fields `enabled`, `pty`, `require` and `min_max_size_bytes` still
+load, are ignored, and log a deprecation warning once. A policy file
+that cannot be read, parsed or trusted stops the sandbox from starting rather
+than being ignored.
+
+### Archiving activity to cloud storage
+
+To try a destination without a sandbox, write a sample log with
+`cargo run -p nanosb-monitor-export --example sample_log -- <dir>`.
+
+Workload output persisted under a sandbox's `logs/` (`console.log`,
+`console.jsonl`, `stdout.log`, `stderr.log`) is redacted with the same
+redactor, so `nanosb logs` shows `[REDACTED:…]` in place of known secrets.
+
+`nanosb monitor` uploads the redacted activity log to AWS S3 (and S3-compatible
+stores), Google Cloud Storage or Azure Blob Storage. The destination is set on
+the host in `~/.nanosandbox/monitor/export.yml` (`chmod 600`); a `sandbox.yml`
+cannot set it, because the agent may be able to edit that file.
+
+```yaml
+labels: { env: dev }                 # added to every record
+object_store:
+  url: az://container/prefix         # or s3://bucket/prefix, gs://bucket/prefix
+  account: mystorageaccount          # az only
+  # region: eu-central-1             # s3 only
+  # endpoint: https://minio.example  # S3-compatible stores
+  # insecure: false                  # allow plain http to a non-loopback endpoint
+  poll_secs: 30                      # how often `serve` looks for new segments
+include_pty: false                   # also archive terminal recordings
+```
+
+Credentials come from the environment or the cloud's workload identity, never
+from this file:
+
+| Store | Credentials |
+|---|---|
+| S3 | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, or an instance/web identity role. `~/.aws` profiles are not read; use `eval "$(aws configure export-credentials --format env)"` |
+| Google | `GOOGLE_SERVICE_ACCOUNT` (path to a key file) or application default credentials |
+| Azure | `AZURE_STORAGE_ACCESS_KEY`, `AZURE_STORAGE_SAS_TOKEN`, a managed identity, or `AZURE_USE_AZURE_CLI=true` |
+
+Every log segment is stored as the original redacted lines (`native/`), as
+[OCSF](https://schema.ocsf.io) 1.10.0 JSON lines split by class and day
+(`ocsf/`), and with a manifest. `verify-archive` detects changed or missing
+parts; someone who can overwrite the bucket could still replace everything
+consistently, so use versioning or object lock. Run
+`nanosb monitor upload <sandbox> --include-active` before removing a sandbox,
+otherwise its last, unfinished segment is not archived.
 
 ## Resource management & admission control
 
@@ -390,6 +468,20 @@ sandboxes:
       data_size_bytes: 21474836480  # minimum 1 GiB; sparse file, not reserved up front (warns if host free space is lower)
       network: host       # host (default) | bridge (bridge requires a libkrunfw built with the Docker netfilter overlay; the helper then advertises the docker_bridge capability, only on a protocol 1.1.0 hello)
       socket: /var/run/docker.sock  # must be under /run or /var/run
+    monitor:           # activity monitoring: console, exec channel, network (Unix), processes (firmware with the eBPF sensor overlay, marker libkrunfw.activity-ebpf)
+      enabled: true       # activity monitoring, master switch (default on)
+      layers:             # which layers run; every layer defaults to on
+        net: true
+        fs: true
+        proc: true        # needs firmware with the current eBPF overlay (else the start is refused); while it is on, cgroups the workload creates can limit memory and I/O only with docker.enabled, and no new cgroup v1 hierarchy can be mounted
+        exec: true
+        pty: true         # record redacted terminal output (default: on locally, off via node agent / shim); `monitor.pty` is a deprecated alias
+        console: true
+      # require: [...]    # deprecated and ignored (still accepted)
+      keep: false         # on removal, move the activity log to ~/.nanosandbox/monitor/kept/<name>-<ms>/
+      max_size_bytes: 268435456  # minimum 16777216 (16 MiB)
+      redact:
+        extra_patterns: []  # extra regexes, applied to terminal output only; overly broad ones are rejected
     mounts:
       - host: ./data
         container: /data
@@ -617,7 +709,9 @@ Housekeeping: `/disk` shows state usage, `/gc` reclaims dead supervisor dirs
 `nanosb cleanup --dry-run` reclaim disk without touching session-referenced
 clones.
 
-Other TUI commands: `/logs [n]` (console tail), `/stop [n|name]` (stop a
+Other TUI commands: `/logs [n]` (console tail), `/activity [n]` (last n
+recorded activity events and detector findings; the sidebar shows a `⚑N`
+findings badge per sandbox), `/stop [n|name]` (stop a
 sandbox, keep the panel), `/restart [n|name]` (re-boot it in place),
 `/reconnect` (re-attach the panel's terminal to its running agent session,
 replaying the buffered screen; if the sandbox stopped, redeploy it from its

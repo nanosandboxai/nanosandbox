@@ -1,0 +1,22 @@
+# Record ABI shared by the guest eBPF kernel sensor, its relay
+# (`exec-agent monitor`) and the host parser (`nanosb_monitor::ksensor`).
+# `#![no_std]`, no dependencies: it also builds for `bpfel-unknown-none`.
+# Excluded from the root workspace (like exec-agent); build and test it from
+# this directory. Versioned by `ABI_VERSION`, not by the release version.
+[package]
+name = "ksensor-common"
+version = "0.0.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+description = "Binary record ABI of the nanosandbox eBPF kernel sensor"
+
+[lib]
+name = "ksensor_common"
+path = "src/lib.rs"
+
+[dependencies]
+
+# Its own workspace root: builds the same from the repository, a worktree
+# nested in another checkout, or the eBPF crate.
+[workspace]

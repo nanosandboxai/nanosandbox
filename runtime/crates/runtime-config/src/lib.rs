@@ -85,6 +85,12 @@ pub struct ExtraMount {
     pub readonly: bool,
 }
 
+/// Tag of the [`ExtraMount`] holding the guest agent (`exec-agent`): a
+/// read-only share the host stages it into. In a directory-rootfs VM the
+/// guest init runs the kernel-sensor relay from `<target>/exec-agent` when
+/// no resident exec agent is configured.
+pub const AGENT_BIN_MOUNT_TAG: &str = "agent-bin";
+
 /// Configuration for creating a sandbox
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SandboxConfig {
@@ -271,6 +277,11 @@ pub struct SandboxConfig {
     /// Docker-in-VM configuration (Epic 7 D5). None means disabled and changes nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub docker: Option<DockerConfig>,
+
+    /// Activity-monitoring configuration. None means defaults, i.e. monitoring
+    /// on (see [`SandboxConfig::monitor_effective`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub monitor: Option<MonitorConfig>,
 }
 
 fn default_security_profile() -> String {
@@ -337,6 +348,7 @@ impl Default for SandboxConfig {
             security_profile: default_security_profile(),
             rlimits: Vec::new(),
             docker: None,
+            monitor: None,
         }
     }
 }
@@ -1044,6 +1056,228 @@ impl Default for DockerConfig {
     }
 }
 
+/// Activity-monitoring layer. Also the (deprecated, ignored) `monitor.require`
+/// entries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MonitorSource {
+    Net,
+    Fs,
+    Proc,
+    Exec,
+    Pty,
+    Console,
+}
+
+/// Default per-sandbox activity-log cap (256 MiB).
+pub const MONITOR_DEFAULT_MAX_SIZE_BYTES: u64 = 268_435_456;
+/// Smallest accepted `max_size_bytes` (one 16 MiB segment).
+pub const MONITOR_MIN_MAX_SIZE_BYTES: u64 = 16_777_216;
+
+fn default_true() -> bool {
+    true
+}
+
+/// Which monitoring layers run. `None` = not set by the sandbox: a host
+/// policy default may fill it, otherwise the layer is on. `pty` `None` = decided
+/// by the front door (on for the local CLI/TUI, off for the node agent / shim).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MonitorLayers {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub net: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fs: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proc: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exec: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pty: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub console: Option<bool>,
+}
+
+impl MonitorLayers {
+    /// Whether one layer is on: unset means on, except `pty`, which the front
+    /// door decides.
+    pub fn is_on(&self, source: MonitorSource, door: FrontDoor) -> bool {
+        match source {
+            MonitorSource::Net => self.net,
+            MonitorSource::Fs => self.fs,
+            MonitorSource::Proc => self.proc,
+            MonitorSource::Exec => self.exec,
+            MonitorSource::Pty => self.pty,
+            MonitorSource::Console => self.console,
+        }
+        .unwrap_or(source != MonitorSource::Pty || door == FrontDoor::Local)
+    }
+
+    /// The layers that are on for this front door, in a stable order.
+    pub fn enabled(&self, door: FrontDoor) -> Vec<MonitorSource> {
+        [
+            MonitorSource::Net,
+            MonitorSource::Fs,
+            MonitorSource::Proc,
+            MonitorSource::Exec,
+            MonitorSource::Pty,
+            MonitorSource::Console,
+        ]
+        .into_iter()
+        .filter(|s| self.is_on(*s, door))
+        .collect()
+    }
+}
+
+/// Wire/file shape of [`MonitorConfig`]: accepts the legacy top-level `pty`
+/// as an alias for `layers.pty`.
+#[derive(Deserialize)]
+struct MonitorConfigRaw {
+    #[serde(default = "default_true")]
+    enabled: bool,
+    #[serde(default)]
+    pty: Option<bool>,
+    #[serde(default)]
+    layers: MonitorLayers,
+    #[serde(default)]
+    require: Vec<MonitorSource>,
+    #[serde(default)]
+    keep: bool,
+    #[serde(default)]
+    max_size_bytes: Option<u64>,
+    #[serde(default)]
+    redact_extra_patterns: Vec<String>,
+}
+
+impl TryFrom<MonitorConfigRaw> for MonitorConfig {
+    type Error = String;
+
+    fn try_from(r: MonitorConfigRaw) -> Result<Self, String> {
+        let mut layers = r.layers;
+        match (r.pty, layers.pty) {
+            (Some(a), Some(b)) if a != b => {
+                return Err("monitor.pty conflicts with monitor.layers.pty".into())
+            }
+            (Some(a), None) => layers.pty = Some(a),
+            _ => {}
+        }
+        Ok(Self {
+            enabled: r.enabled,
+            layers,
+            require: r.require,
+            keep: r.keep,
+            max_size_bytes: r.max_size_bytes,
+            redact_extra_patterns: r.redact_extra_patterns,
+        })
+    }
+}
+
+/// Serialized shape of [`MonitorConfig`]: also emits the legacy top-level
+/// `pty` (equal to `layers.pty`) so older supervisors keep honouring it.
+#[derive(Serialize)]
+struct MonitorConfigOut {
+    enabled: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pty: Option<bool>,
+    layers: MonitorLayers,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    require: Vec<MonitorSource>,
+    keep: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max_size_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    redact_extra_patterns: Vec<String>,
+}
+
+impl From<MonitorConfig> for MonitorConfigOut {
+    fn from(m: MonitorConfig) -> Self {
+        Self {
+            enabled: m.enabled,
+            pty: m.layers.pty,
+            layers: m.layers,
+            require: m.require,
+            keep: m.keep,
+            max_size_bytes: m.max_size_bytes,
+            redact_extra_patterns: m.redact_extra_patterns,
+        }
+    }
+}
+
+/// Activity-monitoring configuration (mirrors the protocol type of the same
+/// name; duplicated like [`DockerConfig`]).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(try_from = "MonitorConfigRaw", into = "MonitorConfigOut")]
+pub struct MonitorConfig {
+    pub enabled: bool,
+    /// Which layers run (the old top-level `pty` is read into `layers.pty`).
+    pub layers: MonitorLayers,
+    /// Deprecated and ignored: kept so old files and specs still load.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub require: Vec<MonitorSource>,
+    pub keep: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_size_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub redact_extra_patterns: Vec<String>,
+}
+
+impl Default for MonitorConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            layers: MonitorLayers::default(),
+            require: Vec::new(),
+            keep: false,
+            max_size_bytes: None,
+            redact_extra_patterns: Vec::new(),
+        }
+    }
+}
+
+impl MonitorConfig {
+    /// Whether terminal recording is on for this front door.
+    pub fn effective_pty(&self, door: FrontDoor) -> bool {
+        self.layers.pty.unwrap_or(door == FrontDoor::Local)
+    }
+}
+
+/// Which front door built the config; it decides the `pty` default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FrontDoor {
+    /// Local CLI / TUI.
+    Local,
+    /// Spec handed to `nanosb supervise` by the node agent or the shim.
+    Supervised,
+}
+
+/// Sandbox-requested monitoring values after defaults are applied. The host
+/// policy floor is applied on top of this later.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EffectiveMonitor {
+    pub enabled: bool,
+    pub pty: bool,
+    pub require: Vec<MonitorSource>,
+    pub keep: bool,
+    pub max_size_bytes: u64,
+    pub redact_extra_patterns: Vec<String>,
+}
+
+impl SandboxConfig {
+    /// Resolve the monitor block: `None` means defaults (on); `pty` falls
+    /// back to `true` for [`FrontDoor::Local`] and `false` for
+    /// [`FrontDoor::Supervised`].
+    pub fn monitor_effective(&self, door: FrontDoor) -> EffectiveMonitor {
+        let m = self.monitor.clone().unwrap_or_default();
+        EffectiveMonitor {
+            enabled: m.enabled,
+            pty: m.effective_pty(door),
+            require: m.require,
+            keep: m.keep,
+            max_size_bytes: m.max_size_bytes.unwrap_or(MONITOR_DEFAULT_MAX_SIZE_BYTES),
+            redact_extra_patterns: m.redact_extra_patterns,
+        }
+    }
+}
+
 pub const DAEMON_JSON_ALLOWED_KEYS: &[&str] = &[
     "log-driver",
     "log-level",
@@ -1420,6 +1654,110 @@ pub fn normalize_image(image: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn monitor_none_means_defaults_on() {
+        let cfg = SandboxConfig::default();
+        assert!(cfg.monitor.is_none());
+        let local = cfg.monitor_effective(FrontDoor::Local);
+        let sup = cfg.monitor_effective(FrontDoor::Supervised);
+        assert!(local.enabled && local.pty && sup.enabled && !sup.pty);
+        assert_eq!(local.max_size_bytes, 268_435_456);
+        assert!(local.require.is_empty() && !local.keep);
+    }
+
+    #[test]
+    fn monitor_explicit_values_win_over_front_door() {
+        let cfg = SandboxConfig {
+            monitor: Some(MonitorConfig {
+                enabled: false,
+                layers: MonitorLayers {
+                    pty: Some(true),
+                    ..Default::default()
+                },
+                require: vec![MonitorSource::Proc],
+                keep: true,
+                max_size_bytes: Some(33_554_432),
+                redact_extra_patterns: vec!["ACME-[0-9]+".into()],
+            }),
+            ..Default::default()
+        };
+        let e = cfg.monitor_effective(FrontDoor::Supervised);
+        assert!(!e.enabled && e.pty && e.keep);
+        assert_eq!(e.require, vec![MonitorSource::Proc]);
+        assert_eq!(e.max_size_bytes, 33_554_432);
+        assert_eq!(e.redact_extra_patterns, vec!["ACME-[0-9]+".to_string()]);
+    }
+
+    #[test]
+    fn layers_default_all_on() {
+        let l = MonitorConfig::default().layers;
+        assert_eq!(l, MonitorLayers::default());
+        for s in [
+            MonitorSource::Net,
+            MonitorSource::Fs,
+            MonitorSource::Proc,
+            MonitorSource::Exec,
+            MonitorSource::Console,
+        ] {
+            assert!(l.is_on(s, FrontDoor::Supervised), "{s:?}");
+        }
+        assert_eq!(l.pty, None);
+    }
+
+    #[test]
+    fn old_json_without_layers_deserializes() {
+        let m: MonitorConfig = serde_json::from_str(r#"{"enabled":true,"pty":false}"#).unwrap();
+        assert_eq!(m.layers.pty, Some(false));
+        assert!(m.layers.net.is_none() && m.layers.proc.is_none());
+        assert!(
+            serde_json::from_str::<MonitorConfig>(r#"{"pty":true,"layers":{"pty":false}}"#)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn enabled_layers_follow_settings_and_front_door() {
+        let mut m = MonitorConfig::default();
+        let all = |pty| {
+            let mut v = vec![
+                MonitorSource::Net,
+                MonitorSource::Fs,
+                MonitorSource::Proc,
+                MonitorSource::Exec,
+            ];
+            if pty {
+                v.push(MonitorSource::Pty);
+            }
+            v.push(MonitorSource::Console);
+            v
+        };
+        assert_eq!(m.layers.enabled(FrontDoor::Local), all(true));
+        assert_eq!(m.layers.enabled(FrontDoor::Supervised), all(false));
+        assert!(m.effective_pty(FrontDoor::Local) && !m.effective_pty(FrontDoor::Supervised));
+        m.layers.pty = Some(true);
+        m.layers.proc = Some(false);
+        let e = m.layers.enabled(FrontDoor::Supervised);
+        assert!(e.contains(&MonitorSource::Pty) && !e.contains(&MonitorSource::Proc));
+    }
+
+    #[test]
+    fn monitor_config_serde_defaults_and_roundtrip() {
+        let m: MonitorConfig = serde_json::from_str(r#"{"require":["net","fs"]}"#).unwrap();
+        assert!(m.enabled && m.layers.pty.is_none() && !m.keep);
+        assert_eq!(m.require, vec![MonitorSource::Net, MonitorSource::Fs]);
+        let cfg = SandboxConfig {
+            monitor: Some(m.clone()),
+            ..Default::default()
+        };
+        let back: SandboxConfig =
+            serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
+        assert_eq!(back.monitor, Some(m));
+        let none: SandboxConfig =
+            serde_json::from_str(&serde_json::to_string(&SandboxConfig::default()).unwrap())
+                .unwrap();
+        assert!(none.monitor.is_none());
+    }
 
     #[test]
     fn test_sandbox_config_with_project() {

@@ -4,6 +4,10 @@
 
 pub use nanosb_cli::supervisor;
 
+mod activity_cmd;
+#[cfg(feature = "monitor-export")]
+mod monitor_cmd;
+
 mod cli {
     use clap::{Parser, Subcommand, ValueEnum};
     use colored::Colorize;
@@ -169,6 +173,10 @@ mod cli {
             /// Apply only the named sandbox
             #[arg(long)]
             sandbox: Option<String>,
+            /// Turn activity monitoring off for the applied sandboxes (a host
+            /// monitor policy only sets defaults and cannot override this)
+            #[arg(long)]
+            no_monitor: bool,
         },
 
         /// Restart a sandbox from its saved config (recreate)
@@ -265,6 +273,10 @@ mod cli {
             #[arg(short, long)]
             follow: bool,
 
+            /// Turn activity monitoring off for this sandbox (a host monitor
+            /// policy only sets defaults and cannot override this)
+            #[arg(long)]
+            no_monitor: bool,
             /// Start the sandbox in the background: print its name once it is
             /// running and return (use `nanosb logs`, `exec`, `stop`)
             #[arg(short = 'd', long, conflicts_with = "follow")]
@@ -360,6 +372,19 @@ mod cli {
         Cache {
             #[command(subcommand)]
             action: CacheAction,
+        },
+
+        /// Archive recorded sandbox activity to cloud storage
+        #[cfg(feature = "monitor-export")]
+        Monitor {
+            #[command(subcommand)]
+            action: crate::monitor_cmd::MonitorAction,
+        },
+
+        /// Inspect a sandbox's local activity log (show/verify/scan/detect)
+        Activity {
+            #[command(subcommand)]
+            action: crate::activity_cmd::ActivityAction,
         },
 
         /// List registered projects
@@ -719,6 +744,7 @@ mod cli {
                 force,
                 dry_run,
                 sandbox,
+                no_monitor,
             }) => {
                 cmd_apply(
                     &file,
@@ -726,6 +752,7 @@ mod cli {
                     force,
                     dry_run,
                     sandbox.as_deref(),
+                    no_monitor,
                     cli.format,
                     cli.verbose,
                 )
@@ -755,6 +782,7 @@ mod cli {
                 workdir,
                 exec,
                 follow,
+                no_monitor,
                 detach,
                 command,
             }) => {
@@ -776,6 +804,7 @@ mod cli {
                     workdir.as_deref(),
                     exec,
                     follow,
+                    no_monitor,
                     detach,
                     &command,
                     cli.format,
@@ -803,9 +832,13 @@ mod cli {
             Some(Commands::Sessions { project }) => {
                 cmd_sessions(project.as_deref(), cli.format).await
             }
+            #[cfg(feature = "monitor-export")]
+            Some(Commands::Monitor { action }) => crate::monitor_cmd::run(action).await,
+
             Some(Commands::Cache { action }) => match action {
                 CacheAction::Prune { all } => cmd_cache_prune(all, cli.format).await,
             },
+            Some(Commands::Activity { action }) => crate::activity_cmd::run(action),
             Some(Commands::Projects) => cmd_projects(cli.format).await,
             Some(Commands::ProjectsForget { path }) => cmd_projects_forget(&path, cli.format).await,
             Some(Commands::HostSupervise {
@@ -1151,12 +1184,29 @@ mod cli {
         nanosb_cli::deploy::materialize_plan(sandbox_dir, plan)
     }
 
+    /// The config with activity monitoring turned off when `--no-monitor` was
+    /// given. The host policy floor is enforced by the supervisor.
+    fn with_monitoring(
+        config: &sandbox::AgentSandboxConfig,
+        no_monitor: bool,
+    ) -> sandbox::AgentSandboxConfig {
+        let mut c = config.clone();
+        if no_monitor {
+            let mut m = c.sandbox.monitor.clone().unwrap_or_default();
+            m.enabled = false;
+            c.sandbox.monitor = Some(m);
+        }
+        c
+    }
+
+    #[allow(clippy::too_many_arguments)]
     async fn cmd_apply(
         file: &str,
         prune: bool,
         force: bool,
         dry_run: bool,
         only: Option<&str>,
+        no_monitor: bool,
         format: OutputFormat,
         verbose: bool,
     ) -> anyhow::Result<()> {
@@ -1193,6 +1243,7 @@ mod cli {
         let mut any_error = false;
 
         for (_key, config) in &configs {
+            let config = &with_monitoring(config, no_monitor);
             let name = config.sandbox.name.clone();
             if let Some(only) = only {
                 if name != only {
@@ -1317,8 +1368,13 @@ mod cli {
                         continue;
                     }
                 }
-                match std::fs::remove_dir_all(&dir) {
-                    Ok(()) => results.push((name, "deleted".to_string(), String::new())),
+                match nanosb_host::supervisor::remove_sandbox_dir(&dir) {
+                    Ok(kept) => results.push((
+                        name,
+                        "deleted".to_string(),
+                        kept.map(|k| format!("activity kept in {}", k.display()))
+                            .unwrap_or_default(),
+                    )),
                     Err(e) => {
                         any_error = true;
                         results.push((name, "error".to_string(), e.to_string()));
@@ -1462,6 +1518,7 @@ mod cli {
         workdir: Option<&str>,
         exec: bool,
         follow: bool,
+        no_monitor: bool,
         detach: bool,
         command: &[String],
         format: OutputFormat,
@@ -1492,6 +1549,12 @@ mod cli {
             builder = builder.env(key, value);
         }
         let mut config = builder.build();
+        if no_monitor {
+            config.monitor = Some(runtime::config::MonitorConfig {
+                enabled: false,
+                ..Default::default()
+            });
+        }
         for (host, guest) in ports {
             config
                 .network
@@ -1511,7 +1574,10 @@ mod cli {
                 .sandbox_dir()
                 .to_path_buf();
             let agent_dir = sandbox_dir.join("agent");
-            let guest_path = nanosb_cli::deploy::stage_exec_agent(&agent_dir)?;
+            std::fs::create_dir_all(&agent_dir)?;
+            let guest_path = nanosb_cli::deploy::stage_exec_agent(
+                &nanosb_host::deploy::agent_bin_dir(&sandbox_dir),
+            )?;
             let exec_sock = sandbox_dir.join("exec.sock");
             let _ = std::fs::remove_file(&exec_sock);
             extra_mounts.push(runtime::config::ExtraMount {
@@ -1520,6 +1586,7 @@ mod cli {
                 target: "/agent".to_string(),
                 readonly: false,
             });
+            extra_mounts.push(nanosb_host::deploy::agent_bin_mount(&sandbox_dir));
             config.vsock_socket = Some(exec_sock.to_string_lossy().to_string());
             config.vsock_port = Some(nanosb_cli::deploy::EXEC_VSOCK_PORT);
             // With no user command, PID 1 is the agent itself; otherwise the
@@ -1672,6 +1739,7 @@ mod cli {
         workdir: Option<&str>,
         exec: bool,
         follow: bool,
+        no_monitor: bool,
         detach: bool,
         command: &[String],
         format: OutputFormat,
@@ -1699,6 +1767,7 @@ mod cli {
             workdir,
             exec,
             follow,
+            no_monitor,
             detach,
             command,
             format,
@@ -2149,7 +2218,10 @@ mod cli {
                         );
                     }
                 }
-                std::fs::remove_dir_all(client.sandbox_dir())?;
+                if let Some(k) = nanosb_host::supervisor::remove_sandbox_dir(client.sandbox_dir())?
+                {
+                    println!("  activity log kept in {}", k.display());
+                }
                 println!("{} Removed {}", "✓".green(), sandbox_id.bold());
                 return Ok(());
             }
@@ -2212,6 +2284,11 @@ mod cli {
         let mut spec: nanosb_protocol::SandboxSpec = serde_json::from_str(&raw)?;
         // The CLI `--name` is authoritative for the sandbox identity.
         spec.name = Some(name.to_string());
+        // Inherited by the supervisor: terminal recording is opt-in here.
+        std::env::set_var(
+            nanosb_cli::supervisor::activity::FRONT_DOOR_ENV,
+            "supervised",
+        );
         let sp = nanosb_cli::deploy::prepare_supervisor_spawn(&spec)?;
 
         // Default: detached supervisor; report the pid immediately.
@@ -2873,7 +2950,7 @@ mod cli {
                 if dry_run {
                     println!("Would remove dead supervisor dir: {}", name);
                 } else {
-                    let _ = std::fs::remove_dir_all(&dir);
+                    let _ = nanosb_host::supervisor::remove_sandbox_dir(&dir);
                     println!("Removed dead supervisor dir: {}", name);
                 }
             }
@@ -3300,5 +3377,45 @@ mod cli_parse_tests {
 
         assert!(Cli::try_parse_from(["nanosb", "pause"]).is_err());
         assert!(Cli::try_parse_from(["nanosb", "resume"]).is_err());
+    }
+
+    #[test]
+    fn no_monitor_flag_parses_on_run_and_apply() {
+        let cli = Cli::try_parse_from(["nanosb", "run", "--no-monitor", "alpine", "true"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Some(Commands::Run {
+                no_monitor: true,
+                ..
+            })
+        ));
+        let cli = Cli::try_parse_from(["nanosb", "run", "alpine", "true"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Some(Commands::Run {
+                no_monitor: false,
+                ..
+            })
+        ));
+        let cli = Cli::try_parse_from(["nanosb", "apply", "--no-monitor"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Some(Commands::Apply {
+                no_monitor: true,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn activity_commands_parse() {
+        for sub in ["show", "verify", "scan", "detect", "learn"] {
+            let cli = Cli::try_parse_from(["nanosb", "activity", sub, "box"]).unwrap();
+            assert!(
+                matches!(cli.command, Some(Commands::Activity { .. })),
+                "{sub}"
+            );
+        }
+        assert!(Cli::try_parse_from(["nanosb", "activity", "detect"]).is_err());
     }
 }

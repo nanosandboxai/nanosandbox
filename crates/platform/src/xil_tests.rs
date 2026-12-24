@@ -29,7 +29,7 @@ use windows_sys::Win32::Security::{
 };
 use windows_sys::Win32::System::Threading::{
     CreateProcessAsUserW, GetCurrentProcess, GetExitCodeProcess, OpenProcessToken,
-    WaitForSingleObject, PROCESS_INFORMATION, STARTUPINFOW,
+    WaitForSingleObject, CREATE_UNICODE_ENVIRONMENT, PROCESS_INFORMATION, STARTUPINFOW,
 };
 
 const ENV_MODE: &str = "NANOSB_XIL_CHILD";
@@ -82,12 +82,32 @@ fn current_integrity() -> u32 {
     }
 }
 
+/// The child's environment block: ours plus the child mode and endpoint
+/// path. Passed to the child only: set in this process, the variables
+/// would make this binary's own `xil_child` (running on another test
+/// thread) act as a child and exit the whole test run.
+fn child_env(mode: &str, path: &Path) -> Vec<u16> {
+    use std::os::windows::ffi::OsStrExt;
+    let mut vars: Vec<(std::ffi::OsString, std::ffi::OsString)> = std::env::vars_os()
+        .filter(|(k, _)| k != ENV_MODE && k != ENV_PATH)
+        .collect();
+    vars.push((ENV_MODE.into(), mode.into()));
+    vars.push((ENV_PATH.into(), path.as_os_str().to_owned()));
+    let mut block = Vec::new();
+    for (k, v) in vars {
+        block.extend(k.encode_wide());
+        block.push(u16::from(b'='));
+        block.extend(v.encode_wide());
+        block.push(0);
+    }
+    block.push(0);
+    block
+}
+
 /// Re-runs this test binary (only `test_name`) at integrity `rid`, with the
-/// child mode and endpoint path in the environment; returns its exit code.
+/// child mode and endpoint path in its environment; returns its exit code.
 fn run_child_at(rid: u32, test_name: &str, mode: &str, path: &Path) -> u32 {
-    // The child inherits our environment block.
-    std::env::set_var(ENV_MODE, mode);
-    std::env::set_var(ENV_PATH, path);
+    let env = child_env(mode, path);
     let exe = std::env::current_exe().unwrap();
     let cmdline = format!(
         "\"{}\" --exact {test_name} --nocapture --test-threads=1",
@@ -154,8 +174,8 @@ fn run_child_at(rid: u32, test_name: &str, mode: &str, path: &Path) -> u32 {
                 null(),
                 null(),
                 0,
-                0,
-                null(),
+                CREATE_UNICODE_ENVIRONMENT,
+                env.as_ptr().cast(),
                 null(),
                 &si,
                 &mut pi,
@@ -178,8 +198,6 @@ fn run_child_at(rid: u32, test_name: &str, mode: &str, path: &Path) -> u32 {
         );
         code
     };
-    std::env::remove_var(ENV_MODE);
-    std::env::remove_var(ENV_PATH);
     code
 }
 

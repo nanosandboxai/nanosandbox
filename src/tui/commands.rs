@@ -103,6 +103,11 @@ pub enum Command {
         /// Command and arguments to run.
         args: Vec<String>,
     },
+    /// Show the sandbox's recorded activity and detector findings.
+    Activity {
+        /// Number of recent events to show (default 20).
+        count: Option<usize>,
+    },
     /// Show sandbox logs.
     Logs {
         /// Number of recent log lines to show, or None for all.
@@ -338,6 +343,10 @@ pub static HELP_ENTRIES: &[CommandHelpEntry] = &[
         description: "Show the sandbox console log tail",
     },
     CommandHelpEntry {
+        pattern: "/activity [n]",
+        description: "Show the sandbox's last n recorded activity events and findings",
+    },
+    CommandHelpEntry {
         pattern: "/stop [n|name]",
         description: "Stop a sandbox (keeps the panel)",
     },
@@ -448,6 +457,7 @@ const ALL_COMMANDS: &[&str] = &[
     "/mounts",
     "/exec",
     "/logs",
+    "/activity",
     "/stop",
     "/restart",
     "/pause",
@@ -510,6 +520,15 @@ pub fn parse_command_verbose(input: &str) -> ParseResult {
         "/mounts" => parse_no_arg("/mounts", &parts),
         "/exec" => parse_exec(&parts),
         "/logs" => parse_logs(&parts),
+        "/activity" => match parts.get(1).copied() {
+            None => ParseResult::Ok(Command::Activity { count: None }),
+            Some(n) => match n.parse::<usize>() {
+                Ok(c) if c > 0 => ParseResult::Ok(Command::Activity { count: Some(c) }),
+                _ => ParseResult::Err(format!(
+                    "'{n}' is not a valid event count.\n                 Usage: /activity [<n>]"
+                )),
+            },
+        },
         "/stop" => parse_stop(&parts),
         "/restart" => parse_target_command(&parts, |target| Command::Restart { target }),
         "/pause" => parse_target_command(&parts, |target| Command::Pause { target }),

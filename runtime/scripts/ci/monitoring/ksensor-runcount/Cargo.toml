@@ -1,0 +1,19 @@
+# In-guest check that every syscall-exit program of the eBPF kernel sensor
+# actually runs (see ../ksensor-runcount.sh). Its own workspace; static
+# musl build, copied into a guest.
+[package]
+name = "ksensor-runcount"
+version = "0.0.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+aya = "0.16.0"
+libc = "0.2"
+ksensor-common = { path = "../../../../../guest/crates/ksensor-common" }
+
+[profile.release]
+opt-level = 1
+
+[workspace]

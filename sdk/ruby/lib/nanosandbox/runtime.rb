@@ -104,9 +104,10 @@ module Nanosandbox
     fi
     
     mkdir -p "$home/bin" "$home/libs" "$home/guest-bin"
-    # A stale Docker-netfilter marker would keep bridge networking advertised for
-    # firmware without the overlay; the bundle carries a fresh one when it applies.
-    rm -f "$home/libs/libkrunfw.docker-netfilter"
+    # A stale firmware marker (Docker netfilter, eBPF sensor) would keep a capability
+    # advertised for firmware without the overlay; the bundle carries fresh ones when
+    # they apply. The replaced audit overlay's marker enables nothing: removed too.
+    rm -f "$home/libs/libkrunfw.docker-netfilter" "$home/libs/libkrunfw.activity-ebpf" "$home/libs/libkrunfw.activity-audit"
     tar xzf "$tmp/$asset" -C "$home"
     chmod +x "$home/bin/nanosb-runtime" 2>/dev/null || true
     [ -f "$home/bin/gvproxy" ] && chmod +x "$home/bin/gvproxy" || true

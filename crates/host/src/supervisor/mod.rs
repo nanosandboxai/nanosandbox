@@ -18,6 +18,89 @@ pub fn sandboxes_root() -> PathBuf {
     nanosb_home().join("sandboxes")
 }
 
+/// Where `monitor.keep: true` activity logs go when their sandbox is removed.
+pub fn kept_activity_root() -> PathBuf {
+    nanosb_home().join("monitor").join("kept")
+}
+
+/// Remove a sandbox directory. If its `config.json` sets `monitor.keep`,
+/// the `activity/` log is first moved to
+/// `<NANOSB_HOME>/monitor/kept/<sandbox>-<unix ms>/` (activity-monitoring
+/// design §7) and that path is returned.
+pub fn remove_sandbox_dir(dir: &std::path::Path) -> std::io::Result<Option<PathBuf>> {
+    let kept = keep_activity(dir, &kept_activity_root())?;
+    std::fs::remove_dir_all(dir)?;
+    Ok(kept)
+}
+
+fn keep_activity(
+    dir: &std::path::Path,
+    root: &std::path::Path,
+) -> std::io::Result<Option<PathBuf>> {
+    let keep = std::fs::read(dir.join("config.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+        .and_then(|c| c.get("monitor")?.get("keep")?.as_bool())
+        .unwrap_or(false);
+    let activity = dir.join("activity");
+    if !keep || !activity.is_dir() {
+        return Ok(None);
+    }
+    let name = dir
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "sandbox".into());
+    let ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    std::fs::create_dir_all(root)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700));
+    }
+    let dest = root.join(format!("{name}-{ms}"));
+    // Same filesystem (both under NANOSB_HOME): a rename, never a copy.
+    std::fs::rename(&activity, &dest)?;
+    Ok(Some(dest))
+}
+
+#[cfg(test)]
+mod keep_tests {
+    use super::keep_activity;
+
+    #[test]
+    fn keep_moves_the_activity_log_out_and_otherwise_leaves_it() {
+        let base = std::env::temp_dir().join(format!("nanosb-keep-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let root = base.join("kept");
+        let sb = base.join("box");
+        std::fs::create_dir_all(sb.join("activity")).unwrap();
+        std::fs::write(sb.join("activity/activity.jsonl"), b"{}").unwrap();
+        std::fs::write(sb.join("config.json"), br#"{"monitor":{"keep":false}}"#).unwrap();
+        assert_eq!(keep_activity(&sb, &root).unwrap(), None);
+        assert!(sb.join("activity").is_dir());
+        std::fs::write(
+            sb.join("config.json"),
+            br#"{"monitor":{"enabled":true,"keep":true}}"#,
+        )
+        .unwrap();
+        let kept = keep_activity(&sb, &root).unwrap().unwrap();
+        assert!(kept.starts_with(&root));
+        assert!(kept
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("box-"));
+        assert!(kept.join("activity.jsonl").is_file());
+        assert!(!sb.join("activity").exists());
+        // No config or no activity: nothing to keep.
+        assert_eq!(keep_activity(&base.join("none"), &root).unwrap(), None);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+}
+
 /// Sandbox state as seen by the supervisor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

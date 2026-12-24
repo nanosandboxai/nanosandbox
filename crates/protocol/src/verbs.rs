@@ -167,6 +167,11 @@ pub enum Request {
 
     // ── observability ──────────────────────────────────────────────────
     Logs(LogsSpec),
+    /// Recorded activity events (gated by the `activity_host` capability).
+    Activity(ActivitySpec),
+    /// Recorded activity: the backlog from `since`, then new events as they
+    /// are written, until the sandbox stops (`activity_host`).
+    ActivityStream(ActivitySpec),
     Metrics {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
@@ -275,6 +280,13 @@ pub enum Response {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         next_cursor: Option<u64>,
     },
+    /// Activity events as stored (redacted; strings are guest-chosen and
+    /// must be sanitised before display). `next_seq` resumes the read.
+    Activity {
+        events: Vec<serde_json::Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        next_seq: Option<u64>,
+    },
 
     // storage / secrets
     Volumes {
@@ -304,6 +316,10 @@ pub enum Response {
 pub enum StreamEvent {
     Log(LogLine),
     Metrics(Metrics),
+    /// One recorded activity event (activity_stream).
+    Activity {
+        record: serde_json::Value,
+    },
     /// The stream ended cleanly.
     Done,
 }
@@ -495,6 +511,17 @@ pub struct LogsSpec {
     pub source: Option<LogSource>,
 }
 
+/// Activity read: events with `seq >= since`, at most `limit` of them.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ActivitySpec {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<usize>,
+}
+
 /// Create a named volume.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct VolumeCreateSpec {
@@ -556,6 +583,42 @@ pub struct SnapshotRestoreSpec {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn activity_verbs_round_trip() {
+        let req = Request::Activity(ActivitySpec {
+            name: Some("b".into()),
+            since: Some(7),
+            limit: Some(50),
+        });
+        let json = serde_json::to_string(&req).unwrap();
+        assert_eq!(
+            json,
+            r#"{"type":"activity","name":"b","since":7,"limit":50}"#
+        );
+        assert_eq!(serde_json::from_str::<Request>(&json).unwrap(), req);
+        let stream =
+            serde_json::from_str::<Request>(r#"{"type":"activity_stream","name":"b"}"#).unwrap();
+        assert!(matches!(
+            stream,
+            Request::ActivityStream(ActivitySpec { since: None, .. })
+        ));
+        let resp = Response::Activity {
+            events: vec![serde_json::json!({"seq": 7})],
+            next_seq: Some(8),
+        };
+        assert_eq!(
+            serde_json::from_str::<Response>(&serde_json::to_string(&resp).unwrap()).unwrap(),
+            resp
+        );
+        let ev = StreamEvent::Activity {
+            record: serde_json::json!({"seq": 9, "kind": "net.dns"}),
+        };
+        let json = serde_json::to_string(&ev).unwrap();
+        assert!(json.contains(r#""event":"activity""#));
+        assert_eq!(serde_json::from_str::<StreamEvent>(&json).unwrap(), ev);
+    }
+
     use super::*;
 
     fn roundtrip(req: &Request) -> Request {

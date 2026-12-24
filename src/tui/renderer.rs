@@ -714,6 +714,18 @@ fn render_sandbox_list(frame: &mut Frame, area: Rect, app: &App) {
                 Span::raw("")
             };
 
+            let findings_label = match &panel.findings {
+                Some(b) => {
+                    let color = match b.highest.as_str() {
+                        "critical" | "high" => theme.error,
+                        "medium" => theme.warning,
+                        _ => theme.text_muted,
+                    };
+                    Span::styled(format!(" ⚑{}", b.count), Style::new().fg(color))
+                }
+                None => Span::raw(""),
+            };
+
             let hidden_label = if !panel.visible {
                 Span::styled(" [hidden]", Style::new().fg(theme.text_muted))
             } else {
@@ -728,6 +740,7 @@ fn render_sandbox_list(frame: &mut Frame, area: Rect, app: &App) {
                     name_style,
                 ),
                 Span::styled(sid, Style::new().fg(theme.text_muted)),
+                findings_label,
                 sync_label,
                 hidden_label,
                 Span::styled(focus_marker, Style::new().fg(theme.accent)),
