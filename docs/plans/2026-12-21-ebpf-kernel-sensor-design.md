@@ -525,7 +525,10 @@ Implementation (Task 5, `guest/crates/ksensor-ebpf`, pure parts in
   programs attached. Deadlines are checked every 250 ms. A VM that exited
   on its own wins over a failure.
   The cause is recorded first (`sensor.dead`, `coverage.missing`,
-  `sensor.gap`, `sensor.spoof`); paused time does not count. Details:
+  `sensor.gap`, `sensor.spoof`); paused time does not count, nor up to
+  60 s while the host itself is behind the stream (bytes it has not read
+  yet: the heartbeats wait behind the records it is still recording,
+  after a flood of calls; evasion-e2e on x86_64). Details:
   `docs/protocol/activity-relay.md` "Host behaviour".
 - `sensor.lost` (`source: proc`): increases of the heartbeat's `lost`
   (`reason: "kernel"`), the host's exe map (`"exe map full"`) and the

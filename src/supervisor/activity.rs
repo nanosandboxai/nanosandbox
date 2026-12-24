@@ -1175,6 +1175,35 @@ const NO_ANSWER_AFTER_GRACEFUL_STOP: &str = "the activity collector did not answ
 #[cfg(unix)]
 const PROC_TICK: Duration = Duration::from_millis(250);
 
+/// How long the host may be behind the relay's stream (bytes waiting on
+/// the socket that it has not read yet) without that counting as the
+/// relay's silence: the heartbeats sit in the stream behind the records
+/// the host still has to record, as after a flood of calls in the guest.
+/// Past this, the gap counts again.
+#[cfg(unix)]
+const HOST_BEHIND_MAX: Duration = Duration::from_secs(60);
+
+/// Whether the heartbeat clock stands still: the VM is suspended, or the
+/// host has been behind the stream since `behind_since` for less than
+/// [`HOST_BEHIND_MAX`].
+#[cfg(unix)]
+fn gap_clock_stopped(suspended: bool, behind_since: Option<Instant>, now: Instant) -> bool {
+    suspended || behind_since.is_some_and(|t| now.saturating_duration_since(t) < HOST_BEHIND_MAX)
+}
+
+/// Bytes waiting to be read on `s`.
+#[cfg(unix)]
+fn pending_bytes(s: &std::os::unix::net::UnixStream) -> usize {
+    use std::os::fd::AsRawFd;
+    let mut n: libc::c_int = 0;
+    // SAFETY: FIONREAD writes one int into `n`.
+    if unsafe { libc::ioctl(s.as_raw_fd(), libc::FIONREAD, &mut n) } == 0 {
+        n.max(0) as usize
+    } else {
+        0
+    }
+}
+
 #[cfg(unix)]
 const RELAY_TIMINGS: RelayTimings = RelayTimings {
     gap: Duration::from_secs(6),
@@ -1971,6 +2000,8 @@ fn run_proc(io: ProcIo, timings: RelayTimings) {
     let mut accepted = false;
     let mut decoder = wire::Decoder::new();
     let mut last_tick = Instant::now();
+    // Since when the host has had unread bytes of the relay's stream.
+    let mut behind_since: Option<Instant> = None;
     let mut buf = vec![0u8; 64 * 1024];
     let mut out: Vec<RawEvent> = Vec::new();
 
@@ -2095,7 +2126,10 @@ fn run_proc(io: ProcIo, timings: RelayTimings) {
             if pid > 0 && !vm_process_running(pid) {
                 state.vm_gone();
             }
-            if pid > 0 && nanosb_platform::process::is_suspended(pid).unwrap_or(false) {
+            let behind = stream.as_ref().is_some_and(|s| pending_bytes(s) > 0);
+            behind_since = behind.then(|| behind_since.unwrap_or(now));
+            let suspended = pid > 0 && nanosb_platform::process::is_suspended(pid).unwrap_or(false);
+            if gap_clock_stopped(suspended, behind_since, now) {
                 state.pause(now);
             } else {
                 state.resume(now);
@@ -2840,6 +2874,28 @@ mod tests {
             "{:?}",
             kinds(&evs)
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_host_behind_the_stream_stops_the_heartbeat_clock_for_a_while() {
+        let now = Instant::now();
+        assert!(!gap_clock_stopped(false, None, now));
+        assert!(gap_clock_stopped(true, None, now), "a suspended VM");
+        assert!(gap_clock_stopped(
+            false,
+            Some(now - Duration::from_secs(5)),
+            now
+        ));
+        assert!(
+            !gap_clock_stopped(false, Some(now - HOST_BEHIND_MAX), now),
+            "not for longer than HOST_BEHIND_MAX"
+        );
+        // Bytes the host has not read yet are seen.
+        let (a, b) = std::os::unix::net::UnixStream::pair().unwrap();
+        assert_eq!(pending_bytes(&b), 0);
+        std::io::Write::write_all(&mut &a, b"heartbeat").unwrap();
+        assert_eq!(pending_bytes(&b), 9);
     }
 
     #[cfg(unix)]
