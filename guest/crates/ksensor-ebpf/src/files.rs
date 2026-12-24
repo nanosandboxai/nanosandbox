@@ -28,7 +28,10 @@ use crate::{
         relay_tgid, BPF_FS_MAGIC, CGROUP2_SUPER_MAGIC, CGROUP_SUPER_MAGIC, PROC_SUPER_MAGIC,
     },
     maps::{EXEC_AT, INIT_TASK, PENDING, RELAY_TASK, SCRATCH},
-    path::{full_path, kernel_str, watched, watched_path, Built, PathField, Watch},
+    path::{
+        full_path, kernel_str, watch_of, watched, watched_path, watched_path_of,
+        watched_walk_result, Built, PathField, Watch,
+    },
     record::{emit_denied_tamper, existing, is_decided, mark_decided, pending},
 };
 
@@ -63,13 +66,24 @@ fn file_call(dentry: u64, mnt: u64, mode: u32, defer_unknown: bool) {
     if kind_of(o) != kind::FILE_CHANGE {
         return;
     }
+    // An earlier hook of this call found its target outside every watched
+    // directory (an O_CREAT open passes path_mknod, then inode_create twice
+    // on an overlayfs root, then file_open): no second walk.
+    if is_decided(o) {
+        return;
+    }
+    // One walk: its answer, then (same CPU, nothing walked in between) its
+    // path.
+    let w;
     if let Some(p) = existing(o) {
         // SAFETY: a pending record of kind FILE_CHANGE.
         if unsafe { (*(p as *const FileChange)).path_len } != 0 {
             return;
         }
+        w = watched_walk_result(dentry, mnt);
     } else {
-        match watched(dentry, mnt) {
+        w = watched_walk_result(dentry, mnt);
+        match watch_of(w) {
             Watch::No => {
                 mark_decided(o);
                 return;
@@ -83,7 +97,7 @@ fn file_call(dentry: u64, mnt: u64, mode: u32, defer_unknown: bool) {
     };
     // SAFETY: a pending record of kind FILE_CHANGE.
     let r = unsafe { &mut *(p as *mut FileChange) };
-    if let Some(b) = watched_path(dentry, mnt, core::ptr::addr_of_mut!(r.path)) {
+    if let Some(b) = watched_path_of(w, core::ptr::addr_of_mut!(r.path)) {
         r.path_len = b.len;
         if b.truncated {
             r.hdr.flags |= flags::TRUNC_PATH;
@@ -564,6 +578,9 @@ pub fn path_symlink(ctx: LsmContext) -> i32 {
     0
 }
 
+/// No walk made (see `two_paths`): a value `ks_watched_walk` never returns.
+const NONE_WALK: u64 = u64::MAX - 1;
+
 /// Record a two-name call when either name is (or may be) watched.
 #[inline(always)]
 fn two_paths(old: u64, old_mnt: u64, new: u64, new_mnt: u64, mode: u32) {
@@ -574,17 +591,41 @@ fn two_paths(old: u64, old_mnt: u64, new: u64, new_mnt: u64, mode: u32) {
     if kind_of(o) != kind::FILE_CHANGE || existing(o).is_some() {
         return;
     }
-    if watched(old, old_mnt) == Watch::No && watched(new, new_mnt) == Watch::No {
-        mark_decided(o);
-        return;
-    }
+    // Each name is walked once where its walk can be reused: a path is built
+    // from the walk made just before it on this CPU (`watched_path_of`).
+    let wo = watched_walk_result(old, old_mnt);
+    let wn = if watch_of(wo) == Watch::No {
+        let wn = watched_walk_result(new, new_mnt);
+        if watch_of(wn) == Watch::No {
+            mark_decided(o);
+            return;
+        }
+        wn
+    } else {
+        NONE_WALK
+    };
     let Some((p, _)) = pending(o) else {
         return;
     };
     // SAFETY: a pending record of kind FILE_CHANGE.
     let r = unsafe { &mut *(p as *mut FileChange) };
-    let a = second(old, old_mnt, core::ptr::addr_of_mut!(r.path));
-    let b = second(new, new_mnt, core::ptr::addr_of_mut!(r.path2));
+    let (a, b);
+    if wn != NONE_WALK {
+        // The old name is outside every watched directory, the new one is
+        // (or may be) inside, and the last walk was the new name's.
+        b = watched_path_of(wn, core::ptr::addr_of_mut!(r.path2)).unwrap_or(Built {
+            len: 0,
+            truncated: true,
+        });
+        a = full_path(old, old_mnt, core::ptr::addr_of_mut!(r.path));
+    } else {
+        // The last walk was the old name's.
+        a = watched_path_of(wo, core::ptr::addr_of_mut!(r.path)).unwrap_or(Built {
+            len: 0,
+            truncated: true,
+        });
+        b = second(new, new_mnt, core::ptr::addr_of_mut!(r.path2));
+    }
     r.path_len = a.len;
     r.path2_len = b.len;
     if a.truncated {

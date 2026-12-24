@@ -556,7 +556,16 @@ pub extern "C" fn ks_watched_path(dentry: u64, vfsmnt: u64, dst: *mut PathField)
         return NONE;
     }
     let w = ks_watched_walk(dentry, vfsmnt);
-    if w == NONE {
+    ks_watched_path_of(w, dst)
+}
+
+/// Global function: [`ks_watched_path`] from the result `w` of the walk
+/// just made on this CPU ([`ks_watched_walk`]; its components are still in
+/// the scratch), so a hook that first needs the answer walks once.
+#[inline(never)]
+#[unsafe(no_mangle)]
+pub extern "C" fn ks_watched_path_of(w: u64, dst: *mut PathField) -> u64 {
+    if dst.is_null() || w == NONE {
         return NONE;
     }
     let n = ((w >> 8) & 0xff) as u64;
@@ -639,6 +648,32 @@ pub fn watched(dentry: u64, vfsmnt: u64) -> Watch {
     } else {
         Watch::Yes
     }
+}
+
+/// The walk behind [`watched`]: pass its result to [`watch_of`] and
+/// [`watched_path_of`] (same CPU, same program, nothing walked in between).
+#[inline(always)]
+pub fn watched_walk_result(dentry: u64, vfsmnt: u64) -> u64 {
+    ks_watched_walk(dentry, vfsmnt)
+}
+
+/// [`watched`] of a walk's result.
+#[inline(always)]
+pub fn watch_of(w: u64) -> Watch {
+    if w == NONE {
+        Watch::No
+    } else if w & UNDECIDED != 0 {
+        Watch::Unknown
+    } else {
+        Watch::Yes
+    }
+}
+
+/// [`watched_path`] of a walk's result (see [`watched_walk_result`]).
+#[inline(always)]
+pub fn watched_path_of(w: u64, dst: *mut [u8; PATH_LEN]) -> Option<Built> {
+    let v = ks_watched_path_of(w, dst as *mut PathField);
+    (v != NONE).then(|| unpack(v))
 }
 
 /// Path of `dentry` if it is (or may be) under a watched directory, into
