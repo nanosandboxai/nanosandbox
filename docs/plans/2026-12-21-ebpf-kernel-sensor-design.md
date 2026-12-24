@@ -876,10 +876,21 @@ user); SEV, TDX and riscv64 firmware build and pass `--built`:
    `e207d8be` (symlinks, fifos and device nodes: in the server's memory,
    one VM run) and `81b90379` (`trusted.*` kept as
    `user.virtiofs.trusted.*`, for overlayfs in the guest) and `666bdf6c`
-   (the guest's mode in the override, owner access on the host), merge
-   into `nanosandbox` pending; `runtime/scripts/patches/README.md`), and
-   the runtime writes it for image files when it extracts as an
-   unprivileged Linux user.
+   (the guest's mode in the override, owner access on the host) and
+   `31e6e523` (review fixes: the root share is root's where no owner is
+   kept, host modes there exactly 0600 / 0700, a host file system without
+   `user.*` xattrs refused as the root, setuid/setgid cleared as the guest
+   expects) and `e506c631` (an existing name answers ESTALE on create; a
+   read-only root share without xattrs is served), merge into
+   `nanosandbox` pending;
+   `runtime/scripts/patches/README.md`), and the runtime writes it for
+   image files when it extracts as an unprivileged Linux user (host modes
+   0600 / 0700) and for what it makes for the workload (home and working
+   folders `uid:gid:755`, `/.nanosb_user.json` `0:0:444`, its `agent`
+   share `0:0:700`). Project and agent-state mounts keep the host user's
+   owner where none is kept; each stat there opens and closes the file on
+   the host (about 1.1 µs per lookup; host file watchers see one event per
+   stat). Behaviour and cost: `runtime/README.md` "Directory mode".
 
 ## 8. Left to the builder
 

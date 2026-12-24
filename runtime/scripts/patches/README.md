@@ -130,12 +130,38 @@ passes); until then this repository pins the feature-branch tip:
   (virtiofs mounts with `default_permissions`). overlayfs makes its work
   folder with mode 0. The runtime likewise gives extracted image files
   owner access on the host when it keeps their mode in the xattr.
+- `31e6e523` — review fixes. The root share (`/dev/root`, the root in
+  directory mode and the boot dir in disk mode) is root's where no owner is
+  kept: an entry without an override (or with `x` parts) shows `0:0`, so a
+  workload with the host user's uid cannot write what the host user owns;
+  there the host mode is exactly the server's own access (0600 / 0700, no
+  setuid/setgid/sticky on the host) and every mode lives in the override;
+  setuid/setgid are cleared as the guest expects (`HANDLE_KILLPRIV_V2`).
+  A host file system without `user.*` xattrs is refused as a writable root share
+  (e.g. tmpfs before Linux 6.6, many NFS mounts); other shares are then
+  served with host owners. Other shares (project mounts) keep the host
+  user's owner where none is kept and the guest's rwx bits plus owner
+  access on the host. Any guest user creates files as itself; the owners of
+  symlinks, fifos and sockets are kept for one VM run, budgeted, and after
+  a restart show as root's on the root share. Each lookup or getattr of a
+  regular file or folder costs about 1.1 µs more (an open, `fgetxattr` and
+  close on the host), and on a project mount each stat thus opens and
+  closes the file on the host, so host file watchers see one event per
+  stat. The runtime gives what it makes for the workload its owner
+  (`set_guest_owner` in `runtime/crates/runtime/src/runtime/libkrun.rs`: the
+  home and working folders it creates `uid:gid:755`, `/.nanosb_user.json`
+  `0:0:444`, the `agent` share `0:0:700` and its boot env file `0:0:600`),
+  and image files whose ownership it keeps in the xattr get host mode
+  exactly 0600 / 0700 (`image.rs`).
+- `e506c631` — creating a name that already exists answers ESTALE (the
+  guest kernel looks it up again) instead of taking the file over, and a
+  read-only root share on a host file system without xattrs is served.
   Between `ac1c9923` and `be5ecd82` the `nanosandbox` branch carries the
   virtiofs commits listed by
   `git log --oneline ac1c9923..be5ecd82` in the fork.
 
 `runtime/scripts/build-libkrun.sh` fetches the pinned commit by SHA
-(`666bdf6c`, feature branch `feat/linux-virtiofs-override-stat`, merge
+(`e506c631`, feature branch `feat/linux-virtiofs-override-stat`, merge
 pending; it contains `78c8c5b7`, `9fbc8426`, `be8be873`, `318bec16`, the
 fail-closed relay init above and the `nanosandbox` tip `be5ecd82`)
 and no longer applies patches at build time. The patch file below

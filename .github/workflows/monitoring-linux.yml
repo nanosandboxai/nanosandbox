@@ -44,7 +44,7 @@ env:
   CARGO_TERM_COLOR: always
   LIBKRUN_TAG: nanosandbox
   # The pinned `nanosandbox` commit of the libkrun fork (see build-libkrun.sh).
-  LIBKRUN_SHA: 666bdf6c107d311c0ebfc513e0feab394c26a2ae
+  LIBKRUN_SHA: e506c631b24b9ffebf9c5e7390671f217b3e881b
 
 jobs:
   kvm-probe:

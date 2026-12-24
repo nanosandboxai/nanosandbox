@@ -84,6 +84,40 @@ in `crates/runtime/src/lib.rs`.
 - **Linux x86_64**: Live-verified on KVM. Requires `/dev/kvm` accessible to the user.
 - **Windows 11 x64**: Host crates and the slim helper build and pass tests; no VM driver yet (WHP driver in progress).
 
+### Directory mode (`NANOSB_OCI_ROOTFS=dir`)
+
+The root is the extracted image directory, shared over virtiofs. Guest
+ownership and modes live in the `user.containers.override_stat` xattr
+(`uid:gid:mode`) wherever the host user cannot chown: always on macOS, and on
+Linux when the runtime runs as an unprivileged user (the libkrun fork's Linux
+server, branch `feat/linux-virtiofs-override-stat`, see
+`runtime/scripts/patches/README.md`). On such a Linux host:
+
+- The root share is root's where no owner is kept: an entry without an
+  override shows `0:0`, so a workload running with the host user's uid
+  cannot write what the host user owns. Host modes there are the server's
+  own access only (0600 / 0700); the guest's mode is in the override.
+  Image files get the same when extracted.
+- A host file system without `user.*` xattrs (tmpfs before Linux 6.6, many
+  NFS mounts) is refused as a writable root (a read-only root is served).
+- What the runtime makes for the workload carries its owner: the home and
+  working folders it creates (`uid:gid:755`), `/.nanosb_user.json`
+  (`0:0:444`), and the root folder itself when the image names no owner
+  for it (`0:0:755`; without it the macOS server shows the host user's uid,
+  which a runtime-created workload user has). Its own `agent` share is
+  `0:0:700` (the boot env file `0:0:600`); the exec agent's share
+  `/.nanosb-bin` is read-only.
+- Project and agent-state mounts keep the host user's owner where none is
+  kept (the workload must write them) and the guest's rwx bits plus owner
+  access on the host; guest chown there is kept in the override.
+- `trusted.*` attributes (overlayfs in the guest, e.g. dockerd) are kept as
+  `user.virtiofs.trusted.*`; symlink, fifo and socket owners are kept for
+  one VM run (after a restart they show as root's on the root share).
+- Cost: each lookup or getattr of a regular file or folder costs about
+  1.1 µs more (an open, `fgetxattr` and close on the host); on a project
+  mount each stat therefore opens and closes the file on the host, so host
+  file watchers see one event per stat.
+
 ## Build Instructions
 
 ### Prerequisites
