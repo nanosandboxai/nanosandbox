@@ -4489,6 +4489,13 @@ A row click opens the Sandboxes page's detail drawer (`nsb-sandbox-drawer`,
 sketch 2c–2c‴) right of the table. Everything it can do is in its header;
 there is no action bar.
 
+The table keeps the sketch's column widths (2, and 2c with the drawer open:
+`COLUMN_WIDTHS`, `COLUMN_WIDTHS_DRAWER` in `nsb-sandboxes.ts`) until a name
+is longer than its column: Linux draws Inter about 7 % wider than macOS, and
+a generated name has 8 hex digits. Then Name widens to the longest shown
+name as drawn (measured after each render), and the room comes from Agent /
+image only, which cuts its value with "…", never below 72 px (`fitName`).
+
 - **Header, line 1:** the status dot and the name (one line; a long name is
   cut with "…" and its full name is the tooltip; the buttons never shrink or
   move), then at the right end the state's actions, **•••** and **×**

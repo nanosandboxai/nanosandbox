@@ -78,6 +78,30 @@ export const COLUMN_WIDTHS = [3.55, 16.97, 19.68, 10.69, 8.78, 8.62, 10.93, 8.05
  */
 export const COLUMN_WIDTHS_DRAWER = [3.57, 19.05, 17.86, 11.01, 8.93, 8.63, 11.31, 5.95, 13.69] as const;
 
+/** The Agent / image column's least width (px) when Name takes room from it. */
+export const AGENT_MIN_WIDTH = 72;
+
+/**
+ * `widths` (%) with the Name column (index 1) at least `need` px of a
+ * `table` px wide table, the room taken from Agent / image (index 2), which
+ * cuts a long value anyway, down to {@link AGENT_MIN_WIDTH}. The sketch's
+ * widths hold a name on macOS; another OS's rendering of Inter (Linux: no
+ * subpixel positioning, about 7 % wider) or a longer generated name
+ * (`<agent>-<8 hex>`) needs more, and a name says which sandbox a row is.
+ */
+export function fitName(widths: readonly number[], table: number, need: number): number[] {
+  const out = [...widths];
+  if (!(table > 0) || out.length < 3) return out;
+  const name = (out[1] * table) / 100;
+  const agent = (out[2] * table) / 100;
+  const extra = Math.min(need - name, agent - AGENT_MIN_WIDTH);
+  if (!(extra > 0.5)) return out;
+  const pct = (extra / table) * 100;
+  out[1] += pct;
+  out[2] -= pct;
+  return out;
+}
+
 /** The table's natural width (px); narrower windows scroll it. */
 export const TABLE_MIN_WIDTH = 788;
 
@@ -147,7 +171,8 @@ export class NsbSandboxes extends LitElement {
     pageWidth: { state: true },
     importPath: { state: true },
     inflight: { state: true },
-    saving: { state: true }
+    saving: { state: true },
+    nameFit: { state: true }
   };
 
   rows: SandboxRow[] = [];
@@ -187,6 +212,9 @@ export class NsbSandboxes extends LitElement {
   private startedSeen = new Map<string, number | null>();
   private widthSave: ReturnType<typeof setTimeout> | null = null;
   private resize: ResizeObserver | null = null;
+  /** What the Name column needs (the longest shown name, padded) in a table that wide, px; measured after each render. */
+  nameFit: { need: number; table: number } = { need: 0, table: 0 };
+  private measuring: number | null = null;
   /** The manifest the Import sheet shows, or null when it is closed. */
   importPath: string | null = null;
   private unlistenDrop: UnlistenFn | null = null;
@@ -462,6 +490,8 @@ export class NsbSandboxes extends LitElement {
     this.unlistenDrop = null;
     this.resize?.disconnect();
     this.resize = null;
+    if (this.measuring !== null) cancelAnimationFrame(this.measuring);
+    this.measuring = null;
     this.flushWidth();
   }
 
@@ -612,6 +642,13 @@ export class NsbSandboxes extends LitElement {
 
   protected updated(): void {
     this.keepFocus();
+    // After the frame, not inside this update (a change here would ask for another at once).
+    if (this.measuring === null) {
+      this.measuring = requestAnimationFrame(() => {
+        this.measuring = null;
+        this.measureNames();
+      });
+    }
     const names = [
       ...new Set([
         ...this.visibleRows.filter((r) => r.state === "running").map((r) => r.name),
@@ -623,6 +660,22 @@ export class NsbSandboxes extends LitElement {
       this.lastNames = key;
       this.dispatchEvent(new CustomEvent<string[]>("nsb-visible-names", { detail: names, bubbles: true, composed: true }));
     }
+  }
+
+  /** Note what the Name column needs: its longest name as drawn, its padding and 1 px. */
+  private measureNames(): void {
+    const table = this.renderRoot.querySelector<HTMLElement>("table");
+    if (!table) return;
+    let need = 0;
+    for (const b of this.renderRoot.querySelectorAll<HTMLElement>("tbody td:nth-child(2) > b")) {
+      const td = b.parentElement as HTMLElement;
+      const css = getComputedStyle(td);
+      const range = document.createRange();
+      range.selectNodeContents(b);
+      need = Math.max(need, range.getBoundingClientRect().width + parseFloat(css.paddingLeft) + parseFloat(css.paddingRight) + 1);
+    }
+    const width = table.getBoundingClientRect().width;
+    if (Math.abs(need - this.nameFit.need) > 0.5 || Math.abs(width - this.nameFit.table) > 0.5) this.nameFit = { need, table: width };
   }
 
   /** Show `action`'s spinner on `name` from now until its row's state says it, or `fn` settles. */
@@ -1042,7 +1095,7 @@ export class NsbSandboxes extends LitElement {
           ${rows.length === 0
             ? html`<div class="empty">${this.rows.length === 0 ? "No sandboxes yet." : "No sandboxes match this filter."}</div>`
             : html`<table @keydown=${(e: KeyboardEvent) => tableKeydown(e, ids, this.setPicked)}>
-                <colgroup>${(selected ? COLUMN_WIDTHS_DRAWER : COLUMN_WIDTHS).map((w) => html`<col style="width:${w}%" />`)}</colgroup>
+                <colgroup>${fitName(selected ? COLUMN_WIDTHS_DRAWER : COLUMN_WIDTHS, this.nameFit.table, this.nameFit.need).map((w) => html`<col style="width:${w}%" />`)}</colgroup>
                 <thead><tr><th class="pk">${renderHeadBox(ids, this.picked, this.setPicked, "sandboxes")}</th><th>Name</th><th>Agent / image</th><th>State</th><th>CPU</th><th>Mem</th><th>Ports</th><th>Uptime</th><th></th></tr></thead>
                 <tbody>${rows.map((r) => this.renderRow(r))}</tbody>
               </table>`}

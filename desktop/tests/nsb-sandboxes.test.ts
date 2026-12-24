@@ -641,3 +641,27 @@ describe("nsb-sandboxes", () => {
     el.remove();
   });
 });
+
+describe("fitName", () => {
+  it("leaves the sketch's widths while the name fits", async () => {
+    const { fitName, COLUMN_WIDTHS_DRAWER } = await import("../src/components/nsb-sandboxes");
+    expect(fitName(COLUMN_WIDTHS_DRAWER, 672, 122)).toEqual([...COLUMN_WIDTHS_DRAWER]);
+    expect(fitName(COLUMN_WIDTHS_DRAWER, 0, 500)).toEqual([...COLUMN_WIDTHS_DRAWER]);
+  });
+
+  it("widens Name to what it needs, from Agent / image only, down to its least width", async () => {
+    const { fitName, COLUMN_WIDTHS_DRAWER, AGENT_MIN_WIDTH } = await import("../src/components/nsb-sandboxes");
+    const px = (w: number[]) => w.map((p) => (p * 672) / 100);
+    const before = px([...COLUMN_WIDTHS_DRAWER]);
+    // Linux draws opencode-91aa4e 117 px wide: 117 + 12 padding + 1.
+    const wider = px(fitName(COLUMN_WIDTHS_DRAWER, 672, 130));
+    expect(wider[1]).toBeCloseTo(130, 5);
+    expect(wider[2]).toBeCloseTo(before[2] - (130 - before[1]), 5);
+    expect(wider.slice(3)).toEqual(before.slice(3));
+    expect(wider.reduce((a, b) => a + b)).toBeCloseTo(672, 5);
+    // A very long name never takes Agent / image below its least width.
+    const most = px(fitName(COLUMN_WIDTHS_DRAWER, 672, 400));
+    expect(most[2]).toBeCloseTo(AGENT_MIN_WIDTH, 5);
+    expect(most[1]).toBeCloseTo(before[1] + before[2] - AGENT_MIN_WIDTH, 5);
+  });
+});
