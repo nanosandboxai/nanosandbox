@@ -118,12 +118,17 @@ passes); until then this repository pins the feature-branch tip:
   creation and by chown; it lasts one VM run (after a restart such a file
   shows its host owner until chowned again). Without it apk warned for
   every symlink and exited non-zero.
+- `81b90379` — `trusted.*` attributes, which an unprivileged host user
+  cannot set, are kept as `user.virtiofs.trusted.*` (as virtiofsd's
+  `--xattrmap`); the guest cannot use `user.virtiofs.*` names itself.
+  overlayfs in the guest (Docker's storage driver on a directory root)
+  needs them.
   Between `ac1c9923` and `be5ecd82` the `nanosandbox` branch carries the
   virtiofs commits listed by
   `git log --oneline ac1c9923..be5ecd82` in the fork.
 
 `runtime/scripts/build-libkrun.sh` fetches the pinned commit by SHA
-(`e207d8be`, feature branch `feat/linux-virtiofs-override-stat`, merge
+(`81b90379`, feature branch `feat/linux-virtiofs-override-stat`, merge
 pending; it contains `78c8c5b7`, `9fbc8426`, `be8be873`, `318bec16`, the
 fail-closed relay init above and the `nanosandbox` tip `be5ecd82`)
 and no longer applies patches at build time. The patch file below
