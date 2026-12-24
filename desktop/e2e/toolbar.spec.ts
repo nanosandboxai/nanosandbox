@@ -3,7 +3,7 @@
 // double-click, the project menu's keyboard, the split New sandbox menu and
 // the notifications bell.
 import { expect, test, type Page } from "@playwright/test";
-import { openScreen } from "./support/app";
+import { openScreen, posixPage } from "./support/app";
 import { hintOf, literally } from "./support/keys";
 
 function windowCalls(page: Page): Promise<string[]> {
@@ -11,6 +11,8 @@ function windowCalls(page: Page): Promise<string[]> {
 }
 
 test("window_controls_and_double_click_drive_the_window", async ({ page }) => {
+  // The macOS / Linux controls (windows-titlebar.spec.ts has Windows' own).
+  await posixPage(page);
   await openScreen(page, "ws");
   const controls = page.locator("nsb-window-controls");
   await expect(controls.getByRole("button")).toHaveCount(3);

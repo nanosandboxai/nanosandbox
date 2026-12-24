@@ -22,3 +22,21 @@ export async function forceWindows(page: Page): Promise<void> {
     Object.defineProperty(navigator, "userAgentData", { value: { platform: "Windows", mobile: false, brands: [] }, configurable: true });
   });
 }
+
+/**
+ * Make a Windows page (Chromium on a Windows host) report Linux; leave any
+ * other page as it is. For tests of the macOS / Linux behaviour that the
+ * stub's POSIX world needs (its home is /Users/me, so a Windows page rightly
+ * asks for a drive-letter path) or that draws the macOS / Linux window
+ * controls. The Windows behaviour has its own tests (`forceWindows`:
+ * windows-titlebar.spec.ts; the Windows path rules: tests/validation-cases.json).
+ */
+export async function posixPage(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    const nav = navigator as Navigator & { userAgentData?: { platform?: string } };
+    if (!(/^win/i.test(nav.userAgentData?.platform ?? nav.platform ?? "") || /Windows/.test(nav.userAgent))) return;
+    Object.defineProperty(navigator, "platform", { value: "Linux x86_64", configurable: true });
+    Object.defineProperty(navigator, "userAgent", { value: "Mozilla/5.0 (X11; Linux x86_64)", configurable: true });
+    Object.defineProperty(navigator, "userAgentData", { value: { platform: "Linux", mobile: false, brands: [] }, configurable: true });
+  });
+}

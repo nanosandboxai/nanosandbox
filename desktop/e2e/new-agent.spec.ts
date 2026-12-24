@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { openScreen } from "./support/app";
+import { openScreen, posixPage } from "./support/app";
 import { pressAction } from "./support/keys";
 
 test("submit_shows_loading_pane", async ({ page }) => {
@@ -153,6 +153,8 @@ test("model_suggestions_are_a_kit_combobox", async ({ page }) => {
 });
 
 test("a_folder_that_is_not_a_git_repository_is_used_as_a_folder", async ({ page }) => {
+  // POSIX paths, as the stub's home is (a Windows page asks for a drive letter).
+  await posixPage(page);
   await openScreen(page, "first");
   await page.getByRole("button", { name: "New sandbox", exact: true }).click();
   const sheet = page.getByRole("dialog", { name: "New sandbox" });
@@ -467,6 +469,8 @@ test("parity_new_env", async ({ page }) => {
 });
 
 test("a_project_folder_that_cant_be_used_says_why_and_blocks_create", async ({ page }) => {
+  // POSIX paths, as the stub's home is (a Windows page asks for a drive letter).
+  await posixPage(page);
   await openScreen(page, "first");
   await page.getByRole("button", { name: "New sandbox", exact: true }).click();
   const sheet = page.getByRole("dialog", { name: "New sandbox" });
