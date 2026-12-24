@@ -816,8 +816,9 @@ impl Sandbox {
             conn.set_read_timeout(left)?;
             let resp = match conn.next_response() {
                 Ok(r) => r,
-                // A read the deadline cut short (whatever the transport calls it).
-                Err(_) if Instant::now() >= deadline => {
+                // A read the deadline cut short (whatever the transport calls
+                // it; a Windows pipe's timer may fire a tick before it).
+                Err(_) if Instant::now() + TIMER_SLACK >= deadline => {
                     return Err(Error::Timeout("the command did not end in time".into()));
                 }
                 Err(e) => return Err(e),
@@ -1549,6 +1550,11 @@ impl AttachSession {
 /// The most text of one `exec_input` frame of
 /// [`Sandbox::exec_stream_with_input_until`].
 pub const EXEC_INPUT_CHUNK: usize = 64 * 1024;
+
+/// How early a read timeout may end before the deadline it was set for and
+/// still be that deadline: a Windows pipe's timer runs in ticks of about
+/// 16 ms.
+const TIMER_SLACK: Duration = Duration::from_millis(50);
 
 /// `text` in pieces of at most `max` bytes, each cut at a character's start.
 fn input_chunks(text: &str, max: usize) -> impl Iterator<Item = &str> {
