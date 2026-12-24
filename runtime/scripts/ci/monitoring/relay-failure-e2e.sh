@@ -28,11 +28,15 @@
 #                -> the relay's start fails before the ready byte with that
 #                cause recorded (sensor.dead, relay error); the workload
 #                never runs
-#   nocpu        the cpu controller cannot be enabled (bound to a cgroup v1
-#                hierarchy by the hook; on a kernel with RT_GROUP_SCHED the
-#                realtime tick thread has the same effect) -> the guest init
-#                names it on the console and stops the VM (122) before the
-#                workload starts
+#   nocpu        a Docker-mode sandbox (the only kind whose init turns the
+#                cpu controller on: user decision 2026-12-24, "cpu only with
+#                Docker") where the cpu controller cannot be enabled (bound
+#                to a cgroup v1 hierarchy by the hook; on a kernel with
+#                RT_GROUP_SCHED the realtime tick thread has the same
+#                effect) -> the guest init names it on the console and stops
+#                the VM (122) before the workload starts. Without Docker the
+#                controller is not asked for and the relay runs without
+#                cpu.weight (relay-cgroup-e2e, view)
 # Then init's own 30 s ready deadline (fork init, KRUN_MONITOR): a nohello
 # sandbox whose supervisor is frozen (SIGSTOP) is still stopped by the guest
 # init about 30 s after the VM's start; once thawed, the supervisor reads
@@ -78,6 +82,24 @@ start_case() {
   m="$1"
   mkdir -p "$WORK/bin-$m"
   cp "$AGENTS/exec-agent.$m" "$WORK/bin-$m/exec-agent"
+  if [ "$m" = nocpu ]; then
+    # Docker mode, through the spec front door (the cpu controller is only
+    # asked for with Docker).
+    cat > "$WORK/nocpu.spec.json" <<'EOF'
+{
+  "name": "relayfail-nocpu",
+  "image": "docker.io/library/docker:27-dind",
+  "cpus": 2,
+  "memory_mb": 1024,
+  "timeout_secs": 300,
+  "command": "/bin/sh",
+  "command_args": ["-c", "echo ran > /agent/ran; while :; do echo x > /tmp/loop; sleep 0.3; done"],
+  "docker": {"enabled": true, "data_size_bytes": 1073741824}
+}
+EOF
+    NANOSB_GUEST_BIN_DIR="$WORK/bin-$m" "$BIN" supervise --name "relayfail-$m-$$" --spec "$WORK/nocpu.spec.json" > "$WORK/$m.run" 2>&1 || true
+    return
+  fi
   NANOSB_GUEST_BIN_DIR="$WORK/bin-$m" "$BIN" run --name "relayfail-$m-$$" --exec --detach --memory 1024 --timeout 300 \
     docker.io/library/alpine:latest /bin/sh -c 'echo ran > /agent/ran; while :; do echo x > /tmp/loop; sleep 0.3; done' > "$WORK/$m.run" 2>&1 || true
 }
