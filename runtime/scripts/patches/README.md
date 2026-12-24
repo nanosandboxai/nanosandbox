@@ -123,12 +123,19 @@ passes); until then this repository pins the feature-branch tip:
   `--xattrmap`); the guest cannot use `user.virtiofs.*` names itself.
   overlayfs in the guest (Docker's storage driver on a directory root)
   needs them.
+- `666bdf6c` — the guest's mode goes into the override too where it
+  differs from the host's: the server creates and chmods files and folders
+  with its own owner access added on the host (rw, and x for folders, as
+  the macOS server does); the guest's kernel checks the guest's mode
+  (virtiofs mounts with `default_permissions`). overlayfs makes its work
+  folder with mode 0. The runtime likewise gives extracted image files
+  owner access on the host when it keeps their mode in the xattr.
   Between `ac1c9923` and `be5ecd82` the `nanosandbox` branch carries the
   virtiofs commits listed by
   `git log --oneline ac1c9923..be5ecd82` in the fork.
 
 `runtime/scripts/build-libkrun.sh` fetches the pinned commit by SHA
-(`81b90379`, feature branch `feat/linux-virtiofs-override-stat`, merge
+(`666bdf6c`, feature branch `feat/linux-virtiofs-override-stat`, merge
 pending; it contains `78c8c5b7`, `9fbc8426`, `be8be873`, `318bec16`, the
 fail-closed relay init above and the `nanosandbox` tip `be5ecd82`)
 and no longer applies patches at build time. The patch file below

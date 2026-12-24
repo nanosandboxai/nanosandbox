@@ -31,6 +31,8 @@ VARIANTS="RAW A A2 ACG B"
 # Five 1-vCPU sandboxes on a 4-core runner, only one streaming at a time:
 # above the host's default CPU budget for admission (the cores).
 export NANOSB_CPU_BUDGET="${NANOSB_CPU_BUDGET:-8}"
+# What else still runs (and so holds CPU budget) before the gate starts.
+"$BIN" ps -a 2>&1 | grep -iv "stopped\|error" >&2 || true
 for kv in ${SENSOR_OVERHEAD_VARIANTS:-}; do VARIANTS="$VARIANTS ${kv%%=*}"; done
 ROUND=1
 name() { echo "tput-$1-$ROUND-$$"; }

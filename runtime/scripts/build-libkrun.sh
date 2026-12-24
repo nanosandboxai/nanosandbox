@@ -34,7 +34,7 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 #   - fail-closed kernel-sensor relay init (KRUN_MONITOR, KRUN_MONITOR_CGROUPS)
 # Base upstream tag: v1.19.5.
 LIBKRUN_TAG="${LIBKRUN_TAG:-nanosandbox}"
-LIBKRUN_SHA="${LIBKRUN_SHA:-81b90379cfc188eacc428aefe9f1e36770c9423d}"
+LIBKRUN_SHA="${LIBKRUN_SHA:-666bdf6c107d311c0ebfc513e0feab394c26a2ae}"
 # Both can be overridden to build a fork feature branch for verification (CI
 # does this for branches not yet merged to `nanosandbox`); release builds use
 # the defaults above.
