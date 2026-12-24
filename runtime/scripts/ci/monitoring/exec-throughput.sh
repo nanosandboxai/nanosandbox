@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Throughput gate for exec output (plan 2 task 3; design 2026-12-21 §2):
-# bulk `nanosb exec` output streamed out of the guest, in rotating order,
-# compared by median:
+# bulk `nanosb exec` output streamed out of the guest, every variant once
+# per run i in rotating order, compared per round by the median of the
+# paired ratios t_v,i / t_base,i (21 runs per round by default):
 #   RAW  unmonitored (`--no-monitor`: clients talk to libkrun's socket)
 #   A    monitored, proc layer off (recording exec proxy, no kernel sensor)
 #   B    monitored, every layer on (proxy + exec tap + the eBPF sensor)
@@ -21,17 +22,18 @@
 set -euo pipefail
 BIN="${1:?usage: exec-throughput.sh <nanosb binary> [MiB] [runs]}"
 MIB="${2:-256}"
-RUNS="${3:-11}"
+RUNS="${3:-21}"
 BYTES=$((MIB * 1024 * 1024))
 HERE="$(cd "$(dirname "$0")" && pwd)"
 . "$HERE/lib-ksensor.sh"
 WORK="$(mktemp -d)"
 ROUNDS="${SENSOR_OVERHEAD_ROUNDS:-1}"
-VARIANTS="RAW A A2 ACG B"
+VARIANTS="RAW A A2 B"
 # More cgroup-only variants (informational): THROUGHPUT_CG_VARIANTS="name=+ctl,+ctl ..."
 # is A with the exec agent moved into a child cgroup with those controllers
-# enabled ("none": no controller), as ACG is with "+cpu,+cpuset,+pids".
-CGV="ACG=+cpu,+cpuset,+pids ${THROUGHPUT_CG_VARIANTS:-}"
+# enabled ("none": no controller); e.g. ACG="+cpu,+cpuset,+pids" is what
+# the guest init enabled for every monitored sandbox before 2026-12-24.
+CGV="${THROUGHPUT_CG_VARIANTS:-}"
 for kv in ${THROUGHPUT_CG_VARIANTS:-}; do VARIANTS="$VARIANTS ${kv%%=*}"; done
 # One sandbox of the default 2 vCPUs per variant on a 4-core runner, only
 # one streaming at a time: above the host's default CPU budget for
@@ -81,10 +83,8 @@ for v in $VARIANTS; do
   esac
 done
 for v in $VARIANTS; do ks_wait_exec "$BIN" "$(name "$v")"; done
-# Cgroup-only variants (informational, not gated; ACG: the controllers the
-# guest init enables for a monitored sandbox, cpu, cpuset, pids): A with the
-# exec agent, and so its sessions, in a child cgroup: B's cgroup set-up
-# without the sensor.
+# Cgroup-only variants (THROUGHPUT_CG_VARIANTS; informational, not gated):
+# A with the exec agent, and so its sessions, in a child cgroup.
 for v in $VARIANTS; do
   ctl="$(cg_of "$v")"; [ -n "$ctl" ] || continue
   [ "$ctl" = none ] && ctl="" || ctl="$(echo "$ctl" | tr ',' ' ')"
@@ -164,8 +164,16 @@ for v in variants:
 # over the rounds are reported.
 rounds = sorted({r[1].split(".")[0] for r in rows}, key=int)
 def loss(base, v, k):
-    t = lambda x: statistics.median(int(r[2]) for r in rows if r[0] == x and r[1].split(".")[0] == k)
-    return (t(v) / t(base) - 1) / (t(v) / t(base)) * 100  # throughput loss = 1 - t_base / t_v
+    # Paired: run i of the round streams every variant back to back
+    # (rotating order), so t_v,i / t_base,i cancels what drifts over the
+    # round on a shared host; the round's ratio is the median of those.
+    # Throughput loss = 1 - t_base / t_v, as before.
+    by = {}
+    for r in rows:
+        if r[1].split(".")[0] == k:
+            by.setdefault(r[1], {})[r[0]] = int(r[2])
+    q = statistics.median(x[v] / x[base] for x in by.values() if v in x and base in x)
+    return (1 - 1 / q) * 100
 table = ["", "| Loss | " + " | ".join(f"Round {k}" for k in rounds) + " | Mean | Spread |",
          "|---|" + "---|" * len(rounds) + "---|---|"]
 for base, v, what in [("RAW", "B", "all monitoring (B vs RAW)"), ("A", "B", "kernel sensor (B vs A)"),
