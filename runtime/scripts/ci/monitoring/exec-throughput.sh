@@ -38,6 +38,7 @@ for kv in ${THROUGHPUT_CG_VARIANTS:-}; do VARIANTS="$VARIANTS ${kv%%=*}"; done
 # admission (8 there).
 nv=0; for _ in $VARIANTS ${SENSOR_OVERHEAD_VARIANTS:-}; do nv=$((nv + 1)); done
 export NANOSB_CPU_BUDGET="${NANOSB_CPU_BUDGET:-$((nv * 2 + 2))}"
+export NANOSB_MAX_VMS="${NANOSB_MAX_VMS:-$((nv + 1))}"
 cg_of() { for kv in $CGV; do [ "${kv%%=*}" = "$1" ] && { echo "${kv#*=}"; return 0; }; done; return 0; }
 for kv in ${SENSOR_OVERHEAD_VARIANTS:-}; do VARIANTS="$VARIANTS ${kv%%=*}"; done
 ROUND=1
