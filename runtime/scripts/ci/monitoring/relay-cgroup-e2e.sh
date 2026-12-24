@@ -91,7 +91,7 @@ collect move
 detached dind docker.io/library/docker:27-dind 2048
 sh_in dind "dind true >/dev/null 2>&1; echo dind-rc=\$?"
 sh_in dind "(dockerd > /tmp/dockerd.log 2>&1 &); for i in \$(seq 1 60); do docker info >/dev/null 2>&1 && break; sleep 1; done;
-  docker run -d --cpus 0.5 --name c1 docker.io/library/alpine:latest sleep 60 >/tmp/run.log 2>&1 && echo container-up || { echo container-failed; tail -3 /tmp/run.log; tail -12 /tmp/dockerd.log; };
+  docker run -d --cpus 0.5 --name c1 docker.io/library/alpine:latest sleep 60 >/tmp/run.log 2>&1 && echo container-up || { echo container-failed; tail -3 /tmp/run.log; tail -12 /tmp/dockerd.log; dmesg 2>/dev/null | grep -i overlay | tail -8; };
   ID=\$(docker inspect -f '{{.Id}}' c1 2>/dev/null); ls /sys/fs/cgroup/docker/\$ID/cgroup.procs >/dev/null 2>&1 && echo container-cg-nested;
   echo cpu-max=\$(cat /sys/fs/cgroup/docker/\$ID/cpu.max 2>/dev/null);
   P=\$(docker inspect -f '{{.State.Pid}}' c1 2>/dev/null); echo cpid-cg=\$(cat /proc/\$P/cgroup 2>/dev/null)"
