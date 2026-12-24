@@ -27,7 +27,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 . "$HERE/lib-ksensor.sh"
 WORK="$(mktemp -d)"
 ROUNDS="${SENSOR_OVERHEAD_ROUNDS:-1}"
-VARIANTS="RAW A A2 B"
+VARIANTS="RAW A A2 ACG B"
 for kv in ${SENSOR_OVERHEAD_VARIANTS:-}; do VARIANTS="$VARIANTS ${kv%%=*}"; done
 ROUND=1
 name() { echo "tput-$1-$ROUND-$$"; }
@@ -59,12 +59,22 @@ for v in $VARIANTS; do
   for kv in ${SENSOR_OVERHEAD_VARIANTS:-}; do [ "${kv%%=*}" = "$v" ] && dir="${kv#*=}"; done
   case "$v" in
     RAW) "$BIN" run --name "$(name RAW)" --exec --detach --no-monitor --memory 1024 --timeout 3600 "$IMG" sleep 3500 >/dev/null ;;
-    A | A2) NANOSB_MONITOR_POLICY="$WORK/policy/proc-off.yml" "$BIN" run --name "$(name "$v")" --exec --detach --memory 1024 --timeout 3600 "$IMG" sleep 3500 >/dev/null ;;
+    A | A2 | ACG) NANOSB_MONITOR_POLICY="$WORK/policy/proc-off.yml" "$BIN" run --name "$(name "$v")" --exec --detach --memory 1024 --timeout 3600 "$IMG" sleep 3500 >/dev/null ;;
     B) "$BIN" run --name "$(name B)" --exec --detach --memory 1024 --timeout 3600 "$IMG" sleep 3500 >/dev/null ;;
     *) NANOSB_GUEST_BIN_DIR="$dir" "$BIN" run --name "$(name "$v")" --exec --detach --memory 1024 --timeout 3600 "$IMG" sleep 3500 >/dev/null ;;
   esac
 done
 for v in $VARIANTS; do ks_wait_exec "$BIN" "$(name "$v")"; done
+# ACG (informational, not gated): A with the exec agent, and so its
+# sessions, in a child cgroup with the controllers the guest init enables
+# for a monitored sandbox (cpu, cpuset, pids): B's cgroup set-up without
+# the sensor.
+case " $VARIANTS " in *" ACG "*)
+  "$BIN" exec "$(name ACG)" --shell -- 'grep -q " /sys/fs/cgroup cgroup2 " /proc/mounts || mount -t cgroup2 none /sys/fs/cgroup;
+    echo "+cpu +cpuset +pids" > /sys/fs/cgroup/cgroup.subtree_control; mkdir -p /sys/fs/cgroup/t;
+    for p in /proc/[0-9]*; do case "$(tr "\0" " " < $p/cmdline 2>/dev/null)" in */exec-agent\ boot*|*/exec-agent\ 1024*) [ "${p#/proc/}" != 1 ] && echo ${p#/proc/} > /sys/fs/cgroup/t/cgroup.procs;; esac; done;
+    cat /sys/fs/cgroup/t/cgroup.procs | wc -l' >&2 ;;
+esac
 
 for v in $VARIANTS; do run_once "$(name "$v")" >/dev/null; done   # warm-up
 # Guest CPU accounting (user, system, steal ticks of /proc/stat) and, in B,
@@ -86,7 +96,7 @@ for i in $(seq 1 "$RUNS"); do
 done
 for v in $VARIANTS; do echo "info round $ROUND after: $v $(guest_cpu "$(name "$v")")" >&2; done
 for v in $VARIANTS; do
-  sup="$(ps -eo pid=,args= | awk -v n="$(name "$v")" '$0 ~ n && /__supervise/ {print $1; exit}')"
+  sup="$(ps -eo pid=,args= | awk -v n="$(name "$v")" '$0 ~ n && /__supervise/ && !p {print $1; p=1}')" || true
   [ -n "$sup" ] && echo "info host cpu $v: supervisor $(ps -o time= -p "$sup" | tr -d ' '), VM process $(ps -o time= --ppid "$sup" 2>/dev/null | tr -d ' ' | paste -sd+ -)" >&2
 done
 for v in $VARIANTS; do
@@ -125,7 +135,8 @@ for v in variants:
     need(len(closes) >= runs, f"{v}: bulk sessions of the last round went through the proxy and were counted ({len(closes)})")
     need(lost == 0, f"{v}: no exec chunks lost by the decoder ({lost} loss events)")
     started = any(e["kind"] == "sensor.start" and e.get("source") == "proc" for e in ev)
-    need(started == (v not in ("A", "A2")), f"{v}: kernel sensor {'off' if v in ('A', 'A2') else 'on'} as intended")
+    off = v in ("A", "A2", "ACG")
+    need(started == (not off), f"{v}: kernel sensor {'off' if off else 'on'} as intended")
 # Per round (fresh sandboxes each): every round is gated; mean and spread
 # over the rounds are reported.
 rounds = sorted({r[1].split(".")[0] for r in rows}, key=int)
@@ -135,7 +146,7 @@ def loss(base, v, k):
 table = ["", "| Loss | " + " | ".join(f"Round {k}" for k in rounds) + " | Mean | Spread |",
          "|---|" + "---|" * len(rounds) + "---|---|"]
 for base, v, what in [("RAW", "B", "all monitoring (B vs RAW)"), ("A", "B", "kernel sensor (B vs A)"),
-                      ("A", "A2", "noise floor (A2 vs A)")]:
+                      ("A", "A2", "noise floor (A2 vs A)"), ("A", "ACG", "cgroup set-up alone (ACG vs A)")]:
     pr = [loss(base, v, k) for k in rounds]
     table.append(f"| {what} | " + " | ".join(f"{x:+.2f} %" for x in pr)
                  + f" | {statistics.mean(pr):+.2f} % | {min(pr):+.2f} to {max(pr):+.2f} |")
