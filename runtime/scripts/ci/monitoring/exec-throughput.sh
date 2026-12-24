@@ -28,11 +28,17 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 WORK="$(mktemp -d)"
 ROUNDS="${SENSOR_OVERHEAD_ROUNDS:-1}"
 VARIANTS="RAW A A2 ACG B"
-# Five sandboxes of the default 2 vCPUs (10) on a 4-core runner, only one
-# streaming at a time: above the host's default CPU budget for admission (8).
-export NANOSB_CPU_BUDGET="${NANOSB_CPU_BUDGET:-12}"
-# What else still runs (and so holds CPU budget) before the gate starts.
-"$BIN" ps -a 2>&1 | grep -iv "stopped\|error" >&2 || true
+# More cgroup-only variants (informational): THROUGHPUT_CG_VARIANTS="name=+ctl,+ctl ..."
+# is A with the exec agent moved into a child cgroup with those controllers
+# enabled ("none": no controller), as ACG is with "+cpu,+cpuset,+pids".
+CGV="ACG=+cpu,+cpuset,+pids ${THROUGHPUT_CG_VARIANTS:-}"
+for kv in ${THROUGHPUT_CG_VARIANTS:-}; do VARIANTS="$VARIANTS ${kv%%=*}"; done
+# One sandbox of the default 2 vCPUs per variant on a 4-core runner, only
+# one streaming at a time: above the host's default CPU budget for
+# admission (8 there).
+nv=0; for _ in $VARIANTS ${SENSOR_OVERHEAD_VARIANTS:-}; do nv=$((nv + 1)); done
+export NANOSB_CPU_BUDGET="${NANOSB_CPU_BUDGET:-$((nv * 2 + 2))}"
+cg_of() { for kv in $CGV; do [ "${kv%%=*}" = "$1" ] && { echo "${kv#*=}"; return 0; }; done; return 0; }
 for kv in ${SENSOR_OVERHEAD_VARIANTS:-}; do VARIANTS="$VARIANTS ${kv%%=*}"; done
 ROUND=1
 name() { echo "tput-$1-$ROUND-$$"; }
@@ -64,23 +70,34 @@ for v in $VARIANTS; do
   for kv in ${SENSOR_OVERHEAD_VARIANTS:-}; do [ "${kv%%=*}" = "$v" ] && dir="${kv#*=}"; done
   case "$v" in
     RAW) "$BIN" run --name "$(name RAW)" --exec --detach --no-monitor --memory 1024 --timeout 3600 "$IMG" sleep 3500 >/dev/null ;;
-    A | A2 | ACG) NANOSB_MONITOR_POLICY="$WORK/policy/proc-off.yml" "$BIN" run --name "$(name "$v")" --exec --detach --memory 1024 --timeout 3600 "$IMG" sleep 3500 >/dev/null ;;
+    A | A2) NANOSB_MONITOR_POLICY="$WORK/policy/proc-off.yml" "$BIN" run --name "$(name "$v")" --exec --detach --memory 1024 --timeout 3600 "$IMG" sleep 3500 >/dev/null ;;
     B) "$BIN" run --name "$(name B)" --exec --detach --memory 1024 --timeout 3600 "$IMG" sleep 3500 >/dev/null ;;
-    *) NANOSB_GUEST_BIN_DIR="$dir" "$BIN" run --name "$(name "$v")" --exec --detach --memory 1024 --timeout 3600 "$IMG" sleep 3500 >/dev/null ;;
+    *) if [ -n "$(cg_of "$v")" ]; then
+         NANOSB_MONITOR_POLICY="$WORK/policy/proc-off.yml" "$BIN" run --name "$(name "$v")" --exec --detach --memory 1024 --timeout 3600 "$IMG" sleep 3500 >/dev/null
+         continue
+       fi
+       NANOSB_GUEST_BIN_DIR="$dir" "$BIN" run --name "$(name "$v")" --exec --detach --memory 1024 --timeout 3600 "$IMG" sleep 3500 >/dev/null ;;
   esac
 done
 for v in $VARIANTS; do ks_wait_exec "$BIN" "$(name "$v")"; done
-# ACG (informational, not gated): A with the exec agent, and so its
-# sessions, in a child cgroup with the controllers the guest init enables
-# for a monitored sandbox (cpu, cpuset, pids): B's cgroup set-up without
-# the sensor.
-case " $VARIANTS " in *" ACG "*)
-  "$BIN" exec "$(name ACG)" --shell -- 'grep -q " /sys/fs/cgroup cgroup2 " /proc/mounts || mount -t cgroup2 none /sys/fs/cgroup;
-    echo "+cpu +cpuset +pids" > /sys/fs/cgroup/cgroup.subtree_control; mkdir -p /sys/fs/cgroup/t;
-    for p in /proc/[0-9]*; do case "$(tr "\0" " " < $p/cmdline 2>/dev/null)" in */exec-agent\ boot*|*/exec-agent\ 1024*) [ "${p#/proc/}" != 1 ] && echo ${p#/proc/} > /sys/fs/cgroup/t/cgroup.procs;; esac; done;
-    cat /sys/fs/cgroup/t/cgroup.procs | wc -l' >&2 ;;
-esac
+# Cgroup-only variants (informational, not gated; ACG: the controllers the
+# guest init enables for a monitored sandbox, cpu, cpuset, pids): A with the
+# exec agent, and so its sessions, in a child cgroup: B's cgroup set-up
+# without the sensor.
+for v in $VARIANTS; do
+  ctl="$(cg_of "$v")"; [ -n "$ctl" ] || continue
+  [ "$ctl" = none ] && ctl="" || ctl="$(echo "$ctl" | tr ',' ' ')"
+  "$BIN" exec "$(name "$v")" --shell -- "grep -q ' /sys/fs/cgroup cgroup2 ' /proc/mounts || mount -t cgroup2 none /sys/fs/cgroup;
+    [ -z '$ctl' ] || echo '$ctl' > /sys/fs/cgroup/cgroup.subtree_control; mkdir -p /sys/fs/cgroup/t;
+    for p in /proc/[0-9]*; do case \"\$(tr '\\0' ' ' < \$p/cmdline 2>/dev/null)\" in */exec-agent\\ boot*|*/exec-agent\\ 1024*) [ \"\${p#/proc/}\" != 1 ] && echo \${p#/proc/} > /sys/fs/cgroup/t/cgroup.procs;; esac; done;
+    echo $v: \$(cat /sys/fs/cgroup/cgroup.subtree_control) moved \$(wc -l < /sys/fs/cgroup/t/cgroup.procs)" >&2
+done
 
+# Where an exec session runs (informational): its cgroup, and the
+# controllers on the cgroup root it sees.
+for v in $VARIANTS; do
+  echo "info cgroup $v: $("$BIN" exec "$(name "$v")" --shell -- 'echo "$(cat /proc/self/cgroup) ctl=[$(cat /sys/fs/cgroup/cgroup.subtree_control 2>/dev/null)] agent=$(cat /proc/$PPID/cgroup)"' 2>&1 | tr '\n' ' ')" >&2
+done
 for v in $VARIANTS; do run_once "$(name "$v")" >/dev/null; done   # warm-up
 # Guest CPU accounting (user, system, steal ticks of /proc/stat) and, in B,
 # the relay's own CPU time, before and after the round: informational, to
@@ -111,7 +128,7 @@ done
 remove_all
 done
 
-python3 - "$OUT" "$WORK" "$VARIANTS" "$BYTES" "$RUNS" <<'PY'
+CG_NAMES="$(for kv in $CGV; do printf '%s ' "${kv%%=*}"; done)" python3 - "$OUT" "$WORK" "$VARIANTS" "$BYTES" "$RUNS" <<'PY'
 import json, os, statistics, sys
 out, work, variants, size, runs = sys.argv[1], sys.argv[2], sys.argv[3].split(), int(sys.argv[4]), int(sys.argv[5])
 rows = [l.split() for l in open(out) if len(l.split()) == 3]
@@ -140,7 +157,7 @@ for v in variants:
     need(len(closes) >= runs, f"{v}: bulk sessions of the last round went through the proxy and were counted ({len(closes)})")
     need(lost == 0, f"{v}: no exec chunks lost by the decoder ({lost} loss events)")
     started = any(e["kind"] == "sensor.start" and e.get("source") == "proc" for e in ev)
-    off = v in ("A", "A2", "ACG")
+    off = v in ("A", "A2") or v in os.environ.get("CG_NAMES", "").split()
     need(started == (not off), f"{v}: kernel sensor {'off' if off else 'on'} as intended")
 # Per round (fresh sandboxes each): every round is gated; mean and spread
 # over the rounds are reported.
@@ -151,7 +168,7 @@ def loss(base, v, k):
 table = ["", "| Loss | " + " | ".join(f"Round {k}" for k in rounds) + " | Mean | Spread |",
          "|---|" + "---|" * len(rounds) + "---|---|"]
 for base, v, what in [("RAW", "B", "all monitoring (B vs RAW)"), ("A", "B", "kernel sensor (B vs A)"),
-                      ("A", "A2", "noise floor (A2 vs A)"), ("A", "ACG", "cgroup set-up alone (ACG vs A)")]:
+                      ("A", "A2", "noise floor (A2 vs A)")] + [("A", v, f"cgroup only ({v} vs A)") for v in variants if v not in ("RAW", "A", "A2", "B") and v in os.environ.get("CG_NAMES", "").split()]:
     pr = [loss(base, v, k) for k in rounds]
     table.append(f"| {what} | " + " | ".join(f"{x:+.2f} %" for x in pr)
                  + f" | {statistics.mean(pr):+.2f} % | {min(pr):+.2f} to {max(pr):+.2f} |")

@@ -39,6 +39,10 @@ on:
         description: "Run only these live steps (space-separated: profile perf overhead throughput); empty runs every step"
         required: false
         default: ""
+      throughput_cg_variants:
+        description: "Extra cgroup-only throughput variants (THROUGHPUT_CG_VARIANTS, e.g. \"ANONE=none ACPU=+cpu\")"
+        required: false
+        default: ""
 
 env:
   CARGO_TERM_COLOR: always
@@ -473,7 +477,8 @@ jobs:
         run: |
           export PATH="$NANOSB_HOME/bin:$PATH"
           export DOCKER_CONFIG="$(mktemp -d)"; echo '{}' > "$DOCKER_CONFIG/config.json"
-          runtime/scripts/ci/monitoring/exec-throughput.sh "$PWD/target/release/nanosb"
+          THROUGHPUT_CG_VARIANTS="${{ inputs.throughput_cg_variants }}" \
+            runtime/scripts/ci/monitoring/exec-throughput.sh "$PWD/target/release/nanosb"
 
       - name: Upload reports
         if: success() || failure()
