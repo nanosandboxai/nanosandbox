@@ -346,7 +346,9 @@ The runtime boots via a **fork** of libkrun — `nanosandboxai/libkrun`, branch
 into `libkrun.a` (linked by `runtime/crates/libkrun-sys`). The fork carries
 nanosandbox commits on top of a pinned upstream tag: the guest-init hooks
 (`KRUN_NEXT_MODE`, `KRUN_EXTRA_MOUNTS`, `KRUN_NET_CONFIG`, `KRUN_EXEC_AGENT`,
-`NANOSB_ENV_FILE`, `KRUN_SCRUB_ENV`, `KRUN_MONITOR`, `KRUN_MONITOR_CGROUPS`) and
+`NANOSB_ENV_FILE`, `KRUN_SCRUB_ENV`, `KRUN_MONITOR`, `KRUN_MONITOR_CGROUPS`: the
+cgroup controllers init enables for a monitored workload, `cpuset,pids` without
+Docker, unset (all, `cpu` included) with it; `cpu` only when listed or unset) and
 macOS virtiofs hardening. The fork's `main` tracks upstream and has diverged from
 `nanosandbox` — never build from or push customizations to `main`.
 

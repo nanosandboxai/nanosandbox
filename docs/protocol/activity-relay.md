@@ -68,8 +68,11 @@ thread of its own (`SCHED_FIFO` 1, set before the ready byte; a refusal is
 a failed start: Error frame `sensor start: tick thread: SCHED_FIFO refused
 …` and no ready byte); without any byte for about 2.5 s (25
 checks at least 100 ms apart) init stops the VM (122). After the ready
-byte init enables the `cpu` cgroup controller for the workload's cgroups
-and stops the VM (122) before the workload starts when it cannot. The relay passes the host's `Stop`
+byte init enables the cgroup controllers `KRUN_MONITOR_CGROUPS` lists for
+the workload's cgroups (unset: all); `cpu` only when listed or unset, i.e.
+in Docker mode (user decision 2026-12-24, "cpu only with Docker"), and
+then it stops the VM (122) before the workload starts when it cannot. The
+relay holds `cpu.weight` 10000 only when that controller is on. The relay passes the host's `Stop`
 frame to init as `S`: init sends the workload SIGTERM, SIGKILL 3 s later,
 then its own kill, reap and drain run.
 

@@ -146,17 +146,30 @@ unchanged:
   `sensor start: tick thread: SCHED_FIFO refused …`, no ready byte, no
   workload): init's bound is sized for a realtime tick, and with a
   normal-priority one a busy guest could make init stop a healthy sandbox.
-  Init then enables the `cpu` controller for the root's children and
-  refuses the start (122) when the kernel refuses that: the relay's
-  `cpu.weight` hold and Docker's `--cpus` need it. Next to `cpu`, init
-  enables the controllers the runtime lists in `KRUN_MONITOR_CGROUPS`:
-  `cpuset` and `pids` for a sandbox without the Docker daemon, every
-  controller (the variable unset) for one with it. The reason is cost:
+  Init then enables the controllers the runtime lists in
+  `KRUN_MONITOR_CGROUPS` for the root's children: `cpuset` and `pids`
+  for a sandbox without the Docker daemon, every controller (the
+  variable unset, also what an older runtime sends) for one with it.
+  `cpu` comes on only when listed or with the variable unset, i.e. in
+  Docker mode, and then init refuses the start (122) when the kernel
+  refuses it (Docker's `--cpus` and the relay's `cpu.weight` hold need
+  it). User decision 2026-12-24, verbatim: **"cpu only with Docker"**:
+  "the guest init turns on the cgroup `cpu` controller only when
+  `KRUN_MONITOR_CGROUPS` lists it, which in practice means Docker-mode
+  sandboxes. Outside Docker the relay loses its cpu.weight protection,
+  and its SCHED_FIFO tick thread stays." The cause: on x86_64 the `cpu`
+  controller alone cost 7 % (disk root) to 17 % (directory root) of exec
+  output throughput (the sensor itself nothing on that path; §7), above
+  the 3 % gate. User-visible: outside Docker mode, cgroups the workload
+  creates (its own dockerd included) cannot limit CPU (`docker run
+  --cpus`); Docker mode keeps every controller (fork branch
+  `feat/init-cpu-docker-only`, `runtime/scripts/patches/README.md`). The reason is cost:
   out of the root cgroup, an enabled controller accounts for every
   process whether anything uses it, and `memory` and `io` together cost
   about one point of run time on a disk (ext4) root (with them the
   sensor measured +4.0 to +5.6 % on aarch64, at the 5 % gate of §7).
-  `cpu`, `cpuset` and `pids` cost nothing measurable. This is decided
+  `cpuset` and `pids` cost nothing measurable (`cpu` does on x86_64:
+  above). This is decided
   behaviour (user decision 2026-12-23: `memory` and `io` only in Docker
   mode), and it is user-visible: in a monitored sandbox without Docker
   mode, cgroups the workload creates itself cannot limit memory or I/O.
@@ -249,7 +262,8 @@ unchanged:
   only accounts; `hugetlb` limits huge pages, which the relay does not
   use. The move refusal itself depends on who writes and on the cgroup
   v2 root's kernfs node, not on the namespace the writer is in. The relay holds its
-  own `cpu.weight` at 10000 once the cpu controller is on. INIT_TASK is
+  own `cpu.weight` at 10000 when the cpu controller is on (Docker mode);
+  without it the relay needs and holds none. INIT_TASK is
   noted when the relay loads the sensor (init is its parent).
 - At the workload's end init first kills (SIGKILL) and reaps every other
   process, repeating until none is left (bounded at 3 s, else 122), from
@@ -847,7 +861,12 @@ user); SEV, TDX and riscv64 firmware build and pass `--built`:
    with the per-round values, their mean and spread reported, measured with
    the shipped (release) `nanosb`: a debug supervisor's per-event host cost
    (about 270 µs on the 4-core x86_64 runner) competes with the guest's
-   vCPUs and is not what users run. CI runs every
+   vCPUs and is not what users run. The throughput loss of a round is
+   taken from paired runs: each run streams every variant back to back in
+   rotating order, and the round's figure is the median of the per-run
+   ratios t_v / t_base over 21 runs (two identical sandboxes differed by
+   up to ±10 % per round with medians of 11 unpaired runs on the shared
+   runner); the limit and the rounds are unchanged. CI runs every
    check of this list in both rootfs modes (`monitoring-linux.yml`, one job
    per mode). `ksensor-profile.sh` (informational) splits the overhead: the
    same workloads in one proc-off guest with nothing loaded, with the
@@ -881,8 +900,8 @@ user); SEV, TDX and riscv64 firmware build and pass `--built`:
    kept, host modes there exactly 0600 / 0700, a host file system without
    `user.*` xattrs refused as the root, setuid/setgid cleared as the guest
    expects) and `e506c631` (an existing name answers ESTALE on create; a
-   read-only root share without xattrs is served), merge into
-   `nanosandbox` pending;
+   read-only root share without xattrs is served), merged into
+   `nanosandbox` as `e506c631` on 2026-12-24;
    `runtime/scripts/patches/README.md`), and the runtime writes it for
    image files when it extracts as an unprivileged Linux user (host modes
    0600 / 0700) and for what it makes for the workload (home and working

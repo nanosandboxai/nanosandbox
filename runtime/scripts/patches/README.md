@@ -96,9 +96,9 @@ ready pipe after the byte) stops every monitored sandbox at its end
 the host keeps the old end-of-run rule).
 
 Linux virtiofs ownership, from fork branch `feat/linux-virtiofs-override-stat`
-(off `nanosandbox@be5ecd82`; user decision 2026-12-23: "Fork change"). **The
-merge into `nanosandbox` is pending** (it needs the user's OK once the branch
-passes); until then this repository pins the feature-branch tip:
+(off `nanosandbox@be5ecd82`; user decision 2026-12-23: "Fork change"),
+**merged into `nanosandbox` as `e506c631` on 2026-12-24** (fast-forward,
+user decision "Yes, merge it"):
 
 - `9b03eb93` — a Linux virtiofs server without `CAP_SETUID` (an
   unprivileged host user) keeps the guest's owner, group and mode in the
@@ -160,10 +160,26 @@ passes); until then this repository pins the feature-branch tip:
   virtiofs commits listed by
   `git log --oneline ac1c9923..be5ecd82` in the fork.
 
+Monitoring init: the cgroup `cpu` controller only with Docker, from fork
+branch `feat/init-cpu-docker-only` (off `nanosandbox@e506c631`; user
+decision 2026-12-24: "cpu only with Docker"). **The merge into
+`nanosandbox` is pending** (it needs the user's OK after review); until
+then this repository pins the feature-branch tip:
+
+- `ed09d7a8` — init enables `cpu` for the workload's cgroups only when
+  `KRUN_MONITOR_CGROUPS` lists it or is unset (every controller, as an
+  older runtime gets); the runtime lists `cpuset,pids` without Docker and
+  leaves the variable unset with it, so `cpu` comes on in Docker mode
+  only. When it is wanted and cannot come on, the start is still refused
+  (122). Without it the relay holds no `cpu.weight`; its tick thread stays
+  `SCHED_FIFO`. On x86_64 the controller alone cost 7 % (disk root) to
+  17 % (directory root) of exec output throughput.
+
 `runtime/scripts/build-libkrun.sh` fetches the pinned commit by SHA
-(`e506c631`, feature branch `feat/linux-virtiofs-override-stat`, merge
-pending; it contains `78c8c5b7`, `9fbc8426`, `be8be873`, `318bec16`, the
-fail-closed relay init above and the `nanosandbox` tip `be5ecd82`)
+(`ed09d7a8`, feature branch `feat/init-cpu-docker-only`, merge pending; on
+top of the `nanosandbox` tip `e506c631`, which contains `78c8c5b7`,
+`9fbc8426`, `be8be873`, `318bec16`, the fail-closed relay init above and
+the Linux virtiofs ownership commits)
 and no longer applies patches at build time. The patch file below
 is kept only as a historical record of the original next-mode change.
 

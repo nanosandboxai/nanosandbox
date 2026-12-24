@@ -389,8 +389,11 @@ fn remove_boot_env_file(path: &Path) {
 }
 
 /// The cgroup controllers the guest init enables for the workload's cgroups
-/// next to `cpu` when the kernel sensor runs and the sandbox has no Docker
-/// daemon (`KRUN_MONITOR_CGROUPS`). With the relay running, init keeps the
+/// when the kernel sensor runs and the sandbox has no Docker daemon
+/// (`KRUN_MONITOR_CGROUPS`). Not `cpu`: init enables it only when listed or
+/// with the variable unset (Docker mode), since on x86_64 it alone cost 7 to
+/// 17 % of exec output throughput (user decision 2026-12-24, "cpu only with
+/// Docker"; the relay then holds no `cpu.weight`). With the relay running, init keeps the
 /// workload out of the root cgroup, and a controller enabled there accounts
 /// for every process, used or not: `memory` and `io` together cost about one
 /// point of run time on a disk root, a fifth of the sensor's overhead budget
