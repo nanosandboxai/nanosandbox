@@ -1267,7 +1267,19 @@ jobs:
     # runtime release.
     runs-on: ubuntu-latest
     # Tag runs only; a dispatch with dry_run builds everything and stops here.
-    if: startsWith(github.ref, 'refs/tags/v') && !inputs.dry_run
+    # The SDK bundles are optional (continue-on-error): a failed or
+    # cancelled bundle job leaves them out of the release, it never holds
+    # the release back. Every other build must pass.
+    if: >-
+      always()
+      && startsWith(github.ref, 'refs/tags/v') && !inputs.dry_run
+      && needs.build-windows.result == 'success'
+      && needs.build-runtime-linux.result == 'success'
+      && needs.build-runtime-macos.result == 'success'
+      && needs.build-cli-linux.result == 'success'
+      && needs.build-cli-linux-arm64.result == 'success'
+      && needs.build-cli-macos.result == 'success'
+      && needs.build-exec-agent.result == 'success'
     permissions:
       contents: write
     steps:
