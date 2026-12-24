@@ -28,6 +28,9 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 WORK="$(mktemp -d)"
 ROUNDS="${SENSOR_OVERHEAD_ROUNDS:-1}"
 VARIANTS="RAW A A2 ACG B"
+# Five 1-vCPU sandboxes on a 4-core runner, only one streaming at a time:
+# above the host's default CPU budget for admission (the cores).
+export NANOSB_CPU_BUDGET="${NANOSB_CPU_BUDGET:-8}"
 for kv in ${SENSOR_OVERHEAD_VARIANTS:-}; do VARIANTS="$VARIANTS ${kv%%=*}"; done
 ROUND=1
 name() { echo "tput-$1-$ROUND-$$"; }
