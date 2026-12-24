@@ -51,14 +51,30 @@ const PATTERNS: [[u64; 5]; WATCHED_DIRS.len()] = {
 /// object are decided on the object itself (`may_open`, LSM path hooks), which
 /// also covers symlinks.
 ///
-/// Branch-free (masks behind `black_box`), so the verifier walks the scan
-/// once.
+/// Branch-free inside the scan (masks behind `black_box`), so the verifier
+/// walks it once. The scan covers the smallest of 64, 128, 256 or 512 bytes
+/// that holds `len` (a name is usually short; failed calls are common, e.g.
+/// `mkdir -p` of an existing folder).
 pub fn mentions_watched(buf: &[u8; NAME_BUF], len: usize) -> bool {
-    let len = if len > NAME_BUF { NAME_BUF } else { len } as u64;
+    let len = if len > NAME_BUF { NAME_BUF } else { len };
+    if len <= 64 {
+        mentions_within::<64>(buf, len as u64)
+    } else if len <= 128 {
+        mentions_within::<128>(buf, len as u64)
+    } else if len <= 256 {
+        mentions_within::<256>(buf, len as u64)
+    } else {
+        mentions_within::<NAME_BUF>(buf, len as u64)
+    }
+}
+
+/// [`mentions_watched`] for `len <= N`: start positions below `N` only.
+#[inline(always)]
+fn mentions_within<const N: usize>(buf: &[u8; NAME_BUF], len: u64) -> bool {
     let mask = NAME_BUF as u64 - 1;
     let mut found = 0u64;
     let mut i = 0u64;
-    while i < NAME_BUF as u64 {
+    while i < N as u64 {
         let (mut w0, mut w1) = (0u64, 0u64);
         let mut k = 0u64;
         while k < 8 {
@@ -298,6 +314,49 @@ mod tests {
         let (a, _) = packed(&raw, raw.len() as u64);
         assert!(!a.truncated);
         assert_eq!(usize::from(a.argc), MAX_ARGS);
+    }
+
+    /// The reference: every start position of the whole buffer.
+    fn mentions_everywhere(buf: &[u8; NAME_BUF], len: usize) -> bool {
+        let s = &buf[..len.min(NAME_BUF)];
+        WATCHED_DIRS
+            .iter()
+            .any(|d| s.windows(d.len()).any(|w| w == d.as_bytes()))
+    }
+
+    #[test]
+    fn mentions_at_every_scan_bound_match_a_whole_buffer_search() {
+        for at in [
+            0usize, 1, 50, 60, 63, 64, 100, 120, 127, 128, 200, 250, 255, 256, 400, 500, 505,
+        ] {
+            for d in WATCHED_DIRS {
+                let mut b = [b'a'; NAME_BUF];
+                if at + d.len() > NAME_BUF {
+                    continue;
+                }
+                b[at..at + d.len()].copy_from_slice(d.as_bytes());
+                for len in [
+                    at,
+                    at + d.len() - 1,
+                    at + d.len(),
+                    at + d.len() + 1,
+                    64,
+                    65,
+                    128,
+                    129,
+                    256,
+                    257,
+                    NAME_BUF,
+                ] {
+                    let len = len.min(NAME_BUF);
+                    assert_eq!(
+                        mentions_watched(&b, len),
+                        mentions_everywhere(&b, len),
+                        "{d} at {at}, len {len}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
