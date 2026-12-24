@@ -1936,6 +1936,17 @@ mod tests {
         }
         assert!(reader.is_finished(), "the reader still waits");
         reader.join().unwrap();
+        // The guest reads its end once the writer is gone too, as in the
+        // supervisor, which drops it right after the shutdown (Windows: a
+        // named pipe cannot half-close, so its peer sees the end only when
+        // every clone is closed; Unix: already at the shutdown). Bounded, so
+        // a regression fails here instead of hanging the run.
+        drop(writer);
+        let t = Instant::now();
+        while !guest.is_finished() && t.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(guest.is_finished(), "the guest never read its end");
         guest.join().unwrap();
     }
 
