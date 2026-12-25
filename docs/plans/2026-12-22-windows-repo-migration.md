@@ -146,6 +146,12 @@ C does not solve the problem.
 
 ## 5. Design
 
+> **One PR** (user decision, 2026-12-25): steps 0, 1 and 3 and the deps release
+> of step 2 land in a single PR, as separate commits, merged with a merge
+> commit. Only closing the old repository follows it. Where this document says
+> "separate PR", "own PR" or "import PR", read "part of that PR"; the plan has
+> the order.
+
 ### 5.1 Step 0: one toolchain (separate PR, before the import)
 
 - `rust-toolchain.toml` → `1.101.0`, plus `targets = ["x86_64-unknown-linux-musl"]`
