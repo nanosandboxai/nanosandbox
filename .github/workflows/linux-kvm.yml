@@ -1,92 +1,74 @@
-# =============================================================================
-# Linux/KVM Live E2E
-# =============================================================================
-#
-# Epic 9 · C1/C9b — a live microVM boot + workload run on Linux/KVM.
-#
-# This job requires a Linux host with `/dev/kvm` accessible. It is therefore
-# pinned to a SELF-HOSTED runner labelled `linux-kvm`; GitHub-hosted runners do
-# not expose `/dev/kvm`. On a repository with no such runner the job simply
-# never runs — it is manual/scheduled only, so it never creates a permanently
-# queued check on pull requests.
-#
-# Provisioning a runner (once):
-#   1. A Linux host with KVM and the user in the `kvm` group:
-#        sudo usermod -aG kvm $USER   # then re-login
-#   2. Rust toolchain + the runtime deps on that host:
-#        runtime/scripts/ci/install-deps-apt.sh
-#        LIBKRUN_OUTPUT_DIR=~/.nanosandbox/lib runtime/scripts/build-libkrun.sh
-#        ( cd runtime/deps/libkrunfw && make )
-#   3. Register the runner with labels `self-hosted, linux, kvm`.
-#
-# Alternatively run the harness directly on any Linux+KVM host:
-#        runtime/scripts/linux-kvm-e2e.sh
-#      (it self-skips with exit 0 when /dev/kvm is unavailable)
-# =============================================================================
-
-name: Linux/KVM E2E
+# THROWAWAY (branch ci/runner-probe only; never merged): reports what each
+# self-hosted runner is, so the live layer (docs/ci.md, #413) can be set up.
+# Started by hand: gh workflow run linux-kvm.yml --ref ci/runner-probe
+name: Runner probe (throwaway)
 
 on:
   workflow_dispatch:
-  schedule:
-    - cron: "0 6 * * 1" # weekly, Mondays 06:00 UTC
 
-env:
-  CARGO_TERM_COLOR: always
+permissions:
+  contents: read
 
 jobs:
-  linux-kvm-e2e:
-    name: Live microVM boot (Linux/KVM)
-    runs-on: [self-hosted, linux, kvm]
-    timeout-minutes: 45
-
+  macos:
+    name: Probe macOS (Mac mini)
+    if: github.repository == 'nanosandboxai/nanosandbox'
+    runs-on: [self-hosted, macOS, ARM64, nanosb-mac]
+    timeout-minutes: 10
     steps:
-      - name: Checkout (with submodules)
-        uses: actions/checkout@v4
-        with:
-          submodules: recursive
-
-      - name: KVM preflight
-        id: kvm
+      - name: What this runner is
         run: |
-          if [ ! -e /dev/kvm ]; then
-            echo "::warning::/dev/kvm not present; skipping live E2E"
-            echo "available=false" >> "$GITHUB_OUTPUT"
-          elif [ ! -r /dev/kvm ] || [ ! -w /dev/kvm ]; then
-            echo "::warning::/dev/kvm not accessible (user not in 'kvm' group); skipping"
-            echo "available=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "available=true" >> "$GITHUB_OUTPUT"
-          fi
+          echo "runner=$RUNNER_NAME user=$(id -un) groups=$(id -Gn)"
+          sw_vers; uname -m
+          echo "cpus=$(sysctl -n hw.ncpu) mem_gb=$(( $(sysctl -n hw.memsize) / 1073741824 ))"
+          echo "kern.hv_support=$(sysctl -n kern.hv_support)"
+          df -h "$GITHUB_WORKSPACE" | tail -1
+          sudo -n true 2>/dev/null && echo "sudo: yes" || echo "sudo: no"
+          for t in cargo rustc rustup go git docker clang codesign; do printf '%-8s %s\n' "$t" "$(command -v $t || echo MISSING)"; done
+          opt="$(brew --prefix 2>/dev/null)/opt"; for f in llvm/bin/clang lld/bin/ld.lld; do [ -e "$opt/$f" ] && echo "brew $f: yes" || echo "brew $f: MISSING"; done
+          ls ~/.nanosandbox 2>/dev/null | head || echo "no ~/.nanosandbox"
 
-      - name: Install build deps
-        if: steps.kvm.outputs.available == 'true'
-        run: runtime/scripts/ci/install-deps-apt.sh
-
-      - name: Build runtime dependencies
-        if: steps.kvm.outputs.available == 'true'
+  linux:
+    name: Probe Linux (KVM)
+    if: github.repository == 'nanosandboxai/nanosandbox'
+    runs-on: [self-hosted, Linux, X64]
+    timeout-minutes: 10
+    steps:
+      - name: What this runner is
         run: |
-          export PATH="$HOME/.cargo/bin:/usr/local/go/bin:$PATH"
-          LIBKRUN_OUTPUT_DIR="$HOME/.nanosandbox/lib" runtime/scripts/build-libkrun.sh
-          ( cd runtime/deps/libkrunfw && make )
-          sudo cp runtime/deps/libkrunfw/libkrunfw.so.5.* /usr/local/lib/ 2>/dev/null || \
-            cp runtime/deps/libkrunfw/libkrunfw.so.5.* "$HOME/.nanosandbox/libs/" 2>/dev/null || true
-          sudo ldconfig 2>/dev/null || true
-          ( cd runtime/deps/gvproxy && GOWORK=off go build -o "$HOME/.nanosandbox/bin/gvproxy" ./cmd/gvproxy )
+          echo "runner=$RUNNER_NAME user=$(id -un) groups=$(id -Gn)"
+          . /etc/os-release; echo "$PRETTY_NAME"; uname -r
+          echo "cpus=$(nproc)"; free -g | sed -n 2p
+          df -h "$GITHUB_WORKSPACE" | tail -1
+          ls -l /dev/kvm 2>&1; [ -r /dev/kvm ] && [ -w /dev/kvm ] && echo "kvm: read/write OK" || echo "kvm: NOT usable by this user"
+          grep -cE 'vmx|svm' /proc/cpuinfo | sed 's/^/cpu virt flags: /'
+          systemd-detect-virt 2>/dev/null | sed 's/^/virtualized: /' || true
+          sudo -n true 2>/dev/null && echo "sudo: passwordless" || echo "sudo: no"
+          for t in cargo rustc rustup go git docker clang gcc pkg-config e2fsck; do printf '%-10s %s\n' "$t" "$(command -v $t || echo MISSING)"; done
+          dpkg -s libwebkit2gtk-4.1-dev >/dev/null 2>&1 && echo "webkitgtk dev: yes" || echo "webkitgtk dev: MISSING"
+          dpkg -s libclang-dev >/dev/null 2>&1 && echo "libclang-dev: yes" || echo "libclang-dev: MISSING"
+          ls ~/.nanosandbox 2>/dev/null | head || echo "no ~/.nanosandbox"
 
-      - name: Build nanosb
-        if: steps.kvm.outputs.available == 'true'
+  windows:
+    name: Probe Windows
+    if: github.repository == 'nanosandboxai/nanosandbox'
+    runs-on: [self-hosted, Windows, X64]
+    timeout-minutes: 10
+    steps:
+      - name: What this runner is
+        shell: pwsh
         run: |
-          export PATH="$HOME/.cargo/bin:$PATH"
-          LIBKRUN_LIB_DIR="$HOME/.nanosandbox/lib" cargo build --release -p nanosb-cli
-
-      - name: Live E2E harness
-        if: steps.kvm.outputs.available == 'true'
-        run: |
-          export PATH="$HOME/.nanosandbox/bin:$HOME/.cargo/bin:$PATH"
-          NANOSB_BINARY="$PWD/target/release/nanosb" runtime/scripts/linux-kvm-e2e.sh
-
-      - name: Skipped (no KVM)
-        if: steps.kvm.outputs.available != 'true'
-        run: |
-          echo "Live Linux/KVM E2E skipped: runner has no usable /dev/kvm"
+          $id = [Security.Principal.WindowsIdentity]::GetCurrent()
+          $admin = ([Security.Principal.WindowsPrincipal]$id).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+          "runner=$env:RUNNER_NAME user=$($id.Name) elevated_admin=$admin system=$($id.IsSystem)"
+          $os = Get-CimInstance Win32_OperatingSystem; "$($os.Caption) $($os.Version) build $($os.BuildNumber)"
+          $cs = Get-CimInstance Win32_ComputerSystem
+          "cpus=$($cs.NumberOfLogicalProcessors) mem_gb=$([math]::Round($cs.TotalPhysicalMemory/1GB)) hypervisor_present=$($cs.HypervisorPresent) model=$($cs.Model)"
+          Get-PSDrive -PSProvider FileSystem | Where-Object Used | ForEach-Object { "drive $($_.Name): free_gb=$([math]::Round($_.Free/1GB))" }
+          "WinHvPlatform.dll: $(Test-Path "$env:SystemRoot\System32\WinHvPlatform.dll")"
+          foreach ($t in 'cargo','rustc','rustup','go','git','docker','pwsh') { $c = Get-Command $t -ErrorAction SilentlyContinue; "{0,-8} {1}" -f $t, ($(if ($c) { $c.Source } else { 'MISSING' })) }
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          if (Test-Path $vswhere) { "MSVC tools: $(& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property displayName)" } else { "MSVC tools: vswhere MISSING" }
+          $wv = Get-ItemProperty 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}' -ErrorAction SilentlyContinue
+          "WebView2: $(if ($wv) { $wv.pv } else { 'MISSING' })"
+          "NANOSB home: $(Test-Path "$env:USERPROFILE\.nanosandbox")"
