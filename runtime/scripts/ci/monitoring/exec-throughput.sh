@@ -38,9 +38,14 @@ for kv in ${THROUGHPUT_CG_VARIANTS:-}; do VARIANTS="$VARIANTS ${kv%%=*}"; done
 # One sandbox of the default 2 vCPUs per variant on a 4-core runner, only
 # one streaming at a time: above the host's default CPU budget for
 # admission (8 there).
+for kv in ${THROUGHPUT_LAYER_VARIANTS:-}; do VARIANTS="$VARIANTS ${kv%%=*}"; done
 nv=0; for _ in $VARIANTS ${SENSOR_OVERHEAD_VARIANTS:-}; do nv=$((nv + 1)); done
 export NANOSB_CPU_BUDGET="${NANOSB_CPU_BUDGET:-$((nv * 2 + 2))}"
 export NANOSB_MAX_VMS="${NANOSB_MAX_VMS:-$((nv + 1))}"
+# Layer-off variants (informational): THROUGHPUT_LAYER_VARIANTS="name=net,fs ..."
+# is A (proc off) with those monitoring layers off as well; reported against
+# RAW, to split the cost of all monitoring by layer.
+layers_of() { for kv in ${THROUGHPUT_LAYER_VARIANTS:-}; do [ "${kv%%=*}" = "$1" ] && { echo "${kv#*=}"; return 0; }; done; return 0; }
 cg_of() { for kv in $CGV; do [ "${kv%%=*}" = "$1" ] && { echo "${kv#*=}"; return 0; }; done; return 0; }
 for kv in ${SENSOR_OVERHEAD_VARIANTS:-}; do VARIANTS="$VARIANTS ${kv%%=*}"; done
 ROUND=1
@@ -75,7 +80,13 @@ for v in $VARIANTS; do
     RAW) "$BIN" run --name "$(name RAW)" --exec --detach --no-monitor --memory 1024 --timeout 3600 "$IMG" sleep 3500 >/dev/null ;;
     A | A2) NANOSB_MONITOR_POLICY="$WORK/policy/proc-off.yml" "$BIN" run --name "$(name "$v")" --exec --detach --memory 1024 --timeout 3600 "$IMG" sleep 3500 >/dev/null ;;
     B) "$BIN" run --name "$(name B)" --exec --detach --memory 1024 --timeout 3600 "$IMG" sleep 3500 >/dev/null ;;
-    *) if [ -n "$(cg_of "$v")" ]; then
+    *) if [ -n "$(layers_of "$v")" ]; then
+         pol="$WORK/policy/$v.yml"
+         { printf 'layers:\n  proc: false\n'; for l in $(layers_of "$v" | tr ',' ' '); do printf '  %s: false\n' "$l"; done; } > "$pol"; chmod 600 "$pol"
+         NANOSB_MONITOR_POLICY="$pol" "$BIN" run --name "$(name "$v")" --exec --detach --memory 1024 --timeout 3600 "$IMG" sleep 3500 >/dev/null
+         continue
+       fi
+       if [ -n "$(cg_of "$v")" ]; then
          NANOSB_MONITOR_POLICY="$WORK/policy/proc-off.yml" "$BIN" run --name "$(name "$v")" --exec --detach --memory 1024 --timeout 3600 "$IMG" sleep 3500 >/dev/null
          continue
        fi
@@ -135,7 +146,7 @@ done
 remove_all
 done
 
-CG_NAMES="$(for kv in $CGV; do printf '%s ' "${kv%%=*}"; done)" python3 - "$OUT" "$WORK" "$VARIANTS" "$BYTES" "$RUNS" <<'PY'
+LAYER_VARIANTS="${THROUGHPUT_LAYER_VARIANTS:-}" CG_NAMES="$(for kv in $CGV; do printf '%s ' "${kv%%=*}"; done)" python3 - "$OUT" "$WORK" "$VARIANTS" "$BYTES" "$RUNS" <<'PY'
 import json, os, statistics, sys
 out, work, variants, size, runs = sys.argv[1], sys.argv[2], sys.argv[3].split(), int(sys.argv[4]), int(sys.argv[5])
 rows = [l.split() for l in open(out) if len(l.split()) == 3]
@@ -155,8 +166,12 @@ for v in variants:
 print("\n".join(lines))
 print(f"info two identical proc-off sandboxes differ by {(mbs['A'] - mbs['A2']) / mbs['A'] * 100:+.2f} % (noise floor)")
 open("exec-throughput.md", "w").write("\n".join(lines) + "\n")
+lv = {kv.split("=")[0]: kv.split("=")[1].split(",") for kv in os.environ.get("LAYER_VARIANTS", "").split() if "=" in kv}
 for v in variants:
     if v == "RAW":
+        continue
+    if v in lv:
+        print(f"info {v}: layers off: proc, {', '.join(lv[v])}")
         continue
     ev = [json.loads(l) for l in open(os.path.join(work, f"{v}.jsonl"))]
     closes = [e for e in ev if e["kind"] == "exec.session.close" and e.get("stdout_bytes", 0) >= size]
@@ -183,7 +198,7 @@ def loss(base, v, k):
 table = ["", "| Loss | " + " | ".join(f"Round {k}" for k in rounds) + " | Mean | Spread |",
          "|---|" + "---|" * len(rounds) + "---|---|"]
 for base, v, what in [("RAW", "B", "all monitoring (B vs RAW)"), ("A", "B", "kernel sensor (B vs A)"),
-                      ("A", "A2", "noise floor (A2 vs A)")] + [("A", v, f"cgroup only ({v} vs A)") for v in variants if v not in ("RAW", "A", "A2", "B") and v in os.environ.get("CG_NAMES", "").split()]:
+                      ("A", "A2", "noise floor (A2 vs A)")] + [("RAW", kv.split("=")[0], f"monitoring without proc, {kv.split('=')[1]} ({kv.split('=')[0]} vs RAW)") for kv in os.environ.get("LAYER_VARIANTS", "").split() if "=" in kv] + [("A", v, f"cgroup only ({v} vs A)") for v in variants if v not in ("RAW", "A", "A2", "B") and v in os.environ.get("CG_NAMES", "").split()]:
     pr = [loss(base, v, k) for k in rounds]
     table.append(f"| {what} | " + " | ".join(f"{x:+.2f} %" for x in pr)
                  + f" | {statistics.mean(pr):+.2f} % | {min(pr):+.2f} to {max(pr):+.2f} |")

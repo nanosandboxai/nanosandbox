@@ -39,6 +39,10 @@ on:
         description: "Run only these live steps (space-separated: profile perf supperf overhead throughput); empty runs every step"
         required: false
         default: ""
+      throughput_layer_variants:
+        description: "Extra layer-off throughput variants (THROUGHPUT_LAYER_VARIANTS, e.g. \"LNOEXEC=exec LNONET=net\")"
+        required: false
+        default: ""
       throughput_cg_variants:
         description: "Extra cgroup-only throughput variants (THROUGHPUT_CG_VARIANTS, e.g. \"ANONE=none ACPU=+cpu\")"
         required: false
@@ -486,6 +490,7 @@ jobs:
           export PATH="$NANOSB_HOME/bin:$PATH"
           export DOCKER_CONFIG="$(mktemp -d)"; echo '{}' > "$DOCKER_CONFIG/config.json"
           THROUGHPUT_CG_VARIANTS="${{ inputs.throughput_cg_variants }}" \
+            THROUGHPUT_LAYER_VARIANTS="${{ inputs.throughput_layer_variants }}" \
             runtime/scripts/ci/monitoring/exec-throughput.sh "$PWD/target/release/nanosb"
 
       - name: Upload reports
