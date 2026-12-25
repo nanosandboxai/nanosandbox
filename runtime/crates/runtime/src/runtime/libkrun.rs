@@ -17,6 +17,7 @@
 //! - gvproxy sidecar process provides user-mode networking when available
 
 use super::ffi;
+use super::guest_owner::{self, set_guest_owner, AGENT_SHARE_MODE};
 use super::gvproxy::{GvproxyInstance, GvproxyManager};
 use crate::config::{
     ConsoleSpec, DockerConfig, DockerNetwork, ExtraMount, Mount, MountType, NetworkScope,
@@ -626,78 +627,6 @@ fn create_guest_user(
     Ok((uid.to_string(), gid.to_string(), home))
 }
 
-/// The ownership xattr libkrun's virtiofs servers read (macOS always; Linux
-/// when the host user cannot chown).
-const OVERRIDE_KEY: &str = "user.containers.override_stat";
-
-/// The `agent` share's mode in the guest. Others may enter it: a sandbox with
-/// a `user` runs `/agent/exec-agent` as that user. Its boot env file is 0600.
-const AGENT_SHARE_MODE: u32 = 0o755;
-
-/// The override value `uid:gid:mode` (`x`: not kept; mode in octal).
-fn override_value(uid: &str, gid: Option<&str>, mode: u32) -> String {
-    format!("{}:{}:{:o}", uid, gid.unwrap_or("x"), mode & 0o7777)
-}
-
-/// Give `path`, made by the runtime on a share (a directory root, or the
-/// runtime's own `agent` share), the guest owner `uid:gid` and mode `mode`. A root host chowns and chmods it. Otherwise
-/// (macOS, or a Linux host user who cannot chown) the owner goes into the
-/// ownership xattr: libkrun's Linux server shows an entry of the root share
-/// without one as root's (fail closed), so a home folder made for the
-/// workload would not be its own. There the host mode is the server's own
-/// access only (0700 / 0600), as the server keeps it for what it makes.
-fn set_guest_owner(
-    path: &std::path::Path,
-    uid: &str,
-    gid: Option<&str>,
-    mode: u32,
-) -> std::result::Result<(), String> {
-    use std::os::unix::fs::PermissionsExt;
-    let fail = |what: &str, e: std::io::Error| format!("{what} {}: {e}", path.display());
-    let dir = std::fs::symlink_metadata(path)
-        .map_err(|e| fail("cannot stat", e))?
-        .is_dir();
-    #[cfg(target_os = "linux")]
-    // SAFETY: geteuid has no preconditions and cannot fail.
-    if unsafe { libc::geteuid() } == 0 {
-        let id = |v: &str| {
-            v.parse::<u32>()
-                .map_err(|_| format!("non-numeric guest id '{v}' for {}", path.display()))
-        };
-        let g = gid.map(id).transpose()?;
-        std::os::unix::fs::lchown(path, Some(id(uid)?), g).map_err(|e| fail("cannot chown", e))?;
-        return std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode & 0o7777))
-            .map_err(|e| fail("cannot chmod", e));
-    }
-    xattr::set(
-        path,
-        OVERRIDE_KEY,
-        override_value(uid, gid, mode).as_bytes(),
-    )
-    .map_err(|e| fail("cannot record the guest owner of", e))?;
-    if cfg!(target_os = "linux") {
-        let host = if dir { 0o700 } else { 0o600 };
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(host))
-            .map_err(|e| fail("cannot chmod", e))?;
-    }
-    Ok(())
-}
-
-/// Root's (`0:0:755`) for a directory root with no guest owner recorded;
-/// one with an owner (the image's `./` entry) or on a root host (host
-/// owners are guest owners) is left alone.
-fn own_unowned_root(root: &std::path::Path) -> std::result::Result<(), String> {
-    #[cfg(target_os = "linux")]
-    // SAFETY: geteuid has no preconditions and cannot fail.
-    if unsafe { libc::geteuid() } == 0 {
-        return Ok(());
-    }
-    if xattr::get(root, OVERRIDE_KEY).ok().flatten().is_some() {
-        return Ok(());
-    }
-    set_guest_owner(root, "0", Some("0"), 0o755)
-}
-
 /// Resolve a user spec to numeric `(uid, gid, home)` against the guest rootfs.
 ///
 /// The libkrun init blob requires **numeric** uid/gid, so usernames and group
@@ -936,6 +865,20 @@ pub fn handle_boot_vm_subprocess() -> ! {
         }
         if let Err(e) = materialize_scripts(rootfs, &config.scripts) {
             eprintln!("internal-boot-vm: failed to materialize scripts: {}", e);
+            std::process::exit(1);
+        }
+        let owned = match config.user.as_deref() {
+            Some(user) if !config.patches.is_empty() => {
+                resolve_guest_user(rootfs, user, config.home.as_deref())
+                    .map(|(uid, gid, home)| (Some((uid, gid)), home))
+            }
+            _ => Ok((None, None)),
+        }
+        .and_then(|(owner, home)| {
+            guest_owner::own_patched(rootfs, &config.patches, home.as_deref(), owner.as_ref())
+        });
+        if let Err(e) = owned {
+            eprintln!("internal-boot-vm: failed to own rootfs patches: {}", e);
             std::process::exit(1);
         }
     }
@@ -1760,12 +1703,14 @@ impl LibkrunRuntime {
             .iter()
             .find(|m| m.tag == "agent" && !m.readonly)
         {
-            set_guest_owner(
-                Path::new(&agent.host_path),
-                "0",
-                Some("0"),
-                AGENT_SHARE_MODE,
-            )?;
+            let share = Path::new(&agent.host_path);
+            set_guest_owner(share, "0", Some("0"), AGENT_SHARE_MODE)?;
+            // On every boot: a workload with the host's uid could otherwise
+            // take its mode away for good.
+            let bin = share.join("exec-agent");
+            if std::fs::symlink_metadata(&bin).is_ok_and(|m| m.is_file()) {
+                set_guest_owner(&bin, "0", Some("0"), 0o755)?;
+            }
         }
         let env_file = env_file_at
             .map(|(guest_path, host_path)| {
@@ -1884,15 +1829,12 @@ impl LibkrunRuntime {
         } else {
             (user, workdir)
         };
-        // A directory root whose image names no `./` entry has no owner of
-        // its own: the macOS server would show the host user's (the uid the
-        // runtime gives a created workload user), so a workload could create
-        // files in `/` or move `/etc`. Root's, 0755.
         if disk.is_none() {
-            own_unowned_root(std::path::Path::new(rootfs_path))?;
+            guest_owner::own_unowned_root(Path::new(rootfs_path), rootfs_source)?;
         }
         // The workload's ids, for the folders made for it below.
-        let mut workload_owner: Option<(String, Option<String>)> = None;
+        let mut workload_owner: Option<guest_owner::Owner> = None;
+        let mut workload_home: Option<String> = None;
         if let Some(user) = user {
             let (uid, gid, resolved_home) =
                 resolve_guest_user(std::path::Path::new(rootfs_path), user, home)?;
@@ -1903,14 +1845,13 @@ impl LibkrunRuntime {
                 Some(ref g) => serde_json::json!({ "uid": uid, "gid": g }),
                 None => serde_json::json!({ "uid": uid }),
             };
-            std::fs::write(
-                &host_config,
-                serde_json::to_string(&doc).unwrap_or_default(),
-            )
-            .map_err(|e| format!("failed to write {}: {}", host_config.display(), e))?;
             // Root's and read-only from the start (init also chowns and
             // chmods it, but only once it runs).
-            set_guest_owner(&host_config, "0", Some("0"), 0o444)?;
+            guest_owner::write_root_file(
+                &host_config,
+                serde_json::to_string(&doc).unwrap_or_default().as_bytes(),
+                0o444,
+            )?;
             env_vars.push(format!("KRUN_CONFIG={}", guest_config));
 
             let name_part = user.split(':').next().unwrap_or(user);
@@ -1927,15 +1868,14 @@ impl LibkrunRuntime {
                 }
                 // Materialize the home directory inside the guest rootfs so the
                 // dropped-privilege process (and its config mounts) has a target.
-                let host_home = std::path::Path::new(rootfs_path).join(h.trim_start_matches('/'));
-                if !host_home.exists() {
-                    std::fs::create_dir_all(&host_home).map_err(|e| {
-                        format!("failed to create home {}: {}", host_home.display(), e)
-                    })?;
-                    // The workload's own (its parents, e.g. /home, stay root's).
-                    set_guest_owner(&host_home, &uid, gid.as_deref(), 0o755)?;
-                }
+                guest_owner::make_guest_dir(
+                    Path::new(rootfs_path),
+                    &h,
+                    Some(&h),
+                    workload_owner.as_ref(),
+                )?;
                 env_vars.push(format!("KRUN_HOME={}", h));
+                workload_home = Some(h);
             }
         }
 
@@ -1944,14 +1884,26 @@ impl LibkrunRuntime {
         // home (`/home/developer`), which pure images do not ship.
         if let Some(wd) = workdir {
             if wd.starts_with('/') {
-                let host_wd = std::path::Path::new(rootfs_path).join(wd.trim_start_matches('/'));
-                if !host_wd.exists() {
-                    std::fs::create_dir_all(&host_wd).map_err(|e| {
-                        format!("failed to create workdir {}: {}", host_wd.display(), e)
-                    })?;
-                    if let Some((uid, gid)) = &workload_owner {
-                        set_guest_owner(&host_wd, uid, gid.as_deref(), 0o755)?;
-                    }
+                guest_owner::make_guest_dir(
+                    Path::new(rootfs_path),
+                    wd,
+                    workload_home.as_deref(),
+                    workload_owner.as_ref(),
+                )?;
+            }
+        }
+        // The folders init would make, as root, for mounts in the home: made
+        // here as the workload's, so that it can write beside a mount
+        // (`~/.config` for `~/.config/goose`).
+        if let (None, Some(h)) = (disk, workload_home.as_deref()) {
+            for m in extra_mounts {
+                if Path::new(&m.target).starts_with(h) && Path::new(&m.host_path).is_dir() {
+                    guest_owner::make_guest_dir(
+                        Path::new(rootfs_path),
+                        &m.target,
+                        Some(h),
+                        workload_owner.as_ref(),
+                    )?;
                 }
             }
         }
@@ -3638,75 +3590,6 @@ mod tests {
     const PASSWD: &str =
         "root:x:0:0:root:/root:/bin/sh\ndeveloper:x:1000:1000:Dev:/home/developer:/bin/bash\n";
     const GROUP: &str = "root:x:0:\ndeveloper:x:1000:\nwheel:x:10:\n";
-
-    #[test]
-    fn override_values_name_owner_group_and_octal_mode() {
-        assert_eq!(override_value("1000", Some("1000"), 0o755), "1000:1000:755");
-        assert_eq!(override_value("0", Some("0"), 0o444), "0:0:444");
-        assert_eq!(override_value("1000", None, 0o40755), "1000:x:755");
-    }
-
-    #[test]
-    fn what_the_runtime_makes_on_the_root_share_gets_its_guest_owner() {
-        let dir = tempfile::tempdir().unwrap();
-        let home = dir.path().join("home/developer");
-        std::fs::create_dir_all(&home).unwrap();
-        let cfg = dir.path().join(".nanosb_user.json");
-        std::fs::write(&cfg, "{}").unwrap();
-        set_guest_owner(&home, "1000", Some("1000"), 0o755).unwrap();
-        set_guest_owner(&cfg, "0", Some("0"), 0o444).unwrap();
-        use std::os::unix::fs::{MetadataExt, PermissionsExt};
-        let mode =
-            |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o7777;
-        // SAFETY: geteuid has no preconditions and cannot fail.
-        if cfg!(target_os = "linux") && unsafe { libc::geteuid() } == 0 {
-            let m = std::fs::metadata(&home).unwrap();
-            assert_eq!((m.uid(), m.gid(), mode(&home)), (1000, 1000, 0o755));
-            assert_eq!(mode(&cfg), 0o444);
-            return;
-        }
-        let get = |p: &std::path::Path| {
-            String::from_utf8(xattr::get(p, OVERRIDE_KEY).unwrap().unwrap()).unwrap()
-        };
-        assert_eq!(get(&home), "1000:1000:755");
-        assert_eq!(get(&cfg), "0:0:444");
-        // Its parent is left alone: root's on the root share.
-        assert!(xattr::get(dir.path().join("home"), OVERRIDE_KEY)
-            .unwrap()
-            .is_none());
-        if cfg!(target_os = "linux") {
-            assert_eq!(
-                (mode(&home), mode(&cfg)),
-                (0o700, 0o600),
-                "the server's own access only"
-            );
-        }
-    }
-
-    /// With 0700 every directory-root sandbox with a `user` ended with 126:
-    /// its command is `/agent/exec-agent`, run as that user.
-    #[test]
-    fn the_workload_user_may_run_the_agent_but_not_change_its_share() {
-        assert_eq!(AGENT_SHARE_MODE & 0o005, 0o005, "others enter and list");
-        assert_eq!(AGENT_SHARE_MODE & 0o022, 0, "only root writes");
-    }
-
-    #[test]
-    fn a_directory_root_without_an_owner_is_roots() {
-        // SAFETY: geteuid has no preconditions and cannot fail.
-        if cfg!(target_os = "linux") && unsafe { libc::geteuid() } == 0 {
-            return;
-        }
-        let dir = tempfile::tempdir().unwrap();
-        own_unowned_root(dir.path()).unwrap();
-        let get = |p: &std::path::Path| xattr::get(p, OVERRIDE_KEY).unwrap();
-        assert_eq!(get(dir.path()).as_deref(), Some(&b"0:0:755"[..]));
-        // One the image named keeps its owner.
-        let named = tempfile::tempdir().unwrap();
-        xattr::set(named.path(), OVERRIDE_KEY, b"0:0:700").unwrap();
-        own_unowned_root(named.path()).unwrap();
-        assert_eq!(get(named.path()).as_deref(), Some(&b"0:0:700"[..]));
-    }
 
     #[test]
     fn resolve_by_name() {

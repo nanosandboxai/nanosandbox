@@ -152,16 +152,22 @@ files themselves get only the server's own access (0600, folders 0700).
 Extracted as root on Linux nothing is recorded, and every file stays readable
 (and every directory writable) by its owner: a `0000` file reads as `0400`.
 
-With a directory root (`NANOSB_OCI_ROOTFS=dir`) as an unprivileged Linux user:
+On Linux "unprivileged" means without an effective `CAP_SETUID`, whatever the
+uid, as libkrun's server decides it. For such a user:
 
-- An entry without a recorded owner is root's in the guest. The runtime records
-  the owner of what it makes: the workload's home and working folders are the
-  workload's, `/.nanosb_user.json` and its own `agent` share are root's (0755,
-  since a sandbox with a `user` runs the agent from it; its env file is 0600).
-- The host file system must have `user.*` xattrs (tmpfs has them since Linux
-  6.6, many NFS mounts do not); otherwise a writable root is refused.
-- A directory-root sandbox made by an older version has no records, so its files
-  become root's in the guest: recreate it. The image cache is rebuilt once.
+- The file system `NANOSB_HOME` is on must have `user.*` xattrs, in every disk
+  mode (tmpfs has them since Linux 6.6, many NFS mounts do not); otherwise the
+  start fails and says so.
+- With a directory root (`NANOSB_OCI_ROOTFS=dir`) an entry without a recorded
+  owner is root's in the guest. The runtime records the owner of what it makes:
+  the workload's home, the folders for mounts and what patches add in it are the
+  workload's; the rest, `/.nanosb_user.json` and the `agent` share are root's
+  (the share 0755, since a sandbox with a `user` runs the agent from it; its env
+  file is 0600). A patch's `mode` goes into the record.
+- A directory root kept from an older version has no records, so its files are
+  root's in the guest until the sandbox gets a new root (stop and start, or
+  recreate it). The image cache is rebuilt once; its stamp also names where the
+  owners are, so root and an unprivileged user never use each other's entry.
 
 The first create of an image extracts it once into the rootfs cache,
 `extracted/<image config digest>/rootfs` plus a `format` stamp. The tree is
