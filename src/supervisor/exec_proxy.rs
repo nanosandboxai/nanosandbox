@@ -170,8 +170,15 @@ fn pump(
     tap: Option<&ExecTap>,
     end_both: bool,
 ) {
-    let mut buf = vec![0u8; BUF];
+    #[cfg(target_os = "linux")]
+    let spliced = splice::pump(&src, &dst, conn, dir, tap);
+    #[cfg(not(target_os = "linux"))]
+    let spliced = false;
+    let mut buf = vec![0u8; if spliced { 0 } else { BUF }];
     loop {
+        if spliced {
+            break;
+        }
         let mut n = match src.read(&mut buf) {
             Ok(0) | Err(_) => break,
             Ok(n) => n,
@@ -195,6 +202,155 @@ fn pump(
     });
     if end_both {
         let _ = src.shutdown(Shutdown::Both);
+    }
+}
+
+/// Linux: the bytes move from socket to socket through a pipe in the
+/// kernel (`splice`), never through this process; the tap gets a copy of
+/// each piece through a second pipe (`tee`) that a thread of its own reads
+/// and hands to [`ExecTap::data`] (a non-blocking send, as before), so the
+/// hot path copies nothing and never waits on recording.
+#[cfg(target_os = "linux")]
+mod splice {
+    use super::{Dir, ExecTap};
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+    use std::os::unix::net::UnixStream;
+
+    /// Pipe capacity: what one splice moves at most.
+    const PIPE: libc::c_int = 1 << 20;
+
+    fn pipe() -> Option<(OwnedFd, OwnedFd)> {
+        let mut fds = [0 as RawFd; 2];
+        // SAFETY: pipe2 writes two fds into `fds`.
+        if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
+            return None;
+        }
+        // SAFETY: fresh fds this process owns.
+        let (r, w) = unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
+        // A larger pipe moves more per call; the default (64 KiB) still works.
+        // SAFETY: fcntl on an fd we own.
+        unsafe { libc::fcntl(w.as_raw_fd(), libc::F_SETPIPE_SZ, PIPE) };
+        Some((r, w))
+    }
+
+    /// splice(2) of up to `len` bytes; the result as the syscall gives it.
+    fn splice(from: RawFd, to: RawFd, len: usize) -> isize {
+        // SAFETY: no offsets (both ends are a pipe or a socket).
+        unsafe {
+            libc::splice(
+                from,
+                std::ptr::null_mut(),
+                to,
+                std::ptr::null_mut(),
+                len,
+                libc::SPLICE_F_MOVE,
+            )
+        }
+    }
+
+    /// Forwards `src` to `dst` until EOF or an error. `false`: the pipes
+    /// could not be made or the first splice was refused (the caller copies
+    /// instead; nothing has moved yet).
+    pub(super) fn pump(
+        src: &UnixStream,
+        dst: &UnixStream,
+        conn: u64,
+        dir: Dir,
+        tap: Option<&ExecTap>,
+    ) -> bool {
+        let Some((pr, pw)) = pipe() else { return false };
+        let (teed, reader) = match tap {
+            Some(t) => {
+                let Some((tr, tw)) = pipe() else { return false };
+                let t = t.clone();
+                let Ok(reader) = std::thread::Builder::new()
+                    .name(format!("exec-tap-{conn}"))
+                    .spawn(move || read_copies(tr, conn, dir, &t))
+                else {
+                    return false;
+                };
+                (Some(tw), Some(reader))
+            }
+            None => (None, None),
+        };
+        let moved = forward(src, dst, &pr, &pw, teed.as_ref());
+        // Every copy reaches the tap before the caller reports the close.
+        drop(teed);
+        if let Some(r) = reader {
+            let _ = r.join();
+        }
+        moved
+    }
+
+    /// The splice loop of [`pump`]; `false` only when the first splice is
+    /// refused.
+    fn forward(
+        src: &UnixStream,
+        dst: &UnixStream,
+        pr: &OwnedFd,
+        pw: &OwnedFd,
+        teed: Option<&OwnedFd>,
+    ) -> bool {
+        let (s, d) = (src.as_raw_fd(), dst.as_raw_fd());
+        let mut first = true;
+        loop {
+            let n = splice(s, pw.as_raw_fd(), PIPE as usize);
+            if n < 0 && first {
+                let e = std::io::Error::last_os_error().raw_os_error();
+                if matches!(e, Some(libc::EINVAL) | Some(libc::ENOSYS)) {
+                    return false;
+                }
+            }
+            first = false;
+            if n <= 0 {
+                break;
+            }
+            // Out of the pipe in pieces the tap has a copy of: tee copies
+            // from the pipe's start without consuming, so tee what fits in
+            // the tap's pipe, move exactly that on, repeat. Blocks only
+            // while the tap's reader has not taken earlier copies (it never
+            // waits on recording itself).
+            let mut rest = n as usize;
+            while rest > 0 {
+                let step = match teed {
+                    // SAFETY: tee between two pipes this process owns.
+                    Some(tw) => unsafe { libc::tee(pr.as_raw_fd(), tw.as_raw_fd(), rest, 0) },
+                    None => rest as isize,
+                };
+                if step <= 0 {
+                    return true;
+                }
+                let mut moved = 0;
+                while moved < step as usize {
+                    let m = splice(pr.as_raw_fd(), d, step as usize - moved);
+                    if m <= 0 {
+                        return true;
+                    }
+                    moved += m as usize;
+                }
+                rest -= moved;
+            }
+        }
+        true
+    }
+
+    /// The tap's side: hands each copy to the decoder queue.
+    fn read_copies(tr: OwnedFd, conn: u64, dir: Dir, tap: &ExecTap) {
+        let mut buf = vec![0u8; PIPE as usize];
+        loop {
+            // SAFETY: read into `buf`, valid for its length.
+            let n = unsafe { libc::read(tr.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) };
+            if n == 0 {
+                return;
+            }
+            if n < 0 {
+                if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return;
+            }
+            tap.data(conn, dir, &buf[..n as usize]);
+        }
     }
 }
 
