@@ -1,14 +1,25 @@
 name: CI
 
-# Build and test checks for every push to main and every PR.
+# Build and test checks on GitHub's runners for every commit of every pull
+# request, every push to main, and by hand (docs/ci.md). Four groups: the
+# runtime runs first, and the TUI, desktop and SDK groups need it. Live
+# microVM tests run separately on the project's own machines.
 # Releases are handled separately by release.yml on v* tags.
 
 on:
   push:
     branches: [main]
   pull_request:
-    branches: [main]
   workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A new commit replaces its pull request's older run; a push to main or a
+# manual run never cancels another.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
@@ -99,6 +110,13 @@ jobs:
             exit 1
           fi
 
+  version-drift:
+    name: version drift
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: scripts/set-sdk-version.sh --check
+
   runtime:
     name: Runtime
     uses: ./.github/workflows/checks-runtime.yml
@@ -112,3 +130,26 @@ jobs:
     name: Desktop
     needs: runtime
     uses: ./.github/workflows/checks-desktop.yml
+
+  sdk:
+    name: SDK
+    needs: runtime
+    uses: ./.github/workflows/checks-sdk.yml
+
+  # The one result to require if branch protection is added: it fails when
+  # any check failed, was cancelled, or was skipped because the runtime
+  # group failed.
+  ci-ok:
+    name: All checks
+    if: always()
+    needs: [docs, models, agent-image-deps, version-drift, runtime, tui, desktop, sdk]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every check passed
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          jq -r 'to_entries[] | "\(.value.result)\t\(.key)"' <<<"$RESULTS"
+          jq -e 'all(.[]; .result == "success")' <<<"$RESULTS" >/dev/null \
+            || { echo "::error::a check failed, was cancelled or was skipped"; exit 1; }
