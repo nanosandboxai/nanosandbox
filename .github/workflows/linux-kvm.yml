@@ -1,16 +1,22 @@
-# THROWAWAY (branch ci/runner-probe only; never merged): reports what each
-# self-hosted runner is, so the live layer (docs/ci.md, #413) can be set up.
-# Started by hand: gh workflow run linux-kvm.yml --ref ci/runner-probe
-name: Runner probe (throwaway)
+# THROWAWAY (branch ci/runner-probe only; never merged): probes the
+# self-hosted runners and runs the live suites of scripts/ci/live-suites.tsv
+# on each, until the live layer (docs/ci.md, #413) replaces it. Started by hand:
+#   gh workflow run linux-kvm.yml --ref ci/runner-probe -f what=live -f platform=all
+# The test steps are generated from the manifest (one step per row).
+name: Runner probe and live suites (throwaway)
 
 on:
   workflow_dispatch:
     inputs:
       what:
-        description: probe = what each runner is; mac-live = the runtime live suites on the Mac mini
+        description: probe = what each runner is; live = the live suites
         type: choice
-        options: [probe, mac-live]
+        options: [probe, live]
         default: probe
+      platform:
+        type: choice
+        options: [all, macos, linux, windows]
+        default: all
 
 permissions:
   contents: read
@@ -79,10 +85,10 @@ jobs:
           "WebView2: $(if ($wv) { $wv.pv } else { 'MISSING' })"
           "NANOSB home: $(Test-Path "$env:USERPROFILE\.nanosandbox")"
 
-  # ── mac-live: the runtime group's live suites on the Mac mini ──────────
-  kernel:
+
+  kernel-aarch64:
     name: Guest kernel (aarch64, Docker netfilter)
-    if: github.repository == 'nanosandboxai/nanosandbox' && inputs.what == 'mac-live'
+    if: github.repository == 'nanosandboxai/nanosandbox' && inputs.what == 'live' && (inputs.platform == 'all' || inputs.platform == 'macos')
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -122,15 +128,59 @@ jobs:
             kernel-aarch64.docker-netfilter
           retention-days: 3
 
-  mac-live:
-    name: Live runtime suites (Mac mini)
-    needs: kernel
-    if: github.repository == 'nanosandboxai/nanosandbox' && inputs.what == 'mac-live'
+  kernel-x86_64:
+    name: Guest kernel (x86_64, Docker netfilter)
+    if: github.repository == 'nanosandboxai/nanosandbox' && inputs.what == 'live' && (inputs.platform == 'all' || inputs.platform == 'linux')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Cache kernel bundle
+        id: kernel-cache
+        uses: actions/cache@v6
+        with:
+          path: |
+            kernel-x86_64.c
+            kernel-x86_64.docker-netfilter
+          key: live-kernel-x86_64-${{ hashFiles('runtime/deps/libkrunfw/**', 'runtime/scripts/ci/enable-docker-netfilter.py', 'runtime/scripts/ci/check-docker-netfilter-config.py', 'runtime/scripts/ci/fetch-kernel-tarball.sh', 'runtime/scripts/ci/write-netfilter-marker.sh') }}
+      - name: Install kernel build dependencies
+        if: steps.kernel-cache.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential curl ca-certificates git \
+            python3 python3-pyelftools bc flex bison libelf-dev cpio libssl-dev xz-utils gcc-aarch64-linux-gnu
+      - name: Build x86_64 kernel bundle (as release.yml)
+        if: steps.kernel-cache.outputs.cache-hit != 'true'
+        run: |
+          cd runtime/deps/libkrunfw
+          python3 ../../scripts/ci/enable-docker-netfilter.py --all
+          python3 ../../scripts/ci/check-docker-netfilter-config.py --configs "$PWD"
+          bash ../../scripts/ci/fetch-kernel-tarball.sh "$PWD"
+          make kernel.c -j"$(nproc)"
+          python3 ../../scripts/ci/check-docker-netfilter-config.py --built linux-6.12.76/.config
+          bash ../../scripts/ci/write-netfilter-marker.sh linux-6.12.76/.config ../../../kernel-x86_64.docker-netfilter
+          cp kernel.c ../../../kernel-x86_64.c
+      - uses: actions/upload-artifact@v7
+        with:
+          name: kernel-x86_64
+          path: |
+            kernel-x86_64.c
+            kernel-x86_64.docker-netfilter
+          retention-days: 3
+
+  live-macos:
+    name: Live suites (Mac mini)
+    needs: kernel-aarch64
+    if: github.repository == 'nanosandboxai/nanosandbox' && inputs.what == 'live' && (inputs.platform == 'all' || inputs.platform == 'macos')
     runs-on: [self-hosted, macOS, ARM64, nanosb-mac]
-    timeout-minutes: 240
+    timeout-minutes: 300
     env:
       RUST_BACKTRACE: 1
       NANOSB_TEST_IMAGE: library/alpine:latest
+      NANOSB_TEST_DOCKER_IMAGE: ghcr.io/nanosandboxai/nanosandbox/claude-docker:0.4.0-rc5
+      NANOSB_BOOT_FILES: "20000"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -148,12 +198,14 @@ jobs:
             [ -e "$f" ] || { echo "::error::$f is missing; an admin runs on this Mac: brew install lld llvm"; exit 1; }
           done
           echo "LIBCLANG_PATH=$opt/llvm/lib" >> "$GITHUB_ENV"
+          # kill_durability_live checks disks with e2fsck, tune2fs and debugfs.
+          if [ -x "$opt/e2fsprogs/sbin/e2fsck" ]; then echo "NANOSB_E2FSCK=$opt/e2fsprogs/sbin/e2fsck" >> "$GITHUB_ENV"
+          else echo "::error::OPEN: no e2fsck on this Mac; an admin runs: brew install e2fsprogs"; fi
       - uses: actions/download-artifact@v4
         with:
           name: kernel-aarch64
           path: .
-      # Everything this job installs lives in the job's temp folder; the
-      # runner user's own home is not touched (only build caches under ~/.cache).
+      # Everything this job installs lives in the job's temp folder.
       - name: Stage a private NANOSB_HOME
         run: |
           H="$RUNNER_TEMP/nanosb-home"; rm -rf "$H"; mkdir -p "$H/bin" "$H/libs" "$H/guest-bin" "$RUNNER_TEMP/libkrun"
@@ -167,79 +219,427 @@ jobs:
           echo "NANOSB_HOME=$H" >> "$GITHUB_ENV"
           echo "LIBKRUN_OUTPUT_DIR=$RUNNER_TEMP/libkrun" >> "$GITHUB_ENV"
           echo "LIBKRUN_LIB_DIR=$RUNNER_TEMP/libkrun" >> "$GITHUB_ENV"
-          ls -lR "$H"
+      # unix_disk_live runs the guest agent's own tests inside a sandbox.
+      - name: Guest agent test programs
+        run: |
+          ( cd guest/crates/exec-agent && RUSTFLAGS="-C linker=rust-lld" cargo test --release --target aarch64-unknown-linux-musl --no-run --message-format=json ) \
+            | jq -r 'select(.reason=="compiler-artifact" and .profile.test==true and .executable!=null) | "\(.target.kind[0]) \(.executable)"' > "$RUNNER_TEMP/agent-tests.txt"
+          mkdir -p "$RUNNER_TEMP/agent-tests"; while read -r _ exe; do cp "$exe" "$RUNNER_TEMP/agent-tests/"; done < "$RUNNER_TEMP/agent-tests.txt"
+          ls -l "$RUNNER_TEMP/agent-tests"
+          echo "NANOSB_AGENT_TESTS_DIR=$RUNNER_TEMP/agent-tests" >> "$GITHUB_ENV"
+      # kill_durability_live: APFS clones a disk within a volume instantly, so the
+      # snapshot test needs a second APFS volume (see the test file).
+      - name: A second APFS volume for snapshots
+        run: |
+          hdiutil create -type SPARSE -fs APFS -size 40g -volname nsb-snapshots "$RUNNER_TEMP/snapshots.sparseimage"
+          hdiutil attach -nobrowse -mountpoint "$RUNNER_TEMP/snapshots" "$RUNNER_TEMP/snapshots.sparseimage"
+          mkdir -p "$RUNNER_TEMP/snapshots/s"; echo "NANOSB_TEST_SNAPSHOTS=$RUNNER_TEMP/snapshots/s" >> "$GITHUB_ENV"
       - name: Build libkrun
         run: bash runtime/scripts/build-libkrun.sh
-      - name: Build and sign nanosb and nanosb-runtime
+      - name: Build nanosb and nanosb-runtime
         run: |
           cargo build --release -p nanosb-cli --bin nanosb
           cargo build --release -p nanosb-cli --bin nanosb-runtime --no-default-features --features runtime-host
           for b in nanosb nanosb-runtime; do codesign --force --sign - --entitlements runtime/entitlements.plist "target/release/$b"; done
-          echo "NANOSB_RUNTIME_BIN=$PWD/target/release/nanosb-runtime" >> "$GITHUB_ENV"
-          echo "NANOSB_BINARY_PATH=$PWD/target/release/nanosb" >> "$GITHUB_ENV"
-          echo "NANOSB_CLI=$PWD/target/release/nanosb" >> "$GITHUB_ENV"
-          "$PWD/target/release/nanosb-runtime" internal-check-firmware || true
-      - name: Build the live suites
-        run: cargo test --release -p nanosb-client --tests --no-run
-      - name: "live_conformance"
+          { echo "NANOSB_RUNTIME_BIN=$PWD/target/release/nanosb-runtime"; echo "NANOSB_BINARY_PATH=$PWD/target/release/nanosb"
+             echo "NANOSB_BINARY=$PWD/target/release/nanosb"; echo "NANOSB_CLI=$PWD/target/release/nanosb"; echo "NANOSB_BIN=$PWD/target/release/nanosb"; } >> "$GITHUB_ENV"
+      # The Docker suites start from a cached image (pull_policy never).
+      - name: Pull the Docker test image
+        run: target/release/nanosb pull "$NANOSB_TEST_DOCKER_IMAGE"
+      - name: "runtime · crates/client/tests/live_conformance.rs"
         if: success() || failure()
         timeout-minutes: 45
-        run: cargo test --release -p nanosb-client --test live_conformance -- --ignored --nocapture --test-threads=1
-      - name: "helper_e2e"
-        if: success() || failure()
-        timeout-minutes: 45
-        run: cargo test --release -p nanosb-client --test helper_e2e -- --ignored --nocapture --test-threads=1
-      - name: "epic5_live"
-        if: success() || failure()
-        timeout-minutes: 45
-        run: cargo test --release -p nanosb-client --test epic5_live -- --ignored --nocapture --test-threads=1
-      - name: "boot_env_live"
-        if: success() || failure()
-        timeout-minutes: 45
-        run: cargo test --release -p nanosb-client --test boot_env_live -- --ignored --nocapture --test-threads=1
-      - name: "host_writes_live"
-        if: success() || failure()
-        timeout-minutes: 45
-        run: cargo test --release -p nanosb-client --test host_writes_live -- --ignored --nocapture --test-threads=1
-      - name: "unix_disk_live"
-        if: success() || failure()
-        timeout-minutes: 45
-        run: cargo test --release -p nanosb-client --test unix_disk_live -- --ignored --nocapture --test-threads=1
-      - name: "kill_durability_live"
-        if: success() || failure()
-        timeout-minutes: 45
-        run: cargo test --release -p nanosb-client --test kill_durability_live -- --ignored --nocapture --test-threads=1
-      - name: "epic7_docker_live"
-        if: success() || failure()
-        timeout-minutes: 45
-        run: cargo test --release -p nanosb-client --test epic7_docker_live -- --ignored --nocapture --test-threads=1
-      - name: "epic8_bridge_live"
-        if: success() || failure()
-        timeout-minutes: 45
-        run: cargo test --release -p nanosb-client --test epic8_bridge_live -- --ignored --nocapture --test-threads=1
-      - name: "docker_lifecycle_live"
-        if: success() || failure()
-        timeout-minutes: 45
-        run: cargo test --release -p nanosb-client --test docker_lifecycle_live -- --ignored --nocapture --test-threads=1
-      - name: "registry_auth_live"
-        if: success() || failure()
-        timeout-minutes: 45
-        run: cargo test --release -p nanosb-client --test registry_auth_live -- --ignored --nocapture --test-threads=1
-      - name: "next_mode_test (test program signed for Hypervisor.framework)"
-        if: success() || failure()
-        timeout-minutes: 30
         run: |
-          bin="$(cargo test --release -p runtime --features integration-tests --test next_mode_test --no-run --message-format=json \
-                 | jq -r 'select(.reason=="compiler-artifact" and .executable!=null) | .executable' | tail -1)"
+          cargo test --release -p nanosb-client --test live_conformance -- --ignored --nocapture --test-threads=1
+      - name: "runtime · crates/client/tests/helper_e2e.rs"
+        if: success() || failure()
+        timeout-minutes: 45
+        run: |
+          cargo test --release -p nanosb-client --test helper_e2e -- --ignored --nocapture --test-threads=1
+      - name: "runtime · crates/client/tests/epic5_live.rs"
+        if: success() || failure()
+        timeout-minutes: 45
+        run: |
+          cargo test --release -p nanosb-client --test epic5_live -- --ignored --nocapture --test-threads=1
+      - name: "runtime · crates/client/tests/boot_env_live.rs"
+        if: success() || failure()
+        timeout-minutes: 45
+        run: |
+          cargo test --release -p nanosb-client --test boot_env_live -- --ignored --nocapture --test-threads=1
+      - name: "runtime · crates/client/tests/host_writes_live.rs"
+        if: success() || failure()
+        timeout-minutes: 45
+        run: |
+          cargo test --release -p nanosb-client --test host_writes_live -- --ignored --nocapture --test-threads=1
+      - name: "runtime · crates/client/tests/unix_disk_live.rs"
+        if: success() || failure()
+        timeout-minutes: 45
+        run: |
+          cargo test --release -p nanosb-client --test unix_disk_live -- --ignored --nocapture --test-threads=1
+      - name: "runtime · crates/client/tests/epic7_docker_live.rs"
+        if: success() || failure()
+        timeout-minutes: 45
+        run: |
+          cargo test --release -p nanosb-client --test epic7_docker_live -- --ignored --nocapture --test-threads=1
+      - name: "runtime · crates/client/tests/epic8_bridge_live.rs"
+        if: success() || failure()
+        timeout-minutes: 45
+        run: |
+          cargo test --release -p nanosb-client --test epic8_bridge_live -- --ignored --nocapture --test-threads=1
+      - name: "runtime · crates/client/tests/registry_auth_live.rs"
+        if: success() || failure()
+        timeout-minutes: 45
+        run: |
+          cargo test --release -p nanosb-client --test registry_auth_live -- --ignored --nocapture --test-threads=1
+      - name: "runtime · crates/client/tests/kill_durability_live.rs"
+        if: success() || failure()
+        timeout-minutes: 45
+        run: |
+          cargo test --release -p nanosb-client --test kill_durability_live -- --ignored --nocapture --test-threads=1
+      - name: "runtime · crates/client/tests/docker_lifecycle_live.rs"
+        if: success() || failure()
+        timeout-minutes: 45
+        run: |
+          cargo test --release -p nanosb-client --test docker_lifecycle_live -- --ignored --nocapture --test-threads=1
+      - name: "runtime · runtime/crates/runtime/tests/next_mode_test.rs"
+        if: success() || failure()
+        timeout-minutes: 45
+        run: |
+          bin="$(cargo test --release -p runtime --features integration-tests --test next_mode_test --no-run --message-format=json | jq -r 'select(.reason=="compiler-artifact" and .executable!=null) | .executable' | tail -1)"
           codesign --force --sign - --entitlements runtime/entitlements.plist "$bin"
           "$bin" --ignored --nocapture --test-threads=1
-      - name: "tests/clone_worker (no VM)"
+      - name: "runtime · tests/clone_worker.rs"
         if: success() || failure()
-        timeout-minutes: 20
-        run: cargo test --release -p nanosb-cli --test clone_worker -- --ignored --nocapture
+        timeout-minutes: 45
+        run: |
+          cargo test --release -p nanosb-cli --test clone_worker -- --ignored --nocapture --test-threads=1
+      - name: "runtime · sandbox/crates/sandbox/src/project.rs"
+        if: success() || failure()
+        timeout-minutes: 45
+        run: |
+          cargo test --release -p sandbox --lib a_clone_is_kept_when_the_disk_is_full -- --ignored --nocapture --test-threads=1
+      - name: "tui · src/tui/vm_test.rs"
+        if: success() || failure()
+        timeout-minutes: 45
+        env:
+          NANOSB_TEST_AGENT_IMAGE: ghcr.io/nanosandboxai/nanosandbox/claude:latest
+        run: |
+          cargo test --release -p nanosb-cli --lib tui::vm_test -- --ignored --nocapture --test-threads=1
+      - name: "desktop · desktop/src-tauri/tests/e2e_vm.rs"
+        if: success() || failure()
+        timeout-minutes: 45
+        env:
+          NANOSB_BINARY_PATH: ${{ github.workspace }}/target/release/nanosb-runtime
+        run: |
+          cargo test --release -p nanosb-desktop --test e2e_vm -- --ignored --nocapture --test-threads=1
+      - name: "desktop · desktop/src-tauri/src/save_out_tests.rs"
+        if: success() || failure()
+        timeout-minutes: 45
+        run: |
+          cargo test --release -p nanosb-desktop --lib a_full_disk_stops_a_save_and_leaves_nothing -- --ignored --nocapture --test-threads=1
+      - name: "sdk · crates/client/tests/windows_conformance_live.rs"
+        if: success() || failure()
+        timeout-minutes: 45
+        run: |
+          cargo test --release -p nanosb-client --test windows_conformance_live -- --ignored --nocapture --test-threads=1
       - name: Leave nothing behind
         if: always()
         run: |
           pkill -f "$RUNNER_TEMP/nanosb-home" || true
           pkill -f "$GITHUB_WORKSPACE/target/release/nanosb" || true
-          rm -rf "$RUNNER_TEMP/nanosb-home" "$RUNNER_TEMP/libkrun"
+          hdiutil detach "$RUNNER_TEMP/snapshots" -force 2>/dev/null || true
+          rm -rf "$RUNNER_TEMP/nanosb-home" "$RUNNER_TEMP/libkrun" "$RUNNER_TEMP/snapshots.sparseimage" "$RUNNER_TEMP/agent-tests"
+
+  live-linux:
+    name: Live suites (Linux, azure-kvm)
+    needs: kernel-x86_64
+    if: github.repository == 'nanosandboxai/nanosandbox' && inputs.what == 'live' && (inputs.platform == 'all' || inputs.platform == 'linux')
+    runs-on: [self-hosted, azure-kvm]
+    timeout-minutes: 300
+    env:
+      RUST_BACKTRACE: 1
+      NANOSB_TEST_IMAGE: library/alpine:latest
+      NANOSB_TEST_DOCKER_IMAGE: ghcr.io/nanosandboxai/nanosandbox/claude-docker:0.4.0-rc5
+      NANOSB_BOOT_FILES: "20000"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: dtolnay/rust-toolchain@1.94.0
+        with:
+          targets: x86_64-unknown-linux-musl
+      - name: Check the VM (KVM, build tools)
+        run: |
+          [ -r /dev/kvm ] && [ -w /dev/kvm ] || { echo "::error::/dev/kvm is not usable by $(id -un)"; exit 1; }
+          lib="$(find /usr/lib/llvm-*/lib /usr/lib/x86_64-linux-gnu -maxdepth 1 \( -name 'libclang.so' -o -name 'libclang-*.so' -o -name 'libclang.so.*' \) 2>/dev/null | sort -V | tail -1)"
+          [ -n "$lib" ] || { echo "::error::no libclang on the VM"; exit 1; }
+          echo "LIBCLANG_PATH=$(dirname "$lib")" >> "$GITHUB_ENV"
+          e2="$(command -v e2fsck || echo /usr/sbin/e2fsck)"; [ -x "$e2" ] && echo "NANOSB_E2FSCK=$e2" >> "$GITHUB_ENV" || echo "::error::OPEN: no e2fsck on the VM"
+          nproc; free -g | sed -n 2p; df -h "$GITHUB_WORKSPACE" | tail -1
+      - uses: actions/download-artifact@v4
+        with:
+          name: kernel-x86_64
+          path: .
+      # Everything this job installs lives in the job's temp folder.
+      - name: Stage a private NANOSB_HOME
+        run: |
+          H="$RUNNER_TEMP/nanosb-home"; rm -rf "$H"; mkdir -p "$H/bin" "$H/libs" "$H/guest-bin" "$RUNNER_TEMP/libkrun"
+          cc -fPIC -DABI_VERSION=5 -shared -Wl,-soname,libkrunfw.so.5 -o "$H/libs/libkrunfw.so.5" kernel-x86_64.c
+          ln -sf libkrunfw.so.5 "$H/libs/libkrunfw.so"
+          cp kernel-x86_64.docker-netfilter "$H/libs/libkrunfw.docker-netfilter"
+          ( cd runtime/deps/gvproxy && GOWORK=off CGO_ENABLED=0 go build -o "$H/bin/gvproxy" ./cmd/gvproxy )
+          ( cd guest/crates/exec-agent && RUSTFLAGS="-C linker=rust-lld" cargo build --release --target x86_64-unknown-linux-musl )
+          cp guest/crates/exec-agent/target/x86_64-unknown-linux-musl/release/exec-agent "$H/guest-bin/exec-agent"
+          chmod +x "$H/bin/gvproxy" "$H/guest-bin/exec-agent"
+          echo "NANOSB_HOME=$H" >> "$GITHUB_ENV"
+          echo "LIBKRUN_OUTPUT_DIR=$RUNNER_TEMP/libkrun" >> "$GITHUB_ENV"
+          echo "LIBKRUN_LIB_DIR=$RUNNER_TEMP/libkrun" >> "$GITHUB_ENV"
+      # unix_disk_live runs the guest agent's own tests inside a sandbox.
+      - name: Guest agent test programs
+        run: |
+          ( cd guest/crates/exec-agent && RUSTFLAGS="-C linker=rust-lld" cargo test --release --target x86_64-unknown-linux-musl --no-run --message-format=json ) \
+            | jq -r 'select(.reason=="compiler-artifact" and .profile.test==true and .executable!=null) | "\(.target.kind[0]) \(.executable)"' > "$RUNNER_TEMP/agent-tests.txt"
+          mkdir -p "$RUNNER_TEMP/agent-tests"; while read -r _ exe; do cp "$exe" "$RUNNER_TEMP/agent-tests/"; done < "$RUNNER_TEMP/agent-tests.txt"
+          ls -l "$RUNNER_TEMP/agent-tests"
+          echo "NANOSB_AGENT_TESTS_DIR=$RUNNER_TEMP/agent-tests" >> "$GITHUB_ENV"
+      - name: Build libkrun
+        run: bash runtime/scripts/build-libkrun.sh
+      - name: Build nanosb and nanosb-runtime
+        run: |
+          cargo build --release -p nanosb-cli --bin nanosb
+          cargo build --release -p nanosb-cli --bin nanosb-runtime --no-default-features --features runtime-host
+          { echo "NANOSB_RUNTIME_BIN=$PWD/target/release/nanosb-runtime"; echo "NANOSB_BINARY_PATH=$PWD/target/release/nanosb"
+             echo "NANOSB_BINARY=$PWD/target/release/nanosb"; echo "NANOSB_CLI=$PWD/target/release/nanosb"; echo "NANOSB_BIN=$PWD/target/release/nanosb"; } >> "$GITHUB_ENV"
+      # The Docker suites start from a cached image (pull_policy never).
+      - name: Pull the Docker test image
+        run: target/release/nanosb pull "$NANOSB_TEST_DOCKER_IMAGE"
+      - name: "runtime · crates/client/tests/live_conformance.rs"
+        if: success() || failure()
+        timeout-minutes: 45
+        run: |
+          cargo test --release -p nanosb-client --test live_conformance -- --ignored --nocapture --test-threads=1
+      - name: "runtime · crates/client/tests/helper_e2e.rs"
+        if: success() || failure()
+        timeout-minutes: 45
+        run: |
+          cargo test --release -p nanosb-client --test helper_e2e -- --ignored --nocapture --test-threads=1
+      - name: "runtime · crates/client/tests/epic5_live.rs"
+        if: success() || failure()
+        timeout-minutes: 45
+        run: |
+          cargo test --release -p nanosb-client --test epic5_live -- --ignored --nocapture --test-threads=1
+      - name: "runtime · crates/client/tests/boot_env_live.rs"
+        if: success() || failure()
+        timeout-minutes: 45
+        run: |
+          cargo test --release -p nanosb-client --test boot_env_live -- --ignored --nocapture --test-threads=1
+      - name: "runtime · crates/client/tests/host_writes_live.rs"
+        if: success() || failure()
+        timeout-minutes: 45
+        run: |
+          cargo test --release -p nanosb-client --test host_writes_live -- --ignored --nocapture --test-threads=1
+      - name: "runtime · crates/client/tests/unix_disk_live.rs"
+        if: success() || failure()
+        timeout-minutes: 45
+        run: |
+          cargo test --release -p nanosb-client --test unix_disk_live -- --ignored --nocapture --test-threads=1
+      - name: "runtime · crates/client/tests/epic7_docker_live.rs"
+        if: success() || failure()
+        timeout-minutes: 45
+        run: |
+          cargo test --release -p nanosb-client --test epic7_docker_live -- --ignored --nocapture --test-threads=1
+      - name: "runtime · crates/client/tests/epic8_bridge_live.rs"
+        if: success() || failure()
+        timeout-minutes: 45
+        run: |
+          cargo test --release -p nanosb-client --test epic8_bridge_live -- --ignored --nocapture --test-threads=1
+      - name: "runtime · crates/client/tests/registry_auth_live.rs"
+        if: success() || failure()
+        timeout-minutes: 45
+        run: |
+          cargo test --release -p nanosb-client --test registry_auth_live -- --ignored --nocapture --test-threads=1
+      - name: "runtime · crates/client/tests/kill_durability_live.rs"
+        if: success() || failure()
+        timeout-minutes: 45
+        run: |
+          cargo test --release -p nanosb-client --test kill_durability_live -- --ignored --nocapture --test-threads=1
+      - name: "runtime · crates/client/tests/docker_lifecycle_live.rs"
+        if: success() || failure()
+        timeout-minutes: 45
+        run: |
+          cargo test --release -p nanosb-client --test docker_lifecycle_live -- --ignored --nocapture --test-threads=1
+      - name: "runtime · runtime/crates/runtime/tests/next_mode_test.rs"
+        if: success() || failure()
+        timeout-minutes: 45
+        run: |
+          cargo test --release -p runtime --features integration-tests --test next_mode_test -- --ignored --nocapture --test-threads=1
+      - name: "runtime · tests/clone_worker.rs"
+        if: success() || failure()
+        timeout-minutes: 45
+        run: |
+          cargo test --release -p nanosb-cli --test clone_worker -- --ignored --nocapture --test-threads=1
+      - name: "tui · src/tui/vm_test.rs"
+        if: success() || failure()
+        timeout-minutes: 45
+        env:
+          NANOSB_TEST_AGENT_IMAGE: ghcr.io/nanosandboxai/nanosandbox/claude:latest
+        run: |
+          cargo test --release -p nanosb-cli --lib tui::vm_test -- --ignored --nocapture --test-threads=1
+      - name: "desktop · desktop/src-tauri/tests/e2e_vm.rs"
+        if: success() || failure()
+        timeout-minutes: 45
+        env:
+          NANOSB_BINARY_PATH: ${{ github.workspace }}/target/release/nanosb-runtime
+        run: |
+          pkg-config --exists webkit2gtk-4.1 || { echo "::error::OPEN: the azure-kvm image has no WebKitGTK (libwebkit2gtk-4.1-dev), so nanosb-desktop cannot build here"; exit 1; }
+          cargo test --release -p nanosb-desktop --test e2e_vm -- --ignored --nocapture --test-threads=1
+      - name: "sdk · crates/client/tests/windows_conformance_live.rs"
+        if: success() || failure()
+        timeout-minutes: 45
+        run: |
+          cargo test --release -p nanosb-client --test windows_conformance_live -- --ignored --nocapture --test-threads=1
+      - name: "runtime · runtime/scripts/linux-kvm-e2e.sh"
+        if: success() || failure()
+        timeout-minutes: 30
+        run: |
+          out="$(bash runtime/scripts/linux-kvm-e2e.sh --binary "$NANOSB_BINARY_PATH" 2>&1)"; rc=$?; echo "$out"
+          if grep -q '^SKIP:' <<<"$out"; then echo "::error::the KVM script skipped itself: a skip is not a pass"; exit 1; fi
+          exit $rc
+
+  guest-tests-x86_64:
+    name: Guest agent test program (x86_64 musl)
+    if: github.repository == 'nanosandboxai/nanosandbox' && inputs.what == 'live' && (inputs.platform == 'all' || inputs.platform == 'windows')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.94.0
+        with:
+          targets: x86_64-unknown-linux-musl
+      - name: Build
+        run: |
+          ( cd guest/crates/exec-agent && RUSTFLAGS="-C linker=rust-lld" cargo test --release --target x86_64-unknown-linux-musl --no-run --message-format=json ) \
+            | jq -r 'select(.reason=="compiler-artifact" and .profile.test==true and .executable!=null) | "\(.target.kind[0]) \(.executable)"' > "$RUNNER_TEMP/agent-tests.txt"
+          mkdir -p "$RUNNER_TEMP/agent-tests"; while read -r _ exe; do cp "$exe" "$RUNNER_TEMP/agent-tests/"; done < "$RUNNER_TEMP/agent-tests.txt"
+          ls -l "$RUNNER_TEMP/agent-tests"
+          echo "NANOSB_AGENT_TESTS_DIR=$RUNNER_TEMP/agent-tests" >> "$GITHUB_ENV"
+          # windows_mounts_live wants the library's test program
+          lib="$(awk '$1=="lib"{print $2}' "$RUNNER_TEMP/agent-tests.txt" | head -1)"; cp "$lib" "$RUNNER_TEMP/exec-agent-lib-tests"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: guest-tests-x86_64
+          path: ${{ runner.temp }}/exec-agent-lib-tests
+          retention-days: 3
+
+  live-windows:
+    name: Live suites (Windows, azure-windows)
+    needs: guest-tests-x86_64
+    if: github.repository == 'nanosandboxai/nanosandbox' && inputs.what == 'live' && (inputs.platform == 'all' || inputs.platform == 'windows')
+    runs-on: [self-hosted, azure-windows]
+    timeout-minutes: 300
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      RUST_BACKTRACE: 1
+      RUSTUP_TOOLCHAIN: "1.100.1"
+      NANOSB_TEST_IMAGE: library/alpine:latest
+      NANOSB_TEST_DOCKER_IMAGE: ghcr.io/nanosandboxai/nanosandbox/claude-docker:0.4.0-rc5
+      # The WHP support files come from the latest published runtime; the
+      # helper and CLI are built from this commit and put beside them.
+      RUNTIME_ZIP_TAG: v0.4.0-rc5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.100.1
+      - name: The machine
+        run: |
+          $id = [Security.Principal.WindowsIdentity]::GetCurrent()
+          $admin = ([Security.Principal.WindowsPrincipal]$id).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+          "user=$($id.Name) elevated_admin=$admin"; (Get-CimInstance Win32_ComputerSystem) | Format-List NumberOfLogicalProcessors,TotalPhysicalMemory,HypervisorPresent
+          "WinHvPlatform.dll: $(Test-Path "$env:SystemRoot\System32\WinHvPlatform.dll")"
+      - name: WHP support files (published runtime zip, checksum checked)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $d = Join-Path $env:RUNNER_TEMP 'rt'; New-Item -ItemType Directory -Force $d | Out-Null
+          $base = "https://github.com/nanosandboxai/nanosandbox/releases/download/$env:RUNTIME_ZIP_TAG"
+          Invoke-WebRequest "$base/nanosandbox-runtime-windows-amd64.zip" -OutFile "$d\rt.zip"
+          $want = ((Invoke-WebRequest "$base/nanosandbox-runtime-windows-amd64.zip.sha256").Content -split '\s+')[0].ToLower()
+          $have = (Get-FileHash -Algorithm SHA256 "$d\rt.zip").Hash.ToLower()
+          if ($have -ne $want) { throw "runtime zip sha256 $have != $want" }
+          Expand-Archive "$d\rt.zip" -DestinationPath $d -Force
+          "NANOSB_DEPS_DIR=$d\bin" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+          "NANOSB_HOME=$env:RUNNER_TEMP\nanosb-home" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+          Get-ChildItem "$d\bin"
+      - uses: actions/download-artifact@v4
+        with:
+          name: guest-tests-x86_64
+          path: ${{ runner.temp }}/guest-tests
+      - name: Build nanosb and nanosb-runtime, beside the support files
+        run: |
+          cargo build --release -p nanosb-cli --no-default-features --features runtime-host --bin nanosb-runtime
+          cargo build --release -p nanosb-cli --bin nanosb
+          Copy-Item target\release\nanosb-runtime.exe, target\release\nanosb.exe $env:NANOSB_DEPS_DIR -Force
+          @("NANOSB_RUNTIME_BIN=$env:NANOSB_DEPS_DIR\nanosb-runtime.exe", "NANOSB_BIN=$env:NANOSB_DEPS_DIR\nanosb.exe",
+            "NANOSB_BINARY_PATH=$env:NANOSB_DEPS_DIR\nanosb.exe", "NANOSB_CLI=$env:NANOSB_DEPS_DIR\nanosb.exe",
+            "NANOSB_AGENT_TEST_BIN=$env:RUNNER_TEMP\guest-tests\exec-agent-lib-tests") | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Pull the Docker test image
+        run: '& "$env:NANOSB_DEPS_DIR\nanosb.exe" pull $env:NANOSB_TEST_DOCKER_IMAGE'
+      - name: "runtime · crates/client/tests/kill_durability_live.rs"
+        if: success() || failure()
+        timeout-minutes: 45
+        run: |
+          cargo test --release -p nanosb-client --test kill_durability_live a_kill_does_not_wait -- --ignored --nocapture --test-threads=1
+          cargo test --release -p nanosb-client --test kill_durability_live a_snapshot_holds -- --ignored --nocapture --test-threads=1
+      - name: "runtime · crates/client/tests/docker_lifecycle_live.rs"
+        if: success() || failure()
+        timeout-minutes: 45
+        run: |
+          cargo test --release -p nanosb-client --test docker_lifecycle_live -- --ignored --nocapture --test-threads=1
+      - name: "runtime · crates/client/tests/windows_disk_live.rs"
+        if: success() || failure()
+        timeout-minutes: 45
+        run: |
+          cargo test --release -p nanosb-client --test windows_disk_live -- --ignored --nocapture --test-threads=1
+      - name: "runtime · crates/client/tests/windows_mounts_live.rs"
+        if: success() || failure()
+        timeout-minutes: 45
+        run: |
+          cargo test --release -p nanosb-client --test windows_mounts_live -- --ignored --nocapture --test-threads=1
+      - name: "runtime · crates/client/tests/windows_network_live.rs"
+        if: success() || failure()
+        timeout-minutes: 45
+        run: |
+          cargo test --release -p nanosb-client --test windows_network_live -- --ignored --nocapture --test-threads=1
+      - name: "runtime · crates/client/tests/windows_workspace_live.rs"
+        if: success() || failure()
+        timeout-minutes: 45
+        run: |
+          cargo test --release -p nanosb-client --test windows_workspace_live -- --ignored --nocapture --test-threads=1
+      - name: "runtime · crates/client/tests/windows_cli_live.rs"
+        if: success() || failure()
+        timeout-minutes: 45
+        run: |
+          cargo test --release -p nanosb-client --test windows_cli_live -- --ignored --nocapture --test-threads=1
+      - name: "tui · crates/client/tests/windows_tui_live.rs"
+        if: success() || failure()
+        timeout-minutes: 45
+        run: |
+          cargo test --release -p nanosb-client --test windows_tui_live -- --ignored --nocapture --test-threads=1
+      - name: "tui · crates/client/tests/windows_tui_screen.rs"
+        if: success() || failure()
+        timeout-minutes: 45
+        run: |
+          cargo test --release -p nanosb-client --test windows_tui_screen -- --ignored --nocapture --test-threads=1
+      - name: "desktop · desktop/src-tauri/tests/e2e_vm.rs"
+        if: success() || failure()
+        timeout-minutes: 45
+        env:
+          NANOSB_BINARY_PATH: ${{ github.workspace }}\target\release\nanosb-runtime.exe
+        run: |
+          cargo test --release -p nanosb-desktop --test e2e_vm -- --ignored --nocapture --test-threads=1
+      - name: "sdk · crates/client/tests/windows_conformance_live.rs"
+        if: success() || failure()
+        timeout-minutes: 45
+        run: |
+          cargo test --release -p nanosb-client --test windows_conformance_live -- --ignored --nocapture --test-threads=1
