@@ -442,8 +442,9 @@ macOS signing and notarization are driven by repository secrets:
 | `APPLE_ID`, `APPLE_TEAM_ID`, `APPLE_APP_PASSWORD` | `notarytool` notarization + stapling of the `.dmg` (only together with a Developer ID certificate) |
 
 A self-signed certificate (subject = issuer) is trusted for code signing on
-the CI runner only (`security add-trusted-cert`, so `codesign` accepts it)
-and never notarized. Without the certificate secrets the job ad-hoc signs
+the macOS release runner only (an admin runs `security add-trusted-cert` there
+once, see `docs/release-verification.md`, "The macOS runner", so `codesign`
+accepts it) and never notarized. Without the certificate secrets the job ad-hoc signs
 and emits a workflow warning; without the notary secrets it skips
 notarization with a warning. No certificate or secret is stored in the
 repository. Switching to a Developer ID later is a change of these two
