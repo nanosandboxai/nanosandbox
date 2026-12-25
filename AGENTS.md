@@ -128,8 +128,12 @@ scripts/ci/install-ksensor-ebpf-toolchain.sh
 # writes exec-throughput-perf.md): `perf record -a` (cpu-clock) inside a
 # proc-off and a proc-on sandbox while the gate's stream runs; needs the
 # network for `apk add perf`. The Linux/KVM workflow's workflow_dispatch
-# input `only` ("profile perf overhead throughput") runs just those steps.
+# input `only` ("profile perf supperf overhead throughput") runs just those steps.
 #   runtime/scripts/ci/monitoring/exec-throughput-perf.sh target/release/nanosb [MiB] [runs]
+# Where the host supervisor's time goes (informational; Linux, needs perf;
+# writes supervisor-perf.md): perf on a proc-on sandbox's supervisor during
+# the overhead gate's `real` workload and the throughput gate's stream.
+#   runtime/scripts/ci/monitoring/supervisor-perf.sh target/release/nanosb [runs]
 # Resolve the sensor's relocation table against a real kernel's BTF (a copy
 # of a guest's /sys/kernel/btf/vmlinux); skipped when the variable is unset.
 (cd guest/crates/ksensor-common && KSENSOR_TEST_BTF=/path/vmlinux.btf cargo test real_kernel)

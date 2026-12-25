@@ -36,7 +36,7 @@ on:
   workflow_dispatch:
     inputs:
       only:
-        description: "Run only these live steps (space-separated: profile perf overhead throughput); empty runs every step"
+        description: "Run only these live steps (space-separated: profile perf supperf overhead throughput); empty runs every step"
         required: false
         default: ""
       throughput_cg_variants:
@@ -465,6 +465,14 @@ jobs:
           export DOCKER_CONFIG="$(mktemp -d)"; echo '{}' > "$DOCKER_CONFIG/config.json"
           runtime/scripts/ci/monitoring/exec-throughput-perf.sh "$PWD/target/release/nanosb"
 
+      - name: Supervisor profile (perf, informational)
+        if: (success() || failure()) && (!inputs.only || contains(inputs.only, 'supperf'))
+        run: |
+          export PATH="$NANOSB_HOME/bin:$PATH"
+          export DOCKER_CONFIG="$(mktemp -d)"; echo '{}' > "$DOCKER_CONFIG/config.json"
+          sudo apt-get install -y -qq "linux-tools-$(uname -r)" linux-tools-common >/dev/null 2>&1 || echo "no perf package for $(uname -r)"
+          runtime/scripts/ci/monitoring/supervisor-perf.sh "$PWD/target/release/nanosb"
+
       - name: Kernel sensor overhead
         if: (success() || failure()) && (!inputs.only || contains(inputs.only, 'overhead'))
         run: |
@@ -493,6 +501,7 @@ jobs:
             exec-throughput.txt
             ksensor-profile.md
             exec-throughput-perf.md
+            supervisor-perf.md
           if-no-files-found: ignore
           retention-days: 30
 
