@@ -2,8 +2,9 @@ name: CI
 
 # Build and test checks on GitHub's runners for every commit of every pull
 # request, every push to main, and by hand (docs/ci.md). Four groups: the
-# runtime runs first, and the TUI, desktop and SDK groups need it. Live
-# microVM tests run separately on the project's own machines.
+# runtime runs first, and the TUI, desktop and SDK groups need it.
+# e2e.yml, linux-kvm.yml and release-windows.yml still have triggers of
+# their own until the live layer replaces them (docs/ci.md).
 # Releases are handled separately by release.yml on v* tags.
 
 on:
@@ -113,6 +114,7 @@ jobs:
   version-drift:
     name: version drift
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
       - run: scripts/set-sdk-version.sh --check

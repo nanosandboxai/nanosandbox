@@ -235,8 +235,9 @@ against a sandbox someone already started), `measure_clone` (a measurement),
 no VM).
 
 A check in `checks-runtime.yml` (GitHub's runner) fails when a file with
-`#[ignore]` under any `tests/` directory of the workspace (outside
-`runtime/deps` and `target`), or `src/tui/vm_test.rs`, is neither in the
+`#[ignore]` tests anywhere in the repository (outside `runtime/deps`,
+`target` and other build folders), source files with ignored unit tests
+included, is neither in the
 manifest nor in its "not run" list.
 
 **No pass by skipping.** Some suites skip a test and pass when an input is

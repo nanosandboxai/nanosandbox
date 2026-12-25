@@ -31,8 +31,11 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@1.94.0
 
-      - name: Cache cargo
-        uses: actions/cache@v6
+      # Restore only: the Runtime crates job (`rust`) saves this key with its
+      # full test build, which the TUI job then reuses. A check-only target
+      # saved first would win the key and leave the TUI job rebuilding.
+      - name: Restore cargo cache
+        uses: actions/cache/restore@v6
         with:
           path: |
             ~/.cargo/registry
@@ -43,7 +46,7 @@ jobs:
 
       # runtime/crates/libkrun-sys/build.rs tolerates a missing libkrun.a, so a
       # plain `cargo check` needs neither libkrun nor libclang. Building libkrun
-      # (and the tests that link it) is the `rust` job's responsibility.
+      # (and the tests that link it) is the Runtime crates job's (`rust`).
       - name: Check full workspace
         run: cargo check --workspace
 

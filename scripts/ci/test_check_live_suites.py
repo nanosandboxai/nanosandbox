@@ -66,6 +66,11 @@ class CheckLiveSuites(unittest.TestCase):
         self.write("runtime/deps/z/tests/y.rs", IGNORED)
         self.assertEqual(find_suites(self.root), set())
 
+    def test_ignored_unit_tests_in_src_are_found(self):
+        self.write("crate/src/lib.rs", "mod t {\n" + IGNORED + "}\n")
+        self.write("crate/src/other.rs", "fn f() {}\n")
+        self.assertEqual(find_suites(self.root), {"crate/src/lib.rs"})
+
     def test_tui_vm_test_is_found_outside_a_tests_dir(self):
         self.write("src/tui/vm_test.rs", IGNORED)
         self.assertEqual(find_suites(self.root), {"src/tui/vm_test.rs"})

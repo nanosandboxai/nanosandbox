@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Fail unless every live suite is in scripts/ci/live-suites.tsv.
 
-A live suite is a Rust test file with #[ignore] tests: one in any `tests/`
-directory of the repository, or src/tui/vm_test.rs. The manifest says which
+A live suite is any Rust file of the repository with #[ignore] tests (an
+integration test file, or a source file with ignored unit tests), outside
+vendored and build folders. The manifest says which
 group (runtime, tui, desktop, sdk) runs it on which platforms, or, with group
 `none`, why it is not run (docs/ci.md).
 
@@ -18,7 +19,6 @@ MANIFEST = "scripts/ci/live-suites.tsv"
 GROUPS = {"runtime", "tui", "desktop", "sdk", "none"}
 PLATFORMS = {"macos", "linux", "windows"}
 PRUNE = {"target", "node_modules", ".git", ".claude"}
-EXTRA = ("src/tui/vm_test.rs",)
 
 
 def _is_suite(path: Path) -> bool:
@@ -35,14 +35,9 @@ def find_suites(root: Path) -> set:
         rel_dir = Path(dirpath).relative_to(root)
         dirnames[:] = [d for d in dirnames
                        if d not in PRUNE and (rel_dir / d).as_posix() != "runtime/deps"]
-        if "tests" not in rel_dir.parts:
-            continue
         for name in filenames:
             if name.endswith(".rs") and _is_suite(Path(dirpath) / name):
                 found.add((rel_dir / name).as_posix())
-    for rel in EXTRA:
-        if _is_suite(root / rel):
-            found.add(rel)
     return found
 
 

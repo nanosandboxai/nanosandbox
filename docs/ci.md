@@ -20,13 +20,18 @@ epic #413):
 | **Live**: the `#[ignore]`d suites that boot real microVMs | the project's own machines (Mac mini, Linux/KVM, Windows) | once after a merge to `main` or `release/**`, in the release process before publishing, by hand; never for a pull request's commits | not built yet; `e2e.yml` and `linux-kvm.yml` remain until it is |
 
 The repository is public, so no self-hosted runner ever runs a pull request's
-code. The only other self-hosted jobs are the four macOS jobs of `release.yml`
-(see [release verification](release-verification.md), "The macOS runner").
+code. Today the self-hosted jobs are the four macOS jobs of `release.yml` (see
+[release verification](release-verification.md), "The macOS runner") and
+`linux-kvm.yml` (by hand and weekly, `[self-hosted, linux, kvm]`).
 
 ## The checks layer
 
-`.github/workflows/ci.yml` is the only entry point. It runs the gates, then
-calls one reusable workflow per group:
+`.github/workflows/ci.yml` runs the checks: the gates, then one reusable
+workflow per group. Until the live layer replaces them, `e2e.yml` (on pull
+requests it builds a guest kernel; its live macOS job, on GitHub's runner,
+runs on pushes to `main` and by hand) and
+`release-windows.yml` (path-filtered pull requests) keep triggers of their
+own.
 
 | Job in `ci.yml` | Workflow | What it checks |
 |---|---|---|
@@ -46,14 +51,16 @@ calls one reusable workflow per group:
   fresh temp folder and fail if `$HOME/.nanosandbox` appears.
 - The Linux setup with libkrun is one composite action,
   `.github/actions/rust-libkrun`. It caches `libkrun.a` under a key made from
-  `runtime/scripts/build-libkrun.sh` (which pins `LIBKRUN_SHA`), so only the
-  first job after a pin change builds it, and it exports `LIBKRUN_LIB_DIR`.
+  `runtime/scripts/build-libkrun.sh` (which pins `LIBKRUN_SHA`), so the jobs
+  that use it build it only after a pin change, and it exports
+  `LIBKRUN_LIB_DIR`. The Docker coverage job still builds libkrun itself. The
+  cargo cache is saved by the Runtime crates job and restored by the others.
 
 ## Live suites
 
 [`scripts/ci/live-suites.tsv`](../scripts/ci/live-suites.tsv) is the one list
-of live suites: every Rust test file with `#[ignore]` tests in a `tests/`
-folder, plus `src/tui/vm_test.rs`. Each row has the file, its group
+of live suites: every Rust file with `#[ignore]` tests, an integration test
+file or a source file with ignored unit tests (its note names the test). Each row has the file, its group
 (`runtime`, `tui`, `desktop`, `sdk`) and the platforms it runs on
 (`macos`, `linux`, `windows`), tab-separated. A file that is not run has group
 `none`, platforms `-`, and a note saying why (an issue number when it is

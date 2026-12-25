@@ -299,7 +299,7 @@ Rules:
 1. `scripts/set-version.sh <X.Y.Z>` — writes `VERSION` and every manifest, including
    intra-workspace `{ version, path }` pins; then `scripts/test-set-version.sh` must pass.
    Also run `scripts/set-sdk-version.sh <X.Y.Z>` for the Ruby/Dotnet/Kotlin SDK manifests
-   and confirm `scripts/set-sdk-version.sh --check` reports no drift (the SDK CI gate).
+   and confirm `scripts/set-sdk-version.sh --check` reports no drift (the `version-drift` gate in `ci.yml`).
 2. Commit `VERSION` + all manifests together (`chore(release): vX.Y.Z`).
    Before tagging, dry-run the pipeline from the branch:
    `gh workflow run release.yml --ref <branch> -f dry_run=true -f version=X.Y.Z`
