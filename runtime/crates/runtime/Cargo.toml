@@ -73,7 +73,9 @@ nanosb-win-vmm = { git = "https://github.com/nanosandboxai/nanosanbox-win", rev 
 nanosb-win-net = { git = "https://github.com/nanosandboxai/nanosanbox-win", rev = "8a43c83dd888bf9809202f16f1bfc9b29444489b" }
 nanosb-win-setup = { git = "https://github.com/nanosandboxai/nanosanbox-win", rev = "8a43c83dd888bf9809202f16f1bfc9b29444489b" }
 
-[target.'cfg(target_os = "macos")'.dependencies]
+# The guest's ownership of image files, kept in an xattr where the host
+# cannot chown (macOS; Linux as an unprivileged user).
+[target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
 xattr = "1"
 
 # Vendored OpenSSL for Linux: compiles OpenSSL from bundled source so the build
