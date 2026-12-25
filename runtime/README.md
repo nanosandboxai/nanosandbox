@@ -139,16 +139,30 @@ whiteouts are applied while extracting (`.wh.<name>` deletes `<name>` from
 lower layers, `.wh..wh..opq` empties the directory of lower-layer content)
 and are never written, and a whiteout never acts through a symlink. Each
 entry's image uid/gid/mode is stored in the `user.containers.override_stat`
-xattr on macOS, which libkrun's virtiofs reports to the guest; on the host
-every file stays readable (and every directory writable) by its owner, so a
-`0000` file in the image reads as `0400` on Linux.
+xattr where the host user cannot chown (macOS, and Linux as an unprivileged
+user), which libkrun's virtiofs reports to the guest. On such a Linux host the
+files themselves get only the server's own access (0600, folders 0700).
+Extracted as root on Linux nothing is recorded, and every file stays readable
+(and every directory writable) by its owner: a `0000` file reads as `0400`.
+
+With a directory root (`NANOSB_OCI_ROOTFS=dir`) as an unprivileged Linux user:
+
+- An entry without a recorded owner is root's in the guest. The runtime records
+  the owner of what it makes: the workload's home and working folders are the
+  workload's, `/.nanosb_user.json` and its own `agent` share are root's (0755,
+  since a sandbox with a `user` runs the agent from it; its env file is 0600).
+- The host file system must have `user.*` xattrs (tmpfs has them since Linux
+  6.6, many NFS mounts do not); otherwise a writable root is refused.
+- A directory-root sandbox made by an older version has no records, so its files
+  become root's in the guest: recreate it. The image cache is rebuilt once.
 
 The first create of an image extracts it once into the rootfs cache,
 `extracted/<image config digest>/rootfs` plus a `format` stamp. The tree is
 built in a temp dir beside it and renamed into place, so the cache is always
 a pristine extraction (never a sandbox's modified rootfs) and a failed build
 leaves nothing behind; an entry without the current stamp (older versions,
-which kept whiteout files in the tree) is rebuilt. Every create then clones
+which kept whiteout files in the tree or, on Linux, recorded no owners) is
+rebuilt. Every create then clones
 the cached tree: APFS `clonefile` on macOS (copy-on-write, about 0.1–0.3 s
 for the 1.2 GB Claude image; hard links become separate copy-on-write
 files), a file copy on Linux (`copy_file_range`, which reflinks on

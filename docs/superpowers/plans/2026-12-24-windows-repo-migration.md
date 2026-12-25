@@ -47,11 +47,14 @@ Before starting a PR, run `git fetch` and `git log --oneline 0fc14377..origin/ma
 | PR | Tasks | Branch | Merge | Depends on |
 |---|---|---|---|---|
 | A | 1 | `chore/rust-1.101` | squash | none |
+| A2 | — | `fix/libkrun-linux-ownership` | squash | A |
 | B | 2 | `fix/release-tag-allowlist` | squash | none |
 | C | 3–7 | `feat/windows-monorepo-import` | **merge commit** | A |
 | D | 8 | `ci/windows-deps-release` | squash | B, C, tag `windows-deps-v1` |
 | E | 9 | in `nanosanbox-win` | squash | D |
 | F, G | 10, 11 | `chore/windows-overlay-dedupe`, `docs/windows-docs-move` | squash | C |
+
+A2 (user request, 2026-12-25) moves `LIBKRUN_SHA` to the fork's `e506c631` with the runtime changes it needs on Linux. How the fork, the Windows patches and upstream relate is in `runtime/scripts/patches/README.md`. #394 carries the same pin and runtime commits on an older base: whoever lands second drops them.
 
 `nanosanbox-win` takes no merges from the moment PR C opens until it is archived.
 

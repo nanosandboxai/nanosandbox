@@ -33,7 +33,13 @@ const WHITEOUT_PREFIX: &str = ".wh.";
 /// Format stamp of a rootfs cache entry (`extracted/<digest>/format`). An
 /// entry without this exact stamp (older layouts, which kept whiteout files
 /// in the tree, or a half-written entry) is rebuilt, never cloned.
-const ROOTFS_CACHE_FORMAT: &str = "nanosb-rootfs-cache 2\n";
+/// Linux is one ahead: entries of format 2 have no ownership xattrs
+/// ([`finish_entry`]), so all their files would be root's in the guest.
+const ROOTFS_CACHE_FORMAT: &str = if cfg!(target_os = "linux") {
+    "nanosb-rootfs-cache 3\n"
+} else {
+    "nanosb-rootfs-cache 2\n"
+};
 /// Held (flock) by every publisher of a rootfs cache entry, so a valid entry
 /// is never moved aside as stale by a racing create.
 const ROOTFS_PUBLISH_LOCK: &str = ".publish.lock";
@@ -135,15 +141,32 @@ fn clear_lower_children(
     Ok(())
 }
 
+/// The guest's `uid:gid:mode` of an entry, read by libkrun's virtiofs servers.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+const OVERRIDE_STAT: &str = "user.containers.override_stat";
+
+/// Whether image ownership goes into xattrs: on macOS always, on Linux when
+/// the host user cannot chown (not root), where libkrun's Linux virtiofs
+/// server keeps the guest's ownership in the same xattr.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn ownership_in_xattrs() -> bool {
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    cfg!(target_os = "macos") || unsafe { libc::geteuid() } != 0
+}
+
 /// After an entry is unpacked: keep the host owner able to read it (and to
 /// enter and write a directory), so the tree can be cloned, copied and deleted
-/// as the host user, and record its image ownership/mode for the guest (macOS).
+/// as the host user, and record its image ownership/mode for the guest
+/// (macOS, and Linux as an unprivileged user).
 ///
-/// On macOS, libkrun's virtiofs passthrough reports the mode/uid/gid stored in
-/// the `user.containers.override_stat` xattr, so the guest still sees the
-/// image's exact mode; files also get owner write there, which setting the
-/// xattr needs. On Linux a `0000` file becomes `0400` and a `0555` directory
-/// `0755` (the host user owns the tree there anyway).
+/// There, libkrun's virtiofs passthrough reports the mode/uid/gid stored in
+/// the [`OVERRIDE_STAT`] xattr, so the guest still sees the image's exact
+/// mode; files also get owner write, which setting the xattr needs. On Linux
+/// a file or folder with the xattr then has exactly the server's own access
+/// on the host (0600 / 0700, no setuid, group or other bits), as the server
+/// keeps what it makes on the root share. One the xattr could not be set on
+/// keeps its mode. Extracted as root on Linux, a `0000` file becomes `0400`
+/// and a `0555` directory `0755`, and nothing is recorded.
 fn finish_entry(path: &Path, header: &tar::Header) {
     let kind = header.entry_type();
     let mode = header.mode().unwrap_or(0o644);
@@ -151,15 +174,18 @@ fn finish_entry(path: &Path, header: &tar::Header) {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let file_need = if cfg!(target_os = "macos") {
-            0o600
-        } else {
-            0o400
-        };
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        let xattrs = ownership_in_xattrs();
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        let xattrs = false;
         let need = if kind.is_dir() {
             0o700
         } else if kind.is_file() || kind == tar::EntryType::Continuous {
-            file_need
+            if xattrs {
+                0o600
+            } else {
+                0o400
+            }
         } else {
             0
         };
@@ -171,15 +197,19 @@ fn finish_entry(path: &Path, header: &tar::Header) {
         }
     }
 
-    #[cfg(target_os = "macos")]
-    {
-        const XATTR_KEY: &str = "user.containers.override_stat";
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    if ownership_in_xattrs() {
         let uid = header.uid().unwrap_or(0);
         let gid = header.gid().unwrap_or(0);
         let value = format!("{}:{}:{:o}", uid, gid, mode);
-        // `xattr::set` does not follow symlinks.
-        if let Err(e) = xattr::set(path, XATTR_KEY, value.as_bytes()) {
-            tracing::trace!("Failed to set xattr on {}: {}", path.display(), e);
+        // `xattr::set` does not follow symlinks (which take no `user.*`
+        // xattr on Linux).
+        match xattr::set(path, OVERRIDE_STAT, value.as_bytes()) {
+            #[cfg(target_os = "linux")]
+            Ok(()) => strict_host_mode(path),
+            #[cfg(not(target_os = "linux"))]
+            Ok(()) => {}
+            Err(e) => tracing::trace!("Failed to set xattr on {}: {}", path.display(), e),
         }
     }
 
@@ -187,6 +217,28 @@ fn finish_entry(path: &Path, header: &tar::Header) {
     // Unix modes, so there is nothing to adjust here.
     #[cfg(not(unix))]
     let _ = (path, kind, mode);
+}
+
+/// Leave a file or folder whose guest mode is in the xattr only the server's
+/// own access on the host (see [`finish_entry`]).
+#[cfg(target_os = "linux")]
+fn strict_host_mode(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return;
+    };
+    let host = if meta.is_dir() {
+        0o700
+    } else if meta.is_file() {
+        0o600
+    } else {
+        return;
+    };
+    if meta.permissions().mode() & 0o7777 != host {
+        if let Err(e) = fs::set_permissions(path, fs::Permissions::from_mode(host)) {
+            warn!("Failed to restrict {}: {}", path.display(), e);
+        }
+    }
 }
 
 /// Upper bound on symlinks followed while resolving one entry's parents, as
@@ -1795,11 +1847,11 @@ fn try_clonefile(src: &Path, dest: &Path) -> bool {
 ///
 /// Keeps modes, symlinks, hard links within the tree (one copy, then links),
 /// and fifos (recreated, never opened: reading one would hang the create);
-/// sockets and device nodes are skipped with a note. On macOS the
-/// `override_stat` ownership xattr is carried to every entry. A directory's
+/// sockets and device nodes are skipped with a note. On macOS and Linux the
+/// `override_stat` ownership xattr is carried to every entry that has one. A directory's
 /// mode is applied after its children are copied, so a read-only directory
 /// does not block them.
-fn copy_dir_recursive(src: &Path, dest: &Path) -> Result<()> {
+pub(crate) fn copy_dir_recursive(src: &Path, dest: &Path) -> Result<()> {
     let mut links = HashMap::new();
     copy_tree(src, dest, &mut links)
 }
@@ -1808,15 +1860,14 @@ fn copy_err(what: &str, path: &Path, e: std::io::Error) -> Error {
     Error::LayerExtractionFailed(format!("{} {}: {}", what, path.display(), e))
 }
 
-/// macOS: copy the guest ownership xattr (see [`finish_entry`]) without
-/// following symlinks.
+/// macOS and Linux: copy the guest ownership xattr (see [`finish_entry`])
+/// without following symlinks.
 fn copy_override_stat(src: &Path, dest: &Path) {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
-        const XATTR_KEY: &str = "user.containers.override_stat";
-        match xattr::get(src, XATTR_KEY) {
+        match xattr::get(src, OVERRIDE_STAT) {
             Ok(Some(value)) => {
-                if let Err(e) = xattr::set(dest, XATTR_KEY, &value) {
+                if let Err(e) = xattr::set(dest, OVERRIDE_STAT, &value) {
                     tracing::trace!("Failed to set xattr on {}: {}", dest.display(), e);
                 }
             }
@@ -1824,7 +1875,7 @@ fn copy_override_stat(src: &Path, dest: &Path) {
             Err(e) => tracing::trace!("Failed to read xattr of {}: {}", src.display(), e),
         }
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     let _ = (src, dest);
 }
 
@@ -2410,9 +2461,6 @@ mod tests {
             b"keep"
         );
     }
-
-    #[cfg(target_os = "macos")]
-    const OVERRIDE_STAT: &str = "user.containers.override_stat";
 
     /// Apply `bytes` onto `dest` (errors ignored): `apply_layer` records
     /// each entry's ownership xattr as it unpacks it.
@@ -3172,6 +3220,59 @@ mod tests {
 
     // Fifos, Unix modes and symlinks without privileges exist only on Unix;
     // the Windows variant is below.
+    /// Linux, unprivileged: image ownership goes into the xattr libkrun's
+    /// virtiofs server reads, the host keeps only the server's own access,
+    /// and a rootfs copy keeps both.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_unprivileged_keeps_image_ownership_in_xattrs() {
+        use std::os::unix::fs::PermissionsExt;
+        if !ownership_in_xattrs() {
+            eprintln!("SKIPPED: running as root, which records nothing");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        if xattr::set(dir.path(), "user.probe", b"1").is_err() {
+            eprintln!("SKIPPED: no user xattrs on this file system");
+            return;
+        }
+        let mut b = tar::Builder::new(Vec::new());
+        for (path, kind, mode, uid, gid) in [
+            ("etc/", tar::EntryType::Directory, 0o555, 0, 0),
+            ("etc/shadow", tar::EntryType::Regular, 0o040, 0, 42),
+            ("usr/bin/su", tar::EntryType::Regular, 0o4755, 0, 0),
+        ] {
+            let mut h = tar::Header::new_gnu();
+            h.set_entry_type(kind);
+            h.set_path(path).unwrap();
+            h.set_size(u64::from(kind.is_file()));
+            h.set_mode(mode);
+            h.set_uid(uid);
+            h.set_gid(gid);
+            h.set_cksum();
+            let body: &[u8] = if kind.is_file() { b"x" } else { b"" };
+            b.append(&h, body).unwrap();
+        }
+        let root = dir.path().canonicalize().unwrap().join("r");
+        fs::create_dir(&root).unwrap();
+        apply_layer(std::io::Cursor::new(b.into_inner().unwrap()), &root).unwrap();
+        let copy = root.with_file_name("copy");
+        copy_dir_recursive(&root, &copy).unwrap();
+        for tree in [&root, &copy] {
+            for (path, value, host) in [
+                ("etc", &b"0:0:555"[..], 0o700),
+                ("etc/shadow", b"0:42:40", 0o600),
+                ("usr/bin/su", b"0:0:4755", 0o600),
+            ] {
+                let p = tree.join(path);
+                let got = xattr::get(&p, OVERRIDE_STAT).unwrap();
+                assert_eq!(got.as_deref(), Some(value), "{}", p.display());
+                let mode = fs::metadata(&p).unwrap().permissions().mode() & 0o7777;
+                assert_eq!(mode, host, "{}", p.display());
+            }
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn the_copy_fallback_keeps_fifos_hard_links_and_ownership() {
