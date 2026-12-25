@@ -25,7 +25,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@1.94.0
+      - uses: dtolnay/rust-toolchain@1.101.0
       - uses: Swatinem/rust-cache@v2
       - run: cargo build -p nanosb-conformance
       - uses: actions/upload-artifact@v7
@@ -40,7 +40,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@1.94.0
+      - uses: dtolnay/rust-toolchain@1.101.0
       - uses: Swatinem/rust-cache@v2
       - uses: actions/download-artifact@v4
         with:
@@ -52,6 +52,10 @@ jobs:
         run: |
           cargo package -p nanosb-protocol
           cargo package -p nanosb-platform
+      - name: Rust SDK still builds on its documented minimum (1.94)
+        run: |
+          rustup toolchain install 1.94.0 --profile minimal
+          cargo +1.94.0 check -p nanosandbox-sdk
 
   python:
     name: python
@@ -226,12 +230,9 @@ jobs:
   build-harness-windows:
     name: build harness + helper (windows)
     runs-on: windows-latest
-    env:
-      # nanosb-runtime pulls the Windows backend crates, which need Rust 1.100.
-      RUSTUP_TOOLCHAIN: "1.100.1"
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@1.100.1
+      - uses: dtolnay/rust-toolchain@1.101.0
         with:
           components: rustfmt
           targets: x86_64-unknown-linux-musl
@@ -253,11 +254,9 @@ jobs:
   rust-windows:
     name: rust (windows)
     runs-on: windows-latest
-    env:
-      RUSTUP_TOOLCHAIN: "1.100.1"
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@1.100.1
+      - uses: dtolnay/rust-toolchain@1.101.0
       - uses: Swatinem/rust-cache@v2
       # nanosb-client's named-pipe transport, its pipe-name vectors, and the
       # SDK's ManagedRuntime (nanosb-client's helper tests run in ci.yml's

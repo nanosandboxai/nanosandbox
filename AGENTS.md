@@ -164,7 +164,7 @@ scripts/desktop/bundle-sidecars.sh dist/nanosandbox-runtime-darwin-arm64.tar.gz
 APPLE_SIGNING_IDENTITY=- npm --prefix desktop run tauri -- build \
   --config src-tauri/tauri.bundle.conf.json --bundles app,dmg \
   -- --profile desktop-release   # Linux: --bundles deb,appimage; profile: fat LTO + opt-level z (exe <= 25 MB; Windows 22 MB)
-# Windows (Git Bash; Rust 1.100.1): stage nanosandbox-runtime-windows-amd64.zip or
+# Windows (Git Bash): stage nanosandbox-runtime-windows-amd64.zip or
 # "$USERPROFILE/.nanosandbox" the same way, then --bundles nsis -- --profile
 # desktop-release (unsigned, per-user)
 # Windows desktop installer scripts (scripts/desktop/*-desktop.ps1): Pester 5

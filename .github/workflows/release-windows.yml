@@ -64,7 +64,7 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@1.94.0
+      - uses: dtolnay/rust-toolchain@1.101.0
         with:
           targets: x86_64-unknown-linux-musl
       - name: Set version from tag (or the dispatch input)
@@ -94,10 +94,6 @@ jobs:
     needs: exec-agent
     runs-on: windows-latest
     timeout-minutes: 30
-    env:
-      # The Windows backend crates (nanosanbox-win: libkrun 2.0) need Rust
-      # 1.100, as in ci.yml's windows-host job.
-      RUSTUP_TOOLCHAIN: "1.100.1"
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
@@ -132,7 +128,7 @@ jobs:
           ref: ${{ steps.version.outputs.win_rev }}
           path: _win
 
-      - uses: dtolnay/rust-toolchain@1.100.1
+      - uses: dtolnay/rust-toolchain@1.101.0
         with:
           # rustfmt: libkrun-via-libc's build script formats generated code.
           components: rustfmt
