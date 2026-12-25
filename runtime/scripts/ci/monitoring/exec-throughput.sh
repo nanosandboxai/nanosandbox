@@ -113,7 +113,13 @@ for i in $(seq 1 "$RUNS"); do
   k=0
   for _ in $VARIANTS; do
     idx=$(( (k + i) % NV + 1 )); v="${!idx}"
+    # The other sandboxes are paused while one streams: idle VMs (timers,
+    # heartbeats, their supervisors) otherwise share the 4-core host with
+    # the measured one, which made identical sandboxes differ by up to 8 %
+    # per round. The measured sandbox itself is unchanged.
+    for o in $VARIANTS; do [ "$o" = "$v" ] || "$BIN" pause "$(name "$o")" >/dev/null; done
     echo "$v $ROUND.$i $(run_once "$(name "$v")")" >> "$OUT"
+    for o in $VARIANTS; do [ "$o" = "$v" ] || "$BIN" resume "$(name "$o")" >/dev/null; done
     k=$((k+1))
   done
 done

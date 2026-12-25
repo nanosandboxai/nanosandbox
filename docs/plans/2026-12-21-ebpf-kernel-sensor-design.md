@@ -866,7 +866,9 @@ user); SEV, TDX and riscv64 firmware build and pass `--built`:
    rotating order, and the round's figure is the median of the per-run
    ratios t_v / t_base over 21 runs (two identical sandboxes differed by
    up to ±10 % per round with medians of 11 unpaired runs on the shared
-   runner); the limit and the rounds are unchanged. CI runs every
+   runner), with the other sandboxes paused while one streams (idle VMs
+   shared the 4-core host with the measured one); the limit and the
+   rounds are unchanged. CI runs every
    check of this list in both rootfs modes (`monitoring-linux.yml`, one job
    per mode). `ksensor-profile.sh` (informational) splits the overhead: the
    same workloads in one proc-off guest with nothing loaded, with the

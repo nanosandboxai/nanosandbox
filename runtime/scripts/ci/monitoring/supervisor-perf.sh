@@ -25,12 +25,13 @@ command -v perf >/dev/null || { echo "supervisor-perf: no perf; skipped" | tee "
 
 "$BIN" run --name "$N" --exec --detach --memory 2048 --timeout 3600 docker.io/library/python:3.12-alpine sleep 3500 >/dev/null
 ks_wait_exec "$BIN" "$N"
-"$BIN" exec "$N" --shell -- "$SETUP" | grep -q setup-ok || { echo "FAIL: setup"; exit 1; }
+"$BIN" exec "$N" --shell -- "$SETUP" | grep setup-ok >/dev/null || { echo "FAIL: setup"; exit 1; }
 SUP="$(ps -eo pid=,args= | awk -v n="$N" '$0 ~ n && /__supervise/ && !p {print $1; p=1}')" || true
 [ -n "$SUP" ] || { echo "FAIL: no supervisor process"; exit 1; }
 
 profile() { # <label> <command...>
   local label="$1"; shift
+  set +o pipefail  # `head` ends the report pipes early
   perf record -q -g -F 999 -p "$SUP" -o "$WORK/$label.data" -- sleep 600 >/dev/null 2>&1 &
   local pp=$!
   sleep 1
