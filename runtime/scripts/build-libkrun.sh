@@ -128,7 +128,7 @@ sed -i.bak 's/crate-type = \["cdylib", "lib"\]/crate-type = ["staticlib"]/' "$CA
 # under /usr/lib/llvm-*/lib, which is off clang-sys's default search path.
 if [ -z "${LIBCLANG_PATH:-}" ]; then
     if [ "$(uname)" = "Darwin" ]; then
-        export LIBCLANG_PATH="$(brew --prefix llvm 2>/dev/null)/lib"
+        export LIBCLANG_PATH="$(brew --prefix 2>/dev/null)/opt/llvm/lib"
     else
         # Prefer the LLVM the toolchain actually reports: runner images often
         # leave stale `/usr/lib/llvm-<old>/lib` directories behind, and picking
@@ -181,7 +181,9 @@ if [ "$(uname)" = "Darwin" ]; then
 
     # Source the CC_LINUX from the Makefile
     GCC_TRIPLET="aarch64-linux-gnu"
-    CLANG="$(brew --prefix llvm)/bin/clang"
+    # Not `brew --prefix llvm`: looking up a name may write to Homebrew, which
+    # the release runner's user cannot.
+    CLANG="$(brew --prefix)/opt/llvm/bin/clang"
     SYSROOT_LINUX="$LIBKRUN_CACHE_DIR/linux-sysroot"
     GCC_LIB_DIR="$SYSROOT_LINUX/usr/lib/aarch64-linux-gnu"
     export CC_LINUX="$CLANG -target $GCC_TRIPLET -fuse-ld=lld -Wl,-strip-debug --sysroot $SYSROOT_LINUX -B$GCC_LIB_DIR -L$GCC_LIB_DIR -Wno-c23-extensions"
