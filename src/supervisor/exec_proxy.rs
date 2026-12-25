@@ -18,7 +18,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 use tracing::{debug, warn};
 
-const BUF: usize = 64 * 1024;
+const BUF: usize = 256 * 1024;
 const ACCEPT_POLL: Duration = Duration::from_millis(20);
 
 pub struct ExecProxy {
@@ -172,10 +172,15 @@ fn pump(
 ) {
     let mut buf = vec![0u8; BUF];
     loop {
-        let n = match src.read(&mut buf) {
+        let mut n = match src.read(&mut buf) {
             Ok(0) | Err(_) => break,
             Ok(n) => n,
         };
+        // Bulk output arrives in small pieces (the vsock muxer writes a
+        // guest packet at a time): take what is already queued as well, so
+        // one forward, one tap message and one decoder wake-up cover it.
+        // Never waits: an interactive byte goes on at once.
+        n += read_queued(&src, &mut buf[n..]);
         if let Some(t) = tap {
             t.data(conn, dir, &buf[..n]);
         }
@@ -191,6 +196,30 @@ fn pump(
     if end_both {
         let _ = src.shutdown(Shutdown::Both);
     }
+}
+
+/// Bytes already queued on `src`, read without blocking into `buf` (0 when
+/// none, at EOF or on an error: the next blocking read sees those).
+fn read_queued(src: &UnixStream, buf: &mut [u8]) -> usize {
+    use std::os::fd::AsRawFd;
+    let mut got = 0;
+    while got < buf.len() {
+        // SAFETY: recv into the unwritten tail of `buf`, which is valid for
+        // its length.
+        let r = unsafe {
+            libc::recv(
+                src.as_raw_fd(),
+                buf[got..].as_mut_ptr().cast(),
+                buf.len() - got,
+                libc::MSG_DONTWAIT,
+            )
+        };
+        if r <= 0 {
+            break;
+        }
+        got += r as usize;
+    }
+    got
 }
 
 #[cfg(test)]
@@ -335,6 +364,66 @@ mod tests {
         );
         proxy.stop();
         assert!(!public.exists());
+    }
+
+    /// Bulk output through the proxy and the tap (the throughput gate's
+    /// stream without a VM): a fake agent answers a v2 hello and sends
+    /// `MIB` MiB of v2 STDOUT frames; read directly and through the proxy.
+    /// Informational: `cargo test --release ... bulk_output -- --ignored`.
+    #[test]
+    #[ignore = "throughput measurement; run in release"]
+    fn bulk_output_through_the_proxy() {
+        use nanosb_protocol::exec_v2;
+        const MIB: usize = 512;
+        let d = tempfile::tempdir().unwrap();
+        let (public, raw) = (d.path().join("exec.sock"), d.path().join("exec-raw.sock"));
+        let listener = UnixListener::bind(&raw).unwrap();
+        std::thread::spawn(move || {
+            let frame = Arc::new(exec_v2::encode(
+                exec_v2::kind::STDOUT,
+                &vec![b'y'; 16 * 1024],
+            ));
+            let ack = Arc::new(v1(&json!({"type": "hello_ack", "version": 2})));
+            for s in listener.incoming() {
+                let mut s = s.unwrap();
+                let (frame, ack) = (frame.clone(), ack.clone());
+                std::thread::spawn(move || {
+                    s.write_all(&ack).unwrap();
+                    for _ in 0..MIB * 64 {
+                        if s.write_all(&frame).is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        let (recorder, handle) = Recorder::start(
+            ActivityWriter::open(&d.path().join("a"), WriterOptions::default()).unwrap(),
+            Arc::new(Redactor::with_random_key()),
+            RecorderOptions::default(),
+        );
+        let (tap, _decoder) = super::super::exec_tap::start(handle, None, true);
+        let proxy = ExecProxy::start(&public, &raw, Some(tap)).unwrap();
+        let measure = |path: &Path| {
+            let mut s = UnixStream::connect(path).unwrap();
+            let mut buf = vec![0u8; 256 * 1024];
+            let want = MIB * 64 * (16 * 1024 + exec_v2::HEADER_LEN);
+            let (start, mut got) = (Instant::now(), 0usize);
+            while got < want {
+                let n = s.read(&mut buf).unwrap();
+                assert!(n > 0);
+                got += n;
+            }
+            MIB as f64 / start.elapsed().as_secs_f64()
+        };
+        let direct = (0..3).map(|_| measure(&raw)).fold(0.0, f64::max);
+        let proxied = (0..3).map(|_| measure(&public)).fold(0.0, f64::max);
+        println!(
+            "direct {direct:.0} MiB/s, proxied with the tap {proxied:.0} MiB/s ({:+.1} %)",
+            (proxied / direct - 1.0) * 100.0
+        );
+        proxy.stop();
+        drop(recorder);
     }
 
     /// Added round-trip latency of the proxy hop (design gate: <= 100 µs p99,
