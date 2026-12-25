@@ -5,6 +5,12 @@ name: Runner probe (throwaway)
 
 on:
   workflow_dispatch:
+    inputs:
+      what:
+        description: probe = what each runner is; mac-live = the runtime live suites on the Mac mini
+        type: choice
+        options: [probe, mac-live]
+        default: probe
 
 permissions:
   contents: read
@@ -12,7 +18,7 @@ permissions:
 jobs:
   macos:
     name: Probe macOS (Mac mini)
-    if: github.repository == 'nanosandboxai/nanosandbox'
+    if: github.repository == 'nanosandboxai/nanosandbox' && inputs.what == 'probe'
     runs-on: [self-hosted, macOS, ARM64, nanosb-mac]
     timeout-minutes: 10
     steps:
@@ -30,7 +36,7 @@ jobs:
 
   linux:
     name: Probe Linux (KVM)
-    if: github.repository == 'nanosandboxai/nanosandbox'
+    if: github.repository == 'nanosandboxai/nanosandbox' && inputs.what == 'probe'
     runs-on: [self-hosted, Linux, X64]
     timeout-minutes: 10
     steps:
@@ -51,7 +57,7 @@ jobs:
 
   windows:
     name: Probe Windows
-    if: github.repository == 'nanosandboxai/nanosandbox'
+    if: github.repository == 'nanosandboxai/nanosandbox' && inputs.what == 'probe'
     runs-on: [self-hosted, Windows, X64]
     timeout-minutes: 10
     steps:
@@ -72,3 +78,168 @@ jobs:
           $wv = Get-ItemProperty 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}' -ErrorAction SilentlyContinue
           "WebView2: $(if ($wv) { $wv.pv } else { 'MISSING' })"
           "NANOSB home: $(Test-Path "$env:USERPROFILE\.nanosandbox")"
+
+  # ── mac-live: the runtime group's live suites on the Mac mini ──────────
+  kernel:
+    name: Guest kernel (aarch64, Docker netfilter)
+    if: github.repository == 'nanosandboxai/nanosandbox' && inputs.what == 'mac-live'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Cache kernel bundle
+        id: kernel-cache
+        uses: actions/cache@v6
+        with:
+          path: |
+            kernel-aarch64.c
+            kernel-aarch64.docker-netfilter
+          key: live-kernel-aarch64-${{ hashFiles('runtime/deps/libkrunfw/**', 'runtime/scripts/ci/enable-docker-netfilter.py', 'runtime/scripts/ci/check-docker-netfilter-config.py', 'runtime/scripts/ci/fetch-kernel-tarball.sh', 'runtime/scripts/ci/write-netfilter-marker.sh') }}
+      - name: Install kernel build dependencies
+        if: steps.kernel-cache.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential curl ca-certificates git \
+            python3 python3-pyelftools bc flex bison libelf-dev cpio libssl-dev xz-utils gcc-aarch64-linux-gnu
+      - name: Build aarch64 kernel bundle (as release.yml)
+        if: steps.kernel-cache.outputs.cache-hit != 'true'
+        run: |
+          cd runtime/deps/libkrunfw
+          python3 ../../scripts/ci/enable-docker-netfilter.py --all
+          python3 ../../scripts/ci/check-docker-netfilter-config.py --configs "$PWD"
+          bash ../../scripts/ci/fetch-kernel-tarball.sh "$PWD"
+          make kernel.c ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- -j"$(nproc)"
+          python3 ../../scripts/ci/check-docker-netfilter-config.py --built linux-6.12.76/.config
+          bash ../../scripts/ci/write-netfilter-marker.sh linux-6.12.76/.config ../../../kernel-aarch64.docker-netfilter
+          cp kernel.c ../../../kernel-aarch64.c
+      - uses: actions/upload-artifact@v7
+        with:
+          name: kernel-aarch64
+          path: |
+            kernel-aarch64.c
+            kernel-aarch64.docker-netfilter
+          retention-days: 3
+
+  mac-live:
+    name: Live runtime suites (Mac mini)
+    needs: kernel
+    if: github.repository == 'nanosandboxai/nanosandbox' && inputs.what == 'mac-live'
+    runs-on: [self-hosted, macOS, ARM64, nanosb-mac]
+    timeout-minutes: 240
+    env:
+      RUST_BACKTRACE: 1
+      NANOSB_TEST_IMAGE: library/alpine:latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: dtolnay/rust-toolchain@1.94.0
+        with:
+          targets: aarch64-unknown-linux-musl
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.27'
+      - name: Check macOS build dependencies
+        run: |
+          opt="$(brew --prefix)/opt"
+          for f in "$opt/llvm/bin/clang" "$opt/llvm/lib/libclang.dylib" "$opt/lld/bin/ld.lld"; do
+            [ -e "$f" ] || { echo "::error::$f is missing; an admin runs on this Mac: brew install lld llvm"; exit 1; }
+          done
+          echo "LIBCLANG_PATH=$opt/llvm/lib" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@v4
+        with:
+          name: kernel-aarch64
+          path: .
+      # Everything this job installs lives in the job's temp folder; the
+      # runner user's own home is not touched (only build caches under ~/.cache).
+      - name: Stage a private NANOSB_HOME
+        run: |
+          H="$RUNNER_TEMP/nanosb-home"; rm -rf "$H"; mkdir -p "$H/bin" "$H/libs" "$H/guest-bin" "$RUNNER_TEMP/libkrun"
+          cc -fPIC -DABI_VERSION=5 -shared -o "$H/libs/libkrunfw.5.dylib" kernel-aarch64.c
+          ln -sf libkrunfw.5.dylib "$H/libs/libkrunfw.dylib"
+          cp kernel-aarch64.docker-netfilter "$H/libs/libkrunfw.docker-netfilter"
+          ( cd runtime/deps/gvproxy && GOWORK=off CGO_ENABLED=0 go build -o "$H/bin/gvproxy" ./cmd/gvproxy )
+          ( cd guest/crates/exec-agent && RUSTFLAGS="-C linker=rust-lld" cargo build --release --target aarch64-unknown-linux-musl )
+          cp guest/crates/exec-agent/target/aarch64-unknown-linux-musl/release/exec-agent "$H/guest-bin/exec-agent"
+          chmod +x "$H/bin/gvproxy" "$H/guest-bin/exec-agent"
+          echo "NANOSB_HOME=$H" >> "$GITHUB_ENV"
+          echo "LIBKRUN_OUTPUT_DIR=$RUNNER_TEMP/libkrun" >> "$GITHUB_ENV"
+          echo "LIBKRUN_LIB_DIR=$RUNNER_TEMP/libkrun" >> "$GITHUB_ENV"
+          ls -lR "$H"
+      - name: Build libkrun
+        run: bash runtime/scripts/build-libkrun.sh
+      - name: Build and sign nanosb and nanosb-runtime
+        run: |
+          cargo build --release -p nanosb-cli --bin nanosb
+          cargo build --release -p nanosb-cli --bin nanosb-runtime --no-default-features --features runtime-host
+          for b in nanosb nanosb-runtime; do codesign --force --sign - --entitlements runtime/entitlements.plist "target/release/$b"; done
+          echo "NANOSB_RUNTIME_BIN=$PWD/target/release/nanosb-runtime" >> "$GITHUB_ENV"
+          echo "NANOSB_BINARY_PATH=$PWD/target/release/nanosb" >> "$GITHUB_ENV"
+          echo "NANOSB_CLI=$PWD/target/release/nanosb" >> "$GITHUB_ENV"
+          "$PWD/target/release/nanosb-runtime" internal-check-firmware || true
+      - name: Build the live suites
+        run: cargo test --release -p nanosb-client --tests --no-run
+      - name: "live_conformance"
+        if: success() || failure()
+        timeout-minutes: 45
+        run: cargo test --release -p nanosb-client --test live_conformance -- --ignored --nocapture --test-threads=1
+      - name: "helper_e2e"
+        if: success() || failure()
+        timeout-minutes: 45
+        run: cargo test --release -p nanosb-client --test helper_e2e -- --ignored --nocapture --test-threads=1
+      - name: "epic5_live"
+        if: success() || failure()
+        timeout-minutes: 45
+        run: cargo test --release -p nanosb-client --test epic5_live -- --ignored --nocapture --test-threads=1
+      - name: "boot_env_live"
+        if: success() || failure()
+        timeout-minutes: 45
+        run: cargo test --release -p nanosb-client --test boot_env_live -- --ignored --nocapture --test-threads=1
+      - name: "host_writes_live"
+        if: success() || failure()
+        timeout-minutes: 45
+        run: cargo test --release -p nanosb-client --test host_writes_live -- --ignored --nocapture --test-threads=1
+      - name: "unix_disk_live"
+        if: success() || failure()
+        timeout-minutes: 45
+        run: cargo test --release -p nanosb-client --test unix_disk_live -- --ignored --nocapture --test-threads=1
+      - name: "kill_durability_live"
+        if: success() || failure()
+        timeout-minutes: 45
+        run: cargo test --release -p nanosb-client --test kill_durability_live -- --ignored --nocapture --test-threads=1
+      - name: "epic7_docker_live"
+        if: success() || failure()
+        timeout-minutes: 45
+        run: cargo test --release -p nanosb-client --test epic7_docker_live -- --ignored --nocapture --test-threads=1
+      - name: "epic8_bridge_live"
+        if: success() || failure()
+        timeout-minutes: 45
+        run: cargo test --release -p nanosb-client --test epic8_bridge_live -- --ignored --nocapture --test-threads=1
+      - name: "docker_lifecycle_live"
+        if: success() || failure()
+        timeout-minutes: 45
+        run: cargo test --release -p nanosb-client --test docker_lifecycle_live -- --ignored --nocapture --test-threads=1
+      - name: "registry_auth_live"
+        if: success() || failure()
+        timeout-minutes: 45
+        run: cargo test --release -p nanosb-client --test registry_auth_live -- --ignored --nocapture --test-threads=1
+      - name: "next_mode_test (test program signed for Hypervisor.framework)"
+        if: success() || failure()
+        timeout-minutes: 30
+        run: |
+          bin="$(cargo test --release -p runtime --features integration-tests --test next_mode_test --no-run --message-format=json \
+                 | jq -r 'select(.reason=="compiler-artifact" and .executable!=null) | .executable' | tail -1)"
+          codesign --force --sign - --entitlements runtime/entitlements.plist "$bin"
+          "$bin" --ignored --nocapture --test-threads=1
+      - name: "tests/clone_worker (no VM)"
+        if: success() || failure()
+        timeout-minutes: 20
+        run: cargo test --release -p nanosb-cli --test clone_worker -- --ignored --nocapture
+      - name: Leave nothing behind
+        if: always()
+        run: |
+          pkill -f "$RUNNER_TEMP/nanosb-home" || true
+          pkill -f "$GITHUB_WORKSPACE/target/release/nanosb" || true
+          rm -rf "$RUNNER_TEMP/nanosb-home" "$RUNNER_TEMP/libkrun"
