@@ -35,9 +35,9 @@ jobs:
           ls ~/.nanosandbox 2>/dev/null | head || echo "no ~/.nanosandbox"
 
   linux:
-    name: Probe Linux (KVM)
+    name: Probe Linux (azure-kvm)
     if: github.repository == 'nanosandboxai/nanosandbox' && inputs.what == 'probe'
-    runs-on: [self-hosted, Linux]
+    runs-on: [self-hosted, azure-kvm]
     timeout-minutes: 10
     steps:
       - name: What this runner is
@@ -56,9 +56,9 @@ jobs:
           ls ~/.nanosandbox 2>/dev/null | head || echo "no ~/.nanosandbox"
 
   windows:
-    name: Probe Windows
+    name: Probe Windows (azure-windows)
     if: github.repository == 'nanosandboxai/nanosandbox' && inputs.what == 'probe'
-    runs-on: [self-hosted, Windows]
+    runs-on: [self-hosted, azure-windows]
     timeout-minutes: 10
     steps:
       - name: What this runner is
