@@ -15,13 +15,39 @@ transcript to the release issue.
 - Apple secrets present for a signed+notarized macOS build:
   `MACOS_CERT_P12`, `MACOS_CERT_PASSWORD`, `APPLE_ID`, `APPLE_TEAM_ID`,
   `APPLE_APP_PASSWORD`. Without them the macOS binary is ad-hoc signed only.
-- The macOS jobs (runtime deps, CLI, SDK bundles, desktop app) run only when
-  the repository variable `MACOS_RELEASE_JOBS` is `on`. While it is unset the
-  release publishes without any macOS files (no `nanosb` macOS CLI, no
-  `darwin-arm64` bundles, no `.dmg`) and §2, §5 and the macOS half of §8
-  cannot be checked. It is off until the self-hosted Mac runner is in place
-  (#413), since GitHub's hosted macOS arm64 runners keep cancelling the jobs
-  for lack of capacity.
+- The macOS jobs (runtime deps, CLI, SDK bundles, desktop app) run on the
+  project's own Mac ("The macOS runner" below) and only when the repository
+  variable `MACOS_RELEASE_JOBS` is `on`. With any other value the release
+  publishes without any macOS files (no `nanosb` macOS CLI, no `darwin-arm64`
+  bundles, no `.dmg`) and §2, §5 and the macOS half of §8 cannot be
+  checked: use that only while the Mac is down.
+
+### The macOS runner
+
+`mac-mini-1` (Apple silicon) is a self-hosted runner of the organization, in
+the runner group `nanosb-mac` (this repository only) with the label
+`nanosb-mac`. It runs one job at a time.
+
+- The repository is public, so a fork's pull request could ask for this
+  label. Settings → Actions → General must require approval for **all**
+  external contributors; never approve a run without reading its changes.
+- The runner is a service of a standard (non-admin) user who is logged in
+  automatically. Jobs have no `sudo` and cannot change Homebrew: an admin
+  installs the Xcode command line tools and `brew install lld llvm`.
+- The desktop app's self-signed certificate is trusted once, for that user
+  only (the public part, taken from any installed release build of the app).
+  Run it in Terminal on that user's own desktop: over SSH, `su` or `sudo`
+  macOS cannot show its password window and refuses.
+
+  ```bash
+  codesign -d --extract-certificates=cert_ /Applications/Nanosandbox.app
+  openssl x509 -inform DER -in cert_0 -out desktop-cert.pem
+  security add-trusted-cert -r trustRoot -p codeSign \
+    -k ~/Library/Keychains/login.keychain-db desktop-cert.pem
+  security verify-cert -c desktop-cert.pem -p codeSign
+  ```
+- Each job that signs uses its own temporary keychain and removes it at the
+  end.
 
 ## 1. Verify the release contains every asset
 

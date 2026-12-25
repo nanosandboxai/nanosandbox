@@ -308,11 +308,10 @@ jobs:
   # ─── Job 3: Runtime deps — macOS arm64 ───
   build-runtime-macos:
     name: Runtime deps macOS arm64
-    runs-on: macos-latest
-    # macOS paused: GitHub's hosted macOS arm64 runners are short on capacity.
-    # The job runs only when the repository variable MACOS_RELEASE_JOBS is
-    # `on` (Settings > Secrets and variables > Actions > Variables); turn it
-    # on once the self-hosted Mac runner is in place (#413).
+    # The project's own Mac (docs/release-verification.md, "The macOS runner").
+    # The repository variable MACOS_RELEASE_JOBS switches the macOS jobs:
+    # anything but `on` skips them, for a release while that Mac is down.
+    runs-on: [self-hosted, macOS, ARM64, nanosb-mac]
     if: vars.MACOS_RELEASE_JOBS == 'on'
     needs:
       - build-kernels
@@ -343,10 +342,16 @@ jobs:
         with:
           go-version: '1.27'
 
-      - name: Install macOS build dependencies
+      # An admin installs them on the runner: its user cannot write to
+      # Homebrew, and even a no-op `brew install` (or `brew --prefix <name>`)
+      # may try to refresh Homebrew's package list.
+      - name: Check macOS build dependencies
         run: |
-          brew install lld llvm
-          echo "LIBCLANG_PATH=$(brew --prefix llvm)/lib" >> "$GITHUB_ENV"
+          opt="$(brew --prefix)/opt"
+          for f in "$opt/llvm/bin/clang" "$opt/llvm/lib/libclang.dylib" "$opt/lld/bin/ld.lld"; do
+            [ -e "$f" ] || { echo "::error::$f is missing; an admin runs on this Mac: brew install lld llvm"; exit 1; }
+          done
+          echo "LIBCLANG_PATH=$opt/llvm/lib" >> "$GITHUB_ENV"
 
       - name: Download kernel bundle
         uses: actions/download-artifact@v4
@@ -361,12 +366,6 @@ jobs:
           ln -sf libkrunfw.5.dylib libkrunfw.dylib
           echo "=== libkrunfw ==="
           ls -lh libkrunfw*.dylib
-
-      - name: Install libkrunfw
-        run: |
-          sudo mkdir -p /usr/local/lib
-          sudo cp runtime/deps/libkrunfw/libkrunfw*.dylib /usr/local/lib/
-          ls -la /usr/local/lib/libkrunfw*
 
       - name: Build upstream libkrun
         run: bash runtime/scripts/build-libkrun.sh
@@ -466,6 +465,14 @@ jobs:
         with:
           name: release-darwin-arm64
           path: dist/
+
+      # The runner is not thrown away after the job: leave no signing key on it.
+      - name: Remove the signing keychain
+        if: always()
+        run: |
+          security delete-keychain "$RUNNER_TEMP/signing.keychain-db" 2>/dev/null || true
+          security list-keychains -d user -s "$HOME/Library/Keychains/login.keychain-db"
+          rm -f "$RUNNER_TEMP/cert.p12"
 
   # ─── Job 4: CLI — Linux x86_64 (glibc floor 2.28) ───
   build-cli-linux:
@@ -610,11 +617,10 @@ jobs:
   # ─── Job 6: CLI — macOS arm64 ───
   build-cli-macos:
     name: Build CLI (macOS arm64)
-    runs-on: macos-latest
-    # macOS paused: GitHub's hosted macOS arm64 runners are short on capacity.
-    # The job runs only when the repository variable MACOS_RELEASE_JOBS is
-    # `on` (Settings > Secrets and variables > Actions > Variables); turn it
-    # on once the self-hosted Mac runner is in place (#413).
+    # The project's own Mac (docs/release-verification.md, "The macOS runner").
+    # The repository variable MACOS_RELEASE_JOBS switches the macOS jobs:
+    # anything but `on` skips them, for a release while that Mac is down.
+    runs-on: [self-hosted, macOS, ARM64, nanosb-mac]
     if: vars.MACOS_RELEASE_JOBS == 'on'
     env:
       HAS_SIGNING: ${{ secrets.MACOS_CERT_P12 != '' }}
@@ -630,10 +636,16 @@ jobs:
         with:
           targets: aarch64-apple-darwin
 
-      - name: Install macOS build dependencies
+      # An admin installs them on the runner: its user cannot write to
+      # Homebrew, and even a no-op `brew install` (or `brew --prefix <name>`)
+      # may try to refresh Homebrew's package list.
+      - name: Check macOS build dependencies
         run: |
-          brew install lld llvm
-          echo "LIBCLANG_PATH=$(brew --prefix llvm)/lib" >> "$GITHUB_ENV"
+          opt="$(brew --prefix)/opt"
+          for f in "$opt/llvm/bin/clang" "$opt/llvm/lib/libclang.dylib" "$opt/lld/bin/ld.lld"; do
+            [ -e "$f" ] || { echo "::error::$f is missing; an admin runs on this Mac: brew install lld llvm"; exit 1; }
+          done
+          echo "LIBCLANG_PATH=$opt/llvm/lib" >> "$GITHUB_ENV"
 
       - name: Build upstream libkrun
         run: bash runtime/scripts/build-libkrun.sh
@@ -722,6 +734,14 @@ jobs:
           path: nanosb
           retention-days: 7
 
+      # The runner is not thrown away after the job: leave no signing key on it.
+      - name: Remove the signing keychain
+        if: always()
+        run: |
+          security delete-keychain "$RUNNER_TEMP/signing.keychain-db" 2>/dev/null || true
+          security list-keychains -d user -s "$HOME/Library/Keychains/login.keychain-db"
+          rm -f "$RUNNER_TEMP/cert.p12"
+
   # ─── Job 5: Guest exec-agent (aarch64 + x86_64 musl) ───
   # The CLI deploy path requires $NANOSB_HOME/guest-bin/exec-agent; build it for
   # every guest arch (macOS arm64 and Linux arm64 -> aarch64; Linux x86_64 -> x86_64).
@@ -768,11 +788,10 @@ jobs:
   # Non-blocking: optional per-language bundles assembled from the built runtime.
   build-sdk-bundles:
     name: Build SDK bundles (macOS arm64)
-    runs-on: macos-latest
-    # macOS paused: GitHub's hosted macOS arm64 runners are short on capacity.
-    # The job runs only when the repository variable MACOS_RELEASE_JOBS is
-    # `on` (Settings > Secrets and variables > Actions > Variables); turn it
-    # on once the self-hosted Mac runner is in place (#413).
+    # The project's own Mac (docs/release-verification.md, "The macOS runner").
+    # The repository variable MACOS_RELEASE_JOBS switches the macOS jobs:
+    # anything but `on` skips them, for a release while that Mac is down.
+    runs-on: [self-hosted, macOS, ARM64, nanosb-mac]
     if: vars.MACOS_RELEASE_JOBS == 'on'
     continue-on-error: true
     needs:
@@ -785,10 +804,16 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@1.94.0
 
-      - name: Install macOS build dependencies
+      # An admin installs them on the runner: its user cannot write to
+      # Homebrew, and even a no-op `brew install` (or `brew --prefix <name>`)
+      # may try to refresh Homebrew's package list.
+      - name: Check macOS build dependencies
         run: |
-          brew install lld llvm
-          echo "LIBCLANG_PATH=$(brew --prefix llvm)/lib" >> "$GITHUB_ENV"
+          opt="$(brew --prefix)/opt"
+          for f in "$opt/llvm/bin/clang" "$opt/llvm/lib/libclang.dylib" "$opt/lld/bin/ld.lld"; do
+            [ -e "$f" ] || { echo "::error::$f is missing; an admin runs on this Mac: brew install lld llvm"; exit 1; }
+          done
+          echo "LIBCLANG_PATH=$opt/llvm/lib" >> "$GITHUB_ENV"
 
       - name: Build upstream libkrun
         run: bash runtime/scripts/build-libkrun.sh
@@ -844,11 +869,10 @@ jobs:
   # the job says so; nothing is skipped silently.
   build-desktop-macos:
     name: Build desktop app (macOS arm64)
-    runs-on: macos-latest
-    # macOS paused: GitHub's hosted macOS arm64 runners are short on capacity.
-    # The job runs only when the repository variable MACOS_RELEASE_JOBS is
-    # `on` (Settings > Secrets and variables > Actions > Variables); turn it
-    # on once the self-hosted Mac runner is in place (#413).
+    # The project's own Mac (docs/release-verification.md, "The macOS runner").
+    # The repository variable MACOS_RELEASE_JOBS switches the macOS jobs:
+    # anything but `on` skips them, for a release while that Mac is down.
+    runs-on: [self-hosted, macOS, ARM64, nanosb-mac]
     if: vars.MACOS_RELEASE_JOBS == 'on'
     needs:
       - build-runtime-macos
@@ -901,7 +925,7 @@ jobs:
       # one) the project's self-signed code-signing certificate: free, not
       # trusted by Gatekeeper (no notarization), but a stable identity, so
       # macOS keeps the app's keychain access and permissions across updates.
-      # A self-signed one is trusted for code signing on this runner only.
+      # A self-signed one is trusted for code signing on the runner only.
       - name: Import signing certificate (gated)
         if: env.HAS_APPLE_SIGNING == 'true'
         env:
@@ -921,9 +945,12 @@ jobs:
           subject="$(openssl x509 -in "$RUNNER_TEMP/desktop-cert.pem" -noout -subject | sed 's/^subject= *//')"
           issuer="$(openssl x509 -in "$RUNNER_TEMP/desktop-cert.pem" -noout -issuer | sed 's/^issuer= *//')"
           if [ "$subject" = "$issuer" ]; then
-            # codesign uses only identities macOS trusts for code signing.
-            sudo security add-trusted-cert -d -r trustRoot -p codeSign \
-              -k /Library/Keychains/System.keychain "$RUNNER_TEMP/desktop-cert.pem"
+            # codesign uses only identities macOS trusts for code signing. This
+            # one is trusted once, by hand, for the runner's user.
+            if ! security find-identity -v -p codesigning "$KEYCHAIN" | grep -q '"'; then
+              echo "::error::the self-signed certificate is not trusted for the runner's user on this Mac; trust it once by hand, see docs/release-verification.md (The macOS runner)"
+              exit 1
+            fi
             echo "APPLE_SELF_SIGNED=true" >> "$GITHUB_ENV"
             echo "::notice::Signing the desktop app with the self-signed certificate ($subject): stable identity, not notarized"
           else
@@ -1035,6 +1062,14 @@ jobs:
           name: desktop-darwin-arm64
           path: dist/
           retention-days: 7
+
+      # The runner is not thrown away after the job: leave no signing key on it.
+      - name: Remove the signing keychain
+        if: always()
+        run: |
+          security delete-keychain "$RUNNER_TEMP/desktop-signing.keychain-db" 2>/dev/null || true
+          security list-keychains -d user -s "$HOME/Library/Keychains/login.keychain-db"
+          rm -f "$RUNNER_TEMP/desktop-cert.p12"
 
   # ─── Job 7b: Desktop app — Linux x86_64 (.deb + .AppImage) ───
   build-desktop-linux:
