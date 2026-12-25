@@ -20,7 +20,7 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, SyncSender};
+use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, SyncSender, TryRecvError};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -29,6 +29,12 @@ use std::time::{Duration, Instant};
 const MAX_V1_FRAME: usize = 64 * 1024 * 1024;
 const QUEUE: usize = 1024;
 const TICK: Duration = Duration::from_secs(1);
+/// While data flows the decoder polls the queue every [`POLL`] instead of
+/// blocking on it: a receiver that is not parked costs the sender (the
+/// proxy's hot path) no wake-up. After [`POLLS`] empty polls it blocks
+/// again (an idle sandbox costs nothing).
+const POLL: Duration = Duration::from_millis(1);
+const POLLS: u32 = 50;
 const SESSION_LOG_BYTES: u64 = nanosb_monitor::DEFAULT_PTY_SESSION_BYTES;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -210,8 +216,9 @@ fn run(rx: Receiver<Msg>, recorder: Rec, pty_dir: Option<PathBuf>, dropped: Arc<
     let mut conns: HashMap<u64, Conn> = HashMap::new();
     let mut last_tick = Instant::now();
     let mut reported_drops = 0u64;
+    let mut empty = POLLS;
     loop {
-        let msg = rx.recv_timeout(TICK);
+        let msg = next_msg(&rx, &mut empty);
         match msg {
             Ok(Msg::Open { conn, client_pid }) => {
                 let mut e = ev(kind::EXEC_SESSION_OPEN, conn);
@@ -267,6 +274,30 @@ fn run(rx: Receiver<Msg>, recorder: Rec, pty_dir: Option<PathBuf>, dropped: Arc<
     }
     for (conn, c) in conns.drain() {
         finish(c, conn, &recorder);
+    }
+}
+
+/// The next message: polled while data flows, else a blocking wait of at
+/// most [`TICK`]. `Err(Timeout)` also for an empty poll.
+fn next_msg(rx: &Receiver<Msg>, empty: &mut u32) -> Result<Msg, RecvTimeoutError> {
+    match rx.try_recv() {
+        Ok(m) => {
+            *empty = 0;
+            Ok(m)
+        }
+        Err(TryRecvError::Disconnected) => Err(RecvTimeoutError::Disconnected),
+        Err(TryRecvError::Empty) if *empty < POLLS => {
+            *empty += 1;
+            std::thread::sleep(POLL);
+            Err(RecvTimeoutError::Timeout)
+        }
+        Err(TryRecvError::Empty) => {
+            let m = rx.recv_timeout(TICK);
+            if m.is_ok() {
+                *empty = 0;
+            }
+            m
+        }
     }
 }
 
