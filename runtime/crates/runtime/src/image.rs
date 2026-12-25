@@ -33,13 +33,19 @@ const WHITEOUT_PREFIX: &str = ".wh.";
 /// Format stamp of a rootfs cache entry (`extracted/<digest>/format`). An
 /// entry without this exact stamp (older layouts, which kept whiteout files
 /// in the tree, or a half-written entry) is rebuilt, never cloned.
-/// Linux is one ahead: entries of format 2 have no ownership xattrs
-/// ([`finish_entry`]), so all their files would be root's in the guest.
-const ROOTFS_CACHE_FORMAT: &str = if cfg!(target_os = "linux") {
-    "nanosb-rootfs-cache 3\n"
-} else {
+/// A Linux entry also names where its owners are: in xattrs, with host modes
+/// only the server can use, or on the files themselves. A host user of one
+/// kind cannot use the other's entry, nor an unprivileged one that of format 2.
+fn rootfs_cache_format() -> &'static str {
+    #[cfg(target_os = "linux")]
+    return if ownership_in_xattrs() {
+        "nanosb-rootfs-cache 3 xattr-owners\n"
+    } else {
+        "nanosb-rootfs-cache 3 host-owners\n"
+    };
+    #[cfg(not(target_os = "linux"))]
     "nanosb-rootfs-cache 2\n"
-};
+}
 /// Held (flock) by every publisher of a rootfs cache entry, so a valid entry
 /// is never moved aside as stale by a racing create.
 const ROOTFS_PUBLISH_LOCK: &str = ".publish.lock";
@@ -143,15 +149,32 @@ fn clear_lower_children(
 
 /// The guest's `uid:gid:mode` of an entry, read by libkrun's virtiofs servers.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-const OVERRIDE_STAT: &str = "user.containers.override_stat";
+pub(crate) const OVERRIDE_STAT: &str = "user.containers.override_stat";
 
 /// Whether image ownership goes into xattrs: on macOS always, on Linux when
-/// the host user cannot chown (not root), where libkrun's Linux virtiofs
-/// server keeps the guest's ownership in the same xattr.
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-fn ownership_in_xattrs() -> bool {
-    // SAFETY: geteuid has no preconditions and cannot fail.
-    cfg!(target_os = "macos") || unsafe { libc::geteuid() } != 0
+/// the host user cannot chown. There the test is libkrun's own (its virtiofs
+/// server's `virtual_owner`): no effective `CAP_SETUID`, whatever the uid.
+#[cfg(target_os = "macos")]
+pub(crate) fn ownership_in_xattrs() -> bool {
+    true
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn ownership_in_xattrs() -> bool {
+    static IN_XATTRS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *IN_XATTRS.get_or_init(|| {
+        let status = fs::read_to_string("/proc/self/status").unwrap_or_default();
+        // SAFETY: geteuid has no preconditions and cannot fail.
+        !has_cap_setuid(&status).unwrap_or_else(|| unsafe { libc::geteuid() } == 0)
+    })
+}
+
+/// Whether `/proc/<pid>/status` shows an effective `CAP_SETUID` (bit 7).
+#[cfg(any(target_os = "linux", test))]
+fn has_cap_setuid(status: &str) -> Option<bool> {
+    let caps = status.lines().find_map(|l| l.strip_prefix("CapEff:"))?;
+    let caps = u64::from_str_radix(caps.trim(), 16).ok()?;
+    Some(caps & (1 << 7) != 0)
 }
 
 /// After an entry is unpacked: keep the host owner able to read it (and to
@@ -209,6 +232,10 @@ fn finish_entry(path: &Path, header: &tar::Header) {
             Ok(()) => strict_host_mode(path),
             #[cfg(not(target_os = "linux"))]
             Ok(()) => {}
+            // Without it a file or folder is root's in a Linux guest.
+            Err(e) if kind.is_file() || kind.is_dir() => {
+                warn!("Failed to record the owner of {}: {}", path.display(), e)
+            }
             Err(e) => tracing::trace!("Failed to set xattr on {}: {}", path.display(), e),
         }
     }
@@ -293,7 +320,7 @@ fn confined_entry_target(dest: &Path, entry_path: &Path) -> Option<PathBuf> {
 /// Resolve the directory `rel_dir` (relative to `dest`) inside the image,
 /// following in-image symlinks while staying confined to `dest`. See
 /// [`confined_entry_target`] for the rules.
-fn resolve_confined_dir(dest: &Path, rel_dir: &Path) -> Option<PathBuf> {
+pub(crate) fn resolve_confined_dir(dest: &Path, rel_dir: &Path) -> Option<PathBuf> {
     use std::collections::VecDeque;
     use std::ffi::OsString;
     use std::path::Component;
@@ -1702,7 +1729,7 @@ impl ImageManager {
 /// A cache entry is usable only with the current format stamp (written last,
 /// before the atomic rename) and a rootfs directory.
 fn rootfs_cache_valid(entry: &Path) -> bool {
-    fs::read_to_string(entry.join("format")).is_ok_and(|f| f == ROOTFS_CACHE_FORMAT)
+    fs::read_to_string(entry.join("format")).is_ok_and(|f| f == rootfs_cache_format())
         && entry.join("rootfs").is_dir()
 }
 
@@ -1737,7 +1764,7 @@ fn rootfs_build_running(dir: &Path) -> bool {
 /// (older format) is moved aside and deleted first; if another create won the
 /// race with a valid entry, ours is discarded.
 fn publish_rootfs_cache(temp: &Path, entry: &Path, extracted_dir: &Path) -> std::io::Result<()> {
-    fs::write(temp.join("format"), ROOTFS_CACHE_FORMAT)?;
+    fs::write(temp.join("format"), rootfs_cache_format())?;
     let stale = {
         let _publishing = lock_cache(&extracted_dir.join(ROOTFS_PUBLISH_LOCK), true, false)?;
         // Entries change only under this lock (or are deleted), so an entry
@@ -3218,8 +3245,16 @@ mod tests {
         }
     }
 
-    // Fifos, Unix modes and symlinks without privileges exist only on Unix;
-    // the Windows variant is below.
+    #[test]
+    fn the_ownership_kind_follows_cap_setuid_not_the_uid() {
+        let status = |caps: &str| format!("Uid:\t0\t0\t0\t0\nCapEff:\t{caps}\n");
+        assert_eq!(has_cap_setuid(&status("000001ffffffffff")), Some(true));
+        assert_eq!(has_cap_setuid(&status("0000000000000000")), Some(false));
+        assert_eq!(has_cap_setuid(&status("00000000a80425db")), Some(true));
+        assert_eq!(has_cap_setuid(&status("00000000a804255b")), Some(false));
+        assert_eq!(has_cap_setuid("Name:\tx\n"), None);
+    }
+
     /// Linux, unprivileged: image ownership goes into the xattr libkrun's
     /// virtiofs server reads, the host keeps only the server's own access,
     /// and a rootfs copy keeps both.
@@ -3273,6 +3308,8 @@ mod tests {
         }
     }
 
+    // Fifos, Unix modes and symlinks without privileges exist only on Unix;
+    // the Windows variant is below.
     #[cfg(unix)]
     #[test]
     fn the_copy_fallback_keeps_fifos_hard_links_and_ownership() {
