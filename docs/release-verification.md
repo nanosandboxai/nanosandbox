@@ -34,14 +34,17 @@ the runner group `nanosb-mac` (this repository only) with the label
 - The runner is a service of a standard (non-admin) user who is logged in
   automatically. Jobs have no `sudo` and cannot change Homebrew: an admin
   installs the Xcode command line tools and `brew install lld llvm`.
-- An admin trusts the desktop app's self-signed certificate once (the public
-  part, taken from any installed release build of the app):
+- The desktop app's self-signed certificate is trusted once, for that user
+  only (the public part, taken from any installed release build of the app).
+  Run it in Terminal on that user's own desktop: over SSH, `su` or `sudo`
+  macOS cannot show its password window and refuses.
 
   ```bash
   codesign -d --extract-certificates=cert_ /Applications/Nanosandbox.app
   openssl x509 -inform DER -in cert_0 -out desktop-cert.pem
-  sudo security add-trusted-cert -d -r trustRoot -p codeSign \
-    -k /Library/Keychains/System.keychain desktop-cert.pem
+  security add-trusted-cert -r trustRoot -p codeSign \
+    -k ~/Library/Keychains/login.keychain-db desktop-cert.pem
+  security verify-cert -c desktop-cert.pem -p codeSign
   ```
 - Each job that signs uses its own temporary keychain and removes it at the
   end.

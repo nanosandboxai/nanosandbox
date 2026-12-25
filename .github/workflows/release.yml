@@ -945,10 +945,10 @@ jobs:
           subject="$(openssl x509 -in "$RUNNER_TEMP/desktop-cert.pem" -noout -subject | sed 's/^subject= *//')"
           issuer="$(openssl x509 -in "$RUNNER_TEMP/desktop-cert.pem" -noout -issuer | sed 's/^issuer= *//')"
           if [ "$subject" = "$issuer" ]; then
-            # codesign uses only identities macOS trusts for code signing. An
-            # admin trusts this one on the runner once; the job has no sudo.
+            # codesign uses only identities macOS trusts for code signing. This
+            # one is trusted once, by hand, for the runner's user.
             if ! security find-identity -v -p codesigning "$KEYCHAIN" | grep -q '"'; then
-              echo "::error::the self-signed certificate is not trusted on this Mac; an admin trusts it once, see docs/release-verification.md (The macOS runner)"
+              echo "::error::the self-signed certificate is not trusted for the runner's user on this Mac; trust it once by hand, see docs/release-verification.md (The macOS runner)"
               exit 1
             fi
             echo "APPLE_SELF_SIGNED=true" >> "$GITHUB_ENV"
