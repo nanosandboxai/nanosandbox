@@ -30,9 +30,9 @@ crates/client/tests/windows_tui_live.rs	tui	windows
 crates/client/tests/windows_tui_screen.rs	tui	windows	
 desktop/src-tauri/tests/e2e_vm.rs	desktop	macos,linux,windows	
 crates/client/tests/windows_agents_live.rs	none	-	needs real agent API keys (#357)
-runtime/crates/runtime/tests/integration_test.rs	none	-	old suite, to revive or delete (issue TBD-OLD-SUITES)
-runtime/crates/runtime/tests/agents_e2e_test.rs	none	-	old suite, to revive or delete (issue TBD-OLD-SUITES)
-runtime/crates/runtime/tests/parallel_sandboxes_test.rs	none	-	old suite, to revive or delete (issue TBD-OLD-SUITES)
+runtime/crates/runtime/tests/integration_test.rs	none	-	old suite, to revive or delete (#437)
+runtime/crates/runtime/tests/agents_e2e_test.rs	none	-	old suite, to revive or delete (#437)
+runtime/crates/runtime/tests/parallel_sandboxes_test.rs	none	-	old suite, to revive or delete (#437)
 desktop/src-tauri/tests/live_vm.rs	none	-	a bench against a sandbox someone already started
 sandbox/crates/sandbox/tests/measure_clone.rs	none	-	a measurement, not a test
 crates/mcp-broker/tests/live_discovery.rs	none	-	needs the public internet, no VM
