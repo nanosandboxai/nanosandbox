@@ -220,6 +220,9 @@ pub struct CloneGit {
     settings: Settings,
     /// A link in the working tree is a link, not a file with its target in it.
     links: bool,
+    /// A file the guest may not run is not to be run: so in a clone made for a
+    /// guest, not in a folder of the user's, where Windows keeps no modes.
+    modes: bool,
     /// Entries of the host's index that [`settle`] changed: as they were, and as
     /// they are now.
     settled: Vec<(git2::IndexEntry, git2::IndexEntry)>,
@@ -490,15 +493,16 @@ impl CloneGit {
 
         let taken = take_objects(&git, git_path, &at, source_objects, budget)?;
         let nested = nested_lfs(&at.join("index"), &tree);
-        let links = settings.symlinks && !links_are_files(&git);
+        let links = settings.symlinks && !turned_off(&git, "symlinks");
+        let modes = !turned_off(&git, "filemode");
         std::fs::write(
             at.join("config"),
             config(&git, clone, &settings, links, nested)?,
         )
         .map_err(made)?;
         let mut settled = Vec::new();
-        if blind() && at.join("index").exists() {
-            settled = settle(&at, &tree)?;
+        if blind_to_modes() && at.join("index").exists() {
+            settled = settle(&at, &tree, settings.file_mode.then_some(modes))?;
             if !settled.is_empty() {
                 keep_time();
             }
@@ -523,6 +527,7 @@ impl CloneGit {
             source_objects: source_objects.map(Path::to_path_buf),
             settings,
             links,
+            modes,
             settled,
             worktrees,
             lfs: RefCell::default(),
@@ -651,6 +656,9 @@ impl CloneGit {
                 .and_then(|(dir, name)| dir.kind(name).map_err(|e| e.kind()));
             match (kind, &at) {
                 (Ok(Kind::File { exec }), Ok((dir, name))) => {
+                    let exec = exec
+                        || (blind_to_modes()
+                            && dir.executable(name).is_ok_and(|x| x == Some(true)));
                     all.update(if exec { b"x" } else { b"f" });
                     let mut file = dir.file(name).map_err(|e| failed(&e))?;
                     let mut one = Sha256::new();
@@ -846,12 +854,14 @@ impl CloneGit {
                 (LINK, repo.blob(&to).map_err(|e| failed(&e))?)
             }
             Ok(Kind::File { exec }) => {
-                let mode = match (!self.settings.file_mode, was) {
-                    // No such bit there: as it was.
-                    (true, Some((EXEC, _))) => EXEC,
-                    _ if exec && self.settings.file_mode => EXEC,
-                    _ => FILE,
+                let was_mode = was.map_or(FILE, |(mode, _)| mode);
+                let runs = match self.settings.file_mode {
+                    true if blind_to_modes() => dir.executable(name).map_err(|e| failed(&e))?,
+                    true => Some(exec),
+                    // A user's git that has no use for modes: as it was.
+                    false => None,
                 };
+                let mode = mode_of(runs, was_mode, self.modes || !blind());
                 let mut file = dir.file(name).map_err(|e| failed(&e))?;
                 let size = file.metadata().map_err(|e| failed(&e))?.len();
                 if !self.links && matches!(was, Some((LINK, _))) && size < SMALL {
@@ -1411,8 +1421,8 @@ impl CloneGit {
     /// After git on the host wrote files into the working tree (a reset): have
     /// them be what they are to the guest ([`blind`]).
     pub fn fit_work_tree(&self) -> Result<(), String> {
-        if blind() && self.links {
-            fit_files(&self.repo()?, &self.tree)?;
+        if blind_to_modes() {
+            fit_files(&self.repo()?, &self.tree, self.links, self.modes)?;
         }
         Ok(())
     }
@@ -1488,8 +1498,8 @@ thread_local! {
     static BLIND: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Whether git on this system can't see links and modes in a clone as its guest
-/// has them: on Windows, where they are kept as WSL keeps them.
+/// Whether git on this system can't see links in a clone as its guest has them:
+/// on Windows, where they are kept as WSL keeps them.
 fn blind() -> bool {
     #[cfg(test)]
     if BLIND.get() {
@@ -1498,12 +1508,18 @@ fn blind() -> bool {
     cfg!(windows)
 }
 
+/// Whether it can't see there which files may be run: on macOS too, where the
+/// guest's modes are kept beside the files' own.
+fn blind_to_modes() -> bool {
+    blind() || cfg!(target_os = "macos")
+}
+
 /// `GIT_INDEX_ENTRY_VALID`: git takes the file for unchanged, unread.
 const VALID: u16 = 0x8000;
 
 /// Call `f` with each file and link of `index` (not one of a conflict), the folder
-/// of `tree` it is in, its name there, and whether git on Windows may not see all
-/// of it ([`Dir::hidden`]).
+/// of `tree` it is in, its name there, and whether git on this system may not see
+/// all of it ([`Dir::hidden`]).
 fn each_file(
     index: &git2::Index,
     tree: &Dir,
@@ -1533,29 +1549,69 @@ fn each_file(
     Ok(())
 }
 
+/// Git's mode of a file its owner may run, or not, or that has no mode (`runs`),
+/// and that git had as `was`. `off`: also a file that may not be run any more.
+fn mode_of(runs: Option<bool>, was: u32, off: bool) -> u32 {
+    match runs {
+        Some(true) => EXEC,
+        Some(false) if off || was != EXEC => FILE,
+        _ if was == EXEC => EXEC,
+        _ => FILE,
+    }
+}
+
 /// Tell the host's index in `at` what the working tree `tree` really holds where
 /// git on Windows can't see it: a link the guest made is an empty file to git, or
 /// one it can't open, which ended every look and save. Each becomes an entry that
 /// says where it leads and that git takes as it is; compared with HEAD it shows
-/// as what it is. Returns the entries as they were and as they are now, for
+/// as what it is. So does a file whose mode the guest changed ([`mode_of`] with
+/// `off`; `None`: the user's git has no use for modes).
+/// Returns the entries as they were and as they are now, for
 /// [`CloneGit::unsettle`].
-fn settle(at: &Path, tree: &Dir) -> Result<Vec<(git2::IndexEntry, git2::IndexEntry)>, String> {
+fn settle(
+    at: &Path,
+    tree: &Dir,
+    off: Option<bool>,
+) -> Result<Vec<(git2::IndexEntry, git2::IndexEntry)>, String> {
     let e = |e: git2::Error| format!("its index: {e}");
     let repo = git2::Repository::open(at).map_err(e)?;
-    let mut index = repo.index().map_err(e)?;
+    // (One that can't be read is for git to name, where it needs it.)
+    let Ok(mut index) = repo.index() else {
+        return Ok(Vec::new());
+    };
     let mut done = Vec::new();
     each_file(&index, tree, |entry, dir, name, more| {
-        if !more || !matches!(dir.kind(name), Ok(Kind::Link)) {
+        if !more && cfg!(windows) {
             return Ok(());
         }
-        // (One that can't be read is for the commit to name.)
-        if let Ok(to) = dir.read_link(name) {
-            let mut new = copy_of(&entry);
-            new.mode = LINK;
-            new.id = repo.blob(&to).map_err(e)?;
-            new.flags |= VALID;
-            done.push((entry, new));
+        let mut new = copy_of(&entry);
+        match dir.kind(name) {
+            Ok(Kind::Link) if blind() => {
+                // (One that can't be read is for the commit to name.)
+                let Ok(to) = dir.read_link(name) else {
+                    return Ok(());
+                };
+                new.mode = LINK;
+                new.id = repo.blob(&to).map_err(e)?;
+                new.flags |= VALID;
+            }
+            Ok(Kind::File { exec }) if entry.mode != LINK => {
+                let Some(off) = off else {
+                    return Ok(());
+                };
+                // (Else the host's own mode counts.)
+                let runs = match more {
+                    true => dir.executable(name).unwrap_or_default(),
+                    false => Some(exec),
+                };
+                new.mode = mode_of(runs, entry.mode, off);
+                if new.mode == entry.mode {
+                    return Ok(());
+                }
+            }
+            _ => return Ok(()),
         }
+        done.push((entry, new));
         Ok(())
     })?;
     for (_, new) in &done {
@@ -1580,46 +1636,68 @@ pub(crate) fn fit_for_guest(cloned: &git2::Repository) -> Result<(), String> {
     const PROBE: &str = "nanosb-probe";
     let links = git.make_link(PROBE, b"x").is_ok();
     let _ = git.remove(PROBE);
-    if links && fit_files(cloned, &tree)? {
-        let own = cloned
-            .config()
-            .and_then(|c| c.open_level(git2::ConfigLevel::Local));
-        own.and_then(|mut c| c.set_bool("core.symlinks", true))
-            .map_err(|e| format!("the clone's settings could not be written: {e}"))?;
-    }
-    Ok(())
+    let modes = git
+        .create(PROBE, b"")
+        .and_then(|()| git.set_executable(PROBE, true));
+    let _ = git.remove(PROBE);
+    let (links, modes) = fit_files(cloned, &tree, links, modes.is_ok())?;
+    let own = cloned
+        .config()
+        .and_then(|c| c.open_level(git2::ConfigLevel::Local));
+    own.and_then(|mut c| {
+        c.set_bool("core.symlinks", links)?;
+        c.set_bool("core.filemode", modes)
+    })
+    .map_err(|e| format!("the clone's settings could not be written: {e}"))
 }
 
 /// Have the files of `tree`, as git on this system wrote them from the index of
-/// `repo`, be what they are to the guest: a file with a link's target in it
-/// becomes the link. `false`: not all of them could.
-fn fit_files(repo: &git2::Repository, tree: &Dir) -> Result<bool, String> {
+/// `repo`, be what they are to the guest: with `links` a file with a link's
+/// target in it becomes the link, with `modes` the files git has as executable
+/// are, and the others are not. Returns for each whether all of it is so.
+fn fit_files(
+    repo: &git2::Repository,
+    tree: &Dir,
+    mut links: bool,
+    mut modes: bool,
+) -> Result<(bool, bool), String> {
     let index = repo.index().map_err(|e| format!("its index: {e}"))?;
-    let mut all = true;
-    each_file(&index, tree, |entry, dir, name, _| {
-        if entry.mode == LINK && matches!(dir.kind(name), Ok(Kind::File { .. })) {
-            let to = repo.find_blob(entry.id).map_err(|e| e.to_string())?;
-            let to = to.content();
-            // (Anything else is the agent's.)
-            if dir.read(name, SMALL).is_ok_and(|text| text == to) {
-                let done = dir.remove(name).and_then(|()| dir.make_link(name, to));
-                if done.is_err() {
-                    all = false;
-                    let shown = name.to_string_lossy();
-                    dir.create(name, to)
-                        .map_err(|e| format!("{shown} could not be written: {e}"))?;
-                }
+    let (give_links, give_modes) = (links, modes);
+    each_file(&index, tree, |entry, dir, name, more| {
+        if !matches!(dir.kind(name), Ok(Kind::File { .. })) {
+            return Ok(());
+        }
+        if entry.mode != LINK {
+            let runs = entry.mode == EXEC;
+            // (A file without a mode is one that may not be run.)
+            let right = !give_modes
+                || !(runs || more || !cfg!(windows))
+                || dir.executable(name).unwrap_or_default().unwrap_or(false) == runs;
+            modes &= right || dir.set_executable(name, runs).is_ok();
+            return Ok(());
+        }
+        let to = repo.find_blob(entry.id).map_err(|e| e.to_string())?;
+        let to = to.content();
+        // (Anything else is the agent's.)
+        if give_links && dir.read(name, SMALL).is_ok_and(|text| text == to) {
+            let done = dir.remove(name).and_then(|()| dir.make_link(name, to));
+            if done.is_err() {
+                links = false;
+                let shown = name.to_string_lossy();
+                dir.create(name, to)
+                    .map_err(|e| format!("{shown} could not be written: {e}"))?;
             }
         }
         Ok(())
     })?;
-    Ok(all)
+    Ok((links, modes))
 }
 
-/// Whether the clone with the git directory `git` was made with its links as
-/// files (`core.symlinks = false`). Its settings are the agent's, and not opened
-/// as settings: this one says only how its own files are read.
-fn links_are_files(git: &Dir) -> bool {
+/// Whether the settings of the clone with the git directory `git` turn `core.<name>`
+/// off: `symlinks`, it was made with its links as files; `filemode`, it keeps no
+/// modes. They are the agent's, and not opened as settings: these two say only
+/// how its own files are read.
+fn turned_off(git: &Dir, name: &str) -> bool {
     let text = git.read("config", SMALL).unwrap_or_default();
     let text = String::from_utf8_lossy(&text).to_lowercase();
     let mut core = false;
@@ -1627,10 +1705,10 @@ fn links_are_files(git: &Dir) -> bool {
     for line in text.lines().map(str::trim) {
         if line.starts_with('[') {
             core = line.starts_with("[core]");
-        } else if let Some((_, value)) =
-            line.split_once('=').filter(|(k, _)| k.trim() == "symlinks")
-        {
-            off = (core && matches!(value.trim(), "false" | "no" | "off" | "0")) || (off && !core);
+        } else if let Some((key, value)) = line.split_once('=').filter(|_| core) {
+            if key.trim() == name {
+                off = matches!(value.trim(), "false" | "no" | "off" | "0");
+            }
         }
     }
     off
@@ -1819,8 +1897,9 @@ impl Settings {
                 _ => "false",
             }
             .to_string(),
-            file_mode: !cfg!(windows)
-                && config
+            // (Off in every repository on Windows: no one's choice.)
+            file_mode: cfg!(windows)
+                || config
                     .as_ref()
                     .and_then(|c| c.get_bool("core.filemode").ok())
                     .unwrap_or(true),
@@ -1906,7 +1985,7 @@ fn config(
          \tcommitGraph = false\n\tmultiPackIndex = false\n\
          [diff]\n\tignoreSubmodules = all\n[submodule]\n\trecurse = false\n\
          [gc]\n\tauto = 0\n[maintenance]\n\tauto = false\n",
-        user.file_mode && !blind(),
+        user.file_mode && !blind_to_modes(),
         cfg!(target_os = "macos"),
         links && !blind(),
         user.autocrlf,

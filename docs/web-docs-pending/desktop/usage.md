@@ -391,9 +391,8 @@ With a project chosen, **Project as** says how the agent works on it:
 On **Windows** both work as on macOS and Linux, and the project's files stay on
 your Windows drive. Expect projects with many small files (`node_modules`) to be slower
 in the sandbox, and let file watchers there poll: they don't see changes made on
-Windows. Symbolic links in the project arrive as small text files unless git may
-make links on your computer (Developer Mode and `core.symlinks`). To commit a new
-script as executable, the agent uses `git add --chmod=+x`.
+Windows. Symbolic links and executable files work as on macOS and Linux, and are
+saved as such.
 
 A sandbox made on Windows with 0.4.0-rc1 to rc5 works on its own disk, so its
 changes don't show in the app. It says so when it starts. Stop it: its work goes to

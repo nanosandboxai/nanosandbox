@@ -216,15 +216,15 @@ every access from the sandbox crosses into Windows:
   where that matters.
 - File watchers in the sandbox (hot reload, `inotify`) do not see changes made
   on Windows; let them poll. They do see what the sandbox itself changes.
-- Symbolic links in the project arrive as Git for Windows writes them: a small
-  text file with the target in it, unless `core.symlinks` is on (which needs
-  Developer Mode). Git in the sandbox does not show them as changed. Links the
-  agent makes work in the sandbox.
-- `chmod` works in the sandbox, but git there does not record it
-  (`core.fileMode` is off in the clone, as in every repository on Windows). To
-  commit a new script as executable: `git add --chmod=+x <file>`. Files that are
-  executable in git are executable in the sandbox after the create; one that
-  the host writes anew (Discard while the sandbox is stopped) is not.
+
+Symbolic links and executable files are what they are on macOS and Linux: links in
+the project are links in the sandbox, `chmod +x` lasts, and both are in the
+commits that the agent makes and in those that a Kill, a Remove or the app's Commit makes.
+They are kept as WSL keeps them, so programs on Windows other than the app may
+show such a link as an empty file. A program on Windows that replaces an
+executable file in the clone (an editor that saves by renaming) takes the mark
+off. On a drive that keeps no such marks (FAT32, exFAT) links arrive as small
+text files and modes are not recorded.
 
 The files of the clone have the line ends the project has in git (LF, unless a
 `.gitattributes` says otherwise), whatever `core.autocrlf` is on Windows, so

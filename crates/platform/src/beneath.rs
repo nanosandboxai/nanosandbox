@@ -126,8 +126,9 @@ impl Dir {
     }
 
     /// Whether the owner of the regular file `name` may run it, as the guest
-    /// that shares the folder sees it. `None`: nothing says (on Windows, a file
-    /// that no guest made or changed the mode of).
+    /// that shares the folder sees it, which on macOS and Windows is not what the
+    /// host's programs see. `None`: nothing says (on Windows, a file that no guest
+    /// made or changed the mode of).
     pub fn executable(&self, name: impl AsRef<OsStr>) -> io::Result<Option<bool>> {
         one(name.as_ref())?;
         self.0.executable(name.as_ref())
@@ -148,8 +149,8 @@ impl Dir {
         self.0.make_link(name.as_ref(), target)
     }
 
-    /// The names in it whose link or mode Windows' own programs, git among them,
-    /// may not see. `None`: they see all of them (not Windows).
+    /// The names in it whose link (Windows) or mode (macOS, Windows) the host's own
+    /// programs, git among them, may not see. `None`: nothing is known of them.
     pub fn hidden(&self) -> io::Result<Option<HashSet<OsString>>> {
         self.0.hidden()
     }
@@ -307,6 +308,35 @@ mod imp {
         Ok(file.metadata()?.nlink())
     }
 
+    /// The owner and mode a guest gave the open file (`lx::OVERRIDE`), empty when
+    /// none did.
+    #[cfg(target_os = "macos")]
+    fn given_by_guest(file: &File) -> io::Result<Vec<u8>> {
+        let mut buf = vec![0u8; 64];
+        // SAFETY: an open file, a NUL-terminated name, and `buf` writable for the
+        // length given.
+        let n = unsafe {
+            libc::fgetxattr(
+                file.as_raw_fd(),
+                crate::lx::OVERRIDE.as_ptr(),
+                buf.as_mut_ptr().cast(),
+                buf.len(),
+                0,
+                0,
+            )
+        };
+        if n >= 0 {
+            buf.truncate(n as usize);
+            return Ok(buf);
+        }
+        let e = io::Error::last_os_error();
+        match e.raw_os_error() {
+            // None, one that is no such text, or none on this volume.
+            Some(libc::ENOATTR | libc::ERANGE | libc::ENOTSUP) => Ok(Vec::new()),
+            _ => Err(e),
+        }
+    }
+
     impl Dir {
         fn at(&self, name: &CStr, flags: libc::c_int, mode: libc::c_uint) -> io::Result<OwnedFd> {
             // SAFETY: an open directory and a NUL-terminated name; the new
@@ -347,17 +377,36 @@ mod imp {
         }
 
         pub fn executable(&self, name: &OsStr) -> io::Result<Option<bool>> {
-            Ok(match self.kind(name)? {
-                Kind::File { exec } => Some(exec),
-                _ => None,
-            })
+            use std::os::unix::fs::PermissionsExt;
+            let file = self.file(name)?;
+            #[cfg(target_os = "macos")]
+            if let Some(runs) = crate::lx::override_executable(&given_by_guest(&file)?) {
+                return Ok(Some(runs));
+            }
+            Ok(Some(file.metadata()?.permissions().mode() & 0o100 != 0))
         }
 
         pub fn set_executable(&self, name: &OsStr, executable: bool) -> io::Result<()> {
             use std::os::unix::fs::PermissionsExt;
             let mode = if executable { 0o755 } else { 0o644 };
-            self.file(name)?
-                .set_permissions(std::fs::Permissions::from_mode(mode))
+            let file = self.file(name)?;
+            file.set_permissions(std::fs::Permissions::from_mode(mode))?;
+            #[cfg(target_os = "macos")]
+            if let Some(text) = crate::lx::override_with(&given_by_guest(&file)?, executable) {
+                // SAFETY: an open file, a NUL-terminated name, and `text` readable
+                // for the length given.
+                check(unsafe {
+                    libc::fsetxattr(
+                        file.as_raw_fd(),
+                        crate::lx::OVERRIDE.as_ptr(),
+                        text.as_ptr().cast(),
+                        text.len(),
+                        0,
+                        0,
+                    )
+                })?;
+            }
+            Ok(())
         }
 
         pub fn make_link(&self, name: &OsStr, target: &[u8]) -> io::Result<()> {
@@ -367,8 +416,44 @@ mod imp {
                 .map(|_| ())
         }
 
+        #[cfg(not(target_os = "macos"))]
         pub fn hidden(&self) -> io::Result<Option<super::HashSet<OsString>>> {
             Ok(None)
+        }
+
+        /// Those a guest gave an owner or a mode. By path, which is a third of the
+        /// time that opening each takes: the answer only says where to look, and
+        /// that is done by handle.
+        #[cfg(target_os = "macos")]
+        pub fn hidden(&self) -> io::Result<Option<super::HashSet<OsString>>> {
+            let mut path = vec![0u8; libc::PATH_MAX as usize];
+            // SAFETY: an open directory, and `path` writable for `PATH_MAX`.
+            check(unsafe { libc::fcntl(self.0.as_raw_fd(), libc::F_GETPATH, path.as_mut_ptr()) })?;
+            let end = path.iter().position(|b| *b == 0).unwrap_or(0);
+            path.truncate(end);
+            path.push(b'/');
+            let folder = path.len();
+            let mut out = super::HashSet::new();
+            for name in self.names(usize::MAX)? {
+                path.truncate(folder);
+                path.extend(name.as_bytes());
+                path.push(0);
+                // SAFETY: NUL-terminated names; no buffer, so only its length.
+                let n = unsafe {
+                    libc::getxattr(
+                        path.as_ptr().cast(),
+                        crate::lx::OVERRIDE.as_ptr(),
+                        std::ptr::null_mut(),
+                        0,
+                        0,
+                        libc::XATTR_NOFOLLOW,
+                    )
+                };
+                if n > 0 {
+                    out.insert(name);
+                }
+            }
+            Ok(Some(out))
         }
 
         pub fn create(&self, name: &OsStr) -> io::Result<File> {
@@ -803,7 +888,10 @@ mod tests {
             assert!(is_refusal(&dir.file(name).unwrap_err()));
         }
         let hidden = dir.hidden().unwrap();
-        if cfg!(windows) {
+        if cfg!(target_os = "macos") {
+            // (Made by the host here, so nothing beside the files.)
+            assert_eq!(hidden, Some(HashSet::new()));
+        } else if cfg!(windows) {
             let mut hidden: Vec<_> = hidden.unwrap().into_iter().collect();
             hidden.sort();
             assert_eq!(hidden, ["abs", "near", "run.sh", "up"]);
@@ -812,6 +900,20 @@ mod tests {
         }
         dir.set_executable("run.sh", false).unwrap();
         assert_eq!(dir.executable("run.sh").unwrap(), Some(false));
+        // What a guest gave it counts, not the file's own mode.
+        #[cfg(target_os = "macos")]
+        {
+            let set = std::process::Command::new("xattr")
+                .args(["-w", "user.containers.override_stat", "1000:20:0100755"])
+                .arg(t.path().join("run.sh"))
+                .status();
+            assert!(set.unwrap().success());
+            assert_eq!(dir.executable("run.sh").unwrap(), Some(true));
+            let hidden = dir.hidden().unwrap().unwrap();
+            assert_eq!(hidden, HashSet::from(["run.sh".into()]));
+            dir.set_executable("run.sh", false).unwrap();
+            assert_eq!(dir.executable("run.sh").unwrap(), Some(false));
+        }
         dir.remove("abs").unwrap();
         assert!(dir.kind("abs").is_err());
     }

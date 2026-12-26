@@ -698,6 +698,98 @@ fn a_kill_leaves_the_clone_a_running_fork_works_in() {
     }
 }
 
+/// Links and modes are the same on every system: the project's are links and
+/// executable files in the sandbox, where git finds nothing changed; those the
+/// agent makes, committed or not, show in the app and are in the saved branch
+/// as `120000` and `100755`.
+#[test]
+#[ignore = "needs a nanosb-runtime (NANOSB_BINARY_PATH; macOS: codesigned), the runtime files and network"]
+fn links_and_executable_files_reach_the_project() {
+    let status = helper();
+    let state = tempfile::tempdir().unwrap();
+    let src = state.path().join("project");
+    std::fs::create_dir(&src).unwrap();
+    let src = nanosb_platform::path::simplify(&src.canonicalize().unwrap());
+    trepo(&src);
+    // In git's own records: Windows can't make them in the user's folder.
+    std::fs::write(src.join("run.sh"), "#!/bin/sh\necho ran-$((6*7))\n").unwrap();
+    std::fs::write(src.join("target"), "README").unwrap();
+    let to = tgit(&src, &["hash-object", "-w", "target"]);
+    std::fs::remove_file(src.join("target")).unwrap();
+    tgit(&src, &["add", "run.sh"]);
+    tgit(&src, &["update-index", "--chmod=+x", "run.sh"]);
+    for name in ["link", "turned"] {
+        let entry = format!("120000,{to},{name}");
+        tgit(&src, &["update-index", "--add", "--cacheinfo", &entry]);
+    }
+    tgit(&src, &["commit", "-q", "-m", "a link and a script"]);
+    let ws = Workspace::default();
+    let req = NewAgentReq {
+        agent: "opencode".into(),
+        project: Some(src.clone()),
+        cpus: Some(1),
+        memory_mb: Some(1024),
+        timeout_secs: Some(900),
+        ..NewAgentReq::default()
+    };
+    let (name, pane) = create(&status, &ws, state.path(), &Mutex::default(), &req);
+    let _guard = KillOnDrop {
+        name: name.clone(),
+        socket: status.helper_socket.clone(),
+    };
+    let ask = |line: &str, marker: &str| {
+        run_and_expect(&name, shell_command(), Some(line), line, |s| {
+            s.contains(marker)
+        })
+    };
+    ask(
+        "echo changed=$(git status --porcelain | wc -l | tr -d ' ')=",
+        "changed=0=",
+    );
+    ask("test -L link && cat link && ./run.sh", "ran-42");
+    // Committed by the guest's git, and left for the save.
+    in_guest(
+        &name,
+        "git config user.name a; git config user.email a@a; \
+         ln -s README made; printf '#!/bin/sh\\n' > made.sh; chmod +x made.sh; \
+         git add made made.sh; git commit -qm made; \
+         ln -s README near; ln -s ../../outside up; ln -s /usr/bin/env abs; ln -sfn run.sh turned; \
+         printf '#!/bin/sh\\n' > new.sh; chmod +x new.sh; chmod +x README; sync",
+    );
+    let shown = nanosb_desktop::commands::workspace::changed_files(&ws, pane).unwrap();
+    let shown: Vec<_> = shown.iter().map(|f| f.path.as_str()).collect();
+    for path in ["abs", "near", "new.sh", "turned", "up"] {
+        assert!(shown.contains(&path), "{path}: {shown:?}");
+    }
+    assert!(!shown.contains(&"link"), "{shown:?}");
+
+    let killer = ProtocolKiller::new(status.helper_socket.clone());
+    let (_, teardown) = ws.kill_pane(pane, &killer).expect("kill");
+    assert!(matches!(teardown, Teardown::Done { .. }), "{teardown:?}");
+    let saved = tgit(
+        &src,
+        &["for-each-ref", "--format=%(refname)", "refs/nanosb"],
+    );
+    for (path, mode, to) in [
+        ("link", "120000", "README"),
+        ("turned", "120000", "run.sh"),
+        ("made", "120000", "README"),
+        ("near", "120000", "README"),
+        ("up", "120000", "../../outside"),
+        ("abs", "120000", "/usr/bin/env"),
+        ("run.sh", "100755", ""),
+        ("made.sh", "100755", ""),
+        ("new.sh", "100755", ""),
+        ("README", "100755", ""),
+    ] {
+        let entry = tgit(&src, &["ls-tree", &saved, path]);
+        assert!(entry.starts_with(mode), "{path}: {entry}");
+        if mode == "120000" {
+            assert_eq!(tgit(&src, &["show", &format!("{saved}:{path}")]), to);
+        }
+    }
+}
+
 /// A shallow project with files in Git LFS: what the agent commits, a new
 /// file in Git LFS with its content in the clone's store among it, reaches
 /// the project at the kill, content included and checked; the project stays

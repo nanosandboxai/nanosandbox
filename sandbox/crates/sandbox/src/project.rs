@@ -552,28 +552,6 @@ fn clone_for_guest(repo_path: &Path, clone_path: &Path) -> Result<git2::Reposito
     git2::Repository::open(clone_path)
 }
 
-/// Mark the files of the new clone `cloned` that are executable in git as such
-/// for the guest: Windows has no such mode, and a share would show them without
-/// it. Best-effort: a volume may keep no such marks (FAT).
-#[cfg(windows)]
-fn keep_executables(cloned: &git2::Repository) {
-    let root = cloned.workdir().map(nanosb_platform::beneath::Dir::open);
-    let (Some(Ok(root)), Ok(index)) = (root, cloned.index()) else {
-        return;
-    };
-    for entry in index.iter().filter(|e| e.mode == 0o100_755) {
-        let Some(path) = clone_git::path_of(&entry.path) else {
-            continue;
-        };
-        let done = root
-            .parent(&path)
-            .and_then(|(dir, name)| dir.set_executable(name, true));
-        if let Err(e) = done {
-            warn!("{}: not marked as executable: {e}", path.display());
-        }
-    }
-}
-
 /// Create a local clone of a repository on a new branch.
 ///
 /// 1. Clones from HEAD (no branch created in source repo)
@@ -643,8 +621,6 @@ fn git_clone_local(
 
     write_agent_state_excludes(clone_path);
     let left = give_lfs_contents(&cloned, repo_path, true, LFS_COPY_MAX);
-    #[cfg(windows)]
-    keep_executables(&cloned);
     clone_git::fit_for_guest(&cloned)?;
     left
 }
@@ -724,8 +700,6 @@ fn git_clone_local_from_head(
 
     write_agent_state_excludes(clone_path);
     let left = give_lfs_contents(&cloned, repo_path, true, LFS_COPY_MAX);
-    #[cfg(windows)]
-    keep_executables(&cloned);
     clone_git::fit_for_guest(&cloned)?;
     left
 }

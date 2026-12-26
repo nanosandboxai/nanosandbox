@@ -1,11 +1,35 @@
-//! What a sandbox's guest stores on an NTFS share that Windows itself does not
-//! know, as WSL stores it: a link (a reparse point) and a file's mode (an
-//! extended attribute). Only the formats, as bytes, so that they are tested on
-//! every system; `fs_windows` and `beneath` read and write them.
+//! What a sandbox's guest stores in a shared folder that the host's own programs
+//! do not know. On NTFS, as WSL stores it: a link (a reparse point) and a file's
+//! mode (an extended attribute). On macOS the owner and the mode, in an
+//! extended attribute beside the file's own. Only the formats, as bytes, so that
+//! they are tested on every system; `fs_windows` and `beneath` read and write
+//! them.
 //!
-//! The other side is the virtio-fs server of `krun.dll` (nanosanbox-win,
-//! `deps/libkrun-patches`: 0002 for links, 0007 for modes).
-#![cfg_attr(not(windows), allow(dead_code))]
+//! The other side is libkrun's virtio-fs server: that of `krun.dll`
+//! (nanosanbox-win, `deps/libkrun-patches`: 0002 for links, 0007 for modes), and
+//! `src/devices/src/virtio/fs/macos/passthrough.rs` of the fork.
+#![allow(dead_code)]
+
+/// The extended attribute with the owner and mode of a file on macOS, as text:
+/// `<uid>:<gid>:0<mode in octal>`, each `x` where it is the host's own.
+pub(crate) const OVERRIDE: &std::ffi::CStr = c"user.containers.override_stat";
+
+/// Whether the file whose [`OVERRIDE`] is `text` may be run by its owner.
+/// `None`: the host's own mode counts.
+pub(crate) fn override_executable(text: &[u8]) -> Option<bool> {
+    let mode = std::str::from_utf8(text).ok()?.split(':').nth(2)?;
+    let mode = u32::from_str_radix(mode.trim_end_matches('\0'), 8).ok()?;
+    Some(mode & OWNER_RUNS != 0)
+}
+
+/// The [`OVERRIDE`] `text` with a mode that says whether the file may be run.
+/// `None`: it has no mode, or is not whole.
+pub(crate) fn override_with(text: &[u8], executable: bool) -> Option<String> {
+    override_executable(text)?;
+    let (owner, _) = std::str::from_utf8(text).ok()?.rsplit_once(':')?;
+    let mode = u32::from_le_bytes(mode(executable));
+    Some(format!("{owner}:0{mode:o}"))
+}
 
 /// The reparse point of a link (`IO_REPARSE_TAG_LX_SYMLINK`).
 const LX_SYMLINK: u32 = 0xA000_001D;
@@ -146,6 +170,20 @@ mod tests {
         assert!(link_target(&made[..14]).unwrap().is_err());
         assert!(link_target(b"").is_none());
         assert!(link(&[b'a'; REPARSE_MAX]).is_none());
+    }
+
+    /// As `set_xattr_stat` writes it and `get_xattr_common` reads it on macOS.
+    #[test]
+    fn a_mode_on_macos_is_the_attribute_beside_the_file() {
+        assert_eq!(override_executable(b"1000:1000:0100755"), Some(true));
+        assert_eq!(override_executable(b"1000:1000:0100644"), Some(false));
+        assert_eq!(override_executable(b"1000:x:x"), None);
+        for odd in [&b""[..], b"1000", b"\xff:1:0100755"] {
+            assert_eq!(override_executable(odd), None);
+        }
+        let with = |text: &[u8]| override_with(text, true);
+        assert_eq!(with(b"1000:20:0100600").unwrap(), "1000:20:0100755");
+        assert_eq!(with(b"1000:20:x"), None);
     }
 
     /// As `set_eas` and `query_eas` in the share's `passthrough.rs` write and

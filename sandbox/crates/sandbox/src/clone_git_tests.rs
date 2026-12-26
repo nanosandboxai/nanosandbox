@@ -1625,6 +1625,68 @@ fn links_libgit2_wrote_as_files_are_links_to_the_guest() {
     assert_eq!(git(&c.source, &["show", &format!("{SAVED}:two")]), "work");
 }
 
+/// Git on Windows can't see which files the guest may run: here it is told as
+/// little. A new script is saved as one, and so is a change of the mode alone,
+/// which the host shows too; a file nobody said anything about stays as it was.
+#[test]
+fn modes_that_git_cannot_see_are_saved() {
+    let mut c = Case::new();
+    let write = |name: &str, mode: u32| {
+        std::fs::write(c.clone.join(name), "#!/bin/sh\n").unwrap();
+        set(&c, name, mode);
+    };
+    fn set(c: &Case, name: &str, mode: u32) {
+        let mode = std::fs::Permissions::from_mode(mode);
+        std::fs::set_permissions(c.clone.join(name), mode).unwrap();
+    }
+    write("on", 0o644);
+    write("off", 0o755);
+    write("same", 0o755);
+    git(&c.clone, &["add", "on", "off", "same"]);
+    git(&c.clone, &["commit", "-qm", "scripts"]);
+    write("new.sh", 0o755);
+    set(&c, "on", 0o755);
+    set(&c, "off", 0o644);
+    BLIND.set(true);
+    {
+        let host = CloneGit::open(&c.clone).unwrap();
+        let dir = host.git_dir().display().to_string();
+        let run = |args: &[&str]| {
+            let mut all = vec!["--git-dir", dir.as_str()];
+            all.extend(args);
+            git(&c.clone, &all)
+        };
+        assert_eq!(
+            run(&["status", "--porcelain"]),
+            "M  off\nM  on\n?? new.sh\n?? work"
+        );
+        assert!(run(&["diff", "HEAD"]).contains("new mode 100755"));
+        // A reset writes them as they are in git.
+        host.unsettle().unwrap();
+        run(&["reset", "-q", "--hard", "HEAD"]);
+        host.fit_work_tree().unwrap();
+        let runs = |name: &str| {
+            let m = std::fs::metadata(c.clone.join(name)).unwrap();
+            m.permissions().mode() & 0o100 != 0
+        };
+        assert!(!runs("on") && runs("off") && runs("same"));
+    }
+    set(&c, "on", 0o755);
+    set(&c, "off", 0o644);
+    c.mount.teardown_with_notes().unwrap();
+    BLIND.set(false);
+    let mode = |name: &str| git(&c.source, &["ls-tree", SAVED, name])[..6].to_string();
+    for (name, is) in [
+        ("on", "100755"),
+        ("off", "100644"),
+        ("same", "100755"),
+        ("new.sh", "100755"),
+        ("work", "100644"),
+    ] {
+        assert_eq!(mode(name), is, "{name}");
+    }
+}
+
 /// Discard by the host: git on Windows writes a link anew as a file, which
 /// becomes the link again.
 #[test]

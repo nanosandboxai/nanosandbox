@@ -937,12 +937,17 @@ outside `#[cfg(unix)]`):
 
 - **Project clones** lie on NTFS and are shared into the sandbox. The price is
   speed with many small files, and watchers in the sandbox that do not see
-  changes made on Windows; links and file modes are emulated
-  ([`windows.md`](windows.md), Project workspaces). A new clone is made for the
-  guest's git (`sandbox::project::clone_for_guest`, on every OS): LF line ends whatever the
-  user's `core.autocrlf` says, and on Windows `core.ignorecase` off, the modes of
-  executable files kept (`nanosb_platform::fs::set_guest_mode`) and git's object files not
-  read-only.
+  changes made on Windows ([`windows.md`](windows.md), Project workspaces). A
+  new clone is made for the guest's git (`sandbox::project::clone_for_guest`, on
+  every OS): LF line ends whatever the user's `core.autocrlf` says; on Windows
+  also case-sensitive folders, git's object files not read-only, and links and
+  executable files as the guest has them (`clone_git::fit_for_guest`).
+- **What git on the host can't see**: the share keeps a link as a WSL reparse
+  point on Windows, and a mode in an extended attribute on Windows and macOS
+  (`nanosb_platform::lx`, `beneath::Dir::{read_link, executable}`). `CloneGit`
+  puts both into the host's private index (`clone_git::settle`), so status,
+  diffs and commits of the app and the TUI show them; the clone's own index is
+  written back without that.
 
 - **Helper and supervisors** are reached over named pipes
   (`nanosb_platform::local`; the `helper.sock` / `control.sock` paths are

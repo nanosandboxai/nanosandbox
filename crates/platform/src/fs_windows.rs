@@ -136,7 +136,10 @@ pub fn set_executable(f: &File, executable: bool) -> io::Result<()> {
 /// has no mode, as a file Windows made.
 pub fn executable(f: &File) -> io::Result<Option<bool>> {
     use windows_sys::Wdk::Storage::FileSystem::NtQueryEaFile;
-    use windows_sys::Win32::Foundation::{STATUS_NONEXISTENT_EA_ENTRY, STATUS_NO_EAS_ON_FILE};
+    use windows_sys::Win32::Foundation::{
+        STATUS_EAS_NOT_SUPPORTED, STATUS_INVALID_DEVICE_REQUEST, STATUS_NONEXISTENT_EA_ENTRY,
+        STATUS_NOT_SUPPORTED, STATUS_NO_EAS_ON_FILE,
+    };
     use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
     let question = crate::lx::ea_question(crate::lx::MODE);
     let (ask, len) = (crate::lx::words(&question), question.len() as u32);
@@ -157,7 +160,15 @@ pub fn executable(f: &File) -> io::Result<Option<bool>> {
             true,
         )
     };
-    if status == STATUS_NO_EAS_ON_FILE || status == STATUS_NONEXISTENT_EA_ENTRY {
+    // None on this file, or none on this volume (FAT, a network share).
+    if matches!(
+        status,
+        STATUS_NO_EAS_ON_FILE
+            | STATUS_NONEXISTENT_EA_ENTRY
+            | STATUS_EAS_NOT_SUPPORTED
+            | STATUS_NOT_SUPPORTED
+            | STATUS_INVALID_DEVICE_REQUEST
+    ) {
         return Ok(None);
     }
     nt(status)?;
