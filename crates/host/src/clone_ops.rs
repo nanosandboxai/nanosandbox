@@ -363,7 +363,59 @@ pub fn running_user_of(sandboxes_root: &Path, clone: &Path) -> Option<String> {
 /// How long [`other_user_of`] waits for a sandbox that is being made or started
 /// and whose records are not all there yet: they are written before its image is
 /// pulled.
-const RECORDS_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+pub(crate) const RECORDS_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// The sandbox whose clone is being removed: as good as another one as soon as
+/// somebody starts it again.
+pub(crate) struct Ended {
+    dir: PathBuf,
+    /// The caller holds its start.
+    claimed: bool,
+    /// Its last run when its end began, by its `started_at`.
+    last_run: Option<String>,
+}
+
+impl Ended {
+    /// Once it is down, before anything of it is saved.
+    pub(crate) fn new(dir: PathBuf, claimed: bool) -> Self {
+        let last_run = Self::run(&dir);
+        Self {
+            dir,
+            claimed,
+            last_run,
+        }
+    }
+
+    fn run(dir: &Path) -> Option<String> {
+        let client = crate::supervisor::client::SupervisorClient::at(dir.to_path_buf());
+        client.read_state().map(|s| s.started_at)
+    }
+
+    /// Why its clone has to stay: it runs, somebody else starts it, or it ran
+    /// since, and what it wrote then may not be saved. One that is on its way out
+    /// is waited for up to `within`.
+    pub(crate) fn in_use(&self, within: std::time::Duration) -> Option<String> {
+        use crate::supervisor::client::{Life, SupervisorClient};
+        let name = self.dir.file_name().unwrap_or_default().to_string_lossy();
+        let client = SupervisorClient::at(self.dir.clone());
+        let until = std::time::Instant::now() + within;
+        loop {
+            let starts = !self.claimed && crate::starting::under_way(&self.dir);
+            if !starts && client.wait_down(std::time::Duration::ZERO) {
+                // Read last: a run that ended before the looks above counts too.
+                let run = Self::run(&self.dir);
+                return (run.is_some() && run != self.last_run)
+                    .then(|| format!("the sandbox '{name}' was started again meanwhile"));
+            }
+            if client.life() == Life::Up || std::time::Instant::now() >= until {
+                return Some(format!(
+                    "the sandbox '{name}' runs, or is being started or stopped"
+                ));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+}
 
 /// Another sandbox for which a clone stays where it is.
 #[derive(Debug, Clone, PartialEq, Eq)]

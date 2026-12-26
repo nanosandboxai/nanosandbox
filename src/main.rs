@@ -2883,15 +2883,12 @@ mod cli {
                 // whose work could not all be saved is kept.
                 // Its sandbox's `nanosb.branch` label, when a saved config names it.
                 let branch = nanosb_host::clone_ops::leftover_branch(&configs, &clone_path);
-                // Not under a sandbox that was made meanwhile.
-                let saved =
-                    nanosb_host::agent::end_clone(&sandboxes, own.as_deref(), &clone_path, || {
-                        sandbox::project::save_leftover_clone(
-                            &layout,
-                            &clone_path,
-                            branch.as_deref(),
-                        )
-                    });
+                // Not under a sandbox that was made or started meanwhile.
+                use nanosb_host::agent::Own;
+                let whose = own.as_deref().map_or(Own::Nobody, Own::Sandbox);
+                let saved = nanosb_host::agent::end_clone(&sandboxes, whose, &clone_path, || {
+                    sandbox::project::save_leftover_clone(&layout, &clone_path, branch.as_deref())
+                });
                 let saved = saved.and_then(|end| match end {
                     nanosb_host::agent::CloneEnd::Saved(notes) => Ok(notes),
                     nanosb_host::agent::CloneEnd::Shared(shared) => Err(shared.kept()),

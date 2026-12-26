@@ -347,9 +347,12 @@ pub fn teardown_dropped(
             report.unattributed.push(clone);
             continue;
         }
-        let end = nanosb_host::agent::end_clone(sandboxes_root, Some(sandbox), &clone, || {
-            saved.to_mount().teardown_with_notes()
-        });
+        let end = nanosb_host::agent::end_clone(
+            sandboxes_root,
+            nanosb_host::agent::Own::Sandbox(sandbox),
+            &clone,
+            || saved.to_mount().teardown_with_notes(),
+        );
         match end {
             // A fork of it works there.
             Ok(nanosb_host::agent::CloneEnd::Shared(_)) => report.unattributed.push(clone),
@@ -454,9 +457,12 @@ pub fn reconcile_orphans(
                 .collect();
             let branch = nanosb_host::clone_ops::leftover_branch(&texts, &clone);
             // Its sandboxes are gone, but not one that was made of them meanwhile.
-            let end = nanosb_host::agent::end_clone(ctx.sandboxes_root, None, &clone, || {
-                save_leftover(&source, &clone, branch.as_deref())
-            });
+            let end = nanosb_host::agent::end_clone(
+                ctx.sandboxes_root,
+                nanosb_host::agent::Own::Nobody,
+                &clone,
+                || save_leftover(&source, &clone, branch.as_deref()),
+            );
             match end {
                 Ok(nanosb_host::agent::CloneEnd::Saved(notes)) => {
                     report.torn_down.push(clone);

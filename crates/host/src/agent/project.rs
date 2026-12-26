@@ -167,44 +167,93 @@ pub fn only_user(
     }
 }
 
-/// Run `save`, which saves the work in `clone` and removes the clone, unless
-/// another sandbox than `me` under `sandboxes_root` works in it (`me`: `None` when
-/// the clone's own sandbox is gone). That is asked before, and once more right
-/// before the clone goes: a save takes minutes when there is much to save, and a
-/// fork may have been started meanwhile. Whoever removes a clone that may be
-/// another one's does it through here.
+/// Whose end removes a clone.
+#[derive(Debug, Clone, Copy)]
+pub enum Own<'a> {
+    /// The clone's sandbox is gone.
+    Nobody,
+    /// This sandbox's, which is down, and which anybody may start again.
+    Sandbox(&'a str),
+    /// That of the sandbox whose start the caller holds and gives up. The caller's
+    /// own claim does not count as a start.
+    Claimed(&'a StartClaim),
+}
+
+/// Run `save`, which saves the work in `clone` and removes the clone, unless a
+/// sandbox under `sandboxes_root` works in it: another one than `own`, running or
+/// not, or `own` itself as soon as it was started again. That is asked before,
+/// and once more right before the clone goes: a save takes minutes when there is
+/// much to save. Every removal of a clone goes through here.
+///
+/// `Err`: the clone stays, and why; also when `own` runs again.
 pub fn end_clone(
     sandboxes_root: &std::path::Path,
-    me: Option<&str>,
+    own: Own<'_>,
     clone: &std::path::Path,
     save: impl FnOnce() -> Result<Vec<String>, String>,
 ) -> Result<CloneEnd, String> {
-    use crate::clone_ops::other_user_of;
-    if let Some(shared) = shared_with(sandboxes_root, me, clone)? {
+    use crate::clone_ops::{other_user_of, Ended, RECORDS_WAIT};
+    let (me, ended) = match own {
+        Own::Nobody => (None, None),
+        Own::Sandbox(name) => {
+            let dir = nanosb_protocol::dir_of(sandboxes_root, name);
+            (Some(name.to_string()), Some(Ended::new(dir, false)))
+        }
+        Own::Claimed(claim) => {
+            let name = claim.dir().file_name().unwrap_or_default();
+            let ended = Ended::new(claim.dir().to_path_buf(), true);
+            (Some(name.to_string_lossy().into_owned()), Some(ended))
+        }
+    };
+    if let Some(why) = ended.as_ref().and_then(|own| own.in_use(RECORDS_WAIT)) {
+        return Err(format!("{why}, so its clone stays"));
+    }
+    if let Some(shared) = shared_with(sandboxes_root, me.as_deref(), clone)? {
         return Ok(CloneEnd::Shared(shared));
     }
     let late = std::rc::Rc::new(std::cell::RefCell::new(None));
     let keep = {
-        let (root, me, whole) = (
-            sandboxes_root.to_path_buf(),
-            me.map(String::from),
-            clone.to_path_buf(),
-        );
+        let (root, whole) = (sandboxes_root.to_path_buf(), clone.to_path_buf());
         let late = late.clone();
-        move |_: &std::path::Path| match other_user_of(&root, &whole, me.as_deref()) {
-            Ok(None) => None,
-            Ok(Some(with)) => {
-                let why = with.why();
-                late.replace(Some(with));
-                Some(why)
+        move |_: &std::path::Path| {
+            if let Some(why) = ended.as_ref().and_then(|own| own.in_use(RECORDS_WAIT)) {
+                return Some(why);
             }
-            Err(why) => Some(why),
+            match other_user_of(&root, &whole, me.as_deref()) {
+                Ok(None) => None,
+                Ok(Some(with)) => {
+                    let why = with.why();
+                    late.replace(Some(with));
+                    Some(why)
+                }
+                Err(why) => Some(why),
+            }
         }
     };
     let saved = sandbox::project::removing_unless(keep, save);
     match late.take() {
         Some(with) => Ok(CloneEnd::Shared(Shared { with })),
         None => saved.map(CloneEnd::Saved),
+    }
+}
+
+/// A start that `starting` holds came to nothing, and nothing of it runs: save and
+/// remove the clone `pm` that was made for it. `Err`: the clone stays, and why.
+pub fn undo_clone(starting: &StartClaim, pm: &mut sandbox::ProjectMount) -> Result<(), String> {
+    let Some(clone) = pm.worktree_base.clone() else {
+        return Ok(());
+    };
+    let root = starting.dir().parent().unwrap_or(starting.dir());
+    match end_clone(root, Own::Claimed(starting), &clone, || {
+        pm.teardown_with_notes()
+    })? {
+        CloneEnd::Shared(shared) => Err(shared.with.why()),
+        CloneEnd::Saved(notes) => {
+            for note in notes {
+                eprintln!("nanosb-host: {note}");
+            }
+            Ok(())
+        }
     }
 }
 
@@ -216,16 +265,19 @@ pub fn end_clone(
 /// Refused, with the clone left as it is, while work the project lacks is on the
 /// sandbox's own disk ([`crate::deploy::unsaved_work`]): "saved" would be wrong.
 /// Nor is it touched while another sandbox, a fork, works in it
-/// ([`CloneEnd::Shared`]).
+/// ([`CloneEnd::Shared`]), nor when the sandbox itself was started again. `claim`:
+/// the caller holds its start.
 pub fn save_and_remove_clone(
     sandbox_dir: &std::path::Path,
+    claim: Option<&StartClaim>,
     pm: &mut sandbox::ProjectMount,
 ) -> Result<CloneEnd, String> {
-    save_and_remove_clone_on(sandbox_dir, pm, cfg!(windows))
+    save_and_remove_clone_on(sandbox_dir, claim, pm, cfg!(windows))
 }
 
 fn save_and_remove_clone_on(
     sandbox_dir: &std::path::Path,
+    claim: Option<&StartClaim>,
     pm: &mut sandbox::ProjectMount,
     windows: bool,
 ) -> Result<CloneEnd, String> {
@@ -243,9 +295,9 @@ fn save_and_remove_clone_on(
     ) else {
         return Ok(CloneEnd::Saved(pm.teardown_with_notes()?));
     };
-    let end = end_clone(root, Some(&me.to_string_lossy()), &clone, || {
-        pm.teardown_with_notes()
-    })?;
+    let me = me.to_string_lossy();
+    let own = claim.map_or(Own::Sandbox(&me), Own::Claimed);
+    let end = end_clone(root, own, &clone, || pm.teardown_with_notes())?;
     Ok(match end {
         CloneEnd::Saved(mut notes) => {
             notes.extend(own_disk());
@@ -310,7 +362,7 @@ mod tests {
             .unwrap();
         let dir = older_sandbox(tmp.path(), src.path());
 
-        let why = save_and_remove_clone_on(&dir, &mut pm, true).unwrap_err();
+        let why = save_and_remove_clone_on(&dir, None, &mut pm, true).unwrap_err();
         assert!(why.contains("not all in the project"), "{why}");
         assert!(clone.exists() && pm.worktree_base.is_some());
         let why = refuse_unsaved_disk_on(&dir, true).unwrap_err().to_string();
@@ -322,7 +374,7 @@ mod tests {
         crate::deploy::record_work(&dir, "t1", Ok(saved)).unwrap();
         refuse_unsaved_disk_on(&dir, true).unwrap();
         assert_eq!(
-            save_and_remove_clone_on(&dir, &mut pm, true).unwrap(),
+            save_and_remove_clone_on(&dir, None, &mut pm, true).unwrap(),
             CloneEnd::Saved(vec![
                 "the work on the sandbox's own disk was saved as refs/nanosb/a1b2c3d4 (commit 0123456789ab)".into()
             ])
@@ -363,13 +415,13 @@ mod tests {
                 },
             })
         };
-        let end = save_and_remove_clone(&root.join("one"), &mut pm).unwrap();
+        let end = save_and_remove_clone(&root.join("one"), None, &mut pm).unwrap();
         assert_eq!(end, shared(false));
         assert!(clone.join("work").exists() && pm.worktree_base.is_some());
 
         // Started while the work was being saved.
         std::fs::remove_file(root.join("fork/deploy.json")).unwrap();
-        let end = end_clone(&root, Some("one"), &clone, || {
+        let end = end_clone(&root, Own::Sandbox("one"), &clone, || {
             std::fs::write(root.join("fork/deploy.json"), &config).unwrap();
             pm.teardown_with_notes()
         });
@@ -381,16 +433,86 @@ mod tests {
 
         // Its record can't be read; the sandboxes can't be listed.
         std::fs::write(root.join("fork/deploy.json"), "{").unwrap();
-        let end = save_and_remove_clone(&root.join("one"), &mut pm);
+        let end = save_and_remove_clone(&root.join("one"), None, &mut pm);
         assert_eq!(end, Ok(shared(true)));
         let no_folder = root.join("one/deploy.json");
-        let why = end_clone(&no_folder, Some("one"), &clone, || Ok(Vec::new())).unwrap_err();
+        let why = end_clone(&no_folder, Own::Nobody, &clone, || Ok(Vec::new())).unwrap_err();
         assert!(why.contains("could not be listed"), "{why}");
         assert!(clone.exists());
 
         std::fs::remove_dir_all(root.join("fork")).unwrap();
-        let end = save_and_remove_clone(&root.join("one"), &mut pm).unwrap();
+        let end = save_and_remove_clone(&root.join("one"), None, &mut pm).unwrap();
         assert_eq!(end, CloneEnd::Saved(Vec::new()));
+        assert!(!clone.exists());
+    }
+
+    /// What a sandbox's folder says of its last run; one that runs has this
+    /// process as its supervisor.
+    fn state(dir: &std::path::Path, state: &str, run: &str) {
+        let pid = (state != "stopped").then(std::process::id);
+        let json = serde_json::json!({
+            "sandbox_name": "one", "state": state, "pid": null, "exit_code": null,
+            "started_at": run, "config_hash": "h", "supervisor_pid": pid,
+        });
+        std::fs::write(dir.join("s.tmp"), json.to_string()).unwrap();
+        std::fs::rename(dir.join("s.tmp"), dir.join("state.json")).unwrap();
+    }
+
+    /// The sandbox whose clone is being removed is started by somebody else while
+    /// its work is saved (`nanosb cleanup` beside `nanosb restart`): its agent works
+    /// in the clone again, or did, so the clone stays.
+    #[test]
+    fn a_clone_whose_own_sandbox_is_started_again_stays() {
+        let src = tempfile::tempdir().unwrap();
+        repo(src.path());
+        let tmp = tempfile::tempdir().unwrap();
+        let mut pm = sandbox::ProjectMount::detect(src.path()).unwrap();
+        let clones = tmp.path().join("clones");
+        let auto = sandbox::BranchStrategy::Auto;
+        let clone = pm.setup_in(&clones, "again001", &auto).unwrap();
+        let root = tmp.path().join("sandboxes");
+        let one = root.join("one");
+        std::fs::create_dir_all(&one).unwrap();
+        let config = serde_json::json!({"mounts": [{"host_path": clone}]}).to_string();
+        for file in ["config.json", "deploy.json"] {
+            std::fs::write(one.join(file), &config).unwrap();
+        }
+        state(&one, "stopped", "t1");
+
+        let claim = std::cell::RefCell::new(None);
+        type Starts<'a> = (&'a str, &'a dyn Fn());
+        let ways: [Starts; 3] = [
+            ("runs", &|| state(&one, "running", "t2")),
+            ("is being started", &|| {
+                claim.replace(Some(crate::starting::claim(&one).unwrap()));
+            }),
+            // It ran, and wrote after the save.
+            ("was started again", &|| state(&one, "stopped", "t2")),
+        ];
+        for (says, starts) in ways {
+            let end = end_clone(&root, Own::Sandbox("one"), &clone, || {
+                starts();
+                pm.teardown_with_notes()
+            });
+            let why = end.expect_err(says);
+            assert!(why.contains("'one'") && why.contains(says), "{why}");
+            assert!(clone.exists() && pm.worktree_base.is_some(), "{says}");
+            claim.take();
+            assert!(crate::starting::tests::given_up(&one));
+            state(&one, "stopped", "t1");
+        }
+        // Before the save: nothing is saved then.
+        state(&one, "running", "t2");
+        let why = end_clone(&root, Own::Sandbox("one"), &clone, || {
+            unreachable!("it runs")
+        });
+        assert!(why.unwrap_err().contains("its clone stays"));
+        state(&one, "stopped", "t2");
+
+        // The caller's own claim keeps others out, and does not count.
+        let claim = crate::starting::claim(&one).unwrap();
+        let end = save_and_remove_clone(&one, Some(&claim), &mut pm);
+        assert_eq!(end, Ok(CloneEnd::Saved(Vec::new())));
         assert!(!clone.exists());
     }
 
@@ -430,7 +552,9 @@ mod tests {
                 std::fs::create_dir_all(root.join("fork")).unwrap();
                 std::fs::write(root.join("fork/config.json"), config.to_string()).unwrap();
             });
-            end_clone(&root, Some("one"), &clone, || pm.teardown_with_notes())
+            end_clone(&root, Own::Sandbox("one"), &clone, || {
+                pm.teardown_with_notes()
+            })
         });
         assert!(matches!(end, Ok(CloneEnd::Shared(_))), "{end:?}");
         for name in ["repo-a", "repo-b"] {

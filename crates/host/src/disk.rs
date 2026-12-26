@@ -422,7 +422,7 @@ pub fn gc_clone_candidates(
 /// is removed once empty. Kept too while a sandbox under `root`, also a stopped
 /// one, works in it ([`crate::agent::end_clone`]).
 pub fn gc_save_clone(root: &Path, clone: &Path, configs: &[String]) -> Result<Vec<String>, String> {
-    use crate::agent::{end_clone, CloneEnd};
+    use crate::agent::{end_clone, CloneEnd, Own};
     let source = sandbox::project::leftover_clone_project(clone).ok_or_else(|| {
         format!(
             "{} was kept: its project repository could not be found",
@@ -431,7 +431,7 @@ pub fn gc_save_clone(root: &Path, clone: &Path, configs: &[String]) -> Result<Ve
     })?;
     let project = sandbox::ProjectMount::detect(&source)?;
     let branch = crate::clone_ops::leftover_branch(configs, clone);
-    let notes = match end_clone(&root.join("sandboxes"), None, clone, || {
+    let notes = match end_clone(&root.join("sandboxes"), Own::Nobody, clone, || {
         sandbox::project::save_leftover_clone(&project, clone, branch.as_deref())
     })? {
         CloneEnd::Saved(notes) => notes,

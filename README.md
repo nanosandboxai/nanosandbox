@@ -932,7 +932,8 @@ what its agent writes until then is on the branch; if it does not stop in time
 (15 s in the TUI, 30 s in the desktop app) the panel and the clone stay and a
 message says so. The copy of a folder that is not a git repository is never
 deleted: the message names its path. `nanosb cleanup` skips a clone a running
-sandbox works in, and one that several do (a fork), also when they are stopped,
+sandbox works in, also one that was started while its work was being saved, and
+one that several do (a fork), also when they are stopped,
 as they could not start without it: it names one to remove first (`nanosb rm`
 leaves the clone). `nanosb gc` skips every clone a sandbox still works in.
 
