@@ -300,6 +300,16 @@ class ClientTest(unittest.TestCase):
         self.assertEqual(spec["mounts"][1]["gid"], 1000)
         self.assertEqual(spec["secret_env"]["API_KEY"], "api-key")
 
+    def test_builder_fields_set_directly(self) -> None:
+        builder = SandboxBuilder("alpine")
+        builder.hostname = "box"
+        builder.detached = False
+        builder.secret_env = {"A": "a"}
+        spec = builder.secret_env("B", "b").build()
+        self.assertEqual(spec["hostname"], "box")
+        self.assertIs(spec["detached"], False)
+        self.assertEqual(spec["secret_env"], {"A": "a", "B": "b"})
+
     def test_volume_builder(self) -> None:
         vol = VolumeBuilder("data").with_dir("/tmp/data").volume_quota(1024).build()
         self.assertEqual(vol["name"], "data")

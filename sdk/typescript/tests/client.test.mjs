@@ -284,6 +284,17 @@ test("builder mount and secret methods", () => {
   assert.equal(spec.secret_env.API_KEY, "api-key");
 });
 
+test("sandbox builder: fields set directly", () => {
+  const builder = new SandboxBuilder("alpine");
+  builder.hostname = "box";
+  builder.detached = false;
+  builder.secretEnv = { A: "a" };
+  const spec = builder.build();
+  assert.equal(spec.hostname, "box");
+  assert.equal(spec.detached, false);
+  assert.deepEqual(spec.secret_env, { A: "a" });
+});
+
 test("volume builder", () => {
   const vol = new VolumeBuilder("data").withDir("/tmp/data").volumeQuota(1024).build();
   assert.equal(vol.name, "data");
