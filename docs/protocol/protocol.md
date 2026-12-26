@@ -455,8 +455,14 @@ bundle / exec-agent release.
 request, as one line, is at most 16 MiB: a file of about 12 MB. A longer one is
 answered `bad_request`; write such a file with `fs_write_stream`. The same holds for
 every request to a sandbox, so for the `stdin` of an `exec` too. (Helpers up to
-0.3.0 took 1 MiB, about 768 KB of a file, and closed the connection on more.) A
-body frame of a stream (`fs_data`, `exec_input`, `attach_input`) is at most 1 MiB.
+0.3.0 took 1 MiB, about 768 KB of a file, and closed the connection on more.)
+
+A body frame of a stream (`fs_data`, `exec_input`, `attach_input`) has the same
+limit. A longer one ends its stream: the client gets an `error` frame
+(`bad_request`) as the last frame, the command of an `exec_stream` is killed, and
+the connection serves the next request. Clients send input in smaller frames, each
+cut at a character: 64 KiB in the SDKs. (Helpers up to 0.3.0 took 1 MiB for these
+too, and did not answer a longer one.)
 
 **`FsWriteStreamSpec`** — `{ name?, path, append, mode? }`. The opening frame of
 a streamed write; `fs_data` frames follow.

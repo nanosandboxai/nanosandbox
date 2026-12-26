@@ -108,7 +108,7 @@ fn exec_gives_a_command_its_input() {
     }
 }
 
-/// A file of a few MB goes in one `fs_write`; one that is too large for that is
+/// A file of 12 MB goes in one `fs_write`; one that is too large for that is
 /// refused with the reason, and the connection goes on.
 #[test]
 #[ignore = "boots a microVM"]
@@ -117,9 +117,11 @@ fn a_large_file_is_written_or_refused_with_the_reason() {
     use nanosb_protocol::{base64_encode, ErrorCode, FsWriteSpec};
     let d = start_daemon("large");
     let sb = sandbox(&d, "large");
-    let data: Vec<u8> = (0..3_000_000u32).map(|n| (n * 7 % 251) as u8).collect();
-    let on = sb.client.sandbox(sb.name.clone());
-    on.fs_write("/tmp/large", &data).expect("3 MB");
+    // What protocol.md says goes in one request.
+    let data: Vec<u8> = (0..12_000_000u32).map(|n| (n * 7 % 251) as u8).collect();
+    let on = sb.client.clone().with_timeout(Duration::from_secs(120));
+    let on = on.sandbox(sb.name.clone());
+    on.fs_write("/tmp/large", &data).expect("12 MB");
     assert!(on.fs_read("/tmp/large").unwrap() == data);
 
     let mut conn = Connection::dial_with_timeout(&d.socket, Duration::from_secs(30)).unwrap();
@@ -141,4 +143,58 @@ fn a_large_file_is_written_or_refused_with_the_reason() {
         Response::ExecResult(r) => assert_eq!(r.stdout, "next\n"),
         other => panic!("{other:?}"),
     }
+}
+
+/// Input that is too long for a frame ends the command with the reason, and the
+/// connection goes on; the client's own calls cut their input, so a large paste
+/// arrives whole.
+#[test]
+#[ignore = "boots a microVM"]
+fn input_that_is_too_long_ends_its_command() {
+    let d = start_daemon("input");
+    let sb = sandbox(&d, "input");
+    let mut conn = Connection::dial_with_timeout(&d.socket, Duration::from_secs(30)).unwrap();
+    let mut req = command(&sb, "exec sleep 4321");
+    req.tty = false;
+    conn.send(&Request::ExecStream(Box::new(req))).unwrap();
+    let data = "x".repeat(17 << 20);
+    conn.send(&Request::ExecInput { data }).unwrap();
+    assert!(matches!(
+        conn.next_response(),
+        Ok(Some(Response::Ok { .. }))
+    ));
+    match conn.next_response().expect("no answer in time").unwrap() {
+        Response::Error(e) => {
+            assert_eq!(e.code, nanosb_protocol::ErrorCode::BadRequest, "{e}")
+        }
+        other => panic!("{other:?}"),
+    }
+    let next = "sleep 2; ps | grep -c '[s]leep 4321'; true";
+    match conn.call(&Request::Exec(Box::new(command(&sb, next)))) {
+        Ok(Response::ExecResult(r)) => assert_eq!(r.stdout, "0\n", "the command runs on"),
+        other => panic!("{other:?}"),
+    }
+
+    // (A terminal is the sandbox's own socket's to give.)
+    let direct = SandboxClient::for_sandbox(&sb.name).unwrap();
+    let mut session = direct
+        .sandbox(sb.name.clone())
+        .exec_pty(command(
+            &sb,
+            "stty raw -echo; echo ready; head -c 3000000 | wc -c",
+        ))
+        .unwrap();
+    let mut said = String::new();
+    let mut paste = Some("0123456789".repeat(300_000));
+    while let Some(event) = session.read_events().unwrap() {
+        if let GuestEvent::Stdout { data } = event {
+            said += &data;
+        }
+        if said.contains("ready") {
+            if let Some(paste) = paste.take() {
+                session.send_input(paste.as_bytes()).unwrap();
+            }
+        }
+    }
+    assert!(said.contains("3000000"), "{said:?}");
 }
