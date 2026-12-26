@@ -420,7 +420,8 @@ module Nanosandbox
 
     def wait(timeout_secs = nil)
       req = { "type" => "wait", "name" => @name }
-      req["timeout_secs"] = timeout_secs unless timeout_secs.nil?
+      # The wire carries whole seconds; never wait shorter than asked.
+      req["timeout_secs"] = timeout_secs.ceil unless timeout_secs.nil?
       resp = @client.call_raw(req)
       {
         exit_code: resp["exit_code"],

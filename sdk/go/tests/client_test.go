@@ -436,6 +436,28 @@ func TestWait(t *testing.T) {
 	})
 }
 
+// The helper reads timeout_secs as an unsigned integer and refuses 1.5.
+func TestWaitSendsWholeSecondsRoundedUp(t *testing.T) {
+	withHelper(t, func(h *FakeHelper) {
+		client, err := nanosandbox.Connect(h.Path)
+		if err != nil {
+			t.Fatalf("connect: %v", err)
+		}
+		for secs, want := range map[float64]string{30: "30", 1.5: "2", 0.2: "1"} {
+			h.Push(nanosandbox.JsonParseOr(`{"type":"wait","exit_code":0,"exited_at_ms":1,"state":"stopped"}`))
+			if _, werr := client.Sandbox("a").WaitUntilStopped(secs); werr != nil {
+				t.Fatalf("wait: %v", werr)
+			}
+			h.Mu.Lock()
+			req := h.Requests[len(h.Requests)-1]
+			h.Mu.Unlock()
+			if !strings.Contains(req, `"timeout_secs":`+want+`}`) {
+				t.Fatalf("wait of %v s sent %s", secs, req)
+			}
+		}
+	})
+}
+
 func TestWaitNilTimeoutOmitsTimeoutSecs(t *testing.T) {
 	withHelper(t, func(h *FakeHelper) {
 		h.Push(nanosandbox.JsonParseOr(`{"type":"wait","exit_code":0,"exited_at_ms":1,"state":"stopped"}`))
