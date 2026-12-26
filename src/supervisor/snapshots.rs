@@ -261,15 +261,14 @@ impl Default for SnapshotStore {
 }
 
 fn validate_id(id: &str) -> Result<String, SnapshotError> {
-    let id = id.trim();
-    if id.is_empty() {
+    if id.trim().is_empty() {
         return Err(SnapshotError::Invalid(
             "snapshot id is required".to_string(),
         ));
     }
     if !nanosb_protocol::is_plain_name(id) {
         return Err(SnapshotError::Invalid(format!(
-            "invalid snapshot id '{id}'"
+            "invalid snapshot id {id:?}"
         )));
     }
     Ok(id.to_string())

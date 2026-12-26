@@ -235,6 +235,31 @@ fn the_helper_refuses_what_is_no_name() {
     }
 }
 
+/// A volume or a snapshot is only found by its own name, not by one with spaces
+/// around it (which is no name on Windows if they are at the end).
+#[test]
+fn spaces_around_a_name_are_part_of_it() {
+    let mut home = home();
+    drop(home.helper());
+    let before = home.files();
+    for (verb, field, name) in [
+        ("volume_remove", "volume", "v"),
+        ("snapshot_remove", "snapshot", "s"),
+    ] {
+        for name in [format!(" {name}"), format!("{name} "), format!("{name}\t")] {
+            let req = serde_json::json!({ "type": verb, field: name });
+            let parsed: Request = serde_json::from_value(req.clone()).unwrap();
+            let answer = home.helper().call(&parsed);
+            assert_eq!(home.files(), before, "{req} changed something: {answer:?}");
+            let Err(nanosb_client::Error::Protocol(e)) = answer else {
+                panic!("{req}: {answer:?}");
+            };
+            let odd = name.ends_with('\t') || (cfg!(windows) && name.ends_with(' '));
+            assert_eq!(e.code == ErrorCode::BadRequest, odd, "{req}: {e}");
+        }
+    }
+}
+
 /// An unusual name that is one is as good as any.
 #[test]
 fn a_sandbox_with_an_unusual_name_can_be_removed() {
