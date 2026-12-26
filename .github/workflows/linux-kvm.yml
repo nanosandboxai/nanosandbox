@@ -534,9 +534,40 @@ jobs:
           path: ${{ runner.temp }}/exec-agent-lib-tests
           retention-days: 3
 
+  # The azure-windows image has no LLVM: take clang + ld.lld from GitHub's
+  # Windows image (what release-windows.yml builds with).
+  llvm-windows:
+    name: LLVM for the Windows build
+    if: github.repository == 'nanosandboxai/nanosandbox' && inputs.what == 'live' && (inputs.platform == 'all' || inputs.platform == 'windows')
+    runs-on: windows-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: dtolnay/rust-toolchain@1.100.1
+        with:
+          targets: x86_64-unknown-linux-musl
+      - name: Pack clang and ld.lld, and link a musl program with only those
+        run: |
+          New-Item -ItemType Directory llvm, away | Out-Null
+          Copy-Item 'C:\Program Files\LLVM\bin\clang.exe', 'C:\Program Files\LLVM\bin\ld.lld.exe' llvm
+          'fn main() { println!("ok"); }' | Out-File away\t.rs -Encoding utf8
+          $env:PATH = (@($env:PATH -split ';' | Where-Object { $_ -notmatch 'LLVM' }) -join ';')
+          $env:PATH = "$PWD\llvm;$env:PATH"
+          rustc +1.100.1 --target x86_64-unknown-linux-musl -C linker="$PWD\llvm\clang.exe" -C link-arg=-target -C link-arg=x86_64-linux-gnu -C link-arg=-fuse-ld=lld away\t.rs -o away\t
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Get-ChildItem llvm, away
+      - uses: actions/upload-artifact@v7
+        with:
+          name: llvm-windows
+          path: llvm/
+          if-no-files-found: error
+          retention-days: 7
+
   live-windows:
     name: End-to-end (Windows)
-    needs: guest-tests-x86_64
+    needs: [guest-tests-x86_64, llvm-windows]
     if: github.repository == 'nanosandboxai/nanosandbox' && inputs.what == 'live' && (inputs.platform == 'all' || inputs.platform == 'windows')
     runs-on: [self-hosted, azure-windows]
     timeout-minutes: 300
@@ -557,6 +588,17 @@ jobs:
         with:
           # libkrun-via-libc's build script formats generated code (as release-windows.yml).
           components: rustfmt
+          # krun-init-blob cross-builds the musl guest init, with clang + ld.lld.
+          targets: x86_64-unknown-linux-musl
+      - uses: actions/download-artifact@v4
+        with:
+          name: llvm-windows
+          path: ${{ runner.temp }}/llvm
+      - name: LLVM on PATH
+        run: |
+          "$env:RUNNER_TEMP\llvm" | Out-File $env:GITHUB_PATH -Append -Encoding utf8
+          & "$env:RUNNER_TEMP\llvm\clang.exe" --version; if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & "$env:RUNNER_TEMP\llvm\ld.lld.exe" --version; if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: The machine
         run: |
           $id = [Security.Principal.WindowsIdentity]::GetCurrent()
@@ -577,6 +619,9 @@ jobs:
           if ($have -ne $want) { throw "runtime zip sha256 $have != $want" }
           Expand-Archive "$d\rt.zip" -DestinationPath $d -Force
           "NANOSB_DEPS_DIR=$d\bin" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+          "NANOSB_GUEST_BIN_DIR=$d\bin" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+          if (-not (Test-Path "$d\bin\exec-agent")) { throw "no exec-agent in the runtime zip" }
+          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\nanosb-home" | Out-Null
           "NANOSB_HOME=$env:RUNNER_TEMP\nanosb-home" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
           Get-ChildItem "$d\bin"
       - uses: actions/download-artifact@v4
