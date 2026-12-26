@@ -182,10 +182,21 @@ anything of the sandbox until the start is over. `nanosb supervise` and `nanosb
 run` of a sandbox that runs, or that somebody else is starting, exit 1 and change
 nothing in its folder; `gc` keeps a folder whose start is under way. The detached
 form gives the lock up with its return. Under a new name that is right after the
-spawn: a second start in the moment before the first supervisor has taken over its
-control socket is refused by its own supervisor only, after the files of the spawn
-(`config.json`, `deploy.json`, …) were written again. Cloud / shim impact: no field or meaning changed; the first
-start of a name is as before.
+spawn: until the first supervisor has taken over its control socket, a second
+start is refused by its own supervisor only, after the files of the spawn
+(`config.json`, `deploy.json`, the inline agent config, …) were written again. On
+Windows that moment can be longer: the supervisor waits for the runtime swap lock
+(a desktop update that replaces its files) before it binds the socket.
+
+A folder whose start is under way is not removed either: `nanosb rm`, the
+helper's `remove` and a `create` with `replace` answer an error (`invalid_state`)
+that names `nanosb stop`, after 5 s in which a start that was just stopped is
+given up. So does the removal of a sandbox that still runs by then; before, the
+helper's `remove` without `force` deleted its folder. A snapshot is not restored
+or forked into a sandbox that runs or is being started, and an `ephemeral`
+sandbox's supervisor leaves the folder when somebody has started the sandbox
+again. `nanosb stop` ends a start as soon as it has a supervisor. Cloud / shim
+impact: no field or meaning changed; the first start of a name is as before.
 
 **Boot phases in `state.json`.** While a sandbox is `starting`, the supervisor
 records its current boot phase in `<sandbox_dir>/state.json` as an optional

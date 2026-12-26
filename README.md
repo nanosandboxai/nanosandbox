@@ -869,6 +869,10 @@ change everything in it, the project's real `.git` included: its settings, its
 hooks, its branches. git, and any program that runs git, obeys those the next
 time you use it there. Use a clone for an agent you don't trust with that.
 
+A sandbox that is still being started when its panel is killed or the TUI is left
+(`/kill`, `/destroy`, `/quit`) is stopped too, and the clone made for that start
+is removed; what can't be undone is named.
+
 At teardown (`/kill`, `/destroy`, a sandbox that ended) each clone is
 auto-committed and its branch fetched back to `refs/nanosb/<id>`. If the agent
 left a clone on another branch or a detached HEAD with commits the branch

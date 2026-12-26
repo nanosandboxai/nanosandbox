@@ -526,7 +526,8 @@ pub fn remove_leftover(
         Err(e) => return Err(e),
     }
     if dir.exists() {
-        std::fs::remove_dir_all(&dir)
+        nanosb_host::starting::hold(&dir, nanosb_host::starting::REMOVE_WAIT)
+            .and_then(|held| held.remove())
             .map_err(|e| ApiError::internal(format!("cannot remove {}: {e}", dir.display())))?;
     }
     Ok(())

@@ -29,7 +29,7 @@ use crate::gitcmd::{At, CloneGit, UserRepo, NO_SUBMODULES};
 
 use super::app::{
     AgentPanel, App, ChatMessage, InputFocus, Kill, MessageRole, MouseSelection, PanelMode,
-    SidebarFilesTab, SubmitResult, SYSTEM_POPUP_TICKS_DEFAULT,
+    PanelStart, SidebarFilesTab, StartEnd, SubmitResult, SYSTEM_POPUP_TICKS_DEFAULT,
 };
 use super::commands::{self, Command};
 use super::event::{spawn_terminal_event_reader, AppEvent};
@@ -491,9 +491,71 @@ pub async fn run_tui(
     // Restore stderr so cleanup log messages are visible.
     stderr_redirect::restore_and_close(saved_stderr);
 
+    shut_down(&mut app, &mut rx, resumed_session_id.as_deref()).await;
+
+    // Exit immediately: a parked blocking reader (exec-PTY SSE / terminal event
+    // thread) cannot be cancelled, so the tokio runtime drop would otherwise keep
+    // the process alive. Exiting explicitly makes /quit and /destroy immediate.
+    std::process::exit(0);
+}
+
+/// What `/quit` and `/destroy` do once the event loop ended: stop every
+/// sandbox, then keep the clones and save the session (`/quit` with a project),
+/// or tear the clones down.
+pub(crate) async fn shut_down(
+    app: &mut App,
+    rx: &mut mpsc::UnboundedReceiver<AppEvent>,
+    resumed_session_id: Option<&str>,
+) {
     // Saves that run in the background end here; this one does it again.
     for clone in app.saving.values() {
         sandbox::clone_worker::stop_saving(clone);
+    }
+
+    // The starts under way: nobody else would stop what they make.
+    if !app.starts.is_empty() {
+        eprintln!("Stopping {} start(s) under way...", app.starts.len());
+        let undone: Vec<_> = app
+            .starts
+            .drain()
+            .map(|(panel_id, start)| {
+                let name = start.sandbox.clone();
+                let end = tokio::time::timeout(UNDO_WAIT, undo_start(start));
+                (panel_id, name, tokio::spawn(end))
+            })
+            .collect();
+        for (panel_id, name, end) in undone {
+            let end = end.await.unwrap_or_else(|e| Ok(Err(e.to_string())));
+            let why = match end {
+                Ok(Ok(())) => continue,
+                Ok(Err(why)) => why,
+                Err(_) => format!("'{name}' was still being prepared"),
+            };
+            eprintln!("{why}. `nanosb ps -a` and `nanosb cleanup --dry-run` show what is left.");
+            // Tried again below, and its clone is kept if that fails too.
+            if let Some(idx) = app.panel_index_by_id(panel_id) {
+                app.panels[idx].set_supervisor(name);
+            }
+        }
+        // One that was ready before it could be given up: its panel's now.
+        while let Ok(event) = rx.try_recv() {
+            let AppEvent::SupervisorReady {
+                panel_id,
+                name,
+                project_mount,
+                ..
+            } = event
+            else {
+                continue;
+            };
+            if let Some(idx) = app.panel_index_by_id(panel_id) {
+                let panel = &mut app.panels[idx];
+                panel.set_supervisor(name);
+                if project_mount.is_some() {
+                    panel.project_mount = project_mount;
+                }
+            }
+        }
     }
 
     // Stop the supervisor-backed sandboxes first: their agents write to the
@@ -546,8 +608,8 @@ pub async fn run_tui(
                 .and_then(|p| std::fs::read_to_string(p).ok())
                 .unwrap_or_default();
 
-            match build_session_from_app(&app, project_path, &sandbox_yml_content) {
-                Ok(session) => match session.save_with_id(resumed_session_id.as_deref()) {
+            match build_session_from_app(app, project_path, &sandbox_yml_content) {
+                Ok(session) => match session.save_with_id(resumed_session_id) {
                     Ok(session_id) => {
                         eprintln!(
                             "Session saved (id: {}). Use `nanosb -r` to resume latest or `nanosb --session {}`.",
@@ -627,11 +689,6 @@ pub async fn run_tui(
 
         eprintln!("All sandboxes stopped.");
     }
-
-    // Exit immediately: a parked blocking reader (exec-PTY SSE / terminal event
-    // thread) cannot be cancelled, so the tokio runtime drop would otherwise keep
-    // the process alive. Exiting explicitly makes /quit and /destroy immediate.
-    std::process::exit(0);
 }
 
 /// Why [`drive`] returned control to its caller.
@@ -987,6 +1044,7 @@ async fn handle_event_inner(
             project_mount,
             exec_pty,
         } => {
+            app.starts.remove(&panel_id);
             let Some(panel_idx) = app.panel_index_by_id(panel_id) else {
                 return EventOutcome::Continue;
             };
@@ -1086,6 +1144,7 @@ async fn handle_event_inner(
             });
         }
         AppEvent::SandboxFailed { panel_id, error } => {
+            app.starts.remove(&panel_id);
             if let Some(panel_idx) = app.panel_index_by_id(panel_id) {
                 if let Some(panel) = app.panels.get_mut(panel_idx) {
                     panel.loading_error = Some(error);
@@ -1739,6 +1798,19 @@ fn start_kill(
         .get_mut(idx)
         .filter(|p| app.killing.is_none() && !saving.contains_key(&p.panel_id))?;
     let id = panel.panel_id;
+    if let Some(start) = app.starts.remove(&id) {
+        // Its sandbox is being started: that is undone first.
+        let what = format!("Stopping '{}'", panel.agent_name);
+        panel.set_supervisor(start.sandbox.clone());
+        app.killing = Some(kill);
+        app.set_status_message(what);
+        let tx = tx.clone();
+        tokio::spawn(async move {
+            let down = undo_start(start).await;
+            let _ = tx.send(AppEvent::PanelDown { panel_id: id, down });
+        });
+        return Some(());
+    }
     let waits = panel.project_mount.is_some();
     match panel
         .supervisor_name()
@@ -2061,6 +2133,62 @@ async fn forward_oauth_callback_port(panel: &mut AgentPanel, url: &str) {
     }
 }
 
+/// How long leaving the TUI waits for a start to be undone: a clone that is
+/// being made is finished first, and a supervisor gets its time to end.
+const UNDO_WAIT: std::time::Duration = std::time::Duration::from_secs(45);
+
+/// Start panel `panel_id`'s sandbox in the background ([`App::starts`]), or
+/// attach to it if it runs.
+fn start_panel(
+    app: &mut App,
+    config: sandbox::AgentSandboxConfig,
+    panel_id: u64,
+    tx: &tokio::sync::mpsc::UnboundedSender<AppEvent>,
+) {
+    let sandbox = config.sandbox.name.clone();
+    let (cancel, cancelled) = tokio::sync::watch::channel(false);
+    let tx = tx.clone();
+    let task = tokio::spawn(async move {
+        if try_attach_supervisor(&config.sandbox.name, panel_id, &tx) {
+            return StartEnd::Ready;
+        }
+        spawn_supervisor_panel(config, panel_id, &tx, cancelled).await
+    });
+    let start = PanelStart {
+        sandbox,
+        cancel,
+        task,
+    };
+    app.starts.insert(panel_id, start);
+}
+
+/// Give `start` up and wait until nothing of it runs. One that was ready by
+/// then is stopped, and its clone is its panel's. `Err`: what is left.
+async fn undo_start(start: PanelStart) -> Result<(), String> {
+    let _ = start.cancel.send(true);
+    let name = start.sandbox;
+    match start.task.await {
+        Ok(StartEnd::Undone) => Ok(()),
+        Ok(StartEnd::Left(what)) => Err(format!("'{name}': {what}")),
+        Ok(StartEnd::Ready) => {
+            let stopped = tokio::task::spawn_blocking(move || kill_and_wait(&name, DOWN_WAIT));
+            stopped.await.unwrap_or_else(|e| Err(e.to_string()))
+        }
+        Err(e) => Err(format!("the start of '{name}' ended: {e}")),
+    }
+}
+
+/// Tear down the clone a start made that has no sandbox yet.
+fn undo_clone(project: Option<sandbox::ProjectMount>) -> StartEnd {
+    match project.map(|mut pm| (pm.teardown(), pm.worktree_base)) {
+        Some((Err(e), clone)) => StartEnd::Left(format!(
+            "its clone {} was kept: {e}",
+            clone.unwrap_or_default().display()
+        )),
+        _ => StartEnd::Undone,
+    }
+}
+
 /// Spawn a supervisor-managed sandbox for a TUI panel and attach its console.
 ///
 /// Mirrors `nanosb run`'s next-mode path: plan the deploy, materialize mounts
@@ -2074,7 +2202,8 @@ pub(crate) async fn spawn_supervisor_panel(
     config: sandbox::AgentSandboxConfig,
     panel_id: u64,
     tx: &tokio::sync::mpsc::UnboundedSender<AppEvent>,
-) {
+    mut cancelled: tokio::sync::watch::Receiver<bool>,
+) -> StartEnd {
     use crate::deploy;
     use nanosb_host::agent;
 
@@ -2094,18 +2223,21 @@ pub(crate) async fn spawn_supervisor_panel(
                 panel_id,
                 error: e.to_string(),
             });
-            return;
+            return StartEnd::Undone;
         }
     };
+    if *cancelled.borrow() {
+        return StartEnd::Undone;
+    }
 
-    let mut project_mount = match agent::create_project_mount(&config.sandbox, false) {
+    let project_mount = match agent::create_project_mount(&config.sandbox, false) {
         Ok(pm) => pm,
         Err(e) => {
             let _ = tx.send(AppEvent::SandboxFailed {
                 panel_id,
                 error: format!("Failed to set up project mount: {}", e),
             });
-            return;
+            return StartEnd::Undone;
         }
     };
 
@@ -2113,16 +2245,17 @@ pub(crate) async fn spawn_supervisor_panel(
     let prepared = match prepared {
         Ok(p) => p,
         Err(e) => {
-            if let Some(pm) = project_mount.as_mut() {
-                let _ = pm.teardown();
-            }
+            let end = undo_clone(project_mount);
             let _ = tx.send(AppEvent::SandboxFailed {
                 panel_id,
                 error: e.to_string(),
             });
-            return;
+            return end;
         }
     };
+    if *cancelled.borrow() {
+        return undo_clone(project_mount);
+    }
 
     let _ = tx.send(AppEvent::SandboxCreating {
         panel_id,
@@ -2139,19 +2272,17 @@ pub(crate) async fn spawn_supervisor_panel(
         Ok(spawned) => spawned,
         Err(e) => {
             // Nothing runs in the clone yet: tear it down (work fetched back).
-            if let Some(pm) = project_mount.as_mut() {
-                let _ = pm.teardown();
-            }
+            let end = undo_clone(project_mount);
             let _ = tx.send(AppEvent::SandboxFailed {
                 panel_id,
                 error: format!("Failed to spawn supervisor: {}", e),
             });
-            return;
+            return end;
         }
     };
 
     let client = crate::supervisor::client::SupervisorClient::new(&name);
-    let booted = deploy::wait_supervisor_running_progress(
+    let booting = deploy::wait_supervisor_running_progress(
         &client,
         &spawned,
         deploy::SUPERVISOR_START_TIMEOUT_SECS,
@@ -2161,22 +2292,39 @@ pub(crate) async fn spawn_supervisor_panel(
                 message: booting_message(&agent::CreateProgress::from_boot(boot)),
             });
         },
-    )
-    .await;
+    );
+    let given_up = async {
+        if cancelled.wait_for(|asked| *asked).await.is_err() {
+            // Nobody is left who could ask.
+            std::future::pending::<()>().await;
+        }
+    };
+    // Asked first: one that is asked to give up is never ready.
+    let booted = tokio::select! {
+        biased;
+        () = given_up => Err(anyhow::anyhow!("it was given up")),
+        booted = booting => booted,
+    };
     if let Err(e) = booted {
         // Stop the supervisor first (it may use the clone), then tear the
         // clone down, like the desktop's create path.
         let (stopped, pid) = (name.clone(), spawned.pid);
+        let clone = project_mount.as_ref().and_then(|p| p.worktree_base.clone());
         let cleanup = tokio::task::spawn_blocking(move || {
             agent::abort_failed_create(&stopped, pid, project_mount)
         })
         .await
         .unwrap_or_else(|e| format!("cleanup failed: {e}"));
+        let left =
+            !client.wait_down(std::time::Duration::ZERO) || clone.is_some_and(|c| c.exists());
         let _ = tx.send(AppEvent::SandboxFailed {
             panel_id,
             error: format!("Supervisor did not start: {} ({})", e, cleanup),
         });
-        return;
+        return match left {
+            true => StartEnd::Left(cleanup),
+            false => StartEnd::Undone,
+        };
     }
 
     let short_id = name.chars().take(8).collect::<String>();
@@ -2187,6 +2335,7 @@ pub(crate) async fn spawn_supervisor_panel(
         project_mount,
         exec_pty: prepared.exec_pty,
     });
+    StartEnd::Ready
 }
 
 /// Plan, materialize and prepare a panel's supervisor spawn. The workspace
@@ -3190,6 +3339,10 @@ async fn handle_command_inner(app: &mut App, cmd: Command, tx: &mpsc::UnboundedS
                 let has_sidebar = app.show_mcp_sidebar || app.show_sandbox_sidebar;
                 super::grid::estimate_panel_inner_size(term_size.0, term_size.1, has_sidebar)
             };
+            if (app.panels.get(panel_idx)).is_some_and(|p| app.starts.contains_key(&p.panel_id)) {
+                app.set_status_message("Its sandbox is still being started.");
+                return;
+            }
             if let Some(panel) = app.panels.get_mut(panel_idx) {
                 let panel_id = panel.panel_id;
                 panel.terminal = None;
@@ -3220,10 +3373,7 @@ async fn handle_command_inner(app: &mut App, cmd: Command, tx: &mpsc::UnboundedS
                         panel.reconnecting = false;
                     }
                     ReconnectPlan::Restart(config) => {
-                        let tx = tx.clone();
-                        tokio::spawn(async move {
-                            spawn_supervisor_panel(*config, panel_id, &tx).await;
-                        });
+                        start_panel(app, *config, panel_id, tx);
                     }
                     ReconnectPlan::Attach => {
                         let name = console_name.expect("Attach implies a supervisor name");
@@ -3793,15 +3943,21 @@ fn handle_disk_usage(app: &mut App) {
 fn handle_gc(app: &mut App, dry_run: bool) {
     let root = nanosb_host::supervisor::nanosb_home();
     let scan = nanosb_host::disk::gc_scan(&root);
-    if !dry_run {
-        for dir in &scan.dead_dirs {
-            let _ = std::fs::remove_dir_all(dir);
-        }
-    }
+    let failed: Vec<String> = match dry_run {
+        true => Vec::new(),
+        false => nanosb_host::disk::gc_remove(&scan.dead_dirs)
+            .into_iter()
+            .filter_map(|(dir, done)| Some(format!("Kept {}: {}.", dir.display(), done.err()?)))
+            .collect(),
+    };
 
     // Clones are only reclaimed conservatively by the CLI `nanosb gc`, which can
     // cross-check saved sessions; the TUI removes only dead supervisor dirs here.
-    let mut said = nanosb_host::disk::gc_message(scan.dead_dirs.len(), scan.clone_trees, dry_run);
+    let gone = scan.dead_dirs.len() - failed.len();
+    let mut said = nanosb_host::disk::gc_message(gone, scan.clone_trees, dry_run);
+    for why in failed {
+        said = format!("{said} {why}");
+    }
     if let Some(line) = nanosb_host::disk::kept_line(&scan.kept) {
         said = format!("{said} {line}");
     }
@@ -5805,13 +5961,7 @@ fn add_agent(
     app.focus_panel_input();
 
     // Spawn sandbox creation in the background so the event loop stays responsive.
-    let tx = tx.clone();
-    tokio::spawn(async move {
-        if try_attach_supervisor(&config.sandbox.name, panel_id, &tx) {
-            return;
-        }
-        spawn_supervisor_panel(config, panel_id, &tx).await;
-    });
+    start_panel(app, config, panel_id, tx);
 }
 
 /// The `/add --project` note for a folder that is not a git repository.
@@ -5979,13 +6129,7 @@ pub(crate) fn add_agent_from_config(
     app.show_welcome = false;
     app.focus_panel_input();
 
-    let tx = tx.clone();
-    tokio::spawn(async move {
-        if try_attach_supervisor(&config.sandbox.name, panel_id, &tx) {
-            return;
-        }
-        spawn_supervisor_panel(config, panel_id, &tx).await;
-    });
+    start_panel(app, config, panel_id, tx);
 }
 fn normalize_agent_name(agent_name: &str) -> &str {
     match agent_name {
@@ -6442,13 +6586,7 @@ pub(crate) fn resume_session(
         app.focus_panel_input();
 
         // Spawn sandbox creation in background.
-        let tx = tx.clone();
-        tokio::spawn(async move {
-            if try_attach_supervisor(&config.sandbox.name, panel_id, &tx) {
-                return;
-            }
-            spawn_supervisor_panel(config, panel_id, &tx).await;
-        });
+        start_panel(app, config, panel_id, tx);
     }
 
     Ok(())

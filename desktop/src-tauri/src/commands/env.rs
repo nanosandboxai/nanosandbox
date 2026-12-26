@@ -603,6 +603,19 @@ fn recreate(app: &AppHandle, sandbox: &str) -> Result<u32, ApiError> {
         recreate_failed(app, pane.as_ref(), &prepared, &msg);
         return Err(ApiError::new(e.code, msg));
     }
+    // Claimed before the disk is touched, and until the swap is over.
+    let starting = match nanosb_host::starting::claim_within(
+        &sandbox_dir,
+        nanosb_host::starting::STOPPED_WAIT,
+    ) {
+        Ok(claim) => std::sync::Arc::new(claim),
+        Err(e) => {
+            let msg = format!("{e}. {AFTER_STOP_NOTE}");
+            recreate_failed(app, pane.as_ref(), &prepared, &msg);
+            return Err(ApiError::new(ApiErrorCode::Conflict, msg));
+        }
+    };
+    prepared.starting = Some(starting.clone());
     // Only a damaged disk is replaced, and it is kept until the sandbox runs
     // on the new one; `state/` stays in any case.
     let swap = match nanosb_host::supervisor::disk_swap::set_aside(&sandbox_dir) {
@@ -641,6 +654,7 @@ fn recreate(app: &AppHandle, sandbox: &str) -> Result<u32, ApiError> {
             },
             (None, _) => String::new(),
         };
+        drop(starting);
         acting.end(ok);
         app.state::<Recreating>().end(name);
         if ok {

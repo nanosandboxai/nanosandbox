@@ -248,6 +248,17 @@ pub fn restart_sandbox(
     allow_no_env: bool,
     timeout_secs: u64,
 ) -> anyhow::Result<()> {
+    restart_claimed(sandbox_id, allow_no_env, timeout_secs, None)
+}
+
+/// [`restart_sandbox`]; with `claim`, of a stopped sandbox whose start the
+/// caller has claimed.
+pub fn restart_claimed(
+    sandbox_id: &str,
+    allow_no_env: bool,
+    timeout_secs: u64,
+    claim: Option<&nanosb_host::starting::StartClaim>,
+) -> anyhow::Result<()> {
     let client = SupervisorClient::new(sandbox_id);
     let dir = client.sandbox_dir().to_path_buf();
     if !dir.exists() {
@@ -297,15 +308,21 @@ pub fn restart_sandbox(
         }
     };
 
-    if client.is_running() {
-        let _ = client.stop(true);
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-        while client.is_running() && std::time::Instant::now() < deadline {
-            std::thread::sleep(std::time::Duration::from_millis(200));
-        }
-    }
     // Held until it runs.
-    let _starting = nanosb_host::starting::claim(&dir)?;
+    let _starting = match claim {
+        Some(_) => None,
+        None if client.is_running() => {
+            let _ = client.stop(true);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            while client.is_running() && std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            }
+            // It may have been starting.
+            let within = nanosb_host::starting::STOPPED_WAIT;
+            Some(nanosb_host::starting::claim_within(&dir, within)?)
+        }
+        None => Some(nanosb_host::starting::claim(&dir)?),
+    };
     // The VM a killed supervisor left.
     nanosb_host::supervisor::vm::end_orphan(&dir).map_err(anyhow::Error::msg)?;
     let _ = std::fs::remove_dir_all(dir.join("logs"));
@@ -475,6 +492,58 @@ mod tests {
     fn origin_default_has_empty_source() {
         let o = Origin::default();
         assert!(o.source.is_empty());
+    }
+
+    /// A restart that stops a sandbox which was still starting gives the one
+    /// who started it time to notice.
+    #[cfg(unix)]
+    #[test]
+    fn a_restart_waits_for_the_start_it_stopped() {
+        use std::os::unix::fs::PermissionsExt;
+        let _env = SPAWN_ENV.blocking_lock();
+        let tmp = tempfile::tempdir().unwrap();
+        // The home all these tests share, set before it is used here.
+        crate::tui::tests::ensure_fake_running_supervisor();
+        let name = format!("stopped-start-{}", std::process::id());
+        let dir = SupervisorClient::new(&name).sandbox_dir().to_path_buf();
+        std::fs::create_dir_all(&dir).unwrap();
+        let state = |state: &str, at: &str, pid: String| {
+            format!(
+                r#"{{"sandbox_name":"s","state":"{state}","pid":null,"exit_code":null,"started_at":"{at}","config_hash":"h","supervisor_pid":{pid}}}"#
+            )
+        };
+        let stub = tmp.path().join("stub.sh");
+        let script = format!(
+            "#!/bin/sh\ncd '{}' || exit 1\nprintf '%s' '{}' > s.tmp && mv s.tmp state.json\n",
+            dir.display(),
+            state("running", "new", "null".into())
+        );
+        std::fs::write(&stub, script).unwrap();
+        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::env::set_var("NANOSB_BINARY_PATH", &stub);
+        let deploy = r#"{"config_json":"{}","extra_mounts_json":"[]"}"#;
+        std::fs::write(dir.join("deploy.json"), deploy).unwrap();
+
+        let claim = nanosb_host::starting::claim(&dir).unwrap();
+        let mut old = std::process::Command::new("sleep")
+            .arg("60")
+            .spawn()
+            .unwrap();
+        let starting = state("starting", "old", old.id().to_string());
+        std::fs::write(dir.join("state.json"), starting).unwrap();
+        // Its supervisor ends; the starter gives up a moment later.
+        let starter = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            old.kill().unwrap();
+            old.wait().unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+            drop(claim);
+        });
+        let restarted = restart_sandbox(&name, true, 10);
+        std::env::remove_var("NANOSB_BINARY_PATH");
+        starter.join().unwrap();
+        restarted.unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[cfg(unix)]

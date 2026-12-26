@@ -234,7 +234,7 @@ pub fn run_confirmed(
             ]);
             continue;
         }
-        if let Err(e) = std::fs::remove_dir_all(dir) {
+        if let Some((_, Err(e))) = disk::gc_remove(std::slice::from_ref(dir)).pop() {
             failed += 1;
             rows.push(vec![
                 name.clone(),
