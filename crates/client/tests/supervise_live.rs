@@ -2,6 +2,10 @@
 //! containerd shim starts it: it passes on the exit code of the program, tells a
 //! program that ran from a start that failed, and writes `supervisor.pid`.
 //!
+//! Then `nanosb run` of an image, and what the shim asks its sandbox's own
+//! control socket for: `hello`, a terminal with input and a resize, `wait` and
+//! `kill`.
+//!
 //!   cargo build -p nanosb-cli
 //!   (macOS: codesign target/debug/nanosb with runtime/entitlements.plist)
 //!   NANOSB_CLI=target/debug/nanosb \
@@ -9,13 +13,22 @@
 //!
 //! `NANOSB_CLI` is `nanosb` (default: beside `NANOSB_RUNTIME_BIN`, else above the
 //! test binary). Needs libkrun + libkrunfw, gvproxy and the exec agent
-//! (`<NANOSB_HOME>/guest-bin`). No image and no network.
+//! (`<NANOSB_HOME>/guest-bin`), and KVM or Hypervisor.framework: without them
+//! every test fails, none is skipped. The folder sandboxes need no image and no
+//! network; the others run `NANOSB_TEST_IMAGE` (default `library/alpine:latest`).
 #![cfg(unix)]
 
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Output, Stdio};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
+
+use nanosb_client::connection::Connection;
+use nanosb_client::{sandbox_control_socket, SandboxClient};
+use nanosb_protocol::{
+    Capability, ErrorCode, ExecRequest, GuestEvent, HelloRequest, Request, Response, SandboxState,
+};
 
 mod live_common;
 use live_common::{pid_alive, read_logs, read_state, reset_state};
@@ -33,6 +46,24 @@ fn nanosb() -> PathBuf {
         .map(|dir| dir.join("nanosb"))
         .find(|p| p.is_file())
         .unwrap_or_else(|| panic!("nanosb not found above {}", exe.display()))
+}
+
+/// Fails the test on a machine that can't run a sandbox, and says what is
+/// missing: `nanosb doctor` checks KVM or Hypervisor.framework and the runtime's
+/// files.
+#[track_caller]
+fn needs_a_working_host() {
+    static DOCTOR: OnceLock<(bool, String)> = OnceLock::new();
+    let (ok, said) = DOCTOR.get_or_init(|| {
+        let out = Command::new(nanosb()).arg("doctor").output().unwrap();
+        (out.status.success(), said(&out))
+    });
+    assert!(ok, "no sandbox can run here, `nanosb doctor` says:\n{said}");
+}
+
+fn said(out: &Output) -> String {
+    let text = |bytes| String::from_utf8_lossy(bytes);
+    format!("{}{}", text(&out.stdout), text(&out.stderr))
 }
 
 /// A static program for the guest, which has this machine's architecture: an ELF
@@ -118,6 +149,7 @@ impl Drop for Folder {
 
 impl Folder {
     fn new(tag: &str) -> Self {
+        needs_a_working_host();
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir(dir.path().join("root")).unwrap();
         // An agent that can't run, so that it never answers.
@@ -293,4 +325,263 @@ fn a_foreground_sandbox_writes_its_pid() {
     assert_eq!(status.code(), Some(0), "{}", logs());
     assert!(!file.exists());
     assert_eq!(sb.state()["state"], "stopped");
+}
+
+/// How long a slow machine may take for one answer of a running sandbox.
+const ANSWER: Duration = Duration::from_secs(60);
+
+/// A sandbox of the test image, started with `nanosb run` and removed on drop.
+struct Run {
+    name: String,
+    /// What `nanosb run` says.
+    said: tempfile::NamedTempFile,
+    child: Child,
+}
+
+impl Drop for Run {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = Command::new(nanosb())
+            .args(["rm", "-f", &self.name])
+            .output();
+    }
+}
+
+impl Run {
+    /// `nanosb run <flags> <image> <command>`, which stays until the sandbox ends.
+    fn start(tag: &str, flags: &[&str], command: &[&str]) -> Self {
+        needs_a_working_host();
+        let name = format!("sup-{tag}-{}", std::process::id());
+        let image =
+            std::env::var("NANOSB_TEST_IMAGE").unwrap_or_else(|_| "library/alpine:latest".into());
+        let said = tempfile::NamedTempFile::new().unwrap();
+        let to = said.reopen().unwrap();
+        let child = Command::new(nanosb())
+            .args(["run", "--name", &name, "--memory", "512"])
+            .args(flags)
+            .arg(image)
+            .args(command)
+            .stdin(Stdio::null())
+            .stdout(to.try_clone().unwrap())
+            .stderr(to)
+            .spawn()
+            .unwrap();
+        Self { name, said, child }
+    }
+
+    /// The same, once the sandbox runs (its first start pulls the image).
+    fn running(tag: &str, flags: &[&str], command: &[&str]) -> Self {
+        let mut run = Self::start(tag, flags, command);
+        let deadline = Instant::now() + Duration::from_secs(300);
+        while read_state(&run.name).is_none_or(|s| s["state"] != "running") {
+            let ended = run.child.try_wait().unwrap();
+            assert!(ended.is_none(), "{ended:?}\n{}", run.all());
+            assert!(Instant::now() < deadline, "not running\n{}", run.all());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        run
+    }
+
+    /// Everything known about it, for a check that fails.
+    fn all(&self) -> String {
+        let said = std::fs::read_to_string(self.said.path()).unwrap();
+        let state = read_state(&self.name);
+        format!("{said}\n{state:#?}\n{}", read_logs(&self.name))
+    }
+
+    #[track_caller]
+    fn ended(&mut self, within: Duration) -> ExitStatus {
+        let deadline = Instant::now() + within;
+        loop {
+            if let Some(status) = self.child.try_wait().unwrap() {
+                return status;
+            }
+            assert!(Instant::now() < deadline, "still there\n{}", self.all());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// Whether the program wrote this line to the sandbox's console.
+    fn wrote(&self, line: &str) -> bool {
+        let log = nanosb_client::sandbox_dir(&self.name).join("logs/console.log");
+        let log = std::fs::read(log).unwrap_or_default();
+        String::from_utf8_lossy(&log)
+            .lines()
+            .any(|l| l.trim() == line)
+    }
+
+    /// Its own control socket, as the shim uses it.
+    #[track_caller]
+    fn dial(&self) -> Connection {
+        Connection::dial_with_timeout(&sandbox_control_socket(&self.name), ANSWER)
+            .unwrap_or_else(|e| panic!("{e}\n{}", self.all()))
+    }
+}
+
+#[test]
+#[ignore = "boots microVMs"]
+fn run_passes_on_output_and_exit_code() {
+    for own in [0, 7] {
+        let marker = format!("ran-with-{own}");
+        let script = format!("echo {marker}; exit {own}");
+        let tag = format!("run{own}");
+        let mut run = Run::start(&tag, &["--follow"], &["/bin/sh", "-c", &script]);
+        let status = run.ended(Duration::from_secs(300));
+        assert_eq!(status.code(), Some(own), "{}", run.all());
+        let said = std::fs::read_to_string(run.said.path()).unwrap();
+        assert!(said.lines().any(|l| l.trim() == marker), "{}", run.all());
+        assert!(run.wrote(&marker), "{}", run.all());
+        let state = read_state(&run.name).expect("state.json");
+        assert_eq!(state["state"], "stopped", "{state:#}");
+        assert_eq!(state["exit_code"], own, "{state:#}");
+    }
+}
+
+#[test]
+#[ignore = "boots microVMs"]
+fn exec_works_beside_a_workload() {
+    let run = Run::running("beside", &["--exec"], &["/bin/sleep", "600"]);
+    let nanosb = |args: &[&str]| {
+        let out = Command::new(nanosb()).args(args).output().unwrap();
+        assert!(out.status.success(), "{}\n{}", said(&out), run.all());
+        String::from_utf8(out.stdout).unwrap()
+    };
+    assert!(nanosb(&["ps"]).contains(&run.name));
+    let out = nanosb(&["exec", &run.name, "/bin/echo", "from-exec"]);
+    assert_eq!(out.trim(), "from-exec");
+    // The workload is still the program it was started with.
+    let running = nanosb(&["exec", &run.name, "/bin/ps", "-o", "args"]);
+    assert!(
+        running.lines().any(|l| l.trim() == "/bin/sleep 600"),
+        "{running}"
+    );
+}
+
+#[test]
+#[ignore = "boots microVMs"]
+fn a_terminal_takes_input_and_a_resize() {
+    let run = Run::running("tty", &["--exec"], &[]);
+    let mut conn = run.dial();
+    let mut req = ExecRequest::new("sh");
+    let script = "stty size; read x; echo got:$x; stty size; exit 3";
+    req.args = vec!["-c".into(), script.into()];
+    req.tty = true;
+    (req.cols, req.rows) = (120, 40);
+    conn.call_stream(&Request::ExecStream(Box::new(req)))
+        .unwrap_or_else(|e| panic!("{e}\n{}", run.all()));
+
+    let (mut out, mut acks, mut exit) = (String::new(), 0, None);
+    let mut read_one = |conn: &mut Connection| {
+        match conn.next_response() {
+            Ok(Some(Response::Ok { .. })) => acks += 1,
+            Ok(Some(Response::Guest(GuestEvent::Stdout { data }))) => out.push_str(&data),
+            Ok(Some(Response::Guest(GuestEvent::Exit { code }))) => exit = Some(code),
+            Ok(Some(Response::Guest(GuestEvent::Started { .. }))) => {}
+            other => panic!("{other:?} after {out:?}\n{}", run.all()),
+        }
+        (out.clone(), acks, exit)
+    };
+    // The size it was opened with, before the resize is sent.
+    while !read_one(&mut conn).0.contains("40 120") {}
+    let resize = Request::ExecResize {
+        cols: 100,
+        rows: 30,
+    };
+    conn.send(&resize).unwrap();
+    conn.send(&Request::ExecInput {
+        data: "ping\n".into(),
+    })
+    .unwrap();
+    let (out, acks) = loop {
+        if let (out, acks, Some(code)) = read_one(&mut conn) {
+            assert_eq!(code, 3, "{out:?}");
+            break (out, acks);
+        }
+    };
+    assert_eq!(acks, 2, "the input and the resize are answered: {out:?}");
+    let (_, after) = out.split_once("got:ping").expect(&out);
+    assert!(after.contains("30 100"), "{out:?}");
+}
+
+#[test]
+#[ignore = "boots microVMs"]
+fn wait_returns_the_exit_code() {
+    let script = "echo ready; read x; exit 42";
+    let mut run = Run::running("wait", &[], &["/bin/sh", "-c", script]);
+    let deadline = Instant::now() + ANSWER;
+    while !run.wrote("ready") {
+        assert!(Instant::now() < deadline, "{}", run.all());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let mut conn = run.dial();
+    conn.send(&Request::Wait {
+        name: None,
+        timeout_secs: Some(120),
+    })
+    .unwrap();
+    // No answer while the program runs.
+    conn.set_read_timeout(Duration::from_secs(1)).unwrap();
+    if let Ok(early) = conn.next_response() {
+        panic!("{early:?}\n{}", run.all());
+    }
+    conn.set_read_timeout(ANSWER).unwrap();
+    let client = SandboxClient::for_sandbox(&run.name).unwrap();
+    client.sandbox(&run.name).write_stdin("go\n").unwrap();
+    match conn.next_response() {
+        Ok(Some(Response::Wait {
+            exit_code, state, ..
+        })) => assert_eq!((exit_code, state), (42, SandboxState::Stopped)),
+        other => panic!("{other:?}\n{}", run.all()),
+    }
+    assert_eq!(run.ended(ANSWER).code(), Some(42), "{}", run.all());
+}
+
+/// The client refuses such a signal itself, so this asks the supervisor.
+#[test]
+#[ignore = "boots microVMs"]
+fn an_unknown_signal_is_unsupported() {
+    let mut run = Run::running("signal", &["--exec"], &[]);
+    let kill = |signal| Request::Kill {
+        name: None,
+        signal: Some(signal),
+    };
+    match run.dial().call(&kill(10)) {
+        Err(e) => assert_eq!(e.code(), Some(ErrorCode::Unsupported), "{e}"),
+        ok => panic!("{ok:?}\n{}", run.all()),
+    }
+    // It changed nothing, and SIGTERM stops the sandbox.
+    let client = SandboxClient::for_sandbox(&run.name).unwrap();
+    let out = client.sandbox(&run.name).exec("echo", &["alive"]).unwrap();
+    assert_eq!(out.stdout.trim(), "alive");
+    let answer = run.dial().call(&kill(15)).unwrap();
+    assert!(matches!(answer, Response::Ok { .. }), "{answer:?}");
+    assert_eq!(run.ended(ANSWER).code(), Some(0), "{}", run.all());
+    assert_eq!(read_state(&run.name).unwrap()["state"], "stopped");
+}
+
+#[test]
+#[ignore = "boots microVMs"]
+fn hello_lists_the_capabilities() {
+    // An exec channel is what `exec` and `exec_pty` depend on.
+    for (tag, flags, exec) in [("hello", &["--exec"][..], true), ("noexec", &[], false)] {
+        let run = Run::running(tag, flags, &["/bin/sleep", "600"]);
+        let mut conn = run.dial();
+        let current = conn.capabilities().clone();
+        // An older shim asks for 1.0.0.
+        let old = match conn.call(&Request::Hello(HelloRequest::new("shim", "1.0.0"))) {
+            Ok(Response::HelloOk(hello)) => hello,
+            other => panic!("{other:?}\n{}", run.all()),
+        };
+        assert_eq!(old.protocol, "1.0.0");
+        for hello in [current, old] {
+            let has = |cap| hello.capabilities.contains(&cap);
+            assert!(has(Capability::Lifecycle), "{hello:?}");
+            assert!(has(Capability::Wait), "{hello:?}");
+            assert_eq!(has(Capability::Exec), exec, "{hello:?}");
+            assert_eq!(has(Capability::ExecPty), exec, "{hello:?}");
+            // Reserved: `kill` takes SIGTERM and SIGKILL only.
+            assert!(!has(Capability::Signal), "{hello:?}");
+        }
+    }
 }

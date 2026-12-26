@@ -222,7 +222,7 @@ that says which suite belongs to which group and platform. First version:
 
 | Group | macOS and Linux | Windows |
 |---|---|---|
-| **Runtime** | `live_conformance`, `helper_e2e`, `epic5_live`, `boot_env_live`, `host_writes_live`, `unix_disk_live`, `kill_durability_live`, `epic7_docker_live`, `epic8_bridge_live`, `docker_lifecycle_live`, `registry_auth_live`, `next_mode_test`, `tests/clone_worker` (no VM, found by the manifest check); Linux also `runtime/scripts/linux-kvm-e2e.sh` | `windows_disk_live`, `windows_mounts_live`, `windows_network_live`, `windows_workspace_live`, `windows_cli_live`, `kill_durability_live`, `docker_lifecycle_live` |
+| **Runtime** | `live_conformance`, `helper_e2e`, `epic5_live`, `boot_env_live`, `host_writes_live`, `unix_disk_live`, `kill_durability_live`, `epic7_docker_live`, `epic8_bridge_live`, `docker_lifecycle_live`, `registry_auth_live`, `next_mode_test`, `tests/clone_worker` (no VM, found by the manifest check), `supervise_live` (replaced `runtime/scripts/linux-kvm-e2e.sh`) | `windows_disk_live`, `windows_mounts_live`, `windows_network_live`, `windows_workspace_live`, `windows_cli_live`, `kill_durability_live`, `docker_lifecycle_live` |
 | **TUI** | `nanosb-cli` `tui::vm_test` | `windows_tui_live`, `windows_tui_screen` |
 | **Desktop** | `nanosb-desktop` `e2e_vm` | `nanosb-desktop` `e2e_vm` |
 | **SDK** | the 40 scenarios of `sdk/conformance/scenarios` against the real helper | the same |
@@ -245,7 +245,7 @@ manifest nor in its "not run" list.
 
 **No pass by skipping.** Some suites skip a test and pass when an input is
 missing (`unix_disk_live` without `NANOSB_BOOT_FILES` or
-`NANOSB_AGENT_TESTS_DIR`; `linux-kvm-e2e.sh` without `/dev/kvm`). The live
+`NANOSB_AGENT_TESTS_DIR`). The live
 jobs set `NANOSB_LIVE_STRICT=1`; under it a missing input is a failure. This
 is the one edit to test code this change makes (builder's call), a few lines
 per skip. The setup script supplies every input it can; inputs that only the
