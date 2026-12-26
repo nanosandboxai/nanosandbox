@@ -1,0 +1,52 @@
+# Decision — Shared volumes
+
+Status: accepted (2026-12-26), first step of nanosandboxai/cloud#119.
+Related: nanosandboxai/cloud#117 (design: pull request #274 there),
+[volume backings](volume-backings.md).
+
+## Context
+
+A sandbox's files should outlive it, and later move between a computer and the
+cloud. Folder volumes cannot do that: a Mac's file system merges names that differ
+only in case, and a folder cannot be saved at one moment while a sandbox writes.
+Disk-image volumes had no format on macOS and Linux, could not be attached by name,
+and were only mounted if it happened to work.
+
+## Decision
+
+A **shared volume** is an ext4 disk that the runtime makes, formats, attaches by
+name and keeps saved versions of. `VolumeSpec.managed` creates one, and
+`MountSpec.volume` attaches it. Existing volumes do not change.
+
+```text
+$NANOSB_HOME/volumes/<name>/
+  volume.json             as for a disk volume, with "managed": true
+  disk.raw                the disk: sparse, of quota_bytes (whole MiB, 64 MiB to 1 TiB)
+  disk.lock               locked by the VM that writes, for its life
+  checkpoints/<id>.raw    a version: a clone of the disk
+  checkpoints/<id>.json   what it is; written last, so without it there is no version
+```
+
+| Rule | How |
+|---|---|
+| One writer | The VM holds `disk.lock`. If it cannot be locked, the start fails. A `create` that finds it taken answers `invalid_state` |
+| Reading beside a writer | A read-only sandbox gets a private clone: of the disk when nobody writes, else of the newest version. Nothing ever reads a disk that another VM writes |
+| No sandbox without its volume | A shared volume that cannot be mounted fails the start with the reason. Other mounts give a notice, as before |
+| First contents | The guest copies what the sandbox has at the mount point into an empty volume: owners, modes, links, attributes and times. A marker file shows an unfinished copy, which starts again at the next boot |
+| Owner | A home volume whose root belongs to another user id fails the start and names both ids |
+| Saving | At each stop, and with `volume_checkpoint`. A running sandbox is flushed first and goes on |
+| Going back | `volume_restore` needs a free volume. It saves the present content first |
+
+**How many versions stay.** Of those saved at a stop, the 10 newest where the host can clone a file (APFS, Btrfs, XFS with reflinks), and 1 where each
+is a whole copy. Versions that someone asked for stay until the volume is removed.
+
+**Where the host cannot clone** (ext4, NTFS), a volume can be saved and copied only while no sandbox writes to it (`invalid_state` otherwise).
+
+## Consequences
+
+- An older runtime lists a shared volume as a disk volume and could attach it by its path. It then locks the disk but not `disk.lock`, so do not use one
+  volume with an old and a new runtime at the same time.
+- Deleted data leaves the disk file, because the disk is mounted with `discard`.
+- Snapshots of a sandbox do not include its shared volumes; a fork names the same ones.
+- Only sandboxes with a disk root can have one. A folder root (`NANOSB_OCI_ROOTFS=dir`, the containerd shim) is refused until nanosandboxai/cloud#273.
+- Not here yet: the other SDKs and the CLI, agent sign-ins and conversations, a home volume by default, looking into a volume without a sandbox, growing a disk.

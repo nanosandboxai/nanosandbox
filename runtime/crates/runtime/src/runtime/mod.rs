@@ -195,6 +195,11 @@ impl Runtime {
         self.backend.boot_notices(id)
     }
 
+    /// Why the guest agent gave up the last boot, when it said so.
+    pub fn boot_failure(&self, id: &str) -> Option<String> {
+        self.backend.boot_failure(id)
+    }
+
     /// Get the VM exit code (if the VM has exited).
     pub fn vm_exit_code(&self, id: &str) -> Option<i32> {
         self.backend.vm_exit_code(id)

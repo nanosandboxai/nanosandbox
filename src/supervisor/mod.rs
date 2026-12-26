@@ -1735,7 +1735,11 @@ fn never_ran(
     // 127 may be its own exit code.
     let disk_root = sb.is_some_and(|sb| sb.has_disk_root());
     let command = config.command.as_deref().filter(|_| disk_root);
-    let reason = vm_log::exit_reason(&vm_log::tail(), exit_code, command);
+    let mut lines = vm_log::tail();
+    if let Some(why) = sb.and_then(|sb| sb.boot_failure()) {
+        lines.push(guest_text::clean(&format!("{}{why}", vm_log::GAVE_UP)));
+    }
+    let reason = vm_log::exit_reason(&lines, exit_code, command);
     Some((reason, exit_code))
 }
 

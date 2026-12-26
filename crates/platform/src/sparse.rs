@@ -329,4 +329,24 @@ mod tests {
         assert_eq!(copy_sparse(&p, &q).unwrap(), 0);
         assert_eq!(std::fs::metadata(&q).unwrap().len(), 0);
     }
+
+    /// A clone or a copy has the content of that moment, and the holes.
+    /// `NANOSB_TEST_CLONES` says whether the temporary folder can clone.
+    #[test]
+    fn a_copy_does_not_follow_its_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let (src, dst) = (dir.path().join("a"), dir.path().join("b"));
+        sparse_file(&src);
+        let before = std::fs::read(&src).unwrap();
+        if let Ok(want) = std::env::var("NANOSB_TEST_CLONES") {
+            assert_eq!(clones(&src, &dst), want == "yes");
+        }
+        assert!(!dst.exists());
+        std::fs::write(&dst, "old").unwrap();
+        copy_sparse(&src, &dst).unwrap();
+        let mut f = File::options().write(true).open(&src).unwrap();
+        f.write_all(b"later").unwrap();
+        assert!(std::fs::read(&dst).unwrap() == before);
+        assert!(data_bytes(&dst).unwrap() < 32 << 20);
+    }
 }

@@ -1954,6 +1954,14 @@ impl LibkrunRuntime {
         code == Some(0)
     }
 
+    /// Why the guest agent gave up the last boot of a disk root.
+    pub fn boot_failure(&self, id: &str) -> Option<String> {
+        let sandboxes = self.lock_sandboxes();
+        let s = sandboxes.get(id).filter(|s| s.boot.disk.is_some())?;
+        let ran = runtime_config::WORKLOAD_RAN_FILE.trim_start_matches('/');
+        runtime_config::boot_failure(&s.rootfs_path.join(ran))
+    }
+
     /// What the last boot's host side wants the user to know.
     pub fn boot_notices(&self, id: &str) -> Vec<String> {
         let sandboxes = self.lock_sandboxes();

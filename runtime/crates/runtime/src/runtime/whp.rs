@@ -1312,6 +1312,11 @@ impl super::VmDriver for WhpRuntime {
         }
     }
 
+    fn boot_failure(&self, id: &str) -> Option<String> {
+        let ran = lock(&self.sandboxes).get(id)?.ran_sign.clone()?;
+        runtime_config::boot_failure(&ran)
+    }
+
     fn save_work(&self, id: &str, kill: bool, cancel: &dyn Fn() -> bool) {
         let (ws, sock) = {
             let map = lock(&self.sandboxes);

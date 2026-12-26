@@ -82,6 +82,25 @@ pub const BOOT_NOTICES_PATH: &str = "/.nanosb/notices";
 /// empty once the workload's program runs.
 pub const WORKLOAD_RAN_FILE: &str = "/.nanosb/workload-ran";
 
+/// After the name of the ran file: why the guest agent gave up the boot. Its
+/// output on the console can be lost when the VM ends right after it.
+pub const BOOT_FAILED_SUFFIX: &str = ".boot-failed";
+
+/// The guest agent's reason beside the ran file `ran`, for the host.
+pub fn boot_failure(ran: &std::path::Path) -> Option<String> {
+    use std::io::Read;
+    let mut name = ran.as_os_str().to_owned();
+    name.push(BOOT_FAILED_SUFFIX);
+    let mut text = Vec::new();
+    std::fs::File::open(name)
+        .ok()?
+        .take(4096)
+        .read_to_end(&mut text)
+        .ok()?;
+    let text = String::from_utf8_lossy(&text).trim().to_string();
+    (!text.is_empty()).then_some(text)
+}
+
 /// In the file of every guest agent that knows the verb `give`. The host looks for
 /// it before it asks: an agent from before takes the word for a normal start.
 pub const AGENT_KNOWS_GIVE: &str = "exec-agent verb give";
