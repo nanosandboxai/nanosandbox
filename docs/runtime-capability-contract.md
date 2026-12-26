@@ -183,7 +183,9 @@ run` of a sandbox that runs, or that somebody else is starting, exit 1 and chang
 nothing in its folder. A supervisor that is on its way out does not count as
 running: one that was told to stop, whose sandbox ended, or whose restart failed
 (`state.json` `ending`, additive, or a terminal state while it still answers).
-Every start waits up to 10 s for it, says so after one second, and is refused
+Every start waits up to 10 s for it (`apply` and `restart`, which have just
+stopped it, as long as any stop takes), and longer while it saves the sandbox's
+work and that moves on (Windows), says so after one second, and is refused
 ("still stopping") only after that. `gc` keeps a folder whose start is under way.
 The detached form gives the lock up with its return: from then on the state says that the
 sandbox is started. On Windows it can take longer while a desktop update replaces
