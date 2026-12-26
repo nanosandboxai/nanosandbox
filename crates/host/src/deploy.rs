@@ -1488,15 +1488,21 @@ mod tests {
     fn an_older_windows_sandbox_says_where_its_work_is() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path();
-        let project = dir.join("app").display().to_string();
-        std::fs::create_dir_all(dir.join("app/.git")).unwrap();
+        // (A backslash in it, as in every path on Windows.)
+        let app = dir.join("my\\Users");
+        let project = app.display().to_string();
+        std::fs::create_dir_all(app.join(".git")).unwrap();
         let write = |mode: &str, host: &str| {
-            let config = format!(
-                r#"{{"project":{{"path":"{project}","mount_point":"/home/developer/app"}},"workspace_mode":"{mode}"}}"#
-            );
-            let mounts = format!(
-                r#"[{{"tag":"nanosb-0","host_path":"{host}","target":"/home/developer/app","readonly":false}}]"#
-            );
+            let config = serde_json::json!({
+                "project": {"path": project, "mount_point": "/home/developer/app"},
+                "workspace_mode": mode,
+            })
+            .to_string();
+            let mounts = serde_json::json!([{
+                "tag": "nanosb-0", "host_path": host,
+                "target": "/home/developer/app", "readonly": false,
+            }])
+            .to_string();
             let deploy = serde_json::json!({ "config_json": config, "extra_mounts_json": mounts });
             std::fs::write(dir.join("config.json"), config).unwrap();
             std::fs::write(dir.join("deploy.json"), deploy.to_string()).unwrap();
@@ -1538,9 +1544,9 @@ mod tests {
         let unsaved = || super::unsaved_work_on(dir, true);
         let work = std::fs::read_to_string(dir.join("work.json")).unwrap();
         assert_eq!(unsaved(), None, "{work}");
-        std::fs::rename(dir.join("app"), dir.join("away")).unwrap();
+        std::fs::rename(&app, dir.join("away")).unwrap();
         assert!(unsaved().unwrap().contains("folder is not there"));
-        std::fs::rename(dir.join("away"), dir.join("app")).unwrap();
+        std::fs::rename(dir.join("away"), &app).unwrap();
         for file in ["deploy.json", "config.json"] {
             let text = std::fs::read(dir.join(file)).unwrap();
             std::fs::write(dir.join(file), "{").unwrap();
@@ -1555,7 +1561,7 @@ mod tests {
         }
         assert_eq!(unsaved(), None);
         // A folder of several repositories: what is recorded as saved is not.
-        std::fs::remove_dir(dir.join("app/.git")).unwrap();
+        std::fs::remove_dir(app.join(".git")).unwrap();
         assert_eq!(super::saved_work_on(dir, true), None);
         let why = super::unsaved_work_on(dir, true).unwrap();
         assert!(why.contains("copy out what you need"), "{why}");
