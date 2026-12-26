@@ -461,7 +461,7 @@ A body frame of a stream (`fs_data`, `exec_input`, `attach_input`) has the same
 limit. A longer one ends its stream: the client gets an `error` frame
 (`bad_request`) as the last frame, the command of an `exec_stream` is killed, and
 the connection serves the next request. Clients send input in smaller frames, each
-cut at a character: 64 KiB in the SDKs. (Helpers up to 0.3.0 took 1 MiB for these
+cut at a character: at most 64 KiB in the SDKs. (Helpers up to 0.3.0 took 1 MiB for these
 too, and did not answer a longer one.)
 
 **`FsWriteStreamSpec`** — `{ name?, path, append, mode? }`. The opening frame of
