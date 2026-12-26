@@ -483,6 +483,7 @@ fn mount_layout(mounts: &[Mount], extra: &[ExtraMount]) -> Result<MountLayout> {
             read_only: em.readonly,
         });
     }
+    l.plans = super::disk_boot::volumes_first(std::mem::take(&mut l.plans));
     Ok(l)
 }
 

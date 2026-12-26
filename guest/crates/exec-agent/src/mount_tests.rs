@@ -614,7 +614,7 @@ fn an_empty_volume_gets_the_contents_of_the_image() {
         Path::new("/nowhere")
     );
     let names = std::fs::read_dir(&home).unwrap().count();
-    assert_eq!(names, 4, "the marker is gone");
+    assert_eq!(names, 4);
 }
 
 /// What is in a volume stays, unless its first copy was cut short.
@@ -635,10 +635,22 @@ fn a_volume_is_filled_once() {
     std::fs::write(disk.join("new"), "mine").unwrap();
     assert!(!fill());
     assert_eq!(std::fs::read(disk.join("new")).unwrap(), b"mine");
+    // Nothing the user can put there empties the volume or is followed.
+    let outside = root.at("etc/file");
+    std::fs::write(&outside, "root's").unwrap();
+    symlink(&outside, disk.join(".nanosb-first-copy")).unwrap();
+    assert!(!fill());
+    assert_eq!(std::fs::read(&outside).unwrap(), b"root's");
     // As after a power cut in the middle.
-    std::fs::write(disk.join(".nanosb-first-copy"), "").unwrap();
+    let path = std::ffi::CString::new(disk.to_str().unwrap()).unwrap();
+    let name = c"trusted.nanosb.first-copy";
+    let marked =
+        unsafe { libc::setxattr(path.as_ptr(), name.as_ptr(), c"1".as_ptr().cast(), 1, 0) };
+    assert_eq!(marked, 0, "{}", std::io::Error::last_os_error());
     std::fs::create_dir(disk.join("half")).unwrap();
     assert!(fill());
+    assert_eq!(std::fs::read(&outside).unwrap(), b"root's");
+    assert!(!fill(), "the mark is gone");
     assert_eq!(std::fs::read(disk.join("new")).unwrap(), b"image");
     let mut names: Vec<_> = std::fs::read_dir(&disk)
         .unwrap()

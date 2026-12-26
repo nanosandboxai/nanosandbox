@@ -708,6 +708,20 @@ pub struct Mount {
 /// for its life.
 pub const VOLUME_LOCK_FILE: &str = "disk.lock";
 
+/// The file beside it that the host locks while it saves, copies, restores or
+/// removes the volume.
+pub const VOLUME_CHANGE_LOCK_FILE: &str = "change.lock";
+
+/// The name of the shared volume whose disk lies at `disk`, by the
+/// `volume.json` beside it.
+pub fn shared_volume_of(disk: &std::path::Path) -> Option<String> {
+    let dir = disk.parent()?;
+    let meta = std::fs::read(dir.join("volume.json")).ok()?;
+    let meta: serde_json::Value = serde_json::from_slice(&meta).ok()?;
+    let name = dir.file_name()?.to_string_lossy().into_owned();
+    (meta["managed"].as_bool() == Some(true)).then_some(name)
+}
+
 impl Mount {
     /// Create a new bind mount
     pub fn bind(host: impl Into<PathBuf>, container: impl Into<String>) -> Self {

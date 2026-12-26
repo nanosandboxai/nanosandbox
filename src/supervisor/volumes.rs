@@ -438,7 +438,7 @@ impl VolumeRegistry {
             return Err(VolumeError::NotFound(name));
         }
         if let Ok(shared) = SharedVolume::open(&self.root, &name) {
-            shared.check_free()?;
+            return Ok(shared.remove()?);
         }
         std::fs::remove_dir_all(&marker).map_err(VolumeError::Io)
     }

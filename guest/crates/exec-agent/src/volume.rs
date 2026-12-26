@@ -11,9 +11,11 @@ use std::path::{Path, PathBuf};
 
 use exec_agent::tree::proc_path;
 
-/// In the volume while its first contents are copied. Found at a boot, that
-/// copy was cut short and starts again.
-const MARKER: &str = ".nanosb-first-copy";
+/// On the volume's root while its first contents are copied. Found at a boot,
+/// that copy was cut short and starts again, from an empty volume. It is an
+/// attribute that only root can see and set: the user owns the folder, and a
+/// file could be put there to have the volume emptied.
+const MARKER: &CStr = c"trusted.nanosb.first-copy";
 /// ext4's own folder; a volume with nothing else is empty.
 const LOST_FOUND: &str = "lost+found";
 
@@ -23,19 +25,24 @@ const LOST_FOUND: &str = "lost+found";
 /// to the volume's root instead of the owner of `below`. Whether it was filled.
 pub fn fill(mounted: &OwnedFd, below: &OwnedFd, owner: Option<(u32, u32)>) -> io::Result<bool> {
     let to = proc_path(mounted).join(".");
-    let marker = to.join(MARKER);
-    let cut_short = marker.symlink_metadata().is_ok();
+    let root = c_path(&to)?;
+    // SAFETY: the strings end with NUL; no buffer is given.
+    let cut_short =
+        unsafe { libc::getxattr(root.as_ptr(), MARKER.as_ptr(), std::ptr::null_mut(), 0) } >= 0;
     let mut others = Vec::new();
     for entry in std::fs::read_dir(&to)? {
         let entry = entry?;
-        if entry.file_name() != MARKER && entry.file_name() != LOST_FOUND {
+        if entry.file_name() != LOST_FOUND {
             others.push(entry.path());
         }
     }
     if !cut_short && !others.is_empty() {
         return Ok(false);
     }
-    std::fs::File::create(&marker)?;
+    // SAFETY: the strings end with NUL, and the value is one byte.
+    if unsafe { libc::setxattr(root.as_ptr(), MARKER.as_ptr(), c"1".as_ptr().cast(), 1, 0) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
     sync(mounted)?;
     for path in others {
         if path.symlink_metadata()?.is_dir() {
@@ -58,7 +65,10 @@ pub fn fill(mounted: &OwnedFd, below: &OwnedFd, owner: Option<(u32, u32)>) -> io
     // The contents are on the disk before the sign that they are not all there
     // goes.
     sync(mounted)?;
-    std::fs::remove_file(&marker)?;
+    // SAFETY: the strings end with NUL.
+    if unsafe { libc::removexattr(root.as_ptr(), MARKER.as_ptr()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
     sync(mounted)?;
     Ok(true)
 }
@@ -170,6 +180,10 @@ fn copy_xattrs(from: &Path, to: &Path) -> io::Result<()> {
     };
     for name in names.split_inclusive(|b| *b == 0) {
         let name = CStr::from_bytes_with_nul(name).map_err(io::Error::other)?;
+        // The kernel's and the runtime's own notes, not the image's.
+        if name.to_bytes().starts_with(b"trusted.") {
+            continue;
+        }
         let value = grown(|buf, len| unsafe {
             libc::lgetxattr(from.as_ptr(), name.as_ptr(), buf.cast(), len)
         })?;

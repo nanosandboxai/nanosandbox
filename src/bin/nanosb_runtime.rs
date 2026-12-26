@@ -752,6 +752,14 @@ fn create(writer: &mut LocalStream, spec: nanosb_protocol::SandboxSpec) -> anyho
         if let Some(refused @ Response::Error(_)) = end_orphan(&name) {
             return send(writer, &refused);
         }
+        // Its last save may still be going on, and it stays if the new one
+        // could not start.
+        if let Err(e) = nanosb_cli::deploy::check_shared_volumes(&spec) {
+            return match nanosb_cli::helper::volume_error(&e) {
+                Some(refused) => send(writer, &Response::Error(refused)),
+                None => Err(e),
+            };
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
     if let Err(e) = nanosb_cli::helper::create_sandbox(&spec) {

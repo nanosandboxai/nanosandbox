@@ -258,20 +258,10 @@ fn disk_mounts_plan(extra_mounts: &[ExtraMount], mount_specs: &[Mount]) -> serde
             })
         })
         .collect();
-    // A volume goes before the shares that lie in it, or it would hide them.
-    let holds = |volume: &serde_json::Value| {
-        let dir = volume["target"].as_str().map(std::path::Path::new);
-        volume["volume"] == true
-            && extra_mounts
-                .iter()
-                .any(|em| dir.is_some_and(|d| std::path::Path::new(&em.target).starts_with(d)))
-    };
     if let serde_json::Value::Array(rest) = mounts_env_json(mount_specs) {
-        let (first, rest): (Vec<_>, Vec<_>) = rest.into_iter().partition(holds);
-        plans.splice(0..0, first);
         plans.extend(rest);
     }
-    serde_json::Value::Array(plans)
+    serde_json::Value::Array(super::disk_boot::volumes_first(plans))
 }
 /// libkrun serializes the exec argv (and bootstrap env) into the kernel command
 /// line, which only accepts printable ASCII (`' '..='~'`). Replace any other

@@ -14,7 +14,7 @@
 //! only copies it whole.
 
 use std::fs::{self, File};
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -28,8 +28,8 @@ pub const DISK_FILE: &str = "disk.raw";
 /// The file beside the disk that its writer locks.
 pub const LOCK_FILE: &str = runtime_config::VOLUME_LOCK_FILE;
 const CHECKPOINTS_DIR: &str = "checkpoints";
-/// Held while the volume's files are changed.
-const CHANGE_LOCK: &str = "change.lock";
+/// Held while the volume's files are changed. A start waits for it.
+const CHANGE_LOCK: &str = runtime_config::VOLUME_CHANGE_LOCK_FILE;
 
 /// Disks are whole MiB, as checkpoints in the cloud need them.
 const MIB: u64 = 1 << 20;
@@ -112,6 +112,16 @@ fn at(path: &Path) -> impl FnOnce(io::Error) -> Error + '_ {
     move |e| Error::Io(path.to_path_buf(), e)
 }
 
+/// [`copy_sparse`] that leaves no half copy behind: on a full disk it would
+/// keep the space that others need.
+fn copy(src: &Path, dst: &Path) -> Result<()> {
+    copy_sparse(src, dst).map_err(|e| {
+        let _ = fs::remove_file(dst);
+        Error::Io(dst.to_path_buf(), e)
+    })?;
+    Ok(())
+}
+
 /// Check the size of a new disk.
 pub fn check_size(bytes: u64) -> Result<()> {
     if (MIN_BYTES..=MAX_BYTES).contains(&bytes) && bytes.is_multiple_of(MIB) {
@@ -179,12 +189,32 @@ impl SharedVolume {
     }
 
     /// Fail when another sandbox writes to the volume. The VM that starts
-    /// takes the lock itself; this only says so early and clearly.
+    /// takes the lock itself; this only says so early and clearly. A save that
+    /// is going on is waited for: after a stop it can take long where a version
+    /// is a whole copy.
     pub fn check_free(&self) -> Result<()> {
-        match self.writer(WAIT)? {
-            Some(_) => Ok(()),
-            None => Err(Error::InUse(self.name.clone())),
+        let _change = self.change()?;
+        self.take(WAIT).map(|_| ())
+    }
+
+    /// The right to write, or [`Error::InUse`].
+    fn take(&self, wait: Duration) -> Result<File> {
+        self.writer(wait)?
+            .ok_or_else(|| Error::InUse(self.name.clone()))
+    }
+
+    /// Delete the volume with its versions. Nobody may use it.
+    pub fn remove(self) -> Result<()> {
+        let change = self.change()?;
+        let writer = self.take(WAIT)?;
+        // Without these two nothing can start with it any more, so the locks
+        // can go: Windows does not delete a folder with an open file in it.
+        for file in ["volume.json", DISK_FILE] {
+            let path = self.dir.join(file);
+            fs::remove_file(&path).map_err(at(&path))?;
         }
+        drop((writer, change));
+        fs::remove_dir_all(&self.dir).map_err(at(&self.dir))
     }
 
     /// Keep others from changing the volume's files meanwhile.
@@ -212,7 +242,7 @@ impl SharedVolume {
             }
             notice = flush();
         }
-        copy_sparse(&disk, dst).map_err(at(dst))?;
+        copy(&disk, dst)?;
         Ok((cloned, notice))
     }
 
@@ -254,10 +284,19 @@ impl SharedVolume {
             disk_bytes: fs::metadata(&raw).map_err(at(&raw))?.len(),
             notice,
         };
+        // All of it is on the disk before an older version may go.
         let json = self.checkpoint_file(&id, "json");
         let tmp = self.checkpoint_file(&id, "tmp");
-        fs::write(&tmp, serde_json::to_vec_pretty(&info).unwrap_or_default())
-            .and_then(|()| fs::rename(&tmp, &json))
+        let bytes =
+            serde_json::to_vec_pretty(&info).map_err(|e| Error::Io(json.clone(), e.into()))?;
+        File::options()
+            .write(true)
+            .open(&raw)
+            .and_then(|f| f.sync_all())
+            .map_err(at(&raw))?;
+        File::create(&tmp)
+            .and_then(|mut f| f.write_all(&bytes).and_then(|()| f.sync_all()))
+            .and_then(|()| nanosb_platform::fs::replace_file(&tmp, &json))
             .map_err(at(&json))?;
         if reason == CheckpointReason::Stop {
             self.prune(if cloned { KEEP_CLONES } else { KEEP_COPIES })?;
@@ -278,7 +317,8 @@ impl SharedVolume {
         }
     }
 
-    /// The saved versions, newest first.
+    /// The saved versions, newest first. One that cannot be read is left out,
+    /// and its files are kept: the others can still be used.
     pub fn checkpoints(&self) -> Result<Vec<VolumeCheckpointInfo>> {
         let dir = self.dir.join(CHECKPOINTS_DIR);
         let entries = match fs::read_dir(&dir) {
@@ -293,7 +333,10 @@ impl SharedVolume {
                 continue;
             }
             let bytes = fs::read(&path).map_err(at(&path))?;
-            out.push(serde_json::from_slice(&bytes).map_err(|e| Error::Io(path, e.into()))?);
+            match serde_json::from_slice(&bytes) {
+                Ok(info) => out.push(info),
+                Err(e) => eprintln!("nanosb: {} is no version: {e}", path.display()),
+            }
         }
         out.sort_by(|a, b| b.id.cmp(&a.id));
         Ok(out)
@@ -328,15 +371,18 @@ impl SharedVolume {
         }
         // Not held while the present content is saved, which takes it too. The
         // change lock is held, and a VM that starts in between is found below.
-        self.check_free()?;
+        drop(self.take(WAIT)?);
         self.checkpoint_locked(CheckpointReason::Manual, &|| None)?;
-        let Some(_writer) = self.writer(Duration::ZERO)? else {
-            return Err(Error::InUse(self.name.clone()));
-        };
+        let _writer = self.take(Duration::ZERO)?;
         let new = self.dir.join("disk.new");
-        copy_sparse(&self.checkpoint_file(id, "raw"), &new).map_err(at(&new))?;
+        copy(&self.checkpoint_file(id, "raw"), &new)?;
+        File::options()
+            .write(true)
+            .open(&new)
+            .and_then(|f| f.sync_all())
+            .map_err(at(&new))?;
         let disk = self.disk();
-        fs::rename(&new, &disk).map_err(at(&disk))
+        nanosb_platform::fs::replace_file(&new, &disk).map_err(at(&disk))
     }
 
     /// Copy the present content to the new file `dst`: the disk of a new
@@ -358,7 +404,7 @@ impl SharedVolume {
                 (self.checkpoint_file(&newest.id, "raw"), None)
             }
         };
-        copy_sparse(&source.0, dst).map_err(at(dst)).map(|_| ())
+        copy(&source.0, dst)
     }
 }
 
@@ -378,7 +424,6 @@ mod tests {
     }
 
     fn write(v: &SharedVolume, text: &str) {
-        use std::io::Write;
         let mut f = File::options().write(true).open(v.disk()).unwrap();
         f.write_all(text.as_bytes()).unwrap();
     }
@@ -531,5 +576,45 @@ mod tests {
         save(&v, CheckpointReason::Manual);
         assert!(!v.checkpoint_file("half", "raw").exists());
         assert!(!v.checkpoint_file("half", "tmp").exists());
+    }
+
+    /// One damaged note does not take the other versions, nor the next saves.
+    #[test]
+    fn a_damaged_note_hides_only_its_version() {
+        let root = tempfile::tempdir().unwrap();
+        let v = volume(root.path(), "a");
+        let lost = save(&v, CheckpointReason::Stop);
+        fs::write(v.checkpoint_file(&lost.id, "json"), "").unwrap();
+        let good = save(&v, CheckpointReason::Stop);
+        assert_eq!(v.checkpoints().unwrap(), std::slice::from_ref(&good));
+        v.restore(&good.id).unwrap();
+        assert!(v.checkpoint_file(&lost.id, "raw").exists());
+    }
+
+    #[test]
+    fn a_volume_is_removed_when_it_is_free() {
+        let root = tempfile::tempdir().unwrap();
+        let v = volume(root.path(), "a");
+        save(&v, CheckpointReason::Manual);
+        let vm = use_it(&v);
+        assert!(matches!(v.clone().remove(), Err(Error::InUse(_))));
+        assert!(v.disk().exists());
+        drop(vm);
+        v.remove().unwrap();
+        assert!(!root.path().join("a").exists());
+    }
+
+    /// Whoever wants the volume waits for a save, however long it takes.
+    #[test]
+    fn a_save_that_is_going_on_is_waited_for() {
+        let root = tempfile::tempdir().unwrap();
+        let v = volume(root.path(), "a");
+        let (change, writer) = (v.change().unwrap(), use_it(&v));
+        let save = std::thread::spawn(move || {
+            std::thread::sleep(WAIT + Duration::from_millis(300));
+            drop((writer, change));
+        });
+        v.check_free().unwrap();
+        save.join().unwrap();
     }
 }

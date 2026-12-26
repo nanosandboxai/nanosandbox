@@ -416,6 +416,21 @@ pub fn prepare_supervisor_spawn(
     })
 }
 
+/// Whether the shared volumes that `spec` names can be used now. For a caller
+/// that is about to delete the sandbox `spec` replaces.
+pub fn check_shared_volumes(spec: &nanosb_protocol::SandboxSpec) -> anyhow::Result<()> {
+    use crate::shared_volumes::SharedVolume;
+    let root = nanosb_platform::sys::nanosb_home().join("volumes");
+    for mount in &spec.mounts {
+        let Some(name) = &mount.volume else { continue };
+        let volume = SharedVolume::open(&root, name)?;
+        if !mount.readonly {
+            volume.check_free()?;
+        }
+    }
+    Ok(())
+}
+
 /// Refuse a shared volume that another sandbox writes to, before anything is
 /// started, and make the private disks of those that are only read
 /// (`<sandbox_dir>/volumes/<n>.raw`).

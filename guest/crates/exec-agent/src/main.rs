@@ -29,7 +29,6 @@ mod relay;
 mod serve;
 mod session;
 #[cfg(target_os = "linux")]
-#[cfg(target_os = "linux")]
 mod volume;
 mod vsock;
 mod wire;

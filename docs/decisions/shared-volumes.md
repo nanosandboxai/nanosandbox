@@ -23,6 +23,7 @@ $NANOSB_HOME/volumes/<name>/
   volume.json             as for a disk volume, with "managed": true
   disk.raw                the disk: sparse, of quota_bytes (whole MiB, 64 MiB to 1 TiB)
   disk.lock               locked by the VM that writes, for its life
+  change.lock             locked by the host while it saves, copies, restores or removes
   checkpoints/<id>.raw    a version: a clone of the disk
   checkpoints/<id>.json   what it is; written last, so without it there is no version
 ```
@@ -30,9 +31,10 @@ $NANOSB_HOME/volumes/<name>/
 | Rule | How |
 |---|---|
 | One writer | The VM holds `disk.lock`. If it cannot be locked, the start fails. A `create` that finds it taken answers `invalid_state` |
-| Reading beside a writer | A read-only sandbox gets a private clone: of the disk when nobody writes, else of the newest version. Nothing ever reads a disk that another VM writes |
+| By name only | The disk of a shared volume cannot be attached by its path: that VM would not hold `disk.lock` |
+| Reading beside a writer | A read-only sandbox gets a private clone when it is created: of the disk when nobody writes, else of the newest version. Create it again to see newer content. Nothing ever reads a disk that another VM writes |
 | No sandbox without its volume | A shared volume that cannot be mounted fails the start with the reason. Other mounts give a notice, as before |
-| First contents | The guest copies what the sandbox has at the mount point into an empty volume: owners, modes, links, attributes and times. A marker file shows an unfinished copy, which starts again at the next boot |
+| First contents | The guest copies what the sandbox has at the mount point into an empty volume: owners, modes, links, attributes and times. An attribute on the volume's root that only root can set shows an unfinished copy, which starts again at the next boot |
 | Owner | A home volume whose root belongs to another user id fails the start and names both ids |
 | Saving | At each stop, and with `volume_checkpoint`. A running sandbox is flushed first and goes on |
 | Going back | `volume_restore` needs a free volume. It saves the present content first |
@@ -40,7 +42,8 @@ $NANOSB_HOME/volumes/<name>/
 **How many versions stay.** Of those saved at a stop, the 10 newest where the host can clone a file (APFS, Btrfs, XFS with reflinks), and 1 where each
 is a whole copy. Versions that someone asked for stay until the volume is removed.
 
-**Where the host cannot clone** (ext4, NTFS), a volume can be saved and copied only while no sandbox writes to it (`invalid_state` otherwise).
+**Where the host cannot clone** (ext4, NTFS), a volume can be saved and copied only while no sandbox writes to it (`invalid_state` otherwise). The save at a
+stop is a whole copy there, and the next start with the volume waits for it.
 
 ## Consequences
 

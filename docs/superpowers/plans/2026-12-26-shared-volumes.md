@@ -23,6 +23,6 @@ The issue stays open until E is done.
 - **One writer.** The VM holds `disk.lock` for its life. If it cannot be locked, the start fails. The lock is not on the disk itself, because a restore replaces that file.
 - **Read-only** gives the sandbox a private clone: of the disk when nobody writes, else of the newest version. Its journal can then be replayed, and nothing reads a disk that another VM writes.
 - **A shared volume that cannot be mounted fails the start.** Other mounts keep giving a notice.
-- **First use.** The guest copies what the image has at the mount point into an empty volume. A marker file shows an unfinished copy, which starts again at the next boot.
+- **First use.** The guest copies what the image has at the mount point into an empty volume. An attribute on its root that only root can set shows an unfinished copy, which starts again at the next boot.
 - **Owner.** A volume whose root belongs to another user id than the workload user fails the start when it is that user's home.
 - **Only on a disk root.** On a folder root (`NANOSB_OCI_ROOTFS=dir`, the containerd shim) it is refused until nanosandboxai/cloud#273.

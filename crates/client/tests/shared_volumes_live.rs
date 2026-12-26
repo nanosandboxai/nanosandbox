@@ -53,8 +53,7 @@ impl Daemon {
     }
 
     fn sandbox(&self, name: &str, mounts: &[MountSpec]) -> Result<Sandbox, Error> {
-        let image = std::env::var("NANOSB_TEST_IMAGE");
-        let mut b = SandboxBuilder::new(image.unwrap_or("library/alpine:latest".into()))
+        let mut b = SandboxBuilder::new(image())
             .memory_mb(512)
             .name(name)
             .user("developer");
@@ -77,6 +76,18 @@ impl Drop for Daemon {
             let _ = std::fs::remove_dir_all(&self.dir);
         }
     }
+}
+
+fn image() -> String {
+    std::env::var("NANOSB_TEST_IMAGE").unwrap_or("library/alpine:latest".into())
+}
+
+/// A stopped sandbox without a volume, with a file of its own.
+fn end_with_file(d: &Daemon, name: &str) {
+    let sb = d.sandbox(name, &[]).expect("create");
+    sh(&sb, "echo kept > ~/kept");
+    sb.stop(false).unwrap();
+    sb.wait_until_stopped(Duration::from_secs(30)).unwrap();
 }
 
 fn sh(sb: &Sandbox, script: &str) -> String {
@@ -130,6 +141,32 @@ fn a_home_volume_goes_from_sandbox_to_sandbox() {
         "refused"
     );
     end(&reader);
+
+    // Its disk is no way around the lock.
+    let mut by_path = MountSpec::bind(d.dir.join("volumes/home/disk.raw").to_string_lossy(), HOME);
+    (by_path.disk_image, by_path.fstype) = (Some("raw".into()), Some("ext4".into()));
+    let e = d
+        .sandbox("two", &[by_path])
+        .map(|_| ())
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("attach the volume by its name"), "{e}");
+    d.client.sandbox("two").remove(true).unwrap();
+
+    // A sandbox stays when the one that is to replace it cannot have the volume.
+    end_with_file(&d, "two");
+    let next = SandboxBuilder::new(image())
+        .memory_mb(512)
+        .name("two")
+        .user("developer")
+        .replace(true)
+        .mount_spec(home(false));
+    let why = refused(d.client.create_with(next));
+    assert!(why.contains("'home' is in use"), "{why}");
+    let two = d.client.sandbox("two");
+    two.start().unwrap();
+    assert_eq!(sh(&two, "cat ~/kept"), "kept");
+    end(&two);
 
     // Copied while it runs.
     c.volume_copy("home", "copy").unwrap();
