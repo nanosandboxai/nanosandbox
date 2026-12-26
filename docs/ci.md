@@ -17,7 +17,7 @@ epic #413):
 | Layer | Runs on | When | Status |
 |---|---|---|---|
 | **Checks**: builds, unit tests, lints, the headless TUI and desktop suites | GitHub's runners | every commit of every pull request, every push to `main`, by hand | in place |
-| **Live**: the `#[ignore]`d suites that boot real microVMs | the project's own machines (Mac mini, Linux/KVM, Windows) | once after a merge to `main` or `release/**`, in the release process before publishing, by hand; never for a pull request's commits | not built yet; `e2e.yml` and `linux-kvm.yml` remain until it is |
+| **Live**: the `#[ignore]`d suites that boot real microVMs | the project's own machines (Mac mini, Linux/KVM, Windows) | once after a merge to `main` or `release/**`, in the release process before publishing, by hand; never for a pull request's commits | not built yet; it will be the workflow "End-to-end tests (Linux, macOS, Windows)", and `e2e.yml` and `linux-kvm.yml` remain until then |
 
 The repository is public, so no self-hosted runner ever runs a pull request's
 code. Today the self-hosted jobs are the four macOS jobs of `release.yml` (see

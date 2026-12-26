@@ -148,7 +148,10 @@ a before/after list of `run:` lines to prove none was lost.
 
 One caller, `live.yml`, and one reusable workflow per platform
 (`live-platform.yml`, input: platform), so the three platforms run side by
-side and each has the same shape:
+side and each has the same shape. In GitHub the workflow is named
+**End-to-end tests (Linux, macOS, Windows)** and its jobs **End-to-end
+(Linux)**, **(macOS)** and **(Windows)**; the names "Linux/KVM E2E" and
+"E2E Tests" go away with the workflows it replaces:
 
 ```
 prepare (GitHub's runner where possible)
