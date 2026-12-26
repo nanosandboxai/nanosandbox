@@ -24,6 +24,7 @@ import nanosandbox.Sandbox;
 import nanosandbox.SandboxClient;
 
 import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
@@ -87,6 +88,9 @@ public class Run {
         List<Json> snapshots = new ArrayList<>();
         final List<Json> attachEvents = new ArrayList<>();
         int attachExitCode = -1;
+        Sandbox.AttachSession session;
+        final List<String> sessionOutput = new ArrayList<>();
+        String logsExpect = "";
         boolean pingOk;
         String timeoutCode = "";
         boolean unsupportedObserved;
@@ -123,6 +127,29 @@ public class Run {
                 state.stderr += data == null ? "" : data;
             }
         };
+    }
+
+    /** One streamed write whose chunks are the {@code fs_data} steps at the start of {@code rest}. */
+    private static void driveWriteStream(SandboxClient client, DriverState state, Json expect, List<Json> rest)
+            throws IOException, NanosbError {
+        ByteArrayOutputStream data = new ByteArrayOutputStream();
+        int chunkSize = 0;
+        int chunks = 0;
+        for (Json step : rest) {
+            Json body = step.get("expect");
+            if (!"fs_data".equals(body.getStr("type"))) {
+                break;
+            }
+            byte[] chunk = Base64.getDecoder().decode(body.getStr("data_base64"));
+            if (chunks == 0) {
+                chunkSize = chunk.length;
+            }
+            data.writeBytes(chunk);
+            chunks++;
+        }
+        client.sandbox(expect.getStr("name")).fsWriteStream(expect.getStr("path"), data.toByteArray(), chunkSize);
+        addAck(state, "write_stream");
+        state.chunksAcked = chunks;
     }
 
     /** Records a NanosbError observation without aborting. */
@@ -252,19 +279,12 @@ public class Run {
                 break;
             }
             case "attach_input": {
-                Json req = Json.object();
-                req.set("type", Json.ofString("attach_input"));
-                req.set("data", Json.ofString(expect.getStr("data")));
-                client.call(req);
+                state.session.sendInput(expect.getStr("data"));
                 addAck(state, "input");
                 break;
             }
             case "attach_resize": {
-                Json req = Json.object();
-                req.set("type", Json.ofString("attach_resize"));
-                req.set("cols", Json.ofNumber(expect.getInt("cols")));
-                req.set("rows", Json.ofNumber(expect.getInt("rows")));
-                client.call(req);
+                state.session.resize((int) expect.getInt("cols"), (int) expect.getInt("rows"));
                 addAck(state, "resize");
                 break;
             }
@@ -333,25 +353,23 @@ public class Run {
                     box.logsFollowWith(state.followLines::add,
                             (int) expect.getInt("tail"), (int) expect.getInt("cursor"),
                             expect.getStr("source"));
+                } else if (expect.stringify().equals(state.logsExpect)) {
+                    // The same request again: raw, for the frame's next_cursor.
+                    state.firstLogs.set("next_cursor", client.call(expect).get("next_cursor"));
                 } else {
-                    Json req = Json.object();
-                    req.set("type", Json.ofString("logs"));
-                    req.set("name", Json.ofString(name));
-                    req.set("follow", Json.ofBool(false));
-                    if (expect.has("tail")) {
-                        req.set("tail", Json.ofNumber(expect.getInt("tail")));
+                    state.logsExpect = expect.stringify();
+                    Json lines = Json.array();
+                    for (Json line : box.logsWith((int) expect.getInt("tail"),
+                            expect.has("cursor") ? (int) expect.getInt("cursor") : -1,
+                            expect.getStr("source"))) {
+                        lines.add(line);
                     }
-                    if (expect.has("cursor")) {
-                        req.set("cursor", Json.ofNumber(expect.getInt("cursor")));
-                    }
-                    if (expect.has("source")) {
-                        req.set("source", Json.ofString(expect.getStr("source")));
-                    }
-                    Json resp = client.call(req);
+                    Json logs = Json.object();
+                    logs.set("lines", lines);
                     if (state.firstLogs.isNull()) {
-                        state.firstLogs = resp;
+                        state.firstLogs = logs;
                     } else {
-                        state.resumeLogs = resp;
+                        state.resumeLogs = logs;
                     }
                 }
                 break;
@@ -701,6 +719,12 @@ public class Run {
                     "attach_events: expected " + joinStrings(assertBlock.getArr("attach_events"))
                             + ", got " + String.join(",", got));
         }
+        if (assertBlock.has("session_output")) {
+            check.accept(String.join(",", state.sessionOutput)
+                            .equals(joinStrings(assertBlock.getArr("session_output"))),
+                    "session_output: expected " + joinStrings(assertBlock.getArr("session_output"))
+                            + ", got " + String.join(",", state.sessionOutput));
+        }
         if (assertBlock.has("attach_exit_code")) {
             long want = assertBlock.getInt("attach_exit_code");
             check.accept(state.attachExitCode == want,
@@ -835,10 +859,11 @@ public class Run {
 
             SandboxClient client = SandboxClient.connect(sock);
             DriverState state = new DriverState();
-            Connection writeConn = null;
             Exception derr = null;
             try {
-                for (Json step : scenario.getArr("steps")) {
+                List<Json> steps = scenario.getArr("steps");
+                for (int i = 0; i < steps.size(); i++) {
+                    Json step = steps.get(i);
                     Json expect = step.get("expect");
                     boolean hasTimeout = step.has("timeout_ms");
                     boolean expectsTimeout = assertBlock.getBool("expects_timeout");
@@ -861,43 +886,31 @@ public class Run {
                     }
                     String etype = expect.getStr("type");
                     if ("fs_data".equals(etype)) {
-                        if (writeConn == null) {
-                            derr = new IOException("fs_data step without an open write stream");
-                            break;
-                        }
-                        Json body = Json.object();
-                        body.set("type", Json.ofString("fs_data"));
-                        body.set("data_base64", Json.ofString(expect.getStr("data_base64")));
-                        body.set("eof", Json.ofBool(expect.getBool("eof")));
-                        writeConn.call(body);
-                        state.chunksAcked++;
-                        continue;
-                    }
-                    if ("fs_write_stream".equals(etype)) {
-                        writeConn = new Connection(sock);
-                        writeConn.open();
-                        Json req = Json.object();
-                        req.set("type", Json.ofString("fs_write_stream"));
-                        req.set("name", Json.ofString(strOrEmpty(expect, "name")));
-                        req.set("path", Json.ofString(strOrEmpty(expect, "path")));
-                        writeConn.send(req);
-                        Json ack = writeConn.recv();
-                        if ("error".equals(ack.getStr("type"))) {
-                            state.errors.add(new ErrorPair(ack.getStr("code"), ack.getStr("message")));
-                        } else {
-                            addAck(state, "write_stream");
-                        }
-                        continue;
+                        continue; // sent by the fs_write_stream step
                     }
                     try {
+                        if ("fs_write_stream".equals(etype)) {
+                            driveWriteStream(client, state, expect, steps.subList(i + 1, steps.size()));
+                            continue;
+                        }
+                        if ("attach".equals(etype) && i + 1 < steps.size()
+                                && strOrEmpty(steps.get(i + 1).get("expect"), "type").startsWith("attach_")) {
+                            state.session = client.sandbox(expect.getStr("name")).attachSession();
+                            continue;
+                        }
                         driveStep(client, state, expect);
                     } catch (Exception e) {
                         recordError(state, e);
                     }
                 }
+                if (state.session != null) {
+                    for (Json ev = state.session.readEvents(); !ev.isNull(); ev = state.session.readEvents()) {
+                        state.sessionOutput.add(ev.getStr("data"));
+                    }
+                }
             } finally {
-                if (writeConn != null) {
-                    writeConn.close();
+                if (state.session != null) {
+                    state.session.close();
                 }
             }
 
