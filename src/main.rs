@@ -50,7 +50,7 @@ mod cli {
 
         /// Start only the named sandbox from the config file (instead of all).
         #[arg(long, global = true)]
-        pub sandbox: Option<String>,
+        pub sandbox: Option<SandboxName>,
 
         /// Override CPU cores for all sandboxes from config
         #[arg(long, global = true)]
@@ -98,10 +98,38 @@ mod cli {
         pub session: Option<String>,
     }
 
-    /// The value of every argument that names a sandbox.
-    fn sandbox_name(name: &str) -> Result<String, String> {
-        nanosb_protocol::check_sandbox_name(name).map_err(|e| e.message)?;
-        Ok(name.to_string())
+    /// The value of an argument that names a sandbox: text that is no name never
+    /// becomes one, and a command takes nothing else.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct SandboxName(String);
+
+    impl std::str::FromStr for SandboxName {
+        type Err = String;
+
+        fn from_str(name: &str) -> Result<Self, String> {
+            nanosb_protocol::check_sandbox_name(name).map_err(|e| e.message)?;
+            Ok(Self(name.to_string()))
+        }
+    }
+
+    impl std::ops::Deref for SandboxName {
+        type Target = str;
+
+        fn deref(&self) -> &str {
+            &self.0
+        }
+    }
+
+    impl From<&SandboxName> for String {
+        fn from(name: &SandboxName) -> Self {
+            name.0.clone()
+        }
+    }
+
+    impl std::fmt::Display for SandboxName {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str(self)
+        }
     }
 
     #[derive(Subcommand)]
@@ -111,8 +139,7 @@ mod cli {
         #[clap(name = "__supervise")]
         Supervise {
             /// Sandbox name
-            #[arg(value_parser = sandbox_name)]
-            sandbox_name: String,
+            sandbox_name: SandboxName,
             /// JSON-serialized SandboxConfig
             config_json: String,
             /// JSON-serialized extra mounts
@@ -134,8 +161,8 @@ mod cli {
             #[arg(long)]
             foreground: bool,
             /// Sandbox name.
-            #[arg(long, value_parser = sandbox_name)]
-            name: String,
+            #[arg(long)]
+            name: SandboxName,
             /// Path to a SandboxSpec JSON file, or '-' to read stdin.
             #[arg(long)]
             spec: String,
@@ -144,8 +171,7 @@ mod cli {
         /// View sandbox console logs
         Logs {
             /// Sandbox name
-            #[arg(value_parser = sandbox_name)]
-            sandbox: String,
+            sandbox: SandboxName,
             /// Follow log output (like tail -f)
             #[arg(short, long)]
             follow: bool,
@@ -157,8 +183,7 @@ mod cli {
         /// Attach to a sandbox console
         Attach {
             /// Sandbox name
-            #[arg(value_parser = sandbox_name)]
-            sandbox: String,
+            sandbox: SandboxName,
         },
 
         /// Apply a sandbox.yml manifest (declarative create/recreate)
@@ -177,14 +202,13 @@ mod cli {
             dry_run: bool,
             /// Apply only the named sandbox
             #[arg(long)]
-            sandbox: Option<String>,
+            sandbox: Option<SandboxName>,
         },
 
         /// Restart a sandbox from its saved config (recreate)
         Restart {
             /// Sandbox name
-            #[arg(value_parser = sandbox_name)]
-            sandbox: String,
+            sandbox: SandboxName,
 
             /// Restart even if env/secrets cannot be re-resolved (boots keyless)
             #[arg(long)]
@@ -199,8 +223,7 @@ mod cli {
         /// Show a sandbox's state, config, and mounts
         Describe {
             /// Sandbox name
-            #[arg(value_parser = sandbox_name)]
-            sandbox: String,
+            sandbox: SandboxName,
         },
 
         /// Pull an image from a registry
@@ -218,8 +241,8 @@ mod cli {
             image: String,
 
             /// Name for the sandbox (optional)
-            #[arg(long, value_parser = sandbox_name)]
-            name: Option<String>,
+            #[arg(long)]
+            name: Option<SandboxName>,
 
             /// CPU cores to allocate
             #[arg(long, default_value = "2")]
@@ -294,8 +317,7 @@ mod cli {
         /// Execute a command in a running sandbox (requires --exec at start)
         Exec {
             /// Sandbox name
-            #[arg(value_parser = sandbox_name)]
-            sandbox: String,
+            sandbox: SandboxName,
 
             /// Run through `/bin/sh -c` (interpret shell syntax)
             #[arg(long)]
@@ -324,30 +346,26 @@ mod cli {
         /// Stop a running sandbox
         Stop {
             /// Sandbox name
-            #[arg(value_parser = sandbox_name)]
-            sandbox: String,
+            sandbox: SandboxName,
         },
 
         /// Pause a running sandbox (freeze the guest)
         Pause {
             /// Sandbox name
-            #[arg(value_parser = sandbox_name)]
-            sandbox: String,
+            sandbox: SandboxName,
         },
 
         /// Resume a paused sandbox
         Resume {
             /// Sandbox name
-            #[arg(value_parser = sandbox_name)]
-            sandbox: String,
+            sandbox: SandboxName,
         },
 
         /// Remove a sandbox
         #[command(alias = "delete")]
         Rm {
             /// Sandbox name
-            #[arg(value_parser = sandbox_name)]
-            sandbox: String,
+            sandbox: SandboxName,
 
             /// Force removal (stop if running)
             #[arg(short, long)]
@@ -692,7 +710,7 @@ mod cli {
                 let sandbox_configs = if let Some(ref name) = cli.sandbox {
                     let filtered: Vec<_> = sandbox_configs
                         .into_iter()
-                        .filter(|(key, config)| key == name || config.sandbox.name == *name)
+                        .filter(|(key, config)| **key == **name || *config.sandbox.name == **name)
                         .collect();
                     if filtered.is_empty() {
                         error!("Sandbox '{}' not found in config files", name);
@@ -759,7 +777,7 @@ mod cli {
                     prune,
                     force,
                     dry_run,
-                    sandbox.as_deref(),
+                    sandbox.as_ref(),
                     cli.format,
                     cli.verbose,
                 )
@@ -867,7 +885,7 @@ mod cli {
     /// Pull an image from a registry
     /// View sandbox console logs (works for running and stopped sandboxes).
     async fn cmd_logs(
-        sandbox_name: &str,
+        sandbox_name: &SandboxName,
         follow: bool,
         tail: Option<usize>,
         verbose: bool,
@@ -928,7 +946,7 @@ mod cli {
     }
 
     /// Attach to a sandbox console (replay + follow until exit).
-    async fn cmd_attach(sandbox_name: &str) -> anyhow::Result<()> {
+    async fn cmd_attach(sandbox_name: &SandboxName) -> anyhow::Result<()> {
         use crate::supervisor::client::AttachConnection;
         use std::io::{Read, Write};
 
@@ -1202,7 +1220,7 @@ mod cli {
         prune: bool,
         force: bool,
         dry_run: bool,
-        only: Option<&str>,
+        only: Option<&SandboxName>,
         format: OutputFormat,
         verbose: bool,
     ) -> anyhow::Result<()> {
@@ -1241,7 +1259,7 @@ mod cli {
         for (_key, config) in &configs {
             let name = config.sandbox.name.clone();
             if let Some(only) = only {
-                if name != only {
+                if name != **only {
                     continue;
                 }
             }
@@ -1365,7 +1383,7 @@ mod cli {
     }
 
     async fn cmd_restart(
-        sandbox_id: &str,
+        sandbox_id: &SandboxName,
         allow_no_env: bool,
         new_disk: bool,
         verbose: bool,
@@ -1477,7 +1495,7 @@ mod cli {
         Ok(())
     }
 
-    async fn cmd_describe(sandbox_id: &str) -> anyhow::Result<()> {
+    async fn cmd_describe(sandbox_id: &SandboxName) -> anyhow::Result<()> {
         use crate::supervisor::client::SupervisorClient;
 
         let client = SupervisorClient::new(sandbox_id);
@@ -1551,7 +1569,7 @@ mod cli {
 
     #[allow(clippy::too_many_arguments)]
     async fn cmd_run_next(
-        sandbox_name: &str,
+        sandbox_name: &SandboxName,
         image: &str,
         cpus: u32,
         memory: u32,
@@ -1573,6 +1591,7 @@ mod cli {
     ) -> anyhow::Result<()> {
         use crate::supervisor::client::SupervisorClient;
 
+        let sandbox_name: &str = sandbox_name;
         // Before anything of the sandbox is touched, and until it runs.
         let starting =
             nanosb_host::starting::claim(SupervisorClient::new(sandbox_name).sandbox_dir())?;
@@ -1774,7 +1793,7 @@ mod cli {
     #[allow(clippy::too_many_arguments)]
     async fn cmd_run(
         image: &str,
-        name: Option<String>,
+        name: Option<SandboxName>,
         cpus: u32,
         memory: u32,
         env_args: &[String],
@@ -1793,8 +1812,12 @@ mod cli {
         format: OutputFormat,
         verbose: bool,
     ) -> anyhow::Result<()> {
-        let sandbox_name =
-            name.unwrap_or_else(|| format!("sandbox-{}", &uuid::Uuid::new_v4().to_string()[..8]));
+        let sandbox_name = name.unwrap_or_else(|| {
+            SandboxName(format!(
+                "sandbox-{}",
+                &uuid::Uuid::new_v4().to_string()[..8]
+            ))
+        });
 
         let env_files: Vec<String> = env_file.iter().map(|s| s.to_string()).collect();
         let env_vars = parse_env_vars(env_args, &env_files)?;
@@ -1825,7 +1848,7 @@ mod cli {
 
     /// Execute a command in a running sandbox over its exec channel.
     async fn cmd_exec(
-        sandbox: &str,
+        sandbox: &SandboxName,
         shell: bool,
         tty: bool,
         follow: bool,
@@ -2120,7 +2143,7 @@ mod cli {
     }
 
     /// Pause a running sandbox.
-    async fn cmd_pause(sandbox_id: &str, verbose: bool) -> anyhow::Result<()> {
+    async fn cmd_pause(sandbox_id: &SandboxName, verbose: bool) -> anyhow::Result<()> {
         if verbose {
             eprintln!("Pausing sandbox '{}'", sandbox_id);
         }
@@ -2135,7 +2158,7 @@ mod cli {
     }
 
     /// Resume a paused sandbox.
-    async fn cmd_resume(sandbox_id: &str, verbose: bool) -> anyhow::Result<()> {
+    async fn cmd_resume(sandbox_id: &SandboxName, verbose: bool) -> anyhow::Result<()> {
         if verbose {
             eprintln!("Resuming sandbox '{}'", sandbox_id);
         }
@@ -2150,7 +2173,7 @@ mod cli {
     }
 
     /// Stop a running sandbox
-    async fn cmd_stop(sandbox_id: &str, verbose: bool) -> anyhow::Result<()> {
+    async fn cmd_stop(sandbox_id: &SandboxName, verbose: bool) -> anyhow::Result<()> {
         {
             use crate::supervisor::client::SupervisorClient;
             let client = SupervisorClient::new(sandbox_id);
@@ -2232,7 +2255,11 @@ mod cli {
     }
 
     /// Remove a sandbox
-    async fn cmd_rm(sandbox_id: &str, force: bool, discard_unsaved: bool) -> anyhow::Result<()> {
+    async fn cmd_rm(
+        sandbox_id: &SandboxName,
+        force: bool,
+        discard_unsaved: bool,
+    ) -> anyhow::Result<()> {
         {
             use crate::supervisor::client::SupervisorClient;
             let client = SupervisorClient::new(sandbox_id);
@@ -2308,7 +2335,11 @@ mod cli {
     }
 
     /// Spawn a supervisor for a sandbox spec (host-side / shim entrypoint).
-    async fn cmd_supervise(name: &str, spec_path: &str, foreground: bool) -> anyhow::Result<()> {
+    async fn cmd_supervise(
+        name: &SandboxName,
+        spec_path: &str,
+        foreground: bool,
+    ) -> anyhow::Result<()> {
         let raw = if spec_path == "-" {
             use std::io::Read;
             let mut s = String::new();
@@ -3419,7 +3450,7 @@ fn main() -> anyhow::Result<()> {
             // trust roots in the background meanwhile.
             runtime::image::warm_registry_roots();
             crate::supervisor::run_supervisor(crate::supervisor::SuperviseArgs {
-                sandbox_name,
+                sandbox_name: sandbox_name.to_string(),
                 config_json,
                 extra_mounts_json,
                 timeout_secs,
@@ -3440,50 +3471,65 @@ mod cli_parse_tests {
     use super::cli::{Cli, Commands};
     use clap::Parser;
 
-    /// Every argument that names a sandbox refuses text that is no name, so a
-    /// new command can't forget to.
+    /// Every argument that names a sandbox is a [`SandboxName`], whatever it is
+    /// called, and refuses text that is no name. A new one that is not is found by
+    /// what its help says.
     #[test]
     fn every_sandbox_argument_takes_only_a_name() {
         use clap::CommandFactory;
+        let is_name = |arg: &clap::Arg| {
+            let named = clap::value_parser!(super::cli::SandboxName);
+            arg.get_value_parser().type_id() == clap::builder::ValueParser::from(named).type_id()
+        };
         let mut seen = 0;
-        for command in Cli::command().get_subcommands() {
-            // `apply --sandbox` picks from the file, whose names are checked.
-            if command.get_name() == "apply" {
-                continue;
-            }
+        let cli = Cli::command();
+        for command in std::iter::once(&cli).chain(cli.get_subcommands()) {
             for arg in command.get_arguments() {
-                if !matches!(arg.get_id().as_str(), "sandbox" | "sandbox_name" | "name") {
+                let line = |text: &str| {
+                    let mut line = vec!["nanosb".to_string()];
+                    if command.get_name() != cli.get_name() {
+                        line.push(command.get_name().into());
+                    }
+                    line.extend(arg.get_long().map(|l| format!("--{l}")));
+                    line.push(text.into());
+                    line
+                };
+                let at = line("").join(" ");
+                if !is_name(arg) {
+                    let help = arg.get_help().map(|h| h.to_string()).unwrap_or_default();
+                    let help = help.to_lowercase();
+                    let says = ["sandbox name", "named sandbox", "name for the sandbox"];
+                    let named = arg.get_id().as_str().contains("sandbox")
+                        || says.iter().any(|s| help.contains(s));
+                    assert!(!named, "{at}: {help}");
                     continue;
                 }
                 seen += 1;
-                let refused = |text: &str| {
-                    let mut line = vec!["nanosb".to_string(), command.get_name().into()];
-                    line.extend(arg.get_long().map(|l| format!("--{l}")));
-                    line.push(text.into());
-                    match Cli::try_parse_from(line) {
-                        Err(e) => e.kind() == clap::error::ErrorKind::ValueValidation,
-                        Ok(_) => false,
-                    }
+                let refused = |text: &str| match Cli::try_parse_from(line(text)) {
+                    Err(e) => e.kind() == clap::error::ErrorKind::ValueValidation,
+                    Ok(_) => false,
                 };
-                assert!(!refused("My Box"), "{}", command.get_name());
+                assert!(!refused("My Box"), "{at}");
                 for text in ["", " ", ".", "..", "../x", "a/b", r"a\b", "/x", "c:x"] {
-                    assert!(refused(text), "{} {text:?}", command.get_name());
+                    assert!(refused(text), "{at} {text:?}");
                 }
             }
         }
-        assert_eq!(seen, 12);
+        assert_eq!(seen, 14);
     }
 
     #[test]
     fn lifecycle_commands_parse() {
         let cli = Cli::try_parse_from(["nanosb", "pause", "box"]).unwrap();
-        assert!(matches!(cli.command, Some(Commands::Pause { sandbox }) if sandbox == "box"));
+        assert!(matches!(cli.command, Some(Commands::Pause { sandbox }) if &*sandbox == "box"));
 
         let cli = Cli::try_parse_from(["nanosb", "resume", "box"]).unwrap();
-        assert!(matches!(cli.command, Some(Commands::Resume { sandbox }) if sandbox == "box"));
+        assert!(matches!(cli.command, Some(Commands::Resume { sandbox }) if &*sandbox == "box"));
 
         let cli = Cli::try_parse_from(["nanosb", "restart", "box"]).unwrap();
-        assert!(matches!(cli.command, Some(Commands::Restart { sandbox, .. }) if sandbox == "box"));
+        assert!(
+            matches!(cli.command, Some(Commands::Restart { sandbox, .. }) if &*sandbox == "box")
+        );
 
         assert!(Cli::try_parse_from(["nanosb", "pause"]).is_err());
         assert!(Cli::try_parse_from(["nanosb", "resume"]).is_err());
