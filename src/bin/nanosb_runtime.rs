@@ -136,6 +136,7 @@ fn capabilities_with_driver(driver: bool) -> Vec<Capability> {
         Capability::Images,
         Capability::FsWriteRelay,
         Capability::HostVolumes,
+        Capability::SharedVolumes,
     ];
     all.extend(nanosb_cli::supervisor::proto::docker_capabilities(
         runtime::firmware::docker_netfilter_supported(),
@@ -614,6 +615,13 @@ fn dispatch(writer: &mut LocalStream, req: Request) -> anyhow::Result<()> {
             let registry = nanosb_cli::supervisor::volumes::VolumeRegistry::new();
             send(writer, &host_volume(&registry, &sandboxes_dir(), &req))
         }
+        req @ (Request::VolumeCheckpoint(_)
+        | Request::VolumeCheckpoints(_)
+        | Request::VolumeRestore(_)
+        | Request::VolumeCopy(_)) => {
+            let registry = nanosb_cli::supervisor::volumes::VolumeRegistry::new();
+            send(writer, &shared_volume(&registry, &sandboxes_dir(), &req))
+        }
         Request::VolumeCreate(mut s) => {
             let n = require_name(s.name.clone())?;
             s.name = None;
@@ -746,7 +754,12 @@ fn create(writer: &mut LocalStream, spec: nanosb_protocol::SandboxSpec) -> anyho
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
-    nanosb_cli::helper::create_sandbox(&spec)?;
+    if let Err(e) = nanosb_cli::helper::create_sandbox(&spec) {
+        return match nanosb_cli::helper::volume_error(&e) {
+            Some(refused) => send(writer, &Response::Error(refused)),
+            None => Err(e),
+        };
+    }
     send(
         writer,
         &Response::Ok {
@@ -796,6 +809,55 @@ fn host_volume(
         }
     }
     nanosb_cli::supervisor::volumes::respond(registry, req)
+}
+
+/// Answer a verb for the versions of a shared volume.
+fn shared_volume(
+    registry: &nanosb_cli::supervisor::volumes::VolumeRegistry,
+    sandboxes_root: &Path,
+    req: &Request,
+) -> Response {
+    use nanosb_cli::supervisor::volumes::VolumeError;
+    use nanosb_protocol::CheckpointReason;
+    let result = match req {
+        Request::VolumeCheckpoint(r) => registry.shared(&r.volume).and_then(|v| {
+            let flush = || flush_users(sandboxes_root, &v.disk());
+            let saved = v.checkpoint(CheckpointReason::Manual, &flush)?;
+            Ok(Response::VolumeCheckpoint(saved))
+        }),
+        Request::VolumeCheckpoints(r) => registry.shared(&r.volume).and_then(|v| {
+            Ok(Response::VolumeCheckpoints {
+                checkpoints: v.checkpoints()?,
+            })
+        }),
+        Request::VolumeRestore(r) => registry.shared(&r.volume).and_then(|v| {
+            v.restore(&r.checkpoint)?;
+            registry.get(&r.volume).map(Response::Volume)
+        }),
+        Request::VolumeCopy(r) => registry.shared(&r.volume).and_then(|v| {
+            let flush = || flush_users(sandboxes_root, &v.disk());
+            registry
+                .copy(&r.volume, &r.new_name, &flush)
+                .map(Response::Volume)
+        }),
+        _ => Err(VolumeError::Invalid(
+            "not a verb of a shared volume".to_string(),
+        )),
+    };
+    result.unwrap_or_else(|e| Response::Error(e.to_protocol()))
+}
+
+/// Ask the sandboxes that have the disk to write everything to it. What the
+/// user should know when one could not.
+fn flush_users(sandboxes_root: &Path, disk: &Path) -> Option<String> {
+    nanosb_host::mounts::running_mounts_of(sandboxes_root, disk)
+        .into_iter()
+        .filter_map(|m| {
+            let exec = sandboxes_root.join(&m.sandbox).join("exec.sock");
+            let e = runtime::exec::flush_guest(&exec, false, runtime::exec::FLUSH_WITHIN).err()?;
+            Some(runtime::exec::flush_notice("save", &e))
+        })
+        .next()
 }
 
 fn require_name(name: Option<String>) -> anyhow::Result<String> {
@@ -1773,6 +1835,7 @@ mod tests {
                     disk_image: None,
                     fstype: None,
                     quota_bytes: None,
+                    managed: false,
                 },
             })
         }

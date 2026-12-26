@@ -893,7 +893,7 @@ mod linux {
         }
         // Before the mounts, like everything root writes to `/etc`.
         write_hostname();
-        let crate::Started { docker, give } = crate::apply_startup_config(&tree);
+        let crate::Started { docker, give } = crate::apply_startup_config(&tree)?;
         // After the mounts: the directory may be one of them.
         if let Some(w) = a.workdir.as_deref().filter(|w| w.starts_with('/')) {
             if let Err(e) = home::enter_workdir(&tree, Path::new(w)) {

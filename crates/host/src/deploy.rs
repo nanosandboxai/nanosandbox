@@ -393,6 +393,8 @@ pub fn prepare_supervisor_spawn(
         }
     }
 
+    prepare_shared_volumes(&mut config, &sandbox_dir)?;
+
     let mut extra_mounts = vec![wire_exec_agent(&mut config, &sandbox_dir)?];
     // The exec channel is already wired above, so this only adds the data disk;
     // it is the same call the local front doors (`apply`, the TUI) make.
@@ -412,6 +414,35 @@ pub fn prepare_supervisor_spawn(
         origin_json,
         timeout_secs: config.timeout_secs,
     })
+}
+
+/// Refuse a shared volume that another sandbox writes to, before anything is
+/// started, and make the private disks of those that are only read
+/// (`<sandbox_dir>/volumes/<n>.raw`).
+fn prepare_shared_volumes(
+    config: &mut runtime_config::SandboxConfig,
+    sandbox_dir: &std::path::Path,
+) -> anyhow::Result<()> {
+    use crate::shared_volumes::SharedVolume;
+    let root = nanosb_platform::sys::nanosb_home().join("volumes");
+    let mut written = std::collections::HashSet::new();
+    for (n, mount) in config.mounts.iter_mut().enumerate() {
+        let Some(name) = mount.volume.clone() else {
+            continue;
+        };
+        let volume = SharedVolume::open(&root, &name)?;
+        if mount.readonly {
+            let dir = sandbox_dir.join("volumes");
+            std::fs::create_dir_all(&dir)?;
+            mount.host_path = dir.join(format!("{n}.raw"));
+            volume.reader_disk(&mount.host_path)?;
+        } else if written.insert(name.clone()) {
+            volume.check_free()?;
+        } else {
+            anyhow::bail!("the shared volume '{name}' is attached twice in this sandbox, writable");
+        }
+    }
+    Ok(())
 }
 
 /// Pure half of the exec-agent wiring (no I/O): point the vsock fields at
@@ -967,6 +998,7 @@ pub fn add_docker_data_mount(
             options: Vec::new(),
             uid: None,
             gid: None,
+            volume: None,
         });
     }
     Ok(())

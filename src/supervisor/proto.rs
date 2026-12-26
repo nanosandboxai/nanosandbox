@@ -518,7 +518,11 @@ fn handle(
         }
         Request::FsCopyFromHost(p) => fs_copy_from_host(stream, ctx, &p.host_path, &p.guest_path),
         Request::FsCopyToHost(p) => fs_copy_to_host(stream, ctx, &p.guest_path, &p.host_path),
-        Request::Create(_) => unsupported(stream, "verb is served by the helper daemon"),
+        Request::Create(_)
+        | Request::VolumeCheckpoint(_)
+        | Request::VolumeCheckpoints(_)
+        | Request::VolumeRestore(_)
+        | Request::VolumeCopy(_) => unsupported(stream, "verb is served by the helper daemon"),
         Request::Start { .. } => handle_start(stream, ctx),
         Request::Modify { spec, .. } => handle_modify(stream, ctx, spec),
         req @ (Request::VolumeCreate(_)

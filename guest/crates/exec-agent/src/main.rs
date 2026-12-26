@@ -29,6 +29,8 @@ mod relay;
 mod serve;
 mod session;
 #[cfg(target_os = "linux")]
+#[cfg(target_os = "linux")]
+mod volume;
 mod vsock;
 mod wire;
 mod workspace;
@@ -163,7 +165,10 @@ fn write_notices() {
     }
     let json = serde_json::to_string(&*all).unwrap_or_default();
     if let Err(e) = std::fs::write(runtime_config::BOOT_NOTICES_PATH, json) {
-        diag(&format!("exec-agent: {}: {e}", runtime_config::BOOT_NOTICES_PATH));
+        diag(&format!(
+            "exec-agent: {}: {e}",
+            runtime_config::BOOT_NOTICES_PATH
+        ));
     }
 }
 
@@ -268,6 +273,9 @@ struct MountPlan {
     /// virtio-fs server reports files without a stored owner as the root's.
     #[serde(default)]
     give_root: bool,
+    /// A shared volume: a disk that must be mounted for the sandbox to start.
+    #[serde(default)]
+    volume: bool,
 }
 
 /// What applying the startup config leaves to do.
@@ -374,6 +382,7 @@ fn apply_one_mount(
     // options such as rbind/rprivate and is already mounted at the share root.
     let data = match plan.kind.as_str() {
         "tmpfs" => plan.options.join(","),
+        "disk" if plan.options.iter().any(|o| o == "discard") => "discard".into(),
         _ => String::new(),
     };
     let source = match &source_file {
@@ -416,6 +425,9 @@ fn apply_one_mount(
     }
     // Opened again by name, the entry is what was mounted.
     let mounted = open_at(dir, name, 0).map_err(|e| format!("open the mount: {e}"))?;
+    if plan.volume {
+        prepare_volume(plan, tree, &found, &mounted)?;
+    }
     let target = path_c(proc_path(&mounted))?;
     // The kernel ignores MS_RDONLY on a new bind mount; it takes a remount.
     if extra & libc::MS_BIND != 0 && flags & (libc::MS_RDONLY as libc::c_ulong) != 0 {
@@ -460,6 +472,30 @@ fn apply_one_mount(
         }
     }
     Ok(mounted)
+}
+
+/// Get the shared volume `mounted` over `below` ready for the workload user.
+#[cfg(target_os = "linux")]
+fn prepare_volume(
+    plan: &MountPlan,
+    tree: &exec_agent::tree::Tree,
+    below: &exec_agent::tree::Found,
+    mounted: &std::os::fd::OwnedFd,
+) -> Result<(), String> {
+    tree.add_volume(mounted).map_err(|e| e.to_string())?;
+    if plan.readonly {
+        return Ok(());
+    }
+    let user = tree.user.as_ref();
+    // Only the runtime made this folder, so its owner says nothing.
+    let ours = below.created || tree.is_ours(&below.path);
+    let is_home = user.is_some_and(|u| u.home.as_deref() == Some(below.path.as_path()));
+    let owner = user.filter(|_| ours || is_home).map(|u| (u.uid, u.gid));
+    volume::fill(mounted, &below.fd, owner).map_err(|e| format!("copy its first contents: {e}"))?;
+    match user.filter(|_| is_home) {
+        Some(u) => volume::check_owner(mounted, u.uid),
+        None => Ok(()),
+    }
 }
 
 /// Whether a mount that failed with `e` is tried again without the journal: only
@@ -541,7 +577,7 @@ fn open_bind_source(path: &std::path::Path) -> std::io::Result<std::os::fd::Owne
 /// would not survive in the serving child. `tree` is the root, see
 /// `home::make`.
 #[cfg(target_os = "linux")]
-fn apply_startup_config(tree: &exec_agent::tree::Tree) -> Started {
+fn apply_startup_config(tree: &exec_agent::tree::Tree) -> Result<Started, String> {
     protect_hardlinks();
     if let Ok(specs) = std::env::var("NANOSB_RLIMITS") {
         let limits: Vec<String> = serde_json::from_str(&specs).unwrap_or_default();
@@ -621,6 +657,9 @@ fn apply_startup_config(tree: &exec_agent::tree::Tree) -> Started {
                             gid: plan.gid,
                         }),
                         Ok(_) => {}
+                        Err(e) if plan.volume => {
+                            return Err(format!("the volume at {}: {e}", plan.target))
+                        }
                         Err(e) => notice(&format!("{} is not mounted: {}", plan.target, e)),
                     }
                 }
@@ -628,7 +667,7 @@ fn apply_startup_config(tree: &exec_agent::tree::Tree) -> Started {
             Err(e) => diag(&format!("exec-agent: bad NANOSB_MOUNTS: {}", e)),
         }
     }
-    Started { docker, give }
+    Ok(Started { docker, give })
 }
 
 /// Start the Docker bootstrap on a background thread so the vsock listener
@@ -653,7 +692,7 @@ fn run(port: u32) -> Result<(), String> {
     // A directory root: the host prepared it, and nothing is moved in it.
     let tree = exec_agent::tree::Tree::open(std::path::Path::new("/"), None, None, notice)
         .map_err(|e| format!("open /: {e}"))?;
-    start_docker(apply_startup_config(&tree).docker);
+    start_docker(apply_startup_config(&tree)?.docker);
     serve_forever(port, || true)
 }
 

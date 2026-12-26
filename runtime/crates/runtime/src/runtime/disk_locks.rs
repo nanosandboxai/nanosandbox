@@ -31,6 +31,8 @@ pub struct Image {
     pub path: PathBuf,
     pub format: String,
     pub readonly: bool,
+    /// The shared volume it is the disk of.
+    pub volume: Option<String>,
 }
 
 /// The locks of one VM.
@@ -52,6 +54,13 @@ fn acquire_within(
     own_dir: Option<&Path>,
     wait: Duration,
 ) -> Result<DiskLocks, String> {
+    let mut locks = DiskLocks::default();
+    let deadline = Instant::now() + wait;
+    for image in images.iter().filter(|i| !i.readonly) {
+        if let Some(name) = &image.volume {
+            locks.files.push(lock_volume(name, &image.path, deadline)?);
+        }
+    }
     let mut wanted: Vec<(PathBuf, bool)> = Vec::new();
     let mut seen = Vec::new();
     for image in images {
@@ -70,8 +79,6 @@ fn acquire_within(
             }
         }
     }
-    let mut locks = DiskLocks::default();
-    let deadline = Instant::now() + wait;
     for (path, exclusive) in wanted {
         loop {
             match try_lock(&path, exclusive) {
@@ -91,6 +98,30 @@ fn acquire_within(
         }
     }
     Ok(locks)
+}
+
+/// Take the right to write to the shared volume `name`. Unlike for the user's
+/// own images there is no going on without it.
+fn lock_volume(name: &str, disk: &Path, deadline: Instant) -> Result<File, String> {
+    let path = disk.with_file_name(runtime_config::VOLUME_LOCK_FILE);
+    loop {
+        match nanosb_platform::sys::try_lock_exclusive(&path) {
+            Ok(Some(file)) => return Ok(file),
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
+            Ok(None) => {
+                return Err(format!(
+                    "the volume '{name}' is in use by another sandbox. Only one can write to it: \
+                     stop that one first, attach it read-only, or use a copy"
+                ))
+            }
+            Err(e) => {
+                return Err(format!(
+                    "the volume '{name}' cannot be locked, so it is not used: {}",
+                    nanosb_platform::sys::no_lock(&path, &e)
+                ))
+            }
+        }
+    }
 }
 
 /// What tells one file from another: not its path, as a file can have several names.
@@ -370,6 +401,7 @@ mod tests {
             path: path.to_path_buf(),
             format: format.into(),
             readonly,
+            volume: None,
         }
     }
 
@@ -561,5 +593,30 @@ mod tests {
             assert!(locks.files.is_empty());
             assert!(locks.notices[0].contains("cannot be locked"));
         }
+    }
+
+    /// A shared volume has one writer, by the lock beside its disk, and is not
+    /// used without that lock.
+    #[test]
+    fn a_shared_volume_needs_its_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let disk = dir.path().join("disk.raw");
+        std::fs::write(&disk, "x").unwrap();
+        let volume = |readonly| Image {
+            volume: Some("home".into()),
+            ..image(&disk, "raw", readonly)
+        };
+        let first = get(&[volume(false)]).unwrap();
+        assert_eq!(first.files.len(), 2);
+        let e = get(&[volume(false)]).unwrap_err();
+        assert!(e.contains("'home' is in use"), "{e}");
+        drop(first);
+        get(&[volume(false)]).unwrap();
+        // Nothing can be locked under this name.
+        let lock = dir.path().join(runtime_config::VOLUME_LOCK_FILE);
+        std::fs::remove_file(&lock).unwrap();
+        std::fs::create_dir(&lock).unwrap();
+        let e = get(&[volume(false)]).unwrap_err();
+        assert!(e.contains("cannot be locked"), "{e}");
     }
 }

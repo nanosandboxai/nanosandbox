@@ -258,7 +258,17 @@ fn disk_mounts_plan(extra_mounts: &[ExtraMount], mount_specs: &[Mount]) -> serde
             })
         })
         .collect();
+    // A volume goes before the shares that lie in it, or it would hide them.
+    let holds = |volume: &serde_json::Value| {
+        let dir = volume["target"].as_str().map(std::path::Path::new);
+        volume["volume"] == true
+            && extra_mounts
+                .iter()
+                .any(|em| dir.is_some_and(|d| std::path::Path::new(&em.target).starts_with(d)))
+    };
     if let serde_json::Value::Array(rest) = mounts_env_json(mount_specs) {
+        let (first, rest): (Vec<_>, Vec<_>) = rest.into_iter().partition(holds);
+        plans.splice(0..0, first);
         plans.extend(rest);
     }
     serde_json::Value::Array(plans)
@@ -397,17 +407,24 @@ fn user_images(boot: &BootConfig, rootfs_path: &str) -> Vec<super::disk_locks::I
     let mut images: Vec<_> = boot
         .disk_mounts
         .iter()
-        .map(|(_, path, format, readonly)| super::disk_locks::Image {
-            path: path.into(),
-            format: format.clone(),
-            readonly: *readonly,
-        })
+        // The same mounts, in the same order.
+        .zip(boot.mount_specs.iter().filter(|m| m.disk_image.is_some()))
+        .map(
+            |((_, path, format, readonly), m)| super::disk_locks::Image {
+                path: path.into(),
+                format: format.clone(),
+                readonly: *readonly,
+                // A sandbox that only reads has a disk of its own.
+                volume: m.volume.clone().filter(|_| !m.readonly),
+            },
+        )
         .collect();
     if boot.disk.is_none() && boot.rootfs_source == "disk_image" {
         images.push(super::disk_locks::Image {
             path: rootfs_path.into(),
             format: boot.rootfs_format.clone().unwrap_or_else(|| "raw".into()),
             readonly: boot.rootfs_read_only,
+            volume: None,
         });
     }
     images
@@ -510,6 +527,9 @@ fn mounts_env_json(mounts: &[Mount]) -> serde_json::Value {
             obj.insert("gid".into(), serde_json::Value::Number(gid.into()));
         }
         obj.insert("readonly".into(), serde_json::Value::Bool(m.readonly));
+        if m.volume.is_some() {
+            obj.insert("volume".into(), true.into());
+        }
         arr.push(serde_json::Value::Object(obj));
     }
     serde_json::Value::Array(arr)
@@ -2091,7 +2111,10 @@ impl LibkrunRuntime {
                     format!("disk{}", disk_mounts.len()),
                     canonical.to_string_lossy().to_string(),
                     format.to_string(),
-                    m.readonly,
+                    // The private disk of a sandbox that only reads a volume
+                    // may have a journal to replay; the guest mounts it
+                    // read-only.
+                    m.readonly && m.volume.is_none(),
                 ));
             } else if m.mount_type == MountType::VirtioFs || m.mount_type == MountType::Bind {
                 let tag = format!("mount{}", mounts.len());
@@ -2496,6 +2519,11 @@ impl LibkrunRuntime {
     ) -> std::result::Result<(i32, Vec<String>), String> {
         if let Some(bundle) = boot.files_dir.parent() {
             super::file_mounts::sweep(bundle);
+        }
+        if boot.disk.is_none() && boot.mount_specs.iter().any(|m| m.volume.is_some()) {
+            return Err(
+                "a shared volume needs a sandbox whose root is a disk, not a folder".into(),
+            );
         }
         // Before anything reads or prepares them; the VM process inherits these.
         let locks = super::disk_locks::acquire(
@@ -3708,6 +3736,7 @@ mod tests {
                 options: vec!["noexec".to_string()],
                 uid: Some(1000),
                 gid: None,
+                volume: None,
             },
             Mount {
                 host_path: std::path::PathBuf::from("/host/data.img"),
@@ -3720,6 +3749,7 @@ mod tests {
                 options: Vec::new(),
                 uid: None,
                 gid: None,
+                volume: None,
             },
         ];
         // Only the Windows driver asks for a share's root to be given away.

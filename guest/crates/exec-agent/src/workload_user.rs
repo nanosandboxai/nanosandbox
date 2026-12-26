@@ -83,7 +83,10 @@ mod tests {
     #[test]
     fn an_unknown_user_is_an_error_not_root() {
         let missing = || Err(std::io::Error::from(std::io::ErrorKind::NotFound));
-        assert_eq!(recorded_user(Ok(r#"{"uid":5}"#.into()), true), Ok(Some((5, 5))));
+        assert_eq!(
+            recorded_user(Ok(r#"{"uid":5}"#.into()), true),
+            Ok(Some((5, 5)))
+        );
         assert_eq!(recorded_user(missing(), false), Ok(None));
         assert!(recorded_user(missing(), true).is_err());
         assert!(recorded_user(Ok("{".into()), false).is_err());

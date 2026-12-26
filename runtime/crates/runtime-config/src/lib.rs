@@ -678,7 +678,16 @@ pub struct Mount {
     /// Guest gid owning the mount point.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gid: Option<u32>,
+
+    /// The shared volume this disk belongs to. Such a mount must work: the
+    /// start fails when it cannot be locked or mounted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volume: Option<String>,
 }
+
+/// The file beside the disk of a shared volume that the VM writing to it locks
+/// for its life.
+pub const VOLUME_LOCK_FILE: &str = "disk.lock";
 
 impl Mount {
     /// Create a new bind mount
@@ -694,6 +703,7 @@ impl Mount {
             options: Vec::new(),
             uid: None,
             gid: None,
+            volume: None,
         }
     }
 
