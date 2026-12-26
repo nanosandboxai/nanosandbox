@@ -236,10 +236,14 @@ canonical SDK operation name (reference: `nanosb-client` / `nanosandbox-python`)
 | `logs` | logs | `sandbox.logs(tail)` / `logs_with(tail, cursor, source)` |
 | `metrics` | metrics | `sandbox.metrics()` |
 | `metrics_stream` | metrics | `sandbox.metrics_stream(interval_ms, on_event)` |
-| `volume_create` | volumes | `sandbox.volume_create(volume_spec)` |
-| `volume_list` | volumes | `sandbox.volume_list()` |
-| `volume_get` | volumes | `sandbox.volume_get(volume)` |
-| `volume_remove` | volumes | `sandbox.volume_remove(volume)` |
+| `volume_create` | volumes | `sandbox.volume_create(volume_spec)`; a step without `name`: `client.volume_create(volume_spec)` |
+| `volume_list` | volumes | `sandbox.volume_list()`; without `name`: `client.volume_list()` |
+| `volume_get` | volumes | `sandbox.volume_get(volume)`; without `name`: `client.volume_get(volume)` |
+| `volume_remove` | volumes | `sandbox.volume_remove(volume)`; without `name`: `client.volume_remove(volume)` |
+| `volume_checkpoint` | shared_volumes | `client.volume_checkpoint(volume)` |
+| `volume_checkpoints` | shared_volumes | `client.volume_checkpoints(volume)` |
+| `volume_restore` | shared_volumes | `client.volume_restore(volume, checkpoint)` |
+| `volume_copy` | shared_volumes | `client.volume_copy(volume, new_name)` |
 | `mount_add` | volumes | `sandbox.mount_add(mount_spec)` |
 | `secret_set` | secrets | `sandbox.secret_set(key, value)` |
 | `secret_list` | secrets | `sandbox.secret_list()` |
@@ -295,11 +299,13 @@ The driver interprets these keys (all optional; unknown keys ignored):
 | `stream_samples` | Number of metrics samples received before `done`. |
 | `first_cpu_percent` | `cpu_percent` of the first metrics sample. |
 | `volume_created`, `volumes_contain`, `volume_get_name` | Expected volume names. |
+| `checkpoint_id`, `checkpoint_ids` | Id of the version that was saved; ids of the listed versions, in order. |
+| `volume_restored`, `volume_copied` | Names in the answers to `volume_restore` and `volume_copy`. |
 | `secrets_contain` | Expected secret keys. |
 | `secret_values_redacted` | Listed secret values must be `null`/empty. |
 | `snapshot_created`, `snapshots_contain` | Expected snapshot ids. |
 | `attach_events`, `attach_exit_code` | Expected guest event sequence and exit code of an attach. |
-| `error_code`, `second_error_code` | Expected error code(s) of the first/second erroring step. |
+| `error_code`, `second_error_code` | Expected error code(s) of the first/second erroring step. Steps after an error go on. |
 | `wait_exit_code`, `wait_state` | Expected terminal exit code / state of the `wait` result. |
 | `wait_acked`, `restart_acked` | The `wait` / `restart` operation acked. |
 | `error_message_contains` | Substring that must appear in the error message. |

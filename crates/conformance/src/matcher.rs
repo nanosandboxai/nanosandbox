@@ -44,6 +44,9 @@ pub fn required_capability(ty: &str) -> Option<Capability> {
         "volume_create" | "volume_list" | "volume_get" | "volume_remove" | "mount_add" => {
             Capability::Volumes
         }
+        "volume_checkpoint" | "volume_checkpoints" | "volume_restore" | "volume_copy" => {
+            Capability::SharedVolumes
+        }
         "secret_set" | "secret_list" | "secret_remove" => Capability::Secrets,
         "snapshot_create" | "snapshot_list" | "snapshot_restore" | "snapshot_fork"
         | "snapshot_remove" => Capability::Snapshots,

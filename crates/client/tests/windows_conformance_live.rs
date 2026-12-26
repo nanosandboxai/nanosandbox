@@ -801,6 +801,46 @@ fn volumes_crud(c: &Ctx) -> R {
     b.volume_remove(&name).map_err(e)
 }
 
+fn shared_volumes(c: &Ctx) -> R {
+    let (name, copied) = (c.name("home"), c.name("home-2"));
+    let client = &c.client;
+    let made = client
+        .volume_create(VolumeBuilder::shared(&name, 64 << 20).build())
+        .map_err(e)?;
+    check(made.managed, format!("{made:?}"))?;
+    let new = |tag: &str, script: &str| {
+        client.create_with(
+            SandboxBuilder::new(image())
+                .memory_mb(512)
+                .name(c.name(tag))
+                .mount_spec(MountSpec::volume(&name, "/home/box", false))
+                .command("sh", &["-c", script]),
+        )
+    };
+    let first = new("vol-1", "echo kept > /home/box/file; sleep 600").map_err(e)?;
+    expect_code(new("vol-2", "true").map(|_| ()), ErrorCode::InvalidState)?;
+    first.stop(false).map_err(e)?;
+    first
+        .wait_until_stopped(Duration::from_secs(60))
+        .map_err(e)?;
+    first.remove(true).map_err(e)?;
+    let versions = client.volume_checkpoints(&name).map_err(e)?;
+    check(versions.len() == 1, format!("{versions:?}"))?;
+    client.volume_restore(&name, &versions[0].id).map_err(e)?;
+    client.volume_copy(&name, &copied).map_err(e)?;
+    let next = new("vol-3", "sleep 600").map_err(e)?;
+    let out = sh(&next, "cat /home/box/file")?;
+    check(out.stdout == "kept\n", format!("{out:?}"))?;
+    next.stop(true).map_err(e)?;
+    next.wait_until_stopped(Duration::from_secs(60))
+        .map_err(e)?;
+    next.remove(true).map_err(e)?;
+    for v in [&name, &copied] {
+        client.volume_remove(v).map_err(e)?;
+    }
+    Ok(())
+}
+
 fn volumes_mount_add(c: &Ctx) -> R {
     let host = c.tmp.join("data");
     std::fs::create_dir_all(&host).map_err(e)?;
@@ -878,6 +918,7 @@ fn handlers() -> BTreeMap<&'static str, Handler> {
         ("metrics_stream", metrics_stream),
         ("secrets_crud", secrets_crud),
         ("security_context_rejected", security_context_rejected),
+        ("shared_volumes", shared_volumes),
         ("shell_basic", shell_basic),
         ("snapshots_crud", snapshots_crud),
         ("timeout_step", timeout_step),

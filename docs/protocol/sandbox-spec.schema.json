@@ -65,7 +65,8 @@
         "gid": { "type": "integer" },
         "volume": { "type": "string" }
       },
-      "required": ["host_path", "guest_path"],
+      "required": ["guest_path"],
+      "anyOf": [{ "required": ["host_path"] }, { "required": ["volume"] }],
       "additionalProperties": false
     },
     "NetworkSpec": {

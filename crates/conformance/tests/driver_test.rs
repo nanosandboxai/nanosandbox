@@ -69,6 +69,10 @@ struct DriverState {
     volume_created: Option<String>,
     volumes: Option<Vec<VolumeInfo>>,
     volume_get: Option<VolumeInfo>,
+    checkpoint: Option<String>,
+    checkpoints: Option<Vec<String>>,
+    volume_restored: Option<String>,
+    volume_copied: Option<String>,
     secrets: Option<Vec<SecretEntry>>,
     snapshot_created: Option<String>,
     snapshots: Option<Vec<SnapshotInfo>>,
@@ -508,6 +512,32 @@ fn drive_step(
                 None => ack(state, || client.volume_remove(volume), "remove_acked")?,
             }
         }
+        "volume_checkpoint" => {
+            let volume = expect["volume"].as_str().unwrap();
+            if let Some(c) = drive(state, || client.volume_checkpoint(volume))? {
+                state.checkpoint = Some(c.id);
+            }
+        }
+        "volume_checkpoints" => {
+            let volume = expect["volume"].as_str().unwrap();
+            if let Some(all) = drive(state, || client.volume_checkpoints(volume))? {
+                state.checkpoints = Some(all.into_iter().map(|c| c.id).collect());
+            }
+        }
+        "volume_restore" => {
+            let volume = expect["volume"].as_str().unwrap();
+            let checkpoint = expect["checkpoint"].as_str().unwrap();
+            if let Some(v) = drive(state, || client.volume_restore(volume, checkpoint))? {
+                state.volume_restored = Some(v.name);
+            }
+        }
+        "volume_copy" => {
+            let volume = expect["volume"].as_str().unwrap();
+            let new_name = expect["new_name"].as_str().unwrap();
+            if let Some(v) = drive(state, || client.volume_copy(volume, new_name))? {
+                state.volume_copied = Some(v.name);
+            }
+        }
         "mount_add" => {
             let mount: MountSpec = serde_json::from_value(expect["mount"].clone())
                 .map_err(|e| format!("bad mount spec: {e}"))?;
@@ -938,6 +968,24 @@ fn evaluate_assert(assert: &Value, state: &DriverState) -> Result<(), String> {
             .as_ref()
             .ok_or("assert volume_get_name: no volume_get result")?;
         check_eq("volume_get_name", expected, info.name.as_str())?;
+    }
+    for (key, actual) in [
+        ("checkpoint_id", &state.checkpoint),
+        ("volume_restored", &state.volume_restored),
+        ("volume_copied", &state.volume_copied),
+    ] {
+        if let Some(expected) = a.get(key).and_then(Value::as_str) {
+            let actual = actual
+                .as_deref()
+                .ok_or(format!("assert {key}: no result"))?;
+            check_eq(key, expected, actual)?;
+        }
+    }
+    if let Some(expected) = a.get("checkpoint_ids") {
+        let actual = serde_json::json!(state.checkpoints);
+        if *expected != actual {
+            return Err(format!("assert checkpoint_ids: {expected}, got {actual}"));
+        }
     }
     if let Some(needles) = a.get("secrets_contain").and_then(Value::as_array) {
         let secrets = state
