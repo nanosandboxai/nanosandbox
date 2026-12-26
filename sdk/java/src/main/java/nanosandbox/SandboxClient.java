@@ -90,6 +90,74 @@ public final class SandboxClient {
         return call(req).getArr("snapshots");
     }
 
+    // ---- volumes of the host (requests without a sandbox name) ------------
+
+    /** Creates a volume on the host from a {@link VolumeBuilder} spec. */
+    public Json volumeCreate(Json volume) throws IOException, NanosbError {
+        Json req = Json.object();
+        req.set("type", Json.ofString("volume_create"));
+        req.set("volume", volume);
+        return call(req);
+    }
+
+    /** Lists the host's volumes. */
+    public List<Json> volumeList() throws IOException, NanosbError {
+        Json req = Json.object();
+        req.set("type", Json.ofString("volume_list"));
+        return call(req).getArr("volumes");
+    }
+
+    /** Fetches one host volume's info. */
+    public Json volumeGet(String volume) throws IOException, NanosbError {
+        return call(volumeRequest("volume_get", volume));
+    }
+
+    /** Removes a host volume ({@code invalid_state} while a sandbox uses it). */
+    public void volumeRemove(String volume) throws IOException, NanosbError {
+        call(volumeRequest("volume_remove", volume));
+    }
+
+    /**
+     * Saves the present content of a shared volume as a version. A sandbox
+     * that uses it goes on; where the host cannot clone files it must be
+     * stopped first ({@code invalid_state}).
+     */
+    public Json volumeCheckpoint(String volume) throws IOException, NanosbError {
+        return call(volumeRequest("volume_checkpoint", volume));
+    }
+
+    /** Lists the saved versions of a shared volume, newest first. */
+    public List<Json> volumeCheckpoints(String volume) throws IOException, NanosbError {
+        return call(volumeRequest("volume_checkpoints", volume)).getArr("checkpoints");
+    }
+
+    /**
+     * Makes a saved version the content of a shared volume that no sandbox
+     * uses. What it holds now is saved as a version first.
+     */
+    public Json volumeRestore(String volume, String checkpoint) throws IOException, NanosbError {
+        Json req = volumeRequest("volume_restore", volume);
+        req.set("checkpoint", Json.ofString(checkpoint));
+        return call(req);
+    }
+
+    /**
+     * Makes the shared volume {@code newName} with the present content of
+     * {@code volume}. Later changes to one do not reach the other.
+     */
+    public Json volumeCopy(String volume, String newName) throws IOException, NanosbError {
+        Json req = volumeRequest("volume_copy", volume);
+        req.set("new_name", Json.ofString(newName));
+        return call(req);
+    }
+
+    private static Json volumeRequest(String type, String volume) {
+        Json req = Json.object();
+        req.set("type", Json.ofString(type));
+        req.set("volume", Json.ofString(volume));
+        return req;
+    }
+
     /** Fetches a sandbox's info by name. */
     public Json get(String name) throws IOException, NanosbError {
         Json req = Json.object();

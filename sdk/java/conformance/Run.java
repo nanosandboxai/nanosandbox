@@ -21,7 +21,9 @@ import nanosandbox.Connection;
 import nanosandbox.Json;
 import nanosandbox.NanosbError;
 import nanosandbox.Sandbox;
+import nanosandbox.SandboxBuilder;
 import nanosandbox.SandboxClient;
+import nanosandbox.VolumeBuilder;
 
 import java.io.BufferedReader;
 import java.io.IOException;
@@ -82,6 +84,10 @@ public class Run {
         Json volumeCreated = Json.ofNull();
         List<Json> volumes = new ArrayList<>();
         Json volumeGet = Json.ofNull();
+        Json checkpoint = Json.ofNull();
+        List<Json> checkpoints = new ArrayList<>();
+        Json volumeRestored = Json.ofNull();
+        Json volumeCopied = Json.ofNull();
         List<Json> secrets = new ArrayList<>();
         Json snapshotCreated = Json.ofNull();
         List<Json> snapshots = new ArrayList<>();
@@ -140,7 +146,12 @@ public class Run {
         Sandbox box = client.sandbox(name == null ? "" : name);
         switch (etype) {
             case "create": {
-                client.create(expect.get("spec"));
+                Json spec = expect.get("spec");
+                if (attachesVolumes(spec)) {
+                    client.createWith(volumeSandbox(spec));
+                } else {
+                    client.create(spec);
+                }
                 addAck(state, "create");
                 break;
             }
@@ -366,20 +377,45 @@ public class Run {
             }
             case "volume_create": {
                 Json vol = expect.get("volume");
-                state.volumeCreated = box.volumeCreate(vol.getStr("name"), vol.getStr("dir"));
+                state.volumeCreated = name == null
+                        ? client.volumeCreate(
+                                VolumeBuilder.shared(vol.getStr("name"), vol.getInt("quota_bytes")).build())
+                        : box.volumeCreate(vol.getStr("name"), vol.getStr("dir"));
                 break;
             }
             case "volume_list": {
-                state.volumes = box.volumeList();
+                state.volumes = name == null ? client.volumeList() : box.volumeList();
                 break;
             }
             case "volume_get": {
-                state.volumeGet = box.volumeGet(expect.getStr("volume"));
+                String volume = expect.getStr("volume");
+                state.volumeGet = name == null ? client.volumeGet(volume) : box.volumeGet(volume);
                 break;
             }
             case "volume_remove": {
-                box.volumeRemove(expect.getStr("volume"));
+                if (name == null) {
+                    client.volumeRemove(expect.getStr("volume"));
+                } else {
+                    box.volumeRemove(expect.getStr("volume"));
+                }
                 addAck(state, "remove");
+                break;
+            }
+            case "volume_checkpoint": {
+                state.checkpoint = client.volumeCheckpoint(expect.getStr("volume"));
+                break;
+            }
+            case "volume_checkpoints": {
+                state.checkpoints = client.volumeCheckpoints(expect.getStr("volume"));
+                break;
+            }
+            case "volume_restore": {
+                state.volumeRestored =
+                        client.volumeRestore(expect.getStr("volume"), expect.getStr("checkpoint"));
+                break;
+            }
+            case "volume_copy": {
+                state.volumeCopied = client.volumeCopy(expect.getStr("volume"), expect.getStr("new_name"));
                 break;
             }
             case "mount_add": {
@@ -427,6 +463,25 @@ public class Run {
             default:
                 throw new NanosbError("internal", "unhandled expect.type " + etype);
         }
+    }
+
+    private static boolean attachesVolumes(Json spec) {
+        for (Json mount : spec.getArr("mounts")) {
+            if (mount.has("volume")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** The builder for a spec that attaches shared volumes. */
+    private static SandboxBuilder volumeSandbox(Json spec) {
+        SandboxBuilder builder = new SandboxBuilder(spec.getStr("image")).withName(spec.getStr("name"));
+        for (Json mount : spec.getArr("mounts")) {
+            builder.withVolume(
+                    mount.getStr("volume"), mount.getStr("guest_path"), mount.getBool("readonly"));
+        }
+        return builder;
     }
 
     private static final String[] ACK_KEYS = {
@@ -654,6 +709,30 @@ public class Run {
             String want = assertBlock.getStr("volume_get_name");
             String got = state.volumeGet.getStr("name");
             check.accept(want.equals(got), "volume_get_name: expected " + want + ", got " + got);
+        }
+        if (assertBlock.has("checkpoint_id")) {
+            String want = assertBlock.getStr("checkpoint_id");
+            String got = state.checkpoint.getStr("id");
+            check.accept(want.equals(got), "checkpoint_id: expected " + want + ", got " + got);
+        }
+        if (assertBlock.has("checkpoint_ids")) {
+            List<String> ids = new ArrayList<>();
+            for (Json c : state.checkpoints) {
+                ids.add(c.getStr("id"));
+            }
+            String want = joinStrings(assertBlock.getArr("checkpoint_ids"));
+            String got = String.join(",", ids);
+            check.accept(got.equals(want), "checkpoint_ids: expected " + want + ", got " + got);
+        }
+        if (assertBlock.has("volume_restored")) {
+            String want = assertBlock.getStr("volume_restored");
+            String got = state.volumeRestored.getStr("name");
+            check.accept(want.equals(got), "volume_restored: expected " + want + ", got " + got);
+        }
+        if (assertBlock.has("volume_copied")) {
+            String want = assertBlock.getStr("volume_copied");
+            String got = state.volumeCopied.getStr("name");
+            check.accept(want.equals(got), "volume_copied: expected " + want + ", got " + got);
         }
         if (assertBlock.has("secrets_contain")) {
             List<String> keys = new ArrayList<>();

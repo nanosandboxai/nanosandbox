@@ -19,6 +19,9 @@ use crate::builder::SandboxBuilder;
 use crate::connection::{default_helper_socket, nanosb_home, sandbox_control_socket, Connection};
 use crate::error::{Error, Result};
 
+/// How long a call that copies disks may take.
+const COPY_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+
 fn shared(volume: &str) -> SharedVolumeRef {
     SharedVolumeRef {
         volume: volume.to_string(),
@@ -201,8 +204,15 @@ impl SandboxClient {
             .name
             .clone()
             .ok_or_else(|| Error::unexpected("spec.name is required to create"))?;
+        // A shared volume that is only read is copied first, and one to write to
+        // may still be saved after the last sandbox stopped.
+        let client = if spec.mounts.iter().any(|m| m.volume.is_some()) {
+            self.copying()
+        } else {
+            self.clone()
+        };
         let req = Create(Box::new(nanosb_protocol::CreateRequest { spec }));
-        match self.call(&req)? {
+        match client.call(&req)? {
             Response::Ok { .. } | Response::Sandbox(_) => Ok(Sandbox::bound(self.clone(), name)),
             other => Err(Error::unexpected(format!("{other:?}"))),
         }
@@ -323,10 +333,13 @@ impl SandboxClient {
     /// Remove a volume from the host registry. The helper refuses
     /// (`invalid_state`) while a running sandbox mounts it.
     pub fn volume_remove(&self, volume: &str) -> Result<()> {
-        match self.call(&VolumeRemove(nanosb_protocol::VolumeRef {
-            name: None,
-            volume: volume.to_string(),
-        }))? {
+        // Waits while a version of the volume is saved.
+        match self
+            .copying()
+            .call(&VolumeRemove(nanosb_protocol::VolumeRef {
+                name: None,
+                volume: volume.to_string(),
+            }))? {
             Response::Ok { .. } => Ok(()),
             other => Err(Error::unexpected(format!("{other:?}"))),
         }
@@ -334,11 +347,18 @@ impl SandboxClient {
 
     // ── shared volumes ─────────────────────────────────────────────────
 
+    /// This client for a call that may copy a whole disk, where the host cannot
+    /// clone files. A longer limit of the caller stays.
+    fn copying(&self) -> Self {
+        let limit = self.timeout.map_or(COPY_TIMEOUT, |t| t.max(COPY_TIMEOUT));
+        self.clone().with_timeout(limit)
+    }
+
     /// Save the present content of a shared volume as a version. A sandbox
     /// that uses it goes on; where the host cannot clone files it must be
     /// stopped first (`invalid_state`).
     pub fn volume_checkpoint(&self, volume: &str) -> Result<VolumeCheckpointInfo> {
-        match self.call(&VolumeCheckpoint(shared(volume)))? {
+        match self.copying().call(&VolumeCheckpoint(shared(volume)))? {
             Response::VolumeCheckpoint(c) => Ok(c),
             other => Err(Error::unexpected(format!("{other:?}"))),
         }
@@ -355,7 +375,7 @@ impl SandboxClient {
     /// Make a saved version the content of a shared volume that no sandbox
     /// uses. What it holds now is saved as a version first.
     pub fn volume_restore(&self, volume: &str, checkpoint: &str) -> Result<VolumeInfo> {
-        match self.call(&VolumeRestore(VolumeRestoreSpec {
+        match self.copying().call(&VolumeRestore(VolumeRestoreSpec {
             volume: volume.to_string(),
             checkpoint: checkpoint.to_string(),
         }))? {
@@ -367,7 +387,7 @@ impl SandboxClient {
     /// Make the shared volume `new_name` with the present content of
     /// `volume`. Later changes to one do not reach the other.
     pub fn volume_copy(&self, volume: &str, new_name: &str) -> Result<VolumeInfo> {
-        match self.call(&VolumeCopy(VolumeCopySpec {
+        match self.copying().call(&VolumeCopy(VolumeCopySpec {
             volume: volume.to_string(),
             new_name: new_name.to_string(),
         }))? {
@@ -1494,12 +1514,11 @@ impl Sandbox {
     // ── snapshots ──────────────────────────────────────────────────────
 
     /// Copies the sandbox's disks, which can take minutes on a host that can't
-    /// clone files: waited for up to 30 minutes, not the client's timeout.
+    /// clone files: waited for at least 30 minutes, whatever the client's timeout.
     pub fn snapshot_create(&self, dest: Option<&str>) -> Result<SnapshotInfo> {
         match self
             .client
-            .clone()
-            .with_timeout(Duration::from_secs(30 * 60))
+            .copying()
             .call(&SnapshotCreate(nanosb_protocol::SnapshotCreateSpec {
                 name: self.name_arg()?,
                 dest: dest.map(String::from),
@@ -1931,6 +1950,16 @@ mod tests {
         let err = SandboxClient::probe(&dir.path().join("none.sock"), Duration::from_millis(500))
             .unwrap_err();
         assert!(matches!(err, Error::Connect(_)), "{err:?}");
+    }
+
+    #[test]
+    fn a_copying_call_never_shortens_the_callers_limit() {
+        let c = SandboxClient::cloud("https://example.test");
+        assert_eq!(c.copying().timeout, Some(COPY_TIMEOUT));
+        let short = c.clone().with_timeout(Duration::from_secs(1));
+        assert_eq!(short.copying().timeout, Some(COPY_TIMEOUT));
+        let long = c.with_timeout(COPY_TIMEOUT * 2);
+        assert_eq!(long.copying().timeout, Some(COPY_TIMEOUT * 2));
     }
 
     #[test]

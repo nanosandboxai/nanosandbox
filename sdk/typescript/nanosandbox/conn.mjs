@@ -163,6 +163,8 @@ export class Conn {
       sdk_version: sdkVersion(),
       protocol_min: PROTOCOL_MIN,
       protocol_max: PROTOCOL_MAX,
+      // Without it the helper leaves out newer capabilities (`shared_volumes`).
+      accept_unknown_capabilities: true,
     });
     const resp = await this.recv();
     if (resp.type !== "hello_ok") {

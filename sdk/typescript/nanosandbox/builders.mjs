@@ -122,6 +122,12 @@ export class SandboxBuilder {
     return this;
   }
 
+  /** Attach a shared volume of the host by its name. */
+  mountVolume(volume, guestPath, readonly = false) {
+    this.mounts.push({ volume, guest_path: guestPath, readonly });
+    return this;
+  }
+
   mountOptions(options) {
     if (this.mounts.length) this.mounts[this.mounts.length - 1].options = [...options];
     return this;
@@ -161,8 +167,8 @@ export class SandboxBuilder {
 
 const VOLUME_FIELDS = [
   ["dir", "dir"],
-  ["disk_image", "diskImage"],
-  ["fstype", "fstype"],
+  ["disk_image", "_diskImage"],
+  ["fstype", "_fstype"],
   ["quota_bytes", "quotaBytes"],
 ];
 
@@ -171,9 +177,20 @@ export class VolumeBuilder {
   constructor(name) {
     this.name = name;
     this.dir = null;
-    this.diskImage = null;
-    this.fstype = null;
+    this._diskImage = null;
+    this._fstype = null;
     this.quotaBytes = null;
+    this.managed = false;
+  }
+
+  /**
+   * A shared volume with a disk of `bytes` (whole MiB, at least 64). The
+   * runtime formats it; `SandboxBuilder.mountVolume` attaches it by name.
+   */
+  static shared(name, bytes) {
+    const builder = new VolumeBuilder(name).volumeQuota(bytes);
+    builder.managed = true;
+    return builder;
   }
 
   withDir(dir) {
@@ -182,12 +199,12 @@ export class VolumeBuilder {
   }
 
   diskImage(image) {
-    this.diskImage = image;
+    this._diskImage = image;
     return this;
   }
 
   fstype(fstype) {
-    this.fstype = fstype;
+    this._fstype = fstype;
     return this;
   }
 
@@ -201,6 +218,7 @@ export class VolumeBuilder {
     for (const [wireKey, field] of VOLUME_FIELDS) {
       if (this[field] !== null) spec[wireKey] = this[field];
     }
+    if (this.managed) spec.managed = true;
     return spec;
   }
 }

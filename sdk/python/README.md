@@ -8,7 +8,7 @@ A **stdlib-only** Python protocol client for the nanosandbox helper
 The client surface mirrors the Rust reference client
 (`crates/client/src/client.rs`) and the driver contract in
 [`sdk/conformance/SPEC.md`](../conformance/SPEC.md). It passes the shared
-conformance suite (40/40).
+conformance suite (41/41).
 
 ## Requirements
 
@@ -204,6 +204,63 @@ opening `ok` ack, then frames until the terminal frame (`guest exit/error` or
 
 **Output size:** `exec` buffers the command's output in the helper: at most 64 MB of stdout and stderr together, past which the call fails. `exec_stream` streams it and has no limit.
 
+## Shared volumes
+
+A shared volume is a disk that outlives its sandboxes: the runtime makes and
+formats it, a sandbox attaches it by name, and you can save versions of it and
+go back to one. One sandbox writes at a time. A read-only sandbox gets its own
+copy when it is created: of the disk or, while another sandbox writes, of the
+newest version. These calls go to the client and need no running sandbox
+([decision](../../docs/decisions/shared-volumes.md)).
+
+```python
+from nanosandbox import NanosbError, SandboxBuilder, SandboxClient, VolumeBuilder
+
+client = SandboxClient.connect("/path/to/helper.sock")
+client.supports("shared_volumes")        # False with an older helper
+
+# Create: 1 GiB (whole MiB, at least 64 MiB).
+client.volume_create(VolumeBuilder.shared("home", 1 << 30).build())
+
+# Attach by name; readonly=True for a sandbox that only reads.
+box = client.create_with(
+    SandboxBuilder("library/alpine:latest")
+    .with_name("demo")
+    .mount_volume("home", "/home/developer")
+)
+box.start()
+box.fs_write("/home/developer/notes.txt", b"hello")
+
+# Save a version while the sandbox runs, and list the versions.
+saved = client.volume_checkpoint("home")
+[v["id"] for v in client.volume_checkpoints("home")]   # newest first
+
+# Going back needs a volume that no sandbox uses.
+try:
+    client.volume_restore("home", saved["id"])
+except NanosbError as e:
+    e.code                               # "invalid_state": still in use
+box.remove(force=True)
+client.volume_restore("home", saved["id"])
+```
+
+| Client method | Returns |
+|---|---|
+| `volume_create(spec)` | the volume; `spec` comes from `VolumeBuilder` |
+| `volume_list()` | every volume of the host |
+| `volume_get(volume)` | one volume |
+| `volume_remove(volume)` | nothing; refused while a running sandbox uses it |
+| `volume_checkpoint(volume)` | the version that was saved; a running sandbox goes on |
+| `volume_checkpoints(volume)` | the saved versions, newest first |
+| `volume_restore(volume, checkpoint)` | the volume, back at that version; the present content is saved first |
+| `volume_copy(volume, new_name)` | the new volume |
+
+Where the host cannot clone a file (ext4, NTFS), `volume_checkpoint` and
+`volume_copy` answer `invalid_state` while a sandbox writes to the volume.
+
+The last four work on shared volumes only. `volume_create`, `volume_list`,
+`volume_get` and `volume_remove` also exist on a sandbox handle, as before.
+
 ## Managing a real sandbox (`ManagedRuntime`)
 
 `ManagedRuntime` locates and starts the real `nanosb-runtime` helper so you can
@@ -288,7 +345,7 @@ nanosb-runtime serve --socket /tmp/nb/helper.sock &
 NANOSB_HELPER_SOCKET=/tmp/nb/helper.sock python3 -m unittest sdk/python/tests/test_windows_helper.py
 ```
 
-Conformance driver — all 40 scenarios in `sdk/conformance/scenarios/`:
+Conformance driver — all 41 scenarios in `sdk/conformance/scenarios/`:
 
 ```bash
 python3 sdk/python/conformance/run.py

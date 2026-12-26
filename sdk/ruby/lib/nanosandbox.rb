@@ -101,7 +101,10 @@ module Nanosandbox
         "client" => client_name,
         "sdk_version" => VERSION,
         "protocol_min" => PROTOCOL_MIN,
-        "protocol_max" => PROTOCOL_MAX
+        "protocol_max" => PROTOCOL_MAX,
+        # Without it the helper leaves out capabilities added after 0.3.0,
+        # such as `shared_volumes`.
+        "accept_unknown_capabilities" => true
       )
       resp = recv
       unless resp["type"] == "hello_ok"
@@ -243,6 +246,12 @@ module Nanosandbox
       self
     end
 
+    # Attach the shared volume with this name (VolumeBuilder.shared).
+    def mount_volume(volume, guest_path, readonly = false)
+      @mounts << { "volume" => volume, "guest_path" => guest_path, "readonly" => readonly }
+      self
+    end
+
     def mount_options(options)
       @mounts.last["options"] = options.dup unless @mounts.empty?
       self
@@ -285,8 +294,15 @@ module Nanosandbox
 
   # Fluent builder for a volume creation spec.
   class VolumeBuilder
-    def initialize(name)
+    # A shared volume with a disk of `bytes` (whole MiB, at least 64): the
+    # runtime formats it, and SandboxBuilder#mount_volume attaches it by name.
+    def self.shared(name, bytes)
+      new(name, managed: true).volume_quota(bytes)
+    end
+
+    def initialize(name, managed: false)
       @name = name
+      @managed = managed
       @dir = nil
       @disk_image = nil
       @fstype = nil
@@ -319,6 +335,7 @@ module Nanosandbox
         "fstype" => @fstype, "quota_bytes" => @quota_bytes }.each do |k, v|
         spec[k] = v unless v.nil?
       end
+      spec["managed"] = true if @managed
       spec
     end
   end
@@ -821,6 +838,47 @@ module Nanosandbox
 
     def snapshots
       call_raw("type" => "snapshot_list")["snapshots"]
+    end
+
+    # Volumes of the host: no sandbox is needed. `spec` is what
+    # VolumeBuilder#build returns.
+    def volume_create(spec)
+      call_raw("type" => "volume_create", "volume" => spec)
+    end
+
+    def volume_list
+      call_raw("type" => "volume_list")["volumes"]
+    end
+
+    def volume_get(volume)
+      call_raw("type" => "volume_get", "volume" => volume)
+    end
+
+    def volume_remove(volume)
+      call_raw("type" => "volume_remove", "volume" => volume)
+    end
+
+    # Save the present content of a shared volume as a version. A sandbox that
+    # uses the volume keeps running.
+    def volume_checkpoint(volume)
+      call_raw("type" => "volume_checkpoint", "volume" => volume)
+    end
+
+    # The saved versions of a shared volume, newest first.
+    def volume_checkpoints(volume)
+      call_raw("type" => "volume_checkpoints", "volume" => volume)["checkpoints"]
+    end
+
+    # Make a saved version the content of a shared volume that no sandbox uses.
+    # The present content is saved first.
+    def volume_restore(volume, checkpoint)
+      call_raw("type" => "volume_restore", "volume" => volume, "checkpoint" => checkpoint)
+    end
+
+    # Make the shared volume `new_name` with the present content of `volume`.
+    # Later changes to one do not reach the other.
+    def volume_copy(volume, new_name)
+      call_raw("type" => "volume_copy", "volume" => volume, "new_name" => new_name)
     end
 
     def get(name)

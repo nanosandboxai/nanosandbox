@@ -61,12 +61,19 @@ pub fn mount_spec_to_mount(spec: &MountSpec) -> Result<Mount, MountError> {
     if let Some(name) = &spec.volume {
         return shared_volume_mount(name, spec);
     }
+    let tmpfs = spec.tmpfs || spec.mount_type == nanosb_protocol::MountType::Tmpfs;
+    if spec.host_path.is_empty() && (spec.disk_image.is_some() || !tmpfs) {
+        return Err(MountError::Unsupported(format!(
+            "the mount at '{}' names neither a host_path nor a volume",
+            spec.guest_path
+        )));
+    }
     let mut mount = if let Some(format) = &spec.disk_image {
         let mut m = Mount::virtiofs(std::path::PathBuf::from(&spec.host_path), &spec.guest_path);
         m.disk_image = Some(format.clone());
         m.fstype = spec.fstype.clone();
         m
-    } else if spec.tmpfs || spec.mount_type == nanosb_protocol::MountType::Tmpfs {
+    } else if tmpfs {
         Mount::tmpfs(&spec.guest_path)
     } else {
         match spec.mount_type {
@@ -345,6 +352,28 @@ mod tests {
 
     fn spec(json: &str) -> SandboxSpec {
         serde_json::from_str(json).expect("valid spec json")
+    }
+
+    #[test]
+    fn a_mount_needs_a_host_path_or_a_volume_unless_it_is_a_tmpfs() {
+        let mount = |json: &str| {
+            let m: MountSpec = serde_json::from_str(json).unwrap();
+            mount_spec_to_mount(&m).map_err(|e| e.to_string())
+        };
+        for json in [
+            r#"{"guest_path":"/d"}"#,
+            r#"{"guest_path":"/d","file":true}"#,
+            r#"{"guest_path":"/d","disk_image":"raw","fstype":"ext4"}"#,
+            r#"{"guest_path":"/d","disk_image":"raw","fstype":"ext4","tmpfs":true}"#,
+        ] {
+            let e = mount(json).unwrap_err();
+            assert!(
+                e.contains("neither a host_path nor a volume"),
+                "{json}: {e}"
+            );
+        }
+        assert!(mount(r#"{"guest_path":"/d","tmpfs":true}"#).is_ok());
+        assert!(mount(r#"{"guest_path":"/d","mount_type":"tmpfs"}"#).is_ok());
     }
 
     #[test]

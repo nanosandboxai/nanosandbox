@@ -38,6 +38,26 @@ func TestHelloOffersProtocolRange(t *testing.T) {
 	})
 }
 
+func TestHelloAsksForUnknownCapabilitiesAndToleratesThem(t *testing.T) {
+	withHelper(t, func(h *FakeHelper) {
+		h.Capabilities = []string{"lifecycle", "shared_volumes", "from_the_future"}
+		client, err := nanosandbox.Connect(h.Path)
+		if err != nil {
+			t.Fatalf("connect: %v", err)
+		}
+		h.Mu.Lock()
+		first := h.Requests[0]
+		h.Mu.Unlock()
+		hello := nanosandbox.JsonParseOr(first)
+		if accept, _ := hello.Bool("accept_unknown_capabilities"); !accept {
+			t.Errorf("hello without accept_unknown_capabilities: %s", first)
+		}
+		if !client.Supports("shared_volumes") || !client.Supports("from_the_future") {
+			t.Errorf("capabilities %v", client.Capabilities())
+		}
+	})
+}
+
 func TestHelloAcceptsBothProtocolVersions(t *testing.T) {
 	for _, proto := range []string{"1.0.0", "1.1.0"} {
 		withHelper(t, func(h *FakeHelper) {

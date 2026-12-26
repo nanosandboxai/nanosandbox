@@ -34,6 +34,7 @@ class DriverState
                 :list_result, :fs_entries, :fs_stat, :fs_exists, :fs_read_bytes,
                 :fs_content, :chunks_acked, :first_logs, :resume_logs, :follow_lines,
                 :metrics, :metrics_samples, :volume_created, :volumes, :volume_get,
+                :checkpoint, :checkpoints, :volume_restored, :volume_copied,
                 :secrets, :snapshot_created, :snapshots, :attach_events,
                 :attach_exit_code, :ping_ok, :wait_result, :timeout_code,
                 :unsupported_observed
@@ -60,6 +61,10 @@ class DriverState
     @volume_created = nil
     @volumes = nil
     @volume_get = nil
+    @checkpoint = nil
+    @checkpoints = nil
+    @volume_restored = nil
+    @volume_copied = nil
     @secrets = nil
     @snapshot_created = nil
     @snapshots = nil
@@ -76,6 +81,13 @@ def req_from_expect(expect)
   expect.reject { |k, _| %w[type name].include?(k) }
 end
 
+# The builder calls that produce a spec whose mounts are shared volumes.
+def shared_volume_box(spec)
+  builder = SandboxBuilder.new(spec["image"]).with_name(spec["name"])
+  spec["mounts"].each { |m| builder.mount_volume(m["volume"], m["guest_path"], m["readonly"]) }
+  builder
+end
+
 def drive_step(client, state, expect)
   etype = expect["type"]
   name = expect["name"]
@@ -83,7 +95,12 @@ def drive_step(client, state, expect)
   begin
     case etype
     when "create"
-      client.create(expect["spec"])
+      spec = expect["spec"]
+      if (spec["mounts"] || []).any? { |m| m.key?("volume") }
+        client.create_with(shared_volume_box(spec))
+      else
+        client.create(spec)
+      end
       state.acked["create"] = true
     when "get"
       state.get_result = client.get(name)
@@ -210,14 +227,27 @@ def drive_step(client, state, expect)
       box.metrics_stream(expect["interval_ms"]) { |s| state.metrics_samples << s }
     when "volume_create"
       vol = expect["volume"]
-      state.volume_created = box.volume_create(vol["name"], vol["dir"])
+      state.volume_created =
+        if name.nil?
+          client.volume_create(VolumeBuilder.shared(vol["name"], vol["quota_bytes"]).build)
+        else
+          box.volume_create(vol["name"], vol["dir"])
+        end
     when "volume_list"
-      state.volumes = box.volume_list
+      state.volumes = (name.nil? ? client : box).volume_list
     when "volume_get"
-      state.volume_get = box.volume_get(expect["volume"])
+      state.volume_get = (name.nil? ? client : box).volume_get(expect["volume"])
     when "volume_remove"
-      box.volume_remove(expect["volume"])
+      (name.nil? ? client : box).volume_remove(expect["volume"])
       state.acked["remove"] = true
+    when "volume_checkpoint"
+      state.checkpoint = client.volume_checkpoint(expect["volume"])
+    when "volume_checkpoints"
+      state.checkpoints = client.volume_checkpoints(expect["volume"])
+    when "volume_restore"
+      state.volume_restored = client.volume_restore(expect["volume"], expect["checkpoint"])
+    when "volume_copy"
+      state.volume_copied = client.volume_copy(expect["volume"], expect["new_name"])
     when "mount_add"
       box.mount_add(expect["mount"])
       state.acked["mount_add"] = true
@@ -350,6 +380,16 @@ def evaluate_assert(assert, state)
     assert["volumes_contain"].each { |n| check.call(names.include?(n), "volumes_contain #{n.inspect}") }
   end
   check.call(state.volume_get && state.volume_get["name"] == assert["volume_get_name"], "volume_get_name mismatch") if assert.key?("volume_get_name")
+  check.call(state.checkpoint && state.checkpoint["id"] == assert["checkpoint_id"], "checkpoint_id mismatch") if assert.key?("checkpoint_id")
+  if assert.key?("checkpoint_ids")
+    ids = (state.checkpoints || []).map { |c| c["id"] }
+    check.call(ids == assert["checkpoint_ids"], "checkpoint_ids expected #{assert['checkpoint_ids']} got #{ids}")
+  end
+  { "volume_restored" => state.volume_restored, "volume_copied" => state.volume_copied }.each do |key, volume|
+    next unless assert.key?(key)
+
+    check.call(volume && volume["name"] == assert[key], "#{key} expected #{assert[key]} got #{volume}")
+  end
   if assert.key?("secrets_contain")
     keys = (state.secrets || []).map { |s| s["key"] }
     assert["secrets_contain"].each { |k| check.call(keys.include?(k), "secrets_contain #{k.inspect}") }

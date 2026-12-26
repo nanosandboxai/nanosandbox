@@ -39,7 +39,7 @@ sdk/kotlin/
 ├── src/test/nanosandbox/
 │   └── SmokeTest.kt                  # smoke test: KtJson round-trip + facade vs a fake NDJSON helper
 ├── conformance/
-│   └── Run.kt                        # conformance driver (runs all 40 scenarios)
+│   └── Run.kt                        # conformance driver (runs all 41 scenarios)
 └── examples/
     ├── Quickstart.kt                 # runnable example (gradlew exampleQuickstart)
     └── Docker.kt                     # runnable Docker example (gradlew exampleDocker)
@@ -156,6 +156,54 @@ opening `ok` ack, then frames until the terminal frame (`guest exit/error` or
 `event done`).
 
 **Output size:** `exec` buffers the command's output in the helper: at most 64 MB of stdout and stderr together, past which the call fails. `exec_stream` streams it and has no limit.
+
+## Shared volumes
+
+A shared volume is a disk that the runtime makes and keeps after the sandbox is
+gone. Sandboxes attach it by name: one at a time can write to it, and a
+read-only one sees the content as of its creation. The helper must advertise
+the `shared_volumes` capability.
+
+The builders are the Java SDK's; the jar contains them:
+
+```kotlin
+import nanosandbox.SandboxBuilder
+import nanosandbox.VolumeBuilder
+
+// A 10 GiB volume (whole MiB, from 64 MiB to 1 TiB).
+client.volumeCreate(VolumeBuilder.shared("home", 10L shl 30).build())
+
+val box = client.create(SandboxBuilder("library/alpine:latest").withName("demo")
+    .withVolume("home", "/home/developer") // read-only: withVolume("home", "/home/developer", true)
+    .build())
+box.start()
+
+val saved = client.volumeCheckpoint("home")       // save a version; the sandbox goes on
+val versions = client.volumeCheckpoints("home")   // newest first
+
+box.stop(false)                                   // a restore needs a free volume
+box.waitUntilStopped(Duration.ofSeconds(30))
+client.volumeRestore("home", saved.getStr("id"))
+```
+
+Volume methods of the client; they work on the volumes of the host, without a
+sandbox. They return the same `Json` values as the
+methods of the sandbox handle.
+
+| Method | Result |
+|---|---|
+| `volumeCreate(spec)` | makes a volume from a `VolumeBuilder` spec |
+| `volumeList()` | every volume of the host |
+| `volumeGet(volume)` | one volume |
+| `volumeRemove(volume)` | removes a volume that no sandbox uses |
+| `volumeCheckpoint(volume)` | saves the present content as a version |
+| `volumeCheckpoints(volume)` | the saved versions, newest first |
+| `volumeRestore(volume, checkpoint)` | goes back to a version; the present content is saved first |
+| `volumeCopy(volume, newName)` | a new shared volume with the present content |
+
+A volume that is in use where it must be free gives `invalid_state`. The volume
+methods of the sandbox handle (`volumeCreate`, `volumeList`, `volumeGet`,
+`volumeRemove`) are unchanged.
 
 ## Examples
 
@@ -327,7 +375,7 @@ latency:
 # expected: all tests passed, exit code 0
 ```
 
-Conformance driver — runs all 40 scenarios in `sdk/conformance/scenarios/`
+Conformance driver — runs all 41 scenarios in `sdk/conformance/scenarios/`
 against the `nanosb-conformance` harness:
 
 ```bash
@@ -337,7 +385,7 @@ cargo build -p nanosb-conformance     # the harness
 
 `conformance` runs from the repository root (the driver resolves
 `sdk/conformance/scenarios` and `target/debug/nanosb-conformance`); override the
-harness path with `NANOSB_CONFORMANCE_BIN`. Expected output: `40 passed, 0
+harness path with `NANOSB_CONFORMANCE_BIN`. Expected output: `41 passed, 0
 failed`, exit code 0.
 
 Live microVM E2E (opt-in; needs the helper + libkrun/gvproxy + a cached image):

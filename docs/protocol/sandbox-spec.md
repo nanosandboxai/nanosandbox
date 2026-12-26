@@ -76,7 +76,7 @@ A mount in a create request.
 
 | Field | Type | JSON key | Default | Required | Notes |
 |---|---|---|---|---|---|
-| `host_path` | `String` | `host_path` | — | **yes** | Host path (bind/virtiofs) or image-backed volume name. |
+| `host_path` | `String` | `host_path` | `""` | unless `volume` or tmpfs | Host path (bind/virtiofs) or image-backed volume name. |
 | `guest_path` | `String` | `guest_path` | — | **yes** | Mount point inside the guest. |
 | `readonly` | `bool` | `readonly` | `false` | no | |
 | `mount_type` | `MountType` | `mount_type` | `bind` | no | `bind` \| `virtiofs` \| `tmpfs`. |
@@ -87,7 +87,7 @@ A mount in a create request.
 | `options` | `Vec<String>` | `options` | `[]` | no | e.g. `noexec`, `nosuid`, `nodev`. |
 | `uid` | `Option<u32>` | `uid` | `None` (skip) | no | |
 | `gid` | `Option<u32>` | `gid` | `None` (skip) | no | |
-| `volume` | `Option<String>` | `volume` | `None` (skip) | no | Attach the [shared volume](../decisions/shared-volumes.md) with this name. `host_path` is empty then; only `guest_path`, `readonly` and `options` apply. |
+| `volume` | `Option<String>` | `volume` | `None` (skip) | no | Attach the [shared volume](../decisions/shared-volumes.md) with this name. `host_path` is left out then; only `guest_path`, `readonly` and `options` apply. |
 
 `MountType` — `bind` | `virtiofs` | `tmpfs` (serde `lowercase`).
 

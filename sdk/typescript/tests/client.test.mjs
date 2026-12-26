@@ -32,6 +32,7 @@ class FakeHelper {
     this.path = join(this._dir, "helper.sock");
     // `protocol: undefined` sends a hello_ok without a version.
     this.protocol = "protocol" in opts ? opts.protocol : PROTOCOL_VERSION;
+    this.capabilities = opts.capabilities ?? ["lifecycle", "exec", "fs", "logs", "metrics"];
     this._queue = [];
     this._requests = [];
     this._server = createServer((conn) => this._handle(conn));
@@ -87,7 +88,7 @@ class FakeHelper {
               type: "hello_ok",
               protocol: this.protocol,
               helper_version: "test",
-              capabilities: ["lifecycle", "exec", "fs", "logs", "metrics"],
+              capabilities: this.capabilities,
             }) + "\n",
           );
           continue;
@@ -156,6 +157,18 @@ test("hello offers 1.0.0..1.1.0 and exposes the negotiated version", async () =>
   }
   assert.equal(PROTOCOL_MIN, "1.0.0");
   assert.equal(PROTOCOL_MAX, "1.1.0");
+});
+
+test("hello asks for unknown capabilities and tolerates them", async () => {
+  await withHelper(
+    async (helper) => {
+      const client = await SandboxClient.connect(helper.path);
+      assert.equal(helper.requests()[0].accept_unknown_capabilities, true);
+      assert.ok(client.supports("shared_volumes"));
+      assert.ok(client.supports("from_the_future"));
+    },
+    { capabilities: ["lifecycle", "shared_volumes", "from_the_future"] },
+  );
 });
 
 test("hello rejects a protocol outside 1.0.0..1.1.0", async () => {
@@ -289,6 +302,30 @@ test("volume builder", () => {
   assert.equal(vol.name, "data");
   assert.equal(vol.dir, "/tmp/data");
   assert.equal(vol.quota_bytes, 1024);
+});
+
+test("volume builder with a disk image", () => {
+  assert.deepEqual(new VolumeBuilder("img").diskImage("/tmp/d.img").fstype("ext4").build(), {
+    name: "img",
+    disk_image: "/tmp/d.img",
+    fstype: "ext4",
+  });
+});
+
+test("shared volume builders", () => {
+  assert.deepEqual(VolumeBuilder.shared("home", 1073741824).build(), {
+    name: "home",
+    quota_bytes: 1073741824,
+    managed: true,
+  });
+  const spec = new SandboxBuilder("alpine")
+    .mountVolume("home", "/home/developer")
+    .mountVolume("data", "/data", true)
+    .build();
+  assert.deepEqual(spec.mounts, [
+    { volume: "home", guest_path: "/home/developer", readonly: false },
+    { volume: "data", guest_path: "/data", readonly: true },
+  ]);
 });
 
 test("modify", async () => {
@@ -497,6 +534,74 @@ test("volume get remove and fs", async () => {
     assert.equal((await box.volumeGet("data")).name, "data");
     assert.equal(await box.volumeFs("data"), "/tmp/vol-data");
     await box.volumeRemove("data");
+  });
+});
+
+test("volume calls on the client send no sandbox name", async () => {
+  const home = { type: "volume", name: "home", used_bytes: 0, managed: true };
+  const copy = { ...home, name: "home 2" };
+  const v1 = { id: "v1", volume: "home", created_at_ms: 1000, reason: "manual", disk_bytes: 1 };
+  const v2 = { ...v1, id: "v2", created_at_ms: 2000, reason: "stop" };
+  const saved = { type: "volume_checkpoint", ...v1 };
+  const spec = { name: "home", quota_bytes: 1073741824, managed: true };
+  // call, request sent, helper's answer, result
+  const cases = [
+    [(c) => c.volumeCreate(spec), { type: "volume_create", volume: spec }, home, home],
+    [(c) => c.volumeList(), { type: "volume_list" }, { type: "volumes", volumes: [home] }, [home]],
+    [(c) => c.volumeGet("home"), { type: "volume_get", volume: "home" }, home, home],
+    [
+      (c) => c.volumeRemove("home"),
+      { type: "volume_remove", volume: "home" },
+      { type: "ok", version: "1" },
+      undefined,
+    ],
+    [
+      (c) => c.volumeCheckpoint("home"),
+      { type: "volume_checkpoint", volume: "home" },
+      saved,
+      saved,
+    ],
+    [
+      (c) => c.volumeCheckpoints("home"),
+      { type: "volume_checkpoints", volume: "home" },
+      { type: "volume_checkpoints", checkpoints: [v2, v1] },
+      [v2, v1],
+    ],
+    [
+      (c) => c.volumeRestore("home", "v1"),
+      { type: "volume_restore", volume: "home", checkpoint: "v1" },
+      home,
+      home,
+    ],
+    [
+      (c) => c.volumeCopy("home", "home 2"),
+      { type: "volume_copy", volume: "home", new_name: "home 2" },
+      copy,
+      copy,
+    ],
+  ];
+  await withHelper(async (helper) => {
+    const client = await SandboxClient.connect(helper.path);
+    for (const [call, request, answer, result] of cases) {
+      helper.push(answer);
+      assert.deepEqual(await call(client), result);
+      assert.deepEqual(helper.requests().at(-1), request);
+    }
+  });
+});
+
+test("volume errors keep their code", async () => {
+  await withHelper(async (helper) => {
+    const client = await SandboxClient.connect(helper.path);
+    helper.push({ type: "error", code: "invalid_state", message: "volume 'home' is in use" });
+    await assert.rejects(client.volumeRestore("home", "v1"), (e) => {
+      assert.ok(e instanceof NanosbError);
+      assert.equal(e.code, "invalid_state");
+      assert.equal(e.message, "volume 'home' is in use");
+      return true;
+    });
+    helper.push({ type: "error", code: "not_found", message: "no volume 'x'" });
+    await assert.rejects(client.volumeCheckpoints("x"), (e) => e.isNotFound());
   });
 });
 

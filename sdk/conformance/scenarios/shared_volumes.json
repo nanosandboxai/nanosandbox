@@ -1,0 +1,75 @@
+{
+  "id": "shared_volumes",
+  "description": "a shared volume of the host: create it, attach it by name, save a version, go back to it, copy, remove",
+  "capabilities": ["lifecycle", "volumes", "shared_volumes"],
+  "steps": [
+    {
+      "expect": { "type": "volume_create", "volume": { "name": "home", "quota_bytes": 1073741824, "managed": true } },
+      "respond": { "type": "volume", "name": "home", "disk_image": "/host/volumes/home/disk.raw", "fstype": "ext4", "quota_bytes": 1073741824, "used_bytes": 0, "managed": true }
+    },
+    {
+      "expect": {
+        "type": "create",
+        "spec": {
+          "name": "box",
+          "image": "alpine:latest",
+          "mounts": [
+            { "volume": "home", "guest_path": "/home/developer", "readonly": false },
+            { "volume": "data", "guest_path": "/data", "readonly": true }
+          ]
+        }
+      },
+      "respond": { "type": "ok", "version": "1.0.0" }
+    },
+    {
+      "expect": { "type": "volume_checkpoint", "volume": "home" },
+      "respond": { "type": "volume_checkpoint", "id": "v1", "volume": "home", "created_at_ms": 1000, "reason": "manual", "disk_bytes": 1073741824 }
+    },
+    {
+      "expect": { "type": "volume_checkpoints", "volume": "home" },
+      "respond": {
+        "type": "volume_checkpoints",
+        "checkpoints": [
+          { "id": "v2", "volume": "home", "created_at_ms": 2000, "reason": "stop", "disk_bytes": 1073741824 },
+          { "id": "v1", "volume": "home", "created_at_ms": 1000, "reason": "manual", "disk_bytes": 1073741824 }
+        ]
+      }
+    },
+    {
+      "expect": { "type": "volume_restore", "volume": "home", "checkpoint": "v1" },
+      "respond": { "type": "error", "code": "invalid_state", "message": "volume 'home' is in use by another sandbox" }
+    },
+    {
+      "expect": { "type": "volume_restore", "volume": "home", "checkpoint": "v1" },
+      "respond": { "type": "volume", "name": "home", "disk_image": "/host/volumes/home/disk.raw", "fstype": "ext4", "quota_bytes": 1073741824, "used_bytes": 0, "managed": true }
+    },
+    {
+      "expect": { "type": "volume_copy", "volume": "home", "new_name": "home 2" },
+      "respond": { "type": "volume", "name": "home 2", "disk_image": "/host/volumes/home 2/disk.raw", "fstype": "ext4", "quota_bytes": 1073741824, "used_bytes": 0, "managed": true }
+    },
+    {
+      "expect": { "type": "volume_list" },
+      "respond": { "type": "volumes", "volumes": [{ "name": "home", "used_bytes": 0, "managed": true }, { "name": "home 2", "used_bytes": 0, "managed": true }] }
+    },
+    {
+      "expect": { "type": "volume_get", "volume": "home 2" },
+      "respond": { "type": "volume", "name": "home 2", "used_bytes": 0, "managed": true }
+    },
+    {
+      "expect": { "type": "volume_remove", "volume": "home 2" },
+      "respond": { "type": "ok", "version": "1.0.0" }
+    }
+  ],
+  "assert": {
+    "volume_created": "home",
+    "create_acked": true,
+    "checkpoint_id": "v1",
+    "checkpoint_ids": ["v2", "v1"],
+    "error_code": "invalid_state",
+    "volume_restored": "home",
+    "volume_copied": "home 2",
+    "volumes_contain": ["home", "home 2"],
+    "volume_get_name": "home 2",
+    "remove_acked": true
+  }
+}

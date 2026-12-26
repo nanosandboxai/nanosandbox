@@ -66,6 +66,7 @@ class HandshakeTest {
         assertEquals("1.0.0", hello.getStr("protocol_min"));
         assertEquals("1.1.0", hello.getStr("protocol_max"));
         assertEquals(ManagedRuntime.SDK_VERSION, hello.getStr("sdk_version"));
+        assertTrue(hello.getBool("accept_unknown_capabilities"), sent);
     }
 
     @Test

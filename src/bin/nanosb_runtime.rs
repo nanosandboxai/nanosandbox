@@ -609,18 +609,18 @@ fn dispatch(writer: &mut LocalStream, req: Request) -> anyhow::Result<()> {
         req @ (Request::VolumeCreate(_)
         | Request::VolumeList { .. }
         | Request::VolumeGet(_)
-        | Request::VolumeRemove(_))
+        | Request::VolumeRemove(_)
+        | Request::VolumeCheckpoint(_)
+        | Request::VolumeCheckpoints(_)
+        | Request::VolumeRestore(_)
+        | Request::VolumeCopy(_))
             if volume_sandbox(&req).is_none() =>
         {
             let registry = nanosb_cli::supervisor::volumes::VolumeRegistry::new();
-            send(writer, &host_volume(&registry, &sandboxes_dir(), &req))
-        }
-        req @ (Request::VolumeCheckpoint(_)
-        | Request::VolumeCheckpoints(_)
-        | Request::VolumeRestore(_)
-        | Request::VolumeCopy(_)) => {
-            let registry = nanosb_cli::supervisor::volumes::VolumeRegistry::new();
-            send(writer, &shared_volume(&registry, &sandboxes_dir(), &req))
+            send(
+                writer,
+                &nanosb_cli::host_volumes::respond(&registry, &sandboxes_dir(), &req),
+            )
         }
         Request::VolumeCreate(mut s) => {
             let n = require_name(s.name.clone())?;
@@ -784,88 +784,6 @@ fn volume_sandbox(req: &Request) -> Option<&str> {
         Request::VolumeGet(r) | Request::VolumeRemove(r) => r.name.as_deref(),
         _ => None,
     }
-}
-
-/// Answer a name-less volume verb from the host `registry`, exactly as a
-/// supervisor would ([`volumes::respond`]), except that removing a volume a
-/// running sandbox under `sandboxes_root` mounts is refused (`invalid_state`,
-/// naming the sandboxes).
-///
-/// [`volumes::respond`]: nanosb_cli::supervisor::volumes::respond
-fn host_volume(
-    registry: &nanosb_cli::supervisor::volumes::VolumeRegistry,
-    sandboxes_root: &Path,
-    req: &Request,
-) -> Response {
-    if let Request::VolumeRemove(r) = req {
-        if let Ok(info) = registry.get(&r.volume) {
-            if let Some(backing) = info.disk_image.or(info.dir) {
-                let mut users: Vec<String> =
-                    nanosb_host::mounts::running_mounts_of(sandboxes_root, Path::new(&backing))
-                        .into_iter()
-                        .map(|m| m.sandbox)
-                        .collect();
-                users.dedup();
-                if !users.is_empty() {
-                    return Response::Error(ProtocolError::invalid_state(format!(
-                        "volume '{}' is mounted by running sandbox(es): {}; stop them first",
-                        info.name,
-                        users.join(", ")
-                    )));
-                }
-            }
-        }
-    }
-    nanosb_cli::supervisor::volumes::respond(registry, req)
-}
-
-/// Answer a verb for the versions of a shared volume.
-fn shared_volume(
-    registry: &nanosb_cli::supervisor::volumes::VolumeRegistry,
-    sandboxes_root: &Path,
-    req: &Request,
-) -> Response {
-    use nanosb_cli::supervisor::volumes::VolumeError;
-    use nanosb_protocol::CheckpointReason;
-    let result = match req {
-        Request::VolumeCheckpoint(r) => registry.shared(&r.volume).and_then(|v| {
-            let flush = || flush_users(sandboxes_root, &v.disk());
-            let saved = v.checkpoint(CheckpointReason::Manual, &flush)?;
-            Ok(Response::VolumeCheckpoint(saved))
-        }),
-        Request::VolumeCheckpoints(r) => registry.shared(&r.volume).and_then(|v| {
-            Ok(Response::VolumeCheckpoints {
-                checkpoints: v.checkpoints()?,
-            })
-        }),
-        Request::VolumeRestore(r) => registry.shared(&r.volume).and_then(|v| {
-            v.restore(&r.checkpoint)?;
-            registry.get(&r.volume).map(Response::Volume)
-        }),
-        Request::VolumeCopy(r) => registry.shared(&r.volume).and_then(|v| {
-            let flush = || flush_users(sandboxes_root, &v.disk());
-            registry
-                .copy(&r.volume, &r.new_name, &flush)
-                .map(Response::Volume)
-        }),
-        _ => Err(VolumeError::Invalid(
-            "not a verb of a shared volume".to_string(),
-        )),
-    };
-    result.unwrap_or_else(|e| Response::Error(e.to_protocol()))
-}
-
-/// Ask the sandboxes that have the disk to write everything to it. What the
-/// user should know when one could not.
-fn flush_users(sandboxes_root: &Path, disk: &Path) -> Option<String> {
-    nanosb_host::mounts::running_mounts_of(sandboxes_root, disk)
-        .into_iter()
-        .filter_map(|m| {
-            let exec = sandboxes_root.join(&m.sandbox).join("exec.sock");
-            let e = runtime::exec::flush_guest(&exec, false, runtime::exec::FLUSH_WITHIN).err()?;
-            Some(runtime::exec::flush_notice("save", &e))
-        })
-        .next()
 }
 
 fn require_name(name: Option<String>) -> anyhow::Result<String> {
@@ -1820,7 +1738,8 @@ mod tests {
     }
 
     mod volumes {
-        use super::super::{host_volume, volume_sandbox};
+        use super::super::volume_sandbox;
+        use nanosb_cli::host_volumes::respond as host_volume;
         use nanosb_cli::supervisor::volumes::VolumeRegistry;
         use nanosb_protocol::{
             ErrorCode, Request, Response, VolumeCreateSpec, VolumeRef, VolumeSpec,

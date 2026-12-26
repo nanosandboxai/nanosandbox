@@ -18,6 +18,8 @@ package nanosandbox.kt
 import nanosandbox.Connection
 import nanosandbox.Json
 import nanosandbox.NanosbError
+import nanosandbox.SandboxBuilder
+import nanosandbox.VolumeBuilder
 import nanosandbox.WindowsPipe
 import java.io.BufferedReader
 import java.io.File
@@ -62,6 +64,10 @@ private class DriverState {
     var volumeCreated = KtJson.nul()
     var volumes: List<Json> = ArrayList()
     var volumeGet = KtJson.nul()
+    var checkpoint = KtJson.nul()
+    var checkpoints: List<Json> = ArrayList()
+    var volumeRestored = KtJson.nul()
+    var volumeCopied = KtJson.nul()
     var secrets: List<Json> = ArrayList()
     var snapshotCreated = KtJson.nul()
     var snapshots: List<Json> = ArrayList()
@@ -117,7 +123,9 @@ private fun driveStep(client: KotlinClient, state: DriverState, expect: Json) {
     val box = client.sandbox(name ?: "")
     when (etype) {
         "create" -> {
-            client.create(expect.get("spec"))
+            val spec = expect.get("spec")
+            val attachesVolumes = spec.getArr("mounts").any { it.has("volume") }
+            client.create(if (attachesVolumes) volumeSandbox(spec) else spec)
             addAck(state, "create")
         }
         "get" -> {
@@ -311,17 +319,35 @@ private fun driveStep(client: KotlinClient, state: DriverState, expect: Json) {
         }
         "volume_create" -> {
             val vol = expect.get("volume")
-            state.volumeCreated = box.volumeCreate(vol.getStr("name"), vol.getStr("dir"))
+            state.volumeCreated = if (name == null) {
+                client.volumeCreate(VolumeBuilder.shared(vol.getStr("name"), vol.getInt("quota_bytes")).build())
+            } else {
+                box.volumeCreate(vol.getStr("name"), vol.getStr("dir"))
+            }
         }
         "volume_list" -> {
-            state.volumes = box.volumeList()
+            state.volumes = if (name == null) client.volumeList() else box.volumeList()
         }
         "volume_get" -> {
-            state.volumeGet = box.volumeGet(expect.getStr("volume"))
+            val volume = expect.getStr("volume")
+            state.volumeGet = if (name == null) client.volumeGet(volume) else box.volumeGet(volume)
         }
         "volume_remove" -> {
-            box.volumeRemove(expect.getStr("volume"))
+            val volume = expect.getStr("volume")
+            if (name == null) client.volumeRemove(volume) else box.volumeRemove(volume)
             addAck(state, "remove")
+        }
+        "volume_checkpoint" -> {
+            state.checkpoint = client.volumeCheckpoint(expect.getStr("volume"))
+        }
+        "volume_checkpoints" -> {
+            state.checkpoints = client.volumeCheckpoints(expect.getStr("volume"))
+        }
+        "volume_restore" -> {
+            state.volumeRestored = client.volumeRestore(expect.getStr("volume"), expect.getStr("checkpoint"))
+        }
+        "volume_copy" -> {
+            state.volumeCopied = client.volumeCopy(expect.getStr("volume"), expect.getStr("new_name"))
         }
         "mount_add" -> {
             box.mountAdd(expect.get("mount"))
@@ -358,6 +384,15 @@ private fun driveStep(client: KotlinClient, state: DriverState, expect: Json) {
         }
         else -> throw NanosbError("internal", "unhandled expect.type $etype")
     }
+}
+
+/** The builder's spec for a scenario spec that attaches shared volumes. */
+private fun volumeSandbox(spec: Json): Json {
+    val builder = SandboxBuilder(spec.getStr("image")).withName(spec.getStr("name"))
+    for (mount in spec.getArr("mounts")) {
+        builder.withVolume(mount.getStr("volume"), mount.getStr("guest_path"), mount.getBool("readonly"))
+    }
+    return builder.build()
 }
 
 private val ACK_KEYS = arrayOf(
@@ -571,6 +606,26 @@ private fun evaluateAssert(assertBlock: Json, state: DriverState): List<String> 
         val want = assertBlock.getStr("volume_get_name")
         val got = state.volumeGet.getStr("name")
         check(got == want, "volume_get_name: expected $want, got $got")
+    }
+    if (assertBlock.has("checkpoint_id")) {
+        val want = assertBlock.getStr("checkpoint_id")
+        val got = state.checkpoint.getStr("id")
+        check(got == want, "checkpoint_id: expected $want, got $got")
+    }
+    if (assertBlock.has("checkpoint_ids")) {
+        val want = assertBlock.getArr("checkpoint_ids").map { it.asString() }
+        val got = state.checkpoints.map { it.getStr("id") }
+        check(got == want, "checkpoint_ids: expected $want, got $got")
+    }
+    if (assertBlock.has("volume_restored")) {
+        val want = assertBlock.getStr("volume_restored")
+        val got = state.volumeRestored.getStr("name")
+        check(got == want, "volume_restored: expected $want, got $got")
+    }
+    if (assertBlock.has("volume_copied")) {
+        val want = assertBlock.getStr("volume_copied")
+        val got = state.volumeCopied.getStr("name")
+        check(got == want, "volume_copied: expected $want, got $got")
     }
     if (assertBlock.has("secrets_contain")) {
         val keys = state.secrets.map { it.getStr("key") ?: "" }
