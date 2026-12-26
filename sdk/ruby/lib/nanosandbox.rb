@@ -370,9 +370,14 @@ module Nanosandbox
       raise NanosbError.new("transport", "attach stream ended before the ack")
     end
 
-    # Reads one frame, keeping a guest event or noting the stream's end.
+    # Reads one frame, keeping a guest event or noting the stream's end. An
+    # `error` frame ends the stream and is raised.
     def next_frame
-      resp = @conn.next_frame
+      resp = @conn.recv
+      if resp["type"] == "error"
+        @ended = true
+        raise NanosbError.new(resp["code"] || "internal", resp["message"] || "")
+      end
       if resp["type"] == "guest"
         if %w[exit error].include?(resp["event"])
           @ended = true

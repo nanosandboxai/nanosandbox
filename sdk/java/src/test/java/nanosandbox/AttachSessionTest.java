@@ -62,6 +62,20 @@ class AttachSessionTest {
             NanosbError e = assertThrows(NanosbError.class, () -> s.resize(80, 24));
             assertEquals("io", e.code());
             assertEquals("kept", s.readEvents().getStr("data"));
+            // Not read on: the helper sends nothing more (here, the transport ends).
+            assertTrue(s.readEvents().isNull());
+            assertTrue(s.readEvents().isNull());
+        }
+    }
+
+    @Test
+    void anErrorMetWhileReadingEndsTheSession() throws Exception {
+        try (Sandbox.AttachSession s = attached(stdout("kept"),
+                "{\"type\":\"error\",\"code\":\"io\",\"message\":\"gone\"}")) {
+            assertEquals("kept", s.readEvents().getStr("data"));
+            assertEquals("io", assertThrows(NanosbError.class, s::readEvents).code());
+            assertTrue(s.readEvents().isNull());
+            assertTrue(s.readEvents().isNull());
         }
     }
 }

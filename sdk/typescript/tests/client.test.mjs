@@ -452,10 +452,22 @@ test("attach keeps an end that comes before an ack", async () => {
   });
 });
 
-test("attach raises an error that answers input", async () => {
+test("attach raises an error that answers input", { timeout: 5000 }, async () => {
   await withAttach([stdout("kept"), { type: "error", code: "io", message: "no pty" }], async (session) => {
     await assert.rejects(session.resize(80, 24), { code: "io" });
     assert.equal((await session.readEvents())?.data, "kept");
+    // Nothing more comes, and the connection stays open.
+    assert.equal(await session.readEvents(), null);
+    assert.equal(await session.readEvents(), null);
+  });
+});
+
+test("attach ends with an error met while reading", { timeout: 5000 }, async () => {
+  await withAttach([stdout("kept"), { type: "error", code: "io", message: "gone" }], async (session) => {
+    assert.equal((await session.readEvents())?.data, "kept");
+    await assert.rejects(session.readEvents(), { code: "io" });
+    assert.equal(await session.readEvents(), null);
+    assert.equal(await session.readEvents(), null);
   });
 });
 

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 var helperCounter int
@@ -694,7 +695,32 @@ func TestAttachRaisesAnErrorThatAnswersInput(t *testing.T) {
 			t.Fatalf("resize: %v", nerr)
 		}
 		wantEvent(t, s, "kept")
+		wantEnded(t, s)
 	})
+}
+
+func TestAttachEndsWithAnErrorMetWhileReading(t *testing.T) {
+	withAttach(t, []string{
+		`{"type":"guest","event":"stdout","data":"kept"}`,
+		`{"type":"error","code":"io","message":"gone"}`,
+	}, func(s *nanosandbox.AttachSession) {
+		wantEvent(t, s, "kept")
+		_, err := s.ReadEvents()
+		nerr, ok := errorsAsNanosb(err)
+		if !ok || nerr.Code != "io" {
+			t.Fatalf("read_events: %v", err)
+		}
+		wantEnded(t, s)
+	})
+}
+
+// wantEnded reads past an error: the helper sends nothing more and keeps the
+// connection open, so a further read must not wait for it.
+func wantEnded(t *testing.T, s *nanosandbox.AttachSession) {
+	t.Helper()
+	s.Conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	wantEvent(t, s, "")
+	wantEvent(t, s, "")
 }
 
 func TestLongNonAsciiTextIsKept(t *testing.T) {
