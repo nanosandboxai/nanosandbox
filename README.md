@@ -416,8 +416,8 @@ nanosb supervise [--foreground] --name <n> --spec <spec.json>  # Spawn a supervi
 ```
 
 A `<sandbox>` is a single name, never a path: every command refuses an empty or
-blank one, `.` and `..`, `/`, `\`, a drive (`C:`) and control characters, and
-changes nothing (so `nanosb rm "$NAME"` with an unset `NAME` is an error). A
+blank one, `.` and `..`, `/`, `\`, a drive (`C:`) and control characters (on
+Windows also `:` and a dot or space at the end), and changes nothing (so `nanosb rm "$NAME"` with an unset `NAME` is an error). A
 sandbox declared in `sandbox.yml` has a stricter rule: `a-z`, `0-9` and `-`, at
 most 64.
 

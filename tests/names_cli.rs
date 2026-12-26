@@ -73,6 +73,10 @@ impl Home {
         ];
         let mut names: Vec<String> = names.map(String::from).to_vec();
         names.push(elsewhere.to_str().unwrap().to_string());
+        // Other names of `one` there, whose files are found by none of them.
+        if cfg!(windows) {
+            names.extend(["one ", "one.", "one. ", "..."].map(String::from));
+        }
         names
     }
 

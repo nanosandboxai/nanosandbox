@@ -305,8 +305,8 @@ helper socket it is required.
 
 A name is one normal path component, as it names a folder of the host: not empty
 or blank, not `.` or `..`, and without `/`, `\`, control characters or a drive
-(`C:`), on every system; on Windows also no other `:` and not only dots and
-spaces. Anything else is answered with `bad_request` before the sandbox is looked
+(`C:`), on every system; on Windows also without any other `:` and without a dot
+or a space at the end, which Windows leaves out (`box ` would be `box`). Anything else is answered with `bad_request` before the sandbox is looked
 for, and nothing is read, written or removed. The same holds for the names of
 snapshots and volumes. Unusual names that are one (spaces, capitals, `.hidden`)
 stay usable.
