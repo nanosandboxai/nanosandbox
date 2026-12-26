@@ -136,8 +136,9 @@ impl SupervisorClient {
     /// Whether the supervisor is alive, as [`SupervisorClient::is_running`] says
     /// it, and whether it goes on.
     pub fn life(&self) -> Life {
-        let answers = || LocalStream::connect(&self.control_socket_path()).is_ok();
-        let answered = answers();
+        // Once for each look: a Windows pipe can be busy for the next one.
+        let endpoint = self.control_socket_path();
+        let answered = LocalStream::connect(&endpoint).is_ok();
         let Some(state) = self.read_state() else {
             return if answered { Life::Up } else { Life::Down };
         };
@@ -155,9 +156,9 @@ impl SupervisorClient {
         match supervisor_alive(&state) {
             true if over || state.ending => Life::Ending,
             true => Life::Up,
-            // Another one that has written no state yet, or this one went
-            // between the two looks.
-            false if answered && answers() => Life::Up,
+            // An older one that its state does not name, or another that has
+            // written none yet; unless it has just gone, with its endpoint.
+            false if answered && endpoint.exists() => Life::Up,
             false => Life::Down,
         }
     }
@@ -515,6 +516,28 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dead_dir);
         let _ = std::fs::remove_dir_all(&live_dir);
         let _ = std::fs::remove_dir_all(&bound_dir);
+    }
+
+    /// A Windows pipe that has served one connection may be busy for the next, so
+    /// one look connects once. The state of an earlier version names no supervisor:
+    /// the endpoint alone says that it runs.
+    #[cfg(unix)]
+    #[test]
+    fn one_look_connects_once() {
+        use std::io::Read;
+        let (client, dir) = client_with_state("once", "running", None);
+        let listener = LocalListener::bind(&dir.join("control.sock")).unwrap();
+        let looks = std::thread::spawn(move || {
+            let mut n = 0;
+            while listener.accept().unwrap().read(&mut [0]).unwrap() == 0 {
+                n += 1;
+            }
+            n
+        });
+        assert_eq!(client.life(), Life::Up);
+        client.connect().unwrap().write_all(b"x").unwrap();
+        assert_eq!(looks.join().unwrap(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A stop is over when somebody has started the sandbox again meanwhile, and

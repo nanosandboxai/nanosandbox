@@ -83,7 +83,13 @@ fn take(
     let since = std::time::Instant::now();
     let mut said = false;
     loop {
-        match client.life() {
+        let life = client.life();
+        // Also before it gives up: a look can take seconds (a busy pipe).
+        if life == Life::Ending && !said && since.elapsed() >= Duration::from_secs(1) {
+            said = true;
+            say(&format!("Waiting for the last run of '{name}' to end..."));
+        }
+        match life {
             Life::Down => return Ok(lock),
             Life::Up => {
                 anyhow::bail!("sandbox '{name}' is already running (`nanosb stop {name}` stops it)")
@@ -92,10 +98,6 @@ fn take(
                 anyhow::bail!("sandbox '{name}' is still stopping. Try again in a moment")
             }
             Life::Ending => {}
-        }
-        if !said && since.elapsed() >= Duration::from_secs(1) {
-            said = true;
-            say(&format!("Waiting for the last run of '{name}' to end..."));
         }
         std::thread::sleep(Duration::from_millis(20));
     }
