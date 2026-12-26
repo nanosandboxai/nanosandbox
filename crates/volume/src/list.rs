@@ -141,7 +141,7 @@ impl Checkpoint {
             return Err("its number of blocks is wrong");
         }
         let mut blocks = BTreeMap::new();
-        for entry in entries.chunks_exact(ENTRY) {
+        for entry in entries.as_chunks::<ENTRY>().0 {
             let (position, id) = split_u32(entry).ok_or(SHORT)?;
             if position >= disk {
                 return Err("a block lies past the end of the disk");
