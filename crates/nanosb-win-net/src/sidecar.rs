@@ -103,12 +103,18 @@ impl Gvproxy {
                 if path.exists() {
                     break;
                 }
-                let exited = gv.child.try_wait()?.is_some();
-                if exited || Instant::now() >= deadline {
+                if let Some(status) = gv.child.try_wait()? {
+                    return Err(Error::Exited {
+                        code: status.code(),
+                        last_line: last_line(&log),
+                        log,
+                    });
+                }
+                if Instant::now() >= deadline {
                     return Err(Error::StartTimeout {
                         path: path.clone(),
                         secs: cfg.start_timeout.as_secs(),
-                        exited,
+                        last_line: last_line(&log),
                         log,
                     });
                 }
@@ -209,6 +215,18 @@ pub(crate) fn args(vm_link: &Path, api: &Path, debug: bool, scope: Scope) -> Vec
     }
     a.extend(scope.gvproxy_args());
     a
+}
+
+/// The last line with text in the log, empty when there is none. A log that
+/// cannot be read is said here: it must not hide why the start failed.
+fn last_line(log: &Path) -> String {
+    let text = match std::fs::read(log) {
+        Ok(text) => text,
+        Err(e) => return format!("its log could not be read: {e}"),
+    };
+    let text = String::from_utf8_lossy(&text);
+    let line = text.lines().rev().map(str::trim).find(|l| !l.is_empty());
+    line.unwrap_or_default().to_string()
 }
 
 fn free_loopback_port(protocol: Protocol) -> Result<SocketAddr> {
@@ -313,6 +331,107 @@ mod tests {
         let e =
             Gvproxy::start(&GvproxyConfig::new(d.path().join("nope.exe"), d.path())).unwrap_err();
         assert!(matches!(e, Error::NotFound(_)));
+    }
+
+    /// A stand-in for gvproxy: a shell or batch script of `lines`.
+    fn script(dir: &Path, lines: &[&str]) -> PathBuf {
+        #[cfg(windows)]
+        {
+            let exe = dir.join("gvproxy.cmd");
+            std::fs::write(&exe, format!("@echo off\r\n{}\r\n", lines.join("\r\n"))).unwrap();
+            exe
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let exe = dir.join("gvproxy.sh");
+            std::fs::write(&exe, format!("#!/bin/sh\n{}\n", lines.join("\n"))).unwrap();
+            std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+            exe
+        }
+    }
+
+    /// The script line that ends it with exit code 3.
+    const EXIT_3: &str = if cfg!(windows) { "exit /b 3" } else { "exit 3" };
+
+    #[test]
+    fn a_gvproxy_that_exits_says_why() {
+        let d = tempfile::tempdir().unwrap();
+        let exe = script(
+            d.path(),
+            &["echo starting", "echo qemu listen error: too long", EXIT_3],
+        );
+        let e = Gvproxy::start(&GvproxyConfig::new(exe, d.path().join("net"))).unwrap_err();
+        let shown = e.to_string();
+        let Error::Exited {
+            code,
+            last_line,
+            log,
+        } = e
+        else {
+            panic!("{e:?}");
+        };
+        assert_eq!(code, Some(3));
+        assert_eq!(last_line, "qemu listen error: too long");
+        assert_eq!(log, d.path().join("net").join("gvproxy.log"));
+        assert!(
+            shown.contains("exit code 3") && shown.contains("qemu listen error: too long"),
+            "{shown}"
+        );
+    }
+
+    #[test]
+    fn a_gvproxy_that_exits_without_a_word_says_so() {
+        let d = tempfile::tempdir().unwrap();
+        let exe = script(d.path(), &[EXIT_3]);
+        let e = Gvproxy::start(&GvproxyConfig::new(exe, d.path().join("net"))).unwrap_err();
+        assert!(
+            matches!(&e, Error::Exited { last_line, .. } if last_line.is_empty()),
+            "{e:?}"
+        );
+        assert!(e.to_string().contains("it wrote nothing"), "{e}");
+    }
+
+    #[test]
+    fn a_log_that_cannot_be_read_is_named_in_its_place() {
+        let d = tempfile::tempdir().unwrap();
+        let line = last_line(&d.path().join("none.log"));
+        assert!(line.starts_with("its log could not be read: "), "{line}");
+    }
+
+    /// The script removes its own log (its working directory has it).
+    #[cfg(unix)]
+    #[test]
+    fn an_exit_without_a_log_keeps_its_code() {
+        let d = tempfile::tempdir().unwrap();
+        let exe = script(d.path(), &["rm gvproxy.log", EXIT_3]);
+        let e = Gvproxy::start(&GvproxyConfig::new(exe, d.path().join("net"))).unwrap_err();
+        let shown = e.to_string();
+        assert!(matches!(e, Error::Exited { code: Some(3), .. }), "{e:?}");
+        assert!(shown.contains("its log could not be read"), "{shown}");
+    }
+
+    #[test]
+    fn a_gvproxy_that_hangs_says_what_it_wrote_last() {
+        let d = tempfile::tempdir().unwrap();
+        let hang = if cfg!(windows) {
+            "ping -n 60 127.0.0.1 >nul"
+        } else {
+            "exec sleep 60"
+        };
+        let exe = script(d.path(), &["echo waiting for the network", hang]);
+        let mut cfg = GvproxyConfig::new(exe, d.path().join("net"));
+        cfg.start_timeout = Duration::from_secs(3);
+        let e = Gvproxy::start(&cfg).unwrap_err();
+        let shown = e.to_string();
+        assert!(
+            matches!(&e, Error::StartTimeout { last_line, .. } if last_line == "waiting for the network"),
+            "{e:?}"
+        );
+        assert!(
+            shown.contains("within 3 s") && shown.contains("waiting for the network"),
+            "{shown}"
+        );
     }
 
     #[test]
