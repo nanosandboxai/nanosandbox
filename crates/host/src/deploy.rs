@@ -629,6 +629,54 @@ pub fn record_work_ended(sandbox_dir: &Path, run: &str) -> std::io::Result<()> {
     }
 }
 
+/// The file in a sandbox's folder that keeps the name of the branch its isolated
+/// workspace works on, where its `sandbox.yml` names none.
+const WORKSPACE_BRANCH: &str = "workspace-branch";
+
+/// Give the isolated workspace of the sandbox in `sandbox_dir` (Windows) one
+/// branch for the sandbox's life: `nanosb/<id>`, chosen at its first start and
+/// kept beside its disk. Saves go to `refs/nanosb/<id>`. A `branch:` of the
+/// user's stays as it is. A sandbox an earlier version made works on the branch
+/// of its own first start, which the runtime then asks its guest for (as after
+/// an `Err`, which leaves the branch open).
+pub fn keep_workspace_branch(
+    sandbox_dir: &Path,
+    config: &mut runtime_config::SandboxConfig,
+) -> std::io::Result<()> {
+    keep_workspace_branch_on(sandbox_dir, config, cfg!(windows))
+}
+
+fn keep_workspace_branch_on(
+    sandbox_dir: &Path,
+    config: &mut runtime_config::SandboxConfig,
+    windows: bool,
+) -> std::io::Result<()> {
+    let isolated = config.workspace_mode == runtime_config::WorkspaceMode::Isolated;
+    let Some(project) = config.project.as_mut().filter(|_| windows && isolated) else {
+        return Ok(());
+    };
+    if project.branch.is_some() {
+        return Ok(());
+    }
+    let file = sandbox_dir.join(WORKSPACE_BRANCH);
+    let kept = std::fs::read_to_string(&file).unwrap_or_default();
+    let is_ours = |name: &str| {
+        let id = name.strip_prefix("nanosb/").unwrap_or_default();
+        id.len() == 8 && id.bytes().all(|b| b.is_ascii_hexdigit())
+    };
+    if is_ours(kept.trim()) {
+        project.branch = Some(kept.trim().to_string());
+        return Ok(());
+    }
+    let mut id = [0u8; 4];
+    getrandom::fill(&mut id).map_err(|e| std::io::Error::other(e.to_string()))?;
+    let id: String = id.iter().map(|b| format!("{b:02x}")).collect();
+    let name = format!("nanosb/{id}");
+    write_whole(&file, name.as_bytes())?;
+    project.branch = Some(name);
+    Ok(())
+}
+
 /// The file that asks the next start of a sandbox to run without its workload,
 /// only for its work to be saved at the stop after it.
 const SAVE_ONLY: &str = "save-only";
@@ -1449,6 +1497,56 @@ mod tests {
         let later = now + std::time::Duration::from_secs(600);
         assert!(!super::take_save_only(dir, later));
         assert!(!dir.join("save-only").exists());
+    }
+
+    /// The branch of an isolated workspace on Windows is the same at every start
+    /// of a sandbox, and another one for another sandbox.
+    #[test]
+    fn a_workspace_keeps_its_branch() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config = |branch: Option<&str>, mode| {
+            let mut c = runtime_config::SandboxConfig {
+                workspace_mode: mode,
+                ..Default::default()
+            };
+            c.project = Some(runtime_config::ProjectConfig {
+                path: "/p".into(),
+                branch: branch.map(str::to_string),
+                mount_point: "/work".into(),
+                auto_sync: false,
+            });
+            c
+        };
+        let isolated = runtime_config::WorkspaceMode::Isolated;
+        let start = |sandbox: &str, mut c: runtime_config::SandboxConfig, windows| {
+            let dir = tmp.path().join(sandbox);
+            std::fs::create_dir_all(&dir).unwrap();
+            super::keep_workspace_branch_on(&dir, &mut c, windows).unwrap();
+            c.project.unwrap().branch
+        };
+        let first = start("a", config(None, isolated), true).unwrap();
+        assert!(first.starts_with("nanosb/") && first.len() == 15, "{first}");
+        assert_eq!(
+            start("a", config(None, isolated), true),
+            Some(first.clone())
+        );
+        assert_ne!(
+            start("b", config(None, isolated), true),
+            Some(first.clone())
+        );
+        // The user's own name, and back to none.
+        let own = start("a", config(Some("sb/x"), isolated), true);
+        assert_eq!(own.as_deref(), Some("sb/x"));
+        assert_eq!(start("a", config(None, isolated), true), Some(first));
+        // A damaged file is no name.
+        std::fs::write(tmp.path().join("b/workspace-branch"), "--upload-pack").unwrap();
+        let anew = start("b", config(None, isolated), true).unwrap();
+        assert!(anew.starts_with("nanosb/"), "{anew}");
+        // Where the host has the work there is none to keep.
+        let shared = runtime_config::WorkspaceMode::Shared;
+        assert_eq!(start("c", config(None, shared), true), None);
+        assert_eq!(start("c", config(None, isolated), false), None);
+        assert!(!tmp.path().join("c/workspace-branch").exists());
     }
 
     /// What a stop's save came to is recorded for its run; a later run, a

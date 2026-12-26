@@ -303,6 +303,11 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         config.command_args.clear();
     }
 
+    // One branch for the sandbox's life, whatever this start's id is (Windows).
+    if let Err(e) = nanosb_host::deploy::keep_workspace_branch(&sandbox_dir, &mut config) {
+        warn!("keeping the name of the sandbox's branch: {e}");
+    }
+
     vm_log::set_disks(&config);
 
     // Parse extra mounts

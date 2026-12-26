@@ -295,6 +295,54 @@ fn isolated_workspace_without_auto_sync_leaves_the_project_alone() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// A sandbox with no `branch:` has one branch for its life: what is committed
+/// after a stop and a start is saved to the same ref as what came before, and
+/// then the sandbox is removed without a question.
+#[test]
+#[ignore = "boots WHP microVMs"]
+fn a_workspace_without_a_branch_name_is_saved_at_every_stop() {
+    let root = temp("nobranch");
+    let repo = host_repo(&root);
+    let name = format!("ws-nobranch-{}", std::process::id());
+    let sb = Sandbox::apply(&root, &name, &repo, "");
+    let commit = |file: &str| {
+        let script = format!(
+            "cd /work && echo {file} > {file} && git add {file} && \
+             git -c user.name=g -c user.email=g@g commit -qm {file} && git rev-parse HEAD"
+        );
+        let (c, head, err) = sh(&name, &script);
+        assert_eq!(c, 0, "{err}");
+        head.trim().to_string()
+    };
+    let refs = || {
+        git(
+            &repo,
+            &["for-each-ref", "--format=%(refname)", "refs/nanosb"],
+        )
+    };
+    let record = || std::fs::read_to_string(sandbox_dir(&name).join("work.json")).unwrap();
+
+    let first = commit("one");
+    sb.stop();
+    let saved = refs();
+    assert!(saved.starts_with("refs/nanosb/"), "{saved}");
+    assert_eq!(git(&repo, &["rev-parse", &saved]), first);
+    assert!(record().contains("\"saved\""), "{}", record());
+
+    sb.up();
+    let second = commit("two");
+    sb.stop();
+    assert_eq!(refs(), saved, "one ref for the sandbox's life");
+    assert_eq!(git(&repo, &["rev-parse", &saved]), second);
+    let log = git(&repo, &["log", "--format=%s", &saved]);
+    assert_eq!(log, "two\none\nhost one");
+    assert!(record().contains("\"saved\""), "{}", record());
+    let (code, out, err) = nanosb(&["rm", &name]);
+    assert_eq!(code, 0, "a saved sandbox is removed: {out}{err}");
+    drop(sb);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// A headless run whose workload ends by itself: the guest holds the VM up,
 /// the host saves the sandbox's work, then the VM ends with the workload's
 /// exit code, and the run is recorded as saved. (The agent fails without a

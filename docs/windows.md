@@ -276,8 +276,12 @@ until you recreate them, and say so when they start:
   host saves, then the VM ends with the workload's exit code. A save the host
   can't finish then stays on the disk, and *Save and remove* does it later.
   The desktop's *Save and remove* starts the sandbox without its workload,
-  only for its stop to save. A sandbox without a `branch:` keeps the branch of its
-  first start, and each save goes to that branch's ref. Repositories inside the project (a clone, a submodule) with work of
+  only for its stop to save. A sandbox without a `branch:` gets
+  one name at its first start, `nanosb/<id>`, kept for its life in the file
+  `workspace-branch` of its folder, so every save goes to the same
+  `refs/nanosb/<id>` (one made by an earlier version keeps the branch its own
+  first start made). A commit the agent makes while the sandbox is saved comes too, if
+  it is there when the guest bundles its branches. Repositories inside the project (a clone, a submodule) with work of
   their own are named, not brought. Each complete save is recorded for its
   run; without one (a forced stop, a supervisor or a computer that stopped
   meanwhile, or a save that could not bring everything) the sandbox's work
