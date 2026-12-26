@@ -504,6 +504,7 @@ fn copy_tree(
         let name = entry.file_name();
         if name == "agent"
             || name == HOLD_FILE
+            || name == nanosb_host::starting::LOCK_FILE
             || name == VM_LOCK
             || is_aside(&name.to_string_lossy())
             || ENDPOINT_FILES.iter().any(|e| name == *e)

@@ -972,10 +972,103 @@ pub fn add_docker_data_mount(
     Ok(())
 }
 
+/// A supervisor that was just spawned. `state.json` is the last run's until
+/// this one has written its first state, and stays that when it never does (a
+/// start that is refused); a wait for the start reads it through here
+/// ([`StartWatch::poll`]), so it never takes the one for the other.
+#[derive(Debug)]
+pub struct Spawned {
+    pub pid: u32,
+    /// The run whose state was there before the spawn, by its `started_at`.
+    last_run: Option<String>,
+    /// Held from the spawn on, so its pid can't come to mean another process.
+    process: std::io::Result<nanosb_platform::process::ProcessHandle>,
+}
+
+impl Spawned {
+    /// `last_run`: the `started_at` read right before process `pid` was spawned.
+    pub fn new(pid: u32, last_run: Option<String>) -> Self {
+        let process = i32::try_from(pid)
+            .map_err(std::io::Error::other)
+            .and_then(nanosb_platform::process::ProcessHandle::open);
+        Self {
+            pid,
+            last_run,
+            process,
+        }
+    }
+
+    fn ended(&self) -> bool {
+        match &self.process {
+            Ok(p) => p.wait_exit(Duration::ZERO).unwrap_or(false),
+            Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+        }
+    }
+
+    /// The state this run wrote, `None` while it has written none. `Err` when
+    /// its supervisor ended without one, with the last line of its log.
+    pub fn state(
+        &self,
+        client: &crate::supervisor::client::SupervisorClient,
+    ) -> anyhow::Result<Option<crate::supervisor::SupervisorState>> {
+        // Asked before the state is read: what it wrote last counts.
+        let ended = self.ended();
+        let state = client
+            .read_state()
+            .filter(|s| self.last_run.as_ref() != Some(&s.started_at))
+            // Of two starts at once one is refused: the other's is not its own.
+            .filter(|s| {
+                s.supervisor_pid
+                    .is_none_or(|p| i64::from(p) == i64::from(self.pid))
+            });
+        if state.is_none() && ended {
+            let log = client.sandbox_dir().join("logs").join("supervisor.log");
+            let log = std::fs::read(log).unwrap_or_default();
+            let log = String::from_utf8_lossy(&log);
+            let last = log.lines().rev().map(str::trim).find(|l| !l.is_empty());
+            anyhow::bail!(
+                "sandbox failed to start: its supervisor exited at once: {} (see supervisor.log)",
+                last.unwrap_or("it gave no reason")
+            );
+        }
+        Ok(state)
+    }
+
+    /// Under a name that ran before, wait until `state.json` is this run's, for
+    /// a caller who hands the sandbox on to others who read it. `Err` also when
+    /// the start has failed by then (its supervisor was denied the capacity).
+    pub fn wait_for_state(
+        &self,
+        client: &crate::supervisor::client::SupervisorClient,
+    ) -> anyhow::Result<()> {
+        let quiet = Duration::from_secs(SUPERVISOR_START_TIMEOUT_SECS);
+        let since = std::time::Instant::now();
+        while self.last_run.is_some() {
+            if let Some(state) = self.state(client)? {
+                if state.state == crate::supervisor::SandboxState::Error {
+                    anyhow::bail!("{}", state.start_failure_message());
+                }
+                return Ok(());
+            }
+            if since.elapsed() >= quiet {
+                anyhow::bail!(
+                    "the supervisor (pid {}) reported nothing for {} s",
+                    self.pid,
+                    quiet.as_secs()
+                );
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        Ok(())
+    }
+}
+
 /// Follows a start by the state its supervisor writes: every wait for one uses
 /// it, so all of them end alike.
 #[derive(Debug)]
 pub struct StartWatch {
+    /// Whether a state of this run was read ([`StartWatch::poll`]).
+    seen: bool,
     last: Option<crate::supervisor::BootProgress>,
     /// The most bytes seen in this phase.
     bytes: u64,
@@ -988,11 +1081,30 @@ impl StartWatch {
     /// `quiet`: how long the start may go without getting any further.
     pub fn new(quiet: std::time::Duration) -> Self {
         Self {
+            seen: false,
             last: None,
             bytes: 0,
             moved: std::time::Instant::now(),
             quiet,
         }
+    }
+
+    /// [`StartWatch::look`] at the state the `spawned` supervisor of the
+    /// sandbox `client` reads has written. `Err` also when it ended without
+    /// one, or the sandbox was removed meanwhile.
+    pub fn poll(
+        &mut self,
+        client: &crate::supervisor::client::SupervisorClient,
+        spawned: &Spawned,
+        on_boot: &mut dyn FnMut(&crate::supervisor::BootProgress),
+    ) -> anyhow::Result<bool> {
+        let state = spawned.state(client);
+        if self.seen && !matches!(state, Ok(Some(_))) && !client.sandbox_dir().exists() {
+            anyhow::bail!("the sandbox was removed while it started");
+        }
+        let state = state?;
+        self.seen |= state.is_some();
+        self.look(state.as_ref(), on_boot)
     }
 
     /// Look at `state` (`None`: none is written yet), calling `on_boot` when
@@ -1054,10 +1166,11 @@ impl StartWatch {
     }
 }
 
-/// Block until the sandbox reports `Running`; fail on `Stopped`/`Error`, or
-/// when the start gets no further for `timeout_secs` ([`StartWatch`]).
-pub fn wait_for_running(name: &str, timeout_secs: u64) -> anyhow::Result<()> {
-    wait_for_running_progress(name, timeout_secs, &mut |_| {})
+/// Block until the sandbox `name`, whose supervisor was `spawned`, reports
+/// `Running`; fail on `Stopped`/`Error`, or when the start gets no further for
+/// `timeout_secs` ([`StartWatch`]).
+pub fn wait_for_running(name: &str, spawned: &Spawned, timeout_secs: u64) -> anyhow::Result<()> {
+    wait_for_running_progress(name, spawned, timeout_secs, &mut |_| {})
 }
 
 /// [`wait_for_running`], calling `on_boot` with each new boot phase / detail
@@ -1067,12 +1180,14 @@ pub fn wait_for_running(name: &str, timeout_secs: u64) -> anyhow::Result<()> {
 /// workload has already run to its end has started.
 pub fn wait_for_running_progress(
     name: &str,
+    spawned: &Spawned,
     timeout_secs: u64,
     on_boot: &mut dyn FnMut(&crate::supervisor::BootProgress),
 ) -> anyhow::Result<()> {
     let client = crate::supervisor::client::SupervisorClient::new(name);
     wait_for_running_at(
         &client,
+        spawned,
         std::time::Duration::from_secs(timeout_secs),
         on_boot,
     )
@@ -1081,22 +1196,15 @@ pub fn wait_for_running_progress(
 /// [`wait_for_running_progress`] for the sandbox `client` reads.
 pub fn wait_for_running_at(
     client: &crate::supervisor::client::SupervisorClient,
+    spawned: &Spawned,
     quiet: std::time::Duration,
     on_boot: &mut dyn FnMut(&crate::supervisor::BootProgress),
 ) -> anyhow::Result<()> {
     let mut watch = StartWatch::new(quiet);
-    let mut seen = false;
-    loop {
-        let state = client.read_state();
-        if state.is_none() && seen && !client.sandbox_dir().exists() {
-            anyhow::bail!("the sandbox was removed while it started");
-        }
-        seen |= state.is_some();
-        if watch.look(state.as_ref(), on_boot)? {
-            return Ok(());
-        }
+    while !watch.poll(client, spawned, on_boot)? {
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
+    Ok(())
 }
 
 /// Why a start that is still waited for has ended: a terminal state (its
@@ -1118,7 +1226,8 @@ fn pid_alive(pid: i32) -> bool {
 }
 
 /// Block until the guest exec channel (`exec.sock`) appears, or fail on
-/// timeout, or at once when the sandbox stops meanwhile ([`start_ended`]).
+/// timeout, or at once when the sandbox stops meanwhile ([`start_ended`]). For
+/// a sandbox that was seen running: `state.json` is this run's by then.
 pub fn wait_for_exec_channel(name: &str, timeout_secs: u64) -> anyhow::Result<()> {
     let client = crate::supervisor::client::SupervisorClient::new(name);
     wait_for_exec_channel_at(&client, std::time::Duration::from_secs(timeout_secs))
@@ -1329,6 +1438,104 @@ mod tests {
         pid
     }
 
+    const WAIT: Duration = Duration::from_secs(30);
+
+    /// A supervisor that lives as long as this test, spawned after `last_run`.
+    fn here(last_run: Option<&str>) -> Spawned {
+        Spawned::new(std::process::id(), last_run.map(str::to_string))
+    }
+
+    fn write(dir: &Path, state: &SupervisorState) {
+        let tmp = dir.join("state.json.tmp");
+        std::fs::write(&tmp, serde_json::to_string(state).unwrap()).unwrap();
+        std::fs::rename(&tmp, dir.join("state.json")).unwrap();
+    }
+
+    /// The last run's state is no answer to this start, however that run ended,
+    /// nor when it is recorded as stopped only now (its supervisor was killed).
+    #[test]
+    fn a_restart_does_not_read_the_last_runs_state() {
+        let mut ended = st(SandboxState::Stopped, None, None);
+        ended.workload_ended = true;
+        let failure = StartFailure {
+            phase: "guest".into(),
+            reason: "the last run's".into(),
+        };
+        for last in [
+            st(SandboxState::Stopped, None, None),
+            st(SandboxState::Error, None, Some(failure)),
+            ended,
+            st(SandboxState::Running, Some(dead_pid()), None),
+        ] {
+            let dir = state_dir("last-run", &last);
+            let client = SupervisorClient::at(dir.clone());
+            let spawned = here(Some(&last.started_at));
+            assert!(spawned.state(&client).unwrap().is_none(), "{last:?}");
+            let supervisor = std::thread::spawn({
+                let (dir, last) = (dir.clone(), last.clone());
+                move || {
+                    let nap = || std::thread::sleep(Duration::from_millis(250));
+                    nap();
+                    write(&dir, &st(SandboxState::Stopped, None, None));
+                    nap();
+                    for state in [SandboxState::Starting, SandboxState::Running] {
+                        let me = Some(std::process::id() as i32);
+                        let mut new = st(state, me, None);
+                        new.started_at = format!("after {}", last.started_at);
+                        write(&dir, &new);
+                        nap();
+                    }
+                }
+            });
+            wait_for_running_at(&client, &spawned, WAIT, &mut |_| {})
+                .unwrap_or_else(|e| panic!("{last:?}: {e}"));
+            let now = client.read_state().unwrap();
+            assert_eq!(now.state, SandboxState::Running, "{last:?}");
+            supervisor.join().unwrap();
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    /// One that ends before it wrote a state (a sandbox that already runs, a
+    /// library that is missing) failed its start: told at once with what it
+    /// said last, and the last run's state stays.
+    #[test]
+    fn a_supervisor_that_ends_without_a_state_is_a_failed_start() {
+        let last = st(SandboxState::Running, Some(std::process::id() as i32), None);
+        let dir = state_dir("no-state", &last);
+        std::fs::create_dir(dir.join("logs")).unwrap();
+        let log = "INFO x\nError: sandbox 'w' is already supervised\n\n";
+        std::fs::write(dir.join("logs/supervisor.log"), log).unwrap();
+        let client = SupervisorClient::at(dir.clone());
+        let before = std::fs::read(dir.join("state.json")).unwrap();
+        let gone = Spawned::new(dead_pid() as u32, Some(last.started_at));
+        let t0 = std::time::Instant::now();
+        for err in [
+            wait_for_running_at(&client, &gone, WAIT, &mut |_| {}),
+            gone.wait_for_state(&client),
+        ] {
+            let err = err.unwrap_err().to_string();
+            assert!(err.contains("already supervised"), "{err}");
+        }
+        assert!(t0.elapsed() < Duration::from_secs(5));
+        assert_eq!(std::fs::read(dir.join("state.json")).unwrap(), before);
+        // Another start of it won: its state is not this one's.
+        let mut other = st(SandboxState::Running, Some(std::process::id() as i32), None);
+        other.started_at = "new".into();
+        write(&dir, &other);
+        assert!(wait_for_running_at(&client, &gone, WAIT, &mut |_| {}).is_err());
+        // Its supervisor wrote why it did not start.
+        let ours = here(Some("t"));
+        ours.wait_for_state(&client).unwrap();
+        other.state = SandboxState::Error;
+        write(&dir, &other);
+        ours.wait_for_state(&client).unwrap_err();
+        // Under a new name nothing is waited for.
+        std::fs::remove_file(dir.join("state.json")).unwrap();
+        here(None).wait_for_state(&client).unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn a_failed_start_ends_the_wait_at_once_with_its_reason() {
         let failed = st(
@@ -1342,7 +1549,7 @@ mod tests {
         let dir = state_dir("failed", &failed);
         let client = SupervisorClient::at(dir.clone());
         let t0 = std::time::Instant::now();
-        let err = wait_for_running_at(&client, std::time::Duration::from_secs(30), &mut |_| {})
+        let err = wait_for_running_at(&client, &here(None), WAIT, &mut |_| {})
             .unwrap_err()
             .to_string();
         assert!(t0.elapsed() < std::time::Duration::from_secs(1));
@@ -1417,7 +1624,7 @@ mod tests {
         let dir = state_dir("ended", &ended);
         let client = SupervisorClient::at(dir.clone());
         let wait = std::time::Duration::from_secs(5);
-        wait_for_running_at(&client, wait, &mut |_| {}).unwrap();
+        wait_for_running_at(&client, &here(None), wait, &mut |_| {}).unwrap();
         wait_for_exec_channel_at(&client, wait).unwrap();
 
         let starting = st(
@@ -1436,7 +1643,7 @@ mod tests {
             std::fs::remove_dir_all(gone).unwrap();
         });
         let t0 = std::time::Instant::now();
-        let e = wait_for_running_at(&client, wait, &mut |_| {}).unwrap_err();
+        let e = wait_for_running_at(&client, &here(None), wait, &mut |_| {}).unwrap_err();
         assert!(e.to_string().contains("was removed"), "{e}");
         assert!(t0.elapsed() < wait);
         t.join().unwrap();
@@ -1445,10 +1652,12 @@ mod tests {
 
     #[test]
     fn a_supervisor_that_died_while_starting_ends_the_wait() {
-        let dir = state_dir("died", &st(SandboxState::Starting, Some(dead_pid()), None));
+        let pid = dead_pid();
+        let spawned = Spawned::new(pid as u32, None);
+        let dir = state_dir("died", &st(SandboxState::Starting, Some(pid), None));
         let client = SupervisorClient::at(dir.clone());
         let t0 = std::time::Instant::now();
-        let err = wait_for_running_at(&client, std::time::Duration::from_secs(30), &mut |_| {})
+        let err = wait_for_running_at(&client, &spawned, WAIT, &mut |_| {})
             .unwrap_err()
             .to_string();
         assert!(t0.elapsed() < std::time::Duration::from_secs(1));

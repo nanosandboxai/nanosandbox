@@ -1160,7 +1160,7 @@ mod cli {
         boot_env_json: &str,
         origin_json: &str,
         timeout_secs: u32,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<nanosb_cli::deploy::Spawned> {
         nanosb_cli::deploy::spawn_supervisor(
             sandbox_name,
             config_json,
@@ -1173,9 +1173,10 @@ mod cli {
 
     async fn wait_supervisor_running(
         client: &crate::supervisor::client::SupervisorClient,
+        spawned: &nanosb_cli::deploy::Spawned,
         timeout_secs: u64,
     ) -> anyhow::Result<()> {
-        nanosb_cli::deploy::wait_supervisor_running(client, timeout_secs).await
+        nanosb_cli::deploy::wait_supervisor_running(client, spawned, timeout_secs).await
     }
 
     async fn cmd_apply(
@@ -1541,6 +1542,13 @@ mod cli {
     ) -> anyhow::Result<()> {
         use crate::supervisor::client::SupervisorClient;
 
+        anyhow::ensure!(
+            !sandbox_name.trim().is_empty(),
+            "sandbox name cannot be empty"
+        );
+        // Before anything of the sandbox is touched, and until it runs.
+        let starting =
+            nanosb_host::starting::claim(SupervisorClient::new(sandbox_name).sandbox_dir())?;
         let image = normalize_image(image);
         let mut builder = runtime::config::SandboxConfig::builder()
             .name(sandbox_name)
@@ -1618,7 +1626,7 @@ mod cli {
         if json_mode && follow {
             eprintln!("warning: --follow is ignored in json mode (output captured in \"output\")");
         }
-        spawn_supervisor(
+        let spawned = spawn_supervisor(
             sandbox_name,
             &config_json,
             &extra_mounts_json,
@@ -1627,7 +1635,13 @@ mod cli {
             timeout,
         )?;
         let client = SupervisorClient::new(sandbox_name);
-        wait_supervisor_running(&client, nanosb_cli::deploy::SUPERVISOR_START_TIMEOUT_SECS).await?;
+        wait_supervisor_running(
+            &client,
+            &spawned,
+            nanosb_cli::deploy::SUPERVISOR_START_TIMEOUT_SECS,
+        )
+        .await?;
+        drop(starting);
         print_boot_notices(&client);
         if detach {
             if json_mode {
@@ -2372,11 +2386,16 @@ mod cli {
         let mut spec: nanosb_protocol::SandboxSpec = serde_json::from_str(&raw)?;
         // The CLI `--name` is authoritative for the sandbox identity.
         spec.name = Some(name.to_string());
+        anyhow::ensure!(!name.trim().is_empty(), "sandbox name cannot be empty");
+        // Before anything of the sandbox is touched, and until it runs.
+        let dir = crate::supervisor::sandboxes_root().join(name);
+        let starting = nanosb_host::starting::claim(&dir)?;
         let sp = nanosb_cli::deploy::prepare_supervisor_spawn(&spec)?;
 
-        // Default: detached supervisor; report the pid immediately.
+        // Default: detached supervisor; report the pid at once, under a name
+        // that ran before as soon as `state.json` is this run's.
         if !foreground {
-            let pid = nanosb_cli::deploy::spawn_supervisor_with_pid(
+            let spawned = nanosb_cli::deploy::spawn_supervisor(
                 &sp.name,
                 &sp.config_json,
                 &sp.extra_mounts_json,
@@ -2384,23 +2403,26 @@ mod cli {
                 &sp.origin_json,
                 sp.timeout_secs,
             )?;
-            println!("{}", pid);
+            spawned.wait_for_state(&crate::supervisor::client::SupervisorClient::new(&sp.name))?;
+            println!("{}", spawned.pid);
             return Ok(());
         }
 
         // Foreground: own + reap the supervisor in the caller's process tree.
         // `_owned` must outlive the child: it is held until process exit.
-        let (mut child, _owned) = nanosb_cli::deploy::spawn_supervisor_foreground(&sp)?;
+        let (mut child, spawned, _owned) = nanosb_cli::deploy::spawn_supervisor_foreground(&sp)?;
         let pid = child.id();
         // Readiness handshake: report only once the sandbox is Running.
         if let Err(e) = nanosb_cli::deploy::wait_for_running(
             &sp.name,
+            &spawned,
             nanosb_cli::deploy::SUPERVISOR_START_TIMEOUT_SECS,
         ) {
             let _ = child.kill();
             let _ = child.wait();
             return Err(e);
         }
+        drop(starting);
         // Stable ownership signal for an external parent (the shim).
         nanosb_cli::deploy::write_foreground_pid(&mut child, &sp.sandbox_dir)?;
         println!("{}", pid);

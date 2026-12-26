@@ -237,7 +237,8 @@ fn parse_proc_stat_btime(stat: &str) -> Option<SystemTime> {
 /// of these holds:
 ///
 /// 1. **Stopped:** `state.json` parses to a terminal state (`stopped` /
-///    `error`) and there is no `control.sock` file, or both the dir and the
+///    `error`), there is no fresh `.reserving` admission marker (see 3: it is
+///    being started again), and there is no `control.sock` file, or both the dir and the
 ///    socket file changed at least [`SOCKET_GRACE`] before `now`.
 /// 2. **Crashed:** `state.json` parses to a non-terminal state (`starting` /
 ///    `running`), the dir and any `control.sock` file changed at least
@@ -252,6 +253,8 @@ fn parse_proc_stat_btime(stat: &str) -> Option<SystemTime> {
 ///    [`SOCKET_GRACE`], and the dir changed at least [`SOCKET_GRACE`]
 ///    before `now` (a create that failed or was rejected).
 ///
+/// A dir whose start is under way ([`crate::starting`]) is kept whatever it
+/// holds: until the new supervisor writes, its state is the last run's.
 /// An unreadable or unparseable `state.json`, an unreadable age, or an
 /// `lstat` error other than "not found" keep the dir.
 pub fn gc_may_be_live(dir: &Path, now: SystemTime) -> bool {
@@ -262,6 +265,9 @@ pub fn gc_may_be_live(dir: &Path, now: SystemTime) -> bool {
 pub fn gc_may_be_live_with(dir: &Path, now: SystemTime, facts: &dyn HostFacts) -> bool {
     let sock = dir.join("control.sock");
     if nanosb_platform::local::LocalStream::connect(&sock).is_ok() {
+        return true;
+    }
+    if crate::starting::under_way(dir) {
         return true;
     }
     // A VM may outlive a supervisor that was killed.
@@ -285,6 +291,10 @@ pub fn gc_may_be_live_with(dir: &Path, now: SystemTime, facts: &dyn HostFacts) -
             .and_then(|t| now.duration_since(t).ok())
             .is_some_and(|age| age >= SOCKET_GRACE)
     };
+    let reserved = || match std::fs::symlink_metadata(dir.join(".reserving")) {
+        Ok(m) => !old(&m),
+        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+    };
     let text = match std::fs::read_to_string(dir.join("state.json")) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -292,11 +302,7 @@ pub fn gc_may_be_live_with(dir: &Path, now: SystemTime, facts: &dyn HostFacts) -
             if sock_meta.is_some() || !old(&dir_meta) {
                 return true;
             }
-            return match std::fs::symlink_metadata(dir.join(".reserving")) {
-                Ok(m) => !old(&m),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
-                Err(_) => true,
-            };
+            return reserved();
         }
         Err(_) => return true,
     };
@@ -305,6 +311,9 @@ pub fn gc_may_be_live_with(dir: &Path, now: SystemTime, facts: &dyn HostFacts) -
     };
     if !state.state.is_active() {
         // Stopped (1).
+        if reserved() {
+            return true;
+        }
         return match &sock_meta {
             None => false,
             Some(m) => !(old(&dir_meta) && old(m)),
@@ -798,6 +807,24 @@ mod tests {
             Some(&STOPPED.replace("\"stopped\"", "\"error\"")),
         );
         assert_eq!(gc_scan(root.path()).dead_dirs, vec![stopped, error]);
+    }
+
+    /// A stopped sandbox that is being started again keeps the last run's state
+    /// until its new supervisor writes: while its start is claimed, and from
+    /// the admission until that supervisor took over.
+    #[test]
+    fn gc_keeps_a_stopped_sandbox_that_is_being_started_again() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = sandbox_dir(root.path(), "again", Some(STOPPED));
+        let claim = crate::starting::claim(&dir).unwrap();
+        assert!(gc_may_be_live(&dir, later()), "however long it takes");
+        drop(claim);
+        assert!(crate::starting::tests::given_up(&dir));
+        assert!(!gc_may_be_live(&dir, SystemTime::now()));
+        std::fs::write(dir.join(".reserving"), "512 1").unwrap();
+        assert!(gc_may_be_live(&dir, SystemTime::now()));
+        assert!(gc_scan(root.path()).dead_dirs.is_empty());
+        assert!(!gc_may_be_live(&dir, later()), "a start that was cut short");
     }
 
     /// Only "no such file" means there is no `control.sock`: any other

@@ -67,8 +67,26 @@
   (`set_guest_owner` in `crates/runtime/src/runtime/libkrun.rs`). With an older
   runtime all of these are root's in the guest.
 
+- `d1188046`, `f3f66ed4` — virtiofs on Linux: `stat` of a file that the host
+  replaced by rename describes the new file, for the up to 5 s in which the
+  guest's kernel still asks by the old one; not while the old one is open, or
+  when the guest knows it by a name that leads elsewhere. (macOS answers ESTALE,
+  and the guest looks the name up again.)
+- `22e30922` — the init says that it executed the workload's program: ioctl
+  `0x7603` over the virtiofs root, on which libkrun creates the host file named
+  with `krun_set_workload_ran_file` (`1`; only ever created, `O_EXCL`, once for
+  each start). No sign with a block-device root or `KRUN_INIT_PID1`. An init that
+  cannot set up the root reports exit code 125; it reported none, and the VM
+  ended with 0
+
+  **The runtime must match**: it links that function, passes
+  `<sandbox_dir>/workload-ran` for a folder root, and removes the file before each
+  boot (`folder_ran_sign` in `crates/runtime/src/runtime/libkrun.rs`).
+- `ed0f9f8d` — the same 125 when the init cannot switch to a block-device root
+  (`krun_set_root_disk_remount`, which the runtime does not use)
+
 `runtime/scripts/build-libkrun.sh` fetches that branch's pinned commit by SHA
-(`e506c631`, the tip of `nanosandbox` on 2026-12-24; it contains `78c8c5b7`)
+(`ed0f9f8d`, the tip of `nanosandbox` on 2026-12-26; it contains `78c8c5b7`)
 and no longer applies patches at build time. The patch file below
 is kept only as a historical record of the original next-mode change.
 
@@ -89,6 +107,8 @@ The two never meet in one build. When one side changes, look at the other:
 | Who owns an entry without a record | `31e6e523`: root on the root share, else the host user | 0007, 0022: the owner of the share, or of the mount point | different on purpose: on Windows the root is always a disk image, never a share |
 | Where owners are kept | `override_stat` xattr | `$LXUID` / `$LXGID` / `$LXMOD` attributes | different on purpose: the format WSL uses |
 | Create of a name that already exists | `e506c631`, Linux only | none | **OPEN**: `create` in `windows/passthrough.rs` and in the fork's `macos/passthrough.rs` still opens (and truncates) the existing file without the guest's permission check; macOS also gives it to the caller |
+| `stat` of a file the host replaced | `d1188046`, `f3f66ed4`, Linux only | not compared | `getattr` in `windows/passthrough.rs` was not looked at for this |
+| The sign that the workload's program ran | `22e30922` | none | not needed: the guest agent writes it into a share (`NANOSB_WORKLOAD_RAN_FILE`) |
 
 0001–0006 are also in the fork's `main`, squashed into `be45d4cc`. No build
 uses that copy; the patch files are the source.

@@ -4,8 +4,8 @@
 use std::path::{Path, PathBuf};
 
 use crate::deploy::{
-    extract_boot_env, stage_exec_agent, wire_docker, Origin, SupervisorSpawn, EXEC_AGENT_IDLE_ARG,
-    EXEC_VSOCK_PORT,
+    extract_boot_env, stage_exec_agent, wire_docker, Origin, Spawned, SupervisorSpawn,
+    EXEC_AGENT_IDLE_ARG, EXEC_VSOCK_PORT,
 };
 
 /// The supervisor executable used when the caller does not supply one:
@@ -21,14 +21,12 @@ pub fn supervisor_exe_default() -> anyhow::Result<PathBuf> {
     }
 }
 
-/// Spawn a detached supervisor process via `exe` and return its pid. The child
-/// is re-parented to init; use [`spawn_supervisor_foreground`] when the caller
-/// must own and reap it.
-pub fn spawn_supervisor_with_pid(exe: &Path, sp: &SupervisorSpawn) -> anyhow::Result<u32> {
-    let child = spawn_supervisor_child(exe, sp, false)?;
-    let pid = child.id();
-    drop(child);
-    Ok(pid)
+/// Spawn a detached supervisor process via `exe`. The child is re-parented to
+/// init; use [`spawn_supervisor_foreground`] when the caller must own and reap
+/// it.
+pub fn spawn_supervisor_with_pid(exe: &Path, sp: &SupervisorSpawn) -> anyhow::Result<Spawned> {
+    let (_child, spawned) = spawn_supervisor_child(exe, sp, false)?;
+    Ok(spawned)
 }
 
 /// Spawn the supervisor via `exe` as a live child of the caller (no `setsid`,
@@ -37,7 +35,7 @@ pub fn spawn_supervisor_with_pid(exe: &Path, sp: &SupervisorSpawn) -> anyhow::Re
 pub fn spawn_supervisor_foreground(
     exe: &Path,
     sp: &SupervisorSpawn,
-) -> anyhow::Result<std::process::Child> {
+) -> anyhow::Result<(std::process::Child, Spawned)> {
     spawn_supervisor_child(exe, sp, true)
 }
 
@@ -45,7 +43,10 @@ fn spawn_supervisor_child(
     exe: &Path,
     sp: &SupervisorSpawn,
     foreground: bool,
-) -> anyhow::Result<std::process::Child> {
+) -> anyhow::Result<(std::process::Child, Spawned)> {
+    // The last run's state stays until this one writes its own: a start that is
+    // refused or fails before that changes nothing about it.
+    let last_run = last_run(&sp.sandbox_dir)?;
     let supervisor_log = admit_then_write(sp, || {
         let (need_mb, need_cpus) = sandbox_resources(&sp.config_json);
         crate::capacity::reserve(&sp.name, need_mb, need_cpus).map_err(|e| anyhow::anyhow!("{e}"))
@@ -79,12 +80,39 @@ fn spawn_supervisor_child(
     // caller's descriptors (macOS: a socket being made on another thread).
     nanosb_platform::process::no_inherited_fds(&mut cmd);
     match cmd.spawn() {
-        Ok(child) => Ok(child),
+        Ok(child) => {
+            let spawned = Spawned::new(child.id(), last_run);
+            Ok((child, spawned))
+        }
         Err(e) => {
             crate::capacity::release_reservation(&sp.name);
             Err(anyhow::anyhow!("failed to spawn supervisor: {}", e))
         }
     }
+}
+
+/// The run whose state is in `dir`, by its `started_at`. `Err` when there is a
+/// state that can't be read, tried again for a second (on Windows a file that
+/// is being replaced can't be opened): its run would be taken for the new one.
+fn last_run(dir: &Path) -> anyhow::Result<Option<String>> {
+    let path = dir.join("state.json");
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(1);
+    let text = loop {
+        match std::fs::read_to_string(&path) {
+            Ok(text) => break text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) if std::time::Instant::now() >= until => {
+                anyhow::bail!("{} could not be read: {e}", path.display())
+            }
+            Err(_) => std::thread::sleep(std::time::Duration::from_millis(50)),
+        }
+    };
+    // One no reader understands is taken for nobody's.
+    Ok(
+        serde_json::from_str::<crate::supervisor::SupervisorState>(&text)
+            .ok()
+            .map(|s| s.started_at),
+    )
 }
 
 /// Admit the sandbox (`reserve`) **before** writing its `config.json`,
@@ -340,6 +368,33 @@ mod admission_tests {
             admit_then_write(&spawn_in(&dir), || anyhow::bail!("VM cap reached")).unwrap_err();
         assert!(err.to_string().contains("VM cap"), "{err}");
         assert!(!dir.exists(), "nothing written on rejection");
+    }
+
+    #[test]
+    fn a_state_that_cannot_be_read_is_not_no_state() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert_eq!(last_run(tmp.path()).unwrap(), None);
+        let state = tmp.path().join("state.json");
+        std::fs::create_dir(&state).unwrap();
+        let why = last_run(tmp.path()).unwrap_err().to_string();
+        assert!(why.contains("could not be read"), "{why}");
+        // Readable again within the second.
+        let t = std::thread::spawn({
+            let state = state.clone();
+            move || {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                std::fs::remove_dir(&state).unwrap();
+                let tmp = state.with_extension("tmp");
+                let text = r#"{"sandbox_name":"s","state":"stopped","pid":null,"exit_code":0,"started_at":"old","config_hash":"h"}"#;
+                std::fs::write(&tmp, text).unwrap();
+                std::fs::rename(&tmp, &state).unwrap();
+            }
+        });
+        let read = last_run(tmp.path()).unwrap();
+        t.join().unwrap();
+        // `None`: read between the two.
+        assert!(read.is_none() || read.as_deref() == Some("old"));
+        assert_eq!(last_run(tmp.path()).unwrap().as_deref(), Some("old"));
     }
 
     #[test]

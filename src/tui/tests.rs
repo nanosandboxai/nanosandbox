@@ -177,7 +177,8 @@ async fn an_early_vm_exit_fails_the_loading_panel_at_once_with_its_reason() {
     .unwrap();
     let client = nanosb_host::supervisor::client::SupervisorClient::at(dir.clone());
     let t0 = std::time::Instant::now();
-    let err = crate::deploy::wait_supervisor_running_progress(&client, 300, |_| {})
+    let spawned = crate::deploy::Spawned::new(std::process::id(), None);
+    let err = crate::deploy::wait_supervisor_running_progress(&client, &spawned, 300, |_| {})
         .await
         .unwrap_err();
     assert!(t0.elapsed() < std::time::Duration::from_secs(1));
@@ -2873,6 +2874,8 @@ fn ensure_fake_running_supervisor() {
 /// (fail-safe liveness), and `$HOME/.nanosandbox` is never scanned.
 #[tokio::test]
 async fn gc_scans_and_checks_liveness_under_nanosb_home() {
+    // It removes any stopped sandbox of the home the tests share.
+    let _env = crate::deploy::SPAWN_ENV.lock().await;
     ensure_fake_running_supervisor();
     let root = nanosb_host::supervisor::nanosb_home();
     let home = std::env::var("HOME").unwrap_or_default();
@@ -3214,6 +3217,7 @@ fn resolve_agent_configs_errors_on_unknown_skill_with_registry() {
 /// unchanged `SandboxFailed` text, and never reach the supervisor spawn.
 #[tokio::test]
 async fn spawn_supervisor_panel_reports_project_mount_failure() {
+    ensure_fake_running_supervisor();
     let missing =
         std::env::temp_dir().join(format!("nanosb-tui-missing-project-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&missing);
@@ -3254,6 +3258,61 @@ async fn spawn_supervisor_panel_reports_project_mount_failure() {
         }
         _ => panic!("second event must be SandboxFailed"),
     }
+}
+
+/// `/stop`, then `/restart`: the panel starts the sandbox again, and the state
+/// its last run left says nothing about this start.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_restart_after_a_stop_does_not_fail_on_the_last_runs_state() {
+    use std::os::unix::fs::PermissionsExt;
+    let _env = crate::deploy::SPAWN_ENV.lock().await;
+    ensure_fake_running_supervisor();
+    let name = format!("restart-{}", std::process::id());
+    let dir = nanosb_host::supervisor::sandboxes_root().join(&name);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("state.json"),
+        r#"{"sandbox_name":"b","state":"stopped","pid":null,"exit_code":0,"started_at":"old","config_hash":"x"}"#,
+    )
+    .unwrap();
+    // A supervisor that takes a moment before its first state.
+    let stub = dir.join("stub-supervisor.sh");
+    let script = format!(
+        "#!/bin/sh\nsleep 0.3\ncd '{}' || exit 1\nprintf '%s' '{}' > s.tmp && mv s.tmp state.json\n",
+        dir.display(),
+        r#"{"sandbox_name":"b","state":"running","pid":1,"exit_code":null,"started_at":"new","config_hash":"x"}"#
+    );
+    std::fs::write(&stub, script).unwrap();
+    std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::env::set_var("NANOSB_BINARY_PATH", &stub);
+
+    let mut config = sandbox::AgentSandboxConfig::builder()
+        .name(&name)
+        .image("alpine:latest")
+        .cpus(1)
+        .memory_mb(64)
+        .build();
+    config.sandbox.command = Some("/bin/sh".into());
+    let mut app = App::new();
+    let mut panel = AgentPanel::new("claude");
+    panel.backend = Some(super::app::PanelBackend::Supervisor { name: name.clone() });
+    panel.original_config = Some(config);
+    app.panels.push(panel);
+    app.focused_panel = 0;
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    handle_command(&mut app, Command::Restart { target: None }, &tx).await;
+    let outcome = loop {
+        match tokio::time::timeout(std::time::Duration::from_secs(20), rx.recv()).await {
+            Ok(Some(AppEvent::SupervisorReady { name, .. })) => break Ok(name),
+            Ok(Some(AppEvent::SandboxFailed { error, .. })) => break Err(error),
+            Ok(Some(_)) => {}
+            other => panic!("no outcome: {}", other.is_err()),
+        }
+    };
+    std::env::remove_var("NANOSB_BINARY_PATH");
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(outcome, Ok(name));
 }
 
 #[test]

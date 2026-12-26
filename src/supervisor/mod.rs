@@ -348,6 +348,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         Err(e) => {
             error!("sandbox '{}': {e}", args.sandbox_name);
             eprintln!("Error: {e}");
+            nanosb_host::capacity::release_reservation(&args.sandbox_name);
             std::process::exit(1);
         }
     }
@@ -366,11 +367,13 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
                 "Error: sandbox '{}' is already supervised (its control socket answers)",
                 args.sandbox_name
             );
+            nanosb_host::capacity::release_reservation(&args.sandbox_name);
             std::process::exit(1);
         }
         Err(e @ boot_control::BindError::OwnedByAnotherUser) => {
             error!("sandbox '{}': {e}", args.sandbox_name);
             eprintln!("Error: sandbox '{}': {e}", args.sandbox_name);
+            nanosb_host::capacity::release_reservation(&args.sandbox_name);
             std::process::exit(1);
         }
         Err(e) => {
@@ -1722,7 +1725,8 @@ fn never_ran(
     let disk_root = sb.is_some_and(|sb| sb.has_disk_root());
     let command = config.command.as_deref().filter(|_| disk_root);
     let reason = vm_log::exit_reason(&vm_log::tail(), exit_code, command);
-    Some((reason, exit_code))
+    // A VM that ended with 0 without its workload is no success.
+    Some((reason, exit_code.filter(|c| *c != 0)))
 }
 
 /// How long one [`guest_agent_answers`] probe waits for the agent's reply.

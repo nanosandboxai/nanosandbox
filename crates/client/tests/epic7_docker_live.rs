@@ -271,9 +271,8 @@ fn wait_for_docker_state(
 
 /// Gracefully stop the sandbox and wait (bounded) for its supervisor control
 /// socket to disappear, then clear `state.json` so the same name can be
-/// created again over the existing directory. This mirrors `nanosb restart`
-/// (which also removes `state.json` before respawning) and keeps
-/// `docker-data.img`, which is what the persistence/resize tests need.
+/// created again over the existing directory (the helper refuses a name that
+/// has one). Keeps `docker-data.img`, which is what the persistence/resize tests need.
 fn stop_gracefully_and_reset(sandbox: &nanosb_client::Sandbox, name: &str) {
     sandbox.stop(false).expect("graceful stop");
     let socket = nanosb_client::sandbox_control_socket(name);

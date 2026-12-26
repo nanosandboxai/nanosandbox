@@ -267,8 +267,8 @@ pub fn sandbox_config_texts(sandboxes_root: &Path) -> Vec<String> {
         .collect()
 }
 
-/// The sandbox under `sandboxes_root` that still runs in `clone`, if any (its
-/// saved config names it): its agent is writing there. One that runs and
+/// The sandbox under `sandboxes_root` that still runs in `clone`, or is being
+/// started, if any (its saved config names it): its agent is writing there. One that runs and
 /// whose config can't be read counts: nobody knows what it works in.
 pub fn running_user_of(sandboxes_root: &Path, clone: &Path) -> Option<String> {
     let needle = path_key(&clone.to_string_lossy());
@@ -284,8 +284,9 @@ pub fn running_user_of(sandboxes_root: &Path, clone: &Path) -> Option<String> {
                 })
             });
             (names || read == 0)
-                && !crate::supervisor::client::SupervisorClient::at(e.path())
-                    .wait_down(std::time::Duration::ZERO)
+                && (crate::starting::under_way(&e.path())
+                    || !crate::supervisor::client::SupervisorClient::at(e.path())
+                        .wait_down(std::time::Duration::ZERO))
         })
         .map(|e| e.file_name().to_string_lossy().into_owned())
 }

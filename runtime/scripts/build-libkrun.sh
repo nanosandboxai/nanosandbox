@@ -35,6 +35,9 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 #     and checks of what the guest asks for
 #   - virtiofs on Linux as an unprivileged user: the guest's owners and modes in
 #     the user.containers.override_stat xattr, as on macOS
+#   - virtiofs on Linux: `stat` of a file the host replaced describes the new one
+#   - the init says on the host that the workload's program was executed
+#     (krun_set_workload_ran_file), and reports 125 when it has no root
 #   - activity records: virtio-net and virtiofs audit fds, and the init's
 #     relay for them (KRUN_MONITOR), failing closed, with the workload's
 #     cgroup (KRUN_MONITOR_CGROUPS)

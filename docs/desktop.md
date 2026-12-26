@@ -4139,7 +4139,7 @@ pane's sandbox and the path are resolved in Rust, colour codes removed;
 refreshed about once a second while the pane starts); **Hide log** collapses
 it. A start never waits on a sandbox that has stopped: the host's waits
 (`nanosb_host::deploy` `wait_for_running*`, `wait_for_exec_channel*`) end as
-soon as the sandbox's `state.json` is terminal or a `starting` state's
+soon as this run's `state.json` is terminal or a `starting` state's
 supervisor process is gone, and the supervisor fails the start the moment
 its VM exits during boot (`state.json` `failure`: the phase and the VM's
 last log lines, see `docs/runtime-capability-contract.md` §3.1) — a VM that
@@ -4994,7 +4994,7 @@ On an Apple M3 Pro (macOS 26.6), with a fresh `NANOSB_HOME`, a release
   supervisor restarted (a new `started_at`) — remove those with `nanosb gc`
   or `nanosb rm <name>`. All three gc front ends share the fail-safe liveness
   rule (README, "Housekeeping"): a dir is collected only when its supervisor
-  is provably gone — stopped, crashed (non-terminal state, unchanged for 10
+  is provably gone — stopped (and not being started again), crashed (non-terminal state, unchanged for 10
   minutes, and started before the last boot or its PID no longer exists), or
   never started (no `state.json`, no socket, no fresh admission marker, unchanged
   for 10 minutes); an unparseable `state.json` or a young dir is kept. A dir

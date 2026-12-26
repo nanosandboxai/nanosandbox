@@ -130,7 +130,7 @@ A non-OCI rootfs source. Only meaningful when `SandboxSpec.rootfs` is set.
 
 | Field | Type | JSON key | Default | Required | Notes |
 |---|---|---|---|---|---|
-| `kind` | `RootfsKind` | `kind` | `oci` | **yes** | `oci` \| `local_dir` \| `disk_image`. |
+| `kind` | `RootfsKind` | `kind` | `oci` | **yes** | `oci` \| `local_dir` \| `disk_image`. A `disk_image` root does not start on macOS and Linux yet: the start fails and says so. |
 | `path` | `Option<String>` | `path` | `None` (skip) | no | Directory (`local_dir`) or image file (`disk_image`). |
 | `fstype` | `Option<String>` | `fstype` | `None` (skip) | no | e.g. `ext4`. |
 | `format` | `Option<String>` | `format` | `None` (skip) | no | `raw` (default), `qcow2`, `vmdk`. |

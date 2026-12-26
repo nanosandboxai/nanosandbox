@@ -12,7 +12,10 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::deploy::{extract_boot_env, Origin, SupervisorSpawn, SUPERVISOR_START_TIMEOUT_SECS};
+use crate::deploy::{
+    extract_boot_env, Origin, Spawned, SupervisorSpawn, SUPERVISOR_START_TIMEOUT_SECS,
+};
+use crate::starting::StartClaim;
 use crate::supervisor::client::SupervisorClient;
 use crate::supervisor::SandboxState;
 
@@ -398,10 +401,12 @@ pub trait ApplyBackend {
     fn stop(&self, name: &str, dir: &Path) -> anyhow::Result<()>;
     /// Materialize the deploy plan into the sandbox state dir.
     fn materialize(&self, dir: &Path, plan: &sandbox::deploy::DeployPlan) -> anyhow::Result<()>;
-    /// Spawn the supervisor; returns its pid.
-    fn spawn(&self, sp: &SupervisorSpawn) -> anyhow::Result<u32>;
-    /// Wait until the sandbox reports `Running`.
-    fn wait_running(&self, name: &str, dir: &Path) -> anyhow::Result<()>;
+    /// Claim the start of the sandbox in `dir` ([`crate::starting`]).
+    fn claim(&self, dir: &Path) -> anyhow::Result<Option<StartClaim>>;
+    /// Spawn the supervisor.
+    fn spawn(&self, sp: &SupervisorSpawn) -> anyhow::Result<Spawned>;
+    /// Wait until the sandbox whose supervisor was `spawned` reports `Running`.
+    fn wait_running(&self, name: &str, dir: &Path, spawned: &Spawned) -> anyhow::Result<()>;
     /// Stop a supervisor spawned by this apply whose start failed; returns
     /// what was done, for the error message.
     fn abort(&self, name: &str, pid: u32) -> String;
@@ -428,25 +433,28 @@ impl ApplyBackend for SupervisorBackend {
         Ok(())
     }
 
+    fn claim(&self, dir: &Path) -> anyhow::Result<Option<StartClaim>> {
+        crate::starting::claim(dir).map(Some)
+    }
+
     fn materialize(&self, dir: &Path, plan: &sandbox::deploy::DeployPlan) -> anyhow::Result<()> {
         crate::agent::materialize_plan(dir, plan)
     }
 
-    fn spawn(&self, sp: &SupervisorSpawn) -> anyhow::Result<u32> {
+    fn spawn(&self, sp: &SupervisorSpawn) -> anyhow::Result<Spawned> {
         let exe = match &self.exe {
             Some(exe) => exe.clone(),
             None => crate::agent::supervisor_exe_default()?,
         };
-        // What an earlier run ended with is not how this one goes. (Before the
-        // state that names it goes: the VM a killed supervisor left.)
+        // The VM a killed supervisor left.
         crate::supervisor::vm::end_orphan(&sp.sandbox_dir).map_err(anyhow::Error::msg)?;
-        let _ = std::fs::remove_file(sp.sandbox_dir.join("state.json"));
         crate::agent::spawn_supervisor_with_pid(&exe, sp)
     }
 
-    fn wait_running(&self, _name: &str, dir: &Path) -> anyhow::Result<()> {
+    fn wait_running(&self, _name: &str, dir: &Path, spawned: &Spawned) -> anyhow::Result<()> {
         crate::deploy::wait_for_running_at(
             &SupervisorClient::at(dir.to_path_buf()),
+            spawned,
             Duration::from_secs(SUPERVISOR_START_TIMEOUT_SECS),
             &mut |_| {},
         )
@@ -511,6 +519,8 @@ pub fn apply_planned(
     if p.running {
         backend.stop(&p.name, &p.sandbox_dir).map_err(fail)?;
     }
+    // Held until it runs. Nothing is staged under one that runs again by now.
+    let _starting = backend.claim(&p.sandbox_dir).map_err(fail)?;
     if p.action != ApplyAction::Started {
         backend.materialize(&p.sandbox_dir, &p.plan).map_err(fail)?;
     }
@@ -529,8 +539,9 @@ pub fn apply_planned(
         origin_json: origin.to_json(),
         timeout_secs: p.rc.timeout_secs,
     };
-    let pid = backend.spawn(&sp).map_err(fail)?;
-    match backend.wait_running(&p.name, &p.sandbox_dir) {
+    let spawned = backend.spawn(&sp).map_err(fail)?;
+    let pid = spawned.pid;
+    match backend.wait_running(&p.name, &p.sandbox_dir, &spawned) {
         Ok(()) => Ok(Some(pid)),
         Err(e) if abort_on_failure => {
             let cleanup = backend.abort(&p.name, pid);

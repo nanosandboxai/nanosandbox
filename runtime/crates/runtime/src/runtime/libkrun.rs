@@ -2014,6 +2014,11 @@ impl LibkrunRuntime {
             let sign = runtime_config::WORKLOAD_RAN_FILE.trim_start_matches('/');
             return said(&s.rootfs_path.join(sign));
         }
+        // A disk image of the user's gives no sign at all, and a kernel that
+        // finds no root there ends with 0 too.
+        if s.boot.rootfs_source == "disk_image" {
+            return false;
+        }
         let code = s.exit_code.lock().ok().and_then(|c| *c);
         code == Some(0) || s.boot.ran_sign.as_deref().is_some_and(said)
     }
@@ -3516,6 +3521,24 @@ mod rootfs_resolution_tests {
         std::fs::remove_file(&sign).unwrap();
         std::fs::write(root.join("workload-ran"), "1").unwrap();
         assert!(!ended(42));
+    }
+
+    /// The guest gives no sign there, and a kernel that finds no root ends with 0.
+    #[tokio::test]
+    async fn a_disk_image_root_never_counts_as_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let image = dir.path().join("root.raw");
+        std::fs::write(&image, "a disk").unwrap();
+        let mut c = cfg(RootfsSource::DiskImage, image.to_str());
+        c.runtime_mode = RuntimeMode::Next;
+        c.network.enabled = false;
+        c.disk_dir = Some(dir.path().to_path_buf());
+        let rt = LibkrunRuntime::new().await.unwrap();
+        rt.create("a", &c, None).await.unwrap();
+        for code in [0, 1, 42] {
+            *rt.lock_sandboxes()["a"].exit_code.lock().unwrap() = Some(code);
+            assert!(!rt.workload_ran("a"), "{code}");
+        }
     }
 
     #[test]

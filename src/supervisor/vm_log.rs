@@ -188,7 +188,7 @@ pub fn damage(lines: &[String], exit_code: i32) -> Option<String> {
 }
 
 /// Name a damaged disk first, with the way out: the sandbox's own before any
-/// other the lines mention.
+/// other the lines mention. Or say that the user's root can't be one.
 fn say_damaged(reason: &mut String, lines: &[String]) {
     let root = match ROOT.load(std::sync::atomic::Ordering::SeqCst) {
         r if r == Root::Users as u8 => Root::Users,
@@ -215,6 +215,10 @@ fn say_damaged_of(reason: &mut String, lines: &[String], root: Root) {
             "a disk mounted in the sandbox ({d}) is damaged, not its own: Docker's data disk or a \
              mounted disk image"
         )
+    } else if root == Root::Users && cfg!(unix) {
+        "a disk image can't be the sandbox's root on macOS and Linux yet: use an image from a \
+         registry, or a folder (`local_dir`)"
+            .to_string()
     } else {
         return;
     };
@@ -354,6 +358,16 @@ mod tests {
             ("vdb", Root::Folder),
         ] {
             assert!(of(d, root).contains("a disk mounted in the sandbox"), "{d}");
+        }
+        // On macOS and Linux no kernel is told of such a root.
+        let mut r = String::from("why");
+        say_damaged_of(&mut r, &[], Root::Users);
+        assert_eq!(r.starts_with("a disk image can't be"), cfg!(unix), "{r}");
+        assert!(r.contains("why"), "{r}");
+        for root in [Root::Image, Root::Folder] {
+            let mut r = String::from("why");
+            say_damaged_of(&mut r, &[], root);
+            assert_eq!(r, "why");
         }
         // The host could not read or write it: no damage.
         for line in [
