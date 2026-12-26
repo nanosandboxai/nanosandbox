@@ -16,6 +16,8 @@
 #   DEPS_VERSION  - Version to install (default: latest)
 #   NANOSB_HOME      - Base directory (default: ~/.nanosandbox; NANOSANDBOX_HOME
 #                      is still accepted)
+#   DEPS_BUNDLE   - A local deps-<os>-<arch>.tar.gz of that version, used
+#                      instead of downloading it; checked like a download
 #   NANOSB_CHECKSUMS - A local checksums file ("<sha256>  <name>" lines) used
 #                      instead of the release's checksums.sha256
 #
@@ -160,9 +162,10 @@ sha256_of() {
 }
 
 # Expected sha256 of <name> in a sha256sum-format file ("<hash>  ./<name>"
-# or "<hash>  <name>"); empty when there is no entry.
+# or "<hash>  <name>", also in upper case or with Windows line ends); empty when
+# there is no entry.
 expected_sha256() {  # <checksums> <name>
-    awk -v n="$2" '{ f = $2; sub(/^\*/, "", f); sub(/^\.\//, "", f); if (f == n) { print $1; exit } }' "$1"
+    awk -v n="$2" '{ sub(/\r$/, ""); f = $2; sub(/^\*/, "", f); sub(/^\.\//, "", f); if (f == n) { print tolower($1); exit } }' "$1"
 }
 
 # Check a downloaded release asset; exits with 3 when it can't be verified.
@@ -200,13 +203,18 @@ download_and_install() {
     tmpdir="$(mktemp -d)"
     trap 'rm -rf "${tmpdir:-}"' EXIT
 
-    info "Downloading ${bundle}..."
-    if ! curl -fsSL -o "${tmpdir}/${bundle}" "$url"; then
-        error "Failed to download ${bundle}"
-        info "URL: $url"
-        info "Verify ${VERSION} has a ${PLATFORM} build at:"
-        info "  https://github.com/${GITHUB_REPO}/releases/tag/${VERSION}"
-        exit 1
+    if [ -n "${DEPS_BUNDLE:-}" ]; then
+        info "Using ${DEPS_BUNDLE}"
+        cp "$DEPS_BUNDLE" "${tmpdir}/${bundle}"
+    else
+        info "Downloading ${bundle}..."
+        if ! curl -fsSL -o "${tmpdir}/${bundle}" "$url"; then
+            error "Failed to download ${bundle}"
+            info "URL: $url"
+            info "Verify ${VERSION} has a ${PLATFORM} build at:"
+            info "  https://github.com/${GITHUB_REPO}/releases/tag/${VERSION}"
+            exit 1
+        fi
     fi
 
     verify "${tmpdir}/${bundle}" "$bundle" "$tmpdir"

@@ -3,7 +3,8 @@
 
 The bundle is installed only if its sha256 matches the one published beside it
 in the release (`<bundle>.sha256`), or `NANOSB_RUNTIME_SHA256` when that is set.
-On a mismatch nothing is installed.
+On a mismatch nothing is installed. The published checksum comes from the same place as the file, so it catches a
+damaged or mixed-up download, not a changed release.
 
 ## Configuration
 

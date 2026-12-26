@@ -55,7 +55,7 @@ if [ -z "$want" ]; then
   }
   want="$(awk 'NR == 1 { print $1 }' "$tmp/$asset.sha256")"
 fi
-want="$(printf '%s' "$want" | tr 'A-F' 'a-f')"
+want="$(printf '%s' "$want" | tr -d '[:space:]' | tr 'A-F' 'a-f')"
 case "$want" in *[!0-9a-f]*) want="" ;; esac
 [ "${#want}" -eq 64 ] || {
   echo "ensure-runtime: no sha256 in NANOSB_RUNTIME_SHA256 or $url.sha256; set NANOSB_RUNTIME_SHA256 to the sha256 of $asset" >&2

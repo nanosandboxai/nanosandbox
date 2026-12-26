@@ -370,7 +370,7 @@ else ok; fi
 begin "ensure-runtime.sh: NANOSB_RUNTIME_SHA256 counts, with or without a published checksum"
 publish own1 ""
 publish own2 "$GOOD  $ASSET"
-UPPER="$(printf '%s' "$GOOD" | tr 'a-f' 'A-F')"
+UPPER=" $(printf '%s' "$GOOD" | tr 'a-f' 'A-F')"$'\r\n'   # as pasted from a Windows file
 if ! run_web_ensure own1 "$UPPER"; then fail "refused: $(tail -5 "$SANDBOX/rt-out")"
 elif ! installed own1; then fail "runtime was not installed"
 elif run_web_ensure own2 "$WRONG"; then fail "installed against NANOSB_RUNTIME_SHA256"
