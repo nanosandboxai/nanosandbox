@@ -110,15 +110,24 @@ def of_run(name: str, run: str) -> bool:
 def clean_up(socket: str, run: str) -> List[str]:
     """Remove every sandbox of ``run``, and its snapshots and volumes. Returns
     the names of the sandboxes."""
-    return limited("clean up", LIMIT, lambda: _clean_up(socket, run))
+    return limited("clean up", LIMIT, lambda: remove_all(SandboxClient.connect(socket), run))
 
 
-def _clean_up(socket: str, run: str) -> List[str]:
-    client = SandboxClient.connect(socket)
+def remove_all(client: Any, run: str) -> List[str]:
+    """``clean_up`` on a client. One that can't be removed does not keep the
+    others: every failure is reported at the end."""
+    problems: List[str] = []
+
+    def attempt(what: str, call: Callable[[], Any]) -> None:
+        try:
+            call()
+        except NanosbError as err:
+            problems.append(f"{what}: {err}")
+
     boxes = [s["name"] for s in client.list(True) if of_run(s["name"], run)]
     for snapshot in client.snapshots():
         if of_run(snapshot["id"], run) or of_run(snapshot["sandbox"], run):
-            client.sandbox(run).snapshot_remove(snapshot["id"])
+            attempt(snapshot["id"], lambda: client.sandbox(run).snapshot_remove(snapshot["id"]))
     for name in boxes:
         sandbox = client.sandbox(name)
         try:  # a running sandbox answers for the volumes
@@ -127,7 +136,9 @@ def _clean_up(socket: str, run: str) -> List[str]:
                     sandbox.volume_remove(volume["name"])
         except NanosbError:
             pass  # it has ended
-        sandbox.remove(True)
+        attempt(name, lambda: sandbox.remove(True))
+    if problems:
+        raise AssertionError("; ".join(problems))
     return boxes
 
 

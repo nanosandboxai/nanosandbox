@@ -222,47 +222,79 @@ def left_of(home, run):
             for path in sorted((home / kind).glob("*")) if of_run(path.name, run)]
 
 
-def sweep(home, run, remove, seconds=5):
+class CleanFailed(Exception):
+    """What the helper said to a clean-up."""
+
+
+def sweep(home, run, remove, seconds=60, grace=5, pause=1):
     """Remove what a run left in a home: `remove(home, run)` asks the helper to.
-    Returns what went wrong, one line each."""
-    problems, deadline = [], time.monotonic() + seconds
+    A refusal can be over a moment later, so it goes on until nothing is left or
+    `seconds` have passed. Returns what went wrong, one line each."""
+    began, error = time.monotonic(), None
     while left_of(home, run):
         try:
             remove(home, run)
-        except (OSError, subprocess.SubprocessError) as err:
-            problems.append(f"cleaning {home} failed: {err}")
+        except (OSError, CleanFailed) as err:
+            error = err
+        waited = time.monotonic() - began
+        boxes = [path for path in left_of(home, run) if path.parent.name == "sandboxes"]
+        for box in boxes:
+            # The helper does not list one whose create was cut off. It may
+            # still be starting: it says so in its state file at once.
+            if waited > grace and not (box / "state.json").exists():
+                shutil.rmtree(box, ignore_errors=True)
+        if not boxes:
+            # Nothing writes to them now; one that was cut off is not listed.
+            for path in left_of(home, run):
+                shutil.rmtree(path, ignore_errors=True)
+        if not left_of(home, run):
+            return []
+        if waited > seconds:
             break
-        # The helper does not list one whose create was cut off: it may still
-        # be starting.
-        if not left_of(home, run) or time.monotonic() > deadline:
-            break
-        time.sleep(min(1, seconds / 5))
-    for path in left_of(home, run):
-        if path.parent.name == "sandboxes" and not (path / "state.json").exists():
-            shutil.rmtree(path, ignore_errors=True)
-    problems += [f"left behind: {path}" for path in left_of(home, run)]
-    return problems
+        time.sleep(pause)
+    left = left_of(home, run)
+    return ([f"cleaning {home} failed: {error}"] if left and error else []) + [f"left behind: {p}" for p in left]
 
 
 # Through the Python SDK; the volumes without a sandbox, which it has no method for.
 REMOVE = """
 import sys, live
-helper, run = live.Helper(), sys.argv[1]
-try:
-    live.clean_up(helper.socket, run)
+helper, run, problems = live.Helper(), sys.argv[1], []
+def volumes():
     client = live.SandboxClient.connect(helper.socket)
     for volume in client._call({"type": "volume_list"})["volumes"]:
         if live.of_run(volume["name"], run):
             client._call({"type": "volume_remove", "volume": volume["name"]})
+try:
+    for step in (lambda: live.clean_up(helper.socket, run), lambda: live.limited("volumes", 30, volumes)):
+        try:
+            step()
+        except Exception as err:
+            problems.append(str(err))
 finally:
     helper.close()
+sys.exit("; ".join(problems) or 0)
 """
 
 
-def remover(sdk, env):
+def remover(sdk, env, temp, script=REMOVE, seconds=150):
+    """The `remove` of sweep(). Its limit is longer than those in the script
+    together: past it the script is ended, with the helper it started."""
     def remove(home, run):
-        subprocess.run([sys.executable, "-c", REMOVE, run], cwd=sdk / "python/tests", check=True, timeout=60,
-                       capture_output=True, env={**env, "NANOSB_HOME": str(home)})
+        with tempfile.TemporaryFile() as out:
+            process = subprocess.Popen(
+                [sys.executable, "-c", script, run], cwd=sdk / "python/tests", stdin=subprocess.DEVNULL,
+                stdout=out, stderr=subprocess.STDOUT, start_new_session=not WINDOWS,
+                env={**env, "NANOSB_HOME": str(home)})
+            try:
+                process.wait(seconds)
+                ended = "" if process.returncode == 0 else f"exit status {process.returncode}"
+            except subprocess.TimeoutExpired:
+                ended = f"no end after {seconds} s"
+            if ended:
+                stop(process, temp, run)
+                out.seek(0)
+                raise CleanFailed(f"{ended}: {out.read().decode('utf-8', 'replace').strip()[-2000:]}")
     return remove
 
 
@@ -307,7 +339,7 @@ def run(language, sdk, env, homes, run_id, minutes):
         if status != 0:
             stop(process, temp, name)
             for home in (Path(env["NANOSB_HOME"]), first_home):
-                for problem in sweep(home, name, remover(sdk, env)):
+                for problem in sweep(home, name, remover(sdk, env, temp)):
                     ended += f"\n{problem}"
         for folder in temp.glob(f"nsb-{name}-*"):
             shutil.rmtree(folder, ignore_errors=True)

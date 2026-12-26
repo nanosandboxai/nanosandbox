@@ -223,7 +223,7 @@ class Sweep(unittest.TestCase):
         self.make("go1x-cut", listed=False)
         self.make("go1-s", "go1x-s", kind="snapshots")
         self.make("go1-v", "go1x-v", kind="volumes")
-        self.assertEqual(live.sweep(self.home, self.RUN, self.helper, seconds=0.2), [])
+        self.assertEqual(self.sweep(self.helper, seconds=10), [])
         self.assertEqual(self.names(), sorted([*others, "go1x-cut"]))
         self.assertEqual(self.names("snapshots") + self.names("volumes"), ["go1x-s", "go1x-v"])
 
@@ -241,19 +241,72 @@ class Sweep(unittest.TestCase):
             if len(calls) == 2:
                 (self.home / "sandboxes/go1-a/state.json").write_text("{}")
 
-        self.assertEqual(live.sweep(self.home, self.RUN, helper, seconds=2), [])
+        self.assertEqual(self.sweep(helper, seconds=10, grace=10), [])
         self.assertEqual((len(calls), self.names()), (3, []))
 
-    def test_a_helper_that_hangs_ends_nothing_else(self):
+    def sweep(self, helper, **options):
+        return live.sweep(self.home, self.RUN, helper, **{"seconds": 0.3, "pause": 0.05, "grace": 0.1, **options})
+
+    def test_a_refusal_is_not_the_end(self):
+        """A supervisor that still starts refuses even a forced remove."""
+        self.make("go1-a")
+        calls = []
+
+        def helper(home, run):
+            calls.append(run)
+            if len(calls) < 3:
+                raise live.CleanFailed("go1-a: invalid_state: it is starting")
+            self.helper(home, run)
+
+        self.assertEqual(self.sweep(helper, seconds=10), [])
+        self.assertEqual((len(calls), self.names()), (3, []))
+
+    def test_what_the_helper_said_is_shown(self):
         self.make("go1-a")
 
         def helper(home, run):
-            raise subprocess.TimeoutExpired("helper", 60)
+            raise live.CleanFailed("exit status 1: go1-a: io: no space left")
 
-        problems = live.sweep(self.home, self.RUN, helper)
-        self.assertIn("timed out after 60 seconds", problems[0])
-        self.assertEqual(problems[1], f"left behind: {self.home}/sandboxes/go1-a".replace("/", os.sep))
+        self.assertEqual(self.sweep(helper), [
+            f"cleaning {self.home} failed: exit status 1: go1-a: io: no space left",
+            f"left behind: {self.home / 'sandboxes/go1-a'}"])
         self.assertEqual(self.names(), ["go1-a"], "a listed sandbox still runs: its folder stays")
+
+    def test_cut_off_snapshots_and_volumes_go_after_the_sandboxes(self):
+        for kind in ("snapshots", "volumes"):
+            self.make("go1-cut", "go1x-cut", kind=kind)
+        seen = []
+
+        def only_boxes(home, run):
+            seen.append(self.names("snapshots"))
+            for path in (home / "sandboxes").glob("go1-*"):
+                shutil.rmtree(path)
+
+        self.make("go1-a")
+        self.assertEqual(self.sweep(only_boxes, seconds=10), [])
+        self.assertEqual(seen, [["go1-cut", "go1x-cut"]])
+        self.assertEqual((self.names("snapshots"), self.names("volumes")), (["go1x-cut"], ["go1x-cut"]))
+
+        self.make("go1-a")
+        self.make("go1-cut", kind="volumes")
+        self.assertEqual(len(self.sweep(lambda home, run: None)), 2)
+        self.assertEqual(self.names("volumes"), ["go1-cut", "go1x-cut"], "a sandbox may still use it")
+
+    def remover(self, script, seconds):
+        (self.home / "python/tests").mkdir(parents=True)
+        return live.remover(self.home, dict(os.environ), self.home, script, seconds)
+
+    def test_a_failed_removal_says_why(self):
+        with self.assertRaisesRegex(live.CleanFailed, "^exit status 1: the reason$"):
+            self.remover("import sys; sys.exit('the reason')", 30)(self.home, self.RUN)
+
+    @unittest.skipIf(os.name == "nt", "looks at a process id")
+    def test_a_removal_that_hangs_is_ended_with_its_helper(self):
+        script = ("import subprocess, sys, time; p = subprocess.Popen(['sleep', '100'], stdout=subprocess.DEVNULL); "
+                  "print('helper', p.pid, flush=True); time.sleep(100)")
+        with self.assertRaisesRegex(live.CleanFailed, r"no end after 2 s: helper \d+") as raised:
+            self.remover(script, 2)(self.home, self.RUN)
+        self.assertTrue(ended(int(str(raised.exception).split()[-1])))
 
 
 def ended(pid):
