@@ -3389,6 +3389,46 @@ async fn spawn_supervisor_panel_reports_project_mount_failure() {
     }
 }
 
+/// A panel whose start still waits for the last run to end can be given up: at
+/// once, with nothing started, and no message of a failure.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_start_that_waits_can_be_given_up() {
+    ensure_fake_running_supervisor();
+    let name = "tui-ending-run";
+    let dir = nanosb_host::supervisor::sandbox_dir(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    // This process stands for its supervisor.
+    let state = serde_json::json!({
+        "sandbox_name": name, "state": "running", "ending": true, "pid": null,
+        "exit_code": null, "started_at": "t", "config_hash": "h",
+        "supervisor_pid": std::process::id(),
+    });
+    // (Other tests ask what every sandbox works in.)
+    std::fs::write(dir.join("config.json"), r#"{"mounts":[]}"#).unwrap();
+    std::fs::write(dir.join("state.json"), state.to_string()).unwrap();
+    let config = sandbox::AgentSandboxConfig::builder()
+        .name(name)
+        .image("alpine:latest")
+        .build();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let (cancel, cancelled) = tokio::sync::watch::channel(false);
+    let start =
+        tokio::spawn(async move { spawn_supervisor_panel(config, 7, &tx, cancelled).await });
+    let mut said = String::new();
+    while !said.contains("Waiting for the last run") {
+        match rx.recv().await {
+            Some(AppEvent::SandboxCreating { message, .. }) => said = message,
+            _ => panic!("it did not wait: {said}"),
+        }
+    }
+    cancel.send(true).unwrap();
+    let ended = tokio::time::timeout(std::time::Duration::from_secs(2), start).await;
+    std::fs::remove_dir_all(&dir).unwrap();
+    let ended = ended.expect("it waits on").unwrap();
+    assert!(matches!(ended, super::app::StartEnd::Undone));
+    assert!(rx.recv().await.is_none());
+}
+
 /// A name that is a path (`/add --name`) is refused with the rule for names.
 #[tokio::test]
 async fn a_panel_whose_name_is_no_name_is_not_started() {

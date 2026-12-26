@@ -2293,8 +2293,9 @@ pub(crate) async fn spawn_supervisor_panel(
         message: "Planning deploy...".into(),
     });
 
-    // Held until the sandbox runs. It may wait for the last run to end.
-    let (dir, tell) = (sandbox_dir.clone(), tx.clone());
+    // Held until the sandbox runs. It may wait for the last run to end, unless it
+    // is given up meanwhile.
+    let (dir, tell, given_up) = (sandbox_dir.clone(), tx.clone(), cancelled.clone());
     let starting = match nanosb_protocol::check_sandbox_name(&name) {
         Err(e) => Err(anyhow::anyhow!(e.message)),
         Ok(()) => tokio::task::spawn_blocking(move || {
@@ -2304,13 +2305,16 @@ pub(crate) async fn spawn_supervisor_panel(
             };
             let waiter = nanosb_host::starting::Waiter {
                 say: &say,
-                gone: &|| false,
+                gone: &|| *given_up.borrow(),
             };
             nanosb_host::starting::claim_for(&dir, &waiter)
         })
         .await
         .unwrap_or_else(|e| Err(e.into())),
     };
+    if *cancelled.borrow() {
+        return StartEnd::Undone;
+    }
     let starting = match starting {
         Ok(claim) => claim,
         Err(e) => {
@@ -2321,9 +2325,6 @@ pub(crate) async fn spawn_supervisor_panel(
             return StartEnd::Undone;
         }
     };
-    if *cancelled.borrow() {
-        return StartEnd::Undone;
-    }
     if let Err(e) = agent::refuse_unsaved_disk(&sandbox_dir) {
         let _ = tx.send(AppEvent::SandboxFailed {
             panel_id,

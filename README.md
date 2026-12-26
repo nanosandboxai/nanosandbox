@@ -885,8 +885,8 @@ hooks, its branches. git, and any program that runs git, obeys those the next
 time you use it there. Use a clone for an agent you don't trust with that.
 
 A sandbox that is still being started when its panel is killed or the TUI is left
-(`/kill`, `/destroy`, `/quit`) is stopped too, and the clone made for that start
-is removed; what can't be undone is named.
+(`/kill`, `/destroy`, `/quit`) is stopped too, also while it still waits for the
+sandbox's last run to end, and the clone made for that start is removed; what can't be undone is named.
 
 At teardown (`/kill`, `/destroy`, a sandbox that ended) each clone is
 auto-committed and its branch fetched back to `refs/nanosb/<id>`. If the agent
