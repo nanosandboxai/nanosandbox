@@ -50,7 +50,7 @@ class FakeHelper:
 
     def push(self, obj) -> None:
         with self._lock:
-            self._queue.append(json.dumps(obj, separators=(",", ":")))
+            self._queue.append(json.dumps(obj, separators=(",", ":"), ensure_ascii=False))
 
     def _pop(self):
         with self._lock:
@@ -247,6 +247,13 @@ class ClientTest(unittest.TestCase):
         box = client.sandbox("a")
         box.fs_write("/tmp/x", b"hello")
         self.assertEqual(box.fs_read("/tmp/x"), b"hello")
+
+    def test_long_non_ascii_text_is_kept(self) -> None:
+        # Whatever a read's size, one half has a character across its end.
+        text = "\u00e9" * 60000 + "a" + "\u00e9" * 60000
+        self.helper.push({"type": "fs_content", "content": text})
+        client = SandboxClient.connect(self.helper.path)
+        self.assertEqual(client.sandbox("a").fs_read_to_string("/tmp/a"), text)
 
     def test_exec_stream(self) -> None:
         self.helper.push({"type": "ok", "version": "1"})

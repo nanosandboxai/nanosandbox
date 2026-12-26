@@ -675,6 +675,22 @@ func TestAttachRaisesAnErrorThatAnswersInput(t *testing.T) {
 	})
 }
 
+func TestLongNonAsciiTextIsKept(t *testing.T) {
+	withHelper(t, func(h *FakeHelper) {
+		// Whatever a read's size, one half has a character across its end.
+		text := strings.Repeat("\u00e9", 60000) + "a" + strings.Repeat("\u00e9", 60000)
+		h.Push(nanosandbox.JsonParseOr(`{"type":"fs_content","content":"` + text + `"}`))
+		client, err := nanosandbox.Connect(h.Path)
+		if err != nil {
+			t.Fatalf("connect: %v", err)
+		}
+		got, rerr := client.Sandbox("a").FsReadToString("/tmp/a")
+		if rerr != nil || got != text {
+			t.Fatalf("text of %d bytes came back as %d bytes, %v", len(text), len(got), rerr)
+		}
+	})
+}
+
 func TestMetricsStream(t *testing.T) {
 	withHelper(t, func(h *FakeHelper) {
 		h.Push(nanosandbox.JsonParseOr(`{"type":"ok","version":"1"}`))

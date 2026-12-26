@@ -81,6 +81,18 @@ public class JsonTest {
     }
 
     [TestMethod]
+    public void Test_Long_non_ascii_text_is_kept() {
+        // Whatever a read's size, one half has a character across its end.
+        String half = new String('\u00e9', 60000);
+        String text = half + "a" + half;
+        using (FakeHelper h = new FakeHelper()) {
+            h.pushScript("{\"type\":\"fs_content\",\"content\":\"" + text + "\"}");
+            SandboxClient client = SandboxClient.connect(h.Path());
+            Assert.IsTrue(client.sandbox("box").fsReadToString("/tmp/a") == text);
+        }
+    }
+
+    [TestMethod]
     public void Test_Restart_sends_restart() {
         using (FakeHelper h = new FakeHelper()) {
             h.pushScript("{\"type\":\"ok\",\"version\":\"1\"}");
