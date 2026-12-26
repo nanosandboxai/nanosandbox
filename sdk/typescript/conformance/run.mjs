@@ -545,8 +545,8 @@ function evaluateAssert(assertBlock, state) {
     if (!cond) failures.push(msg);
   };
 
-  if ("builders" in assertBlock) {
-    check(state.errors.length === 0, `builders: ${JSON.stringify(state.errors)}`);
+  if (!["error_code", "error_codes", "expects_unsupported"].some((key) => key in assertBlock)) {
+    check(state.errors.length === 0, `unexpected errors: ${JSON.stringify(state.errors)}`);
   }
   if ("exit_code" in assertBlock) {
     check(

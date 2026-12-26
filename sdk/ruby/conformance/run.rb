@@ -314,7 +314,9 @@ def evaluate_assert(assert, state)
   failures = []
   check = ->(cond, msg) { failures << msg unless cond }
 
-  check.call(state.errors.empty?, "builders: #{state.errors}") if assert.key?("builders")
+  if (%w[error_code error_codes expects_unsupported] & assert.keys).empty?
+    check.call(state.errors.empty?, "unexpected errors: #{state.errors}")
+  end
   check.call(state.exit_code == assert["exit_code"], "exit_code expected #{assert['exit_code']} got #{state.exit_code}") if assert.key?("exit_code")
   check.call(state.stdout == assert["stdout_equals"], "stdout_equals expected #{assert['stdout_equals'].inspect} got #{state.stdout.inspect}") if assert.key?("stdout_equals")
   check.call(state.stderr == assert["stderr_equals"], "stderr_equals mismatch") if assert.key?("stderr_equals")

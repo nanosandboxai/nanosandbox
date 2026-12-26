@@ -96,6 +96,9 @@ These are the observable behaviours of `nanosb-conformance serve` (see
   `name` is answered `internal` (`create` without `spec.name`: `bad_request`).
   `attach_input` / `attach_resize`, `exec_input` / `exec_resize` and `fs_data`
   are answered `unsupported` unless their stream is open on the same connection.
+- **Requests during a stream.** While an `attach` or an `exec_stream` is open on a
+  connection, any request but its own body frames gets no answer. During an
+  `fs_write_stream` it is answered `invalid_state`, which ends the write.
 
 ### Response frame shapes
 
@@ -311,6 +314,9 @@ the ack, then sends one `fs_data` frame per chunk (each answered with an `ok`
 ack), the last with `eof: true`.
 
 ## 7. `assert` conventions
+
+An error that the SDK raised fails the scenario, unless `assert` has
+`error_code`, `error_codes` or `expects_unsupported`.
 
 The driver interprets these keys (all optional; unknown keys ignored):
 

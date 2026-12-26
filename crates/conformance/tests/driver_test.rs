@@ -584,6 +584,17 @@ fn check_eq<T: PartialEq + std::fmt::Debug>(
 fn evaluate_assert(assert: &Value, state: &DriverState) -> Result<(), String> {
     let a = assert.as_object().ok_or("assert must be an object")?;
 
+    if !["error_code", "error_codes", "expects_unsupported"]
+        .iter()
+        .any(|key| a.contains_key(*key))
+        && !state.errors.is_empty()
+    {
+        return Err(format!(
+            "unexpected errors: {:?} {:?}",
+            state.errors, state.error_messages
+        ));
+    }
+
     if let Some(expected) = a.get("exit_code").and_then(Value::as_i64) {
         let actual = state
             .last_exec

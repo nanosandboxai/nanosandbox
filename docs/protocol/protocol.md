@@ -638,9 +638,10 @@ The contract:
 bidirectional: after the opening ack the client may interleave `exec_input`
 (live stdin) and `exec_resize` (PTY size) request frames, each answered with an
 `ok` ack, until the terminal `guest exit`/`error` frame. This is the same
-client→server-frame pattern already used by `fs_write_stream`. These frame
-types are only valid during a tty `exec_stream`; sent standalone they answer
-`invalid_state`.
+client→server-frame pattern already used by `fs_write_stream`. An
+`exec_stream` without a tty takes `exec_input` too. Sent outside an
+`exec_stream`, these frames are answered `unsupported` by the helper
+(`invalid_state` on a sandbox's own socket).
 
 `attach` works the same way with `attach_input` and `attach_resize`. The ack of
 such a frame is not always the next frame: the helper sends `guest` output as

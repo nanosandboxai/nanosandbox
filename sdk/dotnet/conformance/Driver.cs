@@ -344,6 +344,11 @@ class Driver {
 
     public static List<String> evaluateAssert(JsonValue assertBlock, DriverState state) {
         List<String> failures = new List<String>();
+        if (!assertBlock.has("error_code") && !assertBlock.has("error_codes") && !assertBlock.has("expects_unsupported")) {
+            foreach (ErrorPair e in state.errors) {
+                failures.Add("unexpected error: " + e.errorCode + ": " + e.message);
+            }
+        }
         if (assertBlock.has("exit_code")) {
             long want = assertBlock.intVal("exit_code");
             if (state.exitCode != (int) want) {

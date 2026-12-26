@@ -186,6 +186,24 @@ fn handle_conn(
             Some(r) => r,
             None => return,
         };
+        match open {
+            // Only the stream's own frames are read; the rest gets no answer.
+            Some(OpenStream::Attach | OpenStream::Exec) if OpenStream::of_body(&typed) != open => {
+                continue;
+            }
+            Some(OpenStream::FsWrite) if OpenStream::of_body(&typed) != open => {
+                let refusal = error_frame(
+                    "invalid_state",
+                    &format!("expected fs_data frame during fs_write_stream, got {req}"),
+                );
+                open = None;
+                if write_frame(&mut writer, &refusal).is_err() {
+                    return;
+                }
+                continue;
+            }
+            _ => {}
+        }
         let ty = req.get("type").and_then(Value::as_str).unwrap_or("");
         if ty == "hello" {
             // Like the helper: capabilities added after 0.3.0 only for a
@@ -862,20 +880,10 @@ mod tests {
         let input = serde_json::json!({"type": "attach_input", "data": "x"});
         let data =
             |eof: bool| serde_json::json!({"type": "fs_data", "data_base64": "", "eof": eof});
-        let attach = serde_json::json!({"type": "attach", "name": "box"});
         let write = serde_json::json!({"type": "fs_write_stream", "name": "box", "path": "/a"});
         assert_eq!(
             codes(&answers(std::slice::from_ref(&input))),
             ["unsupported"]
-        );
-        assert_eq!(
-            codes(&answers(&[
-                attach,
-                input.clone(),
-                data(false),
-                input.clone()
-            ])),
-            ["ok", "ok", "unsupported", "ok"]
         );
         assert_eq!(
             codes(&answers(&[write, data(false), data(true), data(true)])),
@@ -902,6 +910,63 @@ mod tests {
         assert_eq!(read_resp(&mut reader)["event"], "exit");
         send_req(&mut stream, &input);
         assert_eq!(read_resp(&mut reader)["code"], "unsupported");
+    }
+
+    /// Like the helper: while an attach or an exec streams, only its own body
+    /// frames are read; any other request gets no answer. An exec takes input
+    /// with and without a terminal.
+    #[test]
+    fn an_open_stream_ignores_other_requests() {
+        let body = |stream: &str, text: &str| match stream {
+            "attach" => serde_json::json!({"type": "attach_input", "data": text}),
+            _ => serde_json::json!({"type": "exec_input", "data": text}),
+        };
+        for (stream, tty) in [
+            ("attach", false),
+            ("exec_stream", false),
+            ("exec_stream", true),
+        ] {
+            let ok = |v: &str| serde_json::json!({"type": "ok", "version": v});
+            let s = scenario_with(
+                vec![
+                    serde_json::json!({"expect": {"type": stream}, "respond": ok("open")}),
+                    serde_json::json!({"expect": body(stream, "1"), "respond": ok("1")}),
+                    serde_json::json!({"expect": body(stream, "2"), "respond": ok("2")}),
+                ],
+                vec!["lifecycle", "exec", "fs"],
+            );
+            let server = ConformanceServer::start(s, None, None).unwrap();
+            let (mut stream_conn, mut reader) = connect(server.path());
+            hello(&mut stream_conn, &mut reader);
+            let open = serde_json::json!({
+                "type": stream, "name": "box", "command": "cat", "tty": tty
+            });
+            let mut got = Vec::new();
+            for req in [open, body(stream, "1")] {
+                send_req(&mut stream_conn, &req);
+                got.push(read_resp(&mut reader)["version"].clone());
+            }
+            send_req(&mut stream_conn, &serde_json::json!({"type": "ping"}));
+            send_req(
+                &mut stream_conn,
+                &serde_json::json!({"type": "fs_data", "data_base64": "", "eof": false}),
+            );
+            send_req(&mut stream_conn, &body(stream, "2"));
+            got.push(read_resp(&mut reader)["version"].clone());
+            assert_eq!(got, ["open", "1", "2"], "{stream}, tty {tty}");
+        }
+    }
+
+    /// Like the helper: a streamed write takes only its chunks; anything else
+    /// is refused and ends it.
+    #[test]
+    fn a_streamed_write_ends_with_a_request_that_is_no_chunk() {
+        let got = answers(&[
+            serde_json::json!({"type": "fs_write_stream", "name": "box", "path": "/a"}),
+            serde_json::json!({"type": "ping"}),
+            serde_json::json!({"type": "fs_data", "data_base64": "", "eof": false}),
+        ]);
+        assert_eq!(codes(&got), ["ok", "invalid_state", "unsupported"]);
     }
 
     #[test]

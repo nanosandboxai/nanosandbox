@@ -508,8 +508,8 @@ def evaluate_assert(assert_block: Dict[str, Any], state: DriverState) -> List[st
         if not cond:
             failures.append(msg)
 
-    if "builders" in assert_block:
-        check(not state.errors, f"builders: {state.errors}")
+    if not {"error_code", "error_codes", "expects_unsupported"} & set(assert_block):
+        check(not state.errors, f"unexpected errors: {state.errors}")
     if "exit_code" in assert_block:
         check(state.exit_code == assert_block["exit_code"], f"exit_code: expected {assert_block['exit_code']}, got {state.exit_code}")
     if "stdout_equals" in assert_block:
