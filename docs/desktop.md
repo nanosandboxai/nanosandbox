@@ -935,6 +935,15 @@ The Rust core runs on Windows 11 x64 with the same behaviour; only the OS
 calls differ, all through `nanosb-platform` (no `libc` or `std::os::unix`
 outside `#[cfg(unix)]`):
 
+- **Project clones** lie on NTFS and are shared into the sandbox. The price is
+  speed with many small files, and watchers in the sandbox that do not see
+  changes made on Windows; links and file modes are emulated
+  ([`windows.md`](windows.md), Project workspaces). A new clone is made for the
+  guest's git (`sandbox::project::clone_for_guest`, on every OS): LF line ends whatever the
+  user's `core.autocrlf` says, and on Windows `core.ignorecase` off, the modes of
+  executable files kept (`nanosb_platform::fs::set_guest_mode`) and git's object files not
+  read-only.
+
 - **Helper and supervisors** are reached over named pipes
   (`nanosb_platform::local`; the `helper.sock` / `control.sock` paths are
   marker files). There is no Unix-socket path limit. "The socket exists" is a
@@ -1812,8 +1821,20 @@ mark the clone (`sandbox::project::keep_clone`, a `.kept-<id>` file beside
 it): the launch clean-up, a later Remove and `nanosb gc` leave it, only
 `nanosb cleanup` (`--clone <path>` for one, `--no-limits` for a very large one)
 saves and removes it. *Close pane, keep the clone* while a Kill still saves
-stops that save first (`Workspace::stop_saving`); what it saved stays. On
-Windows, where a sandbox's work lives on its own disk, a Remove of one whose
+stops that save first (`Workspace::stop_saving`); what it saved stays.
+
+On Windows the project clone is the workspace too, as on macOS and Linux
+(`nanosb_host::agent::deploy_plan_with_clone` writes `workspace_mode: shared` with
+the clone as the mount; the TUI plans there as well). Only imported sandboxes
+(*Import sandbox.yml*, as `nanosb apply`) and those 0.4.0-rc1 to rc5 made keep
+their work on their own disk ([`windows.md`](windows.md), Project workspaces). A
+Kill or Recreate of one whose work is not all in its project says why and keeps
+the clone (`nanosb_host::agent::save_and_remove_clone`, over
+`deploy::unsaved_work`), and nothing is created over such a disk
+(`refuse_unsaved_disk`). Once a Stop, Kill or Remove saved it, the app names the
+ref (`deploy::saved_work`, `ref` in `work.json`). One of rc1 to rc5 says at its start
+where it works (`deploy::older_workspace_notice`), and starts also when its unused
+clone is gone (`check_restart_mounts`). A Remove of one whose
 work is not all in its project answers `UnsavedWork` (sketch 2c⁗′): *Save and
 remove* (`sandbox_save_work`: a start without its workload that waits for the
 guest, and a stop that saves; then Remove; the dialog comes again while the save

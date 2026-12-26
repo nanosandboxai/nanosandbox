@@ -257,6 +257,74 @@ mod tests {
         assert_ne!(host, src.path());
     }
 
+    /// What the supervisor of a sandbox with the clone `pm` is given: its config
+    /// and its mounts.
+    fn spawned(
+        config: &sandbox::AgentSandboxConfig,
+        pm: &sandbox::ProjectMount,
+        windows: bool,
+    ) -> (
+        runtime_config::SandboxConfig,
+        Vec<runtime_config::ExtraMount>,
+    ) {
+        use crate::agent::{deploy_plan_with_clone_on, prepare_agent_spawn};
+        let dir = tempfile::tempdir().unwrap();
+        let (plan, rc) = deploy_plan_with_clone_on(config, dir.path(), Some(pm), windows).unwrap();
+        let spawn = prepare_agent_spawn(config, "one-clone", dir.path(), &plan, rc)
+            .unwrap()
+            .spawn;
+        (
+            serde_json::from_str(&spawn.config_json).unwrap(),
+            serde_json::from_str(&spawn.extra_mounts_json).unwrap(),
+        )
+    }
+
+    /// On Windows too the clone the host made is what the sandbox works in: its
+    /// config says `shared` (`isolated` would have the guest make a clone of its
+    /// own, which no part of the app looks at) and its mount is the clone. For
+    /// one repository, several, and a recreate, which resumes its branch.
+    #[test]
+    fn the_hosts_clone_is_the_workspace_on_windows_too() {
+        use runtime_config::WorkspaceMode::{Isolated, Shared};
+        use sandbox::BranchStrategy::{Auto, Resume, ResumeEach};
+        let one = tempfile::tempdir().unwrap();
+        repo(one.path());
+        let two = tempfile::tempdir().unwrap();
+        repo(&two.path().join("api"));
+        repo(&two.path().join("web"));
+        let each = ["api", "web"].map(|r| {
+            let repo = two.path().canonicalize().unwrap().join(r);
+            (repo, "nanosb/oneclone".to_string())
+        });
+        for (src, how) in [
+            (one.path(), Auto),
+            (one.path(), Resume("nanosb/oneclone".into())),
+            (two.path(), Auto),
+            (two.path(), ResumeEach(each.to_vec())),
+        ] {
+            let clones = tempfile::tempdir().unwrap();
+            let mut pm = sandbox::ProjectMount::detect(src).unwrap();
+            let clone = pm.setup_in(clones.path(), "oneclone", &how).unwrap();
+            let config = agent_config(src);
+            for (windows, mode) in [(true, Shared), (false, Isolated)] {
+                let (rc, mounts) = spawned(&config, &pm, windows);
+                assert_eq!(rc.workspace_mode, mode, "windows: {windows}, {how:?}");
+                let project = rc.project.expect("the project stays on record");
+                let at: Vec<_> = mounts
+                    .iter()
+                    .filter(|m| m.target == project.mount_point)
+                    .map(|m| std::path::PathBuf::from(&m.host_path))
+                    .collect();
+                assert_eq!(
+                    at,
+                    std::slice::from_ref(&clone),
+                    "windows: {windows}, {how:?}"
+                );
+            }
+            pm.teardown().unwrap();
+        }
+    }
+
     #[test]
     fn without_a_clone_the_plan_mounts_the_project_path() {
         let src = tempfile::tempdir().unwrap();

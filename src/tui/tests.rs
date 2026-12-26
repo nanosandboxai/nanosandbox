@@ -930,6 +930,19 @@ fn panel_spawn_mounts_the_project_clone_not_the_source() {
         .expect("a workspace mount");
     assert_eq!(std::path::PathBuf::from(&ws.host_path), clone);
     assert_ne!(std::path::PathBuf::from(&ws.host_path), src);
+    // On Windows the config says so too: no clone of the guest's own.
+    let on_windows = crate::tui::run::prepare_panel_spawn_on(
+        &config,
+        "tui-clone-mount",
+        &sandbox_dir,
+        Some(&pm),
+        true,
+    )
+    .unwrap()
+    .spawn;
+    let rc: runtime::SandboxConfig = serde_json::from_str(&on_windows.config_json).unwrap();
+    assert_eq!(rc.workspace_mode, sandbox::WorkspaceMode::Shared);
+    assert_eq!(on_windows.extra_mounts_json, spawn.extra_mounts_json);
     // What the agent writes at its home lands in the clone only.
     std::fs::write(
         std::path::Path::new(&ws.host_path).join("agent.txt"),

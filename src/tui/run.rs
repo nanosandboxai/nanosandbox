@@ -2348,8 +2348,19 @@ pub(crate) fn prepare_panel_spawn(
     sandbox_dir: &std::path::Path,
     project: Option<&sandbox::ProjectMount>,
 ) -> anyhow::Result<nanosb_host::agent::AgentSpawn> {
+    prepare_panel_spawn_on(config, name, sandbox_dir, project, cfg!(windows))
+}
+
+/// [`prepare_panel_spawn`] on Windows or not.
+pub(crate) fn prepare_panel_spawn_on(
+    config: &sandbox::AgentSandboxConfig,
+    name: &str,
+    sandbox_dir: &std::path::Path,
+    project: Option<&sandbox::ProjectMount>,
+    windows: bool,
+) -> anyhow::Result<nanosb_host::agent::AgentSpawn> {
     use nanosb_host::agent;
-    let (plan, rc) = agent::deploy_plan_with_clone(config, sandbox_dir, project)
+    let (plan, rc) = agent::deploy_plan_with_clone_on(config, sandbox_dir, project, windows)
         .map_err(|e| anyhow::anyhow!("Failed to plan deploy: {}", e))?;
     agent::materialize_plan(sandbox_dir, &plan)
         .map_err(|e| anyhow::anyhow!("Failed to materialize deploy plan: {}", e))?;

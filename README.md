@@ -840,6 +840,11 @@ so the agent edits your folder and there is nothing to `/sync` or `/apply`.
 (The TUI's own panels from a `sandbox.yml` follow `workspace.mode`:
 `isolated` clones like `/add --project`, `shared` mounts the folder.)
 
+On Windows the clone is shared into the sandbox the same way (`nanosb apply` there
+keeps an `isolated` project on the sandbox's own disk). Files on NTFS are slower
+with many small files, and watchers in the sandbox do not see changes made on
+Windows; see [`docs/windows.md`](docs/windows.md#project-workspaces).
+
 Agent changes stay in the sandbox clone until you review them. From the TUI:
 
 ```

@@ -1420,9 +1420,51 @@ fn stop_sandbox(name: &str) {
 #[cfg(test)]
 mod tests {
     use super::{
-        bind_unless_served, capabilities, driver_unavailable, hello_response, relay_fs_write,
-        security_rejection,
+        bind_unless_served, capabilities, driver_unavailable, hello_response, rebind_restored,
+        relay_fs_write, security_rejection,
     };
+
+    /// A fork or a restored snapshot of a sandbox with a project works in the
+    /// same clone as the one it was taken of, on Windows too: its config still
+    /// says `shared` and its mount still names the clone.
+    #[test]
+    fn a_fork_keeps_the_clone_as_its_workspace() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (old, new) = (tmp.path().join("one"), tmp.path().join("two"));
+        std::fs::create_dir(&new).unwrap();
+        let clone = tmp.path().join("clones/a1");
+        let config = serde_json::json!({
+            "name": "one", "workspace_mode": "shared",
+            "project": {"path": tmp.path(), "mount_point": "/home/developer/app"},
+        })
+        .to_string();
+        let mounts = serde_json::json!([
+            {"tag": "nanosb-0", "host_path": clone, "target": "/home/developer/app"},
+            {"tag": "nanosb-1", "host_path": old.join("state"), "target": "/home/developer/.x"},
+        ]);
+        let deploy = serde_json::json!({
+            "config_json": config, "extra_mounts_json": mounts.to_string()
+        });
+        std::fs::write(new.join("config.json"), &config).unwrap();
+        std::fs::write(new.join("deploy.json"), deploy.to_string()).unwrap();
+
+        rebind_restored(&new, &old, "one", "two");
+
+        let read = |f: &str| -> serde_json::Value {
+            serde_json::from_str(&std::fs::read_to_string(new.join(f)).unwrap()).unwrap()
+        };
+        let deploy = read("deploy.json");
+        let inner = |k: &str| -> serde_json::Value {
+            serde_json::from_str(deploy[k].as_str().unwrap()).unwrap()
+        };
+        for config in [read("config.json"), inner("config_json")] {
+            assert_eq!(config["name"], "two");
+            assert_eq!(config["workspace_mode"], "shared");
+        }
+        let mounts = inner("extra_mounts_json");
+        assert_eq!(mounts[0]["host_path"], serde_json::json!(clone));
+        assert_eq!(mounts[1]["host_path"], serde_json::json!(new.join("state")));
+    }
     use nanosb_protocol::{
         Capability, ErrorCode, HelloRequest, Response, SandboxSpec, SecurityContext,
     };
