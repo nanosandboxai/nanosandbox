@@ -348,6 +348,22 @@ class ClientTest < Minitest::Test
     assert_equal "a", req["name"]
   end
 
+  # The helper reads `timeout_secs` as an unsigned integer and refuses 30.0.
+  def test_wait_sends_whole_seconds
+    client = SandboxClient.connect(@helper.path)
+    sent = [
+      ->(box) { box.wait_until_stopped },
+      ->(box) { box.wait_until_stopped(5) },
+      ->(box) { box.wait(0.2) }
+    ].map do |call|
+      @helper.push("type" => "wait", "exit_code" => 0, "exited_at_ms" => 1, "state" => "stopped")
+      call.call(client.sandbox("a"))
+      @helper.requests.last["timeout_secs"]
+    end
+    assert_equal [30, 5, 1], sent
+    assert(sent.all? { |secs| secs.is_a?(Integer) }, sent.inspect)
+  end
+
   def test_wait_error_raises
     @helper.push("type" => "error", "code" => "not_found", "message" => "nope")
     client = SandboxClient.connect(@helper.path)

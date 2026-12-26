@@ -46,7 +46,8 @@ export class Sandbox {
 
   async wait(timeoutSecs = null) {
     const req = { type: "wait", name: this._name };
-    if (timeoutSecs !== null && timeoutSecs !== undefined) req.timeout_secs = timeoutSecs;
+    // The wire carries whole seconds; never wait shorter than asked.
+    if (timeoutSecs !== null && timeoutSecs !== undefined) req.timeout_secs = Math.ceil(timeoutSecs);
     const resp = await this._client._call(req);
     return {
       exitCode: resp.exit_code,

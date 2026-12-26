@@ -473,6 +473,19 @@ test("long non-ASCII text is kept", async () => {
   });
 });
 
+// The helper reads `timeout_secs` as an unsigned integer and refuses 1.5.
+test("wait sends whole seconds, rounded up", async () => {
+  await withHelper(async (helper) => {
+    const client = await SandboxClient.connect(helper.path);
+    const box = client.sandbox("a");
+    for (const [secs, want] of [[undefined, 30], [5, 5], [1.5, 2], [0.2, 1]]) {
+      helper.push({ type: "wait", exit_code: 0, exited_at_ms: 1, state: "stopped" });
+      await box.waitUntilStopped(secs);
+      assert.equal(helper.requests().at(-1).timeout_secs, want);
+    }
+  });
+});
+
 test("metrics stream", async () => {
   await withHelper(async (helper) => {
     helper.push({ type: "ok", version: "1" });

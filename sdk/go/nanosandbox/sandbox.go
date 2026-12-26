@@ -3,6 +3,8 @@
 // in `sandbox_fs.go` to keep this file focused.
 package nanosandbox
 
+import "math"
+
 // Sandbox is a handle bound to one sandbox.
 type Sandbox struct {
 	Client *SandboxClient
@@ -132,7 +134,8 @@ func (b *Sandbox) Wait(timeoutSecs *float64) (WaitResult, error) {
 	req.Set("type", JsonStringValue("wait"))
 	req.Set("name", JsonStringValue(b.Name))
 	if timeoutSecs != nil {
-		req.Set("timeout_secs", JsonNumberValue(*timeoutSecs))
+		// The wire carries whole seconds; never wait shorter than asked.
+		req.Set("timeout_secs", JsonNumberValue(math.Ceil(*timeoutSecs)))
 	}
 	resp, err := b.Client.Call(req)
 	if err != nil {
