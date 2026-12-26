@@ -77,7 +77,8 @@ impl Ending {
 /// The one who waits for a claim.
 #[derive(Clone, Copy)]
 pub struct Waiter<'a> {
-    /// Tell the user what is waited for, when that takes longer than a second.
+    /// Tell the user what is waited for, when that takes longer than a second, and
+    /// again how far it is.
     pub say: &'a dyn Fn(&str),
     /// Whether nobody wants the sandbox any more: then it is not claimed.
     pub gone: &'a dyn Fn() -> bool,
@@ -160,13 +161,19 @@ fn take(
     let client = SupervisorClient::at(dir.to_path_buf());
     let name = name(dir);
     let since = std::time::Instant::now();
-    let mut said = false;
+    let mut said: Option<(Instant, String)> = None;
     loop {
         let life = client.life();
         // Also before it gives up: a look can take seconds (a busy pipe).
-        if life == Life::Ending && !said && since.elapsed() >= Duration::from_secs(1) {
-            said = true;
-            (waiter.say)(&format!("Waiting for the last run of '{name}' to end..."));
+        if life == Life::Ending && since.elapsed() >= Duration::from_secs(1) {
+            let what = what_ends(dir, &name);
+            let news = said
+                .as_ref()
+                .is_none_or(|(at, last)| at.elapsed() >= SAY_AGAIN && *last != what);
+            if news {
+                (waiter.say)(&what);
+                said = Some((Instant::now(), what));
+            }
         }
         waiter.stays(&name)?;
         match life {
@@ -180,6 +187,23 @@ fn take(
             Life::Ending => {}
         }
         std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// How often one who waits is told how far the save is.
+const SAY_AGAIN: Duration = match cfg!(test) {
+    true => Duration::from_millis(500),
+    false => Duration::from_secs(10),
+};
+
+/// What the last run of the sandbox `name` in `dir` still does.
+fn what_ends(dir: &Path, name: &str) -> String {
+    match crate::supervisor::save_progress::moving(dir) {
+        Some(save) => format!(
+            "Waiting for the last run of '{name}', which saves its work to the project ({} MB so far)...",
+            save.moved_bytes / 1_000_000
+        ),
+        None => format!("Waiting for the last run of '{name}' to end..."),
     }
 }
 
@@ -544,15 +568,36 @@ pub(crate) mod tests {
         };
         save_progress::write(&dir, &moves).unwrap();
         let short = Duration::from_millis(300);
+        let said = std::cell::RefCell::new(Vec::new());
+        let waiter = Waiter {
+            say: &|what| said.borrow_mut().push(what.to_string()),
+            ..PATIENT
+        };
         std::thread::scope(|s| {
             s.spawn(|| {
-                std::thread::sleep(short * 4);
+                for mb in 1..=3 {
+                    let moves = SaveProgress {
+                        moved_bytes: mb * 1_000_000,
+                        ..moves
+                    };
+                    save_progress::write(&dir, &moves).unwrap();
+                    std::thread::sleep(short * 4);
+                }
                 save_progress::clear(&dir);
                 state("stopped", None);
             });
-            let taken = take(&dir, Duration::ZERO, Ending::start(short), true, &PATIENT);
+            let taken = take(&dir, Duration::ZERO, Ending::start(short), true, &waiter);
             assert!(taken.is_ok(), "{taken:?}");
         });
+        // How far it is, again and again, and nothing twice.
+        let said = said.take();
+        assert!(said.len() >= 2, "{said:?}");
+        assert!(
+            said.iter().all(|s| s.contains("saves its work")),
+            "{said:?}"
+        );
+        assert!(said.last().unwrap().contains("3 MB so far"), "{said:?}");
+        assert!(said.windows(2).all(|two| two[0] != two[1]), "{said:?}");
         // One who waits for less than a whole stop, with nothing that moves.
         state("running", Some(std::process::id()));
         assert!(take(&dir, Duration::ZERO, Ending::start(short), true, &PATIENT).is_err());
