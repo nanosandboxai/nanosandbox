@@ -14,8 +14,9 @@ use super::app::{AgentPanel, App, ChatMessage, MessageRole, PanelMode};
 use super::commands::{self, Command, ParseResult};
 use super::event::AppEvent;
 use super::run::{
-    booting_message, detect_agent_type_from_image, handle_command, handle_event, plan_reconnect,
-    prelaunch_report, resolve_agent_configs, spawn_supervisor_panel, ReconnectPlan,
+    add_agent_from_config, booting_message, detect_agent_type_from_image, handle_command,
+    handle_event, plan_reconnect, prelaunch_report, resolve_agent_configs, shut_down,
+    spawn_supervisor_panel, ReconnectPlan,
 };
 use super::terminal::PanelTerminal;
 use super::theme::ThemeName;
@@ -3233,7 +3234,8 @@ async fn spawn_supervisor_panel_reports_project_mount_failure() {
     });
 
     let (tx, mut rx) = mpsc::unbounded_channel();
-    spawn_supervisor_panel(config, 7, &tx).await;
+    let (_cancel, cancelled) = tokio::sync::watch::channel(false);
+    spawn_supervisor_panel(config, 7, &tx, cancelled).await;
     drop(tx);
 
     let mut events = Vec::new();
@@ -3313,6 +3315,206 @@ async fn a_restart_after_a_stop_does_not_fail_on_the_last_runs_state() {
     std::env::remove_var("NANOSB_BINARY_PATH");
     let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(outcome, Ok(name));
+}
+
+/// A panel whose sandbox is still being started when the user leaves or kills it.
+#[cfg(unix)]
+mod a_start_under_way {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::{Path, PathBuf};
+    use std::time::{Duration, Instant};
+
+    struct Case {
+        _env: tokio::sync::MutexGuard<'static, ()>,
+        tmp: tempfile::TempDir,
+        name: String,
+        app: App,
+        tx: mpsc::UnboundedSender<AppEvent>,
+        rx: mpsc::UnboundedReceiver<AppEvent>,
+    }
+
+    /// A panel on a git project, whose supervisor says that the sandbox is
+    /// `state` and goes no further. As nobody can ask it to end, it does so by
+    /// itself: after 3 s, one that runs at once. The start has not begun yet.
+    async fn case(tag: &str, state: &str) -> Case {
+        let env = crate::deploy::SPAWN_ENV.lock().await;
+        ensure_fake_running_supervisor();
+        let tmp = tempfile::tempdir().unwrap();
+        let project = tmp.path().join("project");
+        std::fs::create_dir(&project).unwrap();
+        git(&project, &["init", "-q", "-b", "main"]);
+        git(&project, &["commit", "-q", "--allow-empty", "-m", "init"]);
+        let name = format!("under-way-{tag}-{}", std::process::id());
+        let stub = tmp.path().join("stub.sh");
+        let script = format!(
+            "#!/bin/sh\necho $$ > '{}'\ncd '{}' || exit 1\nprintf '%s' '{}'$$'}}' > s.tmp && mv s.tmp state.json\nexec sleep {}\n",
+            tmp.path().join("pid").display(),
+            sandbox_dir(&name).display(),
+            r#"{"sandbox_name":"b","state":"STATE","pid":null,"exit_code":null,"started_at":"new","config_hash":"x","supervisor_pid":"#
+                .replace("STATE", state),
+            if state == "running" { 0 } else { 3 }
+        );
+        std::fs::write(&stub, script).unwrap();
+        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::env::set_var("NANOSB_BINARY_PATH", &stub);
+        let mut config = sandbox::AgentSandboxConfig::builder()
+            .name(&name)
+            .image("alpine:latest")
+            .cpus(1)
+            .memory_mb(64)
+            .build();
+        config.sandbox.command = Some("/bin/sh".into());
+        config.sandbox.project = Some(runtime::config::ProjectConfig {
+            path: project.clone(),
+            branch: None,
+            mount_point: sandbox::deploy::GUEST_HOME.to_string(),
+            auto_sync: false,
+        });
+        let mut app = App::new();
+        app.project_path = Some(project);
+        let (tx, rx) = mpsc::unbounded_channel();
+        add_agent_from_config(&mut app, &name, config, &tx);
+        Case {
+            _env: env,
+            tmp,
+            name,
+            app,
+            tx,
+            rx,
+        }
+    }
+
+    fn git(dir: &Path, args: &[&str]) {
+        let done = std::process::Command::new("git")
+            .args(["-c", "user.email=t@t", "-c", "user.name=t"])
+            .args(args)
+            .current_dir(dir)
+            .status()
+            .unwrap();
+        assert!(done.success(), "git {args:?}");
+    }
+
+    fn sandbox_dir(name: &str) -> PathBuf {
+        nanosb_host::supervisor::sandboxes_root().join(name)
+    }
+
+    impl Case {
+        fn supervisor(&self) -> Option<i32> {
+            let pid = std::fs::read_to_string(self.tmp.path().join("pid")).ok()?;
+            pid.trim().parse().ok()
+        }
+
+        /// Until its supervisor wrote its state; with `told`, the app hears of
+        /// all that happens meanwhile.
+        async fn booting(&mut self, told: bool) {
+            let state = sandbox_dir(&self.name).join("state.json");
+            let until = Instant::now() + Duration::from_secs(20);
+            while !state.exists() {
+                assert!(Instant::now() < until, "it never started");
+                match told {
+                    true => self.pump(Duration::from_millis(20)).await,
+                    false => tokio::time::sleep(Duration::from_millis(20)).await,
+                }
+            }
+            if !told {
+                // Its start ends, and only its event is left.
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+        }
+
+        async fn pump(&mut self, within: Duration) {
+            if let Ok(Some(ev)) = tokio::time::timeout(within, self.rx.recv()).await {
+                let _ = handle_event(&mut self.app, ev, &self.tx).await;
+            }
+        }
+
+        fn clones(&self) -> Vec<PathBuf> {
+            let project = self.tmp.path().join("project").canonicalize().unwrap();
+            sandbox::project::clones_in(&sandbox::project::clones_dir(&project)).unwrap_or_default()
+        }
+
+        /// Nothing of the start is left, and another one can be made.
+        fn nothing_left(&self) {
+            use nanosb_platform::process::ProcessHandle;
+            if let Some(pid) = self.supervisor() {
+                assert!(
+                    ProcessHandle::open(pid).is_err(),
+                    "its supervisor still runs"
+                );
+            }
+            assert_eq!(self.clones(), Vec::<PathBuf>::new());
+            let dir: &Path = &sandbox_dir(&self.name);
+            nanosb_host::starting::claim(dir).unwrap();
+        }
+    }
+
+    impl Drop for Case {
+        fn drop(&mut self) {
+            std::env::remove_var("NANOSB_BINARY_PATH");
+            if let Some(pid) = self.supervisor() {
+                let force = nanosb_platform::process::StopKind::Force;
+                let _ = nanosb_platform::process::terminate(pid, force);
+            }
+            let _ = std::fs::remove_dir_all(sandbox_dir(&self.name));
+        }
+    }
+
+    #[tokio::test]
+    async fn destroy_leaves_nothing_of_it() {
+        // Not begun, booting, and ready with nobody told yet.
+        for state in ["", "starting", "running"] {
+            let mut c = case("destroy", state).await;
+            if !state.is_empty() {
+                c.booting(state == "starting").await;
+                assert_eq!(c.clones().len(), 1);
+            }
+            handle_command(&mut c.app, Command::Destroy, &c.tx).await;
+            shut_down(&mut c.app, &mut c.rx, None).await;
+            // A start that goes on by itself would show up by now.
+            tokio::time::sleep(Duration::from_millis(700)).await;
+            c.nothing_left();
+        }
+    }
+
+    /// `/quit` stops it and saves the session, which starts it anew.
+    #[tokio::test]
+    async fn quit_stops_it_and_saves_the_session() {
+        let mut c = case("quit", "starting").await;
+        c.booting(true).await;
+        c.app.should_quit = true;
+        shut_down(&mut c.app, &mut c.rx, None).await;
+        c.nothing_left();
+        let project = c.app.project_path.clone().unwrap();
+        let saved = sandbox::session::Session::list(&project);
+        assert_eq!(saved.len(), 1);
+        let panel = &saved[0].session.panels[0];
+        assert_eq!(panel.clone_path, None);
+        assert!(panel.config.sandbox.project.is_some(), "it is cloned again");
+        let _ = sandbox::session::Session::delete(&project, true);
+    }
+
+    #[tokio::test]
+    async fn kill_ends_it() {
+        for booting in [false, true] {
+            let mut c = case("kill", "starting").await;
+            if booting {
+                c.booting(true).await;
+            }
+            let kill = Command::Kill {
+                panel: None,
+                keep_clone: false,
+            };
+            handle_command(&mut c.app, kill, &c.tx).await;
+            let until = Instant::now() + Duration::from_secs(30);
+            while !c.app.panels.is_empty() {
+                assert!(Instant::now() < until, "the panel stays");
+                c.pump(Duration::from_millis(50)).await;
+            }
+            tokio::time::sleep(Duration::from_millis(700)).await;
+            c.nothing_left();
+        }
+    }
 }
 
 #[test]

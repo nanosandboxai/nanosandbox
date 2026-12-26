@@ -556,3 +556,62 @@ async fn docker_interactive_session_runs_as_developer() {
         "docker info failed in the developer PTY session:\n{screen}"
     );
 }
+
+/// `/destroy` while the sandbox of a panel boots, at once and a moment later:
+/// nothing runs afterwards and its clone is gone. The leaving itself is the
+/// program's own (`shut_down`).
+#[tokio::test]
+#[ignore]
+async fn destroy_while_a_sandbox_boots_leaves_nothing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let project = tmp.path().join("project");
+    std::fs::create_dir(&project).unwrap();
+    for args in [
+        &["init", "-q", "-b", "main"][..],
+        &["commit", "-q", "--allow-empty", "-m", "init"],
+    ] {
+        let git = std::process::Command::new("git")
+            .args(["-c", "user.email=t@t", "-c", "user.name=t"])
+            .args(args)
+            .current_dir(&project)
+            .status();
+        assert!(git.unwrap().success());
+    }
+    let project = project.canonicalize().unwrap();
+    for (n, wait_ms) in [0, 150, 400, 900].into_iter().enumerate() {
+        let name = format!("tui-vm-destroy-{}-{n}", std::process::id());
+        let mut config = AgentSandboxConfig::builder()
+            .name(&name)
+            .image("alpine:latest")
+            .cpus(1)
+            .memory_mb(512)
+            .build();
+        config.sandbox.command = Some("/bin/sleep".to_string());
+        config.sandbox.command_args = vec!["300".to_string()];
+        config.sandbox.project = Some(sandbox::ProjectConfig {
+            path: project.clone(),
+            branch: None,
+            mount_point: sandbox::deploy::GUEST_HOME.to_string(),
+            auto_sync: false,
+        });
+        let mut app = App::new();
+        app.project_path = Some(project.clone());
+        let (tx, mut rx) = mpsc::unbounded_channel::<AppEvent>();
+        add_agent_from_config(&mut app, &name, config, &tx);
+        // Nothing the start says is heard.
+        tokio::time::sleep(Duration::from_millis(wait_ms)).await;
+        handle_command(&mut app, Command::Destroy, &tx).await;
+        super::run::shut_down(&mut app, &mut rx, None).await;
+
+        let client = crate::supervisor::client::SupervisorClient::new(&name);
+        assert!(
+            client.wait_down(Duration::ZERO),
+            "{name} runs after {wait_ms} ms"
+        );
+        let clones = sandbox::project::clones_in(&sandbox::project::clones_dir(&project));
+        assert_eq!(clones.unwrap_or_default().len(), 0, "after {wait_ms} ms");
+        let dir = client.sandbox_dir();
+        drop(nanosb_host::starting::claim(dir).expect("it can be started again"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

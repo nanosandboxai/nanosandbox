@@ -534,10 +534,32 @@ impl AgentPanel {
     }
 }
 
+/// The start of a panel's sandbox, from its first step until the event that
+/// says how it ended is handled. Nobody else knows of what it made meanwhile.
+pub struct PanelStart {
+    pub sandbox: String,
+    /// Set to `true`, it is given up and undone.
+    pub cancel: tokio::sync::watch::Sender<bool>,
+    pub task: tokio::task::JoinHandle<StartEnd>,
+}
+
+/// How a [`PanelStart`] ended.
+#[derive(Debug)]
+pub enum StartEnd {
+    /// The sandbox runs; its panel hears of it.
+    Ready,
+    /// It failed or was given up, and nothing of it is left.
+    Undone,
+    /// The same, but this is left.
+    Left(String),
+}
+
 /// Top-level application state.
 pub struct App {
     /// The set of agent panels.
     pub panels: Vec<AgentPanel>,
+    /// The panels whose sandbox is being started, by `panel_id`.
+    pub starts: HashMap<u64, PanelStart>,
     /// Monotonic counter used to assign stable `panel_id`s to new panels.
     pub next_panel_id: u64,
     /// Index of the currently focused panel.
@@ -757,6 +779,7 @@ impl App {
             registry: None,
             image_manager: None,
             destroy_on_quit: false,
+            starts: HashMap::new(),
             command_history: CommandHistory::new(),
             pending_reconnect: None,
             runtime_env_pool: HashMap::new(),
