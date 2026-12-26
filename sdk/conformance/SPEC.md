@@ -56,6 +56,7 @@ The corpus lives in `scenarios/`; each file is one scenario.
 |---|---|---|
 | `expect` | object (optional) | Partial request match. Every field present must appear in the incoming request with an equal value; nested objects recurse, arrays match element-wise with equal length. Omit to accept any request. |
 | `respond` | object \| object[] | One frame, or an array of frames flushed back-to-back without waiting for another request line. An array stops early at a terminal frame. |
+| `optional` | bool (optional) | The step can be left out. Used by `builders.json`, where each SDK sends the specs that fit its builders. |
 | `delay_ms` | number (optional) | Delay before sending the response, in milliseconds. |
 | `timeout_ms` | number (optional) | Max time to wait for the matching request. When it elapses the server answers `{"type":"error","code":"timeout","message":"step wait budget elapsed"}` and advances past the step. |
 
@@ -69,17 +70,19 @@ These are the observable behaviours of `nanosb-conformance serve` (see
   using the scenario's `capabilities`, minus those added after 0.3.0 (such as
   `images`) when the `hello` did not send `accept_unknown_capabilities: true`.
   `hello` is never a step.
-- **Steps are matched in order.** The server keeps a cursor into `steps`. Each
-  incoming request is matched against the first step at or after the cursor
-  whose `expect` matches (a step with no `expect` matches anything). A match
-  advances the cursor past that step.
+- **Steps are matched in order.** Each request must be the next step (a step
+  with no `expect` matches anything). Only steps marked `optional` can be left
+  out. Any other request is answered
+  `{"type":"error","code":"internal","message":"no scripted response"}`.
+- **The end.** When the driver has driven the scenario it sends
+  `{"type":"conformance_finish"}`, which is not a request of the protocol. The
+  answer is `ok`, or an `error` that names the request that was not the next step
+  or the first step that was left out.
 - **Capability gating.** A request verb whose capability is not advertised is
   answered `{"type":"error","code":"unsupported","message":"verb \`<ty>\` is not advertised"}`
   **before** step matching. The verb→capability table is in `matcher.rs`.
 - **Per-step timeout.** A step with `timeout_ms` whose expected request never
   arrives is answered with a `timeout` error and the cursor advances.
-- **Unmatched request.** A request that matches no step is answered
-  `{"type":"error","code":"internal","message":"no scripted response"}`.
 - **Streaming flush.** When `respond` is an array, all frames are written
   back-to-back. The flush stops early at a **terminal frame**:
   - `{"type":"guest","event":"exit"|"error",...}`
@@ -213,7 +216,12 @@ driver first verifies the handshake did **not** advertise the omitted
 capability (`supports(...) == false`), then invokes the verb and expects an
 `unsupported` error.
 
-### (e) Evaluate `assert`
+### (e) Finish
+
+Send `{"type":"conformance_finish"}` through the SDK client (for example its raw
+call). An error fails the scenario: a step was left out or not driven in order.
+
+### (f) Evaluate `assert`
 
 The `assert` object is free-form; the driver interprets the keys it understands
 (§7) and fails the run if any is violated. Unknown keys are ignored (forward

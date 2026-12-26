@@ -960,6 +960,13 @@ public class Run {
             }
 
             List<String> failures = evaluateAssert(assertBlock, state);
+            Json finish = Json.object();
+            finish.set("type", Json.ofString("conformance_finish"));
+            try {
+                client.call(finish);
+            } catch (NanosbError e) {
+                failures.add("finish: " + e.message());
+            }
             if (!failures.isEmpty()) {
                 return new ScenarioResult(false, String.join("; ", failures));
             }

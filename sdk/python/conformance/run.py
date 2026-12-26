@@ -451,6 +451,10 @@ def run_scenario(bin_path: str, scenario_file: str) -> tuple:
                     state.unsupported_observed = e.code == "unsupported"
 
         failures = evaluate_assert(assert_block, state)
+        try:
+            client._call({"type": "conformance_finish"})
+        except NanosbError as e:
+            failures.append(f"finish: {e.message}")
         if failures:
             return False, "; ".join(failures)
         return True, "ok"

@@ -155,6 +155,13 @@ class Run {
             }
 
             List<String> failures = Driver.evaluateAssert(assertBlock, state);
+            JsonValue finish = JsonValue.makeObject();
+            finish.put("type", JsonValue.of("conformance_finish"));
+            try {
+                client.call(finish);
+            } catch (NanosbError e) {
+                failures.Add("finish: " + e.message);
+            }
             if (failures.Count > 0) {
                 return new String[]{"fail", joinFailures(failures)};
             }
