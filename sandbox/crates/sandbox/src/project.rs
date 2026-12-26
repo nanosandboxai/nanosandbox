@@ -2121,7 +2121,7 @@ fn save_worktrees(
                     "{label}: its git worktree {name} was saved as {saved_as}"
                 ));
             }
-            let more = lfs_notes(&git, nanosb_ref);
+            let more = notes_of(&git, nanosb_ref);
             notes.extend(more.iter().map(|n| format!("{label}: {n}")));
             Ok(())
         });
@@ -2490,11 +2490,17 @@ fn elsewhere(source: &git2::Repository, id: git2::Oid, but: &str) -> bool {
     reached().unwrap_or(false)
 }
 
-/// What the user is told of contents in Git LFS: `git lfs prune` keeps those of
+/// What the user is told of a save: a mode that could not be read, and contents in
+/// Git LFS: `git lfs prune` keeps those of
 /// branches and tags only, and one that nobody has can't be saved.
-fn lfs_notes(git: &CloneGit, nanosb_ref: &str) -> Vec<String> {
+fn notes_of(git: &CloneGit, nanosb_ref: &str) -> Vec<String> {
     let (missing, refs) = git.lfs_result();
     let mut out = Vec::new();
+    out.extend(git.unread_mode().map(|file| {
+        format!(
+            "whether files may be run could not be read ({file}): they were saved as git had them"
+        )
+    }));
     if let Some(first) = refs.first() {
         let and = match refs.len() {
             1 => String::new(),
@@ -2545,7 +2551,7 @@ pub(crate) fn sync_here(source: &Path, clone: &Path, branch: &str) -> Result<Vec
     let source = source.open()?;
     let kept = save_base(&source, &git, branch, tip, &nanosb_ref)?;
     let kept = kept.iter().map(|k| kept_earlier(&nanosb_ref, k));
-    Ok(kept.chain(lfs_notes(&git, &nanosb_ref)).collect())
+    Ok(kept.chain(notes_of(&git, &nanosb_ref)).collect())
 }
 
 /// [`teardown_clone`] with the [`BaseMode`] for `base`.
@@ -2787,7 +2793,7 @@ pub(crate) fn save_clone(
                 warn!("{} was not told of the commit: {e}", clone.display());
             }
         }
-        let more = lfs_notes(&git, &nanosb_ref);
+        let more = notes_of(&git, &nanosb_ref);
         out.notes
             .extend(more.iter().map(|n| format!("{label}: {n}")));
     })();

@@ -7,6 +7,11 @@ use std::process::Command;
 use super::*;
 use crate::project::{BranchStrategy, ProjectMount};
 
+thread_local! {
+    /// How many folders were listed for what git can't see in them.
+    pub(super) static LISTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 struct Case {
     _tmp: tempfile::TempDir,
     source: PathBuf,
@@ -1687,6 +1692,34 @@ fn modes_that_git_cannot_see_are_saved() {
     ] {
         assert_eq!(mode(name), is, "{name}");
     }
+}
+
+/// The guest chooses how files and folders follow each other in the index: each
+/// folder is listed once, and the time a look has ends it.
+#[test]
+fn a_folder_is_listed_once_and_a_look_has_its_time() {
+    let c = Case::new();
+    for n in 0..20 {
+        std::fs::write(c.clone.join(format!("n{n}-a")), "f").unwrap();
+        std::fs::create_dir(c.clone.join(format!("n{n}-b"))).unwrap();
+        std::fs::write(c.clone.join(format!("n{n}-b/f")), "f").unwrap();
+    }
+    git(&c.clone, &["add", "-A"]);
+    let tree = Dir::open(&c.clone).unwrap();
+    let repo = git2::Repository::open(&c.clone).unwrap();
+    let index = repo.index().unwrap();
+    LISTED.set(0);
+    let mut files = 0;
+    each_file(&index, &tree, &|| Ok(()), |_, _, _, _| {
+        files += 1;
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!((files, LISTED.get()), (42, 21));
+    let budget = Budget::new(Duration::ZERO, 1);
+    std::thread::sleep(Duration::from_millis(1));
+    let why = each_file(&index, &tree, &|| budget.in_time(), |_, _, _, _| Ok(()));
+    assert!(why.unwrap_err().contains("took too long") && budget.hit.get());
 }
 
 /// Discard by the host: git on Windows writes a link anew as a file, which

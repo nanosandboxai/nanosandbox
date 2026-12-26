@@ -205,8 +205,12 @@ pub fn reparse_point(f: &File) -> io::Result<Vec<u8>> {
 }
 
 /// The names in the open folder `dir` that have extended attributes or are
-/// reparse points, as its listing says: no file is opened.
-pub fn names_with_more(dir: &File) -> io::Result<std::collections::HashSet<std::ffi::OsString>> {
+/// reparse points, as its listing says: no file is opened. `None`: it has more
+/// than `max` names.
+pub fn names_with_more(
+    dir: &File,
+    max: usize,
+) -> io::Result<Option<std::collections::HashSet<std::ffi::OsString>>> {
     use std::mem::offset_of;
     use std::os::windows::ffi::OsStringExt;
     use windows_sys::Win32::Foundation::ERROR_NO_MORE_FILES;
@@ -218,6 +222,7 @@ pub fn names_with_more(dir: &File) -> io::Result<std::collections::HashSet<std::
     let len = std::mem::size_of_val(&buf[..]);
     let mut out = std::collections::HashSet::new();
     let mut class = FileIdBothDirectoryRestartInfo;
+    let mut names = 0;
     loop {
         // SAFETY: valid handle; `buf` is writable for the size passed.
         let ok = unsafe {
@@ -227,7 +232,7 @@ pub fn names_with_more(dir: &File) -> io::Result<std::collections::HashSet<std::
         if ok == 0 {
             let e = io::Error::last_os_error();
             return match e.raw_os_error() {
-                Some(c) if c == ERROR_NO_MORE_FILES as i32 => Ok(out),
+                Some(c) if c == ERROR_NO_MORE_FILES as i32 => Ok(Some(out)),
                 _ => Err(e),
             };
         }
@@ -251,6 +256,10 @@ pub fn names_with_more(dir: &File) -> io::Result<std::collections::HashSet<std::
                     .map(|c| u16::from_le_bytes(*c))
                     .collect();
                 out.insert(std::ffi::OsString::from_wide(&wide));
+            }
+            names += 1;
+            if names > max {
+                return Ok(None);
             }
             match word(offset_of!(Entry, NextEntryOffset)) as usize {
                 0 => break,
