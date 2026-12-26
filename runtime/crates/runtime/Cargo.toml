@@ -69,9 +69,9 @@ libc = "0.2"
 # Windows backend (WHP microVM, gvproxy sidecar, setup checks) from the
 # nanosanbox-win repo, pinned by commit.
 [target.'cfg(windows)'.dependencies]
-nanosb-win-vmm = { git = "https://github.com/nanosandboxai/nanosanbox-win", rev = "878a3c42af218c6e7b691a7c15280918bd3e4612" }
-nanosb-win-net = { git = "https://github.com/nanosandboxai/nanosanbox-win", rev = "878a3c42af218c6e7b691a7c15280918bd3e4612" }
-nanosb-win-setup = { git = "https://github.com/nanosandboxai/nanosanbox-win", rev = "878a3c42af218c6e7b691a7c15280918bd3e4612" }
+nanosb-win-vmm = { git = "https://github.com/nanosandboxai/nanosanbox-win", rev = "8a43c83dd888bf9809202f16f1bfc9b29444489b" }
+nanosb-win-net = { git = "https://github.com/nanosandboxai/nanosanbox-win", rev = "8a43c83dd888bf9809202f16f1bfc9b29444489b" }
+nanosb-win-setup = { git = "https://github.com/nanosandboxai/nanosanbox-win", rev = "8a43c83dd888bf9809202f16f1bfc9b29444489b" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 xattr = "1"

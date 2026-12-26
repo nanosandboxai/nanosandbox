@@ -80,7 +80,7 @@ libc = "0.2"
 # firmware virtualization, Windows Hypervisor Platform, a WHP partition),
 # run before the app starts a helper (`preflight.rs`). Same pin as the
 # runtime's; it loads WinHvPlatform.dll at run time and links no libkrun.
-nanosb-win-setup = { git = "https://github.com/nanosandboxai/nanosanbox-win", rev = "878a3c42af218c6e7b691a7c15280918bd3e4612" }
+nanosb-win-setup = { git = "https://github.com/nanosandboxai/nanosanbox-win", rev = "8a43c83dd888bf9809202f16f1bfc9b29444489b" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Hide AppKit's standard window buttons (our own controls replace them while
