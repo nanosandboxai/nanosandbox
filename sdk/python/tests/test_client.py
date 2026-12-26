@@ -7,6 +7,7 @@ import socket
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 
@@ -207,8 +208,10 @@ class ClientTest(unittest.TestCase):
         reader = threading.Thread(target=read, daemon=True)
         reader.start()
         reader.join(0.2)
-        conn._sock.shutdown(socket.SHUT_RDWR)
-        conn.close()
+        closer = threading.Thread(target=conn.close, daemon=True)
+        closer.start()
+        closer.join(10)
+        self.assertFalse(closer.is_alive(), "close waits for the reader")
         reader.join(10)
         self.assertFalse(reader.is_alive(), "close did not wake the reader")
 
@@ -608,7 +611,10 @@ class AttachConcurrentTest(unittest.TestCase):
     @staticmethod
     def _echo_console(conn) -> None:
         """A console that prints each input before it is acked and, for every
-        third input, once more after. ``exit`` ends it."""
+        third input, once more after. ``exit`` ends it; ``end`` and ``fail`` end
+        it, with an exit or an error, in place of the ack. A resize to one
+        column makes it stop reading, send an error and hang up."""
+        failure = b'{"type":"error","code":"io","message":"gone"}\n'
         ok = '{"type":"ok","version":"1"}\n'
         n = 0
         try:
@@ -620,6 +626,17 @@ class AttachConcurrentTest(unittest.TestCase):
                     answer = '{"type":"hello_ok","protocol":"1.1.0","capabilities":["exec"]}\n'
                 elif req.get("data") == "exit":
                     answer = ok + '{"type":"guest","event":"exit","code":0}\n'
+                elif req.get("data") == "end":
+                    answer = '{"type":"guest","event":"exit","code":0}\n'
+                elif req.get("data") == "fail":
+                    answer = failure.decode()
+                elif req.get("cols") == 1:
+                    conn.sendall(ok.encode())
+                    time.sleep(0.3)
+                    conn.sendall(failure)
+                    time.sleep(0.3)
+                    conn.shutdown(socket.SHUT_RDWR)
+                    return
                 elif req["type"] == "attach_input":
                     answer = out + ok + (out if n % 3 == 0 else "")
                     n += 1
@@ -637,43 +654,94 @@ class AttachConcurrentTest(unittest.TestCase):
                 return
             threading.Thread(target=self._echo_console, args=(conn,), daemon=True).start()
 
-    def test_reads_and_writes_at_the_same_time(self) -> None:
+    def setUp(self) -> None:
         folder = tempfile.mkdtemp(prefix="nanosb-py-")
         self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
         path = os.path.join(folder, "helper.sock")
         listener = listen(path)
         self.addCleanup(listener.close)
         threading.Thread(target=self._serve, args=(listener,), daemon=True).start()
-        session = SandboxClient.connect(path).sandbox("a").attach_session()
-        self.addCleanup(session.close)
-        got = []
-        failures = []
+        self.session = SandboxClient.connect(path).sandbox("a").attach_session()
+
+    def _background(self, run):
+        """Run in a thread; the answer waits for what it returned or raised."""
+        done = []
+
+        def target() -> None:
+            try:
+                done.append(run())
+            except Exception as e:  # noqa: BLE001 - handed out below
+                done.append(e)
+
+        thread = threading.Thread(target=target, daemon=True)
+        thread.start()
+
+        def result():
+            thread.join(15)
+            self.assertFalse(thread.is_alive(), "the session is stuck")
+            return done[0]
+
+        return result
+
+    def _reader(self):
+        """Read to the end in a thread."""
+        result = self._background(
+            lambda: [ev["data"] for ev in iter(self.session.read_events, None)]
+        )
+        time.sleep(0.1)  # it waits for a frame now
+        return result
+
+    def test_close_wakes_a_blocked_reader(self) -> None:
+        reader = self._reader()
+        self.assertIsNone(self._background(self.session.close)())
+        self.assertIsInstance(reader(), Exception)
+
+    def test_the_end_while_reader_and_writer_wait(self) -> None:
+        reader = self._reader()
+        got = self._background(lambda: self.session.send_input(b"end"))()
+        self.assertEqual(getattr(got, "code", got), "transport")
+        self.assertEqual(reader(), [])
+
+    def test_an_error_while_reader_and_writer_wait(self) -> None:
+        reader = self._reader()
+        got = self._background(lambda: self.session.send_input(b"fail"))()
+        self.assertEqual(getattr(got, "code", got), "io")
+        self.assertEqual(reader(), [], "the error was given out twice")
+
+    def test_an_error_during_a_send_that_fails_is_not_lost(self) -> None:
+        reader = self._reader()
+        self.session.resize(1, 24)
+        # More than the connection holds: the console reads no more.
+        got = self._background(lambda: self.session.send_input(b"x" * (16 << 20)))()
+        self.assertEqual(getattr(got, "code", got), "io")
+        self.assertEqual(reader(), [], "the error was given out twice")
+
+    def test_two_writers(self) -> None:
+        reader = self._reader()
+
+        def write(name: str) -> None:
+            for i in range(500):
+                self.session.send_input(f"{name}{i}".encode())
+
+        writers = [self._background(lambda name=name: write(name)) for name in "ab"]
+        self.assertEqual([w() for w in writers], [None, None])
+        self.session.send_input(b"exit")
+        want = {f"{name}{i}" for name in "ab" for i in range(500)}
+        self.assertEqual(want - set(reader()), set())
+
+    def test_reads_and_writes_at_the_same_time(self) -> None:
+        reader = self._reader()
 
         def write() -> None:
-            try:
-                for i in range(self.INPUTS):
-                    session.send_input(str(i).encode())
-                    if i % 10 == 0:
-                        session.resize(80, 24)
-                session.send_input(b"exit")
-            except Exception as e:  # noqa: BLE001 - reported below
-                failures.append(e)
+            for i in range(self.INPUTS):
+                self.session.send_input(str(i).encode())
+                if i % 10 == 0:
+                    self.session.resize(80, 24)
+            self.session.send_input(b"exit")
 
-        def read() -> None:
-            try:
-                got.extend(ev["data"] for ev in iter(session.read_events, None))
-            except Exception as e:  # noqa: BLE001 - reported below
-                failures.append(e)
-
-        threads = [threading.Thread(target=t, daemon=True) for t in (write, read)]
-        for t in threads:
-            t.start()
-        for t in threads:
-            t.join(15)
-        self.assertFalse(any(t.is_alive() for t in threads), "the session is stuck")
-        self.assertEqual(failures, [])
+        self.assertIsNone(self._background(write)())
         want = [str(i) for i in range(self.INPUTS) for _ in range(2 if i % 3 == 0 else 1)]
-        self.assertTrue(got == want, "the output is not whole or not in order")
+        self.assertTrue(reader() == want, "the output is not whole or not in order")
 
 
 class NegotiationTest(unittest.TestCase):

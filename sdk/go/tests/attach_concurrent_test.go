@@ -4,9 +4,12 @@ package tests
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"net"
 	"os"
+	"sort"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,7 +17,9 @@ import (
 )
 
 // echoConsole serves attach sessions whose console prints each input before
-// it is acked and, for every third input, once more after. "exit" ends it.
+// it is acked and, for every third input, once more after. "exit" ends it;
+// "end" and "fail" end it, with an exit or an error, in place of the ack. A
+// resize to one column makes it stop reading, send an error and hang up.
 func echoConsole(conn net.Conn) {
 	defer conn.Close()
 	in := bufio.NewScanner(conn)
@@ -34,6 +39,16 @@ func echoConsole(conn net.Conn) {
 			answer = `{"type":"hello_ok","protocol":"1.1.0","capabilities":["exec"]}` + "\n"
 		case data == "exit":
 			answer = ok + `{"type":"guest","event":"exit","code":0}` + "\n"
+		case data == "end":
+			answer = `{"type":"guest","event":"exit","code":0}` + "\n"
+		case data == "fail":
+			answer = `{"type":"error","code":"io","message":"gone"}` + "\n"
+		case rtype == "attach_resize" && strings.Contains(in.Text(), `"cols":1,`):
+			conn.Write([]byte(ok))
+			time.Sleep(300 * time.Millisecond)
+			conn.Write([]byte(`{"type":"error","code":"io","message":"gone"}` + "\n"))
+			time.Sleep(300 * time.Millisecond)
+			return
 		case rtype == "attach_input":
 			answer = out + ok
 			if n%3 == 0 {
@@ -47,14 +62,17 @@ func echoConsole(conn net.Conn) {
 	}
 }
 
-func TestAttachReadsAndWritesAtTheSameTime(t *testing.T) {
+// consoleSession opens an attach session on an echoConsole.
+func consoleSession(t *testing.T) *nanosandbox.AttachSession {
 	path := nextHelperPath()
 	listener, err := listenEndpoint(path)
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
-	defer os.Remove(path)
-	defer listener.Close()
+	t.Cleanup(func() {
+		listener.Close()
+		os.Remove(path)
+	})
 	go func() {
 		for {
 			conn, aerr := listener.Accept()
@@ -72,7 +90,146 @@ func TestAttachReadsAndWritesAtTheSameTime(t *testing.T) {
 	if err != nil {
 		t.Fatalf("attach: %v", err)
 	}
-	defer session.Close()
+	t.Cleanup(session.Close)
+	return session
+}
+
+type readResult struct {
+	data []string
+	err  error
+}
+
+// readToEnd reads the session in a goroutine until its end or an error.
+func readToEnd(session *nanosandbox.AttachSession) <-chan readResult {
+	done := make(chan readResult, 1)
+	go func() {
+		var got readResult
+		for {
+			ev, err := session.ReadEvents()
+			if err != nil || ev.IsNull() {
+				got.err = err
+				done <- got
+				return
+			}
+			data, _ := ev.Str("data")
+			got.data = append(got.data, data)
+		}
+	}()
+	time.Sleep(100 * time.Millisecond) // it waits for a frame now
+	return done
+}
+
+func within[T any](t *testing.T, done <-chan T) T {
+	t.Helper()
+	select {
+	case v := <-done:
+		return v
+	case <-time.After(30 * time.Second):
+		t.Fatal("the session is stuck")
+		panic("unreachable")
+	}
+}
+
+func inBackground(f func() error) <-chan error {
+	done := make(chan error, 1)
+	go func() { done <- f() }()
+	return done
+}
+
+func wantCode(t *testing.T, err error, code string) {
+	t.Helper()
+	nerr, ok := errorsAsNanosb(err)
+	if !ok || nerr.Code != code {
+		t.Fatalf("got %v, want code %s", err, code)
+	}
+}
+
+func TestAttachCloseWakesABlockedReader(t *testing.T) {
+	session := consoleSession(t)
+	reader := readToEnd(session)
+	within(t, inBackground(func() error { session.Close(); return nil }))
+	if got := within(t, reader); got.err == nil {
+		t.Fatal("the reader got an end, not an error")
+	}
+}
+
+func TestAttachEndWhileReaderAndWriterWait(t *testing.T) {
+	session := consoleSession(t)
+	reader := readToEnd(session)
+	wantCode(t, within(t, inBackground(func() error { return session.SendInput([]byte("end")) })), "transport")
+	if got := within(t, reader); got.err != nil {
+		t.Fatalf("reader: %v", got.err)
+	}
+}
+
+func TestAttachErrorWhileReaderAndWriterWait(t *testing.T) {
+	session := consoleSession(t)
+	reader := readToEnd(session)
+	wantCode(t, within(t, inBackground(func() error { return session.SendInput([]byte("fail")) })), "io")
+	if got := within(t, reader); got.err != nil {
+		t.Fatalf("the error was given out twice: %v", got.err)
+	}
+}
+
+func TestAttachErrorDuringASendThatFailsIsNotLost(t *testing.T) {
+	session := consoleSession(t)
+	reader := readToEnd(session)
+	if err := session.Resize(1, 24); err != nil {
+		t.Fatalf("resize: %v", err)
+	}
+	// More than the connection holds: the console reads no more.
+	big := []byte(strings.Repeat("x", 16<<20))
+	wantCode(t, within(t, inBackground(func() error { return session.SendInput(big) })), "io")
+	if got := within(t, reader); got.err != nil {
+		t.Fatalf("the error was given out twice: %v", got.err)
+	}
+}
+
+func TestAttachTwoWriters(t *testing.T) {
+	session := consoleSession(t)
+	reader := readToEnd(session)
+	const inputs = 1000
+	write := func(name string) <-chan error {
+		return inBackground(func() error {
+			for i := 0; i < inputs; i++ {
+				if err := session.SendInput([]byte(fmt.Sprintf("%s%d", name, i))); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+	}
+	a, b := write("a"), write("b")
+	if err := errors.Join(within(t, a), within(t, b)); err != nil {
+		t.Fatal(err)
+	}
+	if err := session.SendInput([]byte("exit")); err != nil {
+		t.Fatal(err)
+	}
+	got := within(t, reader)
+	if got.err != nil {
+		t.Fatal(got.err)
+	}
+	seen := map[string]bool{}
+	for _, d := range got.data {
+		seen[d] = true
+	}
+	var missing []string
+	for i := 0; i < inputs; i++ {
+		for _, name := range []string{"a", "b"} {
+			if d := fmt.Sprintf("%s%d", name, i); !seen[d] {
+				missing = append(missing, d)
+			}
+		}
+	}
+	sort.Strings(missing)
+	if len(missing) > 0 {
+		t.Fatalf("lost: %v", missing)
+	}
+}
+
+func TestAttachReadsAndWritesAtTheSameTime(t *testing.T) {
+	session := consoleSession(t)
 
 	const inputs = 3000
 	done := make(chan error, 2)

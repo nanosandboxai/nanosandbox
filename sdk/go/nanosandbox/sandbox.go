@@ -536,8 +536,12 @@ func (s *AttachSession) sendRequest(req JsonValue) (int, error) {
 	}
 	if err := s.Conn.Send(req); err != nil {
 		s.mu.Lock()
+		defer s.mu.Unlock()
 		s.sent--
-		s.mu.Unlock()
+		if s.failure != nil && s.answersRequest {
+			// The helper said why while the request went out.
+			return 0, s.takeFailure()
+		}
 		return 0, err
 	}
 	return request, nil
