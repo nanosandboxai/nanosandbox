@@ -18,7 +18,6 @@
 //! network; the others run `NANOSB_TEST_IMAGE` (default `library/alpine:latest`).
 #![cfg(unix)]
 
-use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::OnceLock;
@@ -54,16 +53,62 @@ fn nanosb() -> PathBuf {
 #[track_caller]
 fn needs_a_working_host() {
     static DOCTOR: OnceLock<(bool, String)> = OnceLock::new();
-    let (ok, said) = DOCTOR.get_or_init(|| {
-        let out = Command::new(nanosb()).arg("doctor").output().unwrap();
-        (out.status.success(), said(&out))
-    });
+    let (ok, said) =
+        DOCTOR.get_or_init(
+            || match output(Command::new(nanosb()).arg("doctor"), ANSWER) {
+                Ok(out) => (out.status.success(), said(&out)),
+                Err(e) => (false, e.to_string()),
+            },
+        );
     assert!(ok, "no sandbox can run here, `nanosb doctor` says:\n{said}");
 }
 
 fn said(out: &Output) -> String {
     let text = |bytes| String::from_utf8_lossy(bytes);
     format!("{}{}", text(&out.stdout), text(&out.stderr))
+}
+
+/// `Command::output` with a limit: a program that is still there after it is
+/// killed, and the error has what it said. Its output goes to files, so it can
+/// say any amount, and what it leaves running holds nothing up.
+fn output(cmd: &mut Command, within: Duration) -> std::io::Result<Output> {
+    let (out, err) = (
+        tempfile::NamedTempFile::new()?,
+        tempfile::NamedTempFile::new()?,
+    );
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(out.reopen()?)
+        .stderr(err.reopen()?)
+        .spawn()?;
+    let deadline = Instant::now() + within;
+    let (status, late) = loop {
+        if let Some(status) = child.try_wait()? {
+            break (status, false);
+        }
+        if Instant::now() > deadline {
+            child.kill()?;
+            break (child.wait()?, true);
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let out = Output {
+        status,
+        stdout: std::fs::read(out.path())?,
+        stderr: std::fs::read(err.path())?,
+    };
+    if late {
+        let what = format!("no end after {within:?}: {cmd:?}\n{}", said(&out));
+        return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, what));
+    }
+    Ok(out)
+}
+
+/// `nanosb rm -f`, for a drop: it never panics.
+fn remove(name: &str) {
+    if let Err(e) = output(Command::new(nanosb()).args(["rm", "-f", name]), ANSWER) {
+        eprintln!("{name} is not removed: {e}");
+    }
 }
 
 /// A static program for the guest, which has this machine's architecture: an ELF
@@ -141,9 +186,7 @@ struct Folder {
 
 impl Drop for Folder {
     fn drop(&mut self) {
-        let _ = Command::new(nanosb())
-            .args(["rm", "-f", &self.name])
-            .output();
+        remove(&self.name);
     }
 }
 
@@ -195,14 +238,10 @@ impl Folder {
 
     /// Its exit code, with everything said shown when a check fails.
     fn run(&self, mut cmd: Command) -> i32 {
-        let out = cmd.output().unwrap();
-        eprintln!(
-            "{}: {}\n{}{}",
-            self.name,
-            out.status,
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
+        // Longer than the 90 s a start waits for the guest's agent.
+        let out = output(&mut cmd, Duration::from_secs(180))
+            .unwrap_or_else(|e| panic!("{e}\n{}", read_logs(&self.name)));
+        eprintln!("{}: {}\n{}", self.name, out.status, said(&out));
         out.status.code().expect("an exit code")
     }
 
@@ -247,6 +286,9 @@ fn a_folder_sandbox_passes_on_its_exit_code() {
     }
 }
 
+/// The guest's agent can't run here (`no-agent`). A real one may answer before
+/// the VM ends, and then the sandbox did run: it is `stopped` with 127, not a
+/// failed start. This test does not cover that.
 #[test]
 #[ignore = "boots microVMs"]
 fn a_missing_program_is_a_failed_start() {
@@ -288,15 +330,25 @@ fn an_unusable_root_is_a_failed_start() {
 fn a_foreground_sandbox_writes_its_pid() {
     let sb = Folder::new("pid");
     sb.put(&runs_on());
+    let out = tempfile::NamedTempFile::new().unwrap();
     let mut child = sb
         .supervise(&sb.root())
-        .stdout(Stdio::piped())
+        .stdout(out.reopen().unwrap())
         .spawn()
         .unwrap();
-    let mut said = String::new();
-    let mut out = BufReader::new(child.stdout.take().unwrap());
-    out.read_line(&mut said).unwrap();
     let logs = || read_logs(&sb.name);
+    let deadline = Instant::now() + Duration::from_secs(180);
+    let said = loop {
+        let said = std::fs::read_to_string(out.path()).unwrap();
+        if said.ends_with('\n') {
+            break said;
+        }
+        if Instant::now() > deadline || child.try_wait().unwrap().is_some() {
+            let _ = child.kill();
+            panic!("no pid, but {said:?}\n{}", logs());
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
     let pid: i32 = said
         .trim()
         .parse()
@@ -309,8 +361,9 @@ fn a_foreground_sandbox_writes_its_pid() {
     assert_eq!(state["state"], "running", "{state:#}\n{}", logs());
     assert_eq!(state["supervisor_pid"], pid, "{state:#}");
 
-    let stop = Command::new(nanosb()).args(["stop", &sb.name]).output();
-    assert!(stop.unwrap().status.success(), "{}", logs());
+    let stop = output(Command::new(nanosb()).args(["stop", &sb.name]), ANSWER)
+        .unwrap_or_else(|e| panic!("{e}\n{}", logs()));
+    assert!(stop.status.success(), "{}", logs());
     let deadline = Instant::now() + Duration::from_secs(60);
     let status = loop {
         if let Some(status) = child.try_wait().unwrap() {
@@ -342,9 +395,7 @@ impl Drop for Run {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
-        let _ = Command::new(nanosb())
-            .args(["rm", "-f", &self.name])
-            .output();
+        remove(&self.name);
     }
 }
 
@@ -443,7 +494,8 @@ fn run_passes_on_output_and_exit_code() {
 fn exec_works_beside_a_workload() {
     let run = Run::running("beside", &["--exec"], &["/bin/sleep", "600"]);
     let nanosb = |args: &[&str]| {
-        let out = Command::new(nanosb()).args(args).output().unwrap();
+        let out = output(Command::new(nanosb()).args(args), ANSWER)
+            .unwrap_or_else(|e| panic!("{e}\n{}", run.all()));
         assert!(out.status.success(), "{}\n{}", said(&out), run.all());
         String::from_utf8(out.stdout).unwrap()
     };
@@ -464,7 +516,8 @@ fn a_terminal_takes_input_and_a_resize() {
     let run = Run::running("tty", &["--exec"], &[]);
     let mut conn = run.dial();
     let mut req = ExecRequest::new("sh");
-    let script = "stty size; read x; echo got:$x; stty size; exit 3";
+    // The second `read` keeps it there until both answers were seen.
+    let script = "stty size; read x; echo got:$x; stty size; read y; exit 3";
     req.args = vec!["-c".into(), script.into()];
     req.tty = true;
     (req.cols, req.rows) = (120, 40);
@@ -478,7 +531,7 @@ fn a_terminal_takes_input_and_a_resize() {
             Ok(Some(Response::Guest(GuestEvent::Stdout { data }))) => out.push_str(&data),
             Ok(Some(Response::Guest(GuestEvent::Exit { code }))) => exit = Some(code),
             Ok(Some(Response::Guest(GuestEvent::Started { .. }))) => {}
-            other => panic!("{other:?} after {out:?}\n{}", run.all()),
+            other => panic!("{other:?} after {acks} answers and {out:?}\n{}", run.all()),
         }
         (out.clone(), acks, exit)
     };
@@ -493,15 +546,23 @@ fn a_terminal_takes_input_and_a_resize() {
         data: "ping\n".into(),
     })
     .unwrap();
-    let (out, acks) = loop {
-        if let (out, acks, Some(code)) = read_one(&mut conn) {
-            assert_eq!(code, 3, "{out:?}");
-            break (out, acks);
+    // Both are answered, and the program sees both.
+    loop {
+        let (out, acks, exit) = read_one(&mut conn);
+        assert_eq!(exit, None, "{out:?}");
+        let after = out.split_once("got:ping").map_or("", |(_, after)| after);
+        if acks == 2 && after.contains("30 100") {
+            break;
         }
-    };
-    assert_eq!(acks, 2, "the input and the resize are answered: {out:?}");
-    let (_, after) = out.split_once("got:ping").expect(&out);
-    assert!(after.contains("30 100"), "{out:?}");
+    }
+    conn.send(&Request::ExecInput { data: "\n".into() })
+        .unwrap();
+    loop {
+        if let (out, _, Some(code)) = read_one(&mut conn) {
+            assert_eq!(code, 3, "{out:?}");
+            break;
+        }
+    }
 }
 
 #[test]
