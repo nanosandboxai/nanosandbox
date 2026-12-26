@@ -425,11 +425,14 @@ public class Sandbox {
 
     // Volumes / secrets / snapshots -------------------------------------
 
+    /// Create a volume; without `dir` (null) the runtime chooses its folder.
     public JsonValue volumeCreate(String volumeName, String dir) {
         JsonValue req = verb("volume_create");
         JsonValue vol = JsonValue.makeObject();
         vol.put("name", JsonValue.of(volumeName));
-        vol.put("dir", JsonValue.of(dir));
+        if (dir != null) {
+            vol.put("dir", JsonValue.of(dir));
+        }
         req.put("volume", vol);
         return client.call(req);
     }
