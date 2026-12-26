@@ -330,11 +330,14 @@ fn temp_name() -> String {
 /// only when it still holds what has the sha256 `expect` (`""`: it was not
 /// there; `None`: whatever it holds). The new sha256. A link on the way, or as
 /// the file, is refused; a file that changed is a `Conflict` ([`CHANGED`]).
+/// `git_runs` is asked whether the file is an executable one where the folder
+/// can't say it.
 pub fn write_guarded(
     root: &Path,
     rel: &str,
     bytes: &[u8],
     expect: Option<&str>,
+    git_runs: &dyn Fn() -> Option<bool>,
 ) -> Result<String, ApiError> {
     let path = checked(rel)?;
     check_text(
@@ -394,9 +397,13 @@ pub fn write_guarded(
             let _ = mode;
             // What its guest may run, which the file's own mode does not say on
             // macOS and Windows.
-            if let Some(runs) = dir.executable(name).map_err(failed)? {
-                if dir.executable(&tmp).map_err(failed)? != Some(runs) {
-                    dir.set_executable(&tmp, runs).map_err(failed)?;
+            let was = dir.executable(name);
+            let known = was.is_ok();
+            if let Some(runs) = runs(was, git_runs) {
+                if dir.executable(&tmp).ok().flatten() != Some(runs) {
+                    let kept = dir.set_executable(&tmp, runs);
+                    // Only a mode that is known to be lost is a reason not to save.
+                    kept.or_else(|e| if known { Err(failed(e)) } else { Ok(()) })?;
                 }
             }
         }
@@ -520,6 +527,29 @@ pub fn open_in(group: &Group, path: &str, reference: Option<&str>) -> Result<Ope
     }
 }
 
+/// Whether a file that is written anew is one the guest may run: as it `was`, or,
+/// where that can't be read, as git has it (a commit does the same). `None`:
+/// nobody says, so its mode is left alone.
+fn runs(was: std::io::Result<Option<bool>>, git_runs: &dyn Fn() -> Option<bool>) -> Option<bool> {
+    was.unwrap_or_else(|_| git_runs())
+}
+
+/// Whether `path` of `group` is an executable file in its last commit; `None` when
+/// it is not there.
+fn git_runs(group: &Group, path: &str) -> Option<bool> {
+    let Group::Repo(target) = group else {
+        return None;
+    };
+    let git = crate::commands::workspace::open_clone(&target.place).ok()?;
+    let listed = At::Clone(&git)
+        .git()
+        .args(["ls-tree", "HEAD", "--", path])
+        .output()
+        .ok()?;
+    let mode = listed.stdout.split(|b| *b == b' ').next()?;
+    (!mode.is_empty()).then_some(mode == b"100755")
+}
+
 /// Save `text` as `path` of `group` ([`write_guarded`]).
 pub fn save_in(
     group: &Group,
@@ -531,7 +561,9 @@ pub fn save_in(
     if let Group::Files(f) = group {
         f.has(path)?;
     }
-    let sha256 = write_guarded(root_of(group), path, text.as_bytes(), expect)?;
+    let sha256 = write_guarded(root_of(group), path, text.as_bytes(), expect, &|| {
+        git_runs(group, path)
+    })?;
     Ok(SavedFile { sha256 })
 }
 
