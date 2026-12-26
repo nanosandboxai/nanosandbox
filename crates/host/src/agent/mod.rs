@@ -22,9 +22,9 @@ pub use plan::{
     materialize_plan, resolved_or_default,
 };
 pub use project::{
-    create_project_mount, create_project_mount_resuming_each, is_plain_folder, refuse_unsaved_disk,
-    save_and_remove_clone, setup_project_mount, setup_project_mount_with, shared_clone,
-    works_in_folder, CloneEnd,
+    create_project_mount, create_project_mount_resuming_each, end_clone, is_plain_folder,
+    refuse_unsaved_disk, save_and_remove_clone, setup_project_mount, setup_project_mount_with,
+    shared_clone, works_in_folder, CloneEnd,
 };
 pub use spawn::{
     check_restart_mounts, prepare_agent_spawn, spawn_supervisor_foreground,

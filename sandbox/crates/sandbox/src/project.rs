@@ -1678,6 +1678,32 @@ pub fn sweep_removed(clones: &Path) {
     }
 }
 
+/// Whether the clone at the path stays though its work is saved, and why.
+type Keep = Box<dyn Fn(&Path) -> Option<String>>;
+
+thread_local! {
+    /// What a removal on this thread asks right before a clone goes.
+    static KEEP: std::cell::RefCell<Option<Keep>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Run `save`, which saves clones and removes them; each is removed only if
+/// `keep` has no reason against it right before, and is kept with that reason
+/// otherwise.
+pub fn removing_unless<T>(
+    keep: impl Fn(&Path) -> Option<String> + 'static,
+    save: impl FnOnce() -> T,
+) -> T {
+    struct Asked;
+    impl Drop for Asked {
+        fn drop(&mut self) {
+            KEEP.set(None);
+        }
+    }
+    KEEP.set(Some(Box::new(keep)));
+    let _asked = Asked;
+    save()
+}
+
 /// How long a clone that is to go waits for a look at it, which has 10 s to read
 /// and then runs git; and for another program that has something of it open.
 const LOOKED_AT: std::time::Duration = std::time::Duration::from_secs(30);
@@ -1698,6 +1724,10 @@ fn remove_clone(clone: &Path) -> Result<(), String> {
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
     let aside = clone.with_file_name(format!("{REMOVED_PREFIX}{name}-{stamp}"));
+    // Its save may have taken minutes.
+    if let Some(why) = KEEP.with_borrow(|k| k.as_ref().and_then(|keep| keep(clone))) {
+        return Err(why);
+    }
     // On Windows a folder can't be moved while a file or folder in it is open: a
     // look of this program is waited for, another program (a virus scanner, the
     // app beside the TUI) is given some time. (One that takes longer is told of.)

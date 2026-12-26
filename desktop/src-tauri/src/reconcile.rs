@@ -347,13 +347,13 @@ pub fn teardown_dropped(
             report.unattributed.push(clone);
             continue;
         }
-        // A fork of it works there.
-        if crate::remove::shared_with(sandboxes_root, Some(&clone), sandbox).is_some() {
-            report.unattributed.push(clone);
-            continue;
-        }
-        match saved.to_mount().teardown_with_notes() {
-            Ok(notes) => {
+        let end = nanosb_host::agent::end_clone(sandboxes_root, sandbox, &clone, || {
+            saved.to_mount().teardown_with_notes()
+        });
+        match end {
+            // A fork of it works there.
+            Ok(nanosb_host::agent::CloneEnd::Shared(_)) => report.unattributed.push(clone),
+            Ok(nanosb_host::agent::CloneEnd::Saved(notes)) => {
                 report.torn_down.push(clone);
                 report.saved_elsewhere.extend(notes);
             }

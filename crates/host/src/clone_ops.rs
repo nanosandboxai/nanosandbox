@@ -322,21 +322,94 @@ pub fn running_user_of(sandboxes_root: &Path, clone: &Path) -> Option<String> {
         .map(|e| e.file_name().to_string_lossy().into_owned())
 }
 
+/// How long [`other_user_of`] waits for a sandbox that is being made or started
+/// and whose records are not all there yet: they are written before its image is
+/// pulled.
+const RECORDS_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// Another sandbox than `me` under `sandboxes_root` that works in `clone`,
-/// running or not (its saved config names it: a fork, a restored snapshot), or
-/// one that runs and whose config can't be read.
-pub fn other_user_of(sandboxes_root: &Path, clone: &Path, me: &str) -> Option<String> {
+/// running or not: its saved config names it (a fork, a restored snapshot), or
+/// can't be read, or it is being made and does not say what it works in. `Err`:
+/// the sandboxes can't be listed, so nobody knows.
+pub fn other_user_of(
+    sandboxes_root: &Path,
+    clone: &Path,
+    me: &str,
+) -> Result<Option<String>, String> {
+    other_user_within(sandboxes_root, clone, me, RECORDS_WAIT)
+}
+
+fn other_user_within(
+    sandboxes_root: &Path,
+    clone: &Path,
+    me: &str,
+    within: std::time::Duration,
+) -> Result<Option<String>, String> {
     let needle = path_key(&clone.to_string_lossy());
-    std::fs::read_dir(sandboxes_root)
-        .ok()?
-        .flatten()
-        .filter(|e| e.file_name() != me)
-        .find(|e| {
-            // One that is only being made has no config yet, and no clone of ours.
-            let runs = || crate::supervisor::client::SupervisorClient::at(e.path()).is_running();
-            names_clone(&e.path(), &needle).unwrap_or_else(runs)
-        })
-        .map(|e| e.file_name().to_string_lossy().into_owned())
+    let unlisted = |e: std::io::Error| {
+        format!(
+            "the sandboxes in {} could not be listed, so it is not known whether another one works in the clone: {e}",
+            sandboxes_root.display()
+        )
+    };
+    let entries = match std::fs::read_dir(sandboxes_root) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        entries => entries.map_err(unlisted)?,
+    };
+    let until = std::time::Instant::now() + within;
+    for entry in entries {
+        let entry = entry.map_err(unlisted)?;
+        if entry.file_name() == me || !entry.path().is_dir() {
+            continue;
+        }
+        let used = loop {
+            match works_in(&entry.path(), &needle) {
+                WorksIn::Yes | WorksIn::Unreadable => break true,
+                WorksIn::No => break false,
+                WorksIn::NotSaid if !busy(&entry.path()) => break false,
+                WorksIn::NotSaid if std::time::Instant::now() >= until => break true,
+                WorksIn::NotSaid => std::thread::sleep(std::time::Duration::from_millis(50)),
+            }
+        };
+        if used {
+            return Ok(Some(entry.file_name().to_string_lossy().into_owned()));
+        }
+    }
+    Ok(None)
+}
+
+/// What a sandbox's saved records say of a clone.
+enum WorksIn {
+    Yes,
+    No,
+    /// One of them is there, and can't be read.
+    Unreadable,
+    /// One of them is not there (yet).
+    NotSaid,
+}
+
+fn works_in(dir: &Path, needle: &str) -> WorksIn {
+    let (mut unreadable, mut missing) = (false, false);
+    for file in ["config.json", "deploy.json"] {
+        match std::fs::read(dir.join(file)) {
+            Ok(text) => {
+                let text = String::from_utf8_lossy(&text);
+                if config_names_path(&text, needle) {
+                    return WorksIn::Yes;
+                }
+                unreadable |= serde_json::from_str::<serde_json::Value>(&text).is_err();
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => missing = true,
+            Err(_) => unreadable = true,
+        }
+    }
+    match (unreadable, missing) {
+        // One that is being written is whole in a moment.
+        (true, _) if busy(dir) => WorksIn::NotSaid,
+        (true, _) => WorksIn::Unreadable,
+        (false, true) => WorksIn::NotSaid,
+        (false, false) => WorksIn::No,
+    }
 }
 
 /// Every clone of every project, in both clones roots.
@@ -790,6 +863,48 @@ pub fn compute_project_commits(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A sandbox that is being made (a fork whose records are being copied, any
+    /// create) is waited for until it says what it works in; one that does not say
+    /// counts as working in the clone.
+    #[test]
+    fn a_sandbox_that_is_being_made_is_waited_for() {
+        use std::time::Duration;
+        let tmp = tempfile::tempdir().unwrap();
+        let (root, clone) = (tmp.path().join("sandboxes"), tmp.path().join("clones/a1"));
+        let dir = root.join("fork");
+        let claim = crate::starting::claim(&dir).unwrap();
+        let ask = |ms| other_user_within(&root, &clone, "one", Duration::from_millis(ms));
+        assert_eq!(ask(100), Ok(Some("fork".into())));
+        let write = |to: &Path| {
+            let mounts = serde_json::json!([{ "host_path": to }]).to_string();
+            let deploy = serde_json::json!({ "extra_mounts_json": mounts });
+            std::fs::write(dir.join("config.json"), "{}").unwrap();
+            std::thread::sleep(Duration::from_millis(200));
+            std::fs::write(dir.join("deploy.json"), deploy.to_string()).unwrap();
+        };
+        for (to, is) in [
+            (clone.clone(), Some("fork".to_string())),
+            (root.clone(), None),
+        ] {
+            std::thread::scope(|s| {
+                s.spawn(|| {
+                    std::thread::sleep(Duration::from_millis(200));
+                    write(&to);
+                });
+                assert_eq!(ask(10_000), Ok(is));
+            });
+            for file in ["config.json", "deploy.json"] {
+                std::fs::remove_file(dir.join(file)).unwrap();
+            }
+        }
+        // Nobody makes it, and it says nothing: a folder left over.
+        drop(claim);
+        std::fs::create_dir_all(dir.join("logs")).unwrap();
+        assert!(crate::starting::tests::given_up(&dir));
+        std::fs::write(dir.join("state.json"), r#"{"sandbox_name":"fork","state":"stopped","pid":null,"exit_code":0,"started_at":"t","config_hash":"h"}"#).unwrap();
+        assert_eq!(ask(0), Ok(None));
+    }
 
     /// A sandbox's clone is named only in `deploy.json`, in the mounts, which are
     /// JSON in a JSON string: every backslash of a Windows path is there twice
