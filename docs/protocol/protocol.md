@@ -308,7 +308,10 @@ or blank, not `.` or `..`, and without `/`, `\`, control characters or a drive
 (`C:`), on every system; on Windows also without any other `:` and without a dot
 or a space at the end, which Windows leaves out (`box ` would be `box`). Anything else is answered with `bad_request` before the sandbox is looked
 for, and nothing is read, written or removed. The same holds for the names of
-snapshots and volumes. A name is taken as it is given: `v ` is not `v`. Unusual names that are one (spaces, capitals, `.hidden`)
+snapshots and volumes. A name is taken as it is given: `v ` is not `v`.
+A sandbox that an earlier version gave a name that is refused now is still in
+`list`; only `nanosb stop` and `nanosb rm` take its name, if a sandbox's folder
+is called exactly that. Unusual names that are one (spaces, capitals, `.hidden`)
 stay usable.
 
 ### 4.1 Request verbs

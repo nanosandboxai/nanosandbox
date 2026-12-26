@@ -1239,9 +1239,11 @@ fn list_sandboxes(
     if let Ok(entries) = std::fs::read_dir(sandboxes_dir()) {
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().to_string();
-            if let Some(info) =
-                sandbox_info_unpaused(&nanosb_host::supervisor::sandbox_dir(&name), &name)
-            {
+            // (Also one whose name is refused now.)
+            let Some(dir) = nanosb_protocol::folder_named(&sandboxes_dir(), &name) else {
+                continue;
+            };
+            if let Some(info) = sandbox_info_unpaused(&dir, &name) {
                 if !all && !matches!(info.state, nanosb_protocol::SandboxState::Running) {
                     continue;
                 }
@@ -1272,11 +1274,9 @@ fn list_sandboxes(
     let paused = nanosb_platform::process::suspended_among(&pids).unwrap_or_default();
     for info in &mut page {
         let suspended = !info.detached && info.pid.is_some_and(|p| paused.contains(&p));
-        tell_suspended(
-            info,
-            &nanosb_host::supervisor::sandbox_dir(&info.name),
-            suspended,
-        );
+        if let Some(dir) = nanosb_protocol::folder_named(&sandboxes_dir(), &info.name) {
+            tell_suspended(info, &dir, suspended);
+        }
     }
     let next_cursor = match limit {
         Some(n) if page.len() > n => {

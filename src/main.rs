@@ -132,6 +132,51 @@ mod cli {
         }
     }
 
+    /// [`SandboxName`], or the exact name of a sandbox that is there and whose name
+    /// is refused now: what only stops or removes it takes that too, or nothing
+    /// could.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct ExistingName(String);
+
+    impl std::str::FromStr for ExistingName {
+        type Err = String;
+
+        fn from_str(name: &str) -> Result<Self, String> {
+            let there =
+                || nanosb_protocol::folder_named(&nanosb_host::supervisor::sandboxes_root(), name);
+            match nanosb_protocol::check_sandbox_name(name) {
+                Err(e) if there().is_none() => Err(e.message),
+                _ => Ok(Self(name.to_string())),
+            }
+        }
+    }
+
+    impl ExistingName {
+        /// The sandbox of that name.
+        pub fn client(&self) -> nanosb_host::supervisor::client::SupervisorClient {
+            use nanosb_host::supervisor::client::SupervisorClient;
+            let root = nanosb_host::supervisor::sandboxes_root();
+            match nanosb_protocol::folder_named(&root, self) {
+                Some(dir) => SupervisorClient::at(dir),
+                None => SupervisorClient::new(self),
+            }
+        }
+    }
+
+    impl std::ops::Deref for ExistingName {
+        type Target = str;
+
+        fn deref(&self) -> &str {
+            &self.0
+        }
+    }
+
+    impl std::fmt::Display for ExistingName {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str(self)
+        }
+    }
+
     #[derive(Subcommand)]
     pub enum Commands {
         /// Hidden supervisor subcommand (spawned by the CLI).
@@ -346,7 +391,9 @@ mod cli {
         /// Stop a running sandbox
         Stop {
             /// Sandbox name
-            sandbox: SandboxName,
+            // (Its own id: the global `--sandbox` has this field's, and another type.)
+            #[arg(id = "existing", value_name = "SANDBOX")]
+            sandbox: ExistingName,
         },
 
         /// Pause a running sandbox (freeze the guest)
@@ -365,7 +412,9 @@ mod cli {
         #[command(alias = "delete")]
         Rm {
             /// Sandbox name
-            sandbox: SandboxName,
+            // (Its own id: the global `--sandbox` has this field's, and another type.)
+            #[arg(id = "existing", value_name = "SANDBOX")]
+            sandbox: ExistingName,
 
             /// Force removal (stop if running)
             #[arg(short, long)]
@@ -2060,7 +2109,7 @@ mod cli {
             if !dir.join("config.json").exists() {
                 continue;
             }
-            let client = crate::supervisor::client::SupervisorClient::new(&name);
+            let client = crate::supervisor::client::SupervisorClient::at(dir.clone());
             let state = client.read_state();
             let running = client.is_running();
             // `is_running` is authoritative: a persisted `running` state whose
@@ -2198,10 +2247,9 @@ mod cli {
     }
 
     /// Stop a running sandbox
-    async fn cmd_stop(sandbox_id: &SandboxName, verbose: bool) -> anyhow::Result<()> {
+    async fn cmd_stop(sandbox_id: &ExistingName, verbose: bool) -> anyhow::Result<()> {
         {
-            use crate::supervisor::client::SupervisorClient;
-            let client = SupervisorClient::new(sandbox_id);
+            let client = sandbox_id.client();
             // Being started, with no supervisor yet that could be asked.
             let preparing =
                 || nanosb_host::starting::under_way(client.sandbox_dir()) && !client.is_running();
@@ -2281,13 +2329,12 @@ mod cli {
 
     /// Remove a sandbox
     async fn cmd_rm(
-        sandbox_id: &SandboxName,
+        sandbox_id: &ExistingName,
         force: bool,
         discard_unsaved: bool,
     ) -> anyhow::Result<()> {
         {
-            use crate::supervisor::client::SupervisorClient;
-            let client = SupervisorClient::new(sandbox_id);
+            let client = sandbox_id.client();
             if client.sandbox_dir().exists() {
                 if client.is_running() {
                     if !force {
@@ -3527,8 +3574,11 @@ mod cli_parse_tests {
     fn every_sandbox_argument_takes_only_a_name() {
         use clap::CommandFactory;
         let is_name = |arg: &clap::Arg| {
-            let named = clap::value_parser!(super::cli::SandboxName);
-            arg.get_value_parser().type_id() == clap::builder::ValueParser::from(named).type_id()
+            use super::cli::{ExistingName, SandboxName};
+            let id = arg.get_value_parser().type_id();
+            id == clap::builder::ValueParser::from(clap::value_parser!(SandboxName)).type_id()
+                || id
+                    == clap::builder::ValueParser::from(clap::value_parser!(ExistingName)).type_id()
         };
         let mut seen = 0;
         let cli = Cli::command();

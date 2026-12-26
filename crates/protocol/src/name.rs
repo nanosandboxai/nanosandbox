@@ -59,6 +59,23 @@ pub fn dir_of(root: &Path, name: &str) -> PathBuf {
     root.join(if is_plain_name(name) { name } else { "\0" })
 }
 
+/// The folder in `root` that has exactly this name, if there is one, also when the
+/// name is one that is refused now ([`is_plain_name`]) and an earlier version took:
+/// for listing, stopping and removing such a sandbox. It is found by looking
+/// through `root`, so `name` never leads anywhere else. (Windows can't have a
+/// folder with such a name, or would find another one by it.)
+pub fn folder_named(root: &Path, name: &str) -> Option<PathBuf> {
+    if is_plain_name(name) {
+        return Some(dir_of(root, name)).filter(|dir| dir.is_dir());
+    }
+    if cfg!(windows) {
+        return None;
+    }
+    let entries = std::fs::read_dir(root).ok()?;
+    let mut paths = entries.flatten().map(|e| e.path());
+    paths.find(|path| path.file_name().is_some_and(|n| n == name) && path.is_dir())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -116,6 +133,29 @@ mod tests {
             assert!(is_plain_on(name, false), "{name:?}");
             assert!(!is_plain_on(name, true), "{name:?}");
             assert_eq!(is_plain_name(name), !cfg!(windows));
+        }
+    }
+
+    /// A folder is only found by its own name, whatever that is.
+    #[test]
+    fn a_folder_is_found_by_its_exact_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("root");
+        for dir in ["box", "box/in"] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        std::fs::write(root.join("file"), "").unwrap();
+        assert_eq!(folder_named(&root, "box"), Some(root.join("box")));
+        for name in NO_NAMES
+            .iter()
+            .chain(&["box/in", "bo", "box ", "../root", "file"])
+        {
+            assert_eq!(folder_named(&root, name), None, "{name:?}");
+        }
+        #[cfg(unix)]
+        for name in [r"a\b", "c:x", "a\nb", " "] {
+            std::fs::create_dir(root.join(name)).unwrap();
+            assert_eq!(folder_named(&root, name), Some(root.join(name)));
         }
     }
 

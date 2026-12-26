@@ -288,6 +288,70 @@ fn a_sandbox_with_an_unusual_name_can_be_removed() {
     assert!(home.dir().join("sandboxes/one/rw.ext4").exists());
 }
 
+/// Earlier versions took names that are refused now, and Unix has folders for them:
+/// such a sandbox is listed, and can be stopped and removed by its exact name.
+/// (No folder of Windows can have one.)
+#[cfg(unix)]
+#[test]
+fn a_sandbox_whose_name_is_refused_now_can_still_go() {
+    let mut home = home();
+    let sandboxes = home.dir().join("sandboxes");
+    let state = std::fs::read(sandboxes.join("one/state.json")).unwrap();
+    for name in [r"a\b", "c:x", "o\nne"] {
+        let dir = sandboxes.join(name);
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("state.json"), &state).unwrap();
+        std::fs::write(dir.join("config.json"), r#"{"image":"alpine"}"#).unwrap();
+        // One that runs: this process stands for its supervisor.
+        let socket =
+            nanosb_platform::local::LocalListener::bind(&dir.join("control.sock")).unwrap();
+        let runs = serde_json::json!({
+            "sandbox_name": name, "state": "running", "pid": null, "exit_code": null,
+            "started_at": "t", "config_hash": "h", "supervisor_pid": std::process::id(),
+        });
+        std::fs::write(dir.join("state.json"), runs.to_string()).unwrap();
+
+        let nanosb = |args: &[&str]| {
+            let mut c = home.command(env!("CARGO_BIN_EXE_nanosb"));
+            c.args(args).output().unwrap()
+        };
+        let listed: serde_json::Value =
+            serde_json::from_slice(&nanosb(&["ps", "--format", "json"]).stdout).unwrap();
+        assert_eq!(listed[0]["name"], name);
+        let out = nanosb(&["rm", name]);
+        assert!(String::from_utf8_lossy(&out.stderr).contains("is running"));
+        assert!(dir.exists());
+        // No other command takes it, nor a part of it.
+        for args in [
+            &["restart", name][..],
+            &["rm", &name[..2]],
+            &["rm", "a/../one"],
+        ] {
+            assert!(!nanosb(args).status.success(), "{args:?}");
+        }
+
+        drop(socket);
+        std::fs::write(dir.join("state.json"), &state).unwrap();
+        let list = Request::List {
+            all: true,
+            limit: None,
+            cursor: None,
+            label: None,
+        };
+        let nanosb_protocol::Response::List(list) = home.helper().call(&list).unwrap() else {
+            panic!("no list");
+        };
+        assert!(list.sandboxes.iter().any(|s| s.name == name), "{list:?}");
+        let mut nanosb = home.command(env!("CARGO_BIN_EXE_nanosb"));
+        let out = nanosb.args(["stop", name]).output().unwrap();
+        assert!(!String::from_utf8_lossy(&out.stderr).contains("not a sandbox name"));
+        let mut nanosb = home.command(env!("CARGO_BIN_EXE_nanosb"));
+        let out = nanosb.args(["rm", name]).output().unwrap();
+        assert!(out.status.success() && !dir.exists(), "{out:?}");
+    }
+    assert!(sandboxes.join("one/rw.ext4").exists());
+}
+
 /// Only the exact name: not one that a name begins with, and nothing that a list
 /// of the first versions, which no program of ours writes, says there is.
 #[test]
