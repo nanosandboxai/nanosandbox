@@ -37,8 +37,8 @@ const PLACES: &[(&str, usize, &str)] = &[
     ),
     (
         "sandbox/crates/sandbox/src/clone_git.rs",
-        1,
-        "the host's own git directory",
+        2,
+        "the host's own git directory: for a look or a save, and to say in its index what git can't see",
     ),
     (
         "sandbox/crates/sandbox/src/project.rs",
@@ -109,7 +109,7 @@ fn walk(dir: &Path, root: &Path, found: &mut BTreeMap<String, usize>) {
 const READS: &[(&str, usize, &str)] = &[
     (
         "crates/host/src/clone_ops.rs",
-        6,
+        7,
         "the host's sandbox records",
     ),
     (

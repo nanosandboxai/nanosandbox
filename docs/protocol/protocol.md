@@ -183,8 +183,8 @@ the repo `target\debug`), with `NANOSB_HOME` defaulting to
 `scripts/sdk/ensure-runtime.ps1` (or the copy embedded in the SDK) with
 `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File`,
 which downloads `nanosandbox-runtime-windows-amd64.zip` from
-`$NANOSB_RUNTIME_URL/v$NANOSB_VERSION/`, verifies `NANOSB_RUNTIME_SHA256`
-when set, honours `NANOSB_OFFLINE=1`, and unpacks it into `NANOSB_HOME`
+`$NANOSB_RUNTIME_URL/v$NANOSB_VERSION/`, verifies its sha256
+(`NANOSB_RUNTIME_SHA256`, else the published `<bundle>.sha256`), honours `NANOSB_OFFLINE=1`, and unpacks it into `NANOSB_HOME`
 (everything in `bin\`: `nanosb-runtime.exe`, `krun.dll`, `libkrunfw.dll`,
 `krun-init`, `gvproxy.exe`, `exec-agent`). It then starts `nanosb-runtime.exe
 serve --socket <private temp dir>\helper.sock`, waits for the endpoint file,
@@ -637,6 +637,8 @@ The contract:
    - `{"type":"guest","event":"exit"|"error",...}` for exec/attach streams.
    - `{"type":"event","event":"done"}` for logs-follow / metrics_stream /
      image_pull (a failed pull ends with an `error` frame instead).
+   - An `error` frame can end any of them, also after other frames. The client
+     must report it: nothing follows, and the connection can stay open.
 4. The client must not send another request on the same connection until the
    stream has terminated.
 
@@ -644,9 +646,16 @@ The contract:
 bidirectional: after the opening ack the client may interleave `exec_input`
 (live stdin) and `exec_resize` (PTY size) request frames, each answered with an
 `ok` ack, until the terminal `guest exit`/`error` frame. This is the same
-client→server-frame pattern already used by `fs_write_stream`. These frame
-types are only valid during a tty `exec_stream`; sent standalone they answer
-`invalid_state`.
+client→server-frame pattern already used by `fs_write_stream`. An
+`exec_stream` without a tty takes `exec_input` too. Sent outside an
+`exec_stream`, these frames are answered `unsupported` by the helper
+(`invalid_state` on a sandbox's own socket).
+
+`attach` works the same way with `attach_input` and `attach_resize`. The ack of
+such a frame is not always the next frame: the helper sends `guest` output as
+the console prints it (right after the opening ack, everything it printed
+before), so a client that waits for an ack must keep the `guest` frames it reads
+meanwhile.
 
 ### Exit-code contract
 

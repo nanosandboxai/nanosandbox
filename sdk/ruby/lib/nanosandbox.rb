@@ -134,6 +134,11 @@ module Nanosandbox
 
     def call(message)
       send_msg(message)
+      next_frame
+    end
+
+    # The next frame; an `error` frame is raised.
+    def next_frame
       resp = recv
       if resp["type"] == "error"
         raise NanosbError.new(resp["code"] || "internal", resp["message"] || "")
@@ -324,34 +329,134 @@ module Nanosandbox
   end
 
   # A live attach session: drive input/resize and read events on one connection.
+  #
+  # One thread can read while another writes. Whoever waits reads the
+  # connection, one at a time, and hands each frame to where it belongs.
   class AttachSession
     def initialize(conn)
       @conn = conn
+      @sending = Mutex.new # requests go out in the order they are counted
+      @lock = Mutex.new # guards everything below
+      @changed = ConditionVariable.new # a frame has come, or the connection can be read
+      @reading = false # someone reads the connection
+      @pending = [] # guest events not yet given out by read_events
+      @ended = false
+      @sent = 0 # requests sent
+      @acked = 0 # requests acked (acks come in request order)
+      # The `error` frame that ended the stream, until it is raised: by the
+      # request that waited for its ack, else by read_events.
+      @failure = nil
+      @answers_request = false
     end
 
     def send_input(data)
       text = data.dup.force_encoding("UTF-8")
-      @conn.call("type" => "attach_input", "data" => text)
+      control("type" => "attach_input", "data" => text)
     end
 
     def resize(cols, rows)
-      @conn.call("type" => "attach_resize", "cols" => cols, "rows" => rows)
+      control("type" => "attach_resize", "cols" => cols, "rows" => rows)
     end
 
     # Returns the next guest event hash, or nil once the stream ends.
     def read_events
-      loop do
-        resp = @conn.recv
-        next unless resp["type"] == "guest"
-
-        return nil if %w[exit error].include?(resp["event"])
-
-        return resp
+      @lock.synchronize do
+        await { !@pending.empty? }
+        raise_failure if @pending.empty? && @failure && !@answers_request
+        @pending.shift
       end
     end
 
     def close
       @conn.close
+    end
+
+    private
+
+    # Sends `message` and waits for its ack. The helper sends console output
+    # whenever there is some, so also before the ack: it is kept for
+    # read_events.
+    def control(message)
+      request = send_request(message)
+      @lock.synchronize do
+        await { @acked >= request }
+        return @ack if @acked >= request
+
+        raise_failure if @failure && @answers_request
+        raise ended_error
+      end
+    end
+
+    # Sends `message` and returns its number.
+    def send_request(message)
+      @sending.synchronize do
+        request = @lock.synchronize do
+          raise ended_error if @ended
+
+          @sent += 1
+        end
+        begin
+          @conn.send_msg(message)
+        rescue StandardError
+          @lock.synchronize do
+            @sent -= 1
+            # The helper said why while the request went out.
+            raise_failure if @failure && @answers_request
+          end
+          raise
+        end
+        request
+      end
+    end
+
+    # Waits until the block holds or the stream ends, reading the connection
+    # while nobody else does. Called with @lock held.
+    def await
+      until yield || @ended
+        if @reading
+          @changed.wait(@lock)
+          next
+        end
+        @reading = true
+        @lock.unlock
+        begin
+          frame = @conn.recv
+        ensure
+          @lock.lock
+          @reading = false
+          @changed.broadcast
+        end
+        take(frame)
+      end
+    end
+
+    # Keeps one frame. Called with @lock held.
+    def take(frame)
+      case frame["type"]
+      when "ok"
+        @acked += 1
+        @ack = frame
+      when "error"
+        @ended = true
+        @failure = NanosbError.new(frame["code"] || "internal", frame["message"] || "")
+        @answers_request = @sent > @acked
+      when "guest"
+        if %w[exit error].include?(frame["event"])
+          @ended = true
+        else
+          @pending << frame
+        end
+      end
+    end
+
+    def raise_failure
+      failure = @failure
+      @failure = nil
+      raise failure
+    end
+
+    def ended_error
+      NanosbError.new("transport", "attach stream ended before the ack")
     end
   end
 
@@ -394,7 +499,8 @@ module Nanosandbox
 
     def wait(timeout_secs = nil)
       req = { "type" => "wait", "name" => @name }
-      req["timeout_secs"] = timeout_secs unless timeout_secs.nil?
+      # The wire carries whole seconds; never wait shorter than asked.
+      req["timeout_secs"] = timeout_secs.ceil unless timeout_secs.nil?
       resp = @client.call_raw(req)
       {
         exit_code: resp["exit_code"],
@@ -463,7 +569,7 @@ module Nanosandbox
         raise NanosbError.new(ack["code"] || "internal", ack["message"] || "") if ack["type"] == "error"
 
         loop do
-          resp = conn.recv
+          resp = conn.next_frame
           next unless resp["type"] == "guest"
 
           event = resp["event"]
@@ -496,7 +602,7 @@ module Nanosandbox
         raise NanosbError.new(ack["code"] || "internal", ack["message"] || "") if ack["type"] == "error"
 
         loop do
-          resp = conn.recv
+          resp = conn.next_frame
           next unless resp["type"] == "guest"
 
           on_event.call(resp) if on_event
@@ -532,7 +638,7 @@ module Nanosandbox
         raise NanosbError.new(ack["code"] || "internal", ack["message"] || "") if ack["type"] == "error"
 
         loop do
-          resp = conn.recv
+          resp = conn.next_frame
           next unless resp["type"] == "event"
 
           break if resp["event"] == "done"
@@ -574,7 +680,7 @@ module Nanosandbox
         raise NanosbError.new(ack["code"] || "internal", ack["message"] || "") if ack["type"] == "error"
 
         loop do
-          resp = conn.recv
+          resp = conn.next_frame
           next unless resp["type"] == "event"
 
           break if resp["event"] == "done"

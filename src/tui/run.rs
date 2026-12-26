@@ -602,6 +602,10 @@ pub(crate) async fn shut_down(
             }
         }
 
+        for left in left_on_disks(app) {
+            eprintln!("{left}");
+        }
+
         // Save session state for later resume.
         if let Some(ref project_path) = app.project_path {
             let sandbox_yml_content = sandbox::find_sandbox_file(project_path)
@@ -1694,14 +1698,33 @@ fn save_clone(
         return mount.teardown_with_notes();
     };
     let dir = supervisor_sandbox_dir(name);
-    nanosb_host::agent::save_and_remove_clone(&dir, mount).map_err(|e| {
+    let clone = mount.worktree_base.clone().unwrap_or_default();
+    let end = nanosb_host::agent::save_and_remove_clone(&dir, mount).map_err(|e| {
         match nanosb_host::deploy::unsaved_work(&dir) {
-            Some(_) => {
-                format!("{e} (`nanosb restart {name}`, then `nanosb stop {name}`, saves it)")
-            }
+            Some(_) => format!("{e}{}", nanosb_host::deploy::save_by_cli(&dir, name)),
             None => e,
         }
+    })?;
+    Ok(match end {
+        nanosb_host::agent::CloneEnd::Saved(notes) => notes,
+        nanosb_host::agent::CloneEnd::Shared(other) => {
+            vec![nanosb_host::agent::shared_clone(&clone, &other)]
+        }
     })
+}
+
+/// The panels' sandboxes whose own disk has work the project lacks (Windows),
+/// with the reason and what saves it: what `/quit` leaves behind.
+pub(crate) fn left_on_disks(app: &App) -> Vec<String> {
+    let names = app.panels.iter().filter_map(|p| p.supervisor_name());
+    names
+        .filter_map(|name| {
+            let dir = supervisor_sandbox_dir(name);
+            let why = nanosb_host::deploy::unsaved_work(&dir)?;
+            let how = nanosb_host::deploy::save_by_cli(&dir, name);
+            Some(format!("'{name}': {why}{how}."))
+        })
+        .collect()
 }
 
 /// Tear down the project mount of the panel of sandbox `name` and return what

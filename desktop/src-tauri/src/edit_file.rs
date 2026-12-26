@@ -391,8 +391,11 @@ pub fn write_guarded(
         if let Some(mode) = mode {
             written.set_permissions(mode).map_err(failed)?;
         }
+        // (Windows: what its guest may run stays so.)
         #[cfg(not(unix))]
-        let _ = mode;
+        if let (Some(_), Ok(Some(runs))) = (mode, dir.executable(name)) {
+            dir.set_executable(&tmp, runs).map_err(failed)?;
+        }
         // (Not every system syncs a file opened only to read: best effort.)
         let _ = written.sync_all();
         if let Some(expect) = expect {

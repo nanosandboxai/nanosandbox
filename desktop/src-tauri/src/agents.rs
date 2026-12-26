@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use nanosb_client::SandboxClient;
+use nanosb_host::agent::CloneEnd;
 use sandbox::ProjectMount;
 use serde::Serialize;
 use ts_rs::TS;
@@ -93,6 +94,9 @@ pub enum Teardown {
     Kept { clone: String },
     /// The pane has no known clone (e.g. attached to an existing sandbox).
     NoClone,
+    /// The sandbox `with`, a fork, works in the clone too: it stays, and the end
+    /// of the last one saves its work.
+    Shared { clone: String, with: String },
     /// Not saved: the user chose to keep the clone, at `clone`; `cleanup` saves
     /// and removes it.
     Left { clone: String, cleanup: String },
@@ -125,6 +129,10 @@ impl Teardown {
                 "Killed '{sandbox}'. The project is not a git repository, so the copy the sandbox worked on was kept at {clone}."
             ),
             Teardown::Left { clone, .. } => format!("Killed '{sandbox}'. {}", left_clone(clone)),
+            Teardown::Shared { clone, with } => format!(
+                "Killed '{sandbox}'. {}.",
+                nanosb_host::agent::shared_clone(std::path::Path::new(clone), with)
+            ),
             Teardown::NoClone => format!(
                 "Killed '{sandbox}'. This pane has no project clone on record, so teardown was skipped (`nanosb cleanup` reclaims leftover clones)."
             ),
@@ -168,6 +176,16 @@ pub fn kill_and_teardown(
         }
     }
     let saved = nanosb_host::agent::save_and_remove_clone(&killer.sandbox_dir(sandbox), pm);
+    let saved = match saved {
+        Ok(CloneEnd::Shared(with)) => {
+            return Ok(Teardown::Shared {
+                clone: clone.unwrap_or_default().display().to_string(),
+                with,
+            })
+        }
+        Ok(CloneEnd::Saved(notes)) => Ok(notes),
+        Err(why) => Err(why),
+    };
     Ok(match (saved, clone) {
         (Ok(_), Some(clone)) if clone.exists() => Teardown::Kept {
             clone: clone.display().to_string(),
@@ -413,7 +431,32 @@ mod tests {
         );
         assert!(clone.exists() && pm.worktree_base.is_some());
 
+        // The pane says what helps, which another Kill does not.
+        let ws = crate::commands::workspace::Workspace::default();
+        let pane = crate::store::NewPane {
+            sandbox: "sb".into(),
+            ..Default::default()
+        };
+        let id = ws.add(pane, Some(pm.clone()));
+        let e = ws.kill_pane(id, &killer).unwrap_err();
+        assert_eq!(e.code, ApiErrorCode::SaveFailed);
+        assert!(
+            e.message.contains("Start it, then stop it") && !e.message.contains("to try once more"),
+            "{}",
+            e.message
+        );
+
         record(Ok(("abc".into(), "refs/nanosb/disk0002".into())));
+        // A fork works in the clone: it stays, and the message says why.
+        let fork = root.path().join("sb-fork");
+        std::fs::create_dir(&fork).unwrap();
+        let config = serde_json::json!({ "mounts": [{ "host_path": clone }] });
+        std::fs::write(fork.join("config.json"), config.to_string()).unwrap();
+        let out = kill_and_teardown(&killer, "sb", Some(&mut pm)).unwrap();
+        assert!(matches!(&out, Teardown::Shared { with, .. } if with == "sb-fork"));
+        assert!(out.message("sb").contains("'sb-fork' works in it too"));
+        assert!(clone.exists());
+        std::fs::remove_dir_all(&fork).unwrap();
         let out = kill_and_teardown(&killer, "sb", Some(&mut pm)).unwrap();
         assert!(matches!(out, Teardown::Done { .. }), "{out:?}");
         assert!(!clone.exists());

@@ -12,8 +12,10 @@ import datetime
 import json
 import os
 import socket
+import threading
+from collections import deque
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Deque, Dict, List, Optional
 
 from .runtime import _sdk_version
 
@@ -118,12 +120,22 @@ class _Conn:
 
     def call(self, message: Dict[str, Any]) -> Dict[str, Any]:
         self.send(message)
+        return self.next_frame()
+
+    def next_frame(self) -> Dict[str, Any]:
+        """The next frame; an ``error`` frame is raised."""
         resp = self.recv()
         if resp.get("type") == "error":
             raise NanosbError(resp.get("code", "internal"), resp.get("message", ""))
         return resp
 
     def close(self) -> None:
+        # First end a read that is under way in another thread: the reader's
+        # close waits for it.
+        try:
+            self._sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass  # not connected any more
         try:
             self._reader.close()
         finally:
@@ -159,6 +171,12 @@ class SandboxBuilder:
     _detached: bool = True
     _hostname: Optional[str] = None
     _secret_env: Dict[str, str] = field(default_factory=dict)
+
+    # Setting `detached`, `hostname` or `secret_env` directly counts like
+    # calling the method of that name.
+    def __setattr__(self, name: str, value: Any) -> None:
+        private = name in ("detached", "hostname", "secret_env")
+        super().__setattr__(f"_{name}" if private else name, value)
 
     def with_name(self, name: str) -> "SandboxBuilder":
         self.name = name
@@ -276,26 +294,45 @@ class SandboxBuilder:
         return spec
 
 
-@dataclass
+@dataclass(init=False)
 class VolumeBuilder:
     """Fluent builder for a volume creation spec."""
 
     name: str
-    dir: Optional[str] = None
-    disk_image: Optional[str] = None
-    fstype: Optional[str] = None
-    quota_bytes: Optional[int] = None
+    dir: Optional[str]
+    _disk_image: Optional[str]
+    _fstype: Optional[str]
+    quota_bytes: Optional[int]
+
+    # Written out: fields cannot have the names of the methods below.
+    def __init__(
+        self,
+        name: str,
+        dir: Optional[str] = None,
+        disk_image: Optional[str] = None,
+        fstype: Optional[str] = None,
+        quota_bytes: Optional[int] = None,
+    ) -> None:
+        self.name = name
+        self.dir = dir
+        self._disk_image = disk_image
+        self._fstype = fstype
+        self.quota_bytes = quota_bytes
+
+    # Setting `disk_image` or `fstype` directly counts like calling the method.
+    def __setattr__(self, name: str, value: Any) -> None:
+        super().__setattr__(f"_{name}" if name in ("disk_image", "fstype") else name, value)
 
     def with_dir(self, dir: str) -> "VolumeBuilder":
         self.dir = dir
         return self
 
     def disk_image(self, image: str) -> "VolumeBuilder":
-        self.disk_image = image
+        self._disk_image = image
         return self
 
     def fstype(self, fstype: str) -> "VolumeBuilder":
-        self.fstype = fstype
+        self._fstype = fstype
         return self
 
     def volume_quota(self, bytes: int) -> "VolumeBuilder":
@@ -304,8 +341,12 @@ class VolumeBuilder:
 
     def build(self) -> Dict[str, Any]:
         spec: Dict[str, Any] = {"name": self.name}
-        for key in ("dir", "disk_image", "fstype", "quota_bytes"):
-            value = getattr(self, key)
+        for key, value in (
+            ("dir", self.dir),
+            ("disk_image", self._disk_image),
+            ("fstype", self._fstype),
+            ("quota_bytes", self.quota_bytes),
+        ):
             if value is not None:
                 spec[key] = value
         return spec
@@ -404,7 +445,7 @@ class Sandbox:
             if ack.get("type") == "error":
                 raise NanosbError(ack.get("code", "internal"), ack.get("message", ""))
             while True:
-                resp = conn.recv()
+                resp = conn.next_frame()
                 if resp.get("type") != "guest":
                     continue
                 event = resp.get("event")
@@ -428,7 +469,7 @@ class Sandbox:
             if ack.get("type") == "error":
                 raise NanosbError(ack.get("code", "internal"), ack.get("message", ""))
             while True:
-                resp = conn.recv()
+                resp = conn.next_frame()
                 if resp.get("type") != "guest":
                     continue
                 on_event(resp)
@@ -460,7 +501,7 @@ class Sandbox:
             if ack.get("type") == "error":
                 raise NanosbError(ack.get("code", "internal"), ack.get("message", ""))
             while True:
-                resp = conn.recv()
+                resp = conn.next_frame()
                 if resp.get("type") != "event":
                     continue
                 if resp.get("event") == "done":
@@ -499,7 +540,7 @@ class Sandbox:
             if ack.get("type") == "error":
                 raise NanosbError(ack.get("code", "internal"), ack.get("message", ""))
             while True:
-                resp = conn.recv()
+                resp = conn.next_frame()
                 if resp.get("type") != "event":
                     continue
                 if resp.get("event") == "done":
@@ -527,7 +568,7 @@ class Sandbox:
             if ack.get("type") == "error":
                 raise NanosbError(ack.get("code", "internal"), ack.get("message", ""))
             while True:
-                resp = conn.recv()
+                resp = conn.next_frame()
                 if resp.get("type") != "event":
                     continue
                 if resp.get("event") == "done":
@@ -687,26 +728,116 @@ class Sandbox:
 
 class AttachSession:
     """A live attach session: drive console input/resize and read guest events
-    on the same connection. `read_events` returns `None` once the stream ends."""
+    on the same connection. `read_events` returns `None` once the stream ends.
+
+    One thread can read while another writes. Whoever waits reads the
+    connection, one at a time, and hands each frame to where it belongs."""
 
     def __init__(self, conn: _Conn) -> None:
         self._conn = conn
+        # Requests go out in the order they are counted.
+        self._sending = threading.Lock()
+        # Guards everything below; notified when a frame has come or the
+        # connection can be read.
+        self._changed = threading.Condition()
+        self._reading = False
+        # Guest events not yet given out by read_events.
+        self._pending: Deque[Dict[str, Any]] = deque()
+        self._ended = False
+        self._sent = 0
+        self._acked = 0  # acks come in request order
+        # The ``error`` frame that ended the stream, until it is raised: by the
+        # request that waited for its ack, else by read_events.
+        self._failure: Optional[NanosbError] = None
+        self._answers_request = False
 
     def send_input(self, data: bytes) -> None:
         text = data.decode("utf-8", errors="replace")
-        self._conn.call({"type": "attach_input", "data": text})
+        self._control({"type": "attach_input", "data": text})
 
     def resize(self, cols: int, rows: int) -> None:
-        self._conn.call({"type": "attach_resize", "cols": cols, "rows": rows})
+        self._control({"type": "attach_resize", "cols": cols, "rows": rows})
+
+    def _control(self, message: Dict[str, Any]) -> None:
+        """Send ``message`` and wait for its ack. The helper sends console
+        output whenever there is some, so also before the ack: it is kept for
+        ``read_events``."""
+        request = self._send_request(message)
+        with self._changed:
+            self._await(lambda: self._acked >= request)
+            if self._acked >= request:
+                return
+            if self._failure is not None and self._answers_request:
+                self._raise_failure()
+            raise self._ended_error()
+
+    def _send_request(self, message: Dict[str, Any]) -> int:
+        """Send ``message`` and return its number."""
+        with self._sending:
+            with self._changed:
+                if self._ended:
+                    raise self._ended_error()
+                self._sent += 1
+                request = self._sent
+            try:
+                self._conn.send(message)
+            except BaseException:
+                with self._changed:
+                    self._sent -= 1
+                    if self._failure is not None and self._answers_request:
+                        # The helper said why while the request went out.
+                        self._raise_failure()
+                raise
+            return request
+
+    def _await(self, done: Callable[[], bool]) -> None:
+        """Wait until ``done`` or the end of the stream, reading the connection
+        while nobody else does. Called with ``_changed`` held."""
+        while not done() and not self._ended:
+            if self._reading:
+                self._changed.wait()
+                continue
+            self._reading = True
+            self._changed.release()
+            try:
+                frame = self._conn.recv()
+            finally:
+                self._changed.acquire()
+                self._reading = False
+                self._changed.notify_all()
+            self._take(frame)
+
+    def _take(self, frame: Dict[str, Any]) -> None:
+        """Keep one frame. Called with ``_changed`` held."""
+        kind = frame.get("type")
+        if kind == "ok":
+            self._acked += 1
+        elif kind == "error":
+            self._ended = True
+            self._failure = NanosbError(frame.get("code", "internal"), frame.get("message", ""))
+            self._answers_request = self._sent > self._acked
+        elif kind == "guest":
+            if frame.get("event") in ("exit", "error"):
+                self._ended = True
+            else:
+                self._pending.append(frame)
+
+    def _raise_failure(self) -> None:
+        failure, self._failure = self._failure, None
+        raise failure
+
+    @staticmethod
+    def _ended_error() -> NanosbError:
+        return NanosbError("transport", "attach stream ended before the ack")
 
     def read_events(self) -> Optional[Dict[str, Any]]:
-        while True:
-            resp = self._conn.recv()
-            if resp.get("type") != "guest":
-                continue
-            if resp.get("event") in ("exit", "error"):
-                return None
-            return resp
+        with self._changed:
+            self._await(lambda: bool(self._pending))
+            if self._pending:
+                return self._pending.popleft()
+            if self._failure is not None and not self._answers_request:
+                self._raise_failure()
+            return None
 
     def close(self) -> None:
         self._conn.close()

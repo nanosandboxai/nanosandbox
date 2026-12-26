@@ -721,6 +721,9 @@ pub(crate) fn unsaved_work(name: &str, why: &str) -> ApiError {
     let why = why.strip_prefix("its ").unwrap_or(why);
     let why = why.split(". Start it").next().unwrap_or(why);
     let why = format!("Its {why}.");
+    if nanosb_host::deploy::no_save_reaches(dir.sandbox_dir()) {
+        return ApiError::new(ApiErrorCode::UnsavedWorkStuck, why);
+    }
     match stuck {
         true => ApiError::new(
             ApiErrorCode::UnsavedWorkStuck,
@@ -841,7 +844,12 @@ pub(crate) fn remove_sandbox(
                 unsaved = Some(why);
                 return Err(String::new());
             }
-            save_pane_work(&ws, &pane_ids, &mut notes)?;
+            save_pane_work(
+                &ws,
+                &nanosb_host::supervisor::sandboxes_root(),
+                &pane_ids,
+                &mut notes,
+            )?;
             let own_disk = nanosb_host::deploy::saved_work(dir.sandbox_dir());
             notes.extend(own_disk.map(|at| own_disk_saved(&at)));
         }

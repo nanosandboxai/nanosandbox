@@ -267,6 +267,26 @@ pub fn sandbox_config_texts(sandboxes_root: &Path) -> Vec<String> {
         .collect()
 }
 
+/// Whether the saved config of the sandbox in `dir` names the path keyed
+/// `needle`; `None` when none of it can be read.
+fn names_clone(dir: &Path, needle: &str) -> Option<bool> {
+    let mut read = false;
+    let names = ["config.json", "deploy.json"].iter().any(|f| {
+        std::fs::read_to_string(dir.join(f)).is_ok_and(|text| {
+            read |= serde_json::from_str::<serde_json::Value>(&text).is_ok();
+            config_names_path(&text, needle)
+        })
+    });
+    (names || read).then_some(names)
+}
+
+/// Whether the sandbox in `dir` runs or is being started.
+fn busy(dir: &Path) -> bool {
+    crate::starting::under_way(dir)
+        || !crate::supervisor::client::SupervisorClient::at(dir.to_path_buf())
+            .wait_down(std::time::Duration::ZERO)
+}
+
 /// The sandbox under `sandboxes_root` that still runs in `clone`, or is being
 /// started, if any (its saved config names it): its agent is writing there. One that runs and
 /// whose config can't be read counts: nobody knows what it works in.
@@ -275,18 +295,23 @@ pub fn running_user_of(sandboxes_root: &Path, clone: &Path) -> Option<String> {
     std::fs::read_dir(sandboxes_root)
         .ok()?
         .flatten()
+        .find(|e| names_clone(&e.path(), &needle).unwrap_or(true) && busy(&e.path()))
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+}
+
+/// Another sandbox than `me` under `sandboxes_root` that works in `clone`,
+/// running or not (its saved config names it: a fork, a restored snapshot), or
+/// one that runs and whose config can't be read.
+pub fn other_user_of(sandboxes_root: &Path, clone: &Path, me: &str) -> Option<String> {
+    let needle = path_key(&clone.to_string_lossy());
+    std::fs::read_dir(sandboxes_root)
+        .ok()?
+        .flatten()
+        .filter(|e| e.file_name() != me)
         .find(|e| {
-            let mut read = 0;
-            let names = ["config.json", "deploy.json"].iter().any(|f| {
-                std::fs::read_to_string(e.path().join(f)).is_ok_and(|text| {
-                    read += usize::from(serde_json::from_str::<serde_json::Value>(&text).is_ok());
-                    config_names_path(&text, &needle)
-                })
-            });
-            (names || read == 0)
-                && (crate::starting::under_way(&e.path())
-                    || !crate::supervisor::client::SupervisorClient::at(e.path())
-                        .wait_down(std::time::Duration::ZERO))
+            // One that is only being made has no config yet, and no clone of ours.
+            let runs = || crate::supervisor::client::SupervisorClient::at(e.path()).is_running();
+            names_clone(&e.path(), &needle).unwrap_or_else(runs)
         })
         .map(|e| e.file_name().to_string_lossy().into_owned())
 }
@@ -545,6 +570,8 @@ pub fn discard_host(clone: &Path, base: &str, sandbox: Option<&str>) -> Result<S
         ));
     }
     let git = CloneGit::open(clone).map_err(|e| format!("Discard refused: {e}."))?;
+    git.unsettle()
+        .map_err(|e| format!("Discard refused: {e}."))?;
     let out = At::Clone(&git)
         .git()
         .args(["reset", "--hard", base])
@@ -556,7 +583,8 @@ pub fn discard_host(clone: &Path, base: &str, sandbox: Option<&str>) -> Result<S
             String::from_utf8_lossy(&out.stderr)
         ));
     }
-    git.write_back(true)
+    git.fit_work_tree()
+        .and_then(|()| git.write_back(true))
         .map_err(|e| format!("Discard failed: {e}"))?;
     Ok(format!(
         "Discarded agent changes; clone reset to {}.",

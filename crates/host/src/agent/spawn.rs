@@ -183,7 +183,9 @@ fn check_restart_mounts_on(sandbox_dir: &Path, windows: bool) -> Result<(), Stri
     else {
         return Ok(());
     };
-    let own_disk = crate::deploy::workspace_on_its_disk(sandbox_dir, windows);
+    let own_disk = crate::deploy::workspace_on_its_disk(sandbox_dir, windows)
+        .ok()
+        .flatten();
     for m in mounts {
         let host = Path::new(&m.host_path);
         let unused = own_disk

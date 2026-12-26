@@ -664,10 +664,15 @@ const SAVE_ONLY_FRESH: Duration = Duration::from_secs(120);
 /// does not change (a commit that fails, a repository inside the project,
 /// names git refuses): it has to be fixed in the sandbox first.
 pub fn work_stuck(sandbox_dir: &Path) -> bool {
-    std::fs::read_to_string(sandbox_dir.join(WORK_RECORD))
-        .ok()
-        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-        .is_some_and(|v| v.get("stuck").and_then(|s| s.as_bool()) == Some(true))
+    work_stuck_on(sandbox_dir, cfg!(windows))
+}
+
+fn work_stuck_on(sandbox_dir: &Path, windows: bool) -> bool {
+    no_save_reaches_on(sandbox_dir, windows)
+        || std::fs::read_to_string(sandbox_dir.join(WORK_RECORD))
+            .ok()
+            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+            .is_some_and(|v| v.get("stuck").and_then(|s| s.as_bool()) == Some(true))
 }
 
 const ENDED_WITH_WORKLOAD: &str =
@@ -703,17 +708,25 @@ pub fn holds_work_here(sandbox_dir: &Path) -> bool {
 }
 
 /// The project of the sandbox in `sandbox_dir` when its workspace is on its own
-/// disk ([`holds_work`]).
+/// disk ([`holds_work`]). `Err`: its records can't be read, so nobody knows.
 pub(crate) fn workspace_on_its_disk(
     sandbox_dir: &Path,
     windows: bool,
-) -> Option<runtime_config::ProjectConfig> {
+) -> Result<Option<runtime_config::ProjectConfig>, String> {
     if !holds_work(sandbox_dir, windows) {
-        return None;
+        return Ok(None);
     }
-    let text = std::fs::read_to_string(sandbox_dir.join("config.json")).ok()?;
-    let config: serde_json::Value = serde_json::from_str(&text).ok()?;
-    serde_json::from_value(config.get("project")?.clone()).ok()
+    let config = record_of(sandbox_dir, "config.json")?;
+    let project = config.get("project").cloned().unwrap_or_default();
+    serde_json::from_value(project)
+        .map(Some)
+        .map_err(|e| format!("its config.json could not be read: {e}"))
+}
+
+fn record_of(sandbox_dir: &Path, file: &str) -> Result<serde_json::Value, String> {
+    let text = std::fs::read(sandbox_dir.join(file)).map_err(|e| e.to_string());
+    text.and_then(|t| serde_json::from_slice(&t).map_err(|e| e.to_string()))
+        .map_err(|e| format!("its {file} could not be read: {e}"))
 }
 
 /// For a sandbox the desktop or the TUI made on Windows before its clone was
@@ -724,25 +737,31 @@ pub fn older_workspace_notice(sandbox_dir: &Path) -> Option<String> {
 }
 
 fn older_workspace_notice_on(sandbox_dir: &Path, windows: bool) -> Option<String> {
-    older_workspace(sandbox_dir, windows).map(|_| {
+    let own = own_disk_workspace(sandbox_dir, windows).ok().flatten();
+    own.filter(|(_, older)| *older).map(|_| {
         "An earlier version made this sandbox: it works on a copy of the project on its own disk, which Changes, Sync, Discard and Create PR do not show. Stop it to save its work to the project (under refs/nanosb/); once that is done, recreate it to work in the clone the app shows."
             .to_string()
     })
 }
 
-/// The project of such a sandbox.
-fn older_workspace(sandbox_dir: &Path, windows: bool) -> Option<runtime_config::ProjectConfig> {
-    let project = workspace_on_its_disk(sandbox_dir, windows)?;
-    let deploy = std::fs::read_to_string(sandbox_dir.join("deploy.json")).ok()?;
-    let deploy: serde_json::Value = serde_json::from_str(&deploy).ok()?;
-    let mounts = deploy.get("extra_mounts_json")?.as_str()?;
-    let mounts: Vec<runtime_config::ExtraMount> = serde_json::from_str(mounts).ok()?;
-    // `nanosb apply` and `nanosb run` plan the project folder itself there.
-    let clone = mounts.iter().any(|m| {
+/// [`workspace_on_its_disk`], and whether the sandbox is such an older one.
+fn own_disk_workspace(
+    sandbox_dir: &Path,
+    windows: bool,
+) -> Result<Option<(runtime_config::ProjectConfig, bool)>, String> {
+    let Some(project) = workspace_on_its_disk(sandbox_dir, windows)? else {
+        return Ok(None);
+    };
+    let deploy = record_of(sandbox_dir, "deploy.json")?;
+    let mounts = deploy.get("extra_mounts_json").and_then(|m| m.as_str());
+    let mounts: Vec<runtime_config::ExtraMount> = serde_json::from_str(mounts.unwrap_or_default())
+        .map_err(|e| format!("its deploy.json could not be read: {e}"))?;
+    // `nanosb apply` plans the project folder itself there.
+    let older = mounts.iter().any(|m| {
         m.target.trim_end_matches('/') == project.mount_point.trim_end_matches('/')
             && Path::new(&m.host_path) != project.path
     });
-    clone.then_some(project)
+    Ok(Some((project, older)))
 }
 
 /// Where the last save put the work of a sandbox whose workspace is on its own
@@ -773,11 +792,16 @@ fn holds_work(sandbox_dir: &Path, windows: bool) -> bool {
     if !windows {
         return false;
     }
-    let Ok(text) = std::fs::read_to_string(sandbox_dir.join("config.json")) else {
-        return false;
-    };
-    let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else {
+    let text = match std::fs::read(sandbox_dir.join("config.json")) {
+        Ok(text) => text,
+        // Never started, unless a run of it left a record.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return sandbox_dir.join(WORK_RECORD).exists()
+        }
         // Unreadable: it may.
+        Err(_) => return true,
+    };
+    let Ok(v) = serde_json::from_slice::<serde_json::Value>(&text) else {
         return true;
     };
     let project = v.get("project").is_some_and(|p| !p.is_null());
@@ -823,21 +847,49 @@ pub(crate) fn unsaved_work_on(sandbox_dir: &Path, windows: bool) -> Option<Strin
     let this_run = last.as_ref().map(|s| s.started_at.clone()) == field("run");
     // A later run whose guest never came up changed nothing.
     let idle = !this_run && last.as_ref().is_some_and(|s| !s.exec_ready);
-    // Its guest had a copy of the folder without what the repositories hold, and
-    // the save went to a repository that is gone with the run.
-    let several = older_workspace(sandbox_dir, windows)
-        .is_some_and(|p| p.path.is_dir() && !p.path.join(".git").exists());
-    if several {
-        return Some(
+    if state != "saved" || !(this_run || idle) {
+        return Some(told(
+            "no complete save of its last run is recorded: it was stopped by force, or its supervisor or this computer stopped meanwhile",
+        ));
+    }
+    // Saved, as far as the project is there to have it.
+    match own_disk_workspace(sandbox_dir, windows) {
+        Err(why) => Some(told(&why)),
+        Ok(Some((p, _))) if !p.path.is_dir() => Some(told(&format!(
+            "the project's folder is not there: {}",
+            p.path.display()
+        ))),
+        // Its guest had a copy of the folder without what the repositories hold,
+        // and the save went to a repository that is gone with the run.
+        Ok(Some(_)) if no_save_reaches_on(sandbox_dir, windows) => Some(
             "its work is not in the project (the project folder is no repository itself, and an earlier version could not save from the sandbox's own disk into such a folder: start it and copy out what you need)"
                 .to_string(),
-        );
+        ),
+        Ok(_) => None,
     }
-    match state.as_str() {
-        "saved" if this_run || idle => None,
-        _ => Some(told(
-            "no complete save of its last run is recorded: it was stopped by force, or its supervisor or this computer stopped meanwhile",
-        )),
+}
+
+/// Whether no save can bring the work on the sandbox's own disk to its project:
+/// one an earlier version made for a folder of several repositories.
+pub fn no_save_reaches(sandbox_dir: &Path) -> bool {
+    no_save_reaches_on(sandbox_dir, cfg!(windows))
+}
+
+fn no_save_reaches_on(sandbox_dir: &Path, windows: bool) -> bool {
+    let own = own_disk_workspace(sandbox_dir, windows).ok().flatten();
+    own.is_some_and(|(p, older)| older && p.path.is_dir() && !p.path.join(".git").exists())
+}
+
+/// To add to [`unsaved_work`] for a user of the command line: how to save the
+/// work of the sandbox `name`. Empty when nothing does.
+pub fn save_by_cli(sandbox_dir: &Path, name: &str) -> String {
+    save_by_cli_on(sandbox_dir, name, cfg!(windows))
+}
+
+pub(crate) fn save_by_cli_on(sandbox_dir: &Path, name: &str, windows: bool) -> String {
+    match no_save_reaches_on(sandbox_dir, windows) {
+        true => String::new(),
+        false => format!(" (`nanosb restart {name}`, then `nanosb stop {name}`, saves it)"),
     }
 }
 
@@ -1401,7 +1453,10 @@ mod tests {
         // No project: nothing to keep.
         std::fs::write(dir.join("config.json"), r#"{"project":null}"#).unwrap();
         assert!(super::unsaved_work_on(dir, true).is_none());
-        std::fs::write(dir.join("config.json"), r#"{"project":{"path":"/p"}}"#).unwrap();
+        let project = serde_json::json!({"path": dir, "mount_point": "/work"});
+        let config = serde_json::json!({ "project": project });
+        std::fs::write(dir.join("config.json"), config.to_string()).unwrap();
+        std::fs::write(dir.join("deploy.json"), r#"{"extra_mounts_json":"[]"}"#).unwrap();
         // Elsewhere the host holds the work.
         assert!(super::unsaved_work_on(dir, false).is_none());
         // From before saves were recorded.
@@ -1462,15 +1517,21 @@ mod tests {
     fn an_older_windows_sandbox_says_where_its_work_is() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path();
-        let project = dir.join("app").display().to_string();
-        std::fs::create_dir_all(dir.join("app/.git")).unwrap();
+        // (A backslash in it, as in every path on Windows.)
+        let app = dir.join("my\\Users");
+        let project = app.display().to_string();
+        std::fs::create_dir_all(app.join(".git")).unwrap();
         let write = |mode: &str, host: &str| {
-            let config = format!(
-                r#"{{"project":{{"path":"{project}","mount_point":"/home/developer/app"}},"workspace_mode":"{mode}"}}"#
-            );
-            let mounts = format!(
-                r#"[{{"tag":"nanosb-0","host_path":"{host}","target":"/home/developer/app","readonly":false}}]"#
-            );
+            let config = serde_json::json!({
+                "project": {"path": project, "mount_point": "/home/developer/app"},
+                "workspace_mode": mode,
+            })
+            .to_string();
+            let mounts = serde_json::json!([{
+                "tag": "nanosb-0", "host_path": host,
+                "target": "/home/developer/app", "readonly": false,
+            }])
+            .to_string();
             let deploy = serde_json::json!({ "config_json": config, "extra_mounts_json": mounts });
             std::fs::write(dir.join("config.json"), config).unwrap();
             std::fs::write(dir.join("deploy.json"), deploy.to_string()).unwrap();
@@ -1506,11 +1567,40 @@ mod tests {
         std::fs::write(dir.join("work.json"), old).unwrap();
         let said = super::saved_work_on(dir, true).unwrap();
         assert!(said.starts_with("commit 0123456789ab "), "{said}");
+        // What can't be read is no proof that the work was saved: the project's
+        // folder is not there, `deploy.json` or `config.json` is damaged or
+        // can't be read.
+        let unsaved = || super::unsaved_work_on(dir, true);
+        let work = std::fs::read_to_string(dir.join("work.json")).unwrap();
+        assert_eq!(unsaved(), None, "{work}");
+        std::fs::rename(&app, dir.join("away")).unwrap();
+        assert!(unsaved().unwrap().contains("folder is not there"));
+        std::fs::rename(dir.join("away"), &app).unwrap();
+        for file in ["deploy.json", "config.json"] {
+            let text = std::fs::read(dir.join(file)).unwrap();
+            std::fs::write(dir.join(file), "{").unwrap();
+            assert!(unsaved().is_some(), "{file} damaged");
+            std::fs::remove_file(dir.join(file)).unwrap();
+            // A folder in its place: there, and not to be read.
+            std::fs::create_dir(dir.join(file)).unwrap();
+            assert!(unsaved().is_some(), "{file} unreadable");
+            assert_eq!(super::saved_work_on(dir, true), None);
+            std::fs::remove_dir(dir.join(file)).unwrap();
+            std::fs::write(dir.join(file), text).unwrap();
+        }
+        assert_eq!(unsaved(), None);
         // A folder of several repositories: what is recorded as saved is not.
-        std::fs::remove_dir(dir.join("app/.git")).unwrap();
+        std::fs::remove_dir(app.join(".git")).unwrap();
         assert_eq!(super::saved_work_on(dir, true), None);
         let why = super::unsaved_work_on(dir, true).unwrap();
         assert!(why.contains("copy out what you need"), "{why}");
+        // Nor is a start and a stop named as the way, which can't work there.
+        assert!(super::no_save_reaches_on(dir, true) && super::work_stuck_on(dir, true));
+        assert_eq!(super::save_by_cli_on(dir, "a", true), "");
+        std::fs::create_dir(app.join(".git")).unwrap();
+        assert!(!super::no_save_reaches_on(dir, true) && !super::work_stuck_on(dir, true));
+        assert!(super::save_by_cli_on(dir, "a", true).contains("`nanosb stop a`"));
+        std::fs::remove_dir(app.join(".git")).unwrap();
         assert_eq!(super::unsaved_work_on(dir, false), None);
     }
 

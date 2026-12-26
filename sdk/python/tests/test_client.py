@@ -7,6 +7,7 @@ import socket
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 
@@ -50,7 +51,7 @@ class FakeHelper:
 
     def push(self, obj) -> None:
         with self._lock:
-            self._queue.append(json.dumps(obj, separators=(",", ":")))
+            self._queue.append(json.dumps(obj, separators=(",", ":"), ensure_ascii=False))
 
     def _pop(self):
         with self._lock:
@@ -207,8 +208,10 @@ class ClientTest(unittest.TestCase):
         reader = threading.Thread(target=read, daemon=True)
         reader.start()
         reader.join(0.2)
-        conn._sock.shutdown(socket.SHUT_RDWR)
-        conn.close()
+        closer = threading.Thread(target=conn.close, daemon=True)
+        closer.start()
+        closer.join(10)
+        self.assertFalse(closer.is_alive(), "close waits for the reader")
         reader.join(10)
         self.assertFalse(reader.is_alive(), "close did not wake the reader")
 
@@ -247,6 +250,13 @@ class ClientTest(unittest.TestCase):
         box = client.sandbox("a")
         box.fs_write("/tmp/x", b"hello")
         self.assertEqual(box.fs_read("/tmp/x"), b"hello")
+
+    def test_long_non_ascii_text_is_kept(self) -> None:
+        # Whatever a read's size, one half has a character across its end.
+        text = "\u00e9" * 60000 + "a" + "\u00e9" * 60000
+        self.helper.push({"type": "fs_content", "content": text})
+        client = SandboxClient.connect(self.helper.path)
+        self.assertEqual(client.sandbox("a").fs_read_to_string("/tmp/a"), text)
 
     def test_exec_stream(self) -> None:
         self.helper.push({"type": "ok", "version": "1"})
@@ -293,11 +303,33 @@ class ClientTest(unittest.TestCase):
         self.assertEqual(spec["mounts"][1]["gid"], 1000)
         self.assertEqual(spec["secret_env"]["API_KEY"], "api-key")
 
+    def test_builder_fields_set_directly(self) -> None:
+        builder = SandboxBuilder("alpine")
+        builder.hostname = "box"
+        builder.detached = False
+        builder.secret_env = {"A": "a"}
+        spec = builder.secret_env("B", "b").build()
+        self.assertEqual(spec["hostname"], "box")
+        self.assertIs(spec["detached"], False)
+        self.assertEqual(spec["secret_env"], {"A": "a", "B": "b"})
+
     def test_volume_builder(self) -> None:
         vol = VolumeBuilder("data").with_dir("/tmp/data").volume_quota(1024).build()
         self.assertEqual(vol["name"], "data")
         self.assertEqual(vol["dir"], "/tmp/data")
         self.assertEqual(vol["quota_bytes"], 1024)
+        # Only what was set, and something that can be sent.
+        self.assertEqual(json.loads(json.dumps(vol)), vol)
+        self.assertEqual(VolumeBuilder("data").build(), {"name": "data"})
+        by_method = VolumeBuilder("data").disk_image("/a.raw").disk_image("/b.raw").fstype("ext4")
+        by_name = VolumeBuilder("data", disk_image="/b.raw", fstype="ext4")
+        want = {"name": "data", "disk_image": "/b.raw", "fstype": "ext4"}
+        self.assertEqual(by_method.build(), want)
+        self.assertEqual(by_name.build(), want)
+        by_field = VolumeBuilder("data", disk_image="/a.raw")
+        by_field.disk_image = "/b.raw"
+        by_field.fstype = "xfs"
+        self.assertEqual(by_field.fstype("ext4").build(), want)
 
     def test_modify(self) -> None:
         self.helper.push({"type": "ok", "version": "1"})
@@ -373,6 +405,73 @@ class ClientTest(unittest.TestCase):
             self.assertEqual(out, ["hi"])
         finally:
             session.close()
+
+    def _attach_with(self, *frames):
+        """An attach session whose helper answers with ``frames`` after the ack."""
+        self.helper.push({"type": "ok", "version": "1"})
+        for frame in frames:
+            self.helper.push(frame)
+        session = SandboxClient.connect(self.helper.path).sandbox("a").attach_session()
+        self.addCleanup(session.close)
+        return session
+
+    @staticmethod
+    def _stdout(data):
+        return {"type": "guest", "event": "stdout", "data": data}
+
+    def test_attach_keeps_output_that_comes_before_an_ack(self) -> None:
+        ok = {"type": "ok", "version": "1"}
+        session = self._attach_with(
+            self._stdout("one"), self._stdout("two"), ok,
+            self._stdout("three"), ok,
+            self._stdout("four"), {"type": "guest", "event": "exit", "code": 0},
+        )
+        session.send_input(b"x")
+        session.resize(80, 24)
+        out = [session.read_events()["data"] for _ in range(4)]
+        self.assertEqual(out, ["one", "two", "three", "four"])
+        self.assertIsNone(session.read_events())
+        self.assertIsNone(session.read_events())  # still the end
+
+    def test_attach_keeps_an_end_that_comes_before_an_ack(self) -> None:
+        session = self._attach_with(
+            self._stdout("last"), {"type": "guest", "event": "exit", "code": 0}
+        )
+        with self.assertRaises(NanosbError) as ctx:
+            session.send_input(b"x")
+        self.assertEqual(ctx.exception.code, "transport")
+        self.assertEqual(session.read_events()["data"], "last")
+        self.assertIsNone(session.read_events())
+        self.assertIsNone(session.read_events())
+        with self.assertRaises(NanosbError):
+            session.resize(80, 24)
+
+    def test_attach_raises_an_error_that_answers_input(self) -> None:
+        session = self._attach_with(
+            self._stdout("kept"), {"type": "error", "code": "io", "message": "no pty"}
+        )
+        with self.assertRaises(NanosbError) as ctx:
+            session.resize(80, 24)
+        self.assertEqual(ctx.exception.code, "io")
+        self.assertEqual(session.read_events()["data"], "kept")
+        self._assert_ended(session)
+
+    def test_attach_ends_with_an_error_met_while_reading(self) -> None:
+        session = self._attach_with(
+            self._stdout("kept"), {"type": "error", "code": "io", "message": "gone"}
+        )
+        self.assertEqual(session.read_events()["data"], "kept")
+        with self.assertRaises(NanosbError) as ctx:
+            session.read_events()
+        self.assertEqual(ctx.exception.code, "io")
+        self._assert_ended(session)
+
+    def _assert_ended(self, session) -> None:
+        """The helper sends nothing more after an error and keeps the
+        connection open: a further read must not wait for it."""
+        session._conn._sock.settimeout(5)
+        self.assertIsNone(session.read_events())
+        self.assertIsNone(session.read_events())
 
     def test_metrics_stream(self) -> None:
         self.helper.push({"type": "ok", "version": "1"})
@@ -502,6 +601,147 @@ class ClientTest(unittest.TestCase):
         )
         client = SandboxClient.connect(self.helper.path)
         self.assertEqual(client.snapshots()[0]["id"], "snap-1")
+
+
+class AttachConcurrentTest(unittest.TestCase):
+    """One thread reads an attach session while another writes to it."""
+
+    INPUTS = 2000
+
+    @staticmethod
+    def _echo_console(conn) -> None:
+        """A console that prints each input before it is acked and, for every
+        third input, once more after. ``exit`` ends it; ``end`` and ``fail`` end
+        it, with an exit or an error, in place of the ack. A resize to one
+        column makes it stop reading, send an error and hang up."""
+        failure = b'{"type":"error","code":"io","message":"gone"}\n'
+        ok = '{"type":"ok","version":"1"}\n'
+        n = 0
+        try:
+            for line in conn.makefile("rb"):
+                req = json.loads(line)
+                out = json.dumps({"type": "guest", "event": "stdout", "data": req.get("data")}) + "\n"
+                answer = ok
+                if req["type"] == "hello":
+                    answer = '{"type":"hello_ok","protocol":"1.1.0","capabilities":["exec"]}\n'
+                elif req.get("data") == "exit":
+                    answer = ok + '{"type":"guest","event":"exit","code":0}\n'
+                elif req.get("data") == "end":
+                    answer = '{"type":"guest","event":"exit","code":0}\n'
+                elif req.get("data") == "fail":
+                    answer = failure.decode()
+                elif req.get("cols") == 1:
+                    conn.sendall(ok.encode())
+                    time.sleep(0.3)
+                    conn.sendall(failure)
+                    time.sleep(0.3)
+                    conn.shutdown(socket.SHUT_RDWR)
+                    return
+                elif req["type"] == "attach_input":
+                    answer = out + ok + (out if n % 3 == 0 else "")
+                    n += 1
+                conn.sendall(answer.encode())
+        except OSError:
+            pass
+        finally:
+            conn.close()
+
+    def _serve(self, listener) -> None:
+        while True:
+            try:
+                conn, _ = listener.accept()
+            except OSError:
+                return
+            threading.Thread(target=self._echo_console, args=(conn,), daemon=True).start()
+
+    def setUp(self) -> None:
+        folder = tempfile.mkdtemp(prefix="nanosb-py-")
+        self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
+        path = os.path.join(folder, "helper.sock")
+        listener = listen(path)
+        self.addCleanup(listener.close)
+        threading.Thread(target=self._serve, args=(listener,), daemon=True).start()
+        self.session = SandboxClient.connect(path).sandbox("a").attach_session()
+
+    def _background(self, run):
+        """Run in a thread; the answer waits for what it returned or raised."""
+        done = []
+
+        def target() -> None:
+            try:
+                done.append(run())
+            except Exception as e:  # noqa: BLE001 - handed out below
+                done.append(e)
+
+        thread = threading.Thread(target=target, daemon=True)
+        thread.start()
+
+        def result():
+            thread.join(15)
+            self.assertFalse(thread.is_alive(), "the session is stuck")
+            return done[0]
+
+        return result
+
+    def _reader(self):
+        """Read to the end in a thread."""
+        result = self._background(
+            lambda: [ev["data"] for ev in iter(self.session.read_events, None)]
+        )
+        time.sleep(0.1)  # it waits for a frame now
+        return result
+
+    def test_close_wakes_a_blocked_reader(self) -> None:
+        reader = self._reader()
+        self.assertIsNone(self._background(self.session.close)())
+        self.assertIsInstance(reader(), Exception)
+
+    def test_the_end_while_reader_and_writer_wait(self) -> None:
+        reader = self._reader()
+        got = self._background(lambda: self.session.send_input(b"end"))()
+        self.assertEqual(getattr(got, "code", got), "transport")
+        self.assertEqual(reader(), [])
+
+    def test_an_error_while_reader_and_writer_wait(self) -> None:
+        reader = self._reader()
+        got = self._background(lambda: self.session.send_input(b"fail"))()
+        self.assertEqual(getattr(got, "code", got), "io")
+        self.assertEqual(reader(), [], "the error was given out twice")
+
+    def test_an_error_during_a_send_that_fails_is_not_lost(self) -> None:
+        reader = self._reader()
+        self.session.resize(1, 24)
+        # More than the connection holds: the console reads no more.
+        got = self._background(lambda: self.session.send_input(b"x" * (16 << 20)))()
+        self.assertEqual(getattr(got, "code", got), "io")
+        self.assertEqual(reader(), [], "the error was given out twice")
+
+    def test_two_writers(self) -> None:
+        reader = self._reader()
+
+        def write(name: str) -> None:
+            for i in range(500):
+                self.session.send_input(f"{name}{i}".encode())
+
+        writers = [self._background(lambda name=name: write(name)) for name in "ab"]
+        self.assertEqual([w() for w in writers], [None, None])
+        self.session.send_input(b"exit")
+        want = {f"{name}{i}" for name in "ab" for i in range(500)}
+        self.assertEqual(want - set(reader()), set())
+
+    def test_reads_and_writes_at_the_same_time(self) -> None:
+        reader = self._reader()
+
+        def write() -> None:
+            for i in range(self.INPUTS):
+                self.session.send_input(str(i).encode())
+                if i % 10 == 0:
+                    self.session.resize(80, 24)
+            self.session.send_input(b"exit")
+
+        self.assertIsNone(self._background(write)())
+        want = [str(i) for i in range(self.INPUTS) for _ in range(2 if i % 3 == 0 else 1)]
+        self.assertTrue(reader() == want, "the output is not whole or not in order")
 
 
 class NegotiationTest(unittest.TestCase):

@@ -197,7 +197,7 @@ public class JsonValue {
             if (numberValue == Math.Floor(numberValue) && Math.Abs(numberValue) < 9e15) {
                 sb.Append((long) numberValue);
             } else {
-                sb.Append(numberValue);
+                sb.Append(numberValue.ToString(System.Globalization.CultureInfo.InvariantCulture));
             }
         } else if (kind == STRING) {
             writeString(sb, stringValue);
@@ -237,7 +237,7 @@ public class JsonValue {
             } else if (c == '\t') {
                 sb.Append("\\t");
             } else if (c < 0x20) {
-                sb.Append(String.Format("\\u%04x", (int) c));
+                sb.Append("\\u").Append(((int) c).ToString("x4"));
             } else {
                 sb.Append(c);
             }

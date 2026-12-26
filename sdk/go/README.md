@@ -205,6 +205,8 @@ Every call dials a fresh connection and re-negotiates the `hello` handshake
 connection for the duration of the stream: an opening `ok` ack, then frames
 until the terminal frame (`guest exit/error` or `event done`).
 
+**Attach sessions:** `SendInput` and `Resize` wait for the helper's ack; console output that arrives before it is kept and given out by the next `ReadEvents`, in order. If the console ends while one of them waits, it fails with code `transport`, and `ReadEvents` still gives out the rest and then the end. One goroutine can read while another writes. The kept output has no limit, and an ack that never comes blocks the call: there are no timeouts yet.
+
 **Output size:** `exec` buffers the command's output in the helper: at most 64 MB of stdout and stderr together, past which the call fails. `exec_stream` streams it and has no limit.
 
 ## Managing a real sandbox (`ManagedRuntime`)
@@ -235,6 +237,11 @@ which downloads, verifies, and installs the per-platform runtime bundle under
 environment: `NANOSB_HOME`, `NANOSB_VERSION` (required to download),
 `NANOSB_RUNTIME_URL`, `NANOSB_RUNTIME_SHA256`, `NANOSB_OFFLINE=1` to never
 download, and `NANOSB_PROVISIONER`.
+
+The bundle is checked against the sha256 published beside it
+(`<bundle>.sha256`), or against `NANOSB_RUNTIME_SHA256` when that is set.
+A mismatch installs nothing, and neither does a mirror (`NANOSB_RUNTIME_URL`)
+without that file: set `NANOSB_RUNTIME_SHA256` for it.
 
 ## Windows
 
@@ -374,7 +381,8 @@ go run ./sdk/go/conformance/run.go
 # NANOSB_CONFORMANCE_BIN=/path/to/nanosb-conformance go run ./sdk/go/conformance/run.go
 ```
 
-Expected output: `40 passed, 0 failed`, exit code 0. On Windows the harness
+Expected output: `42 passed, 0 failed` (the 40 scenarios,
+`builders.json` and `late_error.json`), exit code 0. On Windows the harness
 default is `target\debug\nanosb-conformance.exe`.
 
 Live helper check (skipped unless `NANOSB_HELPER_SOCKET` is set): connects,

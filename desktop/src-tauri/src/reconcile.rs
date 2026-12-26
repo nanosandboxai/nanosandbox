@@ -344,6 +344,11 @@ pub fn teardown_dropped(
             report.unattributed.push(clone);
             continue;
         }
+        // A fork of it works there.
+        if crate::remove::shared_with(sandboxes_root, Some(&clone), sandbox).is_some() {
+            report.unattributed.push(clone);
+            continue;
+        }
         match saved.to_mount().teardown_with_notes() {
             Ok(notes) => {
                 report.torn_down.push(clone);

@@ -155,6 +155,8 @@ Every call dials a fresh connection and re-negotiates the `hello` handshake
 opening `ok` ack, then frames until the terminal frame (`guest exit/error` or
 `event done`).
 
+**Attach sessions:** `sendInput` and `resize` wait for the helper's ack; console output that arrives before it is kept and given out by the next `readEvents`, in order. If the console ends while one of them waits, it fails with code `transport`, and `readEvents` still gives out the rest and then the end. Call them from one thread at a time. The kept output has no limit, and an ack that never comes blocks the call: there are no timeouts yet.
+
 **Output size:** `exec` buffers the command's output in the helper: at most 64 MB of stdout and stderr together, past which the call fails. `exec_stream` streams it and has no limit.
 
 ## Examples
@@ -273,6 +275,11 @@ from the environment: `NANOSB_HOME`, `NANOSB_VERSION` (required to download),
 `NANOSB_RUNTIME_URL`, `NANOSB_RUNTIME_SHA256`, `NANOSB_OFFLINE=1` to never
 download, and `NANOSB_PROVISIONER`.
 
+The bundle is checked against the sha256 published beside it
+(`<bundle>.sha256`), or against `NANOSB_RUNTIME_SHA256` when that is set.
+A mismatch installs nothing, and neither does a mirror (`NANOSB_RUNTIME_URL`)
+without that file: set `NANOSB_RUNTIME_SHA256` for it.
+
 ## Windows
 
 The facade runs on Windows 11 x64 unchanged: it reuses the Java SDK's
@@ -337,8 +344,9 @@ cargo build -p nanosb-conformance     # the harness
 
 `conformance` runs from the repository root (the driver resolves
 `sdk/conformance/scenarios` and `target/debug/nanosb-conformance`); override the
-harness path with `NANOSB_CONFORMANCE_BIN`. Expected output: `40 passed, 0
-failed`, exit code 0.
+harness path with `NANOSB_CONFORMANCE_BIN`. Expected output: `42 passed, 0
+failed` (the 40 scenarios,
+`builders.json` and `late_error.json`), exit code 0.
 
 Live microVM E2E (opt-in; needs the helper + libkrun/gvproxy + a cached image):
 

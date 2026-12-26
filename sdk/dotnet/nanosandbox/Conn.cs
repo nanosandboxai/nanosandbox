@@ -131,6 +131,11 @@ public class Conn {
     /// Send a request and raise `NanosbError` if the response is an error frame.
     public JsonValue call(JsonValue message) {
         send(message);
+        return nextFrame();
+    }
+
+    /// Read the next frame and raise `NanosbError` if it is an error frame.
+    internal JsonValue nextFrame() {
         JsonValue resp = recv();
         if (resp.str("type").Equals("error")) {
             throw new NanosbError(resp.str("code"), resp.str("message"));

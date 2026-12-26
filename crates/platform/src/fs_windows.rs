@@ -108,51 +108,212 @@ pub fn path_file_id(path: &Path) -> io::Result<(u64, [u8; 16])> {
     })
 }
 
-/// The extended attribute WSL and the runtime's share keep a file's mode in.
-const LX_MODE: &[u8] = b"$LXMOD";
-
-/// `name` = `value` as the one entry of a `FILE_FULL_EA_INFORMATION` list:
-/// next entry (none), flags, the lengths of the name and the value, the name
-/// with a NUL, the value. In words: the kernel wants it aligned to four bytes.
-fn ea_entry(name: &[u8], value: &[u8]) -> (Vec<u32>, usize) {
-    let mut bytes = vec![0u8; 5];
-    bytes.push(name.len() as u8);
-    bytes.extend((value.len() as u16).to_le_bytes());
-    bytes.extend(name);
-    bytes.push(0);
-    bytes.extend(value);
-    let len = bytes.len();
-    bytes.resize(len.next_multiple_of(4), 0);
-    let words = bytes
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|w| u32::from_ne_bytes(*w))
-        .collect();
-    (words, len)
+/// `Err` for an NT status that is an error.
+fn nt(status: i32) -> io::Result<()> {
+    use windows_sys::Win32::Foundation::RtlNtStatusToDosError;
+    if status >= 0 {
+        return Ok(());
+    }
+    // SAFETY: takes any status.
+    let code = unsafe { RtlNtStatusToDosError(status) };
+    Err(io::Error::from_raw_os_error(code as i32))
 }
 
-/// See [`crate::fs::set_guest_mode`].
-pub fn set_guest_mode(path: &Path, mode: u32) -> io::Result<()> {
+/// Store in the open file `f` (`FILE_WRITE_EA`) whether its owner may run it, as
+/// WSL and the runtime's share do ([`crate::lx`]).
+pub fn set_executable(f: &File, executable: bool) -> io::Result<()> {
     use windows_sys::Wdk::Storage::FileSystem::NtSetEaFile;
-    use windows_sys::Win32::Foundation::RtlNtStatusToDosError;
-    use windows_sys::Win32::Storage::FileSystem::FILE_WRITE_EA;
     use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
-    let f = OpenOptions::new()
-        .access_mode(FILE_WRITE_EA)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(path)?;
-    let (entry, len) = ea_entry(LX_MODE, &mode.to_le_bytes());
+    let entry = crate::lx::ea_entry(crate::lx::MODE, &crate::lx::mode(executable));
+    let (list, len) = (crate::lx::words(&entry), entry.len() as u32);
     // SAFETY: plain data; all-zero is valid.
     let mut done: IO_STATUS_BLOCK = unsafe { std::mem::zeroed() };
-    // SAFETY: valid handle; `entry` holds `len` bytes, aligned to four.
-    let status = unsafe { NtSetEaFile(raw(&f), &mut done, entry.as_ptr().cast(), len as u32) };
-    if status < 0 {
-        // SAFETY: takes any status.
-        let code = unsafe { RtlNtStatusToDosError(status) };
-        return Err(io::Error::from_raw_os_error(code as i32));
+    // SAFETY: valid handle; `list` holds `len` bytes, aligned to four.
+    nt(unsafe { NtSetEaFile(raw(f), &mut done, list.as_ptr().cast(), len) })
+}
+
+/// Whether the owner of the open file `f` (`FILE_READ_EA`) may run it. `None`: it
+/// has no mode, as a file Windows made.
+pub fn executable(f: &File) -> io::Result<Option<bool>> {
+    use windows_sys::Wdk::Storage::FileSystem::NtQueryEaFile;
+    use windows_sys::Win32::Foundation::{
+        STATUS_EAS_NOT_SUPPORTED, STATUS_INVALID_DEVICE_REQUEST, STATUS_NONEXISTENT_EA_ENTRY,
+        STATUS_NOT_SUPPORTED, STATUS_NO_EAS_ON_FILE,
+    };
+    use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
+    let question = crate::lx::ea_question(crate::lx::MODE);
+    let (ask, len) = (crate::lx::words(&question), question.len() as u32);
+    let mut answer = [0u32; 16];
+    // SAFETY: plain data; all-zero is valid.
+    let mut done: IO_STATUS_BLOCK = unsafe { std::mem::zeroed() };
+    // SAFETY: valid handle; both lists are aligned to four and as long as said.
+    let status = unsafe {
+        NtQueryEaFile(
+            raw(f),
+            &mut done,
+            answer.as_mut_ptr().cast(),
+            std::mem::size_of_val(&answer) as u32,
+            false,
+            ask.as_ptr().cast(),
+            len,
+            std::ptr::null(),
+            true,
+        )
+    };
+    // None on this file, or none on this volume (FAT, a network share).
+    if matches!(
+        status,
+        STATUS_NO_EAS_ON_FILE
+            | STATUS_NONEXISTENT_EA_ENTRY
+            | STATUS_EAS_NOT_SUPPORTED
+            | STATUS_NOT_SUPPORTED
+            | STATUS_INVALID_DEVICE_REQUEST
+    ) {
+        return Ok(None);
     }
-    Ok(())
+    nt(status)?;
+    Ok(crate::lx::executable(&crate::lx::bytes(
+        &answer,
+        done.Information,
+    )))
+}
+
+/// The reparse point of the open file `f`, as the file system keeps it.
+pub fn reparse_point(f: &File) -> io::Result<Vec<u8>> {
+    use windows_sys::Win32::System::Ioctl::FSCTL_GET_REPARSE_POINT;
+    use windows_sys::Win32::System::IO::DeviceIoControl;
+    let mut out = vec![0u8; crate::lx::REPARSE_MAX];
+    let mut n = 0u32;
+    // SAFETY: valid handle; `out` is writable for the length given.
+    let ok = unsafe {
+        DeviceIoControl(
+            raw(f),
+            FSCTL_GET_REPARSE_POINT,
+            std::ptr::null(),
+            0,
+            out.as_mut_ptr().cast(),
+            out.len() as u32,
+            &mut n,
+            std::ptr::null_mut(),
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    out.truncate(n as usize);
+    Ok(out)
+}
+
+/// The names in the open folder `dir` that have extended attributes or are
+/// reparse points, as its listing says: no file is opened.
+pub fn names_with_more(dir: &File) -> io::Result<std::collections::HashSet<std::ffi::OsString>> {
+    use std::mem::offset_of;
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::Foundation::ERROR_NO_MORE_FILES;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FileIdBothDirectoryInfo, FileIdBothDirectoryRestartInfo, FILE_ID_BOTH_DIR_INFO as Entry,
+    };
+    // Aligned to eight, as the entries are.
+    let mut buf = vec![0u64; 8 << 10];
+    let len = std::mem::size_of_val(&buf[..]);
+    let mut out = std::collections::HashSet::new();
+    let mut class = FileIdBothDirectoryRestartInfo;
+    loop {
+        // SAFETY: valid handle; `buf` is writable for the size passed.
+        let ok = unsafe {
+            GetFileInformationByHandleEx(raw(dir), class, buf.as_mut_ptr().cast(), len as u32)
+        };
+        class = FileIdBothDirectoryInfo;
+        if ok == 0 {
+            let e = io::Error::last_os_error();
+            return match e.raw_os_error() {
+                Some(c) if c == ERROR_NO_MORE_FILES as i32 => Ok(out),
+                _ => Err(e),
+            };
+        }
+        // SAFETY: the same bytes, any value of which is a `u8`.
+        let bytes = unsafe { std::slice::from_raw_parts(buf.as_ptr().cast::<u8>(), len) };
+        let mut at = 0;
+        loop {
+            let word = |field: usize| {
+                let b = bytes.get(at + field..at + field + 4);
+                b.map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+            };
+            let more = word(offset_of!(Entry, EaSize)) != 0
+                || word(offset_of!(Entry, FileAttributes)) & FILE_ATTRIBUTE_REPARSE_POINT != 0;
+            let name = at + offset_of!(Entry, FileName);
+            let chars = word(offset_of!(Entry, FileNameLength)) as usize;
+            if let (true, Some(name)) = (more, bytes.get(name..name + chars)) {
+                let wide: Vec<u16> = name
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|c| u16::from_le_bytes(*c))
+                    .collect();
+                out.insert(std::ffi::OsString::from_wide(&wide));
+            }
+            match word(offset_of!(Entry, NextEntryOffset)) as usize {
+                0 => break,
+                next => at += next,
+            }
+        }
+    }
+}
+
+/// Make the new, empty file `f`, open for writing, a link to `target` that the
+/// guest follows, as the share makes one where Windows' own is not allowed.
+pub fn make_link(f: &File, target: &[u8]) -> io::Result<()> {
+    use windows_sys::Win32::System::Ioctl::FSCTL_SET_REPARSE_POINT;
+    use windows_sys::Win32::System::IO::DeviceIoControl;
+    let point = crate::lx::link(target).ok_or(io::ErrorKind::InvalidFilename)?;
+    let mut n = 0u32;
+    // SAFETY: valid handle; `point` is readable for the length given.
+    let ok = unsafe {
+        DeviceIoControl(
+            raw(f),
+            FSCTL_SET_REPARSE_POINT,
+            point.as_ptr().cast(),
+            point.len() as u32,
+            std::ptr::null_mut(),
+            0,
+            &mut n,
+            std::ptr::null_mut(),
+        )
+    };
+    match ok {
+        0 => Err(io::Error::last_os_error()),
+        _ => Ok(()),
+    }
+}
+
+/// See [`crate::fs::make_case_sensitive`].
+pub fn make_case_sensitive(path: &Path) -> io::Result<()> {
+    use windows_sys::Win32::Storage::FileSystem::{
+        FileCaseSensitiveInfo, SetFileInformationByHandle, FILE_CASE_SENSITIVE_INFO,
+        FILE_GENERIC_READ, FILE_WRITE_ATTRIBUTES,
+    };
+    /// `FILE_CS_FLAG_CASE_SENSITIVE_DIR` from `winnt.h`.
+    const CASE_SENSITIVE_DIR: u32 = 1;
+    let f = OpenOptions::new()
+        .access_mode(FILE_GENERIC_READ | FILE_WRITE_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    let info = FILE_CASE_SENSITIVE_INFO {
+        Flags: CASE_SENSITIVE_DIR,
+    };
+    // SAFETY: valid handle; `info` is readable for the size passed.
+    let ok = unsafe {
+        SetFileInformationByHandle(
+            raw(&f),
+            FileCaseSensitiveInfo,
+            (&raw const info).cast(),
+            std::mem::size_of::<FILE_CASE_SENSITIVE_INFO>() as u32,
+        )
+    };
+    match ok {
+        0 => Err(io::Error::last_os_error()),
+        _ => Ok(()),
+    }
 }
 
 /// Opens `path` without following a link at its last component.
@@ -346,18 +507,6 @@ fn normalise_verbatim(s: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_guest_mode_is_one_ea_entry_and_is_taken_by_the_volume() {
-        let (words, len) = ea_entry(LX_MODE, &0o100_755u32.to_le_bytes());
-        let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_ne_bytes()).collect();
-        assert_eq!(&bytes[..len], b"\0\0\0\0\0\x06\x04\0$LXMOD\0\xed\x81\0\0");
-        let tmp = tempfile::tempdir().unwrap();
-        let file = tmp.path().join("run.sh");
-        std::fs::write(&file, "x").unwrap();
-        set_guest_mode(&file, 0o100_755).unwrap();
-        assert_eq!(std::fs::read(&file).unwrap(), b"x");
-    }
 
     #[test]
     fn verbatim_paths_are_normalised_too() {

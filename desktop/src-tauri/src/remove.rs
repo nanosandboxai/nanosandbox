@@ -73,14 +73,36 @@ pub fn is_stopped(state: SandboxRowState) -> bool {
 /// the pane its clone and stops there. The teardowns' notes (work
 /// saved under a `-moved-` ref) go to `notes`, those of the teardowns that
 /// succeeded before a failure included.
-pub fn save_pane_work(ws: &Workspace, ids: &[u32], notes: &mut Vec<String>) -> Result<(), String> {
+///
+/// A clone that another sandbox of `sandboxes_root`, a fork, works in too stays;
+/// a note says so.
+pub fn save_pane_work(
+    ws: &Workspace,
+    sandboxes_root: &Path,
+    ids: &[u32],
+    notes: &mut Vec<String>,
+) -> Result<(), String> {
     for &id in ids {
+        let name = ws.sandbox_of(id).map_err(|e| e.message)?;
         let saved = ws.save_project(id, |mount| {
-            mount.map_or(Ok(Vec::new()), |m| m.teardown_with_notes())
+            let Some(m) = mount else {
+                return Ok(Vec::new());
+            };
+            match shared_with(sandboxes_root, m.worktree_base.as_deref(), &name) {
+                Some(note) => Ok(vec![note]),
+                None => m.teardown_with_notes(),
+            }
         });
         notes.extend(saved.map_err(|e| e.message)??);
     }
     Ok(())
+}
+
+/// What to say of `clone` when another sandbox than `me` works in it too.
+pub(crate) fn shared_with(sandboxes_root: &Path, clone: Option<&Path>, me: &str) -> Option<String> {
+    let clone = clone?;
+    let other = nanosb_host::clone_ops::other_user_of(sandboxes_root, clone, me)?;
+    Some(nanosb_host::agent::shared_clone(clone, &other))
 }
 
 /// Mark `clone` as one the user chose to keep. If even that can't be written
@@ -146,6 +168,12 @@ pub fn save_config_clones(
     )? {
         if (scan.sessions)(&source)?.contains(&clone) {
             return Err(format!("{} is open in a TUI session", clone.display()));
+        }
+        if let Some(note) = shared_with(scan.sandboxes_root, Some(&clone), name) {
+            if !notes.contains(&note) {
+                notes.push(note);
+            }
+            continue;
         }
         // A plain folder's copy is the only one with its work: it stays.
         let plain = sandbox::ProjectMount::detect(&source)?.layout == sandbox::ProjectLayout::NoGit;
