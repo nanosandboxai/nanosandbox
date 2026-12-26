@@ -181,6 +181,7 @@ mod tests {
             "project": {"path": project, "mount_point": "/home/developer"}
         });
         std::fs::write(dir.join("config.json"), config.to_string()).unwrap();
+        std::fs::write(dir.join("deploy.json"), r#"{"extra_mounts_json":"[]"}"#).unwrap();
         let state = r#"{"sandbox_name":"old-one","state":"stopped","pid":null,"exit_code":0,"started_at":"t1","config_hash":"h","exec_ready":true}"#;
         std::fs::write(dir.join("state.json"), state).unwrap();
         dir
