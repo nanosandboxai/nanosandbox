@@ -5,7 +5,7 @@
 # temp HOME + mocked curl/codesign/uname/sudo on a PATH prefix. No network,
 # no real sudo, and no code is actually re-signed.
 #
-# Proves three installer behaviors:
+# Proves these installer behaviors:
 #   1. a binary already validly signed with the hypervisor entitlement is NOT
 #      re-signed (a Developer-ID signed + notarized release binary is left alone)
 #   2. an unsigned / un-entitled binary IS ad-hoc signed WITH the entitlement
@@ -13,6 +13,9 @@
 #   3. NANOSB_VERSION=latest resolves to a concrete prerelease tag and downloads
 #      from /releases/download/<tag>/ (GitHub's /releases/latest/ 404s when the
 #      newest release is a prerelease), incl. the linux-arm64 asset mapping
+#   4. every download is checked against the release's checksums.sha256: a
+#      mismatch, no entry or no checksums file installs nothing of it, and
+#      NANOSB_CHECKSUMS gives the checksums by hand
 #
 # lib.sh is intentionally NOT sourced: it requires a real nanosb binary in PATH.
 
@@ -31,6 +34,10 @@ ok()    { printf '  PASS %s\n' "$CURRENT"; }
 fail()  { printf '  FAIL %s\n        %s\n' "$CURRENT" "$1"; TESTS_FAILED=$((TESTS_FAILED + 1)); }
 
 GREEN='\033[0;32m'; RED='\033[0;31m'; BLUE='\033[0;34m'; BOLD='\033[1m'; RESET='\033[0m'
+
+sha_of() { # sha256 of stdin
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum; else shasum -a 256; fi | cut -d' ' -f1
+}
 
 # ── Per-case sandbox: temp HOME + mock binaries on a PATH prefix ─────────────
 new_sandbox() {
@@ -74,6 +81,13 @@ while [ $# -gt 0 ]; do
   esac
 done
 printf '%s\n' "$url" >> "$URL_LOG"
+case "$url" in
+  */nanosandbox-runtime-*.tar.gz) cp "$MOCK_BUNDLE" "$out"; exit 0 ;;
+  */checksums.sha256)
+    # MOCK_SUMS: good | none (404) | without:<asset> | wrong:<asset>
+    [ "$MOCK_SUMS" = "none" ] && exit 22
+    cat "$MOCK_SUMS_FILE" > "$out"; exit 0 ;;
+esac
 if [ -n "$url" ] && printf '%s' "$url" | grep -q '^https://api.github.com'; then
   body='[{"tag_name": "v0.9.0-rc.1", "prerelease": true}]'
 elif [ -n "$url" ] && printf '%s' "$url" | grep -q 'install-deps.sh'; then
@@ -85,6 +99,25 @@ if [ -n "$out" ]; then printf '%s' "$body" > "$out"; else printf '%s\n' "$body";
 exit 0
 EOF
   chmod +x "$MOCKBIN/curl"
+
+  # The runtime bundle, and the release's checksums of what the mock serves.
+  mkdir -p "$SANDBOX/rt/bin"
+  printf '#!/bin/sh\n' > "$SANDBOX/rt/bin/nanosb-runtime"
+  tar czf "$SANDBOX/rt.tar.gz" -C "$SANDBOX/rt" bin
+  local sum name wrong
+  wrong="$(printf '0%.0s' $(seq 64))"
+  : > "$SANDBOX/sums"
+  for name in install-deps.sh agent_defaults.yaml nanosb nanosb-linux-arm64 exec-agent-aarch64 \
+              nanosandbox-runtime-darwin-arm64.tar.gz nanosandbox-runtime-linux-arm64.tar.gz; do
+    case "$name" in
+      nanosandbox-runtime-*) sum="$(sha_of < "$SANDBOX/rt.tar.gz")" ;;
+      install-deps.sh) sum="$(printf '#!/bin/bash\n# mock deps installer\nexit 0\n' | sha_of)" ;;
+      *) sum="$(printf 'mock-binary-content' | sha_of)" ;;
+    esac
+    [ "${MOCK_SUMS:-good}" = "without:$name" ] && continue
+    [ "${MOCK_SUMS:-good}" = "wrong:$name" ] && sum="$wrong"
+    printf '%s  ./%s\n' "$sum" "$name" >> "$SANDBOX/sums"
+  done
 
   # codesign: MOCK_CODESIGN_MODE=valid  → signed + entitled (verify passes)
   #            MOCK_CODESIGN_MODE=invalid → unsigned / un-entitled (verify fails)
@@ -135,7 +168,8 @@ run_installer() { # $1 = codesign mock mode, $2 = NANOSB_BINARY ("" = download)
   URL_LOG="$URL_LOG" CODESIGN_LOG="$CODESIGN_LOG" SUDO_LOG="$SUDO_LOG" \
   HOME="$HOME_DIR" NANOSB_HOME="$NSB_HOME" \
   NANOSB_VERSION="latest" DEPS_VERSION="latest" \
-  NANOSB_BINARY="$2" \
+  NANOSB_BINARY="$2" NANOSB_CHECKSUMS="${CHECKSUMS:-}" \
+  MOCK_BUNDLE="$SANDBOX/rt.tar.gz" MOCK_SUMS="${MOCK_SUMS:-good}" MOCK_SUMS_FILE="$SANDBOX/sums" \
   PATH="$MOCKBIN:$PATH" bash "$INSTALLER" > "$OUTLOG" 2>&1
   RUN_RC=$?
   cd - >/dev/null 2>&1 || true
@@ -227,7 +261,54 @@ else
 fi
 
 # ═══════════════════════════════════════════════════════════════════════════
-# 4. package-install.sh applies the same codesign rule
+# 4. Downloads are checked against the release's checksums.sha256
+# ═══════════════════════════════════════════════════════════════════════════
+# $1 = MOCK_SUMS, $2 = the file that must not be installed, $3 = text the
+# message must have. An existing file must stay as it was.
+refused() {
+  MOCK_SUMS="$1" new_sandbox
+  mkdir -p "$(dirname "$NSB_HOME/$2")"
+  printf 'old' > "$NSB_HOME/$2"
+  if MOCK_SUMS="$1" MOCK_ARCH="arm64" run_installer "valid" ""; then fail "exit 0: $(tail -3 "$OUTLOG")"
+  elif [ "$(cat "$NSB_HOME/$2")" != "old" ]; then fail "$2 was replaced"
+  elif ! grep -q "$3" "$OUTLOG"; then fail "message: $(tail -3 "$OUTLOG")"
+  else ok; fi
+}
+RT="nanosandbox-runtime-darwin-arm64.tar.gz"
+begin "a runtime bundle with a wrong checksum is refused"
+refused "wrong:$RT" bin/nanosb-runtime "Checksum mismatch for $RT"
+begin "a runtime bundle without a checksum is refused"
+refused "without:$RT" bin/nanosb-runtime "NANOSB_CHECKSUMS"
+begin "a release without checksums.sha256 is refused"
+refused none bin/nanosb-runtime "NANOSB_CHECKSUMS"
+begin "a CLI with a wrong checksum is refused"
+refused "wrong:nanosb" bin/nanosb "Checksum mismatch for nanosb "
+begin "an exec-agent with a wrong checksum is refused"
+refused "wrong:exec-agent-aarch64" guest-bin/exec-agent "Checksum mismatch for exec-agent-aarch64"
+
+begin "a dependency installer with a wrong checksum is not run"
+MOCK_SUMS="wrong:install-deps.sh" new_sandbox
+if MOCK_SUMS="wrong:install-deps.sh" run_installer "valid" ""; then fail "exit 0"
+elif grep -q "Running dependency installer" "$OUTLOG"; then fail "it was run"
+else ok; fi
+
+begin "matching checksums install everything"
+new_sandbox
+if ! run_installer "valid" ""; then fail "refused: $(tail -3 "$OUTLOG")"
+elif [ "$(cat "$NSB_HOME/bin/nanosb")" != "mock-binary-content" ]; then fail "nanosb is not installed"
+elif [ ! -x "$NSB_HOME/bin/nanosb-runtime" ] || [ ! -x "$NSB_HOME/guest-bin/exec-agent" ]; then fail "runtime is not installed"
+else ok; fi
+
+begin "NANOSB_CHECKSUMS counts instead of the release's checksums"
+new_sandbox
+cp "$SANDBOX/sums" "$SANDBOX/own"
+if ! MOCK_SUMS=none CHECKSUMS="$SANDBOX/own" run_installer "valid" ""; then fail "refused: $(tail -3 "$OUTLOG")"
+elif sed 's/^[0-9a-f]\{4\}/0000/' "$SANDBOX/sums" > "$SANDBOX/own" \
+  && CHECKSUMS="$SANDBOX/own" run_installer "valid" ""; then fail "installed against NANOSB_CHECKSUMS"
+else ok; fi
+
+# ═══════════════════════════════════════════════════════════════════════════
+# 5. package-install.sh applies the same codesign rule
 # ═══════════════════════════════════════════════════════════════════════════
 begin "package-install.sh leaves a signed+entitled helper alone"
 new_sandbox

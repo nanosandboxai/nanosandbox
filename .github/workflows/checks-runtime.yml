@@ -296,6 +296,7 @@ jobs:
 
       - name: Script tests (installer inode replacement, netfilter overlay)
         run: |
+          bash test/test_installer.sh
           bash test/test_install_replace.sh
           bash test/test_netfilter_overlay.sh
 

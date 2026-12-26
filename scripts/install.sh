@@ -33,6 +33,11 @@
 #   NANOSB_HOME      - Base directory (default: ~/.nanosandbox; NANOSANDBOX_HOME
 #                      is still accepted)
 #   NANOSB_BINARY    - Path to a local binary to install (skips download)
+#   NANOSB_CHECKSUMS - A local checksums file ("<sha256>  <name>" lines) used
+#                      instead of the release's checksums.sha256
+#
+# Every download is checked against the release's checksums.sha256 before it is
+# installed or run. A mismatch or a missing checksum ends the installation.
 #
 
 set -eo pipefail
@@ -72,6 +77,46 @@ ARCH="$(uname -m)"
 echo "Nanosandbox CLI Installer"
 echo "========================="
 info "Platform: ${OS} ${ARCH}"
+
+# ─── Verified downloads ──────────────────────────────────────────────────────
+
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+
+sha256_of() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$1" | awk '{print $1}'
+    else
+        shasum -a 256 "$1" | awk '{print $1}'
+    fi
+}
+
+# Expected sha256 of <name> in a sha256sum-format file ("<hash>  ./<name>"
+# or "<hash>  <name>"); empty when there is no entry.
+expected_sha256() {  # <checksums> <name>
+    awk -v n="$2" '{ f = $2; sub(/^\*/, "", f); sub(/^\.\//, "", f); if (f == n) { print $1; exit } }' "$1"
+}
+
+# Download a release asset and check it. Returns 1 when it can't be downloaded;
+# ends the installation when it can't be verified.
+download_verified() {  # <tag> <asset> <file>
+    local base="https://github.com/${RELEASE_REPO}/releases/download/$1"
+    curl -fsSL "${base}/$2" -o "$3" || return 1
+
+    local sums="${NANOSB_CHECKSUMS:-}"
+    if [[ -n "$sums" ]]; then
+        [[ -f "$sums" ]] || error "NANOSB_CHECKSUMS not found: $sums"
+    else
+        sums="$WORK/checksums-${1//\//_}"
+        [[ -f "$sums" ]] || curl -fsSL "${base}/checksums.sha256" -o "$sums" \
+            || error "Could not download checksums.sha256 of release $1; refusing to install $2 unverified. Set NANOSB_CHECKSUMS to a file with its checksum."
+    fi
+    local want got
+    want="$(expected_sha256 "$sums" "$2")"
+    [[ -n "$want" ]] || error "No checksum for $2 of release $1; refusing to install it. Use the install.sh of that release, or set NANOSB_CHECKSUMS to a file with its checksum."
+    got="$(sha256_of "$3")"
+    [[ "$got" == "$want" ]] || error "Checksum mismatch for $2 (expected ${want}, got ${got}); refusing to install it."
+}
 
 # ─── Step 1: Runtime dependencies (libkrunfw + gvproxy) ──────────────────────
 
@@ -120,16 +165,13 @@ install_deps() {
         info "Resolved latest → ${resolved_version}"
     fi
 
-    local deps_install_url="https://github.com/${RELEASE_REPO}/releases/download/${resolved_version}/install-deps.sh"
-    local tmpfile
-    tmpfile="$(mktemp -t nanosb-install-deps.XXXXXX)"
+    local tmpfile="$WORK/install-deps.sh"
 
     info "Downloading dependency installer..."
-    if ! curl -fsSL "$deps_install_url" -o "$tmpfile"; then
+    if ! download_verified "$resolved_version" install-deps.sh "$tmpfile"; then
         warn "Could not download dependency installer (release ${resolved_version})"
         info "Install libkrunfw + gvproxy manually — see:"
         info "  https://github.com/${RELEASE_REPO}/releases"
-        rm -f "$tmpfile"
         return 0
     fi
 
@@ -141,7 +183,6 @@ install_deps() {
         warn "Install libkrunfw + gvproxy manually if needed"
         warn "See: https://github.com/${RELEASE_REPO}/releases"
     fi
-    rm -f "$tmpfile"
 }
 
 # ─── Step 2: Download nanosb binary ──────────────────────────────────────────
@@ -193,15 +234,15 @@ download_binary() {
         tag="v${NANOSB_VERSION}"
     fi
 
-    local url="https://github.com/${RELEASE_REPO}/releases/download/${tag}/${asset}"
-
     if command -v nanosb &>/dev/null; then
         success "nanosb already installed: $(nanosb --version 2>/dev/null || echo 'unknown')"
         [[ "$NANOSB_VERSION" == "latest" ]] && info "Reinstalling latest..."
     fi
 
-    info "Downloading from ${url}"
-    if curl -fsSL "$url" -o "${INSTALL_DIR}/nanosb"; then
+    info "Downloading ${asset} (${tag})..."
+    if download_verified "$tag" "$asset" "$WORK/nanosb"; then
+        rm -f "${INSTALL_DIR}/nanosb"  # new inode: see the Code Signature note in install-deps
+        cp "$WORK/nanosb" "${INSTALL_DIR}/nanosb"
         chmod +x "${INSTALL_DIR}/nanosb"
         success "Installed at ${INSTALL_DIR}/nanosb"
     else
@@ -242,10 +283,9 @@ install_config() {
         tag="v${NANOSB_VERSION}"
     fi
 
-    local url="https://github.com/${RELEASE_REPO}/releases/download/${tag}/agent_defaults.yaml"
-
     info "Downloading agent_defaults.yaml..."
-    if curl -fsSL "$url" -o "$dest"; then
+    if download_verified "$tag" agent_defaults.yaml "$WORK/agent_defaults.yaml"; then
+        cp "$WORK/agent_defaults.yaml" "$dest"
         success "Installed at ${dest}"
     else
         warn "Could not download agent_defaults.yaml — using built-in defaults"
@@ -348,10 +388,10 @@ install_exec_agent() {
         tag="v${NANOSB_VERSION}"
     fi
 
-    local url="https://github.com/${RELEASE_REPO}/releases/download/${tag}/${asset}"
-
     info "Downloading ${asset}..."
-    if curl -fsSL "$url" -o "$dest"; then
+    if download_verified "$tag" "$asset" "$WORK/exec-agent"; then
+        rm -f "$dest"
+        cp "$WORK/exec-agent" "$dest"
         chmod +x "$dest"
         success "Installed at ${dest}"
     else
@@ -404,15 +444,10 @@ install_runtime_bundle() {
     else
         tag="v${NANOSB_VERSION}"
     fi
-    local url="https://github.com/${RELEASE_REPO}/releases/download/${tag}/${asset}"
-
-    local tmpdir
-    tmpdir="$(mktemp -d)"
     info "Downloading ${asset}..."
-    if ! curl -fsSL "$url" -o "${tmpdir}/${asset}"; then
+    if ! download_verified "$tag" "$asset" "$WORK/$asset"; then
         warn "Could not download ${asset} (release may not include it yet)"
         info "The CLI still installs; the helper/gvproxy/libs/exec-agent may be absent."
-        rm -rf "$tmpdir"
         return 0
     fi
 
@@ -421,11 +456,10 @@ install_runtime_bundle() {
     # for firmware without the overlay; the bundle carries a fresh one when it
     # applies. Do not rely on install_deps for this: it can fail soft.
     rm -f "$NANOSANDBOX_HOME/libs/libkrunfw.docker-netfilter"
-    tar xzf "${tmpdir}/${asset}" -C "$NANOSANDBOX_HOME"
+    tar xzf "$WORK/$asset" -C "$NANOSANDBOX_HOME"
     chmod +x "$NANOSANDBOX_HOME/bin/nanosb-runtime" 2>/dev/null || true
     chmod +x "$NANOSANDBOX_HOME/bin/gvproxy" 2>/dev/null || true
     chmod +x "$NANOSANDBOX_HOME/guest-bin/exec-agent" 2>/dev/null || true
-    rm -rf "$tmpdir"
 
     success "Installed SDK runtime bundle under ${NANOSANDBOX_HOME}"
 }

@@ -77,7 +77,8 @@ cat > "$MOCKBIN/codesign" << 'EOF2'
 exit 0
 EOF2
 # curl: serve $MOCK_TARBALL for any -o download, and its sha256 for the
-# runtime bundle's published checksum.
+# runtime bundle's published checksum and the release's checksums.sha256
+# ($MOCK_SUMS=wrong: another one).
 cat > "$MOCKBIN/curl" << 'EOF2'
 #!/bin/bash
 out="" sum=""
@@ -85,13 +86,22 @@ while [ $# -gt 0 ]; do
   case "$1" in
     -o) out="$2"; shift 2 ;;
     */nanosandbox-runtime-*.sha256) sum=1; shift ;;
+    */checksums.sha256) sum=all; shift ;;
     *) shift ;;
   esac
 done
 [ -n "$out" ] || exit 0
 if [ -n "$sum" ]; then
-  if command -v sha256sum >/dev/null 2>&1; then sha256sum "$MOCK_TARBALL" > "$out"
-  else shasum -a 256 "$MOCK_TARBALL" > "$out"; fi
+  if command -v sha256sum >/dev/null 2>&1; then sha="$(sha256sum "$MOCK_TARBALL")"
+  else sha="$(shasum -a 256 "$MOCK_TARBALL")"; fi
+  sha="${sha%% *}"
+  [ "${MOCK_SUMS:-}" = wrong ] && sha="$(printf '%s' "$sha" | tr '0-9a-f' '1-9a-f0')"
+  if [ "$sum" = all ]; then
+    for n in deps-darwin-arm64.tar.gz install-deps.sh nanosandbox-runtime-darwin-arm64.tar.gz \
+             agent_defaults.yaml exec-agent-aarch64; do printf '%s  ./%s\n' "$sha" "$n"; done > "$out"
+  else
+    printf '%s  bundle\n' "$sha" > "$out"
+  fi
 else
   cp "$MOCK_TARBALL" "$out"
 fi
@@ -218,6 +228,30 @@ elif [ -e "$NSB_D/libs/libkrunfw.docker-netfilter" ]; then
   fail "stale netfilter marker survived a bundle without one"
 elif check_replaced "$NSB_D/libs/libkrunfw.5.dylib" "$B_LB" "deps-dylib-two" \
   && check_replaced "$NSB_D/bin/gvproxy"            "$B_GV" "deps-gvproxy-two"; then
+  ok
+fi
+
+begin "install-deps/install.sh: a bundle with a wrong checksum is refused"
+make_deps_tarball "$SANDBOX/deps3.tar.gz" marker three
+if MOCK_SUMS=wrong run_deps "$SANDBOX/deps3.tar.gz"; then
+  fail "installed a bundle with a wrong checksum"
+elif [ "$(cat "$NSB_D/bin/gvproxy")" != "deps-gvproxy-two" ]; then
+  fail "gvproxy was replaced"
+elif ! grep -q "Checksum mismatch for deps-darwin-arm64.tar.gz" "$D/out"; then
+  fail "message: $(tail -3 "$D/out")"
+else
+  ok
+fi
+
+begin "install-deps/install.sh: a bundle without a checksum is refused"
+: > "$SANDBOX/empty-sums"
+if NANOSB_CHECKSUMS="$SANDBOX/empty-sums" run_deps "$SANDBOX/deps3.tar.gz"; then
+  fail "installed an unverified bundle"
+elif [ "$(cat "$NSB_D/bin/gvproxy")" != "deps-gvproxy-two" ]; then
+  fail "gvproxy was replaced"
+elif ! grep -q "NANOSB_CHECKSUMS" "$D/out"; then
+  fail "message: $(tail -3 "$D/out")"
+else
   ok
 fi
 
