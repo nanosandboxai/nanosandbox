@@ -304,6 +304,14 @@ test("volume builder", () => {
   assert.equal(vol.quota_bytes, 1024);
 });
 
+test("volume builder with a disk image", () => {
+  assert.deepEqual(new VolumeBuilder("img").diskImage("/tmp/d.img").fstype("ext4").build(), {
+    name: "img",
+    disk_image: "/tmp/d.img",
+    fstype: "ext4",
+  });
+});
+
 test("shared volume builders", () => {
   assert.deepEqual(VolumeBuilder.shared("home", 1073741824).build(), {
     name: "home",

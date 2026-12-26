@@ -182,6 +182,7 @@ val saved = client.volumeCheckpoint("home")       // save a version; the sandbox
 val versions = client.volumeCheckpoints("home")   // newest first
 
 box.stop(false)                                   // a restore needs a free volume
+box.waitUntilStopped(Duration.ofSeconds(30))
 client.volumeRestore("home", saved.getStr("id"))
 ```
 

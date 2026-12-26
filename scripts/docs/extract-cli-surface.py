@@ -169,7 +169,7 @@ def parse_arg_attr(attr_inner_text: str, field_name: str):
     if m:
         long = m.group(1)
     elif re.search(r'\blong\b', attr_inner_text):
-        long = kebab(field_name)
+        long = kebab(field_name).replace("_", "-")
     m = re.search(r"short\s*=\s*'([^'])'", attr_inner_text)
     if m:
         short = m.group(1)

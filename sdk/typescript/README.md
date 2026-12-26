@@ -164,6 +164,7 @@ for (const v of await client.volumeCheckpoints("home")) console.log(v.id, v.reas
 
 // Go back: the volume must be free.
 await box.stop();
+await box.waitUntilStopped();
 await client.volumeRestore("home", saved.id);
 ```
 

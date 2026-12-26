@@ -76,7 +76,7 @@ A mount in a create request.
 
 | Field | Type | JSON key | Default | Required | Notes |
 |---|---|---|---|---|---|
-| `host_path` | `String` | `host_path` | — | **yes** | Host path (bind/virtiofs) or image-backed volume name. |
+| `host_path` | `String` | `host_path` | `""` | unless `volume` or tmpfs | Host path (bind/virtiofs) or image-backed volume name. |
 | `guest_path` | `String` | `guest_path` | — | **yes** | Mount point inside the guest. |
 | `readonly` | `bool` | `readonly` | `false` | no | |
 | `mount_type` | `MountType` | `mount_type` | `bind` | no | `bind` \| `virtiofs` \| `tmpfs`. |

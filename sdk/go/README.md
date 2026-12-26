@@ -233,6 +233,7 @@ for _, v := range versions {
 
 // Go back: the volume must be free.
 err = box.Stop(false)
+_, err = box.WaitUntilStopped(30)
 id, _ := saved.Str("id")
 _, err = client.VolumeRestore("home", id)
 ```

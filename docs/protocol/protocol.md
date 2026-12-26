@@ -541,8 +541,9 @@ depend on the runtime crate.
 - **`LogLine`** — `{ cursor, timestamp_ms, source, data }`. `cursor` is
   monotonic; the client passes it back to resume after this line.
 - **`LogSource`** — `stdout` | `stderr` | `pty` | `system`.
-- **`MountSpec`** — `{ host_path, guest_path, readonly, mount_type, file, tmpfs,
-  disk_image?, options, uid?, gid? }`.
+- **`MountSpec`** — `{ host_path?, guest_path, readonly, mount_type, file, tmpfs,
+  disk_image?, options, uid?, gid?, volume? }`. It needs a `host_path`, unless it is
+  a tmpfs or names a shared `volume`.
 - **`MountType`** — `bind` | `virtiofs` | `tmpfs`.
 - **`PortPublish`** — `{ host_port, container_port, protocol, bind_address? }`.
   `protocol` defaults to `"tcp"`.

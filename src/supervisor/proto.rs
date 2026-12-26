@@ -611,10 +611,10 @@ fn mount_add(
             "mount target must be an absolute guest path: {target:?}"
         )));
     }
-    if m.disk_image.is_some() {
+    if m.disk_image.is_some() || m.volume.is_some() {
         return Err((
             C::Unsupported,
-            "disk images cannot be attached to a running sandbox; declare them at create time"
+            "disk images and shared volumes cannot be attached to a running sandbox; declare them at create time"
                 .into(),
         ));
     }

@@ -42,7 +42,7 @@
         "short": null
       },
       {
-        "long": "max_pids",
+        "long": "max-pids",
         "short": null
       },
       {
@@ -72,11 +72,11 @@
         "aliases": [],
         "flags": [
           {
-            "long": "extra_mounts_json",
+            "long": "extra-mounts-json",
             "short": null
           },
           {
-            "long": "timeout_secs",
+            "long": "timeout-secs",
             "short": null
           },
           {
@@ -163,11 +163,11 @@
         "aliases": [],
         "flags": [
           {
-            "long": "allow_no_env",
+            "long": "allow-no-env",
             "short": null
           },
           {
-            "long": "new_disk",
+            "long": "new-disk",
             "short": null
           }
         ],
@@ -236,11 +236,11 @@
             "short": null
           },
           {
-            "long": "max_pids",
+            "long": "max-pids",
             "short": null
           },
           {
-            "long": "run_as_root",
+            "long": "run-as-root",
             "short": null
           },
           {
@@ -335,7 +335,7 @@
             "short": "f"
           },
           {
-            "long": "discard_unsaved",
+            "long": "discard-unsaved",
             "short": null
           }
         ],
@@ -369,11 +369,11 @@
             "short": null
           },
           {
-            "long": "no_limits",
+            "long": "no-limits",
             "short": null
           },
           {
-            "long": "dry_run",
+            "long": "dry-run",
             "short": null
           }
         ],
@@ -493,7 +493,7 @@
         "aliases": [],
         "flags": [
           {
-            "long": "dry_run",
+            "long": "dry-run",
             "short": null
           }
         ],

@@ -140,7 +140,8 @@ pub fn parse_attach(text: &str) -> Result<MountSpec, String> {
     // A name has no slash, so the first ":/" ends it.
     let at = rest.find(":/").filter(|n| *n > 0).ok_or_else(bad)?;
     let path = &rest[at + 1..];
-    if path == "/" || path.contains(':') {
+    let is_root = path.split('/').all(|part| part.is_empty() || part == ".");
+    if is_root || path.split('/').any(|part| part == "..") || path.contains(':') {
         return Err(bad());
     }
     Ok(MountSpec::volume(&rest[..at], path, readonly))
@@ -179,6 +180,9 @@ mod tests {
             "home:data",
             ":/data",
             "home:/",
+            "home://",
+            "home:/./",
+            "home:/a/..",
             "home:/a:rw",
             "home:/a:b",
         ] {

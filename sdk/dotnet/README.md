@@ -157,6 +157,7 @@ var saved = client.volumeCheckpoint("home");       // save a version; the sandbo
 var versions = client.volumeCheckpoints("home");   // newest first
 
 box.stop(false);                                   // a restore needs a free volume
+box.waitUntilStopped(TimeSpan.FromSeconds(30));
 client.volumeRestore("home", saved.str("id"));
 ```
 

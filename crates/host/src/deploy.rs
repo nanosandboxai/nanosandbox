@@ -440,24 +440,48 @@ pub fn prepare_shared_volumes(
 ) -> anyhow::Result<()> {
     use crate::shared_volumes::SharedVolume;
     let root = nanosb_platform::sys::nanosb_home().join("volumes");
+    // First what can be refused without a copy.
     let mut written = std::collections::HashSet::new();
+    let mut read = Vec::new();
     for (n, mount) in config.mounts.iter_mut().enumerate() {
         let Some(name) = mount.volume.clone() else {
             continue;
         };
         let volume = SharedVolume::open(&root, &name)?;
         if mount.readonly {
-            let dir = sandbox_dir.join("volumes");
-            std::fs::create_dir_all(&dir)?;
-            mount.host_path = dir.join(format!("{n}.raw"));
-            volume.reader_disk(&mount.host_path)?;
+            read.push((n, volume, mount));
         } else if written.insert(name.clone()) {
             volume.check_free()?;
         } else {
             anyhow::bail!("the shared volume '{name}' is attached twice in this sandbox, writable");
         }
     }
-    Ok(())
+    if read.is_empty() {
+        return Ok(());
+    }
+    let new_sandbox = !sandbox_dir.exists();
+    let dir = sandbox_dir.join("volumes");
+    let mut made = Vec::new();
+    let result = (|| -> anyhow::Result<()> {
+        std::fs::create_dir_all(&dir)?;
+        for (n, volume, mount) in read {
+            mount.host_path = dir.join(format!("{n}.raw"));
+            made.push(mount.host_path.clone());
+            volume.reader_disk(&mount.host_path)?;
+        }
+        Ok(())
+    })();
+    if result.is_err() {
+        // No sandbox will use them. A folder with anything else in it stays.
+        for disk in &made {
+            let _ = std::fs::remove_file(disk);
+        }
+        let _ = std::fs::remove_dir(&dir);
+        if new_sandbox {
+            let _ = std::fs::remove_dir(sandbox_dir);
+        }
+    }
+    result
 }
 
 /// Pure half of the exec-agent wiring (no I/O): point the vsock fields at
@@ -2101,6 +2125,53 @@ mod tests {
         std::env::remove_var("NANOSB_GUEST_BIN_DIR");
         std::env::remove_var("NANOSB_HOME");
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn a_refused_shared_volume_leaves_no_copies() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        std::env::set_var("NANOSB_HOME", home.path());
+        for name in ["a", "b"] {
+            let dir = home.path().join("volumes").join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("volume.json"), r#"{"managed":true}"#).unwrap();
+            let disk = std::fs::File::create(dir.join("disk.raw")).unwrap();
+            disk.set_len(64 << 20).unwrap();
+        }
+        let config = |b_readonly| {
+            let mut spec = nanosb_protocol::SandboxSpec::new("alpine");
+            spec.mounts = vec![
+                nanosb_protocol::MountSpec::volume("a", "/a", true),
+                nanosb_protocol::MountSpec::volume("b", "/b", b_readonly),
+            ];
+            crate::spec::spec_to_config(&spec).unwrap()
+        };
+        let sandbox = home.path().join("sandboxes").join("s");
+        std::fs::create_dir_all(sandbox.parent().unwrap()).unwrap();
+        // Another sandbox writes to b, which has no version to read instead.
+        let lock = home.path().join("volumes/b/disk.lock");
+        let writer = nanosb_platform::sys::try_lock_exclusive(&lock)
+            .unwrap()
+            .unwrap();
+        for b_readonly in [false, true] {
+            let refused = prepare_shared_volumes(&mut config(b_readonly), &sandbox);
+            assert!(refused.is_err());
+            assert!(!sandbox.exists(), "b read-only: {b_readonly}");
+        }
+        // A folder that was there stays, with what it holds.
+        std::fs::create_dir(&sandbox).unwrap();
+        std::fs::write(sandbox.join("other"), "x").unwrap();
+        assert!(prepare_shared_volumes(&mut config(true), &sandbox).is_err());
+        assert!(sandbox.join("other").exists());
+        assert!(!sandbox.join("volumes").exists());
+
+        drop(writer);
+        let mut ok = config(true);
+        prepare_shared_volumes(&mut ok, &sandbox).unwrap();
+        assert!(ok.mounts.iter().all(|m| m.host_path.starts_with(&sandbox)));
+        assert!(sandbox.join("volumes/0.raw").exists() && sandbox.join("volumes/1.raw").exists());
+        std::env::remove_var("NANOSB_HOME");
     }
 
     #[test]
