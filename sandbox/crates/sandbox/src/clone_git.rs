@@ -1074,8 +1074,7 @@ impl CloneGit {
             _ => false,
         };
         let unset = matches!(AttrValue::always_bytes(text), AttrValue::Unspecified);
-        let auto = text == Some(b"auto")
-            || (unset && !always && matches!(&*self.settings.autocrlf, "true" | "input"));
+        let auto = text == Some(b"auto") || (unset && !always && self.settings.autocrlf == "input");
         let ident = matches!(AttrValue::always_bytes(attr("ident")), AttrValue::True);
         let size = file.metadata().map_err(|e| e.to_string())?.len();
         if (always || auto || ident) && size <= TEXT_MAX {
@@ -1580,9 +1579,9 @@ fn without_ident(bytes: &[u8]) -> Vec<u8> {
 /// repository and their account.
 #[derive(Debug, Clone)]
 struct Settings {
-    /// `true`, `input` or `false`.
+    /// `input` or `false`. Never `true`: what the host writes into a clone has
+    /// the line ends of the guest that reads it, LF.
     autocrlf: String,
-    eol: Option<String>,
     file_mode: bool,
     /// Off: a link is a file with its target in it.
     symlinks: bool,
@@ -1603,12 +1602,10 @@ impl Settings {
         };
         Self {
             autocrlf: match text("core.autocrlf").as_deref() {
-                Some("input") => "input",
-                Some("true" | "yes" | "on" | "1") => "true",
+                Some("input" | "true" | "yes" | "on" | "1") => "input",
                 _ => "false",
             }
             .to_string(),
-            eol: text("core.eol").filter(|e| matches!(&**e, "lf" | "crlf" | "native")),
             file_mode: !cfg!(windows)
                 && config
                     .as_ref()
@@ -1674,9 +1671,6 @@ fn config(git: &Dir, clone: &Path, user: &Settings, nested: bool) -> Result<Stri
     }
     let clone = quoted(&clone);
     let mut own = String::new();
-    if let Some(eol) = &user.eol {
-        own.push_str(&format!("\teol = {eol}\n"));
-    }
     if let Some(file) = &user.excludes {
         own.push_str(&format!("\texcludesFile = {}\n", quoted(file)));
     }
@@ -1688,7 +1682,7 @@ fn config(git: &Dir, clone: &Path, user: &Settings, nested: bool) -> Result<Stri
     Ok(format!(
         "[core]\n\trepositoryformatversion = 0\n\tbare = false\n\tfilemode = {}\n\
          \tworktree = {clone}\n\tignorecase = {ignore_case}\n\tprecomposeunicode = {}\n\
-         \tsymlinks = {}\n\tautocrlf = {}\n\tlongpaths = true\n{own}\tfsmonitor = false\n\tuntrackedCache = false\n\
+         \tsymlinks = {}\n\tautocrlf = {}\n\teol = lf\n\tlongpaths = true\n{own}\tfsmonitor = false\n\tuntrackedCache = false\n\
          \tsparseCheckout = false\n\tlogAllRefUpdates = false\n\
          \tcommitGraph = false\n\tmultiPackIndex = false\n\
          [diff]\n\tignoreSubmodules = all\n[submodule]\n\trecurse = false\n\

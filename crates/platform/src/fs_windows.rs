@@ -108,6 +108,53 @@ pub fn path_file_id(path: &Path) -> io::Result<(u64, [u8; 16])> {
     })
 }
 
+/// The extended attribute WSL and the runtime's share keep a file's mode in.
+const LX_MODE: &[u8] = b"$LXMOD";
+
+/// `name` = `value` as the one entry of a `FILE_FULL_EA_INFORMATION` list:
+/// next entry (none), flags, the lengths of the name and the value, the name
+/// with a NUL, the value. In words: the kernel wants it aligned to four bytes.
+fn ea_entry(name: &[u8], value: &[u8]) -> (Vec<u32>, usize) {
+    let mut bytes = vec![0u8; 5];
+    bytes.push(name.len() as u8);
+    bytes.extend((value.len() as u16).to_le_bytes());
+    bytes.extend(name);
+    bytes.push(0);
+    bytes.extend(value);
+    let len = bytes.len();
+    bytes.resize(len.next_multiple_of(4), 0);
+    let words = bytes
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|w| u32::from_ne_bytes(*w))
+        .collect();
+    (words, len)
+}
+
+/// See [`crate::fs::set_guest_mode`].
+pub fn set_guest_mode(path: &Path, mode: u32) -> io::Result<()> {
+    use windows_sys::Wdk::Storage::FileSystem::NtSetEaFile;
+    use windows_sys::Win32::Foundation::RtlNtStatusToDosError;
+    use windows_sys::Win32::Storage::FileSystem::FILE_WRITE_EA;
+    use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
+    let f = OpenOptions::new()
+        .access_mode(FILE_WRITE_EA)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    let (entry, len) = ea_entry(LX_MODE, &mode.to_le_bytes());
+    // SAFETY: plain data; all-zero is valid.
+    let mut done: IO_STATUS_BLOCK = unsafe { std::mem::zeroed() };
+    // SAFETY: valid handle; `entry` holds `len` bytes, aligned to four.
+    let status = unsafe { NtSetEaFile(raw(&f), &mut done, entry.as_ptr().cast(), len as u32) };
+    if status < 0 {
+        // SAFETY: takes any status.
+        let code = unsafe { RtlNtStatusToDosError(status) };
+        return Err(io::Error::from_raw_os_error(code as i32));
+    }
+    Ok(())
+}
+
 /// Opens `path` without following a link at its last component.
 ///
 /// The entry is first opened itself (`FILE_FLAG_OPEN_REPARSE_POINT`) and
@@ -299,6 +346,18 @@ fn normalise_verbatim(s: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_guest_mode_is_one_ea_entry_and_is_taken_by_the_volume() {
+        let (words, len) = ea_entry(LX_MODE, &0o100_755u32.to_le_bytes());
+        let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_ne_bytes()).collect();
+        assert_eq!(&bytes[..len], b"\0\0\0\0\0\x06\x04\0$LXMOD\0\xed\x81\0\0");
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("run.sh");
+        std::fs::write(&file, "x").unwrap();
+        set_guest_mode(&file, 0o100_755).unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"x");
+    }
 
     #[test]
     fn verbatim_paths_are_normalised_too() {
