@@ -228,6 +228,39 @@ end-to-end (live) tests alike.
   Rust: `docs/superpowers/plans/2026-12-26-e2e-fixes-and-rust-tests.md`. Changing
   behaviour one of them covers means moving that case to Rust in the same change.
 
+## Tests change with the code (MANDATORY)
+
+Every change to behaviour (a new feature, a changed one, a removed one, a fix)
+updates its tests in the same change, both the unit tests and the end-to-end
+(live) suites. No test may describe a product that no longer exists.
+
+- **Before you finish, look for the tests of what you changed.** Search every
+  test of the repository for the command, flag, field, message, status value,
+  path or function you touched, including the `#[ignore]`d live suites, the
+  desktop's Vitest and Playwright tests and the SDK conformance scenarios.
+  Pull request checks do not run the live suites, so green checks do not show
+  that they are still right.
+- **New behaviour:** add a unit test, and an end-to-end test when it can be seen
+  through the CLI, TUI, desktop, SDK or a running sandbox.
+- **Changed behaviour:** change the test to the new behaviour. Do not keep the
+  old expectation beside it.
+- **Removed behaviour:** remove its tests, helpers, fixtures, CI steps and
+  `scripts/ci/live-suites.tsv` row with it.
+- **Only a change of the product justifies changing or removing a test.** Name
+  that change in the commit message. A test that fails while its feature still
+  exists is a bug to fix, never a test to delete, skip or weaken (see
+  "Definition of done").
+- **Run what you changed.** A live suite you could not run on a platform it lists
+  is reported as not run there, never as passing.
+
+A quick search before finishing:
+
+```bash
+git grep -nE '<the command/flag/field/message you changed>' -- \
+  '*test*' '*spec*' '*e2e*' sdk/conformance crates/conformance scripts/ci/live-suites.tsv
+git grep -nE '<the same>' -- '*.rs' | grep -v runtime/deps   # unit tests live inside the sources
+```
+
 ## TUI is tested in Rust (MANDATORY)
 
 The TUI is Rust, so its behavior MUST be covered by the Rust test harness under
