@@ -124,6 +124,7 @@ extern "C" {
     // --- VM configuration ---
     pub fn krun_set_vm_config(ctx_id: c_uint, num_vcpus: u8, ram_mib: c_uint) -> c_int;
     pub fn krun_set_root(ctx_id: c_uint, root_path: *const c_char) -> c_int;
+    pub fn krun_set_workload_ran_file(ctx_id: c_uint, path: *const c_char) -> c_int;
 
     // --- Disk management (requires blk feature in libkrun) ---
     #[cfg(feature = "blk")]
@@ -401,6 +402,21 @@ pub fn safe_set_root(ctx_id: u32, root_path: &str) -> Result<(), String> {
     let ret = unsafe { krun_set_root(ctx_id as c_uint, c_path.as_ptr()) };
     if ret < 0 {
         Err(format!("krun_set_root failed with code {}", ret))
+    } else {
+        Ok(())
+    }
+}
+
+/// The host file that gets a `1` once the guest's init has executed the
+/// workload's program. Only for a root that is a folder. It must not exist.
+pub fn safe_set_workload_ran_file(ctx_id: u32, path: &str) -> Result<(), String> {
+    let c_path = to_cstring(path).ok_or_else(|| "Invalid workload-ran path".to_string())?;
+    let ret = unsafe { krun_set_workload_ran_file(ctx_id as c_uint, c_path.as_ptr()) };
+    if ret < 0 {
+        Err(format!(
+            "krun_set_workload_ran_file failed with code {}",
+            ret
+        ))
     } else {
         Ok(())
     }

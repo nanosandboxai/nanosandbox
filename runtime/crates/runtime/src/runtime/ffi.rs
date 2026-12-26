@@ -115,6 +115,10 @@ pub fn set_root(ctx_id: u32, root_path: &str) -> Result<(), String> {
     libkrun_sys::safe_set_root(ctx_id, root_path)
 }
 
+pub fn set_workload_ran_file(ctx_id: u32, path: &str) -> Result<(), String> {
+    libkrun_sys::safe_set_workload_ran_file(ctx_id, path)
+}
+
 /// Map a disk-image format string to the libkrun `KRUN_DISK_FORMAT_*` code.
 ///
 /// - `raw`   -> 0 (`KRUN_DISK_FORMAT_RAW`)

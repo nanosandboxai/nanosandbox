@@ -224,8 +224,8 @@ end-to-end (live) tests alike.
 - **A new live suite** is a Rust `#[ignore]`d test listed in
   `scripts/ci/live-suites.tsv` ([`docs/ci.md`](docs/ci.md)).
 - **Never add to an old test script.** Those that remain (`test/*.sh`,
-  `runtime/scripts/linux-kvm-*`, `scripts/tui-smoke.sh`, …) are being moved to
-  Rust: `docs/superpowers/plans/2026-12-26-e2e-fixes-and-rust-tests.md`. Changing
+  `scripts/tui-smoke.sh`, …) are being moved to Rust:
+  `docs/superpowers/plans/2026-12-26-e2e-fixes-and-rust-tests.md`. Changing
   behaviour one of them covers means moving that case to Rust in the same change.
 
 ## Tests change with the code (MANDATORY)

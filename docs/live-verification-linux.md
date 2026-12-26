@@ -2,10 +2,10 @@
 
 Status: **live-verified on Linux x86_64 (KVM)** — see §3 for the captured
 evidence. `aarch64` has the same code path but was not exercised (no ARM+KVM
-host available); it is tracked by the same harness.
+host available); it is tracked by the same suite.
 
 This document records how the nanosandbox runtime is verified on Linux/KVM,
-the baseline footprint, and the harness used by Epic 9's C1 gate and C9 live
+the baseline footprint, and the live suite used by Epic 9's C1 gate and C9 live
 matrix. The macOS verification story is in [`live-verification.md`](live-verification.md).
 
 ## 1. Requirements
@@ -42,58 +42,49 @@ LIBKRUN_LIB_DIR="$HOME/.nanosandbox/lib" cargo build --release -p nanosb-cli
 > `kvm` group. Without it, libkrun aborts with
 > `Error creating the Kvm object: Error(13)` (EACCES).
 
-## 2. The harness
+## 2. The live suite
 
-[`runtime/scripts/linux-kvm-e2e.sh`](../runtime/scripts/linux-kvm-e2e.sh) boots a
-real microVM, runs a workload, and asserts stdout + exit code propagation. It
-**self-skips with exit 0** on a non-Linux host or when `/dev/kvm` is
-unavailable, so it is safe to wire into CI as a gate.
+[`crates/client/tests/supervise_live.rs`](../crates/client/tests/supervise_live.rs)
+boots real microVMs on Linux and macOS and checks what the shim and the `nanosb`
+command rely on:
+
+- **`nanosb run`** of an image: its output and its exit code.
+- **`nanosb run --exec`** with a workload: `nanosb exec` works beside it.
+- **The sandbox's control socket** (Epic 9, C2/C3/C4): the capabilities of
+  `hello`, a tty `exec_stream` with live `exec_input` and `exec_resize`, a
+  blocking `wait` that returns the exit code, and `kill` (another signal than
+  `SIGTERM` or `SIGKILL` is `unsupported`; `SIGTERM` stops the sandbox).
+- **A `local_dir` root** (no OCI bundle, Epic 11 · M4) with `nanosb supervise
+  --foreground`: the program's own exit code, failed starts, and
+  `<sandbox_dir>/supervisor.pid`, which is there only while the supervisor lives.
+
+It **fails** on a machine that can't run a sandbox (no `/dev/kvm` access, no
+Hypervisor.framework, no `libkrunfw`) and shows what `nanosb doctor` says; it
+never skips. It needs the guest exec agent staged for the host's architecture,
+and pulls `library/alpine:latest` (or `NANOSB_TEST_IMAGE`):
 
 ```bash
-NANOSB_BINARY="$PWD/target/release/nanosb" runtime/scripts/linux-kvm-e2e.sh
+target="$(uname -m)-unknown-linux-musl"
+rustup target add "$target"
+( cd guest/crates/exec-agent && RUSTFLAGS="-C linker=rust-lld" \
+    cargo build --release --target "$target" )
+mkdir -p ~/.nanosandbox/guest-bin
+cp "guest/crates/exec-agent/target/$target/release/exec-agent" ~/.nanosandbox/guest-bin/
+
+NANOSB_CLI="$PWD/target/release/nanosb" \
+  cargo test -p nanosb-client --test supervise_live -- --ignored --nocapture
 ```
 
 CI: [`.github/workflows/linux-kvm.yml`](../.github/workflows/linux-kvm.yml) runs
-the harness on a self-hosted runner labelled `linux-kvm` (GitHub-hosted runners
+the suite on a self-hosted runner labelled `linux-kvm` (GitHub-hosted runners
 do not expose `/dev/kvm`). It is manual/scheduled only, so it never queues on
 pull requests for repos without such a runner.
 
-### Shim-facing verbs E2E (C2/C3/C4)
-
-[`runtime/scripts/linux-kvm-verbs-e2e.py`](../runtime/scripts/linux-kvm-verbs-e2e.py)
-drives the per-sandbox control socket of a live VM and asserts the Epic 9
-shim-facing verbs: tty `exec_stream` with live `exec_input`/`exec_resize`,
-blocking `wait` returning the real exit code, and signal `kill` (unsupported
-signal → typed `unsupported`; `SIGTERM` stops). It needs the guest exec-agent
-staged for the host arch:
-
-```bash
-rustup target add x86_64-unknown-linux-musl --toolchain 1.94.0
-( cd guest/crates/exec-agent && RUSTFLAGS="-C linker=rust-lld" \
-    cargo build --target x86_64-unknown-linux-musl --release )
-mkdir -p ~/.nanosandbox/guest-bin
-cp guest/crates/exec-agent/target/x86_64-unknown-linux-musl/release/exec-agent \
-   ~/.nanosandbox/guest-bin/exec-agent
-python3 runtime/scripts/linux-kvm-verbs-e2e.py
-```
-
-
-### Epic 11 · M4 — non-OCI rootfs + ownable entrypoint
-
-The harness additionally covers the Epic 11 surfaces:
-
-- a **`local_dir` rootfs** sandbox booted via `nanosb supervise --foreground`
-  (no OCI bundle), asserting the real exit code (a static `/init` returning 42)
-  and that `<sandbox_dir>/supervisor.pid` is written;
-- the exec channel (`exec.sock`) being wired through `nanosb supervise` (needs a
-  host-arch guest `exec-agent`; otherwise covered by unit tests).
-
-Both self-skip (exit 0) when `gcc -static` or the exec-agent is unavailable.
-
-Live result (Linux x86_64, Ubuntu 24.04, kernel 6.17, `/dev/kvm`):
+The suite replaced two scripts, `linux-kvm-e2e.sh` and `linux-kvm-verbs-e2e.py`.
+An earlier result of the first one (Linux x86_64, Ubuntu 24.04, kernel 6.17,
+`/dev/kvm`), when it still held the `local_dir` part:
 
 ```
-$ runtime/scripts/linux-kvm-e2e.sh
 -- non-OCI (local_dir) rootfs via 'nanosb supervise --foreground' --
 188678
 PASS: local_dir rootfs booted (no OCI bundle) and propagated exit 42

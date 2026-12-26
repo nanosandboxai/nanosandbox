@@ -13,6 +13,7 @@ crates/client/tests/epic5_live.rs	runtime	macos,linux
 crates/client/tests/boot_env_live.rs	runtime	macos,linux	
 crates/client/tests/host_writes_live.rs	runtime	macos,linux	
 crates/client/tests/unix_disk_live.rs	runtime	macos,linux	
+crates/client/tests/supervise_live.rs	runtime	macos,linux	needs nanosb (NANOSB_CLI, else beside NANOSB_RUNTIME_BIN) and the guest exec agent
 crates/client/tests/epic7_docker_live.rs	runtime	macos,linux	
 crates/client/tests/epic8_bridge_live.rs	runtime	macos,linux	
 crates/client/tests/registry_auth_live.rs	runtime	macos,linux	

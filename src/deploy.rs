@@ -89,6 +89,35 @@ pub fn spawn_supervisor_foreground(
     }
 }
 
+/// Name the foreground supervisor `child` in `<sandbox_dir>/supervisor.pid`,
+/// for an external parent (the shim). Not when it has already ended: nobody
+/// would remove the file, and the pid may soon be another process's.
+pub fn write_foreground_pid(
+    child: &mut std::process::Child,
+    sandbox_dir: &std::path::Path,
+) -> std::io::Result<()> {
+    if child.try_wait()?.is_some() {
+        return Ok(());
+    }
+    let pid = child.id();
+    match std::fs::write(sandbox_dir.join(PID_FILE), format!("{pid}\n")) {
+        // An ephemeral sandbox that is over: its supervisor removed the folder.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && !sandbox_dir.exists() => Ok(()),
+        done => done,
+    }
+}
+
+/// The supervisor `pid` is gone. It removes the file itself, but perhaps just
+/// before [`write_foreground_pid`] wrote it. One that names another is left.
+pub fn remove_foreground_pid(pid: u32, sandbox_dir: &std::path::Path) {
+    let file = sandbox_dir.join(PID_FILE);
+    if std::fs::read_to_string(&file).is_ok_and(|s| s.trim() == pid.to_string()) {
+        let _ = std::fs::remove_file(file);
+    }
+}
+
+const PID_FILE: &str = "supervisor.pid";
+
 /// Map a `wait()` status to the task exit code: the exit code, or `128 + signal`
 /// when the process was killed by a signal (the #164 contract).
 pub fn exit_code_from_status(status: std::process::ExitStatus) -> i32 {
@@ -319,6 +348,45 @@ pub fn restart_sandbox(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_foreground_supervisor_is_named_while_it_lives() {
+        let sh = |script: &str| {
+            std::process::Command::new("sh")
+                .args(["-c", script])
+                .stdin(std::process::Stdio::piped())
+                .spawn()
+                .unwrap()
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("sandbox");
+        std::fs::create_dir(&dir).unwrap();
+        let file = dir.join("supervisor.pid");
+
+        // It runs until its stdin is closed.
+        let mut child = sh("read -r _");
+        let pid = child.id();
+        write_foreground_pid(&mut child, &dir).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), format!("{pid}\n"));
+        // The next supervisor of the sandbox has written its own.
+        remove_foreground_pid(pid + 1, &dir);
+        assert!(file.exists());
+        remove_foreground_pid(pid, &dir);
+        assert!(!file.exists());
+
+        // Its folder is gone (an ephemeral sandbox); any other error is one.
+        write_foreground_pid(&mut child, &tmp.path().join("gone")).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        assert!(write_foreground_pid(&mut child, &dir).is_err());
+        std::fs::remove_dir(&file).unwrap();
+        drop(child.stdin.take());
+        child.wait().unwrap();
+
+        // One that has already ended.
+        write_foreground_pid(&mut child, &dir).unwrap();
+        assert!(!file.exists());
+    }
 
     #[test]
     fn restart_respawns_only_when_the_request_was_not_delivered() {

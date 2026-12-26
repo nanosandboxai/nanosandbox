@@ -74,9 +74,12 @@ command. `exec_stream` streams the output and has no limit. The cloud node
 agent and the containerd shim, which run commands through the same
 supervisor, use `exec_stream` for anything that may print more.
 
-`exec` and `exec_pty` are advertised **only when the exec channel is configured**
-(the resident agent is up); a consumer should treat their absence as "no exec
-here" rather than retrying. See §3.3.
+A sandbox's **supervisor** advertises `exec` and `exec_pty` **only when the exec
+channel is configured** (`vsock_socket` in the sandbox's `config.json`); a
+consumer should treat their absence as "no exec here" rather than retrying. See
+§3.3. The **`nanosb-runtime` helper** speaks for no single sandbox: it always
+advertises `exec` (on Windows only with a VM driver, see below) and never
+`exec_pty`. So ask the sandbox's own control socket whether it has a terminal.
 
 **On Windows** VM sandboxes run through the WHP driver (`whp.rs`), and the
 helper advertises the same capabilities as on macOS and Linux. Only when the
@@ -148,8 +151,13 @@ the same pre-spawn wiring as the helper:
 - It reports only once the sandbox reaches `Running` (readiness handshake; typed
   failure on `Error`/timeout), removing the create→start race.
 - It writes `<sandbox_dir>/supervisor.pid` (the child pid) and prints the pid.
+  The file is there only while the supervisor lives: none is written for a
+  workload that was over before the command looked, and it goes with the
+  supervisor.
 - When the supervisor exits, the command exits with the **same code**; a signal
-  death maps to `128 + signal` (the #164 contract).
+  death maps to `128 + signal` (the #164 contract). For a workload that ended
+  by itself that is the workload's own code, on a folder root too (§3.3). A
+  failed start exits 1.
 
 Without `--foreground` the supervisor is spawned **detached** (`setsid`; the child
 is re-parented to init) and the command prints the pid and returns immediately —
@@ -313,9 +321,10 @@ PID-1 workload**, so exec works for a normal container that supplies a command
 - The runtime exports `KRUN_EXEC_AGENT=/agent/exec-agent:<port>` in the next-mode
   env; the libkrun fork's init backgrounds the agent (it detaches from PID 1's
   session and silences its stdio) and PID 1 reaps it if it dies.
-- `hello` advertises `exec` / `exec_pty` **only when the exec channel is
-  configured** (`SandboxConfig.vsock_socket`), so a client can fail loudly instead
-  of hitting a reset.
+- The `hello` of the sandbox's supervisor advertises `exec` / `exec_pty` **only
+  when the exec channel is configured** (`SandboxConfig.vsock_socket`), so a
+  client can fail loudly instead of hitting a reset. The helper's does not
+  depend on it (§2).
 - The host exec client retries a new exec while the socket exists and the agent is
   still binding (back-off from 10 ms doubling to 500 ms), so a freshly booted
   sandbox is reliable.
@@ -434,10 +443,16 @@ PID-1 workload**, so exec works for a normal container that supplies a command
   asked. That sandbox has run: `create` and `start` succeed, and it is `stopped`
   with the workload's exit code (`state.json` `workload_ended`, additive). A VM
   that ended without running the workload is still a failed start: no firmware, a
-  root that could not be set up, a program that does not exist (126, 127). On a
-  disk root the guest reports that the workload ran. A directory root gives no
-  such sign, so there only exit code 0 counts, and its agent may answer before
-  a program that does not exist has ended the VM.
+  root that could not be set up, a program that does not exist (126, 127). The
+  guest reports that the workload ran: on a disk root in a file of its boot
+  root, on a directory root through libkrun (`krun_set_workload_ran_file`), which
+  writes `<sandbox_dir>/workload-ran`, never a file in the directory. The
+  supervisor removes it before each boot. So a container that fails at once ends
+  `stopped` with its own code, also 125, 126 or 127. Where a directory root's
+  init has no way to report it, only exit code 0 counts. The sign comes from the
+  guest: a program in it can claim that the workload ran, which changes how the
+  end of its own sandbox is recorded and nothing else. On a directory root the
+  agent may answer before a program that does not exist has ended the VM.
 - **A workload that ends on Windows with an isolated workspace.** The work is on
   the guest's disk alone, so the guest keeps the VM up after the workload ended
   (Windows only, isolated workspace only; the host sets
@@ -599,8 +614,8 @@ Target consumer dependencies: **`nanosb-protocol` + `nanosb-host` only**.
 - ✅ **H7** — CI (`host-layer` job) asserts `nanosb-host` and the slim helper build
   without the engine or TUI dependencies.
 - ✅ **Epic 178** — the guest exec agent runs **resident alongside the workload**
-  (`KRUN_EXEC_AGENT`); `exec` / `exec_pty` are advertised only when the channel is
-  configured and the host client retries while the agent binds. See §3.3.
+  (`KRUN_EXEC_AGENT`); a supervisor advertises `exec` / `exec_pty` only when the
+  channel is configured and the host client retries while the agent binds. See §3.3.
 
 A host-side consumer (the shim) can depend on **`nanosb-protocol` +
 `nanosb-host` only** — for spec→config conversion, exec-agent staging, and

@@ -279,8 +279,8 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     // The writable disk of a disk-mode sandbox lives with the sandbox, so
     // stop/start keeps it and snapshots copy it (WIN-31).
     // Its size is the disk quota, so the host-wide default applies to it.
-    // (A directory root ignores `disk_dir`; its quota is the host-side check
-    // below, which applies the same default.)
+    // (A directory root has no disk there, only the sign that its workload ran;
+    // its quota is the host-side check below, which applies the same default.)
     config.disk_dir = Some(sandbox_dir.clone());
     if config.disk_quota_mb == 0 {
         config.disk_quota_mb = nanosb_host::capacity::sandbox_disk_quota_mb().unwrap_or(0);
@@ -1717,8 +1717,8 @@ fn never_ran(
         return None;
     }
     let exit_code = sb.and_then(|sb| sb.vm_exit_code());
-    // Without a disk root the guest does not say whether the program ran, and
-    // 127 may be its own exit code.
+    // Without a disk root the guest may have had no way to say that the program
+    // ran, and 127 may be its own exit code.
     let disk_root = sb.is_some_and(|sb| sb.has_disk_root());
     let command = config.command.as_deref().filter(|_| disk_root);
     let reason = vm_log::exit_reason(&vm_log::tail(), exit_code, command);

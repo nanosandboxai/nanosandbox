@@ -1,6 +1,6 @@
 {
   "id": "exec_tty_stdin",
-  "description": "tty exec_stream is accepted, streams stdout, and exits with a code; the same-connection live stdin/resize frames (exec_input/exec_resize) cannot be modelled by the scripted request/response harness and are exercised end-to-end by runtime/scripts/linux-kvm-verbs-e2e.py on a live Linux/KVM VM",
+  "description": "tty exec_stream is accepted, streams stdout, and exits with a code; the same-connection live stdin/resize frames (exec_input/exec_resize) cannot be modelled by the scripted request/response harness and are exercised end-to-end by crates/client/tests/supervise_live.rs on a live VM",
   "capabilities": ["exec", "exec_pty"],
   "steps": [
     {

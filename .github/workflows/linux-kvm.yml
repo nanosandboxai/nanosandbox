@@ -255,6 +255,11 @@ jobs:
           target/release/nanosb pull "$NANOSB_TEST_DOCKER_IMAGE"
           # epic7's "no dockerd in the image" test, also from the cache
           target/release/nanosb pull ghcr.io/nanosandboxai/nanosandbox/claude:latest
+      - name: "runtime · crates/client/tests/supervise_live.rs"
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && contains('crates/client/tests/supervise_live.rs', inputs.only) }}
+        timeout-minutes: 45
+        run: |
+          cargo test --release -p nanosb-client --test supervise_live -- --ignored --nocapture --test-threads=1
       - name: "runtime · crates/client/tests/live_conformance.rs"
         if: ${{ !cancelled() && steps.build.outcome == 'success' && contains('crates/client/tests/live_conformance.rs', inputs.only) }}
         timeout-minutes: 45
@@ -511,13 +516,11 @@ jobs:
         timeout-minutes: 45
         run: |
           cargo test --release -p nanosb-client --test conformance_live -- --ignored --nocapture --test-threads=1
-      - name: "runtime · runtime/scripts/linux-kvm-e2e.sh"
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && contains('runtime/scripts/linux-kvm-e2e.sh', inputs.only) }}
-        timeout-minutes: 30
+      - name: "runtime · crates/client/tests/supervise_live.rs"
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && contains('crates/client/tests/supervise_live.rs', inputs.only) }}
+        timeout-minutes: 45
         run: |
-          rc=0; out="$(bash runtime/scripts/linux-kvm-e2e.sh --binary "$NANOSB_BINARY_PATH" 2>&1)" || rc=$?; echo "$out"
-          if grep -q '^SKIP:' <<<"$out"; then echo "::error::the KVM script skipped itself: a skip is not a pass"; exit 1; fi
-          exit $rc
+          cargo test --release -p nanosb-client --test supervise_live -- --ignored --nocapture --test-threads=1
 
   guest-tests-x86_64:
     name: Guest agent test program (x86_64 musl)
