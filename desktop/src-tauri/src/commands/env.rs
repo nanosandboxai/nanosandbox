@@ -79,7 +79,7 @@ fn recreate_keeps(
     clone: PaneClone,
     multi: bool,
 ) -> RecreateKeeps {
-    let dir = nanosb_host::supervisor::sandboxes_root().join(sandbox);
+    let dir = nanosb_host::supervisor::sandbox_dir(sandbox);
     let dir_root = std::env::var("NANOSB_OCI_ROOTFS").is_ok_and(|v| v.trim() == "dir");
     RecreateKeeps {
         work: match (&req.project, clone) {
@@ -525,7 +525,7 @@ fn recreate(app: &AppHandle, sandbox: &str) -> Result<u32, ApiError> {
     // The create writes the skill files into the kept state/ following
     // links: refused up front when one would land on a link or on a skill
     // the sandbox has of its own.
-    let sandbox_dir = nanosb_host::supervisor::sandboxes_root().join(sandbox);
+    let sandbox_dir = nanosb_host::supervisor::sandbox_dir(sandbox);
     let check_skills = |prepared: &Prepared| match &saved_skills {
         Some(_) => {
             crate::sandbox_skills::check_recreate(&sandbox_dir, &previous_written, &prepared.config)
@@ -676,7 +676,7 @@ fn recreate(app: &AppHandle, sandbox: &str) -> Result<u32, ApiError> {
             None => super::mcp::prune_to(app, name, &Default::default()),
         }
         if let Some(skills) = skills {
-            let dir = nanosb_host::supervisor::sandboxes_root().join(name);
+            let dir = nanosb_host::supervisor::sandbox_dir(name);
             if let Err(e) = crate::sandbox_skills::finish_recreate(
                 &nanosb_host::supervisor::nanosb_home(),
                 &dir,

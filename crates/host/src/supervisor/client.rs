@@ -3,7 +3,7 @@
 //! Provides connect/request/attach streams for CLI and TUI use.
 
 use crate::supervisor::{
-    sandboxes_root, AttachFrame, ControlRequest, ControlResponse, SupervisorState,
+    sandbox_dir, AttachFrame, ControlRequest, ControlResponse, SupervisorState,
 };
 use nanosb_platform::local::LocalStream;
 use std::io::{BufRead, BufReader, Write};
@@ -78,12 +78,12 @@ fn supervisor_alive(state: &SupervisorState) -> bool {
 }
 
 impl SupervisorClient {
-    /// Create a new client for the given sandbox name.
+    /// Create a new client for the given sandbox name. With text that is no name
+    /// there is no such sandbox, and its folder can't be used ([`sandbox_dir`]).
     pub fn new(sandbox_name: &str) -> Self {
-        let sandbox_dir = sandboxes_root().join(sandbox_name);
         Self {
             sandbox_name: sandbox_name.to_string(),
-            sandbox_dir,
+            sandbox_dir: sandbox_dir(sandbox_name),
         }
     }
 

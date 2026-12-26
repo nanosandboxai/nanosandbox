@@ -24,6 +24,13 @@ pub fn sandboxes_root() -> PathBuf {
     nanosb_home().join("sandboxes")
 }
 
+/// The folder of the sandbox called `name`, always one below
+/// [`sandboxes_root`]: text that is no name gives a path that can't be used
+/// ([`nanosb_protocol::dir_of`]).
+pub fn sandbox_dir(name: &str) -> PathBuf {
+    nanosb_protocol::dir_of(&sandboxes_root(), name)
+}
+
 /// Sandbox state as seen by the supervisor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

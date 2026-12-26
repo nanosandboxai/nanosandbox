@@ -415,6 +415,12 @@ nanosb cache prune [--all]     # Reclaim disk space from image cache
 nanosb supervise [--foreground] --name <n> --spec <spec.json>  # Spawn a supervisor (host/shim entrypoint)
 ```
 
+A `<sandbox>` is a single name, never a path: every command refuses an empty or
+blank one, `.` and `..`, `/`, `\`, a drive (`C:`) and control characters, and
+changes nothing (so `nanosb rm "$NAME"` with an unset `NAME` is an error). A
+sandbox declared in `sandbox.yml` has a stricter rule: `a-z`, `0-9` and `-`, at
+most 64.
+
 `nanosb apply` compares each entry with the config hash its running/stopped
 sandbox recorded: *created* (no state), *recreated* (config changed, or
 `--force`), *started* (stopped, unchanged) or *unchanged* (running, unchanged).

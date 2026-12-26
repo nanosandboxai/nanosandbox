@@ -205,7 +205,10 @@ jobs:
           echo "LIBCLANG_PATH=$opt/llvm/lib" >> "$GITHUB_ENV"
           # kill_durability_live checks disks with e2fsck, tune2fs and debugfs.
           if [ -x "$opt/e2fsprogs/sbin/e2fsck" ]; then echo "NANOSB_E2FSCK=$opt/e2fsprogs/sbin/e2fsck" >> "$GITHUB_ENV"
-          else echo "::error::OPEN: no e2fsck on this Mac; an admin runs: brew install e2fsprogs"; fi
+          else echo "::error::no e2fsck on this Mac; an admin runs: brew install e2fsprogs"; exit 1; fi
+          for f in e2fsck debugfs tune2fs; do [ -x "$opt/e2fsprogs/sbin/$f" ] || { echo "::error::no $f in e2fsprogs"; exit 1; }; done
+          "$opt/e2fsprogs/sbin/e2fsck" -V 2>&1 | head -1
+          git lfs version || { echo "::error::git finds no git-lfs as $(id -un) (PATH=$PATH); an admin runs: brew install git-lfs"; exit 1; }
       - uses: actions/download-artifact@v4
         with:
           name: kernel-aarch64
@@ -256,103 +259,103 @@ jobs:
           # epic7's "no dockerd in the image" test, also from the cache
           target/release/nanosb pull ghcr.io/nanosandboxai/nanosandbox/claude:latest
       - name: "runtime · crates/client/tests/supervise_live.rs"
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && contains('crates/client/tests/supervise_live.rs', inputs.only) }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (contains('crates/client/tests/supervise_live.rs', inputs.only) || contains(inputs.only, 'crates/client/tests/supervise_live.rs')) }}
         timeout-minutes: 45
         run: |
           cargo test --release -p nanosb-client --test supervise_live -- --ignored --nocapture --test-threads=1
       - name: "runtime · crates/client/tests/live_conformance.rs"
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && contains('crates/client/tests/live_conformance.rs', inputs.only) }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (contains('crates/client/tests/live_conformance.rs', inputs.only) || contains(inputs.only, 'crates/client/tests/live_conformance.rs')) }}
         timeout-minutes: 45
         run: |
           cargo test --release -p nanosb-client --test live_conformance -- --ignored --nocapture --test-threads=1
       - name: "runtime · crates/client/tests/helper_e2e.rs"
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && contains('crates/client/tests/helper_e2e.rs', inputs.only) }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (contains('crates/client/tests/helper_e2e.rs', inputs.only) || contains(inputs.only, 'crates/client/tests/helper_e2e.rs')) }}
         timeout-minutes: 45
         run: |
           cargo test --release -p nanosb-client --test helper_e2e -- --ignored --nocapture --test-threads=1
       - name: "runtime · crates/client/tests/epic5_live.rs"
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && contains('crates/client/tests/epic5_live.rs', inputs.only) }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (contains('crates/client/tests/epic5_live.rs', inputs.only) || contains(inputs.only, 'crates/client/tests/epic5_live.rs')) }}
         timeout-minutes: 45
         run: |
           cargo test --release -p nanosb-client --test epic5_live -- --ignored --nocapture --test-threads=1
       - name: "runtime · crates/client/tests/boot_env_live.rs"
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && contains('crates/client/tests/boot_env_live.rs', inputs.only) }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (contains('crates/client/tests/boot_env_live.rs', inputs.only) || contains(inputs.only, 'crates/client/tests/boot_env_live.rs')) }}
         timeout-minutes: 45
         run: |
           cargo test --release -p nanosb-client --test boot_env_live -- --ignored --nocapture --test-threads=1
       - name: "runtime · crates/client/tests/host_writes_live.rs"
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && contains('crates/client/tests/host_writes_live.rs', inputs.only) }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (contains('crates/client/tests/host_writes_live.rs', inputs.only) || contains(inputs.only, 'crates/client/tests/host_writes_live.rs')) }}
         timeout-minutes: 45
         run: |
           cargo test --release -p nanosb-client --test host_writes_live -- --ignored --nocapture --test-threads=1
       - name: "runtime · crates/client/tests/unix_disk_live.rs"
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && contains('crates/client/tests/unix_disk_live.rs', inputs.only) }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (contains('crates/client/tests/unix_disk_live.rs', inputs.only) || contains(inputs.only, 'crates/client/tests/unix_disk_live.rs')) }}
         timeout-minutes: 45
         run: |
           cargo test --release -p nanosb-client --test unix_disk_live -- --ignored --nocapture --test-threads=1
       - name: "runtime · crates/client/tests/epic7_docker_live.rs"
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && contains('crates/client/tests/epic7_docker_live.rs', inputs.only) }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (contains('crates/client/tests/epic7_docker_live.rs', inputs.only) || contains(inputs.only, 'crates/client/tests/epic7_docker_live.rs')) }}
         timeout-minutes: 45
         run: |
           cargo test --release -p nanosb-client --test epic7_docker_live -- --ignored --nocapture --test-threads=1
       - name: "runtime · crates/client/tests/epic8_bridge_live.rs"
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && contains('crates/client/tests/epic8_bridge_live.rs', inputs.only) }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (contains('crates/client/tests/epic8_bridge_live.rs', inputs.only) || contains(inputs.only, 'crates/client/tests/epic8_bridge_live.rs')) }}
         timeout-minutes: 45
         run: |
           cargo test --release -p nanosb-client --test epic8_bridge_live -- --ignored --nocapture --test-threads=1
       - name: "runtime · crates/client/tests/registry_auth_live.rs"
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && contains('crates/client/tests/registry_auth_live.rs', inputs.only) }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (contains('crates/client/tests/registry_auth_live.rs', inputs.only) || contains(inputs.only, 'crates/client/tests/registry_auth_live.rs')) }}
         timeout-minutes: 45
         run: |
           cargo test --release -p nanosb-client --test registry_auth_live -- --ignored --nocapture --test-threads=1
       - name: "runtime · crates/client/tests/kill_durability_live.rs"
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && contains('crates/client/tests/kill_durability_live.rs', inputs.only) }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (contains('crates/client/tests/kill_durability_live.rs', inputs.only) || contains(inputs.only, 'crates/client/tests/kill_durability_live.rs')) }}
         timeout-minutes: 45
         run: |
           cargo test --release -p nanosb-client --test kill_durability_live -- --ignored --nocapture --test-threads=1
       - name: "runtime · crates/client/tests/docker_lifecycle_live.rs"
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && contains('crates/client/tests/docker_lifecycle_live.rs', inputs.only) }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (contains('crates/client/tests/docker_lifecycle_live.rs', inputs.only) || contains(inputs.only, 'crates/client/tests/docker_lifecycle_live.rs')) }}
         timeout-minutes: 45
         run: |
           cargo test --release -p nanosb-client --test docker_lifecycle_live -- --ignored --nocapture --test-threads=1
       - name: "runtime · runtime/crates/runtime/tests/next_mode_test.rs"
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && contains('runtime/crates/runtime/tests/next_mode_test.rs', inputs.only) }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (contains('runtime/crates/runtime/tests/next_mode_test.rs', inputs.only) || contains(inputs.only, 'runtime/crates/runtime/tests/next_mode_test.rs')) }}
         timeout-minutes: 45
         run: |
           bin="$(cargo test --release -p runtime --features integration-tests --test next_mode_test --no-run --message-format=json | jq -r 'select(.reason=="compiler-artifact" and .executable!=null) | .executable' | tail -1)"
           codesign --force --sign - --entitlements runtime/entitlements.plist "$bin"
           "$bin" --ignored --nocapture --test-threads=1
       - name: "runtime · tests/clone_worker.rs"
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && contains('tests/clone_worker.rs', inputs.only) }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (contains('tests/clone_worker.rs', inputs.only) || contains(inputs.only, 'tests/clone_worker.rs')) }}
         timeout-minutes: 45
         run: |
           cargo test --release -p nanosb-cli --test clone_worker -- --ignored --nocapture --test-threads=1
       - name: "runtime · sandbox/crates/sandbox/src/project.rs"
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && contains('sandbox/crates/sandbox/src/project.rs', inputs.only) }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (contains('sandbox/crates/sandbox/src/project.rs', inputs.only) || contains(inputs.only, 'sandbox/crates/sandbox/src/project.rs')) }}
         timeout-minutes: 45
         run: |
           cargo test --release -p sandbox --lib a_clone_is_kept_when_the_disk_is_full -- --ignored --nocapture --test-threads=1
       - name: "tui · src/tui/vm_test.rs"
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && contains('src/tui/vm_test.rs', inputs.only) }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (contains('src/tui/vm_test.rs', inputs.only) || contains(inputs.only, 'src/tui/vm_test.rs')) }}
         timeout-minutes: 45
         env:
           NANOSB_TEST_AGENT_IMAGE: ghcr.io/nanosandboxai/nanosandbox/claude:latest
         run: |
           cargo test --release -p nanosb-cli --lib tui::vm_test -- --ignored --nocapture --test-threads=1
       - name: "desktop · desktop/src-tauri/tests/e2e_vm.rs"
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && contains('desktop/src-tauri/tests/e2e_vm.rs', inputs.only) }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (contains('desktop/src-tauri/tests/e2e_vm.rs', inputs.only) || contains(inputs.only, 'desktop/src-tauri/tests/e2e_vm.rs')) }}
         timeout-minutes: 45
         env:
           NANOSB_BINARY_PATH: ${{ github.workspace }}/target/release/nanosb-runtime
         run: |
           cargo test --release -p nanosb-desktop --test e2e_vm -- --ignored --nocapture --test-threads=1
       - name: "desktop · desktop/src-tauri/src/save_out_tests.rs"
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && contains('desktop/src-tauri/src/save_out_tests.rs', inputs.only) }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (contains('desktop/src-tauri/src/save_out_tests.rs', inputs.only) || contains(inputs.only, 'desktop/src-tauri/src/save_out_tests.rs')) }}
         timeout-minutes: 45
         run: |
           cargo test --release -p nanosb-desktop --lib a_full_disk_stops_a_save_and_leaves_nothing -- --ignored --nocapture --test-threads=1
       - name: "sdk · crates/client/tests/conformance_live.rs"
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && contains('crates/client/tests/conformance_live.rs', inputs.only) }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (contains('crates/client/tests/conformance_live.rs', inputs.only) || contains(inputs.only, 'crates/client/tests/conformance_live.rs')) }}
         timeout-minutes: 45
         run: |
           cargo test --release -p nanosb-client --test conformance_live -- --ignored --nocapture --test-threads=1
@@ -432,79 +435,79 @@ jobs:
           # epic7's "no dockerd in the image" test, also from the cache
           target/release/nanosb pull ghcr.io/nanosandboxai/nanosandbox/claude:latest
       - name: "runtime · crates/client/tests/live_conformance.rs"
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && contains('crates/client/tests/live_conformance.rs', inputs.only) }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (contains('crates/client/tests/live_conformance.rs', inputs.only) || contains(inputs.only, 'crates/client/tests/live_conformance.rs')) }}
         timeout-minutes: 45
         run: |
           cargo test --release -p nanosb-client --test live_conformance -- --ignored --nocapture --test-threads=1
       - name: "runtime · crates/client/tests/helper_e2e.rs"
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && contains('crates/client/tests/helper_e2e.rs', inputs.only) }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (contains('crates/client/tests/helper_e2e.rs', inputs.only) || contains(inputs.only, 'crates/client/tests/helper_e2e.rs')) }}
         timeout-minutes: 45
         run: |
           cargo test --release -p nanosb-client --test helper_e2e -- --ignored --nocapture --test-threads=1
       - name: "runtime · crates/client/tests/epic5_live.rs"
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && contains('crates/client/tests/epic5_live.rs', inputs.only) }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (contains('crates/client/tests/epic5_live.rs', inputs.only) || contains(inputs.only, 'crates/client/tests/epic5_live.rs')) }}
         timeout-minutes: 45
         run: |
           cargo test --release -p nanosb-client --test epic5_live -- --ignored --nocapture --test-threads=1
       - name: "runtime · crates/client/tests/boot_env_live.rs"
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && contains('crates/client/tests/boot_env_live.rs', inputs.only) }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (contains('crates/client/tests/boot_env_live.rs', inputs.only) || contains(inputs.only, 'crates/client/tests/boot_env_live.rs')) }}
         timeout-minutes: 45
         run: |
           cargo test --release -p nanosb-client --test boot_env_live -- --ignored --nocapture --test-threads=1
       - name: "runtime · crates/client/tests/host_writes_live.rs"
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && contains('crates/client/tests/host_writes_live.rs', inputs.only) }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (contains('crates/client/tests/host_writes_live.rs', inputs.only) || contains(inputs.only, 'crates/client/tests/host_writes_live.rs')) }}
         timeout-minutes: 45
         run: |
           cargo test --release -p nanosb-client --test host_writes_live -- --ignored --nocapture --test-threads=1
       - name: "runtime · crates/client/tests/unix_disk_live.rs"
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && contains('crates/client/tests/unix_disk_live.rs', inputs.only) }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (contains('crates/client/tests/unix_disk_live.rs', inputs.only) || contains(inputs.only, 'crates/client/tests/unix_disk_live.rs')) }}
         timeout-minutes: 45
         run: |
           cargo test --release -p nanosb-client --test unix_disk_live -- --ignored --nocapture --test-threads=1
       - name: "runtime · crates/client/tests/epic7_docker_live.rs"
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && contains('crates/client/tests/epic7_docker_live.rs', inputs.only) }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (contains('crates/client/tests/epic7_docker_live.rs', inputs.only) || contains(inputs.only, 'crates/client/tests/epic7_docker_live.rs')) }}
         timeout-minutes: 45
         run: |
           cargo test --release -p nanosb-client --test epic7_docker_live -- --ignored --nocapture --test-threads=1
       - name: "runtime · crates/client/tests/epic8_bridge_live.rs"
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && contains('crates/client/tests/epic8_bridge_live.rs', inputs.only) }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (contains('crates/client/tests/epic8_bridge_live.rs', inputs.only) || contains(inputs.only, 'crates/client/tests/epic8_bridge_live.rs')) }}
         timeout-minutes: 45
         run: |
           cargo test --release -p nanosb-client --test epic8_bridge_live -- --ignored --nocapture --test-threads=1
       - name: "runtime · crates/client/tests/registry_auth_live.rs"
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && contains('crates/client/tests/registry_auth_live.rs', inputs.only) }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (contains('crates/client/tests/registry_auth_live.rs', inputs.only) || contains(inputs.only, 'crates/client/tests/registry_auth_live.rs')) }}
         timeout-minutes: 45
         run: |
           cargo test --release -p nanosb-client --test registry_auth_live -- --ignored --nocapture --test-threads=1
       - name: "runtime · crates/client/tests/kill_durability_live.rs"
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && contains('crates/client/tests/kill_durability_live.rs', inputs.only) }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (contains('crates/client/tests/kill_durability_live.rs', inputs.only) || contains(inputs.only, 'crates/client/tests/kill_durability_live.rs')) }}
         timeout-minutes: 45
         run: |
           cargo test --release -p nanosb-client --test kill_durability_live -- --ignored --nocapture --test-threads=1
       - name: "runtime · crates/client/tests/docker_lifecycle_live.rs"
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && contains('crates/client/tests/docker_lifecycle_live.rs', inputs.only) }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (contains('crates/client/tests/docker_lifecycle_live.rs', inputs.only) || contains(inputs.only, 'crates/client/tests/docker_lifecycle_live.rs')) }}
         timeout-minutes: 45
         run: |
           cargo test --release -p nanosb-client --test docker_lifecycle_live -- --ignored --nocapture --test-threads=1
       - name: "runtime · runtime/crates/runtime/tests/next_mode_test.rs"
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && contains('runtime/crates/runtime/tests/next_mode_test.rs', inputs.only) }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (contains('runtime/crates/runtime/tests/next_mode_test.rs', inputs.only) || contains(inputs.only, 'runtime/crates/runtime/tests/next_mode_test.rs')) }}
         timeout-minutes: 45
         run: |
           cargo test --release -p runtime --features integration-tests --test next_mode_test -- --ignored --nocapture --test-threads=1
       - name: "runtime · tests/clone_worker.rs"
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && contains('tests/clone_worker.rs', inputs.only) }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (contains('tests/clone_worker.rs', inputs.only) || contains(inputs.only, 'tests/clone_worker.rs')) }}
         timeout-minutes: 45
         run: |
           cargo test --release -p nanosb-cli --test clone_worker -- --ignored --nocapture --test-threads=1
       - name: "tui · src/tui/vm_test.rs"
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && contains('src/tui/vm_test.rs', inputs.only) }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (contains('src/tui/vm_test.rs', inputs.only) || contains(inputs.only, 'src/tui/vm_test.rs')) }}
         timeout-minutes: 45
         env:
           NANOSB_TEST_AGENT_IMAGE: ghcr.io/nanosandboxai/nanosandbox/claude:latest
         run: |
           cargo test --release -p nanosb-cli --lib tui::vm_test -- --ignored --nocapture --test-threads=1
       - name: "desktop · desktop/src-tauri/tests/e2e_vm.rs"
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && contains('desktop/src-tauri/tests/e2e_vm.rs', inputs.only) }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (contains('desktop/src-tauri/tests/e2e_vm.rs', inputs.only) || contains(inputs.only, 'desktop/src-tauri/tests/e2e_vm.rs')) }}
         timeout-minutes: 45
         env:
           NANOSB_BINARY_PATH: ${{ github.workspace }}/target/release/nanosb-runtime
@@ -512,12 +515,12 @@ jobs:
           pkg-config --exists webkit2gtk-4.1 || { echo "::error::OPEN: the azure-kvm image has no WebKitGTK (libwebkit2gtk-4.1-dev), so nanosb-desktop cannot build here"; exit 1; }
           cargo test --release -p nanosb-desktop --test e2e_vm -- --ignored --nocapture --test-threads=1
       - name: "sdk · crates/client/tests/conformance_live.rs"
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && contains('crates/client/tests/conformance_live.rs', inputs.only) }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (contains('crates/client/tests/conformance_live.rs', inputs.only) || contains(inputs.only, 'crates/client/tests/conformance_live.rs')) }}
         timeout-minutes: 45
         run: |
           cargo test --release -p nanosb-client --test conformance_live -- --ignored --nocapture --test-threads=1
       - name: "runtime · crates/client/tests/supervise_live.rs"
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && contains('crates/client/tests/supervise_live.rs', inputs.only) }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (contains('crates/client/tests/supervise_live.rs', inputs.only) || contains(inputs.only, 'crates/client/tests/supervise_live.rs')) }}
         timeout-minutes: 45
         run: |
           cargo test --release -p nanosb-client --test supervise_live -- --ignored --nocapture --test-threads=1
@@ -672,7 +675,7 @@ jobs:
       - name: Pull the Docker test image
         run: '& "$env:NANOSB_DEPS_DIR\nanosb.exe" pull $env:NANOSB_TEST_DOCKER_IMAGE'
       - name: "runtime · crates/client/tests/kill_durability_live.rs"
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && contains('crates/client/tests/kill_durability_live.rs', inputs.only) }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (contains('crates/client/tests/kill_durability_live.rs', inputs.only) || contains(inputs.only, 'crates/client/tests/kill_durability_live.rs')) }}
         timeout-minutes: 45
         run: |
           New-Item -ItemType Directory -Force C:\nsblog | Out-Null
@@ -686,7 +689,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with: { name: "winlog-kill_durability_live", path: 'C:\nsblog', retention-days: 7 }
       - name: "runtime · crates/client/tests/docker_lifecycle_live.rs"
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && contains('crates/client/tests/docker_lifecycle_live.rs', inputs.only) }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (contains('crates/client/tests/docker_lifecycle_live.rs', inputs.only) || contains(inputs.only, 'crates/client/tests/docker_lifecycle_live.rs')) }}
         timeout-minutes: 45
         run: |
           New-Item -ItemType Directory -Force C:\nsblog | Out-Null
@@ -697,7 +700,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with: { name: "winlog-docker_lifecycle_live", path: 'C:\nsblog', retention-days: 7 }
       - name: "runtime · crates/client/tests/windows_disk_live.rs"
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && contains('crates/client/tests/windows_disk_live.rs', inputs.only) }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (contains('crates/client/tests/windows_disk_live.rs', inputs.only) || contains(inputs.only, 'crates/client/tests/windows_disk_live.rs')) }}
         timeout-minutes: 45
         run: |
           New-Item -ItemType Directory -Force C:\nsblog | Out-Null
@@ -708,7 +711,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with: { name: "winlog-windows_disk_live", path: 'C:\nsblog', retention-days: 7 }
       - name: "runtime · crates/client/tests/windows_mounts_live.rs"
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && contains('crates/client/tests/windows_mounts_live.rs', inputs.only) }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (contains('crates/client/tests/windows_mounts_live.rs', inputs.only) || contains(inputs.only, 'crates/client/tests/windows_mounts_live.rs')) }}
         timeout-minutes: 45
         run: |
           New-Item -ItemType Directory -Force C:\nsblog | Out-Null
@@ -719,7 +722,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with: { name: "winlog-windows_mounts_live", path: 'C:\nsblog', retention-days: 7 }
       - name: "runtime · crates/client/tests/windows_network_live.rs"
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && contains('crates/client/tests/windows_network_live.rs', inputs.only) }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (contains('crates/client/tests/windows_network_live.rs', inputs.only) || contains(inputs.only, 'crates/client/tests/windows_network_live.rs')) }}
         timeout-minutes: 45
         run: |
           New-Item -ItemType Directory -Force C:\nsblog | Out-Null
@@ -730,7 +733,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with: { name: "winlog-windows_network_live", path: 'C:\nsblog', retention-days: 7 }
       - name: "runtime · crates/client/tests/windows_cli_live.rs"
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && contains('crates/client/tests/windows_cli_live.rs', inputs.only) }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (contains('crates/client/tests/windows_cli_live.rs', inputs.only) || contains(inputs.only, 'crates/client/tests/windows_cli_live.rs')) }}
         timeout-minutes: 45
         run: |
           New-Item -ItemType Directory -Force C:\nsblog | Out-Null
@@ -741,7 +744,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with: { name: "winlog-windows_cli_live", path: 'C:\nsblog', retention-days: 7 }
       - name: "tui · crates/client/tests/windows_tui_live.rs"
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && contains('crates/client/tests/windows_tui_live.rs', inputs.only) }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (contains('crates/client/tests/windows_tui_live.rs', inputs.only) || contains(inputs.only, 'crates/client/tests/windows_tui_live.rs')) }}
         timeout-minutes: 45
         run: |
           New-Item -ItemType Directory -Force C:\nsblog | Out-Null
@@ -752,7 +755,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with: { name: "winlog-windows_tui_live", path: 'C:\nsblog', retention-days: 7 }
       - name: "tui · crates/client/tests/windows_tui_screen.rs"
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && contains('crates/client/tests/windows_tui_screen.rs', inputs.only) }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (contains('crates/client/tests/windows_tui_screen.rs', inputs.only) || contains(inputs.only, 'crates/client/tests/windows_tui_screen.rs')) }}
         timeout-minutes: 45
         run: |
           New-Item -ItemType Directory -Force C:\nsblog | Out-Null
@@ -763,7 +766,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with: { name: "winlog-windows_tui_screen", path: 'C:\nsblog', retention-days: 7 }
       - name: "desktop · desktop/src-tauri/tests/e2e_vm.rs"
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && contains('desktop/src-tauri/tests/e2e_vm.rs', inputs.only) }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (contains('desktop/src-tauri/tests/e2e_vm.rs', inputs.only) || contains(inputs.only, 'desktop/src-tauri/tests/e2e_vm.rs')) }}
         timeout-minutes: 45
         env:
           NANOSB_BINARY_PATH: ${{ github.workspace }}\target\release\nanosb-runtime.exe
@@ -776,7 +779,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with: { name: "winlog-e2e_vm", path: 'C:\nsblog', retention-days: 7 }
       - name: "sdk · crates/client/tests/conformance_live.rs"
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && contains('crates/client/tests/conformance_live.rs', inputs.only) }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (contains('crates/client/tests/conformance_live.rs', inputs.only) || contains(inputs.only, 'crates/client/tests/conformance_live.rs')) }}
         timeout-minutes: 45
         run: |
           New-Item -ItemType Directory -Force C:\nsblog | Out-Null
@@ -787,7 +790,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with: { name: "winlog-conformance_live", path: 'C:\nsblog', retention-days: 7 }
       - name: "runtime · crates/client/tests/windows_workspace_live.rs isolated_workspace_lives_on_the_guest_disk_and_auto_syncs"
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && contains('crates/client/tests/windows_workspace_live.rs', inputs.only) }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (contains('crates/client/tests/windows_workspace_live.rs', inputs.only) || contains(inputs.only, 'crates/client/tests/windows_workspace_live.rs')) }}
         timeout-minutes: 45
         run: |
           New-Item -ItemType Directory -Force C:\nsblog | Out-Null
@@ -798,7 +801,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with: { name: "winlog-ws-isolated_workspace_lives_on_the_guest_disk_and_auto_syncs", path: 'C:\nsblog', retention-days: 7 }
       - name: "runtime · crates/client/tests/windows_workspace_live.rs isolated_workspace_without_auto_sync_leaves_the_project_alone"
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && contains('crates/client/tests/windows_workspace_live.rs', inputs.only) }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (contains('crates/client/tests/windows_workspace_live.rs', inputs.only) || contains(inputs.only, 'crates/client/tests/windows_workspace_live.rs')) }}
         timeout-minutes: 45
         run: |
           New-Item -ItemType Directory -Force C:\nsblog | Out-Null
@@ -809,7 +812,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with: { name: "winlog-ws-isolated_workspace_without_auto_sync_leaves_the_project_alone", path: 'C:\nsblog', retention-days: 7 }
       - name: "runtime · crates/client/tests/windows_workspace_live.rs a_headless_run_saves_its_work_before_its_vm_ends"
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && contains('crates/client/tests/windows_workspace_live.rs', inputs.only) }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (contains('crates/client/tests/windows_workspace_live.rs', inputs.only) || contains(inputs.only, 'crates/client/tests/windows_workspace_live.rs')) }}
         timeout-minutes: 45
         run: |
           New-Item -ItemType Directory -Force C:\nsblog | Out-Null
@@ -820,7 +823,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with: { name: "winlog-ws-a_headless_run_saves_its_work_before_its_vm_ends", path: 'C:\nsblog', retention-days: 7 }
       - name: "runtime · crates/client/tests/windows_workspace_live.rs a_non_git_project_is_snapshotted_into_the_guest"
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && contains('crates/client/tests/windows_workspace_live.rs', inputs.only) }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (contains('crates/client/tests/windows_workspace_live.rs', inputs.only) || contains(inputs.only, 'crates/client/tests/windows_workspace_live.rs')) }}
         timeout-minutes: 45
         run: |
           New-Item -ItemType Directory -Force C:\nsblog | Out-Null
@@ -831,7 +834,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with: { name: "winlog-ws-a_non_git_project_is_snapshotted_into_the_guest", path: 'C:\nsblog', retention-days: 7 }
       - name: "runtime · crates/client/tests/windows_workspace_live.rs shared_workspace_is_a_virtiofs_share_with_documented_limits"
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && contains('crates/client/tests/windows_workspace_live.rs', inputs.only) }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (contains('crates/client/tests/windows_workspace_live.rs', inputs.only) || contains(inputs.only, 'crates/client/tests/windows_workspace_live.rs')) }}
         timeout-minutes: 45
         run: |
           New-Item -ItemType Directory -Force C:\nsblog | Out-Null

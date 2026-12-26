@@ -235,12 +235,9 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     // loop and runs the same cleanup as a graceful stop.
     process::install_stop_handler(&STOP_SIGNAL);
 
-    // Reject an empty sandbox name before touching the filesystem: `join("")`
-    // resolves to the sandboxes root, so the sandbox would share its config,
-    // state, logs, and control socket with every other empty-name sandbox and
-    // with the root itself. Fail loudly instead of corrupting shared state.
-    if args.sandbox_name.trim().is_empty() {
-        eprintln!("Error: sandbox name cannot be empty");
+    // Refuse what is no name before touching the filesystem.
+    if let Err(e) = nanosb_protocol::check_sandbox_name(&args.sandbox_name) {
+        eprintln!("Error: {}", e.message);
         std::process::exit(1);
     }
 
@@ -250,7 +247,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         process::detach_current_process();
     }
 
-    let sandbox_dir = sandboxes_root().join(&args.sandbox_name);
+    let sandbox_dir = nanosb_host::supervisor::sandbox_dir(&args.sandbox_name);
 
     // Create sandbox directory structure
     let logs_dir = sandbox_dir.join("logs");
@@ -528,7 +525,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
                 ..state.clone()
             },
         );
-        cleanup_after_stop(&sandbox_dir, ephemeral, &started_at);
+        cleanup_after_stop(&sandboxes_root(), &sandbox_dir, ephemeral, &started_at);
         end_start(0);
     }
     if guest == GuestWait::TimedOut {
@@ -1167,7 +1164,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         if ephemeral && running_since.elapsed() < Duration::from_secs(1) {
             std::thread::sleep(Duration::from_millis(500));
         }
-        cleanup_after_stop(&sandbox_dir, ephemeral, &run);
+        cleanup_after_stop(&sandboxes_root(), &sandbox_dir, ephemeral, &run);
     }
 
     std::process::exit(exit_code);
@@ -2076,14 +2073,14 @@ fn boot_existing(
 
 /// The run that began at `run` is over: an ephemeral sandbox's folder goes with
 /// it, unless somebody has started the sandbox again since.
-fn cleanup_after_stop(sandbox_dir: &Path, ephemeral: bool, run: &str) {
+fn cleanup_after_stop(sandboxes: &Path, sandbox_dir: &Path, ephemeral: bool, run: &str) {
     use nanosb_host::starting::{hold, REMOVE_WAIT};
     if !ephemeral {
         return;
     }
     let kept = match hold(sandbox_dir, REMOVE_WAIT) {
         Ok(_) if read_current_state(sandbox_dir).started_at != run => "it is another run's".into(),
-        Ok(held) => match held.remove() {
+        Ok(held) => match held.remove(sandboxes) {
             Ok(()) => {
                 info!(
                     "ephemeral sandbox stopped; removed {}",
@@ -3404,10 +3401,10 @@ exit 0
         };
         // It was started again and has stopped since.
         state("later");
-        cleanup_after_stop(&tmp, true, "this");
+        cleanup_after_stop(&std::env::temp_dir(), &tmp, true, "this");
         assert!(tmp.exists());
         state("this");
-        cleanup_after_stop(&tmp, true, "this");
+        cleanup_after_stop(&std::env::temp_dir(), &tmp, true, "this");
         assert!(!tmp.exists());
     }
 
@@ -3416,7 +3413,7 @@ exit 0
         let tmp = std::env::temp_dir().join(format!("nsb-persistent-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&tmp);
         std::fs::write(tmp.join("state.json"), "{}").unwrap();
-        cleanup_after_stop(&tmp, false, "this");
+        cleanup_after_stop(&std::env::temp_dir(), &tmp, false, "this");
         assert!(tmp.exists());
         let _ = std::fs::remove_dir_all(&tmp);
     }

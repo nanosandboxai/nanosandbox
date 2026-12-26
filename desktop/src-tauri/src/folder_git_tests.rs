@@ -859,3 +859,34 @@ fn each_lfs_setting_is_compared() {
     let now = "lfs.pushurl = https://other.example/b; lfs.url = https://lfs.example/a";
     assert_eq!(kinds, [(DoubtKind::LfsServer, Some(now.to_string()))]);
 }
+
+/// What the app keeps for each sandbox is made and forgotten by its name: text
+/// that is no name takes nothing else along.
+#[test]
+fn forgetting_what_is_no_sandbox_removes_nothing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let desktop = tmp.path().join("home").join("desktop");
+    let kept = [
+        desktop.join(REPOS_DIR).join("one").join("app.git"),
+        desktop.join("folder-baseline").join("one.files"),
+        desktop.join("x.files"),
+        tmp.path().join("elsewhere"),
+        tmp.path().join("elsewhere.files"),
+    ];
+    let files = ["workspace.json", "x.json", "one.json"].map(|f| desktop.join(f));
+    kept.iter()
+        .for_each(|d| std::fs::create_dir_all(d).unwrap());
+    files.iter().for_each(|f| std::fs::write(f, "{}").unwrap());
+    let elsewhere = tmp.path().join("elsewhere");
+    for name in ["", ".", "..", "../x", "one/..", elsewhere.to_str().unwrap()] {
+        forget(&desktop, name);
+        crate::folder_changes::forget(&desktop, name);
+        crate::pushed::forget(&desktop, name);
+        crate::save_out::forget(&desktop, name);
+        for path in kept.iter().chain(&files) {
+            assert!(path.exists(), "{name:?} took {}", path.display());
+        }
+    }
+    forget(&desktop, "one");
+    assert!(!kept[0].exists());
+}

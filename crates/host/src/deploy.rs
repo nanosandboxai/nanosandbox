@@ -354,9 +354,10 @@ pub fn prepare_supervisor_spawn(
         .name
         .clone()
         .ok_or_else(|| anyhow::anyhow!("spec.name is required"))?;
+    nanosb_protocol::check_sandbox_name(&name)?;
     let mut config = crate::spec::spec_to_config(spec)?;
 
-    let sandbox_dir = crate::supervisor::sandboxes_root().join(&name);
+    let sandbox_dir = crate::supervisor::sandbox_dir(&name);
 
     // Materialize inline agent config files and append file mounts after the
     // spec's existing mounts so they override directory mounts.

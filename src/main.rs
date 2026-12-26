@@ -98,6 +98,12 @@ mod cli {
         pub session: Option<String>,
     }
 
+    /// The value of every argument that names a sandbox.
+    fn sandbox_name(name: &str) -> Result<String, String> {
+        nanosb_protocol::check_sandbox_name(name).map_err(|e| e.message)?;
+        Ok(name.to_string())
+    }
+
     #[derive(Subcommand)]
     pub enum Commands {
         /// Hidden supervisor subcommand (spawned by the CLI).
@@ -105,6 +111,7 @@ mod cli {
         #[clap(name = "__supervise")]
         Supervise {
             /// Sandbox name
+            #[arg(value_parser = sandbox_name)]
             sandbox_name: String,
             /// JSON-serialized SandboxConfig
             config_json: String,
@@ -127,7 +134,7 @@ mod cli {
             #[arg(long)]
             foreground: bool,
             /// Sandbox name.
-            #[arg(long)]
+            #[arg(long, value_parser = sandbox_name)]
             name: String,
             /// Path to a SandboxSpec JSON file, or '-' to read stdin.
             #[arg(long)]
@@ -137,6 +144,7 @@ mod cli {
         /// View sandbox console logs
         Logs {
             /// Sandbox name or ID
+            #[arg(value_parser = sandbox_name)]
             sandbox: String,
             /// Follow log output (like tail -f)
             #[arg(short, long)]
@@ -149,6 +157,7 @@ mod cli {
         /// Attach to a sandbox console
         Attach {
             /// Sandbox name or ID
+            #[arg(value_parser = sandbox_name)]
             sandbox: String,
         },
 
@@ -174,6 +183,7 @@ mod cli {
         /// Restart a sandbox from its saved config (recreate)
         Restart {
             /// Sandbox name or ID
+            #[arg(value_parser = sandbox_name)]
             sandbox: String,
 
             /// Restart even if env/secrets cannot be re-resolved (boots keyless)
@@ -189,6 +199,7 @@ mod cli {
         /// Show a sandbox's state, config, and mounts
         Describe {
             /// Sandbox name or ID
+            #[arg(value_parser = sandbox_name)]
             sandbox: String,
         },
 
@@ -207,7 +218,7 @@ mod cli {
             image: String,
 
             /// Name for the sandbox (optional)
-            #[arg(long)]
+            #[arg(long, value_parser = sandbox_name)]
             name: Option<String>,
 
             /// CPU cores to allocate
@@ -283,6 +294,7 @@ mod cli {
         /// Execute a command in a running sandbox (requires --exec at start)
         Exec {
             /// Sandbox name or ID
+            #[arg(value_parser = sandbox_name)]
             sandbox: String,
 
             /// Run through `/bin/sh -c` (interpret shell syntax)
@@ -312,18 +324,21 @@ mod cli {
         /// Stop a running sandbox
         Stop {
             /// Sandbox ID or name
+            #[arg(value_parser = sandbox_name)]
             sandbox: String,
         },
 
         /// Pause a running sandbox (freeze the guest)
         Pause {
             /// Sandbox ID or name
+            #[arg(value_parser = sandbox_name)]
             sandbox: String,
         },
 
         /// Resume a paused sandbox
         Resume {
             /// Sandbox ID or name
+            #[arg(value_parser = sandbox_name)]
             sandbox: String,
         },
 
@@ -331,6 +346,7 @@ mod cli {
         #[command(alias = "delete")]
         Rm {
             /// Sandbox ID or name
+            #[arg(value_parser = sandbox_name)]
             sandbox: String,
 
             /// Force removal (stop if running)
@@ -1305,7 +1321,7 @@ mod cli {
                     .and_then(|_| {
                         nanosb_host::starting::hold(&dir, nanosb_host::starting::REMOVE_WAIT)
                     })
-                    .and_then(|held| held.remove());
+                    .and_then(|held| held.remove(&crate::supervisor::sandboxes_root()));
                 match removed {
                     Ok(()) => results.push((name, "deleted".to_string(), String::new())),
                     Err(e) => {
@@ -1356,11 +1372,9 @@ mod cli {
             eprintln!("Restarting sandbox '{}'", sandbox_id);
         }
         // A restart re-uses the saved mounts: refuse when the clone is gone.
-        nanosb_host::agent::check_restart_mounts(
-            &nanosb_host::supervisor::sandboxes_root().join(sandbox_id),
-        )
-        .map_err(|why| anyhow::anyhow!(why))?;
-        let dir = nanosb_host::supervisor::sandboxes_root().join(sandbox_id);
+        nanosb_host::agent::check_restart_mounts(&nanosb_host::supervisor::sandbox_dir(sandbox_id))
+            .map_err(|why| anyhow::anyhow!(why))?;
+        let dir = nanosb_host::supervisor::sandbox_dir(sandbox_id);
         if new_disk {
             // Held until it runs on the new disk, or has its old one back.
             let claim = match nanosb_host::supervisor::disk_damaged(&dir) {
@@ -1556,10 +1570,6 @@ mod cli {
     ) -> anyhow::Result<()> {
         use crate::supervisor::client::SupervisorClient;
 
-        anyhow::ensure!(
-            !sandbox_name.trim().is_empty(),
-            "sandbox name cannot be empty"
-        );
         // Before anything of the sandbox is touched, and until it runs.
         let starting =
             nanosb_host::starting::claim(SupervisorClient::new(sandbox_name).sandbox_dir())?;
@@ -2351,7 +2361,7 @@ mod cli {
                 nanosb_host::supervisor::vm::end_orphan(client.sandbox_dir())
                     .map_err(anyhow::Error::msg)?;
                 let clones = nanosb_host::clone_ops::clones_of(client.sandbox_dir());
-                held.remove()?;
+                held.remove(&crate::supervisor::sandboxes_root())?;
                 println!("{} Removed {}", "✓".green(), sandbox_id.bold());
                 for clone in clones {
                     println!(
@@ -2421,9 +2431,8 @@ mod cli {
         let mut spec: nanosb_protocol::SandboxSpec = serde_json::from_str(&raw)?;
         // The CLI `--name` is authoritative for the sandbox identity.
         spec.name = Some(name.to_string());
-        anyhow::ensure!(!name.trim().is_empty(), "sandbox name cannot be empty");
         // Before anything of the sandbox is touched, and until it runs.
-        let dir = crate::supervisor::sandboxes_root().join(name);
+        let dir = nanosb_host::supervisor::sandbox_dir(name);
         let starting = nanosb_host::starting::claim(&dir)?;
         let sp = nanosb_cli::deploy::prepare_supervisor_spawn(&spec)?;
 
@@ -3044,7 +3053,7 @@ mod cli {
                 println!("Would remove dead supervisor dir: {}", dir_name(dir));
             }
         } else {
-            for (dir, result) in nanosb_host::disk::gc_remove(&scan.dead_dirs) {
+            for (dir, result) in nanosb_host::disk::gc_remove(&root, &scan.dead_dirs) {
                 match result {
                     Ok(()) => {
                         removed_dirs += 1;
@@ -3529,6 +3538,40 @@ fn main() -> anyhow::Result<()> {
 mod cli_parse_tests {
     use super::cli::{Cli, Commands};
     use clap::Parser;
+
+    /// Every argument that names a sandbox refuses text that is no name, so a
+    /// new command can't forget to.
+    #[test]
+    fn every_sandbox_argument_takes_only_a_name() {
+        use clap::CommandFactory;
+        let mut seen = 0;
+        for command in Cli::command().get_subcommands() {
+            // `apply --sandbox` picks from the file, whose names are checked.
+            if command.get_name() == "apply" {
+                continue;
+            }
+            for arg in command.get_arguments() {
+                if !matches!(arg.get_id().as_str(), "sandbox" | "sandbox_name" | "name") {
+                    continue;
+                }
+                seen += 1;
+                let refused = |text: &str| {
+                    let mut line = vec!["nanosb".to_string(), command.get_name().into()];
+                    line.extend(arg.get_long().map(|l| format!("--{l}")));
+                    line.push(text.into());
+                    match Cli::try_parse_from(line) {
+                        Err(e) => e.kind() == clap::error::ErrorKind::ValueValidation,
+                        Ok(_) => false,
+                    }
+                };
+                assert!(!refused("My Box"), "{}", command.get_name());
+                for text in ["", " ", ".", "..", "../x", "a/b", r"a\b", "/x", "c:x"] {
+                    assert!(refused(text), "{} {text:?}", command.get_name());
+                }
+            }
+        }
+        assert_eq!(seen, 12);
+    }
 
     #[test]
     fn lifecycle_commands_parse() {

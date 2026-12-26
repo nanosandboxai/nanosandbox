@@ -267,7 +267,7 @@ fn validate_id(id: &str) -> Result<String, SnapshotError> {
             "snapshot id is required".to_string(),
         ));
     }
-    if id == "." || id == ".." || id.contains('/') || id.contains('\\') || id.contains('\0') {
+    if !nanosb_protocol::is_plain_name(id) {
         return Err(SnapshotError::Invalid(format!(
             "invalid snapshot id '{id}'"
         )));

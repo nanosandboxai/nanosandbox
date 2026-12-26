@@ -224,8 +224,9 @@ pub fn create_agent(req: CreateAgent) -> anyhow::Result<CreatedAgent> {
             cb(&p);
         }
     };
+    nanosb_protocol::check_sandbox_name(&name).map_err(|e| anyhow::anyhow!(e.message))?;
     config.sandbox.name = name.clone();
-    let sandbox_dir = crate::supervisor::sandboxes_root().join(&name);
+    let sandbox_dir = crate::supervisor::sandbox_dir(&name);
 
     // Held until the sandbox runs.
     let _starting = match starting {

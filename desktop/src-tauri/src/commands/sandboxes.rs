@@ -124,20 +124,20 @@ impl crate::acting::Host for AppHandle {
     }
 
     fn alive(&self, name: &str) -> bool {
-        let dir = nanosb_host::supervisor::sandboxes_root().join(name);
+        let dir = nanosb_host::supervisor::sandbox_dir(name);
         let state = SupervisorClient::at(dir.clone()).read_state();
         state.as_ref().is_some_and(|s| s.state.is_active())
             && crate::stopping::supervisor_answers(&dir, state.as_ref())
     }
 
     fn run(&self, name: &str) -> Option<u64> {
-        SupervisorClient::at(nanosb_host::supervisor::sandboxes_root().join(name))
+        SupervisorClient::at(nanosb_host::supervisor::sandbox_dir(name))
             .read_state()
             .and_then(|s| crate::watchers::parse_started_at_ms(&s.started_at))
     }
 
     fn mark_stop(&self, name: &str) {
-        crate::stopped::mark_requested(&nanosb_host::supervisor::sandboxes_root().join(name));
+        crate::stopped::mark_requested(&nanosb_host::supervisor::sandbox_dir(name));
     }
 }
 
@@ -194,9 +194,10 @@ pub fn details(sandboxes_root: &std::path::Path, name: &str) -> Result<SandboxDe
     let home = crate::fsio::home_var()
         .and_then(|h| h.into_string().ok())
         .filter(|h| !h.is_empty());
-    let config = std::fs::read_to_string(sandboxes_root.join(name).join("config.json"))
-        .ok()
-        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok());
+    let config =
+        std::fs::read_to_string(nanosb_protocol::dir_of(sandboxes_root, name).join("config.json"))
+            .ok()
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok());
     let Some(v) = config else {
         return Ok(SandboxDetails {
             home,
@@ -255,9 +256,10 @@ pub fn project_dir(
     name: &str,
 ) -> Result<std::path::PathBuf, ApiError> {
     crate::commands::logs::check_sandbox_name(name)?;
-    let config = std::fs::read_to_string(sandboxes_root.join(name).join("config.json"))
-        .ok()
-        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok());
+    let config =
+        std::fs::read_to_string(nanosb_protocol::dir_of(sandboxes_root, name).join("config.json"))
+            .ok()
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok());
     let project = config
         .as_ref()
         .and_then(|v| v.pointer("/labels/nanosb.project"))
@@ -300,7 +302,7 @@ pub fn boot_phase(
     name: &str,
 ) -> Result<Option<String>, ApiError> {
     crate::commands::logs::check_sandbox_name(name)?;
-    let state = SupervisorClient::at(sandboxes_root.join(name)).read_state();
+    let state = SupervisorClient::at(nanosb_protocol::dir_of(sandboxes_root, name)).read_state();
     Ok(state
         .filter(|s| s.state == nanosb_host::supervisor::SandboxState::Starting)
         .and_then(|s| s.boot)
@@ -345,6 +347,7 @@ pub(crate) fn run_action(
     name: &str,
     action: SandboxAction,
 ) -> Result<(), ApiError> {
+    crate::commands::logs::check_sandbox_name(name)?;
     let (client, status) = connect(app)?;
     check_capability(&status.capabilities, action)?;
     let sb = client.sandbox(name.to_string());
@@ -386,7 +389,7 @@ pub(crate) fn run_action(
         SandboxAction::Restart => {
             // A restart re-uses the saved mounts: refuse up front when the
             // project clone (or another mounted path) is gone.
-            let dir = nanosb_host::supervisor::sandboxes_root().join(name);
+            let dir = nanosb_host::supervisor::sandbox_dir(name);
             nanosb_host::agent::check_restart_mounts(&dir)
                 .map_err(|why| ApiError::new(ApiErrorCode::Conflict, why))?;
             // The panes show Restarting (the session's end is not an
@@ -525,7 +528,7 @@ fn watch_stop_steps(app: &AppHandle, name: &str, saves: bool) {
     let spawned = std::thread::Builder::new()
         .name(format!("stop-steps-{name}"))
         .spawn(move || {
-            let dir = nanosb_host::supervisor::sandboxes_root().join(&name);
+            let dir = nanosb_host::supervisor::sandbox_dir(&name);
             let client = SupervisorClient::at(dir.clone());
             let ws = app.state::<Workspace>();
             // And while a save of its work moves on.
@@ -567,7 +570,7 @@ fn watch_restart_steps(app: &AppHandle, name: &str, before: Option<String>) {
     let spawned = std::thread::Builder::new()
         .name(format!("restart-steps-{name}"))
         .spawn(move || {
-            let dir = nanosb_host::supervisor::sandboxes_root().join(&name);
+            let dir = nanosb_host::supervisor::sandbox_dir(&name);
             let client = SupervisorClient::at(dir.clone());
             let ws = app.state::<Workspace>();
             // And while a save of its work moves on.
@@ -626,7 +629,7 @@ fn watch_restart_in_background(
         .name("restart-wait".into())
         .spawn(move || {
             let root = nanosb_host::supervisor::sandboxes_root();
-            let client = SupervisorClient::at(root.join(&name));
+            let client = SupervisorClient::new(&name);
             let deadline = std::time::Instant::now() + RESTART_WAIT;
             let ended = loop {
                 let state = client.read_state();
@@ -686,7 +689,7 @@ pub(crate) fn settle_in_background(
                 true,
             );
             if stopped.is_some() {
-                let dir = nanosb_host::supervisor::sandboxes_root().join(&name);
+                let dir = nanosb_host::supervisor::sandbox_dir(&name);
                 if let Some(at) = nanosb_host::deploy::saved_work(&dir) {
                     super::app::notify(&app, format!("{name}: {}.", own_disk_saved(&at)));
                 }
@@ -798,6 +801,7 @@ pub(crate) fn remove_sandbox(
         keep_config_clones, save_config_clones, save_pane_work, stop_and_remove, CloneScan,
         ProtocolOps, STOP_WAIT,
     };
+    crate::commands::logs::check_sandbox_name(name)?;
     let ws = app.state::<Workspace>();
     let pane_ids: Vec<u32> = ws
         .panes()

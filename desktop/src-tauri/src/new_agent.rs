@@ -1000,7 +1000,7 @@ pub fn name_taken(
     if own.is_some_and(|(_, n)| n == name) {
         return false;
     }
-    let dir = sandboxes_root.join(name);
+    let dir = nanosb_protocol::dir_of(sandboxes_root, name);
     dir.join("state.json").exists()
         || nanosb_host::supervisor::client::SupervisorClient::at(dir).is_running()
         || panes
@@ -1525,9 +1525,10 @@ pub fn run_create(
             // tore its clone down, so a Start could not work. The stopped
             // sandbox folder it left is this create's own: a Retry removes it.
             let leftover = spawned.load(std::sync::atomic::Ordering::SeqCst)
-                && nanosb_host::supervisor::client::SupervisorClient::at(
-                    env.sandboxes_root.join(&name),
-                )
+                && nanosb_host::supervisor::client::SupervisorClient::at(nanosb_protocol::dir_of(
+                    &env.sandboxes_root,
+                    &name,
+                ))
                 .read_state()
                 .is_some();
             let changed = env.ws.fail_startup(pane_id, msg.clone(), (env.clock)());
@@ -1592,7 +1593,7 @@ pub fn finish_create(
         ));
     }
     if let Some((_sock, program, args)) = exec_pty {
-        let dir = env.sandboxes_root.join(&name);
+        let dir = nanosb_protocol::dir_of(&env.sandboxes_root, &name);
         if let Err(e) = write_pane_command(&dir, &PaneCommand { program, args }) {
             return Err(undo(
                 project,

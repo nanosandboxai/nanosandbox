@@ -197,7 +197,7 @@ impl Workspace {
                     let r = pane_resumable(
                         pane.agent.as_deref(),
                         pane.folder,
-                        &sandboxes_root.join(&pane.sandbox),
+                        &nanosb_protocol::dir_of(sandboxes_root, &pane.sandbox),
                     );
                     if let Some(r) = r {
                         cache.insert(pane.sandbox.clone(), r);
@@ -1288,7 +1288,7 @@ impl Workspace {
             return;
         };
         // Read before taking the lock (filesystem).
-        let fp = CreationFingerprint::of(&sandboxes_root.join(&sandbox));
+        let fp = CreationFingerprint::of(&nanosb_protocol::dir_of(sandboxes_root, &sandbox));
         let mut inner = self.lock();
         if inner.store.get(id).is_some() {
             inner.created.insert(id);
@@ -1313,7 +1313,7 @@ impl Workspace {
             .into_iter()
             .filter(|n| {
                 matches!(
-                    std::fs::symlink_metadata(sandboxes_root.join(n)),
+                    std::fs::symlink_metadata(nanosb_protocol::dir_of(sandboxes_root, n)),
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound
                 )
             })
@@ -1341,7 +1341,10 @@ impl Workspace {
         };
         let seeded: Vec<(String, CreationFingerprint)> = todo
             .into_iter()
-            .filter_map(|n| CreationFingerprint::of(&sandboxes_root.join(&n)).map(|fp| (n, fp)))
+            .filter_map(|n| {
+                CreationFingerprint::of(&nanosb_protocol::dir_of(sandboxes_root, &n))
+                    .map(|fp| (n, fp))
+            })
             .collect();
         self.lock().created_sandboxes.extend(seeded);
         self.prune_absent_created(sandboxes_root);
@@ -2526,7 +2529,7 @@ pub fn pane_attach(app: AppHandle, req: AttachPane) -> Result<u32, ApiError> {
     // A sandbox still starting (Open terminal on a starting row): the pane
     // shows its boot and attaches once it runs (crate::commands::start::follow).
     let client = nanosb_host::supervisor::client::SupervisorClient::at(
-        nanosb_host::supervisor::sandboxes_root().join(&sandbox),
+        nanosb_host::supervisor::sandbox_dir(&sandbox),
     );
     let named = crate::commands::logs::check_sandbox_name(&sandbox).is_ok();
     if named && super::start::follows_start(client.read_state().as_ref(), client.is_running()) {

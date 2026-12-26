@@ -146,8 +146,19 @@ pub fn hold(dir: &Path, within: Duration) -> std::io::Result<Held> {
 
 impl Held {
     /// Delete the folder. One that is gone already (an ephemeral sandbox
-    /// removes its own) counts as deleted.
-    pub fn remove(mut self) -> std::io::Result<()> {
+    /// removes its own) counts as deleted. Refused for anything but a folder
+    /// directly in `sandboxes`, whatever led here.
+    pub fn remove(mut self, sandboxes: &Path) -> std::io::Result<()> {
+        if self.dir.file_name().is_none() || self.dir.parent() != Some(sandboxes) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!(
+                    "{} is not a sandbox's folder in {}, so it was not removed",
+                    self.dir.display(),
+                    sandboxes.display()
+                ),
+            ));
+        }
         let gone = |e: std::io::Error| match e.kind() {
             std::io::ErrorKind::NotFound if !self.dir.exists() => Ok(()),
             _ => Err(e),
@@ -245,7 +256,7 @@ pub(crate) mod tests {
                 drop(claim);
             }
         });
-        let removed = hold(&dir, Duration::from_secs(1)).and_then(|held| held.remove());
+        let removed = hold(&dir, Duration::from_secs(1)).and_then(|held| held.remove(root.path()));
         starter.join().unwrap();
         assert!(dir.join("rw.ext4").exists());
         let why = removed.unwrap_err().to_string();
@@ -260,9 +271,43 @@ pub(crate) mod tests {
         std::fs::create_dir(&dir).unwrap();
         let held = hold(&dir, Duration::ZERO).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
-        held.remove().unwrap();
-        hold(&dir, Duration::ZERO).unwrap().remove().unwrap();
+        held.remove(root.path()).unwrap();
+        hold(&dir, Duration::ZERO)
+            .unwrap()
+            .remove(root.path())
+            .unwrap();
         assert!(!dir.exists());
+    }
+
+    /// Whatever path a removal is given, only a folder directly in the folder of
+    /// the sandboxes goes. (All of them lie in the test's own folder.)
+    #[test]
+    fn only_a_folder_directly_in_the_sandboxes_folder_is_removed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sandboxes = tmp.path().join("home").join("sandboxes");
+        let (one, elsewhere) = (sandboxes.join("one"), tmp.path().join("elsewhere"));
+        for dir in [one.join("state"), elsewhere.clone()] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        for dir in [
+            sandboxes.clone(),
+            sandboxes.join(""),
+            sandboxes.join("."),
+            sandboxes.join(".."),
+            sandboxes.join("../../elsewhere"),
+            one.join("state"),
+            one.join(".."),
+            elsewhere.clone(),
+        ] {
+            let held = Held { dir, lock: None };
+            let dir = held.dir.display().to_string();
+            let e = held.remove(&sandboxes).unwrap_err();
+            assert_eq!(e.kind(), std::io::ErrorKind::InvalidInput, "{dir}");
+            assert!(one.join("state").is_dir() && elsewhere.is_dir(), "{dir}");
+        }
+        let held = hold(&one, Duration::ZERO).unwrap();
+        held.remove(&sandboxes).unwrap();
+        assert!(!one.exists() && sandboxes.is_dir());
     }
 
     /// A lock on a file that is no longer there keeps nobody out.
@@ -283,7 +328,10 @@ pub(crate) mod tests {
 
         assert!(given_up(&dir));
         std::fs::write(dir.join("config.json"), "{}").unwrap();
-        hold(&dir, Duration::ZERO).unwrap().remove().unwrap();
+        hold(&dir, Duration::ZERO)
+            .unwrap()
+            .remove(root.path())
+            .unwrap();
         assert!(!dir.exists());
     }
 }
