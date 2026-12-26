@@ -245,8 +245,11 @@ impl FolderRepo {
 
     /// The app's repository, made if it is not there.
     pub fn own(&self) -> Result<UserRepo, String> {
-        let origin = self.start.origin.as_deref().unwrap_or_default();
-        make_own(&self.own, origin, &self.start.lfs, None)
+        let origin = match &self.start.origin_at {
+            Some(at) => at.to_string_lossy(),
+            None => self.start.origin.as_deref().unwrap_or_default().into(),
+        };
+        make_own(&self.own, &origin, &self.start.lfs, None)
     }
 
     /// Take the commit the folder is on (still `at`) to `name` in the app's

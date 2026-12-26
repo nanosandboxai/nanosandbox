@@ -297,3 +297,29 @@ fn a_file_git_stores_in_another_form_is_not_committed_as_it_is() {
     let why = f.take(&start, "refs/heads/work", true).unwrap_err();
     assert!(why.contains("x.key is stored through the git filter crypt"));
 }
+
+/// A relative `origin` is one of the user's folders, never one the sandbox has.
+#[test]
+fn a_relative_origin_is_noted_where_it_is() {
+    let f = folder();
+    let set = |url: &str| git(&f.app, &["remote", "set-url", "origin", url]);
+    for at in [f.root.join("remote.git"), f.app.join("in.git")] {
+        std::fs::create_dir(&at).unwrap();
+        git(&at, &["init", "-q", "--bare"]);
+    }
+    let noted = |folder: &Path| Start::of(folder, &f.app).unwrap().origin_at;
+    set("../remote.git");
+    assert_eq!(noted(&f.app), Some(f.root.join("remote.git")));
+    assert_eq!(noted(&f.root), None, "the sandbox has the folder around it");
+    set("in.git");
+    assert_eq!(noted(&f.app), None);
+    // What is no such path stays as it is written.
+    for url in [ORIGIN, "git@host:../remote.git", "gh/acme/app", "../none"] {
+        set(url);
+        assert_eq!(noted(&f.app), None, "{url}");
+    }
+    set(f.root.join("remote.git").to_str().unwrap());
+    assert_eq!(noted(&f.app), None);
+    assert!(is_relative_path(r"..\remote.git"));
+    assert!(!is_relative_path(r"C:\repos\remote.git") && !is_relative_path("C:/x"));
+}

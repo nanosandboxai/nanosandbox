@@ -890,3 +890,41 @@ fn forgetting_what_is_no_sandbox_removes_nothing() {
     forget(&desktop, "one");
     assert!(!kept[0].exists());
 }
+
+/// An `origin` that is a folder on this computer, in every way git takes one: a
+/// relative one is meant from the repository, not from the app's copy.
+#[test]
+fn a_push_reaches_an_origin_that_is_a_local_folder() {
+    for form in ["path", "file", "relative"] {
+        let c = Case::new("app", |at| {
+            let remote = at.join("remote.git");
+            std::fs::create_dir(&remote).unwrap();
+            git(&remote, &["init", "-q", "--bare", "-b", "main"]);
+            let plain = remote.display().to_string();
+            let origin = match form {
+                "path" => plain,
+                // (`C:\x` is `file:///C:/x`.)
+                "file" if cfg!(windows) => format!("file:///{}", plain.replace('\\', "/")),
+                "file" => format!("file://{plain}"),
+                _ => "../remote.git".to_string(),
+            };
+            let app = at.join("app");
+            repository(&app);
+            git(&app, &["remote", "add", "origin", &origin]);
+            git(&app, &["push", "-q", "origin", "main"]);
+        });
+        write(&c.folder, "a.txt", "work\n");
+        let info = c.info("", None);
+        let what = pr::Push {
+            shown: &info.branch,
+            head: &info.review.head,
+            new_branch: Some("work"),
+            commit: Some(("Work", &info.review.uncommitted_state)),
+            confirmed: &info.confirm,
+        };
+        pr::push(&c.target(""), what, &pr::Tools::default(), None)
+            .unwrap_or_else(|e| panic!("{form}: {}", e.message));
+        let remote = c.tmp.path().join("remote.git");
+        assert_eq!(git(&remote, &["show", "work:a.txt"]), "work", "{form}");
+    }
+}
