@@ -653,13 +653,15 @@ mod tests {
         std::fs::write(&disk, "x").unwrap();
         get(&[image(&disk, "raw", false)]).unwrap();
         std::fs::write(volume.join("volume.json"), r#"{"managed":true}"#).unwrap();
-        let mut ways = vec![disk.clone()];
         #[cfg(unix)]
-        {
-            let link = dir.path().join("link");
-            std::os::unix::fs::symlink(&disk, &link).unwrap();
-            ways.push(link);
-        }
+        let link = dir.path().join("link");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&disk, &link).unwrap();
+        let ways = [
+            disk.clone(),
+            #[cfg(unix)]
+            link,
+        ];
         for path in ways {
             for readonly in [false, true] {
                 let e = get(&[image(&path, "raw", readonly)]).unwrap_err();
