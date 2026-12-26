@@ -56,6 +56,66 @@ own.
   `LIBKRUN_LIB_DIR`. The Docker coverage job still builds libkrun itself. The
   cargo cache is saved by the Runtime crates job and restored by the others.
 
+## The runner stays clean
+
+The Mac mini is kept between jobs, so every job on the label `nanosb-mac`
+removes what it built. One composite action does it,
+`.github/actions/clean-runner` (its logic:
+[`scripts/ci/clean-runner.py`](../scripts/ci/clean-runner.py)), used twice:
+
+```yaml
+    steps:
+      - uses: actions/checkout@v4            # first: the action is in the checkout
+      - uses: ./.github/actions/clean-runner # second: what a killed job or a restart left
+        with:
+          phase: start
+      # ... the job, its uploads, its keychain removal ...
+      - if: always() && hashFiles('.github/actions/clean-runner/action.yml') != ''
+        uses: ./.github/actions/clean-runner # last
+        with:
+          phase: end
+```
+
+The `hashFiles` condition skips the last step when the checkout itself failed,
+so that the first error stays the only one.
+`scripts/ci/check-clean-runner.py` (in the runtime group) fails when a job
+naming `nanosb-mac` lacks either step. A workflow that hides the label behind a
+variable is not seen by it.
+
+Both phases clean the same, in this order:
+
+| What | Cleaned |
+|---|---|
+| Processes | those whose program file lies in the job's checkout or temp folder (sandboxes, VMs, `gvproxy` the job built); never by name |
+| Disk images | those whose file or mount point lies in one of the two folders |
+| Temp folder | everything but the runner's own `_*` entries and checkout's `git-credentials-*` |
+| Checkout | `git clean -ffdx`, submodules too (`target/`, `node_modules`, `dist/`) |
+| Shared caches | emptied only when over their limit (below) |
+
+| Cache | Folders under `$HOME` | Limit (input) |
+|---|---|---|
+| cargo | `.cargo/registry/{cache,src,index}`, `.cargo/git/{db,checkouts}` | 10 GB (`cargo-limit-gb`) |
+| npm | `.npm/{_cacache,_npx,_logs}` | 5 GB (`npm-limit-gb`) |
+| Go | `go/pkg/mod`, `Library/Caches/go-build`, `.cache/go-build` | 5 GB (`go-limit-gb`) |
+| libkrun build | `.cache/nanosandbox/libkrun` (removed as a whole) | 5 GB (`libkrun-limit-gb`) |
+
+It keeps the runner itself, the Rust toolchains, `~/.cargo/bin` with cargo's
+settings and credentials, Homebrew, the tool cache and
+`~/.nanosandbox/lib/libkrun.a`. It follows no link, deletes nothing else, and
+does nothing when the checkout or temp path is empty, `/`, the home folder or
+holds it, or outside GitHub Actions.
+
+Free space is printed before and after. The `start` phase fails the job with a
+plain message when less than 30 GB (`min-free-gb`) is free after cleaning. A
+part that cannot be cleaned is a warning, never a second failure.
+
+`actions/cache` saves after a job's last step, so a job here that caches a
+folder of the checkout uses `actions/cache/restore` and `actions/cache/save`
+as steps before the clean-up.
+
+The Linux and Windows jobs run on GitHub's machines, which are thrown away, and
+do not use the action.
+
 ## Live suites
 
 [`scripts/ci/live-suites.tsv`](../scripts/ci/live-suites.tsv) is the one list

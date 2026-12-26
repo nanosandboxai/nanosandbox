@@ -324,6 +324,12 @@ jobs:
         with:
           submodules: recursive
 
+      # This Mac is kept between jobs (docs/ci.md, "The runner stays clean").
+      - name: Clean the runner (before the job)
+        uses: ./.github/actions/clean-runner
+        with:
+          phase: start
+
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@1.94.0
 
@@ -473,6 +479,13 @@ jobs:
           security delete-keychain "$RUNNER_TEMP/signing.keychain-db" 2>/dev/null || true
           security list-keychains -d user -s "$HOME/Library/Keychains/login.keychain-db"
           rm -f "$RUNNER_TEMP/cert.p12"
+
+      # Last: after the uploads, also when the job failed or was cancelled.
+      - name: Clean the runner (after the job)
+        if: always() && hashFiles('.github/actions/clean-runner/action.yml') != ''
+        uses: ./.github/actions/clean-runner
+        with:
+          phase: end
 
   # ─── Job 4: CLI — Linux x86_64 (glibc floor 2.28) ───
   build-cli-linux:
@@ -631,6 +644,12 @@ jobs:
         with:
           submodules: recursive
 
+      # This Mac is kept between jobs (docs/ci.md, "The runner stays clean").
+      - name: Clean the runner (before the job)
+        uses: ./.github/actions/clean-runner
+        with:
+          phase: start
+
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@1.94.0
         with:
@@ -650,8 +669,11 @@ jobs:
       - name: Build upstream libkrun
         run: bash runtime/scripts/build-libkrun.sh
 
-      - name: Cache cargo
-        uses: actions/cache@v6
+      # Restored and saved in steps of their own: actions/cache saves after the
+      # job's last step, when the runner clean-up has removed `target`.
+      - name: Restore the cargo cache
+        id: cargo-cache
+        uses: actions/cache/restore@v6
         with:
           path: |
             ~/.cargo/registry
@@ -734,6 +756,16 @@ jobs:
           path: nanosb
           retention-days: 7
 
+      - name: Save the cargo cache
+        if: steps.cargo-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
+
       # The runner is not thrown away after the job: leave no signing key on it.
       - name: Remove the signing keychain
         if: always()
@@ -741,6 +773,13 @@ jobs:
           security delete-keychain "$RUNNER_TEMP/signing.keychain-db" 2>/dev/null || true
           security list-keychains -d user -s "$HOME/Library/Keychains/login.keychain-db"
           rm -f "$RUNNER_TEMP/cert.p12"
+
+      # Last: after the uploads, also when the job failed or was cancelled.
+      - name: Clean the runner (after the job)
+        if: always() && hashFiles('.github/actions/clean-runner/action.yml') != ''
+        uses: ./.github/actions/clean-runner
+        with:
+          phase: end
 
   # ─── Job 5: Guest exec-agent (aarch64 + x86_64 musl) ───
   # The CLI deploy path requires $NANOSB_HOME/guest-bin/exec-agent; build it for
@@ -801,6 +840,12 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      # This Mac is kept between jobs (docs/ci.md, "The runner stays clean").
+      - name: Clean the runner (before the job)
+        uses: ./.github/actions/clean-runner
+        with:
+          phase: start
+
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@1.94.0
 
@@ -859,6 +904,13 @@ jobs:
           path: dist-archives/*.tar.gz
           retention-days: 7
 
+      # Last: after the uploads, also when the job failed or was cancelled.
+      - name: Clean the runner (after the job)
+        if: always() && hashFiles('.github/actions/clean-runner/action.yml') != ''
+        uses: ./.github/actions/clean-runner
+        with:
+          phase: end
+
   # ─── Job 7a: Desktop app — macOS arm64 (.app in a .dmg) ───
   # Bundles the SDK runtime (nanosb-runtime, gvproxy, libkrunfw, exec-agent)
   # into the app via scripts/desktop/bundle-sidecars.sh. Signing is gated on
@@ -883,6 +935,12 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      # This Mac is kept between jobs (docs/ci.md, "The runner stays clean").
+      - name: Clean the runner (before the job)
+        uses: ./.github/actions/clean-runner
+        with:
+          phase: start
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@1.94.0
@@ -1070,6 +1128,13 @@ jobs:
           security delete-keychain "$RUNNER_TEMP/desktop-signing.keychain-db" 2>/dev/null || true
           security list-keychains -d user -s "$HOME/Library/Keychains/login.keychain-db"
           rm -f "$RUNNER_TEMP/desktop-cert.p12"
+
+      # Last: after the uploads, also when the job failed or was cancelled.
+      - name: Clean the runner (after the job)
+        if: always() && hashFiles('.github/actions/clean-runner/action.yml') != ''
+        uses: ./.github/actions/clean-runner
+        with:
+          phase: end
 
   # ─── Job 7b: Desktop app — Linux x86_64 (.deb + .AppImage) ───
   build-desktop-linux:

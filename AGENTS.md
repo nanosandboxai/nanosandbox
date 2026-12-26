@@ -138,6 +138,8 @@ python3 scripts/ci/check-coverage.py --json cov-runtime.json cov-guest.json --re
 # Every live (#[ignore]) suite is listed with its group (CI runs this; docs/ci.md)
 python3 -m unittest discover -s scripts/ci -p 'test_*.py'
 python3 scripts/ci/check-live-suites.py
+# Every job on the Mac mini cleans it before and after (CI runs this; docs/ci.md)
+python3 scripts/ci/check-clean-runner.py
 
 # Protocol conformance harness
 cargo build -p nanosb-conformance
@@ -718,7 +720,7 @@ publish the per-platform `nanosandbox-runtime-<os>-<arch>.tar.gz` bundle at
 Registry targets: Rust/Python/npm/Ruby as `nanosandbox-sdk`; .NET as
 `Nanosandbox.Sdk`; Go module path unchanged; Java
 `ai.nanosandbox:nanosandbox-sdk`, Kotlin `ai.nanosandbox:nanosandbox-sdk-kotlin`.
-| CI layout (the checks layer: `ci.yml` → `checks-{runtime,tui,desktop,sdk}.yml`, runtime first, "All checks" `ci-ok`; the Linux libkrun setup `.github/actions/rust-libkrun`; the live suites and their groups `scripts/ci/live-suites.tsv`, checked by `scripts/ci/check-live-suites.py`) | `docs/ci.md`, `.github/workflows/ci.yml`, `.github/workflows/checks-*.yml`, `scripts/ci/live-suites.tsv`, `docs/superpowers/specs/2026-12-25-ci-test-layers-design.md` |
+| CI layout (the checks layer: `ci.yml` → `checks-{runtime,tui,desktop,sdk}.yml`, runtime first, "All checks" `ci-ok`; the Linux libkrun setup `.github/actions/rust-libkrun`; the Mac mini clean-up every `nanosb-mac` job runs before and after itself `.github/actions/clean-runner` + `scripts/ci/clean-runner.py`, checked by `scripts/ci/check-clean-runner.py`; the live suites and their groups `scripts/ci/live-suites.tsv`, checked by `scripts/ci/check-live-suites.py`) | `docs/ci.md`, `.github/workflows/ci.yml`, `.github/workflows/checks-*.yml`, `.github/actions/clean-runner/action.yml`, `scripts/ci/live-suites.tsv`, `docs/superpowers/specs/2026-12-25-ci-test-layers-design.md` |
 | Current version + release policy | `VERSION`, `scripts/set-version.sh`, this file ("Versioning and releases") |
 
 ## Models registry is CI-managed (MANDATORY)
