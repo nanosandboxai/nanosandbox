@@ -192,6 +192,12 @@ chunk's size.
 it is sent as a raw frame, for the response's `next_cursor`, which the SDKs' log
 methods do not return.
 
+**Builders.** After the corpus a driver runs `builders.json` (beside
+`scenarios/`, `assert.builders`): it does not follow the steps, but makes one
+spec with every method and field of its SDK's `SandboxBuilder` and one with its
+`VolumeBuilder`, and sends them. The steps hold the expected specs, one for each
+set of builder methods an SDK has, told apart by the name. Any error fails it.
+
 **Timeout steps.** When `assert.expects_timeout` is true, the driver must
 **not** send the request for the timeout step. It waits for the server's
 `timeout` error frame and verifies the code. After the timeout the cursor is

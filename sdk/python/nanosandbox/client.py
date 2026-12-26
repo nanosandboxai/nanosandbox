@@ -277,26 +277,41 @@ class SandboxBuilder:
         return spec
 
 
-@dataclass
+@dataclass(init=False)
 class VolumeBuilder:
     """Fluent builder for a volume creation spec."""
 
     name: str
-    dir: Optional[str] = None
-    disk_image: Optional[str] = None
-    fstype: Optional[str] = None
-    quota_bytes: Optional[int] = None
+    dir: Optional[str]
+    _disk_image: Optional[str]
+    _fstype: Optional[str]
+    quota_bytes: Optional[int]
+
+    # Written out: fields cannot have the names of the methods below.
+    def __init__(
+        self,
+        name: str,
+        dir: Optional[str] = None,
+        disk_image: Optional[str] = None,
+        fstype: Optional[str] = None,
+        quota_bytes: Optional[int] = None,
+    ) -> None:
+        self.name = name
+        self.dir = dir
+        self._disk_image = disk_image
+        self._fstype = fstype
+        self.quota_bytes = quota_bytes
 
     def with_dir(self, dir: str) -> "VolumeBuilder":
         self.dir = dir
         return self
 
     def disk_image(self, image: str) -> "VolumeBuilder":
-        self.disk_image = image
+        self._disk_image = image
         return self
 
     def fstype(self, fstype: str) -> "VolumeBuilder":
-        self.fstype = fstype
+        self._fstype = fstype
         return self
 
     def volume_quota(self, bytes: int) -> "VolumeBuilder":
@@ -305,8 +320,12 @@ class VolumeBuilder:
 
     def build(self) -> Dict[str, Any]:
         spec: Dict[str, Any] = {"name": self.name}
-        for key in ("dir", "disk_image", "fstype", "quota_bytes"):
-            value = getattr(self, key)
+        for key, value in (
+            ("dir", self.dir),
+            ("disk_image", self._disk_image),
+            ("fstype", self._fstype),
+            ("quota_bytes", self.quota_bytes),
+        ):
             if value is not None:
                 spec[key] = value
         return spec

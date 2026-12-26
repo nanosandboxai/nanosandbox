@@ -305,6 +305,14 @@ class ClientTest(unittest.TestCase):
         self.assertEqual(vol["name"], "data")
         self.assertEqual(vol["dir"], "/tmp/data")
         self.assertEqual(vol["quota_bytes"], 1024)
+        # Only what was set, and something that can be sent.
+        self.assertEqual(json.loads(json.dumps(vol)), vol)
+        self.assertEqual(VolumeBuilder("data").build(), {"name": "data"})
+        by_method = VolumeBuilder("data").disk_image("/a.raw").disk_image("/b.raw").fstype("ext4")
+        by_name = VolumeBuilder("data", disk_image="/b.raw", fstype="ext4")
+        want = {"name": "data", "disk_image": "/b.raw", "fstype": "ext4"}
+        self.assertEqual(by_method.build(), want)
+        self.assertEqual(by_name.build(), want)
 
     def test_modify(self) -> None:
         self.helper.push({"type": "ok", "version": "1"})

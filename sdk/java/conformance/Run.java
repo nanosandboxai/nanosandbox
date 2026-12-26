@@ -21,6 +21,7 @@ import nanosandbox.Connection;
 import nanosandbox.Json;
 import nanosandbox.NanosbError;
 import nanosandbox.Sandbox;
+import nanosandbox.SandboxBuilder;
 import nanosandbox.SandboxClient;
 
 import java.io.BufferedReader;
@@ -127,6 +128,19 @@ public class Run {
                 state.stderr += data == null ? "" : data;
             }
         };
+    }
+
+    /** Every method of the builder once (SPEC §4). */
+    private static void driveBuilders(SandboxClient client, DriverState state) throws IOException, NanosbError {
+        client.createWith(new SandboxBuilder("alpine:latest")
+                .withName("java")
+                .withResources(2, 512)
+                .withEnv("A", "1")
+                .withLabel("team", "sdk")
+                .publishTcp(8080, 80)
+                .ephemeral(true)
+                .withHostname("built"));
+        addAck(state, "create");
     }
 
     /** One streamed write whose chunks are the {@code fs_data} steps at the start of {@code rest}. */
@@ -862,6 +876,10 @@ public class Run {
             Exception derr = null;
             try {
                 List<Json> steps = scenario.getArr("steps");
+                if (assertBlock.getBool("builders")) {
+                    driveBuilders(client, state);
+                    steps = List.of();
+                }
                 for (int i = 0; i < steps.size(); i++) {
                     Json step = steps.get(i);
                     Json expect = step.get("expect");
@@ -987,6 +1005,7 @@ public class Run {
             System.exit(1);
         }
         Collections.sort(files);
+        files.add("sdk/conformance/builders.json");
 
         int passed = 0;
         int failed = 0;

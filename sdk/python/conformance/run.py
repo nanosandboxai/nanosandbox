@@ -29,11 +29,12 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 _SDK_ROOT = os.path.dirname(_HERE)  # sdk/python
 _REPO_ROOT = os.path.dirname(os.path.dirname(_SDK_ROOT))  # repo root
 _SCENARIOS_DIR = os.path.join(_REPO_ROOT, "sdk", "conformance", "scenarios")
+_BUILDERS = os.path.join(_REPO_ROOT, "sdk", "conformance", "builders.json")
 
 if _SDK_ROOT not in sys.path:
     sys.path.insert(0, _SDK_ROOT)
 
-from nanosandbox import NanosbError, SandboxClient  # noqa: E402
+from nanosandbox import NanosbError, SandboxBuilder, SandboxClient, VolumeBuilder  # noqa: E402
 from nanosandbox.client import AttachSession, _Conn  # noqa: E402
 
 # A generous per-scenario wall-clock budget so a wedged stream cannot hang CI.
@@ -301,6 +302,43 @@ def drive_step(client: SandboxClient, state: DriverState, expect: Dict[str, Any]
         state.errors.append((e.code, e.message))
 
 
+def drive_builders(client: SandboxClient, state: DriverState) -> None:
+    """Every method and field of the builders once (SPEC §4)."""
+    builder = (
+        SandboxBuilder(
+            "alpine:latest", workdir="/work", timeout_secs=60, user="nobody", home="/home/nobody",
+            command="sleep", command_args=["60"], ephemeral=True, replace=True,
+        )
+        .with_name("every-field")
+        .with_resources(2, 512)
+        .with_env("A", "1")
+        .with_label("team", "sdk")
+        .mount("/host/a", "/a", readonly=True)
+        .mount_file("/host/f", "/f")
+        .mount_tmpfs("/t")
+        .mount_options(["noexec"])
+        .mount_owner(1000, 1001)
+        .publish_tcp(8080, 80)
+        .publish_udp(5353, 53)
+        .detached(False)
+        .hostname("built")
+        .secret_env("TOKEN", "token")
+    )
+    volume = (
+        VolumeBuilder("every-field")
+        .with_dir("/host/v")
+        .disk_image("/host/v.raw")
+        .fstype("ext4")
+        .volume_quota(1048576)
+    )
+    try:
+        client.create_with(builder)
+        state.acked.add("create")
+        client._call({"type": "volume_create", "name": "box", "volume": volume.build()})
+    except NanosbError as e:
+        state.errors.append((e.code, e.message))
+
+
 def _next_type(steps: List[Dict[str, Any]], i: int) -> str:
     return steps[i + 1]["expect"]["type"] if i + 1 < len(steps) else ""
 
@@ -362,6 +400,9 @@ def run_scenario(bin_path: str, scenario_file: str) -> tuple:
         client = SandboxClient.connect(sock)
         state = DriverState()
         steps = scenario["steps"]
+        if assert_block.get("builders"):
+            drive_builders(client, state)
+            steps = []
         try:
             for i, step in enumerate(steps):
                 expect = step.get("expect") or {}
@@ -462,6 +503,8 @@ def evaluate_assert(assert_block: Dict[str, Any], state: DriverState) -> List[st
         if not cond:
             failures.append(msg)
 
+    if "builders" in assert_block:
+        check(not state.errors, f"builders: {state.errors}")
     if "exit_code" in assert_block:
         check(state.exit_code == assert_block["exit_code"], f"exit_code: expected {assert_block['exit_code']}, got {state.exit_code}")
     if "stdout_equals" in assert_block:
@@ -611,6 +654,7 @@ def main() -> int:
     )
     if not scenarios:
         sys.exit(f"error: no scenarios found in {_SCENARIOS_DIR}")
+    scenarios.append(_BUILDERS)
 
     use_alarm = hasattr(signal, "SIGALRM")
     if use_alarm:
