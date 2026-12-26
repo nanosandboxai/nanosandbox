@@ -14,6 +14,7 @@ START = ("      - name: Clean the runner\n        uses: ./.github/actions/clean-
          "        with:\n          phase: start\n")
 BUILD = "      - name: Build\n        run: |\n          - cargo build\n"
 END = ("      - name: Clean the runner again\n        if: " + mod.GUARD + "\n"
+       "        continue-on-error: true\n        timeout-minutes: 15\n"
        "        uses: ./.github/actions/clean-runner\n        with:\n          phase: end\n")
 
 
@@ -51,6 +52,13 @@ class CheckCleanRunner(unittest.TestCase):
         found = self.check(CHECKOUT, START, BUILD, END.replace("        if: " + mod.GUARD + "\n", ""))
         self.assertEqual(len(found), 1, found)
         self.assertIn("needs `if: always()", found[0])
+
+    def test_an_end_that_could_fail_or_hold_the_job(self):
+        for line, wanted in (("        continue-on-error: true\n", "continue-on-error"),
+                             ("        timeout-minutes: 15\n", "timeout-minutes")):
+            found = self.check(CHECKOUT, START, BUILD, END.replace(line, ""))
+            self.assertEqual(len(found), 1, found)
+            self.assertIn(wanted, found[0])
 
     def test_the_workflows_of_this_repository(self):
         root = _HERE.parents[1]

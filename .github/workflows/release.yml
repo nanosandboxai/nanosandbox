@@ -329,6 +329,7 @@ jobs:
         uses: ./.github/actions/clean-runner
         with:
           phase: start
+          min-free-gb: ${{ vars.MACOS_MIN_FREE_GB || '30' }}
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@1.94.0
@@ -347,6 +348,9 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version: '1.27'
+          # This Mac keeps its own Go caches; the post step would save them
+          # after the clean-up.
+          cache: false
 
       # An admin installs them on the runner: its user cannot write to
       # Homebrew, and even a no-op `brew install` (or `brew --prefix <name>`)
@@ -483,6 +487,8 @@ jobs:
       # Last: after the uploads, also when the job failed or was cancelled.
       - name: Clean the runner (after the job)
         if: always() && hashFiles('.github/actions/clean-runner/action.yml') != ''
+        continue-on-error: true
+        timeout-minutes: 15
         uses: ./.github/actions/clean-runner
         with:
           phase: end
@@ -649,6 +655,7 @@ jobs:
         uses: ./.github/actions/clean-runner
         with:
           phase: start
+          min-free-gb: ${{ vars.MACOS_MIN_FREE_GB || '30' }}
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@1.94.0
@@ -777,6 +784,8 @@ jobs:
       # Last: after the uploads, also when the job failed or was cancelled.
       - name: Clean the runner (after the job)
         if: always() && hashFiles('.github/actions/clean-runner/action.yml') != ''
+        continue-on-error: true
+        timeout-minutes: 15
         uses: ./.github/actions/clean-runner
         with:
           phase: end
@@ -845,6 +854,7 @@ jobs:
         uses: ./.github/actions/clean-runner
         with:
           phase: start
+          min-free-gb: ${{ vars.MACOS_MIN_FREE_GB || '30' }}
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@1.94.0
@@ -907,6 +917,8 @@ jobs:
       # Last: after the uploads, also when the job failed or was cancelled.
       - name: Clean the runner (after the job)
         if: always() && hashFiles('.github/actions/clean-runner/action.yml') != ''
+        continue-on-error: true
+        timeout-minutes: 15
         uses: ./.github/actions/clean-runner
         with:
           phase: end
@@ -941,6 +953,7 @@ jobs:
         uses: ./.github/actions/clean-runner
         with:
           phase: start
+          min-free-gb: ${{ vars.MACOS_MIN_FREE_GB || '30' }}
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@1.94.0
@@ -951,10 +964,8 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: "22"
-          cache: npm
-          cache-dependency-path: |
-            ui/package-lock.json
-            desktop/package-lock.json
+          # No `cache: npm`: this Mac keeps its own npm cache, and the post
+          # step would save it after the clean-up.
 
       - name: Set version from tag (or the dispatch input)
         if: startsWith(github.ref, 'refs/tags/v') || inputs.version != ''
@@ -1132,6 +1143,8 @@ jobs:
       # Last: after the uploads, also when the job failed or was cancelled.
       - name: Clean the runner (after the job)
         if: always() && hashFiles('.github/actions/clean-runner/action.yml') != ''
+        continue-on-error: true
+        timeout-minutes: 15
         uses: ./.github/actions/clean-runner
         with:
           phase: end

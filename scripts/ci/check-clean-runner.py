@@ -4,7 +4,8 @@
 A job of .github/workflows that names the runner label `nanosb-mac` must have
 `actions/checkout` as its first step, `./.github/actions/clean-runner` with
 `phase: start` as its second, and the same action with `phase: end` as its last,
-under `if: always() && ...`. Read line by line (no YAML library): jobs at two
+under `if: always() && ...`, with `continue-on-error: true` and a
+`timeout-minutes`, so that it never fails or holds a job. Read line by line (no YAML library): jobs at two
 spaces under `jobs:`, as every workflow here is written.
 
 Exit status: 0 when every such job has both, 1 otherwise (one line per problem).
@@ -76,6 +77,11 @@ def job_problems(found):
         out.append("its last step is not the clean-runner end (phase: end)")
     elif found[-1].get("if", "").replace("${{", "").replace("}}", "").strip() != GUARD:
         out.append(f"its clean-runner end needs `if: {GUARD}`")
+    if len(found) >= 3 and is_clean(found[-1], "end"):
+        if found[-1].get("continue-on-error") != "true":
+            out.append("its clean-runner end needs `continue-on-error: true`")
+        if not found[-1].get("timeout-minutes", "").isdigit():
+            out.append("its clean-runner end needs `timeout-minutes`")
     return out
 
 

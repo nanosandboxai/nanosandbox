@@ -10,7 +10,9 @@ inputs:
     description: "`start` (also fails when too little space is free) or `end`."
     required: true
   min-free-gb:
-    description: "Least free space, in GB, a job may start with."
+    description: >-
+      Least free space, in GB, a job may start with. The workflows pass the
+      repository variable MACOS_MIN_FREE_GB, when it is set.
     default: "30"
   cargo-limit-gb:
     description: "~/.cargo registry and git caches together: emptied above this."
@@ -40,6 +42,7 @@ runs:
       run: |
         python3 "$GITHUB_WORKSPACE/scripts/ci/clean-runner.py" "$PHASE" \
           --checkout "$GITHUB_WORKSPACE" --temp "$RUNNER_TEMP" --home "$HOME" \
+          --tmpdir "${TMPDIR:-/tmp}" \
           --min-free-gb "$MIN_FREE_GB" \
           --cargo-limit-gb "$CARGO_LIMIT_GB" --npm-limit-gb "$NPM_LIMIT_GB" \
           --go-limit-gb "$GO_LIMIT_GB" --libkrun-limit-gb "$LIBKRUN_LIMIT_GB"

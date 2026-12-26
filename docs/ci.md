@@ -69,8 +69,11 @@ removes what it built. One composite action does it,
       - uses: ./.github/actions/clean-runner # second: what a killed job or a restart left
         with:
           phase: start
+          min-free-gb: ${{ vars.MACOS_MIN_FREE_GB || '30' }}
       # ... the job, its uploads, its keychain removal ...
       - if: always() && hashFiles('.github/actions/clean-runner/action.yml') != ''
+        continue-on-error: true              # it never fails a job
+        timeout-minutes: 15                  # and never holds one
         uses: ./.github/actions/clean-runner # last
         with:
           phase: end
@@ -79,7 +82,8 @@ removes what it built. One composite action does it,
 The `hashFiles` condition skips the last step when the checkout itself failed,
 so that the first error stays the only one.
 `scripts/ci/check-clean-runner.py` (in the runtime group) fails when a job
-naming `nanosb-mac` lacks either step. A workflow that hides the label behind a
+naming `nanosb-mac` lacks either step, or its end step lacks
+`continue-on-error: true` or `timeout-minutes`. A workflow that hides the label behind a
 variable is not seen by it.
 
 Both phases clean the same, in this order:
@@ -89,6 +93,7 @@ Both phases clean the same, in this order:
 | Processes | those whose program file lies in the job's checkout or temp folder (sandboxes, VMs, `gvproxy` the job built); never by name |
 | Disk images | those whose file or mount point lies in one of the two folders |
 | Temp folder | everything but the runner's own `_*` entries and checkout's `git-credentials-*` |
+| `$TMPDIR` | only the folders our scripts make there, by name: `nanosb-ci-bundle.*`, `nanosb-desktop.*`, `guest-test.*`, `nanosb-imgbuild.*`, `nanosb-fwbuild.*`. A new script that uses `mktemp -d` in a job here takes one of these names or adds its own to `OWN_TMP_PREFIXES` |
 | Checkout | `git clean -ffdx`, submodules too (`target/`, `node_modules`, `dist/`) |
 | Shared caches | emptied only when over their limit (below) |
 
@@ -103,15 +108,25 @@ It keeps the runner itself, the Rust toolchains, `~/.cargo/bin` with cargo's
 settings and credentials, Homebrew, the tool cache and
 `~/.nanosandbox/lib/libkrun.a`. It follows no link, deletes nothing else, and
 does nothing when the checkout or temp path is empty, `/`, the home folder or
-holds it, or outside GitHub Actions.
+holds it, or outside GitHub Actions. While something is still mounted under the
+checkout or the temp folder, that folder is left as it is, with a warning.
 
-Free space is printed before and after. The `start` phase fails the job with a
-plain message when less than 30 GB (`min-free-gb`) is free after cleaning. A
-part that cannot be cleaned is a warning, never a second failure.
+Free space is printed before and after. When the `start` phase finds less than
+30 GB free after cleaning, it empties every cache above whatever its size and,
+if that is still not enough, fails the job with a plain message. The repository
+variable `MACOS_MIN_FREE_GB` changes the minimum without a new commit or tag:
+set it and run the job again. A part that cannot be cleaned is a warning, and
+the end step never fails a job.
 
 `actions/cache` saves after a job's last step, so a job here that caches a
 folder of the checkout uses `actions/cache/restore` and `actions/cache/save`
-as steps before the clean-up.
+as steps before the clean-up. For the same reason the jobs here use no
+`cache: npm` of `setup-node` and `cache: false` for `setup-go`: the Mac keeps
+those caches itself.
+
+The clean-up's tests (`scripts/ci/test_clean_runner.py`) set
+`CLEAN_RUNNER_FENCE` to their throwaway folder; while it is set, the script
+deletes and stops nothing outside it. No workflow sets it.
 
 The Linux and Windows jobs run on GitHub's machines, which are thrown away, and
 do not use the action.

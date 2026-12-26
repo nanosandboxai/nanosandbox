@@ -24,9 +24,44 @@ GIT_ENV = {
 }
 
 
+def clean_env(**more):
+    """This process's environment without its GIT_* variables."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    return {**env, **GIT_ENV, **more}
+
+
 def git(folder, *args):
     subprocess.run(["git", "-C", str(folder), "-c", "protocol.file.allow=always", *args],
-                   check=True, capture_output=True, env={**os.environ, **GIT_ENV})
+                   check=True, capture_output=True, env=clean_env(), timeout=60)
+
+
+def set_fence(test, folder):
+    """Nothing outside folder can be deleted or stopped while the test runs."""
+    before = os.environ.get(mod.FENCE)
+    os.environ[mod.FENCE] = str(folder)
+
+    def restore():
+        if before is None:
+            del os.environ[mod.FENCE]
+        else:
+            os.environ[mod.FENCE] = before
+
+    test.addCleanup(restore)
+
+
+def replace(test, name, value):
+    """Stand value in for mod.name while the test runs."""
+    test.addCleanup(setattr, mod, name, getattr(mod, name))
+    setattr(mod, name, value)
+
+
+def setUpModule():
+    # A test that sets no folder of its own can delete nothing at all.
+    os.environ[mod.FENCE] = ""
+
+
+def tearDownModule():
+    os.environ.pop(mod.FENCE, None)
 
 
 def write(path, text="x"):
@@ -42,6 +77,9 @@ class Sandbox(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.base = Path(os.path.realpath(self._tmp.name))
+        set_fence(self, self.base)
+        self.tmpdir = self.base / "tmpdir"
+        self.tmpdir.mkdir()
         self.home = self.base / "home"
         self.temp = self.base / "work/_temp"
         self.checkout = self.base / "work/repo"
@@ -74,16 +112,24 @@ class Sandbox(unittest.TestCase):
                     os.chmod(path, 0o755)
         self._tmp.cleanup()
 
-    def run_script(self, phase="end", min_free=0, limit=0.001, actions="true", **paths):
+    def run_script(self, phase="end", min_free=0, limit=0.001, actions="true"):
+        """The real script, on the folders of this sandbox and no others."""
         args = [sys.executable, str(_SCRIPT), phase,
-                "--checkout", str(paths.get("checkout", self.checkout)),
-                "--temp", str(paths.get("temp", self.temp)),
-                "--home", str(paths.get("home", self.home)),
+                "--checkout", str(self.checkout),
+                "--temp", str(self.temp),
+                "--home", str(self.home),
+                "--tmpdir", str(self.tmpdir),
                 "--min-free-gb", str(min_free)]
         for name in mod.CACHES:
             args += [f"--{name}-limit-gb", str(limit)]
-        env = {**os.environ, **GIT_ENV, "GITHUB_ACTIONS": actions, "HOME": str(self.home)}
-        return subprocess.run(args, capture_output=True, text=True, env=env)
+        env = clean_env(GITHUB_ACTIONS=actions, HOME=str(self.home))
+        return subprocess.run(args, capture_output=True, text=True, env=env, timeout=120)
+
+    def output_of(self, call):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            call()
+        return out.getvalue()
 
 
 class Checkout(Sandbox):
@@ -175,25 +221,118 @@ class Caches(Sandbox):
         self.assertIn("a link leads elsewhere", result.stdout)
 
 
-class Safety(Sandbox):
-    def test_refuses_an_empty_root_or_home_path(self):
-        junk = write(self.temp / "junk")
-        for name, bad in [("checkout", ""), ("checkout", "/"), ("checkout", self.home),
-                          ("checkout", self.base), ("temp", ""), ("temp", "/"),
-                          ("temp", self.home), ("temp", "relative"), ("home", ""), ("home", "/")]:
-            with self.subTest(name=name, bad=str(bad)):
-                result = self.run_script(**{name: bad})
-                self.assertEqual(result.returncode, 1, result.stdout)
-                self.assertIn("not cleaning:", result.stdout)
-                self.assertTrue(junk.exists())
+class Safety(unittest.TestCase):
+    # The guards are pure: they are called directly, never through the script,
+    # so that a broken guard deletes nothing.
 
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.base = os.path.realpath(self._tmp.name)
+        self.home = os.path.join(self.base, "users/runner")
+        os.makedirs(self.home)
+
+    def test_refuses_an_empty_root_or_home_path(self):
+        for bad in ("", "/", "relative", self.home, os.path.dirname(self.home), self.base,
+                    os.path.join(self.base, "missing")):
+            with self.subTest(bad=bad), self.assertRaises(mod.Unsafe):
+                mod.safe_root("temp", bad, self.home)
+        for bad in ("", "/", "relative"):
+            with self.subTest(home=bad), self.assertRaises(mod.Unsafe):
+                mod.safe_home(bad)
+
+    def test_accepts_a_folder_beside_the_home(self):
+        work = os.path.join(self.base, "work")
+        os.mkdir(work)
+        self.assertEqual(mod.safe_root("temp", work, self.home), work)
+
+
+class Fence(Sandbox):
+    def test_nothing_outside_the_fence_is_deleted(self):
+        set_fence(self, self.checkout)
+        device = os.lstat(self.outside).st_dev
+        for folder in (str(self.kept), str(self.checkout / ".." / "repo-2")):
+            with self.assertRaises(mod.Unsafe):
+                mod.remove(folder, device)
+        for call in (lambda: mod.empty_temp(str(self.temp)),
+                     lambda: mod.clean_checkout(str(self.outside)),
+                     lambda: mod.detach_images([str(self.temp)]),
+                     lambda: mod.stop_processes([str(self.temp)])):
+            with self.assertRaises(mod.Unsafe):
+                call()
+        self.assertTrue(self.kept.exists())
+
+    def test_an_empty_fence_refuses_everything(self):
+        set_fence(self, "")
+        with self.assertRaises(mod.Unsafe):
+            mod.fenced(str(self.kept))
+
+
+class Guards(Sandbox):
     def test_runs_only_in_github_actions(self):
         junk = write(self.checkout / "notes.txt")
         self.assertEqual(self.run_script(actions="").returncode, 1)
         self.assertTrue(junk.exists())
 
+    def test_nothing_is_cleaned_while_something_is_mounted_below(self):
+        built = write(self.checkout / "target/nanosb")
+        in_submodule = write(self.checkout / "deps/library/lib.so")
+        staged = write(self.temp / "staged")
+        replace(self, "mount_points", lambda: [str(self.checkout / "deps/library/mnt"),
+                                               str(self.temp / "mnt")])
+        out = self.output_of(lambda: (mod.clean_checkout(str(self.checkout)),
+                                      mod.empty_temp(str(self.temp))))
+        self.assertEqual(out.count("still mounted under it"), 2, out)
+        self.assertTrue(built.exists() and in_submodule.exists() and staged.exists())
+
+    def test_reads_mount_points_of_both_systems(self):
+        listed = (b"/dev/disk3s1 on / (apfs, sealed)\n"
+                  b"/dev/disk4 on /Volumes/My (1) (hfs, local)\n"
+                  b"proc on /proc type proc (rw,nosuid)\n")
+        replace(self, "subprocess", type("Stub", (), {"run": staticmethod(
+            lambda command, **_: subprocess.CompletedProcess(command, 0, stdout=listed))}))
+        self.assertEqual(mod.mount_points(), ["/", "/Volumes/My (1)", "/proc"])
+
+    def test_a_failed_git_clean_still_cleans_the_submodules(self):
+        kept = write(self.checkout / "target/nanosb")
+        gone = write(self.checkout / "deps/library/lib.so")
+        real = mod.git
+
+        def fail_at_the_top(folder, *args):
+            if folder == str(self.checkout) and args[0] == "clean":
+                raise subprocess.CalledProcessError(1, "git", stderr=b"denied")
+            return real(folder, *args)
+
+        replace(self, "git", fail_at_the_top)
+        out = self.output_of(lambda: mod.clean_checkout(str(self.checkout)))
+        self.assertIn("git could not clean", out)
+        self.assertTrue(kept.exists())
+        self.assertFalse(gone.exists())
+
+    def test_a_checkout_without_git_is_a_warning(self):
+        out = self.output_of(lambda: mod.clean_checkout(str(self.outside)))
+        self.assertIn("it has no .git", out)
+        self.assertTrue(self.kept.exists())
+
+
+class OwnTmp(Sandbox):
+    def test_removes_only_the_folders_our_scripts_make(self):
+        ours = write(self.tmpdir / "nanosb-ci-bundle.abc123/bin/gvproxy")
+        other = write(self.tmpdir / "somebody-else/file")
+        same_name_file = write(self.tmpdir / "nanosb-desktop.file")
+        (self.tmpdir / "guest-test.link").symlink_to(self.outside)
+        result = self.run_script()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse(ours.parent.parent.exists())
+        self.assertTrue(other.exists() and same_name_file.exists() and self.kept.exists())
+        self.assertTrue((self.tmpdir / "guest-test.link").is_symlink())
+
 
 class FreeSpace(Sandbox):
+    def clean(self, phase, min_free, free=None):
+        return mod.clean(phase, str(self.checkout), str(self.temp), str(self.home),
+                         {name: mod.GB for name in mod.CACHES}, min_free, free=free)
+
     def test_a_start_with_too_little_free_fails_with_a_plain_message(self):
         junk = write(self.temp / "junk")
         result = self.run_script("start", min_free=10 ** 9)
@@ -201,21 +340,24 @@ class FreeSpace(Sandbox):
         self.assertIn("::error::Only", result.stdout)
         self.assertFalse(junk.exists())  # it cleaned before it judged
 
+    def test_under_the_minimum_the_start_empties_every_cache_and_judges_again(self):
+        cached = write(self.home / ".npm/_cacache/small")
+        replace(self, "stop_processes", lambda roots: None)
+        replace(self, "detach_images", lambda roots: None)
+        out = self.output_of(lambda: self.assertTrue(
+            self.clean("start", 100, free=lambda: 50 if cached.exists() else 200)))
+        self.assertFalse(cached.exists())
+        self.assertIn("emptying every named cache", out)
+
     def test_the_end_never_fails_for_space(self):
         self.assertEqual(self.run_script("end", min_free=10 ** 9).returncode, 0)
 
     def test_a_failing_part_is_a_warning_and_the_rest_runs(self):
         junk = write(self.temp / "junk")
-        stop, mod.stop_processes = mod.stop_processes, lambda roots: 1 / 0
-        try:
-            out = io.StringIO()
-            with contextlib.redirect_stdout(out):
-                ok = mod.clean("end", str(self.checkout), str(self.temp), str(self.home),
-                               {name: mod.GB for name in mod.CACHES}, 0)
-        finally:
-            mod.stop_processes = stop
-        self.assertTrue(ok)
-        self.assertIn("::warning::stopping processes failed", out.getvalue())
+        replace(self, "stop_processes", lambda roots: 1 / 0)
+        replace(self, "detach_images", lambda roots: None)
+        out = self.output_of(lambda: self.assertTrue(self.clean("end", 0)))
+        self.assertIn("::warning::stopping processes failed", out)
         self.assertFalse(junk.exists())
 
 
@@ -225,7 +367,8 @@ class Processes(Sandbox):
         source = write(self.base / "wait.c",
                        "#include <unistd.h>\nint main(void) { sleep(60); return 0; }\n")
         path.parent.mkdir(parents=True, exist_ok=True)
-        subprocess.run(["cc", "-o", str(path), str(source)], check=True, capture_output=True)
+        subprocess.run(["cc", "-o", str(path), str(source)], check=True, capture_output=True,
+                       timeout=60)
         child = subprocess.Popen([str(path)])
         self.addCleanup(child.wait)
         self.addCleanup(child.kill)
@@ -257,6 +400,7 @@ class DiskImages(unittest.TestCase):
     ]})
 
     def test_detaches_only_the_images_of_the_job(self):
+        set_fence(self, "/job")  # hdiutil is a stand-in: nothing is run
         calls = []
 
         def run(command, **_):
@@ -267,6 +411,22 @@ class DiskImages(unittest.TestCase):
             mod.detach_images(["/job/repo", "/job/_temp"], run=run)
         self.assertEqual(calls[1:], [["hdiutil", "detach", "/dev/disk4", "-force"],
                                      ["hdiutil", "detach", "/dev/disk5", "-force"]])
+
+    def test_a_failed_detach_is_a_warning_and_the_next_is_tried(self):
+        set_fence(self, "/job")
+        calls = []
+
+        def run(command, **options):
+            calls.append(command)
+            if command[2:3] == ["/dev/disk4"]:
+                raise subprocess.TimeoutExpired(command, options["timeout"])
+            return subprocess.CompletedProcess(command, 1, stdout=self.INFO)
+
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            mod.detach_images(["/job/repo", "/job/_temp"], run=run)
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(out.getvalue().count("could not detach"), 2)
 
 
 if __name__ == "__main__":
