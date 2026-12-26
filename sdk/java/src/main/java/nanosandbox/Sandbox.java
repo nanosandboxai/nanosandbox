@@ -2,6 +2,8 @@ package nanosandbox;
 
 import java.io.IOException;
 import java.time.Duration;
+import java.util.ArrayDeque;
+import java.util.Deque;
 import java.util.List;
 import java.util.function.Consumer;
 
@@ -476,6 +478,9 @@ public final class Sandbox {
     public static final class AttachSession implements AutoCloseable {
 
         private final Connection conn;
+        /** Guest events read while waiting for an ack, for {@link #readEvents()}. */
+        private final Deque<Json> pending = new ArrayDeque<>();
+        private boolean ended;
 
         AttachSession(Connection conn) {
             this.conn = conn;
@@ -486,7 +491,7 @@ public final class Sandbox {
             Json req = Json.object();
             req.set("type", Json.ofString("attach_input"));
             req.set("data", Json.ofString(data));
-            conn.call(req);
+            control(req);
         }
 
         /** Resizes the guest console. */
@@ -495,22 +500,50 @@ public final class Sandbox {
             req.set("type", Json.ofString("attach_resize"));
             req.set("cols", Json.ofNumber(cols));
             req.set("rows", Json.ofNumber(rows));
-            conn.call(req);
+            control(req);
+        }
+
+        /**
+         * Sends {@code req} and waits for its ack. The helper sends console
+         * output whenever there is some, so also before the ack: it is kept
+         * for {@link #readEvents()}.
+         */
+        private void control(Json req) throws IOException, NanosbError {
+            if (!ended) {
+                conn.send(req);
+            }
+            while (!ended) {
+                if ("ok".equals(readFrame())) {
+                    return;
+                }
+            }
+            throw new NanosbError("transport", "attach stream ended before the ack");
+        }
+
+        /** Reads one frame, keeping a guest event or noting the end; returns its type. */
+        private String readFrame() throws IOException, NanosbError {
+            Json resp = conn.recv();
+            String type = resp.getStr("type");
+            if ("error".equals(type)) {
+                throw errorFrom(resp);
+            }
+            if ("guest".equals(type)) {
+                String ev = resp.getStr("event");
+                if ("exit".equals(ev) || "error".equals(ev)) {
+                    ended = true;
+                } else {
+                    pending.add(resp);
+                }
+            }
+            return type;
         }
 
         /** Returns the next guest event, or a null value at stream end. */
         public Json readEvents() throws IOException, NanosbError {
-            while (true) {
-                Json resp = conn.recv();
-                if (!"guest".equals(resp.getStr("type"))) {
-                    continue;
-                }
-                String ev = resp.getStr("event");
-                if ("exit".equals(ev) || "error".equals(ev)) {
-                    return Json.ofNull();
-                }
-                return resp;
+            while (pending.isEmpty() && !ended) {
+                readFrame();
             }
+            return pending.isEmpty() ? Json.ofNull() : pending.remove();
         }
 
         /** Closes the attach session connection. */

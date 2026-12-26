@@ -106,6 +106,17 @@ private fun serveFakeHelper(listener: ServerSocketChannel) {
                                     + "\"exited_at_ms\":123,\"state\":\"stopped\"}")
                         } else if (type == "kill" || type == "restart") {
                             writeLine(ch, "{\"type\":\"ok\"}")
+                        } else if (type == "attach") {
+                            writeLine(ch, "{\"type\":\"ok\",\"version\":\"1\"}")
+                            writeLine(ch, "{\"type\":\"guest\",\"event\":\"stdout\",\"data\":\"one\"}")
+                        } else if (type == "attach_input") {
+                            // Output can come before the ack.
+                            writeLine(ch, "{\"type\":\"guest\",\"event\":\"stdout\",\"data\":\"two\"}")
+                            writeLine(ch, "{\"type\":\"ok\",\"version\":\"1\"}")
+                        } else if (type == "attach_resize") {
+                            writeLine(ch, "{\"type\":\"guest\",\"event\":\"stdout\",\"data\":\"three\"}")
+                            writeLine(ch, "{\"type\":\"ok\",\"version\":\"1\"}")
+                            writeLine(ch, "{\"type\":\"guest\",\"event\":\"exit\",\"code\":0}")
                         } else if (type == "get") {
                             writeLine(ch, "{\"type\":\"error\",\"code\":\"not_found\","
                                     + "\"message\":\"sandbox `missing` does not exist\"}")
@@ -136,6 +147,13 @@ private const val SMOKE_SCENARIO = """
    "respond": {"type": "wait_result", "exit_code": 0, "exited_at_ms": 123, "state": "stopped"}},
   {"expect": {"type": "wait", "name": "box", "timeout_secs": 5},
    "respond": {"type": "wait_result", "exit_code": 0, "exited_at_ms": 123, "state": "stopped"}},
+  {"expect": {"type": "attach", "name": "box"},
+   "respond": [{"type": "ok", "version": "1"}, {"type": "guest", "event": "stdout", "data": "one"}]},
+  {"expect": {"type": "attach_input", "data": "x"},
+   "respond": [{"type": "guest", "event": "stdout", "data": "two"}, {"type": "ok", "version": "1"}]},
+  {"expect": {"type": "attach_resize", "cols": 80, "rows": 24},
+   "respond": [{"type": "guest", "event": "stdout", "data": "three"}, {"type": "ok", "version": "1"},
+               {"type": "guest", "event": "exit", "code": 0}]},
   {"expect": {"type": "get", "name": "missing"},
    "respond": {"type": "error", "code": "not_found", "message": "sandbox `missing` does not exist"}}
 ]}
@@ -162,6 +180,19 @@ private fun facadeChecks(endpoint: String, label: String) {
     check(wr.exitedAtMs == 123L, "$label: wait exitedAtMs")
     check(wr.state == "stopped", "$label: wait state")
     check(box.waitUntilStopped(5.seconds) == "stopped", "$label: waitUntilStopped state")
+
+    // Console output that comes before an ack is kept, in order.
+    val session = box.attachSession()
+    try {
+        session.sendInput("x")
+        session.resize(80, 24)
+        val out = ArrayList<String?>()
+        repeat(4) { out.add(session.readEvents().getStr("data")) }
+        check(out == listOf("one", "two", "three", null), "$label: attach output $out")
+        check(session.readEvents().isNull(), "$label: attach stays at its end")
+    } finally {
+        session.close()
+    }
 
     var errCode = ""
     try {

@@ -587,6 +587,94 @@ func TestAttachSessionDrivesInputResizeAndReadsEvents(t *testing.T) {
 	})
 }
 
+// withAttach runs fn with an attach session whose helper sends frames after
+// the ack.
+func withAttach(t *testing.T, frames []string, fn func(*nanosandbox.AttachSession)) {
+	withHelper(t, func(h *FakeHelper) {
+		h.Push(nanosandbox.JsonParseOr(`{"type":"ok","version":"1"}`))
+		for _, f := range frames {
+			h.Push(nanosandbox.JsonParseOr(f))
+		}
+		client, err := nanosandbox.Connect(h.Path)
+		if err != nil {
+			t.Fatalf("connect: %v", err)
+		}
+		session, aerr := client.Sandbox("a").AttachSession()
+		if aerr != nil {
+			t.Fatalf("attach: %v", aerr)
+		}
+		defer session.Close()
+		fn(session)
+	})
+}
+
+// wantEvent reads one event and compares its data; "" expects the stream's end.
+func wantEvent(t *testing.T, s *nanosandbox.AttachSession, want string) {
+	t.Helper()
+	ev, err := s.ReadEvents()
+	if err != nil {
+		t.Fatalf("read_events: %v", err)
+	}
+	data, _ := ev.Str("data")
+	if data != want || ev.IsNull() != (want == "") {
+		t.Fatalf("event: got %s, want data %q", nanosandbox.JsonStringify(ev), want)
+	}
+}
+
+func TestAttachKeepsOutputBeforeAnAck(t *testing.T) {
+	withAttach(t, []string{
+		`{"type":"guest","event":"stdout","data":"one"}`,
+		`{"type":"guest","event":"stdout","data":"two"}`,
+		`{"type":"ok","version":"1"}`,
+		`{"type":"guest","event":"stdout","data":"three"}`,
+		`{"type":"ok","version":"1"}`,
+		`{"type":"guest","event":"stdout","data":"four"}`,
+		`{"type":"guest","event":"exit","code":0}`,
+	}, func(s *nanosandbox.AttachSession) {
+		if err := s.SendInput([]byte("x")); err != nil {
+			t.Fatalf("send_input: %v", err)
+		}
+		if err := s.Resize(80, 24); err != nil {
+			t.Fatalf("resize: %v", err)
+		}
+		// The last read is past the end: still the end.
+		for _, want := range []string{"one", "two", "three", "four", "", ""} {
+			wantEvent(t, s, want)
+		}
+	})
+}
+
+func TestAttachKeepsAnEndBeforeAnAck(t *testing.T) {
+	withAttach(t, []string{
+		`{"type":"guest","event":"stdout","data":"last"}`,
+		`{"type":"guest","event":"exit","code":0}`,
+	}, func(s *nanosandbox.AttachSession) {
+		nerr, ok := errorsAsNanosb(s.SendInput([]byte("x")))
+		if !ok || nerr.Code != "transport" {
+			t.Fatalf("send_input: %v", nerr)
+		}
+		for _, want := range []string{"last", "", ""} {
+			wantEvent(t, s, want)
+		}
+		if err := s.Resize(80, 24); err == nil {
+			t.Fatal("resize after the end must fail")
+		}
+	})
+}
+
+func TestAttachRaisesAnErrorThatAnswersInput(t *testing.T) {
+	withAttach(t, []string{
+		`{"type":"guest","event":"stdout","data":"kept"}`,
+		`{"type":"error","code":"io","message":"no pty"}`,
+	}, func(s *nanosandbox.AttachSession) {
+		nerr, ok := errorsAsNanosb(s.Resize(80, 24))
+		if !ok || nerr.Code != "io" {
+			t.Fatalf("resize: %v", nerr)
+		}
+		wantEvent(t, s, "kept")
+	})
+}
+
 func TestMetricsStream(t *testing.T) {
 	withHelper(t, func(h *FakeHelper) {
 		h.Push(nanosandbox.JsonParseOr(`{"type":"ok","version":"1"}`))

@@ -327,31 +327,57 @@ module Nanosandbox
   class AttachSession
     def initialize(conn)
       @conn = conn
+      # Guest events read while waiting for an ack, for read_events.
+      @pending = []
+      @ended = false
     end
 
     def send_input(data)
       text = data.dup.force_encoding("UTF-8")
-      @conn.call("type" => "attach_input", "data" => text)
+      control("type" => "attach_input", "data" => text)
     end
 
     def resize(cols, rows)
-      @conn.call("type" => "attach_resize", "cols" => cols, "rows" => rows)
+      control("type" => "attach_resize", "cols" => cols, "rows" => rows)
     end
 
     # Returns the next guest event hash, or nil once the stream ends.
     def read_events
-      loop do
-        resp = @conn.recv
-        next unless resp["type"] == "guest"
-
-        return nil if %w[exit error].include?(resp["event"])
-
-        return resp
-      end
+      next_frame while @pending.empty? && !@ended
+      @pending.shift
     end
 
     def close
       @conn.close
+    end
+
+    private
+
+    # Sends `message` and waits for its ack. The helper sends console output
+    # whenever there is some, so also before the ack: it is kept for
+    # read_events.
+    def control(message)
+      @conn.send_msg(message) unless @ended
+      until @ended
+        resp = next_frame
+        return resp if resp["type"] == "ok"
+      end
+      raise NanosbError.new("transport", "attach stream ended before the ack")
+    end
+
+    # Reads one frame, keeping a guest event or noting the stream's end.
+    def next_frame
+      resp = @conn.recv
+      raise NanosbError.new(resp["code"] || "internal", resp["message"] || "") if resp["type"] == "error"
+
+      if resp["type"] == "guest"
+        if %w[exit error].include?(resp["event"])
+          @ended = true
+        else
+          @pending << resp
+        end
+      end
+      resp
     end
   end
 

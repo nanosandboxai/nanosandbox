@@ -106,7 +106,8 @@ public class JsonTest {
 }
 
 /// A minimal fake helper: accepts one connection per call, answers the hello
-/// handshake, and replies to each request with the next scripted frame.
+/// handshake, and replies to each request with the next scripted frame (or
+/// frames, one per line).
 /// Listens on a Unix socket, or on Windows on the named pipe of the endpoint
 /// path plus the endpoint file (TestEndpoint).
 class FakeHelper : IDisposable {
@@ -162,15 +163,16 @@ class FakeHelper : IDisposable {
             if (hello == null) return;
             lock (helloList) { helloList.Add(hello); }
             Send(conn, helloFrame);
-            String line = ReadLine(conn);
-            if (line == null) return;
-            lock (requestList) { requestList.Add(line); }
-            String resp;
-            lock (responses) {
-                if (responses.Count == 0) return;
-                resp = responses.Dequeue();
+            String line;
+            while ((line = ReadLine(conn)) != null) {
+                lock (requestList) { requestList.Add(line); }
+                String resp;
+                lock (responses) {
+                    if (responses.Count == 0) return;
+                    resp = responses.Dequeue();
+                }
+                Send(conn, resp);
             }
-            Send(conn, resp);
         } catch { } finally {
             try { conn.Dispose(); } catch { }
         }

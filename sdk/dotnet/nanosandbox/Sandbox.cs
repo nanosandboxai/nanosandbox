@@ -539,9 +539,14 @@ public sealed record WaitResult(int ExitCode, ulong ExitedAtMs, String State);
 /// the same connection. `readEvents` returns null once the stream ends.
 public class AttachSession {
     private Conn conn;
+    /// Guest events read while waiting for an ack, for `readEvents`.
+    private Queue<JsonValue> pending;
+    private bool ended;
 
     public AttachSession(Conn conn) {
         this.conn = conn;
+        this.pending = new Queue<JsonValue>();
+        this.ended = false;
     }
 
     public void sendInput(byte[] data) {
@@ -549,7 +554,7 @@ public class AttachSession {
         JsonValue req = JsonValue.makeObject();
         req.put("type", JsonValue.of("attach_input"));
         req.put("data", JsonValue.of(text));
-        conn.call(req);
+        control(req);
     }
 
     public void resize(int cols, int rows) {
@@ -557,22 +562,48 @@ public class AttachSession {
         req.put("type", JsonValue.of("attach_resize"));
         req.put("cols", JsonValue.of((long) cols));
         req.put("rows", JsonValue.of((long) rows));
-        conn.call(req);
+        control(req);
+    }
+
+    /// Sends `req` and waits for its ack. The helper sends console output
+    /// whenever there is some, so also before the ack: it is kept for
+    /// `readEvents`.
+    private void control(JsonValue req) {
+        if (!ended) {
+            conn.send(req);
+        }
+        while (!ended) {
+            if (readFrame().Equals("ok")) {
+                return;
+            }
+        }
+        throw new NanosbError("transport", "attach stream ended before the ack");
+    }
+
+    /// Reads one frame, keeping a guest event or noting the end; returns its type.
+    private String readFrame() {
+        JsonValue resp = conn.recv();
+        String type = resp.str("type");
+        if (type.Equals("error")) {
+            throw new NanosbError(resp.str("code"), resp.str("message"));
+        }
+        if (type.Equals("guest")) {
+            String ev = resp.str("event");
+            if (ev.Equals("exit") || ev.Equals("error")) {
+                ended = true;
+            } else {
+                pending.Enqueue(resp);
+            }
+        }
+        return type;
     }
 
     /// Returns the next guest event, or null at the terminal frame.
     public JsonValue readEvents() {
-        while (true) {
-            JsonValue resp = conn.recv();
-            if (!resp.str("type").Equals("guest")) {
-                continue;
-            }
-            String ev = resp.str("event");
-            if (ev.Equals("exit") || ev.Equals("error")) {
-                return null;
-            }
-            return resp;
+        while (pending.Count == 0 && !ended) {
+            readFrame();
         }
+        return pending.Count == 0 ? null : pending.Dequeue();
     }
 
     public void close() {

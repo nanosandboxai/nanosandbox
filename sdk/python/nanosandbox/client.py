@@ -12,8 +12,9 @@ import datetime
 import json
 import os
 import socket
+from collections import deque
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Deque, Dict, List, Optional
 
 from .runtime import _sdk_version
 
@@ -691,22 +692,47 @@ class AttachSession:
 
     def __init__(self, conn: _Conn) -> None:
         self._conn = conn
+        # Guest events read while waiting for an ack, for read_events.
+        self._pending: Deque[Dict[str, Any]] = deque()
+        self._ended = False
 
     def send_input(self, data: bytes) -> None:
         text = data.decode("utf-8", errors="replace")
-        self._conn.call({"type": "attach_input", "data": text})
+        self._control({"type": "attach_input", "data": text})
 
     def resize(self, cols: int, rows: int) -> None:
-        self._conn.call({"type": "attach_resize", "cols": cols, "rows": rows})
+        self._control({"type": "attach_resize", "cols": cols, "rows": rows})
+
+    def _control(self, message: Dict[str, Any]) -> None:
+        """Send ``message`` and wait for its ack. The helper sends console
+        output whenever there is some, so also before the ack: it is kept for
+        ``read_events``."""
+        if not self._ended:
+            self._conn.send(message)
+        while not self._ended:
+            resp = self._conn.recv()
+            if resp.get("type") == "ok":
+                return
+            if resp.get("type") == "error":
+                raise NanosbError(resp.get("code", "internal"), resp.get("message", ""))
+            if resp.get("type") == "guest":
+                self._take(resp)
+        raise NanosbError("transport", "attach stream ended before the ack")
+
+    def _take(self, event: Dict[str, Any]) -> None:
+        if event.get("event") in ("exit", "error"):
+            self._ended = True
+        else:
+            self._pending.append(event)
 
     def read_events(self) -> Optional[Dict[str, Any]]:
-        while True:
+        while not self._pending and not self._ended:
             resp = self._conn.recv()
-            if resp.get("type") != "guest":
-                continue
-            if resp.get("event") in ("exit", "error"):
-                return None
-            return resp
+            if resp.get("type") == "error":
+                raise NanosbError(resp.get("code", "internal"), resp.get("message", ""))
+            if resp.get("type") == "guest":
+                self._take(resp)
+        return self._pending.popleft() if self._pending else None
 
     def close(self) -> None:
         self._conn.close()
