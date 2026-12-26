@@ -36,6 +36,7 @@ class Run {
             System.Environment.Exit(1);
         }
         sortStrings(files);
+        files.Add(repoRoot() + "/sdk/conformance/builders.json");
 
         int passed = 0;
         int failed = 0;
@@ -93,6 +94,10 @@ class Run {
             DriverState state = new DriverState();
             try {
                 List<JsonValue> steps = scenario.has("steps") ? scenario.arr("steps") : new List<JsonValue>();
+                if (assertBlock.has("builders")) {
+                    Driver.driveBuilders(client, state);
+                    steps = new List<JsonValue>();
+                }
                 for (int i = 0; i < steps.Count; i++) {
                     JsonValue step = steps[i];
                     JsonValue expect = step.has("expect") ? step.get("expect") : JsonValue.makeObject();

@@ -376,7 +376,8 @@ go run ./sdk/go/conformance/run.go
 # NANOSB_CONFORMANCE_BIN=/path/to/nanosb-conformance go run ./sdk/go/conformance/run.go
 ```
 
-Expected output: `40 passed, 0 failed`, exit code 0. On Windows the harness
+Expected output: `41 passed, 0 failed` (the 40 scenarios
+and `builders.json`), exit code 0. On Windows the harness
 default is `target\debug\nanosb-conformance.exe`.
 
 Live helper check (skipped unless `NANOSB_HELPER_SOCKET` is set): connects,

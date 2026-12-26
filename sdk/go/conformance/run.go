@@ -673,6 +673,12 @@ func runScenario(binPath, scenarioFile string) (bool, string) {
 	state.FirstLogs = nanosandbox.JsonNullValue()
 	derr := error(nil)
 	steps := getArrOrEmpty(scenario, "steps")
+	if assertBlock.Has("builders") {
+		if berr := driveBuilders(client, state); berr != nil {
+			return false, "builders: " + berr.Error()
+		}
+		steps = nil
+	}
 	for i, step := range steps {
 		expect, _ := step.Get("expect")
 		_, hasTimeout := step.Int("timeout_ms")
@@ -753,6 +759,48 @@ func runScenario(binPath, scenarioFile string) (bool, string) {
 		return false, strings.Join(failures, "; ")
 	}
 	return true, "ok"
+}
+
+// driveBuilders uses every method and field of the builders once (SPEC §4).
+func driveBuilders(client *nanosandbox.SandboxClient, state *DriverState) error {
+	b := nanosandbox.NewSandboxBuilder("alpine:latest").
+		WithName("every-field").
+		WithResources(2, 512).
+		WithEnv("A", "1").
+		WithLabel("team", "sdk").
+		Mount("/host/a", "/a", true).
+		MountFile("/host/f", "/f").
+		MountTmpfs("/t").
+		MountOptions([]string{"noexec"}).
+		MountOwner(1000, 1001).
+		PublishTcp(8080, 80).
+		PublishUdp(5353, 53).
+		SetDetached(false).
+		SetHostname("built").
+		SetSecretEnv("TOKEN", "token")
+	b.Workdir = "/work"
+	b.TimeoutSecs = 60
+	b.User = "nobody"
+	b.Home = "/home/nobody"
+	b.Command = "sleep"
+	b.CommandArgs = []string{"60"}
+	b.Ephemeral = true
+	b.Replace = true
+	if _, err := client.CreateWith(b); err != nil {
+		return err
+	}
+	addAck(state, "create")
+	volume := nanosandbox.NewVolumeBuilder("every-field").
+		WithDir("/host/v").
+		SetDiskImage("/host/v.raw").
+		SetFstype("ext4").
+		VolumeQuota(1048576)
+	req := nanosandbox.JsonObjectValue()
+	req.Set("type", nanosandbox.JsonStringValue("volume_create"))
+	req.Set("name", nanosandbox.JsonStringValue("box"))
+	req.Set("volume", volume.Build())
+	_, err := client.Call(req)
+	return err
 }
 
 func stepType(step nanosandbox.JsonValue) string {
@@ -1229,6 +1277,7 @@ func main() {
 		os.Exit(1)
 	}
 	sortStrings(files)
+	files = append(files, "sdk/conformance/builders.json")
 
 	passed := 0
 	failed := 0

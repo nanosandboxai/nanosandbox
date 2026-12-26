@@ -296,6 +296,34 @@ class Driver {
         }
     }
 
+    /// Every method of the builders once (SPEC §4).
+    public static void driveBuilders(SandboxClient client, DriverState state) {
+        JsonValue mount = JsonValue.parse("{\"host_path\":\"/host/a\",\"guest_path\":\"/a\",\"readonly\":true}");
+        SandboxBuilder builder = new SandboxBuilder("alpine:latest")
+            .withName("dotnet")
+            .withResources(2, 512)
+            .withEnv("A", "1")
+            .withMount(mount)
+            .withNetwork(JsonValue.parse("{\"dns\":[\"1.1.1.1\"]}"))
+            .publishTcp(8080, 80)
+            .withWorkdir("/work")
+            .withTimeout(60)
+            .withUser("nobody")
+            .withHome("/home/nobody")
+            .withCommand("sleep", new List<String> { "60" })
+            .withLabel("team", "sdk")
+            .withEphemeral(true)
+            .withReplace(true)
+            .withHostname("built");
+        client.create(builder.build());
+        addAck(state, "create");
+        JsonValue req = JsonValue.makeObject();
+        req.put("type", JsonValue.of("volume_create"));
+        req.put("name", JsonValue.of("box"));
+        req.put("volume", new VolumeBuilder("dotnet").withDir("/host/v").build());
+        client.call(req);
+    }
+
     /// One streamed write whose chunks are the `fs_data` steps from `next` on.
     public static void driveWriteStream(SandboxClient client, DriverState state, JsonValue expect, List<JsonValue> steps, int next) {
         List<byte> data = new List<byte>();

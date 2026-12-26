@@ -161,8 +161,8 @@ export class SandboxBuilder {
 
 const VOLUME_FIELDS = [
   ["dir", "dir"],
-  ["disk_image", "diskImage"],
-  ["fstype", "fstype"],
+  ["disk_image", "_diskImage"],
+  ["fstype", "_fstype"],
   ["quota_bytes", "quotaBytes"],
 ];
 
@@ -171,8 +171,8 @@ export class VolumeBuilder {
   constructor(name) {
     this.name = name;
     this.dir = null;
-    this.diskImage = null;
-    this.fstype = null;
+    this._diskImage = null;
+    this._fstype = null;
     this.quotaBytes = null;
   }
 
@@ -182,12 +182,12 @@ export class VolumeBuilder {
   }
 
   diskImage(image) {
-    this.diskImage = image;
+    this._diskImage = image;
     return this;
   }
 
   fstype(fstype) {
-    this.fstype = fstype;
+    this._fstype = fstype;
     return this;
   }
 

@@ -18,6 +18,7 @@ package nanosandbox.kt
 import nanosandbox.Connection
 import nanosandbox.Json
 import nanosandbox.NanosbError
+import nanosandbox.SandboxBuilder
 import nanosandbox.WindowsPipe
 import java.io.BufferedReader
 import java.io.File
@@ -722,7 +723,16 @@ private fun runScenario(binPath: String, scenarioFile: String): ScenarioResult {
         var writeConn: Connection? = null
         var derr: Exception? = null
         try {
-            val steps = scenario.getArr("steps")
+            // The facade has no builder of its own: the Java SDK's makes the spec.
+            val steps = if (assertBlock.getBool("builders")) {
+                client.create(SandboxBuilder("alpine:latest").withName("java").withResources(2, 512)
+                    .withEnv("A", "1").withLabel("team", "sdk").publishTcp(8080, 80)
+                    .ephemeral(true).withHostname("built").build())
+                addAck(state, "create")
+                emptyList()
+            } else {
+                scenario.getArr("steps")
+            }
             for ((i, step) in steps.withIndex()) {
                 val expect = step.get("expect")
                 val hasTimeout = step.has("timeout_ms")
@@ -865,6 +875,7 @@ fun main(args: Array<String>) {
         System.exit(1)
     }
     files.sort()
+    files.add("sdk/conformance/builders.json")
 
     var passed = 0
     var failed = 0

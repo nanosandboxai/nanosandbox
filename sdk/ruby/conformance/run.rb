@@ -27,6 +27,7 @@ include Nanosandbox
 
 REPO_ROOT = File.expand_path("../../..", __dir__)
 SCENARIOS_DIR = File.join(REPO_ROOT, "sdk", "conformance", "scenarios")
+BUILDERS = File.join(REPO_ROOT, "sdk", "conformance", "builders.json")
 SCENARIO_BUDGET = 60
 
 class DriverState
@@ -255,6 +256,35 @@ def drive_step(client, state, expect)
   end
 end
 
+# Every method of the builders once (SPEC §4).
+def drive_builders(client, state)
+  builder = SandboxBuilder.new("alpine:latest")
+                          .with_name("ruby")
+                          .with_resources(2, 512)
+                          .with_env("A", "1")
+                          .with_label("team", "sdk")
+                          .mount("/host/a", "/a", true)
+                          .mount_file("/host/f", "/f")
+                          .mount_tmpfs("/t")
+                          .mount_options(["noexec"])
+                          .mount_owner(1000, 1001)
+                          .publish_tcp(8080, 80)
+                          .publish_udp(5353, 53)
+                          .detached(false)
+                          .hostname("built")
+                          .secret_env("TOKEN", "token")
+  volume = VolumeBuilder.new("every-field")
+                        .with_dir("/host/v")
+                        .disk_image("/host/v.raw")
+                        .fstype("ext4")
+                        .volume_quota(1_048_576)
+  client.create_with(builder)
+  state.acked["create"] = true
+  client.call_raw("type" => "volume_create", "name" => "box", "volume" => volume.build)
+rescue NanosbError => e
+  state.errors << [e.code, e.message]
+end
+
 # One streamed write whose chunks are the `fs_data` steps that follow.
 def drive_write_stream(client, state, expect, rest)
   chunks = rest.select { |s| s["expect"]["type"] == "fs_data" }
@@ -283,6 +313,7 @@ def evaluate_assert(assert, state)
   failures = []
   check = ->(cond, msg) { failures << msg unless cond }
 
+  check.call(state.errors.empty?, "builders: #{state.errors}") if assert.key?("builders")
   check.call(state.exit_code == assert["exit_code"], "exit_code expected #{assert['exit_code']} got #{state.exit_code}") if assert.key?("exit_code")
   check.call(state.stdout == assert["stdout_equals"], "stdout_equals expected #{assert['stdout_equals'].inspect} got #{state.stdout.inspect}") if assert.key?("stdout_equals")
   check.call(state.stderr == assert["stderr_equals"], "stderr_equals mismatch") if assert.key?("stderr_equals")
@@ -425,6 +456,10 @@ def run_scenario(bin_path, scenario_file)
     client = SandboxClient.connect(sock)
     state = DriverState.new
     steps = scenario["steps"]
+    if assert_block["builders"]
+      drive_builders(client, state)
+      steps = []
+    end
     begin
       steps.each_with_index do |step, i|
         expect = step["expect"] || {}
@@ -510,6 +545,7 @@ end
 bin_path = find_binary
 scenarios = Dir.glob(File.join(SCENARIOS_DIR, "*.json")).sort
 abort("error: no scenarios in #{SCENARIOS_DIR}") if scenarios.empty?
+scenarios << BUILDERS
 
 passed = 0
 failed = 0

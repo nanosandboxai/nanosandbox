@@ -16,13 +16,20 @@ import { spawn } from "node:child_process";
 import { readFileSync, readdirSync, existsSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { SandboxClient, NanosbError, Conn } from "../nanosandbox/index.mjs";
+import {
+  SandboxBuilder,
+  SandboxClient,
+  NanosbError,
+  Conn,
+  VolumeBuilder,
+} from "../nanosandbox/index.mjs";
 import { makeLineReader } from "../nanosandbox/conn.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SDK_ROOT = dirname(HERE); // sdk/typescript
 const REPO_ROOT = dirname(dirname(SDK_ROOT)); // repo root
 const SCENARIOS_DIR = join(REPO_ROOT, "sdk", "conformance", "scenarios");
+const BUILDERS = join(REPO_ROOT, "sdk", "conformance", "builders.json");
 
 // A generous per-scenario wall-clock budget so a wedged stream cannot hang CI.
 const SCENARIO_BUDGET_MS = 60_000;
@@ -354,6 +361,48 @@ async function driveStep(client, state, expect) {
   }
 }
 
+/** Every method and field of the builders once (SPEC §4). */
+async function driveBuilders(client, state) {
+  const builder = new SandboxBuilder("alpine:latest")
+    .withName("every-field")
+    .withResources(2, 512)
+    .withEnv("A", "1")
+    .withLabel("team", "sdk")
+    .mount("/host/a", "/a", true)
+    .mountFile("/host/f", "/f")
+    .mountTmpfs("/t")
+    .mountOptions(["noexec"])
+    .mountOwner(1000, 1001)
+    .publishTcp(8080, 80)
+    .publishUdp(5353, 53)
+    .detached(false)
+    .hostname("built")
+    .secretEnv("TOKEN", "token");
+  Object.assign(builder, {
+    workdir: "/work",
+    timeoutSecs: 60,
+    user: "nobody",
+    home: "/home/nobody",
+    command: "sleep",
+    commandArgs: ["60"],
+    ephemeral: true,
+    replace: true,
+  });
+  const volume = new VolumeBuilder("every-field")
+    .withDir("/host/v")
+    .diskImage("/host/v.raw")
+    .fstype("ext4")
+    .volumeQuota(1048576);
+  try {
+    await client.createWith(builder);
+    state.acked.add("create");
+    await client._call({ type: "volume_create", name: "box", volume: volume.build() });
+  } catch (e) {
+    if (e instanceof NanosbError) state.errors.push([e.code, e.message]);
+    else throw e;
+  }
+}
+
 /** One streamed write whose chunks are the `fs_data` steps that follow. */
 async function driveWriteStream(client, state, expect, rest) {
   const chunks = rest
@@ -393,6 +442,10 @@ async function runScenario(binPath, scenarioFile, onProc) {
 
     const client = await SandboxClient.connect(sock);
     const state = new DriverState();
+    if (assertBlock.builders) {
+      await driveBuilders(client, state);
+      scenario.steps = [];
+    }
     try {
       for (const [i, step] of scenario.steps.entries()) {
         const expect = step.expect ?? {};
@@ -486,6 +539,9 @@ function evaluateAssert(assertBlock, state) {
     if (!cond) failures.push(msg);
   };
 
+  if ("builders" in assertBlock) {
+    check(state.errors.length === 0, `builders: ${JSON.stringify(state.errors)}`);
+  }
   if ("exit_code" in assertBlock) {
     check(
       state.exitCode === assertBlock.exit_code,
@@ -790,6 +846,8 @@ async function main() {
     console.error(`error: no scenarios found in ${SCENARIOS_DIR}`);
     process.exit(1);
   }
+
+  scenarios.push(BUILDERS);
 
   let passed = 0;
   let failed = 0;

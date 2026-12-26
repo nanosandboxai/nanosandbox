@@ -289,6 +289,12 @@ test("volume builder", () => {
   assert.equal(vol.name, "data");
   assert.equal(vol.dir, "/tmp/data");
   assert.equal(vol.quota_bytes, 1024);
+  assert.deepEqual(new VolumeBuilder("data").build(), { name: "data" });
+  assert.deepEqual(new VolumeBuilder("data").diskImage("/a.raw").fstype("ext4").build(), {
+    name: "data",
+    disk_image: "/a.raw",
+    fstype: "ext4",
+  });
 });
 
 test("modify", async () => {
