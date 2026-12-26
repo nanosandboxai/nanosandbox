@@ -94,9 +94,13 @@ pub enum Teardown {
     Kept { clone: String },
     /// The pane has no known clone (e.g. attached to an existing sandbox).
     NoClone,
-    /// The sandbox `with`, a fork, works in the clone too: it stays, and the end
-    /// of the last one saves its work.
-    Shared { clone: String, with: String },
+    /// The sandbox `with`, a fork, works in the clone too, or may: it stays, and
+    /// the end of the last one saves its work. `why`: all of that, for the user.
+    Shared {
+        clone: String,
+        with: String,
+        why: String,
+    },
     /// Not saved: the user chose to keep the clone, at `clone`; `cleanup` saves
     /// and removes it.
     Left { clone: String, cleanup: String },
@@ -129,10 +133,7 @@ impl Teardown {
                 "Killed '{sandbox}'. The project is not a git repository, so the copy the sandbox worked on was kept at {clone}."
             ),
             Teardown::Left { clone, .. } => format!("Killed '{sandbox}'. {}", left_clone(clone)),
-            Teardown::Shared { clone, with } => format!(
-                "Killed '{sandbox}'. {}.",
-                nanosb_host::agent::shared_clone(std::path::Path::new(clone), with)
-            ),
+            Teardown::Shared { why, .. } => format!("Killed '{sandbox}'. {why}"),
             Teardown::NoClone => format!(
                 "Killed '{sandbox}'. This pane has no project clone on record, so teardown was skipped (`nanosb cleanup` reclaims leftover clones)."
             ),
@@ -177,11 +178,13 @@ pub fn kill_and_teardown(
     }
     let saved = nanosb_host::agent::save_and_remove_clone(&killer.sandbox_dir(sandbox), pm);
     let saved = match saved {
-        Ok(CloneEnd::Shared(with)) => {
+        Ok(CloneEnd::Shared(shared)) => {
+            let clone = clone.unwrap_or_default();
             return Ok(Teardown::Shared {
-                clone: clone.unwrap_or_default().display().to_string(),
-                with,
-            })
+                why: format!("{}.", shared.message(&clone)),
+                clone: clone.display().to_string(),
+                with: shared.with.sandbox,
+            });
         }
         Ok(CloneEnd::Saved(notes)) => Ok(notes),
         Err(why) => Err(why),

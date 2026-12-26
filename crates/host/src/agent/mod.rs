@@ -24,7 +24,7 @@ pub use plan::{
 pub use project::{
     create_project_mount, create_project_mount_resuming_each, end_clone, is_plain_folder,
     refuse_unsaved_disk, save_and_remove_clone, setup_project_mount, setup_project_mount_with,
-    shared_clone, works_in_folder, CloneEnd,
+    shared_with, works_in_folder, CloneEnd, Shared,
 };
 pub use spawn::{
     check_restart_mounts, prepare_agent_spawn, spawn_supervisor_foreground,
@@ -270,9 +270,13 @@ pub fn create_agent(req: CreateAgent) -> anyhow::Result<CreatedAgent> {
     // A shared workspace (the agent works in the folder itself) clones
     // nothing; the deploy plan mounts the project path directly.
     let mut project = if resume_repo_branches.is_empty() {
-        project::create_project_mount(&config.sandbox, resume_branch)
+        project::create_project_mount(&config.sandbox, resume_branch, &starting)
     } else {
-        project::create_project_mount_resuming_each(&config.sandbox, &resume_repo_branches)
+        project::create_project_mount_resuming_each(
+            &config.sandbox,
+            &resume_repo_branches,
+            &starting,
+        )
     }
     .map_err(|e| anyhow::anyhow!("Failed to set up project mount: {}", e))?;
     label_branch(

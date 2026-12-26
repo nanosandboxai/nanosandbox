@@ -555,6 +555,8 @@ fn create_agent_mounts_the_project_clone_not_the_source() {
         auto_sync: true,
     });
 
+    let named = Arc::new(Mutex::new(String::new()));
+    let hears = named.clone();
     let mut created = create_agent(CreateAgent {
         config,
         name: "clone-mount-test".to_string(),
@@ -563,7 +565,12 @@ fn create_agent_mounts_the_project_clone_not_the_source() {
         branch_label: None,
         resume_branch: false,
         resume_repo_branches: Vec::new(),
-        before_spawn: None,
+        before_spawn: Some(Box::new(move |dir, _| {
+            // While it was being made too: the claim says so before the copy.
+            let named = nanosb_host::starting::clone_named(dir).unwrap_or_default();
+            *hears.lock().unwrap() = named;
+            Ok(())
+        })),
         starting: None,
     })
     .unwrap();
@@ -572,6 +579,10 @@ fn create_agent_mounts_the_project_clone_not_the_source() {
         .as_ref()
         .and_then(|p| p.worktree_base.clone())
         .expect("an isolated project has a clone");
+    let named: serde_json::Value = serde_json::from_str(&named.lock().unwrap()).unwrap();
+    assert_eq!(named["clone"], serde_json::json!(clone));
+    let sandbox = home.join("sandboxes/clone-mount-test");
+    assert!(!sandbox.join(nanosb_host::starting::CLONE_FILE).exists());
 
     let argv = wait_for_file(&argv_file);
     let argv: Vec<&str> = argv.lines().collect();

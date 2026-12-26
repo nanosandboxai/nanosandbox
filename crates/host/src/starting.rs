@@ -19,6 +19,10 @@ use crate::supervisor::{SandboxState, SupervisorState};
 /// The lock file in the sandbox's folder.
 pub const LOCK_FILE: &str = "start.lock";
 
+/// Beside it while a start clones its project: the clone, and the process that
+/// makes it ([`StartClaim::works_in`]).
+pub const CLONE_FILE: &str = "start-clone.json";
+
 /// The right to start one sandbox, given up when dropped.
 #[derive(Debug)]
 pub struct StartClaim {
@@ -100,6 +104,8 @@ fn claim_saying(
 ) -> anyhow::Result<StartClaim> {
     let lock = take(dir, within, Ending::start(ending), true, say)?
         .map_err(|e| anyhow::anyhow!(nanosb_platform::sys::no_lock(&dir.join(LOCK_FILE), &e)))?;
+    // One that a start left which was killed.
+    let _ = std::fs::remove_file(dir.join(CLONE_FILE));
     let last = SupervisorClient::at(dir.to_path_buf()).read_state();
     Ok(StartClaim {
         dir: dir.to_path_buf(),
@@ -245,6 +251,29 @@ impl StartClaim {
         &self.dir
     }
 
+    /// Say that the sandbox will work in `clone`, before that is made: its records
+    /// say so only once the project is copied, which can take minutes. Whoever
+    /// asks who works in a clone reads it with [`clone_named`]; without it they
+    /// have to wait for the records.
+    pub fn works_in(&self, clone: &Path) {
+        let written = nanosb_platform::process::ProcessHandle::open(std::process::id() as i32)
+            .and_then(|me| me.creation_stamp())
+            .and_then(|stamp| {
+                let named = serde_json::json!({
+                    "pid": std::process::id(), "stamp": stamp, "clone": clone,
+                });
+                let tmp = self.dir.join(format!("{CLONE_FILE}.tmp"));
+                std::fs::write(&tmp, named.to_string())?;
+                std::fs::rename(&tmp, self.dir.join(CLONE_FILE))
+            });
+        if let Err(e) = written {
+            eprintln!(
+                "nanosb-host: the clone of '{}' was not noted: {e}",
+                name(&self.dir)
+            );
+        }
+    }
+
     /// `Err` when this is the claim on another sandbox than the one in `dir`.
     pub fn check(&self, dir: &Path) -> anyhow::Result<()> {
         anyhow::ensure!(
@@ -291,6 +320,18 @@ impl StartClaim {
     }
 }
 
+/// What the start under way in `dir` says of the clone the sandbox will work in
+/// ([`StartClaim::works_in`]), as JSON. `None`: no start is under way, or it says
+/// nothing; what the process of another one left does not count.
+pub fn clone_named(dir: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(dir.join(CLONE_FILE)).ok()?;
+    let named: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let pid = i32::try_from(named["pid"].as_i64()?).ok()?;
+    let maker = nanosb_platform::process::ProcessHandle::open(pid).ok()?;
+    let its = maker.creation_stamp().ok() == named["stamp"].as_u64();
+    (its && under_way(dir)).then_some(text)
+}
+
 /// Whether somebody holds the claim on `dir` now; `true` when that can't be
 /// told.
 pub fn under_way(dir: &Path) -> bool {
@@ -301,6 +342,7 @@ impl Drop for StartClaim {
     /// A start that was given up before it wrote anything leaves no folder, nor
     /// does one that was cleared.
     fn drop(&mut self) {
+        let _ = std::fs::remove_file(self.dir.join(CLONE_FILE));
         let empty = || std::fs::read_dir(&self.dir).is_ok_and(|d| d.count() == 1);
         if empty() {
             let _ = std::fs::remove_file(self.dir.join(LOCK_FILE));

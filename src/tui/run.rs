@@ -1707,9 +1707,7 @@ fn save_clone(
     })?;
     Ok(match end {
         nanosb_host::agent::CloneEnd::Saved(notes) => notes,
-        nanosb_host::agent::CloneEnd::Shared(other) => {
-            vec![nanosb_host::agent::shared_clone(&clone, &other)]
-        }
+        nanosb_host::agent::CloneEnd::Shared(shared) => vec![shared.message(&clone)],
     })
 }
 
@@ -2331,7 +2329,7 @@ pub(crate) async fn spawn_supervisor_panel(
         )));
     }
 
-    let project_mount = match agent::create_project_mount(&config.sandbox, false) {
+    let project_mount = match agent::create_project_mount(&config.sandbox, false, &starting) {
         Ok(pm) => pm,
         Err(e) => {
             let _ = tx.send(AppEvent::SandboxFailed {

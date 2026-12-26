@@ -3950,7 +3950,7 @@ pub fn setup_project_mount(
     config: &mut runtime_config::SandboxConfig,
     on_progress: Option<&ProgressFn>,
 ) -> crate::error::Result<Option<ProjectMount>> {
-    setup_project_mount_with(config, on_progress, false)
+    setup_project_mount_with(config, on_progress, false, &|_| {})
 }
 
 /// [`setup_project_mount`]; `resume` resumes the named branch from its
@@ -3960,8 +3960,9 @@ pub fn setup_project_mount_with(
     config: &mut runtime_config::SandboxConfig,
     on_progress: Option<&ProgressFn>,
     resume: bool,
+    on_clone: &dyn Fn(&Path),
 ) -> crate::error::Result<Option<ProjectMount>> {
-    setup_project_mount_strategy(config, on_progress, |branch| match branch {
+    setup_project_mount_strategy(config, on_progress, on_clone, |branch| match branch {
         Some(name) if resume => BranchStrategy::Resume(name.clone()),
         Some(name) => BranchStrategy::Named(name.clone()),
         None => BranchStrategy::Auto,
@@ -3976,8 +3977,9 @@ pub fn setup_project_mount_resuming_each(
     config: &mut runtime_config::SandboxConfig,
     on_progress: Option<&ProgressFn>,
     repos: &[(PathBuf, String)],
+    on_clone: &dyn Fn(&Path),
 ) -> crate::error::Result<Option<ProjectMount>> {
-    setup_project_mount_strategy(config, on_progress, |_| {
+    setup_project_mount_strategy(config, on_progress, on_clone, |_| {
         BranchStrategy::ResumeEach(repos.to_vec())
     })
 }
@@ -3987,6 +3989,7 @@ pub fn setup_project_mount_resuming_each(
 fn setup_project_mount_strategy(
     config: &mut runtime_config::SandboxConfig,
     on_progress: Option<&ProgressFn>,
+    on_clone: &dyn Fn(&Path),
     strategy_for: impl FnOnce(Option<&String>) -> BranchStrategy,
 ) -> crate::error::Result<Option<ProjectMount>> {
     let Some(proj_config) = config.project.clone() else {
@@ -4007,6 +4010,8 @@ fn setup_project_mount_strategy(
     })?;
 
     let strategy = strategy_for(proj_config.branch.as_ref());
+    let clones = clones_dir(&pm.source_path);
+    on_clone(&free_clone_dir(&clones, &id[..8], &pm.source_path));
 
     let wt_path = if proj_config.auto_sync {
         pm.setup(&id, &strategy).map_err(|e| {
@@ -5755,7 +5760,8 @@ pub(crate) mod tests {
         use std::time::Duration;
         let _home = TestHome::new();
         let forked = std::sync::Arc::new(AtomicBool::new(false));
-        let mut held: Vec<(&str, fn(&Path) -> Box<dyn Send>)> =
+        type Holds = fn(&Path) -> Box<dyn Send>;
+        let mut held: Vec<(&str, Holds)> =
             vec![("fork0001", |clone| Box::new(CloneGit::look(clone).unwrap()))];
         if cfg!(windows) {
             held.push(("fork0002", |clone| {

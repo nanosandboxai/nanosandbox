@@ -347,7 +347,7 @@ pub fn teardown_dropped(
             report.unattributed.push(clone);
             continue;
         }
-        let end = nanosb_host::agent::end_clone(sandboxes_root, sandbox, &clone, || {
+        let end = nanosb_host::agent::end_clone(sandboxes_root, Some(sandbox), &clone, || {
             saved.to_mount().teardown_with_notes()
         });
         match end {
