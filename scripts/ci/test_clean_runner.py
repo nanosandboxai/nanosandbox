@@ -4,11 +4,11 @@ import contextlib
 import importlib.util
 import io
 import os
-import plistlib
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 _HERE = Path(__file__).resolve().parent
@@ -36,7 +36,7 @@ def git(folder, *args):
 
 
 def set_fence(test, folder):
-    """Nothing outside folder can be deleted or stopped while the test runs."""
+    """Nothing outside folder can be deleted while the test runs."""
     before = os.environ.get(mod.FENCE)
     os.environ[mod.FENCE] = str(folder)
 
@@ -122,7 +122,8 @@ class Sandbox(unittest.TestCase):
                 "--min-free-gb", str(min_free)]
         for name in mod.CACHES:
             args += [f"--{name}-limit-gb", str(limit)]
-        env = clean_env(GITHUB_ACTIONS=actions, HOME=str(self.home))
+        env = clean_env(GITHUB_ACTIONS=actions, HOME=str(self.home), TMPDIR=str(self.tmpdir),
+                        GITHUB_WORKSPACE=str(self.checkout), RUNNER_TEMP=str(self.temp))
         return subprocess.run(args, capture_output=True, text=True, env=env, timeout=120)
 
     def output_of(self, call):
@@ -255,9 +256,7 @@ class Fence(Sandbox):
             with self.assertRaises(mod.Unsafe):
                 mod.remove(folder, device)
         for call in (lambda: mod.empty_temp(str(self.temp)),
-                     lambda: mod.clean_checkout(str(self.outside)),
-                     lambda: mod.detach_images([str(self.temp)]),
-                     lambda: mod.stop_processes([str(self.temp)])):
+                     lambda: mod.clean_checkout(str(self.outside))):
             with self.assertRaises(mod.Unsafe):
                 call()
         self.assertTrue(self.kept.exists())
@@ -266,6 +265,40 @@ class Fence(Sandbox):
         set_fence(self, "")
         with self.assertRaises(mod.Unsafe):
             mod.fenced(str(self.kept))
+
+
+class Devices(Sandbox):
+    """A folder of another device (something mounted there) is left."""
+
+    def test_a_folder_of_another_device_is_left(self):
+        kept = write(self.temp / "mnt/file")
+        other = os.lstat(self.temp).st_dev + 1
+        out = self.output_of(lambda: mod.remove(str(self.temp / "mnt"), other))
+        self.assertIn("still mounted there", out)
+        self.assertTrue(kept.exists())
+
+    def test_what_is_beside_a_mount_is_removed(self):
+        kept = write(self.temp / "job/mnt/file")
+        gone = write(self.temp / "job/built")
+        mount = str(self.temp / "job/mnt")
+        real = os.lstat
+
+        def lstat(path, *args, **kwargs):
+            info = real(path, *args, **kwargs)
+            if str(path) != mount:
+                return info
+            fields = list(info[:10])
+            fields[2] += 1  # st_dev
+            return os.stat_result(fields)
+
+        def call():
+            with mock.patch.object(mod.os, "lstat", lstat):
+                mod.remove(str(self.temp / "job"), real(self.temp).st_dev)
+
+        out = self.output_of(call)
+        self.assertIn("still mounted there", out)
+        self.assertTrue(kept.exists())
+        self.assertFalse(gone.exists())
 
 
 class Guards(Sandbox):
@@ -342,8 +375,6 @@ class FreeSpace(Sandbox):
 
     def test_under_the_minimum_the_start_empties_every_cache_and_judges_again(self):
         cached = write(self.home / ".npm/_cacache/small")
-        replace(self, "stop_processes", lambda roots: None)
-        replace(self, "detach_images", lambda roots: None)
         out = self.output_of(lambda: self.assertTrue(
             self.clean("start", 100, free=lambda: 50 if cached.exists() else 200)))
         self.assertFalse(cached.exists())
@@ -353,80 +384,11 @@ class FreeSpace(Sandbox):
         self.assertEqual(self.run_script("end", min_free=10 ** 9).returncode, 0)
 
     def test_a_failing_part_is_a_warning_and_the_rest_runs(self):
-        junk = write(self.temp / "junk")
-        replace(self, "stop_processes", lambda roots: 1 / 0)
-        replace(self, "detach_images", lambda roots: None)
+        junk = write(self.checkout / "target/junk")
+        replace(self, "empty_temp", lambda temp: 1 / 0)
         out = self.output_of(lambda: self.assertTrue(self.clean("end", 0)))
-        self.assertIn("::warning::stopping processes failed", out)
+        self.assertIn("::warning::emptying the temp folder failed", out)
         self.assertFalse(junk.exists())
-
-
-class Processes(Sandbox):
-    def program(self, path):
-        # Built here: a copy of a system program does not run on every system.
-        source = write(self.base / "wait.c",
-                       "#include <unistd.h>\nint main(void) { sleep(60); return 0; }\n")
-        path.parent.mkdir(parents=True, exist_ok=True)
-        subprocess.run(["cc", "-o", str(path), str(source)], check=True, capture_output=True,
-                       timeout=60)
-        child = subprocess.Popen([str(path)])
-        self.addCleanup(child.wait)
-        self.addCleanup(child.kill)
-        return child
-
-    def test_stops_only_programs_of_the_job(self):
-        built = self.program(self.checkout / "target/nanosb-runtime")
-        staged = self.program(self.temp / "sdk-home/gvproxy")
-        other = self.program(self.outside / "gvproxy")
-        for child in (built, staged, other):
-            self.assertIsNone(child.poll())
-        result = self.run_script()
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIsNotNone(built.wait(timeout=10))
-        self.assertIsNotNone(staged.wait(timeout=10))
-        self.assertIsNone(other.poll())
-
-
-class DiskImages(unittest.TestCase):
-    INFO = plistlib.dumps({"images": [
-        {"image-path": "/job/repo/target/rw.dmg", "system-entities": [
-            {"dev-entry": "/dev/disk4s1", "mount-point": "/Volumes/dmg.x"},
-            {"dev-entry": "/dev/disk4"}]},
-        {"image-path": "/elsewhere/a.dmg", "system-entities": [
-            {"dev-entry": "/dev/disk5", "mount-point": "/job/_temp/mnt"}]},
-        {"image-path": "/elsewhere/b.dmg", "system-entities": [
-            {"dev-entry": "/dev/disk6", "mount-point": "/Volumes/Other"}]},
-        {"image-path": "/job/repo-2/c.dmg", "system-entities": [{"dev-entry": "/dev/disk7"}]},
-    ]})
-
-    def test_detaches_only_the_images_of_the_job(self):
-        set_fence(self, "/job")  # hdiutil is a stand-in: nothing is run
-        calls = []
-
-        def run(command, **_):
-            calls.append(command)
-            return subprocess.CompletedProcess(command, 0, stdout=self.INFO)
-
-        with contextlib.redirect_stdout(io.StringIO()):
-            mod.detach_images(["/job/repo", "/job/_temp"], run=run)
-        self.assertEqual(calls[1:], [["hdiutil", "detach", "/dev/disk4", "-force"],
-                                     ["hdiutil", "detach", "/dev/disk5", "-force"]])
-
-    def test_a_failed_detach_is_a_warning_and_the_next_is_tried(self):
-        set_fence(self, "/job")
-        calls = []
-
-        def run(command, **options):
-            calls.append(command)
-            if command[2:3] == ["/dev/disk4"]:
-                raise subprocess.TimeoutExpired(command, options["timeout"])
-            return subprocess.CompletedProcess(command, 1, stdout=self.INFO)
-
-        out = io.StringIO()
-        with contextlib.redirect_stdout(out):
-            mod.detach_images(["/job/repo", "/job/_temp"], run=run)
-        self.assertEqual(len(calls), 3)
-        self.assertEqual(out.getvalue().count("could not detach"), 2)
 
 
 if __name__ == "__main__":

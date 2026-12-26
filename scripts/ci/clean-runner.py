@@ -1,33 +1,29 @@
 #!/usr/bin/env python3
 """Keep a self-hosted runner as a job found it (.github/actions/clean-runner).
 
-Both phases, `start` and `end`: stop the processes whose program lies in the
-job's checkout or temp folder, detach the disk images of those folders, empty
-the temp folder, remove from $TMPDIR the folders our own scripts left,
-`git clean -ffdx` the checkout and its submodules, and empty each shared cache
-that is over its limit. When `start` then finds less than the minimum free, it
-empties every named cache and fails if that was not enough. Nothing else is
-deleted, and links are never followed (docs/ci.md, "The runner stays clean").
-Nothing is cleaned while something is mounted under its folder.
+Both phases, `start` and `end`: empty the job's temp folder, remove from
+$TMPDIR the folders our own scripts left, `git clean -ffdx` the checkout and its
+submodules, and empty each shared cache that is over its limit. When `start`
+then finds less than the minimum free, it empties every named cache and fails if
+that was not enough. Nothing else is deleted, and links are never followed
+(docs/ci.md, "The runner stays clean"). A folder with something still mounted
+under it is left as it is. It stops no process and detaches no disk image: a job
+that starts VMs or mounts images ends its own.
 
 Exit status: 0; 1 when the paths are unsafe, or at `start` when too little is
 free. A part that cannot be cleaned is a warning, so that the clean-up never
 hides what the job itself found. Runs on the runner's own python3 (3.9).
 """
 import argparse
-import ctypes
 import os
-import plistlib
 import re
 import shutil
-import signal
 import stat
 import subprocess
 import sys
-import time
 
 GB = 1024 ** 3
-# When set (the tests set it), nothing outside this folder is deleted or stopped.
+# When set (the tests set it), nothing outside this folder is deleted.
 FENCE = "CLEAN_RUNNER_FENCE"
 # The folders our own scripts make with `mktemp -d` in $TMPDIR; a killed job
 # leaves them.
@@ -150,92 +146,7 @@ def size_of(path):
     return total
 
 
-def program_of(pid):
-    """The executable of a process, or None when it cannot be told."""
-    if sys.platform == "darwin":
-        buffer = ctypes.create_string_buffer(4096)
-        libproc = ctypes.CDLL("/usr/lib/libproc.dylib")
-        length = libproc.proc_pidpath(pid, buffer, len(buffer))
-        return os.fsdecode(buffer.raw[:length]) if length > 0 else None
-    try:
-        path = os.readlink(f"/proc/{pid}/exe")
-    except OSError:
-        return None
-    return path[:-len(" (deleted)")] if path.endswith(" (deleted)") else path
-
-
-def job_processes(roots):
-    """pid -> program of every other process whose program lies under roots."""
-    listed = subprocess.run(["ps", "-A", "-o", "pid=,ppid="], check=True,
-                            capture_output=True, text=True, timeout=QUERY_TIMEOUT).stdout
-    parents = {int(p): int(pp) for p, pp in (line.split() for line in listed.splitlines())}
-    own, pid = set(), os.getpid()
-    while pid > 0 and pid not in own:
-        own.add(pid)
-        pid = parents.get(pid, 0)
-    found = {}
-    for pid in parents:
-        program = None if pid in own else program_of(pid)
-        if program and any(inside(os.path.realpath(program), root) for root in roots):
-            found[pid] = program
-    return found
-
-
-def stop_processes(roots, grace=5.0):
-    """SIGTERM, then SIGKILL to what is still the job's after the grace time."""
-    for root in roots:
-        fenced(root)
-    for number in (signal.SIGTERM, signal.SIGKILL):
-        # Looked up again before each signal: a pid may have been reused.
-        found = job_processes(roots)
-        if not found:
-            return
-        for pid, program in found.items():
-            print(f"stopping {pid} {program} ({number.name})", flush=True)
-            try:
-                os.kill(pid, number)
-            except ProcessLookupError:
-                pass
-            except OSError as error:
-                warn(f"could not stop {pid} {program}: {error.strerror}")
-        deadline = time.monotonic() + grace
-        while job_processes(roots) and time.monotonic() < deadline:
-            time.sleep(0.1)
-
-
-def disk_images(info, roots):
-    """The devices to detach: images that are, or are mounted, under roots."""
-    devices = []
-    for image in plistlib.loads(info).get("images", []):
-        entities = image.get("system-entities", [])
-        paths = [image.get("image-path")] + [e.get("mount-point") for e in entities]
-        if not any(p and inside(os.path.realpath(p), root) for p in paths for root in roots):
-            continue
-        names = sorted((e["dev-entry"] for e in entities if e.get("dev-entry")), key=len)
-        if names:
-            devices.append(names[0])  # the whole disk takes its slices with it
-    return devices
-
-
-def detach_images(roots, run=subprocess.run):
-    for root in roots:
-        fenced(root)
-    if run is subprocess.run and not shutil.which("hdiutil"):
-        return
-    info = run(["hdiutil", "info", "-plist"], check=True, capture_output=True,
-               timeout=QUERY_TIMEOUT).stdout
-    for device in disk_images(info, roots):
-        print(f"detaching {device}", flush=True)
-        try:
-            failed = run(["hdiutil", "detach", device, "-force"],
-                         timeout=QUERY_TIMEOUT).returncode
-        except subprocess.TimeoutExpired:
-            failed = True
-        if failed:
-            warn(f"could not detach {device}")
-
-
-def empty_temp(temp, run=subprocess.run):
+def empty_temp(temp):
     """Everything in the temp folder that is not the runner's or checkout's."""
     fenced(temp)
     if mounted_under(temp):
@@ -247,14 +158,6 @@ def empty_temp(temp, run=subprocess.run):
         if name.startswith("_") or name.startswith("git-credentials-"):
             continue
         path = os.path.join(temp, name)
-        # A keychain a killed job left: also off the user's search list.
-        if name.endswith(".keychain-db") and sys.platform == "darwin" and not os.path.islink(path):
-            fenced(path)
-            try:
-                run(["security", "delete-keychain", path], capture_output=True,
-                    timeout=QUERY_TIMEOUT)
-            except subprocess.TimeoutExpired:
-                warn(f"security did not answer for {path}")
         remove(path, device)
 
 
@@ -368,12 +271,8 @@ def clean(phase, checkout, temp, home, limits, min_free, free=None, tmpdir=""):
     for path in (home, checkout, temp):
         fenced(path)
     free = free or (lambda: shutil.disk_usage(checkout).free)
-    roots = [checkout, temp]
     print(f"free before cleaning: {free() / GB:.1f} GB", flush=True)
-    # In this order: a program is found by its file, and it holds its mounts.
-    for what, step in (("stopping processes", lambda: stop_processes(roots)),
-                       ("detaching disk images", lambda: detach_images(roots)),
-                       ("emptying the temp folder", lambda: empty_temp(temp)),
+    for what, step in (("emptying the temp folder", lambda: empty_temp(temp)),
                        ("cleaning $TMPDIR", lambda: remove_own_tmp(tmpdir, home)),
                        ("cleaning the checkout", lambda: clean_checkout(checkout)),
                        ("trimming the caches", lambda: trim_caches(home, limits))):

@@ -90,8 +90,6 @@ Both phases clean the same, in this order:
 
 | What | Cleaned |
 |---|---|
-| Processes | those whose program file lies in the job's checkout or temp folder (sandboxes, VMs, `gvproxy` the job built); never by name |
-| Disk images | those whose file or mount point lies in one of the two folders |
 | Temp folder | everything but the runner's own `_*` entries and checkout's `git-credentials-*` |
 | `$TMPDIR` | only the folders our scripts make there, by name: `nanosb-ci-bundle.*`, `nanosb-desktop.*`, `guest-test.*`, `nanosb-imgbuild.*`, `nanosb-fwbuild.*`. A new script that uses `mktemp -d` in a job here takes one of these names or adds its own to `OWN_TMP_PREFIXES` |
 | Checkout | `git clean -ffdx`, submodules too (`target/`, `node_modules`, `dist/`) |
@@ -103,6 +101,12 @@ Both phases clean the same, in this order:
 | npm | `.npm/{_cacache,_npx,_logs}` | 5 GB (`npm-limit-gb`) |
 | Go | `go/pkg/mod`, `Library/Caches/go-build`, `.cache/go-build` | 5 GB (`go-limit-gb`) |
 | libkrun build | `.cache/nanosandbox/libkrun` (removed as a whole) | 5 GB (`libkrun-limit-gb`) |
+
+The action stops no process and detaches no disk image. The runner ends a job's
+orphan processes itself. The live job, when it is added, starts VMs and mounts a
+disk image: it must stop its own VMs and detach its own image in a step of its
+own, by exact path, before the clean-up. A folder with something still mounted
+under it is not cleaned.
 
 It keeps the runner itself, the Rust toolchains, `~/.cargo/bin` with cargo's
 settings and credentials, Homebrew, the tool cache and
@@ -126,7 +130,7 @@ those caches itself.
 
 The clean-up's tests (`scripts/ci/test_clean_runner.py`) set
 `CLEAN_RUNNER_FENCE` to their throwaway folder; while it is set, the script
-deletes and stops nothing outside it. No workflow sets it.
+deletes nothing outside it. No workflow sets it.
 
 The Linux and Windows jobs run on GitHub's machines, which are thrown away, and
 do not use the action.
