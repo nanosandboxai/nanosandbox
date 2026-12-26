@@ -103,12 +103,17 @@ impl Gvproxy {
                 if path.exists() {
                     break;
                 }
-                let exited = gv.child.try_wait()?.is_some();
-                if exited || Instant::now() >= deadline {
+                if let Some(status) = gv.child.try_wait()? {
+                    return Err(Error::Exited {
+                        code: status.code(),
+                        last_line: last_line(&log)?,
+                        log,
+                    });
+                }
+                if Instant::now() >= deadline {
                     return Err(Error::StartTimeout {
                         path: path.clone(),
                         secs: cfg.start_timeout.as_secs(),
-                        exited,
                         log,
                     });
                 }
@@ -209,6 +214,14 @@ pub(crate) fn args(vm_link: &Path, api: &Path, debug: bool, scope: Scope) -> Vec
     }
     a.extend(scope.gvproxy_args());
     a
+}
+
+/// The last line with text in the log, empty when there is none.
+fn last_line(log: &Path) -> std::io::Result<String> {
+    let text = std::fs::read(log)?;
+    let text = String::from_utf8_lossy(&text);
+    let line = text.lines().rev().map(str::trim).find(|l| !l.is_empty());
+    Ok(line.unwrap_or_default().to_string())
 }
 
 fn free_loopback_port(protocol: Protocol) -> Result<SocketAddr> {
@@ -313,6 +326,61 @@ mod tests {
         let e =
             Gvproxy::start(&GvproxyConfig::new(d.path().join("nope.exe"), d.path())).unwrap_err();
         assert!(matches!(e, Error::NotFound(_)));
+    }
+
+    /// A stand-in for gvproxy that prints `lines` and exits with `code`.
+    fn exits(dir: &Path, lines: &[&str], code: i32) -> PathBuf {
+        let body: String = lines.iter().map(|l| format!("echo {l}\n")).collect();
+        #[cfg(windows)]
+        {
+            let exe = dir.join("gvproxy.cmd");
+            let script = format!("@echo off\n{body}exit /b {code}\n").replace('\n', "\r\n");
+            std::fs::write(&exe, script).unwrap();
+            exe
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let exe = dir.join("gvproxy.sh");
+            std::fs::write(&exe, format!("#!/bin/sh\n{body}exit {code}\n")).unwrap();
+            std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+            exe
+        }
+    }
+
+    #[test]
+    fn a_gvproxy_that_exits_says_why() {
+        let d = tempfile::tempdir().unwrap();
+        let exe = exits(d.path(), &["starting", "qemu listen error: too long"], 3);
+        let e = Gvproxy::start(&GvproxyConfig::new(exe, d.path().join("net"))).unwrap_err();
+        let shown = e.to_string();
+        let Error::Exited {
+            code,
+            last_line,
+            log,
+        } = e
+        else {
+            panic!("{e:?}");
+        };
+        assert_eq!(code, Some(3));
+        assert_eq!(last_line, "qemu listen error: too long");
+        assert_eq!(log, d.path().join("net").join("gvproxy.log"));
+        assert!(
+            shown.contains("exit code 3") && shown.contains("qemu listen error: too long"),
+            "{shown}"
+        );
+    }
+
+    #[test]
+    fn a_gvproxy_that_exits_without_a_word_says_so() {
+        let d = tempfile::tempdir().unwrap();
+        let exe = exits(d.path(), &[], 1);
+        let e = Gvproxy::start(&GvproxyConfig::new(exe, d.path().join("net"))).unwrap_err();
+        assert!(
+            matches!(&e, Error::Exited { last_line, .. } if last_line.is_empty()),
+            "{e:?}"
+        );
+        assert!(e.to_string().contains("it wrote nothing"), "{e}");
     }
 
     #[test]
