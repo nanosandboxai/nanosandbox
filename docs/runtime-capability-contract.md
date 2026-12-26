@@ -524,7 +524,10 @@ PID-1 workload**, so exec works for a normal container that supplies a command
   exit code, which stays the sandbox's. The guest ends the workload's process
   group first, reaps every orphan, and takes only a release written after its
   word. A host that does not answer within the 120 s leaves the run recorded as
-  unsaved. One such save per run; a Stop or Restart during it ends it and keeps
+  unsaved. One such save per run, and a complete one stands: neither the VM's end
+  nor a Stop, Kill or Restart in the 20 s after the release saves again (the guest is on
+  its way out, and a failure would be recorded over it); one that failed is tried
+  again by them. A Stop or Restart during it ends it and keeps
   the guest held for its own save, a Kill releases it. A guest that runs on for
   more than 20 s after its release had said too early that its workload ended:
   the run is recorded as unsaved. From the guest's word until its VM is gone,
