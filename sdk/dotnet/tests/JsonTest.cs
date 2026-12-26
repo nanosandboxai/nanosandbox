@@ -36,7 +36,24 @@ public class JsonTest {
         Assert.AreEqual("\"line1\\nline2 \\\"quoted\\\" \\\\ back\"", s.stringify());
     }
 
-[TestMethod]
+    [TestMethod]
+    public void Test_Stringify_when_control_characters() {
+        // Ctrl-C, Escape: what a console session sends.
+        Assert.AreEqual("\"\\u0003\\u001b[A\"", JsonValue.of("\u0003\u001b[A").stringify());
+    }
+
+    [TestMethod]
+    public void Test_Stringify_when_decimal_comma_culture() {
+        var before = System.Globalization.CultureInfo.CurrentCulture;
+        System.Globalization.CultureInfo.CurrentCulture = new System.Globalization.CultureInfo("cs-CZ");
+        try {
+            Assert.AreEqual("1.5", JsonValue.of(1.5).stringify());
+        } finally {
+            System.Globalization.CultureInfo.CurrentCulture = before;
+        }
+    }
+
+    [TestMethod]
     public void Test_Wait_returns_WaitResult_and_sends_timeout() {
         using (FakeHelper h = new FakeHelper()) {
             h.pushScript("{\"type\":\"wait\",\"exit_code\":137,\"exited_at_ms\":1234,\"state\":\"stopped\"}");
