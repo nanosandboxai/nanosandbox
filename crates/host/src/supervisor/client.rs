@@ -179,6 +179,21 @@ impl SupervisorClient {
         }
     }
 
+    /// Whether the run whose state was `asked` when it was told to stop is over:
+    /// its state is terminal or gone, or another supervisor's by now, as somebody
+    /// started the sandbox again at once.
+    pub fn over_since(&self, asked: Option<&SupervisorState>) -> bool {
+        let owner = |s: &SupervisorState| s.supervisor_pid.zip(Some(s.supervisor_created));
+        match self.read_state() {
+            None => !self.sandbox_dir.exists(),
+            Some(now) if !now.state.is_active() => true,
+            Some(now) => match (asked.and_then(owner), owner(&now)) {
+                (Some(then), Some(now)) => then != now,
+                _ => false,
+            },
+        }
+    }
+
     /// Read the current state from state.json (works even when supervisor is stopped).
     pub fn read_state(&self) -> Option<SupervisorState> {
         let state_path = self.sandbox_dir.join("state.json");
@@ -500,6 +515,23 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dead_dir);
         let _ = std::fs::remove_dir_all(&live_dir);
         let _ = std::fs::remove_dir_all(&bound_dir);
+    }
+
+    /// A stop is over when somebody has started the sandbox again meanwhile, and
+    /// does not wait for the end of that run.
+    #[test]
+    fn a_stopped_run_is_over_when_another_one_has_begun() {
+        let (client, dir) = client_with_state("over", "running", Some(7));
+        let asked = client.read_state();
+        assert!(!client.over_since(asked.as_ref()));
+        let (_, dir2) = client_with_state("over", "running", Some(8));
+        assert_eq!(dir, dir2);
+        assert!(client.over_since(asked.as_ref()));
+        client_with_state("over", "stopped", None);
+        assert!(client.over_since(asked.as_ref()));
+        // An ephemeral sandbox's folder goes.
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(client.over_since(asked.as_ref()));
     }
 
     #[test]

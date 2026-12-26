@@ -2219,6 +2219,7 @@ mod cli {
                     eprintln!("Stopping supervisor sandbox '{}'", sandbox_id);
                 }
                 let told = client.boot_notices();
+                let asked = client.read_state();
                 client.stop(false).map_err(|e| anyhow::anyhow!("{}", e))?;
                 // And as long as a save of its work moves on (Windows).
                 let mut wait = nanosb_host::supervisor::save_progress::StopWait::new(
@@ -2227,15 +2228,9 @@ mod cli {
                 let mut reached = false;
                 let mut said_saving = false;
                 loop {
-                    if let Some(state) = client.read_state() {
-                        if matches!(
-                            state.state,
-                            crate::supervisor::SandboxState::Stopped
-                                | crate::supervisor::SandboxState::Error
-                        ) {
-                            reached = true;
-                            break;
-                        }
+                    if client.over_since(asked.as_ref()) {
+                        reached = true;
+                        break;
                     }
                     let saving =
                         nanosb_host::supervisor::save_progress::moving(client.sandbox_dir());
@@ -2316,6 +2311,7 @@ mod cli {
                             sandbox_id
                         );
                     }
+                    let asked = client.read_state();
                     let _ = client.stop(true);
                     // A stop brings the sandbox's work to the project first
                     // (Windows), for as long as that moves on.
@@ -2323,15 +2319,9 @@ mod cli {
                         std::time::Instant::now() + std::time::Duration::from_secs(2 * 60 * 60);
                     let mut reached = false;
                     loop {
-                        if let Some(state) = client.read_state() {
-                            if matches!(
-                                state.state,
-                                crate::supervisor::SandboxState::Stopped
-                                    | crate::supervisor::SandboxState::Error
-                            ) {
-                                reached = true;
-                                break;
-                            }
+                        if client.over_since(asked.as_ref()) {
+                            reached = true;
+                            break;
                         }
                         if std::time::Instant::now() > deadline || !client.is_running() {
                             reached |= client.read_state().is_some_and(|s| {
