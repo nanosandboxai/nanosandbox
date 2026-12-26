@@ -180,11 +180,11 @@ through their own public methods; how to start them is in
 | Field | Meaning |
 |---|---|
 | `op` | the call; `live-methods.json` names its SDK method |
-| `box` | the sandbox. Names begin with `${run}`, which is unique for a run |
+| `box` | the sandbox. Names begin with `${run}`: the language and a random id. Clean-ups go by it |
 | `expect` | the whole answer, compared for equality. A step without it must answer nothing |
 | `error` | the code of the SDK's protocol error the call must fail with |
 | `limit` | seconds the step may take (default 60, `create` 180) |
-| `start` | runs the step in the background under this name; `join` with `of` waits for it and fails if it failed. A step that is never joined is only looked at with `seen` |
+| `start` | runs the step in the background under this name; `join` with `of` waits for it and fails if it failed. A step that is never joined is only looked at with `seen`, and may not have `expect` or `error` |
 | `times` | repeats the step; `${i}` counts from 0 |
 | `digest` | texts are given as `{"bytes", "sha256"}` of their UTF-8 |
 
@@ -205,6 +205,8 @@ Other variables: `${image}`, `${tmp}` (an empty folder on the host) and what
   of its own. The cursors of all lines must rise.
 - `attach_read` reads the console until everything it said contains `until`,
   `attach_end` until its end.
+- `terminal*` are for a program in a terminal. No SDK has a method for it yet, so
+  `terminal.json` is left out everywhere; it was tried with raw frames.
 - `host_read` and `host_write` are files of the host.
 
 **A missing method.** An SDK that has no method for a step is listed under
