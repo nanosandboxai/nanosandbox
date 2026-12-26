@@ -52,4 +52,5 @@ stop is a whole copy there, and the next start with the volume waits for it.
 - Deleted data leaves the disk file, because the disk is mounted with `discard`.
 - Snapshots of a sandbox do not include its shared volumes; a fork names the same ones.
 - Only sandboxes with a disk root can have one. A folder root (`NANOSB_OCI_ROOTFS=dir`, the containerd shim) is refused until nanosandboxai/cloud#273.
-- Not here yet: the other SDKs and the CLI, agent sign-ins and conversations, a home volume by default, looking into a volume without a sandbox, growing a disk.
+- Every SDK has them on its client, and the CLI as `nanosb volume` and `nanosb run --volume`.
+- Not here yet: agent sign-ins and conversations, a home volume by default, looking into a volume without a sandbox, growing a disk.

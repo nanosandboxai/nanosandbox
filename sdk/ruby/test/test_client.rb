@@ -26,7 +26,7 @@ include Nanosandbox
 
 class FakeHelper
   attr_reader :path, :requests
-  attr_accessor :protocol
+  attr_accessor :protocol, :capabilities
 
   def initialize
     @dir = Dir.mktmpdir("nanosb-rb-")
@@ -34,6 +34,7 @@ class FakeHelper
     # Windows: a named pipe + endpoint file, like nanosb-runtime serves.
     @server = Nanosandbox.windows? ? WinPipe::Listener.new(@path) : UNIXServer.new(@path)
     @protocol = PROTOCOL_MAX
+    @capabilities = %w[lifecycle exec fs logs metrics]
     @queue = []
     @requests = []
     @lock = Mutex.new
@@ -47,6 +48,10 @@ class FakeHelper
 
   def pop
     @lock.synchronize { @queue.shift }
+  end
+
+  def last_request
+    @lock.synchronize { @requests.last }
   end
 
   def close
@@ -96,7 +101,7 @@ class FakeHelper
         conn.write(JSON.generate(
                      "type" => "hello_ok", "protocol" => @protocol,
                      "helper_version" => "test",
-                     "capabilities" => %w[lifecycle exec fs logs metrics]
+                     "capabilities" => @capabilities
                    ) + "\n")
         next
       end
@@ -141,6 +146,14 @@ class ClientTest < Minitest::Test
     assert_equal "1.1.0", hello["protocol_max"]
     assert_equal Nanosandbox::VERSION, hello["sdk_version"]
     assert_equal CLIENT_NAME, hello["client"]
+    assert_equal true, hello["accept_unknown_capabilities"]
+  end
+
+  def test_unknown_capability_is_tolerated
+    @helper.capabilities = %w[lifecycle shared_volumes added_later]
+    client = SandboxClient.connect(@helper.path)
+    assert client.supports("shared_volumes")
+    assert client.supports("lifecycle")
   end
 
   def test_hello_accepts_1_0_0
@@ -307,5 +320,80 @@ class ClientTest < Minitest::Test
     assert_equal "demo", spec["name"]
     assert_equal "tcp", spec["network"]["publish"][0]["protocol"]
     assert_equal "sdk", spec["labels"]["team"]
+  end
+
+  def test_volume_builder
+    assert_equal({ "name" => "data" }, VolumeBuilder.new("data").build)
+    assert_equal({ "name" => "data", "dir" => "/tmp/data", "quota_bytes" => 1024 },
+                 VolumeBuilder.new("data").with_dir("/tmp/data").volume_quota(1024).build)
+  end
+
+  def test_shared_volume_builder
+    assert_equal({ "name" => "home", "quota_bytes" => 1 << 30, "managed" => true },
+                 VolumeBuilder.shared("home", 1 << 30).build)
+  end
+
+  def test_builder_mount_volume
+    spec = SandboxBuilder.new("alpine")
+                         .mount_volume("home", "/home/developer")
+                         .mount_volume("data", "/data", true)
+                         .build
+    assert_equal [
+      { "volume" => "home", "guest_path" => "/home/developer", "readonly" => false },
+      { "volume" => "data", "guest_path" => "/data", "readonly" => true }
+    ], spec["mounts"]
+  end
+
+  def test_host_volume_calls_send_no_sandbox_name
+    home = { "type" => "volume", "name" => "home", "used_bytes" => 0, "managed" => true }
+    client = SandboxClient.connect(@helper.path)
+
+    spec = VolumeBuilder.shared("home", 1 << 30).build
+    @helper.push(home)
+    assert_equal home, client.volume_create(spec)
+    assert_equal({ "type" => "volume_create", "volume" => spec }, @helper.last_request)
+
+    @helper.push("type" => "volumes", "volumes" => [home])
+    assert_equal [home], client.volume_list
+    assert_equal({ "type" => "volume_list" }, @helper.last_request)
+
+    @helper.push(home)
+    assert_equal home, client.volume_get("home")
+    assert_equal({ "type" => "volume_get", "volume" => "home" }, @helper.last_request)
+
+    @helper.push("type" => "ok", "version" => "1")
+    client.volume_remove("home")
+    assert_equal({ "type" => "volume_remove", "volume" => "home" }, @helper.last_request)
+  end
+
+  def test_shared_volume_versions
+    v1 = { "id" => "v1", "volume" => "home", "created_at_ms" => 1000, "reason" => "manual", "disk_bytes" => 1 }
+    v2 = { "id" => "v2", "volume" => "home", "created_at_ms" => 2000, "reason" => "stop", "disk_bytes" => 1 }
+    client = SandboxClient.connect(@helper.path)
+
+    @helper.push({ "type" => "volume_checkpoint" }.merge(v1))
+    assert_equal "v1", client.volume_checkpoint("home")["id"]
+    assert_equal({ "type" => "volume_checkpoint", "volume" => "home" }, @helper.last_request)
+
+    @helper.push("type" => "volume_checkpoints", "checkpoints" => [v2, v1])
+    assert_equal [v2, v1], client.volume_checkpoints("home")
+    assert_equal({ "type" => "volume_checkpoints", "volume" => "home" }, @helper.last_request)
+
+    @helper.push("type" => "volume", "name" => "home", "used_bytes" => 0)
+    assert_equal "home", client.volume_restore("home", "v1")["name"]
+    assert_equal({ "type" => "volume_restore", "volume" => "home", "checkpoint" => "v1" },
+                 @helper.last_request)
+
+    @helper.push("type" => "volume", "name" => "home 2", "used_bytes" => 0)
+    assert_equal "home 2", client.volume_copy("home", "home 2")["name"]
+    assert_equal({ "type" => "volume_copy", "volume" => "home", "new_name" => "home 2" },
+                 @helper.last_request)
+  end
+
+  def test_restore_of_a_volume_in_use_is_invalid_state
+    @helper.push("type" => "error", "code" => "invalid_state", "message" => "in use")
+    client = SandboxClient.connect(@helper.path)
+    err = assert_raises(NanosbError) { client.volume_restore("home", "v1") }
+    assert_equal "invalid_state", err.code
   end
 end

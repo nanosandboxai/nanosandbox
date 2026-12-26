@@ -179,6 +179,65 @@ opening `ok` ack, then frames until the terminal frame (`guest exit/error` or
 
 **Output size:** `exec` buffers the command's output in the helper: at most 64 MB of stdout and stderr together, past which the call fails. `exec_stream` streams it and has no limit.
 
+## Shared volumes
+
+A shared volume is a disk that outlives its sandboxes: the runtime makes and
+formats it, a sandbox attaches it by name, and you can save versions of it and
+go back to one. One sandbox writes at a time. A read-only sandbox gets its own
+copy when it is created: of the disk or, while another sandbox writes, of the
+newest version. These calls go to the client and need no running sandbox
+([decision](../../docs/decisions/shared-volumes.md)).
+
+```ruby
+require "nanosandbox"
+include Nanosandbox
+
+client = SandboxClient.connect("/path/to/helper.sock")
+client.supports("shared_volumes")  # => false with an older helper
+
+# Create: 1 GiB (whole MiB, at least 64 MiB).
+client.volume_create(VolumeBuilder.shared("home", 1 << 30).build)
+
+# Attach by name; a third argument `true` for a sandbox that only reads.
+box = client.create_with(
+  SandboxBuilder.new("library/alpine:latest")
+                .with_name("demo")
+                .mount_volume("home", "/home/developer")
+)
+box.start
+box.fs_write("/home/developer/notes.txt", "hello")
+
+# Save a version while the sandbox runs, and list the versions.
+saved = client.volume_checkpoint("home")
+client.volume_checkpoints("home").map { |v| v["id"] }  # newest first
+
+# Going back needs a volume that no sandbox uses.
+begin
+  client.volume_restore("home", saved["id"])
+rescue NanosbError => e
+  e.code                           # => "invalid_state": still in use
+end
+box.remove(true)
+client.volume_restore("home", saved["id"])
+```
+
+| Client method | Returns |
+|---|---|
+| `volume_create(spec)` | the volume; `spec` comes from `VolumeBuilder` |
+| `volume_list()` | every volume of the host |
+| `volume_get(volume)` | one volume |
+| `volume_remove(volume)` | the `ok` answer; refused while a running sandbox uses it |
+| `volume_checkpoint(volume)` | the version that was saved; a running sandbox goes on |
+| `volume_checkpoints(volume)` | the saved versions, newest first |
+| `volume_restore(volume, checkpoint)` | the volume, back at that version; the present content is saved first |
+| `volume_copy(volume, new_name)` | the new volume |
+
+Where the host cannot clone a file (ext4, NTFS), `volume_checkpoint` and
+`volume_copy` answer `invalid_state` while a sandbox writes to the volume.
+
+The last four work on shared volumes only. `volume_create`, `volume_list`,
+`volume_get` and `volume_remove` also exist on a sandbox handle, as before.
+
 ## Managing a real sandbox (`ManagedRuntime`)
 
 `Nanosandbox::ManagedRuntime` locates and starts the real `nanosb-runtime` helper
@@ -276,14 +335,14 @@ NANOSB_HELPER_SOCKET=/path/to/helper.sock ruby sdk/ruby/test/test_windows_helper
 # expects protocol 1.1.0; NANOSB_HELPER_PROTOCOL=1.0.0 for an older helper
 ```
 
-Conformance driver — runs all 40 scenarios in `sdk/conformance/scenarios/`:
+Conformance driver — runs all 41 scenarios in `sdk/conformance/scenarios/`:
 
 ```bash
 ruby -I sdk/ruby/lib sdk/ruby/conformance/run.rb
 # NANOSB_CONFORMANCE_BIN=/path/to/nanosb-conformance ruby -I sdk/ruby/lib sdk/ruby/conformance/run.rb
 ```
 
-Expected output: `40 passed, 0 failed`, exit code 0.
+Expected output: `41 passed, 0 failed`, exit code 0.
 
 Live microVM E2E (opt-in; needs the helper + libkrun/gvproxy + a cached image):
 

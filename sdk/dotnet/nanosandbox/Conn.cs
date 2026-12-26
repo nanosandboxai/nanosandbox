@@ -83,6 +83,8 @@ public class Conn {
         req.put("sdk_version", JsonValue.of(PROTOCOL_VERSION));
         req.put("protocol_min", JsonValue.of(PROTOCOL_VERSION));
         req.put("protocol_max", JsonValue.of(PROTOCOL_MAX));
+        // Without it the helper hides capabilities newer than 0.3.0 (shared_volumes).
+        req.put("accept_unknown_capabilities", JsonValue.of(true));
         send(req);
         JsonValue resp = recv();
         if (!resp.str("type").Equals("hello_ok")) {

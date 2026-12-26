@@ -93,6 +93,9 @@ class _Conn:
                 "sdk_version": _sdk_version(),
                 "protocol_min": PROTOCOL_MIN,
                 "protocol_max": PROTOCOL_MAX,
+                # Without it the helper leaves out capabilities added after
+                # 0.3.0, such as ``shared_volumes``.
+                "accept_unknown_capabilities": True,
             }
         )
         resp = self.recv()
@@ -234,6 +237,11 @@ class SandboxBuilder:
         )
         return self
 
+    def mount_volume(self, volume: str, guest_path: str, readonly: bool = False) -> "SandboxBuilder":
+        """Attach the shared volume with this name (``VolumeBuilder.shared``)."""
+        self.mounts.append({"volume": volume, "guest_path": guest_path, "readonly": readonly})
+        return self
+
     def mount_options(self, options: List[str]) -> "SandboxBuilder":
         if self.mounts:
             self.mounts[-1]["options"] = list(options)
@@ -276,26 +284,53 @@ class SandboxBuilder:
         return spec
 
 
-@dataclass
+@dataclass(init=False)
 class VolumeBuilder:
     """Fluent builder for a volume creation spec."""
 
     name: str
-    dir: Optional[str] = None
-    disk_image: Optional[str] = None
-    fstype: Optional[str] = None
-    quota_bytes: Optional[int] = None
+    dir: Optional[str]
+    _disk_image: Optional[str]
+    _fstype: Optional[str]
+    quota_bytes: Optional[int]
+    _managed: bool
+
+    # Written out because `disk_image` and `fstype` are arguments here and
+    # methods below: as dataclass fields, the methods became their defaults.
+    def __init__(
+        self,
+        name: str,
+        dir: Optional[str] = None,
+        disk_image: Optional[str] = None,
+        fstype: Optional[str] = None,
+        quota_bytes: Optional[int] = None,
+    ) -> None:
+        self.name = name
+        self.dir = dir
+        self._disk_image = disk_image
+        self._fstype = fstype
+        self.quota_bytes = quota_bytes
+        self._managed = False
+
+    @classmethod
+    def shared(cls, name: str, bytes: int) -> "VolumeBuilder":
+        """A shared volume with a disk of ``bytes`` (whole MiB, at least 64):
+        the runtime formats it, and ``SandboxBuilder.mount_volume`` attaches
+        it by name."""
+        builder = cls(name, quota_bytes=bytes)
+        builder._managed = True
+        return builder
 
     def with_dir(self, dir: str) -> "VolumeBuilder":
         self.dir = dir
         return self
 
     def disk_image(self, image: str) -> "VolumeBuilder":
-        self.disk_image = image
+        self._disk_image = image
         return self
 
     def fstype(self, fstype: str) -> "VolumeBuilder":
-        self.fstype = fstype
+        self._fstype = fstype
         return self
 
     def volume_quota(self, bytes: int) -> "VolumeBuilder":
@@ -304,10 +339,16 @@ class VolumeBuilder:
 
     def build(self) -> Dict[str, Any]:
         spec: Dict[str, Any] = {"name": self.name}
-        for key in ("dir", "disk_image", "fstype", "quota_bytes"):
-            value = getattr(self, key)
+        for key, value in (
+            ("dir", self.dir),
+            ("disk_image", self._disk_image),
+            ("fstype", self._fstype),
+            ("quota_bytes", self.quota_bytes),
+        ):
             if value is not None:
                 spec[key] = value
+        if self._managed:
+            spec["managed"] = True
         return spec
 
 
@@ -774,6 +815,39 @@ class SandboxClient:
 
     def snapshots(self) -> List[Dict[str, Any]]:
         return self._call({"type": "snapshot_list"})["snapshots"]
+
+    # volumes of the host: no sandbox is needed ------------------------
+    def volume_create(self, spec: Dict[str, Any]) -> Dict[str, Any]:
+        """Create a volume from a ``VolumeBuilder`` spec."""
+        return self._call({"type": "volume_create", "volume": spec})
+
+    def volume_list(self) -> List[Dict[str, Any]]:
+        return self._call({"type": "volume_list"})["volumes"]
+
+    def volume_get(self, volume: str) -> Dict[str, Any]:
+        return self._call({"type": "volume_get", "volume": volume})
+
+    def volume_remove(self, volume: str) -> None:
+        self._call({"type": "volume_remove", "volume": volume})
+
+    def volume_checkpoint(self, volume: str) -> Dict[str, Any]:
+        """Save the present content of a shared volume as a version. A sandbox
+        that uses the volume keeps running."""
+        return self._call({"type": "volume_checkpoint", "volume": volume})
+
+    def volume_checkpoints(self, volume: str) -> List[Dict[str, Any]]:
+        """The saved versions of a shared volume, newest first."""
+        return self._call({"type": "volume_checkpoints", "volume": volume})["checkpoints"]
+
+    def volume_restore(self, volume: str, checkpoint: str) -> Dict[str, Any]:
+        """Make a saved version the content of a shared volume that no sandbox
+        uses. The present content is saved first."""
+        return self._call({"type": "volume_restore", "volume": volume, "checkpoint": checkpoint})
+
+    def volume_copy(self, volume: str, new_name: str) -> Dict[str, Any]:
+        """Make the shared volume ``new_name`` with the present content of
+        ``volume``. Later changes to one do not reach the other."""
+        return self._call({"type": "volume_copy", "volume": volume, "new_name": new_name})
 
     def get(self, name: str) -> Dict[str, Any]:
         return self._call({"type": "get", "name": name})

@@ -189,13 +189,16 @@ def parse_struct_body(tokens, i):
         if k == "ATTR":
             pending.append(v)
             i += 1
-        elif k == "IDENT" and v == "pub":
+        elif k == "IDENT":
+            # The fields of a struct are `pub`, those of an enum variant not.
+            if v == "pub":
+                i += 1
             name = (
-                tokens[i + 1][1]
-                if i + 1 < len(tokens) and tokens[i + 1][0] == "IDENT"
+                tokens[i][1]
+                if i < len(tokens) and tokens[i][0] == "IDENT"
                 else None
             )
-            i += 2
+            i += 1
             type_idents = []
             while i < len(tokens):
                 kk, vv = tokens[i]

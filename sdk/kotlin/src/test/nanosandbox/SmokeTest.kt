@@ -2,7 +2,7 @@
 //
 // Exercises the KtJson shim (round-trip) and the KotlinClient facade against a
 // scripted fake helper (hello handshake, exec, kill, restart, wait,
-// get-missing):
+// get-missing; volumes of the host and shared volumes):
 //   * macOS/Linux: an in-process NDJSON helper on a temp Unix socket, and the
 //     same script served by the nanosb-conformance harness when it is built;
 //   * Windows: Java has no named-pipe server API, so the script is served by
@@ -20,6 +20,8 @@ package nanosandbox.kt
 import nanosandbox.Connection
 import nanosandbox.Json
 import nanosandbox.NanosbError
+import nanosandbox.SandboxBuilder
+import nanosandbox.VolumeBuilder
 import nanosandbox.WindowsPipe
 import java.io.IOException
 import java.net.StandardProtocolFamily
@@ -30,6 +32,7 @@ import java.nio.channels.SocketChannel
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.Collections
 import java.util.concurrent.Executors
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
@@ -141,6 +144,90 @@ private const val SMOKE_SCENARIO = """
 ]}
 """
 
+/** Each `expect` is the whole request, in the order the SDK writes its fields. */
+private const val VOLUMES_SCENARIO = """
+{"id": "kotlin_shared_volumes", "capabilities": ["lifecycle", "volumes", "shared_volumes"], "steps": [
+  {"expect": {"type": "volume_create",
+              "volume": {"name": "home", "quota_bytes": 1073741824, "managed": true}},
+   "respond": {"type": "volume", "name": "home", "used_bytes": 0, "managed": true}},
+  {"expect": {"type": "create", "spec": {"image": "alpine:latest", "name": "box", "mounts": [
+              {"volume": "home", "guest_path": "/home/developer", "readonly": false},
+              {"volume": "data", "guest_path": "/data", "readonly": true}]}},
+   "respond": {"type": "ok", "version": "1.0.0"}},
+  {"expect": {"type": "volume_list"},
+   "respond": {"type": "volumes", "volumes": [{"name": "home", "used_bytes": 0, "managed": true}]}},
+  {"expect": {"type": "volume_get", "volume": "home"},
+   "respond": {"type": "volume", "name": "home", "used_bytes": 0, "managed": true}},
+  {"expect": {"type": "volume_checkpoint", "volume": "home"},
+   "respond": {"type": "volume_checkpoint", "id": "v2", "volume": "home", "created_at_ms": 2000,
+               "reason": "manual", "disk_bytes": 64}},
+  {"expect": {"type": "volume_checkpoints", "volume": "home"},
+   "respond": {"type": "volume_checkpoints", "checkpoints": [
+     {"id": "v2", "volume": "home", "created_at_ms": 2000, "reason": "manual", "disk_bytes": 64},
+     {"id": "v1", "volume": "home", "created_at_ms": 1000, "reason": "stop", "disk_bytes": 64}]}},
+  {"expect": {"type": "volume_restore", "volume": "home", "checkpoint": "v1"},
+   "respond": {"type": "error", "code": "invalid_state", "message": "volume 'home' is in use"}},
+  {"expect": {"type": "volume_restore", "volume": "home", "checkpoint": "v1"},
+   "respond": {"type": "volume", "name": "home", "used_bytes": 0, "managed": true}},
+  {"expect": {"type": "volume_copy", "volume": "home", "new_name": "home 2"},
+   "respond": {"type": "volume", "name": "home 2", "used_bytes": 0, "managed": true}},
+  {"expect": {"type": "volume_remove", "volume": "home 2"}, "respond": {"type": "ok", "version": "1.0.0"}}
+]}
+"""
+
+/** Records the request of each connection and answers with the next step's `respond`. */
+private fun serveVolumes(listener: ServerSocketChannel, steps: List<Json>, requests: MutableList<String>) {
+    try {
+        while (true) {
+            listener.accept().use { ch ->
+                readLine(ch) // hello
+                writeLine(ch, "{\"type\":\"hello_ok\",\"protocol\":\"1.1.0\",\"helper_version\":\"test\","
+                        + "\"capabilities\":[\"shared_volumes\",\"some_future_cap\"]}")
+                val request = try {
+                    readLine(ch)
+                } catch (e: IOException) {
+                    null // connect() only shakes hands
+                }
+                if (request != null) {
+                    requests.add(request)
+                    writeLine(ch, steps[requests.size - 1].get("respond").stringify())
+                }
+            }
+        }
+    } catch (e: IOException) {
+        // the test closes the listener when it is done
+    }
+}
+
+/** The volume calls of [VOLUMES_SCENARIO], through the facade and the Java SDK's builders. */
+private fun volumeChecks(endpoint: String, label: String) {
+    val client = KotlinClient.connect(endpoint)
+    check(client.supports("shared_volumes"), "$label: supports shared_volumes")
+
+    val created = client.volumeCreate(VolumeBuilder.shared("home", 1L shl 30).build())
+    check(created.getStr("name") == "home" && created.getBool("managed"), "$label: volumeCreate")
+    client.create(SandboxBuilder("alpine:latest").withName("box")
+        .withVolume("home", "/home/developer")
+        .withVolume("data", "/data", true)
+        .build())
+    check(client.volumeList().map { it.getStr("name") } == listOf("home"), "$label: volumeList")
+    check(client.volumeGet("home").getStr("name") == "home", "$label: volumeGet")
+    check(client.volumeCheckpoint("home").getStr("id") == "v2", "$label: volumeCheckpoint")
+    check(client.volumeCheckpoints("home").map { it.getStr("id") } == listOf("v2", "v1"),
+        "$label: volumeCheckpoints, newest first")
+
+    var errCode = ""
+    try {
+        client.volumeRestore("home", "v1")
+    } catch (e: NanosbError) {
+        errCode = e.code()
+    }
+    check(errCode == "invalid_state", "$label: volumeRestore in use -> invalid_state")
+    check(client.volumeRestore("home", "v1").getStr("name") == "home", "$label: volumeRestore")
+    check(client.volumeCopy("home", "home 2").getStr("name") == "home 2", "$label: volumeCopy")
+    client.volumeRemove("home 2")
+}
+
 /** The facade calls every fake helper must answer. */
 private fun facadeChecks(endpoint: String, label: String) {
     val client = KotlinClient.connect(endpoint)
@@ -185,10 +272,10 @@ private fun findHarness(): String? {
     return if (Files.exists(Path.of(candidate))) candidate else null
 }
 
-/** Serves [SMOKE_SCENARIO] with the harness and runs the facade checks against it. */
-private fun harnessChecks(bin: String) {
+/** Serves [script] with the harness and runs [checks] against it. */
+private fun harnessChecks(bin: String, script: String, checks: (String, String) -> Unit) {
     val scenario = Files.createTempFile("nanosb-kotlin-smoke", ".json")
-    Files.writeString(scenario, SMOKE_SCENARIO)
+    Files.writeString(scenario, script)
     val proc = ProcessBuilder(bin, "serve", "--scenario", scenario.toString())
         .redirectError(ProcessBuilder.Redirect.INHERIT)
         .start()
@@ -210,7 +297,7 @@ private fun harnessChecks(bin: String) {
             return
         }
         endpoint = ready.removePrefix("READY ").trim()
-        facadeChecks(endpoint, "harness")
+        checks(endpoint, "harness")
     } finally {
         proc.destroy()
         proc.waitFor(5, TimeUnit.SECONDS)
@@ -277,13 +364,29 @@ fun main(args: Array<String>) {
             listener.close()
             Files.deleteIfExists(sock)
         }
+
+        val steps = KtJson.parse(VOLUMES_SCENARIO).getArr("steps")
+        val requests = Collections.synchronizedList(ArrayList<String>())
+        val volumesListener = listenUnix(sock)
+        val volumesServer = Executors.newSingleThreadExecutor()
+        try {
+            volumesServer.submit { serveVolumes(volumesListener, steps, requests) }
+            volumeChecks(sock.toString(), "in-process")
+        } finally {
+            volumesServer.shutdownNow()
+            volumesListener.close()
+            Files.deleteIfExists(sock)
+        }
+        val expected = steps.map { it.get("expect").stringify() }
+        check(requests == expected, "volume requests: expected $expected, got $requests")
     }
 
     // 3. The same script served by the nanosb-conformance harness (a named
     //    pipe on Windows, where it is required).
     val harness = findHarness()
     if (harness != null) {
-        harnessChecks(harness)
+        harnessChecks(harness, SMOKE_SCENARIO, ::facadeChecks)
+        harnessChecks(harness, VOLUMES_SCENARIO, ::volumeChecks)
     } else if (WindowsPipe.isWindows()) {
         check(false, "nanosb-conformance not found (set NANOSB_CONFORMANCE_BIN)")
     } else {

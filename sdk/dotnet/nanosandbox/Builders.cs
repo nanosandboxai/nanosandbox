@@ -56,6 +56,17 @@ public class SandboxBuilder {
         return this;
     }
 
+    /// Attach the shared volume `volume` at `guestPath`. One sandbox at a time
+    /// can write to it; a read-only one sees its content as of when the
+    /// sandbox was created.
+    public SandboxBuilder withVolume(String volume, String guestPath, bool readOnly = false) {
+        JsonValue mount = JsonValue.makeObject();
+        mount.put("volume", JsonValue.of(volume));
+        mount.put("guest_path", JsonValue.of(guestPath));
+        mount.put("readonly", JsonValue.of(readOnly));
+        return withMount(mount);
+    }
+
     public SandboxBuilder withNetwork(JsonValue network) {
         this.network = network;
         return this;
@@ -196,9 +207,21 @@ public class SandboxBuilder {
 public class VolumeBuilder {
     private String name;
     private String dir;
+    private long quotaBytes;
+    private bool managed;
 
     public VolumeBuilder(String name) {
         this.name = name;
+    }
+
+    /// A shared volume with a disk of `quotaBytes` (whole MiB, at least 64):
+    /// the runtime formats it, and `SandboxBuilder.withVolume` attaches it by
+    /// name.
+    public static VolumeBuilder shared(String name, long quotaBytes) {
+        VolumeBuilder b = new VolumeBuilder(name);
+        b.quotaBytes = quotaBytes;
+        b.managed = true;
+        return b;
     }
 
     public VolumeBuilder withDir(String dir) {
@@ -211,6 +234,10 @@ public class VolumeBuilder {
         vol.put("name", JsonValue.of(name));
         if (dir != null) {
             vol.put("dir", JsonValue.of(dir));
+        }
+        if (managed) {
+            vol.put("quota_bytes", JsonValue.of(quotaBytes));
+            vol.put("managed", JsonValue.of(true));
         }
         return vol;
     }

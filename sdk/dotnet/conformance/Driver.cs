@@ -37,6 +37,10 @@ class DriverState {
     public JsonValue volumeCreated;
     public List<JsonValue> volumes;
     public JsonValue volumeGet;
+    public JsonValue checkpoint;
+    public List<JsonValue> checkpoints;
+    public JsonValue volumeRestored;
+    public JsonValue volumeCopied;
     public List<JsonValue> secrets;
     public JsonValue snapshotCreated;
     public List<JsonValue> snapshots;
@@ -60,6 +64,7 @@ class DriverState {
         this.followLines = new List<JsonValue>();
         this.metricsSamples = new List<JsonValue>();
         this.volumes = new List<JsonValue>();
+        this.checkpoints = new List<JsonValue>();
         this.secrets = new List<JsonValue>();
         this.snapshots = new List<JsonValue>();
         this.attachEvents = new List<JsonValue>();
@@ -94,6 +99,27 @@ class Driver {
         return result;
     }
 
+    private static bool attachesVolumes(JsonValue spec) {
+        if (!spec.has("mounts")) {
+            return false;
+        }
+        foreach (JsonValue mount in spec.arr("mounts")) {
+            if (mount.has("volume")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /// The builder for a spec that attaches shared volumes.
+    private static SandboxBuilder volumeSandbox(JsonValue spec) {
+        SandboxBuilder builder = new SandboxBuilder(spec.str("image")).withName(spec.str("name"));
+        foreach (JsonValue mount in spec.arr("mounts")) {
+            builder.withVolume(mount.str("volume"), mount.str("guest_path"), mount.boolVal("readonly"));
+        }
+        return builder;
+    }
+
     public static void recordError(DriverState state, NanosbError e) {
         state.errors.Add(new ErrorPair(e.errorCode, e.message));
     }
@@ -103,7 +129,12 @@ class Driver {
         String name = expect.str("name");
         Sandbox box = client.sandbox(name);
         if (etype.Equals("create")) {
-            client.create(expect.get("spec"));
+            JsonValue spec = expect.get("spec");
+            if (attachesVolumes(spec)) {
+                client.createWith(volumeSandbox(spec));
+            } else {
+                client.create(spec);
+            }
             addAck(state, "create");
         } else if (etype.Equals("get")) {
             state.getResult = client.get(name);
@@ -239,14 +270,29 @@ class Driver {
             });
         } else if (etype.Equals("volume_create")) {
             JsonValue vol = expect.get("volume");
-            state.volumeCreated = box.volumeCreate(vol.str("name"), vol.str("dir"));
+            state.volumeCreated = expect.has("name")
+                ? box.volumeCreate(vol.str("name"), vol.str("dir"))
+                : client.volumeCreate(VolumeBuilder.shared(vol.str("name"), vol.intVal("quota_bytes")).build());
         } else if (etype.Equals("volume_list")) {
-            state.volumes = box.volumeList();
+            state.volumes = expect.has("name") ? box.volumeList() : client.volumeList();
         } else if (etype.Equals("volume_get")) {
-            state.volumeGet = box.volumeGet(expect.str("volume"));
+            String volume = expect.str("volume");
+            state.volumeGet = expect.has("name") ? box.volumeGet(volume) : client.volumeGet(volume);
         } else if (etype.Equals("volume_remove")) {
-            box.volumeRemove(expect.str("volume"));
+            if (expect.has("name")) {
+                box.volumeRemove(expect.str("volume"));
+            } else {
+                client.volumeRemove(expect.str("volume"));
+            }
             addAck(state, "remove");
+        } else if (etype.Equals("volume_checkpoint")) {
+            state.checkpoint = client.volumeCheckpoint(expect.str("volume"));
+        } else if (etype.Equals("volume_checkpoints")) {
+            state.checkpoints = client.volumeCheckpoints(expect.str("volume"));
+        } else if (etype.Equals("volume_restore")) {
+            state.volumeRestored = client.volumeRestore(expect.str("volume"), expect.str("checkpoint"));
+        } else if (etype.Equals("volume_copy")) {
+            state.volumeCopied = client.volumeCopy(expect.str("volume"), expect.str("new_name"));
         } else if (etype.Equals("mount_add")) {
             box.mountAdd(expect.get("mount"));
             addAck(state, "mount_add");
@@ -515,6 +561,40 @@ class Driver {
             String got = state.volumeGet == null ? "" : state.volumeGet.str("name");
             if (!got.Equals(want)) {
                 failures.Add(String.Format("volume_get_name: expected %s, got %s", want, got));
+            }
+        }
+        if (assertBlock.has("checkpoint_id")) {
+            String want = assertBlock.str("checkpoint_id");
+            String got = state.checkpoint == null ? "" : state.checkpoint.str("id");
+            if (!got.Equals(want)) {
+                failures.Add("checkpoint_id: expected " + want + ", got " + got);
+            }
+        }
+        if (assertBlock.has("checkpoint_ids")) {
+            List<String> wantIds = new List<String>();
+            foreach (JsonValue id in assertBlock.arr("checkpoint_ids")) {
+                wantIds.Add(id.stringValue);
+            }
+            List<String> gotIds = new List<String>();
+            foreach (JsonValue c in state.checkpoints) {
+                gotIds.Add(c.str("id"));
+            }
+            if (!join(gotIds).Equals(join(wantIds))) {
+                failures.Add("checkpoint_ids: expected " + join(wantIds) + ", got " + join(gotIds));
+            }
+        }
+        if (assertBlock.has("volume_restored")) {
+            String want = assertBlock.str("volume_restored");
+            String got = state.volumeRestored == null ? "" : state.volumeRestored.str("name");
+            if (!got.Equals(want)) {
+                failures.Add("volume_restored: expected " + want + ", got " + got);
+            }
+        }
+        if (assertBlock.has("volume_copied")) {
+            String want = assertBlock.str("volume_copied");
+            String got = state.volumeCopied == null ? "" : state.volumeCopied.str("name");
+            if (!got.Equals(want)) {
+                failures.Add("volume_copied: expected " + want + ", got " + got);
             }
         }
         if (assertBlock.has("secrets_contain")) {

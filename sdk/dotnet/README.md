@@ -9,7 +9,7 @@ for tests only.
 
 The client surface mirrors the other SDKs and the driver contract in
 [`sdk/conformance/SPEC.md`](../conformance/SPEC.md). It passes the shared
-conformance suite (40/40).
+conformance suite (41/41).
 
 ## Requirements
 
@@ -38,6 +38,7 @@ sdk/dotnet/
 │   └── ManagedRuntime.cs            # locate + spawn nanosb-runtime serve
 ├── tests/
 │   ├── JsonTest.cs                  # unit tests (JSON round-trip)
+│   ├── SharedVolumesTest.cs         # host-level and shared volume requests
 │   └── E2ETest.cs                   # opt-in live microVM smoke
 ├── conformance/
 │   ├── conformance.csproj           # exe
@@ -136,6 +137,47 @@ opening `ok` ack, then frames until the terminal frame (`guest exit/error` or
 `event done`).
 
 **Output size:** `exec` buffers the command's output in the helper: at most 64 MB of stdout and stderr together, past which the call fails. `exec_stream` streams it and has no limit.
+
+## Shared volumes
+
+A shared volume is a disk that the runtime makes and keeps after the sandbox is
+gone. Sandboxes attach it by name: one at a time can write to it, and a
+read-only one sees the content as of its creation. The helper must advertise
+the `shared_volumes` capability.
+
+```csharp
+// A 10 GiB volume (whole MiB, from 64 MiB to 1 TiB).
+client.volumeCreate(VolumeBuilder.shared("home", 10L << 30).build());
+
+var box = client.createWith(new SandboxBuilder("library/alpine:latest").withName("demo")
+    .withVolume("home", "/home/developer")); // read-only: withVolume("home", "/home/developer", true)
+box.start();
+
+var saved = client.volumeCheckpoint("home");       // save a version; the sandbox goes on
+var versions = client.volumeCheckpoints("home");   // newest first
+
+box.stop(false);                                   // a restore needs a free volume
+client.volumeRestore("home", saved.str("id"));
+```
+
+Volume methods of the client; they work on the volumes of the host, without a
+sandbox. They return the same `JsonValue` values as the
+methods of the sandbox handle.
+
+| Method | Result |
+|---|---|
+| `volumeCreate(spec)` | makes a volume from a `VolumeBuilder` spec |
+| `volumeList()` | every volume of the host |
+| `volumeGet(volume)` | one volume |
+| `volumeRemove(volume)` | removes a volume that no sandbox uses |
+| `volumeCheckpoint(volume)` | saves the present content as a version |
+| `volumeCheckpoints(volume)` | the saved versions, newest first |
+| `volumeRestore(volume, checkpoint)` | goes back to a version; the present content is saved first |
+| `volumeCopy(volume, newName)` | a new shared volume with the present content |
+
+A volume that is in use where it must be free gives `invalid_state`. The volume
+methods of the sandbox handle (`volumeCreate`, `volumeList`, `volumeGet`,
+`volumeRemove`) are unchanged.
 
 ## Examples
 
@@ -308,7 +350,7 @@ Unit tests (no VM required):
 dotnet test sdk/dotnet
 ```
 
-Conformance driver — all 40 scenarios in `sdk/conformance/scenarios/`:
+Conformance driver — all 41 scenarios in `sdk/conformance/scenarios/`:
 
 ```bash
 dotnet run --project sdk/dotnet/conformance
@@ -321,4 +363,4 @@ Live microVM E2E (opt-in; needs the helper + libkrun/gvproxy + a cached image):
 NANOSB_E2E=1 dotnet test sdk/dotnet --filter E2ETest
 ```
 
-Expected conformance output: `40 passed, 0 failed`, exit code 0.
+Expected conformance output: `41 passed, 0 failed`, exit code 0.

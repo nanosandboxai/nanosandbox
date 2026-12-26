@@ -19,6 +19,9 @@ use crate::builder::SandboxBuilder;
 use crate::connection::{default_helper_socket, nanosb_home, sandbox_control_socket, Connection};
 use crate::error::{Error, Result};
 
+/// How long a call that copies disks may take.
+const COPY_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+
 fn shared(volume: &str) -> SharedVolumeRef {
     SharedVolumeRef {
         volume: volume.to_string(),
@@ -334,11 +337,17 @@ impl SandboxClient {
 
     // ── shared volumes ─────────────────────────────────────────────────
 
+    /// This client for a call that may copy a whole disk, where the host cannot
+    /// clone files.
+    fn copying(&self) -> Self {
+        self.clone().with_timeout(COPY_TIMEOUT)
+    }
+
     /// Save the present content of a shared volume as a version. A sandbox
     /// that uses it goes on; where the host cannot clone files it must be
     /// stopped first (`invalid_state`).
     pub fn volume_checkpoint(&self, volume: &str) -> Result<VolumeCheckpointInfo> {
-        match self.call(&VolumeCheckpoint(shared(volume)))? {
+        match self.copying().call(&VolumeCheckpoint(shared(volume)))? {
             Response::VolumeCheckpoint(c) => Ok(c),
             other => Err(Error::unexpected(format!("{other:?}"))),
         }
@@ -355,7 +364,7 @@ impl SandboxClient {
     /// Make a saved version the content of a shared volume that no sandbox
     /// uses. What it holds now is saved as a version first.
     pub fn volume_restore(&self, volume: &str, checkpoint: &str) -> Result<VolumeInfo> {
-        match self.call(&VolumeRestore(VolumeRestoreSpec {
+        match self.copying().call(&VolumeRestore(VolumeRestoreSpec {
             volume: volume.to_string(),
             checkpoint: checkpoint.to_string(),
         }))? {
@@ -367,7 +376,7 @@ impl SandboxClient {
     /// Make the shared volume `new_name` with the present content of
     /// `volume`. Later changes to one do not reach the other.
     pub fn volume_copy(&self, volume: &str, new_name: &str) -> Result<VolumeInfo> {
-        match self.call(&VolumeCopy(VolumeCopySpec {
+        match self.copying().call(&VolumeCopy(VolumeCopySpec {
             volume: volume.to_string(),
             new_name: new_name.to_string(),
         }))? {
@@ -1499,7 +1508,7 @@ impl Sandbox {
         match self
             .client
             .clone()
-            .with_timeout(Duration::from_secs(30 * 60))
+            .with_timeout(COPY_TIMEOUT)
             .call(&SnapshotCreate(nanosb_protocol::SnapshotCreateSpec {
                 name: self.name_arg()?,
                 dest: dest.map(String::from),

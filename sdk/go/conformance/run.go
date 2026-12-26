@@ -24,6 +24,7 @@ import (
 	"github.com/nanosandboxai/nanosandbox/sdk/go/nanosandbox"
 	"os"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 )
@@ -61,6 +62,10 @@ type DriverState struct {
 	VolumeCreated     nanosandbox.JsonValue
 	Volumes           []nanosandbox.JsonValue
 	VolumeGet         nanosandbox.JsonValue
+	Checkpoint        nanosandbox.JsonValue
+	Checkpoints       []nanosandbox.JsonValue
+	VolumeRestored    nanosandbox.JsonValue
+	VolumeCopied      nanosandbox.JsonValue
 	Secrets           []nanosandbox.JsonValue
 	SnapshotCreated   nanosandbox.JsonValue
 	Snapshots         []nanosandbox.JsonValue
@@ -119,15 +124,48 @@ func recordError(state *DriverState, err error) {
 	}
 }
 
+// volumeCalls are the volume methods that a sandbox and the client share.
+type volumeCalls interface {
+	VolumeList() ([]nanosandbox.JsonValue, error)
+	VolumeGet(volume string) (nanosandbox.JsonValue, error)
+	VolumeRemove(volume string) error
+}
+
+// sharedVolumeSandbox returns the builder of a spec that attaches shared
+// volumes, or nil when the spec has none.
+func sharedVolumeSandbox(spec nanosandbox.JsonValue) *nanosandbox.SandboxBuilder {
+	builder := nanosandbox.NewSandboxBuilder(strOrEmpty(spec, "image")).WithName(strOrEmpty(spec, "name"))
+	for _, m := range getArrOrEmpty(spec, "mounts") {
+		if m.Has("volume") {
+			readonly, _ := m.Bool("readonly")
+			builder.MountVolume(strOrEmpty(m, "volume"), strOrEmpty(m, "guest_path"), readonly)
+		}
+	}
+	if len(builder.Mounts) == 0 {
+		return nil
+	}
+	return builder
+}
+
 // driveStep invokes the SDK operation mapped from `expect.type` (SPEC §5).
 func driveStep(client *nanosandbox.SandboxClient, state *DriverState, expect nanosandbox.JsonValue) error {
 	etype, _ := expect.Str("type")
 	name, _ := expect.Str("name")
 	box := client.Sandbox(name)
+	// Without a name the volume verbs go to the host's registry.
+	var volumes volumeCalls = client
+	if expect.Has("name") {
+		volumes = box
+	}
 	switch etype {
 	case "create":
 		spec, _ := expect.Get("spec")
-		_, err := client.Create(spec)
+		var err error
+		if builder := sharedVolumeSandbox(spec); builder != nil {
+			_, err = client.CreateWith(builder)
+		} else {
+			_, err = client.Create(spec)
+		}
 		if err != nil {
 			return err
 		}
@@ -463,32 +501,63 @@ func driveStep(client *nanosandbox.SandboxClient, state *DriverState, expect nan
 	case "volume_create":
 		vol, _ := expect.Get("volume")
 		vname, _ := vol.Str("name")
-		vdir, _ := vol.Str("dir")
-		resp, err := box.VolumeCreate(vname, vdir)
+		var resp nanosandbox.JsonValue
+		var err error
+		if managed, _ := vol.Bool("managed"); managed {
+			quota, _ := vol.Int("quota_bytes")
+			resp, err = client.VolumeCreate(nanosandbox.NewSharedVolumeBuilder(vname, int(quota)).Build())
+		} else {
+			vdir, _ := vol.Str("dir")
+			resp, err = box.VolumeCreate(vname, vdir)
+		}
 		if err != nil {
 			return err
 		}
 		state.VolumeCreated = resp
 	case "volume_list":
-		vols, err := box.VolumeList()
+		vols, err := volumes.VolumeList()
 		if err != nil {
 			return err
 		}
 		state.Volumes = vols
 	case "volume_get":
 		volume, _ := expect.Str("volume")
-		resp, err := box.VolumeGet(volume)
+		resp, err := volumes.VolumeGet(volume)
 		if err != nil {
 			return err
 		}
 		state.VolumeGet = resp
 	case "volume_remove":
 		volume, _ := expect.Str("volume")
-		err := box.VolumeRemove(volume)
+		err := volumes.VolumeRemove(volume)
 		if err != nil {
 			return err
 		}
 		addAck(state, "remove")
+	case "volume_checkpoint":
+		resp, err := client.VolumeCheckpoint(strOrEmpty(expect, "volume"))
+		if err != nil {
+			return err
+		}
+		state.Checkpoint = resp
+	case "volume_checkpoints":
+		resp, err := client.VolumeCheckpoints(strOrEmpty(expect, "volume"))
+		if err != nil {
+			return err
+		}
+		state.Checkpoints = resp
+	case "volume_restore":
+		resp, err := client.VolumeRestore(strOrEmpty(expect, "volume"), strOrEmpty(expect, "checkpoint"))
+		if err != nil {
+			return err
+		}
+		state.VolumeRestored = resp
+	case "volume_copy":
+		resp, err := client.VolumeCopy(strOrEmpty(expect, "volume"), strOrEmpty(expect, "new_name"))
+		if err != nil {
+			return err
+		}
+		state.VolumeCopied = resp
 	case "mount_add":
 		mount, _ := expect.Get("mount")
 		err := box.MountAdd(mount)
@@ -1060,6 +1129,31 @@ func evaluateAssert(assertBlock nanosandbox.JsonValue, state *DriverState) []str
 		want, _ := assertBlock.Str("volume_get_name")
 		got, _ := state.VolumeGet.Str("name")
 		check(got == want, fmt.Sprintf("volume_get_name: expected %q, got %q", want, got))
+	}
+	if assertBlock.Has("checkpoint_id") {
+		want, _ := assertBlock.Str("checkpoint_id")
+		got, _ := state.Checkpoint.Str("id")
+		check(got == want, fmt.Sprintf("checkpoint_id: expected %q, got %q", want, got))
+	}
+	if assertBlock.Has("checkpoint_ids") {
+		var want, got []string
+		for _, id := range getArrOrEmpty(assertBlock, "checkpoint_ids") {
+			want = append(want, id.AsString())
+		}
+		for _, c := range state.Checkpoints {
+			got = append(got, strOrEmpty(c, "id"))
+		}
+		check(slices.Equal(got, want), fmt.Sprintf("checkpoint_ids: expected %q, got %q", want, got))
+	}
+	if assertBlock.Has("volume_restored") {
+		want, _ := assertBlock.Str("volume_restored")
+		got, _ := state.VolumeRestored.Str("name")
+		check(got == want, fmt.Sprintf("volume_restored: expected %q, got %q", want, got))
+	}
+	if assertBlock.Has("volume_copied") {
+		want, _ := assertBlock.Str("volume_copied")
+		got, _ := state.VolumeCopied.Str("name")
+		check(got == want, fmt.Sprintf("volume_copied: expected %q, got %q", want, got))
 	}
 	if assertBlock.Has("secrets_contain") {
 		want, _ := assertBlock.GetArr("secrets_contain")

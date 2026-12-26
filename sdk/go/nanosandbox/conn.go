@@ -147,6 +147,8 @@ func (c *Conn) Handshake() (JsonValue, error) {
 	hello.Set("sdk_version", JsonStringValue(sdkVersion))
 	hello.Set("protocol_min", JsonStringValue(PROTOCOL_MIN))
 	hello.Set("protocol_max", JsonStringValue(PROTOCOL_MAX))
+	// Without it the helper leaves out newer capabilities (shared_volumes).
+	hello.Set("accept_unknown_capabilities", JsonBoolValue(true))
 	err := c.Send(hello)
 	if err != nil {
 		return JsonNullValue(), err

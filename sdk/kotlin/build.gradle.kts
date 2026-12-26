@@ -69,7 +69,7 @@ tasks.register<JavaExec>("smokeTest") {
 
 tasks.register<JavaExec>("conformance") {
     group = "verification"
-    description = "Runs the 40 protocol conformance scenarios via the Kotlin driver."
+    description = "Runs the 41 protocol conformance scenarios via the Kotlin driver."
     mainClass.set("nanosandbox.kt.RunKt")
     classpath = sourceSets["tools"].runtimeClasspath
     workingDir = layout.projectDirectory.dir("../..").asFile

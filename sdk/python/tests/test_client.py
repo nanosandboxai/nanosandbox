@@ -160,6 +160,13 @@ class ClientTest(unittest.TestCase):
         self.assertEqual(hello["protocol_max"], "1.1.0")
         self.assertEqual((PROTOCOL_MIN, PROTOCOL_MAX), ("1.0.0", "1.1.0"))
         self.assertEqual(hello["client"], "nanosandbox-python")
+        self.assertIs(hello["accept_unknown_capabilities"], True)
+
+    def test_unknown_capability_is_tolerated(self) -> None:
+        self.helper.capabilities = ["lifecycle", "shared_volumes", "added_later"]
+        client = SandboxClient.connect(self.helper.path)
+        self.assertTrue(client.supports("shared_volumes"))
+        self.assertTrue(client.supports("lifecycle"))
 
     def test_missing_endpoint_is_file_not_found(self) -> None:
         missing = os.path.join(tempfile.gettempdir(), f"nanosb-py-missing-{os.getpid()}.sock")
@@ -298,6 +305,38 @@ class ClientTest(unittest.TestCase):
         self.assertEqual(vol["name"], "data")
         self.assertEqual(vol["dir"], "/tmp/data")
         self.assertEqual(vol["quota_bytes"], 1024)
+
+    def test_volume_builder_sends_only_what_was_set(self) -> None:
+        self.assertEqual(VolumeBuilder("data").build(), {"name": "data"})
+        self.assertEqual(
+            VolumeBuilder("data").disk_image("/v/data.raw").fstype("ext4").build(),
+            {"name": "data", "disk_image": "/v/data.raw", "fstype": "ext4"},
+        )
+        self.assertEqual(
+            VolumeBuilder("data", disk_image="/v/data.raw", fstype="ext4").build(),
+            {"name": "data", "disk_image": "/v/data.raw", "fstype": "ext4"},
+        )
+
+    def test_shared_volume_builder(self) -> None:
+        self.assertEqual(
+            VolumeBuilder.shared("home", 1 << 30).build(),
+            {"name": "home", "quota_bytes": 1 << 30, "managed": True},
+        )
+
+    def test_builder_mount_volume(self) -> None:
+        spec = (
+            SandboxBuilder("alpine")
+            .mount_volume("home", "/home/developer")
+            .mount_volume("data", "/data", readonly=True)
+            .build()
+        )
+        self.assertEqual(
+            spec["mounts"],
+            [
+                {"volume": "home", "guest_path": "/home/developer", "readonly": False},
+                {"volume": "data", "guest_path": "/data", "readonly": True},
+            ],
+        )
 
     def test_modify(self) -> None:
         self.helper.push({"type": "ok", "version": "1"})
@@ -450,6 +489,70 @@ class ClientTest(unittest.TestCase):
         self.assertEqual(box.volume_get("data")["name"], "data")
         self.assertEqual(box.volume_fs("data"), "/tmp/vol-data")
         box.volume_remove("data")
+
+    def test_host_volume_calls_send_no_sandbox_name(self) -> None:
+        home = {"type": "volume", "name": "home", "used_bytes": 0, "managed": True}
+        client = SandboxClient.connect(self.helper.path)
+
+        def call(response, method, *args):
+            self.helper.push(response)
+            result = method(*args)
+            return result, self.helper.last_request()
+
+        spec = VolumeBuilder.shared("home", 1 << 30).build()
+        result, request = call(home, client.volume_create, spec)
+        self.assertEqual(result, home)
+        self.assertEqual(request, {"type": "volume_create", "volume": spec})
+
+        result, request = call({"type": "volumes", "volumes": [home]}, client.volume_list)
+        self.assertEqual(result, [home])
+        self.assertEqual(request, {"type": "volume_list"})
+
+        result, request = call(home, client.volume_get, "home")
+        self.assertEqual(result, home)
+        self.assertEqual(request, {"type": "volume_get", "volume": "home"})
+
+        result, request = call({"type": "ok", "version": "1"}, client.volume_remove, "home")
+        self.assertIsNone(result)
+        self.assertEqual(request, {"type": "volume_remove", "volume": "home"})
+
+    def test_shared_volume_versions(self) -> None:
+        v1 = {"id": "v1", "volume": "home", "created_at_ms": 1000, "reason": "manual", "disk_bytes": 1}
+        v2 = {"id": "v2", "volume": "home", "created_at_ms": 2000, "reason": "stop", "disk_bytes": 1}
+        client = SandboxClient.connect(self.helper.path)
+
+        self.helper.push({"type": "volume_checkpoint", **v1})
+        self.assertEqual(client.volume_checkpoint("home")["id"], "v1")
+        self.assertEqual(
+            self.helper.last_request(), {"type": "volume_checkpoint", "volume": "home"}
+        )
+
+        self.helper.push({"type": "volume_checkpoints", "checkpoints": [v2, v1]})
+        self.assertEqual(client.volume_checkpoints("home"), [v2, v1])
+        self.assertEqual(
+            self.helper.last_request(), {"type": "volume_checkpoints", "volume": "home"}
+        )
+
+        self.helper.push({"type": "volume", "name": "home", "used_bytes": 0})
+        self.assertEqual(client.volume_restore("home", "v1")["name"], "home")
+        self.assertEqual(
+            self.helper.last_request(),
+            {"type": "volume_restore", "volume": "home", "checkpoint": "v1"},
+        )
+
+        self.helper.push({"type": "volume", "name": "home 2", "used_bytes": 0})
+        self.assertEqual(client.volume_copy("home", "home 2")["name"], "home 2")
+        self.assertEqual(
+            self.helper.last_request(),
+            {"type": "volume_copy", "volume": "home", "new_name": "home 2"},
+        )
+
+    def test_restore_of_a_volume_in_use_is_invalid_state(self) -> None:
+        self.helper.push({"type": "error", "code": "invalid_state", "message": "in use"})
+        client = SandboxClient.connect(self.helper.path)
+        with self.assertRaises(NanosbError) as ctx:
+            client.volume_restore("home", "v1")
+        self.assertEqual(ctx.exception.code, "invalid_state")
 
     def test_mount_add(self) -> None:
         self.helper.push({"type": "ok", "version": "1"})

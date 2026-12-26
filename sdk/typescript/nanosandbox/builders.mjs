@@ -122,6 +122,12 @@ export class SandboxBuilder {
     return this;
   }
 
+  /** Attach a shared volume of the host by its name. */
+  mountVolume(volume, guestPath, readonly = false) {
+    this.mounts.push({ volume, guest_path: guestPath, readonly });
+    return this;
+  }
+
   mountOptions(options) {
     if (this.mounts.length) this.mounts[this.mounts.length - 1].options = [...options];
     return this;
@@ -174,6 +180,17 @@ export class VolumeBuilder {
     this.diskImage = null;
     this.fstype = null;
     this.quotaBytes = null;
+    this.managed = false;
+  }
+
+  /**
+   * A shared volume with a disk of `bytes` (whole MiB, at least 64). The
+   * runtime formats it; `SandboxBuilder.mountVolume` attaches it by name.
+   */
+  static shared(name, bytes) {
+    const builder = new VolumeBuilder(name).volumeQuota(bytes);
+    builder.managed = true;
+    return builder;
   }
 
   withDir(dir) {
@@ -201,6 +218,7 @@ export class VolumeBuilder {
     for (const [wireKey, field] of VOLUME_FIELDS) {
       if (this[field] !== null) spec[wireKey] = this[field];
     }
+    if (this.managed) spec.managed = true;
     return spec;
   }
 }

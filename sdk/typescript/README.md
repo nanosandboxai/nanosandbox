@@ -138,6 +138,57 @@ until the terminal frame (`guest exit/error` or `event done`).
 
 **Output size:** `exec` buffers the command's output in the helper: at most 64 MB of stdout and stderr together, past which the call fails. `exec_stream` streams it and has no limit.
 
+## Shared volumes
+
+A shared volume is a disk of the host that outlives its sandboxes. The runtime
+formats it, attaches it by name and keeps saved versions of it. The helper must
+advertise `shared_volumes`.
+
+```js
+import { SandboxBuilder, SandboxClient, VolumeBuilder } from "nanosandbox-sdk";
+
+const client = await SandboxClient.connect("/path/to/helper.sock");
+
+// Create: name and size in bytes (whole MiB, at least 64).
+await client.volumeCreate(VolumeBuilder.shared("home", 1024 ** 3).build());
+
+// Attach by name; pass `true` as the third argument for read-only.
+const box = await client.createWith(
+  new SandboxBuilder("library/alpine:latest").withName("demo").mountVolume("home", "/data"),
+);
+await box.start();
+
+// Save a version while the sandbox runs, and list the versions.
+const saved = await client.volumeCheckpoint("home");
+for (const v of await client.volumeCheckpoints("home")) console.log(v.id, v.reason);
+
+// Go back: the volume must be free.
+await box.stop();
+await client.volumeRestore("home", saved.id);
+```
+
+A volume has one writer at a time. A read-only sandbox gets a private copy when
+it is created: of the newest version while another sandbox writes, else of the
+present content. Each stop of a sandbox that writes saves a version too. Where
+the host cannot clone files (ext4, NTFS), a volume can be saved and copied only
+while no sandbox writes to it (`invalid_state` otherwise).
+Restoring needs a volume that no sandbox uses (`invalid_state` otherwise) and
+saves the present content first.
+
+These methods are on the client and need no sandbox. The `volume*` methods of a
+sandbox handle stay as they were.
+
+| Method | Returns |
+|---|---|
+| `volumeCreate(spec)` | the volume |
+| `volumeList()` | all volumes of the host |
+| `volumeGet(volume)` | the volume |
+| `volumeRemove(volume)` | nothing |
+| `volumeCheckpoint(volume)` | the saved version (`id`, `created_at_ms`, `reason`, ...) |
+| `volumeCheckpoints(volume)` | the saved versions, newest first |
+| `volumeRestore(volume, checkpoint)` | the volume |
+| `volumeCopy(volume, newName)` | the new volume |
+
 ## Managing a real sandbox (`ManagedRuntime`)
 
 `ManagedRuntime.start()` locates and starts the real `nanosb-runtime` helper so

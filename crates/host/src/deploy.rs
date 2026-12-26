@@ -434,7 +434,7 @@ pub fn check_shared_volumes(spec: &nanosb_protocol::SandboxSpec) -> anyhow::Resu
 /// Refuse a shared volume that another sandbox writes to, before anything is
 /// started, and make the private disks of those that are only read
 /// (`<sandbox_dir>/volumes/<n>.raw`).
-fn prepare_shared_volumes(
+pub fn prepare_shared_volumes(
     config: &mut runtime_config::SandboxConfig,
     sandbox_dir: &std::path::Path,
 ) -> anyhow::Result<()> {

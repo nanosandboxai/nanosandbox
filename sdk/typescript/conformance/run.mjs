@@ -16,7 +16,13 @@ import { spawn } from "node:child_process";
 import { readFileSync, readdirSync, existsSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { SandboxClient, NanosbError, Conn } from "../nanosandbox/index.mjs";
+import {
+  SandboxClient,
+  SandboxBuilder,
+  VolumeBuilder,
+  NanosbError,
+  Conn,
+} from "../nanosandbox/index.mjs";
 import { makeLineReader } from "../nanosandbox/conn.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -97,6 +103,10 @@ class DriverState {
     this.volumeCreated = null;
     this.volumes = null;
     this.volumeGet = null;
+    this.checkpoint = null;
+    this.checkpoints = null;
+    this.volumeRestored = null;
+    this.volumeCopied = null;
     this.secrets = null;
     this.snapshotCreated = null;
     this.snapshots = null;
@@ -125,16 +135,29 @@ function execStreamEvent(state) {
   };
 }
 
+/** Create a sandbox with shared volumes the way a user does: with the builder. */
+function createWithSharedVolumes(client, spec) {
+  const builder = new SandboxBuilder(spec.image).withName(spec.name);
+  for (const m of spec.mounts) builder.mountVolume(m.volume, m.guest_path, m.readonly);
+  return client.createWith(builder);
+}
+
 /** Invoke the SDK operation mapped from `expect.type` (SPEC §5). */
 async function driveStep(client, state, expect) {
   const etype = expect.type;
   const name = expect.name;
   // snapshot_remove is not sandbox-scoped (no `name`); any handle works.
   const box = name !== undefined ? client.sandbox(name) : client.sandbox("");
+  // Without a `name` the volume verbs go to the host's registry.
+  const volumes = name !== undefined ? box : client;
   try {
     switch (etype) {
       case "create":
-        await client.create(expect.spec);
+        if (expect.spec.mounts?.some((m) => m.volume)) {
+          await createWithSharedVolumes(client, expect.spec);
+        } else {
+          await client.create(expect.spec);
+        }
         state.acked.add("create");
         break;
       case "get":
@@ -296,18 +319,32 @@ async function driveStep(client, state, expect) {
         break;
       case "volume_create": {
         const vol = expect.volume;
-        state.volumeCreated = await box.volumeCreate(vol.name, vol.dir);
+        state.volumeCreated = vol.managed
+          ? await client.volumeCreate(VolumeBuilder.shared(vol.name, vol.quota_bytes).build())
+          : await box.volumeCreate(vol.name, vol.dir);
         break;
       }
       case "volume_list":
-        state.volumes = await box.volumeList();
+        state.volumes = await volumes.volumeList();
         break;
       case "volume_get":
-        state.volumeGet = await box.volumeGet(expect.volume);
+        state.volumeGet = await volumes.volumeGet(expect.volume);
         break;
       case "volume_remove":
-        await box.volumeRemove(expect.volume);
+        await volumes.volumeRemove(expect.volume);
         state.acked.add("remove");
+        break;
+      case "volume_checkpoint":
+        state.checkpoint = await client.volumeCheckpoint(expect.volume);
+        break;
+      case "volume_checkpoints":
+        state.checkpoints = await client.volumeCheckpoints(expect.volume);
+        break;
+      case "volume_restore":
+        state.volumeRestored = await client.volumeRestore(expect.volume, expect.checkpoint);
+        break;
+      case "volume_copy":
+        state.volumeCopied = await client.volumeCopy(expect.volume, expect.new_name);
         break;
       case "mount_add":
         await box.mountAdd(expect.mount);
@@ -657,6 +694,30 @@ function evaluateAssert(assertBlock, state) {
       state.volumeGet && state.volumeGet.name === assertBlock.volume_get_name,
       `volume_get_name: expected ${assertBlock.volume_get_name}, got ${JSON.stringify(state.volumeGet)}`,
     );
+  }
+  if ("checkpoint_id" in assertBlock) {
+    check(
+      state.checkpoint?.id === assertBlock.checkpoint_id,
+      `checkpoint_id: expected ${assertBlock.checkpoint_id}, got ${JSON.stringify(state.checkpoint)}`,
+    );
+  }
+  if ("checkpoint_ids" in assertBlock) {
+    const ids = (state.checkpoints ?? []).map((c) => c.id);
+    check(
+      JSON.stringify(ids) === JSON.stringify(assertBlock.checkpoint_ids),
+      `checkpoint_ids: expected ${JSON.stringify(assertBlock.checkpoint_ids)}, got ${JSON.stringify(ids)}`,
+    );
+  }
+  for (const [key, volume] of [
+    ["volume_restored", state.volumeRestored],
+    ["volume_copied", state.volumeCopied],
+  ]) {
+    if (key in assertBlock) {
+      check(
+        volume?.name === assertBlock[key],
+        `${key}: expected ${assertBlock[key]}, got ${JSON.stringify(volume)}`,
+      );
+    }
   }
   if ("secrets_contain" in assertBlock) {
     const keys = (state.secrets ?? []).map((s) => s.key);

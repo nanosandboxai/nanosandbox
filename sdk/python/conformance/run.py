@@ -33,7 +33,7 @@ _SCENARIOS_DIR = os.path.join(_REPO_ROOT, "sdk", "conformance", "scenarios")
 if _SDK_ROOT not in sys.path:
     sys.path.insert(0, _SDK_ROOT)
 
-from nanosandbox import NanosbError, SandboxClient  # noqa: E402
+from nanosandbox import NanosbError, SandboxBuilder, SandboxClient, VolumeBuilder  # noqa: E402
 from nanosandbox.client import _Conn  # noqa: E402
 
 # A generous per-scenario wall-clock budget so a wedged stream cannot hang CI.
@@ -105,6 +105,10 @@ class DriverState:
         self.volume_created: Optional[Dict[str, Any]] = None
         self.volumes: Optional[List[Dict[str, Any]]] = None
         self.volume_get: Optional[Dict[str, Any]] = None
+        self.checkpoint: Optional[Dict[str, Any]] = None
+        self.checkpoints: Optional[List[Dict[str, Any]]] = None
+        self.volume_restored: Optional[Dict[str, Any]] = None
+        self.volume_copied: Optional[Dict[str, Any]] = None
         self.secrets: Optional[List[Dict[str, Any]]] = None
         self.snapshot_created: Optional[Dict[str, Any]] = None
         self.snapshots: Optional[List[Dict[str, Any]]] = None
@@ -121,6 +125,14 @@ def _req_from_expect(expect: Dict[str, Any]) -> Dict[str, Any]:
     return {k: v for k, v in expect.items() if k not in ("type", "name")}
 
 
+def _shared_volume_box(spec: Dict[str, Any]) -> SandboxBuilder:
+    """The builder calls that produce a spec whose mounts are shared volumes."""
+    builder = SandboxBuilder(spec["image"]).with_name(spec["name"])
+    for mount in spec["mounts"]:
+        builder.mount_volume(mount["volume"], mount["guest_path"], readonly=mount["readonly"])
+    return builder
+
+
 def drive_step(client: SandboxClient, state: DriverState, expect: Dict[str, Any]) -> None:
     """Invoke the SDK operation mapped from `expect.type` (SPEC §5)."""
     etype = expect["type"]
@@ -129,7 +141,11 @@ def drive_step(client: SandboxClient, state: DriverState, expect: Dict[str, Any]
     box = client.sandbox(name) if name is not None else client.sandbox("")
     try:
         if etype == "create":
-            client.create(expect["spec"])
+            spec = expect["spec"]
+            if any("volume" in m for m in spec.get("mounts", [])):
+                client.create_with(_shared_volume_box(spec))
+            else:
+                client.create(spec)
             state.acked.add("create")
         elif etype == "get":
             state.get_result = client.get(name)
@@ -257,14 +273,27 @@ def drive_step(client: SandboxClient, state: DriverState, expect: Dict[str, Any]
             box.metrics_stream(expect.get("interval_ms"), state.metrics_samples.append)
         elif etype == "volume_create":
             vol = expect["volume"]
-            state.volume_created = box.volume_create(vol["name"], dir=vol.get("dir"))
+            if name is None:
+                state.volume_created = client.volume_create(
+                    VolumeBuilder.shared(vol["name"], vol["quota_bytes"]).build()
+                )
+            else:
+                state.volume_created = box.volume_create(vol["name"], dir=vol.get("dir"))
         elif etype == "volume_list":
-            state.volumes = box.volume_list()
+            state.volumes = (client if name is None else box).volume_list()
         elif etype == "volume_get":
-            state.volume_get = box.volume_get(expect["volume"])
+            state.volume_get = (client if name is None else box).volume_get(expect["volume"])
         elif etype == "volume_remove":
-            box.volume_remove(expect["volume"])
+            (client if name is None else box).volume_remove(expect["volume"])
             state.acked.add("remove")
+        elif etype == "volume_checkpoint":
+            state.checkpoint = client.volume_checkpoint(expect["volume"])
+        elif etype == "volume_checkpoints":
+            state.checkpoints = client.volume_checkpoints(expect["volume"])
+        elif etype == "volume_restore":
+            state.volume_restored = client.volume_restore(expect["volume"], expect["checkpoint"])
+        elif etype == "volume_copy":
+            state.volume_copied = client.volume_copy(expect["volume"], expect["new_name"])
         elif etype == "mount_add":
             box.mount_add(expect["mount"])
             state.acked.add("mount_add")
@@ -526,6 +555,14 @@ def evaluate_assert(assert_block: Dict[str, Any], state: DriverState) -> List[st
             check(n in names, f"volumes_contain: {n!r} not in {names}")
     if "volume_get_name" in assert_block:
         check(state.volume_get and state.volume_get.get("name") == assert_block["volume_get_name"], f"volume_get_name: expected {assert_block['volume_get_name']}, got {state.volume_get}")
+    if "checkpoint_id" in assert_block:
+        check(state.checkpoint and state.checkpoint.get("id") == assert_block["checkpoint_id"], f"checkpoint_id: expected {assert_block['checkpoint_id']}, got {state.checkpoint}")
+    if "checkpoint_ids" in assert_block:
+        ids = [c.get("id") for c in (state.checkpoints or [])]
+        check(ids == assert_block["checkpoint_ids"], f"checkpoint_ids: expected {assert_block['checkpoint_ids']}, got {ids}")
+    for key, volume in (("volume_restored", state.volume_restored), ("volume_copied", state.volume_copied)):
+        if key in assert_block:
+            check(volume and volume.get("name") == assert_block[key], f"{key}: expected {assert_block[key]}, got {volume}")
     if "secrets_contain" in assert_block:
         keys = [s.get("key") for s in (state.secrets or [])]
         for k in assert_block["secrets_contain"]:

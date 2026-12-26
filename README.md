@@ -311,7 +311,7 @@ are in [`docs/desktop.md`](docs/desktop.md).
 
 Eight protocol clients — **Rust, Python, TypeScript/Node, Go, Ruby, Java, C#/.NET, Kotlin** —
 plus a language-agnostic conformance harness, all speaking protocol **v1.0.0**
-(40 conformance scenarios). See [`sdk/README.md`](sdk/README.md) and the per-language
+(41 conformance scenarios). See [`sdk/README.md`](sdk/README.md) and the per-language
 READMEs under `sdk/<lang>/`.
 
 ```bash
@@ -390,6 +390,7 @@ scripts/tui-smoke.sh
 nanosb pull <image>            # Pull an image (full registry path required)
 nanosb images                  # List cached images
 nanosb run <image> [cmd]       # Run a command in a new sandbox
+                               # (--volume <name>:/path[:ro] attaches a shared volume)
 nanosb exec <sandbox> <cmd>    # Execute a command in a running sandbox (its output is streamed, any size)
 nanosb ps [-a]                 # List sandboxes (running, or all with -a)
 nanosb logs <sandbox> [-f]     # Tail a sandbox console log
@@ -407,6 +408,12 @@ nanosb capacity                # Show host capacity, admission budget, and usage
 nanosb cleanup [--dry-run]     # Clean up stale project clones (--clone <path>: only that one;
                                #   with --no-limits however large it is)
 nanosb sessions [--project P]  # List saved sessions
+nanosb volume create <name> [--size 16g]  # Make a shared volume: a disk that goes from sandbox to sandbox
+nanosb volume ls | rm <name>   # List or remove volumes
+nanosb volume save <name>      # Save its content as a version (also while a sandbox uses it)
+nanosb volume versions <name>  # List the saved versions; each stop of a sandbox saves one
+nanosb volume restore <name> <version>    # Go back to a version
+nanosb volume copy <name> <new-name>      # Make a new volume with the same content
 nanosb projects                # List registered projects
 nanosb projects-forget <path>  # Forget a registered project
 nanosb gc [--dry-run]          # Reclaim dead supervisor state

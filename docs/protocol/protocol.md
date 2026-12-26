@@ -271,8 +271,7 @@ withholds every capability added after 0.3.0 (today: `images`, `fs_write_relay`,
 `hello` sent `accept_unknown_capabilities: true`. Clients built from this
 release on (`HelloRequest::new` in `nanosb-protocol`, and so `nanosb-client`,
 the Rust SDK, the desktop app and the CLI) opt in. The other language SDKs
-keep capabilities as plain strings and tolerate unknown ones; they may send
-`accept_unknown_capabilities: true` to see `images`.
+keep capabilities as plain strings, tolerate unknown ones, and opt in too.
 
 **Unknown capabilities.** A helper may advertise capabilities newer than the
 client. Clients MUST tolerate unknown capability strings in `hello_ok` and

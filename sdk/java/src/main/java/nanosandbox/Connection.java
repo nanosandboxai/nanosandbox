@@ -129,6 +129,8 @@ public final class Connection implements AutoCloseable {
         msg.set("sdk_version", Json.ofString(ManagedRuntime.SDK_VERSION));
         msg.set("protocol_min", Json.ofString(PROTOCOL_MIN));
         msg.set("protocol_max", Json.ofString(PROTOCOL_MAX));
+        // Without it the helper hides capabilities newer than 0.3.0 (shared_volumes).
+        msg.set("accept_unknown_capabilities", Json.ofBool(true));
         send(msg);
         Json resp = recv();
         String rtype = resp.getStr("type");
