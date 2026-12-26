@@ -63,6 +63,16 @@ big.bin (over 50 MB), link.txt (a symlink)"). `/restart` of a sandbox whose
 clone was removed says "This sandbox's project clone was removed; recreate the
 sandbox." 
 
+`/restart` (and `/reconnect`) of a sandbox that has stopped starts it anew, with
+a new clone of the project as it is then. The clone it had stays under
+`$NANOSB_HOME/clones` with the agent's work in it: `nanosb cleanup`, run in the
+project folder, saves that to `refs/nanosb/<id>` and removes it. To go on in the
+same clone, use `nanosb restart <name>`. `/restart` of a running sandbox keeps
+its clone.
+
+A project's symbolic links and executable files are the same in the sandbox and
+in the saved work on macOS, Linux and Windows.
+
 At teardown (`/kill`, `/destroy`, a sandbox that ended) each clone is
 auto-committed and its branch fetched back to `refs/nanosb/<id>`. If the agent
 left a clone on another branch or a detached HEAD with commits the branch

@@ -165,7 +165,8 @@ fn refuse_unsaved_disk_on(sandbox_dir: &std::path::Path, windows: bool) -> anyho
     };
     let name = sandbox_dir.file_name().unwrap_or_default();
     let name = name.to_string_lossy();
-    anyhow::bail!("'{name}' was not created again: {why} (`nanosb restart {name}`, then `nanosb stop {name}`, saves it)")
+    let how = crate::deploy::save_by_cli_on(sandbox_dir, &name, windows);
+    anyhow::bail!("'{name}' was not created again: {why}{how}")
 }
 
 #[cfg(test)]

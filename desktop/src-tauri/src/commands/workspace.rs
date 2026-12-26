@@ -1095,6 +1095,17 @@ impl Workspace {
         let sandbox = self.sandbox_of(id)?;
         let t = self.save_project(id, |mount| kill_and_teardown(killer, &sandbox, mount))??;
         if let Teardown::Failed { error } = &t {
+            // Killing it again does not help while its own disk has the work.
+            let dir = killer.sandbox_dir(&sandbox);
+            if nanosb_host::deploy::unsaved_work(&dir).is_some() {
+                return Err(ApiError::new(
+                    ApiErrorCode::SaveFailed,
+                    format!(
+                        "{sandbox} is stopped, and {error}. Its pane, its disk and its clone ({}) were kept.",
+                        self.clone_path(id)
+                    ),
+                ));
+            }
             return Err(ApiError::new(
                 ApiErrorCode::SaveFailed,
                 format!(

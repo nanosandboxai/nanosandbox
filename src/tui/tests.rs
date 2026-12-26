@@ -1747,6 +1747,12 @@ async fn a_kill_checks_that_the_work_was_saved_before_it_says_so() {
     assert!(app.panels.len() == 1 && app.panels[0].project_mount.is_some());
     assert!(clone.join("work").exists());
 
+    // `/quit` keeps clones and says nothing of them: this it does say.
+    let told = crate::tui::run::left_on_disks(&app).join("\n");
+    assert!(
+        told.contains("no progress for 20 s") && told.contains(&format!("`nanosb stop {name}`")),
+        "{told}"
+    );
     app.destroy_on_quit = true;
     shut_down(&mut app, &mut rx, None).await;
     assert!(clone.join("work").exists());

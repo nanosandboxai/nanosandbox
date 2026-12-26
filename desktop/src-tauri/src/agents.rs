@@ -431,6 +431,21 @@ mod tests {
         );
         assert!(clone.exists() && pm.worktree_base.is_some());
 
+        // The pane says what helps, which another Kill does not.
+        let ws = crate::commands::workspace::Workspace::default();
+        let pane = crate::store::NewPane {
+            sandbox: "sb".into(),
+            ..Default::default()
+        };
+        let id = ws.add(pane, Some(pm.clone()));
+        let e = ws.kill_pane(id, &killer).unwrap_err();
+        assert_eq!(e.code, ApiErrorCode::SaveFailed);
+        assert!(
+            e.message.contains("Start it, then stop it") && !e.message.contains("to try once more"),
+            "{}",
+            e.message
+        );
+
         record(Ok(("abc".into(), "refs/nanosb/disk0002".into())));
         // A fork works in the clone: it stays, and the message says why.
         let fork = root.path().join("sb-fork");

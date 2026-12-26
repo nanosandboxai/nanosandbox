@@ -537,6 +537,13 @@ fn own_objects(objects: &Path) -> std::io::Result<()> {
 /// CRLF, which the guest's git takes for a change of every file, and which a
 /// script does not run with); a `.gitattributes` still counts.
 fn clone_for_guest(repo_path: &Path, clone_path: &Path) -> Result<git2::Repository, git2::Error> {
+    // As the share makes its folders when the sandbox starts, but before the
+    // files are written: two names that differ only in case are two files.
+    #[cfg(windows)]
+    let case_sensitive = std::fs::create_dir_all(clone_path)
+        .and_then(|()| nanosb_platform::fs::make_case_sensitive(clone_path))
+        .map_err(|e| warn!("{}: not case-sensitive: {e}", clone_path.display()))
+        .is_ok();
     let mut no_files = git2::build::CheckoutBuilder::new();
     no_files.dry_run();
     let cloned = git2::build::RepoBuilder::new()
@@ -545,9 +552,8 @@ fn clone_for_guest(repo_path: &Path, clone_path: &Path) -> Result<git2::Reposito
     let mut own = cloned.config()?.open_level(git2::ConfigLevel::Local)?;
     own.set_str("core.autocrlf", "false")?;
     own.set_str("core.eol", "lf")?;
-    // The share makes its folders case-sensitive when the sandbox starts.
     #[cfg(windows)]
-    own.set_bool("core.ignorecase", false)?;
+    own.set_bool("core.ignorecase", !case_sensitive)?;
     // Opened again: one that is open remembers the settings before.
     git2::Repository::open(clone_path)
 }

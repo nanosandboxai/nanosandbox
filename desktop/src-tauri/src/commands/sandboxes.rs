@@ -721,6 +721,9 @@ pub(crate) fn unsaved_work(name: &str, why: &str) -> ApiError {
     let why = why.strip_prefix("its ").unwrap_or(why);
     let why = why.split(". Start it").next().unwrap_or(why);
     let why = format!("Its {why}.");
+    if nanosb_host::deploy::no_save_reaches(dir.sandbox_dir()) {
+        return ApiError::new(ApiErrorCode::UnsavedWorkStuck, why);
+    }
     match stuck {
         true => ApiError::new(
             ApiErrorCode::UnsavedWorkStuck,

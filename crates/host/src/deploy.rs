@@ -664,10 +664,15 @@ const SAVE_ONLY_FRESH: Duration = Duration::from_secs(120);
 /// does not change (a commit that fails, a repository inside the project,
 /// names git refuses): it has to be fixed in the sandbox first.
 pub fn work_stuck(sandbox_dir: &Path) -> bool {
-    std::fs::read_to_string(sandbox_dir.join(WORK_RECORD))
-        .ok()
-        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-        .is_some_and(|v| v.get("stuck").and_then(|s| s.as_bool()) == Some(true))
+    work_stuck_on(sandbox_dir, cfg!(windows))
+}
+
+fn work_stuck_on(sandbox_dir: &Path, windows: bool) -> bool {
+    no_save_reaches_on(sandbox_dir, windows)
+        || std::fs::read_to_string(sandbox_dir.join(WORK_RECORD))
+            .ok()
+            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+            .is_some_and(|v| v.get("stuck").and_then(|s| s.as_bool()) == Some(true))
 }
 
 const ENDED_WITH_WORKLOAD: &str =
@@ -856,11 +861,35 @@ pub(crate) fn unsaved_work_on(sandbox_dir: &Path, windows: bool) -> Option<Strin
         ))),
         // Its guest had a copy of the folder without what the repositories hold,
         // and the save went to a repository that is gone with the run.
-        Ok(Some((p, true))) if !p.path.join(".git").exists() => Some(
+        Ok(Some(_)) if no_save_reaches_on(sandbox_dir, windows) => Some(
             "its work is not in the project (the project folder is no repository itself, and an earlier version could not save from the sandbox's own disk into such a folder: start it and copy out what you need)"
                 .to_string(),
         ),
         Ok(_) => None,
+    }
+}
+
+/// Whether no save can bring the work on the sandbox's own disk to its project:
+/// one an earlier version made for a folder of several repositories.
+pub fn no_save_reaches(sandbox_dir: &Path) -> bool {
+    no_save_reaches_on(sandbox_dir, cfg!(windows))
+}
+
+fn no_save_reaches_on(sandbox_dir: &Path, windows: bool) -> bool {
+    let own = own_disk_workspace(sandbox_dir, windows).ok().flatten();
+    own.is_some_and(|(p, older)| older && p.path.is_dir() && !p.path.join(".git").exists())
+}
+
+/// To add to [`unsaved_work`] for a user of the command line: how to save the
+/// work of the sandbox `name`. Empty when nothing does.
+pub fn save_by_cli(sandbox_dir: &Path, name: &str) -> String {
+    save_by_cli_on(sandbox_dir, name, cfg!(windows))
+}
+
+pub(crate) fn save_by_cli_on(sandbox_dir: &Path, name: &str, windows: bool) -> String {
+    match no_save_reaches_on(sandbox_dir, windows) {
+        true => String::new(),
+        false => format!(" (`nanosb restart {name}`, then `nanosb stop {name}`, saves it)"),
     }
 }
 
@@ -1565,6 +1594,13 @@ mod tests {
         assert_eq!(super::saved_work_on(dir, true), None);
         let why = super::unsaved_work_on(dir, true).unwrap();
         assert!(why.contains("copy out what you need"), "{why}");
+        // Nor is a start and a stop named as the way, which can't work there.
+        assert!(super::no_save_reaches_on(dir, true) && super::work_stuck_on(dir, true));
+        assert_eq!(super::save_by_cli_on(dir, "a", true), "");
+        std::fs::create_dir(app.join(".git")).unwrap();
+        assert!(!super::no_save_reaches_on(dir, true) && !super::work_stuck_on(dir, true));
+        assert!(super::save_by_cli_on(dir, "a", true).contains("`nanosb stop a`"));
+        std::fs::remove_dir(app.join(".git")).unwrap();
         assert_eq!(super::unsaved_work_on(dir, false), None);
     }
 
