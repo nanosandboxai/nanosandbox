@@ -554,6 +554,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.100.1
+        with:
+          # libkrun-via-libc's build script formats generated code (as release-windows.yml).
+          components: rustfmt
       - name: The machine
         run: |
           $id = [Security.Principal.WindowsIdentity]::GetCurrent()
