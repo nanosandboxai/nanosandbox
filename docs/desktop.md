@@ -1352,7 +1352,8 @@ all** in the head empties the list. Tab cycles through the popover's buttons,
 Esc or an outside click closes it, and opening it marks everything read. A
 kill is worded by the app from the teardown result ("Killed" with the sandbox
 as its chip: work committed and fetched back, no clone on record so teardown
-was skipped, or an error card when the teardown failed).
+was skipped, "Killed, its clone stays" when another sandbox works in it, or an
+error card when the teardown failed).
 
 Errors are worded plainly (`desktop/src/errors.ts`): the title says what
 failed ("Could not remove pgdata"), the detail one sentence for the class of
