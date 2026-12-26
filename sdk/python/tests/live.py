@@ -153,9 +153,10 @@ class Helper:
         self.dir = Path(tempfile.mkdtemp(prefix=f"nsb-{RUN}-"))
         self.socket = str(self.dir / "helper.sock")
         self.log = self.dir / "helper.log"
+        env = {k: v for k, v in os.environ.items() if k != "NANOSB_HELPER_LOG"}  # its log comes here
         with open(self.log, "wb") as log:
             self.proc = subprocess.Popen(
-                serve_command(binary, self.socket), stdout=log, stderr=log
+                serve_command(binary, self.socket), stdout=log, stderr=log, env=env
             )
         deadline = time.monotonic() + 30
         while not os.path.exists(self.socket):

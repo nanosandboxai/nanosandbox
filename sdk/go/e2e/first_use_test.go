@@ -65,8 +65,9 @@ func TestLiveFirstUse(t *testing.T) {
 	if files, err := os.ReadDir(home); err != nil || len(files) > 0 {
 		t.Fatalf("%s is not empty: %v (%v)", home, files, err)
 	}
+	// live.py shows the helper's log after a failure.
 	for _, entry := range os.Environ() {
-		if name, _, _ := strings.Cut(entry, "="); strings.HasPrefix(name, "NANOSB_") {
+		if name, _, _ := strings.Cut(entry, "="); strings.HasPrefix(name, "NANOSB_") && name != "NANOSB_HELPER_LOG" {
 			unset(t, name)
 		}
 	}

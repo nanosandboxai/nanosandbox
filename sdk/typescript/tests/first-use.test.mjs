@@ -25,7 +25,10 @@ test("first use: download, install, start and run", { skip: SKIP }, async (t) =>
   const home = given || mkdtempSync(join(tmpdir(), "nsb-"));
   assert.deepEqual(readdirSync(home), []);
   if (!given) t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }));
-  for (const key of Object.keys(process.env)) if (key.startsWith("NANOSB_")) delete process.env[key];
+  for (const key of Object.keys(process.env)) {
+    // live.py shows the helper's log after a failure.
+    if (key.startsWith("NANOSB_") && key !== "NANOSB_HELPER_LOG") delete process.env[key];
+  }
   process.env.NANOSB_HOME = home;
   process.env.NANOSB_RUNTIME_URL = url;
   assert.equal(findRuntimeBin(), null, "this helper would be used, and nothing installed");

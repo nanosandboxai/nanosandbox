@@ -42,7 +42,8 @@ public class FirstUseTest {
         var home = given ?? (own = Directory.CreateTempSubdirectory("nsb-").FullName);
         Assert.AreEqual(0, Directory.GetFileSystemEntries(home).Length, home + " is not empty");
         foreach (string name in Environment.GetEnvironmentVariables().Keys) {
-            if (name.StartsWith("NANOSB_")) {
+            // live.py shows the helper's log after a failure.
+            if (name.StartsWith("NANOSB_") && name != "NANOSB_HELPER_LOG") {
                 Set(name, null);
             }
         }

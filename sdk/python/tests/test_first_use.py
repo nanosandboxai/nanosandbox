@@ -51,7 +51,8 @@ class FirstUseTest(unittest.TestCase):
         if self.home != os.environ.get("NANOSB_LIVE_HOME"):
             self.addCleanup(shutil.rmtree, self.home, ignore_errors=True)
         self.assertEqual(os.listdir(self.home), [])
-        env = {k: v for k, v in os.environ.items() if not k.startswith("NANOSB_")}
+        # live.py shows the helper's log after a failure.
+        env = {k: v for k, v in os.environ.items() if not k.startswith("NANOSB_") or k == "NANOSB_HELPER_LOG"}
         env.update(NANOSB_HOME=self.home, NANOSB_RUNTIME_URL=str(url))
         patch = mock.patch.dict(os.environ, env, clear=True)
         patch.start()

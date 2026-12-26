@@ -126,7 +126,8 @@ export class Helper {
     helper.log = join(helper.dir, "helper.log");
     const log = openSync(helper.log, "w");
     const [exe, args] = serveCommand(binary, helper.socket);
-    helper.proc = spawn(exe, args, { stdio: ["ignore", log, log], windowsHide: true });
+    const { NANOSB_HELPER_LOG, ...env } = process.env; // its log comes here
+    helper.proc = spawn(exe, args, { stdio: ["ignore", log, log], windowsHide: true, env });
     closeSync(log);
     helper.ended = new Promise((resolve) => {
       helper.proc.once("exit", () => resolve(true));

@@ -199,8 +199,7 @@ Other variables: `${image}`, `${tmp}` (an empty folder on the host) and what
 - `fs_write` with `pieces` writes that many bytes at a time, appending.
 - `seen` waits until the output a background step collected (`exec_stream`, or
   `logs_follow` with each line and a newline) contains `text`.
-- `get` with `until` asks until the sandbox has that state. `state`, `wait` and
-  others are not reliable at the moment a sandbox ends (see `follow_end.json`).
+- `get` with `until` asks until the sandbox has that state.
 - `logs*` answer only the lines that begin with `prefix`: the runtime adds lines
   of its own. The cursors of all lines must rise.
 - `attach_read` reads the console until everything it said contains `until`,

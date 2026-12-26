@@ -281,6 +281,7 @@ internal sealed class LiveHelper : IDisposable {
         foreach (var arg in new[] { "serve", "--socket", Socket }) {
             start.ArgumentList.Add(arg);
         }
+        start.Environment.Remove("NANOSB_HELPER_LOG"); // its log comes here
         process = new Process { StartInfo = start };
         process.OutputDataReceived += Keep;
         process.ErrorDataReceived += Keep;

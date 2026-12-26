@@ -215,6 +215,7 @@ func startHelper(t *testing.T) *helper {
 	defer log.Close()
 	h.cmd = exec.Command(binary, "serve", "--socket", h.socket)
 	h.cmd.Stdout, h.cmd.Stderr = log, log
+	h.cmd.Env = append(os.Environ(), "NANOSB_HELPER_LOG=") // its log comes here
 	if err := h.cmd.Start(); err != nil {
 		t.Fatal(err)
 	}

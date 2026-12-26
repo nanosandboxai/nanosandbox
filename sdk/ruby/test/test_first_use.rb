@@ -22,7 +22,8 @@ class FirstUseTest < Minitest::Test
     # finds again if this program is killed, and removes it.
     @home = ENV["NANOSB_LIVE_HOME"] || (@own = Dir.mktmpdir("nsb-"))
     assert_empty Dir.children(@home)
-    ENV.delete_if { |key, _| key.start_with?("NANOSB_") }
+    # live.py shows the helper's log after a failure.
+    ENV.delete_if { |key, _| key.start_with?("NANOSB_") && key != "NANOSB_HELPER_LOG" }
     ENV["NANOSB_HOME"] = @home
     ENV["NANOSB_RUNTIME_URL"] = url
   end

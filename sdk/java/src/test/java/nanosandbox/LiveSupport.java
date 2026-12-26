@@ -119,6 +119,12 @@ public final class LiveSupport {
     }
   }
 
+  /** Whether the first use must not see this variable; live.py shows the helper's log. */
+  static boolean isSetting(String variable) {
+    String name = variable.toUpperCase();
+    return name.startsWith("NANOSB_") && !name.equals("NANOSB_HELPER_LOG");
+  }
+
   /** What the runtime says about these sandboxes. */
   public static String boxLogs(Iterable<String> names) {
     Path home =
@@ -237,11 +243,12 @@ public final class LiveSupport {
       Path endpoint = dir.resolve("helper.sock");
       socket = endpoint.toString();
       log = dir.resolve("helper.log");
-      process =
+      ProcessBuilder serve =
           new ProcessBuilder(binary, "serve", "--socket", socket)
               .redirectErrorStream(true)
-              .redirectOutput(log.toFile())
-              .start();
+              .redirectOutput(log.toFile());
+      serve.environment().remove("NANOSB_HELPER_LOG"); // its log comes here
+      process = serve.start();
       long deadline = System.nanoTime() + Duration.ofSeconds(30).toNanos();
       while (!Files.exists(endpoint)) {
         if (process.waitFor(50, TimeUnit.MILLISECONDS) || System.nanoTime() > deadline) {
@@ -671,7 +678,7 @@ public final class LiveSupport {
                 mainClass,
                 mode);
         Map<String, String> env = program.environment();
-        env.keySet().removeIf(name -> name.toUpperCase().startsWith("NANOSB_"));
+        env.keySet().removeIf(LiveSupport::isSetting);
         env.put("NANOSB_HOME", home.toString());
         env.put("NANOSB_RUNTIME_URL", url);
         env.put("NANOSB_TEST_IMAGE", IMAGE);

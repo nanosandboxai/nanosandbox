@@ -127,7 +127,8 @@ module Live
       @dir = Dir.mktmpdir("nsb-#{RUN}-")
       @socket = Nanosandbox.helper_endpoint(@dir)
       @log = File.join(@dir, "helper.log")
-      @ended = Process.detach(spawn(binary, "serve", "--socket", @socket, %i[out err] => [@log, "w"]))
+      env = { "NANOSB_HELPER_LOG" => nil } # its log comes here
+      @ended = Process.detach(spawn(env, binary, "serve", "--socket", @socket, %i[out err] => [@log, "w"]))
       deadline = Time.now + 30
       until File.exist?(@socket)
         if !@ended.alive? || Time.now > deadline
