@@ -497,6 +497,11 @@ async function runScenario(binPath, scenarioFile, onProc) {
     }
 
     const failures = evaluateAssert(assertBlock, state);
+    try {
+      await client._call({ type: "conformance_finish" });
+    } catch (e) {
+      failures.push(`finish: ${e.message}`);
+    }
     if (failures.length) return { ok: false, message: failures.join("; ") };
     return { ok: true, message: "ok" };
   } finally {

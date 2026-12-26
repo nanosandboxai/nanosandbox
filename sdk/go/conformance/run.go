@@ -755,6 +755,11 @@ func runScenario(binPath, scenarioFile string) (bool, string) {
 	}
 
 	failures := evaluateAssert(assertBlock, state)
+	finish := nanosandbox.JsonObjectValue()
+	finish.Set("type", nanosandbox.JsonStringValue("conformance_finish"))
+	if _, ferr := client.Call(finish); ferr != nil {
+		failures = append(failures, "finish: "+ferr.Error())
+	}
 	if len(failures) > 0 {
 		return false, strings.Join(failures, "; ")
 	}

@@ -517,6 +517,11 @@ def run_scenario(bin_path, scenario_file)
     end
 
     failures = evaluate_assert(assert_block, state)
+    begin
+      client.call_raw("type" => "conformance_finish")
+    rescue NanosbError => e
+      failures << "finish: #{e.message}"
+    end
     failures.empty? ? [true, "ok"] : [false, failures.join("; ")]
   ensure
     begin

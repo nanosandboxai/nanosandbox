@@ -4,6 +4,7 @@
   "capabilities": ["lifecycle", "volumes"],
   "steps": [
     {
+      "optional": true,
       "expect": {
         "type": "create",
         "spec": {
@@ -29,6 +30,7 @@
       "respond": { "type": "ok", "version": "1.0.0" }
     },
     {
+      "optional": true,
       "expect": {
         "type": "create",
         "spec": {
@@ -52,6 +54,7 @@
       "respond": { "type": "ok", "version": "1.0.0" }
     },
     {
+      "optional": true,
       "expect": {
         "type": "create",
         "spec": {
@@ -70,6 +73,7 @@
       "respond": { "type": "ok", "version": "1.0.0" }
     },
     {
+      "optional": true,
       "expect": {
         "type": "create",
         "spec": {
@@ -85,6 +89,7 @@
       "respond": { "type": "ok", "version": "1.0.0" }
     },
     {
+      "optional": true,
       "expect": {
         "type": "volume_create", "name": "box",
         "volume": { "name": "every-field", "dir": "/host/v", "disk_image": "/host/v.raw", "fstype": "ext4", "quota_bytes": 1048576 }
@@ -92,6 +97,7 @@
       "respond": { "type": "volume", "name": "every-field", "used_bytes": 0 }
     },
     {
+      "optional": true,
       "expect": {
         "type": "volume_create", "name": "box",
         "volume": { "name": "dotnet", "dir": "/host/v" }

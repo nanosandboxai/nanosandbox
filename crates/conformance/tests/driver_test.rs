@@ -11,7 +11,7 @@
 //! evaluator; splitting it would scatter one driver across files.
 
 use std::collections::HashSet;
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
@@ -21,7 +21,9 @@ use std::time::Duration;
 use nanosb_client::connection::Connection;
 use nanosb_client::{AttachSession, Error, SandboxClient};
 use nanosb_conformance::matcher::required_capability;
+use nanosb_conformance::server::FINISH;
 use nanosb_conformance::Scenario;
+use nanosb_platform::local::LocalStream;
 use nanosb_protocol::{
     base64_decode, base64_encode, Capability, ErrorCode, ExecRequest, ExecResult, FsEntry, FsStat,
     GuestEvent, ImageInfo, ImagePruneResult, ImagePullProgress, LogLine, LogSource, LogsSpec,
@@ -1248,7 +1250,23 @@ fn drive_scenario(
         }
     }
 
-    evaluate_assert(&scenario.assert, state)
+    evaluate_assert(&scenario.assert, state)?;
+    finish(server_path)
+}
+
+/// Ask the harness whether every step was driven, in order.
+fn finish(server_path: &Path) -> Result<(), String> {
+    let mut stream = LocalStream::connect(server_path).map_err(|e| e.to_string())?;
+    writeln!(stream, "{}", serde_json::json!({ "type": FINISH })).map_err(|e| e.to_string())?;
+    let mut line = String::new();
+    BufReader::new(stream)
+        .read_line(&mut line)
+        .map_err(|e| e.to_string())?;
+    let answer: Value = serde_json::from_str(&line).map_err(|e| e.to_string())?;
+    match answer["type"].as_str() {
+        Some("ok") => Ok(()),
+        _ => Err(format!("finish: {}", answer["message"])),
+    }
 }
 
 /// Run one scenario end to end: spawn the harness binary, connect the client,

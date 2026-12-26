@@ -17,6 +17,10 @@ use serde_json::Value;
 use crate::matcher::{is_terminal_frame, names_no_sandbox, partial_match, required_capability};
 use crate::scenario::{Scenario, Step};
 
+/// What a driver sends, on a connection of its own, when it has driven the
+/// scenario. Not a request of the protocol.
+pub const FINISH: &str = "conformance_finish";
+
 /// A running conformance server on a Unix stream socket.
 pub struct ConformanceServer {
     path: PathBuf,
@@ -40,15 +44,15 @@ impl ConformanceServer {
 
         let caps = caps.unwrap_or_else(|| parse_caps(&scenario.capabilities));
         let steps = Arc::new(scenario.steps);
-        let cursor = Arc::new(Mutex::new(0usize));
+        let progress = Arc::new(Mutex::new(Progress::default()));
         let stop = Arc::new(AtomicBool::new(false));
 
         let caps_t = caps.clone();
         let steps_t = Arc::clone(&steps);
-        let cursor_t = Arc::clone(&cursor);
+        let progress_t = Arc::clone(&progress);
         let stop_t = Arc::clone(&stop);
         let handle = std::thread::spawn(move || {
-            serve(listener, caps_t, steps_t, cursor_t, stop_t);
+            serve(listener, caps_t, steps_t, progress_t, stop_t);
         });
 
         Ok(Self {
@@ -81,11 +85,44 @@ impl Drop for ConformanceServer {
     }
 }
 
+/// How far the scenario is.
+#[derive(Default)]
+struct Progress {
+    /// The next step.
+    next: usize,
+    /// The first request that was not the next step's.
+    unexpected: Option<String>,
+}
+
+impl Progress {
+    /// The answer to [`FINISH`]: `ok` when every request was the next step's
+    /// and none is left, except optional ones.
+    fn finish(&self, steps: &[Step]) -> Value {
+        if let Some(req) = &self.unexpected {
+            return error_frame("internal", &format!("not the next step: {req}"));
+        }
+        match steps.iter().skip(self.next).position(|s| !s.optional) {
+            Some(n) => {
+                let i = self.next + n;
+                let ty = steps[i].expect.as_ref().map_or("any", |e| {
+                    e.get("type").and_then(Value::as_str).unwrap_or("any")
+                });
+                error_frame("internal", &format!("step {} ({ty}) was left out", i + 1))
+            }
+            None => serde_json::json!({ "type": "ok", "version": PROTOCOL_VERSION }),
+        }
+    }
+}
+
+fn is_finish(line: &str) -> bool {
+    serde_json::from_str::<Value>(line).is_ok_and(|v| v["type"] == FINISH)
+}
+
 fn serve(
     listener: LocalListener,
     caps: Vec<Capability>,
     steps: Arc<Vec<Step>>,
-    cursor: Arc<Mutex<usize>>,
+    progress: Arc<Mutex<Progress>>,
     stop: Arc<AtomicBool>,
 ) {
     while !stop.load(Ordering::SeqCst) {
@@ -96,9 +133,9 @@ fn serve(
                 }
                 let caps = caps.clone();
                 let steps = Arc::clone(&steps);
-                let cursor = Arc::clone(&cursor);
+                let progress = Arc::clone(&progress);
                 let stop = Arc::clone(&stop);
-                std::thread::spawn(move || handle_conn(stream, caps, steps, cursor, stop));
+                std::thread::spawn(move || handle_conn(stream, caps, steps, progress, stop));
             }
             Err(_) => break,
         }
@@ -109,7 +146,7 @@ fn handle_conn(
     stream: LocalStream,
     caps: Vec<Capability>,
     steps: Arc<Vec<Step>>,
-    cursor: Arc<Mutex<usize>>,
+    progress: Arc<Mutex<Progress>>,
     stop: Arc<AtomicBool>,
 ) {
     let mut writer = stream.try_clone().expect("clone stream");
@@ -145,7 +182,7 @@ fn handle_conn(
         if stop.load(Ordering::SeqCst) {
             return;
         }
-        let (req, typed) = match next_request(&rx, &steps, &cursor, &mut writer, greeted) {
+        let (req, typed) = match next_request(&rx, &steps, &progress, &mut writer, greeted) {
             Some(r) => r,
             None => return,
         };
@@ -187,12 +224,12 @@ fn handle_conn(
             }
             continue;
         }
-        let mut guard = cursor.lock().unwrap();
-        let idx = find_step(&steps, *guard, &req);
+        let mut guard = progress.lock().unwrap();
+        let idx = find_step(&steps, guard.next, &req);
         match idx {
             Some(i) => {
                 let step = &steps[i];
-                *guard = i + 1;
+                guard.next = i + 1;
                 drop(guard);
                 if let Some(d) = step.delay_ms {
                     std::thread::sleep(Duration::from_millis(d));
@@ -203,6 +240,7 @@ fn handle_conn(
                 open = OpenStream::after(&typed, &step.respond, open);
             }
             None => {
+                guard.unexpected.get_or_insert_with(|| req.to_string());
                 drop(guard);
                 if write_frame(
                     &mut writer,
@@ -287,7 +325,7 @@ fn refusal(req: &Request, open: Option<OpenStream>) -> Option<ProtocolError> {
 fn next_request(
     rx: &mpsc::Receiver<String>,
     steps: &[Step],
-    cursor: &Mutex<usize>,
+    progress: &Mutex<Progress>,
     writer: &mut LocalStream,
     greeted: bool,
 ) -> Option<(Value, Request)> {
@@ -295,7 +333,7 @@ fn next_request(
     let mut wait_cursor: Option<usize> = None;
     let mut deadline: Option<Instant> = None;
     loop {
-        let cur = *cursor.lock().unwrap();
+        let cur = progress.lock().unwrap().next;
         if wait_cursor != Some(cur) {
             wait_cursor = Some(cur);
             deadline = steps
@@ -308,6 +346,11 @@ fn next_request(
             Ok(line) => {
                 let trimmed = line.trim();
                 if trimmed.is_empty() {
+                    continue;
+                }
+                if is_finish(trimmed) {
+                    let answer = progress.lock().unwrap().finish(steps);
+                    write_frame(writer, &answer).ok()?;
                     continue;
                 }
                 let read = serde_json::from_str::<Request>(trimmed)
@@ -325,8 +368,8 @@ fn next_request(
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 if let Some(d) = deadline {
                     if Instant::now() >= d {
-                        let mut guard = cursor.lock().unwrap();
-                        if steps.get(*guard).and_then(|s| s.timeout_ms).is_some() {
+                        let mut guard = progress.lock().unwrap();
+                        if steps.get(guard.next).and_then(|s| s.timeout_ms).is_some() {
                             if write_frame(
                                 writer,
                                 &error_frame("timeout", "step wait budget elapsed"),
@@ -335,7 +378,7 @@ fn next_request(
                             {
                                 return None;
                             }
-                            *guard += 1;
+                            guard.next += 1;
                         }
                         continue;
                     }
@@ -347,12 +390,18 @@ fn next_request(
     }
 }
 
-/// First step at or after `from` whose `expect` matches `req`.
-fn find_step(steps: &[Step], from: usize, req: &Value) -> Option<usize> {
-    (from..steps.len()).find(|&i| match &steps[i].expect {
-        Some(needle) => partial_match(needle, req),
-        None => true,
-    })
+/// The step `req` takes: the next one, or a later one if every step before it
+/// is optional.
+fn find_step(steps: &[Step], next: usize, req: &Value) -> Option<usize> {
+    for (i, step) in steps.iter().enumerate().skip(next) {
+        if step.expect.as_ref().is_none_or(|e| partial_match(e, req)) {
+            return Some(i);
+        }
+        if !step.optional {
+            break;
+        }
+    }
+    None
 }
 
 /// Write a step's response frames. A list is flushed back-to-back, stopping
@@ -690,6 +739,79 @@ mod tests {
                 Some(a) => a["code"].as_str().unwrap_or(a["type"].as_str().unwrap()),
             })
             .collect()
+    }
+
+    fn two_chunks() -> Scenario {
+        let ok = serde_json::json!({"type": "ok", "version": "1"});
+        let chunk = |data: &str, eof: bool| {
+            serde_json::json!({
+                "expect": {"type": "fs_data", "data_base64": data, "eof": eof}, "respond": ok
+            })
+        };
+        scenario_with(
+            vec![
+                serde_json::json!({"expect": {"type": "fs_write_stream"}, "respond": ok}),
+                chunk("Y2h1bmsx", false),
+                chunk("Y2h1bmsy", true),
+            ],
+            vec!["fs"],
+        )
+    }
+
+    /// The answer to each request, then to `conformance_finish` on a
+    /// connection of its own.
+    fn run_and_finish(scenario: Scenario, reqs: &[Value]) -> (Vec<Value>, Value) {
+        let server = ConformanceServer::start(scenario, None, None).unwrap();
+        let (mut stream, mut reader) = connect(server.path());
+        hello(&mut stream, &mut reader);
+        let got = reqs
+            .iter()
+            .map(|r| {
+                send_req(&mut stream, r);
+                read_resp(&mut reader)
+            })
+            .collect();
+        let (mut stream, mut reader) = connect(server.path());
+        send_req(&mut stream, &serde_json::json!({"type": FINISH}));
+        (got, read_resp(&mut reader))
+    }
+
+    /// A client that leaves out a step, in the middle or at the end, does not
+    /// pass: here, one that drops a chunk of a streamed write.
+    #[test]
+    fn a_step_that_is_left_out_fails_the_scenario() {
+        let open = serde_json::json!({"type": "fs_write_stream", "name": "box", "path": "/a"});
+        let first = serde_json::json!({"type": "fs_data", "data_base64": "Y2h1bmsx", "eof": false});
+        let last = serde_json::json!({"type": "fs_data", "data_base64": "Y2h1bmsy", "eof": true});
+
+        let (got, end) = run_and_finish(two_chunks(), &[open.clone(), first.clone(), last.clone()]);
+        assert!(got.iter().all(|r| r["type"] == "ok"), "{got:?}");
+        assert_eq!(end["type"], "ok", "{end}");
+
+        let (got, end) = run_and_finish(two_chunks(), &[open.clone(), last]);
+        assert_eq!(got[1]["code"], "internal", "{got:?}");
+        assert_eq!(end["type"], "error", "{end}");
+
+        let (_, end) = run_and_finish(two_chunks(), &[open, first]);
+        assert_eq!(end["type"], "error", "{end}");
+        assert!(end["message"].as_str().unwrap().contains("step 3"), "{end}");
+    }
+
+    /// Only a step marked `optional` can be left out.
+    #[test]
+    fn an_optional_step_can_be_left_out() {
+        let step = |ty: &str| {
+            serde_json::json!({
+                "expect": {"type": ty}, "optional": true, "respond": {"type": "ok", "version": "1"}
+            })
+        };
+        let s = scenario_with(
+            vec![step("list"), step("ping"), step("list")],
+            vec!["lifecycle"],
+        );
+        let (got, end) = run_and_finish(s, &[serde_json::json!({"type": "ping"})]);
+        assert_eq!(got[0]["type"], "ok");
+        assert_eq!(end["type"], "ok", "{end}");
     }
 
     /// Like the helper: a request that is not one of the protocol's is

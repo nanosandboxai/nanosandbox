@@ -833,7 +833,14 @@ private fun runScenario(binPath: String, scenarioFile: String): ScenarioResult {
             }
         }
 
-        val failures = evaluateAssert(assertBlock, state)
+        val failures = ArrayList(evaluateAssert(assertBlock, state))
+        val finish = KtJson.obj()
+        finish.set("type", KtJson.str("conformance_finish"))
+        try {
+            client.call(finish)
+        } catch (e: NanosbError) {
+            failures.add("finish: ${e.message()}")
+        }
         if (!failures.isEmpty()) {
             return ScenarioResult(false, failures.joinToString("; "))
         }
