@@ -197,6 +197,9 @@ struct Sought {
     /// The folder itself, if it is there: it has more names than one (a short
     /// name on Windows, a link above it).
     id: Option<nanosb_platform::fs::FileId>,
+    /// The folder it is in, and its name there: a clone that is being removed is
+    /// under another name for a moment, and none of its paths leads to it then.
+    place: Option<(nanosb_platform::fs::FileId, String)>,
     windows: bool,
 }
 
@@ -205,8 +208,18 @@ impl Sought {
         Self {
             key: path_key(&path.to_string_lossy()),
             id: nanosb_platform::fs::path_file_id(path).ok(),
+            place: Self::place_of(path, cfg!(windows), &nanosb_platform::fs::path_file_id),
             windows: cfg!(windows),
         }
+    }
+
+    fn place_of(
+        path: &Path,
+        windows: bool,
+        id: &impl Fn(&Path) -> std::io::Result<nanosb_platform::fs::FileId>,
+    ) -> Option<(nanosb_platform::fs::FileId, String)> {
+        let name = path_key_on(&path.file_name()?.to_string_lossy(), windows);
+        Some((id(path.parent()?).ok()?, name))
     }
 
     /// Whether the string `value` names it: by its text ([`names_path`]), or as a
@@ -225,9 +238,16 @@ impl Sought {
         if elsewhere(&path_key_on(value, self.windows)) && !elsewhere(&self.key) {
             return false;
         }
-        let same = |at: &Path| id(at).ok() == self.id;
+        let same = |at: &Path| {
+            (self.id.is_some() && id(at).ok() == self.id)
+                || (self.place.as_ref()).is_some_and(|(_, name)| {
+                    let its = at.file_name().unwrap_or_default().to_string_lossy();
+                    path_key_on(&its, self.windows) == *name
+                        && Self::place_of(at, self.windows, &id) == self.place
+                })
+        };
         names_path(value, &self.key, self.windows)
-            || (self.id.is_some()
+            || ((self.id.is_some() || self.place.is_some())
                 && Path::new(value).is_absolute()
                 && Path::new(value).ancestors().any(same))
     }
@@ -451,7 +471,7 @@ pub fn other_user_of(
     other_user_within(sandboxes_root, clone, me, RECORDS_WAIT)
 }
 
-fn other_user_within(
+pub(crate) fn other_user_within(
     sandboxes_root: &Path,
     clone: &Path,
     me: Option<&str>,
@@ -517,6 +537,11 @@ enum WorksIn {
 }
 
 fn works_in(dir: &Path, sought: &Sought) -> WorksIn {
+    // Also over the records of an earlier sandbox of that name.
+    let named = crate::starting::clone_named(dir);
+    if named.is_some_and(|named| config_names_path(&named, sought)) {
+        return WorksIn::Yes;
+    }
     let (mut unreadable, mut missing) = (false, None);
     for file in ["config.json", "deploy.json"] {
         match std::fs::read(dir.join(file)) {
@@ -1027,9 +1052,12 @@ mod tests {
         assert_eq!(config_names(&text(&clone), &named), Some(true));
         // The folder it is in is not it.
         assert_eq!(config_names(&text(&real), &clone), Some(false));
-        // Gone: only its name is left to go by.
+        // Gone, or moved aside: its place is left to go by.
         std::fs::remove_dir_all(&clone).unwrap();
-        assert_eq!(config_names(&text(&clone), &clone), Some(true));
+        for at in [&clone, &named, &named.join("sub")] {
+            assert_eq!(config_names(&text(at), &clone), Some(true), "{at:?}");
+            assert_eq!(config_names(&text(at), &other), Some(false), "{at:?}");
+        }
     }
 
     /// A path on another computer in some sandbox's config is not opened, which can
@@ -1043,6 +1071,7 @@ mod tests {
             let sought = Sought {
                 key: path_key_on(clone, true),
                 id,
+                place: None,
                 windows: true,
             };
             let asked = std::cell::Cell::new(false);
@@ -1098,12 +1127,19 @@ mod tests {
         // One that copies its project for minutes says at once where to.
         claim.works_in(&tmp.path().join("clones/a10"));
         assert_eq!(ask(0), Ok(None));
+        // Also over the records of an earlier sandbox of that name.
+        for file in ["config.json", "deploy.json"] {
+            std::fs::write(dir.join(file), "{}").unwrap();
+        }
         claim.works_in(&clone);
         let fork = OtherUser {
             sandbox: "fork".into(),
             unreadable: false,
         };
         assert_eq!(ask(0), Ok(Some(fork.clone())));
+        for file in ["config.json", "deploy.json"] {
+            std::fs::remove_file(dir.join(file)).unwrap();
+        }
         // What another process left says nothing.
         let file = dir.join(crate::starting::CLONE_FILE);
         std::fs::write(&file, r#"{"pid":1,"stamp":1,"clone":"/x"}"#).unwrap();
@@ -1149,6 +1185,7 @@ mod tests {
         let named = |path: &str, windows| Sought {
             key: path_key_on(path, windows),
             id: None,
+            place: None,
             windows,
         };
         let deploy = |host: &str| {

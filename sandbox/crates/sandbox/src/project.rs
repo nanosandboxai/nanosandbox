@@ -1646,15 +1646,70 @@ pub(crate) fn source_of(clone: &Path) -> Option<UserRepo> {
     UserRepo::of(&source.join(below.as_path()), Some(clone)).ok()
 }
 
-/// Prefix of the name a clone gets when it is being deleted.
+/// Prefix of the name a clone gets when it is being deleted: from then on nobody
+/// may use it.
 const REMOVED_PREFIX: &str = ".removed-";
 
-/// Whether `dir` is a clone that was being deleted when that was cut short
-/// ([`remove_clone`]): its work was saved, and what is left of it must never
-/// be taken for the clone (it would read as deletions).
+/// Prefix of the name a clone has while it is asked for the last time whether
+/// anybody works in it ([`remove_clone`]). It is not to be deleted: it gets its name
+/// back ([`put_back`]).
+const ASIDE_PREFIX: &str = ".aside-";
+
+/// Whether `dir` is a clone that was being deleted when that was cut short, or
+/// about to be ([`remove_clone`]): what is left of it must never be taken for the
+/// clone (it would read as deletions).
 pub fn is_removed_clone(dir: &Path) -> bool {
-    dir.file_name()
-        .is_some_and(|n| n.to_string_lossy().starts_with(REMOVED_PREFIX))
+    dir.file_name().is_some_and(|n| {
+        let n = n.to_string_lossy();
+        n.starts_with(REMOVED_PREFIX) || n.starts_with(ASIDE_PREFIX)
+    })
+}
+
+/// The clone that the folder at `aside` is, and since when it has that name.
+fn aside_from(aside: &Path) -> Option<(PathBuf, std::time::SystemTime)> {
+    let name = aside.file_name()?.to_str()?.strip_prefix(ASIDE_PREFIX)?;
+    let (name, stamp) = name.rsplit_once('-')?;
+    let since = std::time::Duration::from_nanos(stamp.parse().ok()?);
+    Some((
+        aside.with_file_name(name),
+        std::time::UNIX_EPOCH.checked_add(since)?,
+    ))
+}
+
+/// Where `clone` was moved to by a removal that is not decided yet, or that could
+/// not move it back.
+pub fn aside_of(clone: &Path) -> Option<PathBuf> {
+    let beside = std::fs::read_dir(clone.parent()?).ok()?;
+    let mut beside = beside.flatten().map(|e| e.path());
+    beside.find(|aside| aside_from(aside).is_some_and(|(of, _)| of == clone))
+}
+
+/// The clone that `path`, which is not there, is or is in, if it is only aside
+/// ([`aside_of`]), and where.
+pub fn moved_aside(path: &Path) -> Option<(PathBuf, PathBuf)> {
+    let mut missing = path.ancestors().take_while(|p| !p.exists());
+    missing.find_map(|clone| Some((clone.to_path_buf(), aside_of(clone)?)))
+}
+
+/// Give the clone at `aside` its name `clone` again. `Err` says where it is.
+fn put_back(aside: &Path, clone: &Path) -> Result<(), String> {
+    // An empty folder that somebody made in its place.
+    let _ = std::fs::remove_dir(clone);
+    let moved = move_dir(aside, clone, &|| None).unwrap_or(Ok(()));
+    moved.or_else(|e| match e.kind() {
+        // Another program was faster.
+        std::io::ErrorKind::NotFound if clone.exists() => Ok(()),
+        _ => Err(format!(
+            "it was moved aside, and could not be moved back ({e}): it is at {} now, and `nanosb cleanup`, run in the project folder, moves it back",
+            aside.display()
+        )),
+    })
+}
+
+/// Give `clone` its name back if a removal that was cut short, or that could not,
+/// left it aside.
+pub fn restore_clone(clone: &Path) -> Result<(), String> {
+    aside_of(clone).map_or(Ok(()), |aside| put_back(&aside, clone))
 }
 
 /// The clone directories in `clones`, one project's clones directory, without
@@ -1669,28 +1724,60 @@ pub fn clones_in(clones: &Path) -> std::io::Result<Vec<PathBuf>> {
     Ok(out)
 }
 
-/// Finish the deletions in `clones` that were cut short.
-pub fn sweep_removed(clones: &Path) {
+/// Longer than any removal keeps a clone aside.
+const ASIDE_MAX: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// Finish the deletions in `clones` that were cut short, and give the clones their
+/// name back whose removal was cut short before it was decided. Those that can't
+/// get it back stay, and what is returned says where.
+pub fn sweep_removed(clones: &Path) -> Vec<String> {
+    let mut stay = Vec::new();
     for entry in std::fs::read_dir(clones).into_iter().flatten().flatten() {
-        if is_removed_clone(&entry.path()) {
-            let _ = std::fs::remove_dir_all(entry.path());
+        let path = entry.path();
+        if let Some((clone, since)) = aside_from(&path) {
+            // (One that is asked about right now is left to who asks. If the clock
+            // was set, that finds it gone and leaves the clone.)
+            if since.elapsed().is_ok_and(|age| age < ASIDE_MAX) {
+                continue;
+            }
+            if let Err(why) = put_back(&path, &clone) {
+                stay.push(format!("the clone {}: {why}", clone.display()));
+            }
+        } else if entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with(REMOVED_PREFIX)
+        {
+            let _ = std::fs::remove_dir_all(path);
         }
     }
+    stay
 }
 
-/// Whether the clone at the path stays though its work is saved, and why.
-type Keep = Box<dyn Fn(&Path) -> Option<String>>;
+/// When a removal asks whether its clone may go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Moment {
+    /// Before it touches the clone: a doubt can be waited for.
+    Before,
+    /// The clone does not have its name any more, so nobody can start in it, and
+    /// who did before can be seen. It gets its name back if there is a doubt, at
+    /// once: somebody may be waiting for it.
+    Moved,
+}
+
+/// Whether a clone stays though its work is saved, and why.
+type Keep = Box<dyn Fn(Moment) -> Option<String>>;
 
 thread_local! {
     /// What a removal on this thread asks right before a clone goes.
     static KEEP: std::cell::RefCell<Option<Keep>> = const { std::cell::RefCell::new(None) };
 }
 
-/// Run `save`, which saves clones and removes them; each is removed only if
-/// `keep` has no reason against it right before, and is kept with that reason
+/// Run `save`, which saves a clone and removes it; it is removed only if `keep`
+/// has no reason against it at any [`Moment`], and is kept with that reason
 /// otherwise.
 pub fn removing_unless<T>(
-    keep: impl Fn(&Path) -> Option<String> + 'static,
+    keep: impl Fn(Moment) -> Option<String> + 'static,
     save: impl FnOnce() -> T,
 ) -> T {
     struct Asked;
@@ -1707,7 +1794,7 @@ pub fn removing_unless<T>(
 /// How long a clone that is to go waits for a look at it, which has 10 s to read
 /// and then runs git; and for another program that has something of it open.
 const LOOKED_AT: std::time::Duration = std::time::Duration::from_secs(30);
-const IN_USE: std::time::Duration = std::time::Duration::from_secs(10);
+pub const IN_USE: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Whether Windows refused to move a folder because something in it is open:
 /// access denied, or a sharing violation.
@@ -1715,34 +1802,55 @@ fn in_use(e: &std::io::Error) -> bool {
     cfg!(windows) && matches!(e.raw_os_error(), Some(5 | 32 | 33))
 }
 
-/// Delete `clone`, whose work is saved. It is renamed first: whoever is cut
-/// short (the app is closed) never leaves half of it under its own name. If
-/// it can't be renamed it stays, and `Err` says why.
+/// Move the folder `from` to `to`. On Windows a folder can't be moved while a file
+/// or folder in it is open: another program (a virus scanner, the app beside the
+/// TUI) is given some time. `keep` is asked before each try; `Err`: its reason.
+fn move_dir(
+    from: &Path,
+    to: &Path,
+    keep: &dyn Fn() -> Option<String>,
+) -> Result<std::io::Result<()>, String> {
+    let until = std::time::Instant::now() + IN_USE;
+    loop {
+        if let Some(why) = keep() {
+            return Err(why);
+        }
+        match std::fs::rename(from, to) {
+            Err(e) if in_use(&e) && std::time::Instant::now() < until => {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            moved => return Ok(moved),
+        }
+    }
+}
+
+/// Delete `clone`, whose work is saved, unless somebody works in it
+/// ([`removing_unless`]). `Err`: it stays, and why.
+///
+/// Who starts a sandbox first makes that visible (its claim, its records) and then
+/// looks whether the clone is there. Here it is the other way round: the clone's
+/// name is taken away first, and then it is asked who works in it. So whatever
+/// happens at the same moment, one of the two sees the other: a start that is not
+/// seen here finds no clone and is refused, and one that found it is seen, and
+/// the clone gets its name back.
+///
+/// Only then is it given up, by a second name: whoever is cut short (the app is
+/// closed) leaves either a clone that gets its name back, or one that is deleted
+/// ([`sweep_removed`]), and never half of it under its own name.
 fn remove_clone(clone: &Path) -> Result<(), String> {
+    let keep = |at| KEEP.with_borrow(|k| k.as_ref().and_then(|keep| keep(at)));
+    // A look of this program is waited for: it holds the clone open. (One that
+    // takes longer is told of.)
+    let _turn = crate::looks::Turn::to_remove(clone, LOOKED_AT);
     let name = clone.file_name().unwrap_or_default().to_string_lossy();
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
-    let aside = clone.with_file_name(format!("{REMOVED_PREFIX}{name}-{stamp}"));
-    // On Windows a folder can't be moved while a file or folder in it is open: a
-    // look of this program is waited for, another program (a virus scanner, the
-    // app beside the TUI) is given some time. (One that takes longer is told of.)
-    let _turn = crate::looks::Turn::to_remove(clone, LOOKED_AT);
-    let until = std::time::Instant::now() + IN_USE;
-    let moved = loop {
-        // Before each try, as the save and the waits here can take minutes: nothing
-        // may come between this and the move.
-        if let Some(why) = KEEP.with_borrow(|k| k.as_ref().and_then(|keep| keep(clone))) {
-            return Err(why);
-        }
-        match std::fs::rename(clone, &aside) {
-            Err(e) if in_use(&e) && std::time::Instant::now() < until => {
-                std::thread::sleep(std::time::Duration::from_millis(100));
-            }
-            moved => break moved,
-        }
-    };
-    match moved {
+    let named = |prefix| clone.with_file_name(format!("{prefix}{name}-{stamp}"));
+    let (aside, removed) = (named(ASIDE_PREFIX), named(REMOVED_PREFIX));
+    // Asked before each try too: the save and the waits here can take minutes, and
+    // a clone somebody works in is not to be moved without need.
+    match move_dir(clone, &aside, &|| keep(Moment::Before))? {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(e) => {
@@ -1751,8 +1859,20 @@ fn remove_clone(clone: &Path) -> Result<(), String> {
             ))
         }
     }
-    if let Err(e) = std::fs::remove_dir_all(&aside) {
-        warn!("could not delete all of {}: {e}", aside.display());
+    let stays = |why: String| match put_back(&aside, clone) {
+        Ok(()) => why,
+        Err(lost) => format!("{why}; {lost}"),
+    };
+    if let Some(why) = keep(Moment::Moved) {
+        return Err(stays(why));
+    }
+    if let Err(e) = move_dir(&aside, &removed, &|| None)? {
+        return Err(stays(format!(
+            "its work was saved, but it could not be moved away to delete it: {e}"
+        )));
+    }
+    if let Err(e) = std::fs::remove_dir_all(&removed) {
+        warn!("could not delete all of {}: {e}", removed.display());
     }
     let _ = std::fs::remove_file(kept_marker(clone));
     let _ = std::fs::remove_file(owned_marker(clone));
@@ -5798,7 +5918,7 @@ pub(crate) mod tests {
                 }
             });
             let asked = forked.clone();
-            let keep = move |_: &Path| asked.load(Ordering::SeqCst).then(|| "a fork".into());
+            let keep = move |_| asked.load(Ordering::SeqCst).then(|| "a fork".into());
             let end = removing_unless(keep, || pm.teardown_with_notes());
             ends.join().unwrap();
             assert!(clone.exists(), "{id}: {end:?}");
@@ -6372,10 +6492,60 @@ pub(crate) mod tests {
             clones.join(".removed-old-1").exists(),
             "listing deletes nothing"
         );
-        sweep_removed(&clones);
+        assert!(sweep_removed(&clones).is_empty());
         assert!(!clones.join(".removed-old-1").exists());
         remove_clone(&clones.join("abc")).unwrap();
         assert_eq!(std::fs::read_dir(&clones).unwrap().count(), 0);
+    }
+
+    /// Somebody who starts in a clone at the very moment it is moved away has it
+    /// back; if it can't be moved back it is not deleted, the reason says where it
+    /// is, and it gets its name back as soon as that can be.
+    #[test]
+    fn a_clone_somebody_started_in_gets_its_name_back() {
+        let _home = TestHome::new();
+        let (_tmp, _repo, mut pm, clone) = worked_clone("aside001");
+        let clones = clone.parent().unwrap().to_path_buf();
+        let there = clone.clone();
+        let keep = move |at| {
+            assert_eq!(there.exists(), at == Moment::Before);
+            (at == Moment::Moved).then(|| "a fork".into())
+        };
+        let why = removing_unless(keep, || pm.teardown_with_notes()).unwrap_err();
+        assert!(why.contains("because a fork"), "{why}");
+        assert!(clone.join("work.txt").exists() && pm.worktree_base.is_some());
+        assert_eq!(moved_aside(&clone), None);
+
+        // Something is in its place, as when on Windows a file in it is open.
+        let there = clone.clone();
+        let keep = move |at| {
+            (at == Moment::Moved).then(|| {
+                std::fs::create_dir(&there).unwrap();
+                std::fs::write(there.join("x"), "").unwrap();
+                "a fork".into()
+            })
+        };
+        let why = removing_unless(keep, || pm.teardown_with_notes()).unwrap_err();
+        std::fs::remove_dir_all(&clone).unwrap();
+        let (of, aside) = moved_aside(&clone.join("sub")).unwrap();
+        assert_eq!(of, clone);
+        assert!(why.contains(&aside.display().to_string()), "{why}");
+        // It may still be asked about: left alone, and never deleted or listed.
+        assert!(sweep_removed(&clones).is_empty() && aside.join("work.txt").exists());
+        assert!(clones_in(&clones).unwrap().is_empty());
+        let old = clones.join(".aside-aside001-1");
+        std::fs::rename(&aside, &old).unwrap();
+        std::fs::create_dir(&clone).unwrap();
+        std::fs::write(clone.join("x"), "").unwrap();
+        let stay = sweep_removed(&clones);
+        assert!(stay.len() == 1 && stay[0].contains(&old.display().to_string()));
+        assert!(old.join("work.txt").exists());
+        std::fs::remove_dir_all(&clone).unwrap();
+        assert!(sweep_removed(&clones).is_empty());
+        assert!(clone.join("work.txt").exists() && !old.exists());
+
+        pm.teardown_with_notes().unwrap();
+        assert!(!clone.exists() && moved_aside(&clone).is_none());
     }
 
     /// A clone that can't be renamed is not deleted in place: it stays whole,

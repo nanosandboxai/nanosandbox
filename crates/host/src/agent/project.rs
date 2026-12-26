@@ -181,18 +181,26 @@ pub enum Own<'a> {
 
 /// Run `save`, which saves the work in `clone` and removes the clone, unless a
 /// sandbox under `sandboxes_root` works in it: another one than `own`, running or
-/// not, or `own` itself as soon as it was started again. That is asked before,
-/// and once more right before the clone goes: a save takes minutes when there is
-/// much to save. Every removal of a clone goes through here.
+/// not, or `own` itself as soon as it was started again. Every removal of a clone
+/// goes through here.
 ///
-/// `Err`: the clone stays, and why; also when `own` runs again.
+/// That is asked before the save, before the clone is moved away, as a save takes
+/// minutes when there is much to save, and once more when it is. The last one
+/// decides: a start makes itself visible first (its claim, its records) and looks
+/// for the clone then ([`super::check_restart_mounts`], at each spawn). So either
+/// it is seen here, and the clone gets its name back, or it finds no clone and is
+/// refused.
+///
+/// `Err`: the clone stays, and why; also when `own` runs again. It names the place
+/// of a clone that could not get its name back.
 pub fn end_clone(
     sandboxes_root: &std::path::Path,
     own: Own<'_>,
     clone: &std::path::Path,
     save: impl FnOnce() -> Result<Vec<String>, String>,
 ) -> Result<CloneEnd, String> {
-    use crate::clone_ops::{other_user_of, Ended, RECORDS_WAIT};
+    use crate::clone_ops::{other_user_within, Ended, RECORDS_WAIT};
+    use sandbox::project::Moment;
     let (me, ended) = match own {
         Own::Nobody => (None, None),
         Own::Sandbox(name) => {
@@ -205,6 +213,8 @@ pub fn end_clone(
             (Some(name.to_string_lossy().into_owned()), Some(ended))
         }
     };
+    // An earlier end may have left it aside.
+    sandbox::project::restore_clone(clone)?;
     if let Some(why) = ended.as_ref().and_then(|own| own.in_use(RECORDS_WAIT)) {
         return Err(format!("{why}, so its clone stays"));
     }
@@ -215,11 +225,17 @@ pub fn end_clone(
     let keep = {
         let (root, whole) = (sandboxes_root.to_path_buf(), clone.to_path_buf());
         let late = late.clone();
-        move |_: &std::path::Path| {
-            if let Some(why) = ended.as_ref().and_then(|own| own.in_use(RECORDS_WAIT)) {
+        move |at| {
+            #[cfg(test)]
+            tests::at(at);
+            let within = match at {
+                Moment::Before => RECORDS_WAIT,
+                Moment::Moved => std::time::Duration::ZERO,
+            };
+            if let Some(why) = ended.as_ref().and_then(|own| own.in_use(within)) {
                 return Some(why);
             }
-            match other_user_of(&root, &whole, me.as_deref()) {
+            match other_user_within(&root, &whole, me.as_deref(), within) {
                 Ok(None) => None,
                 Ok(Some(with)) => {
                     let why = with.why();
@@ -232,8 +248,10 @@ pub fn end_clone(
     };
     let saved = sandbox::project::removing_unless(keep, save);
     match late.take() {
-        Some(with) => Ok(CloneEnd::Shared(Shared { with })),
-        None => saved.map(CloneEnd::Saved),
+        Some(with) if sandbox::project::aside_of(clone).is_none() => {
+            Ok(CloneEnd::Shared(Shared { with }))
+        }
+        _ => saved.map(CloneEnd::Saved),
     }
 }
 
@@ -327,6 +345,7 @@ fn refuse_unsaved_disk_on(sandbox_dir: &std::path::Path, windows: bool) -> anyho
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sandbox::project::Moment;
 
     fn claimed() -> (tempfile::TempDir, StartClaim) {
         let tmp = tempfile::tempdir().unwrap();
@@ -444,6 +463,113 @@ mod tests {
         let end = save_and_remove_clone(&root.join("one"), None, &mut pm).unwrap();
         assert_eq!(end, CloneEnd::Saved(Vec::new()));
         assert!(!clone.exists());
+    }
+
+    type Does = Box<dyn Fn(Moment)>;
+
+    thread_local! {
+        /// What another program does at the very moment of a question.
+        static AT: std::cell::RefCell<Option<Does>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    pub(super) fn at(moment: Moment) {
+        AT.with_borrow(|does| {
+            if let Some(does) = does {
+                does(moment)
+            }
+        });
+    }
+
+    fn doing<T>(does: impl Fn(Moment) + 'static, end: impl FnOnce() -> T) -> T {
+        AT.set(Some(Box::new(does)));
+        let ended = end();
+        AT.set(None);
+        ended
+    }
+
+    /// A fork, or the sandbox itself, that was started after the question before the
+    /// clone is moved away, which can wait for seconds: the question after it finds
+    /// that one, and the clone is back under its name, for a sandbox named by
+    /// another way to its folder too. A start that comes later finds no clone.
+    #[test]
+    fn a_start_right_before_the_clone_goes_is_seen() {
+        let src = tempfile::tempdir().unwrap();
+        repo(src.path());
+        let tmp = tempfile::tempdir().unwrap();
+        let mut pm = sandbox::ProjectMount::detect(src.path()).unwrap();
+        let clones = tmp.path().join("clones");
+        let auto = sandbox::BranchStrategy::Auto;
+        let clone = pm.setup_in(&clones, "moment01", &auto).unwrap();
+        let root = tmp.path().join("sandboxes");
+        let (one, fork) = (root.join("one"), root.join("fork"));
+        std::fs::create_dir_all(&one).unwrap();
+        #[cfg_attr(windows, allow(unused_mut))]
+        let mut named = vec![clone.clone()];
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&clones, tmp.path().join("link")).unwrap();
+            named.push(tmp.path().join("link/moment01"));
+        }
+        for path in named {
+            let config = serde_json::json!({"mounts": [{"host_path": path}]}).to_string();
+            let (made, there) = (fork.clone(), clone.clone());
+            let does = move |at| {
+                assert_eq!(there.exists(), at == Moment::Before);
+                if at == Moment::Moved {
+                    std::fs::create_dir_all(&made).unwrap();
+                    std::fs::write(made.join("config.json"), &config).unwrap();
+                }
+            };
+            let end = doing(does, || save_and_remove_clone(&one, None, &mut pm));
+            let Ok(CloneEnd::Shared(shared)) = end else {
+                panic!("{path:?}: {end:?}");
+            };
+            assert_eq!(shared.with.sandbox, "fork");
+            assert!(clone.join(".git").exists() && pm.worktree_base.is_some());
+            std::fs::remove_dir_all(&fork).unwrap();
+        }
+
+        // One whose records are not there yet: nobody waits for them now.
+        let claim = std::sync::Arc::new(std::sync::Mutex::new(None));
+        for (name, says) in [("fork", "still being made"), ("one", "is being started")] {
+            let (held, dir) = (claim.clone(), root.join(name));
+            let does = move |at| {
+                if at == Moment::Moved {
+                    *held.lock().unwrap() = Some(crate::starting::claim(&dir).unwrap());
+                }
+            };
+            let began = std::time::Instant::now();
+            let why = doing(does, || save_and_remove_clone(&one, None, &mut pm)).unwrap_err();
+            assert!(why.contains(says), "{why}");
+            assert!(began.elapsed() < crate::clone_ops::RECORDS_WAIT);
+            assert!(clone.join(".git").exists());
+            claim.lock().unwrap().take();
+            assert!(crate::starting::tests::given_up(&root.join(name)));
+        }
+
+        // It can't be moved back: that is an error that says where it is, and the
+        // next end finds it.
+        std::fs::create_dir_all(&one).unwrap();
+        let config = serde_json::json!({"mounts": [{"host_path": clone}]}).to_string();
+        let (made, place) = (fork.clone(), clone.clone());
+        let does = move |at| {
+            if at == Moment::Moved {
+                std::fs::create_dir_all(&made).unwrap();
+                std::fs::write(made.join("config.json"), &config).unwrap();
+                std::fs::create_dir(&place).unwrap();
+                std::fs::write(place.join("x"), "in its place").unwrap();
+            }
+        };
+        let end = doing(does, || save_and_remove_clone(&one, None, &mut pm));
+        std::fs::remove_dir_all(&clone).unwrap();
+        let (_, aside) = sandbox::project::moved_aside(&clone).unwrap();
+        let why = end.unwrap_err();
+        assert!(why.contains(&aside.display().to_string()), "{why}");
+        std::fs::remove_dir_all(&fork).unwrap();
+        let end = save_and_remove_clone(&one, None, &mut pm);
+        assert_eq!(end, Ok(CloneEnd::Saved(Vec::new())));
+        assert!(!clone.exists() && !aside.exists());
     }
 
     /// What a sandbox's folder says of its last run; one that runs has this

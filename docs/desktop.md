@@ -1837,7 +1837,15 @@ before the save and again right before the clone goes, after every wait, by the
 one function that every removal of a clone goes through (`agent::end_clone`). The
 ended sandbox counts as well once somebody starts it again (`nanosb restart`
 beside a Kill): that is an error, *the sandbox … was started again*, and its pane
-and clone stay. A sandbox that is being made says which clone it makes
+and clone stay. The last question comes when the clone has already lost its name
+(`.aside-<id>-…` beside it, `project::remove_clone`), and every start looks for
+its clone only once its claim and records are there
+(`agent::spawn::clone_is_there`): so either the removal sees the start and the
+clone gets its name back, for which the start waits, or the start finds no clone
+and is refused. A clone that can't get its name back (Windows, a file in it is
+open) is never deleted: the message says where it is, and the next removal,
+`nanosb cleanup`, `nanosb gc` or launch of the app puts it back
+(`project::sweep_removed`). A sandbox that is being made says which clone it makes
 before it copies the project (`StartClaim::works_in`, `start-clone.json`), so an
 unrelated one does not count. One that does not say (a fork, for a moment) is
 waited for up to 10 s; then the end is an error, *still being made … try again*,

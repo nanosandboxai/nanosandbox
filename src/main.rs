@@ -2837,9 +2837,12 @@ mod cli {
         let mut kept = 0;
         let sandboxes = crate::supervisor::nanosb_home().join("sandboxes");
         if !dry_run {
-            clone_dirs
+            for stays in clone_dirs
                 .iter()
-                .for_each(|d| sandbox::project::sweep_removed(d));
+                .flat_map(|d| sandbox::project::sweep_removed(d))
+            {
+                println!("Not moved back: {stays}");
+            }
         }
         for clones in clone_dirs
             .iter()
@@ -3061,7 +3064,9 @@ mod cli {
                     .filter_map(|root| std::fs::read_dir(root).ok())
                     .flat_map(|projects| projects.flatten())
                 {
-                    sandbox::project::sweep_removed(&project.path());
+                    for stays in sandbox::project::sweep_removed(&project.path()) {
+                        println!("Not moved back: {stays}");
+                    }
                 }
             }
             // `$NANOSB_HOME/clones`, and the older `~/.nanosandbox/clones`.
