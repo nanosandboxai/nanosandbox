@@ -191,22 +191,31 @@ fn a_sandbox_that_is_being_started_is_not_removed() {
 }
 
 /// `nanosb stop` of a start that was stopped a moment ago and whose starter
-/// still clears up.
+/// still clears up: it says so once that is over.
 #[test]
 fn a_start_that_was_just_stopped_is_told_as_stopped() {
     let home = home("stopped");
-    let _starter = nanosb_host::starting::claim(&home.dir).unwrap();
+    let starter = nanosb_host::starting::claim(&home.dir).unwrap();
     let state = serde_json::json!({
         "sandbox_name": NAME, "state": "stopped", "pid": null, "exit_code": 0,
         "started_at": chrono::Utc::now().to_rfc3339(), "config_hash": "h",
     });
     std::fs::write(home.dir.join("state.json"), state.to_string()).unwrap();
-    let stop = Command::new(env!("CARGO_BIN_EXE_nanosb"))
+    let mut stop = Command::new(env!("CARGO_BIN_EXE_nanosb"))
         .args(["stop", NAME])
         .env("NANOSB_HOME", home.tmp.path())
-        .output()
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
         .unwrap();
+    let mut said = String::new();
+    let mut stderr = std::io::BufReader::new(stop.stderr.take().unwrap());
+    std::io::BufRead::read_line(&mut stderr, &mut said).unwrap();
+    assert!(said.contains("Waiting for the start"), "{said}");
+    drop(starter);
+    let stop = stop.wait_with_output().unwrap();
     assert!(stop.status.success(), "{stop:?}");
+    assert!(String::from_utf8_lossy(&stop.stdout).contains("Stopped"));
 }
 
 /// A snapshot is not restored over a sandbox that runs.

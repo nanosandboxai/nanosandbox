@@ -2188,14 +2188,15 @@ mod cli {
             let preparing =
                 || nanosb_host::starting::under_way(client.sandbox_dir()) && !client.is_running();
             let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            let mut waited = false;
             while client.sandbox_dir().exists() && preparing() {
-                if nanosb_host::starting::stopped_already(client.sandbox_dir()) {
-                    println!("{} Stopped {}", "✓".green(), sandbox_id.bold());
-                    return Ok(());
+                if !waited {
+                    eprintln!("Waiting for the start of '{sandbox_id}'...");
                 }
+                waited = true;
                 if std::time::Instant::now() >= until {
                     anyhow::bail!(
-                        "sandbox '{sandbox_id}' is still being prepared and has no supervisor to stop yet. Try again in a moment, or end the program that starts it (nanosb, or the desktop app)"
+                        "sandbox '{sandbox_id}' is still being prepared (or cleared up after) and has no supervisor to stop. Try again in a moment, or end the program that starts it (nanosb, or the desktop app)"
                     );
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(100)).await;
@@ -2203,7 +2204,9 @@ mod cli {
             // A VM whose supervisor was killed.
             let orphan = nanosb_host::supervisor::vm::end_orphan(client.sandbox_dir())
                 .map_err(anyhow::Error::msg)?;
-            if orphan != nanosb_host::supervisor::vm::Orphan::None {
+            // Or a start that was given up meanwhile: nothing runs any more.
+            let given_up = waited && !client.is_running();
+            if given_up || orphan != nanosb_host::supervisor::vm::Orphan::None {
                 println!("{} Stopped {}", "✓".green(), sandbox_id.bold());
                 return Ok(());
             }

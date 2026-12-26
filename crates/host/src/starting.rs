@@ -60,23 +60,10 @@ pub fn claim_telling(dir: &Path, say: &dyn Fn(&str)) -> anyhow::Result<StartClai
 fn claim_saying(dir: &Path, within: Duration, say: &dyn Fn(&str)) -> anyhow::Result<StartClaim> {
     let lock = take(dir, within, ENDING_WAIT, true, say)?
         .map_err(|e| anyhow::anyhow!(nanosb_platform::sys::no_lock(&dir.join(LOCK_FILE), &e)))?;
-    // When it began, for [`stopped_already`].
-    lock.set_modified(std::time::SystemTime::now())?;
     Ok(StartClaim {
         dir: dir.to_path_buf(),
         _lock: lock,
     })
-}
-
-/// Whether the start under way in `dir` has had its supervisor, which ended: it
-/// failed or was stopped, and is only cleared up after.
-pub fn stopped_already(dir: &Path) -> bool {
-    let began = std::fs::metadata(dir.join(LOCK_FILE)).and_then(|m| m.modified());
-    let ended = SupervisorClient::at(dir.to_path_buf())
-        .read_state()
-        .filter(|s| !s.state.is_active())
-        .and_then(|s| chrono::DateTime::parse_from_rfc3339(&s.started_at).ok());
-    matches!((began, ended), (Ok(began), Some(run)) if std::time::SystemTime::from(run) >= began)
 }
 
 /// Take the sandbox in `dir` for the caller alone: its lock ([`lock`], for which
