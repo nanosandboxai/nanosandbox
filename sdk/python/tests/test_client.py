@@ -313,6 +313,10 @@ class ClientTest(unittest.TestCase):
         want = {"name": "data", "disk_image": "/b.raw", "fstype": "ext4"}
         self.assertEqual(by_method.build(), want)
         self.assertEqual(by_name.build(), want)
+        by_field = VolumeBuilder("data", disk_image="/a.raw")
+        by_field.disk_image = "/b.raw"
+        by_field.fstype = "xfs"
+        self.assertEqual(by_field.fstype("ext4").build(), want)
 
     def test_modify(self) -> None:
         self.helper.push({"type": "ok", "version": "1"})

@@ -306,6 +306,10 @@ class VolumeBuilder:
         self._fstype = fstype
         self.quota_bytes = quota_bytes
 
+    # Setting `disk_image` or `fstype` directly counts like calling the method.
+    def __setattr__(self, name: str, value: Any) -> None:
+        super().__setattr__(f"_{name}" if name in ("disk_image", "fstype") else name, value)
+
     def with_dir(self, dir: str) -> "VolumeBuilder":
         self.dir = dir
         return self

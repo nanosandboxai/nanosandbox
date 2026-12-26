@@ -295,6 +295,10 @@ test("volume builder", () => {
     disk_image: "/a.raw",
     fstype: "ext4",
   });
+  const byField = new VolumeBuilder("data").diskImage("/a.raw");
+  byField.diskImage = "/b.raw";
+  byField.fstype = "ext4";
+  assert.deepEqual(byField.build(), { name: "data", disk_image: "/b.raw", fstype: "ext4" });
 });
 
 test("modify", async () => {
