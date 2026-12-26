@@ -19,6 +19,11 @@ pub trait SandboxKiller {
     /// when it still does. A kill returns as soon as it is taken, while the
     /// guest goes on writing to its clone.
     fn wait_down(&self, sandbox: &str, within: Duration) -> bool;
+    /// The folder of `sandbox`, whose records say whether all of its work is
+    /// in the project.
+    fn sandbox_dir(&self, sandbox: &str) -> PathBuf {
+        nanosb_host::supervisor::sandboxes_root().join(sandbox)
+    }
 }
 
 /// How long a save waits for its sandbox to stop after a kill: 30 s, or a
@@ -132,7 +137,8 @@ impl Teardown {
 
 /// Kill `sandbox`, wait until it is down, then tear down its project clone (if
 /// any). While anything of it still runs the clone is not touched: what its
-/// agent writes meanwhile would be lost. A sandbox that
+/// agent writes meanwhile would be lost. Nor while its records say that work is
+/// on its own disk alone ([`Teardown::Failed`] says why). A sandbox that
 /// is already gone (`NotFound`) still gets its clone torn down; any other
 /// kill failure returns the error and leaves the clone alone, because the
 /// supervisor may still be using it.
@@ -161,7 +167,8 @@ pub fn kill_and_teardown(
             ));
         }
     }
-    Ok(match (pm.teardown_with_notes(), clone) {
+    let saved = nanosb_host::agent::save_and_remove_clone(&killer.sandbox_dir(sandbox), pm);
+    Ok(match (saved, clone) {
         (Ok(_), Some(clone)) if clone.exists() => Teardown::Kept {
             clone: clone.display().to_string(),
         },
@@ -370,6 +377,46 @@ mod tests {
         let err = kill_and_teardown(&killer, "sb", Some(&mut pm)).unwrap_err();
         assert!(err.message.contains("still stopping"), "{}", err.message);
         assert!(clone.exists() && pm.worktree_base.is_some());
+    }
+
+    /// Work that is on the sandbox's own disk alone (Windows): the kill does not
+    /// say that it was saved, and the clone stays, until the record says that
+    /// all of it came.
+    #[test]
+    fn a_kill_checks_that_the_work_was_saved_before_it_says_so() {
+        struct At(std::path::PathBuf);
+        impl SandboxKiller for At {
+            fn kill(&self, _: &str) -> Result<(), ApiError> {
+                Ok(())
+            }
+            fn wait_down(&self, _: &str, _: Duration) -> bool {
+                true
+            }
+            fn sandbox_dir(&self, sandbox: &str) -> std::path::PathBuf {
+                self.0.join(sandbox)
+            }
+        }
+        let (_src, mut pm, clone) = repo_with_clone("disk0001");
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("sb");
+        std::fs::create_dir(&dir).unwrap();
+        let record = |work| nanosb_host::deploy::record_work(&dir, "t1", work).unwrap();
+        let killer = At(root.path().to_path_buf());
+
+        record(Err(("no progress for 20 s".into(), false)));
+        let out = kill_and_teardown(&killer, "sb", Some(&mut pm)).unwrap();
+        let said = out.message("sb");
+        assert!(matches!(out, Teardown::Failed { .. }), "{out:?}");
+        assert!(
+            said.contains("no progress for 20 s") && !said.contains("fetched back"),
+            "{said}"
+        );
+        assert!(clone.exists() && pm.worktree_base.is_some());
+
+        record(Ok(("abc".into(), "refs/nanosb/disk0002".into())));
+        let out = kill_and_teardown(&killer, "sb", Some(&mut pm)).unwrap();
+        assert!(matches!(out, Teardown::Done { .. }), "{out:?}");
+        assert!(!clone.exists());
     }
 
     #[test]

@@ -17,8 +17,9 @@ pub enum HoldSignal {
 /// What the last save of a sandbox's work that only its guest holds came to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WorkState {
-    /// All of it is in the project, the sandbox's branch at commit `head`.
-    Saved { head: String },
+    /// All of it is in the project, the sandbox's branch at commit `head`, in
+    /// the project's ref `to`.
+    Saved { head: String, to: String },
     /// Not all of it: why, and what stayed in the sandbox.
     Unsaved(String),
     /// Not all of it, for what saving again does not change (a commit that

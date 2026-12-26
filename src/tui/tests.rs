@@ -1706,6 +1706,54 @@ async fn a_kill_that_cannot_save_offers_to_keep_the_clone() {
     assert!(said.contains(&command), "{said}");
 }
 
+/// Work that is on the sandbox's own disk alone (Windows): `/kill` does not say
+/// that it was saved, and the panel and its clone stay; leaving the TUI with
+/// `/destroy` keeps the clone too.
+#[tokio::test]
+async fn a_kill_checks_that_the_work_was_saved_before_it_says_so() {
+    let _env = crate::deploy::SPAWN_ENV.lock().await;
+    ensure_fake_running_supervisor();
+    let tmp = tempfile::tempdir().unwrap();
+    let (clone, mut panel) = worked_project(tmp.path(), "tuidisk1");
+    let name = "tui-unsaved-disk";
+    let dir = nanosb_host::supervisor::sandboxes_root().join(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    let state = serde_json::json!({
+        "sandbox_name": name, "state": "stopped", "pid": null, "exit_code": 0,
+        "started_at": "t1", "config_hash": "",
+    });
+    std::fs::write(dir.join("state.json"), state.to_string()).unwrap();
+    let why = Err(("no progress for 20 s".to_string(), false));
+    nanosb_host::deploy::record_work(&dir, "t1", why).unwrap();
+    panel.set_supervisor(name.into());
+    let mut app = App::new();
+    app.panels.push(panel);
+    app.focused_panel = 0;
+    let (tx, mut rx) = mpsc::unbounded_channel();
+
+    let kill = Command::Kill {
+        panel: None,
+        keep_clone: false,
+    };
+    handle_command(&mut app, kill, &tx).await;
+    let down = rx.recv().await.unwrap();
+    handle_event(&mut app, down, &tx).await;
+    saved(&mut app, &tx, &mut rx).await;
+
+    let said = app.system_messages.last().unwrap().content.clone();
+    assert!(
+        said.contains("could not be saved") && said.contains("no progress for 20 s"),
+        "{said}"
+    );
+    assert!(app.panels.len() == 1 && app.panels[0].project_mount.is_some());
+    assert!(clone.join("work").exists());
+
+    app.destroy_on_quit = true;
+    shut_down(&mut app, &mut rx, None).await;
+    assert!(clone.join("work").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// While a kill saves in the background, the event loop is free, and Esc keeps
 /// the clone: the panel goes, the clone stays as it is, marked as kept. (That
 /// the save itself stops is `tests/clone_worker.rs`.)

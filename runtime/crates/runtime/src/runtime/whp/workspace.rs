@@ -357,13 +357,15 @@ impl Workspace {
         Ok(r.stdout)
     }
 
-    /// The guest's sandbox branch head.
-    fn guest_head(&self, client: &ExecClient) -> Result<String> {
-        let r = format!("refs/heads/{}", self.branch);
-        let args = guest_git(&self.target, &["rev-parse", "-q", "--verify", &r]);
-        Ok(Self::exec(client, &args, "guest branch")?
-            .trim()
-            .to_string())
+    /// The sandbox's branch in the guest, and its head. The guest is asked: a
+    /// clone it kept from an earlier start is on that start's branch, whose
+    /// name [`Workspace::branch`] need not be.
+    fn guest_head(&self, client: &ExecClient) -> Result<(String, String)> {
+        let format = format!("--format={}", super::super::workspace_fetch::HEADS_FORMAT);
+        let args = guest_git(&self.target, &["for-each-ref", &format, "refs/heads"]);
+        let heads = Self::exec(client, &args, "guest branch")?;
+        super::super::workspace_fetch::sandbox_branch(&heads, &self.branch)
+            .ok_or_else(|| ws_error("the sandbox's clone has no branch to save".to_string()))
     }
 
     /// Host -> guest: refresh the guest's `refs/remotes/host/*`.
@@ -399,7 +401,7 @@ impl Workspace {
     /// `refs/nanosb/<id>`, never a branch of the user's (they merge it, with
     /// `/apply` or git). Returns the ref written.
     pub fn pull_guest(&self, client: &ExecClient) -> Result<String> {
-        let head = self.guest_head(client)?;
+        let (branch, head) = self.guest_head(client)?;
         let out = format!("{WS_GUEST_DIR}/{OUT}");
         // Its branches, and what `commit_guest` marked: a detached HEAD,
         // stashes, other worktrees.
@@ -417,14 +419,9 @@ impl Workspace {
         Self::exec(client, &args, "guest bundle")?;
         let private = self.dir.with_file_name("ws-host");
         let git = || self.repo.git();
-        let mut done = super::super::workspace_fetch::fetch_bundle(
-            &git,
-            &self.dir,
-            OUT,
-            &private,
-            &self.branch,
-        )
-        .map_err(ws_error)?;
+        let mut done =
+            super::super::workspace_fetch::fetch_bundle(&git, &self.dir, OUT, &private, &branch)
+                .map_err(ws_error)?;
         let _ = std::fs::remove_file(self.dir.join(OUT));
         let refused = done.unsaved();
         let mut over = None;
@@ -529,9 +526,9 @@ impl Workspace {
     /// with `auto_sync`, else [`Self::pull_guest`]). One at a time; ends at
     /// the next step once [`Workspace::give_up`] was called.
     ///
-    /// Returns the sandbox's branch head now in the project, and what stayed in
-    /// the sandbox alone.
-    pub fn save(&self, client: &ExecClient, kill: bool) -> Result<(String, Vec<String>)> {
+    /// Returns the sandbox's branch head now in the project, the ref it is in
+    /// there, and what stayed in the sandbox alone.
+    pub fn save(&self, client: &ExecClient, kill: bool) -> Result<(String, String, Vec<String>)> {
         // No auto_sync round meanwhile: it shares the bundle and the refs.
         let asked = self.give_ups.load(Ordering::SeqCst);
         let _busy = self.busy.lock().unwrap_or_else(|p| p.into_inner());
@@ -561,7 +558,7 @@ impl Workspace {
                 "{dest} is not the sandbox's last commit {head}"
             )));
         }
-        Ok((head, left))
+        Ok((head, dest, left))
     }
 
     fn step(&self) -> Result<()> {
@@ -614,7 +611,7 @@ impl Workspace {
         if last_host.as_deref() != Some(self.host_refs()?.as_str()) {
             self.push_host(client)?;
         }
-        if last_guest.as_deref() != Some(self.guest_head(client)?.as_str()) {
+        if last_guest.as_deref() != Some(self.guest_head(client)?.1.as_str()) {
             self.pull_guest(client)?;
         }
         Ok(())

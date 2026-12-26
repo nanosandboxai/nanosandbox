@@ -1593,7 +1593,7 @@ fn record_work_of(
         .as_ref()
         .and_then(|sb| sb.work_state())
         .map(|w| match w {
-            runtime::runtime::WorkState::Saved { head } => Ok(head),
+            runtime::runtime::WorkState::Saved { head, to } => Ok((head, to)),
             runtime::runtime::WorkState::Unsaved(why) => Err((why, false)),
             runtime::runtime::WorkState::Stuck(why) => Err((why, true)),
         });
@@ -1881,6 +1881,7 @@ fn boot_notices(
     // The VM process has the limit of this one.
     let files = nanosb_platform::open_files::most();
     notices.extend(files.and_then(nanosb_platform::open_files::too_few));
+    notices.extend(nanosb_host::deploy::older_workspace_notice(sandbox_dir));
     if agent_answers {
         let client =
             ExecClient::new(sandbox_dir.join("exec.sock")).with_io_timeout(AGENT_PROBE_TIMEOUT);

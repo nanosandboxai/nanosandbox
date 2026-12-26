@@ -93,9 +93,98 @@ pub fn create_project_mount_resuming_each(
     )
 }
 
+/// Save the work of the stopped sandbox in `sandbox_dir` from its clone `pm` to
+/// the project and remove the clone: the end of every Kill, in the desktop and
+/// the TUI. Returns what the user should be told
+/// ([`sandbox::ProjectMount::teardown_with_notes`]).
+///
+/// Refused, with the clone left as it is, while work the project lacks is on the
+/// sandbox's own disk ([`crate::deploy::unsaved_work`]): "saved" would be wrong.
+pub fn save_and_remove_clone(
+    sandbox_dir: &std::path::Path,
+    pm: &mut sandbox::ProjectMount,
+) -> Result<Vec<String>, String> {
+    save_and_remove_clone_on(sandbox_dir, pm, cfg!(windows))
+}
+
+fn save_and_remove_clone_on(
+    sandbox_dir: &std::path::Path,
+    pm: &mut sandbox::ProjectMount,
+    windows: bool,
+) -> Result<Vec<String>, String> {
+    if let Some(why) = crate::deploy::unsaved_work_on(sandbox_dir, windows) {
+        return Err(why);
+    }
+    let mut notes = pm.teardown_with_notes()?;
+    let at = crate::deploy::saved_work_on(sandbox_dir, windows);
+    notes.extend(at.map(|at| format!("the work on the sandbox's own disk was saved as {at}")));
+    Ok(notes)
+}
+
+/// Before a create over the folder of an earlier sandbox of that name, whose
+/// disk stays: refused while that disk alone has work. The new sandbox works in
+/// the host's clone, and nothing would ask about the disk any more.
+pub fn refuse_unsaved_disk(sandbox_dir: &std::path::Path) -> anyhow::Result<()> {
+    refuse_unsaved_disk_on(sandbox_dir, cfg!(windows))
+}
+
+fn refuse_unsaved_disk_on(sandbox_dir: &std::path::Path, windows: bool) -> anyhow::Result<()> {
+    let Some(why) = crate::deploy::unsaved_work_on(sandbox_dir, windows) else {
+        return Ok(());
+    };
+    let name = sandbox_dir.file_name().unwrap_or_default();
+    let name = name.to_string_lossy();
+    anyhow::bail!("'{name}' was not created again: {why} (`nanosb restart {name}`, then `nanosb stop {name}`, saves it)")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A sandbox an earlier version made on Windows, stopped: its workspace is
+    /// on its own disk, and no save of its work is recorded.
+    fn older_sandbox(root: &std::path::Path, project: &std::path::Path) -> std::path::PathBuf {
+        let dir = root.join("old-one");
+        std::fs::create_dir_all(&dir).unwrap();
+        let config = serde_json::json!({
+            "project": {"path": project, "mount_point": "/home/developer"}
+        });
+        std::fs::write(dir.join("config.json"), config.to_string()).unwrap();
+        let state = r#"{"sandbox_name":"old-one","state":"stopped","pid":null,"exit_code":0,"started_at":"t1","config_hash":"h","exec_ready":true}"#;
+        std::fs::write(dir.join("state.json"), state).unwrap();
+        dir
+    }
+
+    /// The clone goes, and "saved" is said, only once the project has the work
+    /// on the sandbox's own disk too; then the message names where it is.
+    #[test]
+    fn a_clone_goes_only_once_the_work_on_the_disk_is_saved() {
+        let src = tempfile::tempdir().unwrap();
+        repo(src.path());
+        let tmp = tempfile::tempdir().unwrap();
+        let mut pm = sandbox::ProjectMount::detect(src.path()).unwrap();
+        let clone = pm
+            .setup_in(tmp.path(), "olddisk1", &sandbox::BranchStrategy::Auto)
+            .unwrap();
+        let dir = older_sandbox(tmp.path(), src.path());
+
+        let why = save_and_remove_clone_on(&dir, &mut pm, true).unwrap_err();
+        assert!(why.contains("not all in the project"), "{why}");
+        assert!(clone.exists() && pm.worktree_base.is_some());
+        let why = refuse_unsaved_disk_on(&dir, true).unwrap_err().to_string();
+        assert!(why.contains("`nanosb stop old-one`"), "{why}");
+        // Elsewhere the host has all of it.
+        refuse_unsaved_disk_on(&dir, false).unwrap();
+
+        let saved = ("0123456789abcdef".into(), "refs/nanosb/a1b2c3d4".into());
+        crate::deploy::record_work(&dir, "t1", Ok(saved)).unwrap();
+        refuse_unsaved_disk_on(&dir, true).unwrap();
+        assert_eq!(
+            save_and_remove_clone_on(&dir, &mut pm, true).unwrap(),
+            ["the work on the sandbox's own disk was saved as refs/nanosb/a1b2c3d4 (commit 0123456789ab)"]
+        );
+        assert!(!clone.exists());
+    }
 
     fn git(dir: &std::path::Path, args: &[&str]) {
         let ok = std::process::Command::new("git")

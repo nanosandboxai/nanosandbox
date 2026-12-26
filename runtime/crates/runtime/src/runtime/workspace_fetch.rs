@@ -46,6 +46,33 @@ pub(super) fn review_ref(branch: &str) -> String {
     format!("refs/nanosb/{}", branch.trim_start_matches("nanosb/"))
 }
 
+/// How [`sandbox_branch`] wants the guest's branches listed.
+pub(super) const HEADS_FORMAT: &str = "%(HEAD)%(objectname) %(refname)";
+
+/// Which of the guest's branches (`heads`, as [`HEADS_FORMAT`] lists them) is
+/// the sandbox's, and its head: the `wanted` one, else one an earlier start
+/// made (`nanosb/<8 hex digits>`; the one the clone is on, if it is such), else
+/// the one the clone is on.
+pub(super) fn sandbox_branch(heads: &str, wanted: &str) -> Option<(String, String)> {
+    let all: Vec<(bool, &str, &str)> = heads
+        .lines()
+        .filter_map(|l| {
+            let (id, name) = l.get(1..)?.split_once(' ')?;
+            Some((l.starts_with('*'), name.strip_prefix("refs/heads/")?, id))
+        })
+        .collect();
+    let made = |name: &str| {
+        let id = name.strip_prefix("nanosb/").unwrap_or_default();
+        id.len() == 8 && id.chars().all(|c| c.is_ascii_hexdigit())
+    };
+    all.iter()
+        .find(|(_, name, _)| *name == wanted)
+        .or_else(|| all.iter().find(|(on, name, _)| *on && made(name)))
+        .or_else(|| all.iter().find(|(_, name, _)| made(name)))
+        .or_else(|| all.iter().find(|(on, ..)| *on))
+        .map(|(_, name, id)| (name.to_string(), id.to_string()))
+}
+
 /// Where a sandbox's other work is saved: its own namespace, apart from every
 /// sandbox's `refs/nanosb/<id>`.
 pub(super) fn more_refs(branch: &str) -> String {
@@ -803,6 +830,53 @@ mod tests {
         let done = fetch_bundle(&git, shared, "out.bundle", &private, "nanosb/x")?;
         assert_eq!((done.pointers.len(), done.note()), (0, None));
         Ok(done.dest)
+    }
+
+    /// A sandbox with no branch of its own in its config: every start names one
+    /// anew, while the guest keeps its clone on that of its first start. Its
+    /// work is saved under that name, start after start.
+    #[test]
+    fn a_later_start_saves_the_branch_of_the_first() {
+        let (_tmp, src, guest, shared) = case();
+        git_in(&guest, &["checkout", "-q", "-b", "nanosb/0a1b2c3d"]);
+        git_in(&guest, &["branch", "-D", "nanosb/x"]);
+        let heads = || {
+            let format = format!("--format={HEADS_FORMAT}");
+            git_in(&guest, &["for-each-ref", &format, "refs/heads"])
+        };
+        let named = |wanted: &str| sandbox_branch(&heads(), wanted).map(|(name, _)| name);
+        let kept = Some("nanosb/0a1b2c3d".to_string());
+        assert_eq!(named("nanosb/0a1b2c3d"), kept);
+        assert_eq!(named("nanosb/ffffffff"), kept);
+        let head = git_in(&guest, &["rev-parse", "HEAD"]);
+        assert_eq!(sandbox_branch(&heads(), "nanosb/ffffffff").unwrap().1, head);
+        // Also while the agent is on a branch of its own.
+        git_in(&guest, &["checkout", "-q", "-b", "a-feature"]);
+        assert_eq!(named("nanosb/ffffffff"), kept);
+        assert_eq!(named("a-feature").as_deref(), Some("a-feature"));
+
+        std::fs::write(guest.join("f"), "work").unwrap();
+        git_in(&guest, &["checkout", "-q", "nanosb/0a1b2c3d"]);
+        git_in(&guest, &["add", "f"]);
+        git_in(&guest, &["commit", "-qm", "work"]);
+        let out = shared.join("out.bundle").display().to_string();
+        git_in(&guest, &["bundle", "create", "-q", &out, "--branches"]);
+        let git = || {
+            let mut c = Command::new("git");
+            c.arg("-C").arg(&src);
+            c
+        };
+        let branch = named("nanosb/ffffffff").unwrap();
+        let private = shared.with_file_name("private");
+        let done = fetch_bundle(&git, &shared, "out.bundle", &private, &branch).unwrap();
+        assert_eq!(done.dest, "refs/nanosb/0a1b2c3d");
+        let tip = git_in(&guest, &["rev-parse", "HEAD"]);
+        assert_eq!(git_in(&src, &["rev-parse", &done.dest]), tip);
+
+        // The agent renamed it: the one it is on; and none is none.
+        git_in(&guest, &["branch", "-m", "nanosb/0a1b2c3d", "renamed"]);
+        assert_eq!(named("nanosb/ffffffff").as_deref(), Some("renamed"));
+        assert_eq!(sandbox_branch("", "nanosb/ffffffff"), None);
     }
 
     /// The content of a file in Git LFS is not in the bundle: the user is told

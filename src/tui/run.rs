@@ -628,9 +628,8 @@ pub(crate) async fn shut_down(
     } else {
         // Full teardown: auto-commit + sync + remove clones.
         for panel in &mut app.panels {
-            let runs = panel
-                .supervisor_name()
-                .is_some_and(|n| still_running.contains(n));
+            let name = panel.supervisor_name().map(str::to_string);
+            let runs = name.as_ref().is_some_and(|n| still_running.contains(n));
             if let Some(mut pm) = panel.project_mount.take() {
                 if runs {
                     if let Some(clone) = &pm.worktree_base {
@@ -642,7 +641,7 @@ pub(crate) async fn shut_down(
                     }
                     continue;
                 }
-                if let Some(note) = teardown_note(&mut pm) {
+                if let Some(note) = teardown_note(name.as_deref(), &mut pm) {
                     eprintln!("{}: {}", panel.agent_name, note);
                 }
             }
@@ -1305,10 +1304,11 @@ async fn handle_event_inner(
                                 app.saving.insert(id, clone);
                                 let tx = tx.clone();
                                 tokio::task::spawn_blocking(move || {
+                                    let name = name.as_deref();
                                     let down =
-                                        name.is_none_or(|n| kill_and_wait(&n, DOWN_WAIT).is_ok());
+                                        name.is_none_or(|n| kill_and_wait(n, DOWN_WAIT).is_ok());
                                     let saved = match down {
-                                        true => mount.teardown_with_notes(),
+                                        true => save_clone(name, &mut mount),
                                         false => Err("its sandbox is still stopping".to_string()),
                                     };
                                     let _ = tx.send(AppEvent::PanelSaved {
@@ -1684,12 +1684,32 @@ pub(crate) fn prelaunch_report(checks: &[nanosb_host::doctor::Check]) -> (Vec<St
     (lines, ok)
 }
 
-/// Tear down a panel's project mount and return what the user should be
-/// told, if anything: work saved under a `refs/nanosb/<branch>-moved-<n>`
+/// Save the project work of the stopped sandbox `name` and remove its clone
+/// ([`nanosb_host::agent::save_and_remove_clone`]).
+fn save_clone(
+    name: Option<&str>,
+    mount: &mut sandbox::ProjectMount,
+) -> Result<Vec<String>, String> {
+    let Some(name) = name else {
+        return mount.teardown_with_notes();
+    };
+    let dir = supervisor_sandbox_dir(name);
+    nanosb_host::agent::save_and_remove_clone(&dir, mount).map_err(|e| {
+        match nanosb_host::deploy::unsaved_work(&dir) {
+            Some(_) => {
+                format!("{e} (`nanosb restart {name}`, then `nanosb stop {name}`, saves it)")
+            }
+            None => e,
+        }
+    })
+}
+
+/// Tear down the project mount of the panel of sandbox `name` and return what
+/// the user should be told, if anything: work saved under a `refs/nanosb/<branch>-moved-<n>`
 /// ref (the agent moved the clone off its branch), or a clone that was kept
 /// and why.
-pub(crate) fn teardown_note(pm: &mut sandbox::ProjectMount) -> Option<String> {
-    match pm.teardown_with_notes() {
+fn teardown_note(name: Option<&str>, pm: &mut sandbox::ProjectMount) -> Option<String> {
+    match save_clone(name, pm) {
         Ok(notes) if notes.is_empty() => None,
         Ok(notes) => Some(notes.join("\n")),
         Err(e) => Some(format!("Project work not fully saved: {e}.")),
@@ -1868,6 +1888,7 @@ fn finish_kill(
             None => Ok(None),
             // Off the event loop; Esc keeps the clone meanwhile.
             Some(mut mount) => {
+                let name = panel.supervisor_name().map(str::to_string);
                 let what = format!(
                     "Saving the project work of '{}' (Esc keeps the clone as it is)",
                     panel.agent_name
@@ -1879,7 +1900,7 @@ fn finish_kill(
                 app.set_status_message(what);
                 let tx = tx.clone();
                 tokio::task::spawn_blocking(move || {
-                    let saved = mount.teardown_with_notes();
+                    let saved = save_clone(name.as_deref(), &mut mount);
                     let _ = tx.send(AppEvent::PanelSaved {
                         panel_id,
                         mount: Box::new(mount),
@@ -2228,6 +2249,19 @@ pub(crate) async fn spawn_supervisor_panel(
     };
     if *cancelled.borrow() {
         return StartEnd::Undone;
+    }
+    if let Err(e) = agent::refuse_unsaved_disk(&sandbox_dir) {
+        let _ = tx.send(AppEvent::SandboxFailed {
+            panel_id,
+            error: e.to_string(),
+        });
+        return StartEnd::Undone;
+    }
+    // Its config is written anew below: said now where that work is.
+    if let Some(at) = nanosb_host::deploy::saved_work(&sandbox_dir) {
+        let _ = tx.send(AppEvent::Notice(format!(
+            "{name}: its earlier work, on its own disk, was saved to the project as {at}."
+        )));
     }
 
     let project_mount = match agent::create_project_mount(&config.sandbox, false) {
