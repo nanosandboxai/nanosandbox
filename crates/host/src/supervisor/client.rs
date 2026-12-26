@@ -89,6 +89,12 @@ fn supervisor_alive(state: &SupervisorState) -> bool {
     }
 }
 
+/// Whether a server is at the endpoint of the sandbox, by what a connect to it said.
+/// (`TimedOut`: on Windows every instance of its pipe stayed busy.)
+fn served(connect: std::io::Result<()>) -> bool {
+    connect.map_or_else(|e| e.kind() == std::io::ErrorKind::TimedOut, |()| true)
+}
+
 impl SupervisorClient {
     /// Create a new client for the given sandbox name. With text that is no name
     /// there is no such sandbox, and its folder can't be used ([`sandbox_dir`]).
@@ -138,7 +144,7 @@ impl SupervisorClient {
     pub fn life(&self) -> Life {
         // Once for each look: a Windows pipe can be busy for the next one.
         let endpoint = self.control_socket_path();
-        let answered = LocalStream::connect(&endpoint).is_ok();
+        let answered = served(LocalStream::connect(&endpoint).map(drop));
         let Some(state) = self.read_state() else {
             return if answered { Life::Up } else { Life::Down };
         };
@@ -456,6 +462,16 @@ impl SupervisorClient {
 mod tests {
     use super::*;
     use nanosb_platform::local::LocalListener;
+
+    /// A Windows pipe of which every instance is busy has a server, which is
+    /// serving others.
+    #[test]
+    fn a_busy_endpoint_is_a_served_one() {
+        use std::io::ErrorKind;
+        let says = |kind: ErrorKind| served(Err(kind.into()));
+        assert!(served(Ok(())) && says(ErrorKind::TimedOut));
+        assert!(!says(ErrorKind::NotFound) && !says(ErrorKind::ConnectionRefused));
+    }
 
     fn reaped_pid() -> i32 {
         #[cfg(unix)]
