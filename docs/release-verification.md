@@ -63,7 +63,9 @@ Expect:
 - `exec-agent-aarch64`, `exec-agent-x86_64`
 - `install.sh`, `uninstall.sh`, `install-deps.sh`, `uninstall-deps.sh`
 - `agent_defaults.yaml`, `LICENSE`
-- `checksums.sha256`, plus `nanosandbox-sdk-<lang>.tar.gz` bundles
+- `checksums.sha256` (every file above and the Windows ones; `install.sh` and
+  `install-deps.sh` refuse a download without a line in it), plus
+  `nanosandbox-sdk-<lang>.tar.gz` bundles
 - `checksums-*.sha256` per platform
 - Windows: `nanosb-windows-amd64.zip`, `nanosandbox-runtime-windows-amd64.zip` (each with a
   `.sha256`), `install.ps1`, `uninstall.ps1` (see [`windows.md`](windows.md); the
