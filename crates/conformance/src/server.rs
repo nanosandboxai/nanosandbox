@@ -158,22 +158,11 @@ fn handle_conn(
     // avoids SO_RCVTIMEO + BufReader, which on macOS can wedge a socket after a
     // timed-out read; deadlines are enforced with `recv_timeout` instead.
     let (tx, rx) = mpsc::channel::<String>();
-    std::thread::spawn(move || {
-        let mut reader = BufReader::new(read_socket);
-        let mut line = String::new();
-        loop {
-            line.clear();
-            match reader.read_line(&mut line) {
-                Ok(0) => break,
-                Ok(_) => {
-                    if tx.send(std::mem::take(&mut line)).is_err() {
-                        break;
-                    }
-                }
-                Err(_) => break,
-            }
-        }
-    });
+    // The connection ends when its last handle is closed, and the reader has
+    // one: it must end with this function, also while the client is silent.
+    let served = Arc::new(());
+    let serving = Arc::downgrade(&served);
+    std::thread::spawn(move || read_lines(read_socket, &tx, || serving.strong_count() > 0));
     // Set once this connection said `hello`; step timeouts only fire then.
     let mut greeted = false;
     // The stream this connection has open, whose body frames it takes.
@@ -268,6 +257,45 @@ fn handle_conn(
                 {
                     return;
                 }
+            }
+        }
+    }
+}
+
+/// Send the lines of `stream` to `tx` until its end, or until `serving` says
+/// that nobody serves the connection any more (seen within 50 ms).
+fn read_lines(stream: LocalStream, tx: &mpsc::Sender<String>, serving: impl Fn() -> bool) {
+    const POLL: Duration = Duration::from_millis(50);
+    let mut reader = BufReader::new(stream);
+    let mut line = Vec::new();
+    loop {
+        while reader.buffer().is_empty() {
+            match reader.get_ref().wait_readable(Instant::now() + POLL) {
+                Ok(true) => break,
+                Ok(false) if serving() => {}
+                _ => return,
+            }
+        }
+        let (used, whole) = match reader.fill_buf() {
+            Err(_) => return,
+            Ok([]) => {
+                // The end; a last line may lack its newline.
+                let _ = tx.send(String::from_utf8_lossy(&line).into_owned());
+                return;
+            }
+            Ok(data) => {
+                let end = data.iter().position(|&b| b == b'\n');
+                let used = end.map_or(data.len(), |i| i + 1);
+                line.extend_from_slice(&data[..used]);
+                (used, end.is_some())
+            }
+        };
+        reader.consume(used);
+        if whole {
+            let text = String::from_utf8_lossy(&line).into_owned();
+            line.clear();
+            if tx.send(text).is_err() {
+                return;
             }
         }
     }
@@ -481,8 +509,12 @@ fn default_socket_path(id: &str) -> PathBuf {
 mod tests {
     use super::*;
     use crate::scenario::Scenario;
-    use nanosb_protocol::{read_message, HelloRequest, Request};
+    use nanosb_protocol::{HelloRequest, Request};
+    use std::io::ErrorKind;
     use std::time::Instant;
+
+    /// Longest a test waits for the server.
+    const LIMIT: Duration = Duration::from_secs(10);
 
     fn scenario_with(steps: Vec<Value>, caps: Vec<&str>) -> Scenario {
         Scenario {
@@ -499,17 +531,29 @@ mod tests {
 
     fn connect(path: &Path) -> (LocalStream, BufReader<LocalStream>) {
         let stream = LocalStream::connect(path).unwrap();
+        stream.set_read_timeout(Some(LIMIT)).unwrap();
         let reader = BufReader::new(stream.try_clone().unwrap());
         (stream, reader)
+    }
+
+    /// The next frame, `None` once the server has hung up. A server that does
+    /// neither in time fails the test.
+    fn next_frame(reader: &mut BufReader<LocalStream>) -> Option<Value> {
+        let mut line = String::new();
+        match reader.read_line(&mut line) {
+            Ok(0) => None,
+            Ok(_) => Some(serde_json::from_str(&line).unwrap()),
+            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                panic!("the server neither answered nor hung up in time")
+            }
+            Err(_) => None,
+        }
     }
 
     fn hello(stream: &mut LocalStream, reader: &mut BufReader<LocalStream>) -> Response {
         let req = Request::Hello(HelloRequest::new("test", PROTOCOL_VERSION));
         write_message(stream, &req).unwrap();
-        let mut scratch = String::new();
-        read_message::<_, Response>(reader, &mut scratch)
-            .unwrap()
-            .unwrap()
+        serde_json::from_value(read_resp(reader)).unwrap()
     }
 
     fn send_req(stream: &mut LocalStream, req: &Value) {
@@ -520,10 +564,7 @@ mod tests {
     }
 
     fn read_resp(reader: &mut BufReader<LocalStream>) -> Value {
-        let mut scratch = String::new();
-        read_message::<_, Value>(reader, &mut scratch)
-            .unwrap()
-            .unwrap()
+        next_frame(reader).expect("the server hung up")
     }
 
     #[test]
@@ -554,8 +595,7 @@ mod tests {
             "protocol_min": PROTOCOL_VERSION, "protocol_max": PROTOCOL_VERSION,
         });
         write_message(&mut stream, &old).unwrap();
-        let mut scratch = String::new();
-        let raw: Value = read_message(&mut reader, &mut scratch).unwrap().unwrap();
+        let raw = read_resp(&mut reader);
         assert_eq!(raw["capabilities"], serde_json::json!(["lifecycle"]));
 
         let (mut stream, mut reader) = connect(server.path());
@@ -743,8 +783,7 @@ mod tests {
             .map(|req| {
                 let line = format!("{req}\n");
                 stream.write_all(line.as_bytes()).ok()?;
-                let mut scratch = String::new();
-                read_message::<_, Value>(&mut reader, &mut scratch).ok()?
+                next_frame(&mut reader)
             })
             .collect()
     }
@@ -852,6 +891,13 @@ mod tests {
             let got = answers(&[ping.clone(), bad.clone(), ping.clone()]);
             assert_eq!(codes(&got), ["ok", "bad_request", "closed"], "{bad}");
         }
+        // It hangs up by itself, not at the client's next request.
+        let s = scenario_with(vec![], vec!["lifecycle"]);
+        let server = ConformanceServer::start(s, None, None).unwrap();
+        let (mut stream, mut reader) = connect(server.path());
+        send_req(&mut stream, &serde_json::json!({"type": "frobnicate"}));
+        assert_eq!(read_resp(&mut reader)["code"], "bad_request");
+        assert_eq!(next_frame(&mut reader), None);
         // Unknown fields and null for an optional field are fine.
         let fine = serde_json::json!({
             "type": "snapshot_create", "name": "box", "dest": null, "later": 1

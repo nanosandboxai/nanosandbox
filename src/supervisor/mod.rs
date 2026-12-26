@@ -420,6 +420,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         workload_ended: false,
         notices: Vec::new(),
         exec_ready: false,
+        ending: false,
     };
     write_state(&sandbox_dir, &state);
 
@@ -509,6 +510,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
             "Sandbox '{}' was stopped while it started",
             args.sandbox_name
         );
+        record_ending(&sandbox_dir);
         if let Some(sb) = sandbox.lock().unwrap().take() {
             let _ = rt.block_on(sb.destroy());
         }
@@ -602,6 +604,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         workload_ended: false,
         notices: notices.clone(),
         exec_ready,
+        ending: false,
     };
     write_state(&sandbox_dir, &state);
 
@@ -846,6 +849,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
                         workload_ended: false,
                         notices: notices.clone(),
                         exec_ready,
+                        ending: false,
                     };
                     if let Some((reason, exit_code)) = never_ran(guest, &sandbox, &config) {
                         // As at the first start: it did not come back.
@@ -965,6 +969,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     // Cleanup
     // The accept loop keeps running so late clients get EOF and the
     // endpoint lives until teardown ends; see `serve_control_endpoint`.
+    record_ending(&sandbox_dir);
     running.store(false, Ordering::SeqCst);
     if let Some(tx) = restart_reply.lock().unwrap().take() {
         let _ = tx.send(Err("sandbox is stopping".to_string()));
@@ -1131,6 +1136,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
             workload_ended,
             notices,
             exec_ready: false,
+            ending: false,
         };
         // A sandbox without an exec channel is not waited for when it starts, or
         // restarts: a boot that ended on a damaged disk is told here.
@@ -2099,7 +2105,49 @@ fn cleanup_after_stop(sandboxes: &Path, sandbox_dir: &Path, ephemeral: bool, run
 // Helper functions
 // ---------------------------------------------------------------------------
 
+/// Held from reading `state.json` to writing it, so that no write takes back
+/// what [`record_ending`] said.
+static STATE_FILE: Mutex<()> = Mutex::new(());
+
 fn write_state(sandbox_dir: &Path, state: &SupervisorState) {
+    let _whole = STATE_FILE.lock().unwrap_or_else(|e| e.into_inner());
+    // Once told to stop, a supervisor stays so until the sandbox is over.
+    let ending = state.state.is_active()
+        && written_state(sandbox_dir).is_some_and(|s| {
+            s.ending
+                && s.supervisor_pid == state.supervisor_pid
+                && s.supervisor_created == state.supervisor_created
+        });
+    let state = SupervisorState {
+        ending,
+        ..state.clone()
+    };
+    replace_state(sandbox_dir, &state);
+}
+
+/// This supervisor is on its way out ([`SupervisorState::ending`]). Said before
+/// a stop is answered, so that whoever starts the sandbox next waits for the end.
+fn record_ending(sandbox_dir: &Path) {
+    let _whole = STATE_FILE.lock().unwrap_or_else(|e| e.into_inner());
+    let me = std::process::id() as i32;
+    let ours = |s: &SupervisorState| s.supervisor_pid.is_none_or(|pid| pid == me);
+    if let Some(state) = written_state(sandbox_dir)
+        .filter(|s| s.state.is_active() && !s.ending)
+        .filter(ours)
+    {
+        let ending = true;
+        replace_state(sandbox_dir, &SupervisorState { ending, ..state });
+    }
+}
+
+/// `state.json` as it is, not reconciled.
+fn written_state(sandbox_dir: &Path) -> Option<SupervisorState> {
+    let text = std::fs::read(sandbox_dir.join("state.json")).ok()?;
+    serde_json::from_slice(&text).ok()
+}
+
+/// Only with [`STATE_FILE`] held.
+fn replace_state(sandbox_dir: &Path, state: &SupervisorState) {
     let state_path = sandbox_dir.join("state.json");
     if let Ok(json) = serde_json::to_string_pretty(state) {
         // Atomic write: a crash mid-write leaves the previous state.json intact
@@ -2128,6 +2176,7 @@ fn write_error_state(sandbox_dir: &Path, name: &str, started_at: &str, config_ha
         workload_ended: false,
         notices: Vec::new(),
         exec_ready: false,
+        ending: false,
     };
     write_state(sandbox_dir, &state);
 }
@@ -2709,6 +2758,7 @@ fn handle_connection(
                             force_stop.store(true, Ordering::SeqCst);
                         }
                         stop_requested.store(true, Ordering::SeqCst);
+                        record_ending(sandbox_dir);
                         let resp = serde_json::to_string(&ControlResponse::Ok {
                             version: PROTOCOL_VERSION.to_string(),
                         })
@@ -2889,6 +2939,7 @@ fn read_current_state(sandbox_dir: &Path) -> SupervisorState {
             workload_ended: false,
             notices: Vec::new(),
             exec_ready: false,
+            ending: false,
         });
     reconcile(state)
 }
@@ -3240,6 +3291,7 @@ exit 0
             workload_ended: false,
             notices: Vec::new(),
             exec_ready: false,
+            ending: false,
         };
         write_state(dir.path(), &st);
         assert!(owns_sandbox_dir(dir.path()));
@@ -3454,6 +3506,7 @@ exit 0
             workload_ended: false,
             notices: Vec::new(),
             exec_ready: false,
+            ending: false,
         }
     }
 
@@ -3497,6 +3550,7 @@ exit 0
             workload_ended: false,
             notices: Vec::new(),
             exec_ready: false,
+            ending: false,
         };
         let reconciled = reconcile(state.clone());
         assert_eq!(reconciled, state);
@@ -3869,6 +3923,7 @@ exit 0
                 workload_ended: false,
                 notices: Vec::new(),
                 exec_ready: false,
+                ending: false,
             },
         );
         let ctl = Arc::new(boot_control::BootControl {
@@ -3956,6 +4011,7 @@ exit 0
             workload_ended: false,
             notices: Vec::new(),
             exec_ready: false,
+            ending: false,
         };
         let reason = vm_log::exit_reason(
             &["Couldn't find or load libkrunfw.5.dylib".to_string()],
@@ -4038,6 +4094,7 @@ exit 0
             workload_ended: false,
             notices: Vec::new(),
             exec_ready: false,
+            ending: false,
         };
         write_state(&tmp, &state);
         assert!(!tmp.join("state.json.tmp").exists());
@@ -4046,6 +4103,38 @@ exit 0
                 .unwrap();
         assert_eq!(read, state);
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// A supervisor that was told to stop says so in every state it writes until
+    /// the sandbox is over, and only for itself.
+    #[test]
+    fn a_stop_stays_recorded_until_the_sandbox_is_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        let state = |s: SandboxState, supervisor: i32| SupervisorState {
+            state: s,
+            supervisor_pid: Some(supervisor),
+            ..running_state(1)
+        };
+        let me = std::process::id() as i32;
+        write_state(dir, &state(SandboxState::Starting, me));
+        assert!(!read_current_state(dir).ending);
+        record_ending(dir);
+        assert!(read_current_state(dir).ending);
+        // The boot goes on for a moment.
+        write_state(dir, &state(SandboxState::Starting, me));
+        write_state(dir, &state(SandboxState::Running, me));
+        assert!(read_current_state(dir).ending);
+        write_state(dir, &state(SandboxState::Error, me));
+        assert!(!read_current_state(dir).ending);
+        record_ending(dir);
+        assert!(!read_current_state(dir).ending, "it is over");
+        // Another supervisor's is not this one's.
+        write_state(dir, &state(SandboxState::Running, me));
+        record_ending(dir);
+        write_state(dir, &state(SandboxState::Starting, me + 1));
+        record_ending(dir);
+        assert!(!read_current_state(dir).ending);
     }
 
     /// The runtime's boot events (a fake source here) reach state.json in
@@ -4071,6 +4160,7 @@ exit 0
             workload_ended: false,
             notices: Vec::new(),
             exec_ready: false,
+            ending: false,
         };
         let read = || -> SupervisorState {
             serde_json::from_str(&std::fs::read_to_string(tmp.join("state.json")).unwrap()).unwrap()

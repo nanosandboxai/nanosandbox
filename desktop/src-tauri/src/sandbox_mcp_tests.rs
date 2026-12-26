@@ -701,7 +701,8 @@ fn every_agent_create_then_apply_round_trip() {
         )
         .unwrap();
         let (plan, _) = nanosb_host::agent::deploy_plan_for(&config, &e.dir).unwrap();
-        nanosb_host::agent::materialize_plan(&e.dir, &plan).unwrap();
+        nanosb_host::agent::materialize_plan(&nanosb_host::starting::claim(&e.dir).unwrap(), &plan)
+            .unwrap();
         record_created(&e.home, &e.dir, "sb", rec.clone(), 1).unwrap();
         assert_eq!(rec.file.as_deref(), Some(rel), "{agent:?}");
         let text = read(&e, rel);
@@ -1079,7 +1080,8 @@ fn every_agent_config_points_at_the_proxy() {
         )
         .unwrap();
         let (plan, _) = nanosb_host::agent::deploy_plan_for(&config, &e.dir).unwrap();
-        nanosb_host::agent::materialize_plan(&e.dir, &plan).unwrap();
+        nanosb_host::agent::materialize_plan(&nanosb_host::starting::claim(&e.dir).unwrap(), &plan)
+            .unwrap();
         let rel = rec.file.clone().unwrap();
         let text = read(&e, &rel);
         let prefix = guest_prefix(&b);

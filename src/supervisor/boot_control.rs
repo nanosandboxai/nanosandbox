@@ -61,6 +61,7 @@ impl BootControl {
             self.force_stop.store(true, Ordering::SeqCst);
         }
         self.stop_requested.store(true, Ordering::SeqCst);
+        super::record_ending(&self.sandbox_dir);
     }
 
     fn starting(&self, what: &str) -> String {
@@ -648,6 +649,7 @@ mod tests {
         assert!(r[2].contains("is starting"), "{}", r[2]);
         assert!(r[3].contains("\"ok\""), "{}", r[3]);
         assert!(c.stop_requested() && c.force_stop.load(Ordering::SeqCst));
+        assert!(read_current_state(dir.path()).ending);
 
         let r = roundtrip(
             &sock,

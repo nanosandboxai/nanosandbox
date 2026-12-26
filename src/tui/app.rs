@@ -543,6 +543,14 @@ pub struct PanelStart {
     pub task: tokio::task::JoinHandle<StartEnd>,
 }
 
+/// A [`PanelStart`] that is being undone.
+pub struct PanelUndo {
+    pub panel_id: u64,
+    pub sandbox: String,
+    /// `Err`: what is left of it.
+    pub task: tokio::task::JoinHandle<Result<(), String>>,
+}
+
 /// How a [`PanelStart`] ended.
 #[derive(Debug)]
 pub enum StartEnd {
@@ -560,6 +568,8 @@ pub struct App {
     pub panels: Vec<AgentPanel>,
     /// The panels whose sandbox is being started, by `panel_id`.
     pub starts: HashMap<u64, PanelStart>,
+    /// The start a `/kill` undoes, until its end is handled: leaving waits for it.
+    pub undoing: Option<PanelUndo>,
     /// Monotonic counter used to assign stable `panel_id`s to new panels.
     pub next_panel_id: u64,
     /// Index of the currently focused panel.
@@ -780,6 +790,7 @@ impl App {
             image_manager: None,
             destroy_on_quit: false,
             starts: HashMap::new(),
+            undoing: None,
             command_history: CommandHistory::new(),
             pending_reconnect: None,
             runtime_env_pool: HashMap::new(),

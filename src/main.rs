@@ -1176,6 +1176,7 @@ mod cli {
         boot_env_json: &str,
         origin_json: &str,
         timeout_secs: u32,
+        starting: &nanosb_host::starting::StartClaim,
     ) -> anyhow::Result<nanosb_cli::deploy::Spawned> {
         nanosb_cli::deploy::spawn_supervisor(
             sandbox_name,
@@ -1184,6 +1185,7 @@ mod cli {
             boot_env_json,
             origin_json,
             timeout_secs,
+            starting,
         )
     }
 
@@ -1376,16 +1378,17 @@ mod cli {
             .map_err(|why| anyhow::anyhow!(why))?;
         let dir = nanosb_host::supervisor::sandbox_dir(sandbox_id);
         if new_disk {
-            // Held until it runs on the new disk, or has its old one back.
-            let claim = match nanosb_host::supervisor::disk_damaged(&dir) {
-                true => Some(nanosb_host::starting::claim(&dir)?),
-                false => None,
-            };
-            let Some(swap) = nanosb_host::supervisor::disk_swap::set_aside(&dir)? else {
-                anyhow::bail!(
+            let sound = || {
+                anyhow::anyhow!(
                     "the disk of '{sandbox_id}' is not damaged (its last start did not fail on it), so it was kept; restart it without --new-disk"
-                );
+                )
             };
+            if !nanosb_host::supervisor::disk_damaged(&dir) {
+                return Err(sound());
+            }
+            // Held until it runs on the new disk, or has its old one back.
+            let claim = nanosb_host::starting::claim(&dir)?;
+            let swap = nanosb_host::supervisor::disk_swap::set_aside(&claim)?.ok_or_else(sound)?;
             match swap.kept_at() {
                 Some(kept) => println!(
                     "Starting {sandbox_id} on a new disk. The damaged one is kept at {} until it runs.",
@@ -1398,7 +1401,7 @@ mod cli {
                 sandbox_id,
                 allow_no_env,
                 nanosb_cli::deploy::SUPERVISOR_START_TIMEOUT_SECS,
-                claim.as_ref(),
+                Some(&claim),
             )
             .and_then(|()| runs_on(&crate::supervisor::client::SupervisorClient::at(dir)));
             return match started {
@@ -1657,6 +1660,7 @@ mod cli {
             &boot_env_json,
             &origin.to_json(),
             timeout,
+            &starting,
         )?;
         let client = SupervisorClient::new(sandbox_name);
         wait_supervisor_running(
@@ -2188,14 +2192,15 @@ mod cli {
             let preparing =
                 || nanosb_host::starting::under_way(client.sandbox_dir()) && !client.is_running();
             let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            let mut waited = false;
             while client.sandbox_dir().exists() && preparing() {
-                if nanosb_host::starting::stopped_already(client.sandbox_dir()) {
-                    println!("{} Stopped {}", "✓".green(), sandbox_id.bold());
-                    return Ok(());
+                if !waited {
+                    eprintln!("Waiting for the start of '{sandbox_id}'...");
                 }
+                waited = true;
                 if std::time::Instant::now() >= until {
                     anyhow::bail!(
-                        "sandbox '{sandbox_id}' is still being prepared and has no supervisor to stop yet. Try again in a moment, or end the program that starts it (nanosb, or the desktop app)"
+                        "sandbox '{sandbox_id}' is still being prepared (or cleared up after) and has no supervisor to stop. Try again in a moment, or end the program that starts it (nanosb, or the desktop app)"
                     );
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(100)).await;
@@ -2203,7 +2208,9 @@ mod cli {
             // A VM whose supervisor was killed.
             let orphan = nanosb_host::supervisor::vm::end_orphan(client.sandbox_dir())
                 .map_err(anyhow::Error::msg)?;
-            if orphan != nanosb_host::supervisor::vm::Orphan::None {
+            // Or a start that was given up meanwhile: nothing runs any more.
+            let given_up = waited && !client.is_running();
+            if given_up || orphan != nanosb_host::supervisor::vm::Orphan::None {
                 println!("{} Stopped {}", "✓".green(), sandbox_id.bold());
                 return Ok(());
             }
@@ -2212,6 +2219,7 @@ mod cli {
                     eprintln!("Stopping supervisor sandbox '{}'", sandbox_id);
                 }
                 let told = client.boot_notices();
+                let asked = client.read_state();
                 client.stop(false).map_err(|e| anyhow::anyhow!("{}", e))?;
                 // And as long as a save of its work moves on (Windows).
                 let mut wait = nanosb_host::supervisor::save_progress::StopWait::new(
@@ -2220,15 +2228,9 @@ mod cli {
                 let mut reached = false;
                 let mut said_saving = false;
                 loop {
-                    if let Some(state) = client.read_state() {
-                        if matches!(
-                            state.state,
-                            crate::supervisor::SandboxState::Stopped
-                                | crate::supervisor::SandboxState::Error
-                        ) {
-                            reached = true;
-                            break;
-                        }
+                    if client.over_since(asked.as_ref()) {
+                        reached = true;
+                        break;
                     }
                     let saving =
                         nanosb_host::supervisor::save_progress::moving(client.sandbox_dir());
@@ -2309,6 +2311,7 @@ mod cli {
                             sandbox_id
                         );
                     }
+                    let asked = client.read_state();
                     let _ = client.stop(true);
                     // A stop brings the sandbox's work to the project first
                     // (Windows), for as long as that moves on.
@@ -2316,15 +2319,9 @@ mod cli {
                         std::time::Instant::now() + std::time::Duration::from_secs(2 * 60 * 60);
                     let mut reached = false;
                     loop {
-                        if let Some(state) = client.read_state() {
-                            if matches!(
-                                state.state,
-                                crate::supervisor::SandboxState::Stopped
-                                    | crate::supervisor::SandboxState::Error
-                            ) {
-                                reached = true;
-                                break;
-                            }
+                        if client.over_since(asked.as_ref()) {
+                            reached = true;
+                            break;
                         }
                         if std::time::Instant::now() > deadline || !client.is_running() {
                             reached |= client.read_state().is_some_and(|s| {
@@ -2434,10 +2431,10 @@ mod cli {
         // Before anything of the sandbox is touched, and until it runs.
         let dir = nanosb_host::supervisor::sandbox_dir(name);
         let starting = nanosb_host::starting::claim(&dir)?;
-        let sp = nanosb_cli::deploy::prepare_supervisor_spawn(&spec)?;
+        let sp = nanosb_cli::deploy::prepare_supervisor_spawn(&spec, &starting)?;
 
-        // Default: detached supervisor; report the pid at once, under a name
-        // that ran before as soon as `state.json` is this run's.
+        // Default: detached supervisor; report the pid as soon as `state.json`
+        // is this run's. Until then the start is claimed.
         if !foreground {
             let spawned = nanosb_cli::deploy::spawn_supervisor(
                 &sp.name,
@@ -2446,6 +2443,7 @@ mod cli {
                 &sp.boot_env_json,
                 &sp.origin_json,
                 sp.timeout_secs,
+                &starting,
             )?;
             spawned.wait_for_state(&crate::supervisor::client::SupervisorClient::new(&sp.name))?;
             println!("{}", spawned.pid);
@@ -2454,7 +2452,8 @@ mod cli {
 
         // Foreground: own + reap the supervisor in the caller's process tree.
         // `_owned` must outlive the child: it is held until process exit.
-        let (mut child, spawned, _owned) = nanosb_cli::deploy::spawn_supervisor_foreground(&sp)?;
+        let (mut child, spawned, _owned) =
+            nanosb_cli::deploy::spawn_supervisor_foreground(&sp, &starting)?;
         let pid = child.id();
         // Readiness handshake: report only once the sandbox is Running.
         if let Err(e) = nanosb_cli::deploy::wait_for_running(

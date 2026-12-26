@@ -110,6 +110,12 @@ pub struct SupervisorState {
     /// files read as `false` (epic #288, TTY-4 #292).
     #[serde(default)]
     pub exec_ready: bool,
+    /// The supervisor is on its way out while `state` still says `starting` or
+    /// `running`: it was told to stop, or the sandbox ended. It never runs the
+    /// sandbox again ([`client::Life::Ending`]). Omitted from the file when
+    /// false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ending: bool,
 }
 
 /// What a [`StartFailure::reason`] says when the guest kernel found the
@@ -281,6 +287,7 @@ mod tests {
             workload_ended: false,
             notices: Vec::new(),
             exec_ready: false,
+            ending: false,
         }
     }
 

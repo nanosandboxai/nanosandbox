@@ -66,6 +66,9 @@ Console.Write(box.exec("echo", new List<string> { "hello from a microVM" }).str(
 box.remove(true);
 ```
 
+`remove(true)` stops the sandbox first. `remove(false)` of a sandbox that runs is refused
+(`invalid_state`): wait until it has stopped, or try again.
+
 Expected output:
 
 ```text

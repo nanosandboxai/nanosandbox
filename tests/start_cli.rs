@@ -104,6 +104,62 @@ fn a_second_start_at_the_same_time_changes_nothing() {
     home.refused("sandbox 'busy' is already being started");
 }
 
+/// Detached `supervise` under a new name holds the start until its supervisor has
+/// written a state, and fails when that ends before.
+#[cfg(unix)]
+#[test]
+fn a_detached_start_is_held_until_its_first_state() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::{Duration, Instant};
+    let home = home("stopped");
+    let home = home.tmp.path();
+    let supervise = |name: &str, supervisor: &str| {
+        let stub = home.join(format!("{name}.sh"));
+        // (Not under the one that runs.)
+        if !stub.exists() {
+            std::fs::write(&stub, format!("#!/bin/sh\n{supervisor}\n")).unwrap();
+        }
+        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_nanosb"));
+        cmd.args(["supervise", "--name", name, "--spec"])
+            .arg(home.join("spec.json"))
+            .env("NANOSB_HOME", home)
+            .env("NANOSB_GUEST_BIN_DIR", home.join("guest-bin"))
+            .env("NANOSB_BINARY_PATH", stub)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        cmd
+    };
+    let dead = supervise("dead", "echo 'no library'; exit 1")
+        .output()
+        .unwrap();
+    assert_eq!(dead.status.code(), Some(1), "{dead:?}");
+    let said = String::from_utf8_lossy(&dead.stderr).into_owned();
+    assert!(said.contains("no library"), "{said}");
+
+    let dir = home.join("sandboxes/new");
+    let state = r#"{"sandbox_name":"new","state":"starting","pid":null,"exit_code":null,"started_at":"t","config_hash":"h","supervisor_pid":"#;
+    let supervisor = format!(
+        "cd '{}' || exit 1\nuntil [ -e go ]; do sleep 0.05; done\nprintf '%s%s}}' '{state}' $$ > s.tmp && mv s.tmp state.json\nexec sleep 3",
+        dir.display()
+    );
+    let mut first = supervise("new", &supervisor).spawn().unwrap();
+    let until = Instant::now() + Duration::from_secs(20);
+    while !dir.join("logs/supervisor.log").exists() {
+        assert!(Instant::now() < until, "it was not spawned");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let config = std::fs::metadata(dir.join("config.json")).and_then(|m| m.modified());
+    let second = supervise("new", &supervisor).output().unwrap();
+    let said = String::from_utf8_lossy(&second.stderr).into_owned();
+    assert!(said.contains("already being started"), "{second:?}");
+    let now = std::fs::metadata(dir.join("config.json")).and_then(|m| m.modified());
+    assert_eq!(config.unwrap(), now.unwrap());
+    assert!(first.try_wait().unwrap().is_none());
+    std::fs::write(dir.join("go"), "").unwrap();
+    assert!(first.wait_with_output().unwrap().status.success());
+}
+
 /// Neither the folder nor its damaged disk is taken from under a start.
 #[test]
 fn a_sandbox_that_is_being_started_is_not_removed() {
@@ -135,22 +191,31 @@ fn a_sandbox_that_is_being_started_is_not_removed() {
 }
 
 /// `nanosb stop` of a start that was stopped a moment ago and whose starter
-/// still clears up.
+/// still clears up: it says so once that is over.
 #[test]
 fn a_start_that_was_just_stopped_is_told_as_stopped() {
     let home = home("stopped");
-    let _starter = nanosb_host::starting::claim(&home.dir).unwrap();
+    let starter = nanosb_host::starting::claim(&home.dir).unwrap();
     let state = serde_json::json!({
         "sandbox_name": NAME, "state": "stopped", "pid": null, "exit_code": 0,
         "started_at": chrono::Utc::now().to_rfc3339(), "config_hash": "h",
     });
     std::fs::write(home.dir.join("state.json"), state.to_string()).unwrap();
-    let stop = Command::new(env!("CARGO_BIN_EXE_nanosb"))
+    let mut stop = Command::new(env!("CARGO_BIN_EXE_nanosb"))
         .args(["stop", NAME])
         .env("NANOSB_HOME", home.tmp.path())
-        .output()
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
         .unwrap();
+    let mut said = String::new();
+    let mut stderr = std::io::BufReader::new(stop.stderr.take().unwrap());
+    std::io::BufRead::read_line(&mut stderr, &mut said).unwrap();
+    assert!(said.contains("Waiting for the start"), "{said}");
+    drop(starter);
+    let stop = stop.wait_with_output().unwrap();
     assert!(stop.status.success(), "{stop:?}");
+    assert!(String::from_utf8_lossy(&stop.stdout).contains("Stopped"));
 }
 
 /// A snapshot is not restored over a sandbox that runs.

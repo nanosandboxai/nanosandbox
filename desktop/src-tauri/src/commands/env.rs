@@ -618,7 +618,7 @@ fn recreate(app: &AppHandle, sandbox: &str) -> Result<u32, ApiError> {
     prepared.starting = Some(starting.clone());
     // Only a damaged disk is replaced, and it is kept until the sandbox runs
     // on the new one; `state/` stays in any case.
-    let swap = match nanosb_host::supervisor::disk_swap::set_aside(&sandbox_dir) {
+    let swap = match nanosb_host::supervisor::disk_swap::set_aside(&starting) {
         Ok(swap) => swap,
         Err(e) => {
             let msg = format!("The damaged disk of {sandbox} could not be replaced: {e}");

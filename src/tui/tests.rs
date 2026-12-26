@@ -169,6 +169,7 @@ async fn an_early_vm_exit_fails_the_loading_panel_at_once_with_its_reason() {
         workload_ended: false,
         notices: Vec::new(),
         exec_ready: false,
+        ending: false,
     };
     std::fs::write(
         dir.join("state.json"),
@@ -918,8 +919,9 @@ fn panel_spawn_mounts_the_project_clone_not_the_source() {
         )
         .unwrap();
     let sandbox_dir = tmp.join("sandbox");
+    let starting = nanosb_host::starting::claim(&sandbox_dir).unwrap();
     let spawn =
-        crate::tui::run::prepare_panel_spawn(&config, "tui-clone-mount", &sandbox_dir, Some(&pm))
+        crate::tui::run::prepare_panel_spawn(&config, "tui-clone-mount", &starting, Some(&pm))
             .unwrap()
             .spawn;
     let mounts: Vec<runtime::ExtraMount> = serde_json::from_str(&spawn.extra_mounts_json).unwrap();
@@ -933,7 +935,7 @@ fn panel_spawn_mounts_the_project_clone_not_the_source() {
     let on_windows = crate::tui::run::prepare_panel_spawn_on(
         &config,
         "tui-clone-mount",
-        &sandbox_dir,
+        &starting,
         Some(&pm),
         true,
     )
@@ -1239,9 +1241,14 @@ async fn add_with_a_plain_folder_works_in_the_folder_and_says_so() {
     // Headless for the plan, so no exec agent is staged.
     let mut headless = config.clone();
     headless.interactive = false;
-    let spawn = crate::tui::run::prepare_panel_spawn(&headless, "tui-plain", &sandbox_dir, None)
-        .unwrap()
-        .spawn;
+    let spawn = crate::tui::run::prepare_panel_spawn(
+        &headless,
+        "tui-plain",
+        &nanosb_host::starting::claim(&sandbox_dir).unwrap(),
+        None,
+    )
+    .unwrap()
+    .spawn;
     let mounts: Vec<runtime::ExtraMount> = serde_json::from_str(&spawn.extra_mounts_json).unwrap();
     let ws = mounts
         .iter()
@@ -2013,6 +2020,29 @@ fn plan_reconnect_stopped_sandbox_with_saved_config_restarts() {
         matches!(plan_reconnect(&panel), ReconnectPlan::Restart(_)),
         "a stopped sandbox must be redeployed, not re-attached"
     );
+}
+
+/// Nobody attaches to a sandbox that was told to stop and is not down yet.
+#[test]
+fn plan_reconnect_of_a_sandbox_that_is_ending_restarts() {
+    ensure_fake_running_supervisor();
+    let name = format!("reconnect-ending-{}", std::process::id());
+    let dir = nanosb_host::supervisor::sandbox_dir(&name);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut panel = AgentPanel::new("claude");
+    panel.set_supervisor(name.clone());
+    panel.original_config = Some(sandbox::AgentSandboxConfig::default());
+    let restarts = [false, true].map(|ending| {
+        let state = serde_json::json!({
+            "sandbox_name": name, "state": "running", "ending": ending, "pid": null,
+            "exit_code": null, "started_at": "t", "config_hash": "h",
+            "supervisor_pid": std::process::id(),
+        });
+        std::fs::write(dir.join("state.json"), state.to_string()).unwrap();
+        matches!(plan_reconnect(&panel), ReconnectPlan::Restart(_))
+    });
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(restarts, [false, true]);
 }
 
 #[test]
@@ -3630,6 +3660,37 @@ mod a_start_under_way {
             }
             tokio::time::sleep(Duration::from_millis(700)).await;
             c.nothing_left();
+        }
+    }
+
+    /// Ctrl+C is the way out while a `/kill` runs, and the program ends right
+    /// after it: the start is undone by then, wherever it was.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn leaving_during_a_kill_waits_until_it_is_undone() {
+        for at in ["not begun", "being prepared", "booting"] {
+            let mut c = case("kill-leave", "starting").await;
+            let dir = sandbox_dir(&c.name);
+            match at {
+                "being prepared" => {
+                    let until = Instant::now() + Duration::from_secs(20);
+                    while !dir.join("start.lock").exists() {
+                        assert!(Instant::now() < until, "it never started");
+                        tokio::time::sleep(Duration::from_millis(1)).await;
+                    }
+                }
+                "booting" => c.booting(true).await,
+                _ => {}
+            }
+            let kill = Command::Kill {
+                panel: None,
+                keep_clone: false,
+            };
+            handle_command(&mut c.app, kill, &c.tx).await;
+            c.app.should_quit = true;
+            shut_down(&mut c.app, &mut c.rx, None).await;
+            println!("{at}");
+            c.nothing_left();
+            let _ = sandbox::session::Session::delete(&c.app.project_path.clone().unwrap(), true);
         }
     }
 }

@@ -29,7 +29,7 @@ use crate::gitcmd::{At, CloneGit, UserRepo, NO_SUBMODULES};
 
 use super::app::{
     AgentPanel, App, ChatMessage, InputFocus, Kill, MessageRole, MouseSelection, PanelMode,
-    PanelStart, SidebarFilesTab, StartEnd, SubmitResult, SYSTEM_POPUP_TICKS_DEFAULT,
+    PanelStart, PanelUndo, SidebarFilesTab, StartEnd, SubmitResult, SYSTEM_POPUP_TICKS_DEFAULT,
 };
 use super::commands::{self, Command};
 use super::event::{spawn_terminal_event_reader, AppEvent};
@@ -513,22 +513,21 @@ pub(crate) async fn shut_down(
     }
 
     // The starts under way: nobody else would stop what they make.
-    if !app.starts.is_empty() {
-        eprintln!("Stopping {} start(s) under way...", app.starts.len());
-        let undone: Vec<_> = app
-            .starts
+    let mut undone: Vec<_> = app.undoing.take().into_iter().collect();
+    undone.extend(
+        app.starts
             .drain()
-            .map(|(panel_id, start)| {
-                let name = start.sandbox.clone();
-                let end = tokio::time::timeout(UNDO_WAIT, undo_start(start));
-                (panel_id, name, tokio::spawn(end))
-            })
-            .collect();
-        for (panel_id, name, end) in undone {
-            let end = end.await.unwrap_or_else(|e| Ok(Err(e.to_string())));
-            let why = match end {
-                Ok(Ok(())) => continue,
-                Ok(Err(why)) => why,
+            .map(|(id, start)| begin_undo(id, start, None)),
+    );
+    if !undone.is_empty() {
+        eprintln!("Stopping {} start(s) under way...", undone.len());
+        let until = tokio::time::Instant::now() + UNDO_WAIT;
+        for undo in undone {
+            let (panel_id, name) = (undo.panel_id, undo.sandbox);
+            let why = match tokio::time::timeout_at(until, undo.task).await {
+                Ok(Ok(Ok(()))) => continue,
+                Ok(Ok(Err(why))) => why,
+                Ok(Err(e)) => e.to_string(),
                 Err(_) => format!("'{name}' was still being prepared"),
             };
             eprintln!("{why}. `nanosb ps -a` and `nanosb cleanup --dry-run` show what is left.");
@@ -924,6 +923,7 @@ async fn handle_event_inner(
             Err(why) => app.set_status_message(why),
         },
         AppEvent::PanelDown { panel_id, down } => {
+            app.undoing.take_if(|u| u.panel_id == panel_id);
             finish_kill(app, panel_id, down, tx);
             next_kills(app, tx);
         }
@@ -1847,11 +1847,7 @@ fn start_kill(
         panel.set_supervisor(start.sandbox.clone());
         app.killing = Some(kill);
         app.set_status_message(what);
-        let tx = tx.clone();
-        tokio::spawn(async move {
-            let down = undo_start(start).await;
-            let _ = tx.send(AppEvent::PanelDown { panel_id: id, down });
-        });
+        app.undoing = Some(begin_undo(id, start, Some(tx.clone())));
         return Some(());
     }
     let waits = panel.project_mount.is_some();
@@ -2102,7 +2098,7 @@ fn try_attach_supervisor(
     if sandbox_name.is_empty() {
         return false;
     }
-    if crate::supervisor::client::SupervisorClient::new(sandbox_name).is_running() {
+    if goes_on(sandbox_name) {
         let short_id = sandbox_name.chars().take(8).collect::<String>();
         let _ = tx.send(AppEvent::SupervisorReady {
             panel_id,
@@ -2115,6 +2111,13 @@ fn try_attach_supervisor(
     } else {
         false
     }
+}
+
+/// Whether sandbox `name` runs or starts, and is not about to end: one that is
+/// can only be started again.
+fn goes_on(name: &str) -> bool {
+    use crate::supervisor::client::{Life, SupervisorClient};
+    SupervisorClient::new(name).life() == Life::Up
 }
 
 fn supervisor_sandbox_dir(name: &str) -> std::path::PathBuf {
@@ -2206,6 +2209,29 @@ fn start_panel(
     app.starts.insert(panel_id, start);
 }
 
+/// [`undo_start`] in the background; `tell` hears of its end
+/// ([`AppEvent::PanelDown`]).
+fn begin_undo(
+    panel_id: u64,
+    start: PanelStart,
+    tell: Option<tokio::sync::mpsc::UnboundedSender<AppEvent>>,
+) -> PanelUndo {
+    let sandbox = start.sandbox.clone();
+    let task = tokio::spawn(async move {
+        let left = undo_start(start).await;
+        if let Some(tx) = tell {
+            let down = left.clone();
+            let _ = tx.send(AppEvent::PanelDown { panel_id, down });
+        }
+        left
+    });
+    PanelUndo {
+        panel_id,
+        sandbox,
+        task,
+    }
+}
+
 /// Give `start` up and wait until nothing of it runs. One that was ready by
 /// then is stopped, and its clone is its panel's. `Err`: what is left.
 async fn undo_start(start: PanelStart) -> Result<(), String> {
@@ -2259,11 +2285,20 @@ pub(crate) async fn spawn_supervisor_panel(
         message: "Planning deploy...".into(),
     });
 
-    // Held until the sandbox runs.
-    let starting = nanosb_protocol::check_sandbox_name(&name)
-        .map_err(|e| anyhow::anyhow!(e.message))
-        .and_then(|()| nanosb_host::starting::claim(&sandbox_dir));
-    let _starting = match starting {
+    // Held until the sandbox runs. It may wait for the last run to end.
+    let (dir, tell) = (sandbox_dir.clone(), tx.clone());
+    let starting = match nanosb_protocol::check_sandbox_name(&name) {
+        Err(e) => Err(anyhow::anyhow!(e.message)),
+        Ok(()) => tokio::task::spawn_blocking(move || {
+            nanosb_host::starting::claim_telling(&dir, &|what| {
+                let message = what.to_string();
+                let _ = tell.send(AppEvent::SandboxCreating { panel_id, message });
+            })
+        })
+        .await
+        .unwrap_or_else(|e| Err(e.into())),
+    };
+    let starting = match starting {
         Ok(claim) => claim,
         Err(e) => {
             let _ = tx.send(AppEvent::SandboxFailed {
@@ -2301,7 +2336,7 @@ pub(crate) async fn spawn_supervisor_panel(
         }
     };
 
-    let prepared = prepare_panel_spawn(&config, &name, &sandbox_dir, project_mount.as_ref());
+    let prepared = prepare_panel_spawn(&config, &name, &starting, project_mount.as_ref());
     let prepared = match prepared {
         Ok(p) => p,
         Err(e) => {
@@ -2327,7 +2362,7 @@ pub(crate) async fn spawn_supervisor_panel(
     });
 
     let spawned = match deploy::supervisor_exe_default()
-        .and_then(|exe| agent::spawn_supervisor_with_pid(&exe, &prepared.spawn))
+        .and_then(|exe| agent::spawn_supervisor_with_pid(&exe, &prepared.spawn, &starting))
     {
         Ok(spawned) => spawned,
         Err(e) => {
@@ -2371,7 +2406,7 @@ pub(crate) async fn spawn_supervisor_panel(
         let (stopped, pid) = (name.clone(), spawned.pid);
         let clone = project_mount.as_ref().and_then(|p| p.worktree_base.clone());
         let cleanup = tokio::task::spawn_blocking(move || {
-            agent::abort_failed_create(&stopped, pid, project_mount)
+            agent::abort_failed_create(&stopped, pid, project_mount, &starting)
         })
         .await
         .unwrap_or_else(|e| format!("cleanup failed: {e}"));
@@ -2405,26 +2440,26 @@ pub(crate) async fn spawn_supervisor_panel(
 pub(crate) fn prepare_panel_spawn(
     config: &sandbox::AgentSandboxConfig,
     name: &str,
-    sandbox_dir: &std::path::Path,
+    starting: &nanosb_host::starting::StartClaim,
     project: Option<&sandbox::ProjectMount>,
 ) -> anyhow::Result<nanosb_host::agent::AgentSpawn> {
-    prepare_panel_spawn_on(config, name, sandbox_dir, project, cfg!(windows))
+    prepare_panel_spawn_on(config, name, starting, project, cfg!(windows))
 }
 
 /// [`prepare_panel_spawn`] on Windows or not.
 pub(crate) fn prepare_panel_spawn_on(
     config: &sandbox::AgentSandboxConfig,
     name: &str,
-    sandbox_dir: &std::path::Path,
+    starting: &nanosb_host::starting::StartClaim,
     project: Option<&sandbox::ProjectMount>,
     windows: bool,
 ) -> anyhow::Result<nanosb_host::agent::AgentSpawn> {
     use nanosb_host::agent;
-    let (plan, rc) = agent::deploy_plan_with_clone_on(config, sandbox_dir, project, windows)
+    let (plan, rc) = agent::deploy_plan_with_clone_on(config, starting.dir(), project, windows)
         .map_err(|e| anyhow::anyhow!("Failed to plan deploy: {}", e))?;
-    agent::materialize_plan(sandbox_dir, &plan)
+    agent::materialize_plan(starting, &plan)
         .map_err(|e| anyhow::anyhow!("Failed to materialize deploy plan: {}", e))?;
-    agent::prepare_agent_spawn(config, name, sandbox_dir, &plan, rc)
+    agent::prepare_agent_spawn(config, name, starting, &plan, rc)
 }
 
 /// A panel's loading message for a create step, e.g.
@@ -2521,7 +2556,7 @@ pub(crate) fn plan_reconnect(panel: &AgentPanel) -> ReconnectPlan {
     let Some(name) = panel.supervisor_name() else {
         return ReconnectPlan::NoSandbox;
     };
-    if !crate::supervisor::client::SupervisorClient::new(name).is_running() {
+    if !goes_on(name) {
         if let Some(config) = panel.original_config.clone() {
             return ReconnectPlan::Restart(Box::new(config));
         }
@@ -3866,11 +3901,9 @@ async fn handle_command_inner(app: &mut App, cmd: Command, tx: &mpsc::UnboundedS
         Command::Restart { target } => {
             // A stopped sandbox has no supervisor to ask: start it again from
             // the panel's config, as /reconnect does.
-            let stopped = app.resolve_panel_target(target.as_deref()).filter(|&i| {
-                app.panels[i].supervisor_name().is_some_and(|n| {
-                    !crate::supervisor::client::SupervisorClient::new(n).is_running()
-                })
-            });
+            let stopped = app
+                .resolve_panel_target(target.as_deref())
+                .filter(|&i| app.panels[i].supervisor_name().is_some_and(|n| !goes_on(n)));
             match stopped {
                 Some(idx) => {
                     // A restart re-uses the saved mounts: refuse when the

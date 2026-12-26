@@ -3,9 +3,10 @@
 
 /// Materialize a deploy plan on disk: create host mount roots and write config files.
 pub fn materialize_plan(
-    sandbox_dir: &std::path::Path,
+    starting: &crate::starting::StartClaim,
     plan: &sandbox::deploy::DeployPlan,
 ) -> anyhow::Result<()> {
+    let sandbox_dir = starting.dir();
     std::fs::create_dir_all(sandbox_dir)?;
     // The key for the env digest `nanosb apply` compares (created once).
     crate::apply::ensure_env_salt(sandbox_dir)?;
@@ -296,6 +297,14 @@ fn deploy_plan_with_workspace(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// With a claim, as every front door has one.
+    fn materialize_plan(
+        dir: &std::path::Path,
+        plan: &sandbox::deploy::DeployPlan,
+    ) -> anyhow::Result<()> {
+        super::materialize_plan(&crate::starting::claim(dir)?, plan)
+    }
 
     #[test]
     fn deploy_plan_defaults_agent_to_developer() {

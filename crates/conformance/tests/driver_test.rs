@@ -1280,6 +1280,17 @@ fn finish(server_path: &Path) -> Result<(), String> {
     }
 }
 
+/// Connect the client, drive the steps, and evaluate the assert block.
+fn connect_and_drive(scenario: &Scenario, socket: &Path) -> Result<(), String> {
+    let client =
+        SandboxClient::connect(socket).map_err(|e| format!("connect {}: {e}", socket.display()))?;
+    let mut state = DriverState {
+        caps: client.capabilities().to_vec(),
+        ..Default::default()
+    };
+    drive_scenario(scenario, &client, &mut state, socket)
+}
+
 /// Run one scenario end to end: spawn the harness binary, connect the client,
 /// drive the steps, and evaluate the assert block.
 fn run_scenario(file: &Path) -> Result<(), String> {
@@ -1287,15 +1298,15 @@ fn run_scenario(file: &Path) -> Result<(), String> {
     let scenario: Scenario =
         serde_json::from_str(&raw).map_err(|e| format!("parse {}: {e}", file.display()))?;
     let (mut child, socket) = spawn_harness(file)?;
-    let result = (|| -> Result<(), String> {
-        let client = SandboxClient::connect(socket.as_path())
-            .map_err(|e| format!("connect {}: {e}", socket.display()))?;
-        let mut state = DriverState {
-            caps: client.capabilities().to_vec(),
-            ..Default::default()
-        };
-        drive_scenario(&scenario, &client, &mut state, &socket)
-    })();
+    let (tx, rx) = mpsc::channel();
+    let endpoint = socket.clone();
+    thread::spawn(move || {
+        let _ = tx.send(connect_and_drive(&scenario, &endpoint));
+    });
+    // A limit for every read of the client: past it the harness is killed.
+    let result = rx
+        .recv_timeout(Duration::from_secs(60))
+        .unwrap_or_else(|e| Err(format!("no result after 60 s ({e})")));
     let _ = child.kill();
     let _ = child.wait();
     let _ = std::fs::remove_file(&socket);

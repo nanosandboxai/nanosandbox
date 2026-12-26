@@ -326,7 +326,7 @@ The complete inventory, matching `crates/protocol/src/verbs.rs` 1:1.
 | `stop` | `{ name?, force }` | lifecycle |
 | `kill` | `{ name?, signal? }` — `signal` is a selector: `SIGTERM` graceful, `SIGKILL`/none force; anything else is `unsupported` | lifecycle |
 | `wait` | `{ name?, timeout_secs? }` | wait |
-| `remove` | `{ name?, force }` | lifecycle |
+| `remove` | `{ name?, force }` — `force` stops the sandbox first; one that still runs, or is being started, is refused with `invalid_state`: wait until it has stopped, or try again | lifecycle |
 | `get` | `{ name }` | lifecycle |
 | `list` | `{ all, limit?, cursor?, label? }` | lifecycle |
 | `modify` | `{ name?, spec: ModifySpec }` | lifecycle |
@@ -675,6 +675,13 @@ protocol frame changes.
 `state.json` also carries `exec_ready` (boolean, default `false`). It becomes
 `true` once the in-guest exec agent answered a handshake on `exec.sock`. This
 field is additive, and readers that don't know it must ignore it.
+
+`ending: true` in `state.json`, beside `starting` or `running`, says that the
+supervisor is on its way out: it was told to stop (written before the stop is
+answered), or the sandbox ended. A terminal state whose `supervisor_pid` still
+runs and whose control socket still answers means the same (a restart in place that failed). Whoever
+starts the sandbox waits for such a supervisor instead of taking it for a running
+one. The field is additive and omitted when false.
 
 Next to `supervisor_pid`, `state.json` may carry `supervisor_created`, an
 optional unsigned 64-bit integer: the supervisor process's own creation
