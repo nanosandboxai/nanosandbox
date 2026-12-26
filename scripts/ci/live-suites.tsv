@@ -19,7 +19,7 @@ crates/client/tests/registry_auth_live.rs	runtime	macos,linux
 crates/client/tests/kill_durability_live.rs	runtime	macos,linux,windows	
 crates/client/tests/docker_lifecycle_live.rs	runtime	macos,linux,windows	
 runtime/crates/runtime/tests/next_mode_test.rs	runtime	macos,linux	
-tests/clone_worker.rs	runtime	macos,linux	no VM; writes a 6 GB file
+tests/clone_worker.rs	runtime	macos,linux	no VM; needs 6 GB of free disk
 crates/client/tests/windows_disk_live.rs	runtime	windows	
 crates/client/tests/windows_mounts_live.rs	runtime	windows	
 crates/client/tests/windows_network_live.rs	runtime	windows	
