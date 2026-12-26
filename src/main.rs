@@ -1325,11 +1325,15 @@ mod cli {
                 if is_declared(&name, &dir) || !dir.join("config.json").exists() {
                     continue;
                 }
+                let client = SupervisorClient::new(&name);
                 if dry_run {
-                    results.push((name, "deleted".to_string(), "dry-run".to_string()));
+                    // A running one is saved by its stop first.
+                    let kept =
+                        !client.is_running() && nanosb_host::deploy::unsaved_work(&dir).is_some();
+                    let action = if kept { "kept" } else { "deleted" };
+                    results.push((name, action.to_string(), "dry-run".to_string()));
                     continue;
                 }
-                let client = SupervisorClient::new(&name);
                 if client.is_running() {
                     let _ = client.stop(true);
                     if !wait_supervisor_stopped(&client).await {
@@ -1351,7 +1355,12 @@ mod cli {
                     .and_then(|_| {
                         nanosb_host::starting::hold(&dir, nanosb_host::starting::REMOVE_WAIT)
                     })
-                    .and_then(|held| held.remove(&crate::supervisor::sandboxes_root()));
+                    .and_then(|held| match nanosb_host::deploy::unsaved_work(&dir) {
+                        Some(why) => Err(std::io::Error::other(format!(
+                            "kept: {why} (`nanosb rm --discard-unsaved {name}`)"
+                        ))),
+                        None => held.remove(&crate::supervisor::sandboxes_root()),
+                    });
                 match removed {
                     Ok(()) => results.push((name, "deleted".to_string(), String::new())),
                     Err(e) => {

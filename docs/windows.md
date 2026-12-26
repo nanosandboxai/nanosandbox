@@ -285,7 +285,7 @@ until you recreate them, and say so when they start:
   their own are named, not brought. Each complete save is recorded for its
   run; without one (a forced stop, a supervisor or a computer that stopped
   meanwhile, or a save that could not bring everything) the sandbox's work
-  counts as unsaved: `nanosb rm`, `nanosb gc`, the TUI's `/gc` and the
+  counts as unsaved: `nanosb rm`, `nanosb gc`, `nanosb apply --prune`, the TUI's `/gc` and the
   desktop's Remove, Prune and clean-up keep it. Start it, then stop it, to
   save its work (the desktop's *Save and remove* does both, then removes it);
   `nanosb rm --discard-unsaved` or the desktop's *Remove and lose its work*
