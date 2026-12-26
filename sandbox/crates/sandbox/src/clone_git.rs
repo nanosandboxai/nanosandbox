@@ -1492,12 +1492,6 @@ impl CloneGit {
     }
 }
 
-#[cfg(test)]
-thread_local! {
-    /// A test has git on this system see as little as on Windows.
-    static BLIND: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
 /// Whether git on this system can't see links in a clone as its guest has them:
 /// on Windows, where they are kept as WSL keeps them.
 fn blind() -> bool {
@@ -2255,6 +2249,12 @@ pub fn edit_exclude(
     let _ = info.remove(&tmp);
     info.create(&tmp, text.as_bytes())?;
     info.rename(&tmp, "exclude")
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A test has git on this system see as little as on Windows.
+    static BLIND: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 #[cfg(all(test, unix))]
