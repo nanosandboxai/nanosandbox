@@ -137,6 +137,10 @@ pub struct BootVmRequest {
     /// directory root.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disk_boot: Option<DiskBootRequest>,
+    /// The host file that says the workload's program was executed (see
+    /// [`folder_ran_sign`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workload_ran_file: Option<String>,
 }
 
 /// The disk-mode part of a [`BootVmRequest`].
@@ -172,6 +176,23 @@ struct DiskMode {
     /// Recreate the writable disk on every boot.
     fresh: bool,
     pids_max: u32,
+}
+
+/// The host file in which libkrun says that the workload's program was
+/// executed, for a root that is a folder. It is in the supervisor's sandbox
+/// dir, never in the folder, which is the user's. `None` without a supervisor,
+/// in the legacy mode, and for a disk root: disk mode has a sign of its own
+/// (`WORKLOAD_RAN_FILE`), a disk image of the user's none.
+fn folder_ran_sign(config: &SandboxConfig) -> Option<PathBuf> {
+    if config.runtime_mode != RuntimeMode::Next {
+        return None;
+    }
+    let on_disk = config
+        .rootfs
+        .as_ref()
+        .is_some_and(|rf| rf.overlay || rf.source == RootfsSource::DiskImage);
+    let dir = config.disk_dir.as_ref().filter(|_| !on_disk)?;
+    Some(dir.join("workload-ran"))
 }
 
 /// The guest path of the boot env file in disk mode (in the boot dir).
@@ -797,6 +818,7 @@ pub fn handle_boot_vm_subprocess() -> ! {
         if let Some(sock) = config.vsock_socket.as_ref() {
             writable.push(sock.clone());
         }
+        writable.extend(config.workload_ran_file.clone());
         let mounts = virtiofs_host_paths(&config.mounts)
             .chain(
                 config
@@ -979,6 +1001,7 @@ pub fn handle_boot_vm_subprocess() -> ! {
             config.rootfs_read_only,
             &config.disk_mounts,
             config.disk_boot.as_ref(),
+            config.workload_ran_file.as_deref(),
         ),
         _ => LibkrunRuntime::configure_and_start_vm(
             &config.rootfs_path,
@@ -1287,6 +1310,8 @@ struct BootConfig {
     docker: Option<DockerConfig>,
     /// Disk mode (WIN-31); None for a directory or user disk-image root.
     disk: Option<DiskMode>,
+    /// See [`folder_ran_sign`].
+    ran_sign: Option<PathBuf>,
     /// Where single files are staged on every boot (`file_mounts`).
     files_dir: PathBuf,
 }
@@ -1553,6 +1578,7 @@ impl LibkrunRuntime {
         rootfs_read_only: bool,
         disk_mounts: &[(String, String, String, bool)],
         disk: Option<&DiskBootRequest>,
+        workload_ran_file: Option<&str>,
     ) -> std::result::Result<(), String> {
         // Create VM context
         let ctx = ffi::create_ctx()?;
@@ -1576,6 +1602,9 @@ impl LibkrunRuntime {
             ffi::set_root_disk(ctx, "root", rootfs_path, format, rootfs_read_only)?;
         } else {
             ffi::set_root(ctx, rootfs_path)?;
+        }
+        if let Some(path) = workload_ran_file {
+            ffi::set_workload_ran_file(ctx, path)?;
         }
 
         // Configure networking
@@ -1918,20 +1947,22 @@ impl LibkrunRuntime {
         self.lock_sandboxes().get(id).and_then(|s| s.vm_pid)
     }
 
-    /// Whether the sandbox's workload ran, for a VM that has ended. On a disk
-    /// root the guest says so (`WORKLOAD_RAN_FILE`). A directory root gives no
-    /// sign, and any other exit code than 0 may be the boot's own failure.
+    /// Whether the sandbox's workload ran, for a VM that has ended. The guest
+    /// says so: on a disk root in `WORKLOAD_RAN_FILE`, on a folder root through
+    /// libkrun ([`folder_ran_sign`]). Where a folder root gives no sign, only
+    /// exit code 0 counts: any other may be the boot's own failure.
     pub fn workload_ran(&self, id: &str) -> bool {
         let sandboxes = self.lock_sandboxes();
         let Some(s) = sandboxes.get(id) else {
             return false;
         };
+        let said = |sign: &Path| std::fs::metadata(sign).is_ok_and(|m| m.len() > 0);
         if s.boot.disk.is_some() {
             let sign = runtime_config::WORKLOAD_RAN_FILE.trim_start_matches('/');
-            return std::fs::metadata(s.rootfs_path.join(sign)).is_ok_and(|m| m.len() > 0);
+            return said(&s.rootfs_path.join(sign));
         }
         let code = s.exit_code.lock().ok().and_then(|c| *c);
-        code == Some(0)
+        code == Some(0) || s.boot.ran_sign.as_deref().is_some_and(said)
     }
 
     /// What the last boot's host side wants the user to know.
@@ -2269,6 +2300,7 @@ impl LibkrunRuntime {
                 rlimits: config.rlimits.clone(),
                 docker: config.docker.clone(),
                 disk,
+                ran_sign: folder_ran_sign(config),
                 files_dir: super::file_mounts::files_dir(&match bundle_path {
                     Some(b) => b.to_path_buf(),
                     None => nanosb_platform::sys::nanosb_home().join("bundles").join(id),
@@ -2506,6 +2538,15 @@ impl LibkrunRuntime {
                 .map(|d| d.disk_dir.as_path())
                 .or_else(|| Path::new(vsock_socket?).parent()),
         )?;
+        // The sign of the run before says nothing about this one.
+        if let Some(sign) = &boot.ran_sign {
+            match std::fs::remove_file(sign) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(format!("remove {}: {e}", sign.display()));
+                }
+                _ => {}
+            }
+        }
         let staged = super::file_mounts::stage(&boot.mount_specs, &boot.files_dir)?;
         let mounts = virtiofs_shares(&staged.mounts)?;
         let boot = BootConfig {
@@ -2608,6 +2649,7 @@ impl LibkrunRuntime {
             rlimits: boot.rlimits,
             docker: boot.docker,
             disk_boot,
+            workload_ran_file: boot.ran_sign.map(|p| p.to_string_lossy().into_owned()),
         };
 
         let mut console_dups: Vec<i32> = Vec::new();
@@ -2804,6 +2846,7 @@ impl LibkrunRuntime {
             rlimits: boot.rlimits,
             docker: boot.docker,
             disk_boot: None,
+            workload_ran_file: None,
         };
 
         let config_json = serde_json::to_string(&request)
@@ -3363,6 +3406,63 @@ mod rootfs_resolution_tests {
             }),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn only_a_folder_root_has_a_ran_sign_of_the_host() {
+        let sign = |c: SandboxConfig, dir: Option<&str>| {
+            folder_ran_sign(&SandboxConfig {
+                runtime_mode: RuntimeMode::Next,
+                disk_dir: dir.map(PathBuf::from),
+                ..c
+            })
+        };
+        let folder = || cfg(RootfsSource::LocalDir, Some("/tmp/rootfs-dir"));
+        let at = Some(PathBuf::from("/s/a/workload-ran"));
+        assert_eq!(sign(folder(), Some("/s/a")), at);
+        // An image unpacked into a folder.
+        assert_eq!(sign(SandboxConfig::default(), Some("/s/a")), at);
+        assert_eq!(sign(folder(), None), None);
+        let image = cfg(RootfsSource::DiskImage, Some("/tmp/a.raw"));
+        assert_eq!(sign(image, Some("/s/a")), None);
+        let mut disk_mode = folder();
+        disk_mode.rootfs.as_mut().unwrap().overlay = true;
+        assert_eq!(sign(disk_mode, Some("/s/a")), None);
+        // The legacy mode does not ask libkrun for it.
+        let mut legacy = folder();
+        legacy.disk_dir = Some("/s/a".into());
+        assert_eq!(legacy.runtime_mode, RuntimeMode::Legacy);
+        assert_eq!(folder_ran_sign(&legacy), None);
+    }
+
+    #[tokio::test]
+    async fn a_folder_root_ran_when_the_guest_said_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("root");
+        std::fs::create_dir(&root).unwrap();
+        let mut c = cfg(RootfsSource::LocalDir, root.to_str());
+        c.runtime_mode = RuntimeMode::Next;
+        c.network.enabled = false;
+        c.disk_dir = Some(dir.path().to_path_buf());
+        let rt = LibkrunRuntime::new().await.unwrap();
+        rt.create("a", &c, None).await.unwrap();
+        let ended = |code| {
+            *rt.lock_sandboxes()["a"].exit_code.lock().unwrap() = Some(code);
+            rt.workload_ran("a")
+        };
+        // No sign: the program's code can't be told from the boot's, but for 0.
+        assert!(!ended(42) && !ended(127));
+        assert!(ended(0));
+        // Nor is one that could not be written.
+        let sign = dir.path().join("workload-ran");
+        std::fs::write(&sign, "").unwrap();
+        assert!(!ended(42));
+        std::fs::write(&sign, "1").unwrap();
+        assert!(ended(42) && ended(127) && ended(0));
+        // What the guest puts into its own root says nothing.
+        std::fs::remove_file(&sign).unwrap();
+        std::fs::write(root.join("workload-ran"), "1").unwrap();
+        assert!(!ended(42));
     }
 
     #[test]

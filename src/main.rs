@@ -2402,10 +2402,11 @@ mod cli {
             return Err(e);
         }
         // Stable ownership signal for an external parent (the shim).
-        std::fs::write(sp.sandbox_dir.join("supervisor.pid"), format!("{pid}\n"))?;
+        nanosb_cli::deploy::write_foreground_pid(&mut child, &sp.sandbox_dir)?;
         println!("{}", pid);
         // SIGCHLD-correct: reap and map the supervisor exit to the task exit.
         let status = child.wait()?;
+        nanosb_cli::deploy::remove_foreground_pid(pid, &sp.sandbox_dir);
         std::process::exit(nanosb_cli::deploy::exit_code_from_status(status));
     }
 

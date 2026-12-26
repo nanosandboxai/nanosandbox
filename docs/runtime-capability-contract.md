@@ -148,8 +148,13 @@ the same pre-spawn wiring as the helper:
 - It reports only once the sandbox reaches `Running` (readiness handshake; typed
   failure on `Error`/timeout), removing the create→start race.
 - It writes `<sandbox_dir>/supervisor.pid` (the child pid) and prints the pid.
+  The file is there only while the supervisor lives: none is written for a
+  workload that was over before the command looked, and it goes with the
+  supervisor.
 - When the supervisor exits, the command exits with the **same code**; a signal
-  death maps to `128 + signal` (the #164 contract).
+  death maps to `128 + signal` (the #164 contract). For a workload that ended
+  by itself that is the workload's own code, on a folder root too (§3.3). A
+  failed start exits 1.
 
 Without `--foreground` the supervisor is spawned **detached** (`setsid`; the child
 is re-parented to init) and the command prints the pid and returns immediately —
@@ -427,10 +432,16 @@ PID-1 workload**, so exec works for a normal container that supplies a command
   asked. That sandbox has run: `create` and `start` succeed, and it is `stopped`
   with the workload's exit code (`state.json` `workload_ended`, additive). A VM
   that ended without running the workload is still a failed start: no firmware, a
-  root that could not be set up, a program that does not exist (126, 127). On a
-  disk root the guest reports that the workload ran. A directory root gives no
-  such sign, so there only exit code 0 counts, and its agent may answer before
-  a program that does not exist has ended the VM.
+  root that could not be set up, a program that does not exist (126, 127). The
+  guest reports that the workload ran: on a disk root in a file of its boot
+  root, on a directory root through libkrun (`krun_set_workload_ran_file`), which
+  writes `<sandbox_dir>/workload-ran`, never a file in the directory. The
+  supervisor removes it before each boot. So a container that fails at once ends
+  `stopped` with its own code, also 125, 126 or 127. Where a directory root's
+  init has no way to report it, only exit code 0 counts. The sign comes from the
+  guest: a program in it can claim that the workload ran, which changes how the
+  end of its own sandbox is recorded and nothing else. On a directory root the
+  agent may answer before a program that does not exist has ended the VM.
 - **A workload that ends on Windows with an isolated workspace.** The work is on
   the guest's disk alone, so the guest keeps the VM up after the workload ended
   (Windows only, isolated workspace only; the host sets

@@ -80,17 +80,22 @@ python3 runtime/scripts/linux-kvm-verbs-e2e.py
 
 ### Epic 11 · M4 — non-OCI rootfs + ownable entrypoint
 
-The harness additionally covers the Epic 11 surfaces:
+A **`local_dir` rootfs** sandbox booted via `nanosb supervise --foreground` (no
+OCI bundle) is covered by the live suite `crates/client/tests/supervise_live.rs`
+on Linux and macOS: the program's own exit code, failed starts, and
+`<sandbox_dir>/supervisor.pid`, which is there only while the supervisor lives.
+It needs no compiler and no image:
 
-- a **`local_dir` rootfs** sandbox booted via `nanosb supervise --foreground`
-  (no OCI bundle), asserting the real exit code (a static `/init` returning 42)
-  and that `<sandbox_dir>/supervisor.pid` is written;
-- the exec channel (`exec.sock`) being wired through `nanosb supervise` (needs a
-  host-arch guest `exec-agent`; otherwise covered by unit tests).
+```bash
+NANOSB_CLI="$PWD/target/release/nanosb" \
+  cargo test -p nanosb-client --test supervise_live -- --ignored --nocapture
+```
 
-Both self-skip (exit 0) when `gcc -static` or the exec-agent is unavailable.
+The harness covers exec into a sandbox with a workload; it self-skips (exit 0)
+when the exec-agent is unavailable.
 
-Live result (Linux x86_64, Ubuntu 24.04, kernel 6.17, `/dev/kvm`):
+Earlier live result, when the harness still held the `local_dir` part
+(Linux x86_64, Ubuntu 24.04, kernel 6.17, `/dev/kvm`):
 
 ```
 $ runtime/scripts/linux-kvm-e2e.sh
