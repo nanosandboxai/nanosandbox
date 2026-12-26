@@ -570,6 +570,8 @@ pub fn discard_host(clone: &Path, base: &str, sandbox: Option<&str>) -> Result<S
         ));
     }
     let git = CloneGit::open(clone).map_err(|e| format!("Discard refused: {e}."))?;
+    git.unsettle()
+        .map_err(|e| format!("Discard refused: {e}."))?;
     let out = At::Clone(&git)
         .git()
         .args(["reset", "--hard", base])
@@ -581,7 +583,8 @@ pub fn discard_host(clone: &Path, base: &str, sandbox: Option<&str>) -> Result<S
             String::from_utf8_lossy(&out.stderr)
         ));
     }
-    git.write_back(true)
+    git.fit_work_tree()
+        .and_then(|()| git.write_back(true))
         .map_err(|e| format!("Discard failed: {e}"))?;
     Ok(format!(
         "Discarded agent changes; clone reset to {}.",

@@ -218,6 +218,8 @@ pub struct CloneGit {
     git_path: PathBuf,
     source_objects: Option<PathBuf>,
     settings: Settings,
+    /// A link in the working tree is a link, not a file with its target in it.
+    links: bool,
     /// Entries of the host's index that [`settle`] changed: as they were, and as
     /// they are now.
     settled: Vec<(git2::IndexEntry, git2::IndexEntry)>,
@@ -488,7 +490,12 @@ impl CloneGit {
 
         let taken = take_objects(&git, git_path, &at, source_objects, budget)?;
         let nested = nested_lfs(&at.join("index"), &tree);
-        std::fs::write(at.join("config"), config(&git, clone, &settings, nested)?).map_err(made)?;
+        let links = settings.symlinks && !links_are_files(&git);
+        std::fs::write(
+            at.join("config"),
+            config(&git, clone, &settings, links, nested)?,
+        )
+        .map_err(made)?;
         let mut settled = Vec::new();
         if blind() && at.join("index").exists() {
             settled = settle(&at, &tree)?;
@@ -515,6 +522,7 @@ impl CloneGit {
             git_path: git_path.to_path_buf(),
             source_objects: source_objects.map(Path::to_path_buf),
             settings,
+            links,
             settled,
             worktrees,
             lfs: RefCell::default(),
@@ -846,7 +854,7 @@ impl CloneGit {
                 };
                 let mut file = dir.file(name).map_err(|e| failed(&e))?;
                 let size = file.metadata().map_err(|e| failed(&e))?.len();
-                if !self.settings.symlinks && matches!(was, Some((LINK, _))) && size < SMALL {
+                if !self.links && matches!(was, Some((LINK, _))) && size < SMALL {
                     let mut to = Vec::new();
                     std::io::Read::read_to_end(&mut file, &mut to).map_err(|e| failed(&e))?;
                     let id = repo.blob(&to).map_err(|e| failed(&e))?;
@@ -1400,9 +1408,19 @@ impl CloneGit {
         done
     }
 
+    /// After git on the host wrote files into the working tree (a reset): have
+    /// them be what they are to the guest ([`blind`]).
+    pub fn fit_work_tree(&self) -> Result<(), String> {
+        if blind() && self.links {
+            fit_files(&self.repo()?, &self.tree)?;
+        }
+        Ok(())
+    }
+
     /// Take back in the host's index what [`settle`] changed there and no commit
-    /// took: the clone's own git sees these files itself.
-    fn unsettle(&self) -> Result<(), String> {
+    /// took: the clone's own git sees these files itself, and git on the host
+    /// refuses to write over a file it was told to take as it is (a reset).
+    pub fn unsettle(&self) -> Result<(), String> {
         if self.settled.is_empty() {
             return Ok(());
         }
@@ -1483,6 +1501,38 @@ fn blind() -> bool {
 /// `GIT_INDEX_ENTRY_VALID`: git takes the file for unchanged, unread.
 const VALID: u16 = 0x8000;
 
+/// Call `f` with each file and link of `index` (not one of a conflict), the folder
+/// of `tree` it is in, its name there, and whether git on Windows may not see all
+/// of it ([`Dir::hidden`]).
+fn each_file(
+    index: &git2::Index,
+    tree: &Dir,
+    mut f: impl FnMut(git2::IndexEntry, &Dir, &OsStr, bool) -> Result<(), String>,
+) -> Result<(), String> {
+    let mut above = None;
+    let mut dir = None;
+    let mut hidden = None;
+    for entry in index.iter() {
+        let file = matches!(entry.mode, FILE | EXEC | LINK) && (entry.flags >> 12) & 3 == 0;
+        let Some(path) = path_of(&entry.path).filter(|_| file) else {
+            continue;
+        };
+        let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
+            continue;
+        };
+        if above.as_deref() != Some(folder) {
+            dir = tree.walk(folder).ok();
+            hidden = dir.as_ref().and_then(|d| d.hidden().unwrap_or_default());
+            above = Some(folder.to_path_buf());
+        }
+        if let Some(dir) = &dir {
+            let more = hidden.as_ref().is_none_or(|h| h.contains(name));
+            f(entry, dir, name, more)?;
+        }
+    }
+    Ok(())
+}
+
 /// Tell the host's index in `at` what the working tree `tree` really holds where
 /// git on Windows can't see it: a link the guest made is an empty file to git, or
 /// one it can't open, which ended every look and save. Each becomes an entry that
@@ -1494,49 +1544,96 @@ fn settle(at: &Path, tree: &Dir) -> Result<Vec<(git2::IndexEntry, git2::IndexEnt
     let repo = git2::Repository::open(at).map_err(e)?;
     let mut index = repo.index().map_err(e)?;
     let mut done = Vec::new();
-    let mut folder: Option<(PathBuf, Option<(Dir, Option<HashSet<std::ffi::OsString>>)>)> = None;
-    for entry in index.iter().collect::<Vec<_>>() {
-        // (Not one of a conflict.)
-        let file = matches!(entry.mode, FILE | EXEC | LINK) && (entry.flags >> 12) & 3 == 0;
-        let Some(path) = path_of(&entry.path).filter(|_| file) else {
-            continue;
-        };
-        let (Some(above), Some(name)) = (path.parent(), path.file_name()) else {
-            continue;
-        };
-        if folder.as_ref().is_none_or(|(at, _)| at != above) {
-            let dir = tree.walk(above).ok().map(|d| {
-                let hidden = d.hidden().unwrap_or_default();
-                (d, hidden)
-            });
-            folder = Some((above.to_path_buf(), dir));
+    each_file(&index, tree, |entry, dir, name, more| {
+        if !more || !matches!(dir.kind(name), Ok(Kind::Link)) {
+            return Ok(());
         }
-        let Some((_, Some((dir, hidden)))) = &folder else {
-            continue;
-        };
-        if hidden.as_ref().is_some_and(|h| !h.contains(name)) {
-            continue;
+        // (One that can't be read is for the commit to name.)
+        if let Ok(to) = dir.read_link(name) {
+            let mut new = copy_of(&entry);
+            new.mode = LINK;
+            new.id = repo.blob(&to).map_err(e)?;
+            new.flags |= VALID;
+            done.push((entry, new));
         }
-        let mut new = copy_of(&entry);
-        match dir.kind(name) {
-            Ok(Kind::Link) => {
-                // (One that can't be read is for the commit to name.)
-                let Ok(to) = dir.read_link(name) else {
-                    continue;
-                };
-                new.mode = LINK;
-                new.id = repo.blob(&to).map_err(e)?;
-                new.flags |= VALID;
-            }
-            _ => continue,
-        }
-        index.add(&new).map_err(e)?;
-        done.push((entry, new));
+        Ok(())
+    })?;
+    for (_, new) in &done {
+        index.add(new).map_err(e)?;
     }
     if !done.is_empty() {
         index.write().map_err(e)?;
     }
     Ok(done)
+}
+
+/// Finish the files of the new clone `cloned` for its guest where git on this
+/// system could not ([`blind`]), and say so in the clone's settings. What the
+/// volume can't keep (FAT) stays as git made it.
+pub(crate) fn fit_for_guest(cloned: &git2::Repository) -> Result<(), String> {
+    let Some(root) = cloned.workdir().filter(|_| blind()) else {
+        return Ok(());
+    };
+    let failed = |e: std::io::Error| format!("the clone could not be opened: {e}");
+    let tree = Dir::open(root).map_err(failed)?;
+    let git = tree.dir(".git").map_err(failed)?;
+    const PROBE: &str = "nanosb-probe";
+    let links = git.make_link(PROBE, b"x").is_ok();
+    let _ = git.remove(PROBE);
+    if links && fit_files(cloned, &tree)? {
+        let own = cloned
+            .config()
+            .and_then(|c| c.open_level(git2::ConfigLevel::Local));
+        own.and_then(|mut c| c.set_bool("core.symlinks", true))
+            .map_err(|e| format!("the clone's settings could not be written: {e}"))?;
+    }
+    Ok(())
+}
+
+/// Have the files of `tree`, as git on this system wrote them from the index of
+/// `repo`, be what they are to the guest: a file with a link's target in it
+/// becomes the link. `false`: not all of them could.
+fn fit_files(repo: &git2::Repository, tree: &Dir) -> Result<bool, String> {
+    let index = repo.index().map_err(|e| format!("its index: {e}"))?;
+    let mut all = true;
+    each_file(&index, tree, |entry, dir, name, _| {
+        if entry.mode == LINK && matches!(dir.kind(name), Ok(Kind::File { .. })) {
+            let to = repo.find_blob(entry.id).map_err(|e| e.to_string())?;
+            let to = to.content();
+            // (Anything else is the agent's.)
+            if dir.read(name, SMALL).is_ok_and(|text| text == to) {
+                let done = dir.remove(name).and_then(|()| dir.make_link(name, to));
+                if done.is_err() {
+                    all = false;
+                    let shown = name.to_string_lossy();
+                    dir.create(name, to)
+                        .map_err(|e| format!("{shown} could not be written: {e}"))?;
+                }
+            }
+        }
+        Ok(())
+    })?;
+    Ok(all)
+}
+
+/// Whether the clone with the git directory `git` was made with its links as
+/// files (`core.symlinks = false`). Its settings are the agent's, and not opened
+/// as settings: this one says only how its own files are read.
+fn links_are_files(git: &Dir) -> bool {
+    let text = git.read("config", SMALL).unwrap_or_default();
+    let text = String::from_utf8_lossy(&text).to_lowercase();
+    let mut core = false;
+    let mut off = false;
+    for line in text.lines().map(str::trim) {
+        if line.starts_with('[') {
+            core = line.starts_with("[core]");
+        } else if let Some((_, value)) =
+            line.split_once('=').filter(|(k, _)| k.trim() == "symlinks")
+        {
+            off = (core && matches!(value.trim(), "false" | "no" | "off" | "0")) || (off && !core);
+        }
+    }
+    off
 }
 
 fn copy_of(e: &git2::IndexEntry) -> git2::IndexEntry {
@@ -1765,7 +1862,13 @@ fn nested_lfs(index: &Path, tree: &Dir) -> bool {
         })
 }
 
-fn config(git: &Dir, clone: &Path, user: &Settings, nested: bool) -> Result<String, String> {
+fn config(
+    git: &Dir,
+    clone: &Path,
+    user: &Settings,
+    links: bool,
+    nested: bool,
+) -> Result<String, String> {
     // A project with files in Git LFS: see BY_SIZE_AND_TIME. The top
     // `.gitattributes`, a nested one in its index, or one a new clone found
     // (`give_lfs_contents` sets it in the clone's own settings).
@@ -1805,7 +1908,7 @@ fn config(git: &Dir, clone: &Path, user: &Settings, nested: bool) -> Result<Stri
          [gc]\n\tauto = 0\n[maintenance]\n\tauto = false\n",
         user.file_mode && !blind(),
         cfg!(target_os = "macos"),
-        user.symlinks && !blind(),
+        links && !blind(),
         user.autocrlf,
     ))
 }

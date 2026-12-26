@@ -1579,6 +1579,79 @@ fn links_that_git_cannot_see_are_saved_as_links() {
     }
 }
 
+/// A new clone on Windows: libgit2 writes its links as files with their target
+/// in them. They become links the guest follows, and the clone's settings say
+/// so; then a file that takes a link's place is saved as a file. Where links
+/// can't be made, they stay files, and are saved as links all the same.
+#[test]
+fn links_libgit2_wrote_as_files_are_links_to_the_guest() {
+    let as_files = |c: &Case| {
+        for name in ["one", "two"] {
+            symlink("file", c.clone.join(name)).unwrap();
+        }
+        git(&c.clone, &["add", "one", "two"]);
+        git(&c.clone, &["commit", "-qm", "links"]);
+        for name in ["one", "two"] {
+            std::fs::remove_file(c.clone.join(name)).unwrap();
+            std::fs::write(c.clone.join(name), "file").unwrap();
+        }
+        git(&c.clone, &["config", "core.symlinks", "false"]);
+    };
+    let mut c = Case::new();
+    as_files(&c);
+    let clone = git2::Repository::open(&c.clone).unwrap();
+    BLIND.set(true);
+    fit_for_guest(&clone).unwrap();
+    let to = std::fs::read_link(c.clone.join("one")).unwrap();
+    assert_eq!(to, Path::new("file"));
+    assert_eq!(git(&c.clone, &["config", "core.symlinks"]), "true");
+    assert_eq!(git(&c.clone, &["status", "--porcelain"]), "?? work");
+    std::fs::remove_file(c.clone.join("two")).unwrap();
+    std::fs::write(c.clone.join("two"), "a file now").unwrap();
+    c.mount.teardown_with_notes().unwrap();
+    let mode = |c: &Case, name: &str| git(&c.source, &["ls-tree", SAVED, name])[..6].to_string();
+    assert_eq!(mode(&c, "one"), "120000");
+    assert_eq!(mode(&c, "two"), "100644");
+
+    // As they were made by an earlier version, or on a FAT drive. The user's own
+    // settings say nothing of links.
+    let mut c = Case::new();
+    as_files(&c);
+    std::fs::write(c.clone.join("two"), "work").unwrap();
+    c.mount.teardown_with_notes().unwrap();
+    BLIND.set(false);
+    assert_eq!(mode(&c, "one"), "120000");
+    assert_eq!(mode(&c, "two"), "120000");
+    assert_eq!(git(&c.source, &["show", &format!("{SAVED}:two")]), "work");
+}
+
+/// Discard by the host: git on Windows writes a link anew as a file, which
+/// becomes the link again.
+#[test]
+fn what_the_host_resets_is_a_link_again() {
+    let c = Case::new();
+    symlink("file", c.clone.join("link")).unwrap();
+    git(&c.clone, &["add", "link"]);
+    git(&c.clone, &["commit", "-qm", "link"]);
+    std::fs::remove_file(c.clone.join("link")).unwrap();
+    symlink("elsewhere", c.clone.join("link")).unwrap();
+    BLIND.set(true);
+    let host = CloneGit::open(&c.clone).unwrap();
+    let dir = host.git_dir().display().to_string();
+    host.unsettle().unwrap();
+    git(
+        &c.clone,
+        &["--git-dir", &dir, "reset", "-q", "--hard", "HEAD"],
+    );
+    assert!(std::fs::read_link(c.clone.join("link")).is_err());
+    host.fit_work_tree().unwrap();
+    BLIND.set(false);
+    let to = std::fs::read_link(c.clone.join("link")).unwrap();
+    assert_eq!(to, Path::new("file"));
+    host.write_back(true).unwrap();
+    assert_eq!(git(&c.clone, &["status", "--porcelain"]), "?? work");
+}
+
 /// Where the user has links as files, a link stays one.
 #[test]
 fn links_as_files_stay_links() {

@@ -645,6 +645,7 @@ fn git_clone_local(
     let left = give_lfs_contents(&cloned, repo_path, true, LFS_COPY_MAX);
     #[cfg(windows)]
     keep_executables(&cloned);
+    clone_git::fit_for_guest(&cloned)?;
     left
 }
 
@@ -725,6 +726,7 @@ fn git_clone_local_from_head(
     let left = give_lfs_contents(&cloned, repo_path, true, LFS_COPY_MAX);
     #[cfg(windows)]
     keep_executables(&cloned);
+    clone_git::fit_for_guest(&cloned)?;
     left
 }
 
