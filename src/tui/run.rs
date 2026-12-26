@@ -29,7 +29,7 @@ use crate::gitcmd::{At, CloneGit, UserRepo, NO_SUBMODULES};
 
 use super::app::{
     AgentPanel, App, ChatMessage, InputFocus, Kill, MessageRole, MouseSelection, PanelMode,
-    PanelStart, SidebarFilesTab, StartEnd, SubmitResult, SYSTEM_POPUP_TICKS_DEFAULT,
+    PanelStart, PanelUndo, SidebarFilesTab, StartEnd, SubmitResult, SYSTEM_POPUP_TICKS_DEFAULT,
 };
 use super::commands::{self, Command};
 use super::event::{spawn_terminal_event_reader, AppEvent};
@@ -513,22 +513,21 @@ pub(crate) async fn shut_down(
     }
 
     // The starts under way: nobody else would stop what they make.
-    if !app.starts.is_empty() {
-        eprintln!("Stopping {} start(s) under way...", app.starts.len());
-        let undone: Vec<_> = app
-            .starts
+    let mut undone: Vec<_> = app.undoing.take().into_iter().collect();
+    undone.extend(
+        app.starts
             .drain()
-            .map(|(panel_id, start)| {
-                let name = start.sandbox.clone();
-                let end = tokio::time::timeout(UNDO_WAIT, undo_start(start));
-                (panel_id, name, tokio::spawn(end))
-            })
-            .collect();
-        for (panel_id, name, end) in undone {
-            let end = end.await.unwrap_or_else(|e| Ok(Err(e.to_string())));
-            let why = match end {
-                Ok(Ok(())) => continue,
-                Ok(Err(why)) => why,
+            .map(|(id, start)| begin_undo(id, start, None)),
+    );
+    if !undone.is_empty() {
+        eprintln!("Stopping {} start(s) under way...", undone.len());
+        let until = tokio::time::Instant::now() + UNDO_WAIT;
+        for undo in undone {
+            let (panel_id, name) = (undo.panel_id, undo.sandbox);
+            let why = match tokio::time::timeout_at(until, undo.task).await {
+                Ok(Ok(Ok(()))) => continue,
+                Ok(Ok(Err(why))) => why,
+                Ok(Err(e)) => e.to_string(),
                 Err(_) => format!("'{name}' was still being prepared"),
             };
             eprintln!("{why}. `nanosb ps -a` and `nanosb cleanup --dry-run` show what is left.");
@@ -924,6 +923,7 @@ async fn handle_event_inner(
             Err(why) => app.set_status_message(why),
         },
         AppEvent::PanelDown { panel_id, down } => {
+            app.undoing.take_if(|u| u.panel_id == panel_id);
             finish_kill(app, panel_id, down, tx);
             next_kills(app, tx);
         }
@@ -1847,11 +1847,7 @@ fn start_kill(
         panel.set_supervisor(start.sandbox.clone());
         app.killing = Some(kill);
         app.set_status_message(what);
-        let tx = tx.clone();
-        tokio::spawn(async move {
-            let down = undo_start(start).await;
-            let _ = tx.send(AppEvent::PanelDown { panel_id: id, down });
-        });
+        app.undoing = Some(begin_undo(id, start, Some(tx.clone())));
         return Some(());
     }
     let waits = panel.project_mount.is_some();
@@ -2211,6 +2207,29 @@ fn start_panel(
         task,
     };
     app.starts.insert(panel_id, start);
+}
+
+/// [`undo_start`] in the background; `tell` hears of its end
+/// ([`AppEvent::PanelDown`]).
+fn begin_undo(
+    panel_id: u64,
+    start: PanelStart,
+    tell: Option<tokio::sync::mpsc::UnboundedSender<AppEvent>>,
+) -> PanelUndo {
+    let sandbox = start.sandbox.clone();
+    let task = tokio::spawn(async move {
+        let left = undo_start(start).await;
+        if let Some(tx) = tell {
+            let down = left.clone();
+            let _ = tx.send(AppEvent::PanelDown { panel_id, down });
+        }
+        left
+    });
+    PanelUndo {
+        panel_id,
+        sandbox,
+        task,
+    }
 }
 
 /// Give `start` up and wait until nothing of it runs. One that was ready by

@@ -3656,6 +3656,37 @@ mod a_start_under_way {
             c.nothing_left();
         }
     }
+
+    /// Ctrl+C is the way out while a `/kill` runs, and the program ends right
+    /// after it: the start is undone by then, wherever it was.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn leaving_during_a_kill_waits_until_it_is_undone() {
+        for at in ["not begun", "being prepared", "booting"] {
+            let mut c = case("kill-leave", "starting").await;
+            let dir = sandbox_dir(&c.name);
+            match at {
+                "being prepared" => {
+                    let until = Instant::now() + Duration::from_secs(20);
+                    while !dir.join("start.lock").exists() {
+                        assert!(Instant::now() < until, "it never started");
+                        tokio::time::sleep(Duration::from_millis(1)).await;
+                    }
+                }
+                "booting" => c.booting(true).await,
+                _ => {}
+            }
+            let kill = Command::Kill {
+                panel: None,
+                keep_clone: false,
+            };
+            handle_command(&mut c.app, kill, &c.tx).await;
+            c.app.should_quit = true;
+            shut_down(&mut c.app, &mut c.rx, None).await;
+            println!("{at}");
+            c.nothing_left();
+            let _ = sandbox::session::Session::delete(&c.app.project_path.clone().unwrap(), true);
+        }
+    }
 }
 
 #[test]
