@@ -12,7 +12,7 @@ on:
       what:
         description: probe = what each runner is; live = the live suites
         type: choice
-        options: [probe, live]
+        options: [probe, live, clean]
         default: probe
       platform:
         type: choice
@@ -44,6 +44,27 @@ jobs:
           for t in cargo rustc rustup go git docker clang codesign; do printf '%-8s %s\n' "$t" "$(command -v $t || echo MISSING)"; done
           opt="$(brew --prefix 2>/dev/null)/opt"; for f in llvm/bin/clang lld/bin/ld.lld; do [ -e "$opt/$f" ] && echo "brew $f: yes" || echo "brew $f: MISSING"; done
           ls ~/.nanosandbox 2>/dev/null | head || echo "no ~/.nanosandbox"
+
+  clean-macos:
+    name: Free disk space (Mac mini)
+    if: github.repository == 'nanosandboxai/nanosandbox' && inputs.what == 'clean'
+    runs-on: [self-hosted, macOS, ARM64, nanosb-mac]
+    timeout-minutes: 15
+    steps:
+      - name: Remove what earlier jobs built
+        run: |
+          size() { du -sh "$@" 2>/dev/null || true; }
+          echo "before: $(df -h "$GITHUB_WORKSPACE" | tail -1)"
+          echo "what this job's folder holds:"; size "$GITHUB_WORKSPACE" "$GITHUB_WORKSPACE/target" "$RUNNER_TEMP"
+          # Only what jobs built here: the job's own checkout and temp folder.
+          if [ -d "$GITHUB_WORKSPACE/.git" ]; then
+            git -C "$GITHUB_WORKSPACE" clean -ffdxq || true
+            git -C "$GITHUB_WORKSPACE" submodule --quiet foreach --recursive 'git clean -ffdxq || true' || true
+          fi
+          echo "after:  $(df -h "$GITHUB_WORKSPACE" | tail -1)"
+          echo "what stays (shared caches and the runner):"
+          size "$GITHUB_WORKSPACE" "$RUNNER_TOOL_CACHE" "$HOME/.cargo" "$HOME/.rustup" "$HOME/go" "$HOME/Library/Caches" "$HOME/.npm" "$HOME/.nanosandbox" "$TMPDIR"
+          echo "largest in the temp folder of this user:"; { du -sh "$TMPDIR"/* 2>/dev/null || true; } | sort -rh | sed -n 1,12p
 
   linux:
     name: Probe Linux (azure-kvm)
@@ -366,6 +387,18 @@ jobs:
           pkill -f "$GITHUB_WORKSPACE/target/release/nanosb" || true
           hdiutil detach "$RUNNER_TEMP/snapshots" -force 2>/dev/null || true
           rm -rf "$RUNNER_TEMP/nanosb-home" "$RUNNER_TEMP/libkrun" "$RUNNER_TEMP/snapshots.sparseimage" "$RUNNER_TEMP/agent-tests"
+          size() { du -sh "$@" 2>/dev/null || true; }
+          echo "before: $(df -h "$GITHUB_WORKSPACE" | tail -1)"
+          echo "what this job's folder holds:"; size "$GITHUB_WORKSPACE" "$GITHUB_WORKSPACE/target" "$RUNNER_TEMP"
+          # Only what jobs built here: the job's own checkout and temp folder.
+          if [ -d "$GITHUB_WORKSPACE/.git" ]; then
+            git -C "$GITHUB_WORKSPACE" clean -ffdxq || true
+            git -C "$GITHUB_WORKSPACE" submodule --quiet foreach --recursive 'git clean -ffdxq || true' || true
+          fi
+          echo "after:  $(df -h "$GITHUB_WORKSPACE" | tail -1)"
+          echo "what stays (shared caches and the runner):"
+          size "$GITHUB_WORKSPACE" "$RUNNER_TOOL_CACHE" "$HOME/.cargo" "$HOME/.rustup" "$HOME/go" "$HOME/Library/Caches" "$HOME/.npm" "$HOME/.nanosandbox" "$TMPDIR"
+          echo "largest in the temp folder of this user:"; { du -sh "$TMPDIR"/* 2>/dev/null || true; } | sort -rh | sed -n 1,12p
 
   live-linux:
     name: End-to-end (Linux)
