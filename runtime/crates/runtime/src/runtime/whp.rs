@@ -55,6 +55,13 @@ const KILL_SAVE: Duration = Duration::from_secs(nanosb_protocol::exec_v2::KILL_S
 /// The exec agent's file name in a staged agent dir or the guest-bin dir.
 const AGENT_FILE: &str = "exec-agent";
 
+/// A sandbox's gvproxy and the folder of its sockets. The fields drop in this
+/// order: the folder can go only once gvproxy has ended.
+struct Network {
+    gvproxy: Gvproxy,
+    _dir: NetDir,
+}
+
 /// Per-sandbox state.
 struct WhpSandbox {
     config: SandboxConfig,
@@ -65,7 +72,7 @@ struct WhpSandbox {
     vm: Option<Arc<Mutex<VmHandle>>>,
     pid: Option<i32>,
     exit_code: Arc<Mutex<Option<i32>>>,
-    gvproxy: Option<Gvproxy>,
+    network: Option<Network>,
     /// The isolated workspace (WIN-43), when the project is cloned into
     /// the guest.
     workspace: Option<Arc<Workspace>>,
@@ -229,6 +236,7 @@ fn docker_env(config: &SandboxConfig) -> HashMap<String, String> {
 }
 
 use super::disk_boot::BootPlan;
+use super::net_dir::NetDir;
 
 /// Map the config's PID-1 command to a boot plan (see
 /// [`super::disk_boot::boot_plan`]).
@@ -701,9 +709,7 @@ impl WhpRuntime {
             }
         };
         *lock(&sb.exit_code) = Some(code);
-        if let Some(gv) = sb.gvproxy.take() {
-            let _ = gv.stop();
-        }
+        drop(sb.network.take());
         Some(code)
     }
 
@@ -780,7 +786,7 @@ impl WhpRuntime {
                 vm: None,
                 pid: None,
                 exit_code: Arc::new(Mutex::new(None)),
-                gvproxy: None,
+                network: None,
                 workspace,
                 ws_stop: Arc::new(AtomicBool::new(false)),
                 boot_notices: Vec::new(),
@@ -942,12 +948,11 @@ impl WhpRuntime {
 
         let t_plan = t_start.elapsed();
         // Network: one gvproxy per sandbox.
-        if let Some(gv) = sb.gvproxy.take() {
-            let _ = gv.stop();
-        }
-        let gvproxy = if config.network.enabled {
-            let mut gv_cfg =
-                GvproxyConfig::new(self.deps_dir.join("gvproxy.exe"), run_dir.join("net"));
+        drop(sb.network.take());
+        let network = if config.network.enabled {
+            let dir = NetDir::new(&run_dir, &std::env::temp_dir(), id)
+                .map_err(Error::SandboxCreationFailed)?;
+            let mut gv_cfg = GvproxyConfig::new(self.deps_dir.join("gvproxy.exe"), dir.path());
             gv_cfg.scope = gvproxy_scope(config.network.scope);
             let gv = Gvproxy::start(&gv_cfg)
                 .map_err(|e| Error::RuntimeNotAvailable(format!("gvproxy: {e}")))?;
@@ -960,7 +965,10 @@ impl WhpRuntime {
                 socket: gv.vm_link().to_path_buf(),
                 mac: nanosb_win_net::GUEST_MAC,
             });
-            Some(gv)
+            Some(Network {
+                gvproxy: gv,
+                _dir: dir,
+            })
         } else {
             None
         };
@@ -1007,7 +1015,7 @@ impl WhpRuntime {
             t_start.elapsed().as_millis()
         );
 
-        if let Some(gv) = &gvproxy {
+        if let Some(Network { gvproxy: gv, .. }) = &network {
             for pm in &config.network.port_mappings {
                 let proto = publish_protocol(pm)?;
                 gv.expose(pm.host_port, pm.container_port, proto)
@@ -1023,7 +1031,7 @@ impl WhpRuntime {
         sb.vm = Some(Arc::new(Mutex::new(handle)));
         sb.pid = Some(pid);
         sb.exit_code = Arc::new(Mutex::new(None));
-        sb.gvproxy = gvproxy;
+        sb.network = network;
         sb.ws_stop.store(true, Ordering::SeqCst);
         sb.ws_stop = Arc::new(AtomicBool::new(false));
         if let (Some(ws), Some(sock)) = (&sb.workspace, &config.vsock_socket) {
@@ -1147,9 +1155,7 @@ impl WhpRuntime {
         if let Some(code) = exited {
             *lock(&exit_slot) = Some(code);
             if let Some(sb) = lock(&self.sandboxes).get_mut(id) {
-                if let Some(gv) = sb.gvproxy.take() {
-                    let _ = gv.stop();
-                }
+                drop(sb.network.take());
             }
             return Ok(());
         }
@@ -1177,9 +1183,7 @@ impl WhpRuntime {
             .unwrap_or(nanosb_win_vmm::EXIT_KILLED);
         *lock(&exit_slot) = Some(code);
         if let Some(sb) = lock(&self.sandboxes).get_mut(id) {
-            if let Some(gv) = sb.gvproxy.take() {
-                let _ = gv.stop();
-            }
+            drop(sb.network.take());
         }
         let files = lock(&self.sandboxes)
             .get(id)
@@ -1238,11 +1242,13 @@ impl super::VmDriver for WhpRuntime {
             let sb = map
                 .get(id)
                 .ok_or_else(|| format!("sandbox {id} not found"))?;
-            let gv = sb
-                .gvproxy
+            let network = sb
+                .network
                 .as_ref()
                 .ok_or_else(|| format!("sandbox {id} has no network"))?;
-            gv.expose(port, port, Protocol::Tcp)
+            network
+                .gvproxy
+                .expose(port, port, Protocol::Tcp)
                 .map_err(|e| e.to_string())?;
             sb.config.vsock_socket.clone()
         };
@@ -1417,9 +1423,7 @@ impl super::VmDriver for WhpRuntime {
             if let Some(vm) = sb.vm.take() {
                 let _ = lock(&vm).kill();
             }
-            if let Some(gv) = sb.gvproxy.take() {
-                let _ = gv.stop();
-            }
+            drop(sb.network.take());
         }
         Ok(())
     }
