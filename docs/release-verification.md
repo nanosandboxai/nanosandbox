@@ -48,6 +48,8 @@ the runner group `nanosb-mac` (this repository only) with the label
   ```
 - Each job that signs uses its own temporary keychain and removes it at the
   end.
+- Every job cleans the Mac before and after itself and fails at its start when
+  too little space is free ([CI](ci.md), "The runner stays clean").
 
 ## 1. Verify the release contains every asset
 

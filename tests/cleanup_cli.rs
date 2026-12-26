@@ -85,26 +85,31 @@ fn a_clone_over_a_limit_is_saved_without_limits() {
     assert_eq!(work, "w", "{said}");
 }
 
-/// A clone that a sandbox works in stays, also when that one is stopped: it could
-/// not start any more. Once it is removed the clone is saved and goes.
+/// A clone that a fork works in too stays, also when both are stopped: the fork
+/// could not start any more. With the killed sandbox alone, whose folder a Kill
+/// leaves, it is saved and goes.
 #[test]
-fn a_clone_of_a_stopped_sandbox_stays() {
+fn a_clone_of_a_stopped_fork_stays() {
     let c = case("forked01");
-    let fork = c.home.join(".nanosandbox/sandboxes/fork");
-    std::fs::create_dir_all(&fork).unwrap();
-    let mounts = serde_json::json!([{ "host_path": c.clone }]).to_string();
-    let deploy = serde_json::json!({ "extra_mounts_json": mounts });
-    std::fs::write(fork.join("deploy.json"), deploy.to_string()).unwrap();
-    std::fs::write(fork.join("config.json"), "{}").unwrap();
-    let state = r#"{"sandbox_name":"fork","state":"stopped","pid":null,"exit_code":0,"started_at":"t","config_hash":"h"}"#;
-    std::fs::write(fork.join("state.json"), state).unwrap();
+    let sandbox = |name: &str| {
+        let dir = c.home.join(".nanosandbox/sandboxes").join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mounts = serde_json::json!([{ "host_path": c.clone }]).to_string();
+        let deploy = serde_json::json!({ "extra_mounts_json": mounts });
+        std::fs::write(dir.join("deploy.json"), deploy.to_string()).unwrap();
+        std::fs::write(dir.join("config.json"), "{}").unwrap();
+        let state = r#"{"sandbox_name":"s","state":"stopped","pid":null,"exit_code":0,"started_at":"t","config_hash":"h"}"#;
+        std::fs::write(dir.join("state.json"), state).unwrap();
+        dir
+    };
+    let (_one, fork) = (sandbox("one"), sandbox("one-fork"));
     let nanosb = env!("CARGO_BIN_EXE_nanosb");
     let clone = c.clone.display().to_string();
     for args in [&["cleanup"][..], &["cleanup", "--clone", &clone]] {
         let said = c.run(nanosb, args);
         assert!(c.clone.join("work").exists(), "{args:?}: {said}");
         assert!(
-            said.contains("'fork'") && said.contains("nanosb rm fork"),
+            said.contains("works in it") && said.contains("nanosb rm one"),
             "{said}"
         );
     }

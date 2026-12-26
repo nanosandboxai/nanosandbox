@@ -137,11 +137,13 @@ jobs:
         uses: actions/checkout@v4
 
       # scripts/ci/live-suites.tsv names the group of every live suite
-      # (docs/ci.md); a new #[ignore] test file must be added there.
-      - name: Check the live suite list
+      # (docs/ci.md); a new #[ignore] test file must be added there. Every job
+      # on the Mac mini must clean it before and after.
+      - name: Check the live suite list and the runner clean-up
         run: |
           python3 -m unittest discover -s scripts/ci -p 'test_*.py'
           python3 scripts/ci/check-live-suites.py
+          python3 scripts/ci/check-clean-runner.py
 
   host-layer:
     name: Host layer (FFI/TUI-free)

@@ -213,21 +213,24 @@ fn fetch_file(git: &dyn Fn() -> Command, bundle: &Path, branch: &str) -> Result<
         .arg(format!("+refs/heads/*:{incoming}/heads/*"))
         .arg(format!("+refs/nanosb-out/*:{incoming}/out/*"));
     let fetched = run(fetch, "fetch the sandbox branch");
+    // The head is the one in the bundle: the sandbox may have moved on since it
+    // was asked, or since the bundle was made.
     let written = fetched.and_then(|_| {
         let main = format!("{incoming}/heads/{branch}");
         let tip = run(g(&["rev-parse", "-q", "--verify", &main]), "")
             .map_err(|_| format!("the sandbox has no branch {branch}"))?;
         write_ref(&g, &dest, &tip)?;
-        Ok(others(&g, &incoming, &main, &more_refs(branch)))
+        Ok((tip, others(&g, &incoming, &main, &more_refs(branch))))
     });
     clear(&g, &incoming);
-    let (others, refused) = written?;
+    let (head, (others, refused)) = written?;
     let (lfs, lfs_unread) = match pointers(&g, &dest) {
         Ok(files) => (files, None),
         Err(why) => (Vec::new(), Some(why)),
     };
     Ok(Fetched {
         dest,
+        head,
         pointers: lfs.iter().map(|f| f.0.clone()).collect(),
         lfs,
         lfs_unread,
@@ -425,6 +428,8 @@ fn ref_name_ok(name: &str) -> bool {
 pub(super) struct Fetched {
     /// The ref written.
     pub dest: String,
+    /// The commit it is at: the sandbox's branch as the bundle had it.
+    pub head: String,
     /// The files in Git LFS that the branch changed: a bundle has only their
     /// pointers.
     pub pointers: Vec<String>,
@@ -1077,6 +1082,7 @@ mod tests {
         let left = take_lfs(&git, &from, &private, &over, 7, &Progress::default());
         assert_eq!(left.over, ["d.bin"]);
         let mut done = Fetched {
+            head: String::new(),
             dest: "refs/nanosb/x".into(),
             pointers: Vec::new(),
             lfs: Vec::new(),

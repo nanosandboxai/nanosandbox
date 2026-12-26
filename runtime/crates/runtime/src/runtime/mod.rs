@@ -45,6 +45,11 @@ pub use self::driver::{detect_driver, HoldSignal, VmDriver, WorkState};
 
 #[cfg(windows)]
 mod whp;
+// The Windows driver's isolated workspace, for its tests: git is the same here.
+#[cfg(all(test, not(windows)))]
+#[allow(dead_code)]
+#[path = "whp/workspace.rs"]
+mod whp_workspace;
 #[cfg(any(windows, test))]
 mod workspace_fetch;
 #[cfg(windows)]

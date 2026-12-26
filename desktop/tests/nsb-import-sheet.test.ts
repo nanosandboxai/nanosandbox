@@ -57,6 +57,7 @@ function entry(name: string, over: Partial<ImportEntry> = {}): ImportEntry {
     mounts: [],
     existing: null,
     action: "create",
+    notice: null,
     error: null,
     ...over
   };
@@ -129,6 +130,17 @@ describe("nsb-import-sheet", () => {
     const [, apply] = buttons(el);
     expect(apply.disabled).toBe(true);
     expect(t).toContain("nanosb apply refuses the whole file");
+    el.remove();
+  });
+
+  it("says_where_a_sandbox_will_work_before_apply", async () => {
+    const notice = "/p/proj is no git repository, so the sandbox works in the folder itself";
+    const el = await mount(() =>
+      preview([entry("web", { notice }), entry("same", { notice, existing: "running", action: "unchanged" }), entry("db")])
+    );
+    const warnings = [...(el.shadowRoot?.querySelectorAll(".entry") ?? [])].map((e) => e.querySelector(".warn")?.textContent ?? null);
+    // Nothing is done to one that is skipped.
+    expect(warnings).toEqual([notice, null, null]);
     el.remove();
   });
 

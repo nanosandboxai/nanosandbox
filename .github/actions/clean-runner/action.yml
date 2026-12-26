@@ -1,0 +1,48 @@
+name: Clean the runner
+description: >-
+  Keep a self-hosted machine as the job found it (docs/ci.md, "The runner stays
+  clean"). Use it with phase `start` right after actions/checkout and with phase
+  `end` as the job's last step, under
+  `if: always() && hashFiles('.github/actions/clean-runner/action.yml') != ''`.
+
+inputs:
+  phase:
+    description: "`start` (also fails when too little space is free) or `end`."
+    required: true
+  min-free-gb:
+    description: >-
+      Least free space, in GB, a job may start with. The workflows pass the
+      repository variable MACOS_MIN_FREE_GB, when it is set.
+    default: "30"
+  cargo-limit-gb:
+    description: "~/.cargo registry and git caches together: emptied above this."
+    default: "10"
+  npm-limit-gb:
+    description: "npm cache: emptied above this."
+    default: "5"
+  go-limit-gb:
+    description: "Go module and build caches together: emptied above this."
+    default: "5"
+  libkrun-limit-gb:
+    description: "libkrun build folder (~/.cache/nanosandbox/libkrun): removed above this."
+    default: "5"
+
+runs:
+  using: composite
+  steps:
+    - name: Clean the runner (${{ inputs.phase }})
+      shell: bash
+      env:
+        PHASE: ${{ inputs.phase }}
+        MIN_FREE_GB: ${{ inputs.min-free-gb }}
+        CARGO_LIMIT_GB: ${{ inputs.cargo-limit-gb }}
+        NPM_LIMIT_GB: ${{ inputs.npm-limit-gb }}
+        GO_LIMIT_GB: ${{ inputs.go-limit-gb }}
+        LIBKRUN_LIMIT_GB: ${{ inputs.libkrun-limit-gb }}
+      run: |
+        python3 "$GITHUB_WORKSPACE/scripts/ci/clean-runner.py" "$PHASE" \
+          --checkout "$GITHUB_WORKSPACE" --temp "$RUNNER_TEMP" --home "$HOME" \
+          --tmpdir "${TMPDIR:-/tmp}" \
+          --min-free-gb "$MIN_FREE_GB" \
+          --cargo-limit-gb "$CARGO_LIMIT_GB" --npm-limit-gb "$NPM_LIMIT_GB" \
+          --go-limit-gb "$GO_LIMIT_GB" --libkrun-limit-gb "$LIBKRUN_LIMIT_GB"

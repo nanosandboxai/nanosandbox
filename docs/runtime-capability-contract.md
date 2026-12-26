@@ -186,7 +186,9 @@ running: one that was told to stop, whose sandbox ended, or whose restart failed
 Every start waits up to 10 s for it (`apply` and `restart`, which have just
 stopped it, as long as any stop takes), and longer while it saves the sandbox's
 work and that moves on (Windows), says so after one second, and is refused
-("still stopping") only after that. `gc` keeps a folder whose start is under way.
+("still stopping") only after that. While a front end clones the project it names
+the clone in `start-clone.json` beside the lock, so whoever removes a clone knows
+who will work in it. `gc` keeps a folder whose start is under way.
 The detached form gives the lock up with its return: from then on the state says that the
 sandbox is started. On Windows it can take longer while a desktop update replaces
 the runtime's files, which the supervisor waits for.
@@ -522,7 +524,10 @@ PID-1 workload**, so exec works for a normal container that supplies a command
   exit code, which stays the sandbox's. The guest ends the workload's process
   group first, reaps every orphan, and takes only a release written after its
   word. A host that does not answer within the 120 s leaves the run recorded as
-  unsaved. One such save per run; a Stop or Restart during it ends it and keeps
+  unsaved. One such save per run, and a complete one stands: neither the VM's end
+  nor a Stop, Kill or Restart in the 20 s after the release saves again (the guest is on
+  its way out, and a failure would be recorded over it); one that failed is tried
+  again by them. A Stop or Restart during it ends it and keeps
   the guest held for its own save, a Kill releases it. A guest that runs on for
   more than 20 s after its release had said too early that its workload ended:
   the run is recorded as unsaved. From the guest's word until its VM is gone,

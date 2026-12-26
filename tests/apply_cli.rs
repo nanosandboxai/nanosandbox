@@ -119,3 +119,52 @@ fn prune_keeps_a_sandbox_whose_name_has_other_letter_case() {
     let same = sandboxes.join("web").exists();
     assert_eq!(pruned("Web"), !same, "{out}");
 }
+
+/// `--prune` never deletes a sandbox whose work its project lacks: it says so
+/// and fails, as `nanosb rm` does.
+#[test]
+fn prune_keeps_a_sandbox_with_unsaved_work() {
+    let home = tempfile::tempdir().unwrap();
+    let file = home.path().join("sandbox.yml");
+    std::fs::write(&file, "sandboxes: {}\n").unwrap();
+    let sandboxes = home.path().join(".nanosandbox/sandboxes");
+    for name in ["held", "gone"] {
+        let dir = sandboxes.join(name);
+        write_state(&dir, "h");
+        std::fs::write(dir.join("config.json"), "{}").unwrap();
+    }
+    let record = r#"{"run":"t","state":"unsaved","why":"the disk was full"}"#;
+    std::fs::write(sandboxes.join("held/work.json"), record).unwrap();
+    let apply = |more: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_nanosb"))
+            .args(["apply", "--prune", "-f"])
+            .arg(&file)
+            .args(more)
+            .env("HOME", home.path())
+            .env("USERPROFILE", home.path())
+            .env("NANOSB_HOME", home.path().join(".nanosandbox"))
+            .env("NANOSB_REGISTRY_PATH", home.path().join("no-registry"))
+            .output()
+            .unwrap();
+        let text = String::from_utf8(out.stdout).unwrap();
+        (out.status.success(), text)
+    };
+    let row = |out: &str, name: &str| {
+        let line = out.lines().find(|l| l.contains(name)).unwrap_or_default();
+        line.to_string()
+    };
+    let (ok, out) = apply(&["--dry-run"]);
+    assert!(ok, "{out}");
+    assert!(row(&out, "held").starts_with("kept"), "{out}");
+    assert!(row(&out, "gone").starts_with("deleted"), "{out}");
+    let (ok, out) = apply(&[]);
+    assert!(!ok, "{out}");
+    let held = row(&out, "held");
+    assert!(
+        held.starts_with("error") && held.contains("the disk was full"),
+        "{out}"
+    );
+    assert!(held.contains("nanosb rm --discard-unsaved held"), "{out}");
+    assert!(sandboxes.join("held/work.json").exists());
+    assert!(!sandboxes.join("gone").exists(), "{out}");
+}

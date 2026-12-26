@@ -883,22 +883,44 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force C:\nsblog | Out-Null
           $o = Get-CimInstance Win32_OperatingSystem; "free MB $([int]($o.FreePhysicalMemory/1024)) commit free MB $([int]($o.FreeVirtualMemory/1024)) boot $($o.LastBootUpTime)" | Tee-Object -Append C:\nsblog\machine.txt
-          cargo test --release -p nanosb-client --test windows_workspace_live a_headless_run_saves_its_work_before_its_vm_ends -- --ignored --nocapture --test-threads=1 2>&1 | Tee-Object -Append C:\nsblog\ws-a_headless_run_saves_its_work_before_its_vm_ends.txt
+          $bad = 0; foreach ($i in 1..10) { "round $i"; cargo test --release -p nanosb-client --test windows_workspace_live a_headless_run_saves_its_work_before_its_vm_ends -- --ignored --nocapture --test-threads=1 2>&1 | Tee-Object -Append C:\nsblog\ws-a_headless_run_saves_its_work_before_its_vm_ends.txt; if ($LASTEXITCODE) { $bad++ } }; "$bad of 10 rounds failed"; exit $bad
       - name: "Save logs ws-a_headless_run_saves_its_work_before_its_vm_ends"
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         uses: actions/upload-artifact@v4
         with: { name: "winlog-ws-a_headless_run_saves_its_work_before_its_vm_ends", path: 'C:\nsblog', retention-days: 7 }
-      - name: "runtime · crates/client/tests/windows_workspace_live.rs a_non_git_project_is_snapshotted_into_the_guest"
+      - name: "runtime · crates/client/tests/windows_workspace_live.rs a_folder_that_is_no_repository_is_shared"
         if: ${{ !cancelled() && steps.build.outcome == 'success' && (contains('crates/client/tests/windows_workspace_live.rs', inputs.only) || contains(inputs.only, 'crates/client/tests/windows_workspace_live.rs')) }}
         timeout-minutes: 45
         run: |
           New-Item -ItemType Directory -Force C:\nsblog | Out-Null
           $o = Get-CimInstance Win32_OperatingSystem; "free MB $([int]($o.FreePhysicalMemory/1024)) commit free MB $([int]($o.FreeVirtualMemory/1024)) boot $($o.LastBootUpTime)" | Tee-Object -Append C:\nsblog\machine.txt
-          cargo test --release -p nanosb-client --test windows_workspace_live a_non_git_project_is_snapshotted_into_the_guest -- --ignored --nocapture --test-threads=1 2>&1 | Tee-Object -Append C:\nsblog\ws-a_non_git_project_is_snapshotted_into_the_guest.txt
-      - name: "Save logs ws-a_non_git_project_is_snapshotted_into_the_guest"
+          cargo test --release -p nanosb-client --test windows_workspace_live a_folder_that_is_no_repository_is_shared -- --ignored --nocapture --test-threads=1 2>&1 | Tee-Object -Append C:\nsblog\ws-a_folder_that_is_no_repository_is_shared.txt
+      - name: "Save logs ws-a_folder_that_is_no_repository_is_shared"
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         uses: actions/upload-artifact@v4
-        with: { name: "winlog-ws-a_non_git_project_is_snapshotted_into_the_guest", path: 'C:\nsblog', retention-days: 7 }
+        with: { name: "winlog-ws-a_folder_that_is_no_repository_is_shared", path: 'C:\nsblog', retention-days: 7 }
+      - name: "runtime · crates/client/tests/windows_workspace_live.rs a_copy_of_a_plain_folder_stays_until_told_to_go"
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (contains('crates/client/tests/windows_workspace_live.rs', inputs.only) || contains(inputs.only, 'crates/client/tests/windows_workspace_live.rs')) }}
+        timeout-minutes: 45
+        run: |
+          New-Item -ItemType Directory -Force C:\nsblog | Out-Null
+          $o = Get-CimInstance Win32_OperatingSystem; "free MB $([int]($o.FreePhysicalMemory/1024)) commit free MB $([int]($o.FreeVirtualMemory/1024)) boot $($o.LastBootUpTime)" | Tee-Object -Append C:\nsblog\machine.txt
+          cargo test --release -p nanosb-client --test windows_workspace_live a_copy_of_a_plain_folder_stays_until_told_to_go -- --ignored --nocapture --test-threads=1 2>&1 | Tee-Object -Append C:\nsblog\ws-a_copy_of_a_plain_folder_stays_until_told_to_go.txt
+      - name: "Save logs ws-a_copy_of_a_plain_folder_stays_until_told_to_go"
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with: { name: "winlog-ws-a_copy_of_a_plain_folder_stays_until_told_to_go", path: 'C:\nsblog', retention-days: 7 }
+      - name: "runtime · crates/client/tests/windows_workspace_live.rs a_workspace_without_a_branch_name_is_saved_at_every_stop"
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (contains('crates/client/tests/windows_workspace_live.rs', inputs.only) || contains(inputs.only, 'crates/client/tests/windows_workspace_live.rs')) }}
+        timeout-minutes: 45
+        run: |
+          New-Item -ItemType Directory -Force C:\nsblog | Out-Null
+          $o = Get-CimInstance Win32_OperatingSystem; "free MB $([int]($o.FreePhysicalMemory/1024)) commit free MB $([int]($o.FreeVirtualMemory/1024)) boot $($o.LastBootUpTime)" | Tee-Object -Append C:\nsblog\machine.txt
+          $bad = 0; foreach ($i in 1..3) { "round $i"; cargo test --release -p nanosb-client --test windows_workspace_live a_workspace_without_a_branch_name_is_saved_at_every_stop -- --ignored --nocapture --test-threads=1 2>&1 | Tee-Object -Append C:\nsblog\ws-a_workspace_without_a_branch_name_is_saved_at_every_stop.txt; if ($LASTEXITCODE) { $bad++ } }; "$bad of 3 rounds failed"; exit $bad
+      - name: "Save logs ws-a_workspace_without_a_branch_name_is_saved_at_every_stop"
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with: { name: "winlog-ws-a_workspace_without_a_branch_name_is_saved_at_every_stop", path: 'C:\nsblog', retention-days: 7 }
       - name: "runtime · crates/client/tests/windows_workspace_live.rs shared_workspace_is_a_virtiofs_share_with_documented_limits"
         if: ${{ !cancelled() && steps.build.outcome == 'success' && (contains('crates/client/tests/windows_workspace_live.rs', inputs.only) || contains(inputs.only, 'crates/client/tests/windows_workspace_live.rs')) }}
         timeout-minutes: 45

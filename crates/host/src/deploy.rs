@@ -629,6 +629,54 @@ pub fn record_work_ended(sandbox_dir: &Path, run: &str) -> std::io::Result<()> {
     }
 }
 
+/// The file in a sandbox's folder that keeps the name of the branch its isolated
+/// workspace works on, where its `sandbox.yml` names none.
+const WORKSPACE_BRANCH: &str = "workspace-branch";
+
+/// Give the isolated workspace of the sandbox in `sandbox_dir` (Windows) one
+/// branch for the sandbox's life: `nanosb/<id>`, chosen at its first start and
+/// kept beside its disk. Saves go to `refs/nanosb/<id>`. A `branch:` of the
+/// user's stays as it is. A sandbox an earlier version made works on the branch
+/// of its own first start, which the runtime then asks its guest for (as after
+/// an `Err`, which leaves the branch open).
+pub fn keep_workspace_branch(
+    sandbox_dir: &Path,
+    config: &mut runtime_config::SandboxConfig,
+) -> std::io::Result<()> {
+    keep_workspace_branch_on(sandbox_dir, config, cfg!(windows))
+}
+
+fn keep_workspace_branch_on(
+    sandbox_dir: &Path,
+    config: &mut runtime_config::SandboxConfig,
+    windows: bool,
+) -> std::io::Result<()> {
+    let isolated = config.workspace_mode == runtime_config::WorkspaceMode::Isolated;
+    let Some(project) = config.project.as_mut().filter(|_| windows && isolated) else {
+        return Ok(());
+    };
+    if project.branch.is_some() {
+        return Ok(());
+    }
+    let file = sandbox_dir.join(WORKSPACE_BRANCH);
+    let kept = std::fs::read_to_string(&file).unwrap_or_default();
+    let is_ours = |name: &str| {
+        let id = name.strip_prefix("nanosb/").unwrap_or_default();
+        id.len() == 8 && id.bytes().all(|b| b.is_ascii_hexdigit())
+    };
+    if is_ours(kept.trim()) {
+        project.branch = Some(kept.trim().to_string());
+        return Ok(());
+    }
+    let mut id = [0u8; 4];
+    getrandom::fill(&mut id).map_err(|e| std::io::Error::other(e.to_string()))?;
+    let id: String = id.iter().map(|b| format!("{b:02x}")).collect();
+    let name = format!("nanosb/{id}");
+    write_whole(&file, name.as_bytes())?;
+    project.branch = Some(name);
+    Ok(())
+}
+
 /// The file that asks the next start of a sandbox to run without its workload,
 /// only for its work to be saved at the stop after it.
 const SAVE_ONLY: &str = "save-only";
@@ -734,14 +782,18 @@ fn record_of(sandbox_dir: &Path, file: &str) -> Result<serde_json::Value, String
         .map_err(|e| format!("its {file} could not be read: {e}"))
 }
 
-/// For a sandbox the desktop or the TUI made on Windows before its clone was
-/// the workspace there too (0.4.0-rc1 to rc5): what the user has to know when
-/// it starts.
+/// For a sandbox an earlier version made on Windows (0.4.0-rc1 to rc5), by the
+/// desktop or the TUI before its clone was the workspace there too, or by
+/// `nanosb apply` with a copy of a folder that is no repository: what the user
+/// has to know when it starts.
 pub fn older_workspace_notice(sandbox_dir: &Path) -> Option<String> {
     older_workspace_notice_on(sandbox_dir, cfg!(windows))
 }
 
 fn older_workspace_notice_on(sandbox_dir: &Path, windows: bool) -> Option<String> {
+    if let Some(copy) = folder_copy(sandbox_dir, windows) {
+        return Some(folder_copy_notice(&copy));
+    }
     let own = own_disk_workspace(sandbox_dir, windows).ok().flatten();
     own.filter(|(_, older)| *older).map(|_| {
         "An earlier version made this sandbox: it works on a copy of the project on its own disk, which Changes, Sync, Discard and Create PR do not show. Stop it to save its work to the project (under refs/nanosb/); once that is done, recreate it to work in the clone the app shows."
@@ -836,6 +888,13 @@ pub(crate) fn unsaved_work_on(sandbox_dir: &Path, windows: bool) -> Option<Strin
             .as_ref()
             .and_then(|r| r.get(k)?.as_str().map(str::to_string))
     };
+    // Its guest has a copy of the folder, and no repository to save it to.
+    if no_save_reaches_on(sandbox_dir, windows) {
+        return Some(
+            "its work is not in the project (the project folder is no git repository, and nothing can be saved from the sandbox's own disk into such a folder: start it and copy out what you need)"
+                .to_string(),
+        );
+    }
     if field("state").as_deref() == Some("unsaved") {
         return Some(told(&field("why").unwrap_or_default()));
     }
@@ -864,25 +923,93 @@ pub(crate) fn unsaved_work_on(sandbox_dir: &Path, windows: bool) -> Option<Strin
             "the project's folder is not there: {}",
             p.path.display()
         ))),
-        // Its guest had a copy of the folder without what the repositories hold,
-        // and the save went to a repository that is gone with the run.
-        Ok(Some(_)) if no_save_reaches_on(sandbox_dir, windows) => Some(
-            "its work is not in the project (the project folder is no repository itself, and an earlier version could not save from the sandbox's own disk into such a folder: start it and copy out what you need)"
-                .to_string(),
-        ),
         Ok(_) => None,
     }
 }
 
 /// Whether no save can bring the work on the sandbox's own disk to its project:
-/// one an earlier version made for a folder of several repositories.
+/// one an earlier version made with a copy of a folder that is no repository
+/// itself (it may hold some).
 pub fn no_save_reaches(sandbox_dir: &Path) -> bool {
     no_save_reaches_on(sandbox_dir, cfg!(windows))
 }
 
 fn no_save_reaches_on(sandbox_dir: &Path, windows: bool) -> bool {
-    let own = own_disk_workspace(sandbox_dir, windows).ok().flatten();
-    own.is_some_and(|(p, older)| older && p.path.is_dir() && !p.path.join(".git").exists())
+    folder_copy(sandbox_dir, windows).is_some()
+}
+
+/// The project of a sandbox that works on a copy of a folder that is no git
+/// repository, on its own disk (Windows, made by an earlier version).
+fn folder_copy(sandbox_dir: &Path, windows: bool) -> Option<runtime_config::ProjectConfig> {
+    let own = workspace_on_its_disk(sandbox_dir, windows).ok().flatten();
+    own.filter(|p| is_no_repository(&p.path))
+}
+
+/// A folder without a `.git` of its own, as the runtime tells them apart.
+fn is_no_repository(path: &Path) -> bool {
+    path.is_dir() && !path.join(".git").exists()
+}
+
+fn folder_copy_notice(project: &runtime_config::ProjectConfig) -> String {
+    format!(
+        "An earlier version made this sandbox: it works on a copy of {} on its own disk. That folder is no git repository, so its work can't be saved there. Copy out what you need, remove the sandbox (`nanosb rm --discard-unsaved`), then create it again.",
+        project.path.display()
+    )
+}
+
+/// `nanosb apply` on Windows with a project folder that is no git repository
+/// itself: `config`, planned for the sandbox in `sandbox_dir`, shares the folder
+/// into the sandbox, as on macOS and Linux, repositories inside it included. A
+/// copy on the sandbox's own disk could never be saved back. A sandbox that has
+/// such a copy keeps it. Returns what to tell the user.
+pub(crate) fn share_plain_folder(
+    sandbox_dir: &Path,
+    config: &mut runtime_config::SandboxConfig,
+    windows: bool,
+) -> Option<String> {
+    use runtime_config::WorkspaceMode;
+    if !windows || config.workspace_mode == WorkspaceMode::Shared {
+        return None;
+    }
+    let project = config.project.as_ref()?;
+    if !is_no_repository(&project.path) {
+        return None;
+    }
+    if let Some(copy) = folder_copy(sandbox_dir, windows).filter(|p| same_place(p, project)) {
+        return Some(folder_copy_notice(&copy));
+    }
+    let notice = format!(
+        "{} is no git repository, so the sandbox works in the folder itself: what it changes or deletes there, repositories inside it included, is changed at once.",
+        project.path.display()
+    );
+    config.workspace_mode = WorkspaceMode::Shared;
+    Some(notice)
+}
+
+/// The same project at the same place in the guest.
+fn same_place(a: &runtime_config::ProjectConfig, b: &runtime_config::ProjectConfig) -> bool {
+    let at = |p: &runtime_config::ProjectConfig| p.mount_point.trim_end_matches('/').to_string();
+    a.path == b.path && at(a) == at(b)
+}
+
+/// Why the sandbox in `sandbox_dir` can't be made again as `config`: it would
+/// no longer work on what its own disk has, nor ask about it, and that is not
+/// all in its project.
+pub(crate) fn work_left_behind(
+    sandbox_dir: &Path,
+    config: &runtime_config::SandboxConfig,
+    windows: bool,
+) -> Option<String> {
+    let isolated = config.workspace_mode == runtime_config::WorkspaceMode::Isolated;
+    let goes_on = match (workspace_on_its_disk(sandbox_dir, windows), &config.project) {
+        (Ok(None), _) => true,
+        (Ok(Some(old)), Some(new)) => isolated && same_place(&old, new),
+        (Ok(Some(_)), None) | (Err(_), _) => false,
+    };
+    match goes_on {
+        true => None,
+        false => unsaved_work_on(sandbox_dir, windows),
+    }
 }
 
 /// To add to [`unsaved_work`] for a user of the command line: how to save the
@@ -916,7 +1043,7 @@ pub fn own_clone_files(sandbox_dir: &Path, done: &dyn Fn(usize)) -> Result<usize
             // work can be saved.
             match sandbox::clone_worker::met_a_limit() {
                 true => format!(
-                    "{why}. Remove this sandbox with `nanosb rm`, which leaves the clone; then `nanosb cleanup --no-limits --clone {}`, run in the project folder, saves its work to the project, and you can create the sandbox again",
+                    "{why}. `nanosb cleanup --no-limits --clone {}`, run in the project folder, saves its work to the project; then remove this sandbox and create it again",
                     clone.display()
                 ),
                 false => why,
@@ -1451,6 +1578,56 @@ mod tests {
         assert!(!dir.join("save-only").exists());
     }
 
+    /// The branch of an isolated workspace on Windows is the same at every start
+    /// of a sandbox, and another one for another sandbox.
+    #[test]
+    fn a_workspace_keeps_its_branch() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config = |branch: Option<&str>, mode| {
+            let mut c = runtime_config::SandboxConfig {
+                workspace_mode: mode,
+                ..Default::default()
+            };
+            c.project = Some(runtime_config::ProjectConfig {
+                path: "/p".into(),
+                branch: branch.map(str::to_string),
+                mount_point: "/work".into(),
+                auto_sync: false,
+            });
+            c
+        };
+        let isolated = runtime_config::WorkspaceMode::Isolated;
+        let start = |sandbox: &str, mut c: runtime_config::SandboxConfig, windows| {
+            let dir = tmp.path().join(sandbox);
+            std::fs::create_dir_all(&dir).unwrap();
+            super::keep_workspace_branch_on(&dir, &mut c, windows).unwrap();
+            c.project.unwrap().branch
+        };
+        let first = start("a", config(None, isolated), true).unwrap();
+        assert!(first.starts_with("nanosb/") && first.len() == 15, "{first}");
+        assert_eq!(
+            start("a", config(None, isolated), true),
+            Some(first.clone())
+        );
+        assert_ne!(
+            start("b", config(None, isolated), true),
+            Some(first.clone())
+        );
+        // The user's own name, and back to none.
+        let own = start("a", config(Some("sb/x"), isolated), true);
+        assert_eq!(own.as_deref(), Some("sb/x"));
+        assert_eq!(start("a", config(None, isolated), true), Some(first));
+        // A damaged file is no name.
+        std::fs::write(tmp.path().join("b/workspace-branch"), "--upload-pack").unwrap();
+        let anew = start("b", config(None, isolated), true).unwrap();
+        assert!(anew.starts_with("nanosb/"), "{anew}");
+        // Where the host has the work there is none to keep.
+        let shared = runtime_config::WorkspaceMode::Shared;
+        assert_eq!(start("c", config(None, shared), true), None);
+        assert_eq!(start("c", config(None, isolated), false), None);
+        assert!(!tmp.path().join("c/workspace-branch").exists());
+    }
+
     /// What a stop's save came to is recorded for its run; a later run, a
     /// missing record or a failed save counts as unsaved, where work only the
     /// guest holds.
@@ -1471,6 +1648,7 @@ mod tests {
         assert!(super::unsaved_work_on(dir, true).is_none());
         let project = serde_json::json!({"path": dir, "mount_point": "/work"});
         let config = serde_json::json!({ "project": project });
+        std::fs::create_dir(dir.join(".git")).unwrap();
         std::fs::write(dir.join("config.json"), config.to_string()).unwrap();
         std::fs::write(dir.join("deploy.json"), r#"{"extra_mounts_json":"[]"}"#).unwrap();
         // Elsewhere the host holds the work.
@@ -1517,6 +1695,19 @@ mod tests {
         );
         super::record_work(dir, "t4", Ok(("def".into(), "refs/nanosb/a1".into()))).unwrap();
         assert!(super::unsaved_work_on(dir, true).is_none());
+        // `nanosb apply` of an earlier version, on a folder that is no
+        // repository: nothing keeps what was "saved" there.
+        std::fs::remove_dir(dir.join(".git")).unwrap();
+        assert!(
+            why(true).contains("copy out what you need"),
+            "{}",
+            why(true)
+        );
+        assert_eq!(super::saved_work_on(dir, true), None);
+        assert!(super::no_save_reaches_on(dir, true) && super::work_stuck_on(dir, true));
+        let notice = super::older_workspace_notice_on(dir, true).unwrap();
+        assert!(notice.contains("works on a copy"), "{notice}");
+        assert!(super::unsaved_work_on(dir, false).is_none());
         // Shared: the project folder itself.
         std::fs::write(
             dir.join("config.json"),

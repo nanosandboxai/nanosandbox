@@ -848,7 +848,8 @@ so the agent edits your folder and there is nothing to `/sync` or `/apply`.
 `isolated` clones like `/add --project`, `shared` mounts the folder.)
 
 On Windows the clone is shared into the sandbox the same way (`nanosb apply` there
-keeps an `isolated` project on the sandbox's own disk). Files on NTFS are slower
+keeps an `isolated` git project on the sandbox's own disk; a folder that is no git
+repository is shared, with a notice). Files on NTFS are slower
 with many small files, and watchers in the sandbox do not see changes made on
 Windows; see [`docs/windows.md`](docs/windows.md#project-workspaces).
 
@@ -929,9 +930,10 @@ The clone is saved only once the sandbox has stopped, so
 what its agent writes until then is on the branch; if it does not stop in time
 (15 s in the TUI, 30 s in the desktop app) the panel and the clone stay and a
 message says so. The copy of a folder that is not a git repository is never
-deleted: the message names its path. `nanosb cleanup` and `nanosb gc` skip a
-clone that a sandbox works in, also a stopped one, which could not start without
-it: they name it, and `nanosb rm`, which leaves the clone, makes way.
+deleted: the message names its path. `nanosb cleanup` skips a clone a running
+sandbox works in, and one that several do (a fork), also when they are stopped,
+as they could not start without it: it names one to remove first (`nanosb rm`
+leaves the clone). `nanosb gc` skips every clone a sandbox still works in.
 
 `nanosb cleanup` and `nanosb gc` save each leftover clone the same way
 before removing it: uncommitted changes are auto-committed and the

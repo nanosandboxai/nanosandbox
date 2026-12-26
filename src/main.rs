@@ -1274,6 +1274,12 @@ mod cli {
                 eprintln!("apply: {} -> {}", name, action);
             }
 
+            if planned.action != nanosb_host::apply::ApplyAction::Unchanged {
+                if let Some(n) = &planned.notice {
+                    eprintln!("{} {name}: {n}", "notice:".yellow());
+                }
+            }
+
             if dry_run {
                 results.push((name, action.to_string(), "dry-run".to_string()));
                 continue;
@@ -1325,11 +1331,15 @@ mod cli {
                 if is_declared(&name, &dir) || !dir.join("config.json").exists() {
                     continue;
                 }
+                let client = SupervisorClient::new(&name);
                 if dry_run {
-                    results.push((name, "deleted".to_string(), "dry-run".to_string()));
+                    // A running one is saved by its stop first.
+                    let kept =
+                        !client.is_running() && nanosb_host::deploy::unsaved_work(&dir).is_some();
+                    let action = if kept { "kept" } else { "deleted" };
+                    results.push((name, action.to_string(), "dry-run".to_string()));
                     continue;
                 }
-                let client = SupervisorClient::new(&name);
                 if client.is_running() {
                     let _ = client.stop(true);
                     if !wait_supervisor_stopped(&client).await {
@@ -1351,7 +1361,12 @@ mod cli {
                     .and_then(|_| {
                         nanosb_host::starting::hold(&dir, nanosb_host::starting::REMOVE_WAIT)
                     })
-                    .and_then(|held| held.remove(&crate::supervisor::sandboxes_root()));
+                    .and_then(|held| match nanosb_host::deploy::unsaved_work(&dir) {
+                        Some(why) => Err(std::io::Error::other(format!(
+                            "kept: {why} (`nanosb rm --discard-unsaved {name}`)"
+                        ))),
+                        None => held.remove(&crate::supervisor::sandboxes_root()),
+                    });
                 match removed {
                     Ok(()) => results.push((name, "deleted".to_string(), String::new())),
                     Err(e) => {
@@ -2844,17 +2859,13 @@ mod cli {
                     println!("Skipping clone {name}: sandbox '{user}' runs in it");
                     continue;
                 }
-                match nanosb_host::agent::shared_with(&sandboxes, None, &clone_path) {
-                    Ok(None) => {}
-                    Ok(Some(shared)) => {
-                        println!("Skipping clone {name}: {}", shared.kept());
-                        continue;
-                    }
+                let own = match nanosb_host::agent::only_user(&sandboxes, &clone_path) {
+                    Ok(own) => own,
                     Err(why) => {
                         println!("Skipping clone {name}: {why}");
                         continue;
                     }
-                }
+                };
                 if referenced.contains(&clone_path) {
                     println!("Skipping clone referenced by a session: {}", name);
                     continue;
@@ -2873,9 +2884,14 @@ mod cli {
                 // Its sandbox's `nanosb.branch` label, when a saved config names it.
                 let branch = nanosb_host::clone_ops::leftover_branch(&configs, &clone_path);
                 // Not under a sandbox that was made meanwhile.
-                let saved = nanosb_host::agent::end_clone(&sandboxes, None, &clone_path, || {
-                    sandbox::project::save_leftover_clone(&layout, &clone_path, branch.as_deref())
-                });
+                let saved =
+                    nanosb_host::agent::end_clone(&sandboxes, own.as_deref(), &clone_path, || {
+                        sandbox::project::save_leftover_clone(
+                            &layout,
+                            &clone_path,
+                            branch.as_deref(),
+                        )
+                    });
                 let saved = saved.and_then(|end| match end {
                     nanosb_host::agent::CloneEnd::Saved(notes) => Ok(notes),
                     nanosb_host::agent::CloneEnd::Shared(shared) => Err(shared.kept()),

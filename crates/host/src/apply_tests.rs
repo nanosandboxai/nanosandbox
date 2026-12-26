@@ -560,3 +560,128 @@ fn apply_materializes_docker_before_the_spawn_and_keeps_the_hash() {
     assert_eq!(dir.join("agent/exec-agent").exists(), cfg!(unix));
     assert_eq!(dry.unwrap().desired_hash, first.desired_hash);
 }
+
+fn project_config(path: &Path) -> sandbox::AgentSandboxConfig {
+    let mut c = config("web");
+    c.sandbox.project = Some(runtime_config::ProjectConfig {
+        path: path.to_path_buf(),
+        branch: None,
+        mount_point: "/work".into(),
+        auto_sync: false,
+    });
+    c
+}
+
+/// A stopped sandbox of [`project_config`], as an earlier version made it on
+/// Windows: with a copy of its project on its own disk.
+fn write_copy(dir: &Path, project: &Path, hash: &str) {
+    write_state(dir, hash, SandboxState::Stopped);
+    let c = serde_json::json!({"project": {"path": project, "mount_point": "/work"}});
+    std::fs::write(dir.join("config.json"), c.to_string()).unwrap();
+    std::fs::write(dir.join("deploy.json"), r#"{"extra_mounts_json":"[]"}"#).unwrap();
+}
+
+/// A folder that is no git repository, with or without repositories in it, is
+/// shared into the sandbox on Windows, as it is on macOS and Linux. A copy on
+/// the sandbox's disk could not be saved.
+#[test]
+fn apply_on_windows_shares_a_folder_that_is_no_repository() {
+    use runtime_config::WorkspaceMode::{Isolated, Shared};
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("sandboxes/web");
+    let folder = root.path().join("folder");
+    std::fs::create_dir_all(&folder).unwrap();
+    let c = project_config(&folder);
+    let shared_there = |p: &ApplyPlan| {
+        let mounts: Vec<runtime_config::ExtraMount> =
+            serde_json::from_str(&p.extra_mounts_json).unwrap();
+        mounts
+            .iter()
+            .any(|m| m.target == "/work" && Path::new(&m.host_path) == folder && !m.readonly)
+    };
+    for repositories in [false, true] {
+        if repositories {
+            std::fs::create_dir_all(folder.join("a/.git")).unwrap();
+        }
+        let p = plan_apply_on(&c, &dir, false, true).unwrap();
+        assert_eq!(p.rc.workspace_mode, Shared);
+        assert!(p.config_json.contains(r#""workspace_mode":"shared""#));
+        assert!(shared_there(&p));
+        let notice = p.notice.unwrap();
+        assert!(notice.contains("works in the folder itself"), "{notice}");
+        // The same share there; nothing new to say.
+        let mac = plan_apply_on(&c, &dir, false, false).unwrap();
+        assert!(shared_there(&mac));
+        assert_eq!(mac.notice, None);
+    }
+    // The user's own choice needs no notice.
+    let mut own = c.clone();
+    own.sandbox.workspace_mode = Shared;
+    assert_eq!(plan_apply_on(&own, &dir, false, true).unwrap().notice, None);
+    // A repository is worked on in a clone.
+    std::fs::create_dir(folder.join(".git")).unwrap();
+    let p = plan_apply_on(&c, &dir, false, true).unwrap();
+    assert_eq!((p.rc.workspace_mode, p.notice), (Isolated, None));
+}
+
+/// A sandbox an earlier version made with a copy of such a folder keeps working
+/// on it: the same file starts it, and never hides the copy behind a share.
+#[test]
+fn apply_on_windows_keeps_an_earlier_copy() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("sandboxes/web");
+    let (folder, other) = (root.path().join("folder"), root.path().join("other"));
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::create_dir_all(&other).unwrap();
+    let c = project_config(&folder);
+    // As the earlier version planned it: isolated.
+    let earlier = plan_apply_on(&c, &dir, false, false).unwrap();
+    write_copy(&dir, &folder, &earlier.desired_hash);
+    let p = plan_apply_on(&c, &dir, false, true).unwrap();
+    assert_eq!(p.action, ApplyAction::Started);
+    let notice = p.notice.clone().unwrap();
+    assert!(notice.contains("Copy out what you need"), "{notice}");
+    apply_planned_on(&p, "f", &Fake::default(), false, true).unwrap();
+
+    // Another project, or the file's own `mode: shared`: the copy would be
+    // hidden, and a remove would ask no more.
+    let mut shared = c.clone();
+    shared.sandbox.workspace_mode = runtime_config::WorkspaceMode::Shared;
+    for changed in [project_config(&other), shared, config("web")] {
+        let p = plan_apply_on(&changed, &dir, false, true).unwrap();
+        assert_eq!(p.action, ApplyAction::Recreated);
+        let fake = Fake::default();
+        let err = apply_planned_on(&p, "f", &fake, false, true).unwrap_err();
+        let why = err.error.to_string();
+        assert!(why.contains("copy out what you need"), "{why}");
+        assert!(fake.calls.borrow().is_empty(), "nothing is written");
+        // Elsewhere nothing is on the sandbox's disk alone.
+        apply_planned_on(&p, "f", &Fake::default(), false, false).unwrap();
+    }
+}
+
+/// A repository's isolated workspace gives way to another one only once its
+/// work is in the project.
+#[test]
+fn apply_on_windows_leaves_no_unsaved_work_behind() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("sandboxes/web");
+    let repo = root.path().join("repo");
+    std::fs::create_dir_all(repo.join(".git")).unwrap();
+    write_copy(&dir, &repo, "h");
+    let mut shared = project_config(&repo);
+    // The same workspace goes on with what is on the disk.
+    let p = plan_apply_on(&shared, &dir, false, true).unwrap();
+    apply_planned_on(&p, "f", &Fake::default(), false, true).unwrap();
+    shared.sandbox.workspace_mode = runtime_config::WorkspaceMode::Shared;
+    let p = plan_apply_on(&shared, &dir, false, true).unwrap();
+    let err = apply_planned_on(&p, "f", &Fake::default(), false, true).unwrap_err();
+    let why = err.error.to_string();
+    assert!(
+        why.contains("not all in the project") && why.contains("nanosb stop web"),
+        "{why}"
+    );
+    let saved = ("abc".to_string(), "refs/nanosb/a1".to_string());
+    crate::deploy::record_work(&dir, "t", Ok(saved)).unwrap();
+    apply_planned_on(&p, "f", &Fake::default(), false, true).unwrap();
+}

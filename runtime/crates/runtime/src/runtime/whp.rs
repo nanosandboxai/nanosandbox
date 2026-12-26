@@ -1113,9 +1113,7 @@ impl WhpRuntime {
         if let super::WorkState::Unsaved(why) | super::WorkState::Stuck(why) = &state {
             warn!("workspace save: {why}");
             // Told with the sandbox's state.
-            sb.boot_notices.push(format!(
-                "The sandbox's last changes to its workspace were not all brought back to the project ({why}). They are still in the sandbox: Save and remove in the desktop saves them without running its workload again; or start it, then stop it (a headless sandbox then runs its task again)."
-            ));
+            sb.boot_notices.push(ws.unsaved_notice(why));
         }
         sb.work = Some(state);
         // A save that was ended early leaves the stop's own to come.

@@ -400,6 +400,7 @@ export class NsbImportSheet extends LitElement {
             ${e.mounts.map((m) => html`<span class="chip">${m}</span>`)}
           </div>`
         : nothing}
+      ${e.notice !== null && e.action !== "unchanged" ? html`<div class="warn">${e.notice}</div>` : nothing}
       ${invalid ? html`<div class="err">${e.error}</div>` : nothing}
       ${result?.outcome === "failed" ? html`<div class="err">${result.detail}</div>` : nothing}
       ${result && result.skill_problems.length > 0

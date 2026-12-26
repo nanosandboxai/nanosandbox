@@ -13,13 +13,15 @@
 //!   repository. Off: the project repository is never written; a sync
 //!   happens only when asked for ([`super::WhpRuntime::sync_workspace`]).
 //!
-//! A project directory that is not a git work tree is snapshotted into a
-//! git directory of the sandbox's own (`<bundle>\ws-src.git`) and never
-//! modified, like the Unix clone of a non-git project.
+//! A project directory that is not a git work tree is shared, not copied
+//! (`nanosb_host::apply`). Only a sandbox an earlier version made has a copy of
+//! one: snapshotted into a git directory of this run's own
+//! (`<bundle>\ws-src.git`), which goes with the run. So its guest gets what it
+//! needs to start, and nothing is ever saved there.
 
 use crate::config::ProjectConfig;
 use crate::error::{Error, Result};
-use crate::exec::ExecClient;
+use crate::exec::{ExecClient, ExecResult};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -44,7 +46,8 @@ const SNAPSHOT_EXCLUDES: &str = "node_modules/\ntarget/\n.venv/\nvenv/\n__pycach
 pub(super) enum HostRepo {
     /// The project directory is a git work tree.
     WorkTree(PathBuf),
-    /// A non-git project, snapshotted into a git dir of the sandbox's own.
+    /// A non-git project, snapshotted into a git dir of the run's own: no place
+    /// to save to.
     Snapshot {
         git_dir: PathBuf,
         work_tree: PathBuf,
@@ -68,6 +71,43 @@ impl HostRepo {
     }
 }
 
+/// Runs a command in the guest (the exec channel; the tests' own).
+pub(super) trait Guest {
+    /// As the workload's user, or as root.
+    fn run(
+        &self,
+        cmd: &str,
+        args: &[&str],
+        workload_user: bool,
+    ) -> std::result::Result<ExecResult, String>;
+}
+
+impl Guest for ExecClient {
+    fn run(
+        &self,
+        cmd: &str,
+        args: &[&str],
+        workload_user: bool,
+    ) -> std::result::Result<ExecResult, String> {
+        let options = crate::exec::ExecOptions::new();
+        let options = match workload_user {
+            true => options.workload_user(true),
+            false => options.agent_identity(true),
+        };
+        self.exec_with(cmd, args, options)
+            .map_err(|e| e.to_string())
+    }
+}
+
+/// What a command said when it failed, never nothing.
+fn failure(stderr: &str, code: Option<i32>) -> String {
+    match (stderr.trim(), code) {
+        ("", Some(code)) => format!("it ended with exit code {code} and said nothing"),
+        ("", None) => "it was ended".to_string(),
+        (said, _) => said.to_string(),
+    }
+}
+
 /// Run a host git command, failing with its stderr.
 fn run(mut c: Command, what: &str) -> Result<String> {
     let out = c.output().map_err(|e| {
@@ -78,7 +118,7 @@ fn run(mut c: Command, what: &str) -> Result<String> {
     if !out.status.success() {
         return Err(ws_error(format!(
             "{what}: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
+            failure(&String::from_utf8_lossy(&out.stderr), out.status.code())
         )));
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
@@ -196,7 +236,7 @@ pub(super) struct Workspace {
     /// project lacks.
     left: Mutex<Option<String>>,
     /// How a long save is followed and ended ([`Workspace::save`]).
-    pub progress: super::super::workspace_fetch::Progress,
+    pub progress: crate::runtime::workspace_fetch::Progress,
     /// Held while a save runs.
     busy: Mutex<()>,
     /// How many times [`Workspace::give_up`] was called.
@@ -337,22 +377,19 @@ impl Workspace {
         Ok(refs)
     }
 
-    fn exec(client: &ExecClient, args: &[&str], what: &str) -> Result<String> {
+    fn exec(client: &dyn Guest, args: &[&str], what: &str) -> Result<String> {
         Self::exec_cmd(client, "git", args, what)
     }
 
-    fn exec_cmd(client: &ExecClient, cmd: &str, args: &[&str], what: &str) -> Result<String> {
+    fn exec_cmd(client: &dyn Guest, cmd: &str, args: &[&str], what: &str) -> Result<String> {
         // As root, like the clone at boot (`exec-agent` workspace.rs), which
         // then gives what it wrote to the checkout's owner.
         let r = client
-            .exec_with(
-                cmd,
-                args,
-                crate::exec::ExecOptions::new().agent_identity(true),
-            )
+            .run(cmd, args, false)
             .map_err(|e| ws_error(format!("{what}: exec: {e}")))?;
         if r.exit_code != 0 {
-            return Err(ws_error(format!("{what}: {}", r.stderr.trim())));
+            let why = failure(&r.stderr, Some(r.exit_code));
+            return Err(ws_error(format!("{what}: {why}")));
         }
         Ok(r.stdout)
     }
@@ -360,16 +397,16 @@ impl Workspace {
     /// The sandbox's branch in the guest, and its head. The guest is asked: a
     /// clone it kept from an earlier start is on that start's branch, whose
     /// name [`Workspace::branch`] need not be.
-    fn guest_head(&self, client: &ExecClient) -> Result<(String, String)> {
-        let format = format!("--format={}", super::super::workspace_fetch::HEADS_FORMAT);
+    fn guest_head(&self, client: &dyn Guest) -> Result<(String, String)> {
+        let format = format!("--format={}", crate::runtime::workspace_fetch::HEADS_FORMAT);
         let args = guest_git(&self.target, &["for-each-ref", &format, "refs/heads"]);
         let heads = Self::exec(client, &args, "guest branch")?;
-        super::super::workspace_fetch::sandbox_branch(&heads, &self.branch)
+        crate::runtime::workspace_fetch::sandbox_branch(&heads, &self.branch)
             .ok_or_else(|| ws_error("the sandbox's clone has no branch to save".to_string()))
     }
 
     /// Host -> guest: refresh the guest's `refs/remotes/host/*`.
-    pub fn push_host(&self, client: &ExecClient) -> Result<()> {
+    pub fn push_host(&self, client: &dyn Guest) -> Result<()> {
         // A new file per push: the guest's virtio-fs cache never serves a
         // stale copy of an earlier bundle under the same name.
         let n = PUSHES.fetch_add(1, Ordering::SeqCst);
@@ -400,8 +437,8 @@ impl Workspace {
     /// Guest -> host: fetch the sandbox branch into the project repository's
     /// `refs/nanosb/<id>`, never a branch of the user's (they merge it, with
     /// `/apply` or git). Returns the ref written.
-    pub fn pull_guest(&self, client: &ExecClient) -> Result<String> {
-        let (branch, head) = self.guest_head(client)?;
+    pub fn pull_guest(&self, client: &dyn Guest) -> Result<String> {
+        let (branch, _) = self.guest_head(client)?;
         let out = format!("{WS_GUEST_DIR}/{OUT}");
         // Its branches, and what `commit_guest` marked: a detached HEAD,
         // stashes, other worktrees.
@@ -420,7 +457,7 @@ impl Workspace {
         let private = self.dir.with_file_name("ws-host");
         let git = || self.repo.git();
         let mut done =
-            super::super::workspace_fetch::fetch_bundle(&git, &self.dir, OUT, &private, &branch)
+            crate::runtime::workspace_fetch::fetch_bundle(&git, &self.dir, OUT, &private, &branch)
                 .map_err(ws_error)?;
         let _ = std::fs::remove_file(self.dir.join(OUT));
         let refused = done.unsaved();
@@ -432,7 +469,8 @@ impl Workspace {
             over = done.left_lfs(left);
         }
         let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        st.0 = Some(head);
+        // As it came: the guest may have committed since it was asked.
+        st.0 = Some(done.head.clone());
         let note = [done.note(), over.clone()].into_iter().flatten();
         let note: Vec<String> = note.collect();
         *self.lfs.lock().unwrap_or_else(|p| p.into_inner()) =
@@ -458,12 +496,12 @@ impl Workspace {
     /// guest to the project's store. Returns those that did not come.
     fn bring_lfs(
         &self,
-        client: &ExecClient,
+        client: &dyn Guest,
         git: &dyn Fn() -> std::process::Command,
-        files: &[super::super::workspace_fetch::LfsFile],
+        files: &[crate::runtime::workspace_fetch::LfsFile],
         private: &Path,
-    ) -> super::super::workspace_fetch::LfsLeft {
-        use super::super::workspace_fetch::{take_lfs, LfsLeft, LFS_TOTAL_MAX};
+    ) -> crate::runtime::workspace_fetch::LfsLeft {
+        use crate::runtime::workspace_fetch::{take_lfs, LfsLeft, LFS_TOTAL_MAX};
         let out = format!("{WS_GUEST_DIR}/lfs");
         let lfs = format!("{}/.git/lfs/objects", self.target);
         // Each by its name, from the guest's store to the shared folder.
@@ -498,18 +536,15 @@ impl Workspace {
     /// `refs/nanosb-out/`: a detached HEAD, stashes, other worktrees' HEADs.
     /// The sandbox may be removed next, and its disk with it. As the workload
     /// user, with no hooks.
-    pub fn commit_guest(&self, client: &ExecClient, kill: bool) -> Result<Vec<String>> {
+    pub fn commit_guest(&self, client: &dyn Guest, kill: bool) -> Result<Vec<String>> {
         let why = if kill { "kill" } else { "stop" };
         let args = ["-c", COMMIT_GUEST, "sh", &self.target, why];
         let r = client
-            .exec_with(
-                "sh",
-                &args,
-                crate::exec::ExecOptions::new().workload_user(true),
-            )
+            .run("sh", &args, true)
             .map_err(|e| ws_error(format!("guest commit: exec: {e}")))?;
         if r.exit_code != 0 {
-            return Err(ws_error(format!("guest commit: {}", r.stderr.trim())));
+            let why = failure(&r.stderr, Some(r.exit_code));
+            return Err(ws_error(format!("guest commit: {why}")));
         }
         // Paths as the project has them.
         let here = format!("{}/", self.target.trim_end_matches('/'));
@@ -528,7 +563,15 @@ impl Workspace {
     ///
     /// Returns the sandbox's branch head now in the project, the ref it is in
     /// there, and what stayed in the sandbox alone.
-    pub fn save(&self, client: &ExecClient, kill: bool) -> Result<(String, String, Vec<String>)> {
+    pub fn save(&self, client: &dyn Guest, kill: bool) -> Result<(String, String, Vec<String>)> {
+        // Where nothing would keep it, nothing is "saved".
+        if let HostRepo::Snapshot { work_tree, .. } = &self.repo {
+            let left = format!(
+                "the project folder is no git repository, so nothing can be saved to it: {}",
+                nanosb_platform::path::simplify(work_tree).display()
+            );
+            return Ok((String::new(), String::new(), vec![left]));
+        }
         // No auto_sync round meanwhile: it shares the bundle and the refs.
         let asked = self.give_ups.load(Ordering::SeqCst);
         let _busy = self.busy.lock().unwrap_or_else(|p| p.into_inner());
@@ -537,7 +580,7 @@ impl Workspace {
             return Err(ws_error("stopped".to_string()));
         }
         self.progress.stop.store(false, Ordering::SeqCst);
-        let _stopping = super::super::workspace_fetch::Stopping::on(&self.progress.stop);
+        let _stopping = crate::runtime::workspace_fetch::Stopping::on(&self.progress.stop);
         let mut left = self.commit_guest(client, kill)?;
         self.step()?;
         // All of it, whatever an earlier round brought.
@@ -553,12 +596,22 @@ impl Workspace {
         // Saved only as the project has it now.
         let mut c = self.repo.git();
         c.args(["rev-parse", "-q", "--verify", &dest]);
-        if run(c, "").ok().as_deref() != Some(head.as_str()) {
+        if run(c, "").ok().as_deref().map(str::trim) != Some(head.as_str()) {
             return Err(ws_error(format!(
-                "{dest} is not the sandbox's last commit {head}"
+                "{dest} is not the sandbox's commit {head} that came"
             )));
         }
         Ok((head, dest, left))
+    }
+
+    /// What to tell the user of a save that did not bring everything: `why`,
+    /// and what to do.
+    pub fn unsaved_notice(&self, why: &str) -> String {
+        let how = match self.repo {
+            HostRepo::WorkTree(_) => "Save and remove in the desktop saves them without running its workload again; or start it, then stop it (a headless sandbox then runs its task again).",
+            HostRepo::Snapshot { .. } => "start it and copy out what you need.",
+        };
+        format!("The sandbox's last changes to its workspace were not all brought back to the project ({why}). They are still in the sandbox: {how}")
     }
 
     fn step(&self) -> Result<()> {
@@ -602,7 +655,7 @@ impl Workspace {
     }
 
     /// One `auto_sync` round: move whatever changed since the last round.
-    pub fn sync_changes(&self, client: &ExecClient) -> Result<()> {
+    pub fn sync_changes(&self, client: &dyn Guest) -> Result<()> {
         // Not while a save runs: it brings everything itself.
         let Ok(_busy) = self.busy.try_lock() else {
             return Ok(());
@@ -618,7 +671,7 @@ impl Workspace {
     }
 
     /// Both directions, unconditionally.
-    pub fn sync(&self, client: &ExecClient) -> Result<String> {
+    pub fn sync(&self, client: &dyn Guest) -> Result<String> {
         self.push_host(client)?;
         self.pull_guest(client)
     }
@@ -657,6 +710,137 @@ pub(super) fn watch(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A guest that is a folder here: the commands run on this computer, with
+    /// the shared folder's guest path replaced. `after` runs after each.
+    struct Here<'a> {
+        shared: PathBuf,
+        after: &'a dyn Fn(&[&str]),
+    }
+
+    impl Guest for Here<'_> {
+        fn run(
+            &self,
+            cmd: &str,
+            args: &[&str],
+            _: bool,
+        ) -> std::result::Result<ExecResult, String> {
+            let shared = self.shared.to_string_lossy().replace('\\', "/");
+            let out = Command::new(cmd)
+                .args(args.iter().map(|a| a.replace(WS_GUEST_DIR, &shared)))
+                .output()
+                .map_err(|e| e.to_string())?;
+            (self.after)(args);
+            Ok(ExecResult {
+                exit_code: out.status.code().unwrap_or(-1),
+                stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+                stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+                duration_ms: 0,
+            })
+        }
+    }
+
+    /// A project with one commit, and a sandbox's clone of it on `branch`.
+    fn project_and_clone(tmp: &Path, branch: &str) -> (PathBuf, PathBuf) {
+        let (src, clone) = (tmp.join("src"), tmp.join("clone"));
+        std::fs::create_dir_all(&src).unwrap();
+        git(&src, &["init", "-q", "-b", "main"]);
+        git(&src, &["commit", "-q", "--allow-empty", "-m", "one"]);
+        let to = clone.display().to_string();
+        git(&src, &["clone", "-q", ".", &to]);
+        git(&clone, &["config", "user.name", "g"]);
+        git(&clone, &["config", "user.email", "g@g"]);
+        git(&clone, &["checkout", "-q", "-b", branch]);
+        (src, clone)
+    }
+
+    /// The agent commits while the sandbox is saved: after the guest was asked
+    /// for its branch, before the bundle. That commit comes too, and the save
+    /// is complete.
+    #[test]
+    fn a_commit_made_during_a_save_is_saved_too() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (src, clone) = project_and_clone(tmp.path(), "nanosb/0a0a0a0a");
+        let mut p = project(&src);
+        p.mount_point = "/work".into();
+        let mut ws = Workspace::new(&p, "0a0a0a0a", &tmp.path().join("b")).unwrap();
+        ws.target = clone.to_string_lossy().replace('\\', "/");
+        std::fs::create_dir_all(&ws.dir).unwrap();
+        std::fs::write(clone.join("first"), "1").unwrap();
+        let commit = |args: &[&str]| {
+            if args.contains(&"for-each-ref") && args.contains(&"refs/heads") {
+                git(
+                    &clone,
+                    &["commit", "-q", "--allow-empty", "-m", "meanwhile"],
+                );
+            }
+        };
+        let guest = Here {
+            shared: ws.dir.clone(),
+            after: &commit,
+        };
+        let (head, dest, left) = ws.save(&guest, false).unwrap();
+        assert_eq!((dest.as_str(), left.len()), ("refs/nanosb/0a0a0a0a", 0));
+        assert_eq!(git(&src, &["rev-parse", &dest]).trim(), head);
+        let log = git(&src, &["log", "--format=%s", &dest]);
+        assert_eq!(log, "meanwhile\nnanosb: auto-save on sandbox stop\none\n");
+    }
+
+    /// A clone an earlier start made, on a branch of another name than this
+    /// start's: each save goes on in the ref of the first one.
+    #[test]
+    fn a_later_start_saves_to_the_ref_of_the_first() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (src, clone) = project_and_clone(tmp.path(), "nanosb/0a0a0a0a");
+        for (n, id) in ["0a0a0a0a", "0b0b0b0b", "0c0c0c0c"].iter().enumerate() {
+            let mut ws = Workspace::new(&project(&src), id, &tmp.path().join(id)).unwrap();
+            ws.target = clone.to_string_lossy().replace('\\', "/");
+            std::fs::create_dir_all(&ws.dir).unwrap();
+            git(&clone, &["commit", "-q", "--allow-empty", "-m", "more"]);
+            let guest = Here {
+                shared: ws.dir.clone(),
+                after: &|_| {},
+            };
+            let (_, dest, _) = ws.save(&guest, false).unwrap();
+            assert_eq!(dest, "refs/nanosb/0a0a0a0a");
+            let count = git(&src, &["rev-list", "--count", &dest]);
+            assert_eq!(count.trim(), (n + 2).to_string());
+        }
+        let refs = git(
+            &src,
+            &["for-each-ref", "--format=%(refname)", "refs/nanosb"],
+        );
+        assert_eq!(refs.trim(), "refs/nanosb/0a0a0a0a");
+    }
+
+    /// A copy of a folder that is no repository has nowhere to go: its save says
+    /// so, and never that it was saved.
+    #[test]
+    fn a_copy_of_a_plain_folder_is_never_saved() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("a.txt"), "a").unwrap();
+        let ws = Workspace::new(&project(&src), "id", &tmp.path().join("b")).unwrap();
+        ws.bundle_host().unwrap();
+        let guest = Here {
+            shared: ws.dir.clone(),
+            after: &|_| {},
+        };
+        let (head, dest, left) = ws.save(&guest, false).unwrap();
+        assert_eq!((head.as_str(), dest.as_str()), ("", ""));
+        assert!(left[0].contains("no git repository"), "{left:?}");
+        let said = ws.unsaved_notice(&left[0]);
+        assert!(said.contains("copy out what you need"), "{said}");
+    }
+
+    /// A save that fails says why, also where git said nothing.
+    #[test]
+    fn a_failed_command_never_says_nothing() {
+        assert_eq!(failure(" fatal: x\n", Some(128)), "fatal: x");
+        assert!(failure("", Some(1)).contains("exit code 1"));
+        assert!(!failure(" ", None).is_empty());
+    }
 
     /// The guest's save commits what is not committed in every worktree, with
     /// no hooks, and marks a stash. Run by Git for Windows' `sh`, as the guest's.

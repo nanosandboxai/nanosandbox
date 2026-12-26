@@ -303,6 +303,11 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         config.command_args.clear();
     }
 
+    // One branch for the sandbox's life, whatever this start's id is (Windows).
+    if let Err(e) = nanosb_host::deploy::keep_workspace_branch(&sandbox_dir, &mut config) {
+        warn!("keeping the name of the sandbox's branch: {e}");
+    }
+
     vm_log::set_disks(&config);
 
     // Parse extra mounts
@@ -746,12 +751,19 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
             // final stopped) name it as its Starting state does.
             let ended_run = started_at.clone();
             // A new run: its workload's end is waited for anew.
-            workload_saved = None;
+            let released = workload_saved.take().flatten().map(|t| t.elapsed());
             started_at = restart_run_started_at(&read_current_state(&sandbox_dir), || {
                 chrono::Utc::now().to_rfc3339()
             });
             // The stop saves the work first (Windows): clients see how far.
             let report = SaveReport::start(&sandbox, &sandbox_dir);
+            // The stop below takes a held workload's save for its own.
+            if released.is_some() && saves_now(&sandbox, released, false) {
+                let saver = sandbox.lock().unwrap().as_ref().and_then(|sb| sb.saver());
+                if let Some(saver) = saver {
+                    saver.save(false, &|| force_stop.load(Ordering::SeqCst));
+                }
+            }
             {
                 let mut guard = sandbox.lock().unwrap();
                 if let Some(sb) = guard.as_mut() {
@@ -966,6 +978,9 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         std::thread::sleep(Duration::from_millis(25));
     }
 
+    // How long ago a held guest was released, as its VM ended or was told to.
+    let released = workload_saved.flatten().map(|t| t.elapsed());
+
     // Cleanup
     // The accept loop keeps running so late clients get EOF and the
     // endpoint lives until teardown ends; see `serve_control_endpoint`.
@@ -989,7 +1004,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     // little time for it, and a second Kill ends it; a Kill ends a Stop's.
     // Clients see how far it got, and wait while it moves on.
     let report = SaveReport::start(&sandbox, &sandbox_dir);
-    if !restart_failed {
+    if !restart_failed && saves_now(&sandbox, released, vm_exited_on_its_own) {
         let saver = sandbox.lock().unwrap().as_ref().and_then(|sb| sb.saver());
         if let Some(saver) = saver {
             let kills = KILLS.load(Ordering::SeqCst);
@@ -1025,10 +1040,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     // Whether its work is all in the project: a remove asks first otherwise.
     // Released after the save, the guest ends the VM at once; one that runs on
     // for long was told the workload ended before it had.
-    let late = vm_exited_on_its_own
-        && workload_saved
-            .flatten()
-            .is_some_and(|t| t.elapsed() > LATE_END);
+    let late = vm_exited_on_its_own && released.is_some_and(|ago| ago > LATE_END);
     if late {
         let why = "its workload went on after its work was saved".to_string();
         if let Err(e) =
@@ -1411,6 +1423,36 @@ const LATE_END: Duration = Duration::from_secs(20);
 /// ends the VM anyway.
 fn releases(cancelled: bool, killed: bool) -> bool {
     !cancelled || killed
+}
+
+/// Whether the end of a run saves the sandbox's work (Windows): not again after
+/// a held workload's save. `released`: how long ago the guest was released after
+/// that one, `saved`: it brought everything, `ended`: the VM ended by itself.
+///
+/// A released guest is on its way out: a second save would find it gone and
+/// record a failure over the complete one. One that runs on for longer than
+/// [`LATE_END`] may have worked since.
+fn saves_at_end(released: Option<Duration>, saved: bool, ended: bool) -> bool {
+    match released {
+        None => true,
+        Some(_) if ended => false,
+        Some(ago) => !saved || ago > LATE_END,
+    }
+}
+
+/// [`saves_at_end`] of `sandbox` now.
+fn saves_now(
+    sandbox: &Arc<Mutex<Option<RuntimeSandbox>>>,
+    released: Option<Duration>,
+    ended: bool,
+) -> bool {
+    let work = sandbox
+        .lock()
+        .unwrap()
+        .as_ref()
+        .and_then(|sb| sb.work_state());
+    let saved = matches!(work, Some(runtime::runtime::WorkState::Saved { .. }));
+    saves_at_end(released, saved, ended)
 }
 
 /// Tells a held guest every 2 s that a save of it goes on, until dropped.
@@ -4212,6 +4254,37 @@ exit 0
         assert!(releases(false, false));
         assert!(!releases(true, false));
         assert!(releases(true, true));
+    }
+
+    /// A complete save of a held workload stands: no second one is tried on a
+    /// guest that is on its way out, whose failure would be recorded over it.
+    #[test]
+    fn a_complete_save_is_not_followed_by_another() {
+        let soon = Some(Duration::from_secs(1));
+        let late = Some(LATE_END + Duration::from_secs(1));
+        // (released, saved, ended by itself) -> saves
+        for (released, saved, ended, saves) in [
+            // Released, and the VM ended by itself, whatever the save came to.
+            (soon, true, true, false),
+            (soon, false, true, false),
+            (late, true, true, false),
+            // A Stop, a Kill or a Restart in the moment after the release.
+            (soon, true, false, false),
+            // It runs on: it may have worked since.
+            (late, true, false, true),
+            // The save failed, or a Kill cut it: once more, while there is time.
+            (soon, false, false, true),
+            // Not released (a Stop cut the save), or no workload that ended.
+            (None, false, false, true),
+            (None, true, false, true),
+            (None, false, true, true),
+        ] {
+            assert_eq!(
+                saves_at_end(released, saved, ended),
+                saves,
+                "{released:?}, saved: {saved}, ended: {ended}"
+            );
+        }
     }
 
     /// The keep-alive says its word until it is dropped, also through a long
