@@ -417,10 +417,32 @@ mod tests {
                 self.0.join(sandbox)
             }
         }
-        let (_src, mut pm, clone) = repo_with_clone("disk0001");
+        let (src, mut pm, clone) = repo_with_clone("disk0001");
         let root = tempfile::tempdir().unwrap();
         let dir = root.path().join("sb");
         std::fs::create_dir(&dir).unwrap();
+        // A sandbox that ran: on Windows a save counts for the run it was of.
+        for (file, text) in [
+            (
+                "config.json",
+                serde_json::json!({
+                    "project": { "path": src.path(), "mount_point": "/home/developer" }
+                }),
+            ),
+            (
+                "deploy.json",
+                serde_json::json!({ "extra_mounts_json": "[]" }),
+            ),
+            (
+                "state.json",
+                serde_json::json!({
+                    "sandbox_name": "sb", "state": "stopped", "pid": null, "exit_code": 0,
+                    "started_at": "t1", "config_hash": "h", "exec_ready": true,
+                }),
+            ),
+        ] {
+            std::fs::write(dir.join(file), text.to_string()).unwrap();
+        }
         let record = |work| nanosb_host::deploy::record_work(&dir, "t1", work).unwrap();
         let killer = At(root.path().to_path_buf());
 
@@ -456,13 +478,19 @@ mod tests {
         let config = serde_json::json!({ "mounts": [{ "host_path": clone }] });
         std::fs::write(fork.join("config.json"), config.to_string()).unwrap();
         let out = kill_and_teardown(&killer, "sb", Some(&mut pm)).unwrap();
-        assert!(matches!(&out, Teardown::Shared { with, .. } if with == "sb-fork"));
-        assert!(out.message("sb").contains("'sb-fork' works in it too"));
-        assert!(clone.exists());
+        assert!(
+            matches!(&out, Teardown::Shared { with, .. } if with == "sb-fork"),
+            "{out:?}"
+        );
+        assert!(
+            out.message("sb").contains("'sb-fork' works in it too"),
+            "{out:?}"
+        );
+        assert!(clone.exists(), "{out:?}");
         std::fs::remove_dir_all(&fork).unwrap();
         let out = kill_and_teardown(&killer, "sb", Some(&mut pm)).unwrap();
         assert!(matches!(out, Teardown::Done { .. }), "{out:?}");
-        assert!(!clone.exists());
+        assert!(!clone.exists(), "{out:?}");
     }
 
     #[test]
