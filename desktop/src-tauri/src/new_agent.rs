@@ -873,6 +873,9 @@ pub struct Prepared {
     /// [`recorded_repo_branches`]): each sub-repo resumes its own; see
     /// `nanosb_host::agent::CreateAgent::resume_repo_branches`.
     pub resume_repo_branches: Vec<(PathBuf, String)>,
+    /// The claim on this start a recreate already has; see
+    /// `nanosb_host::agent::CreateAgent::starting`.
+    pub starting: Option<std::sync::Arc<nanosb_host::starting::StartClaim>>,
 }
 
 /// A fresh sandbox name for `agent`: `<agent>-<8 hex>` (like the TUI).
@@ -1152,6 +1155,7 @@ pub fn prepare_with(
         pane,
         resume_branch: false,
         resume_repo_branches: Vec::new(),
+        starting: None,
     })
 }
 
@@ -1491,6 +1495,7 @@ pub fn run_create(
         branch_label: Some(label_keys::BRANCH.to_string()),
         resume_branch: prepared.resume_branch,
         resume_repo_branches: prepared.resume_repo_branches,
+        starting: prepared.starting,
         before_spawn: Some(pane_command_hook()),
     };
     let result = std::thread::scope(|s| {
@@ -2464,6 +2469,7 @@ mod tests {
             },
             resume_branch: false,
             resume_repo_branches: Vec::new(),
+            starting: None,
         }
     }
 

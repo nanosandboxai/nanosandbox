@@ -1098,12 +1098,24 @@ impl StartWatch {
         spawned: &Spawned,
         on_boot: &mut dyn FnMut(&crate::supervisor::BootProgress),
     ) -> anyhow::Result<bool> {
+        // Asked before the state is read, as in [`Spawned::state`].
+        let ended = spawned.ended();
         let state = spawned.state(client);
         if self.seen && !matches!(state, Ok(Some(_))) && !client.sandbox_dir().exists() {
             anyhow::bail!("the sandbox was removed while it started");
         }
-        let state = state?;
+        let mut state = state?;
         self.seen |= state.is_some();
+        if let Some(starting) = state
+            .as_mut()
+            .filter(|s| s.state == crate::supervisor::SandboxState::Starting)
+        {
+            if ended {
+                anyhow::bail!(SUPERVISOR_GONE);
+            }
+            // One that ends just now is asked again: it may have written why.
+            starting.supervisor_pid = None;
+        }
         self.look(state.as_ref(), on_boot)
     }
 
@@ -1218,11 +1230,18 @@ pub fn start_ended(state: &crate::supervisor::SupervisorState) -> Option<String>
     let gone = state
         .supervisor_pid
         .is_some_and(|pid| pid > 0 && !pid_alive(pid));
-    gone.then(|| "sandbox failed to start: its supervisor exited (see supervisor.log)".to_string())
+    gone.then(|| SUPERVISOR_GONE.to_string())
 }
 
+const SUPERVISOR_GONE: &str = "sandbox failed to start: its supervisor exited (see supervisor.log)";
+
+/// Whether `pid` runs. Not one that ended and that nobody has reaped: a killed
+/// supervisor is a child of the TUI, the helper or the app.
 fn pid_alive(pid: i32) -> bool {
-    nanosb_platform::process::is_alive(pid)
+    match nanosb_platform::process::ProcessHandle::open(pid) {
+        Ok(p) => !p.wait_exit(Duration::ZERO).unwrap_or(false),
+        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+    }
 }
 
 /// Block until the guest exec channel (`exec.sock`) appears, or fail on
@@ -1672,6 +1691,39 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("supervisor.log"), "{err}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Killed while it booted, with nobody but the waiter to reap it: over at
+    /// once, for the one who spawned it and for one who only reads the state.
+    #[test]
+    fn a_killed_supervisor_that_is_not_reaped_ends_the_wait() {
+        #[cfg(unix)]
+        let mut cmd = std::process::Command::new("sleep");
+        #[cfg(windows)]
+        let mut cmd = std::process::Command::new("ping");
+        #[cfg(unix)]
+        cmd.arg("60");
+        #[cfg(windows)]
+        cmd.args(["-n", "60", "127.0.0.1"]);
+        let mut child = cmd.stdout(std::process::Stdio::null()).spawn().unwrap();
+        let starting = st(SandboxState::Starting, Some(child.id() as i32), None);
+        let dir = state_dir("unreaped", &starting);
+        let client = SupervisorClient::at(dir.clone());
+        let spawned = Spawned::new(child.id(), None);
+        assert_eq!(start_ended(&starting), None);
+        let mut watch = StartWatch::new(WAIT);
+        assert!(!watch.poll(&client, &spawned, &mut |_| {}).unwrap());
+        child.kill().unwrap();
+        let t0 = std::time::Instant::now();
+        let waited = wait_for_running_at(&client, &spawned, Duration::from_secs(3), &mut |_| {});
+        let took = t0.elapsed();
+        let seen_by_others = start_ended(&starting);
+        child.wait().unwrap();
+        assert!(took < Duration::from_secs(2), "{took:?}");
+        let why = waited.unwrap_err().to_string();
+        assert!(why.contains("supervisor exited"), "{why}");
+        assert!(seen_by_others.is_some());
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -437,11 +437,18 @@ pub fn gc_save_clone(clone: &Path, configs: &[String]) -> Result<Vec<String>, St
 }
 
 /// Remove each dir `gc_scan` found, reporting every result: a dir that
-/// could not be removed is never counted as removed.
+/// could not be removed is never counted as removed. One that was started since
+/// the scan is not removed.
 pub fn gc_remove(dirs: &[PathBuf]) -> Vec<(PathBuf, std::io::Result<()>)> {
-    dirs.iter()
-        .map(|d| (d.clone(), std::fs::remove_dir_all(d)))
-        .collect()
+    dirs.iter().map(|d| (d.clone(), gc_remove_one(d))).collect()
+}
+
+fn gc_remove_one(dir: &Path) -> std::io::Result<()> {
+    let held = crate::starting::hold(dir, Duration::from_millis(200))?;
+    if crate::supervisor::client::SupervisorClient::at(dir.to_path_buf()).is_running() {
+        return Err(std::io::Error::other("it was started again"));
+    }
+    held.remove()
 }
 
 /// `/gc`'s scan under one state `root`: every `<root>/sandboxes/<name>`

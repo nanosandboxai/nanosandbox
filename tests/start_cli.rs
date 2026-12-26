@@ -1,5 +1,6 @@
 //! `nanosb run` and `nanosb supervise` of a sandbox that runs, or that is being
-//! started, with the real program: refused before anything of it is changed.
+//! started, with the real program: refused before anything of it is changed. So
+//! are `nanosb rm` and `restart --new-disk` while it is being started.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -61,16 +62,24 @@ impl Home {
     fn refused(&self, why: &str) {
         let spec = self.tmp.path().join("spec.json");
         let spec = spec.to_str().unwrap();
+        assert_eq!(files(&self.dir).len(), 8);
+        self.unchanged(
+            why,
+            &[
+                &["supervise", "--name", NAME, "--spec", spec][..],
+                &["supervise", "--foreground", "--name", NAME, "--spec", spec],
+                &["run", "--name", NAME, "-d", "alpine", "true"],
+                &["run", "--name", NAME, "--exec", "-d", "alpine"],
+            ],
+        );
+    }
+
+    /// Each of these is refused and leaves every file as it is.
+    fn unchanged(&self, why: &str, commands: &[&[&str]]) {
         let before = files(&self.dir);
-        assert_eq!(before.len(), 8);
-        for args in [
-            &["supervise", "--name", NAME, "--spec", spec][..],
-            &["supervise", "--foreground", "--name", NAME, "--spec", spec],
-            &["run", "--name", NAME, "-d", "alpine", "true"],
-            &["run", "--name", NAME, "--exec", "-d", "alpine"],
-        ] {
+        for args in commands {
             let out = Command::new(env!("CARGO_BIN_EXE_nanosb"))
-                .args(args)
+                .args(*args)
                 .env("NANOSB_HOME", self.tmp.path())
                 .env("NANOSB_GUEST_BIN_DIR", self.tmp.path().join("guest-bin"))
                 .output()
@@ -93,4 +102,34 @@ fn a_second_start_at_the_same_time_changes_nothing() {
     let home = home("stopped");
     let _first = nanosb_host::starting::claim(&home.dir).unwrap();
     home.refused("sandbox 'busy' is already being started");
+}
+
+/// Neither the folder nor its damaged disk is taken from under a start.
+#[test]
+fn a_sandbox_that_is_being_started_is_not_removed() {
+    let home = home("stopped");
+    let state = serde_json::json!({
+        "sandbox_name": NAME, "state": "error", "pid": null, "exit_code": 1,
+        "started_at": "t", "config_hash": "h",
+        "failure": {"phase": "guest", "reason": nanosb_host::supervisor::DISK_DAMAGED},
+    });
+    std::fs::write(home.dir.join("state.json"), state.to_string()).unwrap();
+    std::fs::write(home.dir.join("rw.ext4"), "damaged").unwrap();
+    let first = nanosb_host::starting::claim(&home.dir).unwrap();
+    home.unchanged(
+        "nanosb stop busy",
+        &[
+            &["rm", NAME],
+            &["rm", "-f", NAME],
+            &["restart", "--new-disk", "--allow-no-env", NAME],
+        ],
+    );
+    drop(first);
+    let rm = Command::new(env!("CARGO_BIN_EXE_nanosb"))
+        .args(["rm", NAME])
+        .env("NANOSB_HOME", home.tmp.path())
+        .output()
+        .unwrap();
+    assert!(rm.status.success(), "{rm:?}");
+    assert!(!home.dir.exists());
 }

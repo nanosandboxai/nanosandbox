@@ -2845,7 +2845,7 @@ async fn terminal_data_routes_to_surviving_panel_after_middle_removal() {
 /// `NANOSB_HOME` so `SupervisorClient::is_running()` reports true for the
 /// sandbox name `sbox-1` without a real VM. Kept for the process lifetime so
 /// tests can run in parallel without racing on the env var.
-fn ensure_fake_running_supervisor() {
+pub(crate) fn ensure_fake_running_supervisor() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
         let home =

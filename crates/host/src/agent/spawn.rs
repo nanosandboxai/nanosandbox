@@ -98,7 +98,7 @@ fn last_run(dir: &Path) -> anyhow::Result<Option<String>> {
     let path = dir.join("state.json");
     let until = std::time::Instant::now() + std::time::Duration::from_secs(1);
     let text = loop {
-        match std::fs::read_to_string(&path) {
+        match std::fs::read(&path) {
             Ok(text) => break text,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(e) if std::time::Instant::now() >= until => {
@@ -109,7 +109,7 @@ fn last_run(dir: &Path) -> anyhow::Result<Option<String>> {
     };
     // One no reader understands is taken for nobody's.
     Ok(
-        serde_json::from_str::<crate::supervisor::SupervisorState>(&text)
+        serde_json::from_slice::<crate::supervisor::SupervisorState>(&text)
             .ok()
             .map(|s| s.started_at),
     )
@@ -375,6 +375,12 @@ mod admission_tests {
         let tmp = tempfile::tempdir().unwrap();
         assert_eq!(last_run(tmp.path()).unwrap(), None);
         let state = tmp.path().join("state.json");
+        // Read, but no text: nobody's, as other garbage.
+        for garbage in [&b"\xff\xfe{"[..], b"{"] {
+            std::fs::write(&state, garbage).unwrap();
+            assert_eq!(last_run(tmp.path()).unwrap(), None);
+        }
+        std::fs::remove_file(&state).unwrap();
         std::fs::create_dir(&state).unwrap();
         let why = last_run(tmp.path()).unwrap_err().to_string();
         assert!(why.contains("could not be read"), "{why}");

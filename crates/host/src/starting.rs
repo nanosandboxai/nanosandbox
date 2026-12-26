@@ -26,32 +26,104 @@ pub struct StartClaim {
     _lock: File,
 }
 
+/// How long a removal waits for a claim: a start that was stopped a moment ago
+/// is given up by the one who made it.
+pub const REMOVE_WAIT: Duration = Duration::from_secs(5);
+
 /// Claim the start of the sandbox in `dir`. `Err`, with nothing changed: it
 /// runs, or is being started.
 pub fn claim(dir: &Path) -> anyhow::Result<StartClaim> {
-    let name = dir.file_name().unwrap_or_default().to_string_lossy();
-    let path = dir.join(LOCK_FILE);
+    // One who only looks ([`under_way`]) holds the lock for an instant.
+    claim_within(dir, Duration::from_millis(200))
+}
+
+/// [`claim`], waiting up to `within` for somebody else's claim to be given up.
+pub fn claim_within(dir: &Path, within: Duration) -> anyhow::Result<StartClaim> {
     let fresh = !dir.exists();
-    std::fs::create_dir_all(dir)?;
-    // One who only looks ([`under_way`]) holds it for an instant.
-    let mut tries = 0;
-    let lock = loop {
-        match nanosb_platform::sys::try_lock_exclusive(&path) {
-            Ok(Some(lock)) => break lock,
-            Ok(None) if tries < 10 => tries += 1,
-            Ok(None) => anyhow::bail!("sandbox '{name}' is already being started"),
-            Err(e) => anyhow::bail!("{}", nanosb_platform::sys::no_lock(&path, &e)),
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    };
+    let lock = lock(dir, within, true)?
+        .map_err(|e| anyhow::anyhow!(nanosb_platform::sys::no_lock(&dir.join(LOCK_FILE), &e)))?;
     if SupervisorClient::at(dir.to_path_buf()).is_running() {
-        anyhow::bail!("sandbox '{name}' is already running");
+        anyhow::bail!("sandbox '{}' is already running", name(dir));
     }
     Ok(StartClaim {
         dir: dir.to_path_buf(),
         fresh,
         _lock: lock,
     })
+}
+
+fn name(dir: &Path) -> std::borrow::Cow<'_, str> {
+    dir.file_name().unwrap_or_default().to_string_lossy()
+}
+
+/// The lock of `dir`, made with the folder when `create`. `Err`: somebody else
+/// holds it all the time. `Ok(Err)`: it can't be locked.
+fn lock(dir: &Path, within: Duration, create: bool) -> anyhow::Result<std::io::Result<File>> {
+    let path = dir.join(LOCK_FILE);
+    let until = std::time::Instant::now() + within;
+    loop {
+        if create {
+            std::fs::create_dir_all(dir)?;
+        }
+        match nanosb_platform::sys::try_lock_exclusive(&path) {
+            Ok(Some(lock)) if is_at(&lock, &path) => return Ok(Ok(lock)),
+            // Its folder was removed before the lock was got.
+            Ok(Some(_)) if create => {}
+            Ok(Some(_)) => return Ok(Err(std::io::ErrorKind::NotFound.into())),
+            Ok(None) => {}
+            // The folder went between the two.
+            Err(e) if create && e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Ok(Err(e)),
+        }
+        if std::time::Instant::now() >= until {
+            let name = name(dir);
+            anyhow::bail!(
+                "sandbox '{name}' is already being started. Wait for it, or stop it with `nanosb stop {name}`"
+            );
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Whether the open `lock` is the file at `path`, and not one that was removed.
+/// Where the file system tells no ids, that there is a file is all to go by.
+fn is_at(lock: &File, path: &Path) -> bool {
+    use nanosb_platform::fs::{file_id, path_file_id};
+    match (file_id(lock), path_file_id(path)) {
+        (Ok(held), Ok(there)) => held == there,
+        _ => path.exists(),
+    }
+}
+
+/// A sandbox's folder that nobody can start in.
+#[derive(Debug)]
+pub struct Held {
+    dir: PathBuf,
+    lock: Option<File>,
+}
+
+/// Hold the sandbox in `dir` for its removal. `Err`: it is still being started
+/// after `within`.
+pub fn hold(dir: &Path, within: Duration) -> std::io::Result<Held> {
+    // One that can't be locked can still be removed.
+    let lock = lock(dir, within, false)
+        .map_err(std::io::Error::other)?
+        .ok();
+    Ok(Held {
+        dir: dir.to_path_buf(),
+        lock,
+    })
+}
+
+impl Held {
+    /// Delete the folder.
+    pub fn remove(mut self) -> std::io::Result<()> {
+        std::fs::remove_dir_all(&self.dir).or_else(|e| {
+            // Where a file that is open keeps its folder, the lock goes first.
+            self.lock.take().ok_or(e)?;
+            std::fs::remove_dir_all(&self.dir)
+        })
+    }
 }
 
 /// Whether somebody holds the claim on `dir` now; `true` when that can't be
@@ -101,6 +173,8 @@ pub(crate) mod tests {
 
         // One that got further keeps its folder.
         let second = claim(&dir).unwrap();
+        let why = hold(&dir, Duration::ZERO).unwrap_err().to_string();
+        assert!(why.contains("`nanosb stop sb`"), "{why}");
         std::fs::write(dir.join("config.json"), "{}").unwrap();
         drop(second);
         assert!(given_up(&dir));
@@ -114,5 +188,27 @@ pub(crate) mod tests {
         let why = claim(&dir).unwrap_err().to_string();
         assert!(why.contains("already running"), "{why}");
         assert!(given_up(&dir));
+    }
+
+    /// A lock on a file that is no longer there keeps nobody out.
+    #[test]
+    fn a_lock_whose_folder_was_removed_is_no_claim() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("sb");
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join(LOCK_FILE);
+        let old = nanosb_platform::sys::lock_exclusive(&path).unwrap();
+        assert!(is_at(&old, &path));
+        std::fs::remove_file(&path).unwrap();
+        assert!(!is_at(&old, &path));
+        let claimed = claim(&dir).unwrap();
+        assert!(!is_at(&old, &path));
+        assert!(under_way(&dir));
+        drop(claimed);
+
+        assert!(given_up(&dir));
+        std::fs::write(dir.join("config.json"), "{}").unwrap();
+        hold(&dir, Duration::ZERO).unwrap().remove().unwrap();
+        assert!(!dir.exists());
     }
 }

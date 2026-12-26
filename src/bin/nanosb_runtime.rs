@@ -744,7 +744,9 @@ fn create(writer: &mut LocalStream, spec: nanosb_protocol::SandboxSpec) -> anyho
         if let Some(refused @ Response::Error(_)) = end_orphan(&name) {
             return send(writer, &refused);
         }
-        let _ = std::fs::remove_dir_all(&dir);
+        if let Err(e) = remove_folder(&dir) {
+            return send(writer, &Response::Error(e));
+        }
     }
     nanosb_cli::helper::create_sandbox(&spec)?;
     send(
@@ -1355,7 +1357,9 @@ fn remove_sandbox(writer: &mut LocalStream, name: &str, force: bool) -> anyhow::
         return send(writer, &refused);
     }
     if dir.exists() {
-        std::fs::remove_dir_all(&dir)?;
+        if let Err(e) = remove_folder(&dir) {
+            return send(writer, &Response::Error(e));
+        }
         send(
             writer,
             &Response::Ok {
@@ -1365,6 +1369,15 @@ fn remove_sandbox(writer: &mut LocalStream, name: &str, force: bool) -> anyhow::
     } else {
         send(writer, &Response::Error(not_found(name)))
     }
+}
+
+/// Delete the sandbox folder `dir`, refused while the sandbox is being started.
+fn remove_folder(dir: &Path) -> Result<(), ProtocolError> {
+    use nanosb_host::starting::{hold, REMOVE_WAIT};
+    hold(dir, REMOVE_WAIT)
+        .map_err(|e| ProtocolError::invalid_state(e.to_string()))?
+        .remove()
+        .map_err(|e| ProtocolError::io(format!("cannot remove {}: {e}", dir.display())))
 }
 
 fn stop_sandbox(name: &str) {

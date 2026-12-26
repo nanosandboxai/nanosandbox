@@ -1302,7 +1302,10 @@ mod cli {
                 // Never under the VM of a supervisor that was killed.
                 let removed = nanosb_host::supervisor::vm::end_orphan(&dir)
                     .map_err(std::io::Error::other)
-                    .and_then(|_| std::fs::remove_dir_all(&dir));
+                    .and_then(|_| {
+                        nanosb_host::starting::hold(&dir, nanosb_host::starting::REMOVE_WAIT)
+                    })
+                    .and_then(|held| held.remove());
                 match removed {
                     Ok(()) => results.push((name, "deleted".to_string(), String::new())),
                     Err(e) => {
@@ -1359,6 +1362,11 @@ mod cli {
         .map_err(|why| anyhow::anyhow!(why))?;
         let dir = nanosb_host::supervisor::sandboxes_root().join(sandbox_id);
         if new_disk {
+            // Held until it runs on the new disk, or has its old one back.
+            let claim = match nanosb_host::supervisor::disk_damaged(&dir) {
+                true => Some(nanosb_host::starting::claim(&dir)?),
+                false => None,
+            };
             let Some(swap) = nanosb_host::supervisor::disk_swap::set_aside(&dir)? else {
                 anyhow::bail!(
                     "the disk of '{sandbox_id}' is not damaged (its last start did not fail on it), so it was kept; restart it without --new-disk"
@@ -1371,8 +1379,14 @@ mod cli {
                 ),
                 None => println!("Starting {sandbox_id} on a new disk. The damaged one was gone."),
             }
-            let started = restart_now(sandbox_id, allow_no_env)
-                .and_then(|()| runs_on(&crate::supervisor::client::SupervisorClient::at(dir)));
+            // Not through the helper: the claim is this process's.
+            let started = nanosb_cli::deploy::restart_claimed(
+                sandbox_id,
+                allow_no_env,
+                nanosb_cli::deploy::SUPERVISOR_START_TIMEOUT_SECS,
+                claim.as_ref(),
+            )
+            .and_then(|()| runs_on(&crate::supervisor::client::SupervisorClient::at(dir)));
             return match started {
                 Ok(()) => {
                     swap.done();
@@ -2160,6 +2174,18 @@ mod cli {
         {
             use crate::supervisor::client::SupervisorClient;
             let client = SupervisorClient::new(sandbox_id);
+            // Being started, with no supervisor yet that could be asked.
+            let preparing =
+                || nanosb_host::starting::under_way(client.sandbox_dir()) && !client.is_running();
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while client.sandbox_dir().exists() && preparing() {
+                if std::time::Instant::now() >= until {
+                    anyhow::bail!(
+                        "sandbox '{sandbox_id}' is still being prepared and has no supervisor to stop yet. Try again in a moment, or end the program that starts it (nanosb, or the desktop app)"
+                    );
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
             // A VM whose supervisor was killed.
             let orphan = nanosb_host::supervisor::vm::end_orphan(client.sandbox_dir())
                 .map_err(anyhow::Error::msg)?;
@@ -2316,7 +2342,11 @@ mod cli {
                 nanosb_host::supervisor::vm::end_orphan(client.sandbox_dir())
                     .map_err(anyhow::Error::msg)?;
                 let clones = nanosb_host::clone_ops::clones_of(client.sandbox_dir());
-                std::fs::remove_dir_all(client.sandbox_dir())?;
+                nanosb_host::starting::hold(
+                    client.sandbox_dir(),
+                    nanosb_host::starting::REMOVE_WAIT,
+                )?
+                .remove()?;
                 println!("{} Removed {}", "✓".green(), sandbox_id.bold());
                 for clone in clones {
                     println!(

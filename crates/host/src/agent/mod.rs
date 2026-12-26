@@ -152,6 +152,9 @@ pub struct CreateAgent {
     pub resume_repo_branches: Vec<(PathBuf, String)>,
     /// See [`BeforeSpawnFn`]; the desktop's create passes one (tests pass none).
     pub before_spawn: Option<BeforeSpawnFn>,
+    /// The claim on this start, when the caller has it already (a desktop
+    /// recreate, which set the damaged disk aside under it).
+    pub starting: Option<std::sync::Arc<crate::starting::StartClaim>>,
 }
 
 /// Undo a create that failed after its supervisor (`pid`) was spawned: stop
@@ -214,6 +217,7 @@ pub fn create_agent(req: CreateAgent) -> anyhow::Result<CreatedAgent> {
         resume_branch,
         resume_repo_branches,
         before_spawn,
+        starting,
     } = req;
     let progress = |p: CreateProgress| {
         if let Some(cb) = &on_progress {
@@ -224,7 +228,10 @@ pub fn create_agent(req: CreateAgent) -> anyhow::Result<CreatedAgent> {
     let sandbox_dir = crate::supervisor::sandboxes_root().join(&name);
 
     // Held until the sandbox runs.
-    let _starting = crate::starting::claim(&sandbox_dir)?;
+    let _starting = match starting {
+        Some(claim) => claim,
+        None => std::sync::Arc::new(crate::starting::claim(&sandbox_dir)?),
+    };
     // The VM a killed supervisor left.
     crate::supervisor::vm::end_orphan(&sandbox_dir).map_err(anyhow::Error::msg)?;
 
