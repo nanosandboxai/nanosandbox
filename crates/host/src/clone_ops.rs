@@ -212,7 +212,20 @@ impl Sought {
     /// Whether the string `value` names it: by its text ([`names_path`]), or as a
     /// path to that folder or into it.
     fn named_by(&self, value: &str) -> bool {
-        let same = |at: &Path| nanosb_platform::fs::path_file_id(at).ok() == self.id;
+        self.named_by_asking(value, nanosb_platform::fs::path_file_id)
+    }
+
+    fn named_by_asking(
+        &self,
+        value: &str,
+        id: impl Fn(&Path) -> std::io::Result<nanosb_platform::fs::FileId>,
+    ) -> bool {
+        // Asking another computer for a folder can take a minute.
+        let elsewhere = |key: &str| self.windows && key.starts_with("//");
+        if elsewhere(&path_key_on(value, self.windows)) && !elsewhere(&self.key) {
+            return false;
+        }
+        let same = |at: &Path| id(at).ok() == self.id;
         names_path(value, &self.key, self.windows)
             || (self.id.is_some()
                 && Path::new(value).is_absolute()
@@ -965,6 +978,38 @@ mod tests {
         // Gone: only its name is left to go by.
         std::fs::remove_dir_all(&clone).unwrap();
         assert_eq!(config_names(&text(&clone), &clone), Some(true));
+    }
+
+    /// A path on another computer in some sandbox's config is not opened, which can
+    /// take a minute, unless the clone is on one itself.
+    #[test]
+    fn no_other_computer_is_asked_for_a_clone_that_is_here() {
+        let tmp = tempfile::tempdir().unwrap();
+        let here = tmp.path().to_string_lossy().into_owned();
+        let id = nanosb_platform::fs::path_file_id(tmp.path()).ok();
+        let asks = |clone: &str, value: &str| {
+            let sought = Sought {
+                key: path_key_on(clone, true),
+                id,
+                windows: true,
+            };
+            let asked = std::cell::Cell::new(false);
+            sought.named_by_asking(value, |_| {
+                asked.set(true);
+                Err(std::io::ErrorKind::NotFound.into())
+            });
+            asked.get()
+        };
+        // (Absolute on the system that runs the test too.)
+        for share in [
+            "//server/share/x",
+            r"\\server\share\x",
+            r"\\?\UNC\server\share",
+        ] {
+            assert!(!asks(r"C:\clones\a1", share), "{share}");
+        }
+        assert!(asks("//server/share/clones/a1", "//server/share/x"));
+        assert!(asks(r"C:\clones\a1", &here));
     }
 
     /// One that runs without a `deploy.json` (`nanosb supervise` of the cloud)
