@@ -387,14 +387,18 @@ pub fn write_guarded(
     }
     let done = (|| -> Result<(), ApiError> {
         let written = dir.file(&tmp).map_err(failed)?;
-        #[cfg(unix)]
         if let Some(mode) = mode {
+            #[cfg(unix)]
             written.set_permissions(mode).map_err(failed)?;
-        }
-        // (Windows: what its guest may run stays so.)
-        #[cfg(not(unix))]
-        if let (Some(_), Ok(Some(runs))) = (mode, dir.executable(name)) {
-            dir.set_executable(&tmp, runs).map_err(failed)?;
+            #[cfg(not(unix))]
+            let _ = mode;
+            // What its guest may run, which the file's own mode does not say on
+            // macOS and Windows.
+            if let Some(runs) = dir.executable(name).map_err(failed)? {
+                if dir.executable(&tmp).map_err(failed)? != Some(runs) {
+                    dir.set_executable(&tmp, runs).map_err(failed)?;
+                }
+            }
         }
         // (Not every system syncs a file opened only to read: best effort.)
         let _ = written.sync_all();

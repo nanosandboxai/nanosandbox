@@ -388,8 +388,8 @@ mod imp {
 
         pub fn set_executable(&self, name: &OsStr, executable: bool) -> io::Result<()> {
             use std::os::unix::fs::PermissionsExt;
-            let mode = if executable { 0o755 } else { 0o644 };
             let file = self.file(name)?;
+            let mode = crate::lx::with_run_bits(file.metadata()?.permissions().mode(), executable);
             file.set_permissions(std::fs::Permissions::from_mode(mode))?;
             #[cfg(target_os = "macos")]
             if let Some(text) = crate::lx::override_with(&given_by_guest(&file)?, executable) {
