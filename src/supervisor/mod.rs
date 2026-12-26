@@ -1218,8 +1218,13 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     if owned {
         // One who still waits for this start reads the state a few times a
         // second: a workload that was over at once must have been seen.
-        if ephemeral && running_since.elapsed() < Duration::from_secs(1) {
-            std::thread::sleep(Duration::from_millis(500));
+        // One who waits for its end, and found no supervisor to ask, a hundred.
+        if ephemeral {
+            let seen = match running_since.elapsed() < Duration::from_secs(1) {
+                true => 500,
+                false => 100,
+            };
+            std::thread::sleep(Duration::from_millis(seen));
         }
         cleanup_after_stop(&sandboxes_root(), &sandbox_dir, ephemeral, &run);
     }

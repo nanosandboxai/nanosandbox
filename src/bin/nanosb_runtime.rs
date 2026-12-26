@@ -7,9 +7,11 @@
 //! served by that sandbox's supervisor over its own control socket, which this
 //! daemon proxies verbatim.
 
+use std::collections::VecDeque;
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
@@ -1259,7 +1261,7 @@ fn proxy_with(
     req: Request,
 ) -> anyhow::Result<()> {
     let client = SupervisorClient::new(&name);
-    let asked = client.read_state();
+    let (asked, since) = (client.read_state(), Instant::now());
     let (begun, line) = match pass_on(writer, input, &name, &req)? {
         Passed::Answered => return Ok(()),
         Passed::Gone { begun, line } => (begun, line),
@@ -1272,7 +1274,7 @@ fn proxy_with(
             );
         }
     };
-    let within = Some(Instant::now() + ENDING_WAIT);
+    let within = Instant::now() + ENDING_WAIT;
     let last = match &req {
         Request::Logs(spec) if begun => {
             // What it had not told yet, unless that is another run's by now.
@@ -1291,12 +1293,12 @@ fn proxy_with(
         }
         Request::MetricsStream { .. } if begun => Some(Response::Event(StreamEvent::Done)),
         Request::Attach { .. } | Request::AttachDefault { .. } if begun => {
-            how_it_ended(&client, asked.as_ref(), within)
+            how_it_ended(&client, asked.as_ref(), since, within)
                 .map(|(code, ..)| Response::Guest(nanosb_protocol::GuestEvent::Exit { code }))
         }
         // That is what was asked for.
         Request::Stop { .. } | Request::Kill { .. } | Request::Drain { .. } => {
-            how_it_ended(&client, asked.as_ref(), within).map(|_| Response::Ok {
+            how_it_ended(&client, asked.as_ref(), since, within).map(|_| Response::Ok {
                 version: HELPER_VERSION.to_string(),
             })
         }
@@ -1323,27 +1325,47 @@ fn hung_up(name: &str, begun: bool) -> ProtocolError {
 const ENDING_WAIT: Duration = Duration::from_secs(20);
 
 /// How the run of a sandbox ended whose state was `asked`: its exit code, when,
-/// and `stopped` or `error`. Waits for the end; `None` when it has not come at
-/// `until`. One that ended without saying how (its supervisor was killed), that
+/// and `stopped` or `error`. Asked at `since`; waits for the end, `None` when it has
+/// not come at `until`. One that ended without saying how (its supervisor was killed), that
 /// was removed, or was started again since, is `stopped` with the code 255.
 fn how_it_ended(
     client: &SupervisorClient,
     asked: Option<&SupervisorState>,
-    until: Option<Instant>,
+    since: Instant,
+    until: Instant,
 ) -> Option<(i32, u64, nanosb_protocol::SandboxState)> {
     loop {
         if client.over_since(asked) || client.life() == Life::Down {
-            let end = client.settled_state().filter(|s| !s.state.is_active());
-            let end = end.or_else(|| asked.cloned().map(ended_unseen))?;
+            let end = client
+                .settled_state()
+                .filter(|s| !s.state.is_active())
+                .or_else(|| end_of_removed(client.sandbox_dir(), since))
+                .or_else(|| asked.cloned().map(ended_unseen))?;
             let state = map_host_state(end.state);
             let at = end.exited_at_ms.unwrap_or_default();
             return Some((end.exit_code.unwrap_or(255), at, state));
         }
-        if until.is_some_and(|until| Instant::now() >= until) {
+        if Instant::now() >= until {
             return None;
         }
-        std::thread::sleep(Duration::from_millis(50));
+        // Often: somebody else may remove the sandbox right after its end.
+        std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+/// The last states of sandboxes this helper removed, and when: who still waits for
+/// one looks for its end when the folder may be gone.
+static REMOVED: Mutex<VecDeque<(Instant, PathBuf, SupervisorState)>> = Mutex::new(VecDeque::new());
+
+/// How many of them are kept.
+const REMOVED_KEPT: usize = 64;
+
+/// The last state of the sandbox whose folder was `dir`, if this helper removed it
+/// after `since`.
+fn end_of_removed(dir: &Path, since: Instant) -> Option<SupervisorState> {
+    let removed = REMOVED.lock().unwrap_or_else(|e| e.into_inner());
+    let mut of_dir = removed.iter().filter(|(at, d, _)| *at >= since && d == dir);
+    of_dir.next().map(|(_, _, state)| state.clone())
 }
 
 /// `wait`: by the sandbox's supervisor while it has one, else from its state.
@@ -1351,6 +1373,7 @@ fn how_it_ended(
 /// ended that it asked about, or that its time is up.
 fn wait(writer: &mut LocalStream, name: &str, timeout_secs: Option<u64>) -> anyhow::Result<()> {
     let client = SupervisorClient::new(name);
+    let since = Instant::now();
     let Some(asked) = client.read_state() else {
         return send(writer, &Response::Error(not_found(name)));
     };
@@ -1370,7 +1393,7 @@ fn wait(writer: &mut LocalStream, name: &str, timeout_secs: Option<u64>) -> anyh
         let look = Instant::now() + Duration::from_secs(1);
         let look = until.map_or(look, |u| u.min(look));
         if let Some((exit_code, exited_at_ms, state)) =
-            how_it_ended(&client, Some(&asked), Some(look))
+            how_it_ended(&client, Some(&asked), since, look)
         {
             let ended = Response::Wait {
                 exit_code,
@@ -1715,6 +1738,13 @@ fn remove_folder(dir: &Path, discard_unsaved: bool) -> Result<(), ProtocolError>
     let held = hold(dir, REMOVE_WAIT).map_err(|e| ProtocolError::invalid_state(e.to_string()))?;
     if !discard_unsaved {
         nanosb_host::deploy::refuse_removal(dir).map_err(ProtocolError::invalid_state)?;
+    }
+    if let Some(state) = SupervisorClient::at(dir.to_path_buf()).settled_state() {
+        let mut removed = REMOVED.lock().unwrap_or_else(|e| e.into_inner());
+        removed.push_back((Instant::now(), dir.to_path_buf(), state));
+        if removed.len() > REMOVED_KEPT {
+            removed.pop_front();
+        }
     }
     held.remove_anyway(&sandboxes_dir())
         .map_err(|e| ProtocolError::io(format!("cannot remove {}: {e}", dir.display())))

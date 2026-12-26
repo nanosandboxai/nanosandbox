@@ -443,6 +443,29 @@ fn a_wait_ends_when_the_sandbox_is_removed_or_started_again() {
     }
 }
 
+/// The end of a sandbox is told also when its folder was removed, or used for
+/// another one, right after that end was written down.
+#[test]
+fn a_wait_knows_the_end_of_a_removed_sandbox() {
+    let helper = Helper::start();
+    for _ in 0..10 {
+        let sandbox = helper.sandbox("sb", "running", Some(std::process::id()));
+        let mut client = helper.client();
+        client.send(&wait());
+        std::thread::sleep(Duration::from_millis(60));
+        sandbox.state("stopped", Some(5), None);
+        let remove = request(json!({"type": "remove", "name": "sb"}));
+        let removed = helper.client().ask(&remove);
+        assert!(matches!(removed, Response::Ok { .. }), "{removed:?}");
+        match client.next() {
+            Response::Wait {
+                exit_code, state, ..
+            } => assert_eq!((exit_code, state), (5, SandboxState::Stopped)),
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
 /// `wait` has a limit of its own while the sandbox ends, too.
 #[test]
 fn a_wait_ends_at_its_limit_while_the_sandbox_is_ending() {
