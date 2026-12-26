@@ -88,6 +88,9 @@ struct WhpSandbox {
     saving: Option<Arc<Workspace>>,
     /// The sign that this start's workload ran (`RAN_FILE`), on the host.
     ran_sign: Option<PathBuf>,
+    /// How long the VM process's log was when this start began: it is one
+    /// file for all starts of this supervisor.
+    vm_log_from: u64,
     /// Held while the VM has the user's disk images. The VM ends with this
     /// process (its job), so they never outlast each other.
     disk_locks: Vec<std::fs::File>,
@@ -539,6 +542,16 @@ const HOT_GUEST_DIR: &str = "/.nanosb/hot";
 /// earlier start that could not be deleted has another name.
 const RAN_FILE: &str = "workload-ran-";
 
+/// The VM process's own folder in a sandbox's `bundle`.
+fn run_dir(bundle: &Path) -> PathBuf {
+    bundle.join("run")
+}
+
+/// The VM process's log: libkrun's, with the guest kernel's console in it.
+fn vm_log(bundle: &Path) -> PathBuf {
+    run_dir(bundle).join(nanosb_win_vmm::LOG_FILE)
+}
+
 /// The name of the sign for the start that happens now.
 fn ran_file() -> String {
     let now = std::time::SystemTime::now()
@@ -794,6 +807,7 @@ impl WhpRuntime {
                 saved_for_stop: false,
                 saving: None,
                 ran_sign: None,
+                vm_log_from: 0,
                 disk_locks: Vec::new(),
             },
         );
@@ -852,8 +866,9 @@ impl WhpRuntime {
         )?;
         let t_rw_disk = t_start.elapsed();
 
-        let run_dir = sb.bundle.join("run");
+        let run_dir = run_dir(&sb.bundle);
         std::fs::create_dir_all(&run_dir)?;
+        sb.vm_log_from = std::fs::metadata(vm_log(&sb.bundle)).map_or(0, |m| m.len());
         let tty = console.as_ref().is_some_and(|c| c.tty);
         let plan = boot_plan(&config, agent_guest.as_deref());
         let mut spec = VmSpec::new(&boot_disk, guest_command(&plan, &config.workdir), &run_dir);
@@ -1385,6 +1400,16 @@ impl super::VmDriver for WhpRuntime {
         // None where no save ran this run (one that never came up, or a VM
         // that ended by itself): the supervisor knows which.
         lock(&self.sandboxes).get(id)?.work.clone()
+    }
+
+    fn boot_output(&self, id: &str) -> Option<super::BootOutput> {
+        let map = lock(&self.sandboxes);
+        let sb = map.get(id)?;
+        Some(super::BootOutput {
+            ran_sign: sb.ran_sign.clone()?,
+            kernel_log: vm_log(&sb.bundle),
+            kernel_log_from: sb.vm_log_from,
+        })
     }
 
     fn boot_notices(&self, id: &str) -> Vec<String> {

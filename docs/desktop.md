@@ -3752,7 +3752,9 @@ commits to a bare repository of the app's own first
 (`desktop/folder-git-repos/<sandbox>/<n>.git`, a copy of the branch's history, made
 when Create PR is first opened) and goes from there with your own git and
 credentials to the noted address, also when the folder's `origin` is another one
-by then. On the default branch the pushed branch needs a name that GitHub does
+by then. An `origin` that is a relative path (`../app.git`) is meant from the
+repository, and noted as the folder it names (`origin_at`), unless the sandbox has
+that folder too: then it can't be pushed to from here. On the default branch the pushed branch needs a name that GitHub does
 not have yet; the folder stays on its branch. With *Commit … first* the commit is
 made in the folder too, unless it is in the middle of a merge or a rebase, git is
 at work there, or a file goes through a git filter. A shallow clone needs
@@ -4910,6 +4912,13 @@ sandbox is gone. Like `src/tui/vm_test.rs`, it needs a codesigned runtime:
 NANOSB_BINARY_PATH="$PWD/target/release/nanosb-runtime" \
   cargo test -p nanosb-desktop --test e2e_vm -- --ignored --nocapture --test-threads=1
 ```
+
+The tests end the helper they started (never one that was running before).
+`a_recreate_replaces_a_damaged_disk_and_keeps_the_rest` needs `NANOSB_E2FSCK`, the
+path of `e2fsck` with `debugfs` beside it (macOS: `brew install e2fsprogs`; Windows:
+Cygwin's `e2fsprogs`), and `a_shallow_lfs_project_is_saved_whole` needs `git-lfs`.
+On Windows the app is given its projects by their `\\?\` paths, as
+`canonicalize` returns them.
 
 Two more tests in the file use sandboxes of their own:
 `a_pane_runs_as_the_workload_user_and_starts_bring_the_agent` (the pane is

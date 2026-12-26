@@ -242,7 +242,10 @@ lines>`. Those lines are quoted from the stderr of the VM boot subprocess
 (`internal-boot-vm`: libkrun's own messages, e.g. "Couldn't find or load
 libkrunfw.5.dylib", and the boot child's), not from the guest console; they
 are kept in memory from the forwarded stderr, so the reason does not depend
-on where the supervisor log goes. `nanosb supervise` then exits 1
+on where the supervisor log goes. On Windows nothing is forwarded: the lines are
+the guest kernel's, from the VM process's own log, and what the guest agent wrote
+to the console before the workload ran. A workload's own lines never name a
+damaged disk, on any system. `nanosb supervise` then exits 1
 right away (before, it went on to `running` and only stopped after the
 guest wait, ending as `stopped`). Every host front end (`nanosb_host::deploy`
 `wait_for_running*`, `wait_for_exec_channel*`, `apply::wait_running`, the

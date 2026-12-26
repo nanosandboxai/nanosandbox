@@ -2,7 +2,7 @@
 
 use crate::config::{ConsoleSpec, ExtraMount, SandboxConfig};
 use crate::error::Result;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// A hypervisor backend that can create, run and tear down sandbox VMs.
 /// What the host tells a guest that holds its VM up after the workload.
@@ -26,6 +26,19 @@ pub enum WorkState {
     /// fails, a repository inside the project, names git refuses): what to fix
     /// in the sandbox.
     Stuck(String),
+}
+
+/// Where the last start leaves what its boot says, on a backend that does not
+/// forward it to this process's log ([`VmDriver::boot_output`]). The guest
+/// agent's lines come first on the console's stderr, before the workload's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BootOutput {
+    /// Not empty from just before the workload's program is executed.
+    pub ran_sign: PathBuf,
+    /// The VM process's log, with the guest kernel's console in it.
+    pub kernel_log: PathBuf,
+    /// Where this start's lines begin in it.
+    pub kernel_log_from: u64,
 }
 
 #[async_trait::async_trait]
@@ -62,6 +75,11 @@ pub trait VmDriver: Send + Sync {
     /// What the last boot's host side wants the user to know: a mount left
     /// out, a copy shared instead of a file.
     fn boot_notices(&self, id: &str) -> Vec<String>;
+    /// Where the lines of the last boot are (Windows). `None`: they are in this
+    /// process's log, as `[vm-<id>] <line>`.
+    fn boot_output(&self, _id: &str) -> Option<BootOutput> {
+        None
+    }
     /// [`VmDriver::stop`] asks the guest nothing from now on: its VM was
     /// killed.
     fn killed(&self, _id: &str) {}
