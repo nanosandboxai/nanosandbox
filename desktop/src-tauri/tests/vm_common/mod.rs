@@ -19,7 +19,96 @@ use nanosb_desktop::runtime_mgr::{self, RuntimeCfg, RuntimeSource, RuntimeStatus
 /// Start (or reuse) the helper as the app does. `NANOSB_BINARY_PATH` names
 /// the helper (`$NANOSB_HOME/bin/nanosb-runtime[.exe]` for the installed
 /// one); it also spawns the supervisors.
-pub fn helper() -> RuntimeStatus {
+///
+/// The last test that uses a helper one of them started ends it: it is detached,
+/// and on Windows it could keep open the pipe that whoever runs the tests reads.
+pub fn helper() -> Helper {
+    let mut users = USERS.lock().unwrap_or_else(|e| e.into_inner());
+    let status = ensure();
+    users.count += 1;
+    users.started |= status.source != RuntimeSource::Running;
+    Helper(status)
+}
+
+struct Users {
+    count: usize,
+    /// One of the tests started the helper.
+    started: bool,
+}
+
+static USERS: std::sync::Mutex<Users> = std::sync::Mutex::new(Users {
+    count: 0,
+    started: false,
+});
+
+/// The helper, for as long as a test uses it.
+pub struct Helper(RuntimeStatus);
+
+impl std::ops::Deref for Helper {
+    type Target = RuntimeStatus;
+
+    fn deref(&self) -> &RuntimeStatus {
+        &self.0
+    }
+}
+
+impl Drop for Helper {
+    fn drop(&mut self) {
+        use nanosb_desktop::helper_stop::{SignalStopper, Stopper};
+        let mut users = USERS.lock().unwrap_or_else(|e| e.into_inner());
+        users.count -= 1;
+        if users.count == 0 && std::mem::take(&mut users.started) {
+            if let Err(e) = SignalStopper.stop(&self.0.helper_socket) {
+                eprintln!("the helper was left running: {e:?}");
+            }
+        }
+    }
+}
+
+/// `path` for git's arguments and settings: without the `\\?\` that
+/// `canonicalize` puts before it on Windows, which git takes for another
+/// computer's name. The app is given the path as it is: it has to cope.
+pub fn for_git(path: &Path) -> String {
+    let plain = nanosb_platform::path::simplify(path);
+    plain.to_str().expect("a Unicode path").to_string()
+}
+
+/// The `file://` address of `path`, a plain absolute one (`C:\x` on `windows`).
+pub fn file_url(path: &str, windows: bool) -> String {
+    let path = match windows {
+        true => format!("/{}", path.replace('\\', "/")),
+        false => path.to_string(),
+    };
+    let mut url = String::from("file://");
+    for b in path.bytes() {
+        match b {
+            b'/' | b':' | b'-' | b'.' | b'_' | b'~' => url.push(b as char),
+            _ if b.is_ascii_alphanumeric() => url.push(b as char),
+            _ => url.push_str(&format!("%{b:02X}")),
+        }
+    }
+    url
+}
+
+#[test]
+fn a_file_url_names_the_path() {
+    let url = |p| file_url(p, true);
+    assert_eq!(url(r"C:\a b\c"), "file:///C:/a%20b/c");
+    assert_eq!(url(r"C:\Users\.tmpÉ1"), "file:///C:/Users/.tmp%C3%891");
+    assert_eq!(file_url("/tmp/a b%", false), "file:///tmp/a%20b%25");
+    // As git reads it.
+    let dir = tempfile::Builder::new().prefix("a b é").tempdir().unwrap();
+    let path = for_git(&dir.path().canonicalize().unwrap());
+    let git = |args: &[&str]| {
+        let mut cmd = std::process::Command::new("git");
+        let out = cmd.args(args).output().unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+    };
+    git(&["init", "-q", "--bare", &path]);
+    git(&["ls-remote", &file_url(&path, cfg!(windows))]);
+}
+
+fn ensure() -> RuntimeStatus {
     let exe = PathBuf::from(
         std::env::var("NANOSB_BINARY_PATH")
             .expect("set NANOSB_BINARY_PATH to a (macOS: codesigned) nanosb-runtime"),

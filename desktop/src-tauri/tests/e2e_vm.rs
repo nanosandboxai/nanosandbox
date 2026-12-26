@@ -105,8 +105,8 @@ use nanosb_desktop::{sandbox_mcp, sandbox_skills, skill_store};
 use nanosb_mcp_broker::{ClientCreds, Grant, TokenSet};
 use nanosb_protocol::SandboxState;
 use vm_common::{
-    create, create_shell, helper, listed, recreate, run_and_expect, shell_command, type_and_expect,
-    wait_for, KillOnDrop,
+    create, create_shell, file_url, for_git, helper, listed, recreate, run_and_expect,
+    shell_command, type_and_expect, wait_for, KillOnDrop,
 };
 
 const MARKER: &str = "nanosb-e2e-42";
@@ -831,7 +831,7 @@ fn a_shallow_lfs_project_is_saved_whole() {
     std::fs::write(origin.join("README"), "two").unwrap();
     git(&origin, &["add", "-A"]);
     git(&origin, &["commit", "-q", "-m", "two"]);
-    let url = format!("file://{}", origin.display());
+    let url = file_url(&for_git(&origin), cfg!(windows));
     git(&root, &["clone", "-q", "--depth", "1", &url, "project"]);
     let src = root.join("project");
     git(&src, &["lfs", "install", "--local"]);
@@ -1088,7 +1088,7 @@ fn the_work_of_a_real_sandbox_reaches_the_project() {
     git(&remote, &["init", "-q", "--bare"]);
     let url = "https://github.com/acme/app.git";
     git(&src, &["remote", "add", "origin", url]);
-    let push = format!("url.{}.pushInsteadOf", remote.display());
+    let push = format!("url.{}.pushInsteadOf", for_git(&remote));
     git(&src, &["config", &push, url]);
     let main = git(&src, &["rev-parse", "main"]);
 
@@ -1283,10 +1283,7 @@ fn the_work_of_a_real_sandbox_reaches_the_project() {
     // Several repositories, one with a submodule.
     let lib = repo("lib");
     let (a, b) = (repo("all/a"), repo("all/b"));
-    git(
-        &a,
-        &["submodule", "add", "-q", &lib.display().to_string(), "lib"],
-    );
+    git(&a, &["submodule", "add", "-q", &for_git(&lib), "lib"]);
     git(&a, &["commit", "-qm", "lib"]);
     let ws = Workspace::default();
     let mut req = request(&root.join("all"));
@@ -1400,11 +1397,14 @@ fn a_recreate_replaces_a_damaged_disk_and_keeps_the_rest() {
     // Its disk's root directory is gone.
     let disk = dir.join("rw.ext4");
     let tool = |bin: &str, args: &[&str]| {
-        let run = std::process::Command::new(fsck.with_file_name(bin))
+        let out = std::process::Command::new(fsck.with_file_name(bin))
             .args(args)
             .arg(&disk)
-            .output();
-        run.unwrap();
+            .output()
+            .unwrap_or_else(|e| panic!("{bin} beside NANOSB_E2FSCK: {e}"));
+        // (`e2fsck` ends with 1 when it repaired something.)
+        assert!(matches!(out.status.code(), Some(0 | 1)), "{bin}: {out:?}");
+        eprintln!("{bin}: {}", String::from_utf8_lossy(&out.stderr).trim());
     };
     tool("e2fsck", &["-fy"]);
     tool("debugfs", &["-w", "-R", "clri <2>"]);
@@ -1923,7 +1923,7 @@ fn two_repositories_each_push_their_own_branch() {
     tgit(&bare, &["init", "-q", "--bare"]);
     let url = "https://github.com/acme/api.git";
     tgit(&shop.join("api"), &["remote", "add", "origin", url]);
-    let rule = format!("url.{}.pushInsteadOf", bare.display());
+    let rule = format!("url.{}.pushInsteadOf", for_git(&bare));
     tgit(&shop.join("api"), &["config", &rule, url]);
     let ws = Workspace::default();
     let req = NewAgentReq {
@@ -2012,14 +2012,7 @@ fn folders_with_and_without_git() {
     let tree = root.join("app-feature");
     tgit(
         &main,
-        &[
-            "worktree",
-            "add",
-            "-q",
-            "-b",
-            "feature",
-            tree.to_str().unwrap(),
-        ],
+        &["worktree", "add", "-q", "-b", "feature", &for_git(&tree)],
     );
     let plain = root.join("notes");
     std::fs::create_dir_all(&plain).unwrap();
