@@ -198,7 +198,7 @@ pub struct CreatedAgent {
 /// channel (interactive agents). Blocks for up to
 /// [`SUPERVISOR_START_TIMEOUT_SECS`] per wait.
 ///
-/// Fails if a sandbox with this name is still running; a finished one's
+/// Fails if a sandbox with this name is still running or being started; a finished one's
 /// `state.json` is not taken for the new supervisor's
 /// ([`crate::deploy::Spawned`]). The project clone is torn down if a step before the
 /// spawn fails; if a step after the spawn fails, the supervisor is stopped
@@ -223,10 +223,8 @@ pub fn create_agent(req: CreateAgent) -> anyhow::Result<CreatedAgent> {
     config.sandbox.name = name.clone();
     let sandbox_dir = crate::supervisor::sandboxes_root().join(&name);
 
-    let client = crate::supervisor::client::SupervisorClient::new(&name);
-    if client.is_running() {
-        anyhow::bail!("sandbox '{}' is already running", name);
-    }
+    // Held until the sandbox runs.
+    let _starting = crate::starting::claim(&sandbox_dir)?;
     // The VM a killed supervisor left.
     crate::supervisor::vm::end_orphan(&sandbox_dir).map_err(anyhow::Error::msg)?;
 

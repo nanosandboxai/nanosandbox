@@ -321,6 +321,9 @@ impl ApplyBackend for Fake {
         self.calls.borrow_mut().push(format!("stop {name}"));
         Ok(())
     }
+    fn claim(&self, _dir: &Path) -> anyhow::Result<Option<StartClaim>> {
+        Ok(None)
+    }
     fn materialize(&self, _dir: &Path, _plan: &sandbox::deploy::DeployPlan) -> anyhow::Result<()> {
         self.calls.borrow_mut().push("materialize".into());
         Ok(())

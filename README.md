@@ -355,7 +355,8 @@ The supported supervisor entrypoint is `nanosb supervise`:
 # only once the sandbox is Running and exits with the task exit code.
 nanosb supervise --foreground --name my-sandbox --spec spec.json
 
-# Detached (default): prints the child pid and returns immediately.
+# Detached (default): prints the child pid and returns at once; under a name
+# that ran before, once the new run has written its first state.
 nanosb supervise --name my-sandbox --spec spec.json
 ```
 
@@ -956,7 +957,8 @@ of:
 
 - **stopped** — a parseable `state.json` in a terminal state (`stopped` /
   `error`), and either no `control.sock` file or one that, like the dir, has
-  not changed for 10 minutes;
+  not changed for 10 minutes. One that is being started again (a start under
+  way, or a `.reserving` admission marker younger than 10 minutes) is kept;
 - **crashed** — a parseable `state.json` still in `starting` / `running`, the
   dir (and any `control.sock` file) unchanged for 10 minutes, and the
   supervisor provably dead: it started before the host's last boot (`sysctl

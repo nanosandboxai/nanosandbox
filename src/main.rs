@@ -1542,6 +1542,13 @@ mod cli {
     ) -> anyhow::Result<()> {
         use crate::supervisor::client::SupervisorClient;
 
+        anyhow::ensure!(
+            !sandbox_name.trim().is_empty(),
+            "sandbox name cannot be empty"
+        );
+        // Before anything of the sandbox is touched, and until it runs.
+        let starting =
+            nanosb_host::starting::claim(SupervisorClient::new(sandbox_name).sandbox_dir())?;
         let image = normalize_image(image);
         let mut builder = runtime::config::SandboxConfig::builder()
             .name(sandbox_name)
@@ -1634,6 +1641,7 @@ mod cli {
             nanosb_cli::deploy::SUPERVISOR_START_TIMEOUT_SECS,
         )
         .await?;
+        drop(starting);
         print_boot_notices(&client);
         if detach {
             if json_mode {
@@ -2378,6 +2386,10 @@ mod cli {
         let mut spec: nanosb_protocol::SandboxSpec = serde_json::from_str(&raw)?;
         // The CLI `--name` is authoritative for the sandbox identity.
         spec.name = Some(name.to_string());
+        anyhow::ensure!(!name.trim().is_empty(), "sandbox name cannot be empty");
+        // Before anything of the sandbox is touched, and until it runs.
+        let dir = crate::supervisor::sandboxes_root().join(name);
+        let starting = nanosb_host::starting::claim(&dir)?;
         let sp = nanosb_cli::deploy::prepare_supervisor_spawn(&spec)?;
 
         // Default: detached supervisor; report the pid at once, under a name
@@ -2410,6 +2422,7 @@ mod cli {
             let _ = child.wait();
             return Err(e);
         }
+        drop(starting);
         // Stable ownership signal for an external parent (the shim).
         nanosb_cli::deploy::write_foreground_pid(&mut child, &sp.sandbox_dir)?;
         println!("{}", pid);

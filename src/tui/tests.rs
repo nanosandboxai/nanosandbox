@@ -3217,6 +3217,7 @@ fn resolve_agent_configs_errors_on_unknown_skill_with_registry() {
 /// unchanged `SandboxFailed` text, and never reach the supervisor spawn.
 #[tokio::test]
 async fn spawn_supervisor_panel_reports_project_mount_failure() {
+    ensure_fake_running_supervisor();
     let missing =
         std::env::temp_dir().join(format!("nanosb-tui-missing-project-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&missing);

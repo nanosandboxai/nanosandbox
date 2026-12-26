@@ -7,6 +7,7 @@ use nanosb_protocol::SandboxSpec;
 use runtime::config::{Mount, SandboxConfig};
 
 use crate::deploy;
+use crate::supervisor::sandboxes_root;
 pub use nanosb_host::spec::{mount_spec_to_mount, spec_to_config, MountError};
 
 /// Append a runtime mount to a stopped sandbox's config so it applies on the
@@ -56,6 +57,10 @@ fn ensure_image_policy_with(spec: &SandboxSpec, mgr: &runtime::ImageManager) -> 
 /// Create, boot, and wait for a sandbox to reach the running state.
 pub fn create_sandbox(spec: &SandboxSpec) -> anyhow::Result<()> {
     ensure_image_policy(spec)?;
+    // Held until it runs.
+    let name = spec.name.as_deref().unwrap_or_default();
+    anyhow::ensure!(!name.is_empty(), "spec.name is required");
+    let _starting = nanosb_host::starting::claim(&sandboxes_root().join(name))?;
     let sp = deploy::prepare_supervisor_spawn(spec)?;
     let spawned = deploy::spawn_supervisor(
         &sp.name,

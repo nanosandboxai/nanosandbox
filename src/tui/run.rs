@@ -2086,6 +2086,18 @@ pub(crate) async fn spawn_supervisor_panel(
         message: "Planning deploy...".into(),
     });
 
+    // Held until the sandbox runs.
+    let _starting = match nanosb_host::starting::claim(&sandbox_dir) {
+        Ok(claim) => claim,
+        Err(e) => {
+            let _ = tx.send(AppEvent::SandboxFailed {
+                panel_id,
+                error: e.to_string(),
+            });
+            return;
+        }
+    };
+
     let mut project_mount = match agent::create_project_mount(&config.sandbox, false) {
         Ok(pm) => pm,
         Err(e) => {

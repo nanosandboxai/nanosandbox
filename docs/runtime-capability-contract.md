@@ -160,20 +160,31 @@ the same pre-spawn wiring as the helper:
   failed start exits 1.
 
 Without `--foreground` the supervisor is spawned **detached** (`setsid`; the child
-is re-parented to init) and the command prints the pid and returns immediately —
-use this when the caller does not need to own the process.
+is re-parented to init) and the command prints the pid and returns: at once for
+a new name, see below for one that ran before. Use this when the caller does not
+need to own the process.
 
 **A name that ran before.** `state.json` stays the last run's, with its exit code
-and `failure`, until the new supervisor writes `starting`. A start that is
-refused, or whose supervisor ends before that, leaves it as it was. No host front
+and `failure`, until the new supervisor writes its first one. A start the command
+refuses, or whose supervisor ends before that, leaves it as it was; a supervisor
+that is denied the capacity by its own check writes `error` (exit code -1). No host front
 end takes it for the new run's: every wait for a start skips the run
 (`started_at`) that was there before the spawn (`nanosb_host::deploy::Spawned`),
 and fails at once, with the last line of `supervisor.log`, when the supervisor
-ends without a state of its own. So `nanosb supervise` (and `nanosb run`) of a
-sandbox that already runs exits 1 and does not touch it. Without `--foreground`,
-and only under a name that ran before, the command prints the pid once
-`state.json` is the new run's, so a caller that reads the file afterwards never
-sees the old one. Cloud / shim impact: no field or meaning changed; the first
+ends without a state of its own. Without `--foreground`, and only under a name
+that ran before, the command prints the pid once `state.json` is the new run's, so
+a caller that reads the file afterwards never sees the old one, and exits 1 when
+that state is already an `error`.
+
+**One start at a time.** Every host front end holds a lock on
+`<sandbox_dir>/start.lock` (`nanosb_host::starting`) from before it touches
+anything of the sandbox until the start is over. `nanosb supervise` and `nanosb
+run` of a sandbox that runs, or that somebody else is starting, exit 1 and change
+nothing in its folder; `gc` keeps a folder whose start is under way. The detached
+form gives the lock up with its return. Under a new name that is right after the
+spawn: a second start in the moment before the first supervisor has taken over its
+control socket is refused by its own supervisor only, after the files of the spawn
+(`config.json`, `deploy.json`, …) were written again. Cloud / shim impact: no field or meaning changed; the first
 start of a name is as before.
 
 **Boot phases in `state.json`.** While a sandbox is `starting`, the supervisor

@@ -15,6 +15,7 @@ use std::time::Duration;
 use crate::deploy::{
     extract_boot_env, Origin, Spawned, SupervisorSpawn, SUPERVISOR_START_TIMEOUT_SECS,
 };
+use crate::starting::StartClaim;
 use crate::supervisor::client::SupervisorClient;
 use crate::supervisor::SandboxState;
 
@@ -400,6 +401,8 @@ pub trait ApplyBackend {
     fn stop(&self, name: &str, dir: &Path) -> anyhow::Result<()>;
     /// Materialize the deploy plan into the sandbox state dir.
     fn materialize(&self, dir: &Path, plan: &sandbox::deploy::DeployPlan) -> anyhow::Result<()>;
+    /// Claim the start of the sandbox in `dir` ([`crate::starting`]).
+    fn claim(&self, dir: &Path) -> anyhow::Result<Option<StartClaim>>;
     /// Spawn the supervisor.
     fn spawn(&self, sp: &SupervisorSpawn) -> anyhow::Result<Spawned>;
     /// Wait until the sandbox whose supervisor was `spawned` reports `Running`.
@@ -428,6 +431,10 @@ impl ApplyBackend for SupervisorBackend {
             anyhow::bail!("sandbox is still running after {STOP_WAIT_SECS}s; not recreating it");
         }
         Ok(())
+    }
+
+    fn claim(&self, dir: &Path) -> anyhow::Result<Option<StartClaim>> {
+        crate::starting::claim(dir).map(Some)
     }
 
     fn materialize(&self, dir: &Path, plan: &sandbox::deploy::DeployPlan) -> anyhow::Result<()> {
@@ -512,6 +519,8 @@ pub fn apply_planned(
     if p.running {
         backend.stop(&p.name, &p.sandbox_dir).map_err(fail)?;
     }
+    // Held until it runs. Nothing is staged under one that runs again by now.
+    let _starting = backend.claim(&p.sandbox_dir).map_err(fail)?;
     if p.action != ApplyAction::Started {
         backend.materialize(&p.sandbox_dir, &p.plan).map_err(fail)?;
     }

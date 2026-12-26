@@ -348,6 +348,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         Err(e) => {
             error!("sandbox '{}': {e}", args.sandbox_name);
             eprintln!("Error: {e}");
+            nanosb_host::capacity::release_reservation(&args.sandbox_name);
             std::process::exit(1);
         }
     }
@@ -366,11 +367,13 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
                 "Error: sandbox '{}' is already supervised (its control socket answers)",
                 args.sandbox_name
             );
+            nanosb_host::capacity::release_reservation(&args.sandbox_name);
             std::process::exit(1);
         }
         Err(e @ boot_control::BindError::OwnedByAnotherUser) => {
             error!("sandbox '{}': {e}", args.sandbox_name);
             eprintln!("Error: sandbox '{}': {e}", args.sandbox_name);
+            nanosb_host::capacity::release_reservation(&args.sandbox_name);
             std::process::exit(1);
         }
         Err(e) => {
