@@ -82,9 +82,16 @@ in `crates/runtime/src/lib.rs`.
 
 Image pulls verify registry certificates against an explicit root store: the
 OS trust store (macOS keychains with their trust settings; on Linux the
-system CA bundle, or `SSL_CERT_FILE` / `SSL_CERT_DIR`), so corporate or
-locally added CAs work. When the OS set is empty or cannot be loaded, the
-bundled Mozilla roots are used. The same code serves every front door
+system CA bundle; on Windows the certificate store), or, on every system, the
+certificates named by `SSL_CERT_FILE` / `SSL_CERT_DIR` in place of it, so
+corporate or locally added CAs work. When that set is empty or cannot be
+loaded, the bundled Mozilla roots are used. Windows also
+adds the bundled roots to its OS set: it puts a root in its store only when its
+own TLS first needs it, so a fresh machine's store lacks roots such as Docker
+Hub's. A root an administrator removed from the Windows store is therefore
+still trusted if the bundled set has it. With `SSL_CERT_FILE` or
+`SSL_CERT_DIR` set, Windows adds nothing to the list you chose. The same code
+serves every front door
 (`nanosb pull`/`run`, `nanosb supervise`, the `nanosb-runtime` helper and the
 desktop app). Pulls no longer use the macOS platform verifier, so revocation
 is not checked through the OS; a registry configured with `skip_tls_verify`

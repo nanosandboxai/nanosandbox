@@ -14,6 +14,8 @@ mod disk_boot;
 mod disk_locks;
 pub mod driver;
 mod file_mounts;
+#[cfg(any(windows, test))]
+pub(crate) mod net_dir;
 pub mod sandbox;
 pub mod validation;
 

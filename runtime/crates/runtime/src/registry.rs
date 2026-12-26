@@ -230,6 +230,8 @@ impl SandboxRegistry {
             if let Err(e) = fs::remove_dir_all(entry.path()) {
                 warn!("Failed to remove orphaned bundle {}: {}", name, e);
             } else {
+                #[cfg(windows)]
+                crate::runtime::net_dir::forget(&std::env::temp_dir(), &name);
                 removed += 1;
             }
         }

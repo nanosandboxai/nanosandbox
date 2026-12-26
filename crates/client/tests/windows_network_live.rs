@@ -12,7 +12,7 @@
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpStream, UdpSocket};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
@@ -46,7 +46,13 @@ fn runtime_bin() -> PathBuf {
 }
 
 fn start_daemon(tag: &str) -> Daemon {
-    let dir = std::env::temp_dir().join(format!("nsb-net-{tag}-{}", std::process::id()));
+    let name = format!("nsb-net-{tag}-{}", std::process::id());
+    start_daemon_in(std::env::temp_dir().join(name), &[])
+}
+
+/// The helper with its socket in `dir` (created here, removed with the
+/// daemon) and `env` on top of this process's environment.
+fn start_daemon_in(dir: PathBuf, env: &[(&str, &Path)]) -> Daemon {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let socket = dir.join("helper.sock");
@@ -54,6 +60,7 @@ fn start_daemon(tag: &str) -> Daemon {
         .arg("serve")
         .arg("--socket")
         .arg(&socket)
+        .envs(env.iter().copied())
         .spawn()
         .expect("spawn nanosb-runtime");
     let deadline = Instant::now() + Duration::from_secs(15);
@@ -228,6 +235,63 @@ fn dns_servers_override_the_gateway() {
     assert!(out.contains("resolved"), "{out}");
     sb.stop(true).unwrap();
     sb.remove(true).unwrap();
+}
+
+/// Windows takes socket paths of 107 bytes. With a home of 60 characters
+/// gvproxy's would have 130 in the sandbox's own folder, and `exec.sock` has
+/// 121 (a named pipe, which has no such limit).
+#[test]
+#[ignore = "boots WHP microVMs"]
+fn a_long_home_still_has_a_network() {
+    let temp = std::env::temp_dir();
+    let mut home = temp.join(format!("nsb-net-long-{}-", std::process::id()));
+    let missing = 60usize
+        .checked_sub(home.as_os_str().len())
+        .expect("a temp folder short enough for a home of 60 characters");
+    home.as_mut_os_string().push("h".repeat(missing));
+    // The new home has no exec agent: take the one of this machine's home.
+    let agents = match std::env::var_os("NANOSB_GUEST_BIN_DIR") {
+        Some(dir) => PathBuf::from(dir),
+        None => {
+            let own = nanosb_platform::sys::nanosb_home();
+            let has_agent = |d: &PathBuf| d.join("exec-agent").is_file();
+            [own.join("guest-bin"), own.join("bin")]
+                .into_iter()
+                .find(has_agent)
+                .unwrap_or_else(|| home.join("guest-bin"))
+        }
+    };
+    let d = start_daemon_in(
+        home.clone(),
+        &[("NANOSB_HOME", &home), ("NANOSB_GUEST_BIN_DIR", &agents)],
+    );
+    let client = SandboxClient::connect(&d.socket).unwrap();
+    let name = format!("{:n<40}", format!("wlong-{}-", std::process::id()));
+    let sb = client
+        .create_with(SandboxBuilder::new(image()).name(&name).memory_mb(1024))
+        .expect("create in a long home");
+    let (code, out, err) = sh(&sb, "nslookup example.com && echo resolved");
+    assert_eq!(code, 0, "{out}\n{err}");
+    assert!(out.contains("resolved"), "{out}");
+
+    // The sockets are in a short folder below %TEMP%, named after the
+    // sandbox's bundle, and it goes with the sandbox.
+    let bundles: Vec<String> = std::fs::read_dir(home.join("bundles"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    let [id] = &bundles[..] else {
+        panic!("one bundle expected: {bundles:?}");
+    };
+    let sockets = temp.join(format!("nsb-{}", &id.replace('-', "")[..12]));
+    assert!(sockets.is_dir(), "{} is missing", sockets.display());
+    sb.stop(true).unwrap();
+    sb.remove(true).unwrap();
+    assert!(
+        retry(20, || (!sockets.exists()).then_some(())).is_some(),
+        "{} is left",
+        sockets.display()
+    );
 }
 
 /// A host server on `addr` that writes `reply` to every connection and
