@@ -102,6 +102,9 @@ class DriverState {
     this.snapshots = null;
     this.attachEvents = [];
     this.attachExitCode = null;
+    this.session = null;
+    this.sessionOutput = [];
+    this.logsExpect = null;
     this.pingOk = false;
     this.waitResult = null;
     this.timeoutCode = null;
@@ -217,11 +220,11 @@ async function driveStep(client, state, expect) {
         state.attachExitCode = state.attachEvents.find((e) => e.event === "exit")?.code;
         break;
       case "attach_input":
-        await client._call({ type: "attach_input", data: expect.data });
+        await state.session.sendInput(Buffer.from(expect.data));
         state.acked.add("input");
         break;
       case "attach_resize":
-        await client._call({ type: "attach_resize", cols: expect.cols, rows: expect.rows });
+        await state.session.resize(expect.cols, expect.rows);
         state.acked.add("resize");
         break;
       case "fs_read":
@@ -278,14 +281,14 @@ async function driveStep(client, state, expect) {
             expect.cursor,
             expect.source,
           );
+        } else if (JSON.stringify(expect) === state.logsExpect) {
+          // The same request again: raw, for the frame's next_cursor.
+          state.firstLogs.next_cursor = (await client._call(expect)).next_cursor;
         } else {
-          const req = { type: "logs", name, follow: false };
-          for (const key of ["tail", "cursor", "source"]) {
-            if (expect[key] !== undefined) req[key] = expect[key];
-          }
-          const resp = await client._call(req);
-          if (state.firstLogs === null) state.firstLogs = resp;
-          else state.resumeLogs = resp;
+          state.logsExpect = JSON.stringify(expect);
+          const lines = await box.logsWith(expect.tail, expect.cursor, expect.source);
+          if (state.firstLogs === null) state.firstLogs = { lines };
+          else state.resumeLogs = { lines };
         }
         break;
       case "metrics":
@@ -351,6 +354,22 @@ async function driveStep(client, state, expect) {
   }
 }
 
+/** One streamed write whose chunks are the `fs_data` steps that follow. */
+async function driveWriteStream(client, state, expect, rest) {
+  const chunks = rest
+    .filter((s) => s.expect.type === "fs_data")
+    .map((s) => unb64(s.expect.data_base64));
+  try {
+    const box = client.sandbox(expect.name);
+    await box.fsWriteStream(expect.path, Buffer.concat(chunks), chunks[0].length);
+    state.acked.add("write_stream");
+    state.chunksAcked = chunks.length;
+  } catch (e) {
+    if (e instanceof NanosbError) state.errors.push([e.code, e.message]);
+    else throw e;
+  }
+}
+
 /** Run one scenario; returns { ok, message }. */
 async function runScenario(binPath, scenarioFile, onProc) {
   const scenario = JSON.parse(readFileSync(scenarioFile, "utf8"));
@@ -374,9 +393,8 @@ async function runScenario(binPath, scenarioFile, onProc) {
 
     const client = await SandboxClient.connect(sock);
     const state = new DriverState();
-    let writeConn = null;
     try {
-      for (const step of scenario.steps) {
+      for (const [i, step] of scenario.steps.entries()) {
         const expect = step.expect ?? {};
         const etype = expect.type;
         if (assertBlock.expects_timeout && step.timeout_ms !== undefined) {
@@ -391,25 +409,22 @@ async function runScenario(binPath, scenarioFile, onProc) {
           }
           break;
         }
-        if (etype === "fs_data") {
-          writeConn.send({ type: "fs_data", data_base64: expect.data_base64, eof: expect.eof });
-          await writeConn.recv();
-          state.chunksAcked += 1;
+        if (etype === "fs_data") continue; // sent by the fs_write_stream step
+        if (etype === "fs_write_stream") {
+          await driveWriteStream(client, state, expect, scenario.steps.slice(i + 1));
           continue;
         }
-        if (etype === "fs_write_stream") {
-          writeConn = new Conn(sock);
-          await writeConn.open();
-          writeConn.send({ type: "fs_write_stream", name: expect.name, path: expect.path });
-          const ack = await writeConn.recv();
-          if (ack.type === "error") state.errors.push([ack.code, ack.message]);
-          else state.acked.add("write_stream");
+        if (etype === "attach" && scenario.steps[i + 1]?.expect.type.startsWith("attach_")) {
+          state.session = await client.sandbox(expect.name).attachSession();
           continue;
         }
         await driveStep(client, state, expect);
       }
+      for (let ev = await state.session?.readEvents(); ev; ev = await state.session.readEvents()) {
+        state.sessionOutput.push(ev.data);
+      }
     } finally {
-      if (writeConn) writeConn.close();
+      state.session?.close();
     }
 
     if (assertBlock.expects_unsupported) {
@@ -694,6 +709,12 @@ function evaluateAssert(assertBlock, state) {
     check(
       state.attachExitCode === assertBlock.attach_exit_code,
       `attach_exit_code: expected ${assertBlock.attach_exit_code}, got ${state.attachExitCode}`,
+    );
+  }
+  if ("session_output" in assertBlock) {
+    check(
+      JSON.stringify(state.sessionOutput) === JSON.stringify(assertBlock.session_output),
+      `session_output: expected ${JSON.stringify(assertBlock.session_output)}, got ${JSON.stringify(state.sessionOutput)}`,
     );
   }
   if ("error_code" in assertBlock) {

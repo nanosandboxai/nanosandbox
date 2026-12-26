@@ -8,10 +8,13 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use nanosb_protocol::{write_message, Capability, HelloResponse, Response, PROTOCOL_VERSION};
+use nanosb_protocol::{
+    write_message, Capability, ErrorCode, HelloResponse, ProtocolError, Request, Response,
+    PROTOCOL_VERSION,
+};
 use serde_json::Value;
 
-use crate::matcher::{is_terminal_frame, partial_match, required_capability};
+use crate::matcher::{is_terminal_frame, names_no_sandbox, partial_match, required_capability};
 use crate::scenario::{Scenario, Step};
 
 /// A running conformance server on a Unix stream socket.
@@ -136,11 +139,13 @@ fn handle_conn(
     });
     // Set once this connection said `hello`; step timeouts only fire then.
     let mut greeted = false;
+    // The stream this connection has open, whose body frames it takes.
+    let mut open: Option<OpenStream> = None;
     loop {
         if stop.load(Ordering::SeqCst) {
             return;
         }
-        let req = match next_request(&rx, &steps, &cursor, &mut writer, greeted) {
+        let (req, typed) = match next_request(&rx, &steps, &cursor, &mut writer, greeted) {
             Some(r) => r,
             None => return,
         };
@@ -176,6 +181,12 @@ fn handle_conn(
                 continue;
             }
         }
+        if let Some(refusal) = refusal(&typed, open) {
+            if write_message(&mut writer, &Response::Error(refusal)).is_err() {
+                return;
+            }
+            continue;
+        }
         let mut guard = cursor.lock().unwrap();
         let idx = find_step(&steps, *guard, &req);
         match idx {
@@ -189,6 +200,7 @@ fn handle_conn(
                 if !send_respond(&mut writer, &step.respond) {
                     return;
                 }
+                open = OpenStream::after(&typed, &step.respond, open);
             }
             None => {
                 drop(guard);
@@ -205,19 +217,80 @@ fn handle_conn(
     }
 }
 
-/// Read one request line from the reader channel. Returns `None` on EOF or a
-/// malformed transport. When the current step has a `timeout_ms`, a wait that
-/// exceeds it answers with a `timeout` error frame and advances the cursor —
-/// but only on a connection that has said `hello` (`greeted`): a connection
-/// that never speaks (the Windows SDKs' identity pin, protocol.md §2.1) must
-/// not take the step's timeout from the client that is waiting for it.
+/// A stream that takes body frames from the client.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum OpenStream {
+    Attach,
+    Exec,
+    FsWrite,
+}
+
+impl OpenStream {
+    /// The stream `req` is a body frame of.
+    fn of_body(req: &Request) -> Option<Self> {
+        match req {
+            Request::AttachInput { .. } | Request::AttachResize { .. } => Some(Self::Attach),
+            Request::ExecInput { .. } | Request::ExecResize { .. } => Some(Self::Exec),
+            Request::FsData { .. } => Some(Self::FsWrite),
+            _ => None,
+        }
+    }
+
+    /// The stream that is open after `req` was answered with `frames`.
+    fn after(req: &Request, frames: &[Value], open: Option<Self>) -> Option<Self> {
+        let ended = frames
+            .iter()
+            .any(|f| is_terminal_frame(f) || f["type"] == "error");
+        match req {
+            _ if ended => None,
+            Request::Attach { .. } | Request::AttachDefault { .. } => Some(Self::Attach),
+            Request::ExecStream(_) => Some(Self::Exec),
+            Request::FsWriteStream(_) => Some(Self::FsWrite),
+            Request::FsData { eof: true, .. } => None,
+            _ => open,
+        }
+    }
+}
+
+/// The helper's answer to a request it can read and does not serve
+/// (`src/bin/nanosb_runtime.rs`, `dispatch` and `create`), if `req` is one.
+fn refusal(req: &Request, open: Option<OpenStream>) -> Option<ProtocolError> {
+    let body_of = OpenStream::of_body(req);
+    let console = matches!(
+        req,
+        Request::ConsoleInput { .. } | Request::ConsoleInputClose
+    );
+    if console || (body_of.is_some() && body_of != open) {
+        return Some(ProtocolError::unsupported(format!(
+            "helper does not serve {req:?}"
+        )));
+    }
+    if let Request::Create(create) = req {
+        return create
+            .spec
+            .name
+            .is_none()
+            .then(|| ProtocolError::bad_request("spec.name is required"));
+    }
+    names_no_sandbox(req).then(|| ProtocolError::internal("sandbox name is required for this verb"))
+}
+
+/// Read one request line from the reader channel, also as the protocol's type.
+/// Returns `None` on EOF, and after a request the helper could not read: like
+/// the helper, that is answered `bad_request` and the connection ends.
+///
+/// When the current step has a `timeout_ms`, a wait that exceeds it answers
+/// with a `timeout` error frame and advances the cursor — but only on a
+/// connection that has said `hello` (`greeted`): a connection that never speaks
+/// (the Windows SDKs' identity pin, protocol.md §2.1) must not take the step's
+/// timeout from the client that is waiting for it.
 fn next_request(
     rx: &mpsc::Receiver<String>,
     steps: &[Step],
     cursor: &Mutex<usize>,
     writer: &mut LocalStream,
     greeted: bool,
-) -> Option<Value> {
+) -> Option<(Value, Request)> {
     const POLL: Duration = Duration::from_millis(50);
     let mut wait_cursor: Option<usize> = None;
     let mut deadline: Option<Instant> = None;
@@ -237,15 +310,15 @@ fn next_request(
                 if trimmed.is_empty() {
                     continue;
                 }
-                match serde_json::from_str::<Value>(trimmed) {
-                    Ok(v) => return Some(v),
-                    Err(_) => {
-                        if write_frame(writer, &error_frame("bad_request", "malformed frame"))
-                            .is_err()
-                        {
-                            return None;
-                        }
-                        continue;
+                let read = serde_json::from_str::<Request>(trimmed)
+                    .and_then(|typed| Ok((serde_json::from_str(trimmed)?, typed)));
+                match read {
+                    Ok(request) => return Some(request),
+                    Err(e) => {
+                        let refusal =
+                            ProtocolError::new(ErrorCode::BadRequest, format!("decode frame: {e}"));
+                        let _ = write_message(writer, &Response::Error(refusal));
+                        return None;
                     }
                 }
             }
@@ -444,7 +517,10 @@ mod tests {
         send_req(&mut stream, &serde_json::json!({"type": "ping"}));
         assert_eq!(read_resp(&mut reader)["type"], "pong");
 
-        send_req(&mut stream, &serde_json::json!({"type": "status"}));
+        send_req(
+            &mut stream,
+            &serde_json::json!({"type": "status", "name": "box"}),
+        );
         assert_eq!(read_resp(&mut reader)["state"], "running");
     }
 
@@ -462,7 +538,7 @@ mod tests {
 
         send_req(
             &mut stream,
-            &serde_json::json!({"type": "exec", "command": "ls"}),
+            &serde_json::json!({"type": "exec", "name": "box", "command": "ls"}),
         );
         let resp = read_resp(&mut reader);
         assert_eq!(resp["type"], "error");
@@ -489,7 +565,7 @@ mod tests {
 
         send_req(
             &mut stream,
-            &serde_json::json!({"type": "exec_stream", "command": "x"}),
+            &serde_json::json!({"type": "exec_stream", "name": "box", "command": "x"}),
         );
         assert_eq!(read_resp(&mut reader)["type"], "ok");
         assert_eq!(read_resp(&mut reader)["event"], "stdout");
@@ -507,7 +583,7 @@ mod tests {
 
         send_req(
             &mut stream,
-            &serde_json::json!({"type": "exec", "command": "x"}),
+            &serde_json::json!({"type": "exec", "name": "box", "command": "x"}),
         );
         let resp = read_resp(&mut reader);
         assert_eq!(resp["type"], "error");
@@ -585,6 +661,125 @@ mod tests {
         let resp = read_resp(&mut reader);
         assert_eq!(resp["type"], "error");
         assert_eq!(resp["code"], "internal");
+    }
+
+    /// The answers to `reqs`, sent one after another on one connection whose
+    /// scenario accepts anything; `None` once the server has hung up.
+    fn answers(reqs: &[Value]) -> Vec<Option<Value>> {
+        let ok = serde_json::json!({"respond": {"type": "ok", "version": "1"}});
+        let caps = vec!["lifecycle", "exec", "fs", "wait", "volumes", "snapshots"];
+        let s = scenario_with(vec![ok; reqs.len()], caps);
+        let server = ConformanceServer::start(s, None, None).unwrap();
+        let (mut stream, mut reader) = connect(server.path());
+        hello(&mut stream, &mut reader);
+        reqs.iter()
+            .map(|req| {
+                let line = format!("{req}\n");
+                stream.write_all(line.as_bytes()).ok()?;
+                let mut scratch = String::new();
+                read_message::<_, Value>(&mut reader, &mut scratch).ok()?
+            })
+            .collect()
+    }
+
+    fn codes(answers: &[Option<Value>]) -> Vec<&str> {
+        answers
+            .iter()
+            .map(|a| match a {
+                None => "closed",
+                Some(a) => a["code"].as_str().unwrap_or(a["type"].as_str().unwrap()),
+            })
+            .collect()
+    }
+
+    /// Like the helper: a request that is not one of the protocol's is
+    /// answered `bad_request`, and the connection ends.
+    #[test]
+    fn a_request_the_helper_cannot_read_is_refused_and_hung_up_on() {
+        let ping = serde_json::json!({"type": "ping"});
+        for bad in [
+            // a wrong type
+            serde_json::json!({"type": "wait", "name": "box", "timeout_secs": 30.0}),
+            serde_json::json!({"type": "create", "spec": {"name": "box", "image": "a", "cpus": "2"}}),
+            serde_json::json!({"type": "volume_create", "name": "box", "volume": {"name": "v", "quota_bytes": 1.5}}),
+            // a missing field
+            serde_json::json!({"type": "exec", "name": "box", "args": []}),
+            serde_json::json!({"type": "create", "spec": {"name": "box"}}),
+            // an unknown verb, no verb
+            serde_json::json!({"type": "frobnicate", "name": "box"}),
+            serde_json::json!({"name": "box"}),
+        ] {
+            let got = answers(&[ping.clone(), bad.clone(), ping.clone()]);
+            assert_eq!(codes(&got), ["ok", "bad_request", "closed"], "{bad}");
+        }
+        // Unknown fields and null for an optional field are fine.
+        let fine = serde_json::json!({
+            "type": "snapshot_create", "name": "box", "dest": null, "later": 1
+        });
+        assert_eq!(codes(&answers(&[fine])), ["ok"]);
+    }
+
+    /// Like the helper: a sandbox's verb without the sandbox's name is refused
+    /// and the connection goes on.
+    #[test]
+    fn a_request_without_its_sandbox_name_is_refused() {
+        let got = answers(&[
+            serde_json::json!({"type": "exec", "command": "ls"}),
+            serde_json::json!({"type": "snapshot_create"}),
+            serde_json::json!({"type": "create", "spec": {"image": "a"}}),
+            // The host's own volumes have no sandbox.
+            serde_json::json!({"type": "volume_list"}),
+        ]);
+        assert_eq!(codes(&got), ["internal", "internal", "bad_request", "ok"]);
+    }
+
+    /// Like the helper: `attach_input` and the other body frames only mean
+    /// something on the connection of their stream, while it is open.
+    #[test]
+    fn a_body_frame_outside_its_stream_is_refused() {
+        let input = serde_json::json!({"type": "attach_input", "data": "x"});
+        let data =
+            |eof: bool| serde_json::json!({"type": "fs_data", "data_base64": "", "eof": eof});
+        let attach = serde_json::json!({"type": "attach", "name": "box"});
+        let write = serde_json::json!({"type": "fs_write_stream", "name": "box", "path": "/a"});
+        assert_eq!(
+            codes(&answers(std::slice::from_ref(&input))),
+            ["unsupported"]
+        );
+        assert_eq!(
+            codes(&answers(&[
+                attach,
+                input.clone(),
+                data(false),
+                input.clone()
+            ])),
+            ["ok", "ok", "unsupported", "ok"]
+        );
+        assert_eq!(
+            codes(&answers(&[write, data(false), data(true), data(true)])),
+            ["ok", "ok", "ok", "unsupported"]
+        );
+
+        // An ended attach takes no more input.
+        let s = scenario_with(
+            vec![serde_json::json!({
+                "expect": {"type": "attach"},
+                "respond": [{"type": "ok", "version": "1"},
+                            {"type": "guest", "event": "exit", "code": 0}]
+            })],
+            vec!["exec"],
+        );
+        let server = ConformanceServer::start(s, None, None).unwrap();
+        let (mut stream, mut reader) = connect(server.path());
+        hello(&mut stream, &mut reader);
+        send_req(
+            &mut stream,
+            &serde_json::json!({"type": "attach", "name": "box"}),
+        );
+        assert_eq!(read_resp(&mut reader)["type"], "ok");
+        assert_eq!(read_resp(&mut reader)["event"], "exit");
+        send_req(&mut stream, &input);
+        assert_eq!(read_resp(&mut reader)["code"], "unsupported");
     }
 
     #[test]

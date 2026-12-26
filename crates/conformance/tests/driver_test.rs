@@ -19,14 +19,14 @@ use std::thread;
 use std::time::Duration;
 
 use nanosb_client::connection::Connection;
-use nanosb_client::{Error, SandboxClient};
+use nanosb_client::{AttachSession, Error, SandboxClient};
 use nanosb_conformance::matcher::required_capability;
 use nanosb_conformance::Scenario;
 use nanosb_protocol::{
     base64_decode, base64_encode, Capability, ErrorCode, ExecRequest, ExecResult, FsEntry, FsStat,
     GuestEvent, ImageInfo, ImagePruneResult, ImagePullProgress, LogLine, LogSource, LogsSpec,
     Metrics, ModifySpec, MountSpec, Request, Response, SandboxInfo, SandboxSpec, SandboxState,
-    SecretEntry, SnapshotInfo, StreamEvent, VolumeInfo, VolumeSpec,
+    SecretEntry, SnapshotInfo, VolumeInfo, VolumeSpec,
 };
 use serde_json::Value;
 
@@ -74,6 +74,9 @@ struct DriverState {
     snapshots: Option<Vec<SnapshotInfo>>,
     attach_events: Vec<String>,
     attach_exit_code: Option<i32>,
+    session: Option<AttachSession>,
+    session_output: Vec<String>,
+    logs_expect: Option<Value>,
     chunks_acked: usize,
     ping_ok: bool,
     timeout_code: Option<String>,
@@ -291,37 +294,16 @@ fn drive_step(
         }
         "attach_input" => {
             let data = expect["data"].as_str().unwrap();
-            let mut conn = Connection::dial(server_path).map_err(|e| e.to_string())?;
-            conn.call(&Request::AttachInput {
-                data: data.to_string(),
-            })
-            .map_err(|e| e.to_string())?;
-            state.acked.insert("input_acked");
+            let mut session = state.session.take().ok_or("no attach session")?;
+            ack(state, || session.send_input(data.as_bytes()), "input_acked")?;
+            state.session = Some(session);
         }
         "attach_resize" => {
             let cols = expect["cols"].as_u64().unwrap() as u16;
             let rows = expect["rows"].as_u64().unwrap() as u16;
-            let mut conn = Connection::dial(server_path).map_err(|e| e.to_string())?;
-            conn.call(&Request::AttachResize { cols, rows })
-                .map_err(|e| e.to_string())?;
-            state.acked.insert("resize_acked");
-        }
-        "exec_input" => {
-            let data = expect["data"].as_str().unwrap();
-            let mut conn = Connection::dial(server_path).map_err(|e| e.to_string())?;
-            conn.call(&Request::ExecInput {
-                data: data.to_string(),
-            })
-            .map_err(|e| e.to_string())?;
-            state.acked.insert("input_acked");
-        }
-        "exec_resize" => {
-            let cols = expect["cols"].as_u64().unwrap() as u16;
-            let rows = expect["rows"].as_u64().unwrap() as u16;
-            let mut conn = Connection::dial(server_path).map_err(|e| e.to_string())?;
-            conn.call(&Request::ExecResize { cols, rows })
-                .map_err(|e| e.to_string())?;
-            state.acked.insert("resize_acked");
+            let mut session = state.session.take().ok_or("no attach session")?;
+            ack(state, || session.resize(cols, rows), "resize_acked")?;
+            state.session = Some(session);
         }
         "fs_read" => {
             let path = expect["path"].as_str().unwrap();
@@ -414,43 +396,32 @@ fn drive_step(
             let tail = expect["tail"].as_u64().map(|v| v as usize);
             let cursor = expect["cursor"].as_u64();
             let source = expect["source"].as_str().map(parse_log_source);
-            let spec = LogsSpec {
-                name: name.map(str::to_string),
-                follow,
-                tail,
-                cursor,
-                source,
-            };
-            let mut conn = Connection::dial(server_path).map_err(|e| e.to_string())?;
             if follow {
-                conn.call_stream(&Request::Logs(spec))
-                    .map_err(|e| e.to_string())?;
                 let mut lines = Vec::new();
-                loop {
-                    match conn.next_response().map_err(|e| e.to_string())? {
-                        Some(Response::Event(StreamEvent::Log(line))) => lines.push(line),
-                        Some(Response::Event(StreamEvent::Done)) => break,
-                        Some(Response::Error(e)) => {
-                            return Err(format!("logs follow error: {}", e.code.as_str()))
-                        }
-                        Some(other) => {
-                            return Err(format!("unexpected logs follow frame: {other:?}"))
-                        }
-                        None => return Err("logs follow stream ended without done".into()),
-                    }
+                let sb = sb.unwrap();
+                if drive(state, || {
+                    sb.logs_follow_with(tail, cursor, source, |line| lines.push(line))
+                })?
+                .is_some()
+                {
+                    state.follow_logs_lines = lines;
                 }
-                state.follow_logs_lines = lines;
-            } else {
+            } else if state.logs_expect.as_ref() == Some(expect) {
+                // The same request again: raw, for the frame's next_cursor.
+                let spec: LogsSpec =
+                    serde_json::from_value(expect.clone()).map_err(|e| e.to_string())?;
+                let mut conn = Connection::dial(server_path).map_err(|e| e.to_string())?;
                 match conn.call(&Request::Logs(spec)).map_err(|e| e.to_string())? {
-                    Response::Logs { lines, next_cursor } => {
-                        if state.logs_lines.is_none() {
-                            state.logs_lines = Some(lines);
-                            state.next_cursor = next_cursor;
-                        } else {
-                            state.resume_logs_lines = Some(lines);
-                        }
-                    }
+                    Response::Logs { next_cursor, .. } => state.next_cursor = next_cursor,
                     other => return Err(format!("unexpected logs response: {other:?}")),
+                }
+            } else {
+                state.logs_expect = Some(expect.clone());
+                let lines = drive(state, || sb.unwrap().logs_with(tail, cursor, source))?;
+                if state.logs_lines.is_none() {
+                    state.logs_lines = lines;
+                } else {
+                    state.resume_logs_lines = lines;
                 }
             }
         }
@@ -1049,6 +1020,19 @@ fn evaluate_assert(assert: &Value, state: &DriverState) -> Result<(), String> {
             .ok_or("assert attach_exit_code: no attach exit")?;
         check_eq("attach_exit_code", expected, actual as i64)?;
     }
+    if let Some(expected) = a.get("session_output").and_then(Value::as_array) {
+        let actual: Vec<&str> = state.session_output.iter().map(|s| s.as_str()).collect();
+        let expected: Vec<&str> = expected.iter().map(|v| v.as_str().unwrap()).collect();
+        check_eq("session_output", expected, actual)?;
+    }
+    if let Some(expected) = a.get("exec_exit_code").and_then(Value::as_i64) {
+        let exec = state.last_exec.as_ref().ok_or("assert: no exec result")?;
+        check_eq("exec_exit_code", expected, exec.exit_code as i64)?;
+    }
+    if let Some(expected) = a.get("exec_stdout").and_then(Value::as_str) {
+        let exec = state.last_exec.as_ref().ok_or("assert: no exec result")?;
+        check_eq("exec_stdout", expected, exec.stdout.as_str())?;
+    }
     if let Some(expected) = a.get("error_code").and_then(Value::as_str) {
         let actual = state
             .errors
@@ -1228,8 +1212,26 @@ fn drive_scenario(
                 i = j;
                 continue;
             }
-            drive_step(expect, client, state, server_path)?;
+            let next = steps.get(i + 1).and_then(|s| s.expect.as_ref());
+            if ty == "attach"
+                && next
+                    .is_some_and(|n| n["type"].as_str().is_some_and(|t| t.starts_with("attach_")))
+            {
+                let sb = client.sandbox(expect["name"].as_str().unwrap());
+                state.session = drive(state, || sb.attach_session())?;
+            } else {
+                drive_step(expect, client, state, server_path)?;
+            }
             i += 1;
+        }
+        if let Some(mut session) = state.session.take() {
+            while let Some(ev) = session.read_events().map_err(|e| e.to_string())? {
+                match ev {
+                    GuestEvent::Stdout { data } => state.session_output.push(data),
+                    GuestEvent::Exit { .. } => {}
+                    other => return Err(format!("unexpected session event {other:?}")),
+                }
+            }
         }
     }
 
