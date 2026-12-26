@@ -8,10 +8,10 @@ mod cli {
     use clap::{Parser, Subcommand, ValueEnum};
     use colored::Colorize;
     use indicatif::{ProgressBar, ProgressStyle};
-    use sandbox::{normalize_image, ImageManager, SandboxRegistry, SandboxStatus};
+    use sandbox::{normalize_image, ImageManager};
     use std::time::Duration;
     use tabled::{Table, Tabled};
-    use tracing::{error, warn};
+    use tracing::error;
 
     use crate::supervisor::client::SupervisorClient;
 
@@ -143,7 +143,7 @@ mod cli {
 
         /// View sandbox console logs
         Logs {
-            /// Sandbox name or ID
+            /// Sandbox name
             #[arg(value_parser = sandbox_name)]
             sandbox: String,
             /// Follow log output (like tail -f)
@@ -156,7 +156,7 @@ mod cli {
 
         /// Attach to a sandbox console
         Attach {
-            /// Sandbox name or ID
+            /// Sandbox name
             #[arg(value_parser = sandbox_name)]
             sandbox: String,
         },
@@ -182,7 +182,7 @@ mod cli {
 
         /// Restart a sandbox from its saved config (recreate)
         Restart {
-            /// Sandbox name or ID
+            /// Sandbox name
             #[arg(value_parser = sandbox_name)]
             sandbox: String,
 
@@ -198,7 +198,7 @@ mod cli {
 
         /// Show a sandbox's state, config, and mounts
         Describe {
-            /// Sandbox name or ID
+            /// Sandbox name
             #[arg(value_parser = sandbox_name)]
             sandbox: String,
         },
@@ -293,7 +293,7 @@ mod cli {
 
         /// Execute a command in a running sandbox (requires --exec at start)
         Exec {
-            /// Sandbox name or ID
+            /// Sandbox name
             #[arg(value_parser = sandbox_name)]
             sandbox: String,
 
@@ -323,21 +323,21 @@ mod cli {
 
         /// Stop a running sandbox
         Stop {
-            /// Sandbox ID or name
+            /// Sandbox name
             #[arg(value_parser = sandbox_name)]
             sandbox: String,
         },
 
         /// Pause a running sandbox (freeze the guest)
         Pause {
-            /// Sandbox ID or name
+            /// Sandbox name
             #[arg(value_parser = sandbox_name)]
             sandbox: String,
         },
 
         /// Resume a paused sandbox
         Resume {
-            /// Sandbox ID or name
+            /// Sandbox name
             #[arg(value_parser = sandbox_name)]
             sandbox: String,
         },
@@ -345,7 +345,7 @@ mod cli {
         /// Remove a sandbox
         #[command(alias = "delete")]
         Rm {
-            /// Sandbox ID or name
+            /// Sandbox name
             #[arg(value_parser = sandbox_name)]
             sandbox: String,
 
@@ -833,7 +833,7 @@ mod cli {
                 sandbox,
                 force,
                 discard_unsaved,
-            }) => cmd_rm(&sandbox, force, discard_unsaved, cli.verbose).await,
+            }) => cmd_rm(&sandbox, force, discard_unsaved).await,
             Some(Commands::Doctor) => cmd_doctor(cli.format).await,
             Some(Commands::Capacity) => cmd_capacity(cli.format).await,
             Some(Commands::Cleanup {
@@ -2004,18 +2004,6 @@ mod cli {
 
     /// List sandboxes
     async fn cmd_ps(all: bool, format: OutputFormat) -> anyhow::Result<()> {
-        let registry = SandboxRegistry::new()?;
-        let sandboxes = registry.list()?;
-
-        let filtered: Vec<_> = if all {
-            sandboxes
-        } else {
-            sandboxes
-                .into_iter()
-                .filter(|s| s.status == SandboxStatus::Running)
-                .collect()
-        };
-
         let mut supervised: Vec<SupervisedSandboxRow> = Vec::new();
         for dir in supervisor_sandbox_dirs() {
             let Some(name) = dir.file_name().map(|n| n.to_string_lossy().to_string()) else {
@@ -2070,7 +2058,7 @@ mod cli {
             });
         }
 
-        if filtered.is_empty() && supervised.is_empty() {
+        if supervised.is_empty() {
             match format {
                 OutputFormat::Text => {
                     if all {
@@ -2088,26 +2076,7 @@ mod cli {
 
         match format {
             OutputFormat::Text => {
-                let mut rows: Vec<SandboxRow> = filtered
-                    .iter()
-                    .map(|s| {
-                        let duration = chrono::Utc::now() - s.created_at;
-                        let status_str = match s.status {
-                            SandboxStatus::Running => format!("{}", "Running".green()),
-                            SandboxStatus::Stopped => format!("{}", "Stopped".yellow()),
-                            SandboxStatus::Error => format!("{}", "Error".red()),
-                            _ => format!("{:?}", s.status),
-                        };
-                        SandboxRow {
-                            id: s.id[..12].to_string(),
-                            name: s.name.clone(),
-                            image: s.image.clone(),
-                            status: status_str,
-                            created: format_duration(duration),
-                        }
-                    })
-                    .collect();
-
+                let mut rows: Vec<SandboxRow> = Vec::new();
                 for row in supervised {
                     let shown = match row.exit_code {
                         Some(code) => format!("{} ({code})", row.status),
@@ -2133,9 +2102,6 @@ mod cli {
             }
             OutputFormat::Json => {
                 let mut json: Vec<serde_json::Value> = Vec::new();
-                for s in &filtered {
-                    json.push(serde_json::to_value(s)?);
-                }
                 for row in &supervised {
                     json.push(serde_json::json!({
                         "name": row.name,
@@ -2262,44 +2228,11 @@ mod cli {
             }
         }
 
-        let registry = SandboxRegistry::new()?;
-
-        // Find sandbox by ID or name prefix
-        let sandbox_info = registry
-            .list()?
-            .into_iter()
-            .find(|s| s.id.starts_with(sandbox_id) || s.name.starts_with(sandbox_id));
-
-        let sandbox_info = sandbox_info.ok_or_else(|| {
-            error!("Sandbox not found for stop: {}", sandbox_id);
-            anyhow::anyhow!("Sandbox not found: {}", sandbox_id)
-        })?;
-
-        if verbose {
-            eprintln!(
-                "Stopping sandbox: {} ({})",
-                sandbox_info.name, sandbox_info.id
-            );
-        }
-
-        // Update status in registry
-        registry.update_status(&sandbox_info.id, SandboxStatus::Stopped)?;
-
-        println!(
-            "{} Stopped {}",
-            "✓".green(),
-            sandbox_info.id[..12].to_string().bold()
-        );
-        Ok(())
+        anyhow::bail!("Sandbox not found: {sandbox_id}")
     }
 
     /// Remove a sandbox
-    async fn cmd_rm(
-        sandbox_id: &str,
-        force: bool,
-        discard_unsaved: bool,
-        verbose: bool,
-    ) -> anyhow::Result<()> {
+    async fn cmd_rm(sandbox_id: &str, force: bool, discard_unsaved: bool) -> anyhow::Result<()> {
         {
             use crate::supervisor::client::SupervisorClient;
             let client = SupervisorClient::new(sandbox_id);
@@ -2371,48 +2304,7 @@ mod cli {
             }
         }
 
-        let registry = SandboxRegistry::new()?;
-
-        // Find sandbox by ID or name prefix
-        let sandbox_info = registry
-            .list()?
-            .into_iter()
-            .find(|s| s.id.starts_with(sandbox_id) || s.name.starts_with(sandbox_id));
-
-        let sandbox_info = sandbox_info.ok_or_else(|| {
-            error!("Sandbox not found: {}", sandbox_id);
-            anyhow::anyhow!("Sandbox not found: {}", sandbox_id)
-        })?;
-
-        if sandbox_info.status == SandboxStatus::Running && !force {
-            warn!("Attempted to remove running sandbox {}", sandbox_id);
-            anyhow::bail!(
-                "Sandbox {} is running. Use -f to force removal.",
-                sandbox_id
-            );
-        }
-
-        if verbose {
-            eprintln!(
-                "Removing sandbox: {} ({})",
-                sandbox_info.name, sandbox_info.id
-            );
-        }
-
-        // Remove bundle directory if it exists
-        if sandbox_info.bundle_path.exists() {
-            std::fs::remove_dir_all(&sandbox_info.bundle_path)?;
-        }
-
-        // Unregister from registry
-        registry.unregister(&sandbox_info.id)?;
-
-        println!(
-            "{} Removed {}",
-            "✓".green(),
-            sandbox_info.id[..12].to_string().bold()
-        );
-        Ok(())
+        anyhow::bail!("Sandbox not found: {sandbox_id}")
     }
 
     /// Spawn a supervisor for a sandbox spec (host-side / shim entrypoint).

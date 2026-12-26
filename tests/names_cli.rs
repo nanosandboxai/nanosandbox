@@ -263,6 +263,41 @@ fn a_sandbox_with_an_unusual_name_can_be_removed() {
     assert!(home.dir().join("sandboxes/one/rw.ext4").exists());
 }
 
+/// Only the exact name: not one that a name begins with, and nothing that a list
+/// of the first versions, which no program of ours writes, says there is.
+#[test]
+fn rm_and_stop_take_the_exact_name_only() {
+    let home = home();
+    let elsewhere = home.tmp.path().join("o").join("elsewhere");
+    let old = runtime::SandboxInfo {
+        id: "abcdef0123456789".into(),
+        name: "other".into(),
+        image: "alpine".into(),
+        status: runtime::SandboxStatus::Stopped,
+        bundle_path: elsewhere,
+        created_at: chrono::Utc::now(),
+        updated_at: chrono::Utc::now(),
+        config: runtime::config::SandboxConfig::default(),
+    };
+    runtime::SandboxRegistry::with_state_dir(home.dir().join("sandboxes"))
+        .and_then(|r| r.register(&old))
+        .unwrap();
+    let before = home.files();
+    for command in [&["rm"][..], &["rm", "-f"], &["stop"]] {
+        for name in ["on", "oth", "other", "abcdef", "abcdef0123456789"] {
+            let mut nanosb = home.command(env!("CARGO_BIN_EXE_nanosb"));
+            let out = nanosb.args(command).arg(name).output().unwrap();
+            assert_eq!(home.files(), before, "{command:?} {name}: {out:?}");
+            assert_eq!(out.status.code(), Some(1), "{command:?} {name}: {out:?}");
+            let said = String::from_utf8_lossy(&out.stderr);
+            assert!(said.contains(&format!("not found: {name}")), "{said}");
+        }
+    }
+    let mut ps = home.command(env!("CARGO_BIN_EXE_nanosb"));
+    let listed = ps.args(["ps", "-a"]).output().unwrap().stdout;
+    assert!(!String::from_utf8_lossy(&listed).contains("other"));
+}
+
 /// `text` without its test modules, wherever in the file they are: each ends at
 /// the brace in the first column.
 fn without_tests(text: &str) -> String {
