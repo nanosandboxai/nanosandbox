@@ -187,8 +187,9 @@ python3 scripts/sdk/live.py --tools   # only look for the toolchains
   Without `NANOSB_E2E=1`, which the script sets, the tests stay out of the unit
   run and say so.
 - Every run has a random id (printed first), which is part of the name of every
-  sandbox, volume and snapshot. What is left with exactly that id is
-  removed when a language is stopped.
+  sandbox, volume and snapshot. After a language that did not pass, however it
+  ended (a failure, a crash, the time limit, a cancelled run), what is left with
+  exactly that id is removed, in `NANOSB_HOME` and in the home of the first use.
 - It refuses your own `~/.nanosandbox` as `NANOSB_HOME`, unless you say
   `--real-home`.
 - Three languages run at a time (`--jobs`), each with a helper of its own. A

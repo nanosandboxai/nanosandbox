@@ -25,7 +25,8 @@ SDK finds no helper there. For the first use of each SDK it packs the runtime
 bundle and serves it on 127.0.0.1, laid out as a release.
 
 Every run has a random id, which is part of the name of everything it makes.
-What is left with exactly that id is removed when a language is stopped.
+After a language that did not pass, however it ended, what is left with exactly
+that id is removed, in NANOSB_HOME and in the home of the first use.
 
 Exit status: 0 when every language passed. A language whose toolchain is
 missing has failed.
@@ -251,7 +252,7 @@ def run(language, sdk, env, homes, run_id, minutes):
     name, first_home = CODE[language] + run_id, homes / CODE[language]
     first_home.mkdir()
     temp = Path(tempfile.gettempdir())
-    env = {**env, "NANOSB_LIVE_RUN": name}
+    env = {**env, "NANOSB_LIVE_RUN": name, "NANOSB_LIVE_HOME": str(first_home)}
     if WINDOWS:  # one of its own, see stop()
         temp = sdk.parent / "temp" / CODE[language]
         temp.mkdir(parents=True)
@@ -268,10 +269,11 @@ def run(language, sdk, env, homes, run_id, minutes):
         ended = f"exit status {status}"
         if status is None:
             ended = f"stopped after {(time.monotonic() - began) / 60:.1f} minutes"
-        if status is None:
+        if status != 0:
             stop(process, temp)
-            for problem in sweep(Path(env["NANOSB_HOME"]), name, remover(sdk, env)):
-                ended += f"\n{problem}"
+            for home in (Path(env["NANOSB_HOME"]), first_home):
+                for problem in sweep(home, name, remover(sdk, env)):
+                    ended += f"\n{problem}"
             for folder in temp.glob(f"nsb-{name}-*"):
                 shutil.rmtree(folder, ignore_errors=True)
         if not left_of(first_home, name):

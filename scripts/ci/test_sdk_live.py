@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -249,6 +250,56 @@ class Sweep(unittest.TestCase):
         self.assertIn("timed out after 60 seconds", problems[0])
         self.assertEqual(problems[1], f"left behind: {self.home}/sandboxes/go1-a".replace("/", os.sep))
         self.assertEqual(self.names(), ["go1-a"], "a listed sandbox still runs: its folder stays")
+
+
+@unittest.skipIf(os.name == "nt", "the programs are shell scripts")
+class Ends(unittest.TestCase):
+    """run() with programs of the test in place of a language's."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        for name in ("sdk/go", "homes", "home/sandboxes"):
+            (self.tmp / name).mkdir(parents=True)
+        self.swept = []
+
+    def end(self, script, minutes=1):
+        def sweep(home, run, remove):
+            self.swept.append((home.name, run))
+            return []
+        env = {**os.environ, "NANOSB_HOME": str(self.tmp / "home")}
+        with mock.patch.object(live, "missing_tools", lambda language: []), \
+                mock.patch.object(live, "command", lambda language, files: ["sh", "-c", script]), \
+                mock.patch.object(live, "sweep", sweep):
+            return live.run("go", self.tmp / "sdk", env, self.tmp / "homes", "5a", minutes)
+
+    def test_a_passed_language_is_not_swept(self):
+        passed, _, said = self.end('echo "$NANOSB_LIVE_RUN $NANOSB_LIVE_HOME"')
+        self.assertTrue(passed)
+        self.assertEqual(said.splitlines()[0], f"go5a {self.tmp}/homes/go")
+        self.assertEqual(self.swept, [])
+
+    def test_both_homes_are_swept_however_it_ends(self):
+        for script, minutes, ended in (("exit 3", 1, "exit status 3"), ("kill -9 $$", 1, "exit status -9"),
+                                       ("sleep 100", 0.005, "stopped after")):
+            with self.subTest(script):
+                self.swept.clear()
+                shutil.rmtree(self.tmp / "homes/go", ignore_errors=True)
+                passed, _, said = self.end(script, minutes)
+                self.assertFalse(passed)
+                self.assertIn(ended, said)
+                self.assertEqual(self.swept, [("home", "go5a"), ("go", "go5a")])
+
+    def test_what_a_killed_program_started_is_ended(self):
+        _, _, said = self.end("sleep 100 & echo $!; kill -9 $$")
+        for _ in range(50):
+            try:
+                os.kill(int(said.split()[0]), 0)
+            except ProcessLookupError:
+                return
+            time.sleep(0.1)
+        self.fail("it still runs")
 
 
 if __name__ == "__main__":
