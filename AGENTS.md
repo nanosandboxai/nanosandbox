@@ -56,7 +56,7 @@ and "known limitation" never count as done.
 | `ui/` | `@nanosandbox/ui`: the shared UI kit (design tokens + `nsb-*` Lit components, Lit as the only, peer, dependency), its gallery (`ui/gallery.html`) and size gate; consumed as TypeScript sources by `desktop/` |
 | `docs/` | Protocol spec, ADRs, epics/plans, live-verification reports |
 | `scripts/` | Install, packaging, and smoke-test scripts |
-| `test/` | Shell-based CLI/config integration tests |
+| `test/` | Tests of the installer scripts, and old shell CLI tests being moved to Rust (add no new ones) |
 
 > Content under `runtime/deps/**` is **vendored/submodule** (libkrunfw, gvproxy).
 > Do not edit or document files there.
@@ -203,6 +203,30 @@ project skill `.claude/skills/nanosandbox-desktop-ui/SKILL.md` (human version:
 - Notifications: report through `notify()` / `notifyError()`
   (`desktop/src/{notices,errors}.ts`), never a page toast or inline
   "saved" / action-error strip.
+
+## Tests are written in the language of the code they test (MANDATORY)
+
+A test uses the language its subject is developed in: Rust for the runtime,
+CLI, TUI, desktop core and guest agent; TypeScript for the desktop UI and the UI
+kit; each SDK's own language for that SDK. This holds for unit, integration and
+end-to-end (live) tests alike.
+
+- **Scripts only start things.** A shell or PowerShell script (and a workflow
+  step) may set up a machine, build, set environment variables, and start one or
+  several processes or test programs. It holds no test cases: no assertions on
+  output, no parsing of `state.json`, no pass/fail counting. It passes on the
+  exit code of what it started.
+- **Operating system differences live in the test**, as `cfg!(windows)` or a
+  helper, not in a `.sh` and a `.ps1` copy of the same test.
+- **The one exception: the script is the product.** What users run as a script
+  (`install.sh`, `install-desktop.ps1`, …) is tested in that script's language,
+  and Python tooling under `scripts/` with `unittest`.
+- **A new live suite** is a Rust `#[ignore]`d test listed in
+  `scripts/ci/live-suites.tsv` ([`docs/ci.md`](docs/ci.md)).
+- **Never add to an old test script.** Those that remain (`test/*.sh`,
+  `runtime/scripts/linux-kvm-*`, `scripts/tui-smoke.sh`, …) are being moved to
+  Rust: `docs/superpowers/plans/2026-12-26-e2e-fixes-and-rust-tests.md`. Changing
+  behaviour one of them covers means moving that case to Rust in the same change.
 
 ## TUI is tested in Rust (MANDATORY)
 

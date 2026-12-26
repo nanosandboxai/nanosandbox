@@ -74,5 +74,6 @@ python3 -m unittest discover -s scripts/ci -p 'test_*.py'
 python3 scripts/ci/check-live-suites.py
 ```
 
-**Adding a live suite:** add its row in the same change, in the group of the
+**Adding a live suite:** write it in Rust (scripts only start things: `AGENTS.md`,
+"Tests are written in the language of the code they test") and add its row in the same change, in the group of the
 part it tests, with every platform it supports.
