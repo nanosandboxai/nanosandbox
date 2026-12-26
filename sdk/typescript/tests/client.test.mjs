@@ -401,6 +401,68 @@ test("attach session drives input resize and reads events", async () => {
   });
 });
 
+const OK = { type: "ok", version: "1" };
+const stdout = (data) => ({ type: "guest", event: "stdout", data });
+const EXIT = { type: "guest", event: "exit", code: 0 };
+
+/** Run `fn` with an attach session whose helper sends `frames` after the ack. */
+async function withAttach(frames, fn) {
+  await withHelper(async (helper) => {
+    for (const frame of [OK, ...frames]) helper.push(frame);
+    const client = await SandboxClient.connect(helper.path);
+    const session = await client.sandbox("a").attachSession();
+    try {
+      await fn(session);
+    } finally {
+      session.close();
+    }
+  });
+}
+
+test("attach keeps output that comes before an ack", async () => {
+  const frames = [stdout("one"), stdout("two"), OK, stdout("three"), OK, stdout("four"), EXIT];
+  await withAttach(frames, async (session) => {
+    await session.sendInput(Buffer.from("x"));
+    await session.resize(80, 24);
+    const out = [];
+    for (let i = 0; i < 4; i++) out.push((await session.readEvents())?.data);
+    assert.deepEqual(out, ["one", "two", "three", "four"]);
+    assert.equal(await session.readEvents(), null);
+    assert.equal(await session.readEvents(), null); // still the end
+  });
+});
+
+test("attach keeps an end that comes before an ack", async () => {
+  await withAttach([stdout("last"), EXIT], async (session) => {
+    await assert.rejects(session.sendInput(Buffer.from("x")), { code: "transport" });
+    assert.equal((await session.readEvents())?.data, "last");
+    assert.equal(await session.readEvents(), null);
+    assert.equal(await session.readEvents(), null);
+    await assert.rejects(session.resize(80, 24), NanosbError);
+  });
+});
+
+test("attach raises an error that answers input", async () => {
+  await withAttach([stdout("kept"), { type: "error", code: "io", message: "no pty" }], async (session) => {
+    await assert.rejects(session.resize(80, 24), { code: "io" });
+    assert.equal((await session.readEvents())?.data, "kept");
+  });
+});
+
+test("attach input while a read waits: both get their own frames, in order", async () => {
+  const frames = [stdout("one"), OK, stdout("two"), OK, stdout("three"), EXIT];
+  await withAttach(frames, async (session) => {
+    const out = [];
+    const reads = (async () => {
+      for (let ev = await session.readEvents(); ev !== null; ev = await session.readEvents()) {
+        out.push(ev.data);
+      }
+    })();
+    await Promise.all([session.sendInput(Buffer.from("x")), session.resize(80, 24), reads]);
+    assert.deepEqual(out, ["one", "two", "three"]);
+  });
+});
+
 test("metrics stream", async () => {
   await withHelper(async (helper) => {
     helper.push({ type: "ok", version: "1" });

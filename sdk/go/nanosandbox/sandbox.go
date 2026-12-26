@@ -455,6 +455,9 @@ func (b *Sandbox) streamEvents(req JsonValue, eventName string, onEvent func(Jso
 // the stream ends.
 type AttachSession struct {
 	Conn *Conn
+	// pending holds guest events read while waiting for an ack.
+	pending []JsonValue
+	ended   bool
 }
 
 // SendInput writes bytes to the guest console.
@@ -462,8 +465,7 @@ func (s *AttachSession) SendInput(data []byte) error {
 	req := JsonObjectValue()
 	req.Set("type", JsonStringValue("attach_input"))
 	req.Set("data", JsonStringValue(string(data)))
-	_, err := s.Conn.Call(req)
-	return err
+	return s.control(req)
 }
 
 // Resize resizes the guest console.
@@ -472,26 +474,64 @@ func (s *AttachSession) Resize(cols, rows int) error {
 	req.Set("type", JsonStringValue("attach_resize"))
 	req.Set("cols", JsonIntValue(int64(cols)))
 	req.Set("rows", JsonIntValue(int64(rows)))
-	_, err := s.Conn.Call(req)
-	return err
+	return s.control(req)
+}
+
+// control sends a request and waits for its ack. The helper sends console
+// output whenever there is some, so also before the ack: it is kept for
+// ReadEvents.
+func (s *AttachSession) control(req JsonValue) error {
+	if !s.ended {
+		if err := s.Conn.Send(req); err != nil {
+			return err
+		}
+	}
+	for !s.ended {
+		rtype, err := s.readFrame()
+		if err != nil {
+			return err
+		}
+		if rtype == "ok" {
+			return nil
+		}
+	}
+	return &NanosbError{Code: "transport", Message: "attach stream ended before the ack"}
+}
+
+// readFrame reads one frame, keeping a guest event or noting the stream's
+// end, and returns the frame's type.
+func (s *AttachSession) readFrame() (string, error) {
+	resp, err := s.Conn.Recv()
+	if err != nil {
+		return "", err
+	}
+	rtype := ackType(resp)
+	if rtype == "error" {
+		return rtype, errorFrom(resp)
+	}
+	if rtype == "guest" {
+		if IsTerminalFrame(resp) {
+			s.ended = true
+		} else {
+			s.pending = append(s.pending, resp)
+		}
+	}
+	return rtype, nil
 }
 
 // ReadEvents returns the next guest event, or a null value at stream end.
 func (s *AttachSession) ReadEvents() (JsonValue, error) {
-	for {
-		resp, err := s.Conn.Recv()
-		if err != nil {
+	for len(s.pending) == 0 && !s.ended {
+		if _, err := s.readFrame(); err != nil {
 			return JsonNullValue(), err
 		}
-		if ackType(resp) != "guest" {
-			continue
-		}
-		ev, _ := resp.Str("event")
-		if ev == "exit" || ev == "error" {
-			return JsonNullValue(), nil
-		}
-		return resp, nil
 	}
+	if len(s.pending) == 0 {
+		return JsonNullValue(), nil
+	}
+	ev := s.pending[0]
+	s.pending = s.pending[1:]
+	return ev, nil
 }
 
 // Close closes the attach session connection.

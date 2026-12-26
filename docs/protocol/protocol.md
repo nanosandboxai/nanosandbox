@@ -640,6 +640,12 @@ client→server-frame pattern already used by `fs_write_stream`. These frame
 types are only valid during a tty `exec_stream`; sent standalone they answer
 `invalid_state`.
 
+`attach` works the same way with `attach_input` and `attach_resize`. The ack of
+such a frame is not always the next frame: the helper sends `guest` output as
+the console prints it (right after the opening ack, everything it printed
+before), so a client that waits for an ack must keep the `guest` frames it reads
+meanwhile.
+
 ### Exit-code contract
 
 A sandbox is `starting → running → (stopped | error)`. A **terminal** state

@@ -243,24 +243,58 @@ export class Sandbox {
 export class AttachSession {
   constructor(conn) {
     this._conn = conn;
+    this._pending = []; // guest events not yet given out by readEvents
+    this._ended = false;
+    this._sent = 0; // control requests sent
+    this._acked = 0; // control requests acked (acks come in request order)
+    this._reading = null; // the read under way, shared by everyone who waits
   }
 
   async sendInput(data) {
     const text = Buffer.from(data).toString("utf8");
-    await this._conn.call({ type: "attach_input", data: text });
+    await this._control({ type: "attach_input", data: text });
   }
 
   async resize(cols, rows) {
-    await this._conn.call({ type: "attach_resize", cols, rows });
+    await this._control({ type: "attach_resize", cols, rows });
+  }
+
+  /** Send a control request and wait for its ack. The helper sends console
+   * output whenever there is some, so also before the ack: it is kept for
+   * `readEvents`. */
+  async _control(message) {
+    if (!this._ended) {
+      this._conn.send(message);
+      const request = ++this._sent;
+      while (this._acked < request && !this._ended) await this._readFrame();
+      if (this._acked >= request) return;
+    }
+    throw new NanosbError("transport", "attach stream ended before the ack");
   }
 
   async readEvents() {
-    while (true) {
-      const resp = await this._conn.recv();
-      if (resp.type !== "guest") continue;
-      if (resp.event === "exit" || resp.event === "error") return null;
-      return resp;
-    }
+    while (!this._pending.length && !this._ended) await this._readFrame();
+    return this._pending.shift() ?? null;
+  }
+
+  /** Read one frame and put it where it belongs. A `readEvents` and a
+   * `sendInput` that wait at the same time wait for the same frame. */
+  _readFrame() {
+    this._reading ??= this._conn
+      .recv()
+      .then((resp) => {
+        if (resp.type === "ok") this._acked += 1;
+        else if (resp.type === "error") {
+          throw new NanosbError(resp.code ?? "internal", resp.message ?? "");
+        } else if (resp.type === "guest") {
+          if (resp.event === "exit" || resp.event === "error") this._ended = true;
+          else this._pending.push(resp);
+        }
+      })
+      .finally(() => {
+        this._reading = null;
+      });
+    return this._reading;
   }
 
   close() {

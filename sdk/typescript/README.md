@@ -136,6 +136,8 @@ Every call dials a fresh connection and re-negotiates the `hello` handshake
 connection for the duration of the stream: an opening `ok` ack, then frames
 until the terminal frame (`guest exit/error` or `event done`).
 
+**Attach sessions:** `sendInput` and `resize` wait for the helper's ack; console output that arrives before it is kept and given out by the next `readEvents`, in order. If the console ends while one of them waits, it fails with code `transport`, and `readEvents` still gives out the rest and then the end. They may overlap: a pending read and a send share the connection.
+
 **Output size:** `exec` buffers the command's output in the helper: at most 64 MB of stdout and stderr together, past which the call fails. `exec_stream` streams it and has no limit.
 
 ## Managing a real sandbox (`ManagedRuntime`)

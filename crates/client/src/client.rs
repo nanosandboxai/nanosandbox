@@ -1511,6 +1511,11 @@ impl AttachSession {
                 Some(Response::Error(e)) => return Err(Error::Protocol(e)),
                 Some(Response::Guest(ev)) => {
                     if is_stream_end(&ev) {
+                        // Kept for `read_events`, like the output before it.
+                        self.ended = true;
+                        if matches!(ev, GuestEvent::Exit { .. }) {
+                            self.pending.push_back(ev);
+                        }
                         return Err(Error::unexpected("attach stream ended before ack"));
                     }
                     self.pending.push_back(ev);
@@ -1602,10 +1607,11 @@ impl ExecPtySession {
                 Some(Response::Ok { .. }) => return Ok(()),
                 Some(Response::Error(e)) => return Err(Error::Protocol(e)),
                 Some(Response::Guest(ev)) => {
-                    if is_stream_end(&ev) {
+                    let ended = is_stream_end(&ev);
+                    self.pending.push_back(ev);
+                    if ended {
                         return Err(Error::unexpected("exec pty stream ended before ack"));
                     }
-                    self.pending.push_back(ev);
                 }
                 Some(_) => {}
             }
@@ -1614,6 +1620,10 @@ impl ExecPtySession {
 
     /// Read the next guest event, or `None` when the exec stream has ended.
     pub fn read_events(&mut self) -> Result<Option<GuestEvent>> {
+        // An end that came before an ack stays there: every later read ends.
+        if self.pending.front().is_some_and(is_stream_end) {
+            return Ok(None);
+        }
         if let Some(ev) = self.pending.pop_front() {
             return Ok(Some(ev));
         }
@@ -2163,6 +2173,39 @@ mod tests {
             }
         }
         assert_eq!(out, "hi");
+    }
+
+    /// A console that ends while an input waits for its ack: the input fails,
+    /// and the output, the exit and the end are still there to read.
+    #[test]
+    fn attach_session_keeps_an_end_that_comes_before_an_ack() {
+        let h = FakeHelper::start();
+        h.push_script(r#"{"type":"ok","version":"1"}"#); // attach ack
+        h.push_script(r#"{"type":"guest","event":"stdout","data":"last"}"#);
+        h.push_script(r#"{"type":"guest","event":"exit","code":3}"#);
+        let c = SandboxClient::connect(h.path()).unwrap();
+        let mut session = c.sandbox("a").attach_session().unwrap();
+        assert!(session.send_input(b"x").is_err());
+        let last = session.read_events().unwrap();
+        assert!(matches!(last, Some(GuestEvent::Stdout { data }) if data == "last"));
+        let exit = session.read_events().unwrap();
+        assert!(matches!(exit, Some(GuestEvent::Exit { code: 3 })));
+        assert_eq!(session.read_events().unwrap(), None);
+    }
+
+    #[test]
+    fn exec_pty_session_keeps_an_end_that_comes_before_an_ack() {
+        let h = FakeHelper::start();
+        h.push_script(r#"{"type":"ok","version":"1"}"#); // exec_stream ack
+        h.push_script(r#"{"type":"guest","event":"stdout","data":"last"}"#);
+        h.push_script(r#"{"type":"guest","event":"exit","code":3}"#);
+        let c = SandboxClient::connect(h.path()).unwrap();
+        let mut session = c.sandbox("a").exec_pty(ExecRequest::new("cat")).unwrap();
+        assert!(session.send_input(b"x").is_err());
+        let last = session.read_events().unwrap();
+        assert!(matches!(last, Some(GuestEvent::Stdout { data }) if data == "last"));
+        assert_eq!(session.read_events().unwrap(), None);
+        assert_eq!(session.read_events().unwrap(), None);
     }
 
     #[test]

@@ -117,6 +117,56 @@ class FakeHelper
   end
 end
 
+class AttachTest < Minitest::Test
+  OK = { "type" => "ok", "version" => "1" }.freeze
+  EXIT = { "type" => "guest", "event" => "exit", "code" => 0 }.freeze
+
+  def setup
+    @helper = FakeHelper.new
+  end
+
+  def teardown
+    @session&.close
+    @helper.close
+  end
+
+  def stdout(data)
+    { "type" => "guest", "event" => "stdout", "data" => data }
+  end
+
+  # An attach session whose helper sends `frames` after the ack.
+  def attach_with(*frames)
+    [OK, *frames].each { |f| @helper.push(f) }
+    @session = SandboxClient.connect(@helper.path).sandbox("a").attach_session
+  end
+
+  def test_output_before_an_ack_is_kept
+    s = attach_with(stdout("one"), stdout("two"), OK, stdout("three"), OK, stdout("four"), EXIT)
+    s.send_input("x")
+    s.resize(80, 24)
+    assert_equal %w[one two three four], Array.new(4) { s.read_events&.fetch("data") }
+    assert_nil s.read_events
+    assert_nil s.read_events # still the end
+  end
+
+  def test_an_end_before_an_ack_is_kept
+    s = attach_with(stdout("last"), EXIT)
+    err = assert_raises(NanosbError) { s.send_input("x") }
+    assert_equal "transport", err.code
+    assert_equal "last", s.read_events["data"]
+    assert_nil s.read_events
+    assert_nil s.read_events
+    assert_raises(NanosbError) { s.resize(80, 24) }
+  end
+
+  def test_an_error_that_answers_input_is_raised
+    s = attach_with(stdout("kept"), "type" => "error", "code" => "io", "message" => "no pty")
+    err = assert_raises(NanosbError) { s.resize(80, 24) }
+    assert_equal "io", err.code
+    assert_equal "kept", s.read_events["data"]
+  end
+end
+
 class ClientTest < Minitest::Test
   def setup
     @helper = FakeHelper.new

@@ -374,6 +374,55 @@ class ClientTest(unittest.TestCase):
         finally:
             session.close()
 
+    def _attach_with(self, *frames):
+        """An attach session whose helper answers with ``frames`` after the ack."""
+        self.helper.push({"type": "ok", "version": "1"})
+        for frame in frames:
+            self.helper.push(frame)
+        session = SandboxClient.connect(self.helper.path).sandbox("a").attach_session()
+        self.addCleanup(session.close)
+        return session
+
+    @staticmethod
+    def _stdout(data):
+        return {"type": "guest", "event": "stdout", "data": data}
+
+    def test_attach_keeps_output_that_comes_before_an_ack(self) -> None:
+        ok = {"type": "ok", "version": "1"}
+        session = self._attach_with(
+            self._stdout("one"), self._stdout("two"), ok,
+            self._stdout("three"), ok,
+            self._stdout("four"), {"type": "guest", "event": "exit", "code": 0},
+        )
+        session.send_input(b"x")
+        session.resize(80, 24)
+        out = [session.read_events()["data"] for _ in range(4)]
+        self.assertEqual(out, ["one", "two", "three", "four"])
+        self.assertIsNone(session.read_events())
+        self.assertIsNone(session.read_events())  # still the end
+
+    def test_attach_keeps_an_end_that_comes_before_an_ack(self) -> None:
+        session = self._attach_with(
+            self._stdout("last"), {"type": "guest", "event": "exit", "code": 0}
+        )
+        with self.assertRaises(NanosbError) as ctx:
+            session.send_input(b"x")
+        self.assertEqual(ctx.exception.code, "transport")
+        self.assertEqual(session.read_events()["data"], "last")
+        self.assertIsNone(session.read_events())
+        self.assertIsNone(session.read_events())
+        with self.assertRaises(NanosbError):
+            session.resize(80, 24)
+
+    def test_attach_raises_an_error_that_answers_input(self) -> None:
+        session = self._attach_with(
+            self._stdout("kept"), {"type": "error", "code": "io", "message": "no pty"}
+        )
+        with self.assertRaises(NanosbError) as ctx:
+            session.resize(80, 24)
+        self.assertEqual(ctx.exception.code, "io")
+        self.assertEqual(session.read_events()["data"], "kept")
+
     def test_metrics_stream(self) -> None:
         self.helper.push({"type": "ok", "version": "1"})
         self.helper.push(
