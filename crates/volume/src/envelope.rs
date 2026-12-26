@@ -117,3 +117,8 @@ impl Envelope<'_> {
 pub(crate) fn compress(content: &[u8]) -> Vec<u8> {
     zstd::bulk::compress(content, ZSTD_LEVEL).expect("zstd compresses any bytes in memory")
 }
+
+/// The largest object that `limit` bytes of content can become.
+pub(crate) fn max_sealed(limit: usize) -> usize {
+    HEADER + NONCE + zstd::zstd_safe::compress_bound(limit) + TAG
+}

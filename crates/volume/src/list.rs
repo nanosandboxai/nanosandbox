@@ -9,6 +9,7 @@ use crate::block::{BlockId, BLOCK_BYTES};
 use crate::envelope::Envelope;
 use crate::error::{Error, Object, Result};
 use crate::keys::SetKeys;
+use crate::store::BlockStore;
 
 /// The largest disk, 1 TiB. It bounds the memory that a list can take
 /// (1,048,576 blocks, about 36 MiB).
@@ -71,7 +72,7 @@ fn present<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<Option<Uuid>,
 pub(crate) fn block_count(bytes: u64) -> Result<u32> {
     let block = BLOCK_BYTES as u64;
     match u32::try_from(bytes / block) {
-        Ok(n @ 1..=MAX_BLOCKS) if bytes % block == 0 => Ok(n),
+        Ok(n @ 1..=MAX_BLOCKS) if bytes.is_multiple_of(block) => Ok(n),
         _ => Err(Error::DiskSize { bytes }),
     }
 }
@@ -94,12 +95,17 @@ impl Checkpoint {
         self.blocks.iter().map(|(position, id)| (*position, *id))
     }
 
+    /// Read the list of `checkpoint` from `store` and check it.
+    pub fn load(store: &dyn BlockStore, keys: &SetKeys, checkpoint: Uuid) -> Result<Self> {
+        Self::open(keys, checkpoint, &store.get_list(checkpoint)?)
+    }
+
     pub(crate) fn seal(&self, keys: &SetKeys) -> Result<Vec<u8>> {
         envelope(keys, self.metadata.checkpoint).seal(&self.body())
     }
 
     /// Open the list stored as `checkpoint`.
-    pub(crate) fn open(keys: &SetKeys, checkpoint: Uuid, sealed: &[u8]) -> Result<Self> {
+    fn open(keys: &SetKeys, checkpoint: Uuid, sealed: &[u8]) -> Result<Self> {
         let body = envelope(keys, checkpoint).open(sealed, MAX_BODY)?;
         Self::parse(checkpoint, &body).map_err(|reason| Error::Damaged {
             object: Object::List(checkpoint),

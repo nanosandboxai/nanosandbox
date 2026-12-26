@@ -6,10 +6,13 @@
 mod block;
 mod envelope;
 mod error;
+mod files;
 mod keys;
 mod list;
+mod store;
 
 pub use block::{BlockId, BLOCK_BYTES};
 pub use error::{Error, Object, Result};
 pub use keys::{SetKeys, VolumeKey};
 pub use list::{Arch, Checkpoint, Metadata, Reason};
+pub use store::{BlockStore, DirStore};
