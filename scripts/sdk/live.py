@@ -60,6 +60,7 @@ PREFIX = {"python": "py", "typescript": "ts", "go": "go", "ruby": "rb", "java": 
           "kotlin": "kt", "dotnet": "net"}
 BUILD_FOLDERS = ("bin", "obj", "target", "build", "TestResults", "node_modules", ".gradle", ".kotlin",
                  "__pycache__")
+CANCELLED = threading.Event()  # set when this script is told to end
 
 
 def listed_files(root, language, platform):
@@ -156,7 +157,16 @@ def sweep(sdk, env, language):
         "finally: h.close()\n"
     )
     pattern = rf"^{PREFIX[language]}(?:smoke)?\d+(?:-|$)"
-    subprocess.run([sys.executable, "-c", code, pattern], cwd=sdk / "python/tests", env=env, timeout=120)
+    boxes = Path(env["NANOSB_HOME"]) / "sandboxes"
+    for _ in range(2):
+        subprocess.run([sys.executable, "-c", code, pattern], cwd=sdk / "python/tests", env=env, timeout=120)
+        left = [b for b in boxes.glob("*") if re.match(pattern, b.name)]
+        if not left:
+            return
+        time.sleep(3)  # one whose create was cut off is not listed: it may still be starting
+    for box in left:
+        if not (box / "state.json").exists():
+            shutil.rmtree(box, ignore_errors=True)
 
 
 def run(language, sdk, env, minutes):
@@ -173,14 +183,15 @@ def run(language, sdk, env, minutes):
         process = subprocess.Popen(cmd, cwd=sdk / language, env=env, stdin=subprocess.DEVNULL, stdout=out,
                                    stderr=subprocess.STDOUT, start_new_session=not WINDOWS,
                                    shell=WINDOWS and cmd[0].endswith(".bat"))
-        try:
-            status = str(process.wait(minutes * 60))
-        except BaseException as err:
+        while process.poll() is None:
+            if CANCELLED.wait(0.2) or time.monotonic() - began > minutes * 60:
+                break
+        if process.poll() is None:
             stop(process)
             sweep(sdk, env, language)
-            if not isinstance(err, subprocess.TimeoutExpired):
-                raise
-            status = f"none: stopped after {minutes} minutes"
+            status = f"none: stopped after {(time.monotonic() - began) / 60:.1f} minutes"
+        else:
+            status = str(process.returncode)
         out.seek(0)
         said = out.read().decode("utf-8", "replace")
     return status == "0", time.monotonic() - began, f"{said}\n{' '.join(cmd)}\nexit status {status}\n"
@@ -239,9 +250,14 @@ def main():
             results = {}
             with ThreadPoolExecutor(max(1, args.jobs)) as pool:
                 started = {lang: pool.submit(run, lang, sdk, env, args.minutes) for lang in languages}
-                for language, result in started.items():
-                    passed, seconds, said = results[language] = result.result()
-                    print(f"===== {language}\n{said}", flush=True)
+                try:
+                    for language, result in started.items():
+                        passed, seconds, said = results[language] = result.result()
+                        print(f"===== {language}\n{said}", flush=True)
+                except BaseException:
+                    CANCELLED.set()
+                    pool.shutdown(cancel_futures=True)
+                    raise
             server.shutdown()
     for language, (passed, seconds, _) in results.items():
         missing = missing_steps(ROOT, language)
