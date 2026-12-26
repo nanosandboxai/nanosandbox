@@ -345,8 +345,8 @@ pub fn restart_claimed(
 }
 
 /// Held by a test that sets `NANOSB_BINARY_PATH`, or needs `NANOSB_HOME` and the
-/// sandboxes in it for itself.
-#[cfg(test)]
+/// sandboxes in it for itself: tests of the TUI, and Unix-only ones here.
+#[cfg(all(test, any(unix, feature = "tui")))]
 pub(crate) static SPAWN_ENV: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[cfg(test)]

@@ -14,9 +14,8 @@ use super::app::{AgentPanel, App, ChatMessage, MessageRole, PanelMode};
 use super::commands::{self, Command, ParseResult};
 use super::event::AppEvent;
 use super::run::{
-    add_agent_from_config, booting_message, detect_agent_type_from_image, handle_command,
-    handle_event, plan_reconnect, prelaunch_report, resolve_agent_configs, shut_down,
-    spawn_supervisor_panel, ReconnectPlan,
+    booting_message, detect_agent_type_from_image, handle_command, handle_event, plan_reconnect,
+    prelaunch_report, resolve_agent_configs, shut_down, spawn_supervisor_panel, ReconnectPlan,
 };
 use super::terminal::PanelTerminal;
 use super::theme::ThemeName;
@@ -3410,6 +3409,7 @@ async fn a_restart_after_a_stop_does_not_fail_on_the_last_runs_state() {
 #[cfg(unix)]
 mod a_start_under_way {
     use super::*;
+    use crate::tui::run::add_agent_from_config;
     use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
     use std::time::{Duration, Instant};
