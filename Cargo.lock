@@ -3656,6 +3656,7 @@ dependencies = [
 name = "nanosb-client"
 version = "0.3.0"
 dependencies = [
+ "filetime",
  "nanosb-platform",
  "nanosb-protocol",
  "serde_json",
