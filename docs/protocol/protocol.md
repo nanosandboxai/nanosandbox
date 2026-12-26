@@ -301,7 +301,8 @@ frames terminated by an exit/done (see §6).
 
 Sandbox-scoped verbs carry an optional `name`. On a per-sandbox socket the name
 may be omitted (the socket is already bound to one sandbox); on the global
-helper socket it is required.
+helper socket it is required: without it the answer is `bad_request`, and for a
+sandbox that does not exist it is `not_found`, whatever the verb.
 
 A name is one normal path component, as it names a folder of the host: not empty
 or blank, not `.` or `..`, and without `/`, `\`, control characters or a drive
@@ -749,8 +750,8 @@ restart` falls back to respawning the supervisor only when the request was
 never delivered (no endpoint, broken connection, or `restart` unsupported),
 never after a delivered request, so it cannot race an in-place restart.
 `stop` keeps the sandbox directory (and therefore its persisted spec);
-`nanosb gc` may reclaim it, after which `restart`/`start` answer
-`invalid_state` because there is no spec left to boot.
+`nanosb gc` may reclaim it, after which `restart`/`start` answer `not_found`.
+A directory without a spec to boot answers `invalid_state`.
 
 ### images
 
@@ -818,9 +819,9 @@ on.
 
 | Code | Meaning |
 |---|---|
-| `bad_request` | The request could not be parsed / is malformed, or a name in it is none (§4). |
+| `bad_request` | The request could not be parsed / is malformed, or a name in it is none or missing (§4). |
 | `incompatible_version` | The protocol version is incompatible. |
-| `not_found` | The named sandbox does not exist. |
+| `not_found` | The named sandbox (snapshot, volume) does not exist. |
 | `invalid_state` | The sandbox exists but is not in a state to serve the request. |
 | `unsupported` | The requested verb is not supported by this helper build. |
 | `unauthorized` | Authentication / authorisation failure. |

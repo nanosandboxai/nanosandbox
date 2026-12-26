@@ -283,7 +283,7 @@ fn handle(stream: LocalStream) -> anyhow::Result<()> {
             // The client streams `fs_data` frames after the opening ack, so
             // this verb needs the client's side too (`dispatch` only relays
             // the sandbox's responses).
-            Request::FsWriteStream(mut s) => match require_name(s.name.take()) {
+            Request::FsWriteStream(mut s) => match require_sandbox(s.name.take()) {
                 Ok(n) => relay_fs_write(
                     &mut reader,
                     &mut writer,
@@ -296,8 +296,8 @@ fn handle(stream: LocalStream) -> anyhow::Result<()> {
             req => dispatch(&mut writer, req),
         };
         if let Err(e) = result {
-            let e = match e.downcast::<NoName>() {
-                Ok(NoName(e)) => e,
+            let e = match e.downcast::<Refused>() {
+                Ok(Refused(e)) => e,
                 Err(e) => ProtocolError::internal(e.to_string()),
             };
             let _ = write_message(&mut writer, &Response::Error(e));
@@ -411,10 +411,10 @@ fn dispatch(writer: &mut LocalStream, req: Request) -> anyhow::Result<()> {
             }
         }
         Request::Create(spec) => create(writer, spec.spec),
-        Request::Start { name } => start_or_restart(writer, require_name(name)?, false),
-        Request::Restart { name } => start_or_restart(writer, require_name(name)?, true),
+        Request::Start { name } => start_or_restart(writer, require_sandbox(name)?, false),
+        Request::Restart { name } => start_or_restart(writer, require_sandbox(name)?, true),
         Request::Status { name } => {
-            let name = require_name(name)?;
+            let name = require_sandbox(name)?;
             let client = SupervisorClient::new(&name);
             if client.is_running() {
                 proxy(writer, name, Request::Status { name: None })
@@ -437,7 +437,7 @@ fn dispatch(writer: &mut LocalStream, req: Request) -> anyhow::Result<()> {
             }
         }
         Request::Wait { name, timeout_secs } => {
-            let name = require_name(name)?;
+            let name = require_sandbox(name)?;
             let client = SupervisorClient::new(&name);
             if client.is_running() {
                 proxy(
@@ -463,162 +463,174 @@ fn dispatch(writer: &mut LocalStream, req: Request) -> anyhow::Result<()> {
             }
         }
         Request::Stop { name, force } => {
-            let name = require_name(name)?;
+            let name = require_sandbox(name)?;
             match end_orphan(&name) {
                 Some(done) => send(writer, &done),
                 None => proxy(writer, name, Request::Stop { name: None, force }),
             }
         }
         Request::Kill { name, signal } => {
-            let name = require_name(name)?;
+            let name = require_sandbox(name)?;
             match end_orphan(&name) {
                 Some(done) => send(writer, &done),
                 None => proxy(writer, name, Request::Kill { name: None, signal }),
             }
         }
-        Request::Drain { name } => {
-            proxy(writer, require_name(name)?, Request::Drain { name: None })
-        }
-        Request::Touch { name } => {
-            proxy(writer, require_name(name)?, Request::Touch { name: None })
-        }
-        Request::Pause { name } => {
-            proxy(writer, require_name(name)?, Request::Pause { name: None })
-        }
-        Request::Resume { name } => {
-            proxy(writer, require_name(name)?, Request::Resume { name: None })
-        }
+        Request::Drain { name } => proxy(
+            writer,
+            require_sandbox(name)?,
+            Request::Drain { name: None },
+        ),
+        Request::Touch { name } => proxy(
+            writer,
+            require_sandbox(name)?,
+            Request::Touch { name: None },
+        ),
+        Request::Pause { name } => proxy(
+            writer,
+            require_sandbox(name)?,
+            Request::Pause { name: None },
+        ),
+        Request::Resume { name } => proxy(
+            writer,
+            require_sandbox(name)?,
+            Request::Resume { name: None },
+        ),
         Request::Modify { name, spec } => proxy(
             writer,
-            require_name(name)?,
+            require_sandbox(name)?,
             Request::Modify { name: None, spec },
         ),
         Request::Remove {
             name,
             force,
             discard_unsaved,
-        } => remove_sandbox(writer, &require_name(name)?, force, discard_unsaved),
+        } => remove_sandbox(writer, &require_sandbox(name)?, force, discard_unsaved),
         Request::Exec(mut s) => {
-            let n = require_name(s.name.clone())?;
+            let n = require_sandbox(s.name.clone())?;
             s.name = None;
             proxy(writer, n, Request::Exec(s))
         }
         Request::ExecStream(mut s) => {
-            let n = require_name(s.name.clone())?;
+            let n = require_sandbox(s.name.clone())?;
             s.name = None;
             proxy(writer, n, Request::ExecStream(s))
         }
         Request::ExecDefault(mut s) => {
-            let n = require_name(s.name.clone())?;
+            let n = require_sandbox(s.name.clone())?;
             s.name = None;
             proxy(writer, n, Request::ExecDefault(s))
         }
         Request::Shell(mut s) => {
-            let n = require_name(s.name.clone())?;
+            let n = require_sandbox(s.name.clone())?;
             s.name = None;
             proxy(writer, n, Request::Shell(s))
         }
-        Request::Attach { name } => {
-            proxy(writer, require_name(name)?, Request::Attach { name: None })
-        }
+        Request::Attach { name } => proxy(
+            writer,
+            require_sandbox(name)?,
+            Request::Attach { name: None },
+        ),
         Request::AttachDefault { name } => proxy(
             writer,
-            require_name(name)?,
+            require_sandbox(name)?,
             Request::AttachDefault { name: None },
         ),
         Request::Logs(mut s) => {
-            let n = require_name(s.name.clone())?;
+            let n = require_sandbox(s.name.clone())?;
             s.name = None;
             proxy(writer, n, Request::Logs(s))
         }
-        Request::Metrics { name } => {
-            proxy(writer, require_name(name)?, Request::Metrics { name: None })
-        }
+        Request::Metrics { name } => proxy(
+            writer,
+            require_sandbox(name)?,
+            Request::Metrics { name: None },
+        ),
         Request::MetricsStream { name, interval_ms } => proxy(
             writer,
-            require_name(name)?,
+            require_sandbox(name)?,
             Request::MetricsStream {
                 name: None,
                 interval_ms,
             },
         ),
         Request::FsRead(mut s) => {
-            let n = require_name(s.name.clone())?;
+            let n = require_sandbox(s.name.clone())?;
             s.name = None;
             proxy(writer, n, Request::FsRead(s))
         }
         Request::FsReadToString(mut s) => {
-            let n = require_name(s.name.clone())?;
+            let n = require_sandbox(s.name.clone())?;
             s.name = None;
             proxy(writer, n, Request::FsReadToString(s))
         }
         Request::FsWrite(mut s) => {
-            let n = require_name(s.name.clone())?;
+            let n = require_sandbox(s.name.clone())?;
             s.name = None;
             proxy(writer, n, Request::FsWrite(s))
         }
         Request::FsList(mut s) => {
-            let n = require_name(s.name.clone())?;
+            let n = require_sandbox(s.name.clone())?;
             s.name = None;
             proxy(writer, n, Request::FsList(s))
         }
         Request::FsStat(mut s) => {
-            let n = require_name(s.name.clone())?;
+            let n = require_sandbox(s.name.clone())?;
             s.name = None;
             proxy(writer, n, Request::FsStat(s))
         }
         Request::FsExists(mut s) => {
-            let n = require_name(s.name.clone())?;
+            let n = require_sandbox(s.name.clone())?;
             s.name = None;
             proxy(writer, n, Request::FsExists(s))
         }
         Request::FsMkdir(mut s) => {
-            let n = require_name(s.name.clone())?;
+            let n = require_sandbox(s.name.clone())?;
             s.name = None;
             proxy(writer, n, Request::FsMkdir(s))
         }
         Request::FsRemove(mut s) => {
-            let n = require_name(s.name.clone())?;
+            let n = require_sandbox(s.name.clone())?;
             s.name = None;
             proxy(writer, n, Request::FsRemove(s))
         }
         Request::FsRemoveDir(mut s) => {
-            let n = require_name(s.name.clone())?;
+            let n = require_sandbox(s.name.clone())?;
             s.name = None;
             proxy(writer, n, Request::FsRemoveDir(s))
         }
         Request::FsCopy(mut s) => {
-            let n = require_name(s.name.clone())?;
+            let n = require_sandbox(s.name.clone())?;
             s.name = None;
             proxy(writer, n, Request::FsCopy(s))
         }
         Request::FsRename(mut s) => {
-            let n = require_name(s.name.clone())?;
+            let n = require_sandbox(s.name.clone())?;
             s.name = None;
             proxy(writer, n, Request::FsRename(s))
         }
         Request::FsCopyFromHost(mut s) => {
-            let n = require_name(s.name.clone())?;
+            let n = require_sandbox(s.name.clone())?;
             s.name = None;
             proxy(writer, n, Request::FsCopyFromHost(s))
         }
         Request::FsCopyToHost(mut s) => {
-            let n = require_name(s.name.clone())?;
+            let n = require_sandbox(s.name.clone())?;
             s.name = None;
             proxy(writer, n, Request::FsCopyToHost(s))
         }
         Request::SecretSet(mut s) => {
-            let n = require_name(s.name.clone())?;
+            let n = require_sandbox(s.name.clone())?;
             s.name = None;
             proxy(writer, n, Request::SecretSet(s))
         }
         Request::SecretList { name } => proxy(
             writer,
-            require_name(name)?,
+            require_sandbox(name)?,
             Request::SecretList { name: None },
         ),
         Request::SecretRemove(mut s) => {
-            let n = require_name(s.name.clone())?;
+            let n = require_sandbox(s.name.clone())?;
             s.name = None;
             proxy(writer, n, Request::SecretRemove(s))
         }
@@ -634,27 +646,27 @@ fn dispatch(writer: &mut LocalStream, req: Request) -> anyhow::Result<()> {
             send(writer, &host_volume(&registry, &sandboxes_dir(), &req))
         }
         Request::VolumeCreate(mut s) => {
-            let n = require_name(s.name.clone())?;
+            let n = require_sandbox(s.name.clone())?;
             s.name = None;
             proxy(writer, n, Request::VolumeCreate(s))
         }
         Request::VolumeList { name } => proxy(
             writer,
-            require_name(name)?,
+            require_sandbox(name)?,
             Request::VolumeList { name: None },
         ),
         Request::VolumeGet(mut s) => {
-            let n = require_name(s.name.clone())?;
+            let n = require_sandbox(s.name.clone())?;
             s.name = None;
             proxy(writer, n, Request::VolumeGet(s))
         }
         Request::VolumeRemove(mut s) => {
-            let n = require_name(s.name.clone())?;
+            let n = require_sandbox(s.name.clone())?;
             s.name = None;
             proxy(writer, n, Request::VolumeRemove(s))
         }
         Request::MountAdd(mut s) => {
-            let n = require_name(s.name.clone())?;
+            let n = require_sandbox(s.name.clone())?;
             s.name = None;
             proxy(writer, n, Request::MountAdd(s))
         }
@@ -833,24 +845,39 @@ fn host_volume(
     nanosb_cli::supervisor::volumes::respond(registry, req)
 }
 
-/// A request names a sandbox with text that is no name: answered as it is,
-/// where any other error of a verb is `internal`.
+/// A request names no sandbox, or none that exists: answered as it is, where any
+/// other error of a verb is `internal`.
 #[derive(Debug)]
-struct NoName(ProtocolError);
+struct Refused(ProtocolError);
 
-impl std::fmt::Display for NoName {
+impl std::fmt::Display for Refused {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         self.0.fmt(f)
     }
 }
 
-impl std::error::Error for NoName {}
+impl std::error::Error for Refused {}
 
 /// The sandbox a request is about, before anything is done with its name.
 fn require_name(name: Option<String>) -> anyhow::Result<String> {
-    let name = name.ok_or_else(|| anyhow::anyhow!("sandbox name is required for this verb"))?;
-    nanosb_protocol::check_sandbox_name(&name).map_err(NoName)?;
+    let name = name.ok_or_else(|| {
+        // (The desktop knows an older helper by this text.)
+        Refused(ProtocolError::bad_request(
+            "sandbox name is required for this verb",
+        ))
+    })?;
+    nanosb_protocol::check_sandbox_name(&name).map_err(Refused)?;
     Ok(name)
+}
+
+/// [`require_name`] of a sandbox that exists: one without a folder is
+/// `not_found`, whatever is asked of it.
+fn require_sandbox(name: Option<String>) -> anyhow::Result<String> {
+    let name = require_name(name)?;
+    match nanosb_host::supervisor::sandbox_dir(&name).is_dir() {
+        true => Ok(name),
+        false => Err(Refused(not_found(&name)).into()),
+    }
 }
 
 fn not_found(name: &str) -> ProtocolError {
@@ -862,11 +889,8 @@ fn snapshot_create(
     spec: nanosb_protocol::SnapshotCreateSpec,
 ) -> anyhow::Result<()> {
     let store = nanosb_cli::supervisor::snapshots::SnapshotStore::new();
-    let name = require_name(spec.name.clone())?;
+    let name = require_sandbox(spec.name.clone())?;
     let dir = nanosb_host::supervisor::sandbox_dir(&name);
-    if !dir.exists() {
-        return send(writer, &Response::Error(not_found(&name)));
-    }
     let image = std::fs::read_to_string(dir.join("config.json"))
         .ok()
         .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
