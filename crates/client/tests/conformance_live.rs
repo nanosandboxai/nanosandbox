@@ -10,10 +10,11 @@
 //! cannot drift apart.
 //!
 //!   cargo build -p nanosb-cli --no-default-features --features runtime-host --bin nanosb --bin nanosb-runtime
-//!   cargo test -p nanosb-client --test windows_conformance_live -- --ignored --nocapture
+//!   cargo test -p nanosb-client --test conformance_live -- --ignored --nocapture
 //!
-//! Needs the WHP support files (`NANOSB_DEPS_DIR`), the exec agent and
-//! internet access (image pull). Built on every OS; run on Windows.
+//! Needs libkrun (Windows: the WHP support files, `NANOSB_DEPS_DIR`), the exec
+//! agent and internet access (image pull). Runs on Linux, macOS and Windows;
+//! where they differ, each scenario expects the system's documented behaviour.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -475,8 +476,11 @@ fn exec_env_cwd(c: &Ctx) -> R {
     req.env = HashMap::from([("FOO".into(), "bar".into())]);
     req.user = Some("nobody".into());
     let out = exec_req(&c.boxed, req)?;
+    // `user` is honoured on Windows hosts only (docs/protocol/protocol.md);
+    // elsewhere this sandbox, with no spec `user`, runs it as root.
+    let who = if cfg!(windows) { "nobody" } else { "root" };
     check(
-        out.exit_code == 0 && out.stdout == "/work\nbar\nnobody\n",
+        out.exit_code == 0 && out.stdout == format!("/work\nbar\n{who}\n"),
         format!("{out:?}"),
     )
 }
@@ -805,9 +809,12 @@ fn volumes_mount_add(c: &Ctx) -> R {
     let host = c.tmp.join("data");
     std::fs::create_dir_all(&host).map_err(e)?;
     std::fs::write(host.join("from-host.txt"), "live\n").map_err(e)?;
-    c.boxed
-        .mount_add(MountSpec::bind(host.to_string_lossy(), "/mnt/data"))
-        .map_err(e)?;
+    let data = MountSpec::bind(host.to_string_lossy(), "/mnt/data");
+    // Only Windows has live mounts (docs/protocol/protocol.md).
+    if !cfg!(windows) {
+        return expect_code(c.boxed.mount_add(data), ErrorCode::Unsupported);
+    }
+    c.boxed.mount_add(data).map_err(e)?;
     let out = sh(&c.boxed, "cat /mnt/data/from-host.txt")?;
     check(out.stdout == "live\n", format!("{out:?}"))?;
     let mut readonly = MountSpec::bind(host.to_string_lossy(), "/mnt/ro");

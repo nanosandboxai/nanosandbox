@@ -25,7 +25,7 @@ crates/client/tests/windows_mounts_live.rs	runtime	windows
 crates/client/tests/windows_network_live.rs	runtime	windows	
 crates/client/tests/windows_workspace_live.rs	runtime	windows	
 crates/client/tests/windows_cli_live.rs	runtime	windows	
-crates/client/tests/windows_conformance_live.rs	sdk	macos,linux,windows	one test over all 40 SDK scenarios against real sandboxes
+crates/client/tests/conformance_live.rs	sdk	macos,linux,windows	one test over all 40 SDK scenarios against real sandboxes
 src/tui/vm_test.rs	tui	macos,linux	
 crates/client/tests/windows_tui_live.rs	tui	windows	
 crates/client/tests/windows_tui_screen.rs	tui	windows	
