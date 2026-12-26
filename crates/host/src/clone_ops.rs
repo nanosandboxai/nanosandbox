@@ -176,10 +176,10 @@ pub fn branch_label(config_text: &str) -> Option<String> {
 /// clone's path, a path inside it, or a `<host>:<guest>` mount of either
 /// ([`names_path`]): `…/a1` never matches `…/a10`.
 pub fn leftover_branch(configs: &[String], clone: &Path) -> Option<String> {
-    let needle = path_key(&clone.to_string_lossy());
+    let sought = Sought::of(clone);
     let mut found: Vec<String> = configs
         .iter()
-        .filter(|text| config_names_path(text, &needle))
+        .filter(|text| config_names_path(text, &sought))
         .filter_map(|text| branch_label(text))
         .collect();
     found.sort();
@@ -190,32 +190,57 @@ pub fn leftover_branch(configs: &[String], clone: &Path) -> Option<String> {
     }
 }
 
-/// Whether a JSON string value of the config `text` (a stream: `config.json`
-/// then `deploy.json`) names the path whose [`path_key`] is `needle`.
-fn config_names_path(text: &str, needle: &str) -> bool {
-    config_names_path_on(text, needle, cfg!(windows))
+/// A path that saved configs are searched for.
+struct Sought {
+    /// Its [`path_key`].
+    key: String,
+    /// The folder itself, if it is there: it has more names than one (a short
+    /// name on Windows, a link above it).
+    id: Option<nanosb_platform::fs::FileId>,
+    windows: bool,
 }
 
-fn config_names_path_on(text: &str, needle: &str, windows: bool) -> bool {
-    fn walk(v: &serde_json::Value, needle: &str, windows: bool) -> bool {
+impl Sought {
+    fn of(path: &Path) -> Self {
+        Self {
+            key: path_key(&path.to_string_lossy()),
+            id: nanosb_platform::fs::path_file_id(path).ok(),
+            windows: cfg!(windows),
+        }
+    }
+
+    /// Whether the string `value` names it: by its text ([`names_path`]), or as a
+    /// path to that folder or into it.
+    fn named_by(&self, value: &str) -> bool {
+        let same = |at: &Path| nanosb_platform::fs::path_file_id(at).ok() == self.id;
+        names_path(value, &self.key, self.windows)
+            || (self.id.is_some()
+                && Path::new(value).is_absolute()
+                && Path::new(value).ancestors().any(same))
+    }
+}
+
+/// Whether a JSON string value of the config `text` (a stream: `config.json`
+/// then `deploy.json`) names `sought`.
+fn config_names_path(text: &str, sought: &Sought) -> bool {
+    fn walk(v: &serde_json::Value, sought: &Sought) -> bool {
         match v {
             serde_json::Value::String(s) => {
                 // `deploy.json` holds the config and the mounts as JSON in a
                 // string, in which a path is escaped once more.
                 let inner = || serde_json::from_str::<serde_json::Value>(s).ok();
-                names_path(s, needle, windows)
-                    || (s.starts_with(['{', '['])
-                        && inner().is_some_and(|v| walk(&v, needle, windows)))
+                sought.named_by(s)
+                    || (s.starts_with(['{', '[']) && inner().is_some_and(|v| walk(&v, sought)))
             }
-            serde_json::Value::Array(a) => a.iter().any(|x| walk(x, needle, windows)),
-            serde_json::Value::Object(o) => o.values().any(|x| walk(x, needle, windows)),
+            serde_json::Value::Array(a) => a.iter().any(|x| walk(x, sought)),
+            serde_json::Value::Object(o) => o.values().any(|x| walk(x, sought)),
             _ => false,
         }
     }
     serde_json::Deserializer::from_str(text)
         .into_iter::<serde_json::Value>()
         .map_while(Result::ok)
-        .any(|v| walk(&v, needle, windows))
+        .any(|v| walk(&v, sought))
 }
 
 /// Whether the string `value` names the path keyed `needle`: the path
@@ -246,7 +271,7 @@ fn names_path(value: &str, needle: &str, windows: bool) -> bool {
 pub fn config_names(text: &str, path: &Path) -> Option<bool> {
     let read = serde_json::Deserializer::from_str(text).into_iter::<serde_json::Value>();
     let whole = read.into_iter().all(|v| v.is_ok());
-    let names = config_names_path(text, &path_key(&path.to_string_lossy()));
+    let names = config_names_path(text, &Sought::of(path));
     (names || whole).then_some(names)
 }
 
@@ -291,13 +316,13 @@ pub fn sandbox_config_texts(sandboxes_root: &Path) -> Vec<String> {
 }
 
 /// Whether the saved config of the sandbox in `dir` names the path keyed
-/// `needle`; `None` when none of it can be read.
-fn names_clone(dir: &Path, needle: &str) -> Option<bool> {
+/// `sought`; `None` when none of it can be read.
+fn names_clone(dir: &Path, sought: &Sought) -> Option<bool> {
     let mut read = false;
     let names = ["config.json", "deploy.json"].iter().any(|f| {
         std::fs::read_to_string(dir.join(f)).is_ok_and(|text| {
             read |= serde_json::from_str::<serde_json::Value>(&text).is_ok();
-            config_names_path(&text, needle)
+            config_names_path(&text, sought)
         })
     });
     (names || read).then_some(names)
@@ -314,11 +339,11 @@ fn busy(dir: &Path) -> bool {
 /// started, if any (its saved config names it): its agent is writing there. One that runs and
 /// whose config can't be read counts: nobody knows what it works in.
 pub fn running_user_of(sandboxes_root: &Path, clone: &Path) -> Option<String> {
-    let needle = path_key(&clone.to_string_lossy());
+    let sought = Sought::of(clone);
     std::fs::read_dir(sandboxes_root)
         .ok()?
         .flatten()
-        .find(|e| names_clone(&e.path(), &needle).unwrap_or(true) && busy(&e.path()))
+        .find(|e| names_clone(&e.path(), &sought).unwrap_or(true) && busy(&e.path()))
         .map(|e| e.file_name().to_string_lossy().into_owned())
 }
 
@@ -345,7 +370,7 @@ fn other_user_within(
     me: &str,
     within: std::time::Duration,
 ) -> Result<Option<String>, String> {
-    let needle = path_key(&clone.to_string_lossy());
+    let sought = Sought::of(clone);
     let unlisted = |e: std::io::Error| {
         format!(
             "the sandboxes in {} could not be listed, so it is not known whether another one works in the clone: {e}",
@@ -363,7 +388,7 @@ fn other_user_within(
             continue;
         }
         let used = loop {
-            match works_in(&entry.path(), &needle) {
+            match works_in(&entry.path(), &sought) {
                 WorksIn::Yes | WorksIn::Unreadable => break true,
                 WorksIn::No => break false,
                 WorksIn::NotSaid if !busy(&entry.path()) => break false,
@@ -388,18 +413,18 @@ enum WorksIn {
     NotSaid,
 }
 
-fn works_in(dir: &Path, needle: &str) -> WorksIn {
-    let (mut unreadable, mut missing) = (false, false);
+fn works_in(dir: &Path, sought: &Sought) -> WorksIn {
+    let (mut unreadable, mut missing) = (false, None);
     for file in ["config.json", "deploy.json"] {
         match std::fs::read(dir.join(file)) {
             Ok(text) => {
                 let text = String::from_utf8_lossy(&text);
-                if config_names_path(&text, needle) {
+                if config_names_path(&text, sought) {
                     return WorksIn::Yes;
                 }
                 unreadable |= serde_json::from_str::<serde_json::Value>(&text).is_err();
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => missing = true,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => missing = missing.or(Some(file)),
             Err(_) => unreadable = true,
         }
     }
@@ -407,8 +432,11 @@ fn works_in(dir: &Path, needle: &str) -> WorksIn {
         // One that is being written is whole in a moment.
         (true, _) if busy(dir) => WorksIn::NotSaid,
         (true, _) => WorksIn::Unreadable,
-        (false, true) => WorksIn::NotSaid,
-        (false, false) => WorksIn::No,
+        // `deploy.json` is written before the supervisor starts. One that runs
+        // without it was started by its bare config (`nanosb supervise`).
+        (false, Some("deploy.json")) if !crate::starting::under_way(dir) => WorksIn::No,
+        (false, Some(_)) => WorksIn::NotSaid,
+        (false, None) => WorksIn::No,
     }
 }
 
@@ -438,8 +466,8 @@ pub fn clones_of(sandbox_dir: &Path) -> Vec<PathBuf> {
         .collect();
     let mut all = all_clones();
     all.retain(|c| {
-        let needle = path_key(&c.to_string_lossy());
-        texts.iter().any(|t| config_names_path(t, &needle))
+        let sought = Sought::of(c);
+        texts.iter().any(|t| config_names_path(t, &sought))
     });
     all
 }
@@ -864,6 +892,59 @@ pub fn compute_project_commits(
 mod tests {
     use super::*;
 
+    /// One folder has several names (Windows: `RUNNER~1` for `runneradmin`, `\\\\?\\`;
+    /// macOS: `/var` for `/private/var`; any link), and a config may have another
+    /// one than the clone's record. The same folder counts, not the same text.
+    #[test]
+    fn a_clone_is_found_by_any_name_of_its_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let real = tmp.path().join("a long name");
+        let (clone, other) = (real.join("clones/a1"), real.join("clones/a2"));
+        std::fs::create_dir_all(clone.join("sub")).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        #[cfg(unix)]
+        let named = {
+            std::os::unix::fs::symlink(&real, tmp.path().join("short")).unwrap();
+            tmp.path().join("short/clones/a1")
+        };
+        // (Its short name too where the temp folder has one, as on GitHub.)
+        #[cfg(windows)]
+        let named = clone.canonicalize().unwrap();
+        let text = |at: &Path| {
+            let mounts = serde_json::json!([{ "host_path": at }]).to_string();
+            serde_json::json!({ "extra_mounts_json": mounts }).to_string()
+        };
+        for at in [&named, &named.join("sub")] {
+            assert_eq!(config_names(&text(at), &clone), Some(true), "{at:?}");
+            assert_eq!(config_names(&text(at), &other), Some(false), "{at:?}");
+        }
+        assert_eq!(config_names(&text(&clone), &named), Some(true));
+        // The folder it is in is not it.
+        assert_eq!(config_names(&text(&real), &clone), Some(false));
+        // Gone: only its name is left to go by.
+        std::fs::remove_dir_all(&clone).unwrap();
+        assert_eq!(config_names(&text(&clone), &clone), Some(true));
+    }
+
+    /// One that runs without a `deploy.json` (`nanosb supervise` of the cloud)
+    /// works in no clone; one without any record is not known.
+    #[test]
+    fn a_running_sandbox_without_a_deploy_record_works_in_no_clone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (root, clone) = (tmp.path().join("sandboxes"), tmp.path().join("clones/a1"));
+        let dir = root.join("cloud");
+        std::fs::create_dir_all(&dir).unwrap();
+        let state = serde_json::json!({
+            "sandbox_name": "cloud", "state": "running", "pid": null, "exit_code": null,
+            "started_at": "t", "config_hash": "h", "supervisor_pid": std::process::id(),
+        });
+        std::fs::write(dir.join("state.json"), state.to_string()).unwrap();
+        let ask = || other_user_within(&root, &clone, "one", std::time::Duration::ZERO);
+        assert_eq!(ask(), Ok(Some("cloud".into())));
+        std::fs::write(dir.join("config.json"), "{}").unwrap();
+        assert_eq!(ask(), Ok(None));
+    }
+
     /// A sandbox that is being made (a fork whose records are being copied, any
     /// create) is waited for until it says what it works in; one that does not say
     /// counts as working in the clone.
@@ -911,6 +992,11 @@ mod tests {
     /// more. In each form Windows gives a path, and no other clone.
     #[test]
     fn a_clone_is_found_in_the_mounts_of_a_deploy_record() {
+        let named = |path: &str, windows| Sought {
+            key: path_key_on(path, windows),
+            id: None,
+            windows,
+        };
         let deploy = |host: &str| {
             let mounts = serde_json::json!([
                 {"tag": "agent", "host_path": "x", "target": "/agent"},
@@ -922,26 +1008,29 @@ mod tests {
             })
             .to_string()
         };
-        let clone = path_key_on(r"C:\nsb cli-ü\clones\f03b\1d6fef15", true);
+        let clone = named(r"C:\nsb cli-ü\clones\f03b\1d6fef15", true);
         for host in [
             r"C:\nsb cli-ü\clones\f03b\1d6fef15",
             r"\\?\C:\nsb cli-ü\clones\f03b\1d6fef15",
             r"c:\NSB cli-ü\clones/f03b/1d6fef15",
         ] {
-            assert!(config_names_path_on(&deploy(host), &clone, true), "{host}");
+            assert!(config_names_path(&deploy(host), &clone), "{host}");
         }
         for host in [
             r"C:\nsb cli-ü\clones\f03b\1d6fef15-2",
             r"D:\nsb cli-ü\clones\f03b\1d6fef15",
         ] {
-            assert!(!config_names_path_on(&deploy(host), &clone, true), "{host}");
+            assert!(!config_names_path(&deploy(host), &clone), "{host}");
         }
-        let share = path_key_on(r"\\srv\clones\a1", true);
+        let share = named(r"\\srv\clones\a1", true);
         let verbatim = deploy(r"\\?\UNC\srv\clones\a1");
-        assert!(config_names_path_on(&verbatim, &share, true));
+        assert!(config_names_path(&verbatim, &share));
         // A name with a backslash or a quote in it, elsewhere.
         for host in ["/home/me/clones/a1", "/home/a\\b \"c\"/clones/a1"] {
-            assert!(config_names_path_on(&deploy(host), host, false), "{host}");
+            assert!(
+                config_names_path(&deploy(host), &named(host, false)),
+                "{host}"
+            );
         }
     }
 

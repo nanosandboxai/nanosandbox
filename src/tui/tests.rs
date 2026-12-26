@@ -2966,6 +2966,8 @@ pub(crate) fn ensure_fake_running_supervisor() {
             "config_hash": "",
             "supervisor_pid": std::process::id() as i32,
         });
+        // (As every sandbox that runs has: what it works in is known.)
+        let _ = std::fs::write(sbox.join("config.json"), "{}");
         let _ = std::fs::write(sbox.join("state.json"), state.to_string());
         let _ = std::fs::write(sbox.join("config.json"), r#"{"mounts":[]}"#);
         std::env::set_var("NANOSB_HOME", home);
