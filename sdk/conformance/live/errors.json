@@ -1,0 +1,16 @@
+{
+  "why": "every error code that a user of an SDK can cause (transport: attach, timeout: wait)",
+  "steps": [
+    {"op": "create", "box": "${run}-a"},
+    {"op": "fs_read", "box": "${run}-a", "path": "relative", "error": "bad_request"},
+    {"op": "fs_read", "box": "${run}-a", "path": "/missing", "error": "io"},
+    {"op": "exec", "box": "${run}-a", "command": "no-such-program", "args": [], "error": "io"},
+    {"op": "get", "box": "${run}-none", "error": "not_found"},
+    {"op": "create", "box": "${run}-a", "error": "invalid_state"},
+    {"op": "kill_with", "box": "${run}-a", "signal": 10, "error": "unsupported"},
+    {"op": "create", "box": "${run}-b", "spec": {"security": {"seccomp_profile": "default"}}, "error": "unsupported"},
+    {"op": "create", "box": "${run}-c", "spec": {"command": "/no-such-program"}, "error": "internal"},
+    {"op": "get", "box": "${run}-c", "expect": {"name": "${run}-c", "state": "error", "paused": false, "labels": {}}},
+    {"op": "exec", "box": "${run}-a", "command": "echo", "args": ["still here"], "expect": {"exit_code": 0, "stdout": "still here\n", "stderr": ""}}
+  ]
+}
