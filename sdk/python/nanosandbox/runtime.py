@@ -278,7 +278,7 @@ def _sdk_version() -> str:
 
         return _dist_version("nanosandbox-sdk")
     except Exception:
-        return "0.3.0"
+        return "0.4.0"
 
 
 def _provisioner_env() -> dict:

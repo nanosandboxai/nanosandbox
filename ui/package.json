@@ -1,7 +1,7 @@
 {
   "name": "@nanosandbox/ui",
   "private": true,
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Nanosandbox UI kit: small Lit components and design tokens.",
   "type": "module",
   "license": "Apache-2.0",

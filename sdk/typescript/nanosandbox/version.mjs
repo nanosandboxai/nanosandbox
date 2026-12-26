@@ -10,7 +10,7 @@ let cached = null;
 // The release version, kept in sync by scripts/set-sdk-version.sh; used when
 // package.json cannot be read.
 function releaseVersion() {
-  return "0.3.0";
+  return "0.4.0";
 }
 
 /** The SDK version (`package.json` `version`; the release version if unreadable). */
