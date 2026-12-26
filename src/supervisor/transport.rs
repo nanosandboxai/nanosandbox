@@ -14,6 +14,10 @@ use std::time::{Duration, Instant};
 /// growing the supervisor's memory without bound.
 pub const MAX_CONTROL_LINE: usize = 1024 * 1024;
 
+/// Longest request of the versioned protocol: a whole file of 12 MB in an
+/// `fs_write` (base64), or as much input for an `exec`.
+pub const MAX_REQUEST_LINE: usize = 16 * 1024 * 1024;
+
 /// How long a line that has begun is waited for when the stream's read
 /// timeout fires before its newline; past it the timeout is returned (and
 /// the part read is lost).
@@ -25,7 +29,15 @@ pub const MID_LINE_WAIT: Duration = Duration::from_secs(30);
 /// a caller can poll; once the line has begun it waits for the rest (up to
 /// [`MID_LINE_WAIT`]) instead of dropping the part read.
 pub fn read_line_bounded<R: BufRead>(r: &mut R, buf: &mut String, max: usize) -> io::Result<usize> {
-    read_line_waiting(r, buf, max, MID_LINE_WAIT)
+    read_line_waiting(r, buf, max, MID_LINE_WAIT, false)
+}
+
+/// [`read_line_bounded`] for a client that is told what is wrong: a line longer
+/// than `max` is read to its end, and not kept, before the `InvalidData`, so the
+/// next one can be read. (Hung up on while it still writes, the client would only
+/// see a broken connection.)
+pub fn read_request_line<R: BufRead>(r: &mut R, buf: &mut String, max: usize) -> io::Result<usize> {
+    read_line_waiting(r, buf, max, MID_LINE_WAIT, true)
 }
 
 fn read_line_waiting<R: BufRead>(
@@ -33,8 +45,10 @@ fn read_line_waiting<R: BufRead>(
     buf: &mut String,
     max: usize,
     mid_line: Duration,
+    to_its_end: bool,
 ) -> io::Result<usize> {
     let mut bytes = Vec::new();
+    let mut too_long = false;
     let mut begun: Option<Instant> = None;
     loop {
         let (done, used) = {
@@ -71,6 +85,10 @@ fn read_line_waiting<R: BufRead>(
             begun = Some(Instant::now());
         }
         if bytes.len() > max {
+            too_long = true;
+            bytes = Vec::new();
+        }
+        if too_long && (done || !to_its_end) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!("control line longer than {max} bytes"),
@@ -117,6 +135,21 @@ mod tests {
         assert!(line.is_empty());
     }
 
+    /// A request that is too long is read over, and the one behind it is read.
+    #[test]
+    fn a_request_behind_one_that_is_too_long_is_read() {
+        for long in [65, 8 * 1024 * 1024] {
+            let mut lines = vec![b'a'; long];
+            lines.extend_from_slice(b"\nnext\n");
+            let mut r = BufReader::new(&lines[..]);
+            let mut line = String::new();
+            let err = read_request_line(&mut r, &mut line, 64).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+            assert_eq!(read_request_line(&mut r, &mut line, 64).unwrap(), 5);
+            assert_eq!(line, "next\n");
+        }
+    }
+
     /// Reads `steps` in turn: bytes, or a read timeout.
     struct Steps(VecDeque<Option<&'static [u8]>>);
 
@@ -161,7 +194,7 @@ mod tests {
         let steps = [Some(&b"half"[..]), None];
         let mut r = BufReader::new(Steps(steps.into_iter().collect()));
         let mut line = String::new();
-        let err = read_line_waiting(&mut r, &mut line, 64, Duration::ZERO).unwrap_err();
+        let err = read_line_waiting(&mut r, &mut line, 64, Duration::ZERO, false).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::WouldBlock);
     }
 

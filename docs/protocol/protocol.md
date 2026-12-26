@@ -451,7 +451,12 @@ Runtimes whose guest exec agent predates this clamp return **no bytes** for a
 window that runs past the end of the file; the fix ships with the next runtime
 bundle / exec-agent release.
 
-**`FsWriteSpec`** — `{ name?, path, data_base64, append, mode? }`.
+**`FsWriteSpec`** — `{ name?, path, data_base64, append, mode? }`. The whole
+request, as one line, is at most 16 MiB: a file of about 12 MB. A longer one is
+answered `bad_request`; write such a file with `fs_write_stream`. The same holds for
+every request to a sandbox, so for the `stdin` of an `exec` too. (Helpers up to
+0.3.0 took 1 MiB, about 768 KB of a file, and closed the connection on more.) A
+body frame of a stream (`fs_data`, `exec_input`, `attach_input`) is at most 1 MiB.
 
 **`FsWriteStreamSpec`** — `{ name?, path, append, mode? }`. The opening frame of
 a streamed write; `fs_data` frames follow.

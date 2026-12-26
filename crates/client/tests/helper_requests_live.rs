@@ -107,3 +107,38 @@ fn exec_gives_a_command_its_input() {
         }
     }
 }
+
+/// A file of a few MB goes in one `fs_write`; one that is too large for that is
+/// refused with the reason, and the connection goes on.
+#[test]
+#[ignore = "boots a microVM"]
+fn a_large_file_is_written_or_refused_with_the_reason() {
+    use nanosb_client::Error;
+    use nanosb_protocol::{base64_encode, ErrorCode, FsWriteSpec};
+    let d = start_daemon("large");
+    let sb = sandbox(&d, "large");
+    let data: Vec<u8> = (0..3_000_000u32).map(|n| (n * 7 % 251) as u8).collect();
+    let on = sb.client.sandbox(sb.name.clone());
+    on.fs_write("/tmp/large", &data).expect("3 MB");
+    assert!(on.fs_read("/tmp/large").unwrap() == data);
+
+    let mut conn = Connection::dial_with_timeout(&d.socket, Duration::from_secs(30)).unwrap();
+    let write = Request::FsWrite(FsWriteSpec {
+        name: Some(sb.name.clone()),
+        path: "/tmp/too-large".into(),
+        data_base64: base64_encode(&vec![0; 13_000_000]),
+        append: false,
+        mode: None,
+    });
+    match conn.call(&write) {
+        Err(Error::Protocol(e)) if e.code == ErrorCode::BadRequest => {
+            assert!(e.message.contains("fs_write_stream"), "{e}")
+        }
+        other => panic!("{other:?}"),
+    }
+    let next = Request::Exec(Box::new(command(&sb, "ls /tmp/too-large; echo next")));
+    match conn.call(&next).unwrap() {
+        Response::ExecResult(r) => assert_eq!(r.stdout, "next\n"),
+        other => panic!("{other:?}"),
+    }
+}

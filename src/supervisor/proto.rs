@@ -150,10 +150,10 @@ pub fn serve(
         scratch.clear();
         let read = match next.take() {
             Some(req) => Ok(Some(req)),
-            None => super::transport::read_line_bounded(
+            None => super::transport::read_request_line(
                 &mut reader,
                 &mut scratch,
-                super::transport::MAX_CONTROL_LINE,
+                super::transport::MAX_REQUEST_LINE,
             )
             .map(|n| (n > 0).then(|| std::mem::take(&mut scratch))),
         };
@@ -193,6 +193,16 @@ pub fn serve(
                 ))
                 .then(|| ctx.end.answering());
                 if handle(&mut stream, &mut reader, ctx, req, &mut next).is_err() {
+                    break;
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
+                let why = format!(
+                    "{e}; write a large file in pieces (`fs_write_stream`), give a command \
+                     much input as it runs (`exec_stream`)"
+                );
+                let why = nanosb_protocol::ProtocolError::bad_request(why);
+                if send(&mut stream, &Response::Error(why)).is_err() {
                     break;
                 }
             }
