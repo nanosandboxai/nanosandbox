@@ -189,6 +189,11 @@ export class Conn {
 
   async call(message) {
     this.send(message);
+    return this.nextFrame();
+  }
+
+  /** The next frame; an `error` frame is thrown. */
+  async nextFrame() {
     const resp = await this.recv();
     if (resp.type === "error") {
       throw new NanosbError(resp.code ?? "internal", resp.message ?? "");

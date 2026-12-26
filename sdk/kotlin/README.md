@@ -344,9 +344,9 @@ cargo build -p nanosb-conformance     # the harness
 
 `conformance` runs from the repository root (the driver resolves
 `sdk/conformance/scenarios` and `target/debug/nanosb-conformance`); override the
-harness path with `NANOSB_CONFORMANCE_BIN`. Expected output: `41 passed, 0
-failed` (the 40 scenarios
-and `builders.json`), exit code 0.
+harness path with `NANOSB_CONFORMANCE_BIN`. Expected output: `42 passed, 0
+failed` (the 40 scenarios,
+`builders.json` and `late_error.json`), exit code 0.
 
 Live microVM E2E (opt-in; needs the helper + libkrun/gvproxy + a cached image):
 

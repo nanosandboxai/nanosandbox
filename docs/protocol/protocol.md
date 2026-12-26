@@ -629,6 +629,8 @@ The contract:
    - `{"type":"guest","event":"exit"|"error",...}` for exec/attach streams.
    - `{"type":"event","event":"done"}` for logs-follow / metrics_stream /
      image_pull (a failed pull ends with an `error` frame instead).
+   - An `error` frame can end any of them, also after other frames. The client
+     must report it: nothing follows, and the connection can stay open.
 4. The client must not send another request on the same connection until the
    stream has terminated.
 

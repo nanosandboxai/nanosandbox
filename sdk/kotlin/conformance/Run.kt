@@ -612,6 +612,11 @@ private fun evaluateAssert(assertBlock: Json, state: DriverState): List<String> 
         check(state.attachExitCode.toLong() == want,
             "attach_exit_code: expected $want, got ${state.attachExitCode}")
     }
+    if (assertBlock.has("error_codes")) {
+        val want = joinStrings(assertBlock.getArr("error_codes"))
+        val got = state.errors.joinToString(",") { it.code }
+        check(got == want, "error_codes: expected $want, got $got")
+    }
     if (assertBlock.has("error_code")) {
         val want = assertBlock.getStr("error_code")
         val got = if (state.errors.isEmpty()) "" else state.errors[0].code
@@ -876,6 +881,7 @@ fun main(args: Array<String>) {
     }
     files.sort()
     files.add("sdk/conformance/builders.json")
+    files.add("sdk/conformance/late_error.json")
 
     var passed = 0
     var failed = 0

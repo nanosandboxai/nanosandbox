@@ -615,6 +615,16 @@ class Driver {
                 failures.Add(String.Format("attach_exit_code: expected %d, got %d", want, state.attachExitCode));
             }
         }
+        if (assertBlock.has("error_codes")) {
+            List<String> got = new List<String>();
+            foreach (ErrorPair e in state.errors) {
+                got.Add(e.errorCode);
+            }
+            String want = joinValues(assertBlock.arr("error_codes"));
+            if (!want.Equals(join(got))) {
+                failures.Add("error_codes: expected " + want + ", got " + join(got));
+            }
+        }
         if (assertBlock.has("error_code")) {
             String want = assertBlock.str("error_code");
             String got = state.errors.Count > 0 ? state.errors[0].errorCode : "";

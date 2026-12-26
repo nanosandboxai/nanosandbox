@@ -119,6 +119,10 @@ class _Conn:
 
     def call(self, message: Dict[str, Any]) -> Dict[str, Any]:
         self.send(message)
+        return self.next_frame()
+
+    def next_frame(self) -> Dict[str, Any]:
+        """The next frame; an ``error`` frame is raised."""
         resp = self.recv()
         if resp.get("type") == "error":
             raise NanosbError(resp.get("code", "internal"), resp.get("message", ""))
@@ -424,7 +428,7 @@ class Sandbox:
             if ack.get("type") == "error":
                 raise NanosbError(ack.get("code", "internal"), ack.get("message", ""))
             while True:
-                resp = conn.recv()
+                resp = conn.next_frame()
                 if resp.get("type") != "guest":
                     continue
                 event = resp.get("event")
@@ -448,7 +452,7 @@ class Sandbox:
             if ack.get("type") == "error":
                 raise NanosbError(ack.get("code", "internal"), ack.get("message", ""))
             while True:
-                resp = conn.recv()
+                resp = conn.next_frame()
                 if resp.get("type") != "guest":
                     continue
                 on_event(resp)
@@ -480,7 +484,7 @@ class Sandbox:
             if ack.get("type") == "error":
                 raise NanosbError(ack.get("code", "internal"), ack.get("message", ""))
             while True:
-                resp = conn.recv()
+                resp = conn.next_frame()
                 if resp.get("type") != "event":
                     continue
                 if resp.get("event") == "done":
@@ -519,7 +523,7 @@ class Sandbox:
             if ack.get("type") == "error":
                 raise NanosbError(ack.get("code", "internal"), ack.get("message", ""))
             while True:
-                resp = conn.recv()
+                resp = conn.next_frame()
                 if resp.get("type") != "event":
                     continue
                 if resp.get("event") == "done":
@@ -547,7 +551,7 @@ class Sandbox:
             if ack.get("type") == "error":
                 raise NanosbError(ack.get("code", "internal"), ack.get("message", ""))
             while True:
-                resp = conn.recv()
+                resp = conn.next_frame()
                 if resp.get("type") != "event":
                     continue
                 if resp.get("event") == "done":
@@ -729,11 +733,9 @@ class AttachSession:
         if not self._ended:
             self._conn.send(message)
         while not self._ended:
-            resp = self._conn.recv()
+            resp = self._conn.next_frame()
             if resp.get("type") == "ok":
                 return
-            if resp.get("type") == "error":
-                raise NanosbError(resp.get("code", "internal"), resp.get("message", ""))
             if resp.get("type") == "guest":
                 self._take(resp)
         raise NanosbError("transport", "attach stream ended before the ack")
@@ -746,9 +748,7 @@ class AttachSession:
 
     def read_events(self) -> Optional[Dict[str, Any]]:
         while not self._pending and not self._ended:
-            resp = self._conn.recv()
-            if resp.get("type") == "error":
-                raise NanosbError(resp.get("code", "internal"), resp.get("message", ""))
+            resp = self._conn.next_frame()
             if resp.get("type") == "guest":
                 self._take(resp)
         return self._pending.popleft() if self._pending else None

@@ -188,8 +188,8 @@ dotnet  run --project sdk/dotnet/conformance
 java    -cp sdk/kotlin/nanosandbox-sdk-kotlin.jar nanosandbox.kt.RunKt
 ```
 
-Expected: `41 passed, 0 failed` (the 40 scenarios and
-`builders.json`).
+Expected: `42 passed, 0 failed` (the 40 scenarios,
+`builders.json` and `late_error.json`).
 
 ## Real microVM end-to-end
 

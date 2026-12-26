@@ -744,6 +744,15 @@ public class Run {
             check.accept(state.attachExitCode == want,
                     "attach_exit_code: expected " + want + ", got " + state.attachExitCode);
         }
+        if (assertBlock.has("error_codes")) {
+            List<String> got = new ArrayList<>();
+            for (ErrorPair e : state.errors) {
+                got.add(e.code);
+            }
+            String want = joinStrings(assertBlock.getArr("error_codes"));
+            check.accept(String.join(",", got).equals(want),
+                    "error_codes: expected " + want + ", got " + String.join(",", got));
+        }
         if (assertBlock.has("error_code")) {
             String want = assertBlock.getStr("error_code");
             String got = state.errors.isEmpty() ? "" : state.errors.get(0).code;
@@ -1006,6 +1015,7 @@ public class Run {
         }
         Collections.sort(files);
         files.add("sdk/conformance/builders.json");
+        files.add("sdk/conformance/late_error.json");
 
         int passed = 0;
         int failed = 0;

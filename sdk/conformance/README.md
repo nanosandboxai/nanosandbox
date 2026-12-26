@@ -10,6 +10,7 @@ sdk/conformance/
 ├── SPEC.md        # scenario schema + per-SDK driver contract (read this first)
 ├── README.md      # this file
 ├── builders.json  # the specs every SDK's builders must make (SPEC.md §4)
+├── late_error.json # streams that end with an error frame (SPEC.md §4)
 └── scenarios/     # 40 scripted scenario JSON files
 ```
 

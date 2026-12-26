@@ -30,6 +30,7 @@ _SDK_ROOT = os.path.dirname(_HERE)  # sdk/python
 _REPO_ROOT = os.path.dirname(os.path.dirname(_SDK_ROOT))  # repo root
 _SCENARIOS_DIR = os.path.join(_REPO_ROOT, "sdk", "conformance", "scenarios")
 _BUILDERS = os.path.join(_REPO_ROOT, "sdk", "conformance", "builders.json")
+_LATE_ERROR = os.path.join(_REPO_ROOT, "sdk", "conformance", "late_error.json")
 
 if _SDK_ROOT not in sys.path:
     sys.path.insert(0, _SDK_ROOT)
@@ -607,6 +608,9 @@ def evaluate_assert(assert_block: Dict[str, Any], state: DriverState) -> List[st
         check(state.attach_exit_code == assert_block["attach_exit_code"], f"attach_exit_code: expected {assert_block['attach_exit_code']}, got {state.attach_exit_code}")
     if "session_output" in assert_block:
         check(state.session_output == assert_block["session_output"], f"session_output: expected {assert_block['session_output']}, got {state.session_output}")
+    if "error_codes" in assert_block:
+        got = [code for code, _ in state.errors]
+        check(got == assert_block["error_codes"], f"error_codes: expected {assert_block['error_codes']}, got {got}")
     if "error_code" in assert_block:
         got = state.errors[0][0] if state.errors else None
         check(got == assert_block["error_code"], f"error_code: expected {assert_block['error_code']}, got {got}")
@@ -654,7 +658,7 @@ def main() -> int:
     )
     if not scenarios:
         sys.exit(f"error: no scenarios found in {_SCENARIOS_DIR}")
-    scenarios.append(_BUILDERS)
+    scenarios += [_BUILDERS, _LATE_ERROR]
 
     use_alarm = hasattr(signal, "SIGALRM")
     if use_alarm:

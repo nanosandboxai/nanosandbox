@@ -204,6 +204,11 @@ public final class Connection implements AutoCloseable {
      */
     public Json call(Json msg) throws IOException, NanosbError {
         send(msg);
+        return nextFrame();
+    }
+
+    /** Reads the next frame, throwing a {@link NanosbError} for an {@code error} frame. */
+    Json nextFrame() throws IOException, NanosbError {
         Json resp = recv();
         if ("error".equals(resp.getStr("type"))) {
             String code = resp.getStr("code");
