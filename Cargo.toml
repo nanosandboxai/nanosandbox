@@ -22,6 +22,8 @@ members = [
     "crates/platform",
     # ext4 disk images built in user space (disk mode).
     "crates/ext4",
+    # Volume checkpoints: a disk image as encrypted blocks (no VM, no network).
+    "crates/volume",
     # Language SDKs.
     "sdk/rust",
     # Desktop app (Tauri 2) Rust core; protocol client only, no FFI.

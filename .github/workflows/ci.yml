@@ -170,8 +170,8 @@ jobs:
 
       # The ext4 builder's image tests run e2fsck -fn on what they build
       # (e2fsprogs is on the runner) and the sparse-file tests use ext4 holes.
-      - name: Tests (ext4 image builder, sparse files)
-        run: cargo test -p nanosb-ext4 -p nanosb-platform
+      - name: Tests (ext4 image builder, sparse files, volume checkpoints)
+        run: cargo test -p nanosb-ext4 -p nanosb-platform -p nanosb-volume
 
   desktop-frontend:
     name: Desktop frontend + UI kit (Vitest + Playwright + build)
@@ -326,7 +326,7 @@ jobs:
       # Includes nanosb-client's windows_helper_hello (helper answers hello on
       # a named pipe), so it is not run as a separate step.
       - name: Test host-side crates
-        run: cargo test -p nanosb-platform -p nanosb-protocol -p nanosb-client -p nanosb-conformance -p nanosb-host -p nanosb-ext4
+        run: cargo test -p nanosb-platform -p nanosb-protocol -p nanosb-client -p nanosb-conformance -p nanosb-host -p nanosb-ext4 -p nanosb-volume
 
       # Hosted runners have no WHP, so the live microVM tests run on the
       # Windows test VM; the driver's and CLI's unit tests run here.
@@ -338,7 +338,7 @@ jobs:
       - name: Clippy (Windows)
         run: |
           cargo clippy -p runtime --lib --tests -- -D warnings
-          cargo clippy -p nanosb-client -p nanosb-host -p nanosb-platform -p nanosb-ext4 --all-targets -- -D warnings
+          cargo clippy -p nanosb-client -p nanosb-host -p nanosb-platform -p nanosb-ext4 -p nanosb-volume --all-targets -- -D warnings
           cargo clippy -p nanosb-cli --no-default-features --features runtime-host --all-targets -- -D warnings
 
   desktop-windows:

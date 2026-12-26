@@ -1,11 +1,11 @@
-//! Volume registry: named, dir-backed volumes under `$NANOSB_HOME/volumes`.
+//! Volume registry: named volumes under `$NANOSB_HOME/volumes`.
 //!
-//! Backing decision (see `docs/decisions/volume-backings.md`): only dir-backed
-//! volumes ship in this build. Disk-image volumes (`raw`/`qcow2`/`vmdk`) and
-//! quota are deferred — the libkrun attach path has no block-device API and
-//! APFS has no per-directory quota. Unsupported backings return a typed
-//! [`VolumeError`] that the verb boundary maps to the protocol `unsupported`
-//! code — never a half-created volume.
+//! A volume is a host folder or a disk image (see
+//! `docs/decisions/volume-backings.md`). A disk image is a new sparse `raw` file
+//! whose size is the quota, or an existing `raw`, `qcow2` or `vmdk` file. The
+//! quota of a folder is stored, but not enforced. What cannot be made returns a
+//! typed [`VolumeError`] that the verb boundary maps to a protocol error code,
+//! never a half-created volume.
 
 use std::path::{Path, PathBuf};
 
@@ -90,13 +90,14 @@ impl VolumeError {
     }
 }
 
-/// Named, dir-backed volume registry.
+/// Registry of named volumes.
 ///
 /// Layout under the root:
 ///
 /// ```text
-/// volumes/<name>/volume.json   # metadata: {"dir": "<backing dir>"}
+/// volumes/<name>/volume.json   # metadata: {"dir": …} or {"disk_image": …}
 /// volumes/<name>/data/         # backing dir when the spec did not pin one
+/// volumes/<name>/disk.raw      # disk image when the spec did not pin one
 /// ```
 ///
 /// A volume pinned to an external host dir (`VolumeSpec.dir`) records that dir
@@ -120,8 +121,9 @@ impl VolumeRegistry {
         &self.root
     }
 
-    /// Create a volume. Only dir-backed volumes are supported; disk-image and
-    /// quota requests return [`VolumeError::Unsupported`].
+    /// Create a volume: a folder, or a disk image if the spec names a format.
+    /// An unknown format, and a new `qcow2` or `vmdk` image, return
+    /// [`VolumeError::Unsupported`].
     ///
     /// The marker directory is claimed with a single `mkdir`, so two
     /// concurrent creates of the same name (the helper and a supervisor share
