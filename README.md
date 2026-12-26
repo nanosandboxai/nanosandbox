@@ -462,10 +462,10 @@ config and recreates it once.
 |---|---|
 | `NANOSB_HOME` | Base install directory (default: `~/.nanosandbox`); the same variable every `nanosb` component reads. `NANOSANDBOX_HOME` is still accepted as an alias |
 | `INSTALL_DIR` | CLI binary directory (default: `$NANOSB_HOME/bin`) |
-| `NANOSB_VERSION` | Version to install (default: latest) |
+| `NANOSB_VERSION` | Version to install (default: latest). Releases up to v0.4.0-rc5 publish no checksum for the CLI: `install.sh` refuses them; use the `install.sh` of that release, or `NANOSB_CHECKSUMS` |
 | `DEPS_VERSION` | Runtime-deps version to install (default: latest) |
 | `NANOSB_BINARY` | Path to a local `nanosb` binary to install (skips download) |
-| `NANOSB_CHECKSUMS` | `install.sh` and `install-deps.sh`: a local file with `<sha256>  <name>` lines, used instead of the release's `checksums.sha256`. Every download is checked before it is installed; a mismatch or a missing checksum ends the installation with exit code 3 |
+| `NANOSB_CHECKSUMS` | `install.sh`, `install-deps.sh` and `uninstall.sh`: a local file with `<sha256>  <name>` lines, used instead of the release's `checksums.sha256`. Everything is downloaded and checked before anything is installed; a mismatch or a missing checksum ends the installation with exit code 3 |
 | `NANOSB_EXEC_AGENT` | Path to a local `exec-agent` binary to install (skips download) |
 | `NANOSB_HOME` | Runtime state root (default: `~/.nanosandbox`; an empty value counts as unset) |
 | `NANOSB_RUNTIME_DIR` | A folder holding one complete runtime (`bin/gvproxy`, `libs/`, `guest-bin/`): when set, the runtime uses only those files. The desktop app sets it for its own runtime; leave it unset for the CLI |

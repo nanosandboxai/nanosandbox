@@ -83,6 +83,8 @@ The bundle is checked against the sha256 published beside it
 (`<bundle>.sha256`), or against `NANOSB_RUNTIME_SHA256` when that is set.
 A mismatch installs nothing, and neither does a mirror (`NANOSB_RUNTIME_URL`)
 without that file: set `NANOSB_RUNTIME_SHA256` for it.
+The published checksum comes from the same place as the file, so it catches a
+damaged or mixed-up download, not a changed release.
 
 **Windows 11 x64.** All eight SDKs run on Windows against the same helper
 (`nanosb-runtime.exe`, WHP microVMs). An endpoint is still a path; it maps to

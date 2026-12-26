@@ -86,7 +86,7 @@ case "$url" in
   */checksums.sha256)
     # MOCK_SUMS: good | none (404) | without:<asset> | wrong:<asset>
     [ "$MOCK_SUMS" = "none" ] && exit 22
-    cat "$MOCK_SUMS_FILE" > "$out"; exit 0 ;;
+    cat "$MOCK_SUMS_FILE" > "${out:-/dev/stdout}"; exit 0 ;;
 esac
 if [ -n "$url" ] && printf '%s' "$url" | grep -q '^https://api.github.com'; then
   body='[{"tag_name": "v0.9.0-rc.1", "prerelease": true}]'
@@ -113,10 +113,11 @@ EOF
   wrong="$(printf '0%.0s' $(seq 64))"
   : > "$SANDBOX/sums"
   for name in install-deps.sh agent_defaults.yaml nanosb nanosb-linux-arm64 exec-agent-aarch64 \
+              deps-darwin-arm64.tar.gz deps-linux-arm64.tar.gz uninstall-deps.sh \
               nanosandbox-runtime-darwin-arm64.tar.gz nanosandbox-runtime-linux-arm64.tar.gz; do
     case "$name" in
       nanosandbox-runtime-*) sum="$(sha_of < "$SANDBOX/rt.tar.gz")" ;;
-      install-deps.sh) sum="$(printf '%s' "$(cat "$SANDBOX/deps.sh")" | sha_of)" ;;
+      *install-deps.sh) sum="$(printf '%s' "$(cat "$SANDBOX/deps.sh")" | sha_of)" ;;
       *) sum="$(printf 'mock-binary-content' | sha_of)" ;;
     esac
     [ "${MOCK_SUMS:-good}" = "without:$name" ] && continue
@@ -277,6 +278,8 @@ refused() {
   MOCK_SUMS="$1" MOCK_ARCH="arm64" run_installer "valid" ""; local rc=$?
   if [ $rc -ne 3 ]; then fail "exit $rc: $(tail -3 "$OUTLOG")"
   elif [ "$(cat "$NSB_HOME/$2")" != "old" ]; then fail "$2 was replaced"
+  elif [ "$(find "$NSB_HOME" -type f | wc -l)" -ne 1 ]; then
+    fail "a part was installed: $(cd "$NSB_HOME" && find . -type f | tr '\n' ' ')"
   elif ! grep -q "$3" "$OUTLOG"; then fail "message: $(tail -3 "$OUTLOG")"
   else ok; fi
 }
@@ -298,15 +301,26 @@ if MOCK_SUMS="wrong:install-deps.sh" run_installer "valid" ""; then fail "exit 0
 elif grep -q "Running dependency installer" "$OUTLOG"; then fail "it was run"
 else ok; fi
 
+begin "a dependency installer with a wrong checksum leaves nothing installed"
+refused "wrong:install-deps.sh" bin/gvproxy "Checksum mismatch for install-deps.sh"
+begin "a dependency bundle with a wrong checksum leaves nothing installed"
+refused "wrong:deps-darwin-arm64.tar.gz" bin/gvproxy "Checksum mismatch for deps-darwin-arm64.tar.gz"
+
 # A refused dependency bundle ends the installation with exit code 3; the
 # dependency installer's other errors are warnings.
-begin "a dependency bundle without a checksum ends the installation"
-MOCK_DEPS=real new_sandbox
-printf '#!/bin/bash\necho 1\n' > "$MOCKBIN/sysctl"; chmod +x "$MOCKBIN/sysctl"
+begin "a refusal of the dependency installer ends the installation"
+MOCK_DEPS=3 new_sandbox
 run_installer "valid" ""; rc=$?
 if [ $rc -ne 3 ]; then fail "exit $rc: $(tail -3 "$OUTLOG")"
-elif ! grep -q "No checksum for deps-darwin-arm64.tar.gz" "$OUTLOG"; then fail "message: $(tail -3 "$OUTLOG")"
 elif grep -q "Installation complete" "$OUTLOG"; then fail "it went on"
+else ok; fi
+
+begin "the dependency installer gets the checked bundle"
+MOCK_DEPS=real new_sandbox
+printf '#!/bin/bash\necho 1\n' > "$MOCKBIN/sysctl"; chmod +x "$MOCKBIN/sysctl"
+run_installer "valid" ""
+if [ "$(grep -c "/deps-darwin-arm64.tar.gz" "$URL_LOG")" -ne 1 ]; then fail "downloaded twice or never"
+elif ! grep -q "Checksum verified: deps-darwin-arm64.tar.gz" "$OUTLOG"; then fail "$(tail -3 "$OUTLOG")"
 else ok; fi
 
 begin "another error of the dependency installer is a warning"
@@ -324,10 +338,29 @@ else ok; fi
 
 begin "NANOSB_CHECKSUMS counts instead of the release's checksums"
 new_sandbox
-cp "$SANDBOX/sums" "$SANDBOX/own"
+# Upper case and CRLF, as Windows tools write them.
+tr 'a-f' 'A-F' < "$SANDBOX/sums" | sed 's/  .*//' > "$SANDBOX/upper"
+paste -d' ' "$SANDBOX/upper" <(sed 's/^[0-9a-f]* //' "$SANDBOX/sums") | sed $'s/$/\r/' > "$SANDBOX/own"
 if ! MOCK_SUMS=none CHECKSUMS="$SANDBOX/own" run_installer "valid" ""; then fail "refused: $(tail -3 "$OUTLOG")"
 elif sed 's/^[0-9a-f]\{4\}/0000/' "$SANDBOX/sums" > "$SANDBOX/own" \
   && CHECKSUMS="$SANDBOX/own" run_installer "valid" ""; then fail "installed against NANOSB_CHECKSUMS"
+else ok; fi
+
+run_uninstaller() { # uses MOCK_SUMS
+  MOCK_DEPS_SCRIPT="$SANDBOX/deps.sh" MOCK_BUNDLE="$SANDBOX/rt.tar.gz" \
+  MOCK_SUMS="${MOCK_SUMS:-good}" MOCK_SUMS_FILE="$SANDBOX/sums" URL_LOG="$URL_LOG" SUDO_LOG="$SUDO_LOG" \
+  HOME="$HOME_DIR" NANOSB_HOME="$NSB_HOME" DEPS_VERSION=latest \
+  PATH="$MOCKBIN:$PATH" bash "$ROOT/scripts/uninstall.sh" > "$OUTLOG" 2>&1 < /dev/null
+}
+begin "uninstall.sh runs the dependency uninstaller only if its checksum matches"
+new_sandbox
+run_uninstaller; good=$?; grep -q "Running dependency uninstaller" "$OUTLOG"; ran=$?
+MOCK_SUMS="wrong:uninstall-deps.sh" new_sandbox
+MOCK_SUMS="wrong:uninstall-deps.sh" run_uninstaller; bad=$?
+if [ $good -ne 0 ] || [ $ran -ne 0 ]; then fail "good checksum: exit $good, run $ran"
+elif [ $bad -ne 3 ]; then fail "wrong checksum: exit $bad"
+elif grep -q "Running dependency uninstaller" "$OUTLOG"; then fail "it was run"
+elif ! grep -q "Checksum mismatch for uninstall-deps.sh" "$OUTLOG"; then fail "message: $(tail -3 "$OUTLOG")"
 else ok; fi
 
 # ═══════════════════════════════════════════════════════════════════════════
