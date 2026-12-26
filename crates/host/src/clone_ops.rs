@@ -193,18 +193,29 @@ pub fn leftover_branch(configs: &[String], clone: &Path) -> Option<String> {
 /// Whether a JSON string value of the config `text` (a stream: `config.json`
 /// then `deploy.json`) names the path whose [`path_key`] is `needle`.
 fn config_names_path(text: &str, needle: &str) -> bool {
-    fn walk(v: &serde_json::Value, needle: &str) -> bool {
+    config_names_path_on(text, needle, cfg!(windows))
+}
+
+fn config_names_path_on(text: &str, needle: &str, windows: bool) -> bool {
+    fn walk(v: &serde_json::Value, needle: &str, windows: bool) -> bool {
         match v {
-            serde_json::Value::String(s) => names_path(s, needle),
-            serde_json::Value::Array(a) => a.iter().any(|x| walk(x, needle)),
-            serde_json::Value::Object(o) => o.values().any(|x| walk(x, needle)),
+            serde_json::Value::String(s) => {
+                // `deploy.json` holds the config and the mounts as JSON in a
+                // string, in which a path is escaped once more.
+                let inner = || serde_json::from_str::<serde_json::Value>(s).ok();
+                names_path(s, needle, windows)
+                    || (s.starts_with(['{', '['])
+                        && inner().is_some_and(|v| walk(&v, needle, windows)))
+            }
+            serde_json::Value::Array(a) => a.iter().any(|x| walk(x, needle, windows)),
+            serde_json::Value::Object(o) => o.values().any(|x| walk(x, needle, windows)),
             _ => false,
         }
     }
     serde_json::Deserializer::from_str(text)
         .into_iter::<serde_json::Value>()
         .map_while(Result::ok)
-        .any(|v| walk(&v, needle))
+        .any(|v| walk(&v, needle, windows))
 }
 
 /// Whether the string `value` names the path keyed `needle`: the path
@@ -215,12 +226,12 @@ fn config_names_path(text: &str, needle: &str) -> bool {
 /// continue a path (`/`, `\`, a name character), and the one after must end
 /// the name (`/` into the path, or a character that is not part of a
 /// name), so `…/a1` never matches `…/a10`, `…/a1.bak` or `/x/…/a1`.
-fn names_path(value: &str, needle: &str) -> bool {
+fn names_path(value: &str, needle: &str, windows: bool) -> bool {
     if needle.is_empty() {
         return false;
     }
     let name_char = |c: char| c.is_alphanumeric() || matches!(c, '.' | '_' | '-' | '~');
-    let key = path_key(value);
+    let key = path_key_on(value, windows);
     key.match_indices(needle).any(|(at, _)| {
         let before = key[..at].chars().next_back();
         let after = key[at + needle.len()..].chars().next();
@@ -230,18 +241,30 @@ fn names_path(value: &str, needle: &str) -> bool {
     })
 }
 
+/// Whether the saved config `text` of a sandbox (`config.json` then
+/// `deploy.json`) names `path`. `None`: not all of it can be read.
+pub fn config_names(text: &str, path: &Path) -> Option<bool> {
+    let read = serde_json::Deserializer::from_str(text).into_iter::<serde_json::Value>();
+    let whole = read.into_iter().all(|v| v.is_ok());
+    let names = config_names_path(text, &path_key(&path.to_string_lossy()));
+    (names || whole).then_some(names)
+}
+
 /// `path` as a comparison key: on Windows without a `\\?\` (or `\\?\UNC\`)
 /// prefix, `\` as `/`, lowercase (NTFS names are case-insensitive); on
 /// Unix as given. A trailing separator is dropped (never the root's).
 fn path_key(path: &str) -> String {
-    #[cfg(windows)]
-    let key = {
+    path_key_on(path, cfg!(windows))
+}
+
+fn path_key_on(path: &str, windows: bool) -> String {
+    let key = if windows {
         // Anywhere in the value: a path can be embedded after a prefix.
         let plain = path.replace(r"\\?\UNC\", r"\\").replace(r"\\?\", "");
         plain.replace('\\', "/").to_lowercase()
+    } else {
+        path.to_string()
     };
-    #[cfg(not(windows))]
-    let key = path.to_string();
     match key.strip_suffix('/') {
         Some(k) if !k.is_empty() && !k.ends_with(':') => k.to_string(),
         _ => key,
@@ -767,6 +790,45 @@ pub fn compute_project_commits(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A sandbox's clone is named only in `deploy.json`, in the mounts, which are
+    /// JSON in a JSON string: every backslash of a Windows path is there twice
+    /// more. In each form Windows gives a path, and no other clone.
+    #[test]
+    fn a_clone_is_found_in_the_mounts_of_a_deploy_record() {
+        let deploy = |host: &str| {
+            let mounts = serde_json::json!([
+                {"tag": "agent", "host_path": "x", "target": "/agent"},
+                {"tag": "nanosb-0", "host_path": host, "target": "/home/developer/app"},
+            ]);
+            let config = serde_json::json!({"name": "a", "project": {"path": r"C:\src\app"}});
+            serde_json::json!({
+                "config_json": config.to_string(), "extra_mounts_json": mounts.to_string(),
+            })
+            .to_string()
+        };
+        let clone = path_key_on(r"C:\nsb cli-ü\clones\f03b\1d6fef15", true);
+        for host in [
+            r"C:\nsb cli-ü\clones\f03b\1d6fef15",
+            r"\\?\C:\nsb cli-ü\clones\f03b\1d6fef15",
+            r"c:\NSB cli-ü\clones/f03b/1d6fef15",
+        ] {
+            assert!(config_names_path_on(&deploy(host), &clone, true), "{host}");
+        }
+        for host in [
+            r"C:\nsb cli-ü\clones\f03b\1d6fef15-2",
+            r"D:\nsb cli-ü\clones\f03b\1d6fef15",
+        ] {
+            assert!(!config_names_path_on(&deploy(host), &clone, true), "{host}");
+        }
+        let share = path_key_on(r"\\srv\clones\a1", true);
+        let verbatim = deploy(r"\\?\UNC\srv\clones\a1");
+        assert!(config_names_path_on(&verbatim, &share, true));
+        // A name with a backslash or a quote in it, elsewhere.
+        for host in ["/home/me/clones/a1", "/home/a\\b \"c\"/clones/a1"] {
+            assert!(config_names_path_on(&deploy(host), host, false), "{host}");
+        }
+    }
 
     #[cfg(unix)]
     #[test]

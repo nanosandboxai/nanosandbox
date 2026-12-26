@@ -229,11 +229,14 @@ pub(crate) fn json_form(path: &Path) -> String {
         .unwrap_or_else(|| s.into_owned())
 }
 
-/// Whether the saved config `text` names `path` (as is, or on Windows in
-/// its JSON form).
+/// Whether the saved config `text` names `path`
+/// ([`nanosb_host::clone_ops::config_names`]). One that can't be read names it
+/// when it has it anywhere, as is or (Windows) in its JSON form.
 pub(crate) fn mentions(text: &str, path: &Path) -> bool {
-    text.contains(path.to_string_lossy().as_ref())
-        || (cfg!(windows) && text.contains(&json_form(path)))
+    nanosb_host::clone_ops::config_names(text, path).unwrap_or_else(|| {
+        text.contains(path.to_string_lossy().as_ref())
+            || (cfg!(windows) && text.contains(&json_form(path)))
+    })
 }
 
 /// Sandboxes (by directory name) whose saved config mentions `clone`.
@@ -628,6 +631,22 @@ mod tests {
             )
             .unwrap();
         }
+    }
+
+    /// As every sandbox's own `deploy.json` names its clone: in JSON in a string.
+    /// Another clone whose name begins the same is not it.
+    #[test]
+    fn a_config_names_the_clone_it_works_in_and_no_other() {
+        let clone = std::env::temp_dir().join("clones").join("a1b2c3d4");
+        let mounts = serde_json::json!([{ "host_path": clone, "target": "/home/developer" }]);
+        let text = serde_json::json!({ "extra_mounts_json": mounts.to_string() }).to_string();
+        assert!(mentions(&text, &clone));
+        let second = clone.with_file_name("a1b2c3d4-2");
+        assert!(!mentions(&text, &second));
+        let text = serde_json::json!({ "host_path": second }).to_string();
+        assert!(!mentions(&text, &clone));
+        // Cut short: nobody knows, so what is in it counts.
+        assert!(mentions(&text[..text.len() - 1], &second));
     }
 
     #[test]
