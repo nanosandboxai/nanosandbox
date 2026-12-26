@@ -90,7 +90,7 @@ pub fn sandbox_dir_gone(sandboxes_root: &Path, name: &str) -> bool {
         && !name.contains('\0');
     plain
         && matches!(
-            std::fs::symlink_metadata(sandboxes_root.join(name)),
+            std::fs::symlink_metadata(nanosb_protocol::dir_of(sandboxes_root, name)),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound
         )
 }
@@ -229,11 +229,14 @@ pub(crate) fn json_form(path: &Path) -> String {
         .unwrap_or_else(|| s.into_owned())
 }
 
-/// Whether the saved config `text` names `path` (as is, or on Windows in
-/// its JSON form).
+/// Whether the saved config `text` names `path`
+/// ([`nanosb_host::clone_ops::config_names`]). One that can't be read names it
+/// when it has it anywhere, as is or (Windows) in its JSON form.
 pub(crate) fn mentions(text: &str, path: &Path) -> bool {
-    text.contains(path.to_string_lossy().as_ref())
-        || (cfg!(windows) && text.contains(&json_form(path)))
+    nanosb_host::clone_ops::config_names(text, path).unwrap_or_else(|| {
+        text.contains(path.to_string_lossy().as_ref())
+            || (cfg!(windows) && text.contains(&json_form(path)))
+    })
 }
 
 /// Sandboxes (by directory name) whose saved config mentions `clone`.
@@ -344,8 +347,13 @@ pub fn teardown_dropped(
             report.unattributed.push(clone);
             continue;
         }
-        match saved.to_mount().teardown_with_notes() {
-            Ok(notes) => {
+        let end = nanosb_host::agent::end_clone(sandboxes_root, Some(sandbox), &clone, || {
+            saved.to_mount().teardown_with_notes()
+        });
+        match end {
+            // A fork of it works there.
+            Ok(nanosb_host::agent::CloneEnd::Shared(_)) => report.unattributed.push(clone),
+            Ok(nanosb_host::agent::CloneEnd::Saved(notes)) => {
                 report.torn_down.push(clone);
                 report.saved_elsewhere.extend(notes);
             }
@@ -445,11 +453,16 @@ pub fn reconcile_orphans(
                 .map(|(_, text)| text.clone())
                 .collect();
             let branch = nanosb_host::clone_ops::leftover_branch(&texts, &clone);
-            match save_leftover(&source, &clone, branch.as_deref()) {
-                Ok(notes) => {
+            // Its sandboxes are gone, but not one that was made of them meanwhile.
+            let end = nanosb_host::agent::end_clone(ctx.sandboxes_root, None, &clone, || {
+                save_leftover(&source, &clone, branch.as_deref())
+            });
+            match end {
+                Ok(nanosb_host::agent::CloneEnd::Saved(notes)) => {
                     report.torn_down.push(clone);
                     report.saved_elsewhere.extend(notes);
                 }
+                Ok(nanosb_host::agent::CloneEnd::Shared(_)) => report.unattributed.push(clone),
                 Err(why) => report.failed.push((clone, why)),
             }
         }
@@ -625,6 +638,22 @@ mod tests {
         }
     }
 
+    /// As every sandbox's own `deploy.json` names its clone: in JSON in a string.
+    /// Another clone whose name begins the same is not it.
+    #[test]
+    fn a_config_names_the_clone_it_works_in_and_no_other() {
+        let clone = std::env::temp_dir().join("clones").join("a1b2c3d4");
+        let mounts = serde_json::json!([{ "host_path": clone, "target": "/home/developer" }]);
+        let text = serde_json::json!({ "extra_mounts_json": mounts.to_string() }).to_string();
+        assert!(mentions(&text, &clone));
+        let second = clone.with_file_name("a1b2c3d4-2");
+        assert!(!mentions(&text, &second));
+        let text = serde_json::json!({ "host_path": second }).to_string();
+        assert!(!mentions(&text, &clone));
+        // Cut short: nobody knows, so what is in it counts.
+        assert!(mentions(&text[..text.len() - 1], &second));
+    }
+
     #[test]
     fn reconcile_tears_down_orphan_clone() {
         let w = World::new();
@@ -746,6 +775,28 @@ mod tests {
             notice.contains("nanosb cleanup") && notice.contains("nobody01"),
             "{notice}"
         );
+    }
+
+    /// Answers `Missing` and removes the sandbox as [`DestroyingProbe`] does, after
+    /// somebody has made a fork of it.
+    struct ForkingProbe<'a>(&'a World, &'a Path);
+
+    impl SandboxProbe for ForkingProbe<'_> {
+        fn liveness(&self, sandbox: &str) -> Result<Liveness, ApiError> {
+            self.0.sandbox_mounting("fork", self.1);
+            std::fs::write(self.0.sandboxes.join("fork/deploy.json"), "{}").unwrap();
+            DestroyingProbe(self.0.sandboxes.clone()).liveness(sandbox)
+        }
+    }
+
+    #[test]
+    fn reconcile_leaves_a_clone_that_a_new_fork_works_in() {
+        let w = World::new();
+        let clone = w.clone("forked02");
+        w.sandbox_mounting("gone", &clone);
+        let r = w.run(&HashSet::new(), Duration::ZERO, &ForkingProbe(&w, &clone));
+        assert!(clone.exists(), "{r:?}");
+        assert_eq!((r.torn_down, r.unattributed), (vec![], vec![clone]));
     }
 
     #[test]

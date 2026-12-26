@@ -15,6 +15,12 @@ const SPEC_FIELDS = [
   ["command", "command"],
 ];
 
+/** The value of a field that has a method of the same name: the one set
+ * directly (`b.hostname = "x"`), else the one the method keeps. */
+function fieldValue(builder, field) {
+  return Object.hasOwn(builder, field) ? builder[field] : builder[`_${field}`];
+}
+
 /** Fluent builder for a sandbox creation spec. */
 export class SandboxBuilder {
   constructor(image) {
@@ -142,11 +148,12 @@ export class SandboxBuilder {
   }
 
   build() {
-    const spec = { image: this.image, detached: this._detached };
+    const spec = { image: this.image, detached: fieldValue(this, "detached") };
     for (const [wireKey, field] of SPEC_FIELDS) {
       if (this[field] !== null) spec[wireKey] = this[field];
     }
-    if (this._hostname !== null) spec.hostname = this._hostname;
+    const hostname = fieldValue(this, "hostname");
+    if (hostname !== null) spec.hostname = hostname;
     if (Object.keys(this.env).length) spec.env = this.env;
     if (this.mounts.length) spec.mounts = this.mounts;
     if (Object.keys(this.network).length) spec.network = this.network;
@@ -154,7 +161,8 @@ export class SandboxBuilder {
     if (Object.keys(this.labels).length) spec.labels = this.labels;
     if (this.ephemeral) spec.ephemeral = true;
     if (this.replace) spec.replace = true;
-    if (Object.keys(this._secretEnv).length) spec.secret_env = this._secretEnv;
+    const secretEnv = fieldValue(this, "secretEnv");
+    if (Object.keys(secretEnv).length) spec.secret_env = secretEnv;
     return spec;
   }
 }
@@ -171,8 +179,8 @@ export class VolumeBuilder {
   constructor(name) {
     this.name = name;
     this.dir = null;
-    this.diskImage = null;
-    this.fstype = null;
+    this._diskImage = null;
+    this._fstype = null;
     this.quotaBytes = null;
   }
 
@@ -182,12 +190,12 @@ export class VolumeBuilder {
   }
 
   diskImage(image) {
-    this.diskImage = image;
+    this._diskImage = image;
     return this;
   }
 
   fstype(fstype) {
-    this.fstype = fstype;
+    this._fstype = fstype;
     return this;
   }
 
@@ -199,7 +207,8 @@ export class VolumeBuilder {
   build() {
     const spec = { name: this.name };
     for (const [wireKey, field] of VOLUME_FIELDS) {
-      if (this[field] !== null) spec[wireKey] = this[field];
+      const value = fieldValue(this, field);
+      if (value !== null) spec[wireKey] = value;
     }
     return spec;
   }

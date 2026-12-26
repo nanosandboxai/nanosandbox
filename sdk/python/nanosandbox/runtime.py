@@ -52,7 +52,8 @@ _EMBEDDED_PROVISIONER = r'''#!/usr/bin/env bash
 #   NANOSB_HOME              install root (default ~/.nanosandbox)
 #   NANOSB_VERSION           runtime version to install (required to download)
 #   NANOSB_RUNTIME_URL       release base URL (default the GitHub release)
-#   NANOSB_RUNTIME_SHA256    expected sha256 of the bundle (optional, verified)
+#   NANOSB_RUNTIME_SHA256    expected sha256 of the bundle (default: the checksum
+#                            published beside it, <bundle>.sha256)
 #   NANOSB_OFFLINE=1         never download (fail if missing)
 #   NANOSB_VERIFY_COSIGN=1   verify the cosign signature when available
 set -euo pipefail
@@ -85,13 +86,32 @@ url="$base/v${ver}/${asset}"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
+# The bundle is installed only if it has the expected sha256: the caller's, else
+# the one published beside it.
+want="${NANOSB_RUNTIME_SHA256:-}"
+if [ -z "$want" ]; then
+  curl -fsSL -o "$tmp/$asset.sha256" "$url.sha256" || {
+    echo "ensure-runtime: cannot get the runtime's checksum $url.sha256; without it, set NANOSB_RUNTIME_SHA256 to the sha256 of $asset" >&2
+    exit 1
+  }
+  want="$(awk 'NR == 1 { print $1 }' "$tmp/$asset.sha256")"
+fi
+want="$(printf '%s' "$want" | tr -d '[:space:]' | tr 'A-F' 'a-f')"
+case "$want" in *[!0-9a-f]*) want="" ;; esac
+[ "${#want}" -eq 64 ] || {
+  echo "ensure-runtime: no sha256 in NANOSB_RUNTIME_SHA256 or $url.sha256; set NANOSB_RUNTIME_SHA256 to the sha256 of $asset" >&2
+  exit 1
+}
+
 echo "ensure-runtime: downloading $url" >&2
 curl -fsSL -o "$tmp/$asset" "$url"
 
-if [ -n "${NANOSB_RUNTIME_SHA256:-}" ]; then
+if command -v sha256sum >/dev/null 2>&1; then
+  got="$(sha256sum "$tmp/$asset" | awk '{print $1}')"
+else
   got="$(shasum -a 256 "$tmp/$asset" | awk '{print $1}')"
-  [ "$got" = "$NANOSB_RUNTIME_SHA256" ] || { echo "ensure-runtime: sha256 mismatch (got $got)" >&2; exit 1; }
 fi
+[ "$got" = "$want" ] || { echo "ensure-runtime: sha256 mismatch for $url (expected $want, got $got)" >&2; exit 1; }
 
 if [ "${NANOSB_VERIFY_COSIGN:-0}" = "1" ] && command -v cosign >/dev/null 2>&1; then
   if curl -fsSL -o "$tmp/$asset.sig" "$url.sig" 2>/dev/null; then
@@ -148,7 +168,8 @@ _EMBEDDED_PROVISIONER_PS1 = r'''# ensure-runtime.ps1 - provision the nanosandbox
 #   NANOSB_HOME              install root (default %USERPROFILE%\.nanosandbox)
 #   NANOSB_VERSION           runtime version to install (required to download)
 #   NANOSB_RUNTIME_URL       release base URL (default the GitHub release)
-#   NANOSB_RUNTIME_SHA256    expected sha256 of the bundle (optional, verified)
+#   NANOSB_RUNTIME_SHA256    expected sha256 of the bundle (default: the checksum
+#                            published beside it, <bundle>.sha256)
 #   NANOSB_OFFLINE=1         never download (fail if missing)
 #
 # Needs no administrator rights; works on Windows PowerShell 5.1 and 7.
@@ -193,20 +214,34 @@ $tmp = Join-Path ([IO.Path]::GetTempPath()) ("nanosb-ensure-" + [Guid]::NewGuid(
 New-Item -ItemType Directory -Path $tmp | Out-Null
 try {
   $zip = Join-Path $tmp $asset
+  # TLS 1.2 for Windows PowerShell 5.1 on older .NET defaults.
+  [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+
+  # The bundle is installed only if it has the expected sha256: the caller's,
+  # else the one published beside it.
+  $want = "$env:NANOSB_RUNTIME_SHA256".Trim()
+  if ($want -eq '') {
+    try {
+      Invoke-WebRequest -UseBasicParsing -Uri "$url.sha256" -OutFile "$zip.sha256"
+    } catch {
+      Fail "cannot get the runtime's checksum $url.sha256 ($($_.Exception.Message)); without it, set NANOSB_RUNTIME_SHA256 to the sha256 of $asset"
+    }
+    $want = "$(Get-Content -LiteralPath "$zip.sha256" -TotalCount 1)".Trim().Split(' ')[0]
+  }
+  if ($want -notmatch '^[0-9a-fA-F]{64}$') {
+    Fail "no sha256 in NANOSB_RUNTIME_SHA256 or $url.sha256; set NANOSB_RUNTIME_SHA256 to the sha256 of $asset"
+  }
+
   [Console]::Error.WriteLine("ensure-runtime: downloading $url")
   try {
-    # TLS 1.2 for Windows PowerShell 5.1 on older .NET defaults.
-    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
     Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $zip
   } catch {
     Fail "download failed: $($_.Exception.Message)"
   }
 
-  if (-not [string]::IsNullOrEmpty($env:NANOSB_RUNTIME_SHA256)) {
-    $got = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash.ToLowerInvariant()
-    if ($got -ne $env:NANOSB_RUNTIME_SHA256.Trim().ToLowerInvariant()) {
-      Fail "sha256 mismatch (got $got)"
-    }
+  $got = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash.ToLowerInvariant()
+  if ($got -ne $want.ToLowerInvariant()) {
+    Fail "sha256 mismatch for $url (expected $want, got $got)"
   }
 
   New-Item -ItemType Directory -Force -Path $binDir | Out-Null

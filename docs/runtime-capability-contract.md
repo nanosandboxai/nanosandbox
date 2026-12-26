@@ -74,9 +74,12 @@ command. `exec_stream` streams the output and has no limit. The cloud node
 agent and the containerd shim, which run commands through the same
 supervisor, use `exec_stream` for anything that may print more.
 
-`exec` and `exec_pty` are advertised **only when the exec channel is configured**
-(the resident agent is up); a consumer should treat their absence as "no exec
-here" rather than retrying. See §3.3.
+A sandbox's **supervisor** advertises `exec` and `exec_pty` **only when the exec
+channel is configured** (`vsock_socket` in the sandbox's `config.json`); a
+consumer should treat their absence as "no exec here" rather than retrying. See
+§3.3. The **`nanosb-runtime` helper** speaks for no single sandbox: it always
+advertises `exec` (on Windows only with a VM driver, see below) and never
+`exec_pty`. So ask the sandbox's own control socket whether it has a terminal.
 
 **On Windows** VM sandboxes run through the WHP driver (`whp.rs`), and the
 helper advertises the same capabilities as on macOS and Linux. Only when the
@@ -148,12 +151,65 @@ the same pre-spawn wiring as the helper:
 - It reports only once the sandbox reaches `Running` (readiness handshake; typed
   failure on `Error`/timeout), removing the create→start race.
 - It writes `<sandbox_dir>/supervisor.pid` (the child pid) and prints the pid.
+  The file is there only while the supervisor lives: none is written for a
+  workload that was over before the command looked, and it goes with the
+  supervisor.
 - When the supervisor exits, the command exits with the **same code**; a signal
-  death maps to `128 + signal` (the #164 contract).
+  death maps to `128 + signal` (the #164 contract). For a workload that ended
+  by itself that is the workload's own code, on a folder root too (§3.3). A
+  failed start exits 1.
 
 Without `--foreground` the supervisor is spawned **detached** (`setsid`; the child
-is re-parented to init) and the command prints the pid and returns immediately —
-use this when the caller does not need to own the process.
+is re-parented to init) and the command prints the pid and returns once that
+supervisor has written its first state: moments later, before the image is pulled
+or the VM boots. It exits 1 when the supervisor ends before that, with the last
+line of `supervisor.log`, or when that state is already an `error`. Use this when
+the caller does not need to own the process.
+
+**A name that ran before.** `state.json` stays the last run's, with its exit code
+and `failure`, until the new supervisor writes its first one. A start the command
+refuses, or whose supervisor ends before that, leaves it as it was; a supervisor
+that is denied the capacity by its own check writes `error` (exit code -1). No host front
+end takes it for the new run's: every wait for a start skips the run
+(`started_at`) that was there before the spawn (`nanosb_host::deploy::Spawned`),
+and fails at once, with the last line of `supervisor.log`, when the supervisor
+ends without a state of its own. A caller that reads the file after the detached
+form has returned never sees the old one.
+
+**One start at a time.** Every host front end holds a lock on
+`<sandbox_dir>/start.lock` (`nanosb_host::starting`) from before it touches
+anything of the sandbox until the start is over. `nanosb supervise` and `nanosb
+run` of a sandbox that runs, or that somebody else is starting, exit 1 and change
+nothing in its folder. A supervisor that is on its way out does not count as
+running: one that was told to stop, whose sandbox ended, or whose restart failed
+(`state.json` `ending`, additive, or a terminal state while it still answers).
+Every start waits up to 10 s for it (`apply` and `restart`, which have just
+stopped it, as long as any stop takes), and longer while it saves the sandbox's
+work and that moves on (Windows), says so after one second, and is refused
+("still stopping") only after that. While a front end clones the project it names
+the clone in `start-clone.json` beside the lock, so whoever removes a clone knows
+who will work in it. `gc` keeps a folder whose start is under way.
+The detached form gives the lock up with its return: from then on the state says that the
+sandbox is started. On Windows it can take longer while a desktop update replaces
+the runtime's files, which the supervisor waits for.
+
+A folder whose start is under way is not removed either: `nanosb rm`, the
+helper's `remove` and a `create` with `replace` answer an error (`invalid_state`)
+that names `nanosb stop`, after 5 s in which a start that was just stopped is
+given up. So does the removal of a sandbox that still runs by then; before, the
+helper's `remove` without `force` deleted its folder. A snapshot is not restored
+or forked into a sandbox that runs or is being started, and an `ephemeral`
+sandbox's supervisor leaves the folder when somebody has started the sandbox
+again. `nanosb stop` ends a start as soon as it has a supervisor. Cloud / shim
+impact: no field or meaning changed. The detached form returns a moment later for
+the first start of a name too, and exits 1 where it printed the pid of a
+supervisor that had already ended.
+
+`--name` / `SandboxSpec.name` is a single name, never a path (`protocol.md` §4).
+`supervise` refuses anything else as a wrong argument (exit code 2) and the helper
+with `bad_request`, before anything is touched; a removal deletes nothing but a
+folder directly in `$NANOSB_HOME/sandboxes`. Cloud / shim impact: none for the
+ids they use as names.
 
 **Boot phases in `state.json`.** While a sandbox is `starting`, the supervisor
 records its current boot phase in `<sandbox_dir>/state.json` as an optional
@@ -288,13 +344,24 @@ stop a sandbox that is still starting.
 ### 3.2 Non-OCI rootfs (containerd snapshotter mounts)
 
 A `SandboxSpec.rootfs` of `{ "kind": "local_dir", "path": "<dir>" }` (or
-`"kind": "disk_image"` with `path`/`format`) boots **directly from that host path** — no
-OCI image pull and no OCI bundle. This is how a containerd snapshotter mount is
-handed to the VM. `start` and `start_next` support it, and `restart` re-runs
+`"kind": "disk_image"` with `path`/`format`, not yet on macOS and Linux: see below)
+boots **directly from that host path** — no OCI image pull and no OCI bundle.
+This is how a containerd snapshotter mount is handed to the VM. `start` and `start_next` support it, and `restart` re-runs
 `start_next` on the same sandbox, so a non-OCI rootfs survives a restart; an OCI
 rootfs still uses the bundle prepared by `create`. The old
 `RuntimeSandbox::restart` helper was removed because it re-created through
 `create` and dropped the next-mode console and mounts.
+
+On macOS and Linux a sandbox with a `disk_image` root **does not start**: the disk
+is attached, but the guest's kernel is not told that it is the root. The start
+fails (`state.json` `error`, exit code 1) and the reason says so. Use `local_dir`.
+
+The runtime never re-owns or chmods the path it is given. On Linux without
+`CAP_SETUID`, though, libkrun shows the files of a `local_dir` root as root's
+(it keeps guest owners in an xattr, and these have none), so a workload with
+another `user` cannot write to folders that were there before, its home
+included. Folders the runtime makes for it (a missing home, mount targets) are
+its own. A root host, such as a node agent or shim run as root, is unaffected.
 
 ### 3.3 Resident exec agent and workload stdin (Epic 178)
 
@@ -306,9 +373,10 @@ PID-1 workload**, so exec works for a normal container that supplies a command
 - The runtime exports `KRUN_EXEC_AGENT=/agent/exec-agent:<port>` in the next-mode
   env; the libkrun fork's init backgrounds the agent (it detaches from PID 1's
   session and silences its stdio) and PID 1 reaps it if it dies.
-- `hello` advertises `exec` / `exec_pty` **only when the exec channel is
-  configured** (`SandboxConfig.vsock_socket`), so a client can fail loudly instead
-  of hitting a reset.
+- The `hello` of the sandbox's supervisor advertises `exec` / `exec_pty` **only
+  when the exec channel is configured** (`SandboxConfig.vsock_socket`), so a
+  client can fail loudly instead of hitting a reset. The helper's does not
+  depend on it (§2).
 - The host exec client retries a new exec while the socket exists and the agent is
   still binding (back-off from 10 ms doubling to 500 ms), so a freshly booted
   sandbox is reliable.
@@ -401,8 +469,11 @@ PID-1 workload**, so exec works for a normal container that supplies a command
   low hard limit gives a notice with the number, also in `nanosb doctor`.
 - **What the host changes in a share.** The guest can go by what it knows for up
   to 5 s: `stat` can show the old size, or a file that was deleted, so `set -C` in
-  a shell can say "File exists". For a single mounted file (`file: true`),
-  `fstat`, `SEEK_END` and `sendfile` can give the old size too.
+  a shell can say "File exists". On macOS and Linux, when
+  the guest's kernel asks again, a file that was replaced by rename is described as
+  the new one, unless a program in the sandbox has the old one open or another name
+  the guest knows leads elsewhere. For a single mounted
+  file (`file: true`), `fstat`, `SEEK_END` and `sendfile` can give the old size too.
   A change by a path (`chmod`, `chown`, `truncate`, `utimes`, xattrs) of a file
   that the host has replaced, while a program in the sandbox still has the old
   one open, can reach the old file: the guest's kernel sends such calls with the
@@ -427,10 +498,18 @@ PID-1 workload**, so exec works for a normal container that supplies a command
   asked. That sandbox has run: `create` and `start` succeed, and it is `stopped`
   with the workload's exit code (`state.json` `workload_ended`, additive). A VM
   that ended without running the workload is still a failed start: no firmware, a
-  root that could not be set up, a program that does not exist (126, 127). On a
-  disk root the guest reports that the workload ran. A directory root gives no
-  such sign, so there only exit code 0 counts, and its agent may answer before
-  a program that does not exist has ended the VM.
+  root that could not be set up, a program that does not exist (126, 127). The
+  guest reports that the workload ran: on a disk root in a file of its boot
+  root, on a directory root through libkrun (`krun_set_workload_ran_file`), which
+  writes `<sandbox_dir>/workload-ran`, never a file in the directory. The
+  supervisor removes it before each boot. So a container that fails at once ends
+  `stopped` with its own code, also 125, 126 or 127. Where a directory root's
+  init has no way to report it, only exit code 0 counts. A user's `disk_image`
+  root gives no such sign, only the runtime's own disk mode (the overlay over an
+  image) does: a VM with such a root never counts as run, whatever its exit
+  code. The sign comes from the guest: a program in it can claim that the workload
+  ran, which changes how the end of its own sandbox is recorded and nothing else.
+  On a directory root the agent may answer before a program that does not exist has ended the VM.
 - **A workload that ends on Windows with an isolated workspace.** The work is on
   the guest's disk alone, so the guest keeps the VM up after the workload ended
   (Windows only, isolated workspace only; the host sets
@@ -592,8 +671,8 @@ Target consumer dependencies: **`nanosb-protocol` + `nanosb-host` only**.
 - ✅ **H7** — CI (`host-layer` job) asserts `nanosb-host` and the slim helper build
   without the engine or TUI dependencies.
 - ✅ **Epic 178** — the guest exec agent runs **resident alongside the workload**
-  (`KRUN_EXEC_AGENT`); `exec` / `exec_pty` are advertised only when the channel is
-  configured and the host client retries while the agent binds. See §3.3.
+  (`KRUN_EXEC_AGENT`); a supervisor advertises `exec` / `exec_pty` only when the
+  channel is configured and the host client retries while the agent binds. See §3.3.
 
 A host-side consumer (the shim) can depend on **`nanosb-protocol` +
 `nanosb-host` only** — for spec→config conversion, exec-agent staging, and

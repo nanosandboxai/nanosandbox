@@ -46,6 +46,9 @@ with ManagedRuntime() as rt:
     box.remove(force=True)
 ```
 
+`remove(force=True)` stops the sandbox first. Without `force` a sandbox that runs is refused
+(`invalid_state`): wait until it has stopped, or try again.
+
 Expected output:
 
 ```text
@@ -202,6 +205,8 @@ helper can advertise the `docker` / `docker_bridge` capabilities
 opening `ok` ack, then frames until the terminal frame (`guest exit/error` or
 `event done`).
 
+**Attach sessions:** `send_input` and `resize` wait for the helper's ack; console output that arrives before it is kept and given out by the next `read_events`, in order. If the console ends while one of them waits, it fails with code `transport`, and `read_events` still gives out the rest and then the end. One thread can read while another writes. The kept output has no limit, and an ack that never comes blocks the call: there are no timeouts yet.
+
 **Output size:** `exec` buffers the command's output in the helper: at most 64 MB of stdout and stderr together, past which the call fails. `exec_stream` streams it and has no limit.
 
 ## Managing a real sandbox (`ManagedRuntime`)
@@ -229,6 +234,11 @@ to the SDK's release version. So `pip install nanosandbox-sdk` is the only step
 needed. Config comes from the environment: `NANOSB_HOME`, `NANOSB_VERSION`
 (required to download), `NANOSB_RUNTIME_URL`, `NANOSB_RUNTIME_SHA256`,
 `NANOSB_OFFLINE=1` to never download, and `NANOSB_PROVISIONER`.
+
+The bundle is checked against the sha256 published beside it
+(`<bundle>.sha256`), or against `NANOSB_RUNTIME_SHA256` when that is set.
+A mismatch installs nothing, and neither does a mirror (`NANOSB_RUNTIME_URL`)
+without that file: set `NANOSB_RUNTIME_SHA256` for it.
 
 ## Windows
 

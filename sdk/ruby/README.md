@@ -42,6 +42,9 @@ Nanosandbox::ManagedRuntime.open do |rt|
 end
 ```
 
+`remove(true)` stops the sandbox first. `remove(false)` of a sandbox that runs is refused
+(`invalid_state`): wait until it has stopped, or try again.
+
 Expected output:
 
 ```text
@@ -177,6 +180,8 @@ helper can advertise `docker` / `docker_bridge`). Streaming verbs (`exec_stream`
 opening `ok` ack, then frames until the terminal frame (`guest exit/error` or
 `event done`).
 
+**Attach sessions:** `send_input` and `resize` wait for the helper's ack; console output that arrives before it is kept and given out by the next `read_events`, in order. If the console ends while one of them waits, it fails with code `transport`, and `read_events` still gives out the rest and then the end. One thread can read while another writes. The kept output has no limit, and an ack that never comes blocks the call: there are no timeouts yet.
+
 **Output size:** `exec` buffers the command's output in the helper: at most 64 MB of stdout and stderr together, past which the call fails. `exec_stream` streams it and has no limit.
 
 ## Managing a real sandbox (`ManagedRuntime`)
@@ -211,9 +216,14 @@ an embedded copy shipped in the gem. Provisioning is configured by env:
 | `NANOSB_HOME` | Install root (default `~/.nanosandbox`) |
 | `NANOSB_VERSION` | Runtime version to install (defaults to the SDK's own version, e.g. `0.4.0`) |
 | `NANOSB_RUNTIME_URL` | Release base URL (default the GitHub release) |
-| `NANOSB_RUNTIME_SHA256` | Expected sha256 of the bundle (optional, verified) |
+| `NANOSB_RUNTIME_SHA256` | Expected sha256 of the bundle (default: the `<bundle>.sha256` published beside it) |
 | `NANOSB_OFFLINE` | `1` = never download (fail if missing) |
 | `NANOSB_PROVISIONER` | Explicit path to the provisioner script |
+
+The bundle is checked against the sha256 published beside it
+(`<bundle>.sha256`), or against `NANOSB_RUNTIME_SHA256` when that is set.
+A mismatch installs nothing, and neither does a mirror (`NANOSB_RUNTIME_URL`)
+without that file: set `NANOSB_RUNTIME_SHA256` for it.
 
 ## Windows
 
@@ -283,7 +293,8 @@ ruby -I sdk/ruby/lib sdk/ruby/conformance/run.rb
 # NANOSB_CONFORMANCE_BIN=/path/to/nanosb-conformance ruby -I sdk/ruby/lib sdk/ruby/conformance/run.rb
 ```
 
-Expected output: `40 passed, 0 failed`, exit code 0.
+Expected output: `42 passed, 0 failed` (the 40 scenarios,
+`builders.json` and `late_error.json`), exit code 0.
 
 Live microVM E2E (opt-in; needs the helper + libkrun/gvproxy + a cached image):
 

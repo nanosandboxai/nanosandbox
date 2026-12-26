@@ -92,6 +92,9 @@ public class Demo {
 }
 ```
 
+`remove(true)` stops the sandbox first. `remove(false)` of a sandbox that runs is refused
+(`invalid_state`): wait until it has stopped, or try again.
+
 Expected output:
 
 ```text
@@ -172,6 +175,8 @@ Every call dials a fresh connection and re-negotiates the `hello` handshake
 `attach`, `logs` with `follow`, `metrics_stream`, `fs_write_stream`) hold one
 connection for the duration of the stream: an opening `ok` ack, then frames
 until the terminal frame (`guest exit/error` or `event done`).
+
+**Attach sessions:** `sendInput` and `resize` wait for the helper's ack; console output that arrives before it is kept and given out by the next `readEvents`, in order. If the console ends while one of them waits, it fails with code `transport`, and `readEvents` still gives out the rest and then the end. Call them from one thread at a time. The kept output has no limit, and an ack that never comes blocks the call: there are no timeouts yet.
 
 **Output size:** `exec` buffers the command's output in the helper: at most 64 MB of stdout and stderr together, past which the call fails. `exec_stream` streams it and has no limit.
 
@@ -282,6 +287,11 @@ pinned to the SDK's release version. Config env: `NANOSB_HOME`, `NANOSB_VERSION`
 (required to download), `NANOSB_RUNTIME_URL`, `NANOSB_OFFLINE`,
 `NANOSB_RUNTIME_SHA256`, and `NANOSB_PROVISIONER`.
 
+The bundle is checked against the sha256 published beside it
+(`<bundle>.sha256`), or against `NANOSB_RUNTIME_SHA256` when that is set.
+A mismatch installs nothing, and neither does a mirror (`NANOSB_RUNTIME_URL`)
+without that file: set `NANOSB_RUNTIME_SHA256` for it.
+
 ## Windows
 
 On Windows 11 x64 the same API works unchanged: an endpoint path
@@ -356,7 +366,8 @@ java -cp sdk/java/target/classes sdk/java/conformance/Run.java
 
 Run from the repository root (the driver resolves `sdk/conformance/scenarios`
 and `target/debug/nanosb-conformance` relative to the working directory).
-Expected output: `40 passed, 0 failed`, exit code 0.
+Expected output: `42 passed, 0 failed` (the 40 scenarios,
+`builders.json` and `late_error.json`), exit code 0.
 
 Live microVM E2E (opt-in; needs the helper + libkrun/gvproxy + a cached image):
 

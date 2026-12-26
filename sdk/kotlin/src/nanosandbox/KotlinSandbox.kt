@@ -260,6 +260,9 @@ data class WaitResult(val exitCode: Int, val exitedAtMs: Long, val state: String
 /**
  * A live attach session: drive console input/resize and read guest events on
  * the same connection. Facade over the Java SDK's {@link Sandbox.AttachSession}.
+ *
+ * Not safe for use from several threads: a thread that reads events and one
+ * that sends input would take each other's frames.
  */
 class KotlinAttachSession(private val delegate: Sandbox.AttachSession) {
 

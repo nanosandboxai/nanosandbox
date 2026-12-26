@@ -267,7 +267,7 @@ fn validate_id(id: &str) -> Result<String, SnapshotError> {
             "snapshot id is required".to_string(),
         ));
     }
-    if id == "." || id == ".." || id.contains('/') || id.contains('\\') || id.contains('\0') {
+    if !nanosb_protocol::is_plain_name(id) {
         return Err(SnapshotError::Invalid(format!(
             "invalid snapshot id '{id}'"
         )));
@@ -504,6 +504,8 @@ fn copy_tree(
         let name = entry.file_name();
         if name == "agent"
             || name == HOLD_FILE
+            || name == nanosb_host::starting::LOCK_FILE
+            || name == nanosb_host::starting::CLONE_FILE
             || name == VM_LOCK
             || is_aside(&name.to_string_lossy())
             || ENDPOINT_FILES.iter().any(|e| name == *e)

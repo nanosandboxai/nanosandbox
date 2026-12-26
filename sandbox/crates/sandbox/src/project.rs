@@ -460,6 +460,25 @@ fn start_commit<'r>(
         .map_err(|e| format!("git2 head commit failed: {}", e))
 }
 
+/// Take Windows' read-only attribute off the files in the folders of `objects`.
+#[cfg(windows)]
+#[allow(clippy::permissions_set_readonly_false)]
+fn make_writable(objects: &Path) -> std::io::Result<()> {
+    for dir in std::fs::read_dir(objects)?.flatten() {
+        if !dir.path().is_dir() {
+            continue;
+        }
+        for file in std::fs::read_dir(dir.path())?.flatten() {
+            let mut mode = file.metadata()?.permissions();
+            if mode.readonly() {
+                mode.set_readonly(false);
+                std::fs::set_permissions(file.path(), mode)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Give a new clone objects of its own. git makes them second names of the
 /// source repository's files, and the agent, who owns its clone, could write
 /// to those. A copy costs no space where the file system shares it (APFS,
@@ -481,8 +500,11 @@ fn own_objects(objects: &Path) -> std::io::Result<()> {
         }
         // libgit2 never links a local clone's objects on Windows (its
         // `can_link` is false there): they are copies already, and read-only
-        // ones, which a rename could not replace.
-        if n == 1 && cfg!(windows) {
+        // ones, which a rename could not replace, nor the guest's git delete
+        // when it packs them.
+        #[cfg(windows)]
+        if n == 1 {
+            make_writable(&from)?;
             continue;
         }
         for dir in std::fs::read_dir(&from)?.flatten() {
@@ -509,6 +531,33 @@ fn own_objects(objects: &Path) -> std::io::Result<()> {
     }
 }
 
+/// Clone `repo_path` to `clone_path`, its files not checked out yet, with the
+/// settings that git in the guest needs for them: it has none of the user's.
+/// Line ends stay as the project has them in git (Git for Windows turns them to
+/// CRLF, which the guest's git takes for a change of every file, and which a
+/// script does not run with); a `.gitattributes` still counts.
+fn clone_for_guest(repo_path: &Path, clone_path: &Path) -> Result<git2::Repository, git2::Error> {
+    // As the share makes its folders when the sandbox starts, but before the
+    // files are written: two names that differ only in case are two files.
+    #[cfg(windows)]
+    let case_sensitive = std::fs::create_dir_all(clone_path)
+        .and_then(|()| nanosb_platform::fs::make_case_sensitive(clone_path))
+        .map_err(|e| warn!("{}: not case-sensitive: {e}", clone_path.display()))
+        .is_ok();
+    let mut no_files = git2::build::CheckoutBuilder::new();
+    no_files.dry_run();
+    let cloned = git2::build::RepoBuilder::new()
+        .with_checkout(no_files)
+        .clone(repo_path.to_string_lossy().as_ref(), clone_path)?;
+    let mut own = cloned.config()?.open_level(git2::ConfigLevel::Local)?;
+    own.set_str("core.autocrlf", "false")?;
+    own.set_str("core.eol", "lf")?;
+    #[cfg(windows)]
+    own.set_bool("core.ignorecase", !case_sensitive)?;
+    // Opened again: one that is open remembers the settings before.
+    git2::Repository::open(clone_path)
+}
+
 /// Create a local clone of a repository on a new branch.
 ///
 /// 1. Clones from HEAD (no branch created in source repo)
@@ -525,18 +574,16 @@ fn git_clone_local(
     resume: bool,
 ) -> Result<Vec<SkippedLooseItem>, String> {
     // Clone from current HEAD (default branch) — no source branch created.
-    let cloned = git2::build::RepoBuilder::new()
-        .clone(repo_path.to_string_lossy().as_ref(), clone_path)
-        .map_err(|e| {
-            let msg = format!("git2 clone failed: {}", e);
-            warn!(
-                "git_clone_local: {} (repo={}, clone={})",
-                msg,
-                repo_path.display(),
-                clone_path.display()
-            );
-            msg
-        })?;
+    let cloned = clone_for_guest(repo_path, clone_path).map_err(|e| {
+        let msg = format!("git2 clone failed: {}", e);
+        warn!(
+            "git_clone_local: {} (repo={}, clone={})",
+            msg,
+            repo_path.display(),
+            clone_path.display()
+        );
+        msg
+    })?;
 
     own_objects(&clone_path.join(".git").join("objects"))
         .map_err(|e| format!("copying the project's objects failed: {e}"))?;
@@ -579,7 +626,9 @@ fn git_clone_local(
         })?;
 
     write_agent_state_excludes(clone_path);
-    give_lfs_contents(&cloned, repo_path, true, LFS_COPY_MAX)
+    let left = give_lfs_contents(&cloned, repo_path, true, LFS_COPY_MAX);
+    clone_git::fit_for_guest(&cloned)?;
+    left
 }
 
 /// Create a local clone from the current HEAD without creating a named branch in source.
@@ -594,18 +643,16 @@ fn git_clone_local_from_head(
     resume: bool,
 ) -> Result<Vec<SkippedLooseItem>, String> {
     // Clone from current HEAD (default branch).
-    let cloned = git2::build::RepoBuilder::new()
-        .clone(repo_path.to_string_lossy().as_ref(), clone_path)
-        .map_err(|e| {
-            let msg = format!("git2 clone failed: {}", e);
-            warn!(
-                "git_clone_local_from_head: {} (repo={}, clone={})",
-                msg,
-                repo_path.display(),
-                clone_path.display()
-            );
-            msg
-        })?;
+    let cloned = clone_for_guest(repo_path, clone_path).map_err(|e| {
+        let msg = format!("git2 clone failed: {}", e);
+        warn!(
+            "git_clone_local_from_head: {} (repo={}, clone={})",
+            msg,
+            repo_path.display(),
+            clone_path.display()
+        );
+        msg
+    })?;
 
     own_objects(&clone_path.join(".git").join("objects"))
         .map_err(|e| format!("copying the project's objects failed: {e}"))?;
@@ -658,7 +705,9 @@ fn git_clone_local_from_head(
         })?;
 
     write_agent_state_excludes(clone_path);
-    give_lfs_contents(&cloned, repo_path, true, LFS_COPY_MAX)
+    let left = give_lfs_contents(&cloned, repo_path, true, LFS_COPY_MAX);
+    clone_git::fit_for_guest(&cloned)?;
+    left
 }
 
 /// How much space the contents of files in Git LFS may take in a new clone where
@@ -1629,6 +1678,43 @@ pub fn sweep_removed(clones: &Path) {
     }
 }
 
+/// Whether the clone at the path stays though its work is saved, and why.
+type Keep = Box<dyn Fn(&Path) -> Option<String>>;
+
+thread_local! {
+    /// What a removal on this thread asks right before a clone goes.
+    static KEEP: std::cell::RefCell<Option<Keep>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Run `save`, which saves clones and removes them; each is removed only if
+/// `keep` has no reason against it right before, and is kept with that reason
+/// otherwise.
+pub fn removing_unless<T>(
+    keep: impl Fn(&Path) -> Option<String> + 'static,
+    save: impl FnOnce() -> T,
+) -> T {
+    struct Asked;
+    impl Drop for Asked {
+        fn drop(&mut self) {
+            KEEP.set(None);
+        }
+    }
+    KEEP.set(Some(Box::new(keep)));
+    let _asked = Asked;
+    save()
+}
+
+/// How long a clone that is to go waits for a look at it, which has 10 s to read
+/// and then runs git; and for another program that has something of it open.
+const LOOKED_AT: std::time::Duration = std::time::Duration::from_secs(30);
+const IN_USE: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Whether Windows refused to move a folder because something in it is open:
+/// access denied, or a sharing violation.
+fn in_use(e: &std::io::Error) -> bool {
+    cfg!(windows) && matches!(e.raw_os_error(), Some(5 | 32 | 33))
+}
+
 /// Delete `clone`, whose work is saved. It is renamed first: whoever is cut
 /// short (the app is closed) never leaves half of it under its own name. If
 /// it can't be renamed it stays, and `Err` says why.
@@ -1638,7 +1724,25 @@ fn remove_clone(clone: &Path) -> Result<(), String> {
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
     let aside = clone.with_file_name(format!("{REMOVED_PREFIX}{name}-{stamp}"));
-    match std::fs::rename(clone, &aside) {
+    // On Windows a folder can't be moved while a file or folder in it is open: a
+    // look of this program is waited for, another program (a virus scanner, the
+    // app beside the TUI) is given some time. (One that takes longer is told of.)
+    let _turn = crate::looks::Turn::to_remove(clone, LOOKED_AT);
+    let until = std::time::Instant::now() + IN_USE;
+    let moved = loop {
+        // Before each try, as the save and the waits here can take minutes: nothing
+        // may come between this and the move.
+        if let Some(why) = KEEP.with_borrow(|k| k.as_ref().and_then(|keep| keep(clone))) {
+            return Err(why);
+        }
+        match std::fs::rename(clone, &aside) {
+            Err(e) if in_use(&e) && std::time::Instant::now() < until => {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            moved => break moved,
+        }
+    };
+    match moved {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(e) => {
@@ -2018,7 +2122,7 @@ fn save_worktrees(
                     "{label}: its git worktree {name} was saved as {saved_as}"
                 ));
             }
-            let more = lfs_notes(&git, nanosb_ref);
+            let more = notes_of(&git, nanosb_ref);
             notes.extend(more.iter().map(|n| format!("{label}: {n}")));
             Ok(())
         });
@@ -2387,11 +2491,17 @@ fn elsewhere(source: &git2::Repository, id: git2::Oid, but: &str) -> bool {
     reached().unwrap_or(false)
 }
 
-/// What the user is told of contents in Git LFS: `git lfs prune` keeps those of
+/// What the user is told of a save: a mode that could not be read, and contents in
+/// Git LFS: `git lfs prune` keeps those of
 /// branches and tags only, and one that nobody has can't be saved.
-fn lfs_notes(git: &CloneGit, nanosb_ref: &str) -> Vec<String> {
+fn notes_of(git: &CloneGit, nanosb_ref: &str) -> Vec<String> {
     let (missing, refs) = git.lfs_result();
     let mut out = Vec::new();
+    out.extend(git.unread_mode().map(|file| {
+        format!(
+            "whether files may be run could not be read ({file}): they were saved as git had them"
+        )
+    }));
     if let Some(first) = refs.first() {
         let and = match refs.len() {
             1 => String::new(),
@@ -2442,7 +2552,7 @@ pub(crate) fn sync_here(source: &Path, clone: &Path, branch: &str) -> Result<Vec
     let source = source.open()?;
     let kept = save_base(&source, &git, branch, tip, &nanosb_ref)?;
     let kept = kept.iter().map(|k| kept_earlier(&nanosb_ref, k));
-    Ok(kept.chain(lfs_notes(&git, &nanosb_ref)).collect())
+    Ok(kept.chain(notes_of(&git, &nanosb_ref)).collect())
 }
 
 /// [`teardown_clone`] with the [`BaseMode`] for `base`.
@@ -2684,7 +2794,7 @@ pub(crate) fn save_clone(
                 warn!("{} was not told of the commit: {e}", clone.display());
             }
         }
-        let more = lfs_notes(&git, &nanosb_ref);
+        let more = notes_of(&git, &nanosb_ref);
         out.notes
             .extend(more.iter().map(|n| format!("{label}: {n}")));
     })();
@@ -3840,7 +3950,7 @@ pub fn setup_project_mount(
     config: &mut runtime_config::SandboxConfig,
     on_progress: Option<&ProgressFn>,
 ) -> crate::error::Result<Option<ProjectMount>> {
-    setup_project_mount_with(config, on_progress, false)
+    setup_project_mount_with(config, on_progress, false, &|_| {})
 }
 
 /// [`setup_project_mount`]; `resume` resumes the named branch from its
@@ -3850,8 +3960,9 @@ pub fn setup_project_mount_with(
     config: &mut runtime_config::SandboxConfig,
     on_progress: Option<&ProgressFn>,
     resume: bool,
+    on_clone: &dyn Fn(&Path),
 ) -> crate::error::Result<Option<ProjectMount>> {
-    setup_project_mount_strategy(config, on_progress, |branch| match branch {
+    setup_project_mount_strategy(config, on_progress, on_clone, |branch| match branch {
         Some(name) if resume => BranchStrategy::Resume(name.clone()),
         Some(name) => BranchStrategy::Named(name.clone()),
         None => BranchStrategy::Auto,
@@ -3866,8 +3977,9 @@ pub fn setup_project_mount_resuming_each(
     config: &mut runtime_config::SandboxConfig,
     on_progress: Option<&ProgressFn>,
     repos: &[(PathBuf, String)],
+    on_clone: &dyn Fn(&Path),
 ) -> crate::error::Result<Option<ProjectMount>> {
-    setup_project_mount_strategy(config, on_progress, |_| {
+    setup_project_mount_strategy(config, on_progress, on_clone, |_| {
         BranchStrategy::ResumeEach(repos.to_vec())
     })
 }
@@ -3877,6 +3989,7 @@ pub fn setup_project_mount_resuming_each(
 fn setup_project_mount_strategy(
     config: &mut runtime_config::SandboxConfig,
     on_progress: Option<&ProgressFn>,
+    on_clone: &dyn Fn(&Path),
     strategy_for: impl FnOnce(Option<&String>) -> BranchStrategy,
 ) -> crate::error::Result<Option<ProjectMount>> {
     let Some(proj_config) = config.project.clone() else {
@@ -3897,6 +4010,8 @@ fn setup_project_mount_strategy(
     })?;
 
     let strategy = strategy_for(proj_config.branch.as_ref());
+    let clones = clones_dir(&pm.source_path);
+    on_clone(&free_clone_dir(&clones, &id[..8], &pm.source_path));
 
     let wt_path = if proj_config.auto_sync {
         pm.setup(&id, &strategy).map_err(|e| {
@@ -5636,6 +5751,74 @@ pub(crate) mod tests {
         assert!(rev(&repo, "refs/nanosb/full0001:big").is_some() && !clone.exists());
     }
 
+    /// Whether the clone may go is asked right before it goes: a fork of its sandbox
+    /// that was started while a look, or on Windows another program, was waited for
+    /// keeps it.
+    #[test]
+    fn a_reason_to_keep_a_clone_that_comes_while_it_waits_counts() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::Duration;
+        let _home = TestHome::new();
+        let forked = std::sync::Arc::new(AtomicBool::new(false));
+        type Holds = fn(&Path) -> Box<dyn Send>;
+        let mut held: Vec<(&str, Holds)> =
+            vec![("fork0001", |clone| Box::new(CloneGit::look(clone).unwrap()))];
+        if cfg!(windows) {
+            held.push(("fork0002", |clone| {
+                Box::new(nanosb_platform::beneath::Dir::open(&clone.join(".git")).unwrap())
+            }));
+        }
+        for (id, hold) in held {
+            forked.store(false, Ordering::SeqCst);
+            let (_tmp, _repo, mut pm, clone) = worked_clone(id);
+            let holds = hold(&clone);
+            let ends = std::thread::spawn({
+                let forked = forked.clone();
+                move || {
+                    // (Its save is done by then.)
+                    std::thread::sleep(Duration::from_millis(3000));
+                    forked.store(true, Ordering::SeqCst);
+                    drop(holds);
+                }
+            });
+            let asked = forked.clone();
+            let keep = move |_: &Path| asked.load(Ordering::SeqCst).then(|| "a fork".into());
+            let end = removing_unless(keep, || pm.teardown_with_notes());
+            ends.join().unwrap();
+            assert!(clone.exists(), "{id}: {end:?}");
+            assert!(end.unwrap_err().contains("a fork"));
+        }
+    }
+
+    /// A look at the clone (the list of changed files, the poll for commits) holds
+    /// its folders open, and on Windows a folder that is open can't be moved: the
+    /// clone goes once the look is over. So with a folder another program holds.
+    #[test]
+    fn a_saved_clone_goes_once_the_look_at_it_is_over() {
+        let _home = TestHome::new();
+        let (_tmp, _repo, mut pm, clone) = worked_clone("look0001");
+        let look = CloneGit::look(&clone).unwrap();
+        let ends = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+            drop(look);
+            std::time::Instant::now()
+        });
+        pm.teardown_with_notes().unwrap();
+        let gone = std::time::Instant::now();
+        assert!(ends.join().unwrap() <= gone, "deleted under a look");
+        assert!(!clone.exists());
+
+        let (_tmp, _repo, mut pm, clone) = worked_clone("look0002");
+        let held = nanosb_platform::beneath::Dir::open(&clone.join(".git")).unwrap();
+        let ends = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+            drop(held);
+        });
+        pm.teardown_with_notes().unwrap();
+        ends.join().unwrap();
+        assert!(!clone.exists());
+    }
+
     /// The clone's object files are its own: writing to one does not reach the
     /// project's repository. So are those the project keeps elsewhere.
     #[cfg(unix)]
@@ -5720,7 +5903,7 @@ pub(crate) mod tests {
         }
         git_in(&base.join("repo-a"), &["fsck", "--strict"]);
         git_in(&a, &["fsck", "--strict"]);
-        for (repo, crlf) in [("repo-a", "true"), ("repo-b", "false")] {
+        for (repo, crlf) in [("repo-a", "input"), ("repo-b", "false")] {
             assert_eq!(project_of(&base.join(repo)).unwrap(), pm.source_path);
             let git = CloneGit::open(&base.join(repo)).unwrap();
             let config = std::fs::read_to_string(git.git_dir().join("config")).unwrap();

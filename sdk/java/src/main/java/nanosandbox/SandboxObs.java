@@ -95,7 +95,7 @@ final class SandboxObs {
                 throw errorFrom(ack);
             }
             while (true) {
-                Json resp = conn.recv();
+                Json resp = conn.nextFrame();
                 if (!"event".equals(resp.getStr("type"))) {
                     continue;
                 }

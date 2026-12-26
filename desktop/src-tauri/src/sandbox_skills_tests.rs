@@ -61,7 +61,8 @@ fn prepared_config(agent: &str, name: &str, skills: EntryPicks) -> sandbox::Agen
 fn materialize(root: &Path, config: &sandbox::AgentSandboxConfig) -> PathBuf {
     let dir = root.join(&config.sandbox.name);
     let (plan, _rc) = nanosb_host::agent::deploy_plan_for(config, &dir).unwrap();
-    nanosb_host::agent::materialize_plan(&dir, &plan).unwrap();
+    nanosb_host::agent::materialize_plan(&nanosb_host::starting::claim(&dir).unwrap(), &plan)
+        .unwrap();
     dir
 }
 

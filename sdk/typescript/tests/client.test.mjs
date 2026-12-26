@@ -284,11 +284,32 @@ test("builder mount and secret methods", () => {
   assert.equal(spec.secret_env.API_KEY, "api-key");
 });
 
+test("sandbox builder: fields set directly", () => {
+  const builder = new SandboxBuilder("alpine");
+  builder.hostname = "box";
+  builder.detached = false;
+  builder.secretEnv = { A: "a" };
+  const spec = builder.build();
+  assert.equal(spec.hostname, "box");
+  assert.equal(spec.detached, false);
+  assert.deepEqual(spec.secret_env, { A: "a" });
+});
+
 test("volume builder", () => {
   const vol = new VolumeBuilder("data").withDir("/tmp/data").volumeQuota(1024).build();
   assert.equal(vol.name, "data");
   assert.equal(vol.dir, "/tmp/data");
   assert.equal(vol.quota_bytes, 1024);
+  assert.deepEqual(new VolumeBuilder("data").build(), { name: "data" });
+  assert.deepEqual(new VolumeBuilder("data").diskImage("/a.raw").fstype("ext4").build(), {
+    name: "data",
+    disk_image: "/a.raw",
+    fstype: "ext4",
+  });
+  const byField = new VolumeBuilder("data").diskImage("/a.raw");
+  byField.diskImage = "/b.raw";
+  byField.fstype = "ext4";
+  assert.deepEqual(byField.build(), { name: "data", disk_image: "/b.raw", fstype: "ext4" });
 });
 
 test("modify", async () => {
@@ -397,6 +418,103 @@ test("attach session drives input resize and reads events", async () => {
       assert.deepEqual(out, ["hi"]);
     } finally {
       session.close();
+    }
+  });
+});
+
+const OK = { type: "ok", version: "1" };
+const stdout = (data) => ({ type: "guest", event: "stdout", data });
+const EXIT = { type: "guest", event: "exit", code: 0 };
+
+/** Run `fn` with an attach session whose helper sends `frames` after the ack. */
+async function withAttach(frames, fn) {
+  await withHelper(async (helper) => {
+    for (const frame of [OK, ...frames]) helper.push(frame);
+    const client = await SandboxClient.connect(helper.path);
+    const session = await client.sandbox("a").attachSession();
+    try {
+      await fn(session);
+    } finally {
+      session.close();
+    }
+  });
+}
+
+test("attach keeps output that comes before an ack", async () => {
+  const frames = [stdout("one"), stdout("two"), OK, stdout("three"), OK, stdout("four"), EXIT];
+  await withAttach(frames, async (session) => {
+    await session.sendInput(Buffer.from("x"));
+    await session.resize(80, 24);
+    const out = [];
+    for (let i = 0; i < 4; i++) out.push((await session.readEvents())?.data);
+    assert.deepEqual(out, ["one", "two", "three", "four"]);
+    assert.equal(await session.readEvents(), null);
+    assert.equal(await session.readEvents(), null); // still the end
+  });
+});
+
+test("attach keeps an end that comes before an ack", async () => {
+  await withAttach([stdout("last"), EXIT], async (session) => {
+    await assert.rejects(session.sendInput(Buffer.from("x")), { code: "transport" });
+    assert.equal((await session.readEvents())?.data, "last");
+    assert.equal(await session.readEvents(), null);
+    assert.equal(await session.readEvents(), null);
+    await assert.rejects(session.resize(80, 24), NanosbError);
+  });
+});
+
+test("attach raises an error that answers input", { timeout: 5000 }, async () => {
+  await withAttach([stdout("kept"), { type: "error", code: "io", message: "no pty" }], async (session) => {
+    await assert.rejects(session.resize(80, 24), { code: "io" });
+    assert.equal((await session.readEvents())?.data, "kept");
+    // Nothing more comes, and the connection stays open.
+    assert.equal(await session.readEvents(), null);
+    assert.equal(await session.readEvents(), null);
+  });
+});
+
+test("attach ends with an error met while reading", { timeout: 5000 }, async () => {
+  await withAttach([stdout("kept"), { type: "error", code: "io", message: "gone" }], async (session) => {
+    assert.equal((await session.readEvents())?.data, "kept");
+    await assert.rejects(session.readEvents(), { code: "io" });
+    assert.equal(await session.readEvents(), null);
+    assert.equal(await session.readEvents(), null);
+  });
+});
+
+test("attach input while a read waits: both get their own frames, in order", async () => {
+  const frames = [stdout("one"), OK, stdout("two"), OK, stdout("three"), EXIT];
+  await withAttach(frames, async (session) => {
+    const out = [];
+    const reads = (async () => {
+      for (let ev = await session.readEvents(); ev !== null; ev = await session.readEvents()) {
+        out.push(ev.data);
+      }
+    })();
+    await Promise.all([session.sendInput(Buffer.from("x")), session.resize(80, 24), reads]);
+    assert.deepEqual(out, ["one", "two", "three"]);
+  });
+});
+
+test("long non-ASCII text is kept", async () => {
+  await withHelper(async (helper) => {
+    // Whatever a read's size, one half has a character across its end.
+    const text = "\u00e9".repeat(60_000) + "a" + "\u00e9".repeat(60_000);
+    helper.push({ type: "fs_content", content: text });
+    const client = await SandboxClient.connect(helper.path);
+    assert.equal((await client.sandbox("a").fsReadToString("/tmp/a")) === text, true);
+  });
+});
+
+// The helper reads `timeout_secs` as an unsigned integer and refuses 1.5.
+test("wait sends whole seconds, rounded up", async () => {
+  await withHelper(async (helper) => {
+    const client = await SandboxClient.connect(helper.path);
+    const box = client.sandbox("a");
+    for (const [secs, want] of [[undefined, 30], [5, 5], [1.5, 2], [0.2, 1]]) {
+      helper.push({ type: "wait", exit_code: 0, exited_at_ms: 1, state: "stopped" });
+      await box.waitUntilStopped(secs);
+      assert.equal(helper.requests().at(-1).timeout_secs, want);
     }
   });
 });

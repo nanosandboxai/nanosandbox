@@ -9,6 +9,8 @@ protocol target without a VM or network.
 sdk/conformance/
 ├── SPEC.md        # scenario schema + per-SDK driver contract (read this first)
 ├── README.md      # this file
+├── builders.json  # the specs every SDK's builders must make (SPEC.md §4)
+├── late_error.json # streams that end with an error frame (SPEC.md §4)
 └── scenarios/     # 40 scripted scenario JSON files
 ```
 
@@ -92,8 +94,10 @@ table. In short, a driver:
    (streaming steps use the SDK's streaming API).
 4. **Evaluates `assert`** and fails the run on any violation.
 
-If the SDK does not wrap a verb (e.g. `attach_input`, `snapshot_list`), send the
-raw request frame on a fresh connection. See §4 and §5 of `SPEC.md`.
+The harness refuses what the real helper would refuse (a wrong type, a missing
+field, an unknown verb, a body frame outside its stream). Go through the SDK's
+own method; only if it does not wrap a verb, send the raw request frame. See §3
+to §5 of `SPEC.md`.
 
 ### Minimal driver skeleton (Python)
 

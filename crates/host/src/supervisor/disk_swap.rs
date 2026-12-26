@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use super::client::SupervisorClient;
 use super::disk_damaged;
+use crate::starting::StartClaim;
 
 /// The sandbox's writable disk (`runtime::disk_image`).
 const DISK: &str = "rw.ext4";
@@ -30,16 +31,17 @@ pub struct Swap {
     over: bool,
 }
 
-/// Set the disk of the sandbox in `dir` aside if its last start failed on it
+/// Set the disk of the sandbox whose start is claimed aside if its last start failed on it
 /// ([`disk_damaged`]) and nothing runs on it: the next start makes a new one.
-/// Everything else in `dir` (`state/`: conversations, sign-ins) stays.
+/// Everything else in its folder (`state/`: conversations, sign-ins) stays.
 /// `None`: the disk is not damaged, nothing was changed.
 ///
 /// A swap that was cut short (the app or the computer stopped) may have left
 /// an [`ASIDE`]. Where the sandbox has no other disk that is still its
 /// damaged one, and is taken over. Beside another disk it is kept, and this
 /// one gets the next number: neither is ever deleted unseen.
-pub fn set_aside(dir: &Path) -> io::Result<Option<Swap>> {
+pub fn set_aside(starting: &StartClaim) -> io::Result<Option<Swap>> {
+    let dir = starting.dir();
     if !disk_damaged(dir) {
         return Ok(None);
     }
@@ -170,6 +172,10 @@ impl Drop for Swap {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn set_aside(dir: &Path) -> io::Result<Option<Swap>> {
+        super::set_aside(&crate::starting::claim(dir).unwrap())
+    }
 
     fn damaged(reason: &str) -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();

@@ -210,7 +210,7 @@ pub fn status_if_stopped(
     sandbox: &str,
     requested: bool,
 ) -> Option<PaneStatus> {
-    let dir = sandboxes_root.join(sandbox);
+    let dir = nanosb_protocol::dir_of(sandboxes_root, sandbox);
     if !dir.is_dir() {
         return Some(PaneStatus::Stopped {
             code: None,
@@ -290,7 +290,7 @@ pub fn wait_stopped(
 ) -> Option<PaneStatus> {
     // And as long as a save of its work moves on (Windows).
     let mut wait = nanosb_host::supervisor::save_progress::StopWait::new(grace);
-    let dir = sandboxes_root.join(sandbox);
+    let dir = nanosb_protocol::dir_of(sandboxes_root, sandbox);
     loop {
         if let Some(s) = status_if_stopped(sandboxes_root, sandbox, requested) {
             return Some(s);
@@ -305,7 +305,7 @@ pub fn wait_stopped(
 /// The `Stopped` status of a sandbox known to be stopped (a restore's probe
 /// said so, with its exit `code`).
 pub fn stopped_status(sandboxes_root: &Path, sandbox: &str, code: Option<i32>) -> PaneStatus {
-    let dir = sandboxes_root.join(sandbox);
+    let dir = nanosb_protocol::dir_of(sandboxes_root, sandbox);
     let start = startable(&dir);
     let state = SupervisorClient::at(dir.clone()).read_state();
     let requested = was_requested(&dir, state.as_ref());
@@ -368,7 +368,7 @@ pub fn status(
 /// running (its supervisor is gone) has no stop time.
 pub fn last_run(sandboxes_root: &Path, sandbox: &str) -> Result<Option<LastRun>, ApiError> {
     crate::commands::logs::check_sandbox_name(sandbox)?;
-    let dir = sandboxes_root.join(sandbox);
+    let dir = nanosb_protocol::dir_of(sandboxes_root, sandbox);
     let client = SupervisorClient::at(dir.clone());
     if client.is_running() {
         return Ok(None);
@@ -467,6 +467,7 @@ mod tests {
             workload_ended: false,
             notices: Vec::new(),
             exec_ready: false,
+            ending: false,
         }
     }
 

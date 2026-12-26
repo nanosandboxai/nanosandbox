@@ -1,25 +1,16 @@
-name: SDK CI
+name: "Checks: SDK"
+
+# The SDK group: every language SDK against the conformance harness; runs
+# after the runtime group. Called by ci.yml (docs/ci.md); runs on GitHub's
+# runners only.
 
 on:
-  pull_request:
-  push:
-    branches: [main]
+  workflow_call:
 
 permissions:
   contents: read
 
-concurrency:
-  group: sdk-ci-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
-  version-drift:
-    name: version drift
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - run: scripts/set-sdk-version.sh --check
-
   build-harness:
     name: build harness
     runs-on: ubuntu-latest
@@ -115,7 +106,7 @@ jobs:
           path: target/debug
       - run: chmod +x target/debug/nanosb-conformance
       - run: go vet ./sdk/go/...
-      - run: go test ./sdk/go/...
+      - run: go test -race ./sdk/go/...
       - name: conformance
         run: go run ./sdk/go/conformance/run.go
         env:

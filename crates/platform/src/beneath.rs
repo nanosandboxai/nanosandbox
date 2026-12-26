@@ -8,6 +8,7 @@
 //! `FILE_SHARE_DELETE`, so it can't be renamed or replaced while it is used,
 //! and is refused when it is a link of any kind.
 
+use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io;
@@ -122,6 +123,37 @@ impl Dir {
             return Err(io::Error::other(format!("larger than {max} bytes")));
         }
         Ok(out)
+    }
+
+    /// Whether the owner of the regular file `name` may run it, as the guest
+    /// that shares the folder sees it, which on macOS and Windows is not what the
+    /// host's programs see. `None`: nothing says (on Windows, a file that no guest
+    /// made or changed the mode of).
+    pub fn executable(&self, name: impl AsRef<OsStr>) -> io::Result<Option<bool>> {
+        one(name.as_ref())?;
+        self.0.executable(name.as_ref())
+    }
+
+    /// Have the guest see the regular file `name` as one its owner may run, or
+    /// not. An error on a volume that can't keep it (FAT).
+    pub fn set_executable(&self, name: impl AsRef<OsStr>, executable: bool) -> io::Result<()> {
+        one(name.as_ref())?;
+        self.0.set_executable(name.as_ref(), executable)
+    }
+
+    /// Make `name`, which must not exist, a link to `target`, byte for byte, that
+    /// the guest follows (on Windows not one of Windows' own, which most users
+    /// can't make).
+    pub fn make_link(&self, name: impl AsRef<OsStr>, target: &[u8]) -> io::Result<()> {
+        one(name.as_ref())?;
+        self.0.make_link(name.as_ref(), target)
+    }
+
+    /// The names in it whose link (Windows) or mode (macOS, Windows) the host's own
+    /// programs, git among them, may not see. `None`: nothing is known of them.
+    /// So it is for a folder with more than 100,000 names.
+    pub fn hidden(&self) -> io::Result<Option<HashSet<OsString>>> {
+        self.0.hidden(100_000)
     }
 
     /// Where the link `name` leads, as it is written.
@@ -277,6 +309,35 @@ mod imp {
         Ok(file.metadata()?.nlink())
     }
 
+    /// The owner and mode a guest gave the open file (`lx::OVERRIDE`), empty when
+    /// none did.
+    #[cfg(target_os = "macos")]
+    fn given_by_guest(file: &File) -> io::Result<Vec<u8>> {
+        let mut buf = vec![0u8; 64];
+        // SAFETY: an open file, a NUL-terminated name, and `buf` writable for the
+        // length given.
+        let n = unsafe {
+            libc::fgetxattr(
+                file.as_raw_fd(),
+                crate::lx::OVERRIDE.as_ptr(),
+                buf.as_mut_ptr().cast(),
+                buf.len(),
+                0,
+                0,
+            )
+        };
+        if n >= 0 {
+            buf.truncate(n as usize);
+            return Ok(buf);
+        }
+        let e = io::Error::last_os_error();
+        match e.raw_os_error() {
+            // None, one that is no such text, or none on this volume.
+            Some(libc::ENOATTR | libc::ERANGE | libc::ENOTSUP) => Ok(Vec::new()),
+            _ => Err(e),
+        }
+    }
+
     impl Dir {
         fn at(&self, name: &CStr, flags: libc::c_int, mode: libc::c_uint) -> io::Result<OwnedFd> {
             // SAFETY: an open directory and a NUL-terminated name; the new
@@ -314,6 +375,90 @@ mod imp {
         /// descriptor of it).
         pub fn set_permissions(&self, name: &OsStr, mode: std::fs::Permissions) -> io::Result<()> {
             self.file(name)?.set_permissions(mode)
+        }
+
+        pub fn executable(&self, name: &OsStr) -> io::Result<Option<bool>> {
+            use std::os::unix::fs::PermissionsExt;
+            let file = self.file(name)?;
+            #[cfg(target_os = "macos")]
+            if let Some(runs) = crate::lx::override_executable(&given_by_guest(&file)?) {
+                return Ok(Some(runs));
+            }
+            Ok(Some(file.metadata()?.permissions().mode() & 0o100 != 0))
+        }
+
+        pub fn set_executable(&self, name: &OsStr, executable: bool) -> io::Result<()> {
+            use std::os::unix::fs::PermissionsExt;
+            let file = self.file(name)?;
+            let mode = crate::lx::with_run_bits(file.metadata()?.permissions().mode(), executable);
+            file.set_permissions(std::fs::Permissions::from_mode(mode))?;
+            #[cfg(target_os = "macos")]
+            if let Some(text) = crate::lx::override_with(&given_by_guest(&file)?, executable) {
+                // SAFETY: an open file, a NUL-terminated name, and `text` readable
+                // for the length given.
+                check(unsafe {
+                    libc::fsetxattr(
+                        file.as_raw_fd(),
+                        crate::lx::OVERRIDE.as_ptr(),
+                        text.as_ptr().cast(),
+                        text.len(),
+                        0,
+                        0,
+                    )
+                })?;
+            }
+            Ok(())
+        }
+
+        pub fn make_link(&self, name: &OsStr, target: &[u8]) -> io::Result<()> {
+            let (name, to) = (c(name)?, c(OsStr::from_bytes(target))?);
+            // SAFETY: an open directory and NUL-terminated names.
+            check(unsafe { libc::symlinkat(to.as_ptr(), self.0.as_raw_fd(), name.as_ptr()) })
+                .map(|_| ())
+        }
+
+        #[cfg(not(target_os = "macos"))]
+        pub fn hidden(&self, _: usize) -> io::Result<Option<super::HashSet<OsString>>> {
+            Ok(None)
+        }
+
+        /// Those a guest gave an owner or a mode. By path, which is a third of the
+        /// time that opening each takes: the answer only says where to look, and
+        /// that is done by handle.
+        #[cfg(target_os = "macos")]
+        pub fn hidden(&self, max: usize) -> io::Result<Option<super::HashSet<OsString>>> {
+            let names = self.names(max + 1)?;
+            if names.len() > max {
+                return Ok(None);
+            }
+            let mut path = vec![0u8; libc::PATH_MAX as usize];
+            // SAFETY: an open directory, and `path` writable for `PATH_MAX`.
+            check(unsafe { libc::fcntl(self.0.as_raw_fd(), libc::F_GETPATH, path.as_mut_ptr()) })?;
+            let end = path.iter().position(|b| *b == 0).unwrap_or(0);
+            path.truncate(end);
+            path.push(b'/');
+            let folder = path.len();
+            let mut out = super::HashSet::new();
+            for name in names {
+                path.truncate(folder);
+                path.extend(name.as_bytes());
+                path.push(0);
+                // SAFETY: NUL-terminated names; no buffer, so only its length.
+                let n = unsafe {
+                    libc::getxattr(
+                        path.as_ptr().cast(),
+                        crate::lx::OVERRIDE.as_ptr(),
+                        std::ptr::null_mut(),
+                        0,
+                        0,
+                        libc::XATTR_NOFOLLOW,
+                    )
+                };
+                if n > 0 {
+                    out.insert(name);
+                }
+            }
+            Ok(Some(out))
         }
 
         pub fn create(&self, name: &OsStr) -> io::Result<File> {
@@ -463,6 +608,7 @@ mod imp {
 #[cfg(windows)]
 mod imp {
     use super::{refused, Kind};
+    use crate::fs_windows;
     use std::ffi::{OsStr, OsString};
     use std::fs::{File, OpenOptions};
     use std::io;
@@ -471,7 +617,8 @@ mod imp {
     use std::sync::Arc;
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-        FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES,
+        FILE_READ_ATTRIBUTES, FILE_READ_EA, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        FILE_WRITE_ATTRIBUTES, FILE_WRITE_EA,
     };
 
     /// The handles of this directory and those above it, up to the root: while
@@ -484,7 +631,7 @@ mod imp {
 
     #[derive(Debug)]
     struct Held {
-        _handle: File,
+        handle: File,
         _above: Option<Arc<Held>>,
     }
 
@@ -524,7 +671,7 @@ mod imp {
             Ok(Dir {
                 path,
                 held: Arc::new(Held {
-                    _handle: handle,
+                    handle,
                     _above: above,
                 }),
             })
@@ -599,8 +746,56 @@ mod imp {
         }
 
         pub fn read_link(&self, name: &OsStr) -> io::Result<Vec<u8>> {
-            let to = std::fs::read_link(self.path.join(name))?;
-            Ok(to.to_string_lossy().replace('\\', "/").into_bytes())
+            let path = self.path.join(name);
+            let f = OpenOptions::new()
+                .access_mode(FILE_READ_ATTRIBUTES)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(&path)?;
+            // One the guest made, else Windows' own.
+            match crate::lx::link_target(&fs_windows::reparse_point(&f)?) {
+                Some(to) => to,
+                None => {
+                    let to = std::fs::read_link(&path)?;
+                    Ok(to.to_string_lossy().replace('\\', "/").into_bytes())
+                }
+            }
+        }
+
+        /// The file `name` itself, open for `access`.
+        fn itself(&self, name: &OsStr, access: u32) -> io::Result<File> {
+            let f = OpenOptions::new()
+                .access_mode(FILE_READ_ATTRIBUTES | access)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(self.path.join(name))?;
+            let m = f.metadata()?;
+            match is_link(&m) || !m.is_file() {
+                true => Err(refused("what is not a regular file")),
+                false => Ok(f),
+            }
+        }
+
+        pub fn executable(&self, name: &OsStr) -> io::Result<Option<bool>> {
+            fs_windows::executable(&self.itself(name, FILE_READ_EA)?)
+        }
+
+        pub fn set_executable(&self, name: &OsStr, executable: bool) -> io::Result<()> {
+            fs_windows::set_executable(&self.itself(name, FILE_WRITE_EA)?, executable)
+        }
+
+        pub fn make_link(&self, name: &OsStr, target: &[u8]) -> io::Result<()> {
+            let f = self.create(name)?;
+            let done = fs_windows::make_link(&f, target);
+            drop(f);
+            if done.is_err() {
+                let _ = self.remove(name);
+            }
+            done
+        }
+
+        /// Those with extended attributes, and those that are reparse points,
+        /// from the listing alone.
+        pub fn hidden(&self, max: usize) -> io::Result<Option<super::HashSet<OsString>>> {
+            fs_windows::names_with_more(&self.held.handle, max)
         }
 
         pub fn share(&self, _: &File, _: &OsStr) -> io::Result<bool> {
@@ -672,6 +867,60 @@ mod tests {
         }
         assert!(root.file("a").is_err() && root.dir("copy").is_err());
         assert!(root.kind("a/b").is_err(), "one name at a time");
+    }
+
+    /// On Windows this is what a sandbox's guest stores on a share; the links are
+    /// made and read without Developer Mode.
+    #[test]
+    fn links_and_modes_are_what_the_guest_has() {
+        let t = tempfile::tempdir().unwrap();
+        let dir = Dir::open(t.path()).unwrap();
+        dir.create("run.sh", b"x").unwrap();
+        dir.create("plain", b"x").unwrap();
+        dir.set_executable("run.sh", true).unwrap();
+        assert_eq!(dir.executable("run.sh").unwrap(), Some(true));
+        assert_ne!(dir.executable("plain").unwrap(), Some(true));
+        assert_eq!(dir.read("run.sh", 9).unwrap(), b"x");
+        for (name, to) in [
+            ("near", "plain"),
+            ("up", "../a b/\u{e9}"),
+            ("abs", "/usr/bin/env"),
+        ] {
+            dir.make_link(name, to.as_bytes()).unwrap();
+            assert_eq!(dir.kind(name).unwrap(), Kind::Link);
+            assert_eq!(dir.read_link(name).unwrap(), to.as_bytes());
+            assert!(dir.make_link(name, b"again").is_err());
+            assert!(is_refusal(&dir.file(name).unwrap_err()));
+        }
+        let hidden = dir.hidden().unwrap();
+        if cfg!(target_os = "macos") {
+            // (Made by the host here, so nothing beside the files.)
+            assert_eq!(hidden, Some(HashSet::new()));
+        } else if cfg!(windows) {
+            let mut hidden: Vec<_> = hidden.unwrap().into_iter().collect();
+            hidden.sort();
+            assert_eq!(hidden, ["abs", "near", "run.sh", "up"]);
+        } else {
+            assert_eq!(hidden, None);
+        }
+        dir.set_executable("run.sh", false).unwrap();
+        assert_eq!(dir.executable("run.sh").unwrap(), Some(false));
+        // What a guest gave it counts, not the file's own mode.
+        #[cfg(target_os = "macos")]
+        {
+            let set = std::process::Command::new("xattr")
+                .args(["-w", "user.containers.override_stat", "1000:20:0100755"])
+                .arg(t.path().join("run.sh"))
+                .status();
+            assert!(set.unwrap().success());
+            assert_eq!(dir.executable("run.sh").unwrap(), Some(true));
+            let hidden = dir.hidden().unwrap().unwrap();
+            assert_eq!(hidden, HashSet::from(["run.sh".into()]));
+            dir.set_executable("run.sh", false).unwrap();
+            assert_eq!(dir.executable("run.sh").unwrap(), Some(false));
+        }
+        dir.remove("abs").unwrap();
+        assert!(dir.kind("abs").is_err());
     }
 
     #[cfg(unix)]

@@ -18,6 +18,7 @@ package nanosandbox.kt
 import nanosandbox.Connection
 import nanosandbox.Json
 import nanosandbox.NanosbError
+import nanosandbox.SandboxBuilder
 import nanosandbox.WindowsPipe
 import java.io.BufferedReader
 import java.io.File
@@ -67,6 +68,9 @@ private class DriverState {
     var snapshots: List<Json> = ArrayList()
     val attachEvents = ArrayList<Json>()
     var attachExitCode = -1
+    var session: KotlinAttachSession? = null
+    val sessionOutput = ArrayList<String>()
+    var logsExpect = ""
     var pingOk = false
     var waitResult: WaitResult? = null
     var timeoutCode = ""
@@ -107,6 +111,8 @@ private fun execStreamEvent(state: DriverState): (Json) -> Unit {
 private fun recordError(state: DriverState, err: Exception) {
     if (err is NanosbError) {
         state.errors.add(ErrorPair(err.code(), err.message()))
+    } else {
+        state.errors.add(ErrorPair("(not a protocol error)", err.toString()))
     }
 }
 
@@ -211,18 +217,11 @@ private fun driveStep(client: KotlinClient, state: DriverState, expect: Json) {
             }
         }
         "attach_input" -> {
-            val req = KtJson.obj()
-            req.set("type", KtJson.str("attach_input"))
-            req.set("data", KtJson.str(expect.getStr("data")))
-            client.call(req)
+            state.session!!.sendInput(expect.getStr("data"))
             addAck(state, "input")
         }
         "attach_resize" -> {
-            val req = KtJson.obj()
-            req.set("type", KtJson.str("attach_resize"))
-            req.set("cols", KtJson.num(expect.getInt("cols").toDouble()))
-            req.set("rows", KtJson.num(expect.getInt("rows").toDouble()))
-            client.call(req)
+            state.session!!.resize(expect.getInt("cols").toInt(), expect.getInt("rows").toInt())
             addAck(state, "resize")
         }
         "fs_read" -> {
@@ -279,25 +278,22 @@ private fun driveStep(client: KotlinClient, state: DriverState, expect: Json) {
                     expect.getInt("tail").toInt(),
                     expect.getInt("cursor").toInt(),
                     expect.getStr("source"))
+            } else if (expect.stringify() == state.logsExpect) {
+                // The same request again: raw, for the frame's next_cursor.
+                state.firstLogs.set("next_cursor", client.call(expect).get("next_cursor"))
             } else {
-                val req = KtJson.obj()
-                req.set("type", KtJson.str("logs"))
-                req.set("name", KtJson.str(name))
-                req.set("follow", KtJson.bool(false))
-                if (expect.has("tail")) {
-                    req.set("tail", KtJson.num(expect.getInt("tail").toDouble()))
-                }
-                if (expect.has("cursor")) {
-                    req.set("cursor", KtJson.num(expect.getInt("cursor").toDouble()))
-                }
-                if (expect.has("source")) {
-                    req.set("source", KtJson.str(expect.getStr("source")))
-                }
-                val resp = client.call(req)
-                if (state.firstLogs.isNull()) {
-                    state.firstLogs = resp
+                state.logsExpect = expect.stringify()
+                val logs = if (expect.has("cursor") || expect.has("source")) {
+                    client.call(expect) // the facade has no method with these filters
                 } else {
-                    state.resumeLogs = resp
+                    val lines = KtJson.arr()
+                    box.logs(expect.getInt("tail").toInt()).forEach { lines.add(it) }
+                    KtJson.obj().also { it.set("lines", lines) }
+                }
+                if (state.firstLogs.isNull()) {
+                    state.firstLogs = logs
+                } else {
+                    state.resumeLogs = logs
                 }
             }
         }
@@ -397,6 +393,11 @@ private fun evaluateAssert(assertBlock: Json, state: DriverState): List<String> 
         }
     }
 
+    if (listOf("error_code", "error_codes", "expects_unsupported").none { assertBlock.has(it) }) {
+        for (e in state.errors) {
+            check(false, "unexpected error: ${e.code}: ${e.message}")
+        }
+    }
     if (assertBlock.has("exit_code")) {
         val want = assertBlock.getInt("exit_code")
         check(state.exitCode.toLong() == want, "exit_code: expected $want, got ${state.exitCode}")
@@ -608,10 +609,20 @@ private fun evaluateAssert(assertBlock: Json, state: DriverState): List<String> 
         check(got.joinToString(",") == joinStrings(assertBlock.getArr("attach_events")),
             "attach_events: expected ${joinStrings(assertBlock.getArr("attach_events"))}, got ${got.joinToString(",")}")
     }
+    if (assertBlock.has("session_output")) {
+        val want = joinStrings(assertBlock.getArr("session_output"))
+        val got = state.sessionOutput.joinToString(",")
+        check(got == want, "session_output: expected $want, got $got")
+    }
     if (assertBlock.has("attach_exit_code")) {
         val want = assertBlock.getInt("attach_exit_code")
         check(state.attachExitCode.toLong() == want,
             "attach_exit_code: expected $want, got ${state.attachExitCode}")
+    }
+    if (assertBlock.has("error_codes")) {
+        val want = joinStrings(assertBlock.getArr("error_codes"))
+        val got = state.errors.joinToString(",") { it.code }
+        check(got == want, "error_codes: expected $want, got $got")
     }
     if (assertBlock.has("error_code")) {
         val want = assertBlock.getStr("error_code")
@@ -724,7 +735,17 @@ private fun runScenario(binPath: String, scenarioFile: String): ScenarioResult {
         var writeConn: Connection? = null
         var derr: Exception? = null
         try {
-            for (step in scenario.getArr("steps")) {
+            // The facade has no builder of its own: the Java SDK's makes the spec.
+            val steps = if (assertBlock.getBool("builders")) {
+                client.create(SandboxBuilder("alpine:latest").withName("java").withResources(2, 512)
+                    .withEnv("A", "1").withLabel("team", "sdk").publishTcp(8080, 80)
+                    .ephemeral(true).withHostname("built").build())
+                addAck(state, "create")
+                emptyList()
+            } else {
+                scenario.getArr("steps")
+            }
+            for ((i, step) in steps.withIndex()) {
                 val expect = step.get("expect")
                 val hasTimeout = step.has("timeout_ms")
                 val expectsTimeout = assertBlock.getBool("expects_timeout")
@@ -759,6 +780,12 @@ private fun runScenario(binPath: String, scenarioFile: String): ScenarioResult {
                     state.chunksAcked++
                     continue
                 }
+                if (etype == "attach" && i + 1 < steps.size
+                    && strOrEmpty(steps[i + 1].get("expect"), "type").startsWith("attach_")) {
+                    state.session = client.sandbox(expect.getStr("name")).attachSession()
+                    continue
+                }
+                // The facade has no streamed write: raw frames on one connection.
                 if (etype == "fs_write_stream") {
                     writeConn = Connection(sock)
                     writeConn.open()
@@ -781,7 +808,15 @@ private fun runScenario(binPath: String, scenarioFile: String): ScenarioResult {
                     recordError(state, e)
                 }
             }
+            state.session?.let { session ->
+                var ev = session.readEvents()
+                while (!ev.isNull()) {
+                    state.sessionOutput.add(ev.getStr("data") ?: "")
+                    ev = session.readEvents()
+                }
+            }
         } finally {
+            state.session?.close()
             if (writeConn != null) {
                 writeConn.close()
             }
@@ -805,7 +840,14 @@ private fun runScenario(binPath: String, scenarioFile: String): ScenarioResult {
             }
         }
 
-        val failures = evaluateAssert(assertBlock, state)
+        val failures = ArrayList(evaluateAssert(assertBlock, state))
+        val finish = KtJson.obj()
+        finish.set("type", KtJson.str("conformance_finish"))
+        try {
+            client.call(finish)
+        } catch (e: NanosbError) {
+            failures.add("finish: ${e.message()}")
+        }
         if (!failures.isEmpty()) {
             return ScenarioResult(false, failures.joinToString("; "))
         }
@@ -852,6 +894,8 @@ fun main(args: Array<String>) {
         System.exit(1)
     }
     files.sort()
+    files.add("sdk/conformance/builders.json")
+    files.add("sdk/conformance/late_error.json")
 
     var passed = 0
     var failed = 0

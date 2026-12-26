@@ -76,8 +76,15 @@ install is the only step needed.
 Provisioning is configured by environment variables: `NANOSB_HOME` (install
 root, default `~/.nanosandbox`), `NANOSB_VERSION` (runtime version to download,
 pinned to the SDK's release version), `NANOSB_RUNTIME_URL` (release base URL),
-`NANOSB_RUNTIME_SHA256` (expected sha256, verified), `NANOSB_OFFLINE=1` (never
+`NANOSB_RUNTIME_SHA256` (expected sha256), `NANOSB_OFFLINE=1` (never
 download), and `NANOSB_PROVISIONER` (explicit provisioner path).
+
+The bundle is checked against the sha256 published beside it
+(`<bundle>.sha256`), or against `NANOSB_RUNTIME_SHA256` when that is set.
+A mismatch installs nothing, and neither does a mirror (`NANOSB_RUNTIME_URL`)
+without that file: set `NANOSB_RUNTIME_SHA256` for it.
+The published checksum comes from the same place as the file, so it catches a
+damaged or mixed-up download, not a changed release.
 
 **Windows 11 x64.** All eight SDKs run on Windows against the same helper
 (`nanosb-runtime.exe`, WHP microVMs). An endpoint is still a path; it maps to
@@ -129,6 +136,9 @@ with ManagedRuntime() as rt:
     print(out["stdout"])
     box.remove(force=True)
 ```
+
+`remove(force=True)` stops the sandbox first. Without `force` a sandbox that runs is refused
+(`invalid_state`): wait until it has stopped, or try again.
 
 Codex waits for stdin when it is not a TTY, so redirect it from `/dev/null`;
 this image uses `CODEX_API_KEY` for API-key auth. For Claude, use
@@ -183,7 +193,8 @@ dotnet  run --project sdk/dotnet/conformance
 java    -cp sdk/kotlin/nanosandbox-sdk-kotlin.jar nanosandbox.kt.RunKt
 ```
 
-Expected: `40 passed, 0 failed`.
+Expected: `42 passed, 0 failed` (the 40 scenarios,
+`builders.json` and `late_error.json`).
 
 ## Real microVM end-to-end
 

@@ -136,6 +136,7 @@ if nothing else uses it.
 | `%USERPROFILE%\.nanosandbox` | the nanosandbox home (`NANOSB_HOME` moves it) |
 | `<home>\bin` | `nanosb.exe` and its support files; `nanosb-runtime.exe` loads `krun.dll`, `libkrunfw.dll` and `krun-init` from its own directory (`NANOSB_DEPS_DIR` overrides) |
 | `<home>\bin\exec-agent` | the in-guest exec agent (`NANOSB_GUEST_BIN_DIR` or `<home>\guest-bin` take precedence) |
+| `<home>\bundles\<id>\run\net` | a running sandbox's network sockets and `gvproxy.log`. Windows takes socket paths of at most 107 bytes, so with a home of more than 37 bytes they are in `%TEMP%\nsb-<first 12 hex digits of the id>` instead, removed when the sandbox stops (after a killed supervisor it stays until `nanosb cache prune`). If that path is too long as well, the start fails and names it |
 
 ## Desktop app
 
@@ -189,8 +190,8 @@ and unpacks it into the nanosandbox home. Settings:
 | Variable | Effect |
 |---|---|
 | `NANOSB_VERSION` | runtime version to install (the SDK pins its own) |
-| `NANOSB_RUNTIME_SHA256` | expected SHA-256 of the bundle (the `.sha256` asset); a mismatch installs nothing |
-| `NANOSB_RUNTIME_URL` | base URL instead of the GitHub release (a mirror) |
+| `NANOSB_RUNTIME_SHA256` | expected SHA-256 of the bundle (default: the `.sha256` file published beside it); a mismatch installs nothing |
+| `NANOSB_RUNTIME_URL` | base URL instead of the GitHub release (a mirror); without the `.sha256` file there, set `NANOSB_RUNTIME_SHA256` |
 | `NANOSB_OFFLINE=1` | never download; fail if the runtime is missing |
 | `NANOSB_HOME` | install root |
 
@@ -202,7 +203,49 @@ check that the pipe's server is the same user before sending anything; see
 
 ### Project workspaces
 
-`workspace.mode` in `sandbox.yml` picks how a `project:` reaches the sandbox:
+**The desktop app and the TUI** work on Windows as on macOS and Linux: a sandbox
+with a git project gets a clone that the host makes under
+`%NANOSB_HOME%\clones`, shared into the sandbox at the project's mount point.
+Changes, Sync, Discard, Create PR, Kill and Recreate all use that clone, folders
+with several repositories work, and the image needs no `git`. A folder that is no
+git repository is shared itself. The price is that the files lie on NTFS and
+every access from the sandbox crosses into Windows:
+
+- Trees with many small files (`node_modules`, large checkouts) are slower than
+  on the sandbox's own disk. Install dependencies outside the project folder
+  where that matters.
+- File watchers in the sandbox (hot reload, `inotify`) do not see changes made
+  on Windows; let them poll. They do see what the sandbox itself changes.
+
+Symbolic links and executable files are what they are on macOS and Linux: links in
+the project are links in the sandbox, `chmod +x` lasts, and both are in the
+commits that the agent makes and in those that a Kill, a Remove or the app's Commit makes.
+They are kept as WSL keeps them, so programs on Windows other than the app may
+show such a link as an empty file. A program on Windows that replaces an
+executable file in the clone (an editor that saves by renaming) takes the mark
+off. On a drive that keeps no such marks (FAT32, exFAT) links arrive as small
+text files and modes are not recorded.
+
+The files of the clone have the line ends the project has in git (LF, unless a
+`.gitattributes` says otherwise), whatever `core.autocrlf` is on Windows, so
+scripts run and `git status` in the sandbox is empty after the create. Your own
+folder keeps its line ends.
+
+**Sandboxes the app or the TUI made with 0.4.0-rc1 to rc5** worked on a clone of
+their own on the sandbox's disk, which the app did not show. They go on that way
+until you recreate them, and say so when they start:
+
+- One that runs keeps running. Stop it: its work goes to your repository's
+  `refs/nanosb/<id>`, and the app names the ref.
+- A stopped one starts also when the app's own clone of it is gone. If its work
+  was not saved, start it and stop it again.
+- Kill, Recreate, Remove and `/restart` in the TUI refuse while its work is not
+  all in the project, and keep its disk and its clone. After a Recreate it works
+  in the shared clone; merge the ref the app named to go on with the earlier work.
+- For a folder with several repositories those versions could not save: start the
+  sandbox and copy out what you need.
+
+**`nanosb apply`** and the desktop's *Import sandbox.yml*: `workspace.mode` in `sandbox.yml` picks how a `project:` reaches the sandbox:
 
 - **`isolated` (default)**: the sandbox works on its own git clone on the
   guest's disk. Changes move by git, every 2 s with `auto_sync: true`: your
@@ -233,7 +276,8 @@ check that the pipe's server is the same user before sending anything; see
   host saves, then the VM ends with the workload's exit code. A save the host
   can't finish then stays on the disk, and *Save and remove* does it later.
   The desktop's *Save and remove* starts the sandbox without its workload,
-  only for its stop to save. Repositories inside the project (a clone, a submodule) with work of
+  only for its stop to save. A sandbox without a `branch:` keeps the branch of its
+  first start, and each save goes to that branch's ref. Repositories inside the project (a clone, a submodule) with work of
   their own are named, not brought. Each complete save is recorded for its
   run; without one (a forced stop, a supervisor or a computer that stopped
   meanwhile, or a save that could not bring everything) the sandbox's work
@@ -378,9 +422,12 @@ has them.
 Other errors:
 
 - **`ensure-runtime: sha256 mismatch`** (SDKs): the downloaded bundle does not
-  match `NANOSB_RUNTIME_SHA256`. Check the value against the release's
-  `nanosandbox-runtime-windows-amd64.zip.sha256`, or the mirror in
+  match the published `nanosandbox-runtime-windows-amd64.zip.sha256`, or
+  `NANOSB_RUNTIME_SHA256` when that is set. Check that value, or the mirror in
   `NANOSB_RUNTIME_URL`.
+- **`ensure-runtime: cannot get the runtime's checksum`** (SDKs): the mirror
+  has no `.sha256` file beside the bundle, or it cannot be reached. Publish it
+  there or set `NANOSB_RUNTIME_SHA256`.
 - **`ensure-runtime: runtime missing and NANOSB_OFFLINE=1`**: install the
   bundle first (unpack `nanosandbox-runtime-windows-amd64.zip` into the
   nanosandbox home) or unset `NANOSB_OFFLINE`.
@@ -390,7 +437,7 @@ Other errors:
   `powershell -ExecutionPolicy Bypass -File ...` as shown, or
   `Unblock-File .\install.ps1` first.
 - **`uninstall.ps1` fails with a file in use**: a sandbox is still running.
-  Stop it (`nanosb ps`, then `nanosb stop <id>`) and run it again; the `PATH`
+  Stop it (`nanosb ps`, then `nanosb stop <name>`) and run it again; the `PATH`
   is only changed after every file is removed.
 
 ## Release pins

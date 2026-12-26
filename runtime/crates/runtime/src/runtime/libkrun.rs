@@ -17,6 +17,7 @@
 //! - gvproxy sidecar process provides user-mode networking when available
 
 use super::ffi;
+use super::guest_owner::{self, set_guest_owner, AGENT_SHARE_MODE};
 use super::gvproxy::{GvproxyInstance, GvproxyManager};
 use crate::config::{
     ConsoleSpec, DockerConfig, DockerNetwork, ExtraMount, Mount, MountType, NetworkScope,
@@ -137,6 +138,10 @@ pub struct BootVmRequest {
     /// directory root.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disk_boot: Option<DiskBootRequest>,
+    /// The host file that says the workload's program was executed (see
+    /// [`folder_ran_sign`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workload_ran_file: Option<String>,
 }
 
 /// The disk-mode part of a [`BootVmRequest`].
@@ -172,6 +177,23 @@ struct DiskMode {
     /// Recreate the writable disk on every boot.
     fresh: bool,
     pids_max: u32,
+}
+
+/// The host file in which libkrun says that the workload's program was
+/// executed, for a root that is a folder. It is in the supervisor's sandbox
+/// dir, never in the folder, which is the user's. `None` without a supervisor,
+/// in the legacy mode, and for a disk root: disk mode has a sign of its own
+/// (`WORKLOAD_RAN_FILE`), a disk image of the user's none.
+fn folder_ran_sign(config: &SandboxConfig) -> Option<PathBuf> {
+    if config.runtime_mode != RuntimeMode::Next {
+        return None;
+    }
+    let on_disk = config
+        .rootfs
+        .as_ref()
+        .is_some_and(|rf| rf.overlay || rf.source == RootfsSource::DiskImage);
+    let dir = config.disk_dir.as_ref().filter(|_| !on_disk)?;
+    Some(dir.join("workload-ran"))
 }
 
 /// The guest path of the boot env file in disk mode (in the boot dir).
@@ -797,6 +819,7 @@ pub fn handle_boot_vm_subprocess() -> ! {
         if let Some(sock) = config.vsock_socket.as_ref() {
             writable.push(sock.clone());
         }
+        writable.extend(config.workload_ran_file.clone());
         let mounts = virtiofs_host_paths(&config.mounts)
             .chain(
                 config
@@ -842,6 +865,20 @@ pub fn handle_boot_vm_subprocess() -> ! {
         }
         if let Err(e) = materialize_scripts(rootfs, &config.scripts) {
             eprintln!("internal-boot-vm: failed to materialize scripts: {}", e);
+            std::process::exit(1);
+        }
+        let owned = match config.user.as_deref() {
+            Some(user) if !config.patches.is_empty() => {
+                resolve_guest_user(rootfs, user, config.home.as_deref())
+                    .map(|(uid, gid, home)| (Some((uid, gid)), home))
+            }
+            _ => Ok((None, None)),
+        }
+        .and_then(|(owner, home)| {
+            guest_owner::own_patched(rootfs, &config.patches, home.as_deref(), owner.as_ref())
+        });
+        if let Err(e) = owned {
+            eprintln!("internal-boot-vm: failed to own rootfs patches: {}", e);
             std::process::exit(1);
         }
     }
@@ -979,6 +1016,7 @@ pub fn handle_boot_vm_subprocess() -> ! {
             config.rootfs_read_only,
             &config.disk_mounts,
             config.disk_boot.as_ref(),
+            config.workload_ran_file.as_deref(),
         ),
         _ => LibkrunRuntime::configure_and_start_vm(
             &config.rootfs_path,
@@ -1247,14 +1285,8 @@ fn clone_rootfs(src: &std::path::Path, dst: &std::path::Path) -> std::result::Re
             return Ok(());
         }
     }
-    copy_dir_recursive(src, dst)
-}
-
-fn copy_dir_recursive(
-    src: &std::path::Path,
-    dst: &std::path::Path,
-) -> std::result::Result<(), String> {
-    runtime_config::patch::copy_dir_recursive(src, dst)
+    // Carries the guest's ownership xattrs, which `fs::copy` drops on Linux.
+    crate::image::copy_dir_recursive(src, dst).map_err(|e| e.to_string())
 }
 
 /// Boot-time configuration carried from the sandbox state into the VM
@@ -1287,6 +1319,8 @@ struct BootConfig {
     docker: Option<DockerConfig>,
     /// Disk mode (WIN-31); None for a directory or user disk-image root.
     disk: Option<DiskMode>,
+    /// See [`folder_ran_sign`].
+    ran_sign: Option<PathBuf>,
     /// Where single files are staged on every boot (`file_mounts`).
     files_dir: PathBuf,
 }
@@ -1553,6 +1587,7 @@ impl LibkrunRuntime {
         rootfs_read_only: bool,
         disk_mounts: &[(String, String, String, bool)],
         disk: Option<&DiskBootRequest>,
+        workload_ran_file: Option<&str>,
     ) -> std::result::Result<(), String> {
         // Create VM context
         let ctx = ffi::create_ctx()?;
@@ -1576,6 +1611,9 @@ impl LibkrunRuntime {
             ffi::set_root_disk(ctx, "root", rootfs_path, format, rootfs_read_only)?;
         } else {
             ffi::set_root(ctx, rootfs_path)?;
+        }
+        if let Some(path) = workload_ran_file {
+            ffi::set_workload_ran_file(ctx, path)?;
         }
 
         // Configure networking
@@ -1657,6 +1695,23 @@ impl LibkrunRuntime {
                 .zip(boot_env_file_host_path(extra_mounts))
                 .map(|(agent_mount, host_path)| (format!("{}/env", agent_mount.target), host_path)),
         };
+        // The `agent` share is the runtime's own: root's in the guest, so a
+        // workload cannot add or replace anything in it, even with the host
+        // user's uid (an entry of a share other than the root keeps the host
+        // owner where no owner is recorded).
+        if let Some(agent) = extra_mounts
+            .iter()
+            .find(|m| m.tag == "agent" && !m.readonly)
+        {
+            let share = Path::new(&agent.host_path);
+            set_guest_owner(share, "0", Some("0"), AGENT_SHARE_MODE)?;
+            // On every boot: a workload with the host's uid could otherwise
+            // take its mode away for good.
+            let bin = share.join("exec-agent");
+            if std::fs::symlink_metadata(&bin).is_ok_and(|m| m.is_file()) {
+                set_guest_owner(&bin, "0", Some("0"), 0o755)?;
+            }
+        }
         let env_file = env_file_at
             .map(|(guest_path, host_path)| {
                 let mut file_env: std::collections::BTreeMap<String, String> =
@@ -1685,6 +1740,8 @@ impl LibkrunRuntime {
                 }
                 write_private_env_file(&host_path, &encoded)
                     .map_err(|e| format!("failed to write {}: {}", host_path.display(), e))?;
+                // Secrets: root's and private in the guest until init removes it.
+                set_guest_owner(&host_path, "0", Some("0"), 0o600)?;
                 Ok::<String, String>(guest_path)
             })
             .transpose()?;
@@ -1772,20 +1829,29 @@ impl LibkrunRuntime {
         } else {
             (user, workdir)
         };
+        if disk.is_none() {
+            guest_owner::own_unowned_root(Path::new(rootfs_path), rootfs_source)?;
+        }
+        // The workload's ids, for the folders made for it below.
+        let mut workload_owner: Option<guest_owner::Owner> = None;
+        let mut workload_home: Option<String> = None;
         if let Some(user) = user {
             let (uid, gid, resolved_home) =
                 resolve_guest_user(std::path::Path::new(rootfs_path), user, home)?;
+            workload_owner = Some((uid.clone(), gid.clone()));
             let guest_config = "/.nanosb_user.json";
             let host_config = std::path::Path::new(rootfs_path).join(".nanosb_user.json");
             let doc = match gid {
                 Some(ref g) => serde_json::json!({ "uid": uid, "gid": g }),
                 None => serde_json::json!({ "uid": uid }),
             };
-            std::fs::write(
+            // Root's and read-only from the start (init also chowns and
+            // chmods it, but only once it runs).
+            guest_owner::write_root_file(
                 &host_config,
-                serde_json::to_string(&doc).unwrap_or_default(),
-            )
-            .map_err(|e| format!("failed to write {}: {}", host_config.display(), e))?;
+                serde_json::to_string(&doc).unwrap_or_default().as_bytes(),
+                0o444,
+            )?;
             env_vars.push(format!("KRUN_CONFIG={}", guest_config));
 
             let name_part = user.split(':').next().unwrap_or(user);
@@ -1802,13 +1868,14 @@ impl LibkrunRuntime {
                 }
                 // Materialize the home directory inside the guest rootfs so the
                 // dropped-privilege process (and its config mounts) has a target.
-                let host_home = std::path::Path::new(rootfs_path).join(h.trim_start_matches('/'));
-                if !host_home.exists() {
-                    std::fs::create_dir_all(&host_home).map_err(|e| {
-                        format!("failed to create home {}: {}", host_home.display(), e)
-                    })?;
-                }
+                guest_owner::make_guest_dir(
+                    Path::new(rootfs_path),
+                    &h,
+                    Some(&h),
+                    workload_owner.as_ref(),
+                )?;
                 env_vars.push(format!("KRUN_HOME={}", h));
+                workload_home = Some(h);
             }
         }
 
@@ -1817,11 +1884,26 @@ impl LibkrunRuntime {
         // home (`/home/developer`), which pure images do not ship.
         if let Some(wd) = workdir {
             if wd.starts_with('/') {
-                let host_wd = std::path::Path::new(rootfs_path).join(wd.trim_start_matches('/'));
-                if !host_wd.exists() {
-                    std::fs::create_dir_all(&host_wd).map_err(|e| {
-                        format!("failed to create workdir {}: {}", host_wd.display(), e)
-                    })?;
+                guest_owner::make_guest_dir(
+                    Path::new(rootfs_path),
+                    wd,
+                    workload_home.as_deref(),
+                    workload_owner.as_ref(),
+                )?;
+            }
+        }
+        // The folders init would make, as root, for mounts in the home: made
+        // here as the workload's, so that it can write beside a mount
+        // (`~/.config` for `~/.config/goose`).
+        if let (None, Some(h)) = (disk, workload_home.as_deref()) {
+            for m in extra_mounts {
+                if Path::new(&m.target).starts_with(h) && Path::new(&m.host_path).is_dir() {
+                    guest_owner::make_guest_dir(
+                        Path::new(rootfs_path),
+                        &m.target,
+                        Some(h),
+                        workload_owner.as_ref(),
+                    )?;
                 }
             }
         }
@@ -1918,20 +2000,27 @@ impl LibkrunRuntime {
         self.lock_sandboxes().get(id).and_then(|s| s.vm_pid)
     }
 
-    /// Whether the sandbox's workload ran, for a VM that has ended. On a disk
-    /// root the guest says so (`WORKLOAD_RAN_FILE`). A directory root gives no
-    /// sign, and any other exit code than 0 may be the boot's own failure.
+    /// Whether the sandbox's workload ran, for a VM that has ended. The guest
+    /// says so: on a disk root in `WORKLOAD_RAN_FILE`, on a folder root through
+    /// libkrun ([`folder_ran_sign`]). Where a folder root gives no sign, only
+    /// exit code 0 counts: any other may be the boot's own failure.
     pub fn workload_ran(&self, id: &str) -> bool {
         let sandboxes = self.lock_sandboxes();
         let Some(s) = sandboxes.get(id) else {
             return false;
         };
+        let said = |sign: &Path| std::fs::metadata(sign).is_ok_and(|m| m.len() > 0);
         if s.boot.disk.is_some() {
             let sign = runtime_config::WORKLOAD_RAN_FILE.trim_start_matches('/');
-            return std::fs::metadata(s.rootfs_path.join(sign)).is_ok_and(|m| m.len() > 0);
+            return said(&s.rootfs_path.join(sign));
+        }
+        // A disk image of the user's gives no sign at all, and a kernel that
+        // finds no root there ends with 0 too.
+        if s.boot.rootfs_source == "disk_image" {
+            return false;
         }
         let code = s.exit_code.lock().ok().and_then(|c| *c);
-        code == Some(0)
+        code == Some(0) || s.boot.ran_sign.as_deref().is_some_and(said)
     }
 
     /// What the last boot's host side wants the user to know.
@@ -2269,6 +2358,7 @@ impl LibkrunRuntime {
                 rlimits: config.rlimits.clone(),
                 docker: config.docker.clone(),
                 disk,
+                ran_sign: folder_ran_sign(config),
                 files_dir: super::file_mounts::files_dir(&match bundle_path {
                     Some(b) => b.to_path_buf(),
                     None => nanosb_platform::sys::nanosb_home().join("bundles").join(id),
@@ -2506,6 +2596,15 @@ impl LibkrunRuntime {
                 .map(|d| d.disk_dir.as_path())
                 .or_else(|| Path::new(vsock_socket?).parent()),
         )?;
+        // The sign of the run before says nothing about this one.
+        if let Some(sign) = &boot.ran_sign {
+            match std::fs::remove_file(sign) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(format!("remove {}: {e}", sign.display()));
+                }
+                _ => {}
+            }
+        }
         let staged = super::file_mounts::stage(&boot.mount_specs, &boot.files_dir)?;
         let mounts = virtiofs_shares(&staged.mounts)?;
         let boot = BootConfig {
@@ -2608,6 +2707,7 @@ impl LibkrunRuntime {
             rlimits: boot.rlimits,
             docker: boot.docker,
             disk_boot,
+            workload_ran_file: boot.ran_sign.map(|p| p.to_string_lossy().into_owned()),
         };
 
         let mut console_dups: Vec<i32> = Vec::new();
@@ -2804,6 +2904,7 @@ impl LibkrunRuntime {
             rlimits: boot.rlimits,
             docker: boot.docker,
             disk_boot: None,
+            workload_ran_file: None,
         };
 
         let config_json = serde_json::to_string(&request)
@@ -3362,6 +3463,81 @@ mod rootfs_resolution_tests {
                 overlay: false,
             }),
             ..Default::default()
+        }
+    }
+
+    #[test]
+    fn only_a_folder_root_has_a_ran_sign_of_the_host() {
+        let sign = |c: SandboxConfig, dir: Option<&str>| {
+            folder_ran_sign(&SandboxConfig {
+                runtime_mode: RuntimeMode::Next,
+                disk_dir: dir.map(PathBuf::from),
+                ..c
+            })
+        };
+        let folder = || cfg(RootfsSource::LocalDir, Some("/tmp/rootfs-dir"));
+        let at = Some(PathBuf::from("/s/a/workload-ran"));
+        assert_eq!(sign(folder(), Some("/s/a")), at);
+        // An image unpacked into a folder.
+        assert_eq!(sign(SandboxConfig::default(), Some("/s/a")), at);
+        assert_eq!(sign(folder(), None), None);
+        let image = cfg(RootfsSource::DiskImage, Some("/tmp/a.raw"));
+        assert_eq!(sign(image, Some("/s/a")), None);
+        let mut disk_mode = folder();
+        disk_mode.rootfs.as_mut().unwrap().overlay = true;
+        assert_eq!(sign(disk_mode, Some("/s/a")), None);
+        // The legacy mode does not ask libkrun for it.
+        let mut legacy = folder();
+        legacy.disk_dir = Some("/s/a".into());
+        assert_eq!(legacy.runtime_mode, RuntimeMode::Legacy);
+        assert_eq!(folder_ran_sign(&legacy), None);
+    }
+
+    #[tokio::test]
+    async fn a_folder_root_ran_when_the_guest_said_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("root");
+        std::fs::create_dir(&root).unwrap();
+        let mut c = cfg(RootfsSource::LocalDir, root.to_str());
+        c.runtime_mode = RuntimeMode::Next;
+        c.network.enabled = false;
+        c.disk_dir = Some(dir.path().to_path_buf());
+        let rt = LibkrunRuntime::new().await.unwrap();
+        rt.create("a", &c, None).await.unwrap();
+        let ended = |code| {
+            *rt.lock_sandboxes()["a"].exit_code.lock().unwrap() = Some(code);
+            rt.workload_ran("a")
+        };
+        // No sign: the program's code can't be told from the boot's, but for 0.
+        assert!(!ended(42) && !ended(127));
+        assert!(ended(0));
+        // Nor is one that could not be written.
+        let sign = dir.path().join("workload-ran");
+        std::fs::write(&sign, "").unwrap();
+        assert!(!ended(42));
+        std::fs::write(&sign, "1").unwrap();
+        assert!(ended(42) && ended(127) && ended(0));
+        // What the guest puts into its own root says nothing.
+        std::fs::remove_file(&sign).unwrap();
+        std::fs::write(root.join("workload-ran"), "1").unwrap();
+        assert!(!ended(42));
+    }
+
+    /// The guest gives no sign there, and a kernel that finds no root ends with 0.
+    #[tokio::test]
+    async fn a_disk_image_root_never_counts_as_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let image = dir.path().join("root.raw");
+        std::fs::write(&image, "a disk").unwrap();
+        let mut c = cfg(RootfsSource::DiskImage, image.to_str());
+        c.runtime_mode = RuntimeMode::Next;
+        c.network.enabled = false;
+        c.disk_dir = Some(dir.path().to_path_buf());
+        let rt = LibkrunRuntime::new().await.unwrap();
+        rt.create("a", &c, None).await.unwrap();
+        for code in [0, 1, 42] {
+            *rt.lock_sandboxes()["a"].exit_code.lock().unwrap() = Some(code);
+            assert!(!rt.workload_ran("a"), "{code}");
         }
     }
 

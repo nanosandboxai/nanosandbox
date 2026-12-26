@@ -389,7 +389,7 @@ pub(crate) fn record_mcp(
     super::mcp::prune_to(app, name, &mcp);
     if let Err(e) = crate::sandbox_mcp::record_created(
         &nanosb_host::supervisor::nanosb_home(),
-        &nanosb_host::supervisor::sandboxes_root().join(name),
+        &nanosb_host::supervisor::sandbox_dir(name),
         name,
         mcp,
         started_ms,
@@ -510,11 +510,13 @@ pub fn remove_leftover(
     sandbox: &str,
     killer: &dyn crate::agents::SandboxKiller,
 ) -> Result<(), ApiError> {
-    let dir = sandboxes_root.join(sandbox);
+    let dir = nanosb_protocol::dir_of(sandboxes_root, sandbox);
     if !dir.is_dir() {
         return Ok(());
     }
-    if nanosb_host::supervisor::client::SupervisorClient::at(dir.clone()).is_running() {
+    // One that is ending is a leftover too: the removal waits for it.
+    use nanosb_host::supervisor::client::{Life, SupervisorClient};
+    if SupervisorClient::at(dir.clone()).life() == Life::Up {
         return Err(ApiError::new(
             ApiErrorCode::Conflict,
             format!("{sandbox} is running, so the failed create can't be retried"),
@@ -526,7 +528,8 @@ pub fn remove_leftover(
         Err(e) => return Err(e),
     }
     if dir.exists() {
-        std::fs::remove_dir_all(&dir)
+        nanosb_host::starting::hold(&dir, nanosb_host::starting::REMOVE_WAIT)
+            .and_then(|held| held.remove(sandboxes_root))
             .map_err(|e| ApiError::internal(format!("cannot remove {}: {e}", dir.display())))?;
     }
     Ok(())

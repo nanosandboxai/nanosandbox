@@ -225,7 +225,7 @@ fn refuse_unmanaged(app: &AppHandle, home: &Path, sandbox: &str) -> Result<(), A
     if managed(app, home, sandbox)? {
         return Ok(());
     }
-    let dir = nanosb_host::supervisor::sandboxes_root().join(sandbox);
+    let dir = nanosb_host::supervisor::sandbox_dir(sandbox);
     let yml =
         super::workspace::sandbox_yml_mcp(&app.state::<super::workspace::Workspace>(), sandbox);
     let record = agent_of(app, sandbox, &dir).and_then(|a| {
@@ -248,7 +248,7 @@ pub async fn sandbox_mcp_get(
 ) -> Result<crate::sandbox_mcp::SandboxMcpView, ApiError> {
     blocking(move || {
         let home = home();
-        let dir = nanosb_host::supervisor::sandboxes_root().join(&sandbox);
+        let dir = nanosb_host::supervisor::sandbox_dir(&sandbox);
         let yml = super::workspace::sandbox_yml_mcp(
             &app.state::<super::workspace::Workspace>(),
             &sandbox,
@@ -306,7 +306,7 @@ pub async fn sandbox_mcp_apply(
                 format!("{sandbox} is still being created. Apply its MCP servers once it is."),
             ));
         }
-        let dir = nanosb_host::supervisor::sandboxes_root().join(&sandbox);
+        let dir = nanosb_host::supervisor::sandbox_dir(&sandbox);
         if !dir.join("state").is_dir() {
             return Err(ApiError::new(
                 ApiErrorCode::NotFound,
@@ -365,7 +365,7 @@ pub(super) fn reapply(app: &AppHandle, home: &Path, sandbox: &str) -> Result<(),
     let Some(record) = crate::sandbox_mcp::load(home, sandbox)? else {
         return Ok(());
     };
-    let dir = nanosb_host::supervisor::sandboxes_root().join(sandbox);
+    let dir = nanosb_host::supervisor::sandbox_dir(sandbox);
     if !dir.join("state").is_dir() {
         return Ok(());
     }

@@ -141,7 +141,7 @@ pub fn wait_supervisor_gone(name: &str, timeout: Duration) -> Duration {
 }
 
 /// Clear `state.json` so the same name can be created again over the existing
-/// directory (what `nanosb restart` does before respawning). Keeps
+/// directory (the helper refuses a name that has one). Keeps
 /// `docker-data.img` and the logs.
 pub fn reset_state(name: &str) {
     let _ =

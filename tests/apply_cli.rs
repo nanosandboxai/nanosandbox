@@ -86,3 +86,36 @@ fn apply_after_upgrade_keeps_a_running_sandbox_with_a_legacy_hash() {
     let out = dry_run(home.path(), &file);
     assert!(out.contains("unchanged"), "{out}");
 }
+
+/// Where the file system ignores case, `Web` is the sandbox that a file calls
+/// `web`, and `--prune` keeps it; where it doesn't, it is another one.
+#[test]
+fn prune_keeps_a_sandbox_whose_name_has_other_letter_case() {
+    let home = tempfile::tempdir().unwrap();
+    let file = home.path().join("sandbox.yml");
+    std::fs::write(&file, "sandboxes:\n  web:\n    image: alpine\n").unwrap();
+    let sandboxes = home.path().join(".nanosandbox/sandboxes");
+    for name in ["Web", "gone"] {
+        let dir = sandboxes.join(name);
+        write_state(&dir, "h");
+        std::fs::write(dir.join("config.json"), "{}").unwrap();
+    }
+    let out = Command::new(env!("CARGO_BIN_EXE_nanosb"))
+        .args(["apply", "--dry-run", "--prune", "-f"])
+        .arg(&file)
+        .env("HOME", home.path())
+        .env("USERPROFILE", home.path())
+        .env("NANOSB_HOME", home.path().join(".nanosandbox"))
+        .env("NANOSB_REGISTRY_PATH", home.path().join("no-registry"))
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let out = String::from_utf8(out.stdout).unwrap();
+    let pruned = |name: &str| {
+        let line = out.lines().find(|l| l.contains(name));
+        line.is_some_and(|l| l.starts_with("deleted"))
+    };
+    assert!(pruned("gone"), "{out}");
+    let same = sandboxes.join("web").exists();
+    assert_eq!(pruned("Web"), !same, "{out}");
+}

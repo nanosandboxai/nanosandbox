@@ -1706,6 +1706,25 @@ fn render_autocomplete(
     frame.render_widget(list, popup_area);
 }
 
+/// How many rows `line` takes when it is wrapped at words into `width` columns; a
+/// word that is wider (a path) is broken.
+fn wrapped_rows(line: &str, width: usize) -> usize {
+    use unicode_width::UnicodeWidthStr;
+    let (mut rows, mut at) = (1, 0);
+    for word in line.split_inclusive(' ') {
+        let (whole, bare) = (word.width(), word.trim_end().width());
+        if at + bare > width && at > 0 {
+            (rows, at) = (rows + 1, 0);
+        }
+        rows += bare.saturating_sub(1) / width;
+        at = match bare > width {
+            true => (bare - 1) % width + 1 + (whole - bare),
+            false => at + whole,
+        };
+    }
+    rows
+}
+
 /// Render system messages as a centered popup overlay on top of panels.
 fn render_system_popup(frame: &mut Frame, body_area: Rect, app: &App, theme: &Theme) {
     let text: String = app
@@ -1716,10 +1735,12 @@ fn render_system_popup(frame: &mut Frame, body_area: Rect, app: &App, theme: &Th
         .join("\n");
 
     let lines: Vec<Line> = text.lines().map(|l| Line::from(l.to_string())).collect();
-    let content_height = lines.len() as u16;
 
     // Size the popup to fit content, capped to 80% of body area.
     let max_w = (body_area.width * 4 / 5).max(40).min(body_area.width);
+    let inner = usize::from(max_w.saturating_sub(2)).max(1);
+    let rows: usize = text.lines().map(|l| wrapped_rows(l, inner)).sum();
+    let content_height = u16::try_from(rows).unwrap_or(u16::MAX - 2);
     let max_h = (body_area.height * 4 / 5).max(5).min(body_area.height);
     let popup_h = (content_height + 2).min(max_h); // +2 for borders
     let popup_w = max_w;

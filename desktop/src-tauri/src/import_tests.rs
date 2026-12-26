@@ -81,6 +81,7 @@ fn write_state(root: &Path, name: &str, hash: &str) {
         workload_ended: false,
         notices: Vec::new(),
         exec_ready: false,
+        ending: false,
     };
     std::fs::write(dir.join("state.json"), serde_json::to_string(&s).unwrap()).unwrap();
 }
@@ -687,7 +688,11 @@ fn import_web_with(
     };
     let root = home.join("sandboxes");
     let apply = |p: &ApplyPlan| -> Result<Option<u32>, ApplyFailure> {
-        nanosb_host::agent::materialize_plan(&p.sandbox_dir, &p.plan).unwrap();
+        nanosb_host::agent::materialize_plan(
+            &nanosb_host::starting::claim(&p.sandbox_dir).unwrap(),
+            &p.plan,
+        )
+        .unwrap();
         if fail {
             return Err(ApplyFailure {
                 error: anyhow::anyhow!("sandbox failed to start"),
@@ -1082,7 +1087,8 @@ fn recreated_imported_goose_keeps_its_whole_file() {
     assert_eq!(record.prompt.as_deref(), Some("Fix the build"));
     assert_eq!(record.agent_name.as_deref(), Some("default"));
     let plan = nanosb_host::apply::plan_apply(&config, &dir, true).unwrap();
-    nanosb_host::agent::materialize_plan(&dir, &plan.plan).unwrap();
+    nanosb_host::agent::materialize_plan(&nanosb_host::starting::claim(&dir).unwrap(), &plan.plan)
+        .unwrap();
     crate::sandbox_skills::finish_recreate(home, &dir, "web", &saved.written, record, 9).unwrap();
     assert_eq!(
         std::fs::read(&hints).unwrap(),

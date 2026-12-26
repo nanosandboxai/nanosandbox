@@ -38,7 +38,7 @@ or has a serde default, so a minimal create is `{"image":"alpine"}`.
 
 | Field | Type | JSON key | Default | Required | Units | Notes |
 |---|---|---|---|---|---|---|
-| `name` | `Option<String>` | `name` | `None` (skip) | no | — | Optional sandbox handle name. |
+| `name` | `Option<String>` | `name` | `None` (skip) | no | — | Optional sandbox handle name: a single name, not a path (protocol.md §4); anything else is `bad_request`. |
 | `image` | `String` | `image` | — | **yes** | — | OCI image reference. |
 | `cpus` | `Option<u32>` | `cpus` | `None` (skip) | no | vCPU count | Cloud `vcpu`. |
 | `memory_mb` | `Option<u32>` | `memory_mb` | `None` (skip) | no | MiB | Cloud `memory_mib`. |
@@ -54,7 +54,7 @@ or has a serde default, so a minimal create is `{"image":"alpine"}`.
 | `rlimits` | `Vec<Rlimit>` | `rlimits` | `[]` | no | — | See [`Rlimit`](#rlimit). |
 | `labels` | `HashMap<String,String>` | `labels` | `{}` | no | — | Arbitrary labels. |
 | `ephemeral` | `bool` | `ephemeral` | `false` | no | — | Remove automatically on stop. |
-| `pull_policy` | `PullPolicy` | `pull_policy` | `always` | no | — | `always` \| `missing` \| `never`. `never` fails create when the image is not cached. The runtime re-checks the registry for the manifest on every start; if the registry is unreachable and the image's manifest record and every layer are cached, it starts from the cache (logging a warning). |
+| `pull_policy` | `PullPolicy` | `pull_policy` | `always` | no | — | `always` \| `missing` \| `never`. `never` fails create when the image is not cached. A start asks the registry for the manifest only when it last confirmed the cached tag longer ago than `NANOSB_IMAGE_MAX_AGE_SECS` (default 3600 s; `0`: every start), or when the image is not completely cached; if the registry is unreachable and the image's manifest record and every layer are cached, it starts from the cache (logging a warning). |
 | `scripts` | `HashMap<String,String>` | `scripts` | `{}` | no | — | Named scripts at `/.nanosb/scripts/<name>`. |
 | `detached` | `bool` | `detached` | `true` | no | — | Helper owns the lifecycle. |
 | `replace` | `bool` | `replace` | `false` | no | — | Replace an existing sandbox of the same name. |
@@ -130,7 +130,7 @@ A non-OCI rootfs source. Only meaningful when `SandboxSpec.rootfs` is set.
 
 | Field | Type | JSON key | Default | Required | Notes |
 |---|---|---|---|---|---|
-| `kind` | `RootfsKind` | `kind` | `oci` | **yes** | `oci` \| `local_dir` \| `disk_image`. |
+| `kind` | `RootfsKind` | `kind` | `oci` | **yes** | `oci` \| `local_dir` \| `disk_image`. A `disk_image` root does not start on macOS and Linux yet: the start fails and says so. |
 | `path` | `Option<String>` | `path` | `None` (skip) | no | Directory (`local_dir`) or image file (`disk_image`). |
 | `fstype` | `Option<String>` | `fstype` | `None` (skip) | no | e.g. `ext4`. |
 | `format` | `Option<String>` | `format` | `None` (skip) | no | `raw` (default), `qcow2`, `vmdk`. |

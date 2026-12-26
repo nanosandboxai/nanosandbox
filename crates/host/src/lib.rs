@@ -18,6 +18,7 @@ pub mod installations;
 pub mod lock;
 pub mod mounts;
 pub mod spec;
+pub mod starting;
 pub mod supervisor;
 #[cfg(test)]
 mod test_endpoint;

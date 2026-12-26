@@ -133,8 +133,8 @@ The binary will be at `target/release/nanosb`.
 
 `cargo check`/`cargo test` for the workspace need **no libclang and no prebuilt
 libkrun**: `runtime/crates/libkrun-sys/build.rs` links the static library only when
-it exists. Building libkrun itself (`runtime/scripts/build-libkrun.sh`, which the CI
-`rust` job and local VM runs need) does require libclang — `libclang-dev` on Linux
+it exists. Building libkrun itself (`runtime/scripts/build-libkrun.sh`, which CI's
+runtime and TUI checks and local VM runs need) does require libclang — `libclang-dev` on Linux
 with `LIBCLANG_PATH="$(llvm-config --prefix)/lib"`, or `brew install llvm` with
 `LIBCLANG_PATH="$(brew --prefix llvm)/lib"` on macOS.
 
@@ -355,7 +355,8 @@ The supported supervisor entrypoint is `nanosb supervise`:
 # only once the sandbox is Running and exits with the task exit code.
 nanosb supervise --foreground --name my-sandbox --spec spec.json
 
-# Detached (default): prints the child pid and returns immediately.
+# Detached (default): prints the child pid and returns once the supervisor has
+# written its first state, within moments; exits 1 when it ends before that.
 nanosb supervise --name my-sandbox --spec spec.json
 ```
 
@@ -414,6 +415,12 @@ nanosb cache prune [--all]     # Reclaim disk space from image cache
 nanosb supervise [--foreground] --name <n> --spec <spec.json>  # Spawn a supervisor (host/shim entrypoint)
 ```
 
+A `<sandbox>` is a single name, never a path: every command refuses an empty or
+blank one, `.` and `..`, `/`, `\`, a drive (`C:`) and control characters (on
+Windows also `:` and a dot or space at the end), and changes nothing (so `nanosb rm "$NAME"` with an unset `NAME` is an error). A
+sandbox declared in `sandbox.yml` has a stricter rule: `a-z`, `0-9` and `-`, at
+most 64.
+
 `nanosb apply` compares each entry with the config hash its running/stopped
 sandbox recorded: *created* (no state), *recreated* (config changed, or
 `--force`), *started* (stopped, unchanged) or *unchanged* (running, unchanged).
@@ -461,9 +468,10 @@ config and recreates it once.
 |---|---|
 | `NANOSB_HOME` | Base install directory (default: `~/.nanosandbox`); the same variable every `nanosb` component reads. `NANOSANDBOX_HOME` is still accepted as an alias |
 | `INSTALL_DIR` | CLI binary directory (default: `$NANOSB_HOME/bin`) |
-| `NANOSB_VERSION` | Version to install (default: latest) |
-| `DEPS_VERSION` | Runtime-deps version to install (default: latest) |
+| `NANOSB_VERSION` | Version to install (default: latest). Releases up to v0.4.0-rc5 publish no checksum for the CLI: `install.sh` refuses them; use the `install.sh` of that release, or `NANOSB_CHECKSUMS` |
+| `DEPS_VERSION` | Runtime-deps version to install (default: latest). With a release up to v0.4.0-rc5, that release's own `install-deps.sh` downloads its bundle again and does not check it |
 | `NANOSB_BINARY` | Path to a local `nanosb` binary to install (skips download) |
+| `NANOSB_CHECKSUMS` | `install.sh`, `install-deps.sh` and `uninstall.sh`: a local file with `<sha256>  <name>` lines, used instead of the release's `checksums.sha256`. Everything is downloaded and checked before anything is installed; a mismatch or a missing checksum ends the installation with exit code 3 |
 | `NANOSB_EXEC_AGENT` | Path to a local `exec-agent` binary to install (skips download) |
 | `NANOSB_HOME` | Runtime state root (default: `~/.nanosandbox`; an empty value counts as unset) |
 | `NANOSB_RUNTIME_DIR` | A folder holding one complete runtime (`bin/gvproxy`, `libs/`, `guest-bin/`): when set, the runtime uses only those files. The desktop app sets it for its own runtime; leave it unset for the CLI |
@@ -839,6 +847,11 @@ so the agent edits your folder and there is nothing to `/sync` or `/apply`.
 (The TUI's own panels from a `sandbox.yml` follow `workspace.mode`:
 `isolated` clones like `/add --project`, `shared` mounts the folder.)
 
+On Windows the clone is shared into the sandbox the same way (`nanosb apply` there
+keeps an `isolated` project on the sandbox's own disk). Files on NTFS are slower
+with many small files, and watchers in the sandbox do not see changes made on
+Windows; see [`docs/windows.md`](docs/windows.md#project-workspaces).
+
 Agent changes stay in the sandbox clone until you review them. From the TUI:
 
 ```
@@ -867,6 +880,10 @@ object files of its own, so nothing written there reaches your repository.
 change everything in it, the project's real `.git` included: its settings, its
 hooks, its branches. git, and any program that runs git, obeys those the next
 time you use it there. Use a clone for an agent you don't trust with that.
+
+A sandbox that is still being started when its panel is killed or the TUI is left
+(`/kill`, `/destroy`, `/quit`) is stopped too, and the clone made for that start
+is removed; what can't be undone is named.
 
 At teardown (`/kill`, `/destroy`, a sandbox that ended) each clone is
 auto-committed and its branch fetched back to `refs/nanosb/<id>`. If the agent
@@ -913,7 +930,9 @@ what its agent writes until then is on the branch; if it does not stop in time
 (15 s in the TUI, 30 s in the desktop app) the panel and the clone stay and a
 message says so. The copy of a folder that is not a git repository is never
 deleted: the message names its path. `nanosb cleanup` skips a clone a running
-sandbox works in.
+sandbox works in, and one that several do (a fork), also when they are stopped,
+as they could not start without it: it names one to remove first (`nanosb rm`
+leaves the clone). `nanosb gc` skips every clone a sandbox still works in.
 
 `nanosb cleanup` and `nanosb gc` save each leftover clone the same way
 before removing it: uncommitted changes are auto-committed and the
@@ -956,7 +975,8 @@ of:
 
 - **stopped** — a parseable `state.json` in a terminal state (`stopped` /
   `error`), and either no `control.sock` file or one that, like the dir, has
-  not changed for 10 minutes;
+  not changed for 10 minutes. One that is being started again (a start under
+  way, or a `.reserving` admission marker younger than 10 minutes) is kept;
 - **crashed** — a parseable `state.json` still in `starting` / `running`, the
   dir (and any `control.sock` file) unchanged for 10 minutes, and the
   supervisor provably dead: it started before the host's last boot (`sysctl

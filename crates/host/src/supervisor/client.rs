@@ -3,7 +3,7 @@
 //! Provides connect/request/attach streams for CLI and TUI use.
 
 use crate::supervisor::{
-    sandboxes_root, AttachFrame, ControlRequest, ControlResponse, SupervisorState,
+    sandbox_dir, AttachFrame, ControlRequest, ControlResponse, SupervisorState,
 };
 use nanosb_platform::local::LocalStream;
 use std::io::{BufRead, BufReader, Write};
@@ -49,6 +49,18 @@ pub struct SupervisorClient {
     sandbox_dir: PathBuf,
 }
 
+/// What a sandbox's supervisor does ([`SupervisorClient::life`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Life {
+    /// There is none.
+    Down,
+    /// It is on its way out, and says so in its state: the sandbox is over (a
+    /// restart that failed), or it was told to stop.
+    Ending,
+    /// It runs the sandbox, or starts it.
+    Up,
+}
+
 /// Whether the supervisor process `state` names still runs. Not one that
 /// ended and is not reaped yet, nor a later process with its pid (known by its
 /// creation stamp, or, where an older state has none, by being younger than
@@ -77,13 +89,19 @@ fn supervisor_alive(state: &SupervisorState) -> bool {
     }
 }
 
+/// Whether a server is at the endpoint of the sandbox, by what a connect to it said.
+/// (`TimedOut`: on Windows every instance of its pipe stayed busy.)
+fn served(connect: std::io::Result<()>) -> bool {
+    connect.map_or_else(|e| e.kind() == std::io::ErrorKind::TimedOut, |()| true)
+}
+
 impl SupervisorClient {
-    /// Create a new client for the given sandbox name.
+    /// Create a new client for the given sandbox name. With text that is no name
+    /// there is no such sandbox, and its folder can't be used ([`sandbox_dir`]).
     pub fn new(sandbox_name: &str) -> Self {
-        let sandbox_dir = sandboxes_root().join(sandbox_name);
         Self {
             sandbox_name: sandbox_name.to_string(),
-            sandbox_dir,
+            sandbox_dir: sandbox_dir(sandbox_name),
         }
     }
 
@@ -118,21 +136,36 @@ impl SupervisorClient {
     /// Check whether the supervisor is actually alive: a connectable control
     /// socket, or a live owner PID for a non-terminal sandbox.
     pub fn is_running(&self) -> bool {
-        if LocalStream::connect(&self.control_socket_path()).is_ok() {
-            // The final state (terminal, owner dropped) is written after the
-            // endpoint is closed; a Windows pipe instance can still accept
-            // until the process exits, so it does not count as running.
-            let finished = self
-                .read_state()
-                .is_some_and(|st| !st.state.is_active() && st.supervisor_pid.is_none());
-            return !finished;
-        }
-        // A terminal (`stopped`/`error`) state means the supervisor finished, so
-        // never report it running even if its reaped PID was reused by an
+        self.life() != Life::Down
+    }
+
+    /// Whether the supervisor is alive, as [`SupervisorClient::is_running`] says
+    /// it, and whether it goes on.
+    pub fn life(&self) -> Life {
+        // Once for each look: a Windows pipe can be busy for the next one.
+        let endpoint = self.control_socket_path();
+        let answered = served(LocalStream::connect(&endpoint).map(drop));
+        let Some(state) = self.read_state() else {
+            return if answered { Life::Up } else { Life::Down };
+        };
+        let over = !state.state.is_active();
+        // The final state (terminal, owner dropped) is written after the
+        // endpoint is closed; a Windows pipe instance can still accept
+        // until the process exits, so it does not count as running.
+        //
+        // Without an endpoint a terminal (`stopped`/`error`) state means the
+        // supervisor finished, even if its reaped PID was reused by an
         // unrelated process (which would make `kill(pid, 0)` falsely succeed).
-        match self.read_state() {
-            Some(state) if state.state.is_active() => supervisor_alive(&state),
-            _ => false,
+        if over && (!answered || state.supervisor_pid.is_none()) {
+            return Life::Down;
+        }
+        match supervisor_alive(&state) {
+            true if over || state.ending => Life::Ending,
+            true => Life::Up,
+            // An older one that its state does not name, or another that has
+            // written none yet; unless it has just gone, with its endpoint.
+            false if answered && endpoint.exists() => Life::Up,
+            false => Life::Down,
         }
     }
 
@@ -150,6 +183,21 @@ impl SupervisorClient {
                 return false;
             }
             std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// Whether the run whose state was `asked` when it was told to stop is over:
+    /// its state is terminal or gone, or another supervisor's by now, as somebody
+    /// started the sandbox again at once.
+    pub fn over_since(&self, asked: Option<&SupervisorState>) -> bool {
+        let owner = |s: &SupervisorState| s.supervisor_pid.zip(Some(s.supervisor_created));
+        match self.read_state() {
+            None => !self.sandbox_dir.exists(),
+            Some(now) if !now.state.is_active() => true,
+            Some(now) => match (asked.and_then(owner), owner(&now)) {
+                (Some(then), Some(now)) => then != now,
+                _ => false,
+            },
         }
     }
 
@@ -415,6 +463,16 @@ mod tests {
     use super::*;
     use nanosb_platform::local::LocalListener;
 
+    /// A Windows pipe of which every instance is busy has a server, which is
+    /// serving others.
+    #[test]
+    fn a_busy_endpoint_is_a_served_one() {
+        use std::io::ErrorKind;
+        let says = |kind: ErrorKind| served(Err(kind.into()));
+        assert!(served(Ok(())) && says(ErrorKind::TimedOut));
+        assert!(!says(ErrorKind::NotFound) && !says(ErrorKind::ConnectionRefused));
+    }
+
     fn reaped_pid() -> i32 {
         #[cfg(unix)]
         let mut cmd = std::process::Command::new("true");
@@ -474,6 +532,45 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dead_dir);
         let _ = std::fs::remove_dir_all(&live_dir);
         let _ = std::fs::remove_dir_all(&bound_dir);
+    }
+
+    /// A Windows pipe that has served one connection may be busy for the next, so
+    /// one look connects once. The state of an earlier version names no supervisor:
+    /// the endpoint alone says that it runs.
+    #[cfg(unix)]
+    #[test]
+    fn one_look_connects_once() {
+        use std::io::Read;
+        let (client, dir) = client_with_state("once", "running", None);
+        let listener = LocalListener::bind(&dir.join("control.sock")).unwrap();
+        let looks = std::thread::spawn(move || {
+            let mut n = 0;
+            while listener.accept().unwrap().read(&mut [0]).unwrap() == 0 {
+                n += 1;
+            }
+            n
+        });
+        assert_eq!(client.life(), Life::Up);
+        client.connect().unwrap().write_all(b"x").unwrap();
+        assert_eq!(looks.join().unwrap(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A stop is over when somebody has started the sandbox again meanwhile, and
+    /// does not wait for the end of that run.
+    #[test]
+    fn a_stopped_run_is_over_when_another_one_has_begun() {
+        let (client, dir) = client_with_state("over", "running", Some(7));
+        let asked = client.read_state();
+        assert!(!client.over_since(asked.as_ref()));
+        let (_, dir2) = client_with_state("over", "running", Some(8));
+        assert_eq!(dir, dir2);
+        assert!(client.over_since(asked.as_ref()));
+        client_with_state("over", "stopped", None);
+        assert!(client.over_since(asked.as_ref()));
+        // An ephemeral sandbox's folder goes.
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(client.over_since(asked.as_ref()));
     }
 
     #[test]

@@ -152,9 +152,10 @@ fn focus_global(t: &ConPty) {
     }
 }
 
-/// `sh -c` in the guest, retried while the exec channel comes up.
+/// `sh -c` in the guest, retried while the exec channel comes up. A command
+/// that waits for input fails the test after a minute.
 fn guest(name: &str, script: &str) -> String {
-    let r = sh(name, script);
+    let r = sh_within(Duration::from_secs(60), name, script);
     format!("{}{}", r.out, r.err)
 }
 
@@ -310,12 +311,14 @@ fn tui_flags_keys_paste_resize_commands_and_sessions() {
     );
     let pj = guest(
         &tw,
-        "cat /home/developer/README.md; su developer -s /bin/sh -c \
-         'touch /home/developer/from-agent' && echo write-ok",
+        "cat /home/developer/README.md; id -un; \
+         touch /home/developer/from-agent && echo write-ok",
     );
     c.ok(
         "--project is mounted and writable for the agent user",
-        pj.contains("hello from the project") && pj.contains("write-ok"),
+        pj.contains("hello from the project")
+            && pj.lines().any(|l| l == "developer")
+            && pj.contains("write-ok"),
         || pj.clone(),
     );
     let projects = nanosb(&["--format", "json", "projects"]).json();
@@ -631,6 +634,140 @@ fn tui_flags_keys_paste_resize_commands_and_sessions() {
         || again.clone(),
     );
 
+    c.finish();
+}
+
+/// A panel with a project works in the host's clone, as on macOS and Linux: git
+/// in the sandbox shows no change after the create (whatever Git for Windows
+/// does to line ends), a script that is executable in git runs, and what the
+/// agent does reaches the project by `/sync now` and, uncommitted, by `/kill`.
+#[test]
+#[ignore = "boots a WHP microVM in the TUI"]
+fn the_work_of_a_panel_reaches_the_project() {
+    let mut c = Checks::default();
+    let proj = scratch("tui work");
+    git(&proj, &["init", "-q", "-b", "main"]);
+    write(&proj.join("README.md"), "one\ntwo\n");
+    write(&proj.join("run.sh"), "#!/bin/sh\necho script-ran\n");
+    git(&proj, &["add", "."]);
+    git(&proj, &["update-index", "--chmod=+x", "run.sh"]);
+    git(&proj, &["commit", "-q", "-m", "init"]);
+    // For the log: `true` is what Git for Windows sets, and the harder case.
+    let had = std::process::Command::new("git")
+        .args(["config", "--get", "core.autocrlf"])
+        .current_dir(&proj)
+        .output()
+        .unwrap();
+    eprintln!("core.autocrlf: {}", String::from_utf8_lossy(&had.stdout));
+    let name = uniq("work");
+    let _cleanup = Cleanup(vec![name.clone()]);
+    // The one ref the sandbox's work is saved to, and what `path` holds there.
+    let refs = || {
+        let all = git(
+            &proj,
+            &["for-each-ref", "--format=%(refname)", "refs/nanosb"],
+        );
+        all.lines().map(str::to_string).collect::<Vec<_>>()
+    };
+    let saved = |path: &str| {
+        let r = refs().first()?.clone();
+        let o = std::process::Command::new("git")
+            .args(["show", &format!("{r}:{path}")])
+            .current_dir(&proj)
+            .output()
+            .unwrap();
+        (o.status.success()).then(|| String::from_utf8_lossy(&o.stdout).into_owned())
+    };
+
+    let t = tui(
+        &["--project", proj.to_str().unwrap()],
+        &scratch("tui work cwd"),
+        140,
+        42,
+    );
+    c.screen(&t, "the TUI starts", 60, |_| t.alternate_screen());
+    command(&t, &format!("/add claude --name {name}"));
+    let st = wait_for_status(&name, "Running", 240);
+    c.ok("/add starts the sandbox", st.is_some(), || t.screen());
+
+    let clean = guest(
+        &name,
+        "cd /home/developer && git status --porcelain && echo status-ok",
+    );
+    c.ok(
+        "git status in the sandbox is empty after the create",
+        clean.trim() == "status-ok",
+        || clean.clone(),
+    );
+    let ran = guest(&name, "cd /home/developer && ./run.sh");
+    c.ok(
+        "an executable script runs",
+        ran.contains("script-ran"),
+        || ran.clone(),
+    );
+
+    let made = guest(
+        &name,
+        "cd /home/developer && echo first > first.txt && git add first.txt \
+         && git -c user.name=a -c user.email=a@a commit -q -m first \
+         && git gc -q && git fsck && echo commit-ok",
+    );
+    c.ok(
+        "the agent commits, and its git can pack the clone",
+        made.contains("commit-ok") && !made.contains("ermission denied"),
+        || made.clone(),
+    );
+    command(&t, "/sync now");
+    let synced = wait_until(60, || saved("first.txt").is_some());
+    c.ok("/sync now brings the commit to the project", synced, || {
+        format!("{:?}\n{}", refs(), t.screen())
+    });
+
+    let last = guest(
+        &name,
+        "cd /home/developer && echo last > last.txt && echo more >> README.md && echo write-ok",
+    );
+    c.ok("the agent goes on", last.contains("write-ok"), || {
+        last.clone()
+    });
+    command(&t, &format!("/kill {name}"));
+    if !c.text(&t, "/kill", 120, "Killed") {
+        // The whole reason: the screen may be too small for it.
+        for log in std::fs::read_dir(home().join("logs"))
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            let text = std::fs::read_to_string(log.path()).unwrap_or_default();
+            for line in text
+                .lines()
+                .filter(|l| l.contains("WARN") || l.contains("ERROR"))
+            {
+                eprintln!("log: {line}");
+            }
+        }
+    }
+    c.ok(
+        "/kill saves what was not committed",
+        saved("last.txt").as_deref() == Some("last\n")
+            && saved("README.md").as_deref() == Some("one\ntwo\nmore\n"),
+        || {
+            format!(
+                "{:?} {:?} {:?}",
+                refs(),
+                saved("last.txt"),
+                saved("README.md")
+            )
+        },
+    );
+    c.ok(
+        "one clone, so one ref, and the user's branch is as it was",
+        refs().len() == 1 && git(&proj, &["log", "--format=%s", "main"]).trim() == "init",
+        || format!("{:?}", refs()),
+    );
+    command(&t, "/quit");
+    let code = wait_exit(&t, 180);
+    c.ok("/quit exits 0", code == Some(0), || t.screen());
     c.finish();
 }
 

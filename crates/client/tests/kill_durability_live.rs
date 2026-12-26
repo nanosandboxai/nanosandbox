@@ -19,7 +19,7 @@
 //! that copies disks: on macOS (APFS clones them within a volume) set
 //! `NANOSB_TEST_SNAPSHOTS` to a folder on another APFS volume, e.g. a mounted
 //! `hdiutil create -type SPARSE -fs APFS` image; `$NANOSB_HOME/snapshots` is
-//! then a link to it. Not HFS+ or ExFAT: without sparse files the copy of a
+//! then a link to it, and what was there is put back at the end. Not HFS+ or ExFAT: without sparse files the copy of a
 //! sparse disk fills them, and the snapshot fails before it holds the VM.
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
@@ -28,6 +28,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use nanosb_client::{Sandbox, SandboxBuilder, SandboxClient};
+use nanosb_protocol::{ErrorCode, SandboxState};
 
 struct Daemon {
     child: Child,
@@ -370,10 +371,21 @@ fn a_kill_does_not_wait_for_the_guest() {
                     8
                 }
                 "kill after stop" => {
+                    // `stop` returns once the stop has begun: the kill follows
+                    // at once, from a connection of its own.
+                    let second = SandboxClient::connect(&d.socket).unwrap();
                     sb.stop(false).unwrap();
-                    std::thread::sleep(Duration::from_millis(300));
                     t = Instant::now();
-                    sb.kill().expect("a kill while it stops");
+                    if let Err(e) = second.sandbox(&name).kill() {
+                        // The stop may be done already: the one refusal there is.
+                        let gone = matches!(&e, nanosb_client::Error::Protocol(p)
+                            if p.code == ErrorCode::InvalidState
+                                && p.message.contains("is not running"));
+                        assert!(
+                            gone && sb.state().unwrap() == SandboxState::Stopped,
+                            "a kill while it stops: {e}"
+                        );
+                    }
                     3
                 }
                 _ => {
@@ -591,6 +603,103 @@ fn a_snapshot_under_load_holds_a_sound_disk() {
     assert!(bad.is_empty(), "{bad:?}");
 }
 
+/// A folder that is a link to `other` until this is dropped, also by a panic. What
+/// was there, an earlier suite's, is moved aside meanwhile and never deleted.
+struct Elsewhere {
+    at: PathBuf,
+    /// Where the folder is that belongs at `at`.
+    aside: Option<PathBuf>,
+}
+
+impl Elsewhere {
+    fn link(at: &Path, other: &Path) -> Self {
+        let named = |n: u32| {
+            let name = at.file_name().unwrap().to_string_lossy();
+            at.with_file_name(format!("{name}.aside-{n}"))
+        };
+        let there = |p: &Path| p.symlink_metadata().is_ok();
+        // A link to `other` is what a test that was killed left, with the folder
+        // aside.
+        let left = at.is_symlink() && at.canonicalize().ok() == other.canonicalize().ok();
+        let aside = if left {
+            unlink(at).unwrap();
+            Some(named(0)).filter(|p| there(p))
+        } else if there(at) {
+            let free = (0..).map(named).find(|p| !there(p)).unwrap();
+            std::fs::rename(at, &free).unwrap();
+            Some(free)
+        } else {
+            None
+        };
+        let this = Self {
+            at: at.to_path_buf(),
+            aside,
+        };
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(other, at).unwrap();
+        #[cfg(windows)]
+        std::os::windows::fs::symlink_dir(other, at).unwrap();
+        this
+    }
+}
+
+impl Drop for Elsewhere {
+    fn drop(&mut self) {
+        if self.at.is_symlink() {
+            let _ = unlink(&self.at);
+        }
+        if let Some(aside) = &self.aside {
+            if let Err(e) = std::fs::rename(aside, &self.at) {
+                eprintln!("{} stays at {}: {e}", self.at.display(), aside.display());
+            }
+        }
+    }
+}
+
+/// Remove the link to a folder `at`, not the folder.
+fn unlink(at: &Path) -> std::io::Result<()> {
+    match cfg!(windows) {
+        true => std::fs::remove_dir(at),
+        false => std::fs::remove_file(at),
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_that_was_there_is_back_after_the_link() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (at, other) = (tmp.path().join("snapshots"), tmp.path().join("other"));
+    std::fs::create_dir(&other).unwrap();
+    // Nothing was there.
+    drop(Elsewhere::link(&at, &other));
+    assert!(!at.is_symlink() && other.is_dir());
+    // A folder with something in it, also when the test panics.
+    std::fs::create_dir(&at).unwrap();
+    std::fs::write(at.join("kept"), "k").unwrap();
+    let failed = std::panic::catch_unwind(|| {
+        let _elsewhere = Elsewhere::link(&at, &other);
+        std::fs::write(at.join("made"), "m").unwrap();
+        panic!("a test that fails");
+    });
+    assert!(failed.is_err() && other.join("made").exists());
+    let back = || !at.is_symlink() && std::fs::read(at.join("kept")).is_ok_and(|t| t == b"k");
+    assert!(back() && !at.join("made").exists());
+    // One that was killed left its link: the next one puts the folder back.
+    std::mem::forget(Elsewhere::link(&at, &other));
+    assert!(at.is_symlink());
+    drop(Elsewhere::link(&at, &other));
+    assert!(back());
+    // A link of the user's own is put back too.
+    let own = tmp.path().join("own");
+    std::fs::rename(&at, &own).unwrap();
+    std::os::unix::fs::symlink(&own, &at).unwrap();
+    drop(Elsewhere::link(&at, &other));
+    assert_eq!(std::fs::read_link(&at).unwrap(), own);
+    std::fs::remove_file(&at).unwrap();
+    std::fs::rename(&own, &at).unwrap();
+    assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 2);
+}
+
 /// While a snapshot copies the disks (byte for byte: `$NANOSB_HOME/snapshots`
 /// is a link to another volume on macOS, or the host is Linux), nobody else
 /// moves the VM: Pause, Resume and a second snapshot are refused, the sandbox
@@ -600,24 +709,12 @@ fn a_snapshot_under_load_holds_a_sound_disk() {
 #[test]
 #[ignore = "boots microVMs; needs a host that copies, about 3 GiB free"]
 fn a_snapshot_holds_the_sandbox_still() {
-    if let Some(other) = std::env::var_os("NANOSB_TEST_SNAPSHOTS") {
-        let at = nanosb_platform::sys::nanosb_home().join("snapshots");
-        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
-        let _ = std::fs::remove_file(&at);
-        if !at.exists() {
-            #[cfg(unix)]
-            std::os::unix::fs::symlink(&other, &at).unwrap();
-            #[cfg(windows)]
-            std::os::windows::fs::symlink_dir(&other, &at).unwrap();
-        }
-        let linked = std::fs::read_link(&at).ok();
-        assert_eq!(
-            linked.as_deref(),
-            Some(Path::new(&other)),
-            "{} is a folder",
-            at.display()
-        );
-    }
+    // Before the daemon: put back once that has ended.
+    let _elsewhere = std::env::var_os("NANOSB_TEST_SNAPSHOTS").map(|other| {
+        let home = nanosb_platform::sys::nanosb_home();
+        std::fs::create_dir_all(&home).unwrap();
+        Elsewhere::link(&home.join("snapshots"), Path::new(&other))
+    });
     let d = start_daemon();
     let client = SandboxClient::connect(&d.socket).unwrap();
     let image = std::env::var("NANOSB_TEST_IMAGE").unwrap_or("library/alpine:latest".into());

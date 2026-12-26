@@ -21,6 +21,7 @@ mod fs_windows;
 mod local_unix;
 #[cfg(windows)]
 mod local_windows;
+mod lx;
 #[cfg(unix)]
 mod process_unix;
 #[cfg(windows)]

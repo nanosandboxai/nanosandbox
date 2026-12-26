@@ -12,8 +12,11 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::deploy::{extract_boot_env, Origin, SupervisorSpawn, SUPERVISOR_START_TIMEOUT_SECS};
-use crate::supervisor::client::SupervisorClient;
+use crate::deploy::{
+    extract_boot_env, Origin, Spawned, SupervisorSpawn, SUPERVISOR_START_TIMEOUT_SECS,
+};
+use crate::starting::StartClaim;
+use crate::supervisor::client::{Life, SupervisorClient};
 use crate::supervisor::SandboxState;
 
 /// How long a stopped sandbox gets to reach a terminal state; one still
@@ -356,7 +359,8 @@ pub fn plan_apply(
 
     let client = SupervisorClient::at(sandbox_dir.to_path_buf());
     let state = client.read_state();
-    let running = client.is_running();
+    // One that is ending is a stopped one: its start waits for that.
+    let running = client.life() == Life::Up;
     // Same config when the config parts match, or a pre-upgrade supervisor
     // recorded the legacy hash of this very config_json. Same env when both
     // sides have an env digest and they match; a side without one (no salt
@@ -397,11 +401,18 @@ pub trait ApplyBackend {
     /// Stop sandbox `name` (state in `dir`) and wait for it to stop.
     fn stop(&self, name: &str, dir: &Path) -> anyhow::Result<()>;
     /// Materialize the deploy plan into the sandbox state dir.
-    fn materialize(&self, dir: &Path, plan: &sandbox::deploy::DeployPlan) -> anyhow::Result<()>;
-    /// Spawn the supervisor; returns its pid.
-    fn spawn(&self, sp: &SupervisorSpawn) -> anyhow::Result<u32>;
-    /// Wait until the sandbox reports `Running`.
-    fn wait_running(&self, name: &str, dir: &Path) -> anyhow::Result<()>;
+    fn materialize(
+        &self,
+        starting: &StartClaim,
+        plan: &sandbox::deploy::DeployPlan,
+    ) -> anyhow::Result<()>;
+    /// Claim the start of the sandbox in `dir` ([`crate::starting`]), `stopped`
+    /// by this apply a moment ago.
+    fn claim(&self, dir: &Path, stopped: bool) -> anyhow::Result<StartClaim>;
+    /// Spawn the supervisor.
+    fn spawn(&self, sp: &SupervisorSpawn, starting: &StartClaim) -> anyhow::Result<Spawned>;
+    /// Wait until the sandbox whose supervisor was `spawned` reports `Running`.
+    fn wait_running(&self, name: &str, dir: &Path, spawned: &Spawned) -> anyhow::Result<()>;
     /// Stop a supervisor spawned by this apply whose start failed; returns
     /// what was done, for the error message.
     fn abort(&self, name: &str, pid: u32) -> String;
@@ -422,31 +433,42 @@ impl ApplyBackend for SupervisorBackend {
         wait_stopped(&client, STOP_WAIT_SECS);
         // Never stage files or respawn over a live VM: that would unlink its
         // exec socket and rewrite its agent.
-        if client.is_running() {
+        if client.life() == Life::Up {
             anyhow::bail!("sandbox is still running after {STOP_WAIT_SECS}s; not recreating it");
         }
         Ok(())
     }
 
-    fn materialize(&self, dir: &Path, plan: &sandbox::deploy::DeployPlan) -> anyhow::Result<()> {
-        crate::agent::materialize_plan(dir, plan)
+    fn claim(&self, dir: &Path, stopped: bool) -> anyhow::Result<StartClaim> {
+        use crate::starting::{claim, claim_within, STOPPED_WAIT};
+        match stopped {
+            true => claim_within(dir, STOPPED_WAIT),
+            false => claim(dir),
+        }
     }
 
-    fn spawn(&self, sp: &SupervisorSpawn) -> anyhow::Result<u32> {
+    fn materialize(
+        &self,
+        starting: &StartClaim,
+        plan: &sandbox::deploy::DeployPlan,
+    ) -> anyhow::Result<()> {
+        crate::agent::materialize_plan(starting, plan)
+    }
+
+    fn spawn(&self, sp: &SupervisorSpawn, starting: &StartClaim) -> anyhow::Result<Spawned> {
         let exe = match &self.exe {
             Some(exe) => exe.clone(),
             None => crate::agent::supervisor_exe_default()?,
         };
-        // What an earlier run ended with is not how this one goes. (Before the
-        // state that names it goes: the VM a killed supervisor left.)
+        // The VM a killed supervisor left.
         crate::supervisor::vm::end_orphan(&sp.sandbox_dir).map_err(anyhow::Error::msg)?;
-        let _ = std::fs::remove_file(sp.sandbox_dir.join("state.json"));
-        crate::agent::spawn_supervisor_with_pid(&exe, sp)
+        crate::agent::spawn_supervisor_with_pid(&exe, sp, starting)
     }
 
-    fn wait_running(&self, _name: &str, dir: &Path) -> anyhow::Result<()> {
+    fn wait_running(&self, _name: &str, dir: &Path, spawned: &Spawned) -> anyhow::Result<()> {
         crate::deploy::wait_for_running_at(
             &SupervisorClient::at(dir.to_path_buf()),
+            spawned,
             Duration::from_secs(SUPERVISOR_START_TIMEOUT_SECS),
             &mut |_| {},
         )
@@ -511,11 +533,13 @@ pub fn apply_planned(
     if p.running {
         backend.stop(&p.name, &p.sandbox_dir).map_err(fail)?;
     }
+    // Held until it runs. Nothing is staged under one that runs again by now.
+    let starting = backend.claim(&p.sandbox_dir, p.running).map_err(fail)?;
     if p.action != ApplyAction::Started {
-        backend.materialize(&p.sandbox_dir, &p.plan).map_err(fail)?;
+        backend.materialize(&starting, &p.plan).map_err(fail)?;
     }
     // No VM runs now (stopped above, or never started).
-    crate::deploy::materialize_docker(&p.rc, &p.sandbox_dir, &p.docker).map_err(fail)?;
+    crate::deploy::materialize_docker(&p.rc, &starting, &p.docker).map_err(fail)?;
     let origin = Origin::manifest(
         Some(manifest_path.to_string()),
         p.rc.env.keys().cloned().collect(),
@@ -529,8 +553,9 @@ pub fn apply_planned(
         origin_json: origin.to_json(),
         timeout_secs: p.rc.timeout_secs,
     };
-    let pid = backend.spawn(&sp).map_err(fail)?;
-    match backend.wait_running(&p.name, &p.sandbox_dir) {
+    let spawned = backend.spawn(&sp, &starting).map_err(fail)?;
+    let pid = spawned.pid;
+    match backend.wait_running(&p.name, &p.sandbox_dir, &spawned) {
         Ok(()) => Ok(Some(pid)),
         Err(e) if abort_on_failure => {
             let cleanup = backend.abort(&p.name, pid);

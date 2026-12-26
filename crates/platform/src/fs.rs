@@ -43,6 +43,14 @@ pub fn replace_file(tmp: &Path, dst: &Path) -> io::Result<()> {
     return crate::fs_windows::replace_file(tmp, dst);
 }
 
+/// Make the empty folder at `path` one in which names that differ only in case
+/// are different files, as the share does when a sandbox starts; folders made in
+/// it are the same. An error where the volume can't (FAT).
+#[cfg(windows)]
+pub fn make_case_sensitive(path: &Path) -> io::Result<()> {
+    crate::fs_windows::make_case_sensitive(path)
+}
+
 /// What identifies a file or directory on its volume: `(volume, id)`.
 ///
 /// - Unix: `(st_dev, st_ino)`, the inode in the first 8 bytes of `id`

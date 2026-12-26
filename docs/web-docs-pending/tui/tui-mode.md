@@ -63,6 +63,16 @@ big.bin (over 50 MB), link.txt (a symlink)"). `/restart` of a sandbox whose
 clone was removed says "This sandbox's project clone was removed; recreate the
 sandbox." 
 
+`/restart` (and `/reconnect`) of a sandbox that has stopped starts it anew, with
+a new clone of the project as it is then. The clone it had stays under
+`$NANOSB_HOME/clones` with the agent's work in it: `nanosb cleanup`, run in the
+project folder, saves that to `refs/nanosb/<id>` and removes it. To go on in the
+same clone, use `nanosb restart <name>`. `/restart` of a running sandbox keeps
+its clone.
+
+A project's symbolic links and executable files are the same in the sandbox and
+in the saved work on macOS, Linux and Windows.
+
 At teardown (`/kill`, `/destroy`, a sandbox that ended) each clone is
 auto-committed and its branch fetched back to `refs/nanosb/<id>`. If the agent
 left a clone on another branch or a detached HEAD with commits the branch
@@ -88,7 +98,9 @@ which later removes content that only `refs/nanosb/*` points to.
 sandbox's branch (its `nanosb.branch` label, else `nanosb/<id>`) to
 `refs/nanosb/<branch>` when that ref is new or moves forward, otherwise (and
 for a moved HEAD) a new `-moved-<n>` ref, never a ref named after the clone's
-HEAD; a clone they cannot fully save is kept and listed. `nanosb gc` skips
+HEAD; a clone they cannot fully save is kept and listed, and so is one that
+several sandboxes work in (a fork), also stopped ones: remove one first
+(`nanosb rm` leaves the clone). `nanosb gc` skips
 clones the desktop app's panes hold.
 Clones live in `$NANOSB_HOME/clones` (default `~/.nanosandbox/clones`);
 with a custom `NANOSB_HOME`, clones made before this release stay in

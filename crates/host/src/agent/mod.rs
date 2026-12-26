@@ -18,12 +18,13 @@ use std::path::PathBuf;
 pub(crate) use abort::{abort_spawned, ControlStopper};
 pub use env::resolve_goose_env;
 pub use plan::{
-    deploy_plan_for, deploy_plan_with_clone, extra_mounts_from_plan, materialize_plan,
-    resolved_or_default,
+    deploy_plan_for, deploy_plan_with_clone, deploy_plan_with_clone_on, extra_mounts_from_plan,
+    materialize_plan, resolved_or_default,
 };
 pub use project::{
-    create_project_mount, create_project_mount_resuming_each, is_plain_folder, setup_project_mount,
-    setup_project_mount_with, works_in_folder,
+    create_project_mount, create_project_mount_resuming_each, end_clone, is_plain_folder,
+    only_user, refuse_unsaved_disk, save_and_remove_clone, setup_project_mount,
+    setup_project_mount_with, shared_with, works_in_folder, CloneEnd, Shared,
 };
 pub use spawn::{
     check_restart_mounts, prepare_agent_spawn, spawn_supervisor_foreground,
@@ -152,15 +153,36 @@ pub struct CreateAgent {
     pub resume_repo_branches: Vec<(PathBuf, String)>,
     /// See [`BeforeSpawnFn`]; the desktop's create passes one (tests pass none).
     pub before_spawn: Option<BeforeSpawnFn>,
+    /// The claim on this start, when the caller has it already (a desktop
+    /// recreate, which set the damaged disk aside under it).
+    pub starting: Option<std::sync::Arc<crate::starting::StartClaim>>,
 }
 
 /// Undo a create that failed after its supervisor (`pid`) was spawned: stop
 /// the supervisor, then tear the project clone down (kept if the supervisor
-/// could not be stopped). Blocks up to ~20 s. Returns what was done, for the
-/// error message. The same cleanup [`create_agent`] does; the TUI calls it
-/// from its own create path.
-pub fn abort_failed_create(name: &str, pid: u32, project: Option<sandbox::ProjectMount>) -> String {
-    abort::abort_spawned(&abort::ControlStopper::default(), name, pid, project)
+/// could not be stopped) and remove the folder of an ephemeral sandbox
+/// (`starting`: the claim on this start), unless its log alone says why the
+/// supervisor ended. Blocks up to ~20 s. Returns what was
+/// done, for the error message. The same cleanup [`create_agent`] does; the TUI
+/// calls it from its own create path.
+pub fn abort_failed_create(
+    name: &str,
+    pid: u32,
+    project: Option<sandbox::ProjectMount>,
+    starting: &crate::starting::StartClaim,
+) -> String {
+    // Asked first: what follows ends it, and records that.
+    let unexplained = abort::has_ended(pid) && starting.only_its_log_says_why();
+    let stopper = abort::ControlStopper::default();
+    let done = abort::abort_spawned(&stopper, name, pid, project);
+    if unexplained {
+        // The error names that log.
+        return done;
+    }
+    match starting.clear_ephemeral() {
+        Ok(()) => done,
+        Err(e) => format!("{done}; its folder was not removed: {e}"),
+    }
 }
 
 /// The branch a project clone works on (`nanosb/<id>` unless named), if any.
@@ -198,9 +220,9 @@ pub struct CreatedAgent {
 /// channel (interactive agents). Blocks for up to
 /// [`SUPERVISOR_START_TIMEOUT_SECS`] per wait.
 ///
-/// Fails if a sandbox with this name is still running; a finished one's
-/// leftover `state.json` is cleared first so it cannot be mistaken for the new
-/// supervisor's state. The project clone is torn down if a step before the
+/// Fails if a sandbox with this name is still running or being started; a finished one's
+/// `state.json` is not taken for the new supervisor's
+/// ([`crate::deploy::Spawned`]). The project clone is torn down if a step before the
 /// spawn fails; if a step after the spawn fails, the supervisor is stopped
 /// first (it may be using the clone), then the clone is torn down — nothing
 /// is leaked.
@@ -214,35 +236,25 @@ pub fn create_agent(req: CreateAgent) -> anyhow::Result<CreatedAgent> {
         resume_branch,
         resume_repo_branches,
         before_spawn,
+        starting,
     } = req;
     let progress = |p: CreateProgress| {
         if let Some(cb) = &on_progress {
             cb(&p);
         }
     };
+    nanosb_protocol::check_sandbox_name(&name).map_err(|e| anyhow::anyhow!(e.message))?;
     config.sandbox.name = name.clone();
-    let sandbox_dir = crate::supervisor::sandboxes_root().join(&name);
+    let sandbox_dir = crate::supervisor::sandbox_dir(&name);
 
-    // A sandbox dir reused from an earlier sandbox of the same name may hold a
-    // terminal `state.json`; `wait_for_running` would read that stale state
-    // before the new supervisor writes `Starting` and fail spuriously. Refuse a
-    // live sandbox, and clear the leftover state of a finished one.
-    let client = crate::supervisor::client::SupervisorClient::new(&name);
-    if client.is_running() {
-        anyhow::bail!("sandbox '{}' is already running", name);
-    }
-    // Before the state that names it goes: the VM a killed supervisor left.
+    // Held until the sandbox runs.
+    let starting = match starting {
+        Some(claim) => claim,
+        None => std::sync::Arc::new(crate::starting::claim(&sandbox_dir)?),
+    };
+    // The VM a killed supervisor left.
     crate::supervisor::vm::end_orphan(&sandbox_dir).map_err(anyhow::Error::msg)?;
-    match std::fs::remove_file(sandbox_dir.join("state.json")) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => {
-            return Err(anyhow::anyhow!(
-                "failed to clear stale sandbox state: {}",
-                e
-            ))
-        }
-    }
+    refuse_unsaved_disk(&sandbox_dir)?;
 
     // Shared, or a plain folder (never copied: see `works_in_folder`).
     let shared = project::works_in_folder(&config.sandbox);
@@ -258,9 +270,13 @@ pub fn create_agent(req: CreateAgent) -> anyhow::Result<CreatedAgent> {
     // A shared workspace (the agent works in the folder itself) clones
     // nothing; the deploy plan mounts the project path directly.
     let mut project = if resume_repo_branches.is_empty() {
-        project::create_project_mount(&config.sandbox, resume_branch)
+        project::create_project_mount(&config.sandbox, resume_branch, &starting)
     } else {
-        project::create_project_mount_resuming_each(&config.sandbox, &resume_repo_branches)
+        project::create_project_mount_resuming_each(
+            &config.sandbox,
+            &resume_repo_branches,
+            &starting,
+        )
     }
     .map_err(|e| anyhow::anyhow!("Failed to set up project mount: {}", e))?;
     label_branch(
@@ -275,9 +291,9 @@ pub fn create_agent(req: CreateAgent) -> anyhow::Result<CreatedAgent> {
         // mounts the project folder itself).
         let (plan, rc) = deploy_plan_with_clone(&config, &sandbox_dir, project.as_ref())
             .map_err(|e| anyhow::anyhow!("Failed to plan deploy: {}", e))?;
-        materialize_plan(&sandbox_dir, &plan)
+        materialize_plan(&starting, &plan)
             .map_err(|e| anyhow::anyhow!("Failed to materialize deploy plan: {}", e))?;
-        let prepared = prepare_agent_spawn(&config, &name, &sandbox_dir, &plan, rc)?;
+        let prepared = prepare_agent_spawn(&config, &name, &starting, &plan, rc)?;
         if let (Some(hook), Some(exec_pty)) = (&before_spawn, &prepared.exec_pty) {
             hook(&sandbox_dir, exec_pty)?;
         }
@@ -296,8 +312,8 @@ pub fn create_agent(req: CreateAgent) -> anyhow::Result<CreatedAgent> {
     // Admission: the spawn reserves host capacity, then the supervisor
     // checks it before it writes its first state.
     progress(CreateProgress::booting(boot::ADMISSION, None, None));
-    let pid = match spawn_supervisor_with_pid(&exe, &prepared.spawn) {
-        Ok(pid) => pid,
+    let spawned = match spawn_supervisor_with_pid(&exe, &prepared.spawn, &starting) {
+        Ok(spawned) => spawned,
         Err(e) => {
             if let Some(pm) = project.as_mut() {
                 let _ = pm.teardown();
@@ -305,19 +321,21 @@ pub fn create_agent(req: CreateAgent) -> anyhow::Result<CreatedAgent> {
             return Err(anyhow::anyhow!("Failed to spawn supervisor: {}", e));
         }
     };
-    let started = wait_for_running_progress(&name, SUPERVISOR_START_TIMEOUT_SECS, &mut |b| {
-        progress(CreateProgress::from_boot(b))
-    })
-    .map_err(|e| anyhow::anyhow!("Supervisor did not start: {}", e))
-    .and_then(|()| {
-        if prepared.exec_pty.is_some() {
-            progress(CreateProgress::step(CreateStep::WaitingExec));
-            wait_for_exec_channel(&name, SUPERVISOR_START_TIMEOUT_SECS)?;
-        }
-        Ok(())
-    });
+    let pid = spawned.pid;
+    let started =
+        wait_for_running_progress(&name, &spawned, SUPERVISOR_START_TIMEOUT_SECS, &mut |b| {
+            progress(CreateProgress::from_boot(b))
+        })
+        .map_err(|e| anyhow::anyhow!("Supervisor did not start: {}", e))
+        .and_then(|()| {
+            if prepared.exec_pty.is_some() {
+                progress(CreateProgress::step(CreateStep::WaitingExec));
+                wait_for_exec_channel(&name, SUPERVISOR_START_TIMEOUT_SECS)?;
+            }
+            Ok(())
+        });
     if let Err(e) = started {
-        let cleanup = abort::abort_spawned(&abort::ControlStopper::default(), &name, pid, project);
+        let cleanup = abort_failed_create(&name, pid, project, &starting);
         return Err(anyhow::anyhow!("{e} ({cleanup})"));
     }
 

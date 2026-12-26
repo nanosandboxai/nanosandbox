@@ -5,13 +5,14 @@
 //! and are re-exported here for compatibility. The `spawn_supervisor*` wrappers
 //! keep their signatures and spawn [`supervisor_exe_default`].
 
-use crate::supervisor::client::SupervisorClient;
+use crate::supervisor::client::{Life, SupervisorClient};
+use nanosb_host::starting::StartClaim;
 
 pub use nanosb_host::deploy::{
     ensure_docker_data_disk, exec_agent_path, extract_boot_env, guest_bin_dir, materialize_docker,
     plan_docker, prepare_supervisor_spawn, stage_exec_agent, wait_for_exec_channel,
     wait_for_running, wait_for_running_at, wire_docker, wire_exec_agent, DockerWiring, Origin,
-    StartWatch, SupervisorSpawn, EXEC_AGENT_IDLE_ARG, EXEC_VSOCK_PORT,
+    Spawned, StartWatch, SupervisorSpawn, EXEC_AGENT_IDLE_ARG, EXEC_VSOCK_PORT,
     SUPERVISOR_START_TIMEOUT_SECS,
 };
 
@@ -19,7 +20,9 @@ pub use nanosb_host::agent::{
     deploy_plan_for, extra_mounts_from_plan, materialize_plan, supervisor_exe_default,
 };
 
-/// Spawn a detached supervisor process for `sandbox_name`.
+/// Spawn a detached supervisor process for `sandbox_name`. The child is
+/// re-parented to init; use [`spawn_supervisor_foreground`] when the caller
+/// must own and reap it.
 pub fn spawn_supervisor(
     sandbox_name: &str,
     config_json: &str,
@@ -27,29 +30,8 @@ pub fn spawn_supervisor(
     boot_env_json: &str,
     origin_json: &str,
     timeout_secs: u32,
-) -> anyhow::Result<()> {
-    spawn_supervisor_with_pid(
-        sandbox_name,
-        config_json,
-        extra_mounts_json,
-        boot_env_json,
-        origin_json,
-        timeout_secs,
-    )
-    .map(|_| ())
-}
-
-/// Spawn a detached supervisor process and return its pid. The child is
-/// re-parented to init; use [`spawn_supervisor_foreground`] when the caller
-/// must own and reap it.
-pub fn spawn_supervisor_with_pid(
-    sandbox_name: &str,
-    config_json: &str,
-    extra_mounts_json: &str,
-    boot_env_json: &str,
-    origin_json: &str,
-    timeout_secs: u32,
-) -> anyhow::Result<u32> {
+    starting: &StartClaim,
+) -> anyhow::Result<Spawned> {
     let sp = SupervisorSpawn {
         name: sandbox_name.to_string(),
         sandbox_dir: SupervisorClient::new(sandbox_name)
@@ -61,7 +43,7 @@ pub fn spawn_supervisor_with_pid(
         origin_json: origin_json.to_string(),
         timeout_secs,
     };
-    nanosb_host::agent::spawn_supervisor_with_pid(&supervisor_exe_default()?, &sp)
+    nanosb_host::agent::spawn_supervisor_with_pid(&supervisor_exe_default()?, &sp, starting)
 }
 
 /// Spawn the supervisor as a live child of the caller (no `setsid`, no `drop`),
@@ -70,14 +52,16 @@ pub fn spawn_supervisor_with_pid(
 /// child lives: it ties the child's lifetime to the caller where the OS needs it.
 pub fn spawn_supervisor_foreground(
     sp: &SupervisorSpawn,
+    starting: &StartClaim,
 ) -> anyhow::Result<(
     std::process::Child,
+    Spawned,
     nanosb_platform::process::OwnedChildGuard,
 )> {
-    let mut child =
-        nanosb_host::agent::spawn_supervisor_foreground(&supervisor_exe_default()?, sp)?;
+    let (mut child, spawned) =
+        nanosb_host::agent::spawn_supervisor_foreground(&supervisor_exe_default()?, sp, starting)?;
     match nanosb_platform::process::own_child(&child) {
-        Ok(guard) => Ok((child, guard)),
+        Ok(guard) => Ok((child, spawned, guard)),
         Err(e) => {
             let _ = child.kill();
             let _ = child.wait();
@@ -89,6 +73,35 @@ pub fn spawn_supervisor_foreground(
     }
 }
 
+/// Name the foreground supervisor `child` in `<sandbox_dir>/supervisor.pid`,
+/// for an external parent (the shim). Not when it has already ended: nobody
+/// would remove the file, and the pid may soon be another process's.
+pub fn write_foreground_pid(
+    child: &mut std::process::Child,
+    sandbox_dir: &std::path::Path,
+) -> std::io::Result<()> {
+    if child.try_wait()?.is_some() {
+        return Ok(());
+    }
+    let pid = child.id();
+    match std::fs::write(sandbox_dir.join(PID_FILE), format!("{pid}\n")) {
+        // An ephemeral sandbox that is over: its supervisor removed the folder.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && !sandbox_dir.exists() => Ok(()),
+        done => done,
+    }
+}
+
+/// The supervisor `pid` is gone. It removes the file itself, but perhaps just
+/// before [`write_foreground_pid`] wrote it. One that names another is left.
+pub fn remove_foreground_pid(pid: u32, sandbox_dir: &std::path::Path) {
+    let file = sandbox_dir.join(PID_FILE);
+    if std::fs::read_to_string(&file).is_ok_and(|s| s.trim() == pid.to_string()) {
+        let _ = std::fs::remove_file(file);
+    }
+}
+
+const PID_FILE: &str = "supervisor.pid";
+
 /// Map a `wait()` status to the task exit code: the exit code, or `128 + signal`
 /// when the process was killed by a signal (the #164 contract).
 pub fn exit_code_from_status(status: std::process::ExitStatus) -> i32 {
@@ -99,25 +112,25 @@ pub fn exit_code_from_status(status: std::process::ExitStatus) -> i32 {
 /// gets no further for `timeout_secs` ([`StartWatch`]).
 pub async fn wait_supervisor_running(
     client: &SupervisorClient,
+    spawned: &Spawned,
     timeout_secs: u64,
 ) -> anyhow::Result<()> {
-    wait_supervisor_running_progress(client, timeout_secs, |_| {}).await
+    wait_supervisor_running_progress(client, spawned, timeout_secs, |_| {}).await
 }
 
 /// [`wait_supervisor_running`], calling `on_boot` with each new boot phase
 /// the supervisor records in `state.json` while `Starting`.
 pub async fn wait_supervisor_running_progress(
     client: &SupervisorClient,
+    spawned: &Spawned,
     timeout_secs: u64,
     mut on_boot: impl FnMut(&crate::supervisor::BootProgress),
 ) -> anyhow::Result<()> {
     let mut watch = StartWatch::new(std::time::Duration::from_secs(timeout_secs));
-    loop {
-        if watch.look(client.read_state().as_ref(), &mut on_boot)? {
-            return Ok(());
-        }
+    while !watch.poll(client, spawned, &mut on_boot)? {
         tokio::time::sleep(std::time::Duration::from_millis(25)).await;
     }
+    Ok(())
 }
 
 /// SHA-256 hex digest of a string (used for deploy config hashing).
@@ -238,6 +251,17 @@ pub fn restart_sandbox(
     allow_no_env: bool,
     timeout_secs: u64,
 ) -> anyhow::Result<()> {
+    restart_claimed(sandbox_id, allow_no_env, timeout_secs, None)
+}
+
+/// [`restart_sandbox`]; with `claim`, of a stopped sandbox whose start the
+/// caller has claimed.
+pub fn restart_claimed(
+    sandbox_id: &str,
+    allow_no_env: bool,
+    timeout_secs: u64,
+    claim: Option<&StartClaim>,
+) -> anyhow::Result<()> {
     let client = SupervisorClient::new(sandbox_id);
     let dir = client.sandbox_dir().to_path_buf();
     if !dir.exists() {
@@ -287,38 +311,98 @@ pub fn restart_sandbox(
         }
     };
 
-    if client.is_running() {
-        let _ = client.stop(true);
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-        while client.is_running() && std::time::Instant::now() < deadline {
-            std::thread::sleep(std::time::Duration::from_millis(200));
+    // Held until it runs.
+    let own;
+    let starting = match (claim, client.life()) {
+        (Some(claim), _) => claim,
+        (None, Life::Down) => {
+            own = nanosb_host::starting::claim(&dir)?;
+            &own
         }
-    }
-    // Before the state that names it goes: the VM a killed supervisor left.
+        (None, life) => {
+            // One that is ending is left to it: a kill would cut its stop short.
+            if life == Life::Up {
+                let _ = client.stop(true);
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+                while client.is_running() && std::time::Instant::now() < deadline {
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                }
+            }
+            // It may have been starting.
+            let within = nanosb_host::starting::STOPPED_WAIT;
+            own = nanosb_host::starting::claim_within(&dir, within)?;
+            &own
+        }
+    };
+    // The VM a killed supervisor left.
     nanosb_host::supervisor::vm::end_orphan(&dir).map_err(anyhow::Error::msg)?;
-    let _ = std::fs::remove_file(dir.join("state.json"));
-    let _ = std::fs::remove_file(dir.join("config.json"));
     let _ = std::fs::remove_dir_all(dir.join("logs"));
 
-    spawn_supervisor(
+    let spawned = spawn_supervisor(
         sandbox_id,
         &config_json,
         &extra_mounts_json,
         &boot_env_json,
         &origin.to_json(),
         boot_timeout,
+        starting,
     )?;
 
     wait_for_running_at(
         &client,
+        &spawned,
         std::time::Duration::from_secs(timeout_secs),
         &mut |_| {},
     )
 }
 
+/// Held by a test that sets `NANOSB_BINARY_PATH`, or needs `NANOSB_HOME` and the
+/// sandboxes in it for itself: tests of the TUI, and Unix-only ones here.
+#[cfg(all(test, any(unix, feature = "tui")))]
+pub(crate) static SPAWN_ENV: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_foreground_supervisor_is_named_while_it_lives() {
+        let sh = |script: &str| {
+            std::process::Command::new("sh")
+                .args(["-c", script])
+                .stdin(std::process::Stdio::piped())
+                .spawn()
+                .unwrap()
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("sandbox");
+        std::fs::create_dir(&dir).unwrap();
+        let file = dir.join("supervisor.pid");
+
+        // It runs until its stdin is closed.
+        let mut child = sh("read -r _");
+        let pid = child.id();
+        write_foreground_pid(&mut child, &dir).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), format!("{pid}\n"));
+        // The next supervisor of the sandbox has written its own.
+        remove_foreground_pid(pid + 1, &dir);
+        assert!(file.exists());
+        remove_foreground_pid(pid, &dir);
+        assert!(!file.exists());
+
+        // Its folder is gone (an ephemeral sandbox); any other error is one.
+        write_foreground_pid(&mut child, &tmp.path().join("gone")).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        assert!(write_foreground_pid(&mut child, &dir).is_err());
+        std::fs::remove_dir(&file).unwrap();
+        drop(child.stdin.take());
+        child.wait().unwrap();
+
+        // One that has already ended.
+        write_foreground_pid(&mut child, &dir).unwrap();
+        assert!(!file.exists());
+    }
 
     #[test]
     fn restart_respawns_only_when_the_request_was_not_delivered() {
@@ -422,10 +506,63 @@ mod tests {
         assert!(o.source.is_empty());
     }
 
+    /// A restart that stops a sandbox which was still starting gives the one
+    /// who started it time to notice.
+    #[cfg(unix)]
+    #[test]
+    fn a_restart_waits_for_the_start_it_stopped() {
+        use std::os::unix::fs::PermissionsExt;
+        let _env = SPAWN_ENV.blocking_lock();
+        let tmp = tempfile::tempdir().unwrap();
+        // The home all these tests share, set before it is used here.
+        crate::tui::tests::ensure_fake_running_supervisor();
+        let name = format!("stopped-start-{}", std::process::id());
+        let dir = SupervisorClient::new(&name).sandbox_dir().to_path_buf();
+        std::fs::create_dir_all(&dir).unwrap();
+        let state = |state: &str, at: &str, pid: String| {
+            format!(
+                r#"{{"sandbox_name":"s","state":"{state}","pid":null,"exit_code":null,"started_at":"{at}","config_hash":"h","supervisor_pid":{pid}}}"#
+            )
+        };
+        let stub = tmp.path().join("stub.sh");
+        let script = format!(
+            "#!/bin/sh\ncd '{}' || exit 1\nprintf '%s' '{}' > s.tmp && mv s.tmp state.json\n",
+            dir.display(),
+            state("running", "new", "null".into())
+        );
+        std::fs::write(&stub, script).unwrap();
+        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::env::set_var("NANOSB_BINARY_PATH", &stub);
+        let deploy = r#"{"config_json":"{}","extra_mounts_json":"[]"}"#;
+        std::fs::write(dir.join("deploy.json"), deploy).unwrap();
+
+        let claim = nanosb_host::starting::claim(&dir).unwrap();
+        let mut old = std::process::Command::new("sleep")
+            .arg("60")
+            .spawn()
+            .unwrap();
+        let starting = state("starting", "old", old.id().to_string());
+        std::fs::write(dir.join("state.json"), starting).unwrap();
+        // Its supervisor ends; the starter gives up a moment later.
+        let starter = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            old.kill().unwrap();
+            old.wait().unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+            drop(claim);
+        });
+        let restarted = restart_sandbox(&name, true, 10);
+        std::env::remove_var("NANOSB_BINARY_PATH");
+        starter.join().unwrap();
+        restarted.unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[cfg(unix)]
     #[test]
     fn foreground_spawn_is_reapable_and_maps_exit_code() {
         use std::os::unix::fs::PermissionsExt;
+        let _env = SPAWN_ENV.blocking_lock();
         let tmp = std::env::temp_dir().join(format!("nanosb-fg-spawn-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(&tmp).unwrap();
@@ -450,7 +587,11 @@ mod tests {
             origin_json: "{}".to_string(),
             timeout_secs: 1,
         };
-        let (mut child, _owned) = spawn_supervisor_foreground(&sp).unwrap();
+        let (mut child, _, _owned) = spawn_supervisor_foreground(
+            &sp,
+            &nanosb_host::starting::claim(&sp.sandbox_dir).unwrap(),
+        )
+        .unwrap();
         let status = child.wait().unwrap();
         assert_eq!(exit_code_from_status(status), 7);
         assert!(sp.sandbox_dir.join("logs/supervisor.log").exists());

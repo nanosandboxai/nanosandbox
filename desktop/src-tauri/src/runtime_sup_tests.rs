@@ -1378,6 +1378,7 @@ fn versions_in_use_reads_each_running_supervisor() {
             workload_ended: false,
             notices: Vec::new(),
             exec_ready: true,
+            ending: false,
         };
         std::fs::write(d.join("state.json"), serde_json::to_vec(&s).unwrap()).unwrap();
     };

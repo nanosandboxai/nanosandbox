@@ -14,6 +14,10 @@ its target path; drop that comment line when copying.
 | `building.md` | `content/docs/desktop/building.md` |
 | `architecture-images.md` | `content/docs/architecture/images.md` |
 | `../tui/tui-mode.md` | `content/docs/cli/tui-mode.md` (a new *Start-up progress* section: the TUI's boot-phase loading line) |
+| `../sdk/runtime.md` | `content/docs/sdk/runtime.md` (the runtime download is verified by default; mirrors) |
+| `../sdk/errors.md` | `content/docs/sdk/errors.md` (a new *Errors in streams* section) |
+| `../cli/environment.md` | `content/docs/cli/environment.md` (`NANOSB_CHECKSUMS`, `NANOSB_RUNTIME_URL`, `NANOSB_RUNTIME_SHA256`) |
+| `../getting-started/installation.md` | `content/docs/getting-started/installation.md` (a new *Verified downloads* section) |
 
 `_meta.json` entries to add to existing files there:
 
@@ -26,6 +30,13 @@ works for any size; a buffered `exec` over the protocol or an SDK answers an
 error past 64 MB of output (`exec_stream` has no limit).
 
 Surface that changed with this release, to copy into the CLI pages:
+
+- **Windows: the desktop app and the TUI share the host's clone of the project
+  into the sandbox**, as on macOS and Linux; `nanosb apply` keeps an `isolated`
+  project on the sandbox's own disk (`content/docs/cli/tui-mode.md`,
+  `content/docs/cli/configuration.md` at `workspace.mode`, wording and limits:
+  `docs/windows.md`, "Project workspaces"). The files of a clone have the line
+  ends they have in git, on every OS.
 
 - New **environment variable** `NANOSB_RUNTIME_DIR`: a folder holding one
   complete runtime (`bin/gvproxy`, `libs/`, `guest-bin/`); when set, the

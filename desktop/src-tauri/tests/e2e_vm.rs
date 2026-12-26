@@ -623,6 +623,176 @@ fn a_kill_saves_what_the_agent_wrote_until_the_end() {
     }
 }
 
+/// A fork works in the clone of the sandbox it was made of. Killing that one
+/// while the fork runs leaves the clone, and the fork goes on in it; the end of
+/// the fork saves the work of both.
+#[test]
+#[ignore = "needs a nanosb-runtime (NANOSB_BINARY_PATH; macOS: codesigned), the runtime files and network"]
+fn a_kill_leaves_the_clone_a_running_fork_works_in() {
+    use nanosb_desktop::commands::snapshots;
+    let status = helper();
+    let state = tempfile::tempdir().unwrap();
+    let src = state.path().join("project");
+    std::fs::create_dir(&src).unwrap();
+    let src = nanosb_platform::path::simplify(&src.canonicalize().unwrap());
+    trepo(&src);
+    let ws = Workspace::default();
+    let req = NewAgentReq {
+        agent: "opencode".into(),
+        project: Some(src.clone()),
+        cpus: Some(1),
+        memory_mb: Some(1024),
+        timeout_secs: Some(900),
+        ..NewAgentReq::default()
+    };
+    let (name, pane) = create(&status, &ws, state.path(), &Mutex::default(), &req);
+    let guard = |name: &str| KillOnDrop {
+        name: name.to_string(),
+        socket: status.helper_socket.clone(),
+    };
+    let _one = guard(&name);
+    let clone = ws.referenced_clones().into_iter().next().unwrap();
+    in_guest(&name, "echo one > one.txt; sync");
+
+    let client = nanosb_client::SandboxClient::connect(&status.helper_socket).unwrap();
+    let fork = format!("{name}-fork");
+    let snap = snapshots::create(&client, &status.capabilities, &name).unwrap();
+    snapshots::fork(&client, &status.capabilities, &snap.id, &fork).unwrap();
+    let _two = guard(&fork);
+    let slow = client.clone().with_timeout(Duration::from_secs(120));
+    slow.sandbox(fork.clone()).restart().unwrap();
+    in_guest(&fork, "echo two > two.txt; sync");
+
+    let killer = ProtocolKiller::new(status.helper_socket.clone());
+    let (_, teardown) = ws.kill_pane(pane, &killer).expect("kill");
+    assert!(
+        matches!(&teardown, Teardown::Shared { with, .. } if *with == fork),
+        "{teardown:?}; the clone was {}, the fork's record: {}",
+        clone.display(),
+        std::fs::read_to_string(nanosb_client::sandbox_dir(&fork).join("deploy.json"))
+            .unwrap_or_else(|e| e.to_string())
+    );
+    in_guest(&fork, "cat one.txt two.txt && echo three > three.txt; sync");
+    assert!(clone.join("three.txt").is_file());
+
+    // The last one of them: its Remove saves.
+    client.sandbox(name.clone()).remove(false).unwrap();
+    client.sandbox(fork.clone()).kill().unwrap();
+    let sup = nanosb_host::supervisor::client::SupervisorClient::new(&fork);
+    assert!(sup.wait_down(Duration::from_secs(30)));
+    let scan = remove::CloneScan {
+        sandboxes_root: &nanosb_host::supervisor::sandboxes_root(),
+        projects: std::slice::from_ref(&src),
+        referenced: &Default::default(),
+        clones_dir: &sandbox::project::clones_dir,
+        sessions: &|_| Ok(Vec::new()),
+    };
+    remove::save_config_clones(&scan, &fork, &mut Vec::new()).unwrap();
+    client.sandbox(fork.clone()).remove(false).unwrap();
+    snapshots::remove(&client, &status.capabilities, &snap.id).unwrap();
+    assert!(!clone.exists());
+    let saved = tgit(
+        &src,
+        &["for-each-ref", "--format=%(refname)", "refs/nanosb"],
+    );
+    let files = tgit(&src, &["ls-tree", "--name-only", saved.trim()]);
+    for f in ["one.txt", "two.txt", "three.txt"] {
+        assert!(files.contains(f), "{saved}: {files}");
+    }
+}
+
+/// Links and modes are the same on every system: the project's are links and
+/// executable files in the sandbox, where git finds nothing changed; those the
+/// agent makes, committed or not, show in the app and are in the saved branch
+/// as `120000` and `100755`.
+#[test]
+#[ignore = "needs a nanosb-runtime (NANOSB_BINARY_PATH; macOS: codesigned), the runtime files and network"]
+fn links_and_executable_files_reach_the_project() {
+    let status = helper();
+    let state = tempfile::tempdir().unwrap();
+    let src = state.path().join("project");
+    std::fs::create_dir(&src).unwrap();
+    let src = nanosb_platform::path::simplify(&src.canonicalize().unwrap());
+    trepo(&src);
+    // In git's own records: Windows can't make them in the user's folder.
+    std::fs::write(src.join("run.sh"), "#!/bin/sh\necho ran-$((6*7))\n").unwrap();
+    std::fs::write(src.join("target"), "README").unwrap();
+    let to = tgit(&src, &["hash-object", "-w", "target"]);
+    std::fs::remove_file(src.join("target")).unwrap();
+    tgit(&src, &["add", "run.sh"]);
+    tgit(&src, &["update-index", "--chmod=+x", "run.sh"]);
+    for name in ["link", "turned"] {
+        let entry = format!("120000,{to},{name}");
+        tgit(&src, &["update-index", "--add", "--cacheinfo", &entry]);
+    }
+    tgit(&src, &["commit", "-q", "-m", "a link and a script"]);
+    let ws = Workspace::default();
+    let req = NewAgentReq {
+        agent: "opencode".into(),
+        project: Some(src.clone()),
+        cpus: Some(1),
+        memory_mb: Some(1024),
+        timeout_secs: Some(900),
+        ..NewAgentReq::default()
+    };
+    let (name, pane) = create(&status, &ws, state.path(), &Mutex::default(), &req);
+    let _guard = KillOnDrop {
+        name: name.clone(),
+        socket: status.helper_socket.clone(),
+    };
+    let ask = |line: &str, marker: &str| {
+        run_and_expect(&name, shell_command(), Some(line), line, |s| {
+            s.contains(marker)
+        })
+    };
+    ask(
+        "echo changed=$(git status --porcelain | wc -l | tr -d ' ')=",
+        "changed=0=",
+    );
+    ask("test -L link && cat link && ./run.sh", "ran-42");
+    // Committed by the guest's git, and left for the save.
+    in_guest(
+        &name,
+        "git config user.name a; git config user.email a@a; \
+         ln -s README made; printf '#!/bin/sh\\n' > made.sh; chmod +x made.sh; \
+         git add made made.sh; git commit -qm made; \
+         ln -s README near; ln -s ../../outside up; ln -s /usr/bin/env abs; ln -sfn run.sh turned; \
+         printf '#!/bin/sh\\n' > new.sh; chmod +x new.sh; chmod +x README; sync",
+    );
+    let shown = nanosb_desktop::commands::workspace::changed_files(&ws, pane).unwrap();
+    let shown: Vec<_> = shown.iter().map(|f| f.path.as_str()).collect();
+    for path in ["abs", "near", "new.sh", "turned", "up"] {
+        assert!(shown.contains(&path), "{path}: {shown:?}");
+    }
+    assert!(!shown.contains(&"link"), "{shown:?}");
+
+    let killer = ProtocolKiller::new(status.helper_socket.clone());
+    let (_, teardown) = ws.kill_pane(pane, &killer).expect("kill");
+    assert!(matches!(teardown, Teardown::Done { .. }), "{teardown:?}");
+    let saved = tgit(
+        &src,
+        &["for-each-ref", "--format=%(refname)", "refs/nanosb"],
+    );
+    for (path, mode, to) in [
+        ("link", "120000", "README"),
+        ("turned", "120000", "run.sh"),
+        ("made", "120000", "README"),
+        ("near", "120000", "README"),
+        ("up", "120000", "../../outside"),
+        ("abs", "120000", "/usr/bin/env"),
+        ("run.sh", "100755", ""),
+        ("made.sh", "100755", ""),
+        ("new.sh", "100755", ""),
+        ("README", "100755", ""),
+    ] {
+        let entry = tgit(&src, &["ls-tree", &saved, path]);
+        assert!(entry.starts_with(mode), "{path}: {entry}");
+        if mode == "120000" {
+            assert_eq!(tgit(&src, &["show", &format!("{saved}:{path}")]), to);
+        }
+    }
+}
+
 /// A shallow project with files in Git LFS: what the agent commits, a new
 /// file in Git LFS with its content in the clone's store among it, reaches
 /// the project at the kill, content included and checked; the project stays
@@ -955,6 +1125,13 @@ fn the_work_of_a_real_sandbox_reaches_the_project() {
             s.contains("did-42")
         })
     };
+    // The guest's git finds the clone as the project has it, whatever the
+    // user's git does to line ends.
+    let clean = ask(
+        &name,
+        "echo changed=$(git status --porcelain | wc -l | tr -d ' ')=",
+    );
+    assert!(clean.contains("changed=0="), "{clean}");
     ask(
         &name,
         "git config user.name a; git config user.email a@a; echo one > d1/new.txt; \
@@ -1140,7 +1317,14 @@ fn the_work_of_a_real_sandbox_reaches_the_project() {
         forced: std::cell::Cell::new(false),
     };
     let mut notes = Vec::new();
-    let mut save = || remove::save_pane_work(&ws, &ids, &mut notes);
+    let mut save = || {
+        remove::save_pane_work(
+            &ws,
+            &nanosb_host::supervisor::sandboxes_root(),
+            &ids,
+            &mut notes,
+        )
+    };
     let removed = remove::stop_and_remove(&ops, &name, Duration::from_secs(30), &mut save).unwrap();
     assert_eq!(removed, Removed::Removed);
     assert_eq!(git(&a, &["show", &format!("{review}:of-a")]), "a\nmore");
@@ -1240,7 +1424,9 @@ fn a_recreate_replaces_a_damaged_disk_and_keeps_the_rest() {
         branch.trim_start_matches("nanosb/")
     );
     assert_eq!(git(&src, &["show", &saved]), "w");
-    let swap = disk_swap::set_aside(&dir).unwrap().expect("damaged");
+    let swap = disk_swap::set_aside(&nanosb_host::starting::claim(&dir).unwrap())
+        .unwrap()
+        .expect("damaged");
     let kept = swap.kept_at().expect("kept").to_path_buf();
     assert!(kept.exists() && !disk.exists());
     req.name = Some(name.clone());

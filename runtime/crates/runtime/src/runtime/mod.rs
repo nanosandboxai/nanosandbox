@@ -14,6 +14,8 @@ mod disk_boot;
 mod disk_locks;
 pub mod driver;
 mod file_mounts;
+#[cfg(any(windows, test))]
+pub(crate) mod net_dir;
 pub mod sandbox;
 pub mod validation;
 
@@ -24,6 +26,8 @@ pub use validation::{
 // libkrun FFI bindings, libkrun backend and gvproxy networking (Unix only)
 #[cfg(unix)]
 mod ffi;
+#[cfg(unix)]
+mod guest_owner;
 #[cfg(unix)]
 pub(crate) mod gvproxy;
 #[cfg(unix)]

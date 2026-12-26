@@ -101,7 +101,8 @@ fn a_pane_names_its_clone_until_it_is_saved() {
 /// and another Kill saves it.
 #[test]
 fn a_kill_that_could_not_save_can_be_repeated() {
-    struct Down;
+    /// Where its sandboxes are.
+    struct Down(PathBuf);
     impl crate::agents::SandboxKiller for Down {
         fn kill(&self, _: &str) -> Result<(), ApiError> {
             Ok(())
@@ -109,8 +110,16 @@ fn a_kill_that_could_not_save_can_be_repeated() {
         fn wait_down(&self, _: &str, _: Duration) -> bool {
             true
         }
+        fn sandbox_dir(&self, sandbox: &str) -> PathBuf {
+            self.0.join(sandbox)
+        }
     }
     let tmp = tempfile::tempdir().unwrap();
+    let down = Down(tmp.path().join("sandboxes"));
+    let pane = || NewPane {
+        sandbox: "web".into(),
+        ..NewPane::default()
+    };
     let src = tmp.path().join("src");
     std::fs::create_dir(&src).unwrap();
     let git = |dir: &Path, args: &[&str]| {
@@ -131,12 +140,12 @@ fn a_kill_that_could_not_save_can_be_repeated() {
         .unwrap();
     std::fs::write(clone.join("work"), "w").unwrap();
     let ws = Workspace::default();
-    let id = ws.add(NewPane::default(), None);
+    let id = ws.add(pane(), None);
     assert!(ws.set_project(id, Some(pm)).is_ok());
     // The project was moved.
     let away = tmp.path().join("away");
     std::fs::rename(&src, &away).unwrap();
-    let e = ws.kill_pane(id, &Down).unwrap_err();
+    let e = ws.kill_pane(id, &down).unwrap_err();
     let path = clone.display().to_string();
     assert_eq!(e.code, ApiErrorCode::SaveFailed);
     for part in ["cannot be opened", path.as_str(), "Kill it again"] {
@@ -144,7 +153,7 @@ fn a_kill_that_could_not_save_can_be_repeated() {
     }
     assert!(ws.has_pane(id) && ws.has_clone(id) && clone.exists());
     std::fs::rename(&away, &src).unwrap();
-    ws.kill_pane(id, &Down).unwrap();
+    ws.kill_pane(id, &down).unwrap();
     assert!(!ws.has_pane(id) && !clone.exists());
 
     // Or the pane is closed and the clone stays, for `nanosb cleanup` only.
@@ -152,11 +161,11 @@ fn a_kill_that_could_not_save_can_be_repeated() {
     let clones = tmp.path().join("clones");
     let clone = pm.setup_in(&clones, "again002", &auto).unwrap();
     std::fs::write(clone.join("work"), "w").unwrap();
-    let id = ws.add(NewPane::default(), None);
+    let id = ws.add(pane(), None);
     assert!(ws.set_project(id, Some(pm)).is_ok());
     std::fs::rename(&src, &away).unwrap();
-    assert!(ws.kill_pane(id, &Down).is_err());
-    let (_, left) = ws.kill_pane_keeping_clone(id, &Down).unwrap();
+    assert!(ws.kill_pane(id, &down).is_err());
+    let (_, left) = ws.kill_pane_keeping_clone(id, &down).unwrap();
     let path = clone.display().to_string();
     assert!(left.message("web").contains(&path), "{left:?}");
     let cleanup = nanosb_host::clone_ops::cleanup_command(&path);
@@ -401,7 +410,7 @@ fn removing_a_running_pane_sandbox_fetches_its_work_back_first() {
         calls
             .borrow_mut()
             .push(format!("save (clone there: {})", clone.exists()));
-        save_pane_work(&ws, &[id], &mut Vec::new())
+        save_pane_work(&ws, tmp.path(), &[id], &mut Vec::new())
     };
     stop_and_remove(&ops, "web", STOP_WAIT, &mut save).unwrap();
     assert_eq!(
@@ -418,6 +427,52 @@ fn removing_a_running_pane_sandbox_fetches_its_work_back_first() {
     assert!(!clone.exists(), "clone removed after the fetch");
     assert!(work_fetched_back(&src, "a3f9c1d2"));
     assert!(ws.take_project(id).is_none());
+}
+
+/// The sandbox a fork was made of is removed while the fork is there, whether a
+/// pane holds the clone or only the saved config names it: the clone stays, and
+/// a note says why. Removing the fork then saves the work.
+#[test]
+fn removing_a_sandbox_leaves_the_clone_its_fork_works_in() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (src, pm, clone) = project_with_work(tmp.path(), "c0ffee11");
+    let root = tmp.path().join("sandboxes");
+    for name in ["web", "web-fork"] {
+        std::fs::create_dir_all(root.join(name)).unwrap();
+        let config = serde_json::json!({ "mounts": [{ "host_path": clone }] });
+        std::fs::write(root.join(name).join("config.json"), config.to_string()).unwrap();
+    }
+    let clones_root = tmp.path().join("clones");
+    let clones_dir = move |_: &Path| clones_root.clone();
+    let referenced = HashSet::new();
+    let projects = [src.clone()];
+    let no_sessions = |_: &Path| -> Result<Vec<PathBuf>, String> { Ok(Vec::new()) };
+    let scan = CloneScan {
+        sandboxes_root: &root,
+        projects: &projects,
+        referenced: &referenced,
+        clones_dir: &clones_dir,
+        sessions: &no_sessions,
+    };
+    let ws = Workspace::default();
+    let pane = NewPane {
+        sandbox: "web".into(),
+        ..NewPane::default()
+    };
+    let id = ws.add(pane, Some(pm));
+    let mut notes = Vec::new();
+    save_pane_work(&ws, &root, &[id], &mut notes).unwrap();
+    assert!(
+        clone.exists() && notes[0].contains("'web-fork'"),
+        "{notes:?}"
+    );
+    save_config_clones(&scan, "web", &mut notes).unwrap();
+    assert!(clone.exists() && notes.len() == 1, "{notes:?}");
+
+    std::fs::remove_dir_all(root.join("web")).unwrap();
+    save_config_clones(&scan, "web-fork", &mut notes).unwrap();
+    assert!(!clone.exists());
+    assert!(work_fetched_back(&src, "c0ffee11"));
 }
 
 // No pane: the clone is found through the sandbox's saved config (the
@@ -512,7 +567,7 @@ fn removing_saves_moved_work_under_new_refs_and_says_so() {
         Some(pm),
     );
     let mut notes = Vec::new();
-    save_pane_work(&ws, &[id], &mut notes).unwrap();
+    save_pane_work(&ws, tmp.path(), &[id], &mut notes).unwrap();
     assert_eq!(
         notes,
         vec!["src: the clone was on a detached HEAD, not nanosb/mvd00001; its work was saved as refs/nanosb/mvd00001-moved-1".to_string()]
@@ -611,7 +666,7 @@ fn notes_of_saved_panes_are_kept_when_a_later_save_fails() {
         Some(broken),
     );
     let mut notes = Vec::new();
-    let err = save_pane_work(&ws, &[first, second], &mut notes).unwrap_err();
+    let err = save_pane_work(&ws, tmp.path(), &[first, second], &mut notes).unwrap_err();
     assert!(err.contains("it has no .git directory any more"), "{err}");
     assert_eq!(
         notes,

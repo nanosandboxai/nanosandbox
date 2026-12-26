@@ -85,6 +85,41 @@ fn a_clone_over_a_limit_is_saved_without_limits() {
     assert_eq!(work, "w", "{said}");
 }
 
+/// A clone that a fork works in too stays, also when both are stopped: the fork
+/// could not start any more. With the killed sandbox alone, whose folder a Kill
+/// leaves, it is saved and goes.
+#[test]
+fn a_clone_of_a_stopped_fork_stays() {
+    let c = case("forked01");
+    let sandbox = |name: &str| {
+        let dir = c.home.join(".nanosandbox/sandboxes").join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mounts = serde_json::json!([{ "host_path": c.clone }]).to_string();
+        let deploy = serde_json::json!({ "extra_mounts_json": mounts });
+        std::fs::write(dir.join("deploy.json"), deploy.to_string()).unwrap();
+        std::fs::write(dir.join("config.json"), "{}").unwrap();
+        let state = r#"{"sandbox_name":"s","state":"stopped","pid":null,"exit_code":0,"started_at":"t","config_hash":"h"}"#;
+        std::fs::write(dir.join("state.json"), state).unwrap();
+        dir
+    };
+    let (_one, fork) = (sandbox("one"), sandbox("one-fork"));
+    let nanosb = env!("CARGO_BIN_EXE_nanosb");
+    let clone = c.clone.display().to_string();
+    for args in [&["cleanup"][..], &["cleanup", "--clone", &clone]] {
+        let said = c.run(nanosb, args);
+        assert!(c.clone.join("work").exists(), "{args:?}: {said}");
+        assert!(
+            said.contains("works in it") && said.contains("nanosb rm one"),
+            "{said}"
+        );
+    }
+    std::fs::remove_dir_all(&fork).unwrap();
+    let said = c.run(nanosb, &["cleanup"]);
+    assert!(!c.clone.exists(), "{said}");
+    let work = git(&c.project, &["show", "refs/nanosb/forked01:work"]);
+    assert_eq!(work, "w", "{said}");
+}
+
 /// An app that was started from the Finder may have 256 files open: more files
 /// in Git LFS, and more packs in the project, are no obstacle.
 #[cfg(unix)]

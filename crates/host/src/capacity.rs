@@ -141,7 +141,7 @@ const RESERVATION_FILE: &str = ".reserving";
 const RESERVATION_TTL: std::time::Duration = std::time::Duration::from_secs(120);
 
 fn reservation_path(name: &str) -> std::path::PathBuf {
-    sandboxes_root().join(name).join(RESERVATION_FILE)
+    crate::supervisor::sandbox_dir(name).join(RESERVATION_FILE)
 }
 
 fn fresh_reservation(dir: &std::path::Path) -> Option<(u64, u32)> {

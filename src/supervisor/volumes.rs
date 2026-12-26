@@ -389,12 +389,7 @@ fn validate_name(name: &str) -> Result<String, VolumeError> {
     if name.is_empty() {
         return Err(VolumeError::Invalid("volume name is required".to_string()));
     }
-    if name == "."
-        || name == ".."
-        || name.contains('/')
-        || name.contains('\\')
-        || name.contains('\0')
-    {
+    if !nanosb_protocol::is_plain_name(name) {
         return Err(VolumeError::Invalid(format!(
             "invalid volume name '{name}'"
         )));

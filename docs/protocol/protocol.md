@@ -183,8 +183,8 @@ the repo `target\debug`), with `NANOSB_HOME` defaulting to
 `scripts/sdk/ensure-runtime.ps1` (or the copy embedded in the SDK) with
 `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File`,
 which downloads `nanosandbox-runtime-windows-amd64.zip` from
-`$NANOSB_RUNTIME_URL/v$NANOSB_VERSION/`, verifies `NANOSB_RUNTIME_SHA256`
-when set, honours `NANOSB_OFFLINE=1`, and unpacks it into `NANOSB_HOME`
+`$NANOSB_RUNTIME_URL/v$NANOSB_VERSION/`, verifies its sha256
+(`NANOSB_RUNTIME_SHA256`, else the published `<bundle>.sha256`), honours `NANOSB_OFFLINE=1`, and unpacks it into `NANOSB_HOME`
 (everything in `bin\`: `nanosb-runtime.exe`, `krun.dll`, `libkrunfw.dll`,
 `krun-init`, `gvproxy.exe`, `exec-agent`). It then starts `nanosb-runtime.exe
 serve --socket <private temp dir>\helper.sock`, waits for the endpoint file,
@@ -303,6 +303,14 @@ Sandbox-scoped verbs carry an optional `name`. On a per-sandbox socket the name
 may be omitted (the socket is already bound to one sandbox); on the global
 helper socket it is required.
 
+A name is one normal path component, as it names a folder of the host: not empty
+or blank, not `.` or `..`, and without `/`, `\`, control characters or a drive
+(`C:`), on every system; on Windows also without any other `:` and without a dot
+or a space at the end, which Windows leaves out (`box ` would be `box`). Anything else is answered with `bad_request` before the sandbox is looked
+for, and nothing is read, written or removed. The same holds for the names of
+snapshots and volumes. Unusual names that are one (spaces, capitals, `.hidden`)
+stay usable.
+
 ### 4.1 Request verbs
 
 The complete inventory, matching `crates/protocol/src/verbs.rs` 1:1.
@@ -318,7 +326,7 @@ The complete inventory, matching `crates/protocol/src/verbs.rs` 1:1.
 | `stop` | `{ name?, force }` | lifecycle |
 | `kill` | `{ name?, signal? }` — `signal` is a selector: `SIGTERM` graceful, `SIGKILL`/none force; anything else is `unsupported` | lifecycle |
 | `wait` | `{ name?, timeout_secs? }` | wait |
-| `remove` | `{ name?, force }` | lifecycle |
+| `remove` | `{ name?, force }` — `force` stops the sandbox first; one that still runs, or is being started, is refused with `invalid_state`: wait until it has stopped, or try again | lifecycle |
 | `get` | `{ name }` | lifecycle |
 | `list` | `{ all, limit?, cursor?, label? }` | lifecycle |
 | `modify` | `{ name?, spec: ModifySpec }` | lifecycle |
@@ -629,6 +637,8 @@ The contract:
    - `{"type":"guest","event":"exit"|"error",...}` for exec/attach streams.
    - `{"type":"event","event":"done"}` for logs-follow / metrics_stream /
      image_pull (a failed pull ends with an `error` frame instead).
+   - An `error` frame can end any of them, also after other frames. The client
+     must report it: nothing follows, and the connection can stay open.
 4. The client must not send another request on the same connection until the
    stream has terminated.
 
@@ -636,9 +646,16 @@ The contract:
 bidirectional: after the opening ack the client may interleave `exec_input`
 (live stdin) and `exec_resize` (PTY size) request frames, each answered with an
 `ok` ack, until the terminal `guest exit`/`error` frame. This is the same
-client→server-frame pattern already used by `fs_write_stream`. These frame
-types are only valid during a tty `exec_stream`; sent standalone they answer
-`invalid_state`.
+client→server-frame pattern already used by `fs_write_stream`. An
+`exec_stream` without a tty takes `exec_input` too. Sent outside an
+`exec_stream`, these frames are answered `unsupported` by the helper
+(`invalid_state` on a sandbox's own socket).
+
+`attach` works the same way with `attach_input` and `attach_resize`. The ack of
+such a frame is not always the next frame: the helper sends `guest` output as
+the console prints it (right after the opening ack, everything it printed
+before), so a client that waits for an ack must keep the `guest` frames it reads
+meanwhile.
 
 ### Exit-code contract
 
@@ -658,6 +675,13 @@ protocol frame changes.
 `state.json` also carries `exec_ready` (boolean, default `false`). It becomes
 `true` once the in-guest exec agent answered a handshake on `exec.sock`. This
 field is additive, and readers that don't know it must ignore it.
+
+`ending: true` in `state.json`, beside `starting` or `running`, says that the
+supervisor is on its way out: it was told to stop (written before the stop is
+answered), or the sandbox ended. A terminal state whose `supervisor_pid` still
+runs and whose control socket still answers means the same (a restart in place that failed). Whoever
+starts the sandbox waits for such a supervisor instead of taking it for a running
+one. The field is additive and omitted when false.
 
 Next to `supervisor_pid`, `state.json` may carry `supervisor_created`, an
 optional unsigned 64-bit integer: the supervisor process's own creation
@@ -785,7 +809,7 @@ on.
 
 | Code | Meaning |
 |---|---|
-| `bad_request` | The request could not be parsed / is malformed. |
+| `bad_request` | The request could not be parsed / is malformed, or a name in it is none (§4). |
 | `incompatible_version` | The protocol version is incompatible. |
 | `not_found` | The named sandbox does not exist. |
 | `invalid_state` | The sandbox exists but is not in a state to serve the request. |

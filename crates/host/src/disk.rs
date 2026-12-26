@@ -237,7 +237,8 @@ fn parse_proc_stat_btime(stat: &str) -> Option<SystemTime> {
 /// of these holds:
 ///
 /// 1. **Stopped:** `state.json` parses to a terminal state (`stopped` /
-///    `error`) and there is no `control.sock` file, or both the dir and the
+///    `error`), there is no fresh `.reserving` admission marker (see 3: it is
+///    being started again), and there is no `control.sock` file, or both the dir and the
 ///    socket file changed at least [`SOCKET_GRACE`] before `now`.
 /// 2. **Crashed:** `state.json` parses to a non-terminal state (`starting` /
 ///    `running`), the dir and any `control.sock` file changed at least
@@ -252,6 +253,8 @@ fn parse_proc_stat_btime(stat: &str) -> Option<SystemTime> {
 ///    [`SOCKET_GRACE`], and the dir changed at least [`SOCKET_GRACE`]
 ///    before `now` (a create that failed or was rejected).
 ///
+/// A dir whose start is under way ([`crate::starting`]) is kept whatever it
+/// holds: until the new supervisor writes, its state is the last run's.
 /// An unreadable or unparseable `state.json`, an unreadable age, or an
 /// `lstat` error other than "not found" keep the dir.
 pub fn gc_may_be_live(dir: &Path, now: SystemTime) -> bool {
@@ -262,6 +265,9 @@ pub fn gc_may_be_live(dir: &Path, now: SystemTime) -> bool {
 pub fn gc_may_be_live_with(dir: &Path, now: SystemTime, facts: &dyn HostFacts) -> bool {
     let sock = dir.join("control.sock");
     if nanosb_platform::local::LocalStream::connect(&sock).is_ok() {
+        return true;
+    }
+    if crate::starting::under_way(dir) {
         return true;
     }
     // A VM may outlive a supervisor that was killed.
@@ -285,6 +291,10 @@ pub fn gc_may_be_live_with(dir: &Path, now: SystemTime, facts: &dyn HostFacts) -
             .and_then(|t| now.duration_since(t).ok())
             .is_some_and(|age| age >= SOCKET_GRACE)
     };
+    let reserved = || match std::fs::symlink_metadata(dir.join(".reserving")) {
+        Ok(m) => !old(&m),
+        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+    };
     let text = match std::fs::read_to_string(dir.join("state.json")) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -292,11 +302,7 @@ pub fn gc_may_be_live_with(dir: &Path, now: SystemTime, facts: &dyn HostFacts) -
             if sock_meta.is_some() || !old(&dir_meta) {
                 return true;
             }
-            return match std::fs::symlink_metadata(dir.join(".reserving")) {
-                Ok(m) => !old(&m),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
-                Err(_) => true,
-            };
+            return reserved();
         }
         Err(_) => return true,
     };
@@ -305,6 +311,9 @@ pub fn gc_may_be_live_with(dir: &Path, now: SystemTime, facts: &dyn HostFacts) -
     };
     if !state.state.is_active() {
         // Stopped (1).
+        if reserved() {
+            return true;
+        }
         return match &sock_meta {
             None => false,
             Some(m) => !(old(&dir_meta) && old(m)),
@@ -410,8 +419,10 @@ pub fn gc_clone_candidates(
 /// clone's verified `origin`, its branch from the sandbox configs naming
 /// it, `configs`). `Err` (the clone kept) when its project cannot be
 /// found or anything in it could not be saved. Its project-hash directory
-/// is removed once empty.
-pub fn gc_save_clone(clone: &Path, configs: &[String]) -> Result<Vec<String>, String> {
+/// is removed once empty. Kept too while a sandbox under `root`, also a stopped
+/// one, works in it ([`crate::agent::end_clone`]).
+pub fn gc_save_clone(root: &Path, clone: &Path, configs: &[String]) -> Result<Vec<String>, String> {
+    use crate::agent::{end_clone, CloneEnd};
     let source = sandbox::project::leftover_clone_project(clone).ok_or_else(|| {
         format!(
             "{} was kept: its project repository could not be found",
@@ -420,19 +431,30 @@ pub fn gc_save_clone(clone: &Path, configs: &[String]) -> Result<Vec<String>, St
     })?;
     let project = sandbox::ProjectMount::detect(&source)?;
     let branch = crate::clone_ops::leftover_branch(configs, clone);
-    let notes = sandbox::project::save_leftover_clone(&project, clone, branch.as_deref())?;
+    let notes = match end_clone(&root.join("sandboxes"), None, clone, || {
+        sandbox::project::save_leftover_clone(&project, clone, branch.as_deref())
+    })? {
+        CloneEnd::Saved(notes) => notes,
+        CloneEnd::Shared(shared) => return Err(shared.kept()),
+    };
     if let Some(parent) = clone.parent() {
         sandbox::project::drop_empty_clones_dir(parent);
     }
     Ok(notes)
 }
 
-/// Remove each dir `gc_scan` found, reporting every result: a dir that
-/// could not be removed is never counted as removed.
-pub fn gc_remove(dirs: &[PathBuf]) -> Vec<(PathBuf, std::io::Result<()>)> {
+/// Remove each dir `gc_scan` found under `root`, reporting every result: a dir that
+/// could not be removed is never counted as removed. One that was started since
+/// the scan is not removed.
+pub fn gc_remove(root: &Path, dirs: &[PathBuf]) -> Vec<(PathBuf, std::io::Result<()>)> {
+    let sandboxes = root.join("sandboxes");
     dirs.iter()
-        .map(|d| (d.clone(), std::fs::remove_dir_all(d)))
+        .map(|d| (d.clone(), gc_remove_one(&sandboxes, d)))
         .collect()
+}
+
+fn gc_remove_one(sandboxes: &Path, dir: &Path) -> std::io::Result<()> {
+    crate::starting::hold(dir, Duration::from_millis(200))?.remove(sandboxes)
 }
 
 /// `/gc`'s scan under one state `root`: every `<root>/sandboxes/<name>`
@@ -630,14 +652,23 @@ mod tests {
         let candidates = gc_clone_candidates(&clones_root, &referenced);
         assert_eq!(candidates, vec![left.clone(), tampered.clone()]);
 
+        // A sandbox that was made of it meanwhile, stopped.
+        let fork = tmp.path().join("sandboxes/fork");
+        std::fs::create_dir_all(&fork).unwrap();
+        let config = serde_json::json!({ "mounts": [{ "host_path": left }] });
+        std::fs::write(fork.join("config.json"), config.to_string()).unwrap();
+        let why = gc_save_clone(tmp.path(), &left, &configs).unwrap_err();
+        assert!(why.contains("'fork' works in it") && left.exists(), "{why}");
+        std::fs::remove_dir_all(&fork).unwrap();
+
         assert_eq!(
-            gc_save_clone(&left, &configs).unwrap(),
+            gc_save_clone(tmp.path(), &left, &configs).unwrap(),
             Vec::<String>::new()
         );
         git(&src, &["cat-file", "-e", "refs/nanosb/feature/q:w.txt"]);
         assert!(!left.exists());
 
-        let why = gc_save_clone(&tampered, &configs).unwrap_err();
+        let why = gc_save_clone(tmp.path(), &tampered, &configs).unwrap_err();
         assert!(
             why.contains("its project repository could not be found"),
             "{why}"
@@ -800,6 +831,24 @@ mod tests {
         assert_eq!(gc_scan(root.path()).dead_dirs, vec![stopped, error]);
     }
 
+    /// A stopped sandbox that is being started again keeps the last run's state
+    /// until its new supervisor writes: while its start is claimed, and from
+    /// the admission until that supervisor took over.
+    #[test]
+    fn gc_keeps_a_stopped_sandbox_that_is_being_started_again() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = sandbox_dir(root.path(), "again", Some(STOPPED));
+        let claim = crate::starting::claim(&dir).unwrap();
+        assert!(gc_may_be_live(&dir, later()), "however long it takes");
+        drop(claim);
+        assert!(crate::starting::tests::given_up(&dir));
+        assert!(!gc_may_be_live(&dir, SystemTime::now()));
+        std::fs::write(dir.join(".reserving"), "512 1").unwrap();
+        assert!(gc_may_be_live(&dir, SystemTime::now()));
+        assert!(gc_scan(root.path()).dead_dirs.is_empty());
+        assert!(!gc_may_be_live(&dir, later()), "a start that was cut short");
+    }
+
     /// Only "no such file" means there is no `control.sock`: any other
     /// `lstat` error (permissions, I/O) cannot rule a supervisor out.
     #[test]
@@ -860,7 +909,7 @@ mod tests {
         std::fs::create_dir_all(&stuck).unwrap();
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&locked_parent, std::fs::Permissions::from_mode(0o555)).unwrap();
-        let results = gc_remove(&[ok.clone(), stuck.clone()]);
+        let results = gc_remove(root.path(), &[ok.clone(), stuck.clone()]);
         std::fs::set_permissions(&locked_parent, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert_eq!(results.len(), 2);
         assert_eq!(results[0].0, ok);
@@ -888,7 +937,7 @@ mod tests {
             .share_mode(0)
             .open(stuck.join("state.json"))
             .unwrap();
-        let results = gc_remove(&[ok.clone(), stuck.clone()]);
+        let results = gc_remove(root.path(), &[ok.clone(), stuck.clone()]);
         drop(held);
         assert_eq!(results.len(), 2);
         assert_eq!(results[0].0, ok);

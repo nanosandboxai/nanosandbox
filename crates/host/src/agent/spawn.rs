@@ -4,9 +4,10 @@
 use std::path::{Path, PathBuf};
 
 use crate::deploy::{
-    extract_boot_env, stage_exec_agent, wire_docker, Origin, SupervisorSpawn, EXEC_AGENT_IDLE_ARG,
-    EXEC_VSOCK_PORT,
+    extract_boot_env, stage_exec_agent, wire_docker, Origin, Spawned, SupervisorSpawn,
+    EXEC_AGENT_IDLE_ARG, EXEC_VSOCK_PORT,
 };
+use crate::starting::StartClaim;
 
 /// The supervisor executable used when the caller does not supply one:
 /// `NANOSB_BINARY_PATH` when set and non-empty, else the current executable.
@@ -21,14 +22,16 @@ pub fn supervisor_exe_default() -> anyhow::Result<PathBuf> {
     }
 }
 
-/// Spawn a detached supervisor process via `exe` and return its pid. The child
-/// is re-parented to init; use [`spawn_supervisor_foreground`] when the caller
-/// must own and reap it.
-pub fn spawn_supervisor_with_pid(exe: &Path, sp: &SupervisorSpawn) -> anyhow::Result<u32> {
-    let child = spawn_supervisor_child(exe, sp, false)?;
-    let pid = child.id();
-    drop(child);
-    Ok(pid)
+/// Spawn a detached supervisor process via `exe`. The child is re-parented to
+/// init; use [`spawn_supervisor_foreground`] when the caller must own and reap
+/// it.
+pub fn spawn_supervisor_with_pid(
+    exe: &Path,
+    sp: &SupervisorSpawn,
+    starting: &StartClaim,
+) -> anyhow::Result<Spawned> {
+    let (_child, spawned) = spawn_supervisor_child(exe, sp, starting, false)?;
+    Ok(spawned)
 }
 
 /// Spawn the supervisor via `exe` as a live child of the caller (no `setsid`,
@@ -37,15 +40,21 @@ pub fn spawn_supervisor_with_pid(exe: &Path, sp: &SupervisorSpawn) -> anyhow::Re
 pub fn spawn_supervisor_foreground(
     exe: &Path,
     sp: &SupervisorSpawn,
-) -> anyhow::Result<std::process::Child> {
-    spawn_supervisor_child(exe, sp, true)
+    starting: &StartClaim,
+) -> anyhow::Result<(std::process::Child, Spawned)> {
+    spawn_supervisor_child(exe, sp, starting, true)
 }
 
 fn spawn_supervisor_child(
     exe: &Path,
     sp: &SupervisorSpawn,
+    starting: &StartClaim,
     foreground: bool,
-) -> anyhow::Result<std::process::Child> {
+) -> anyhow::Result<(std::process::Child, Spawned)> {
+    starting.check(&sp.sandbox_dir)?;
+    // The last run's state stays until this one writes its own: a start that is
+    // refused or fails before that changes nothing about it.
+    let last_run = last_run(&sp.sandbox_dir)?;
     let supervisor_log = admit_then_write(sp, || {
         let (need_mb, need_cpus) = sandbox_resources(&sp.config_json);
         crate::capacity::reserve(&sp.name, need_mb, need_cpus).map_err(|e| anyhow::anyhow!("{e}"))
@@ -79,12 +88,39 @@ fn spawn_supervisor_child(
     // caller's descriptors (macOS: a socket being made on another thread).
     nanosb_platform::process::no_inherited_fds(&mut cmd);
     match cmd.spawn() {
-        Ok(child) => Ok(child),
+        Ok(child) => {
+            let spawned = Spawned::new(child.id(), last_run);
+            Ok((child, spawned))
+        }
         Err(e) => {
             crate::capacity::release_reservation(&sp.name);
             Err(anyhow::anyhow!("failed to spawn supervisor: {}", e))
         }
     }
+}
+
+/// The run whose state is in `dir`, by its `started_at`. `Err` when there is a
+/// state that can't be read, tried again for a second (on Windows a file that
+/// is being replaced can't be opened): its run would be taken for the new one.
+fn last_run(dir: &Path) -> anyhow::Result<Option<String>> {
+    let path = dir.join("state.json");
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(1);
+    let text = loop {
+        match std::fs::read(&path) {
+            Ok(text) => break text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) if std::time::Instant::now() >= until => {
+                anyhow::bail!("{} could not be read: {e}", path.display())
+            }
+            Err(_) => std::thread::sleep(std::time::Duration::from_millis(50)),
+        }
+    };
+    // One no reader understands is taken for nobody's.
+    Ok(
+        serde_json::from_slice::<crate::supervisor::SupervisorState>(&text)
+            .ok()
+            .map(|s| s.started_at),
+    )
 }
 
 /// Admit the sandbox (`reserve`) **before** writing its `config.json`,
@@ -137,8 +173,14 @@ fn write_spawn_files(sp: &SupervisorSpawn) -> anyhow::Result<std::fs::File> {
 /// `deploy.json` extra mounts a restart re-uses point at host paths that are
 /// gone. A missing project clone (under `.nanosandbox/clones`) gets
 /// [`CLONE_REMOVED`]. `Ok` when every path exists, or there is no readable
-/// `deploy.json` (nothing to check; the runtime reports its own error).
+/// `deploy.json` (nothing to check; the runtime reports its own error). The
+/// place of an isolated workspace on Windows is not checked: the sandbox works
+/// on its own disk there, and its work must stay reachable.
 pub fn check_restart_mounts(sandbox_dir: &Path) -> Result<(), String> {
+    check_restart_mounts_on(sandbox_dir, cfg!(windows))
+}
+
+fn check_restart_mounts_on(sandbox_dir: &Path, windows: bool) -> Result<(), String> {
     let Ok(raw) = std::fs::read_to_string(sandbox_dir.join("deploy.json")) else {
         return Ok(());
     };
@@ -149,9 +191,15 @@ pub fn check_restart_mounts(sandbox_dir: &Path) -> Result<(), String> {
     else {
         return Ok(());
     };
+    let own_disk = crate::deploy::workspace_on_its_disk(sandbox_dir, windows)
+        .ok()
+        .flatten();
     for m in mounts {
         let host = Path::new(&m.host_path);
-        if host.exists() {
+        let unused = own_disk
+            .as_ref()
+            .is_some_and(|p| p.mount_point.trim_end_matches('/') == m.target.trim_end_matches('/'));
+        if unused || host.exists() {
             continue;
         }
         let in_clones = sandbox::project::clones_roots()
@@ -207,10 +255,11 @@ pub struct AgentSpawn {
 pub fn prepare_agent_spawn(
     config: &sandbox::AgentSandboxConfig,
     name: &str,
-    sandbox_dir: &Path,
+    starting: &StartClaim,
     plan: &sandbox::deploy::DeployPlan,
     mut rc: runtime_config::SandboxConfig,
 ) -> anyhow::Result<AgentSpawn> {
+    let sandbox_dir = starting.dir();
     let mut interactive_exec: Option<(String, Vec<String>)> = None;
     let mut exec_agent_mount: Option<runtime_config::ExtraMount> = None;
     if config.interactive {
@@ -242,7 +291,7 @@ pub fn prepare_agent_spawn(
     // Docker: same wiring as the spec path. Provisions the `/var/lib/docker`
     // data disk and, when the exec agent is not already PID 1 (interactive),
     // stages it resident so it can bootstrap dockerd.
-    if let Some(mount) = wire_docker(&mut rc, sandbox_dir)
+    if let Some(mount) = wire_docker(&mut rc, starting)
         .map_err(|e| anyhow::anyhow!("Failed to set up Docker: {}", e))?
     {
         exec_agent_mount = Some(mount);
@@ -343,6 +392,39 @@ mod admission_tests {
     }
 
     #[test]
+    fn a_state_that_cannot_be_read_is_not_no_state() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert_eq!(last_run(tmp.path()).unwrap(), None);
+        let state = tmp.path().join("state.json");
+        // Read, but no text: nobody's, as other garbage.
+        for garbage in [&b"\xff\xfe{"[..], b"{"] {
+            std::fs::write(&state, garbage).unwrap();
+            assert_eq!(last_run(tmp.path()).unwrap(), None);
+        }
+        std::fs::remove_file(&state).unwrap();
+        std::fs::create_dir(&state).unwrap();
+        let why = last_run(tmp.path()).unwrap_err().to_string();
+        assert!(why.contains("could not be read"), "{why}");
+        // Readable again within the second.
+        let t = std::thread::spawn({
+            let state = state.clone();
+            move || {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                std::fs::remove_dir(&state).unwrap();
+                let tmp = state.with_extension("tmp");
+                let text = r#"{"sandbox_name":"s","state":"stopped","pid":null,"exit_code":0,"started_at":"old","config_hash":"h"}"#;
+                std::fs::write(&tmp, text).unwrap();
+                std::fs::rename(&tmp, &state).unwrap();
+            }
+        });
+        let read = last_run(tmp.path()).unwrap();
+        t.join().unwrap();
+        // `None`: read between the two.
+        assert!(read.is_none() || read.as_deref() == Some("old"));
+        assert_eq!(last_run(tmp.path()).unwrap().as_deref(), Some("old"));
+    }
+
+    #[test]
     fn a_restart_with_a_removed_clone_is_refused() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("sandboxes/sb");
@@ -367,6 +449,47 @@ mod admission_tests {
         assert!(check_restart_mounts(&dir)
             .unwrap_err()
             .contains("no longer exists"));
+    }
+
+    /// A sandbox the app made on Windows before its clone was the workspace
+    /// there works on its own disk: the clone its record names is not used, and
+    /// a start does not need it. Any other mount still has to be there.
+    #[test]
+    fn a_restart_needs_no_clone_the_sandbox_does_not_use() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("sandboxes/sb");
+        std::fs::create_dir_all(&dir).unwrap();
+        let clone = tmp.path().join(".nanosandbox/clones/abcd/1234");
+        let write = |mode: &str, other: &Path| {
+            let config = serde_json::json!({
+                "project": {"path": tmp.path(), "mount_point": "/home/developer/app"},
+                "workspace_mode": mode,
+            })
+            .to_string();
+            let mount = |host: &Path, target: &str| {
+                serde_json::json!({
+                    "tag": "t", "host_path": host, "target": target, "readonly": false
+                })
+            };
+            let mounts = serde_json::json!([
+                mount(&clone, "/home/developer/app/"),
+                mount(other, "/home/developer/.claude"),
+            ]);
+            let deploy = serde_json::json!({
+                "config_json": config, "extra_mounts_json": mounts.to_string()
+            });
+            std::fs::write(dir.join("config.json"), config).unwrap();
+            std::fs::write(dir.join("deploy.json"), deploy.to_string()).unwrap();
+        };
+        let removed = Err(CLONE_REMOVED.to_string());
+        write("isolated", tmp.path());
+        assert_eq!(check_restart_mounts_on(&dir, true), Ok(()));
+        assert_eq!(check_restart_mounts_on(&dir, false), removed);
+        write("isolated", &tmp.path().join("gone"));
+        let why = check_restart_mounts_on(&dir, true).unwrap_err();
+        assert!(why.contains("no longer exists"), "{why}");
+        write("shared", tmp.path());
+        assert_eq!(check_restart_mounts_on(&dir, true), removed);
     }
 
     #[test]

@@ -19,7 +19,8 @@ const embeddedProvisionerPS1 = `# ensure-runtime.ps1 - provision the nanosandbox
 #   NANOSB_HOME              install root (default %USERPROFILE%\.nanosandbox)
 #   NANOSB_VERSION           runtime version to install (required to download)
 #   NANOSB_RUNTIME_URL       release base URL (default the GitHub release)
-#   NANOSB_RUNTIME_SHA256    expected sha256 of the bundle (optional, verified)
+#   NANOSB_RUNTIME_SHA256    expected sha256 of the bundle (default: the checksum
+#                            published beside it, <bundle>.sha256)
 #   NANOSB_OFFLINE=1         never download (fail if missing)
 #
 # Needs no administrator rights; works on Windows PowerShell 5.1 and 7.
@@ -64,20 +65,34 @@ $tmp = Join-Path ([IO.Path]::GetTempPath()) ("nanosb-ensure-" + [Guid]::NewGuid(
 New-Item -ItemType Directory -Path $tmp | Out-Null
 try {
   $zip = Join-Path $tmp $asset
+  # TLS 1.2 for Windows PowerShell 5.1 on older .NET defaults.
+  [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+
+  # The bundle is installed only if it has the expected sha256: the caller's,
+  # else the one published beside it.
+  $want = "$env:NANOSB_RUNTIME_SHA256".Trim()
+  if ($want -eq '') {
+    try {
+      Invoke-WebRequest -UseBasicParsing -Uri "$url.sha256" -OutFile "$zip.sha256"
+    } catch {
+      Fail "cannot get the runtime's checksum $url.sha256 ($($_.Exception.Message)); without it, set NANOSB_RUNTIME_SHA256 to the sha256 of $asset"
+    }
+    $want = "$(Get-Content -LiteralPath "$zip.sha256" -TotalCount 1)".Trim().Split(' ')[0]
+  }
+  if ($want -notmatch '^[0-9a-fA-F]{64}$') {
+    Fail "no sha256 in NANOSB_RUNTIME_SHA256 or $url.sha256; set NANOSB_RUNTIME_SHA256 to the sha256 of $asset"
+  }
+
   [Console]::Error.WriteLine("ensure-runtime: downloading $url")
   try {
-    # TLS 1.2 for Windows PowerShell 5.1 on older .NET defaults.
-    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
     Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $zip
   } catch {
     Fail "download failed: $($_.Exception.Message)"
   }
 
-  if (-not [string]::IsNullOrEmpty($env:NANOSB_RUNTIME_SHA256)) {
-    $got = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash.ToLowerInvariant()
-    if ($got -ne $env:NANOSB_RUNTIME_SHA256.Trim().ToLowerInvariant()) {
-      Fail "sha256 mismatch (got $got)"
-    }
+  $got = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash.ToLowerInvariant()
+  if ($got -ne $want.ToLowerInvariant()) {
+    Fail "sha256 mismatch for $url (expected $want, got $got)"
   }
 
   New-Item -ItemType Directory -Force -Path $binDir | Out-Null

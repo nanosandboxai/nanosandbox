@@ -86,7 +86,7 @@ fn a_version_help_and_doctor() {
     assert_eq!(j["platform"], "windows");
     let checks = j["checks"].as_array().unwrap();
     assert_eq!(checks.len(), 8, "{j}");
-    assert!(checks.iter().all(|c| c["status"] == "pass"), "{j}");
+    assert!(checks.iter().all(|c| c["status"] == "ok"), "{j}");
 
     // A failing check names its fix and exits 1: point the support files at
     // an empty directory.

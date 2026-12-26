@@ -36,6 +36,8 @@ class Run {
             System.Environment.Exit(1);
         }
         sortStrings(files);
+        files.Add(repoRoot() + "/sdk/conformance/builders.json");
+        files.Add(repoRoot() + "/sdk/conformance/late_error.json");
 
         int passed = 0;
         int failed = 0;
@@ -91,10 +93,12 @@ class Run {
 
             SandboxClient client = SandboxClient.connect(sock);
             DriverState state = new DriverState();
-            Conn writeConn = null;
-            String driveError = null;
             try {
                 List<JsonValue> steps = scenario.has("steps") ? scenario.arr("steps") : new List<JsonValue>();
+                if (assertBlock.has("builders")) {
+                    Driver.driveBuilders(client, state);
+                    steps = new List<JsonValue>();
+                }
                 for (int i = 0; i < steps.Count; i++) {
                     JsonValue step = steps[i];
                     JsonValue expect = step.has("expect") ? step.get("expect") : JsonValue.makeObject();
@@ -110,47 +114,30 @@ class Run {
                     }
                     String etype = expect.str("type");
                     if (etype.Equals("fs_data")) {
-                        if (writeConn == null) {
-                            driveError = "fs_data step without an open write stream";
-                            break;
-                        }
-                        JsonValue body = JsonValue.makeObject();
-                        body.put("type", JsonValue.of("fs_data"));
-                        body.put("data_base64", JsonValue.of(expect.str("data_base64")));
-                        body.put("eof", JsonValue.of(expect.boolVal("eof")));
-                        writeConn.call(body);
-                        state.chunksAcked++;
-                        continue;
-                    }
-                    if (etype.Equals("fs_write_stream")) {
-                        writeConn = new Conn(sock);
-                        JsonValue req = JsonValue.makeObject();
-                        req.put("type", JsonValue.of("fs_write_stream"));
-                        req.put("name", JsonValue.of(expect.str("name")));
-                        req.put("path", JsonValue.of(expect.str("path")));
-                        writeConn.send(req);
-                        JsonValue ack = writeConn.recv();
-                        if (ack.str("type").Equals("error")) {
-                            state.errors.Add(new ErrorPair(ack.str("code"), ack.str("message")));
-                        } else {
-                            Driver.addAck(state, "write_stream");
-                        }
-                        continue;
+                        continue; // sent by the fs_write_stream step
                     }
                     try {
-                        Driver.driveStep(client, state, expect);
+                        if (etype.Equals("fs_write_stream")) {
+                            Driver.driveWriteStream(client, state, expect, steps, i + 1);
+                        } else if (etype.Equals("attach") && i + 1 < steps.Count
+                            && steps[i + 1].get("expect").str("type").StartsWith("attach_")) {
+                            state.session = client.sandbox(expect.str("name")).attachSession();
+                        } else {
+                            Driver.driveStep(client, state, expect);
+                        }
                     } catch (NanosbError e) {
                         Driver.recordError(state, e);
                     }
                 }
-            } finally {
-                if (writeConn != null) {
-                    writeConn.close();
+                if (state.session != null) {
+                    for (JsonValue ev = state.session.readEvents(); ev != null; ev = state.session.readEvents()) {
+                        state.sessionOutput.Add(ev.str("data"));
+                    }
                 }
-            }
-
-            if (driveError != null) {
-                return new String[]{"fail", driveError};
+            } finally {
+                if (state.session != null) {
+                    state.session.close();
+                }
             }
 
             if (assertBlock.has("expects_unsupported") && assertBlock.boolVal("expects_unsupported")) {
@@ -168,6 +155,13 @@ class Run {
             }
 
             List<String> failures = Driver.evaluateAssert(assertBlock, state);
+            JsonValue finish = JsonValue.makeObject();
+            finish.put("type", JsonValue.of("conformance_finish"));
+            try {
+                client.call(finish);
+            } catch (NanosbError e) {
+                failures.Add("finish: " + e.message);
+            }
             if (failures.Count > 0) {
                 return new String[]{"fail", joinFailures(failures)};
             }

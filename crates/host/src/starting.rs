@@ -1,0 +1,614 @@
+//! One start of a sandbox at a time.
+//!
+//! A start under a used name works on the folder of the last run long before
+//! its supervisor shows up: it clones the project, writes the plan and the
+//! config, and removes the old `exec.sock`. Whoever starts a sandbox holds its
+//! [`StartClaim`] from before the first of these until the start is over, so
+//! nothing is changed under a sandbox that runs or that somebody else starts,
+//! and `gc` leaves the folder alone. It is a file lock: a process that dies
+//! gives it up.
+
+use std::fs::File;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use crate::supervisor::client::{Life, SupervisorClient};
+use crate::supervisor::save_progress::StopWait;
+use crate::supervisor::{SandboxState, SupervisorState};
+
+/// The lock file in the sandbox's folder.
+pub const LOCK_FILE: &str = "start.lock";
+
+/// Beside it while a start clones its project: the clone, and the process that
+/// makes it ([`StartClaim::works_in`]).
+pub const CLONE_FILE: &str = "start-clone.json";
+
+/// The right to start one sandbox, given up when dropped.
+#[derive(Debug)]
+pub struct StartClaim {
+    dir: PathBuf,
+    /// The run whose state was there before, by its `started_at`.
+    last_run: Option<String>,
+    _lock: File,
+}
+
+/// How long a removal waits for a sandbox that was stopped a moment ago to end,
+/// or for its start to be given up by the one who made it.
+pub const REMOVE_WAIT: Duration = Duration::from_secs(5);
+
+/// How long to wait for the claim of a start that the caller itself has just
+/// stopped: whoever made it notices, and clears up after it.
+pub const STOPPED_WAIT: Duration = Duration::from_secs(10);
+
+/// How long a start waits for the last run's supervisor to end: one whose
+/// restart failed, or that was told to stop. Longer while that saves the
+/// sandbox's work and the save moves on ([`StopWait`]).
+const ENDING_WAIT: Duration = Duration::from_secs(10);
+
+/// [`ENDING_WAIT`] of one who has just stopped the sandbox: as long as any stop
+/// takes (Docker inside has 25 s to end).
+const STOPPED_ENDING_WAIT: Duration = Duration::from_secs(crate::apply::STOP_WAIT_SECS);
+
+/// How long a supervisor that is ending is waited for.
+enum Ending {
+    /// By a start.
+    Start(StopWait),
+    /// By a removal, which comes back later: also while the work is saved.
+    Removal(Instant),
+}
+
+impl Ending {
+    fn start(base: Duration) -> Self {
+        Self::Start(StopWait::new(base))
+    }
+
+    fn removal(within: Duration) -> Self {
+        Self::Removal(Instant::now() + within)
+    }
+
+    fn over(&mut self, dir: &Path) -> bool {
+        match self {
+            Self::Start(wait) => wait.over(dir),
+            Self::Removal(until) => Instant::now() >= *until,
+        }
+    }
+}
+
+/// Claim the start of the sandbox in `dir`, once a supervisor that is on its way
+/// out is gone. `Err`, with nothing changed: it runs, or is being started.
+pub fn claim(dir: &Path) -> anyhow::Result<StartClaim> {
+    claim_saying(dir, LOOKED_AT, ENDING_WAIT, &|what| eprintln!("{what}"))
+}
+
+/// One who only looks ([`under_way`]) holds the lock for an instant.
+const LOOKED_AT: Duration = Duration::from_millis(200);
+
+/// [`claim`], waiting up to `within` for somebody else's claim to be given up.
+pub fn claim_within(dir: &Path, within: Duration) -> anyhow::Result<StartClaim> {
+    claim_saying(dir, within, STOPPED_ENDING_WAIT, &|what| {
+        eprintln!("{what}")
+    })
+}
+
+/// [`claim`], where `say` tells the user what it waits for when that takes longer
+/// than a second. (The others write it to stderr.)
+pub fn claim_telling(dir: &Path, say: &dyn Fn(&str)) -> anyhow::Result<StartClaim> {
+    claim_saying(dir, LOOKED_AT, ENDING_WAIT, say)
+}
+
+fn claim_saying(
+    dir: &Path,
+    within: Duration,
+    ending: Duration,
+    say: &dyn Fn(&str),
+) -> anyhow::Result<StartClaim> {
+    let lock = take(dir, within, Ending::start(ending), true, say)?
+        .map_err(|e| anyhow::anyhow!(nanosb_platform::sys::no_lock(&dir.join(LOCK_FILE), &e)))?;
+    // One that a start left which was killed.
+    let _ = std::fs::remove_file(dir.join(CLONE_FILE));
+    let last = SupervisorClient::at(dir.to_path_buf()).read_state();
+    Ok(StartClaim {
+        dir: dir.to_path_buf(),
+        last_run: last.map(|s| s.started_at),
+        _lock: lock,
+    })
+}
+
+/// Take the sandbox in `dir` for the caller alone: its lock ([`lock`], for which
+/// it waits up to `within`) once nothing runs there. A supervisor that is on its
+/// way out is waited for, as long as `ending` says, and `say` tells the user after a second
+/// of it. `Err` at once when one runs.
+fn take(
+    dir: &Path,
+    within: Duration,
+    mut ending: Ending,
+    create: bool,
+    say: &dyn Fn(&str),
+) -> anyhow::Result<std::io::Result<File>> {
+    let lock = lock(dir, within, create)?;
+    let client = SupervisorClient::at(dir.to_path_buf());
+    let name = name(dir);
+    let since = std::time::Instant::now();
+    let mut said = false;
+    loop {
+        let life = client.life();
+        // Also before it gives up: a look can take seconds (a busy pipe).
+        if life == Life::Ending && !said && since.elapsed() >= Duration::from_secs(1) {
+            said = true;
+            say(&format!("Waiting for the last run of '{name}' to end..."));
+        }
+        match life {
+            Life::Down => return Ok(lock),
+            Life::Up => {
+                anyhow::bail!("sandbox '{name}' is already running (`nanosb stop {name}` stops it)")
+            }
+            Life::Ending if ending.over(dir) => {
+                anyhow::bail!("sandbox '{name}' is still stopping. Try again in a moment")
+            }
+            Life::Ending => {}
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn name(dir: &Path) -> std::borrow::Cow<'_, str> {
+    dir.file_name().unwrap_or_default().to_string_lossy()
+}
+
+/// The lock of `dir`, made with the folder when `create`. `Err`: somebody else
+/// holds it all the time. `Ok(Err)`: it can't be locked.
+fn lock(dir: &Path, within: Duration, create: bool) -> anyhow::Result<std::io::Result<File>> {
+    let path = dir.join(LOCK_FILE);
+    let until = std::time::Instant::now() + within;
+    loop {
+        if create {
+            std::fs::create_dir_all(dir)?;
+        }
+        match nanosb_platform::sys::try_lock_exclusive(&path) {
+            Ok(Some(lock)) if is_at(&lock, &path) => return Ok(Ok(lock)),
+            // Its folder was removed before the lock was got.
+            Ok(Some(_)) if create => {}
+            Ok(Some(_)) => return Ok(Err(std::io::ErrorKind::NotFound.into())),
+            Ok(None) => {}
+            // The folder went between the two.
+            Err(e) if create && e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Ok(Err(e)),
+        }
+        if std::time::Instant::now() >= until {
+            let name = name(dir);
+            anyhow::bail!(
+                "sandbox '{name}' is already being started. Wait for it, or stop it with `nanosb stop {name}`"
+            );
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Whether the open `lock` is the file at `path`, and not one that was removed.
+/// Where the file system tells no ids, that there is a file is all to go by.
+fn is_at(lock: &File, path: &Path) -> bool {
+    use nanosb_platform::fs::{file_id, path_file_id};
+    match (file_id(lock), path_file_id(path)) {
+        (Ok(held), Ok(there)) => held == there,
+        _ => path.exists(),
+    }
+}
+
+/// A sandbox's folder that nobody can start in.
+#[derive(Debug)]
+pub struct Held {
+    dir: PathBuf,
+    lock: Option<File>,
+}
+
+/// Hold the sandbox in `dir` for its removal, waiting up to `within` for a start
+/// to be given up and for a supervisor that is ending. `Err`: it is still being
+/// started, or it runs (a start that was waited for succeeded).
+pub fn hold(dir: &Path, within: Duration) -> std::io::Result<Held> {
+    let say = |what: &str| eprintln!("{what}");
+    let lock =
+        take(dir, within, Ending::removal(within), false, &say).map_err(std::io::Error::other)?;
+    Ok(Held {
+        dir: dir.to_path_buf(),
+        // One that can't be locked can still be removed.
+        lock: lock.ok(),
+    })
+}
+
+impl Held {
+    /// Delete the folder. One that is gone already (an ephemeral sandbox
+    /// removes its own) counts as deleted. Refused for anything but a folder
+    /// directly in `sandboxes`, whatever led here.
+    pub fn remove(mut self, sandboxes: &Path) -> std::io::Result<()> {
+        if self.dir.file_name().is_none() || self.dir.parent() != Some(sandboxes) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!(
+                    "{} is not a sandbox's folder in {}, so it was not removed",
+                    self.dir.display(),
+                    sandboxes.display()
+                ),
+            ));
+        }
+        let gone = |e: std::io::Error| match e.kind() {
+            std::io::ErrorKind::NotFound if !self.dir.exists() => Ok(()),
+            _ => Err(e),
+        };
+        std::fs::remove_dir_all(&self.dir)
+            .or_else(gone)
+            .or_else(|e| {
+                // Where a file that is open keeps its folder, the lock goes first.
+                self.lock.take().ok_or(e)?;
+                std::fs::remove_dir_all(&self.dir).or_else(gone)
+            })
+    }
+}
+
+impl StartClaim {
+    /// The sandbox's folder: what prepares or spawns a start takes the claim for
+    /// it, so nobody can forget to have one.
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// Say that the sandbox will work in `clone`, before that is made: its records
+    /// say so only once the project is copied, which can take minutes. Whoever
+    /// asks who works in a clone reads it with [`clone_named`]; without it they
+    /// have to wait for the records.
+    pub fn works_in(&self, clone: &Path) {
+        let written = nanosb_platform::process::ProcessHandle::open(std::process::id() as i32)
+            .and_then(|me| me.creation_stamp())
+            .and_then(|stamp| {
+                let named = serde_json::json!({
+                    "pid": std::process::id(), "stamp": stamp, "clone": clone,
+                });
+                let tmp = self.dir.join(format!("{CLONE_FILE}.tmp"));
+                std::fs::write(&tmp, named.to_string())?;
+                std::fs::rename(&tmp, self.dir.join(CLONE_FILE))
+            });
+        if let Err(e) = written {
+            eprintln!(
+                "nanosb-host: the clone of '{}' was not noted: {e}",
+                name(&self.dir)
+            );
+        }
+    }
+
+    /// `Err` when this is the claim on another sandbox than the one in `dir`.
+    pub fn check(&self, dir: &Path) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            self.dir == dir,
+            "the start of '{}' was claimed, not that of '{}'",
+            name(&self.dir),
+            name(dir)
+        );
+        Ok(())
+    }
+
+    /// Whether this start's supervisor, which has ended by itself, wrote no last
+    /// state: only its log says why.
+    pub fn only_its_log_says_why(&self) -> bool {
+        let state = SupervisorClient::at(self.dir.clone()).read_state();
+        !state
+            .is_some_and(|s| !s.state.is_active() && self.last_run.as_ref() != Some(&s.started_at))
+    }
+
+    /// The start was given up and its supervisor has ended: delete the folder of
+    /// an ephemeral sandbox, down to the lock, which goes with the claim. Its
+    /// supervisor could not, as the claim was held. Kept when the start failed
+    /// (its state says why), or when something of it still runs.
+    pub fn clear_ephemeral(&self) -> std::io::Result<()> {
+        let config = std::fs::read(self.dir.join("config.json")).unwrap_or_default();
+        let config: serde_json::Value = serde_json::from_slice(&config).unwrap_or_default();
+        let client = SupervisorClient::at(self.dir.clone());
+        let failed = |s: SupervisorState| s.state == SandboxState::Error;
+        if config["ephemeral"] != true
+            || client.read_state().is_some_and(failed)
+            || !client.wait_down(Duration::ZERO)
+        {
+            return Ok(());
+        }
+        for entry in std::fs::read_dir(&self.dir)? {
+            let entry = entry?;
+            match entry.file_type()?.is_dir() {
+                _ if entry.file_name() == LOCK_FILE => {}
+                true => std::fs::remove_dir_all(entry.path())?,
+                false => std::fs::remove_file(entry.path())?,
+            }
+        }
+        Ok(())
+    }
+}
+
+/// What the start under way in `dir` says of the clone the sandbox will work in
+/// ([`StartClaim::works_in`]), as JSON. `None`: no start is under way, or it says
+/// nothing; what the process of another one left does not count.
+pub fn clone_named(dir: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(dir.join(CLONE_FILE)).ok()?;
+    let named: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let pid = i32::try_from(named["pid"].as_i64()?).ok()?;
+    let maker = nanosb_platform::process::ProcessHandle::open(pid).ok()?;
+    let its = maker.creation_stamp().ok() == named["stamp"].as_u64();
+    (its && under_way(dir)).then_some(text)
+}
+
+/// Whether somebody holds the claim on `dir` now; `true` when that can't be
+/// told.
+pub fn under_way(dir: &Path) -> bool {
+    nanosb_platform::sys::is_locked(&dir.join(LOCK_FILE)).unwrap_or(true)
+}
+
+impl Drop for StartClaim {
+    /// A start that was given up before it wrote anything leaves no folder, nor
+    /// does one that was cleared.
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(self.dir.join(CLONE_FILE));
+        let empty = || std::fs::read_dir(&self.dir).is_ok_and(|d| d.count() == 1);
+        if empty() {
+            let _ = std::fs::remove_file(self.dir.join(LOCK_FILE));
+            let _ = std::fs::remove_dir(&self.dir);
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use nanosb_platform::local::LocalListener;
+
+    /// Given up. Not always at once: a process another test spawns has a copy of
+    /// the lock's descriptor until it runs its program.
+    pub(crate) fn given_up(dir: &Path) -> bool {
+        (0..100).any(|_| {
+            let free = !under_way(dir);
+            if !free {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            free
+        })
+    }
+
+    #[test]
+    fn a_sandbox_is_started_once_at_a_time() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("sandboxes").join("sb");
+        assert!(!under_way(&dir));
+        let first = claim(&dir).unwrap();
+        assert!(under_way(&dir));
+        let why = claim(&dir).unwrap_err().to_string();
+        assert!(why.contains("already being started"), "{why}");
+        drop(first);
+        assert!(!dir.exists(), "nothing was written");
+
+        // One that got further keeps its folder.
+        let second = claim(&dir).unwrap();
+        let why = hold(&dir, Duration::ZERO).unwrap_err().to_string();
+        assert!(why.contains("`nanosb stop sb`"), "{why}");
+        std::fs::write(dir.join("config.json"), "{}").unwrap();
+        drop(second);
+        assert!(given_up(&dir));
+
+        // It runs: this process stands for its supervisor.
+        let state = serde_json::json!({
+            "sandbox_name": "sb", "state": "running", "pid": null, "exit_code": null,
+            "started_at": "t", "config_hash": "h", "supervisor_pid": std::process::id(),
+        });
+        std::fs::write(dir.join("state.json"), state.to_string()).unwrap();
+        let why = claim(&dir).unwrap_err().to_string();
+        assert!(why.contains("already running"), "{why}");
+        assert!(given_up(&dir));
+    }
+
+    /// A supervisor whose restart failed, or that was told to stop, answers for a
+    /// moment longer: it is waited for. One that runs is refused at once.
+    #[test]
+    fn a_start_waits_for_a_supervisor_that_is_ending() {
+        let root = tempfile::tempdir().unwrap();
+        let state = |dir: &Path, state: &str, ending: bool, pid: Option<u32>| {
+            let state = serde_json::json!({
+                "sandbox_name": "sb", "state": state, "ending": ending, "pid": null,
+                "exit_code": null, "started_at": "t", "config_hash": "h", "supervisor_pid": pid,
+            });
+            let tmp = dir.join("s.tmp");
+            std::fs::write(&tmp, state.to_string()).unwrap();
+            std::fs::rename(&tmp, dir.join("state.json")).unwrap();
+        };
+        // This process stands for the supervisor.
+        let me = Some(std::process::id());
+        for (n, (at, ending)) in [("error", false), ("running", true), ("starting", true)]
+            .into_iter()
+            .enumerate()
+        {
+            let dir = root.path().join(n.to_string());
+            std::fs::create_dir(&dir).unwrap();
+            let socket = LocalListener::bind(&dir.join("control.sock")).unwrap();
+            state(&dir, at, ending, me);
+            let began = std::time::Instant::now();
+            let supervisor = std::thread::spawn({
+                let dir = dir.clone();
+                move || {
+                    std::thread::sleep(Duration::from_secs(1));
+                    drop(socket);
+                    let _ = std::fs::remove_file(dir.join("control.sock"));
+                    if ending {
+                        state(&dir, "stopped", false, None);
+                    }
+                }
+            });
+            let claimed = claim(&dir);
+            let took = began.elapsed();
+            supervisor.join().unwrap();
+            claimed.unwrap_or_else(|e| panic!("{at}: {e}"));
+            assert!(took >= Duration::from_secs(1), "{at}: {took:?}");
+        }
+
+        let dir = root.path().join("runs");
+        std::fs::create_dir(&dir).unwrap();
+        let _socket = LocalListener::bind(&dir.join("control.sock")).unwrap();
+        state(&dir, "running", false, me);
+        let began = std::time::Instant::now();
+        let why = claim(&dir).unwrap_err().to_string();
+        assert!(why.contains("already running"), "{why}");
+        assert!(began.elapsed() < Duration::from_secs(1));
+
+        // One that takes too long is not started over, and is told as it is.
+        state(&dir, "running", true, me);
+        let said = std::cell::RefCell::new(Vec::new());
+        let say = |what: &str| said.borrow_mut().push(what.to_string());
+        let ending = Ending::start(Duration::from_millis(1200));
+        let why = take(&dir, Duration::ZERO, ending, true, &say).unwrap_err();
+        assert!(why.to_string().contains("still stopping"), "{why}");
+        assert_eq!(
+            said.take(),
+            ["Waiting for the last run of 'runs' to end..."]
+        );
+    }
+
+    /// A stop that saves the sandbox's work takes as long as that needs: a start is
+    /// not refused while the save moves on.
+    #[test]
+    fn a_start_waits_for_a_save_that_moves_on() {
+        use crate::supervisor::save_progress::{self, SaveProgress};
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("saves");
+        std::fs::create_dir(&dir).unwrap();
+        let state = |state: &str, pid: Option<u32>| {
+            let state = serde_json::json!({
+                "sandbox_name": "saves", "state": state, "ending": true, "pid": null,
+                "exit_code": null, "started_at": "t", "config_hash": "h", "supervisor_pid": pid,
+            });
+            std::fs::write(dir.join("s.tmp"), state.to_string()).unwrap();
+            std::fs::rename(dir.join("s.tmp"), dir.join("state.json")).unwrap();
+        };
+        // This process stands for the supervisor.
+        state("running", Some(std::process::id()));
+        let now_ms = save_progress::now_ms();
+        let moves = SaveProgress {
+            started_ms: now_ms,
+            moved_bytes: 1,
+            moved_ms: now_ms,
+        };
+        save_progress::write(&dir, &moves).unwrap();
+        let short = Duration::from_millis(300);
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                std::thread::sleep(short * 4);
+                save_progress::clear(&dir);
+                state("stopped", None);
+            });
+            let taken = take(&dir, Duration::ZERO, Ending::start(short), true, &|_| {});
+            assert!(taken.is_ok(), "{taken:?}");
+        });
+        // One who waits for less than a whole stop, with nothing that moves.
+        state("running", Some(std::process::id()));
+        assert!(take(&dir, Duration::ZERO, Ending::start(short), true, &|_| {}).is_err());
+        // And a removal does not wait for a save.
+        save_progress::write(&dir, &moves).unwrap();
+        assert!(take(&dir, Duration::ZERO, Ending::removal(short), false, &|_| {}).is_err());
+    }
+
+    /// Whoever has just stopped the sandbox waits as long as any stop takes.
+    #[test]
+    fn a_start_after_a_stop_waits_for_an_ordinary_stop() {
+        assert!(STOPPED_ENDING_WAIT.as_secs() >= crate::apply::STOP_WAIT_SECS);
+    }
+
+    /// A removal that waited for a start, which then succeeded.
+    #[test]
+    fn a_sandbox_that_runs_by_then_is_not_removed() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("sb");
+        let claim = claim(&dir).unwrap();
+        let starter = std::thread::spawn({
+            let dir = dir.clone();
+            move || {
+                std::thread::sleep(Duration::from_millis(200));
+                let state = serde_json::json!({
+                    "sandbox_name": "sb", "state": "running", "pid": null, "exit_code": null,
+                    "started_at": "t", "config_hash": "h", "supervisor_pid": std::process::id(),
+                });
+                std::fs::write(dir.join("state.json"), state.to_string()).unwrap();
+                std::fs::write(dir.join("rw.ext4"), "disk").unwrap();
+                drop(claim);
+            }
+        });
+        let removed = hold(&dir, Duration::from_secs(1)).and_then(|held| held.remove(root.path()));
+        starter.join().unwrap();
+        assert!(dir.join("rw.ext4").exists());
+        let why = removed.unwrap_err().to_string();
+        assert!(why.contains("already running"), "{why}");
+    }
+
+    /// An ephemeral sandbox removes its folder itself.
+    #[test]
+    fn a_folder_that_is_gone_counts_as_removed() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("sb");
+        std::fs::create_dir(&dir).unwrap();
+        let held = hold(&dir, Duration::ZERO).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        held.remove(root.path()).unwrap();
+        hold(&dir, Duration::ZERO)
+            .unwrap()
+            .remove(root.path())
+            .unwrap();
+        assert!(!dir.exists());
+    }
+
+    /// Whatever path a removal is given, only a folder directly in the folder of
+    /// the sandboxes goes. (All of them lie in the test's own folder.)
+    #[test]
+    fn only_a_folder_directly_in_the_sandboxes_folder_is_removed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sandboxes = tmp.path().join("home").join("sandboxes");
+        let (one, elsewhere) = (sandboxes.join("one"), tmp.path().join("elsewhere"));
+        for dir in [one.join("state"), elsewhere.clone()] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        for dir in [
+            sandboxes.clone(),
+            sandboxes.join(""),
+            sandboxes.join("."),
+            sandboxes.join(".."),
+            sandboxes.join("../../elsewhere"),
+            one.join("state"),
+            one.join(".."),
+            elsewhere.clone(),
+        ] {
+            let held = Held { dir, lock: None };
+            let dir = held.dir.display().to_string();
+            let e = held.remove(&sandboxes).unwrap_err();
+            assert_eq!(e.kind(), std::io::ErrorKind::InvalidInput, "{dir}");
+            assert!(one.join("state").is_dir() && elsewhere.is_dir(), "{dir}");
+        }
+        let held = hold(&one, Duration::ZERO).unwrap();
+        held.remove(&sandboxes).unwrap();
+        assert!(!one.exists() && sandboxes.is_dir());
+    }
+
+    /// A lock on a file that is no longer there keeps nobody out.
+    #[test]
+    fn a_lock_whose_folder_was_removed_is_no_claim() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("sb");
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join(LOCK_FILE);
+        let old = nanosb_platform::sys::lock_exclusive(&path).unwrap();
+        assert!(is_at(&old, &path));
+        std::fs::remove_file(&path).unwrap();
+        assert!(!is_at(&old, &path));
+        let claimed = claim(&dir).unwrap();
+        assert!(!is_at(&old, &path));
+        assert!(under_way(&dir));
+        drop(claimed);
+
+        assert!(given_up(&dir));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("config.json"), "{}").unwrap();
+        hold(&dir, Duration::ZERO)
+            .unwrap()
+            .remove(root.path())
+            .unwrap();
+        assert!(!dir.exists());
+    }
+}

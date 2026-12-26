@@ -94,7 +94,7 @@ staging=""
 cleanup() { if [ -n "$staging" ]; then rm -rf "$staging"; fi; }
 trap cleanup EXIT
 if [ -f "$src" ]; then
-  staging="$(mktemp -d)"
+  staging="$(mktemp -d "${TMPDIR:-/tmp}/nanosb-ci-bundle.XXXXXX")"
   case "$src" in
     *.zip)
       # Windows first: Windows PowerShell's Compress-Archive (build-runtime-bundle.ps1)

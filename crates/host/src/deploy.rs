@@ -3,6 +3,8 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crate::starting::StartClaim;
+
 /// Guest vsock port the exec agent listens on (bridged to a host socket).
 pub const EXEC_VSOCK_PORT: u32 = 1024;
 
@@ -349,14 +351,17 @@ pub struct SupervisorSpawn {
 /// extra mount. Shared by every entry point that spawns a supervisor.
 pub fn prepare_supervisor_spawn(
     spec: &nanosb_protocol::SandboxSpec,
+    starting: &StartClaim,
 ) -> anyhow::Result<SupervisorSpawn> {
     let name = spec
         .name
         .clone()
         .ok_or_else(|| anyhow::anyhow!("spec.name is required"))?;
+    nanosb_protocol::check_sandbox_name(&name)?;
     let mut config = crate::spec::spec_to_config(spec)?;
 
-    let sandbox_dir = crate::supervisor::sandboxes_root().join(&name);
+    let sandbox_dir = crate::supervisor::sandbox_dir(&name);
+    starting.check(&sandbox_dir)?;
 
     // Materialize inline agent config files and append file mounts after the
     // spec's existing mounts so they override directory mounts.
@@ -393,10 +398,10 @@ pub fn prepare_supervisor_spawn(
         }
     }
 
-    let mut extra_mounts = vec![wire_exec_agent(&mut config, &sandbox_dir)?];
+    let mut extra_mounts = vec![wire_exec_agent(&mut config, starting)?];
     // The exec channel is already wired above, so this only adds the data disk;
     // it is the same call the local front doors (`apply`, the TUI) make.
-    extra_mounts.extend(wire_docker(&mut config, &sandbox_dir)?);
+    extra_mounts.extend(wire_docker(&mut config, starting)?);
 
     let extra_mounts_json = serde_json::to_string(&extra_mounts)?;
     let config_json = serde_json::to_string(&config)?;
@@ -462,7 +467,8 @@ pub fn plan_exec_agent(
 /// `wait_for_exec_channel` cannot mistake it for the new listener. Never call
 /// it for a running sandbox: that socket is the live libkrun listener (libkrun
 /// itself also unlinks the path right before binding at boot).
-pub fn materialize_exec_agent(sandbox_dir: &Path) -> anyhow::Result<()> {
+pub fn materialize_exec_agent(starting: &StartClaim) -> anyhow::Result<()> {
+    let sandbox_dir = starting.dir();
     stage_exec_agent(&sandbox_dir.join("agent"))?;
     let _ = std::fs::remove_file(sandbox_dir.join("exec.sock"));
     Ok(())
@@ -549,7 +555,7 @@ pub fn mark_state_shares(sandbox_dir: &Path, extra_mounts: &mut [runtime_config:
 
 /// The file in a sandbox's folder that says what became of the work only its
 /// guest holds (Windows' isolated workspace), run by run: `{run, state:
-/// running|saved|unsaved, head?, why?}`. `run` is the run's `started_at`.
+/// running|saved|unsaved, head?, ref?, why?}`. `run` is the run's `started_at`.
 const WORK_RECORD: &str = "work.json";
 
 /// The run `run` has a guest that works: until a save says otherwise, its work
@@ -566,18 +572,21 @@ fn record_work_running_on(sandbox_dir: &Path, run: &str, windows: bool) -> std::
     write_whole(&sandbox_dir.join(WORK_RECORD), text.as_bytes())
 }
 
-/// Record what the save at the end of the run `run` came to: `Ok(head)`, all
-/// of it, the sandbox's branch at commit `head`; or why not.
+/// Record what the save at the end of the run `run` came to: `Ok((head, to))`,
+/// all of it, the sandbox's branch at commit `head`, in the project's ref `to`;
+/// or why not.
 ///
 /// `Err((why, stuck))`: `stuck` when saving again does not change it (see
 /// [`work_stuck`]).
 pub fn record_work(
     sandbox_dir: &Path,
     run: &str,
-    work: Result<String, (String, bool)>,
+    work: Result<(String, String), (String, bool)>,
 ) -> std::io::Result<()> {
     let text = match work {
-        Ok(head) => serde_json::json!({ "run": run, "state": "saved", "head": head }),
+        Ok((head, to)) => {
+            serde_json::json!({ "run": run, "state": "saved", "head": head, "ref": plain(&to) })
+        }
         Err((why, stuck)) => {
             serde_json::json!({ "run": run, "state": "unsaved", "why": plain(&why), "stuck": stuck })
         }
@@ -660,10 +669,15 @@ const SAVE_ONLY_FRESH: Duration = Duration::from_secs(120);
 /// does not change (a commit that fails, a repository inside the project,
 /// names git refuses): it has to be fixed in the sandbox first.
 pub fn work_stuck(sandbox_dir: &Path) -> bool {
-    std::fs::read_to_string(sandbox_dir.join(WORK_RECORD))
-        .ok()
-        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-        .is_some_and(|v| v.get("stuck").and_then(|s| s.as_bool()) == Some(true))
+    work_stuck_on(sandbox_dir, cfg!(windows))
+}
+
+fn work_stuck_on(sandbox_dir: &Path, windows: bool) -> bool {
+    no_save_reaches_on(sandbox_dir, windows)
+        || std::fs::read_to_string(sandbox_dir.join(WORK_RECORD))
+            .ok()
+            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+            .is_some_and(|v| v.get("stuck").and_then(|s| s.as_bool()) == Some(true))
 }
 
 const ENDED_WITH_WORKLOAD: &str =
@@ -698,17 +712,101 @@ pub fn holds_work_here(sandbox_dir: &Path) -> bool {
     holds_work(sandbox_dir, cfg!(windows))
 }
 
+/// The project of the sandbox in `sandbox_dir` when its workspace is on its own
+/// disk ([`holds_work`]). `Err`: its records can't be read, so nobody knows.
+pub(crate) fn workspace_on_its_disk(
+    sandbox_dir: &Path,
+    windows: bool,
+) -> Result<Option<runtime_config::ProjectConfig>, String> {
+    if !holds_work(sandbox_dir, windows) {
+        return Ok(None);
+    }
+    let config = record_of(sandbox_dir, "config.json")?;
+    let project = config.get("project").cloned().unwrap_or_default();
+    serde_json::from_value(project)
+        .map(Some)
+        .map_err(|e| format!("its config.json could not be read: {e}"))
+}
+
+fn record_of(sandbox_dir: &Path, file: &str) -> Result<serde_json::Value, String> {
+    let text = std::fs::read(sandbox_dir.join(file)).map_err(|e| e.to_string());
+    text.and_then(|t| serde_json::from_slice(&t).map_err(|e| e.to_string()))
+        .map_err(|e| format!("its {file} could not be read: {e}"))
+}
+
+/// For a sandbox the desktop or the TUI made on Windows before its clone was
+/// the workspace there too (0.4.0-rc1 to rc5): what the user has to know when
+/// it starts.
+pub fn older_workspace_notice(sandbox_dir: &Path) -> Option<String> {
+    older_workspace_notice_on(sandbox_dir, cfg!(windows))
+}
+
+fn older_workspace_notice_on(sandbox_dir: &Path, windows: bool) -> Option<String> {
+    let own = own_disk_workspace(sandbox_dir, windows).ok().flatten();
+    own.filter(|(_, older)| *older).map(|_| {
+        "An earlier version made this sandbox: it works on a copy of the project on its own disk, which Changes, Sync, Discard and Create PR do not show. Stop it to save its work to the project (under refs/nanosb/); once that is done, recreate it to work in the clone the app shows."
+            .to_string()
+    })
+}
+
+/// [`workspace_on_its_disk`], and whether the sandbox is such an older one.
+fn own_disk_workspace(
+    sandbox_dir: &Path,
+    windows: bool,
+) -> Result<Option<(runtime_config::ProjectConfig, bool)>, String> {
+    let Some(project) = workspace_on_its_disk(sandbox_dir, windows)? else {
+        return Ok(None);
+    };
+    let deploy = record_of(sandbox_dir, "deploy.json")?;
+    let mounts = deploy.get("extra_mounts_json").and_then(|m| m.as_str());
+    let mounts: Vec<runtime_config::ExtraMount> = serde_json::from_str(mounts.unwrap_or_default())
+        .map_err(|e| format!("its deploy.json could not be read: {e}"))?;
+    // `nanosb apply` plans the project folder itself there.
+    let older = mounts.iter().any(|m| {
+        m.target.trim_end_matches('/') == project.mount_point.trim_end_matches('/')
+            && Path::new(&m.host_path) != project.path
+    });
+    Ok(Some((project, older)))
+}
+
+/// Where the last save put the work of a sandbox whose workspace is on its own
+/// disk, for a message. `None` when it has no such workspace, or its work is not
+/// all saved ([`unsaved_work`]).
+pub fn saved_work(sandbox_dir: &Path) -> Option<String> {
+    saved_work_on(sandbox_dir, cfg!(windows))
+}
+
+pub(crate) fn saved_work_on(sandbox_dir: &Path, windows: bool) -> Option<String> {
+    if !holds_work(sandbox_dir, windows) || unsaved_work_on(sandbox_dir, windows).is_some() {
+        return None;
+    }
+    let record = std::fs::read_to_string(sandbox_dir.join(WORK_RECORD)).ok()?;
+    let record: serde_json::Value = serde_json::from_str(&record).ok()?;
+    let text = |k: &str| record.get(k)?.as_str().map(str::to_string);
+    let head: String = text("head")?.chars().take(12).collect();
+    Some(match text("ref") {
+        Some(to) => format!("{to} (commit {head})"),
+        // Saved by an earlier version, which did not say where.
+        None => format!("commit {head} (`git for-each-ref refs/nanosb` lists where)"),
+    })
+}
+
 /// Whether the sandbox in `sandbox_dir` keeps work that only its guest holds:
 /// a project in an isolated workspace, on Windows.
 fn holds_work(sandbox_dir: &Path, windows: bool) -> bool {
     if !windows {
         return false;
     }
-    let Ok(text) = std::fs::read_to_string(sandbox_dir.join("config.json")) else {
-        return false;
-    };
-    let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else {
+    let text = match std::fs::read(sandbox_dir.join("config.json")) {
+        Ok(text) => text,
+        // Never started, unless a run of it left a record.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return sandbox_dir.join(WORK_RECORD).exists()
+        }
         // Unreadable: it may.
+        Err(_) => return true,
+    };
+    let Ok(v) = serde_json::from_slice::<serde_json::Value>(&text) else {
         return true;
     };
     let project = v.get("project").is_some_and(|p| !p.is_null());
@@ -723,7 +821,7 @@ pub fn unsaved_work(sandbox_dir: &Path) -> Option<String> {
     unsaved_work_on(sandbox_dir, cfg!(windows))
 }
 
-fn unsaved_work_on(sandbox_dir: &Path, windows: bool) -> Option<String> {
+pub(crate) fn unsaved_work_on(sandbox_dir: &Path, windows: bool) -> Option<String> {
     let told = |why: &str| {
         format!(
             "its work is not all in the project ({}). Start it, then stop it, to save its work, or remove it anyway",
@@ -754,11 +852,49 @@ fn unsaved_work_on(sandbox_dir: &Path, windows: bool) -> Option<String> {
     let this_run = last.as_ref().map(|s| s.started_at.clone()) == field("run");
     // A later run whose guest never came up changed nothing.
     let idle = !this_run && last.as_ref().is_some_and(|s| !s.exec_ready);
-    match state.as_str() {
-        "saved" if this_run || idle => None,
-        _ => Some(told(
+    if state != "saved" || !(this_run || idle) {
+        return Some(told(
             "no complete save of its last run is recorded: it was stopped by force, or its supervisor or this computer stopped meanwhile",
-        )),
+        ));
+    }
+    // Saved, as far as the project is there to have it.
+    match own_disk_workspace(sandbox_dir, windows) {
+        Err(why) => Some(told(&why)),
+        Ok(Some((p, _))) if !p.path.is_dir() => Some(told(&format!(
+            "the project's folder is not there: {}",
+            p.path.display()
+        ))),
+        // Its guest had a copy of the folder without what the repositories hold,
+        // and the save went to a repository that is gone with the run.
+        Ok(Some(_)) if no_save_reaches_on(sandbox_dir, windows) => Some(
+            "its work is not in the project (the project folder is no repository itself, and an earlier version could not save from the sandbox's own disk into such a folder: start it and copy out what you need)"
+                .to_string(),
+        ),
+        Ok(_) => None,
+    }
+}
+
+/// Whether no save can bring the work on the sandbox's own disk to its project:
+/// one an earlier version made for a folder of several repositories.
+pub fn no_save_reaches(sandbox_dir: &Path) -> bool {
+    no_save_reaches_on(sandbox_dir, cfg!(windows))
+}
+
+fn no_save_reaches_on(sandbox_dir: &Path, windows: bool) -> bool {
+    let own = own_disk_workspace(sandbox_dir, windows).ok().flatten();
+    own.is_some_and(|(p, older)| older && p.path.is_dir() && !p.path.join(".git").exists())
+}
+
+/// To add to [`unsaved_work`] for a user of the command line: how to save the
+/// work of the sandbox `name`. Empty when nothing does.
+pub fn save_by_cli(sandbox_dir: &Path, name: &str) -> String {
+    save_by_cli_on(sandbox_dir, name, cfg!(windows))
+}
+
+pub(crate) fn save_by_cli_on(sandbox_dir: &Path, name: &str, windows: bool) -> String {
+    match no_save_reaches_on(sandbox_dir, windows) {
+        true => String::new(),
+        false => format!(" (`nanosb restart {name}`, then `nanosb stop {name}`, saves it)"),
     }
 }
 
@@ -795,10 +931,10 @@ pub fn own_clone_files(sandbox_dir: &Path, done: &dyn Fn(usize)) -> Result<usize
 /// always (re)spawn (the spec path, the TUI).
 pub fn wire_exec_agent(
     config: &mut runtime_config::SandboxConfig,
-    sandbox_dir: &Path,
+    starting: &StartClaim,
 ) -> anyhow::Result<runtime_config::ExtraMount> {
-    materialize_exec_agent(sandbox_dir)?;
-    Ok(plan_exec_agent(config, sandbox_dir))
+    materialize_exec_agent(starting)?;
+    Ok(plan_exec_agent(config, starting.dir()))
 }
 
 /// What [`plan_docker`] decided; feed it to [`materialize_docker`].
@@ -838,16 +974,16 @@ pub fn plan_docker(
 /// right before (re)spawning the sandbox, never for a running one.
 pub fn materialize_docker(
     config: &runtime_config::SandboxConfig,
-    sandbox_dir: &Path,
+    starting: &StartClaim,
     wiring: &DockerWiring,
 ) -> anyhow::Result<()> {
     if !docker_enabled(config) {
         return Ok(());
     }
     if wiring.agent_mount.is_some() {
-        materialize_exec_agent(sandbox_dir)?;
+        materialize_exec_agent(starting)?;
     }
-    create_docker_data_image(config, sandbox_dir)
+    create_docker_data_image(config, starting.dir())
 }
 
 /// [`plan_docker`] + [`materialize_docker`], for front doors that always
@@ -855,10 +991,10 @@ pub fn materialize_docker(
 /// wired one; the caller must mount it FIRST.
 pub fn wire_docker(
     config: &mut runtime_config::SandboxConfig,
-    sandbox_dir: &Path,
+    starting: &StartClaim,
 ) -> anyhow::Result<Option<runtime_config::ExtraMount>> {
-    let wiring = plan_docker(config, sandbox_dir)?;
-    materialize_docker(config, sandbox_dir, &wiring)?;
+    let wiring = plan_docker(config, starting.dir())?;
+    materialize_docker(config, starting, &wiring)?;
     Ok(wiring.agent_mount)
 }
 
@@ -972,10 +1108,103 @@ pub fn add_docker_data_mount(
     Ok(())
 }
 
+/// A supervisor that was just spawned. `state.json` is the last run's until
+/// this one has written its first state, and stays that when it never does (a
+/// start that is refused); a wait for the start reads it through here
+/// ([`StartWatch::poll`]), so it never takes the one for the other.
+#[derive(Debug)]
+pub struct Spawned {
+    pub pid: u32,
+    /// The run whose state was there before the spawn, by its `started_at`.
+    last_run: Option<String>,
+    /// Held from the spawn on, so its pid can't come to mean another process.
+    process: std::io::Result<nanosb_platform::process::ProcessHandle>,
+}
+
+impl Spawned {
+    /// `last_run`: the `started_at` read right before process `pid` was spawned.
+    pub fn new(pid: u32, last_run: Option<String>) -> Self {
+        let process = i32::try_from(pid)
+            .map_err(std::io::Error::other)
+            .and_then(nanosb_platform::process::ProcessHandle::open);
+        Self {
+            pid,
+            last_run,
+            process,
+        }
+    }
+
+    fn ended(&self) -> bool {
+        match &self.process {
+            Ok(p) => p.wait_exit(Duration::ZERO).unwrap_or(false),
+            Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+        }
+    }
+
+    /// The state this run wrote, `None` while it has written none. `Err` when
+    /// its supervisor ended without one, with the last line of its log.
+    pub fn state(
+        &self,
+        client: &crate::supervisor::client::SupervisorClient,
+    ) -> anyhow::Result<Option<crate::supervisor::SupervisorState>> {
+        // Asked before the state is read: what it wrote last counts.
+        let ended = self.ended();
+        let state = client
+            .read_state()
+            .filter(|s| self.last_run.as_ref() != Some(&s.started_at))
+            // Of two starts at once one is refused: the other's is not its own.
+            .filter(|s| {
+                s.supervisor_pid
+                    .is_none_or(|p| i64::from(p) == i64::from(self.pid))
+            });
+        if state.is_none() && ended {
+            let log = client.sandbox_dir().join("logs").join("supervisor.log");
+            let log = std::fs::read(log).unwrap_or_default();
+            let log = String::from_utf8_lossy(&log);
+            let last = log.lines().rev().map(str::trim).find(|l| !l.is_empty());
+            anyhow::bail!(
+                "sandbox failed to start: its supervisor exited at once: {} (see supervisor.log)",
+                last.unwrap_or("it gave no reason")
+            );
+        }
+        Ok(state)
+    }
+
+    /// Wait until `state.json` is this run's, for a caller who gives the start's
+    /// claim up then and hands the sandbox on to others who read it: from there
+    /// on the state says that it runs. `Err` also when the start has failed by
+    /// then (its supervisor ended, or was denied the capacity).
+    pub fn wait_for_state(
+        &self,
+        client: &crate::supervisor::client::SupervisorClient,
+    ) -> anyhow::Result<()> {
+        let quiet = Duration::from_secs(SUPERVISOR_START_TIMEOUT_SECS);
+        let since = std::time::Instant::now();
+        loop {
+            if let Some(state) = self.state(client)? {
+                if state.state == crate::supervisor::SandboxState::Error {
+                    anyhow::bail!("{}", state.start_failure_message());
+                }
+                return Ok(());
+            }
+            if since.elapsed() >= quiet {
+                anyhow::bail!(
+                    "the supervisor (pid {}) reported nothing for {} s",
+                    self.pid,
+                    quiet.as_secs()
+                );
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
+}
+
 /// Follows a start by the state its supervisor writes: every wait for one uses
 /// it, so all of them end alike.
 #[derive(Debug)]
 pub struct StartWatch {
+    /// Whether a state of this run was read ([`StartWatch::poll`]).
+    seen: bool,
     last: Option<crate::supervisor::BootProgress>,
     /// The most bytes seen in this phase.
     bytes: u64,
@@ -988,11 +1217,42 @@ impl StartWatch {
     /// `quiet`: how long the start may go without getting any further.
     pub fn new(quiet: std::time::Duration) -> Self {
         Self {
+            seen: false,
             last: None,
             bytes: 0,
             moved: std::time::Instant::now(),
             quiet,
         }
+    }
+
+    /// [`StartWatch::look`] at the state the `spawned` supervisor of the
+    /// sandbox `client` reads has written. `Err` also when it ended without
+    /// one, or the sandbox was removed meanwhile.
+    pub fn poll(
+        &mut self,
+        client: &crate::supervisor::client::SupervisorClient,
+        spawned: &Spawned,
+        on_boot: &mut dyn FnMut(&crate::supervisor::BootProgress),
+    ) -> anyhow::Result<bool> {
+        // Asked before the state is read, as in [`Spawned::state`].
+        let ended = spawned.ended();
+        let state = spawned.state(client);
+        if self.seen && !matches!(state, Ok(Some(_))) && !client.sandbox_dir().exists() {
+            anyhow::bail!("the sandbox was removed while it started");
+        }
+        let mut state = state?;
+        self.seen |= state.is_some();
+        if let Some(starting) = state
+            .as_mut()
+            .filter(|s| s.state == crate::supervisor::SandboxState::Starting)
+        {
+            if ended {
+                anyhow::bail!(SUPERVISOR_GONE);
+            }
+            // One that ends just now is asked again: it may have written why.
+            starting.supervisor_pid = None;
+        }
+        self.look(state.as_ref(), on_boot)
     }
 
     /// Look at `state` (`None`: none is written yet), calling `on_boot` when
@@ -1054,10 +1314,11 @@ impl StartWatch {
     }
 }
 
-/// Block until the sandbox reports `Running`; fail on `Stopped`/`Error`, or
-/// when the start gets no further for `timeout_secs` ([`StartWatch`]).
-pub fn wait_for_running(name: &str, timeout_secs: u64) -> anyhow::Result<()> {
-    wait_for_running_progress(name, timeout_secs, &mut |_| {})
+/// Block until the sandbox `name`, whose supervisor was `spawned`, reports
+/// `Running`; fail on `Stopped`/`Error`, or when the start gets no further for
+/// `timeout_secs` ([`StartWatch`]).
+pub fn wait_for_running(name: &str, spawned: &Spawned, timeout_secs: u64) -> anyhow::Result<()> {
+    wait_for_running_progress(name, spawned, timeout_secs, &mut |_| {})
 }
 
 /// [`wait_for_running`], calling `on_boot` with each new boot phase / detail
@@ -1067,12 +1328,14 @@ pub fn wait_for_running(name: &str, timeout_secs: u64) -> anyhow::Result<()> {
 /// workload has already run to its end has started.
 pub fn wait_for_running_progress(
     name: &str,
+    spawned: &Spawned,
     timeout_secs: u64,
     on_boot: &mut dyn FnMut(&crate::supervisor::BootProgress),
 ) -> anyhow::Result<()> {
     let client = crate::supervisor::client::SupervisorClient::new(name);
     wait_for_running_at(
         &client,
+        spawned,
         std::time::Duration::from_secs(timeout_secs),
         on_boot,
     )
@@ -1081,22 +1344,15 @@ pub fn wait_for_running_progress(
 /// [`wait_for_running_progress`] for the sandbox `client` reads.
 pub fn wait_for_running_at(
     client: &crate::supervisor::client::SupervisorClient,
+    spawned: &Spawned,
     quiet: std::time::Duration,
     on_boot: &mut dyn FnMut(&crate::supervisor::BootProgress),
 ) -> anyhow::Result<()> {
     let mut watch = StartWatch::new(quiet);
-    let mut seen = false;
-    loop {
-        let state = client.read_state();
-        if state.is_none() && seen && !client.sandbox_dir().exists() {
-            anyhow::bail!("the sandbox was removed while it started");
-        }
-        seen |= state.is_some();
-        if watch.look(state.as_ref(), on_boot)? {
-            return Ok(());
-        }
+    while !watch.poll(client, spawned, on_boot)? {
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
+    Ok(())
 }
 
 /// Why a start that is still waited for has ended: a terminal state (its
@@ -1110,15 +1366,23 @@ pub fn start_ended(state: &crate::supervisor::SupervisorState) -> Option<String>
     let gone = state
         .supervisor_pid
         .is_some_and(|pid| pid > 0 && !pid_alive(pid));
-    gone.then(|| "sandbox failed to start: its supervisor exited (see supervisor.log)".to_string())
+    gone.then(|| SUPERVISOR_GONE.to_string())
 }
 
+const SUPERVISOR_GONE: &str = "sandbox failed to start: its supervisor exited (see supervisor.log)";
+
+/// Whether `pid` runs. Not one that ended and that nobody has reaped: a killed
+/// supervisor is a child of the TUI, the helper or the app.
 fn pid_alive(pid: i32) -> bool {
-    nanosb_platform::process::is_alive(pid)
+    match nanosb_platform::process::ProcessHandle::open(pid) {
+        Ok(p) => !p.wait_exit(Duration::ZERO).unwrap_or(false),
+        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+    }
 }
 
 /// Block until the guest exec channel (`exec.sock`) appears, or fail on
-/// timeout, or at once when the sandbox stops meanwhile ([`start_ended`]).
+/// timeout, or at once when the sandbox stops meanwhile ([`start_ended`]). For
+/// a sandbox that was seen running: `state.json` is this run's by then.
 pub fn wait_for_exec_channel(name: &str, timeout_secs: u64) -> anyhow::Result<()> {
     let client = crate::supervisor::client::SupervisorClient::new(name);
     wait_for_exec_channel_at(&client, std::time::Duration::from_secs(timeout_secs))
@@ -1158,6 +1422,17 @@ pub fn wait_for_exec_channel_at(
 
 #[cfg(test)]
 mod tests {
+    use crate::starting::claim;
+
+    /// With a claim, as every front door has one.
+    fn prepare_supervisor_spawn(
+        spec: &nanosb_protocol::SandboxSpec,
+    ) -> anyhow::Result<super::SupervisorSpawn> {
+        let name = spec.name.as_deref().unwrap_or("unnamed");
+        let starting = claim(&crate::supervisor::sandbox_dir(name))?;
+        super::prepare_supervisor_spawn(spec, &starting)
+    }
+
     /// A start only to save is asked for where work is on the sandbox's disk
     /// alone, and used once.
     #[test]
@@ -1194,7 +1469,10 @@ mod tests {
         // No project: nothing to keep.
         std::fs::write(dir.join("config.json"), r#"{"project":null}"#).unwrap();
         assert!(super::unsaved_work_on(dir, true).is_none());
-        std::fs::write(dir.join("config.json"), r#"{"project":{"path":"/p"}}"#).unwrap();
+        let project = serde_json::json!({"path": dir, "mount_point": "/work"});
+        let config = serde_json::json!({ "project": project });
+        std::fs::write(dir.join("config.json"), config.to_string()).unwrap();
+        std::fs::write(dir.join("deploy.json"), r#"{"extra_mounts_json":"[]"}"#).unwrap();
         // Elsewhere the host holds the work.
         assert!(super::unsaved_work_on(dir, false).is_none());
         // From before saves were recorded.
@@ -1209,7 +1487,7 @@ mod tests {
         };
         record("t1");
         assert!(why(true).contains("no complete save"));
-        super::record_work(dir, "t1", Ok("abc".into())).unwrap();
+        super::record_work(dir, "t1", Ok(("abc".into(), "refs/nanosb/a1".into()))).unwrap();
         assert!(super::unsaved_work_on(dir, true).is_none());
         // A later run whose guest never came up: still saved.
         state("t2", false);
@@ -1218,7 +1496,7 @@ mod tests {
         super::record_work_ran_on(dir, "t2b", true).unwrap();
         state("t2b", false);
         assert!(super::unsaved_work_on(dir, true).is_some());
-        super::record_work(dir, "t2b", Ok("abc".into())).unwrap();
+        super::record_work(dir, "t2b", Ok(("abc".into(), "refs/nanosb/a1".into()))).unwrap();
         super::record_work_ran_on(dir, "t2b", true).unwrap();
         assert!(super::unsaved_work_on(dir, true).is_none());
         // One that came up and left no record of a save.
@@ -1237,7 +1515,7 @@ mod tests {
             "{}",
             why(false)
         );
-        super::record_work(dir, "t4", Ok("def".into())).unwrap();
+        super::record_work(dir, "t4", Ok(("def".into(), "refs/nanosb/a1".into()))).unwrap();
         assert!(super::unsaved_work_on(dir, true).is_none());
         // Shared: the project folder itself.
         std::fs::write(
@@ -1247,6 +1525,99 @@ mod tests {
         .unwrap();
         std::fs::remove_file(dir.join("work.json")).unwrap();
         assert!(super::unsaved_work_on(dir, true).is_none());
+    }
+
+    /// A sandbox made before the host's clone was the workspace on Windows: its
+    /// start says where it works, and a complete save where its work is.
+    #[test]
+    fn an_older_windows_sandbox_says_where_its_work_is() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        // (A backslash in it, as in every path on Windows.)
+        let app = dir.join("my\\Users");
+        let project = app.display().to_string();
+        std::fs::create_dir_all(app.join(".git")).unwrap();
+        let write = |mode: &str, host: &str| {
+            let config = serde_json::json!({
+                "project": {"path": project, "mount_point": "/home/developer/app"},
+                "workspace_mode": mode,
+            })
+            .to_string();
+            let mounts = serde_json::json!([{
+                "tag": "nanosb-0", "host_path": host,
+                "target": "/home/developer/app", "readonly": false,
+            }])
+            .to_string();
+            let deploy = serde_json::json!({ "config_json": config, "extra_mounts_json": mounts });
+            std::fs::write(dir.join("config.json"), config).unwrap();
+            std::fs::write(dir.join("deploy.json"), deploy.to_string()).unwrap();
+        };
+        write("isolated", "/clones/1");
+        let notice = super::older_workspace_notice_on(dir, true).unwrap();
+        assert!(notice.contains("refs/nanosb/"), "{notice}");
+        assert_eq!(super::older_workspace_notice_on(dir, false), None);
+        // `nanosb apply`'s own isolated workspace, and a sandbox made now.
+        write("isolated", &project);
+        assert_eq!(super::older_workspace_notice_on(dir, true), None);
+        write("shared", "/clones/1");
+        assert_eq!(super::older_workspace_notice_on(dir, true), None);
+
+        write("isolated", "/clones/1");
+        let state = r#"{"sandbox_name":"a","state":"stopped","pid":null,"exit_code":0,"started_at":"t1","config_hash":"h","exec_ready":true}"#;
+        std::fs::write(dir.join("state.json"), state).unwrap();
+        assert_eq!(super::saved_work_on(dir, true), None);
+        super::record_work(dir, "t1", Err(("full".into(), false))).unwrap();
+        assert_eq!(super::saved_work_on(dir, true), None);
+        let saved = (
+            "0123456789abcdef".to_string(),
+            "refs/nanosb/a1b2c3d4".to_string(),
+        );
+        super::record_work(dir, "t1", Ok(saved)).unwrap();
+        assert_eq!(
+            super::saved_work_on(dir, true).as_deref(),
+            Some("refs/nanosb/a1b2c3d4 (commit 0123456789ab)")
+        );
+        assert_eq!(super::saved_work_on(dir, false), None);
+        // As an earlier version recorded it.
+        let old = r#"{"run":"t1","state":"saved","head":"0123456789abcdef"}"#;
+        std::fs::write(dir.join("work.json"), old).unwrap();
+        let said = super::saved_work_on(dir, true).unwrap();
+        assert!(said.starts_with("commit 0123456789ab "), "{said}");
+        // What can't be read is no proof that the work was saved: the project's
+        // folder is not there, `deploy.json` or `config.json` is damaged or
+        // can't be read.
+        let unsaved = || super::unsaved_work_on(dir, true);
+        let work = std::fs::read_to_string(dir.join("work.json")).unwrap();
+        assert_eq!(unsaved(), None, "{work}");
+        std::fs::rename(&app, dir.join("away")).unwrap();
+        assert!(unsaved().unwrap().contains("folder is not there"));
+        std::fs::rename(dir.join("away"), &app).unwrap();
+        for file in ["deploy.json", "config.json"] {
+            let text = std::fs::read(dir.join(file)).unwrap();
+            std::fs::write(dir.join(file), "{").unwrap();
+            assert!(unsaved().is_some(), "{file} damaged");
+            std::fs::remove_file(dir.join(file)).unwrap();
+            // A folder in its place: there, and not to be read.
+            std::fs::create_dir(dir.join(file)).unwrap();
+            assert!(unsaved().is_some(), "{file} unreadable");
+            assert_eq!(super::saved_work_on(dir, true), None);
+            std::fs::remove_dir(dir.join(file)).unwrap();
+            std::fs::write(dir.join(file), text).unwrap();
+        }
+        assert_eq!(unsaved(), None);
+        // A folder of several repositories: what is recorded as saved is not.
+        std::fs::remove_dir(app.join(".git")).unwrap();
+        assert_eq!(super::saved_work_on(dir, true), None);
+        let why = super::unsaved_work_on(dir, true).unwrap();
+        assert!(why.contains("copy out what you need"), "{why}");
+        // Nor is a start and a stop named as the way, which can't work there.
+        assert!(super::no_save_reaches_on(dir, true) && super::work_stuck_on(dir, true));
+        assert_eq!(super::save_by_cli_on(dir, "a", true), "");
+        std::fs::create_dir(app.join(".git")).unwrap();
+        assert!(!super::no_save_reaches_on(dir, true) && !super::work_stuck_on(dir, true));
+        assert!(super::save_by_cli_on(dir, "a", true).contains("`nanosb stop a`"));
+        std::fs::remove_dir(app.join(".git")).unwrap();
+        assert_eq!(super::unsaved_work_on(dir, false), None);
     }
 
     use super::*;
@@ -1311,6 +1682,7 @@ mod tests {
             workload_ended: false,
             notices: Vec::new(),
             exec_ready: false,
+            ending: false,
         }
     }
 
@@ -1329,6 +1701,108 @@ mod tests {
         pid
     }
 
+    const WAIT: Duration = Duration::from_secs(30);
+
+    /// A supervisor that lives as long as this test, spawned after `last_run`.
+    fn here(last_run: Option<&str>) -> Spawned {
+        Spawned::new(std::process::id(), last_run.map(str::to_string))
+    }
+
+    fn write(dir: &Path, state: &SupervisorState) {
+        let tmp = dir.join("state.json.tmp");
+        std::fs::write(&tmp, serde_json::to_string(state).unwrap()).unwrap();
+        std::fs::rename(&tmp, dir.join("state.json")).unwrap();
+    }
+
+    /// The last run's state is no answer to this start, however that run ended,
+    /// nor when it is recorded as stopped only now (its supervisor was killed).
+    #[test]
+    fn a_restart_does_not_read_the_last_runs_state() {
+        let mut ended = st(SandboxState::Stopped, None, None);
+        ended.workload_ended = true;
+        let failure = StartFailure {
+            phase: "guest".into(),
+            reason: "the last run's".into(),
+        };
+        for last in [
+            st(SandboxState::Stopped, None, None),
+            st(SandboxState::Error, None, Some(failure)),
+            ended,
+            st(SandboxState::Running, Some(dead_pid()), None),
+        ] {
+            let dir = state_dir("last-run", &last);
+            let client = SupervisorClient::at(dir.clone());
+            let spawned = here(Some(&last.started_at));
+            assert!(spawned.state(&client).unwrap().is_none(), "{last:?}");
+            let supervisor = std::thread::spawn({
+                let (dir, last) = (dir.clone(), last.clone());
+                move || {
+                    let nap = || std::thread::sleep(Duration::from_millis(250));
+                    nap();
+                    write(&dir, &st(SandboxState::Stopped, None, None));
+                    nap();
+                    for state in [SandboxState::Starting, SandboxState::Running] {
+                        let me = Some(std::process::id() as i32);
+                        let mut new = st(state, me, None);
+                        new.started_at = format!("after {}", last.started_at);
+                        write(&dir, &new);
+                        nap();
+                    }
+                }
+            });
+            wait_for_running_at(&client, &spawned, WAIT, &mut |_| {})
+                .unwrap_or_else(|e| panic!("{last:?}: {e}"));
+            let now = client.read_state().unwrap();
+            assert_eq!(now.state, SandboxState::Running, "{last:?}");
+            supervisor.join().unwrap();
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    /// One that ends before it wrote a state (a sandbox that already runs, a
+    /// library that is missing) failed its start: told at once with what it
+    /// said last, and the last run's state stays.
+    #[test]
+    fn a_supervisor_that_ends_without_a_state_is_a_failed_start() {
+        let last = st(SandboxState::Running, Some(std::process::id() as i32), None);
+        let dir = state_dir("no-state", &last);
+        std::fs::create_dir(dir.join("logs")).unwrap();
+        let log = "INFO x\nError: sandbox 'w' is already supervised\n\n";
+        std::fs::write(dir.join("logs/supervisor.log"), log).unwrap();
+        let client = SupervisorClient::at(dir.clone());
+        let before = std::fs::read(dir.join("state.json")).unwrap();
+        let gone = Spawned::new(dead_pid() as u32, Some(last.started_at));
+        let t0 = std::time::Instant::now();
+        for err in [
+            wait_for_running_at(&client, &gone, WAIT, &mut |_| {}),
+            gone.wait_for_state(&client),
+        ] {
+            let err = err.unwrap_err().to_string();
+            assert!(err.contains("already supervised"), "{err}");
+        }
+        assert!(t0.elapsed() < Duration::from_secs(5));
+        assert_eq!(std::fs::read(dir.join("state.json")).unwrap(), before);
+        // Another start of it won: its state is not this one's.
+        let mut other = st(SandboxState::Running, Some(std::process::id() as i32), None);
+        other.started_at = "new".into();
+        write(&dir, &other);
+        assert!(wait_for_running_at(&client, &gone, WAIT, &mut |_| {}).is_err());
+        // Its supervisor wrote why it did not start.
+        let ours = here(Some("t"));
+        ours.wait_for_state(&client).unwrap();
+        other.state = SandboxState::Error;
+        write(&dir, &other);
+        ours.wait_for_state(&client).unwrap_err();
+        // The same under a new name.
+        std::fs::remove_file(dir.join("state.json")).unwrap();
+        let gone = Spawned::new(dead_pid() as u32, None);
+        gone.wait_for_state(&client).unwrap_err();
+        other.state = SandboxState::Starting;
+        write(&dir, &other);
+        here(None).wait_for_state(&client).unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn a_failed_start_ends_the_wait_at_once_with_its_reason() {
         let failed = st(
@@ -1342,7 +1816,7 @@ mod tests {
         let dir = state_dir("failed", &failed);
         let client = SupervisorClient::at(dir.clone());
         let t0 = std::time::Instant::now();
-        let err = wait_for_running_at(&client, std::time::Duration::from_secs(30), &mut |_| {})
+        let err = wait_for_running_at(&client, &here(None), WAIT, &mut |_| {})
             .unwrap_err()
             .to_string();
         assert!(t0.elapsed() < std::time::Duration::from_secs(1));
@@ -1417,7 +1891,7 @@ mod tests {
         let dir = state_dir("ended", &ended);
         let client = SupervisorClient::at(dir.clone());
         let wait = std::time::Duration::from_secs(5);
-        wait_for_running_at(&client, wait, &mut |_| {}).unwrap();
+        wait_for_running_at(&client, &here(None), wait, &mut |_| {}).unwrap();
         wait_for_exec_channel_at(&client, wait).unwrap();
 
         let starting = st(
@@ -1436,7 +1910,7 @@ mod tests {
             std::fs::remove_dir_all(gone).unwrap();
         });
         let t0 = std::time::Instant::now();
-        let e = wait_for_running_at(&client, wait, &mut |_| {}).unwrap_err();
+        let e = wait_for_running_at(&client, &here(None), wait, &mut |_| {}).unwrap_err();
         assert!(e.to_string().contains("was removed"), "{e}");
         assert!(t0.elapsed() < wait);
         t.join().unwrap();
@@ -1445,10 +1919,12 @@ mod tests {
 
     #[test]
     fn a_supervisor_that_died_while_starting_ends_the_wait() {
-        let dir = state_dir("died", &st(SandboxState::Starting, Some(dead_pid()), None));
+        let pid = dead_pid();
+        let spawned = Spawned::new(pid as u32, None);
+        let dir = state_dir("died", &st(SandboxState::Starting, Some(pid), None));
         let client = SupervisorClient::at(dir.clone());
         let t0 = std::time::Instant::now();
-        let err = wait_for_running_at(&client, std::time::Duration::from_secs(30), &mut |_| {})
+        let err = wait_for_running_at(&client, &spawned, WAIT, &mut |_| {})
             .unwrap_err()
             .to_string();
         assert!(t0.elapsed() < std::time::Duration::from_secs(1));
@@ -1463,6 +1939,39 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("supervisor.log"), "{err}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Killed while it booted, with nobody but the waiter to reap it: over at
+    /// once, for the one who spawned it and for one who only reads the state.
+    #[test]
+    fn a_killed_supervisor_that_is_not_reaped_ends_the_wait() {
+        #[cfg(unix)]
+        let mut cmd = std::process::Command::new("sleep");
+        #[cfg(windows)]
+        let mut cmd = std::process::Command::new("ping");
+        #[cfg(unix)]
+        cmd.arg("60");
+        #[cfg(windows)]
+        cmd.args(["-n", "60", "127.0.0.1"]);
+        let mut child = cmd.stdout(std::process::Stdio::null()).spawn().unwrap();
+        let starting = st(SandboxState::Starting, Some(child.id() as i32), None);
+        let dir = state_dir("unreaped", &starting);
+        let client = SupervisorClient::at(dir.clone());
+        let spawned = Spawned::new(child.id(), None);
+        assert_eq!(start_ended(&starting), None);
+        let mut watch = StartWatch::new(WAIT);
+        assert!(!watch.poll(&client, &spawned, &mut |_| {}).unwrap());
+        child.kill().unwrap();
+        let t0 = std::time::Instant::now();
+        let waited = wait_for_running_at(&client, &spawned, Duration::from_secs(3), &mut |_| {});
+        let took = t0.elapsed();
+        let seen_by_others = start_ended(&starting);
+        child.wait().unwrap();
+        assert!(took < Duration::from_secs(2), "{took:?}");
+        let why = waited.unwrap_err().to_string();
+        assert!(why.contains("supervisor exited"), "{why}");
+        assert!(seen_by_others.is_some());
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1912,7 +2421,9 @@ mod tests {
             }),
             ..Default::default()
         };
-        let mount = wire_docker(&mut cfg, &sandbox_dir).unwrap().unwrap();
+        let mount = wire_docker(&mut cfg, &claim(&sandbox_dir).unwrap())
+            .unwrap()
+            .unwrap();
         assert_eq!(mount.tag, "agent");
         assert_eq!(mount.target, "/agent");
         assert_eq!(cfg.command.as_deref(), Some("claude"));
@@ -1935,7 +2446,9 @@ mod tests {
         // the disk is added, no second agent mount.
         let mut cfg2 = cfg.clone();
         cfg2.mounts.clear();
-        assert!(wire_docker(&mut cfg2, &sandbox_dir).unwrap().is_none());
+        assert!(wire_docker(&mut cfg2, &claim(&sandbox_dir).unwrap())
+            .unwrap()
+            .is_none());
         assert_eq!(
             cfg2.mounts
                 .iter()
@@ -1946,7 +2459,9 @@ mod tests {
 
         // Docker disabled: strict no-op.
         let mut cfg3 = runtime_config::SandboxConfig::default();
-        assert!(wire_docker(&mut cfg3, &tmp.join("sb3")).unwrap().is_none());
+        assert!(wire_docker(&mut cfg3, &claim(&tmp.join("sb3")).unwrap())
+            .unwrap()
+            .is_none());
         assert!(cfg3.vsock_socket.is_none() && cfg3.mounts.is_empty());
         assert!(!tmp.join("sb3").exists());
 

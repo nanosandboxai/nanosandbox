@@ -56,16 +56,21 @@ fn ensure_image_policy_with(spec: &SandboxSpec, mgr: &runtime::ImageManager) -> 
 /// Create, boot, and wait for a sandbox to reach the running state.
 pub fn create_sandbox(spec: &SandboxSpec) -> anyhow::Result<()> {
     ensure_image_policy(spec)?;
-    let sp = deploy::prepare_supervisor_spawn(spec)?;
-    deploy::spawn_supervisor(
+    // Held until it runs.
+    let name = spec.name.as_deref().unwrap_or_default();
+    nanosb_protocol::check_sandbox_name(name)?;
+    let starting = nanosb_host::starting::claim(&nanosb_host::supervisor::sandbox_dir(name))?;
+    let sp = deploy::prepare_supervisor_spawn(spec, &starting)?;
+    let spawned = deploy::spawn_supervisor(
         &sp.name,
         &sp.config_json,
         &sp.extra_mounts_json,
         &sp.boot_env_json,
         &sp.origin_json,
         sp.timeout_secs,
+        &starting,
     )?;
-    deploy::wait_for_running(&sp.name, deploy::SUPERVISOR_START_TIMEOUT_SECS)?;
+    deploy::wait_for_running(&sp.name, &spawned, deploy::SUPERVISOR_START_TIMEOUT_SECS)?;
     deploy::wait_for_exec_channel(&sp.name, deploy::SUPERVISOR_START_TIMEOUT_SECS)?;
     Ok(())
 }

@@ -8,10 +8,10 @@ mod cli {
     use clap::{Parser, Subcommand, ValueEnum};
     use colored::Colorize;
     use indicatif::{ProgressBar, ProgressStyle};
-    use sandbox::{normalize_image, ImageManager, SandboxRegistry, SandboxStatus};
+    use sandbox::{normalize_image, ImageManager};
     use std::time::Duration;
     use tabled::{Table, Tabled};
-    use tracing::{error, warn};
+    use tracing::error;
 
     use crate::supervisor::client::SupervisorClient;
 
@@ -50,7 +50,7 @@ mod cli {
 
         /// Start only the named sandbox from the config file (instead of all).
         #[arg(long, global = true)]
-        pub sandbox: Option<String>,
+        pub sandbox: Option<SandboxName>,
 
         /// Override CPU cores for all sandboxes from config
         #[arg(long, global = true)]
@@ -98,6 +98,40 @@ mod cli {
         pub session: Option<String>,
     }
 
+    /// The value of an argument that names a sandbox: text that is no name never
+    /// becomes one, and a command takes nothing else.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct SandboxName(String);
+
+    impl std::str::FromStr for SandboxName {
+        type Err = String;
+
+        fn from_str(name: &str) -> Result<Self, String> {
+            nanosb_protocol::check_sandbox_name(name).map_err(|e| e.message)?;
+            Ok(Self(name.to_string()))
+        }
+    }
+
+    impl std::ops::Deref for SandboxName {
+        type Target = str;
+
+        fn deref(&self) -> &str {
+            &self.0
+        }
+    }
+
+    impl From<&SandboxName> for String {
+        fn from(name: &SandboxName) -> Self {
+            name.0.clone()
+        }
+    }
+
+    impl std::fmt::Display for SandboxName {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str(self)
+        }
+    }
+
     #[derive(Subcommand)]
     pub enum Commands {
         /// Hidden supervisor subcommand (spawned by the CLI).
@@ -105,7 +139,7 @@ mod cli {
         #[clap(name = "__supervise")]
         Supervise {
             /// Sandbox name
-            sandbox_name: String,
+            sandbox_name: SandboxName,
             /// JSON-serialized SandboxConfig
             config_json: String,
             /// JSON-serialized extra mounts
@@ -128,7 +162,7 @@ mod cli {
             foreground: bool,
             /// Sandbox name.
             #[arg(long)]
-            name: String,
+            name: SandboxName,
             /// Path to a SandboxSpec JSON file, or '-' to read stdin.
             #[arg(long)]
             spec: String,
@@ -136,8 +170,8 @@ mod cli {
 
         /// View sandbox console logs
         Logs {
-            /// Sandbox name or ID
-            sandbox: String,
+            /// Sandbox name
+            sandbox: SandboxName,
             /// Follow log output (like tail -f)
             #[arg(short, long)]
             follow: bool,
@@ -148,8 +182,8 @@ mod cli {
 
         /// Attach to a sandbox console
         Attach {
-            /// Sandbox name or ID
-            sandbox: String,
+            /// Sandbox name
+            sandbox: SandboxName,
         },
 
         /// Apply a sandbox.yml manifest (declarative create/recreate)
@@ -168,13 +202,13 @@ mod cli {
             dry_run: bool,
             /// Apply only the named sandbox
             #[arg(long)]
-            sandbox: Option<String>,
+            sandbox: Option<SandboxName>,
         },
 
         /// Restart a sandbox from its saved config (recreate)
         Restart {
-            /// Sandbox name or ID
-            sandbox: String,
+            /// Sandbox name
+            sandbox: SandboxName,
 
             /// Restart even if env/secrets cannot be re-resolved (boots keyless)
             #[arg(long)]
@@ -188,8 +222,8 @@ mod cli {
 
         /// Show a sandbox's state, config, and mounts
         Describe {
-            /// Sandbox name or ID
-            sandbox: String,
+            /// Sandbox name
+            sandbox: SandboxName,
         },
 
         /// Pull an image from a registry
@@ -208,7 +242,7 @@ mod cli {
 
             /// Name for the sandbox (optional)
             #[arg(long)]
-            name: Option<String>,
+            name: Option<SandboxName>,
 
             /// CPU cores to allocate
             #[arg(long, default_value = "2")]
@@ -282,8 +316,8 @@ mod cli {
 
         /// Execute a command in a running sandbox (requires --exec at start)
         Exec {
-            /// Sandbox name or ID
-            sandbox: String,
+            /// Sandbox name
+            sandbox: SandboxName,
 
             /// Run through `/bin/sh -c` (interpret shell syntax)
             #[arg(long)]
@@ -311,27 +345,27 @@ mod cli {
 
         /// Stop a running sandbox
         Stop {
-            /// Sandbox ID or name
-            sandbox: String,
+            /// Sandbox name
+            sandbox: SandboxName,
         },
 
         /// Pause a running sandbox (freeze the guest)
         Pause {
-            /// Sandbox ID or name
-            sandbox: String,
+            /// Sandbox name
+            sandbox: SandboxName,
         },
 
         /// Resume a paused sandbox
         Resume {
-            /// Sandbox ID or name
-            sandbox: String,
+            /// Sandbox name
+            sandbox: SandboxName,
         },
 
         /// Remove a sandbox
         #[command(alias = "delete")]
         Rm {
-            /// Sandbox ID or name
-            sandbox: String,
+            /// Sandbox name
+            sandbox: SandboxName,
 
             /// Force removal (stop if running)
             #[arg(short, long)]
@@ -676,7 +710,7 @@ mod cli {
                 let sandbox_configs = if let Some(ref name) = cli.sandbox {
                     let filtered: Vec<_> = sandbox_configs
                         .into_iter()
-                        .filter(|(key, config)| key == name || config.sandbox.name == *name)
+                        .filter(|(key, config)| **key == **name || *config.sandbox.name == **name)
                         .collect();
                     if filtered.is_empty() {
                         error!("Sandbox '{}' not found in config files", name);
@@ -743,7 +777,7 @@ mod cli {
                     prune,
                     force,
                     dry_run,
-                    sandbox.as_deref(),
+                    sandbox.as_ref(),
                     cli.format,
                     cli.verbose,
                 )
@@ -817,7 +851,7 @@ mod cli {
                 sandbox,
                 force,
                 discard_unsaved,
-            }) => cmd_rm(&sandbox, force, discard_unsaved, cli.verbose).await,
+            }) => cmd_rm(&sandbox, force, discard_unsaved).await,
             Some(Commands::Doctor) => cmd_doctor(cli.format).await,
             Some(Commands::Capacity) => cmd_capacity(cli.format).await,
             Some(Commands::Cleanup {
@@ -851,7 +885,7 @@ mod cli {
     /// Pull an image from a registry
     /// View sandbox console logs (works for running and stopped sandboxes).
     async fn cmd_logs(
-        sandbox_name: &str,
+        sandbox_name: &SandboxName,
         follow: bool,
         tail: Option<usize>,
         verbose: bool,
@@ -912,7 +946,7 @@ mod cli {
     }
 
     /// Attach to a sandbox console (replay + follow until exit).
-    async fn cmd_attach(sandbox_name: &str) -> anyhow::Result<()> {
+    async fn cmd_attach(sandbox_name: &SandboxName) -> anyhow::Result<()> {
         use crate::supervisor::client::AttachConnection;
         use std::io::{Read, Write};
 
@@ -1160,7 +1194,8 @@ mod cli {
         boot_env_json: &str,
         origin_json: &str,
         timeout_secs: u32,
-    ) -> anyhow::Result<()> {
+        starting: &nanosb_host::starting::StartClaim,
+    ) -> anyhow::Result<nanosb_cli::deploy::Spawned> {
         nanosb_cli::deploy::spawn_supervisor(
             sandbox_name,
             config_json,
@@ -1168,14 +1203,16 @@ mod cli {
             boot_env_json,
             origin_json,
             timeout_secs,
+            starting,
         )
     }
 
     async fn wait_supervisor_running(
         client: &crate::supervisor::client::SupervisorClient,
+        spawned: &nanosb_cli::deploy::Spawned,
         timeout_secs: u64,
     ) -> anyhow::Result<()> {
-        nanosb_cli::deploy::wait_supervisor_running(client, timeout_secs).await
+        nanosb_cli::deploy::wait_supervisor_running(client, spawned, timeout_secs).await
     }
 
     async fn cmd_apply(
@@ -1183,12 +1220,11 @@ mod cli {
         prune: bool,
         force: bool,
         dry_run: bool,
-        only: Option<&str>,
+        only: Option<&SandboxName>,
         format: OutputFormat,
         verbose: bool,
     ) -> anyhow::Result<()> {
         use crate::supervisor::client::SupervisorClient;
-        use std::collections::HashSet;
         use std::path::PathBuf;
 
         let path = PathBuf::from(file);
@@ -1222,7 +1258,7 @@ mod cli {
         for (_key, config) in &configs {
             let name = config.sandbox.name.clone();
             if let Some(only) = only {
-                if name != only {
+                if name != **only {
                     continue;
                 }
             }
@@ -1267,15 +1303,26 @@ mod cli {
         }
 
         if prune {
-            let declared: HashSet<String> = configs
-                .iter()
-                .map(|(_, c)| c.sandbox.name.clone())
-                .collect();
+            // The same sandbox can have other letter case there: the file system
+            // says whether it is the same folder.
+            use nanosb_platform::fs::path_file_id;
+            let is_declared = |name: &str, dir: &std::path::Path| {
+                configs.iter().map(|(_, c)| &c.sandbox.name).any(|n| {
+                    let there = path_file_id(&nanosb_host::supervisor::sandbox_dir(n));
+                    *n == name
+                        || match (there, path_file_id(dir)) {
+                            (Ok(there), Ok(id)) => there == id,
+                            (Err(e), _) if e.kind() == std::io::ErrorKind::NotFound => false,
+                            // It can't say: rather kept than deleted.
+                            _ => n.eq_ignore_ascii_case(name),
+                        }
+                })
+            };
             for dir in supervisor_sandbox_dirs() {
                 let Some(name) = dir.file_name().map(|n| n.to_string_lossy().to_string()) else {
                     continue;
                 };
-                if declared.contains(&name) || !dir.join("config.json").exists() {
+                if is_declared(&name, &dir) || !dir.join("config.json").exists() {
                     continue;
                 }
                 if dry_run {
@@ -1301,7 +1348,10 @@ mod cli {
                 // Never under the VM of a supervisor that was killed.
                 let removed = nanosb_host::supervisor::vm::end_orphan(&dir)
                     .map_err(std::io::Error::other)
-                    .and_then(|_| std::fs::remove_dir_all(&dir));
+                    .and_then(|_| {
+                        nanosb_host::starting::hold(&dir, nanosb_host::starting::REMOVE_WAIT)
+                    })
+                    .and_then(|held| held.remove(&crate::supervisor::sandboxes_root()));
                 match removed {
                     Ok(()) => results.push((name, "deleted".to_string(), String::new())),
                     Err(e) => {
@@ -1343,7 +1393,7 @@ mod cli {
     }
 
     async fn cmd_restart(
-        sandbox_id: &str,
+        sandbox_id: &SandboxName,
         allow_no_env: bool,
         new_disk: bool,
         verbose: bool,
@@ -1352,17 +1402,21 @@ mod cli {
             eprintln!("Restarting sandbox '{}'", sandbox_id);
         }
         // A restart re-uses the saved mounts: refuse when the clone is gone.
-        nanosb_host::agent::check_restart_mounts(
-            &nanosb_host::supervisor::sandboxes_root().join(sandbox_id),
-        )
-        .map_err(|why| anyhow::anyhow!(why))?;
-        let dir = nanosb_host::supervisor::sandboxes_root().join(sandbox_id);
+        nanosb_host::agent::check_restart_mounts(&nanosb_host::supervisor::sandbox_dir(sandbox_id))
+            .map_err(|why| anyhow::anyhow!(why))?;
+        let dir = nanosb_host::supervisor::sandbox_dir(sandbox_id);
         if new_disk {
-            let Some(swap) = nanosb_host::supervisor::disk_swap::set_aside(&dir)? else {
-                anyhow::bail!(
+            let sound = || {
+                anyhow::anyhow!(
                     "the disk of '{sandbox_id}' is not damaged (its last start did not fail on it), so it was kept; restart it without --new-disk"
-                );
+                )
             };
+            if !nanosb_host::supervisor::disk_damaged(&dir) {
+                return Err(sound());
+            }
+            // Held until it runs on the new disk, or has its old one back.
+            let claim = nanosb_host::starting::claim(&dir)?;
+            let swap = nanosb_host::supervisor::disk_swap::set_aside(&claim)?.ok_or_else(sound)?;
             match swap.kept_at() {
                 Some(kept) => println!(
                     "Starting {sandbox_id} on a new disk. The damaged one is kept at {} until it runs.",
@@ -1370,8 +1424,14 @@ mod cli {
                 ),
                 None => println!("Starting {sandbox_id} on a new disk. The damaged one was gone."),
             }
-            let started = restart_now(sandbox_id, allow_no_env)
-                .and_then(|()| runs_on(&crate::supervisor::client::SupervisorClient::at(dir)));
+            // Not through the helper: the claim is this process's.
+            let started = nanosb_cli::deploy::restart_claimed(
+                sandbox_id,
+                allow_no_env,
+                nanosb_cli::deploy::SUPERVISOR_START_TIMEOUT_SECS,
+                Some(&claim),
+            )
+            .and_then(|()| runs_on(&crate::supervisor::client::SupervisorClient::at(dir)));
             return match started {
                 Ok(()) => {
                     swap.done();
@@ -1445,7 +1505,7 @@ mod cli {
         Ok(())
     }
 
-    async fn cmd_describe(sandbox_id: &str) -> anyhow::Result<()> {
+    async fn cmd_describe(sandbox_id: &SandboxName) -> anyhow::Result<()> {
         use crate::supervisor::client::SupervisorClient;
 
         let client = SupervisorClient::new(sandbox_id);
@@ -1519,7 +1579,7 @@ mod cli {
 
     #[allow(clippy::too_many_arguments)]
     async fn cmd_run_next(
-        sandbox_name: &str,
+        sandbox_name: &SandboxName,
         image: &str,
         cpus: u32,
         memory: u32,
@@ -1541,6 +1601,10 @@ mod cli {
     ) -> anyhow::Result<()> {
         use crate::supervisor::client::SupervisorClient;
 
+        let sandbox_name: &str = sandbox_name;
+        // Before anything of the sandbox is touched, and until it runs.
+        let starting =
+            nanosb_host::starting::claim(SupervisorClient::new(sandbox_name).sandbox_dir())?;
         let image = normalize_image(image);
         let mut builder = runtime::config::SandboxConfig::builder()
             .name(sandbox_name)
@@ -1618,16 +1682,23 @@ mod cli {
         if json_mode && follow {
             eprintln!("warning: --follow is ignored in json mode (output captured in \"output\")");
         }
-        spawn_supervisor(
+        let spawned = spawn_supervisor(
             sandbox_name,
             &config_json,
             &extra_mounts_json,
             &boot_env_json,
             &origin.to_json(),
             timeout,
+            &starting,
         )?;
         let client = SupervisorClient::new(sandbox_name);
-        wait_supervisor_running(&client, nanosb_cli::deploy::SUPERVISOR_START_TIMEOUT_SECS).await?;
+        wait_supervisor_running(
+            &client,
+            &spawned,
+            nanosb_cli::deploy::SUPERVISOR_START_TIMEOUT_SECS,
+        )
+        .await?;
+        drop(starting);
         print_boot_notices(&client);
         if detach {
             if json_mode {
@@ -1732,7 +1803,7 @@ mod cli {
     #[allow(clippy::too_many_arguments)]
     async fn cmd_run(
         image: &str,
-        name: Option<String>,
+        name: Option<SandboxName>,
         cpus: u32,
         memory: u32,
         env_args: &[String],
@@ -1751,8 +1822,12 @@ mod cli {
         format: OutputFormat,
         verbose: bool,
     ) -> anyhow::Result<()> {
-        let sandbox_name =
-            name.unwrap_or_else(|| format!("sandbox-{}", &uuid::Uuid::new_v4().to_string()[..8]));
+        let sandbox_name = name.unwrap_or_else(|| {
+            SandboxName(format!(
+                "sandbox-{}",
+                &uuid::Uuid::new_v4().to_string()[..8]
+            ))
+        });
 
         let env_files: Vec<String> = env_file.iter().map(|s| s.to_string()).collect();
         let env_vars = parse_env_vars(env_args, &env_files)?;
@@ -1783,7 +1858,7 @@ mod cli {
 
     /// Execute a command in a running sandbox over its exec channel.
     async fn cmd_exec(
-        sandbox: &str,
+        sandbox: &SandboxName,
         shell: bool,
         tty: bool,
         follow: bool,
@@ -1962,18 +2037,6 @@ mod cli {
 
     /// List sandboxes
     async fn cmd_ps(all: bool, format: OutputFormat) -> anyhow::Result<()> {
-        let registry = SandboxRegistry::new()?;
-        let sandboxes = registry.list()?;
-
-        let filtered: Vec<_> = if all {
-            sandboxes
-        } else {
-            sandboxes
-                .into_iter()
-                .filter(|s| s.status == SandboxStatus::Running)
-                .collect()
-        };
-
         let mut supervised: Vec<SupervisedSandboxRow> = Vec::new();
         for dir in supervisor_sandbox_dirs() {
             let Some(name) = dir.file_name().map(|n| n.to_string_lossy().to_string()) else {
@@ -2028,7 +2091,7 @@ mod cli {
             });
         }
 
-        if filtered.is_empty() && supervised.is_empty() {
+        if supervised.is_empty() {
             match format {
                 OutputFormat::Text => {
                     if all {
@@ -2046,26 +2109,7 @@ mod cli {
 
         match format {
             OutputFormat::Text => {
-                let mut rows: Vec<SandboxRow> = filtered
-                    .iter()
-                    .map(|s| {
-                        let duration = chrono::Utc::now() - s.created_at;
-                        let status_str = match s.status {
-                            SandboxStatus::Running => format!("{}", "Running".green()),
-                            SandboxStatus::Stopped => format!("{}", "Stopped".yellow()),
-                            SandboxStatus::Error => format!("{}", "Error".red()),
-                            _ => format!("{:?}", s.status),
-                        };
-                        SandboxRow {
-                            id: s.id[..12].to_string(),
-                            name: s.name.clone(),
-                            image: s.image.clone(),
-                            status: status_str,
-                            created: format_duration(duration),
-                        }
-                    })
-                    .collect();
-
+                let mut rows: Vec<SandboxRow> = Vec::new();
                 for row in supervised {
                     let shown = match row.exit_code {
                         Some(code) => format!("{} ({code})", row.status),
@@ -2091,9 +2135,6 @@ mod cli {
             }
             OutputFormat::Json => {
                 let mut json: Vec<serde_json::Value> = Vec::new();
-                for s in &filtered {
-                    json.push(serde_json::to_value(s)?);
-                }
                 for row in &supervised {
                     json.push(serde_json::json!({
                         "name": row.name,
@@ -2112,7 +2153,7 @@ mod cli {
     }
 
     /// Pause a running sandbox.
-    async fn cmd_pause(sandbox_id: &str, verbose: bool) -> anyhow::Result<()> {
+    async fn cmd_pause(sandbox_id: &SandboxName, verbose: bool) -> anyhow::Result<()> {
         if verbose {
             eprintln!("Pausing sandbox '{}'", sandbox_id);
         }
@@ -2127,7 +2168,7 @@ mod cli {
     }
 
     /// Resume a paused sandbox.
-    async fn cmd_resume(sandbox_id: &str, verbose: bool) -> anyhow::Result<()> {
+    async fn cmd_resume(sandbox_id: &SandboxName, verbose: bool) -> anyhow::Result<()> {
         if verbose {
             eprintln!("Resuming sandbox '{}'", sandbox_id);
         }
@@ -2142,14 +2183,33 @@ mod cli {
     }
 
     /// Stop a running sandbox
-    async fn cmd_stop(sandbox_id: &str, verbose: bool) -> anyhow::Result<()> {
+    async fn cmd_stop(sandbox_id: &SandboxName, verbose: bool) -> anyhow::Result<()> {
         {
             use crate::supervisor::client::SupervisorClient;
             let client = SupervisorClient::new(sandbox_id);
+            // Being started, with no supervisor yet that could be asked.
+            let preparing =
+                || nanosb_host::starting::under_way(client.sandbox_dir()) && !client.is_running();
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            let mut waited = false;
+            while client.sandbox_dir().exists() && preparing() {
+                if !waited {
+                    eprintln!("Waiting for the start of '{sandbox_id}'...");
+                }
+                waited = true;
+                if std::time::Instant::now() >= until {
+                    anyhow::bail!(
+                        "sandbox '{sandbox_id}' is still being prepared (or cleared up after) and has no supervisor to stop. Try again in a moment, or end the program that starts it (nanosb, or the desktop app)"
+                    );
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
             // A VM whose supervisor was killed.
             let orphan = nanosb_host::supervisor::vm::end_orphan(client.sandbox_dir())
                 .map_err(anyhow::Error::msg)?;
-            if orphan != nanosb_host::supervisor::vm::Orphan::None {
+            // Or a start that was given up meanwhile: nothing runs any more.
+            let given_up = waited && !client.is_running();
+            if given_up || orphan != nanosb_host::supervisor::vm::Orphan::None {
                 println!("{} Stopped {}", "✓".green(), sandbox_id.bold());
                 return Ok(());
             }
@@ -2158,6 +2218,7 @@ mod cli {
                     eprintln!("Stopping supervisor sandbox '{}'", sandbox_id);
                 }
                 let told = client.boot_notices();
+                let asked = client.read_state();
                 client.stop(false).map_err(|e| anyhow::anyhow!("{}", e))?;
                 // And as long as a save of its work moves on (Windows).
                 let mut wait = nanosb_host::supervisor::save_progress::StopWait::new(
@@ -2166,15 +2227,9 @@ mod cli {
                 let mut reached = false;
                 let mut said_saving = false;
                 loop {
-                    if let Some(state) = client.read_state() {
-                        if matches!(
-                            state.state,
-                            crate::supervisor::SandboxState::Stopped
-                                | crate::supervisor::SandboxState::Error
-                        ) {
-                            reached = true;
-                            break;
-                        }
+                    if client.over_since(asked.as_ref()) {
+                        reached = true;
+                        break;
                     }
                     let saving =
                         nanosb_host::supervisor::save_progress::moving(client.sandbox_dir());
@@ -2206,43 +2261,14 @@ mod cli {
             }
         }
 
-        let registry = SandboxRegistry::new()?;
-
-        // Find sandbox by ID or name prefix
-        let sandbox_info = registry
-            .list()?
-            .into_iter()
-            .find(|s| s.id.starts_with(sandbox_id) || s.name.starts_with(sandbox_id));
-
-        let sandbox_info = sandbox_info.ok_or_else(|| {
-            error!("Sandbox not found for stop: {}", sandbox_id);
-            anyhow::anyhow!("Sandbox not found: {}", sandbox_id)
-        })?;
-
-        if verbose {
-            eprintln!(
-                "Stopping sandbox: {} ({})",
-                sandbox_info.name, sandbox_info.id
-            );
-        }
-
-        // Update status in registry
-        registry.update_status(&sandbox_info.id, SandboxStatus::Stopped)?;
-
-        println!(
-            "{} Stopped {}",
-            "✓".green(),
-            sandbox_info.id[..12].to_string().bold()
-        );
-        Ok(())
+        anyhow::bail!("Sandbox not found: {sandbox_id}")
     }
 
     /// Remove a sandbox
     async fn cmd_rm(
-        sandbox_id: &str,
+        sandbox_id: &SandboxName,
         force: bool,
         discard_unsaved: bool,
-        verbose: bool,
     ) -> anyhow::Result<()> {
         {
             use crate::supervisor::client::SupervisorClient;
@@ -2255,6 +2281,7 @@ mod cli {
                             sandbox_id
                         );
                     }
+                    let asked = client.read_state();
                     let _ = client.stop(true);
                     // A stop brings the sandbox's work to the project first
                     // (Windows), for as long as that moves on.
@@ -2262,15 +2289,9 @@ mod cli {
                         std::time::Instant::now() + std::time::Duration::from_secs(2 * 60 * 60);
                     let mut reached = false;
                     loop {
-                        if let Some(state) = client.read_state() {
-                            if matches!(
-                                state.state,
-                                crate::supervisor::SandboxState::Stopped
-                                    | crate::supervisor::SandboxState::Error
-                            ) {
-                                reached = true;
-                                break;
-                            }
+                        if client.over_since(asked.as_ref()) {
+                            reached = true;
+                            break;
                         }
                         if std::time::Instant::now() > deadline || !client.is_running() {
                             reached |= client.read_state().is_some_and(|s| {
@@ -2291,6 +2312,11 @@ mod cli {
                         );
                     }
                 }
+                // From here on nobody starts it.
+                let held = nanosb_host::starting::hold(
+                    client.sandbox_dir(),
+                    nanosb_host::starting::REMOVE_WAIT,
+                )?;
                 if let Some(why) = nanosb_host::deploy::unsaved_work(client.sandbox_dir()) {
                     if !discard_unsaved {
                         anyhow::bail!(
@@ -2302,7 +2328,7 @@ mod cli {
                 nanosb_host::supervisor::vm::end_orphan(client.sandbox_dir())
                     .map_err(anyhow::Error::msg)?;
                 let clones = nanosb_host::clone_ops::clones_of(client.sandbox_dir());
-                std::fs::remove_dir_all(client.sandbox_dir())?;
+                held.remove(&crate::supervisor::sandboxes_root())?;
                 println!("{} Removed {}", "✓".green(), sandbox_id.bold());
                 for clone in clones {
                     println!(
@@ -2315,52 +2341,15 @@ mod cli {
             }
         }
 
-        let registry = SandboxRegistry::new()?;
-
-        // Find sandbox by ID or name prefix
-        let sandbox_info = registry
-            .list()?
-            .into_iter()
-            .find(|s| s.id.starts_with(sandbox_id) || s.name.starts_with(sandbox_id));
-
-        let sandbox_info = sandbox_info.ok_or_else(|| {
-            error!("Sandbox not found: {}", sandbox_id);
-            anyhow::anyhow!("Sandbox not found: {}", sandbox_id)
-        })?;
-
-        if sandbox_info.status == SandboxStatus::Running && !force {
-            warn!("Attempted to remove running sandbox {}", sandbox_id);
-            anyhow::bail!(
-                "Sandbox {} is running. Use -f to force removal.",
-                sandbox_id
-            );
-        }
-
-        if verbose {
-            eprintln!(
-                "Removing sandbox: {} ({})",
-                sandbox_info.name, sandbox_info.id
-            );
-        }
-
-        // Remove bundle directory if it exists
-        if sandbox_info.bundle_path.exists() {
-            std::fs::remove_dir_all(&sandbox_info.bundle_path)?;
-        }
-
-        // Unregister from registry
-        registry.unregister(&sandbox_info.id)?;
-
-        println!(
-            "{} Removed {}",
-            "✓".green(),
-            sandbox_info.id[..12].to_string().bold()
-        );
-        Ok(())
+        anyhow::bail!("Sandbox not found: {sandbox_id}")
     }
 
     /// Spawn a supervisor for a sandbox spec (host-side / shim entrypoint).
-    async fn cmd_supervise(name: &str, spec_path: &str, foreground: bool) -> anyhow::Result<()> {
+    async fn cmd_supervise(
+        name: &SandboxName,
+        spec_path: &str,
+        foreground: bool,
+    ) -> anyhow::Result<()> {
         let raw = if spec_path == "-" {
             use std::io::Read;
             let mut s = String::new();
@@ -2372,40 +2361,57 @@ mod cli {
         let mut spec: nanosb_protocol::SandboxSpec = serde_json::from_str(&raw)?;
         // The CLI `--name` is authoritative for the sandbox identity.
         spec.name = Some(name.to_string());
-        let sp = nanosb_cli::deploy::prepare_supervisor_spawn(&spec)?;
+        // Before anything of the sandbox is touched, and until it runs.
+        let dir = nanosb_host::supervisor::sandbox_dir(name);
+        let starting = nanosb_host::starting::claim(&dir)?;
+        let sp = nanosb_cli::deploy::prepare_supervisor_spawn(&spec, &starting)?;
 
-        // Default: detached supervisor; report the pid immediately.
+        // Default: detached supervisor; report the pid as soon as `state.json`
+        // is this run's. Until then the start is claimed.
         if !foreground {
-            let pid = nanosb_cli::deploy::spawn_supervisor_with_pid(
+            let spawned = nanosb_cli::deploy::spawn_supervisor(
                 &sp.name,
                 &sp.config_json,
                 &sp.extra_mounts_json,
                 &sp.boot_env_json,
                 &sp.origin_json,
                 sp.timeout_secs,
+                &starting,
             )?;
-            println!("{}", pid);
+            spawned.wait_for_state(&crate::supervisor::client::SupervisorClient::new(&sp.name))?;
+            println!("{}", spawned.pid);
             return Ok(());
         }
 
         // Foreground: own + reap the supervisor in the caller's process tree.
         // `_owned` must outlive the child: it is held until process exit.
-        let (mut child, _owned) = nanosb_cli::deploy::spawn_supervisor_foreground(&sp)?;
+        let (mut child, spawned, _owned) =
+            nanosb_cli::deploy::spawn_supervisor_foreground(&sp, &starting)?;
         let pid = child.id();
         // Readiness handshake: report only once the sandbox is Running.
         if let Err(e) = nanosb_cli::deploy::wait_for_running(
             &sp.name,
+            &spawned,
             nanosb_cli::deploy::SUPERVISOR_START_TIMEOUT_SECS,
         ) {
+            // One that ends by itself removes the folder of an ephemeral
+            // sandbox, for which it needs the claim.
+            drop(starting);
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            while child.try_wait()?.is_none() && std::time::Instant::now() < until {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
             let _ = child.kill();
             let _ = child.wait();
             return Err(e);
         }
+        drop(starting);
         // Stable ownership signal for an external parent (the shim).
-        std::fs::write(sp.sandbox_dir.join("supervisor.pid"), format!("{pid}\n"))?;
+        nanosb_cli::deploy::write_foreground_pid(&mut child, &sp.sandbox_dir)?;
         println!("{}", pid);
         // SIGCHLD-correct: reap and map the supervisor exit to the task exit.
         let status = child.wait()?;
+        nanosb_cli::deploy::remove_foreground_pid(pid, &sp.sandbox_dir);
         std::process::exit(nanosb_cli::deploy::exit_code_from_status(status));
     }
 
@@ -2838,6 +2844,13 @@ mod cli {
                     println!("Skipping clone {name}: sandbox '{user}' runs in it");
                     continue;
                 }
+                let own = match nanosb_host::agent::only_user(&sandboxes, &clone_path) {
+                    Ok(own) => own,
+                    Err(why) => {
+                        println!("Skipping clone {name}: {why}");
+                        continue;
+                    }
+                };
                 if referenced.contains(&clone_path) {
                     println!("Skipping clone referenced by a session: {}", name);
                     continue;
@@ -2855,8 +2868,20 @@ mod cli {
                 // whose work could not all be saved is kept.
                 // Its sandbox's `nanosb.branch` label, when a saved config names it.
                 let branch = nanosb_host::clone_ops::leftover_branch(&configs, &clone_path);
-                match sandbox::project::save_leftover_clone(&layout, &clone_path, branch.as_deref())
-                {
+                // Not under a sandbox that was made meanwhile.
+                let saved =
+                    nanosb_host::agent::end_clone(&sandboxes, own.as_deref(), &clone_path, || {
+                        sandbox::project::save_leftover_clone(
+                            &layout,
+                            &clone_path,
+                            branch.as_deref(),
+                        )
+                    });
+                let saved = saved.and_then(|end| match end {
+                    nanosb_host::agent::CloneEnd::Saved(notes) => Ok(notes),
+                    nanosb_host::agent::CloneEnd::Shared(shared) => Err(shared.kept()),
+                });
+                match saved {
                     Ok(notes) => {
                         for note in notes {
                             println!("  {}", note);
@@ -2979,7 +3004,7 @@ mod cli {
                 println!("Would remove dead supervisor dir: {}", dir_name(dir));
             }
         } else {
-            for (dir, result) in nanosb_host::disk::gc_remove(&scan.dead_dirs) {
+            for (dir, result) in nanosb_host::disk::gc_remove(&root, &scan.dead_dirs) {
                 match result {
                     Ok(()) => {
                         removed_dirs += 1;
@@ -3047,7 +3072,7 @@ mod cli {
                     );
                     continue;
                 }
-                match nanosb_host::disk::gc_save_clone(&dir, &configs) {
+                match nanosb_host::disk::gc_save_clone(&root, &dir, &configs) {
                     Ok(notes) => {
                         removed_clones += 1;
                         println!("Saved and removed unreferenced clone: {}", dir.display());
@@ -3444,7 +3469,7 @@ fn main() -> anyhow::Result<()> {
             // trust roots in the background meanwhile.
             runtime::image::warm_registry_roots();
             crate::supervisor::run_supervisor(crate::supervisor::SuperviseArgs {
-                sandbox_name,
+                sandbox_name: sandbox_name.to_string(),
                 config_json,
                 extra_mounts_json,
                 timeout_secs,
@@ -3465,16 +3490,65 @@ mod cli_parse_tests {
     use super::cli::{Cli, Commands};
     use clap::Parser;
 
+    /// Every argument that names a sandbox is a [`SandboxName`], whatever it is
+    /// called, and refuses text that is no name. A new one that is not is found by
+    /// what its help says.
+    #[test]
+    fn every_sandbox_argument_takes_only_a_name() {
+        use clap::CommandFactory;
+        let is_name = |arg: &clap::Arg| {
+            let named = clap::value_parser!(super::cli::SandboxName);
+            arg.get_value_parser().type_id() == clap::builder::ValueParser::from(named).type_id()
+        };
+        let mut seen = 0;
+        let cli = Cli::command();
+        for command in std::iter::once(&cli).chain(cli.get_subcommands()) {
+            for arg in command.get_arguments() {
+                let line = |text: &str| {
+                    let mut line = vec!["nanosb".to_string()];
+                    if command.get_name() != cli.get_name() {
+                        line.push(command.get_name().into());
+                    }
+                    line.extend(arg.get_long().map(|l| format!("--{l}")));
+                    line.push(text.into());
+                    line
+                };
+                let at = line("").join(" ");
+                if !is_name(arg) {
+                    let help = arg.get_help().map(|h| h.to_string()).unwrap_or_default();
+                    let help = help.to_lowercase();
+                    let says = ["sandbox name", "named sandbox", "name for the sandbox"];
+                    let named = arg.get_id().as_str().contains("sandbox")
+                        || says.iter().any(|s| help.contains(s));
+                    assert!(!named, "{at}: {help}");
+                    continue;
+                }
+                seen += 1;
+                let refused = |text: &str| match Cli::try_parse_from(line(text)) {
+                    Err(e) => e.kind() == clap::error::ErrorKind::ValueValidation,
+                    Ok(_) => false,
+                };
+                assert!(!refused("My Box"), "{at}");
+                for text in ["", " ", ".", "..", "../x", "a/b", r"a\b", "/x", "c:x"] {
+                    assert!(refused(text), "{at} {text:?}");
+                }
+            }
+        }
+        assert_eq!(seen, 14);
+    }
+
     #[test]
     fn lifecycle_commands_parse() {
         let cli = Cli::try_parse_from(["nanosb", "pause", "box"]).unwrap();
-        assert!(matches!(cli.command, Some(Commands::Pause { sandbox }) if sandbox == "box"));
+        assert!(matches!(cli.command, Some(Commands::Pause { sandbox }) if &*sandbox == "box"));
 
         let cli = Cli::try_parse_from(["nanosb", "resume", "box"]).unwrap();
-        assert!(matches!(cli.command, Some(Commands::Resume { sandbox }) if sandbox == "box"));
+        assert!(matches!(cli.command, Some(Commands::Resume { sandbox }) if &*sandbox == "box"));
 
         let cli = Cli::try_parse_from(["nanosb", "restart", "box"]).unwrap();
-        assert!(matches!(cli.command, Some(Commands::Restart { sandbox, .. }) if sandbox == "box"));
+        assert!(
+            matches!(cli.command, Some(Commands::Restart { sandbox, .. }) if &*sandbox == "box")
+        );
 
         assert!(Cli::try_parse_from(["nanosb", "pause"]).is_err());
         assert!(Cli::try_parse_from(["nanosb", "resume"]).is_err());

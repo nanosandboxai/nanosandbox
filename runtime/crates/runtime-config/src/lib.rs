@@ -248,8 +248,9 @@ pub struct SandboxConfig {
 
     /// Where a disk-image sandbox keeps its writable disk (Windows: the
     /// supervisor's sandbox dir, so the disk outlives a supervisor restart
-    /// and snapshots carry it). `None`: the sandbox's bundle dir. Set by the
-    /// supervisor at boot, never part of a stored config.
+    /// and snapshots carry it). `None`: the sandbox's bundle dir. For a root
+    /// that is a folder, where the host learns that its workload ran. Set by
+    /// the supervisor at boot, never part of a stored config.
     #[serde(default, skip_serializing)]
     pub disk_dir: Option<std::path::PathBuf>,
 
