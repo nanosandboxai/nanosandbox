@@ -403,6 +403,11 @@ fn a_killed_supervisor_is_the_end_of_its_sandbox() {
         let got = (info.state, info.exit_code, info.pid);
         assert_eq!(got, (SandboxState::Stopped, Some(255), None));
     }
+    // However long it would have waited.
+    ended(client.ask(&Request::Wait {
+        name: Some("sb".into()),
+        timeout_secs: Some(u64::MAX),
+    }));
     match client.ask(&status()) {
         Response::Status {
             state, exit_code, ..
@@ -534,6 +539,29 @@ fn a_follow_ends_with_the_rest_of_the_log() {
         assert_eq!(client.next(), log_event(n as u64, data));
     }
     assert_eq!(client.next(), Response::Event(StreamEvent::Done));
+    client.still_works();
+}
+
+/// An upload whose sandbox ends says so, and does not leave its client waiting
+/// for the next ack.
+#[test]
+fn an_upload_ends_when_the_supervisor_is_gone() {
+    let helper = Helper::start();
+    let sandbox = helper.sandbox("sb", "running", Some(std::process::id()));
+    let listener = sandbox.listen();
+    let mut client = helper.client();
+    let open = json!({"type": "fs_write_stream", "name": "sb", "path": "/f", "append": false});
+    client.send(&request(open));
+    let (mut asked, _) = accept(&listener);
+    asked.answer(&ok());
+    assert_eq!(client.next(), ok());
+    drop(asked);
+    drop(listener);
+    let data = Request::FsData {
+        data_base64: String::new(),
+        eof: false,
+    };
+    assert_eq!(client.refusal(&data).0, ErrorCode::Transport);
     client.still_works();
 }
 

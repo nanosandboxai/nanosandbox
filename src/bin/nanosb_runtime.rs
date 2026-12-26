@@ -1302,21 +1302,21 @@ fn proxy_with(
         }
         _ => None,
     };
-    let last = last.unwrap_or_else(|| {
-        // It is stopping: say so, or the client would wait for an answer that
-        // never comes.
-        Response::Error(ProtocolError::new(
-            ErrorCode::Transport,
-            format!(
-                "transport: sandbox '{name}' closed the connection {}",
-                match begun {
-                    true => "before the end of the answer",
-                    false => "without an answer",
-                }
-            ),
-        ))
-    });
+    let last = last.unwrap_or_else(|| Response::Error(hung_up(&name, begun)));
     send(writer, &last)
+}
+
+/// What a client is told whose sandbox can't answer any more: it would wait for
+/// what never comes. `begun`: it has a part of the answer.
+fn hung_up(name: &str, begun: bool) -> ProtocolError {
+    let when = match begun {
+        true => "before the end of the answer",
+        false => "without an answer",
+    };
+    ProtocolError::new(
+        ErrorCode::Transport,
+        format!("transport: sandbox '{name}' closed the connection {when}"),
+    )
 }
 
 /// How long a supervisor that hung up on a client has to end.
@@ -1354,7 +1354,8 @@ fn wait(writer: &mut LocalStream, name: &str, timeout_secs: Option<u64>) -> anyh
     let Some(asked) = client.read_state() else {
         return send(writer, &Response::Error(not_found(name)));
     };
-    let until = timeout_secs.map(|s| Instant::now() + Duration::from_secs(s));
+    // (A limit beyond all time is none.)
+    let until = timeout_secs.and_then(|s| Instant::now().checked_add(Duration::from_secs(s)));
     loop {
         let left = until.map(|u| u.saturating_duration_since(Instant::now()));
         let req = Request::Wait {
@@ -1430,27 +1431,36 @@ fn relay_fs_write(
     let mut upstream_writer = stream.try_clone()?;
     let mut upstream_reader = BufReader::new(stream);
     let mut scratch = String::new();
-    write_message(
+    // (One that can't be written to says so by its end.)
+    let _ = write_message(
         &mut upstream_writer,
         &Request::Hello(nanosb_protocol::HelloRequest::new(
             "nanosb-runtime",
             nanosb_protocol::PROTOCOL_VERSION,
         )),
-    )?;
-    let _hello_ok = read_message::<_, Response>(&mut upstream_reader, &mut scratch)?;
+    );
+    // `None`: the supervisor is gone, however that shows.
+    let mut next = || match read_message::<_, Response>(&mut upstream_reader, &mut scratch) {
+        Err(e) if e.code == ErrorCode::Transport => Ok(None),
+        other => other,
+    };
+    let _hello_ok = next()?;
+    let mut line = String::new();
     let mut frame = req;
+    let mut begun = false;
     loop {
         let last = matches!(frame, Request::FsData { eof: true, .. });
-        write_message(&mut upstream_writer, &frame)?;
-        let Some(resp) = read_message::<_, Response>(&mut upstream_reader, &mut scratch)? else {
-            return Ok(());
+        let _ = write_message(&mut upstream_writer, &frame);
+        let Some(resp) = next()? else {
+            return send(writer, &Response::Error(hung_up(name, begun)));
         };
+        begun = true;
         let failed = !matches!(resp, Response::Ok { .. });
         send(writer, &resp)?;
         if failed || last {
             return Ok(());
         }
-        frame = match read_message::<_, Request>(client, &mut scratch)? {
+        frame = match read_message::<_, Request>(client, &mut line)? {
             Some(f) => f,
             None => return Ok(()),
         };

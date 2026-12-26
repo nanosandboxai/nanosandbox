@@ -1297,7 +1297,9 @@ impl End {
     /// end. Not only `state.json` is asked: that is gone with a sandbox that was
     /// removed, and is somebody else's once it was started again.
     pub fn wait(&self, sandbox_dir: &Path, timeout_secs: Option<u64>) -> nanosb_protocol::Response {
-        let deadline = timeout_secs.map(|s| Instant::now() + Duration::from_secs(s));
+        // (A limit beyond all time is none.)
+        let deadline =
+            timeout_secs.and_then(|s| Instant::now().checked_add(Duration::from_secs(s)));
         loop {
             if let Some(how) = self.how.lock().unwrap_or_else(|e| e.into_inner()).clone() {
                 return how;

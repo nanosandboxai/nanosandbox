@@ -698,7 +698,7 @@ program ends, it is stopped, killed or removed, or its supervisor dies.
 | `logs` with `follow: true` | the rest of the log, then `done` |
 | `metrics_stream` | `done` |
 | `attach` | `guest exit` with the exit code |
-| `exec_stream` | `guest error`, or an `error` frame (`transport`) |
+| `exec_stream`, `fs_write_stream` | `guest error` for the command, or an `error` frame (`transport`) |
 | `stop`, `kill`, `drain`, `remove` | `ok` |
 | anything else | `invalid_state` while it stops and afterwards; `transport` for a request the sandbox had taken and can't answer any more |
 
