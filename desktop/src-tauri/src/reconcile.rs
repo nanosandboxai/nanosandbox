@@ -347,7 +347,7 @@ pub fn teardown_dropped(
             report.unattributed.push(clone);
             continue;
         }
-        let end = nanosb_host::agent::end_clone(sandboxes_root, sandbox, &clone, || {
+        let end = nanosb_host::agent::end_clone(sandboxes_root, Some(sandbox), &clone, || {
             saved.to_mount().teardown_with_notes()
         });
         match end {
@@ -453,11 +453,16 @@ pub fn reconcile_orphans(
                 .map(|(_, text)| text.clone())
                 .collect();
             let branch = nanosb_host::clone_ops::leftover_branch(&texts, &clone);
-            match save_leftover(&source, &clone, branch.as_deref()) {
-                Ok(notes) => {
+            // Its sandboxes are gone, but not one that was made of them meanwhile.
+            let end = nanosb_host::agent::end_clone(ctx.sandboxes_root, None, &clone, || {
+                save_leftover(&source, &clone, branch.as_deref())
+            });
+            match end {
+                Ok(nanosb_host::agent::CloneEnd::Saved(notes)) => {
                     report.torn_down.push(clone);
                     report.saved_elsewhere.extend(notes);
                 }
+                Ok(nanosb_host::agent::CloneEnd::Shared(_)) => report.unattributed.push(clone),
                 Err(why) => report.failed.push((clone, why)),
             }
         }
@@ -770,6 +775,28 @@ mod tests {
             notice.contains("nanosb cleanup") && notice.contains("nobody01"),
             "{notice}"
         );
+    }
+
+    /// Answers `Missing` and removes the sandbox as [`DestroyingProbe`] does, after
+    /// somebody has made a fork of it.
+    struct ForkingProbe<'a>(&'a World, &'a Path);
+
+    impl SandboxProbe for ForkingProbe<'_> {
+        fn liveness(&self, sandbox: &str) -> Result<Liveness, ApiError> {
+            self.0.sandbox_mounting("fork", self.1);
+            std::fs::write(self.0.sandboxes.join("fork/deploy.json"), "{}").unwrap();
+            DestroyingProbe(self.0.sandboxes.clone()).liveness(sandbox)
+        }
+    }
+
+    #[test]
+    fn reconcile_leaves_a_clone_that_a_new_fork_works_in() {
+        let w = World::new();
+        let clone = w.clone("forked02");
+        w.sandbox_mounting("gone", &clone);
+        let r = w.run(&HashSet::new(), Duration::ZERO, &ForkingProbe(&w, &clone));
+        assert!(clone.exists(), "{r:?}");
+        assert_eq!((r.torn_down, r.unattributed), (vec![], vec![clone]));
     }
 
     #[test]

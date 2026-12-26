@@ -120,7 +120,7 @@ export function killedNotice(sandbox: string, res: PaneKilled): NotifyOptions {
         tone: "success",
         title: "Killed, its clone stays",
         subject: sandbox,
-        detail: `The sandbox '${t.with}' works in the clone too (${t.clone}). Its work is saved when the last of them is removed here.`,
+        detail: t.why,
         source: "workspace"
       };
     case "NoClone":

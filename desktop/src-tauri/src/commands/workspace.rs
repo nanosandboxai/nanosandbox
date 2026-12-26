@@ -1209,10 +1209,10 @@ impl Workspace {
                 ))
             }
             // Its latest work would not be in the new clone.
-            Ok(Teardown::Shared { clone, with }) => Err(ApiError::new(
+            Ok(Teardown::Shared { with, why, .. }) => Err(ApiError::new(
                 ApiErrorCode::Conflict,
                 format!(
-                    "{sandbox} is stopped, but it was not recreated: the sandbox '{with}' works in its project clone ({clone}) too. Remove '{with}' first, or start {sandbox} again."
+                    "{sandbox} is stopped, but it was not recreated. {why} Remove '{with}' first, or start {sandbox} again."
                 ),
             )),
             Ok(teardown) => {

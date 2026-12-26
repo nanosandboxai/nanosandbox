@@ -326,9 +326,8 @@ pub fn confirm(
             ptys.close(id);
         },
     );
-    let sandboxes = nanosb_host::supervisor::nanosb_home().join("sandboxes");
     for name in names {
-        if !sandboxes.join(name).exists() {
+        if !nanosb_host::supervisor::sandbox_dir(name).exists() {
             super::env::forget_sandbox_env(app, name);
         }
     }

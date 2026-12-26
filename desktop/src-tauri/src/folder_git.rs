@@ -86,7 +86,9 @@ pub fn repositories(folder: &Path) -> Vec<(String, PathBuf)> {
 /// a retry, which may have removed what was left of it): its agent had the
 /// folder, so what was noted then stands, and nothing is noted later.
 pub fn note(desktop: &Path, sandboxes: &Path, sandbox: &str, folder: &Path, again: bool) {
-    let there = sandboxes.join(sandbox).symlink_metadata().is_ok();
+    let there = nanosb_protocol::dir_of(sandboxes, sandbox)
+        .symlink_metadata()
+        .is_ok();
     if again || there || noted(desktop, sandbox, folder).is_some() {
         return;
     }

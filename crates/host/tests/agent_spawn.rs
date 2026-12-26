@@ -446,15 +446,18 @@ fn a_create_that_was_stopped_leaves_no_ephemeral_folder() {
     let tmp = tmp_dir("ephemeral");
     std::env::set_var("NANOSB_HOME", tmp.join("home"));
     std::env::set_var("NANOSB_ADMISSION", "off");
-    let stays = |name: &str, state: &str, ephemeral: bool| {
-        let dir = tmp.join("home/sandboxes").join(name);
-        let stub = tmp.join(format!("{name}.sh"));
+    let writes = |name: &str, state: &str| {
         let state = serde_json::json!({
             "sandbox_name": name, "state": state, "pid": null, "exit_code": 0,
             "started_at": "now", "config_hash": "x",
         });
-        let body = format!("printf '%s' '{state}' > '{}/state.json'\n", dir.display());
-        write_script(&stub, &body);
+        let file = tmp.join("home/sandboxes").join(name).join("state.json");
+        format!("printf '%s' '{state}' > '{}'\n", file.display())
+    };
+    let stays = |name: &str, body: &str, ephemeral: bool| {
+        let dir = tmp.join("home/sandboxes").join(name);
+        let stub = tmp.join(format!("{name}.sh"));
+        write_script(&stub, body);
         let mut config = sandbox::AgentSandboxConfig::default();
         config.sandbox.image = "claude".to_string();
         config.sandbox.ephemeral = ephemeral;
@@ -469,18 +472,36 @@ fn a_create_that_was_stopped_leaves_no_ephemeral_folder() {
             before_spawn: None,
             starting: None,
         });
-        assert!(created.is_err(), "{name}");
-        dir.exists()
+        let why = created.err().unwrap().to_string();
+        // Where nothing else says why, the log its message points to does.
+        let log = dir.join("logs/supervisor.log").exists();
+        assert_eq!(log, dir.exists(), "{name}: {why}");
+        log
     };
     let stay = [
-        stays("stopped-ephemeral", "stopped", true),
-        stays("failed-ephemeral", "error", true),
-        stays("stopped-kept", "stopped", false),
+        stays(
+            "stopped-ephemeral",
+            &writes("stopped-ephemeral", "stopped"),
+            true,
+        ),
+        stays(
+            "failed-ephemeral",
+            &writes("failed-ephemeral", "error"),
+            true,
+        ),
+        stays("stopped-kept", &writes("stopped-kept", "stopped"), false),
+        // It ended before its first state, or crashed after it.
+        stays("dead-ephemeral", "echo 'no library'; exit 1\n", true),
+        stays(
+            "crashed-ephemeral",
+            &writes("crashed-ephemeral", "starting"),
+            true,
+        ),
     ];
     std::env::remove_var("NANOSB_ADMISSION");
     std::env::remove_var("NANOSB_HOME");
     let _ = std::fs::remove_dir_all(&tmp);
-    assert_eq!(stay, [false, true, true]);
+    assert_eq!(stay, [false, true, true, true, true]);
 }
 
 /// An isolated project's sandbox works in its clone: the workspace mount
@@ -534,6 +555,8 @@ fn create_agent_mounts_the_project_clone_not_the_source() {
         auto_sync: true,
     });
 
+    let named = Arc::new(Mutex::new(String::new()));
+    let hears = named.clone();
     let mut created = create_agent(CreateAgent {
         config,
         name: "clone-mount-test".to_string(),
@@ -542,7 +565,12 @@ fn create_agent_mounts_the_project_clone_not_the_source() {
         branch_label: None,
         resume_branch: false,
         resume_repo_branches: Vec::new(),
-        before_spawn: None,
+        before_spawn: Some(Box::new(move |dir, _| {
+            // While it was being made too: the claim says so before the copy.
+            let named = nanosb_host::starting::clone_named(dir).unwrap_or_default();
+            *hears.lock().unwrap() = named;
+            Ok(())
+        })),
         starting: None,
     })
     .unwrap();
@@ -551,6 +579,10 @@ fn create_agent_mounts_the_project_clone_not_the_source() {
         .as_ref()
         .and_then(|p| p.worktree_base.clone())
         .expect("an isolated project has a clone");
+    let named: serde_json::Value = serde_json::from_str(&named.lock().unwrap()).unwrap();
+    assert_eq!(named["clone"], serde_json::json!(clone));
+    let sandbox = home.join("sandboxes/clone-mount-test");
+    assert!(!sandbox.join(nanosb_host::starting::CLONE_FILE).exists());
 
     let argv = wait_for_file(&argv_file);
     let argv: Vec<&str> = argv.lines().collect();

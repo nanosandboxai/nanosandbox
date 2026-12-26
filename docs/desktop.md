@@ -1833,9 +1833,14 @@ A clone another sandbox's saved config names too (a fork, a restored snapshot,
 running or not: `clone_ops::other_user_of`) is not saved or removed at the end of
 the first one: a Kill answers `Teardown::Shared`, a Remove leaves a note, a
 Recreate is refused, and `/gc` and the launch clean-up pass it over. This is asked
-before the save and again right before the clone goes (`agent::end_clone`); a
-sandbox that is being made is waited for until it says what it works in (10 s,
-else it counts), and one whose records can't be read counts too. A Remove of
+before the save and again right before the clone goes, after every wait
+(`agent::end_clone`). A sandbox that is being made says which clone it makes
+before it copies the project (`StartClaim::works_in`, `start-clone.json`), so an
+unrelated one does not count. One that does not say (a fork, for a moment) is
+waited for up to 10 s; then the end is an error, *still being made … try again*,
+and the pane and the clone stay. One whose records can't be read counts, and the
+message says that this is why. Where a repository of several was already saved and
+removed when the other sandbox came, the message names it. A Remove of
 the last one saves it, or `nanosb cleanup` after an `nanosb rm`, which leaves clones. The TUI's `/kill` and `/destroy` do the same.
 
 On Windows the project clone is the workspace too, as on macOS and Linux

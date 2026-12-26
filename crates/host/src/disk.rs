@@ -419,8 +419,10 @@ pub fn gc_clone_candidates(
 /// clone's verified `origin`, its branch from the sandbox configs naming
 /// it, `configs`). `Err` (the clone kept) when its project cannot be
 /// found or anything in it could not be saved. Its project-hash directory
-/// is removed once empty.
-pub fn gc_save_clone(clone: &Path, configs: &[String]) -> Result<Vec<String>, String> {
+/// is removed once empty. Kept too while a sandbox under `root`, also a stopped
+/// one, works in it ([`crate::agent::end_clone`]).
+pub fn gc_save_clone(root: &Path, clone: &Path, configs: &[String]) -> Result<Vec<String>, String> {
+    use crate::agent::{end_clone, CloneEnd};
     let source = sandbox::project::leftover_clone_project(clone).ok_or_else(|| {
         format!(
             "{} was kept: its project repository could not be found",
@@ -429,7 +431,12 @@ pub fn gc_save_clone(clone: &Path, configs: &[String]) -> Result<Vec<String>, St
     })?;
     let project = sandbox::ProjectMount::detect(&source)?;
     let branch = crate::clone_ops::leftover_branch(configs, clone);
-    let notes = sandbox::project::save_leftover_clone(&project, clone, branch.as_deref())?;
+    let notes = match end_clone(&root.join("sandboxes"), None, clone, || {
+        sandbox::project::save_leftover_clone(&project, clone, branch.as_deref())
+    })? {
+        CloneEnd::Saved(notes) => notes,
+        CloneEnd::Shared(shared) => return Err(shared.kept()),
+    };
     if let Some(parent) = clone.parent() {
         sandbox::project::drop_empty_clones_dir(parent);
     }
@@ -645,14 +652,23 @@ mod tests {
         let candidates = gc_clone_candidates(&clones_root, &referenced);
         assert_eq!(candidates, vec![left.clone(), tampered.clone()]);
 
+        // A sandbox that was made of it meanwhile, stopped.
+        let fork = tmp.path().join("sandboxes/fork");
+        std::fs::create_dir_all(&fork).unwrap();
+        let config = serde_json::json!({ "mounts": [{ "host_path": left }] });
+        std::fs::write(fork.join("config.json"), config.to_string()).unwrap();
+        let why = gc_save_clone(tmp.path(), &left, &configs).unwrap_err();
+        assert!(why.contains("'fork' works in it") && left.exists(), "{why}");
+        std::fs::remove_dir_all(&fork).unwrap();
+
         assert_eq!(
-            gc_save_clone(&left, &configs).unwrap(),
+            gc_save_clone(tmp.path(), &left, &configs).unwrap(),
             Vec::<String>::new()
         );
         git(&src, &["cat-file", "-e", "refs/nanosb/feature/q:w.txt"]);
         assert!(!left.exists());
 
-        let why = gc_save_clone(&tampered, &configs).unwrap_err();
+        let why = gc_save_clone(tmp.path(), &tampered, &configs).unwrap_err();
         assert!(
             why.contains("its project repository could not be found"),
             "{why}"

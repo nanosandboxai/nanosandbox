@@ -5,6 +5,11 @@ fn sha(text: &str) -> String {
     crate::skill_store::sha256_hex(text.as_bytes())
 }
 
+/// [`write_guarded`], for files whose mode can be read.
+fn write(root: &Path, rel: &str, bytes: &[u8], expect: Option<&str>) -> Result<String, ApiError> {
+    write_guarded(root, rel, bytes, expect, &|| panic!("git is not asked"))
+}
+
 fn leftovers(dir: &Path) -> Vec<String> {
     std::fs::read_dir(dir)
         .unwrap()
@@ -35,7 +40,7 @@ fn a_save_keeps_what_the_guest_may_run() {
             .status();
         assert!(given.unwrap().success());
     }
-    write_guarded(t.path(), "run.sh", b"two\n", None).unwrap();
+    write(t.path(), "run.sh", b"two\n", None).unwrap();
     assert_eq!(dir.read("run.sh", 9).unwrap(), b"two\n");
     assert_eq!(dir.executable("run.sh").unwrap(), Some(true));
     // Nobody else may read it for that.
@@ -48,9 +53,30 @@ fn a_save_keeps_what_the_guest_may_run() {
         std::fs::write(t.path().join("plain"), "one\n").unwrap();
         let own = std::fs::Permissions::from_mode(0o600);
         std::fs::set_permissions(t.path().join("plain"), own).unwrap();
-        write_guarded(t.path(), "plain", b"two\n", None).unwrap();
+        write(t.path(), "plain", b"two\n", None).unwrap();
         assert_eq!(mode("plain") & 0o777, 0o600);
     }
+}
+
+/// A mode that can't be read is no reason not to save: the file is as git has it,
+/// and one that git does not know is left alone.
+#[test]
+fn an_unreadable_mode_is_the_one_git_has() {
+    let unread = || Err(std::io::Error::other("no mode here"));
+    assert_eq!(runs(Ok(Some(false)), &|| Some(true)), Some(false));
+    assert_eq!(runs(unread(), &|| Some(true)), Some(true));
+    assert_eq!(runs(unread(), &|| None), None);
+
+    let c = crate::repos::tests::Case::new(crate::repos::tests::repository);
+    for (file, mode) in [("run [a].sh", "--chmod=+x"), ("plain.sh", "--chmod=-x")] {
+        std::fs::write(c.clone.join(file), "#!/bin/sh\n").unwrap();
+        crate::branch_changes::tests::git(&c.clone, &["add", mode, "--", file]);
+    }
+    crate::branch_changes::tests::git(&c.clone, &["commit", "-q", "-m", "scripts"]);
+    let group = Group::Repo(Box::new(c.target("").unwrap()));
+    assert_eq!(git_runs(&group, "run [a].sh"), Some(true));
+    assert_eq!(git_runs(&group, "plain.sh"), Some(false));
+    assert_eq!(git_runs(&group, "none.sh"), None);
 }
 
 #[test]
@@ -58,7 +84,7 @@ fn a_saved_file_has_the_new_text_and_hash() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     std::fs::write(root.join("a.txt"), "one").unwrap();
-    let new = write_guarded(root, "a.txt", b"two", Some(&sha("one"))).unwrap();
+    let new = write(root, "a.txt", b"two", Some(&sha("one"))).unwrap();
     assert_eq!(new, sha("two"));
     assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "two");
     assert!(leftovers(root).is_empty());
@@ -70,7 +96,7 @@ fn a_file_in_a_folder_is_saved_there() {
     let root = tmp.path();
     std::fs::create_dir_all(root.join("src/deep")).unwrap();
     std::fs::write(root.join("src/deep/b.rs"), "fn a() {}\n").unwrap();
-    let new = write_guarded(
+    let new = write(
         root,
         "src/deep/b.rs",
         b"fn b() {}\n",
@@ -91,7 +117,7 @@ fn a_saved_file_keeps_its_mode() {
     let at = root.join("run.sh");
     std::fs::write(&at, "#!/bin/sh\n").unwrap();
     std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o755)).unwrap();
-    write_guarded(
+    write(
         root,
         "run.sh",
         b"#!/bin/sh\necho\n",
@@ -107,7 +133,7 @@ fn a_file_changed_since_open_is_refused() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     std::fs::write(root.join("a.txt"), "new").unwrap();
-    let e = write_guarded(root, "a.txt", b"mine", Some(&sha("old"))).unwrap_err();
+    let e = write(root, "a.txt", b"mine", Some(&sha("old"))).unwrap_err();
     assert_eq!(e.code, ApiErrorCode::Conflict);
     assert_eq!(e.message, "changed since you opened it");
     assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "new");
@@ -120,14 +146,14 @@ fn a_file_made_since_open_is_refused_and_a_missing_one_is_made() {
     let root = tmp.path();
     // Opened while it was not there (an empty hash), then made by the agent.
     std::fs::write(root.join("made.txt"), "agent").unwrap();
-    let e = write_guarded(root, "made.txt", b"mine", Some("")).unwrap_err();
+    let e = write(root, "made.txt", b"mine", Some("")).unwrap_err();
     assert_eq!(e.code, ApiErrorCode::Conflict);
     assert_eq!(
         std::fs::read_to_string(root.join("made.txt")).unwrap(),
         "agent"
     );
     // Still not there: it is made.
-    write_guarded(root, "new.txt", b"mine", Some("")).unwrap();
+    write(root, "new.txt", b"mine", Some("")).unwrap();
     assert_eq!(
         std::fs::read_to_string(root.join("new.txt")).unwrap(),
         "mine"
@@ -139,7 +165,7 @@ fn force_overwrites() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     std::fs::write(root.join("a.txt"), "theirs").unwrap();
-    let new = write_guarded(root, "a.txt", b"mine", None).unwrap();
+    let new = write(root, "a.txt", b"mine", None).unwrap();
     assert_eq!(new, sha("mine"));
     assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "mine");
     assert!(leftovers(root).is_empty());
@@ -155,8 +181,8 @@ fn a_link_is_never_followed() {
     std::fs::create_dir_all(&outside).unwrap();
     std::fs::write(outside.join("secret.txt"), "keep").unwrap();
     std::os::unix::fs::symlink(outside.join("secret.txt"), root.join("a.txt")).unwrap();
-    assert!(write_guarded(&root, "a.txt", b"x", None).is_err());
-    assert!(write_guarded(&root, "a.txt", b"x", Some(&sha("keep"))).is_err());
+    assert!(write(&root, "a.txt", b"x", None).is_err());
+    assert!(write(&root, "a.txt", b"x", Some(&sha("keep"))).is_err());
     assert_eq!(
         std::fs::read_to_string(outside.join("secret.txt")).unwrap(),
         "keep"
@@ -167,8 +193,8 @@ fn a_link_is_never_followed() {
         .is_symlink());
     // A folder on the way that is a link.
     std::os::unix::fs::symlink(&outside, root.join("sub")).unwrap();
-    assert!(write_guarded(&root, "sub/secret.txt", b"x", None).is_err());
-    assert!(write_guarded(&root, "sub/new.txt", b"x", None).is_err());
+    assert!(write(&root, "sub/secret.txt", b"x", None).is_err());
+    assert!(write(&root, "sub/new.txt", b"x", None).is_err());
     assert_eq!(
         std::fs::read_to_string(outside.join("secret.txt")).unwrap(),
         "keep"
@@ -191,7 +217,7 @@ fn a_path_that_leaves_the_folder_or_names_git_is_refused() {
         "sub/.GIT/config",
         "./a.txt",
     ] {
-        let e = write_guarded(&root, rel, b"x", None).unwrap_err();
+        let e = write(&root, rel, b"x", None).unwrap_err();
         assert_eq!(e.code, ApiErrorCode::NotFound, "{rel}");
     }
     assert!(!tmp.path().join("x.txt").exists());
@@ -377,10 +403,10 @@ fn text_past_the_edit_limits_is_refused() {
     let root = tmp.path();
     std::fs::write(root.join("a.txt"), "one").unwrap();
     for text in [&many, &big] {
-        let e = write_guarded(root, "a.txt", text.as_bytes(), None).unwrap_err();
+        let e = write(root, "a.txt", text.as_bytes(), None).unwrap_err();
         assert_eq!(e.code, ApiErrorCode::InvalidInput);
     }
-    let e = write_guarded(root, "a.txt", b"\xff\xfe", None).unwrap_err();
+    let e = write(root, "a.txt", b"\xff\xfe", None).unwrap_err();
     assert_eq!(e.code, ApiErrorCode::InvalidInput);
     assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "one");
     assert!(leftovers(root).is_empty());
@@ -406,7 +432,7 @@ fn a_file_that_cannot_be_edited_is_never_replaced() {
         std::fs::write(root.join(name), bytes).unwrap();
         let sha = crate::skill_store::sha256_hex(bytes);
         for expect in [None, Some(sha.as_str())] {
-            let e = write_guarded(root, name, b"text", expect).unwrap_err();
+            let e = write(root, name, b"text", expect).unwrap_err();
             assert_eq!(
                 (e.code, &*e.message),
                 (ApiErrorCode::InvalidInput, CANT_EDIT),
@@ -447,7 +473,7 @@ fn a_file_that_mixes_line_endings_is_read_only() {
     std::fs::write(tmp.path().join("m.txt"), mixed).unwrap();
     let sha = crate::skill_store::sha256_hex(mixed);
     for expect in [None, Some(sha.as_str())] {
-        let e = write_guarded(tmp.path(), "m.txt", b"one\ntwo\nthree\n", expect).unwrap_err();
+        let e = write(tmp.path(), "m.txt", b"one\ntwo\nthree\n", expect).unwrap_err();
         assert_eq!(
             (e.code, &*e.message),
             (ApiErrorCode::InvalidInput, CANT_EDIT)

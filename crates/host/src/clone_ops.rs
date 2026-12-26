@@ -212,7 +212,20 @@ impl Sought {
     /// Whether the string `value` names it: by its text ([`names_path`]), or as a
     /// path to that folder or into it.
     fn named_by(&self, value: &str) -> bool {
-        let same = |at: &Path| nanosb_platform::fs::path_file_id(at).ok() == self.id;
+        self.named_by_asking(value, nanosb_platform::fs::path_file_id)
+    }
+
+    fn named_by_asking(
+        &self,
+        value: &str,
+        id: impl Fn(&Path) -> std::io::Result<nanosb_platform::fs::FileId>,
+    ) -> bool {
+        // Asking another computer for a folder can take a minute.
+        let elsewhere = |key: &str| self.windows && key.starts_with("//");
+        if elsewhere(&path_key_on(value, self.windows)) && !elsewhere(&self.key) {
+            return false;
+        }
+        let same = |at: &Path| id(at).ok() == self.id;
         names_path(value, &self.key, self.windows)
             || (self.id.is_some()
                 && Path::new(value).is_absolute()
@@ -352,24 +365,46 @@ pub fn running_user_of(sandboxes_root: &Path, clone: &Path) -> Option<String> {
 /// pulled.
 const RECORDS_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// Another sandbox for which a clone stays where it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OtherUser {
+    pub sandbox: String,
+    /// Its records can't be read, so it only may work there.
+    pub unreadable: bool,
+}
+
+impl OtherUser {
+    /// Why the clone stays, for a message.
+    pub fn why(&self) -> String {
+        match self.unreadable {
+            false => format!("the sandbox '{}' works in it too", self.sandbox),
+            true => format!(
+                "the record of the sandbox '{}' can't be read, so it may work in it too",
+                self.sandbox
+            ),
+        }
+    }
+}
+
 /// Another sandbox than `me` under `sandboxes_root` that works in `clone`,
 /// running or not: its saved config names it (a fork, a restored snapshot), or
-/// can't be read, or it is being made and does not say what it works in. `Err`:
-/// the sandboxes can't be listed, so nobody knows.
+/// can't be read, or it is being made and will work there. `Err`: nobody knows, as
+/// the sandboxes can't be listed, or one that is being made does not say in time
+/// what it works in.
 pub fn other_user_of(
     sandboxes_root: &Path,
     clone: &Path,
-    me: &str,
-) -> Result<Option<String>, String> {
+    me: Option<&str>,
+) -> Result<Option<OtherUser>, String> {
     other_user_within(sandboxes_root, clone, me, RECORDS_WAIT)
 }
 
 fn other_user_within(
     sandboxes_root: &Path,
     clone: &Path,
-    me: &str,
+    me: Option<&str>,
     within: std::time::Duration,
-) -> Result<Option<String>, String> {
+) -> Result<Option<OtherUser>, String> {
     let sought = Sought::of(clone);
     let unlisted = |e: std::io::Error| {
         format!(
@@ -384,20 +419,36 @@ fn other_user_within(
     let until = std::time::Instant::now() + within;
     for entry in entries {
         let entry = entry.map_err(unlisted)?;
-        if entry.file_name() == me || !entry.path().is_dir() {
+        if me.is_some_and(|me| entry.file_name() == me) || !entry.path().is_dir() {
             continue;
         }
-        let used = loop {
-            match works_in(&entry.path(), &sought) {
-                WorksIn::Yes | WorksIn::Unreadable => break true,
-                WorksIn::No => break false,
-                WorksIn::NotSaid if !busy(&entry.path()) => break false,
-                WorksIn::NotSaid if std::time::Instant::now() >= until => break true,
-                WorksIn::NotSaid => std::thread::sleep(std::time::Duration::from_millis(50)),
+        let sandbox = entry.file_name().to_string_lossy().into_owned();
+        let unreadable = loop {
+            let says = works_in(&entry.path(), &sought);
+            // One that is being written is whole in a moment.
+            let may_change = match says {
+                WorksIn::Yes | WorksIn::No => false,
+                WorksIn::Unreadable | WorksIn::NotSaid => busy(&entry.path()),
+            };
+            match says {
+                WorksIn::Yes => break Some(false),
+                _ if may_change && std::time::Instant::now() < until => {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+                WorksIn::Unreadable => break Some(true),
+                WorksIn::NotSaid if may_change => {
+                    return Err(format!(
+                        "'{sandbox}' is still being made and does not say yet whether it works in the clone too; try again in a moment"
+                    ));
+                }
+                WorksIn::No | WorksIn::NotSaid => break None,
             }
         };
-        if used {
-            return Ok(Some(entry.file_name().to_string_lossy().into_owned()));
+        if let Some(unreadable) = unreadable {
+            return Ok(Some(OtherUser {
+                sandbox,
+                unreadable,
+            }));
         }
     }
     Ok(None)
@@ -429,13 +480,16 @@ fn works_in(dir: &Path, sought: &Sought) -> WorksIn {
         }
     }
     match (unreadable, missing) {
-        // One that is being written is whole in a moment.
-        (true, _) if busy(dir) => WorksIn::NotSaid,
         (true, _) => WorksIn::Unreadable,
         // `deploy.json` is written before the supervisor starts. One that runs
         // without it was started by its bare config (`nanosb supervise`).
         (false, Some("deploy.json")) if !crate::starting::under_way(dir) => WorksIn::No,
-        (false, Some(_)) => WorksIn::NotSaid,
+        // It may say which clone it is making.
+        (false, Some(_)) => match crate::starting::clone_named(dir) {
+            Some(named) if config_names_path(&named, sought) => WorksIn::Yes,
+            Some(_) => WorksIn::No,
+            None => WorksIn::NotSaid,
+        },
         (false, None) => WorksIn::No,
     }
 }
@@ -926,6 +980,38 @@ mod tests {
         assert_eq!(config_names(&text(&clone), &clone), Some(true));
     }
 
+    /// A path on another computer in some sandbox's config is not opened, which can
+    /// take a minute, unless the clone is on one itself.
+    #[test]
+    fn no_other_computer_is_asked_for_a_clone_that_is_here() {
+        let tmp = tempfile::tempdir().unwrap();
+        let here = tmp.path().to_string_lossy().into_owned();
+        let id = nanosb_platform::fs::path_file_id(tmp.path()).ok();
+        let asks = |clone: &str, value: &str| {
+            let sought = Sought {
+                key: path_key_on(clone, true),
+                id,
+                windows: true,
+            };
+            let asked = std::cell::Cell::new(false);
+            sought.named_by_asking(value, |_| {
+                asked.set(true);
+                Err(std::io::ErrorKind::NotFound.into())
+            });
+            asked.get()
+        };
+        // (Absolute on the system that runs the test too.)
+        for share in [
+            "//server/share/x",
+            r"\\server\share\x",
+            r"\\?\UNC\server\share",
+        ] {
+            assert!(!asks(r"C:\clones\a1", share), "{share}");
+        }
+        assert!(asks("//server/share/clones/a1", "//server/share/x"));
+        assert!(asks(r"C:\clones\a1", &here));
+    }
+
     /// One that runs without a `deploy.json` (`nanosb supervise` of the cloud)
     /// works in no clone; one without any record is not known.
     #[test]
@@ -939,15 +1025,15 @@ mod tests {
             "started_at": "t", "config_hash": "h", "supervisor_pid": std::process::id(),
         });
         std::fs::write(dir.join("state.json"), state.to_string()).unwrap();
-        let ask = || other_user_within(&root, &clone, "one", std::time::Duration::ZERO);
-        assert_eq!(ask(), Ok(Some("cloud".into())));
+        let ask = || other_user_within(&root, &clone, Some("one"), std::time::Duration::ZERO);
+        assert!(ask().unwrap_err().contains("'cloud'"));
         std::fs::write(dir.join("config.json"), "{}").unwrap();
         assert_eq!(ask(), Ok(None));
     }
 
     /// A sandbox that is being made (a fork whose records are being copied, any
     /// create) is waited for until it says what it works in; one that does not say
-    /// counts as working in the clone.
+    /// is an error, not a user of the clone.
     #[test]
     fn a_sandbox_that_is_being_made_is_waited_for() {
         use std::time::Duration;
@@ -955,8 +1041,22 @@ mod tests {
         let (root, clone) = (tmp.path().join("sandboxes"), tmp.path().join("clones/a1"));
         let dir = root.join("fork");
         let claim = crate::starting::claim(&dir).unwrap();
-        let ask = |ms| other_user_within(&root, &clone, "one", Duration::from_millis(ms));
-        assert_eq!(ask(100), Ok(Some("fork".into())));
+        let ask = |ms| other_user_within(&root, &clone, Some("one"), Duration::from_millis(ms));
+        assert!(ask(100).unwrap_err().contains("'fork' is still being made"));
+        // One that copies its project for minutes says at once where to.
+        claim.works_in(&tmp.path().join("clones/a10"));
+        assert_eq!(ask(0), Ok(None));
+        claim.works_in(&clone);
+        let fork = OtherUser {
+            sandbox: "fork".into(),
+            unreadable: false,
+        };
+        assert_eq!(ask(0), Ok(Some(fork.clone())));
+        // What another process left says nothing.
+        let file = dir.join(crate::starting::CLONE_FILE);
+        std::fs::write(&file, r#"{"pid":1,"stamp":1,"clone":"/x"}"#).unwrap();
+        assert!(ask(0).is_err());
+        std::fs::remove_file(&file).unwrap();
         let write = |to: &Path| {
             let mounts = serde_json::json!([{ "host_path": to }]).to_string();
             let deploy = serde_json::json!({ "extra_mounts_json": mounts });
@@ -964,10 +1064,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(200));
             std::fs::write(dir.join("deploy.json"), deploy.to_string()).unwrap();
         };
-        for (to, is) in [
-            (clone.clone(), Some("fork".to_string())),
-            (root.clone(), None),
-        ] {
+        for (to, is) in [(clone.clone(), Some(fork)), (root.clone(), None)] {
             std::thread::scope(|s| {
                 s.spawn(|| {
                     std::thread::sleep(Duration::from_millis(200));
@@ -985,6 +1082,11 @@ mod tests {
         assert!(crate::starting::tests::given_up(&dir));
         std::fs::write(dir.join("state.json"), r#"{"sandbox_name":"fork","state":"stopped","pid":null,"exit_code":0,"started_at":"t","config_hash":"h"}"#).unwrap();
         assert_eq!(ask(0), Ok(None));
+        assert!(!dir.join(crate::starting::CLONE_FILE).exists());
+        // Its record is damaged: it may work there.
+        std::fs::write(dir.join("deploy.json"), "{").unwrap();
+        let damaged = ask(0).unwrap().unwrap();
+        assert!(damaged.unreadable && damaged.why().contains("'fork' can't be read"));
     }
 
     /// A sandbox's clone is named only in `deploy.json`, in the mounts, which are

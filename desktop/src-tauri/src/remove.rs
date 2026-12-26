@@ -106,10 +106,10 @@ fn end_clone(
     clone: &Path,
     save: impl FnOnce() -> Result<Vec<String>, String>,
 ) -> Result<Vec<String>, String> {
-    use nanosb_host::agent::{end_clone, shared_clone, CloneEnd};
-    Ok(match end_clone(sandboxes_root, me, clone, save)? {
+    use nanosb_host::agent::{end_clone, CloneEnd};
+    Ok(match end_clone(sandboxes_root, Some(me), clone, save)? {
         CloneEnd::Saved(notes) => notes,
-        CloneEnd::Shared(other) => vec![shared_clone(clone, &other)],
+        CloneEnd::Shared(shared) => vec![shared.message(clone)],
     })
 }
 

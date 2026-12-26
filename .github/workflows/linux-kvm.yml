@@ -12,7 +12,7 @@ on:
       what:
         description: probe = what each runner is; live = the live suites
         type: choice
-        options: [probe, live, clean]
+        options: [probe, live, clean, unit]
         default: probe
       platform:
         type: choice
@@ -65,6 +65,39 @@ jobs:
           echo "what stays (shared caches and the runner):"
           size "$GITHUB_WORKSPACE" "$RUNNER_TOOL_CACHE" "$HOME/.cargo" "$HOME/.rustup" "$HOME/go" "$HOME/Library/Caches" "$HOME/.npm" "$HOME/.nanosandbox" "$TMPDIR"
           echo "largest in the temp folder of this user:"; { du -sh "$TMPDIR"/* 2>/dev/null || true; } | sort -rh | sed -n 1,12p
+
+  unit-windows:
+    name: Some unit tests on windows-latest
+    if: github.repository == 'nanosandboxai/nanosandbox' && inputs.what == 'unit'
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      RUSTUP_TOOLCHAIN: "1.100.1"
+      RUST_BACKTRACE: 1
+      ONLY: ${{ inputs.only }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.100.1
+      - uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-desktop-cargo-${{ hashFiles('Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-desktop-cargo-
+      # only = names of tests, comma-separated; three times, for a race
+      - name: The tests
+        run: |
+          real_home="$(cygpath -u "$USERPROFILE")"; test_home="$(mktemp -d)"
+          export CARGO_HOME="${CARGO_HOME:-$real_home/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$real_home/.rustup}"
+          USERPROFILE="$(cygpath -w "$test_home")"; NANOSB_HOME="$(cygpath -w "$test_home/nanosb-home")"
+          export HOME="$test_home" USERPROFILE NANOSB_HOME
+          IFS=, read -ra names <<< "$ONLY"
+          bad=0; for i in 1 2 3; do cargo test -p nanosb-desktop --lib -- --nocapture "${names[@]}" || bad=1; done; exit $bad
 
   linux:
     name: Probe Linux (azure-kvm)

@@ -437,7 +437,7 @@ Other errors:
   `powershell -ExecutionPolicy Bypass -File ...` as shown, or
   `Unblock-File .\install.ps1` first.
 - **`uninstall.ps1` fails with a file in use**: a sandbox is still running.
-  Stop it (`nanosb ps`, then `nanosb stop <id>`) and run it again; the `PATH`
+  Stop it (`nanosb ps`, then `nanosb stop <name>`) and run it again; the `PATH`
   is only changed after every file is removed.
 
 ## Release pins

@@ -24,7 +24,7 @@ pub use plan::{
 pub use project::{
     create_project_mount, create_project_mount_resuming_each, end_clone, is_plain_folder,
     refuse_unsaved_disk, save_and_remove_clone, setup_project_mount, setup_project_mount_with,
-    shared_clone, works_in_folder, CloneEnd,
+    shared_with, works_in_folder, CloneEnd, Shared,
 };
 pub use spawn::{
     check_restart_mounts, prepare_agent_spawn, spawn_supervisor_foreground,
@@ -161,7 +161,8 @@ pub struct CreateAgent {
 /// Undo a create that failed after its supervisor (`pid`) was spawned: stop
 /// the supervisor, then tear the project clone down (kept if the supervisor
 /// could not be stopped) and remove the folder of an ephemeral sandbox
-/// (`starting`: the claim on this start). Blocks up to ~20 s. Returns what was
+/// (`starting`: the claim on this start), unless its log alone says why the
+/// supervisor ended. Blocks up to ~20 s. Returns what was
 /// done, for the error message. The same cleanup [`create_agent`] does; the TUI
 /// calls it from its own create path.
 pub fn abort_failed_create(
@@ -170,8 +171,14 @@ pub fn abort_failed_create(
     project: Option<sandbox::ProjectMount>,
     starting: &crate::starting::StartClaim,
 ) -> String {
+    // Asked first: what follows ends it, and records that.
+    let unexplained = abort::has_ended(pid) && starting.only_its_log_says_why();
     let stopper = abort::ControlStopper::default();
     let done = abort::abort_spawned(&stopper, name, pid, project);
+    if unexplained {
+        // The error names that log.
+        return done;
+    }
     match starting.clear_ephemeral() {
         Ok(()) => done,
         Err(e) => format!("{done}; its folder was not removed: {e}"),
@@ -263,9 +270,13 @@ pub fn create_agent(req: CreateAgent) -> anyhow::Result<CreatedAgent> {
     // A shared workspace (the agent works in the folder itself) clones
     // nothing; the deploy plan mounts the project path directly.
     let mut project = if resume_repo_branches.is_empty() {
-        project::create_project_mount(&config.sandbox, resume_branch)
+        project::create_project_mount(&config.sandbox, resume_branch, &starting)
     } else {
-        project::create_project_mount_resuming_each(&config.sandbox, &resume_repo_branches)
+        project::create_project_mount_resuming_each(
+            &config.sandbox,
+            &resume_repo_branches,
+            &starting,
+        )
     }
     .map_err(|e| anyhow::anyhow!("Failed to set up project mount: {}", e))?;
     label_branch(

@@ -416,8 +416,8 @@ nanosb supervise [--foreground] --name <n> --spec <spec.json>  # Spawn a supervi
 ```
 
 A `<sandbox>` is a single name, never a path: every command refuses an empty or
-blank one, `.` and `..`, `/`, `\`, a drive (`C:`) and control characters, and
-changes nothing (so `nanosb rm "$NAME"` with an unset `NAME` is an error). A
+blank one, `.` and `..`, `/`, `\`, a drive (`C:`) and control characters (on
+Windows also `:` and a dot or space at the end), and changes nothing (so `nanosb rm "$NAME"` with an unset `NAME` is an error). A
 sandbox declared in `sandbox.yml` has a stricter rule: `a-z`, `0-9` and `-`, at
 most 64.
 
@@ -929,8 +929,9 @@ The clone is saved only once the sandbox has stopped, so
 what its agent writes until then is on the branch; if it does not stop in time
 (15 s in the TUI, 30 s in the desktop app) the panel and the clone stay and a
 message says so. The copy of a folder that is not a git repository is never
-deleted: the message names its path. `nanosb cleanup` skips a clone a running
-sandbox works in.
+deleted: the message names its path. `nanosb cleanup` and `nanosb gc` skip a
+clone that a sandbox works in, also a stopped one, which could not start without
+it: they name it, and `nanosb rm`, which leaves the clone, makes way.
 
 `nanosb cleanup` and `nanosb gc` save each leftover clone the same way
 before removing it: uncommitted changes are auto-committed and the
