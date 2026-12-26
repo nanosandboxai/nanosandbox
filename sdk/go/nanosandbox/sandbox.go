@@ -3,7 +3,10 @@
 // in `sandbox_fs.go` to keep this file focused.
 package nanosandbox
 
-import "math"
+import (
+	"math"
+	"sync"
+)
 
 // Sandbox is a handle bound to one sandbox.
 type Sandbox struct {
@@ -456,11 +459,24 @@ func (b *Sandbox) streamEvents(req JsonValue, eventName string, onEvent func(Jso
 // AttachSession is a live attach session: drive console input/resize and read
 // guest events on the same connection. ReadEvents returns a null value once
 // the stream ends.
+//
+// One goroutine can read while another writes. Whoever waits reads the
+// connection, one at a time, and hands each frame to where it belongs.
 type AttachSession struct {
 	Conn *Conn
-	// pending holds guest events read while waiting for an ack.
+
+	sending sync.Mutex // requests go out in the order they are counted
+	mu      sync.Mutex // guards everything below
+	changed *sync.Cond // a frame has come, or the connection can be read
+	reading bool       // someone reads the connection
 	pending []JsonValue
 	ended   bool
+	sent    int // requests sent
+	acked   int // requests acked (acks come in request order)
+	// failure is the error frame that ended the stream, until it is returned:
+	// by the request that waited for its ack, else by ReadEvents.
+	failure        error
+	answersRequest bool
 }
 
 // SendInput writes bytes to the guest console.
@@ -484,59 +500,114 @@ func (s *AttachSession) Resize(cols, rows int) error {
 // output whenever there is some, so also before the ack: it is kept for
 // ReadEvents.
 func (s *AttachSession) control(req JsonValue) error {
-	if !s.ended {
-		if err := s.Conn.Send(req); err != nil {
-			return err
-		}
+	request, err := s.sendRequest(req)
+	if err != nil {
+		return err
 	}
-	for !s.ended {
-		rtype, err := s.readFrame()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.await(func() bool { return s.acked >= request }); err != nil {
+		return err
+	}
+	if s.acked >= request {
+		return nil
+	}
+	if s.failure != nil && s.answersRequest {
+		return s.takeFailure()
+	}
+	return errAttachEnded
+}
+
+var errAttachEnded = &NanosbError{Code: "transport", Message: "attach stream ended before the ack"}
+
+// sendRequest sends a request and returns its number.
+func (s *AttachSession) sendRequest(req JsonValue) (int, error) {
+	s.sending.Lock()
+	defer s.sending.Unlock()
+	s.mu.Lock()
+	ended := s.ended
+	if !ended {
+		s.sent++
+	}
+	request := s.sent
+	s.mu.Unlock()
+	if ended {
+		return 0, errAttachEnded
+	}
+	if err := s.Conn.Send(req); err != nil {
+		s.mu.Lock()
+		s.sent--
+		s.mu.Unlock()
+		return 0, err
+	}
+	return request, nil
+}
+
+// await waits until done or the end of the stream, reading the connection
+// while nobody else does. Called with mu held.
+func (s *AttachSession) await(done func() bool) error {
+	if s.changed == nil {
+		s.changed = sync.NewCond(&s.mu)
+	}
+	for !done() && !s.ended {
+		if s.reading {
+			s.changed.Wait()
+			continue
+		}
+		s.reading = true
+		s.mu.Unlock()
+		frame, err := s.Conn.Recv()
+		s.mu.Lock()
+		s.reading = false
+		s.changed.Broadcast()
 		if err != nil {
 			return err
 		}
-		if rtype == "ok" {
-			return nil
-		}
+		s.take(frame)
 	}
-	return &NanosbError{Code: "transport", Message: "attach stream ended before the ack"}
+	return nil
 }
 
-// readFrame reads one frame, keeping a guest event or noting the stream's
-// end, and returns the frame's type. An error frame ends the stream and is
-// returned as an error.
-func (s *AttachSession) readFrame() (string, error) {
-	resp, err := s.Conn.Recv()
-	if err != nil {
-		return "", err
-	}
-	rtype := ackType(resp)
-	if rtype == "error" {
+// take keeps one frame. Called with mu held.
+func (s *AttachSession) take(frame JsonValue) {
+	switch ackType(frame) {
+	case "ok":
+		s.acked++
+	case "error":
 		s.ended = true
-		return rtype, errorFrom(resp)
-	}
-	if rtype == "guest" {
-		if IsTerminalFrame(resp) {
+		s.failure = errorFrom(frame)
+		s.answersRequest = s.sent > s.acked
+	case "guest":
+		if IsTerminalFrame(frame) {
 			s.ended = true
 		} else {
-			s.pending = append(s.pending, resp)
+			s.pending = append(s.pending, frame)
 		}
 	}
-	return rtype, nil
+}
+
+func (s *AttachSession) takeFailure() error {
+	err := s.failure
+	s.failure = nil
+	return err
 }
 
 // ReadEvents returns the next guest event, or a null value at stream end.
 func (s *AttachSession) ReadEvents() (JsonValue, error) {
-	for len(s.pending) == 0 && !s.ended {
-		if _, err := s.readFrame(); err != nil {
-			return JsonNullValue(), err
-		}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.await(func() bool { return len(s.pending) > 0 }); err != nil {
+		return JsonNullValue(), err
 	}
-	if len(s.pending) == 0 {
-		return JsonNullValue(), nil
+	if len(s.pending) > 0 {
+		ev := s.pending[0]
+		s.pending = s.pending[1:]
+		return ev, nil
 	}
-	ev := s.pending[0]
-	s.pending = s.pending[1:]
-	return ev, nil
+	if s.failure != nil && !s.answersRequest {
+		return JsonNullValue(), s.takeFailure()
+	}
+	return JsonNullValue(), nil
 }
 
 // Close closes the attach session connection.

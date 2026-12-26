@@ -590,6 +590,82 @@ class ClientTest(unittest.TestCase):
         self.assertEqual(client.snapshots()[0]["id"], "snap-1")
 
 
+class AttachConcurrentTest(unittest.TestCase):
+    """One thread reads an attach session while another writes to it."""
+
+    INPUTS = 2000
+
+    @staticmethod
+    def _echo_console(conn) -> None:
+        """A console that prints each input before it is acked and, for every
+        third input, once more after. ``exit`` ends it."""
+        ok = '{"type":"ok","version":"1"}\n'
+        n = 0
+        try:
+            for line in conn.makefile("rb"):
+                req = json.loads(line)
+                out = json.dumps({"type": "guest", "event": "stdout", "data": req.get("data")}) + "\n"
+                answer = ok
+                if req["type"] == "hello":
+                    answer = '{"type":"hello_ok","protocol":"1.1.0","capabilities":["exec"]}\n'
+                elif req.get("data") == "exit":
+                    answer = ok + '{"type":"guest","event":"exit","code":0}\n'
+                elif req["type"] == "attach_input":
+                    answer = out + ok + (out if n % 3 == 0 else "")
+                    n += 1
+                conn.sendall(answer.encode())
+        except OSError:
+            pass
+        finally:
+            conn.close()
+
+    def _serve(self, listener) -> None:
+        while True:
+            try:
+                conn, _ = listener.accept()
+            except OSError:
+                return
+            threading.Thread(target=self._echo_console, args=(conn,), daemon=True).start()
+
+    def test_reads_and_writes_at_the_same_time(self) -> None:
+        folder = tempfile.mkdtemp(prefix="nanosb-py-")
+        self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
+        path = os.path.join(folder, "helper.sock")
+        listener = listen(path)
+        self.addCleanup(listener.close)
+        threading.Thread(target=self._serve, args=(listener,), daemon=True).start()
+        session = SandboxClient.connect(path).sandbox("a").attach_session()
+        self.addCleanup(session.close)
+        got = []
+        failures = []
+
+        def write() -> None:
+            try:
+                for i in range(self.INPUTS):
+                    session.send_input(str(i).encode())
+                    if i % 10 == 0:
+                        session.resize(80, 24)
+                session.send_input(b"exit")
+            except Exception as e:  # noqa: BLE001 - reported below
+                failures.append(e)
+
+        def read() -> None:
+            try:
+                got.extend(ev["data"] for ev in iter(session.read_events, None))
+            except Exception as e:  # noqa: BLE001 - reported below
+                failures.append(e)
+
+        threads = [threading.Thread(target=t, daemon=True) for t in (write, read)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(15)
+        self.assertFalse(any(t.is_alive() for t in threads), "the session is stuck")
+        self.assertEqual(failures, [])
+        want = [str(i) for i in range(self.INPUTS) for _ in range(2 if i % 3 == 0 else 1)]
+        self.assertTrue(got == want, "the output is not whole or not in order")
+
+
 class NegotiationTest(unittest.TestCase):
     def test_accepts_a_1_0_0_helper(self) -> None:
         helper = FakeHelper(protocol="1.0.0")

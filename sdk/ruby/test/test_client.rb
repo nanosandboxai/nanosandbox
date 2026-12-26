@@ -182,6 +182,72 @@ class AttachTest < Minitest::Test
   end
 end
 
+# One thread reads an attach session while another writes to it.
+class AttachConcurrentTest < Minitest::Test
+  INPUTS = 2000
+
+  # A console that prints each input before it is acked and, for every third
+  # input, once more after. "exit" ends it.
+  def echo_console(conn)
+    ok = JSON.generate("type" => "ok", "version" => "1") + "\n"
+    n = 0
+    while (line = conn.gets)
+      req = JSON.parse(line)
+      out = JSON.generate("type" => "guest", "event" => "stdout", "data" => req["data"]) + "\n"
+      answer = ok
+      if req["type"] == "hello"
+        answer = JSON.generate("type" => "hello_ok", "protocol" => "1.1.0", "capabilities" => ["exec"]) + "\n"
+      elsif req["data"] == "exit"
+        answer = ok + JSON.generate("type" => "guest", "event" => "exit", "code" => 0) + "\n"
+      elsif req["type"] == "attach_input"
+        answer = out + ok
+        answer += out if (n % 3).zero?
+        n += 1
+      end
+      conn.write(answer)
+    end
+  rescue IOError, SystemCallError
+    nil
+  ensure
+    conn.close
+  end
+
+  def test_reads_and_writes_at_the_same_time
+    dir = Dir.mktmpdir("nanosb-rb-")
+    path = File.join(dir, "helper.sock")
+    server = Nanosandbox.windows? ? WinPipe::Listener.new(path) : UNIXServer.new(path)
+    Thread.new do
+      loop { Thread.new(server.accept) { |c| echo_console(c) } }
+    rescue IOError, SystemCallError
+      nil
+    end
+    session = SandboxClient.connect(path).sandbox("a").attach_session
+    writer = Thread.new do
+      INPUTS.times do |i|
+        session.send_input(i.to_s)
+        session.resize(80, 24) if (i % 10).zero?
+      end
+      session.send_input("exit")
+    end
+    reader = Thread.new do
+      got = []
+      while (ev = session.read_events)
+        got << ev["data"]
+      end
+      got
+    end
+    [writer, reader].each { |t| t.report_on_exception = false }
+    Timeout.timeout(30) { [writer, reader].each(&:join) }
+    want = Array.new(INPUTS) { |i| (i % 3).zero? ? [i.to_s] * 2 : [i.to_s] }.flatten
+    assert want == reader.value, "the output is not whole or not in order"
+  ensure
+    [writer, reader].compact.each(&:kill)
+    session&.close
+    server&.close
+    FileUtils.remove_entry(dir)
+  end
+end
+
 class ClientTest < Minitest::Test
   def setup
     @helper = FakeHelper.new

@@ -474,6 +474,9 @@ public final class Sandbox {
      * A live attach session: drive console input/resize and read guest events
      * on the same connection. {@link #readEvents()} returns a null value once
      * the stream ends.
+     *
+     * <p>Not safe for use from several threads: a thread that reads events and
+     * one that sends input would take each other's frames.
      */
     public static final class AttachSession implements AutoCloseable {
 
