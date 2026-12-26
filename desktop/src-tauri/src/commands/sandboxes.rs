@@ -841,7 +841,12 @@ pub(crate) fn remove_sandbox(
                 unsaved = Some(why);
                 return Err(String::new());
             }
-            save_pane_work(&ws, &pane_ids, &mut notes)?;
+            save_pane_work(
+                &ws,
+                &nanosb_host::supervisor::sandboxes_root(),
+                &pane_ids,
+                &mut notes,
+            )?;
             let own_disk = nanosb_host::deploy::saved_work(dir.sandbox_dir());
             notes.extend(own_disk.map(|at| own_disk_saved(&at)));
         }

@@ -555,6 +555,10 @@ row opens the drawer beside the table. Its header holds every action:
   Its pane reads *Paused* and takes no typing; **Resume** (in the pane, the
   row or the drawer) goes on from there. Files, uploads, snapshots and forks
   wait until you resume it.
+- A fork works in the same project copy as the sandbox it was made of. Killing
+  or removing one of them leaves that copy for the other and says so; removing
+  the last one saves its work. A sandbox can't be recreated while a fork of it
+  is there: remove the fork first.
 - While a snapshot is taken the sandbox reads *snapshotting* and works on. On
   Linux and Windows it stands still while its disk is copied: its pane then
   says so and takes no typing. A Stop, Kill or Restart goes ahead and the

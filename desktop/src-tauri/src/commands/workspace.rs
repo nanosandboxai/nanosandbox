@@ -1197,6 +1197,13 @@ impl Workspace {
                     ),
                 ))
             }
+            // Its latest work would not be in the new clone.
+            Ok(Teardown::Shared { clone, with }) => Err(ApiError::new(
+                ApiErrorCode::Conflict,
+                format!(
+                    "{sandbox} is stopped, but it was not recreated: the sandbox '{with}' works in its project clone ({clone}) too. Remove '{with}' first, or start {sandbox} again."
+                ),
+            )),
             Ok(teardown) => {
                 let mut inner = self.lock();
                 inner.heads.remove(&id);

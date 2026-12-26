@@ -1823,6 +1823,12 @@ it): the launch clean-up, a later Remove and `nanosb gc` leave it, only
 saves and removes it. *Close pane, keep the clone* while a Kill still saves
 stops that save first (`Workspace::stop_saving`); what it saved stays.
 
+A clone another sandbox's saved config names too (a fork, a restored snapshot,
+running or not: `clone_ops::other_user_of`) is not saved or removed at the end of
+the first one: a Kill answers `Teardown::Shared`, a Remove leaves a note, a
+Recreate is refused, and `/gc` and the launch clean-up pass it over. The end of
+the last one saves it. The TUI's `/kill` and `/destroy` do the same.
+
 On Windows the project clone is the workspace too, as on macOS and Linux
 (`nanosb_host::agent::deploy_plan_with_clone` writes `workspace_mode: shared` with
 the clone as the mount; the TUI plans there as well). Only imported sandboxes

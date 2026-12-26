@@ -93,6 +93,25 @@ pub fn create_project_mount_resuming_each(
     )
 }
 
+/// What the end of a sandbox came to for its project clone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CloneEnd {
+    /// Its work is in the project and the clone is gone; what the user should
+    /// be told.
+    Saved(Vec<String>),
+    /// This sandbox works in it too, a fork: the clone stays as it is, and its
+    /// work is saved at the end of the last one.
+    Shared(String),
+}
+
+/// What to say of a clone that stays for the sandbox `other`.
+pub fn shared_clone(clone: &std::path::Path, other: &str) -> String {
+    format!(
+        "Its project clone {} stays, because the sandbox '{other}' works in it too; removing the last of them saves its work",
+        clone.display()
+    )
+}
+
 /// Save the work of the stopped sandbox in `sandbox_dir` from its clone `pm` to
 /// the project and remove the clone: the end of every Kill, in the desktop and
 /// the TUI. Returns what the user should be told
@@ -100,10 +119,12 @@ pub fn create_project_mount_resuming_each(
 ///
 /// Refused, with the clone left as it is, while work the project lacks is on the
 /// sandbox's own disk ([`crate::deploy::unsaved_work`]): "saved" would be wrong.
+/// Nor is it touched while another sandbox, a fork, works in it
+/// ([`CloneEnd::Shared`]).
 pub fn save_and_remove_clone(
     sandbox_dir: &std::path::Path,
     pm: &mut sandbox::ProjectMount,
-) -> Result<Vec<String>, String> {
+) -> Result<CloneEnd, String> {
     save_and_remove_clone_on(sandbox_dir, pm, cfg!(windows))
 }
 
@@ -111,14 +132,24 @@ fn save_and_remove_clone_on(
     sandbox_dir: &std::path::Path,
     pm: &mut sandbox::ProjectMount,
     windows: bool,
-) -> Result<Vec<String>, String> {
+) -> Result<CloneEnd, String> {
     if let Some(why) = crate::deploy::unsaved_work_on(sandbox_dir, windows) {
         return Err(why);
+    }
+    if let (Some(clone), Some(root), Some(me)) = (
+        &pm.worktree_base,
+        sandbox_dir.parent(),
+        sandbox_dir.file_name(),
+    ) {
+        let other = crate::clone_ops::other_user_of(root, clone, &me.to_string_lossy());
+        if let Some(other) = other {
+            return Ok(CloneEnd::Shared(other));
+        }
     }
     let mut notes = pm.teardown_with_notes()?;
     let at = crate::deploy::saved_work_on(sandbox_dir, windows);
     notes.extend(at.map(|at| format!("the work on the sandbox's own disk was saved as {at}")));
-    Ok(notes)
+    Ok(CloneEnd::Saved(notes))
 }
 
 /// Before a create over the folder of an earlier sandbox of that name, whose
@@ -181,8 +212,45 @@ mod tests {
         refuse_unsaved_disk_on(&dir, true).unwrap();
         assert_eq!(
             save_and_remove_clone_on(&dir, &mut pm, true).unwrap(),
-            ["the work on the sandbox's own disk was saved as refs/nanosb/a1b2c3d4 (commit 0123456789ab)"]
+            CloneEnd::Saved(vec![
+                "the work on the sandbox's own disk was saved as refs/nanosb/a1b2c3d4 (commit 0123456789ab)".into()
+            ])
         );
+        assert!(!clone.exists());
+    }
+
+    /// A fork works in the clone of the sandbox it was made of. That one's end
+    /// leaves the clone where it is, as long as a fork names it, running or not;
+    /// the last one's end saves the work and removes it.
+    #[test]
+    fn a_clone_that_a_fork_works_in_stays() {
+        let src = tempfile::tempdir().unwrap();
+        repo(src.path());
+        let tmp = tempfile::tempdir().unwrap();
+        let mut pm = sandbox::ProjectMount::detect(src.path()).unwrap();
+        let clone = pm
+            .setup_in(
+                &tmp.path().join("clones"),
+                "forked01",
+                &sandbox::BranchStrategy::Auto,
+            )
+            .unwrap();
+        std::fs::write(clone.join("work"), "w").unwrap();
+        let root = tmp.path().join("sandboxes");
+        for name in ["one", "fork", "unrelated"] {
+            std::fs::create_dir_all(root.join(name)).unwrap();
+        }
+        let config = serde_json::json!({"mounts": [{"host_path": clone}]}).to_string();
+        for name in ["one", "fork"] {
+            std::fs::write(root.join(name).join("deploy.json"), &config).unwrap();
+        }
+        let end = save_and_remove_clone(&root.join("one"), &mut pm).unwrap();
+        assert_eq!(end, CloneEnd::Shared("fork".into()));
+        assert!(clone.join("work").exists() && pm.worktree_base.is_some());
+
+        std::fs::remove_dir_all(root.join("fork")).unwrap();
+        let end = save_and_remove_clone(&root.join("one"), &mut pm).unwrap();
+        assert_eq!(end, CloneEnd::Saved(Vec::new()));
         assert!(!clone.exists());
     }
 

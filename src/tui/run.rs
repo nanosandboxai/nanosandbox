@@ -1694,12 +1694,19 @@ fn save_clone(
         return mount.teardown_with_notes();
     };
     let dir = supervisor_sandbox_dir(name);
-    nanosb_host::agent::save_and_remove_clone(&dir, mount).map_err(|e| {
+    let clone = mount.worktree_base.clone().unwrap_or_default();
+    let end = nanosb_host::agent::save_and_remove_clone(&dir, mount).map_err(|e| {
         match nanosb_host::deploy::unsaved_work(&dir) {
             Some(_) => {
                 format!("{e} (`nanosb restart {name}`, then `nanosb stop {name}`, saves it)")
             }
             None => e,
+        }
+    })?;
+    Ok(match end {
+        nanosb_host::agent::CloneEnd::Saved(notes) => notes,
+        nanosb_host::agent::CloneEnd::Shared(other) => {
+            vec![nanosb_host::agent::shared_clone(&clone, &other)]
         }
     })
 }
