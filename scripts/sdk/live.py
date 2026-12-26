@@ -109,8 +109,9 @@ def missing_tools(language, which=shutil.which):
     return [problem for _, problem in answers if problem]
 
 
-def command(language, files, windows=WINDOWS, which=shutil.which):
-    """The command that runs these files, in sdk/<language>."""
+def command(language, files, own_temp=Path("/tmp/nsb"), windows=WINDOWS, which=shutil.which):
+    """The command that runs these files, in sdk/<language>. `own_temp` is for a
+    program that has to be found later, see mark()."""
     names = [Path(f).stem for f in files]
     if language == "python":
         return [sys.executable, "-m", "unittest", "-v", *files]
@@ -127,8 +128,13 @@ def command(language, files, windows=WINDOWS, which=shutil.which):
         return [which("mvn"), "-B", "-ntp", "test", "-Dtest=" + ",".join(names)]
     if language == "kotlin":
         gradlew = "gradlew.bat" if windows else "./gradlew"
-        # In process, or the Kotlin compiler leaves a daemon of its own.
-        return [gradlew, "--no-daemon", "-Pkotlin.compiler.execution.strategy=in-process",
+        # In process, or the Kotlin compiler leaves a daemon of its own. Gradle
+        # does its work in a second process that leaves the wrapper's group. Of
+        # the properties here it gets this one as an argument that can be seen.
+        temp = f"-Djava.io.tmpdir={own_temp.as_posix()}"
+        if " " in temp:
+            temp = f'"{temp}"'
+        return [gradlew, "--no-daemon", f"-Dorg.gradle.jvmargs=-Xmx1g {temp}", "-Pkotlin.compiler.execution.strategy=in-process",
                 "--console=plain", "-q", "e2e"]
     return [which("dotnet"), "test", "--filter", "|".join(names), "--logger", "console;verbosity=detailed",
             "--", "RunConfiguration.TreatNoTestsAsError=true"]
@@ -162,23 +168,48 @@ class Quiet(http.server.SimpleHTTPRequestHandler):
         pass
 
 
-def stop(process, temp):
+def stop(process, temp, run_name):
     """End a program and what it started and left behind."""
     if WINDOWS:
         subprocess.run(["taskkill", "/T", "/F", "/PID", str(process.pid)], capture_output=True)
         # The helpers of a program that has already ended have no parent to be
         # found by, but their socket is in its temporary folder.
         script = ("Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and "
-                  "$_.CommandLine.Contains($env:NSB_TEMP) } | "
+                  "($_.CommandLine.Contains($env:NSB_TEMP) -or $_.CommandLine.Contains($env:NSB_MARK)) } | "
                   "ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }")
         subprocess.run(["powershell", "-NoProfile", "-Command", script], capture_output=True,
-                       env={**os.environ, "NSB_TEMP": str(temp)})
+                       env={**os.environ, "NSB_TEMP": str(temp), "NSB_MARK": mark(run_name)})
     else:
-        try:
-            os.killpg(process.pid, signal.SIGKILL)
-        except OSError:
-            pass  # nothing is left of it
+        end_group(process.pid)
+        for _ in range(5):
+            groups = marked_groups(run_name)
+            if not groups:
+                break
+            for group in groups:
+                end_group(group)
+            time.sleep(0.2)
     process.wait()
+
+
+def end_group(group):
+    try:
+        os.killpg(group, signal.SIGKILL)
+    except OSError:
+        pass  # nothing is left of it
+
+
+def mark(run_name):
+    """The name of a temporary folder of this run, by which a process that has it
+    among its arguments is found after it detached itself."""
+    return f"nsb-{run_name}-gradle"
+
+
+def marked_groups(run_name):
+    """The process groups with a program that carries this run's mark: Gradle
+    starts its build in a process of its own that leaves the wrapper's group."""
+    said = subprocess.run(["ps", "-axww", "-o", "pgid=,args="], capture_output=True, text=True, errors="replace")
+    rows = (line.split(None, 1) for line in said.stdout.splitlines())
+    return {int(row[0]) for row in rows if len(row) == 2 and mark(run_name) in row[1]} - {os.getpgrp()}
 
 
 def of_run(name, run):
@@ -259,7 +290,9 @@ def run(language, sdk, env, homes, run_id, minutes):
         temp = sdk.parent / "temp" / CODE[language]
         temp.mkdir(parents=True)
         env.update(TEMP=str(temp), TMP=str(temp))
-    cmd = command(language, files)
+    own_temp = temp / mark(name)
+    own_temp.mkdir()
+    cmd = command(language, files, own_temp)
     with tempfile.TemporaryFile() as out:
         process = subprocess.Popen(cmd, cwd=sdk / language, env=env, stdin=subprocess.DEVNULL, stdout=out,
                                    stderr=subprocess.STDOUT, start_new_session=not WINDOWS,
@@ -272,12 +305,12 @@ def run(language, sdk, env, homes, run_id, minutes):
         if status is None:
             ended = f"stopped after {(time.monotonic() - began) / 60:.1f} minutes"
         if status != 0:
-            stop(process, temp)
+            stop(process, temp, name)
             for home in (Path(env["NANOSB_HOME"]), first_home):
                 for problem in sweep(home, name, remover(sdk, env)):
                     ended += f"\n{problem}"
-            for folder in temp.glob(f"nsb-{name}-*"):
-                shutil.rmtree(folder, ignore_errors=True)
+        for folder in temp.glob(f"nsb-{name}-*"):
+            shutil.rmtree(folder, ignore_errors=True)
         if not left_of(first_home, name):
             shutil.rmtree(first_home, ignore_errors=True)
         out.seek(0)

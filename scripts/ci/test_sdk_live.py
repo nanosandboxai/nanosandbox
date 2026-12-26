@@ -6,6 +6,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -159,8 +160,10 @@ class Runner(unittest.TestCase):
             said = subprocess.run(cmd, cwd=tmp, capture_output=True, text=True, check=True).stdout
         self.assertEqual(said.split(), ["a", "b", '["-v"]'])
 
-    def test_kotlin_leaves_no_compiler_daemon(self):
-        self.assertIn("-Pkotlin.compiler.execution.strategy=in-process", live.command("kotlin", ["e2e/E2E.kt"]))
+    def test_kotlin_leaves_no_daemon_that_cannot_be_found(self):
+        cmd = live.command("kotlin", ["e2e/E2E.kt"], Path("/a b", live.mark("kt5a")))
+        self.assertIn("-Pkotlin.compiler.execution.strategy=in-process", cmd)
+        self.assertIn('-Dorg.gradle.jvmargs=-Xmx1g "-Djava.io.tmpdir=/a b/nsb-kt5a-gradle"', cmd)
 
     def test_the_users_own_home_is_refused(self):
         with tempfile.TemporaryDirectory() as user:
@@ -169,6 +172,7 @@ class Runner(unittest.TestCase):
             Path(user, "link").symlink_to(real)
             self.assertTrue(live.is_real_home(real, Path(user)))
             self.assertTrue(live.is_real_home(Path(user, "link"), Path(user)))
+            Path(user, "other").mkdir()
             self.assertFalse(live.is_real_home(Path(user, "other"), Path(user)))
             res = subprocess.run(
                 [sys.executable, str(ROOT / "scripts/sdk/live.py"), "--helper", sys.executable, "--home", str(real)],
@@ -252,6 +256,16 @@ class Sweep(unittest.TestCase):
         self.assertEqual(self.names(), ["go1-a"], "a listed sandbox still runs: its folder stays")
 
 
+def ended(pid):
+    for _ in range(50):
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        time.sleep(0.1)
+    return False
+
+
 @unittest.skipIf(os.name == "nt", "the programs are shell scripts")
 class Ends(unittest.TestCase):
     """run() with programs of the test in place of a language's."""
@@ -270,7 +284,7 @@ class Ends(unittest.TestCase):
             return []
         env = {**os.environ, "NANOSB_HOME": str(self.tmp / "home")}
         with mock.patch.object(live, "missing_tools", lambda language: []), \
-                mock.patch.object(live, "command", lambda language, files: ["sh", "-c", script]), \
+                mock.patch.object(live, "command", lambda language, files, own_temp: ["sh", "-c", script]), \
                 mock.patch.object(live, "sweep", sweep):
             return live.run("go", self.tmp / "sdk", env, self.tmp / "homes", "5a", minutes)
 
@@ -299,13 +313,17 @@ class Ends(unittest.TestCase):
 
     def test_what_a_killed_program_started_is_ended(self):
         _, _, said = self.end("sleep 100 & echo $!; kill -9 $$")
-        for _ in range(50):
-            try:
-                os.kill(int(said.split()[0]), 0)
-            except ProcessLookupError:
-                return
-            time.sleep(0.1)
-        self.fail("it still runs")
+        self.assertTrue(ended(int(said.split()[0])))
+
+    def test_a_program_that_left_the_group_is_found_by_the_runs_mark(self):
+        """As Gradle's build process does. One with another run's mark stays."""
+        detached = f"{sys.executable} -c 'import os, time; os.setsid(); time.sleep(100)'"
+        _, _, said = self.end(f'{detached} /x/nsb-go5a-gradle & a=$!; {detached} /x/nsb-go5ax-gradle & '
+                              "echo $a $!; sleep 1; kill -9 $$")
+        ours, other = (int(pid) for pid in said.split()[:2])
+        self.addCleanup(os.kill, other, signal.SIGKILL)
+        self.assertTrue(ended(ours))
+        os.kill(other, 0)
 
 
 if __name__ == "__main__":
