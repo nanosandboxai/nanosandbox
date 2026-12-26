@@ -50,11 +50,13 @@ A pull progress event is `{ layer, current, total, done }` per layer.
   cached that a removal then deletes.
 - **Registry TLS trust.** Every pull (helper, `nanosb pull`/`run`, `nanosb
   supervise`) verifies registry certificates against the OS trust store
-  (macOS keychains, the Linux CA bundle or `SSL_CERT_FILE` / `SSL_CERT_DIR`,
-  the Windows certificate store), so corporate CAs work; when that set is empty
+  (macOS keychains, the Linux CA bundle, the Windows certificate store, or the
+  certificates named by `SSL_CERT_FILE` / `SSL_CERT_DIR` in its place), so
+  corporate CAs work; when that set is empty
   or unreadable, the bundled Mozilla roots are used. Windows also adds the
   bundled roots to its OS set, because a fresh machine's store is not complete
-  (a root an administrator removed is still trusted if the bundled set has it).
+  (a root an administrator removed is still trusted if the bundled set has it);
+  with `SSL_CERT_FILE` or `SSL_CERT_DIR` set it adds nothing.
   On macOS, pulls no longer go through the system's
   platform verifier, so certificate revocation is not checked through the
   OS; a registry configured with `skip_tls_verify` still skips verification.

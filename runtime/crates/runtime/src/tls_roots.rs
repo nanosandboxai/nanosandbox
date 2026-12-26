@@ -18,10 +18,14 @@
 //! first needs it, so the store of a fresh machine is not complete (Docker
 //! Hub's root is missing), and the Mozilla set is added to the OS roots. A root
 //! an administrator removed is therefore trusted again through the bundled set.
+//! `SSL_CERT_FILE` / `SSL_CERT_DIR` replace the OS store on every system,
+//! Windows included (`rustls-native-certs` reads them first); whoever set one
+//! chose the list, so the bundled roots are not added to it.
 
 use oci_client::client::{Certificate, CertificateEncoding};
 use rustls_pki_types::CertificateDer;
 use std::collections::HashSet;
+use std::ffi::OsStr;
 use std::sync::OnceLock;
 use tracing::{debug, warn};
 
@@ -30,7 +34,8 @@ use tracing::{debug, warn};
 enum RootSource {
     /// The OS trust store.
     Os,
-    /// The OS trust store plus the bundled Mozilla root set (Windows).
+    /// The OS trust store plus the bundled Mozilla root set (Windows, see
+    /// [`add_bundled`]).
     OsAndBundled,
     /// The bundled Mozilla root set (the OS set was empty or unloadable).
     Bundled,
@@ -41,7 +46,7 @@ static ROOTS: OnceLock<Vec<Certificate>> = OnceLock::new();
 /// The roots every image-pull client trusts (DER), loaded on first use.
 /// Never empty.
 pub fn registry_roots() -> Vec<Certificate> {
-    roots_in(&ROOTS, load_roots)
+    roots_in(&ROOTS, || load_roots().1)
 }
 
 /// The roots in `cell`, loading them with `load` on first use. Until the
@@ -60,18 +65,21 @@ fn roots_in(
 }
 
 /// Load the OS roots (with the bundled ones: see [`choose_roots`]).
-fn load_roots() -> Vec<Certificate> {
+fn load_roots() -> (RootSource, Vec<Certificate>) {
     let os = std::panic::catch_unwind(load_os_roots).unwrap_or_else(|_| {
         warn!("Loading the OS trust store panicked; using the bundled roots");
         Vec::new()
     });
-    let (source, certs) = choose_roots(os, cfg!(windows));
+    let file = std::env::var_os("SSL_CERT_FILE");
+    let dir = std::env::var_os("SSL_CERT_DIR");
+    let add = add_bundled(cfg!(windows), file.as_deref(), dir.as_deref());
+    let (source, certs) = choose_roots(os, add);
     debug!(
         "Image pulls trust {} root certificates ({:?})",
         certs.len(),
         source
     );
-    certs
+    (source, certs)
 }
 
 /// Loads the roots in the background so the first pull finds them ready.
@@ -106,6 +114,16 @@ fn load_os_roots() -> Vec<CertificateDer<'static>> {
         warn!("Could not load an OS root certificate: {e}");
     }
     result.certs
+}
+
+/// Whether the bundled roots join the OS ones: on Windows, unless
+/// `SSL_CERT_FILE` or `SSL_CERT_DIR` replaced its store. Set as
+/// `rustls-native-certs` takes it: any `SSL_CERT_FILE` value, or an
+/// `SSL_CERT_DIR` that names at least one directory.
+fn add_bundled(windows: bool, cert_file: Option<&OsStr>, cert_dir: Option<&OsStr>) -> bool {
+    let names_a_dir =
+        cert_dir.is_some_and(|dirs| std::env::split_paths(dirs).any(|d| !d.as_os_str().is_empty()));
+    windows && cert_file.is_none() && !names_a_dir
 }
 
 /// Keeps the OS roots rustls can use and, with `add_bundled`, adds the bundled
@@ -247,6 +265,42 @@ mod tests {
 
     fn bundled() -> &'static [CertificateDer<'static>] {
         webpki_root_certs::TLS_SERVER_ROOT_CERTS
+    }
+
+    /// The guard of the wiring: what `load_roots` itself hands the pulls on
+    /// this system.
+    #[test]
+    fn only_windows_adds_the_bundled_roots_to_the_os_store() {
+        let (source, certs) = load_roots();
+        let file = std::env::var_os("SSL_CERT_FILE");
+        let dir = std::env::var_os("SSL_CERT_DIR");
+        if add_bundled(cfg!(windows), file.as_deref(), dir.as_deref()) {
+            let ders: HashSet<&[u8]> = certs.iter().map(|c| c.data.as_slice()).collect();
+            assert!(bundled().iter().all(|c| ders.contains(c.as_ref())));
+        } else {
+            assert_ne!(source, RootSource::OsAndBundled);
+        }
+    }
+
+    /// `SSL_CERT_FILE` / `SSL_CERT_DIR` replace the OS store: whoever set one
+    /// chose the list, so nothing is added to it. What counts as set is what
+    /// `rustls-native-certs` takes as set.
+    #[test]
+    fn a_chosen_certificate_list_gets_no_bundled_roots() {
+        let empty = OsStr::new("");
+        let path = OsStr::new("company-ca.pem");
+        let separators = std::env::join_paths(["", ""]).unwrap();
+        assert!(add_bundled(true, None, None));
+        assert!(add_bundled(true, None, Some(empty)));
+        assert!(add_bundled(true, None, Some(&separators)));
+        assert!(!add_bundled(true, Some(path), None));
+        assert!(!add_bundled(true, None, Some(path)));
+        assert!(!add_bundled(true, Some(path), Some(path)));
+        // An empty file name still replaces the store (and loads nothing).
+        assert!(!add_bundled(true, Some(empty), None));
+        for file in [None, Some(path)] {
+            assert!(!add_bundled(false, file, None));
+        }
     }
 
     #[test]
