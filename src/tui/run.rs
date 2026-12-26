@@ -2298,10 +2298,15 @@ pub(crate) async fn spawn_supervisor_panel(
     let starting = match nanosb_protocol::check_sandbox_name(&name) {
         Err(e) => Err(anyhow::anyhow!(e.message)),
         Ok(()) => tokio::task::spawn_blocking(move || {
-            nanosb_host::starting::claim_telling(&dir, &|what| {
+            let say = |what: &str| {
                 let message = what.to_string();
                 let _ = tell.send(AppEvent::SandboxCreating { panel_id, message });
-            })
+            };
+            let waiter = nanosb_host::starting::Waiter {
+                say: &say,
+                gone: &|| false,
+            };
+            nanosb_host::starting::claim_for(&dir, &waiter)
         })
         .await
         .unwrap_or_else(|e| Err(e.into())),
