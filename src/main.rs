@@ -1225,7 +1225,6 @@ mod cli {
         verbose: bool,
     ) -> anyhow::Result<()> {
         use crate::supervisor::client::SupervisorClient;
-        use std::collections::HashSet;
         use std::path::PathBuf;
 
         let path = PathBuf::from(file);
@@ -1304,15 +1303,26 @@ mod cli {
         }
 
         if prune {
-            let declared: HashSet<String> = configs
-                .iter()
-                .map(|(_, c)| c.sandbox.name.clone())
-                .collect();
+            // The same sandbox can have other letter case there: the file system
+            // says whether it is the same folder.
+            use nanosb_platform::fs::path_file_id;
+            let is_declared = |name: &str, dir: &std::path::Path| {
+                configs.iter().map(|(_, c)| &c.sandbox.name).any(|n| {
+                    let there = path_file_id(&nanosb_host::supervisor::sandbox_dir(n));
+                    *n == name
+                        || match (there, path_file_id(dir)) {
+                            (Ok(there), Ok(id)) => there == id,
+                            (Err(e), _) if e.kind() == std::io::ErrorKind::NotFound => false,
+                            // It can't say: rather kept than deleted.
+                            _ => n.eq_ignore_ascii_case(name),
+                        }
+                })
+            };
             for dir in supervisor_sandbox_dirs() {
                 let Some(name) = dir.file_name().map(|n| n.to_string_lossy().to_string()) else {
                     continue;
                 };
-                if declared.contains(&name) || !dir.join("config.json").exists() {
+                if is_declared(&name, &dir) || !dir.join("config.json").exists() {
                     continue;
                 }
                 if dry_run {
