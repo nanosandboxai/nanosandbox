@@ -33,7 +33,7 @@ your current shell.
 
 ```bash
 # Install a specific version
-DEPS_VERSION=v0.3.0 curl -fsSL .../install-deps.sh | bash
+DEPS_VERSION=v0.4.0 curl -fsSL .../install-deps.sh | bash
 
 # Custom install prefix
 NANOSB_HOME=/opt/nanosandbox curl -fsSL .../install-deps.sh | bash

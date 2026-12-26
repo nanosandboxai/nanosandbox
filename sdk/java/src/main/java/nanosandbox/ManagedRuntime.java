@@ -56,7 +56,7 @@ public final class ManagedRuntime implements AutoCloseable {
    * has not set {@code NANOSB_VERSION}, so {@code ai.nanosandbox:nanosandbox-sdk:0.3.0}
    * provisions the matching runtime v0.3.0. The Kotlin SDK reuses this class.
    */
-  static final String SDK_VERSION = "0.3.0";
+  static final String SDK_VERSION = "0.4.0";
 
   private final Process proc;
   public final Path dir;

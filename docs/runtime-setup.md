@@ -113,7 +113,7 @@ from the repo root) and attaches it to each GitHub release, along with a
 `.sha256` sidecar:
 
 ```bash
-scripts/sdk/build-runtime-bundle.sh 0.3.0 --out dist
+scripts/sdk/build-runtime-bundle.sh 0.4.0 --out dist
 # → dist/nanosandbox-runtime-darwin-arm64.tar.gz (+ .sha256)
 ```
 
