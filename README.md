@@ -14,6 +14,7 @@ sandboxes (via [libkrun](https://github.com/containers/libkrun)).
 | `crates/commands` | Shared slash-command parser, help table, completion (no TUI, no FFI) |
 | `crates/host` | Thin host layer: supervisor client + state, shared agent create path (no TUI, no FFI) |
 | `crates/mcp-broker` | The desktop app's MCP sign-in: OAuth on the host and the local proxy sandboxes reach signed-in MCP servers through (no TUI, no FFI, no Tauri; see [`docs/desktop.md`](docs/desktop.md#signing-in-to-mcp-servers)) |
+| `crates/volume` | Volume checkpoints: a disk image saved as encrypted, content-addressed blocks and restored exactly (no VM, no network, no CLI; used by nothing yet, see [`docs/decisions/volume-checkpoints.md`](docs/decisions/volume-checkpoints.md)) |
 | `runtime/` | MicroVM engine (libkrun FFI), OCI images; `runtime/crates/runtime-config` holds the FFI-free config types |
 | `sandbox/` | Agent-aware sandbox SDK + `deploy` module + `sandbox.yml` parsing |
 | `sdk/` | Eight language SDKs + conformance harness (see [`sdk/README.md`](sdk/README.md)) |
@@ -995,7 +996,8 @@ Beyond a single container, a sandbox can expose persistent volumes, disk
 snapshots, published ports, and an explicit security context. Design decisions:
 
 - [Snapshots](docs/decisions/snapshots.md) — disk-only snapshots.
-- [Volume backings](docs/decisions/volume-backings.md) — directory-backed volumes.
+- [Volume backings](docs/decisions/volume-backings.md) — folder and disk-image volumes.
+- [Volume checkpoints](docs/decisions/volume-checkpoints.md) — the format for saved volumes (not in use yet).
 - [Networking & dynamic publish scope](docs/decisions/networking-dynamic-publish-scope.md).
 - [Security context contract](docs/decisions/security-context-contract.md).
 - [Multi-container-per-VM](docs/decisions/multi-container-per-vm.md) — v1 keeps one container per VM.
