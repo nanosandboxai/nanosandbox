@@ -17,7 +17,7 @@ The only Windows machine is an Azure VM. You drive it from the Mac with
 | OS / size | Windows 11 Pro 25H2 x64, `Standard_D4s_v6` (4 vCPU, nested virtualization) |
 | WHP | `HypervisorPlatform` enabled; `WHvCreatePartition` verified working |
 | Network | private IP only (no public IP, no RDP from outside); outbound via NAT |
-| Toolchain | Rust 1.94.0 at `C:\rust`, VS 2022 Build Tools (MSVC), Git; repo clone at `C:\dev\nanosandbox` |
+| Toolchain | rustup at `C:\rust` (Rust 1.101.0, from `rust-toolchain.toml`), VS 2022 Build Tools (MSVC), Git; repo clone at `C:\dev\nanosandbox` |
 | Cost | about $0.40/h while running; auto-shutdown 19:00 UTC |
 
 ## Workflow

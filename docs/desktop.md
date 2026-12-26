@@ -211,10 +211,9 @@ nothing as from the internet, so SmartScreen does not ask.
 
 ## Build and run from source
 
-Requirements: Rust 1.94, Node 22, and on Linux the WebKitGTK stack
+Requirements: Rust 1.101.0, Node 22, and on Linux the WebKitGTK stack
 (`libwebkit2gtk-4.1-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev
-librsvg2-dev libayatana-appindicator3-dev`). On Windows: Rust 1.100.1 (as the
-Windows backend crates need; `RUSTUP_TOOLCHAIN=1.100.1`), the MSVC build
+librsvg2-dev libayatana-appindicator3-dev`). On Windows: the MSVC build
 tools, WebView2 (part of Windows 11) and Git for Windows (Git Bash runs
 `bundle-sidecars.sh`).
 

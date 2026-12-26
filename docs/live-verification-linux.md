@@ -68,7 +68,7 @@ signal → typed `unsupported`; `SIGTERM` stops). It needs the guest exec-agent
 staged for the host arch:
 
 ```bash
-rustup target add x86_64-unknown-linux-musl --toolchain 1.94.0
+rustup target add x86_64-unknown-linux-musl --toolchain 1.101.0
 ( cd guest/crates/exec-agent && RUSTFLAGS="-C linker=rust-lld" \
     cargo build --target x86_64-unknown-linux-musl --release )
 mkdir -p ~/.nanosandbox/guest-bin

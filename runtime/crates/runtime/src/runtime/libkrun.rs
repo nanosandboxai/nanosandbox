@@ -17,6 +17,7 @@
 //! - gvproxy sidecar process provides user-mode networking when available
 
 use super::ffi;
+use super::guest_owner::{self, set_guest_owner, AGENT_SHARE_MODE};
 use super::gvproxy::{GvproxyInstance, GvproxyManager};
 use crate::config::{
     ConsoleSpec, DockerConfig, DockerNetwork, ExtraMount, Mount, MountType, NetworkScope,
@@ -844,6 +845,20 @@ pub fn handle_boot_vm_subprocess() -> ! {
             eprintln!("internal-boot-vm: failed to materialize scripts: {}", e);
             std::process::exit(1);
         }
+        let owned = match config.user.as_deref() {
+            Some(user) if !config.patches.is_empty() => {
+                resolve_guest_user(rootfs, user, config.home.as_deref())
+                    .map(|(uid, gid, home)| (Some((uid, gid)), home))
+            }
+            _ => Ok((None, None)),
+        }
+        .and_then(|(owner, home)| {
+            guest_owner::own_patched(rootfs, &config.patches, home.as_deref(), owner.as_ref())
+        });
+        if let Err(e) = owned {
+            eprintln!("internal-boot-vm: failed to own rootfs patches: {}", e);
+            std::process::exit(1);
+        }
     }
 
     // Build environment variables for the VM
@@ -1247,14 +1262,8 @@ fn clone_rootfs(src: &std::path::Path, dst: &std::path::Path) -> std::result::Re
             return Ok(());
         }
     }
-    copy_dir_recursive(src, dst)
-}
-
-fn copy_dir_recursive(
-    src: &std::path::Path,
-    dst: &std::path::Path,
-) -> std::result::Result<(), String> {
-    runtime_config::patch::copy_dir_recursive(src, dst)
+    // Carries the guest's ownership xattrs, which `fs::copy` drops on Linux.
+    crate::image::copy_dir_recursive(src, dst).map_err(|e| e.to_string())
 }
 
 /// Boot-time configuration carried from the sandbox state into the VM
@@ -1657,6 +1666,23 @@ impl LibkrunRuntime {
                 .zip(boot_env_file_host_path(extra_mounts))
                 .map(|(agent_mount, host_path)| (format!("{}/env", agent_mount.target), host_path)),
         };
+        // The `agent` share is the runtime's own: root's in the guest, so a
+        // workload cannot add or replace anything in it, even with the host
+        // user's uid (an entry of a share other than the root keeps the host
+        // owner where no owner is recorded).
+        if let Some(agent) = extra_mounts
+            .iter()
+            .find(|m| m.tag == "agent" && !m.readonly)
+        {
+            let share = Path::new(&agent.host_path);
+            set_guest_owner(share, "0", Some("0"), AGENT_SHARE_MODE)?;
+            // On every boot: a workload with the host's uid could otherwise
+            // take its mode away for good.
+            let bin = share.join("exec-agent");
+            if std::fs::symlink_metadata(&bin).is_ok_and(|m| m.is_file()) {
+                set_guest_owner(&bin, "0", Some("0"), 0o755)?;
+            }
+        }
         let env_file = env_file_at
             .map(|(guest_path, host_path)| {
                 let mut file_env: std::collections::BTreeMap<String, String> =
@@ -1685,6 +1711,8 @@ impl LibkrunRuntime {
                 }
                 write_private_env_file(&host_path, &encoded)
                     .map_err(|e| format!("failed to write {}: {}", host_path.display(), e))?;
+                // Secrets: root's and private in the guest until init removes it.
+                set_guest_owner(&host_path, "0", Some("0"), 0o600)?;
                 Ok::<String, String>(guest_path)
             })
             .transpose()?;
@@ -1772,20 +1800,29 @@ impl LibkrunRuntime {
         } else {
             (user, workdir)
         };
+        if disk.is_none() {
+            guest_owner::own_unowned_root(Path::new(rootfs_path), rootfs_source)?;
+        }
+        // The workload's ids, for the folders made for it below.
+        let mut workload_owner: Option<guest_owner::Owner> = None;
+        let mut workload_home: Option<String> = None;
         if let Some(user) = user {
             let (uid, gid, resolved_home) =
                 resolve_guest_user(std::path::Path::new(rootfs_path), user, home)?;
+            workload_owner = Some((uid.clone(), gid.clone()));
             let guest_config = "/.nanosb_user.json";
             let host_config = std::path::Path::new(rootfs_path).join(".nanosb_user.json");
             let doc = match gid {
                 Some(ref g) => serde_json::json!({ "uid": uid, "gid": g }),
                 None => serde_json::json!({ "uid": uid }),
             };
-            std::fs::write(
+            // Root's and read-only from the start (init also chowns and
+            // chmods it, but only once it runs).
+            guest_owner::write_root_file(
                 &host_config,
-                serde_json::to_string(&doc).unwrap_or_default(),
-            )
-            .map_err(|e| format!("failed to write {}: {}", host_config.display(), e))?;
+                serde_json::to_string(&doc).unwrap_or_default().as_bytes(),
+                0o444,
+            )?;
             env_vars.push(format!("KRUN_CONFIG={}", guest_config));
 
             let name_part = user.split(':').next().unwrap_or(user);
@@ -1802,13 +1839,14 @@ impl LibkrunRuntime {
                 }
                 // Materialize the home directory inside the guest rootfs so the
                 // dropped-privilege process (and its config mounts) has a target.
-                let host_home = std::path::Path::new(rootfs_path).join(h.trim_start_matches('/'));
-                if !host_home.exists() {
-                    std::fs::create_dir_all(&host_home).map_err(|e| {
-                        format!("failed to create home {}: {}", host_home.display(), e)
-                    })?;
-                }
+                guest_owner::make_guest_dir(
+                    Path::new(rootfs_path),
+                    &h,
+                    Some(&h),
+                    workload_owner.as_ref(),
+                )?;
                 env_vars.push(format!("KRUN_HOME={}", h));
+                workload_home = Some(h);
             }
         }
 
@@ -1817,11 +1855,26 @@ impl LibkrunRuntime {
         // home (`/home/developer`), which pure images do not ship.
         if let Some(wd) = workdir {
             if wd.starts_with('/') {
-                let host_wd = std::path::Path::new(rootfs_path).join(wd.trim_start_matches('/'));
-                if !host_wd.exists() {
-                    std::fs::create_dir_all(&host_wd).map_err(|e| {
-                        format!("failed to create workdir {}: {}", host_wd.display(), e)
-                    })?;
+                guest_owner::make_guest_dir(
+                    Path::new(rootfs_path),
+                    wd,
+                    workload_home.as_deref(),
+                    workload_owner.as_ref(),
+                )?;
+            }
+        }
+        // The folders init would make, as root, for mounts in the home: made
+        // here as the workload's, so that it can write beside a mount
+        // (`~/.config` for `~/.config/goose`).
+        if let (None, Some(h)) = (disk, workload_home.as_deref()) {
+            for m in extra_mounts {
+                if Path::new(&m.target).starts_with(h) && Path::new(&m.host_path).is_dir() {
+                    guest_owner::make_guest_dir(
+                        Path::new(rootfs_path),
+                        &m.target,
+                        Some(h),
+                        workload_owner.as_ref(),
+                    )?;
                 }
             }
         }
