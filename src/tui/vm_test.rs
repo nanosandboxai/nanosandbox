@@ -1,7 +1,8 @@
 //! Scripted VM end-to-end test for the TUI.
 //!
 //! Drives the extracted headless event loop through a real supervised sandbox
-//! lifecycle: create, connect, send data, reconnect, kill, verify cleanup.
+//! lifecycle: create, connect, send data, reconnect, stop, restart, kill, verify
+//! cleanup.
 //!
 //! ## Run command
 //!
@@ -43,9 +44,10 @@ use super::run::{add_agent_from_config, handle_command, handle_event};
 /// 7. Assert `supervisor_name().is_some()` and `mode == PanelMode::Terminal`.
 /// 8. Assert console output (`VM_E2E_READY`) reaches the panel as TerminalData.
 /// 9. `/reconnect` — assert reconnecting state, then wait for Terminal again.
-/// 10. `/kill` — assert panel list is empty.
-/// 11. Assert the sandbox is gone via `SupervisorClient`.
-/// 12. Best-effort cleanup.
+/// 10. `/stop`, then `/restart` — wait for Terminal and a new run.
+/// 11. `/kill` — assert panel list is empty.
+/// 12. Assert the sandbox is gone via `SupervisorClient`.
+/// 13. Best-effort cleanup.
 #[tokio::test]
 #[ignore]
 async fn test_tui_vm_end_to_end() {
@@ -185,7 +187,38 @@ async fn test_tui_vm_end_to_end() {
         }
     }
 
-    // ── Phase 4: /kill ──────────────────────────────────────────────────
+    // ── Phase 4: /stop, then /restart ───────────────────────────────────
+    // The new run is this panel's, whatever state the stopped one left.
+    let client = crate::supervisor::client::SupervisorClient::new(&name);
+    let before = client.read_state().expect("a running sandbox has a state");
+    handle_command(&mut app, Command::Stop { target: None }, &tx).await;
+    let stop_deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+    while client.is_running() {
+        assert!(
+            tokio::time::Instant::now() < stop_deadline,
+            "sandbox still running 60s after /stop"
+        );
+        if let Ok(Some(ev)) = tokio::time::timeout(Duration::from_millis(20), rx.recv()).await {
+            let _ = handle_event(&mut app, ev, &tx).await;
+        }
+    }
+    handle_command(&mut app, Command::Restart { target: None }, &tx).await;
+    let restart_deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+    while app.panels[0].mode != PanelMode::Terminal {
+        assert_eq!(app.panels[0].loading_error, None, "/restart failed");
+        assert!(
+            tokio::time::Instant::now() < restart_deadline,
+            "panel never returned to Terminal after /restart (60s timeout)"
+        );
+        if let Ok(Some(ev)) = tokio::time::timeout(Duration::from_millis(500), rx.recv()).await {
+            let _ = handle_event(&mut app, ev, &tx).await;
+        }
+    }
+    let after = client.read_state().expect("the new run has a state");
+    assert_ne!(after.started_at, before.started_at);
+    assert_eq!(after.state, crate::supervisor::SandboxState::Running);
+
+    // ── Phase 5: /kill ──────────────────────────────────────────────────
     handle_command(
         &mut app,
         Command::Kill {
@@ -200,10 +233,9 @@ async fn test_tui_vm_end_to_end() {
         "expected all panels to be removed after /kill"
     );
 
-    // ── Phase 5: Verify sandbox is gone ─────────────────────────────────
+    // ── Phase 6: Verify sandbox is gone ─────────────────────────────────
     // `is_running()` reports real liveness (control socket + supervisor PID),
     // so `!is_running()` means the supervisor is gone.
-    let client = crate::supervisor::client::SupervisorClient::new(&name);
     let gone_deadline = tokio::time::Instant::now() + Duration::from_secs(30);
     while client.is_running() {
         if tokio::time::Instant::now() > gone_deadline {

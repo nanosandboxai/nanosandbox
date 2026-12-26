@@ -325,12 +325,12 @@ impl ApplyBackend for Fake {
         self.calls.borrow_mut().push("materialize".into());
         Ok(())
     }
-    fn spawn(&self, sp: &SupervisorSpawn) -> anyhow::Result<u32> {
+    fn spawn(&self, sp: &SupervisorSpawn) -> anyhow::Result<Spawned> {
         self.calls.borrow_mut().push(format!("spawn {}", sp.name));
         *self.spawned.borrow_mut() = Some(sp.clone());
-        Ok(42)
+        Ok(Spawned::new(42, None))
     }
-    fn wait_running(&self, name: &str, _dir: &Path) -> anyhow::Result<()> {
+    fn wait_running(&self, name: &str, _dir: &Path, _: &Spawned) -> anyhow::Result<()> {
         self.calls.borrow_mut().push(format!("wait {name}"));
         if self.fail_wait {
             anyhow::bail!("timed out waiting for sandbox to start")

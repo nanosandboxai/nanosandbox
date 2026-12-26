@@ -4139,7 +4139,7 @@ pane's sandbox and the path are resolved in Rust, colour codes removed;
 refreshed about once a second while the pane starts); **Hide log** collapses
 it. A start never waits on a sandbox that has stopped: the host's waits
 (`nanosb_host::deploy` `wait_for_running*`, `wait_for_exec_channel*`) end as
-soon as the sandbox's `state.json` is terminal or a `starting` state's
+soon as this run's `state.json` is terminal or a `starting` state's
 supervisor process is gone, and the supervisor fails the start the moment
 its VM exits during boot (`state.json` `failure`: the phase and the VM's
 last log lines, see `docs/runtime-capability-contract.md` §3.1) — a VM that

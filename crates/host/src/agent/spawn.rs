@@ -4,8 +4,8 @@
 use std::path::{Path, PathBuf};
 
 use crate::deploy::{
-    extract_boot_env, stage_exec_agent, wire_docker, Origin, SupervisorSpawn, EXEC_AGENT_IDLE_ARG,
-    EXEC_VSOCK_PORT,
+    extract_boot_env, stage_exec_agent, wire_docker, Origin, Spawned, SupervisorSpawn,
+    EXEC_AGENT_IDLE_ARG, EXEC_VSOCK_PORT,
 };
 
 /// The supervisor executable used when the caller does not supply one:
@@ -21,14 +21,12 @@ pub fn supervisor_exe_default() -> anyhow::Result<PathBuf> {
     }
 }
 
-/// Spawn a detached supervisor process via `exe` and return its pid. The child
-/// is re-parented to init; use [`spawn_supervisor_foreground`] when the caller
-/// must own and reap it.
-pub fn spawn_supervisor_with_pid(exe: &Path, sp: &SupervisorSpawn) -> anyhow::Result<u32> {
-    let child = spawn_supervisor_child(exe, sp, false)?;
-    let pid = child.id();
-    drop(child);
-    Ok(pid)
+/// Spawn a detached supervisor process via `exe`. The child is re-parented to
+/// init; use [`spawn_supervisor_foreground`] when the caller must own and reap
+/// it.
+pub fn spawn_supervisor_with_pid(exe: &Path, sp: &SupervisorSpawn) -> anyhow::Result<Spawned> {
+    let (_child, spawned) = spawn_supervisor_child(exe, sp, false)?;
+    Ok(spawned)
 }
 
 /// Spawn the supervisor via `exe` as a live child of the caller (no `setsid`,
@@ -37,7 +35,7 @@ pub fn spawn_supervisor_with_pid(exe: &Path, sp: &SupervisorSpawn) -> anyhow::Re
 pub fn spawn_supervisor_foreground(
     exe: &Path,
     sp: &SupervisorSpawn,
-) -> anyhow::Result<std::process::Child> {
+) -> anyhow::Result<(std::process::Child, Spawned)> {
     spawn_supervisor_child(exe, sp, true)
 }
 
@@ -45,7 +43,7 @@ fn spawn_supervisor_child(
     exe: &Path,
     sp: &SupervisorSpawn,
     foreground: bool,
-) -> anyhow::Result<std::process::Child> {
+) -> anyhow::Result<(std::process::Child, Spawned)> {
     let supervisor_log = admit_then_write(sp, || {
         let (need_mb, need_cpus) = sandbox_resources(&sp.config_json);
         crate::capacity::reserve(&sp.name, need_mb, need_cpus).map_err(|e| anyhow::anyhow!("{e}"))
@@ -78,8 +76,16 @@ fn spawn_supervisor_child(
     // The supervisor outlives its caller: it must hold none of the
     // caller's descriptors (macOS: a socket being made on another thread).
     nanosb_platform::process::no_inherited_fds(&mut cmd);
+    // The last run's state stays until this one writes its own: a start that is
+    // refused or fails before that changes nothing about it.
+    let last_run = crate::supervisor::client::SupervisorClient::at(sp.sandbox_dir.clone())
+        .read_state()
+        .map(|s| s.started_at);
     match cmd.spawn() {
-        Ok(child) => Ok(child),
+        Ok(child) => {
+            let spawned = Spawned::new(child.id(), last_run);
+            Ok((child, spawned))
+        }
         Err(e) => {
             crate::capacity::release_reservation(&sp.name);
             Err(anyhow::anyhow!("failed to spawn supervisor: {}", e))

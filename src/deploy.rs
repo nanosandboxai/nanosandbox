@@ -11,7 +11,7 @@ pub use nanosb_host::deploy::{
     ensure_docker_data_disk, exec_agent_path, extract_boot_env, guest_bin_dir, materialize_docker,
     plan_docker, prepare_supervisor_spawn, stage_exec_agent, wait_for_exec_channel,
     wait_for_running, wait_for_running_at, wire_docker, wire_exec_agent, DockerWiring, Origin,
-    StartWatch, SupervisorSpawn, EXEC_AGENT_IDLE_ARG, EXEC_VSOCK_PORT,
+    Spawned, StartWatch, SupervisorSpawn, EXEC_AGENT_IDLE_ARG, EXEC_VSOCK_PORT,
     SUPERVISOR_START_TIMEOUT_SECS,
 };
 
@@ -19,7 +19,9 @@ pub use nanosb_host::agent::{
     deploy_plan_for, extra_mounts_from_plan, materialize_plan, supervisor_exe_default,
 };
 
-/// Spawn a detached supervisor process for `sandbox_name`.
+/// Spawn a detached supervisor process for `sandbox_name`. The child is
+/// re-parented to init; use [`spawn_supervisor_foreground`] when the caller
+/// must own and reap it.
 pub fn spawn_supervisor(
     sandbox_name: &str,
     config_json: &str,
@@ -27,29 +29,7 @@ pub fn spawn_supervisor(
     boot_env_json: &str,
     origin_json: &str,
     timeout_secs: u32,
-) -> anyhow::Result<()> {
-    spawn_supervisor_with_pid(
-        sandbox_name,
-        config_json,
-        extra_mounts_json,
-        boot_env_json,
-        origin_json,
-        timeout_secs,
-    )
-    .map(|_| ())
-}
-
-/// Spawn a detached supervisor process and return its pid. The child is
-/// re-parented to init; use [`spawn_supervisor_foreground`] when the caller
-/// must own and reap it.
-pub fn spawn_supervisor_with_pid(
-    sandbox_name: &str,
-    config_json: &str,
-    extra_mounts_json: &str,
-    boot_env_json: &str,
-    origin_json: &str,
-    timeout_secs: u32,
-) -> anyhow::Result<u32> {
+) -> anyhow::Result<Spawned> {
     let sp = SupervisorSpawn {
         name: sandbox_name.to_string(),
         sandbox_dir: SupervisorClient::new(sandbox_name)
@@ -72,12 +52,13 @@ pub fn spawn_supervisor_foreground(
     sp: &SupervisorSpawn,
 ) -> anyhow::Result<(
     std::process::Child,
+    Spawned,
     nanosb_platform::process::OwnedChildGuard,
 )> {
-    let mut child =
+    let (mut child, spawned) =
         nanosb_host::agent::spawn_supervisor_foreground(&supervisor_exe_default()?, sp)?;
     match nanosb_platform::process::own_child(&child) {
-        Ok(guard) => Ok((child, guard)),
+        Ok(guard) => Ok((child, spawned, guard)),
         Err(e) => {
             let _ = child.kill();
             let _ = child.wait();
@@ -128,25 +109,25 @@ pub fn exit_code_from_status(status: std::process::ExitStatus) -> i32 {
 /// gets no further for `timeout_secs` ([`StartWatch`]).
 pub async fn wait_supervisor_running(
     client: &SupervisorClient,
+    spawned: &Spawned,
     timeout_secs: u64,
 ) -> anyhow::Result<()> {
-    wait_supervisor_running_progress(client, timeout_secs, |_| {}).await
+    wait_supervisor_running_progress(client, spawned, timeout_secs, |_| {}).await
 }
 
 /// [`wait_supervisor_running`], calling `on_boot` with each new boot phase
 /// the supervisor records in `state.json` while `Starting`.
 pub async fn wait_supervisor_running_progress(
     client: &SupervisorClient,
+    spawned: &Spawned,
     timeout_secs: u64,
     mut on_boot: impl FnMut(&crate::supervisor::BootProgress),
 ) -> anyhow::Result<()> {
     let mut watch = StartWatch::new(std::time::Duration::from_secs(timeout_secs));
-    loop {
-        if watch.look(client.read_state().as_ref(), &mut on_boot)? {
-            return Ok(());
-        }
+    while !watch.poll(client, spawned, &mut on_boot)? {
         tokio::time::sleep(std::time::Duration::from_millis(25)).await;
     }
+    Ok(())
 }
 
 /// SHA-256 hex digest of a string (used for deploy config hashing).
@@ -323,13 +304,11 @@ pub fn restart_sandbox(
             std::thread::sleep(std::time::Duration::from_millis(200));
         }
     }
-    // Before the state that names it goes: the VM a killed supervisor left.
+    // The VM a killed supervisor left.
     nanosb_host::supervisor::vm::end_orphan(&dir).map_err(anyhow::Error::msg)?;
-    let _ = std::fs::remove_file(dir.join("state.json"));
-    let _ = std::fs::remove_file(dir.join("config.json"));
     let _ = std::fs::remove_dir_all(dir.join("logs"));
 
-    spawn_supervisor(
+    let spawned = spawn_supervisor(
         sandbox_id,
         &config_json,
         &extra_mounts_json,
@@ -340,10 +319,16 @@ pub fn restart_sandbox(
 
     wait_for_running_at(
         &client,
+        &spawned,
         std::time::Duration::from_secs(timeout_secs),
         &mut |_| {},
     )
 }
+
+/// Held by a test that sets `NANOSB_BINARY_PATH`, or needs `NANOSB_HOME` and the
+/// sandboxes in it for itself.
+#[cfg(test)]
+pub(crate) static SPAWN_ENV: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[cfg(test)]
 mod tests {
@@ -494,6 +479,7 @@ mod tests {
     #[test]
     fn foreground_spawn_is_reapable_and_maps_exit_code() {
         use std::os::unix::fs::PermissionsExt;
+        let _env = SPAWN_ENV.blocking_lock();
         let tmp = std::env::temp_dir().join(format!("nanosb-fg-spawn-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(&tmp).unwrap();
@@ -518,7 +504,7 @@ mod tests {
             origin_json: "{}".to_string(),
             timeout_secs: 1,
         };
-        let (mut child, _owned) = spawn_supervisor_foreground(&sp).unwrap();
+        let (mut child, _, _owned) = spawn_supervisor_foreground(&sp).unwrap();
         let status = child.wait().unwrap();
         assert_eq!(exit_code_from_status(status), 7);
         assert!(sp.sandbox_dir.join("logs/supervisor.log").exists());

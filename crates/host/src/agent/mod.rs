@@ -199,8 +199,8 @@ pub struct CreatedAgent {
 /// [`SUPERVISOR_START_TIMEOUT_SECS`] per wait.
 ///
 /// Fails if a sandbox with this name is still running; a finished one's
-/// leftover `state.json` is cleared first so it cannot be mistaken for the new
-/// supervisor's state. The project clone is torn down if a step before the
+/// `state.json` is not taken for the new supervisor's
+/// ([`crate::deploy::Spawned`]). The project clone is torn down if a step before the
 /// spawn fails; if a step after the spawn fails, the supervisor is stopped
 /// first (it may be using the clone), then the clone is torn down — nothing
 /// is leaked.
@@ -223,26 +223,12 @@ pub fn create_agent(req: CreateAgent) -> anyhow::Result<CreatedAgent> {
     config.sandbox.name = name.clone();
     let sandbox_dir = crate::supervisor::sandboxes_root().join(&name);
 
-    // A sandbox dir reused from an earlier sandbox of the same name may hold a
-    // terminal `state.json`; `wait_for_running` would read that stale state
-    // before the new supervisor writes `Starting` and fail spuriously. Refuse a
-    // live sandbox, and clear the leftover state of a finished one.
     let client = crate::supervisor::client::SupervisorClient::new(&name);
     if client.is_running() {
         anyhow::bail!("sandbox '{}' is already running", name);
     }
-    // Before the state that names it goes: the VM a killed supervisor left.
+    // The VM a killed supervisor left.
     crate::supervisor::vm::end_orphan(&sandbox_dir).map_err(anyhow::Error::msg)?;
-    match std::fs::remove_file(sandbox_dir.join("state.json")) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => {
-            return Err(anyhow::anyhow!(
-                "failed to clear stale sandbox state: {}",
-                e
-            ))
-        }
-    }
 
     // Shared, or a plain folder (never copied: see `works_in_folder`).
     let shared = project::works_in_folder(&config.sandbox);
@@ -296,8 +282,8 @@ pub fn create_agent(req: CreateAgent) -> anyhow::Result<CreatedAgent> {
     // Admission: the spawn reserves host capacity, then the supervisor
     // checks it before it writes its first state.
     progress(CreateProgress::booting(boot::ADMISSION, None, None));
-    let pid = match spawn_supervisor_with_pid(&exe, &prepared.spawn) {
-        Ok(pid) => pid,
+    let spawned = match spawn_supervisor_with_pid(&exe, &prepared.spawn) {
+        Ok(spawned) => spawned,
         Err(e) => {
             if let Some(pm) = project.as_mut() {
                 let _ = pm.teardown();
@@ -305,17 +291,19 @@ pub fn create_agent(req: CreateAgent) -> anyhow::Result<CreatedAgent> {
             return Err(anyhow::anyhow!("Failed to spawn supervisor: {}", e));
         }
     };
-    let started = wait_for_running_progress(&name, SUPERVISOR_START_TIMEOUT_SECS, &mut |b| {
-        progress(CreateProgress::from_boot(b))
-    })
-    .map_err(|e| anyhow::anyhow!("Supervisor did not start: {}", e))
-    .and_then(|()| {
-        if prepared.exec_pty.is_some() {
-            progress(CreateProgress::step(CreateStep::WaitingExec));
-            wait_for_exec_channel(&name, SUPERVISOR_START_TIMEOUT_SECS)?;
-        }
-        Ok(())
-    });
+    let pid = spawned.pid;
+    let started =
+        wait_for_running_progress(&name, &spawned, SUPERVISOR_START_TIMEOUT_SECS, &mut |b| {
+            progress(CreateProgress::from_boot(b))
+        })
+        .map_err(|e| anyhow::anyhow!("Supervisor did not start: {}", e))
+        .and_then(|()| {
+            if prepared.exec_pty.is_some() {
+                progress(CreateProgress::step(CreateStep::WaitingExec));
+                wait_for_exec_channel(&name, SUPERVISOR_START_TIMEOUT_SECS)?;
+            }
+            Ok(())
+        });
     if let Err(e) = started {
         let cleanup = abort::abort_spawned(&abort::ControlStopper::default(), &name, pid, project);
         return Err(anyhow::anyhow!("{e} ({cleanup})"));

@@ -57,7 +57,7 @@ fn ensure_image_policy_with(spec: &SandboxSpec, mgr: &runtime::ImageManager) -> 
 pub fn create_sandbox(spec: &SandboxSpec) -> anyhow::Result<()> {
     ensure_image_policy(spec)?;
     let sp = deploy::prepare_supervisor_spawn(spec)?;
-    deploy::spawn_supervisor(
+    let spawned = deploy::spawn_supervisor(
         &sp.name,
         &sp.config_json,
         &sp.extra_mounts_json,
@@ -65,7 +65,7 @@ pub fn create_sandbox(spec: &SandboxSpec) -> anyhow::Result<()> {
         &sp.origin_json,
         sp.timeout_secs,
     )?;
-    deploy::wait_for_running(&sp.name, deploy::SUPERVISOR_START_TIMEOUT_SECS)?;
+    deploy::wait_for_running(&sp.name, &spawned, deploy::SUPERVISOR_START_TIMEOUT_SECS)?;
     deploy::wait_for_exec_channel(&sp.name, deploy::SUPERVISOR_START_TIMEOUT_SECS)?;
     Ok(())
 }

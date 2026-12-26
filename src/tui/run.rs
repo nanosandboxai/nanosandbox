@@ -2121,10 +2121,10 @@ pub(crate) async fn spawn_supervisor_panel(
         )),
     });
 
-    let pid = match deploy::supervisor_exe_default()
+    let spawned = match deploy::supervisor_exe_default()
         .and_then(|exe| agent::spawn_supervisor_with_pid(&exe, &prepared.spawn))
     {
-        Ok(pid) => pid,
+        Ok(spawned) => spawned,
         Err(e) => {
             // Nothing runs in the clone yet: tear it down (work fetched back).
             if let Some(pm) = project_mount.as_mut() {
@@ -2141,6 +2141,7 @@ pub(crate) async fn spawn_supervisor_panel(
     let client = crate::supervisor::client::SupervisorClient::new(&name);
     let booted = deploy::wait_supervisor_running_progress(
         &client,
+        &spawned,
         deploy::SUPERVISOR_START_TIMEOUT_SECS,
         |boot| {
             let _ = tx.send(AppEvent::SandboxCreating {
@@ -2153,7 +2154,7 @@ pub(crate) async fn spawn_supervisor_panel(
     if let Err(e) = booted {
         // Stop the supervisor first (it may use the clone), then tear the
         // clone down, like the desktop's create path.
-        let stopped = name.clone();
+        let (stopped, pid) = (name.clone(), spawned.pid);
         let cleanup = tokio::task::spawn_blocking(move || {
             agent::abort_failed_create(&stopped, pid, project_mount)
         })
