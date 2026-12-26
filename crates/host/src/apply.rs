@@ -330,6 +330,9 @@ pub struct ApplyPlan {
     /// [`recorded_hash`] of `config_json` and the env under the sandbox's
     /// current salt (what its supervisor records once the salt exists).
     pub desired_hash: String,
+    /// What the user has to know of where the sandbox works
+    /// ([`crate::deploy::share_plain_folder`]).
+    pub notice: Option<String>,
 }
 
 /// Plan one entry against the sandbox state in `sandbox_dir` (its state
@@ -339,7 +342,18 @@ pub fn plan_apply(
     sandbox_dir: &Path,
     force: bool,
 ) -> anyhow::Result<ApplyPlan> {
+    plan_apply_on(config, sandbox_dir, force, cfg!(windows))
+}
+
+/// [`plan_apply`] on Windows or not.
+fn plan_apply_on(
+    config: &sandbox::AgentSandboxConfig,
+    sandbox_dir: &Path,
+    force: bool,
+    windows: bool,
+) -> anyhow::Result<ApplyPlan> {
     let (plan, mut rc) = crate::agent::deploy_plan_for(config, sandbox_dir)?;
+    let notice = crate::deploy::share_plain_folder(sandbox_dir, &mut rc, windows);
     let mut extra_mounts = crate::agent::extra_mounts_from_plan(&plan);
     // Pure: Docker wiring is planned (and hashed) here, so `--dry-run`
     // reports the same action as a real apply.
@@ -393,6 +407,7 @@ pub fn plan_apply(
         docker,
         running,
         desired_hash,
+        notice,
     })
 }
 
@@ -523,6 +538,17 @@ pub fn apply_planned(
     backend: &dyn ApplyBackend,
     abort_on_failure: bool,
 ) -> Result<Option<u32>, ApplyFailure> {
+    apply_planned_on(p, manifest_path, backend, abort_on_failure, cfg!(windows))
+}
+
+/// [`apply_planned`] on Windows or not.
+fn apply_planned_on(
+    p: &ApplyPlan,
+    manifest_path: &str,
+    backend: &dyn ApplyBackend,
+    abort_on_failure: bool,
+    windows: bool,
+) -> Result<Option<u32>, ApplyFailure> {
     let fail = |error: anyhow::Error| ApplyFailure {
         error,
         spawned: None,
@@ -535,6 +561,14 @@ pub fn apply_planned(
     }
     // Held until it runs. Nothing is staged under one that runs again by now.
     let starting = backend.claim(&p.sandbox_dir, p.running).map_err(fail)?;
+    // The stop above saved what it could.
+    if let Some(why) = crate::deploy::work_left_behind(&p.sandbox_dir, &p.rc, windows) {
+        let how = crate::deploy::save_by_cli_on(&p.sandbox_dir, &p.name, windows);
+        return Err(fail(anyhow::anyhow!(
+            "'{}' was not made again: {why}{how}",
+            p.name
+        )));
+    }
     if p.action != ApplyAction::Started {
         backend.materialize(&starting, &p.plan).map_err(fail)?;
     }

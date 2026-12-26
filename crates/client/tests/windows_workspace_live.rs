@@ -3,7 +3,9 @@
 //!
 //! - isolated (WIN-43): the clone lives on the guest's disk; changes move
 //!   between the host repository and the guest by git over the exec
-//!   channel; `auto_sync` decides whether the project repository is written.
+//!   channel; `auto_sync` decides whether the project repository is written
+//!   while it runs.
+//! - a folder that is no git repository: shared, as on macOS and Linux.
 //! - shared (WIN-44): the project directory is a virtio-fs share from NTFS,
 //!   with the documented limits (case, modes, symlinks, CRLF, notifications).
 //!
@@ -149,6 +151,11 @@ struct Sandbox {
 
 impl Sandbox {
     fn apply(root: &Path, name: &str, project: &Path, extra: &str) -> Self {
+        Self::apply_saying(root, name, project, extra).0
+    }
+
+    /// [`Sandbox::apply`], and what `nanosb apply` said beside its table.
+    fn apply_saying(root: &Path, name: &str, project: &Path, extra: &str) -> (Self, String) {
         let file = root.join("sandbox.yml");
         let yml = format!(
             "sandboxes:\n  {name}:\n    image: {}\n    project:\n      path: '{}'\n      mount_point: /work\n{extra}",
@@ -160,15 +167,17 @@ impl Sandbox {
             name: name.into(),
             file,
         };
-        s.up();
-        s
+        let said = s.up();
+        (s, said)
     }
 
-    fn up(&self) {
+    /// Returns what `nanosb apply` said beside its table.
+    fn up(&self) -> String {
         let (code, out, err) = nanosb(&["apply", "-f", &self.file.to_string_lossy()]);
         assert_eq!(code, 0, "apply: {out}\n{err}");
         let (c, o, e) = sh(&self.name, "true");
         assert_eq!(c, 0, "sandbox never served exec: {o}\n{e}");
+        err
     }
 
     fn stop(&self) {
@@ -394,26 +403,75 @@ fn a_headless_run_saves_its_work_before_its_vm_ends() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// A folder that is no git repository is shared into the sandbox, as on macOS
+/// and Linux, the repositories in it included: what the sandbox changes is in
+/// the folder at once, so nothing is asked when it is removed.
 #[test]
 #[ignore = "boots WHP microVMs"]
-fn a_non_git_project_is_snapshotted_into_the_guest() {
+fn a_folder_that_is_no_repository_is_shared() {
     let root = temp("nogit");
-    let project = root.join("plain");
-    std::fs::create_dir_all(project.join("node_modules")).unwrap();
-    std::fs::write(project.join("notes.txt"), "plain\n").unwrap();
-    std::fs::write(project.join("node_modules").join("x.js"), "x\n").unwrap();
+    let folder = root.join("plain");
+    std::fs::create_dir_all(folder.join("node_modules")).unwrap();
+    std::fs::write(folder.join("notes.txt"), "plain\n").unwrap();
+    std::fs::write(folder.join("node_modules").join("x.js"), "x\n").unwrap();
+    std::fs::rename(host_repo(&root), folder.join("repo")).unwrap();
     let name = format!("ws-nogit-{}", std::process::id());
-    let sb = Sandbox::apply(&root, &name, &project, "");
+    let (sb, said) = Sandbox::apply_saying(&root, &name, &folder, "");
+    assert!(said.contains("works in the folder itself"), "{said}");
     let (c, out, err) = sh(
         &name,
-        "cat /work/notes.txt; test -e /work/node_modules && echo nm || echo no-nm",
+        "cd /work && grep ' /work ' /proc/mounts | cut -d' ' -f3; cat notes.txt node_modules/x.js \
+         repo/a.txt; git -c safe.directory='*' -C repo log --format=%s; \
+         echo guest > g.txt; echo guest > repo/a.txt; echo ok",
     );
     assert_eq!(c, 0, "{err}");
-    assert_eq!(out, "plain\nno-nm\n");
-    assert!(
-        !project.join(".git").exists(),
-        "the project dir was modified"
+    assert_eq!(out, "virtiofs\nplain\nx\nhost one\nhost one\nok\n", "{err}");
+    let host = |file: &str| std::fs::read_to_string(folder.join(file)).unwrap();
+    assert_eq!(
+        (host("g.txt"), host("repo/a.txt")),
+        ("guest\n".into(), "guest\n".into())
     );
+    assert!(!folder.join(".git").exists());
+    sb.stop();
+    let (code, out, err) = nanosb(&["rm", &name]);
+    assert_eq!(code, 0, "nothing to ask about: {out}{err}");
+    assert_eq!(host("g.txt"), "guest\n");
+    drop(sb);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A sandbox that has a copy of such a folder on its own disk, as 0.4.0-rc1 to
+/// rc5 made them (here: the project's `.git` goes after the create). It keeps
+/// working on the copy, is never said to be saved, and goes only when told to.
+#[test]
+#[ignore = "boots WHP microVMs"]
+fn a_copy_of_a_plain_folder_stays_until_told_to_go() {
+    let root = temp("copy");
+    let repo = host_repo(&root);
+    let name = format!("ws-copy-{}", std::process::id());
+    let sb = Sandbox::apply(&root, &name, &repo, "");
+    sb.stop();
+    std::fs::rename(repo.join(".git"), root.join("was.git")).unwrap();
+
+    let said = sb.up();
+    assert!(said.contains("works on a copy"), "{said}");
+    let (c, _, err) = sh(&name, "echo only-here > /work/g.txt");
+    assert_eq!(c, 0, "{err}");
+    sb.stop();
+    let record = std::fs::read_to_string(sandbox_dir(&name).join("work.json")).unwrap();
+    assert!(record.contains("\"unsaved\""), "{record}");
+    let (code, out, err) = nanosb(&["rm", &name]);
+    assert_ne!(code, 0, "{out}");
+    assert!(err.contains("copy out what you need"), "{out}{err}");
+
+    // It is all there to be copied out.
+    sb.up();
+    let (c, out, err) = sh(&name, "cat /work/g.txt");
+    assert_eq!((c, out.as_str()), (0, "only-here\n"), "{err}");
+    assert!(!repo.join("g.txt").exists());
+    sb.stop();
+    let (code, out, err) = nanosb(&["rm", "--discard-unsaved", &name]);
+    assert_eq!(code, 0, "{out}{err}");
     drop(sb);
     let _ = std::fs::remove_dir_all(&root);
 }

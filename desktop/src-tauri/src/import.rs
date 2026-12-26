@@ -99,6 +99,9 @@ pub struct ImportEntry {
     pub existing: Option<ExistingState>,
     /// What Apply does; `None` when the entry is invalid.
     pub action: Option<ImportAction>,
+    /// Where the sandbox will work, when that needs saying: in the project
+    /// folder itself (Windows, [`nanosb_host::apply::ApplyPlan::notice`]).
+    pub notice: Option<String>,
     pub error: Option<String>,
 }
 
@@ -312,6 +315,7 @@ fn invalid_entry(key: String, name: String, error: String) -> ImportEntry {
         mounts: Vec::new(),
         existing: None,
         action: None,
+        notice: None,
         error: Some(error),
     }
 }
@@ -351,6 +355,7 @@ fn describe(key: String, c: &sandbox::AgentSandboxConfig) -> ImportEntry {
             .collect(),
         existing: None,
         action: None,
+        notice: None,
         error: None,
     }
 }
@@ -389,6 +394,7 @@ pub fn preview(
                 ) {
                     Ok(p) => {
                         entry.action = Some(p.action.into());
+                        entry.notice = p.notice;
                         entry.existing = match p.action {
                             ApplyAction::Created => None,
                             _ if p.running => Some(ExistingState::Running),

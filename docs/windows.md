@@ -247,6 +247,16 @@ until you recreate them, and say so when they start:
 
 **`nanosb apply`** and the desktop's *Import sandbox.yml*: `workspace.mode` in `sandbox.yml` picks how a `project:` reaches the sandbox:
 
+- **A folder that is no git repository itself** is shared into the sandbox
+  whatever the mode says, as on macOS and Linux, repositories inside it included:
+  the sandbox works in the folder, and what it changes or deletes there is
+  changed at once. `nanosb apply` says so in a notice, the app in the import's
+  preview. The limits of `shared` below hold. (0.4.0-rc1 to rc5 gave the sandbox a copy on
+  its own disk, in which repositories were empty folders, and no save could bring
+  anything back from it. Such a sandbox keeps its copy: it starts as before with a
+  notice, and always counts as unsaved, so a remove asks. Start it, copy out what
+  you need, remove it with `nanosb rm --discard-unsaved`, and apply the file
+  again.)
 - **`isolated` (default)**: the sandbox works on its own git clone on the
   guest's disk. Changes move by git, every 2 s with `auto_sync: true`: your
   branches into the guest (`refs/remotes/host/*`), the sandbox's branch into
@@ -285,8 +295,9 @@ until you recreate them, and say so when they start:
   their own are named, not brought. Each complete save is recorded for its
   run; without one (a forced stop, a supervisor or a computer that stopped
   meanwhile, or a save that could not bring everything) the sandbox's work
-  counts as unsaved: `nanosb rm`, `nanosb gc`, `nanosb apply --prune`, the TUI's `/gc` and the
-  desktop's Remove, Prune and clean-up keep it. Start it, then stop it, to
+  counts as unsaved: `nanosb rm`, `nanosb gc`, `nanosb apply --prune`, the TUI's
+  `/gc` and the desktop's Remove, Prune and clean-up keep it, and `nanosb apply`
+  does not make it again with another project, mount point or `mode: shared`. Start it, then stop it, to
   save its work (the desktop's *Save and remove* does both, then removes it);
   `nanosb rm --discard-unsaved` or the desktop's *Remove and lose its work*
   removes it anyway.

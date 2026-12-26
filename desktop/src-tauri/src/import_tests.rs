@@ -1262,3 +1262,18 @@ fn imported_agents_apply_to_their_own_files_without_a_pane() {
         assert!(!state.join(".claude/skills").exists(), "{agent}");
     }
 }
+
+/// On Windows an entry whose project is no git repository says before Apply
+/// that the sandbox works in the folder itself; elsewhere every project does.
+#[test]
+fn the_preview_says_where_a_plain_folder_is_worked_on() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::create_dir(tmp.path().join("folder")).unwrap();
+    let file = tmp.path().join("sandbox.yml");
+    let yml = "sandboxes:\n  one:\n    image: alpine\n    project:\n      path: ./folder\n  two:\n    image: alpine\n";
+    std::fs::write(&file, yml).unwrap();
+    let p = preview(&file, false, None, &tmp.path().join("sandboxes")).unwrap();
+    let notice = entry(&p, "one").notice.clone();
+    assert_eq!(notice.is_some(), cfg!(windows), "{notice:?}");
+    assert_eq!(entry(&p, "two").notice, None);
+}

@@ -13,9 +13,11 @@
 //!   repository. Off: the project repository is never written; a sync
 //!   happens only when asked for ([`super::WhpRuntime::sync_workspace`]).
 //!
-//! A project directory that is not a git work tree is snapshotted into a
-//! git directory of the sandbox's own (`<bundle>\ws-src.git`) and never
-//! modified, like the Unix clone of a non-git project.
+//! A project directory that is not a git work tree is shared, not copied
+//! (`nanosb_host::apply`). Only a sandbox an earlier version made has a copy of
+//! one: snapshotted into a git directory of this run's own
+//! (`<bundle>\ws-src.git`), which goes with the run. So its guest gets what it
+//! needs to start, and nothing is ever saved there.
 
 use crate::config::ProjectConfig;
 use crate::error::{Error, Result};
@@ -44,7 +46,8 @@ const SNAPSHOT_EXCLUDES: &str = "node_modules/\ntarget/\n.venv/\nvenv/\n__pycach
 pub(super) enum HostRepo {
     /// The project directory is a git work tree.
     WorkTree(PathBuf),
-    /// A non-git project, snapshotted into a git dir of the sandbox's own.
+    /// A non-git project, snapshotted into a git dir of the run's own: no place
+    /// to save to.
     Snapshot {
         git_dir: PathBuf,
         work_tree: PathBuf,
@@ -561,6 +564,14 @@ impl Workspace {
     /// Returns the sandbox's branch head now in the project, the ref it is in
     /// there, and what stayed in the sandbox alone.
     pub fn save(&self, client: &dyn Guest, kill: bool) -> Result<(String, String, Vec<String>)> {
+        // Where nothing would keep it, nothing is "saved".
+        if let HostRepo::Snapshot { work_tree, .. } = &self.repo {
+            let left = format!(
+                "the project folder is no git repository, so nothing can be saved to it: {}",
+                nanosb_platform::path::simplify(work_tree).display()
+            );
+            return Ok((String::new(), String::new(), vec![left]));
+        }
         // No auto_sync round meanwhile: it shares the bundle and the refs.
         let asked = self.give_ups.load(Ordering::SeqCst);
         let _busy = self.busy.lock().unwrap_or_else(|p| p.into_inner());
@@ -591,6 +602,16 @@ impl Workspace {
             )));
         }
         Ok((head, dest, left))
+    }
+
+    /// What to tell the user of a save that did not bring everything: `why`,
+    /// and what to do.
+    pub fn unsaved_notice(&self, why: &str) -> String {
+        let how = match self.repo {
+            HostRepo::WorkTree(_) => "Save and remove in the desktop saves them without running its workload again; or start it, then stop it (a headless sandbox then runs its task again).",
+            HostRepo::Snapshot { .. } => "start it and copy out what you need.",
+        };
+        format!("The sandbox's last changes to its workspace were not all brought back to the project ({why}). They are still in the sandbox: {how}")
     }
 
     fn step(&self) -> Result<()> {
@@ -790,6 +811,27 @@ mod tests {
             &["for-each-ref", "--format=%(refname)", "refs/nanosb"],
         );
         assert_eq!(refs.trim(), "refs/nanosb/0a0a0a0a");
+    }
+
+    /// A copy of a folder that is no repository has nowhere to go: its save says
+    /// so, and never that it was saved.
+    #[test]
+    fn a_copy_of_a_plain_folder_is_never_saved() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("a.txt"), "a").unwrap();
+        let ws = Workspace::new(&project(&src), "id", &tmp.path().join("b")).unwrap();
+        ws.bundle_host().unwrap();
+        let guest = Here {
+            shared: ws.dir.clone(),
+            after: &|_| {},
+        };
+        let (head, dest, left) = ws.save(&guest, false).unwrap();
+        assert_eq!((head.as_str(), dest.as_str()), ("", ""));
+        assert!(left[0].contains("no git repository"), "{left:?}");
+        let said = ws.unsaved_notice(&left[0]);
+        assert!(said.contains("copy out what you need"), "{said}");
     }
 
     /// A save that fails says why, also where git said nothing.

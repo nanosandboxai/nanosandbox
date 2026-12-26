@@ -32,6 +32,7 @@ function entry(over: Partial<ImportEntry> & Pick<ImportEntry, "name">): ImportEn
     mounts: [],
     existing: null,
     action: "create",
+    notice: null,
     error: null,
     ...over
   };

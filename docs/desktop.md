@@ -4665,7 +4665,10 @@ entry's `project:` folder is **mounted directly**, unlike *New sandbox*'s Git
 repo mode and `/add --project` (like Folder mode: `nanosb apply` sets up no
 clone and no branch, whatever `workspace.mode` says; decision L3 keeps it so),
 so its agent edits that folder and `/sync`, `/apply` and `/discard` don't
-apply:
+apply. On Windows a Git project of an `isolated` entry (the default) is on the sandbox's own
+disk instead, and a folder that is no Git repository is mounted directly, which its
+row in the preview says (`ImportEntry.notice`; [`windows.md`](windows.md), Project
+workspaces):
 
 - **Preview first.** The sheet lists every entry (sorted by name): agent and
   model or image, interactive / auto mode, project, vCPUs and memory, MCP and

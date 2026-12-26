@@ -33,7 +33,9 @@ Surface that changed with this release, to copy into the CLI pages:
 
 - **Windows: the desktop app and the TUI share the host's clone of the project
   into the sandbox**, as on macOS and Linux; `nanosb apply` keeps an `isolated`
-  project on the sandbox's own disk (`content/docs/cli/tui-mode.md`,
+  git project on the sandbox's own disk and shares a folder that is no git
+  repository, with a notice; `nanosb apply --prune` keeps a sandbox with unsaved
+  work, as `nanosb rm` does (`content/docs/cli/tui-mode.md`,
   `content/docs/cli/configuration.md` at `workspace.mode`, wording and limits:
   `docs/windows.md`, "Project workspaces"). The files of a clone have the line
   ends they have in git, on every OS.
