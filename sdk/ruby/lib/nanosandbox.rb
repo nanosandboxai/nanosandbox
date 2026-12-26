@@ -398,7 +398,11 @@ module Nanosandbox
         begin
           @conn.send_msg(message)
         rescue StandardError
-          @lock.synchronize { @sent -= 1 }
+          @lock.synchronize do
+            @sent -= 1
+            # The helper said why while the request went out.
+            raise_failure if @failure && @answers_request
+          end
           raise
         end
         request

@@ -89,7 +89,9 @@ public class AttachSessionTest {
     }
 
     /// A console that prints each input before it is acked and, for every third
-    /// input, once more after. "exit" ends it.
+    /// input, once more after. "exit" ends it; "end" and "fail" end it, with an
+    /// exit or an error, in place of the ack. A resize to one column makes it
+    /// stop reading, send an error and hang up.
     private static void EchoConsole(Stream conn) {
         using (conn)
         using (StreamReader reader = new StreamReader(conn)) {
@@ -104,24 +106,39 @@ public class AttachSessionTest {
                     answer = "{\"type\":\"hello_ok\",\"protocol\":\"1.1.0\",\"capabilities\":[\"exec\"]}\n";
                 } else if (data == "exit") {
                     answer += EXIT + "\n";
+                } else if (data == "end") {
+                    answer = EXIT + "\n";
+                } else if (data == "fail") {
+                    answer = FAILURE + "\n";
+                } else if (type == "attach_resize" && req.intVal("cols") == 1) {
+                    Write(conn, answer);
+                    Thread.Sleep(300);
+                    Write(conn, FAILURE + "\n");
+                    Thread.Sleep(300);
+                    return;
                 } else if (type == "attach_input") {
                     answer = Stdout(data) + "\n" + OK + "\n" + (n % 3 == 0 ? Stdout(data) + "\n" : "");
                     n++;
                 }
-                byte[] bytes = System.Text.Encoding.UTF8.GetBytes(answer);
-                conn.Write(bytes, 0, bytes.Length);
-                conn.Flush();
+                Write(conn, answer);
             }
         }
     }
 
-    private static Task OnThread(Action run) {
-        return Task.Factory.StartNew(run, TaskCreationOptions.LongRunning);
+    private const String FAILURE = "{\"type\":\"error\",\"code\":\"io\",\"message\":\"gone\"}";
+
+    private static void Write(Stream conn, String text) {
+        byte[] bytes = System.Text.Encoding.UTF8.GetBytes(text);
+        conn.Write(bytes, 0, bytes.Length);
+        conn.Flush();
     }
 
-    [TestMethod, Timeout(60000)]
-    public void Test_One_thread_reads_while_another_writes() {
-        const int inputs = 3000;
+    private static byte[] Bytes(String text) {
+        return System.Text.Encoding.UTF8.GetBytes(text);
+    }
+
+    /// Runs `check` with a session on an echo console.
+    private static void WithConsole(Action<AttachSession> check) {
         String path = TestEndpoint.TempEndpointPath();
         using (TestEndpoint listener = TestEndpoint.Listen(path)) {
             OnThread(() => {
@@ -133,33 +150,129 @@ public class AttachSessionTest {
             });
             AttachSession session = SandboxClient.connect(path).sandbox("box").attachSession();
             try {
-                Task writer = OnThread(() => {
-                    for (int i = 0; i < inputs; i++) {
-                        session.sendInput(System.Text.Encoding.UTF8.GetBytes(i.ToString()));
-                        if (i % 10 == 0) {
-                            session.resize(80, 24);
-                        }
-                    }
-                    session.sendInput(System.Text.Encoding.UTF8.GetBytes("exit"));
-                });
-                List<String> got = new List<String>();
-                Task reader = OnThread(() => {
-                    for (JsonValue ev = session.readEvents(); ev != null; ev = session.readEvents()) {
-                        got.Add(ev.str("data"));
-                    }
-                });
-                Assert.IsTrue(Task.WaitAll(new[] { writer, reader }, 30000), "the session is stuck");
-                List<String> want = new List<String>();
-                for (int i = 0; i < inputs; i++) {
-                    want.Add(i.ToString());
-                    if (i % 3 == 0) {
-                        want.Add(i.ToString());
-                    }
-                }
-                CollectionAssert.AreEqual(want, got);
+                check(session);
             } finally {
                 session.close();
             }
         }
+    }
+
+    /// Reads to the end on a thread of its own.
+    private static Task<List<String>> Reader(AttachSession session) {
+        Task<List<String>> reader = Task.Factory.StartNew(() => {
+            List<String> got = new List<String>();
+            for (JsonValue ev = session.readEvents(); ev != null; ev = session.readEvents()) {
+                got.Add(ev.str("data"));
+            }
+            return got;
+        }, TaskCreationOptions.LongRunning);
+        Thread.Sleep(100); // it waits for a frame now
+        return reader;
+    }
+
+    /// What `task` threw, or null.
+    private static Exception Failure(Task task) {
+        try {
+            Assert.IsTrue(task.Wait(30000), "the session is stuck");
+            return null;
+        } catch (AggregateException e) {
+            return e.InnerException;
+        }
+    }
+
+    private static void WantCode(String code, Exception e) {
+        Assert.IsInstanceOfType(e, typeof(NanosbError));
+        Assert.AreEqual(code, ((NanosbError) e).errorCode);
+    }
+
+    [TestMethod, Timeout(60000)]
+    public void Test_Close_wakes_a_blocked_reader() {
+        WithConsole(session => {
+            Task reader = Reader(session);
+            Assert.IsNull(Failure(OnThread(() => session.close())));
+            Assert.IsNotNull(Failure(reader), "the reader got an end, not an error");
+        });
+    }
+
+    [TestMethod, Timeout(60000)]
+    public void Test_The_end_while_reader_and_writer_wait() {
+        WithConsole(session => {
+            Task reader = Reader(session);
+            WantCode("transport", Failure(OnThread(() => session.sendInput(Bytes("end")))));
+            Assert.IsNull(Failure(reader));
+        });
+    }
+
+    [TestMethod, Timeout(60000)]
+    public void Test_An_error_while_reader_and_writer_wait() {
+        WithConsole(session => {
+            Task reader = Reader(session);
+            WantCode("io", Failure(OnThread(() => session.sendInput(Bytes("fail")))));
+            Assert.IsNull(Failure(reader), "the error was given out twice");
+        });
+    }
+
+    [TestMethod, Timeout(60000)]
+    public void Test_An_error_during_a_send_that_fails_is_not_lost() {
+        WithConsole(session => {
+            Task reader = Reader(session);
+            session.resize(1, 24);
+            // More than the connection holds: the console reads no more.
+            byte[] big = Bytes(new String('x', 16 << 20));
+            WantCode("io", Failure(OnThread(() => session.sendInput(big))));
+            Assert.IsNull(Failure(reader), "the error was given out twice");
+        });
+    }
+
+    [TestMethod, Timeout(60000)]
+    public void Test_Two_writers() {
+        WithConsole(session => {
+            Task<List<String>> reader = Reader(session);
+            Task Writer(String name) => OnThread(() => {
+                for (int i = 0; i < 1000; i++) {
+                    session.sendInput(Bytes(name + i));
+                }
+            });
+            Task a = Writer("a");
+            Task b = Writer("b");
+            Assert.IsNull(Failure(a));
+            Assert.IsNull(Failure(b));
+            session.sendInput(Bytes("exit"));
+            Assert.IsNull(Failure(reader));
+            HashSet<String> got = new HashSet<String>(reader.Result);
+            for (int i = 0; i < 1000; i++) {
+                Assert.IsTrue(got.Contains("a" + i) && got.Contains("b" + i), "lost: " + i);
+            }
+        });
+    }
+
+    private static Task OnThread(Action run) {
+        return Task.Factory.StartNew(run, TaskCreationOptions.LongRunning);
+    }
+
+    [TestMethod, Timeout(60000)]
+    public void Test_One_thread_reads_while_another_writes() {
+        const int inputs = 3000;
+        WithConsole(session => {
+            Task<List<String>> reader = Reader(session);
+            Assert.IsNull(Failure(OnThread(() => {
+                for (int i = 0; i < inputs; i++) {
+                    session.sendInput(Bytes(i.ToString()));
+                    if (i % 10 == 0) {
+                        session.resize(80, 24);
+                    }
+                }
+                session.sendInput(Bytes("exit"));
+            })));
+            List<String> want = new List<String>();
+            for (int i = 0; i < inputs; i++) {
+                want.Add(i.ToString());
+                if (i % 3 == 0) {
+                    want.Add(i.ToString());
+                }
+            }
+            Assert.IsNull(Failure(reader));
+            CollectionAssert.AreEqual(want, reader.Result);
+        });
     }
 }

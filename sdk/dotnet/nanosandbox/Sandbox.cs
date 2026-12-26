@@ -614,6 +614,10 @@ public class AttachSession {
             } catch {
                 lock (gate) {
                     sent--;
+                    if (failure != null && answersRequest) {
+                        // The helper said why while the request went out.
+                        throw takeFailure();
+                    }
                 }
                 throw;
             }

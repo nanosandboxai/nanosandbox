@@ -185,9 +185,12 @@ end
 # One thread reads an attach session while another writes to it.
 class AttachConcurrentTest < Minitest::Test
   INPUTS = 2000
+  FAILURE = JSON.generate("type" => "error", "code" => "io", "message" => "gone") + "\n"
 
   # A console that prints each input before it is acked and, for every third
-  # input, once more after. "exit" ends it.
+  # input, once more after. "exit" ends it; "end" and "fail" end it, with an
+  # exit or an error, in place of the ack. A resize to one column makes it stop
+  # reading, send an error and hang up.
   def echo_console(conn)
     ok = JSON.generate("type" => "ok", "version" => "1") + "\n"
     n = 0
@@ -199,6 +202,16 @@ class AttachConcurrentTest < Minitest::Test
         answer = JSON.generate("type" => "hello_ok", "protocol" => "1.1.0", "capabilities" => ["exec"]) + "\n"
       elsif req["data"] == "exit"
         answer = ok + JSON.generate("type" => "guest", "event" => "exit", "code" => 0) + "\n"
+      elsif req["data"] == "end"
+        answer = JSON.generate("type" => "guest", "event" => "exit", "code" => 0) + "\n"
+      elsif req["data"] == "fail"
+        answer = FAILURE
+      elsif req["cols"] == 1
+        conn.write(ok)
+        sleep 0.3
+        conn.write(FAILURE)
+        sleep 0.3
+        break
       elsif req["type"] == "attach_input"
         answer = out + ok
         answer += out if (n % 3).zero?
@@ -212,39 +225,106 @@ class AttachConcurrentTest < Minitest::Test
     conn.close
   end
 
-  def test_reads_and_writes_at_the_same_time
-    dir = Dir.mktmpdir("nanosb-rb-")
-    path = File.join(dir, "helper.sock")
-    server = Nanosandbox.windows? ? WinPipe::Listener.new(path) : UNIXServer.new(path)
+  def setup
+    @dir = Dir.mktmpdir("nanosb-rb-")
+    path = File.join(@dir, "helper.sock")
+    @server = Nanosandbox.windows? ? WinPipe::Listener.new(path) : UNIXServer.new(path)
+    server = @server
     Thread.new do
       loop { Thread.new(server.accept) { |c| echo_console(c) } }
     rescue IOError, SystemCallError
       nil
     end
-    session = SandboxClient.connect(path).sandbox("a").attach_session
-    writer = Thread.new do
-      INPUTS.times do |i|
-        session.send_input(i.to_s)
-        session.resize(80, 24) if (i % 10).zero?
-      end
-      session.send_input("exit")
-    end
-    reader = Thread.new do
+    @session = SandboxClient.connect(path).sandbox("a").attach_session
+    @threads = []
+  end
+
+  def teardown
+    @threads.each(&:kill)
+    @session.close
+    @server.close
+    FileUtils.remove_entry(@dir)
+  end
+
+  def background(&block)
+    thread = Thread.new(&block)
+    thread.report_on_exception = false
+    @threads << thread
+    thread
+  end
+
+  # Reads to the end in a thread; its value is the output.
+  def reader
+    session = @session
+    thread = background do
       got = []
       while (ev = session.read_events)
         got << ev["data"]
       end
       got
     end
-    [writer, reader].each { |t| t.report_on_exception = false }
-    Timeout.timeout(30) { [writer, reader].each(&:join) }
+    sleep 0.1 # it waits for a frame now
+    thread
+  end
+
+  # The value of `thread`, or what it raised.
+  def result(thread)
+    Timeout.timeout(30) { thread.value }
+  rescue Timeout::Error
+    flunk "the session is stuck"
+  rescue StandardError => e
+    e
+  end
+
+  def test_close_wakes_a_blocked_reader
+    r = reader
+    result(background { @session.close })
+    assert_kind_of StandardError, result(r)
+  end
+
+  def test_the_end_while_reader_and_writer_wait
+    r = reader
+    assert_equal "transport", result(background { @session.send_input("end") }).code
+    assert_equal [], result(r)
+  end
+
+  def test_an_error_while_reader_and_writer_wait
+    r = reader
+    assert_equal "io", result(background { @session.send_input("fail") }).code
+    assert_equal [], result(r), "the error was given out twice"
+  end
+
+  def test_an_error_during_a_send_that_fails_is_not_lost
+    r = reader
+    @session.resize(1, 24)
+    # More than the connection holds: the console reads no more.
+    got = result(background { @session.send_input("x" * (16 << 20)) })
+    assert_kind_of NanosbError, got
+    assert_equal "io", got.code
+    assert_equal [], result(r), "the error was given out twice"
+  end
+
+  def test_two_writers
+    r = reader
+    writers = %w[a b].map { |name| background { 500.times { |i| @session.send_input("#{name}#{i}") } } }
+    assert_equal [500, 500], (writers.map { |w| result(w) })
+    @session.send_input("exit")
+    want = %w[a b].flat_map { |name| Array.new(500) { |i| "#{name}#{i}" } }
+    assert_equal [], want - result(r)
+  end
+
+  def test_reads_and_writes_at_the_same_time
+    r = reader
+    writer = background do
+      INPUTS.times do |i|
+        @session.send_input(i.to_s)
+        @session.resize(80, 24) if (i % 10).zero?
+      end
+      @session.send_input("exit")
+    end
+    assert_equal "ok", result(writer)["type"]
     want = Array.new(INPUTS) { |i| (i % 3).zero? ? [i.to_s] * 2 : [i.to_s] }.flatten
-    assert want == reader.value, "the output is not whole or not in order"
-  ensure
-    [writer, reader].compact.each(&:kill)
-    session&.close
-    server&.close
-    FileUtils.remove_entry(dir)
+    assert want == result(r), "the output is not whole or not in order"
   end
 end
 

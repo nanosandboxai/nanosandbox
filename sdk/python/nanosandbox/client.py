@@ -130,6 +130,12 @@ class _Conn:
         return resp
 
     def close(self) -> None:
+        # First end a read that is under way in another thread: the reader's
+        # close waits for it.
+        try:
+            self._sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass  # not connected any more
         try:
             self._reader.close()
         finally:
@@ -778,6 +784,9 @@ class AttachSession:
             except BaseException:
                 with self._changed:
                     self._sent -= 1
+                    if self._failure is not None and self._answers_request:
+                        # The helper said why while the request went out.
+                        self._raise_failure()
                 raise
             return request
 

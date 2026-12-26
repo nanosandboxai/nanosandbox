@@ -1504,6 +1504,9 @@ impl AttachSession {
     /// Send a control request and wait for its `ok` ack, buffering any
     /// interleaved console events so they are not lost or mistaken for the ack.
     fn control(&mut self, req: &Request) -> Result<()> {
+        if self.ended {
+            return Err(Error::unexpected("attach stream has ended"));
+        }
         self.conn.send(req)?;
         loop {
             match self.conn.next_response()? {
@@ -1608,6 +1611,9 @@ impl ExecPtySession {
     /// Send a control request and wait for its `ok` ack, buffering any
     /// interleaved guest events so they are not lost or mistaken for the ack.
     fn control(&mut self, req: &Request) -> Result<()> {
+        if self.ended {
+            return Err(Error::unexpected("exec pty stream has ended"));
+        }
         self.conn.send(req)?;
         loop {
             match self.conn.next_response()? {
@@ -2238,6 +2244,37 @@ mod tests {
             assert_eq!(session.read_events().unwrap(), None);
             assert_eq!(session.read_events().unwrap(), None);
         }
+    }
+
+    /// Input after the end fails at once: nothing is sent, and no answer of a
+    /// helper that sends nothing more is waited for.
+    #[test]
+    fn a_session_that_ended_takes_no_more_input() {
+        let ended = |r: Result<()>| {
+            let err = r.unwrap_err();
+            assert_eq!(err.code(), None, "{err}");
+        };
+        let start = || {
+            let h = FakeHelper::start();
+            h.push_script(r#"{"type":"ok","version":"1"}"#);
+            h.push_script(r#"{"type":"guest","event":"exit","code":0}"#);
+            let c = SandboxClient::connect(h.path()).unwrap();
+            (h, c.sandbox("a"))
+        };
+
+        let (h, sb) = start();
+        let mut session = sb.attach_session().unwrap();
+        while session.read_events().unwrap().is_some() {}
+        ended(session.send_input(b"x"));
+        ended(session.resize(80, 24));
+        assert_eq!(h.requests().len(), 1, "only the attach was sent");
+
+        let (h, sb) = start();
+        let mut session = sb.exec_pty(ExecRequest::new("cat")).unwrap();
+        while session.read_events().unwrap().is_some() {}
+        ended(session.send_input(b"x"));
+        ended(session.resize(80, 24));
+        assert_eq!(h.requests().len(), 1, "only the exec was sent");
     }
 
     #[test]
