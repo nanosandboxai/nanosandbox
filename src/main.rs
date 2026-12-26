@@ -2873,8 +2873,18 @@ mod cli {
                     println!("Skipping clone referenced by a session: {}", name);
                     continue;
                 }
+                let stuck = own.as_deref().filter(|own| {
+                    let dir = nanosb_protocol::dir_of(&sandboxes, own);
+                    nanosb_host::agent::needs_clone(&dir, &clone_path)
+                });
+                let stuck = stuck.map(|own| {
+                    format!("the sandbox '{own}' can't be started without it (`nanosb rm {own}` removes what is left of it)")
+                });
                 if dry_run {
                     println!("Would clean clone: {}", name);
+                    if let Some(stuck) = stuck {
+                        println!("  Then {stuck}");
+                    }
                     continue;
                 }
                 println!("Cleaning up stale clone: {}", name);
@@ -2900,6 +2910,9 @@ mod cli {
                     Ok(notes) => {
                         for note in notes {
                             println!("  {}", note);
+                        }
+                        if let Some(stuck) = stuck {
+                            println!("  Its work is saved, and {stuck}");
                         }
                         cleaned += 1;
                     }

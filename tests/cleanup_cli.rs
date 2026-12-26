@@ -94,7 +94,10 @@ fn a_clone_of_a_stopped_fork_stays() {
     let sandbox = |name: &str| {
         let dir = c.home.join(".nanosandbox/sandboxes").join(name);
         std::fs::create_dir_all(&dir).unwrap();
-        let mounts = serde_json::json!([{ "host_path": c.clone }]).to_string();
+        let mounts = serde_json::json!([{
+            "tag": "p", "host_path": c.clone, "target": "/app", "readonly": false
+        }])
+        .to_string();
         let deploy = serde_json::json!({ "extra_mounts_json": mounts });
         std::fs::write(dir.join("deploy.json"), deploy.to_string()).unwrap();
         std::fs::write(dir.join("config.json"), "{}").unwrap();
@@ -113,9 +116,14 @@ fn a_clone_of_a_stopped_fork_stays() {
             "{said}"
         );
     }
+    // One is left: it can't be started without the clone, and that is said.
     std::fs::remove_dir_all(&fork).unwrap();
+    let warns = "'one' can't be started";
+    let said = c.run(nanosb, &["cleanup", "--dry-run"]);
+    assert!(said.contains(warns) && c.clone.exists(), "{said}");
     let said = c.run(nanosb, &["cleanup"]);
     assert!(!c.clone.exists(), "{said}");
+    assert!(said.contains(warns), "{said}");
     let work = git(&c.project, &["show", "refs/nanosb/forked01:work"]);
     assert_eq!(work, "w", "{said}");
 }

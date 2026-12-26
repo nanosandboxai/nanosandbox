@@ -101,7 +101,8 @@ sandbox's branch (its `nanosb.branch` label, else `nanosb/<id>`) to
 for a moved HEAD) a new `-moved-<n>` ref, never a ref named after the clone's
 HEAD; a clone they cannot fully save is kept and listed, and so is one that
 several sandboxes work in (a fork), also stopped ones: remove one first
-(`nanosb rm` leaves the clone). `nanosb gc` skips
+(`nanosb rm` leaves the clone). `nanosb cleanup` says when a stopped sandbox can't
+be started any more because its clone is gone. `nanosb gc` skips
 clones the desktop app's panes hold.
 Clones live in `$NANOSB_HOME/clones` (default `~/.nanosandbox/clones`);
 with a custom `NANOSB_HOME`, clones made before this release stay in

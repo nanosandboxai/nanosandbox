@@ -935,7 +935,8 @@ deleted: the message names its path. `nanosb cleanup` skips a clone a running
 sandbox works in, also one that was started while its work was being saved, and
 one that several do (a fork), also when they are stopped,
 as they could not start without it: it names one to remove first (`nanosb rm`
-leaves the clone). `nanosb gc` skips every clone a sandbox still works in.
+leaves the clone). When it takes the clone of a single stopped sandbox, it says
+(also with `--dry-run`) that this sandbox can't be started any more. `nanosb gc` skips every clone a sandbox still works in.
 
 `nanosb cleanup` and `nanosb gc` save each leftover clone the same way
 before removing it: uncommitted changes are auto-committed and the

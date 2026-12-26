@@ -228,9 +228,29 @@ fn clone_is_there(sandbox_dir: &Path, within: std::time::Duration) -> Result<(),
     }
 }
 
+/// Whether the sandbox in `sandbox_dir` can't be started any more once `clone` is
+/// gone. (One that works on its own disk can.)
+pub fn needs_clone(sandbox_dir: &Path, clone: &Path) -> bool {
+    needs_clone_on(sandbox_dir, clone, cfg!(windows))
+}
+
+fn needs_clone_on(sandbox_dir: &Path, clone: &Path, windows: bool) -> bool {
+    let without = |host: &Path| host.exists() && !host.starts_with(clone);
+    let missing = missing_mounts_but(sandbox_dir, windows, &without);
+    missing.iter().any(|(host, _)| host.starts_with(clone))
+}
+
 /// The host paths of the saved mounts in `sandbox_dir` that are not there, and
 /// whether each is a project clone's.
 fn missing_mounts(sandbox_dir: &Path, windows: bool) -> Vec<(PathBuf, bool)> {
+    missing_mounts_but(sandbox_dir, windows, &|host| host.exists())
+}
+
+fn missing_mounts_but(
+    sandbox_dir: &Path,
+    windows: bool,
+    there: &dyn Fn(&Path) -> bool,
+) -> Vec<(PathBuf, bool)> {
     let Ok(raw) = std::fs::read_to_string(sandbox_dir.join("deploy.json")) else {
         return Vec::new();
     };
@@ -250,7 +270,7 @@ fn missing_mounts(sandbox_dir: &Path, windows: bool) -> Vec<(PathBuf, bool)> {
         let unused = own_disk
             .as_ref()
             .is_some_and(|p| p.mount_point.trim_end_matches('/') == m.target.trim_end_matches('/'));
-        if unused || host.exists() {
+        if unused || there(host) {
             continue;
         }
         let in_clones = sandbox::project::clones_roots()
@@ -529,6 +549,8 @@ mod admission_tests {
         write("isolated", tmp.path());
         assert_eq!(check_restart_mounts_on(&dir, true), Ok(()));
         assert_eq!(check_restart_mounts_on(&dir, false), removed);
+        assert!(!needs_clone_on(&dir, &clone, true));
+        assert!(needs_clone_on(&dir, &clone, false));
         write("isolated", &tmp.path().join("gone"));
         let why = check_restart_mounts_on(&dir, true).unwrap_err();
         assert!(why.contains("no longer exists"), "{why}");
