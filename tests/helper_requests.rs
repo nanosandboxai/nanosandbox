@@ -641,6 +641,36 @@ fn a_connection_serves_the_next_request_after_a_stream() {
     }
 }
 
+/// A start that was tried and failed is `internal`, as protocol.md says; what
+/// can't be started at all is in the wrong state.
+#[test]
+fn a_start_that_fails_is_told_from_one_that_cannot_be() {
+    let helper = Helper::start();
+    let sandbox = helper.sandbox("sb", "stopped", None);
+    std::fs::write(sandbox.dir.join("origin.json"), r#"{"source":"cli"}"#).unwrap();
+    let mut client = helper.client();
+    for verb in ["start", "restart"] {
+        let start = request(json!({"type": verb, "name": "sb"}));
+        let _ = std::fs::remove_file(sandbox.dir.join("deploy.json"));
+        let (code, message) = client.refusal(&start);
+        if no_driver(code) {
+            return;
+        }
+        assert_eq!(code, ErrorCode::InvalidState, "{message}");
+        assert!(message.contains("no persisted spec"), "{message}");
+
+        // Its root folder is gone.
+        let config = runtime::config::SandboxConfig::builder().name("sb").build();
+        let mut config = serde_json::to_value(config).unwrap();
+        config["rootfs"] = json!({"source": "local_dir", "path": sandbox.dir.join("none")});
+        let deploy = json!({"config_json": config.to_string()});
+        std::fs::write(sandbox.dir.join("deploy.json"), deploy.to_string()).unwrap();
+        let (code, message) = client.refusal(&start);
+        assert_eq!(code, ErrorCode::Internal, "{message}");
+        assert!(message.contains("sandbox failed to start"), "{message}");
+    }
+}
+
 /// The helper's log goes to the file it is told, for the user alone, behind what
 /// an earlier helper wrote there: the SDKs throw its output away.
 #[test]

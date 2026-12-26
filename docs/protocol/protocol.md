@@ -781,7 +781,9 @@ directory). Two paths, chosen by the caller:
   persisted `deploy.json`, then answering once the sandbox is `running`.
 
 In both cases `running → starting → running` is observable; a boot failure
-leaves the sandbox in `error` and the request returns an `internal` error.
+leaves the sandbox in `error` and the request returns an `internal` error. One
+that could not be tried (the sandbox is being started already, has no spec, or the
+host has no room for it) is `invalid_state`. The same holds for `start`.
 
 The in-place path can take longer than the usual per-request timeout: with
 Docker enabled it first drains dockerd (up to 25 s), then stops, re-boots, and

@@ -439,6 +439,7 @@ fn start_or_restart(writer: &mut LocalStream, name: String, restart: bool) -> an
         };
         return proxy(writer, name, req);
     }
+    let before = client.read_state().map(|s| s.started_at);
     match nanosb_cli::deploy::restart_unless(
         &name,
         false,
@@ -451,12 +452,18 @@ fn start_or_restart(writer: &mut LocalStream, name: String, restart: bool) -> an
                 version: HELPER_VERSION.to_string(),
             },
         ),
-        Err(e) => send(
-            writer,
-            &Response::Error(nanosb_protocol::ProtocolError::invalid_state(format!(
-                "{e}"
-            ))),
-        ),
+        Err(e) => {
+            // It was started and did not come up: this start has left its failure.
+            // Else it could not be started as it is.
+            let failed = client
+                .read_state()
+                .is_some_and(|s| s.failure.is_some() && Some(s.started_at) != before);
+            let e = match failed {
+                true => ProtocolError::internal(e.to_string()),
+                false => ProtocolError::invalid_state(e.to_string()),
+            };
+            send(writer, &Response::Error(e))
+        }
     }
 }
 
