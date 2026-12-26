@@ -75,12 +75,20 @@ while [ $# -gt 0 ]; do
   case "$1" in
     -o) out="$2"; shift 2 ;;
     -H) shift 2 ;;                    # skip Accept header + value
+    -w) code=1; shift 2 ;;            # the HTTP status, printed at the end
     -f|-fsSL|-fL|--fail|--silent|--show-error|--location|-s|-S|-L)
         shift ;;
     *) url="$1"; shift ;;
   esac
 done
 printf '%s\n' "$url" >> "$URL_LOG"
+# MOCK_DOWN: the releases API does not answer. MOCK_404 / MOCK_BROKEN: this
+# asset does not exist / its download breaks off.
+case "$url" in
+  https://api.github.com*) [ -n "${MOCK_DOWN:-}" ] && exit 6 ;;
+  */"${MOCK_404:-none}") [ -n "${code:-}" ] && printf 404; exit 22 ;;
+  */"${MOCK_BROKEN:-none}") printf part > "$out"; [ -n "${code:-}" ] && printf 200; exit 18 ;;
+esac
 case "$url" in
   */nanosandbox-runtime-*.tar.gz) cp "$MOCK_BUNDLE" "$out"; exit 0 ;;
   */checksums.sha256)
@@ -106,9 +114,10 @@ EOF
   else printf '#!/bin/bash\nexit %s\n' "${MOCK_DEPS:-0}" > "$SANDBOX/deps.sh"; fi
 
   # The runtime bundle, and the release's checksums of what the mock serves.
-  mkdir -p "$SANDBOX/rt/bin"
+  mkdir -p "$SANDBOX/rt/bin" "$SANDBOX/rt/guest-bin"
+  printf 'agent of the bundle' > "$SANDBOX/rt/guest-bin/exec-agent"
   printf '#!/bin/sh\n' > "$SANDBOX/rt/bin/nanosb-runtime"
-  tar czf "$SANDBOX/rt.tar.gz" -C "$SANDBOX/rt" bin
+  tar czf "$SANDBOX/rt.tar.gz" -C "$SANDBOX/rt" bin guest-bin
   local sum name wrong
   wrong="$(printf '0%.0s' $(seq 64))"
   : > "$SANDBOX/sums"
@@ -329,6 +338,44 @@ if ! run_installer "valid" ""; then fail "exit $?: $(tail -3 "$OUTLOG")"
 elif ! grep -q "dependency installer exited with an error" "$OUTLOG"; then fail "no warning"
 else ok; fi
 
+begin "without a release nothing is changed, and that is an error"
+new_sandbox
+mkdir -p "$NSB_HOME/guest-bin"; printf 'old' > "$NSB_HOME/guest-bin/exec-agent"
+MOCK_DOWN=1 run_installer "valid" ""; rc=$?
+if [ "$(cat "$NSB_HOME/guest-bin/exec-agent" 2>/dev/null)" != "old" ]; then fail "the exec-agent is gone"
+elif [ $rc -ne 1 ]; then fail "exit $rc"
+elif grep -q "Installation complete" "$OUTLOG"; then fail "it says complete"
+elif [ "$(find "$NSB_HOME" "$HOME_DIR" -type f | wc -l)" -ne 1 ]; then fail "something was written"
+else ok; fi
+
+begin "without a release a local binary is still installed, the exec-agent stays"
+new_sandbox
+mkdir -p "$NSB_HOME/guest-bin"; printf 'old' > "$NSB_HOME/guest-bin/exec-agent"
+if ! MOCK_DOWN=1 run_installer "valid" "$SANDBOX/local-nanosb"; then fail "exit $?: $(tail -3 "$OUTLOG")"
+elif [ ! -x "$NSB_HOME/bin/nanosb" ]; then fail "nanosb is not installed"
+elif [ "$(cat "$NSB_HOME/guest-bin/exec-agent" 2>/dev/null)" != "old" ]; then fail "the exec-agent is gone"
+else ok; fi
+
+begin "the bundle's exec-agent stays when the release has no other"
+new_sandbox
+if ! MOCK_404=exec-agent-aarch64 run_installer "valid" ""; then fail "exit $?: $(tail -3 "$OUTLOG")"
+elif [ "$(cat "$NSB_HOME/guest-bin/exec-agent" 2>/dev/null)" != "agent of the bundle" ]; then fail "it is gone"
+else ok; fi
+
+begin "a download that breaks off ends the installation before anything is installed"
+new_sandbox
+MOCK_BROKEN=exec-agent-aarch64 run_installer "valid" ""; rc=$?
+if [ $rc -ne 1 ]; then fail "exit $rc: $(tail -3 "$OUTLOG")"
+elif [ -n "$(find "$NSB_HOME" -type f)" ]; then fail "a part was installed: $(find "$NSB_HOME" -type f)"
+else ok; fi
+
+begin "a missing dependency bundle is not tried again"
+MOCK_DEPS=real new_sandbox
+printf '#!/bin/bash\necho 1\n' > "$MOCKBIN/sysctl"; chmod +x "$MOCKBIN/sysctl"
+if ! MOCK_404=deps-darwin-arm64.tar.gz run_installer "valid" ""; then fail "exit $?: $(tail -3 "$OUTLOG")"
+elif [ "$(grep -c "/deps-darwin-arm64.tar.gz" "$URL_LOG")" -ne 1 ]; then fail "tried $(grep -c "/deps-darwin-arm64.tar.gz" "$URL_LOG") times"
+else ok; fi
+
 begin "matching checksums install everything"
 new_sandbox
 if ! run_installer "valid" ""; then fail "refused: $(tail -3 "$OUTLOG")"
@@ -347,9 +394,10 @@ elif sed 's/^[0-9a-f]\{4\}/0000/' "$SANDBOX/sums" > "$SANDBOX/own" \
 else ok; fi
 
 run_uninstaller() { # uses MOCK_SUMS
+  mkdir -p "$SANDBOX/tmp"
   MOCK_DEPS_SCRIPT="$SANDBOX/deps.sh" MOCK_BUNDLE="$SANDBOX/rt.tar.gz" \
   MOCK_SUMS="${MOCK_SUMS:-good}" MOCK_SUMS_FILE="$SANDBOX/sums" URL_LOG="$URL_LOG" SUDO_LOG="$SUDO_LOG" \
-  HOME="$HOME_DIR" NANOSB_HOME="$NSB_HOME" DEPS_VERSION=latest \
+  HOME="$HOME_DIR" NANOSB_HOME="$NSB_HOME" DEPS_VERSION=latest TMPDIR="$SANDBOX/tmp" \
   PATH="$MOCKBIN:$PATH" bash "$ROOT/scripts/uninstall.sh" > "$OUTLOG" 2>&1 < /dev/null
 }
 begin "uninstall.sh runs the dependency uninstaller only if its checksum matches"
@@ -359,6 +407,7 @@ MOCK_SUMS="wrong:uninstall-deps.sh" new_sandbox
 MOCK_SUMS="wrong:uninstall-deps.sh" run_uninstaller; bad=$?
 if [ $good -ne 0 ] || [ $ran -ne 0 ]; then fail "good checksum: exit $good, run $ran"
 elif [ $bad -ne 3 ]; then fail "wrong checksum: exit $bad"
+elif [ -n "$(ls "$SANDBOX/tmp")" ]; then fail "left in the temporary folder: $(ls "$SANDBOX/tmp")"
 elif grep -q "Running dependency uninstaller" "$OUTLOG"; then fail "it was run"
 elif ! grep -q "Checksum mismatch for uninstall-deps.sh" "$OUTLOG"; then fail "message: $(tail -3 "$OUTLOG")"
 else ok; fi

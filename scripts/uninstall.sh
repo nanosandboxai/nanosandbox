@@ -195,7 +195,7 @@ remove_deps() {
 
     local base="https://github.com/nanosandboxai/nanosandbox/releases/download/${resolved_version}"
     local tmpfile
-    tmpfile="$(mktemp -t nanosb-uninstall-deps.XXXXXX)"
+    tmpfile="$(mktemp "${TMPDIR:-/tmp}/nanosb-uninstall-deps.XXXXXX")"
 
     info "Downloading dependency uninstaller..."
     if ! curl -fsSL "${base}/uninstall-deps.sh" -o "$tmpfile"; then
@@ -207,6 +207,7 @@ remove_deps() {
     fi
 
     if ! verify "$tmpfile" uninstall-deps.sh "$base"; then
+        rm -f "$tmpfile"
         warn "Runtime dependencies were not removed"
         exit 3
     fi
