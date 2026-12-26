@@ -43,13 +43,12 @@ pub fn replace_file(tmp: &Path, dst: &Path) -> io::Result<()> {
     return crate::fs_windows::replace_file(tmp, dst);
 }
 
-/// Give the file at `path` the Linux `mode` (file type and permission bits) a
-/// guest sees when its folder is shared into a sandbox, as WSL does: NTFS has no
-/// such mode, and the share shows a file without one as `0644`. An error where
-/// the volume keeps no extended attributes.
+/// Make the empty folder at `path` one in which names that differ only in case
+/// are different files, as the share does when a sandbox starts; folders made in
+/// it are the same. An error where the volume can't (FAT).
 #[cfg(windows)]
-pub fn set_guest_mode(path: &Path, mode: u32) -> io::Result<()> {
-    crate::fs_windows::set_guest_mode(path, mode)
+pub fn make_case_sensitive(path: &Path) -> io::Result<()> {
+    crate::fs_windows::make_case_sensitive(path)
 }
 
 /// What identifies a file or directory on its volume: `(volume, id)`.

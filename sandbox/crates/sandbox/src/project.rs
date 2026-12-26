@@ -557,14 +557,18 @@ fn clone_for_guest(repo_path: &Path, clone_path: &Path) -> Result<git2::Reposito
 /// it. Best-effort: a volume may keep no such marks (FAT).
 #[cfg(windows)]
 fn keep_executables(cloned: &git2::Repository) {
-    let (Some(root), Ok(index)) = (cloned.workdir(), cloned.index()) else {
+    let root = cloned.workdir().map(nanosb_platform::beneath::Dir::open);
+    let (Some(Ok(root)), Ok(index)) = (root, cloned.index()) else {
         return;
     };
     for entry in index.iter().filter(|e| e.mode == 0o100_755) {
         let Some(path) = clone_git::path_of(&entry.path) else {
             continue;
         };
-        if let Err(e) = nanosb_platform::fs::set_guest_mode(&root.join(&path), entry.mode) {
+        let done = root
+            .parent(&path)
+            .and_then(|(dir, name)| dir.set_executable(name, true));
+        if let Err(e) = done {
             warn!("{}: not marked as executable: {e}", path.display());
         }
     }

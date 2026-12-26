@@ -1510,6 +1510,75 @@ fn the_index_of_the_agents_git_is_its_own() {
     }
 }
 
+/// Git on Windows can't see the links a guest makes: here it is told as little.
+/// The host still sees each as what it is, a save commits them as links, also
+/// one that took a file's place, and the clone's own git finds its index right.
+#[test]
+fn links_that_git_cannot_see_are_saved_as_links() {
+    let mut c = Case::new();
+    let link = |to: &str, name: &str| symlink(to, c.clone.join(name)).unwrap();
+    link("file", "same");
+    link("file", "moved");
+    git(&c.clone, &["add", "same", "moved"]);
+    git(&c.clone, &["commit", "-qm", "links"]);
+    BLIND.set(true);
+    let look = || {
+        let git = CloneGit::open(&c.clone).unwrap();
+        let dir = git.git_dir().display().to_string();
+        let run = |args: &[&str]| {
+            let mut all = vec!["--git-dir", dir.as_str()];
+            all.extend(args);
+            super::tests::git(&c.clone, &all)
+        };
+        (run(&["status", "--porcelain"]), run(&["diff", "HEAD"]))
+    };
+    assert_eq!(look().0, "?? work");
+    std::fs::remove_file(c.clone.join("moved")).unwrap();
+    std::fs::remove_file(c.clone.join("file")).unwrap();
+    link("../else where", "moved");
+    link("/usr/bin/env", "file");
+    link("nowhere", "new");
+    let (status, diff) = look();
+    // Its first column is not in the trimmed output.
+    assert_eq!(status, "T  file\nM  moved\n?? new\n?? work");
+    assert!(
+        diff.contains("-file") && diff.contains("+../else where"),
+        "{diff}"
+    );
+    {
+        let own = c.own();
+        let mine = CloneGit::open_to_save(&c.clone, &own).unwrap();
+        let listed = mine.uncommitted().unwrap();
+        let listed: Vec<_> = listed.iter().map(|p| String::from_utf8_lossy(p)).collect();
+        assert_eq!(listed, ["file", "moved", "new", "work"]);
+        // Only some of them: the others are as the agent left them.
+        mine.commit_only(&[b"new".to_vec()], "m", "t", "t@t")
+            .unwrap()
+            .unwrap();
+        mine.write_back(false).unwrap();
+    }
+    assert_eq!(
+        git(&c.clone, &["status", "--porcelain"]),
+        "T file\n M moved\n?? work"
+    );
+    assert_eq!(
+        git(&c.clone, &["ls-files", "-v"]),
+        "H file\nH moved\nH new\nH same"
+    );
+    c.mount.teardown_with_notes().unwrap();
+    BLIND.set(false);
+    for (name, to) in [
+        ("same", "file"),
+        ("moved", "../else where"),
+        ("file", "/usr/bin/env"),
+        ("new", "nowhere"),
+    ] {
+        let entry = git(&c.source, &["ls-tree", SAVED, name]);
+        assert!(entry.starts_with("120000"), "{entry}");
+        assert_eq!(git(&c.source, &["show", &format!("{SAVED}:{name}")]), to);
+    }
+}
+
 /// Where the user has links as files, a link stays one.
 #[test]
 fn links_as_files_stay_links() {

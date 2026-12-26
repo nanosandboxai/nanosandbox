@@ -218,6 +218,9 @@ pub struct CloneGit {
     git_path: PathBuf,
     source_objects: Option<PathBuf>,
     settings: Settings,
+    /// Entries of the host's index that [`settle`] changed: as they were, and as
+    /// they are now.
+    settled: Vec<(git2::IndexEntry, git2::IndexEntry)>,
     /// The agent's extra git worktrees: their name and where they are in the
     /// clone, if they are.
     worktrees: Vec<(String, Option<PathBuf>)>,
@@ -458,12 +461,15 @@ impl CloneGit {
             .and_then(|f| f.metadata().ok())
             .and_then(|m| m.modified().ok());
         optional("index", own.copy_out("index", &at.join("index"), index_max))?;
-        if let Some(time) = index_time {
-            let copy = std::fs::OpenOptions::new()
-                .write(true)
-                .open(at.join("index"));
-            let _ = copy.and_then(|f| f.set_modified(time));
-        }
+        let keep_time = || {
+            if let Some(time) = index_time {
+                let copy = std::fs::OpenOptions::new()
+                    .write(true)
+                    .open(at.join("index"));
+                let _ = copy.and_then(|f| f.set_modified(time));
+            }
+        };
+        keep_time();
         if source_objects.is_some() && at.join("index").exists() {
             std::fs::copy(at.join("index"), at.join(INDEX_READ)).map_err(made)?;
         }
@@ -483,6 +489,13 @@ impl CloneGit {
         let taken = take_objects(&git, git_path, &at, source_objects, budget)?;
         let nested = nested_lfs(&at.join("index"), &tree);
         std::fs::write(at.join("config"), config(&git, clone, &settings, nested)?).map_err(made)?;
+        let mut settled = Vec::new();
+        if blind() && at.join("index").exists() {
+            settled = settle(&at, &tree)?;
+            if !settled.is_empty() {
+                keep_time();
+            }
+        }
         // Only a save has a use for them.
         let worktrees = match (&worktree, source_objects) {
             (None, Some(_)) => find_worktrees(&tree, &git)?,
@@ -502,6 +515,7 @@ impl CloneGit {
             git_path: git_path.to_path_buf(),
             source_objects: source_objects.map(Path::to_path_buf),
             settings,
+            settled,
             worktrees,
             lfs: RefCell::default(),
             _turn: None,
@@ -1356,6 +1370,7 @@ impl CloneGit {
         if let Some(store) = lfs {
             self.write_back_lfs(store).map_err(e)?;
         }
+        self.unsettle()?;
         // Its index is locked first, as its own git does: while that is at work,
         // or after it was, nothing is changed. (A worktree has one of its own.)
         let own = self.own.as_ref().unwrap_or(&self.git);
@@ -1383,6 +1398,25 @@ impl CloneGit {
             let _ = own.remove(LOCK);
         }
         done
+    }
+
+    /// Take back in the host's index what [`settle`] changed there and no commit
+    /// took: the clone's own git sees these files itself.
+    fn unsettle(&self) -> Result<(), String> {
+        if self.settled.is_empty() {
+            return Ok(());
+        }
+        let e = |e: git2::Error| format!("its index: {e}");
+        let mut index = git2::Index::open(&self.dir.path().join("index")).map_err(e)?;
+        for (was, set) in &self.settled {
+            let now = path_of(&set.path).and_then(|p| index.get_path(&p, 0));
+            if now.is_some_and(|now| {
+                (now.mode, now.id, now.flags, now.mtime) == (set.mode, set.id, set.flags, set.mtime)
+            }) {
+                index.add(was).map_err(e)?;
+            }
+        }
+        index.write().map_err(e)
     }
 
     /// Have the clone's branch, or its detached HEAD, hold `new`, if it is as it
@@ -1427,6 +1461,88 @@ impl CloneGit {
                 && read_refs(&self.git, &Budget::save())
                     .is_ok_and(|(refs, _)| refs.get(name) == self.refs.get(name))
         })
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A test has git on this system see as little as on Windows.
+    static BLIND: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether git on this system can't see links and modes in a clone as its guest
+/// has them: on Windows, where they are kept as WSL keeps them.
+fn blind() -> bool {
+    #[cfg(test)]
+    if BLIND.get() {
+        return true;
+    }
+    cfg!(windows)
+}
+
+/// `GIT_INDEX_ENTRY_VALID`: git takes the file for unchanged, unread.
+const VALID: u16 = 0x8000;
+
+/// Tell the host's index in `at` what the working tree `tree` really holds where
+/// git on Windows can't see it: a link the guest made is an empty file to git, or
+/// one it can't open, which ended every look and save. Each becomes an entry that
+/// says where it leads and that git takes as it is; compared with HEAD it shows
+/// as what it is. Returns the entries as they were and as they are now, for
+/// [`CloneGit::unsettle`].
+fn settle(at: &Path, tree: &Dir) -> Result<Vec<(git2::IndexEntry, git2::IndexEntry)>, String> {
+    let e = |e: git2::Error| format!("its index: {e}");
+    let repo = git2::Repository::open(at).map_err(e)?;
+    let mut index = repo.index().map_err(e)?;
+    let mut done = Vec::new();
+    let mut folder: Option<(PathBuf, Option<(Dir, Option<HashSet<std::ffi::OsString>>)>)> = None;
+    for entry in index.iter().collect::<Vec<_>>() {
+        // (Not one of a conflict.)
+        let file = matches!(entry.mode, FILE | EXEC | LINK) && (entry.flags >> 12) & 3 == 0;
+        let Some(path) = path_of(&entry.path).filter(|_| file) else {
+            continue;
+        };
+        let (Some(above), Some(name)) = (path.parent(), path.file_name()) else {
+            continue;
+        };
+        if folder.as_ref().is_none_or(|(at, _)| at != above) {
+            let dir = tree.walk(above).ok().map(|d| {
+                let hidden = d.hidden().unwrap_or_default();
+                (d, hidden)
+            });
+            folder = Some((above.to_path_buf(), dir));
+        }
+        let Some((_, Some((dir, hidden)))) = &folder else {
+            continue;
+        };
+        if hidden.as_ref().is_some_and(|h| !h.contains(name)) {
+            continue;
+        }
+        let mut new = copy_of(&entry);
+        match dir.kind(name) {
+            Ok(Kind::Link) => {
+                // (One that can't be read is for the commit to name.)
+                let Ok(to) = dir.read_link(name) else {
+                    continue;
+                };
+                new.mode = LINK;
+                new.id = repo.blob(&to).map_err(e)?;
+                new.flags |= VALID;
+            }
+            _ => continue,
+        }
+        index.add(&new).map_err(e)?;
+        done.push((entry, new));
+    }
+    if !done.is_empty() {
+        index.write().map_err(e)?;
+    }
+    Ok(done)
+}
+
+fn copy_of(e: &git2::IndexEntry) -> git2::IndexEntry {
+    git2::IndexEntry {
+        path: e.path.clone(),
+        ..*e
     }
 }
 
@@ -1687,9 +1803,9 @@ fn config(git: &Dir, clone: &Path, user: &Settings, nested: bool) -> Result<Stri
          \tcommitGraph = false\n\tmultiPackIndex = false\n\
          [diff]\n\tignoreSubmodules = all\n[submodule]\n\trecurse = false\n\
          [gc]\n\tauto = 0\n[maintenance]\n\tauto = false\n",
-        user.file_mode,
+        user.file_mode && !blind(),
         cfg!(target_os = "macos"),
-        user.symlinks,
+        user.symlinks && !blind(),
         user.autocrlf,
     ))
 }

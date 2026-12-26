@@ -8,6 +8,7 @@
 //! `FILE_SHARE_DELETE`, so it can't be renamed or replaced while it is used,
 //! and is refused when it is a link of any kind.
 
+use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io;
@@ -122,6 +123,35 @@ impl Dir {
             return Err(io::Error::other(format!("larger than {max} bytes")));
         }
         Ok(out)
+    }
+
+    /// Whether the owner of the regular file `name` may run it, as the guest
+    /// that shares the folder sees it. `None`: nothing says (on Windows, a file
+    /// that no guest made or changed the mode of).
+    pub fn executable(&self, name: impl AsRef<OsStr>) -> io::Result<Option<bool>> {
+        one(name.as_ref())?;
+        self.0.executable(name.as_ref())
+    }
+
+    /// Have the guest see the regular file `name` as one its owner may run, or
+    /// not. An error on a volume that can't keep it (FAT).
+    pub fn set_executable(&self, name: impl AsRef<OsStr>, executable: bool) -> io::Result<()> {
+        one(name.as_ref())?;
+        self.0.set_executable(name.as_ref(), executable)
+    }
+
+    /// Make `name`, which must not exist, a link to `target`, byte for byte, that
+    /// the guest follows (on Windows not one of Windows' own, which most users
+    /// can't make).
+    pub fn make_link(&self, name: impl AsRef<OsStr>, target: &[u8]) -> io::Result<()> {
+        one(name.as_ref())?;
+        self.0.make_link(name.as_ref(), target)
+    }
+
+    /// The names in it whose link or mode Windows' own programs, git among them,
+    /// may not see. `None`: they see all of them (not Windows).
+    pub fn hidden(&self) -> io::Result<Option<HashSet<OsString>>> {
+        self.0.hidden()
     }
 
     /// Where the link `name` leads, as it is written.
@@ -316,6 +346,31 @@ mod imp {
             self.file(name)?.set_permissions(mode)
         }
 
+        pub fn executable(&self, name: &OsStr) -> io::Result<Option<bool>> {
+            Ok(match self.kind(name)? {
+                Kind::File { exec } => Some(exec),
+                _ => None,
+            })
+        }
+
+        pub fn set_executable(&self, name: &OsStr, executable: bool) -> io::Result<()> {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = if executable { 0o755 } else { 0o644 };
+            self.file(name)?
+                .set_permissions(std::fs::Permissions::from_mode(mode))
+        }
+
+        pub fn make_link(&self, name: &OsStr, target: &[u8]) -> io::Result<()> {
+            let (name, to) = (c(name)?, c(OsStr::from_bytes(target))?);
+            // SAFETY: an open directory and NUL-terminated names.
+            check(unsafe { libc::symlinkat(to.as_ptr(), self.0.as_raw_fd(), name.as_ptr()) })
+                .map(|_| ())
+        }
+
+        pub fn hidden(&self) -> io::Result<Option<super::HashSet<OsString>>> {
+            Ok(None)
+        }
+
         pub fn create(&self, name: &OsStr) -> io::Result<File> {
             let flags =
                 libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC;
@@ -463,6 +518,7 @@ mod imp {
 #[cfg(windows)]
 mod imp {
     use super::{refused, Kind};
+    use crate::fs_windows;
     use std::ffi::{OsStr, OsString};
     use std::fs::{File, OpenOptions};
     use std::io;
@@ -471,7 +527,8 @@ mod imp {
     use std::sync::Arc;
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-        FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES,
+        FILE_READ_ATTRIBUTES, FILE_READ_EA, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        FILE_WRITE_ATTRIBUTES, FILE_WRITE_EA,
     };
 
     /// The handles of this directory and those above it, up to the root: while
@@ -484,7 +541,7 @@ mod imp {
 
     #[derive(Debug)]
     struct Held {
-        _handle: File,
+        handle: File,
         _above: Option<Arc<Held>>,
     }
 
@@ -524,7 +581,7 @@ mod imp {
             Ok(Dir {
                 path,
                 held: Arc::new(Held {
-                    _handle: handle,
+                    handle,
                     _above: above,
                 }),
             })
@@ -599,8 +656,56 @@ mod imp {
         }
 
         pub fn read_link(&self, name: &OsStr) -> io::Result<Vec<u8>> {
-            let to = std::fs::read_link(self.path.join(name))?;
-            Ok(to.to_string_lossy().replace('\\', "/").into_bytes())
+            let path = self.path.join(name);
+            let f = OpenOptions::new()
+                .access_mode(FILE_READ_ATTRIBUTES)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(&path)?;
+            // One the guest made, else Windows' own.
+            match crate::lx::link_target(&fs_windows::reparse_point(&f)?) {
+                Some(to) => to,
+                None => {
+                    let to = std::fs::read_link(&path)?;
+                    Ok(to.to_string_lossy().replace('\\', "/").into_bytes())
+                }
+            }
+        }
+
+        /// The file `name` itself, open for `access`.
+        fn itself(&self, name: &OsStr, access: u32) -> io::Result<File> {
+            let f = OpenOptions::new()
+                .access_mode(FILE_READ_ATTRIBUTES | access)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(self.path.join(name))?;
+            let m = f.metadata()?;
+            match is_link(&m) || !m.is_file() {
+                true => Err(refused("what is not a regular file")),
+                false => Ok(f),
+            }
+        }
+
+        pub fn executable(&self, name: &OsStr) -> io::Result<Option<bool>> {
+            fs_windows::executable(&self.itself(name, FILE_READ_EA)?)
+        }
+
+        pub fn set_executable(&self, name: &OsStr, executable: bool) -> io::Result<()> {
+            fs_windows::set_executable(&self.itself(name, FILE_WRITE_EA)?, executable)
+        }
+
+        pub fn make_link(&self, name: &OsStr, target: &[u8]) -> io::Result<()> {
+            let f = self.create(name)?;
+            let done = fs_windows::make_link(&f, target);
+            drop(f);
+            if done.is_err() {
+                let _ = self.remove(name);
+            }
+            done
+        }
+
+        /// Those with extended attributes, and those that are reparse points,
+        /// from the listing alone.
+        pub fn hidden(&self) -> io::Result<Option<super::HashSet<OsString>>> {
+            fs_windows::names_with_more(&self.held.handle).map(Some)
         }
 
         pub fn share(&self, _: &File, _: &OsStr) -> io::Result<bool> {
@@ -672,6 +777,43 @@ mod tests {
         }
         assert!(root.file("a").is_err() && root.dir("copy").is_err());
         assert!(root.kind("a/b").is_err(), "one name at a time");
+    }
+
+    /// On Windows this is what a sandbox's guest stores on a share; the links are
+    /// made and read without Developer Mode.
+    #[test]
+    fn links_and_modes_are_what_the_guest_has() {
+        let t = tempfile::tempdir().unwrap();
+        let dir = Dir::open(t.path()).unwrap();
+        dir.create("run.sh", b"x").unwrap();
+        dir.create("plain", b"x").unwrap();
+        dir.set_executable("run.sh", true).unwrap();
+        assert_eq!(dir.executable("run.sh").unwrap(), Some(true));
+        assert_ne!(dir.executable("plain").unwrap(), Some(true));
+        assert_eq!(dir.read("run.sh", 9).unwrap(), b"x");
+        for (name, to) in [
+            ("near", "plain"),
+            ("up", "../a b/\u{e9}"),
+            ("abs", "/usr/bin/env"),
+        ] {
+            dir.make_link(name, to.as_bytes()).unwrap();
+            assert_eq!(dir.kind(name).unwrap(), Kind::Link);
+            assert_eq!(dir.read_link(name).unwrap(), to.as_bytes());
+            assert!(dir.make_link(name, b"again").is_err());
+            assert!(is_refusal(&dir.file(name).unwrap_err()));
+        }
+        let hidden = dir.hidden().unwrap();
+        if cfg!(windows) {
+            let mut hidden: Vec<_> = hidden.unwrap().into_iter().collect();
+            hidden.sort();
+            assert_eq!(hidden, ["abs", "near", "run.sh", "up"]);
+        } else {
+            assert_eq!(hidden, None);
+        }
+        dir.set_executable("run.sh", false).unwrap();
+        assert_eq!(dir.executable("run.sh").unwrap(), Some(false));
+        dir.remove("abs").unwrap();
+        assert!(dir.kind("abs").is_err());
     }
 
     #[cfg(unix)]
