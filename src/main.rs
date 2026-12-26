@@ -2844,6 +2844,17 @@ mod cli {
                     println!("Skipping clone {name}: sandbox '{user}' runs in it");
                     continue;
                 }
+                match nanosb_host::agent::shared_with(&sandboxes, None, &clone_path) {
+                    Ok(None) => {}
+                    Ok(Some(shared)) => {
+                        println!("Skipping clone {name}: {}", shared.kept());
+                        continue;
+                    }
+                    Err(why) => {
+                        println!("Skipping clone {name}: {why}");
+                        continue;
+                    }
+                }
                 if referenced.contains(&clone_path) {
                     println!("Skipping clone referenced by a session: {}", name);
                     continue;
@@ -2861,16 +2872,13 @@ mod cli {
                 // whose work could not all be saved is kept.
                 // Its sandbox's `nanosb.branch` label, when a saved config names it.
                 let branch = nanosb_host::clone_ops::leftover_branch(&configs, &clone_path);
-                // Not under a sandbox that was started meanwhile.
-                let keep = {
-                    let (sandboxes, clone) = (sandboxes.clone(), clone_path.clone());
-                    move |_: &std::path::Path| {
-                        let user = nanosb_host::clone_ops::running_user_of(&sandboxes, &clone)?;
-                        Some(format!("sandbox '{user}' runs in it"))
-                    }
-                };
-                let saved = sandbox::project::removing_unless(keep, || {
+                // Not under a sandbox that was made meanwhile.
+                let saved = nanosb_host::agent::end_clone(&sandboxes, None, &clone_path, || {
                     sandbox::project::save_leftover_clone(&layout, &clone_path, branch.as_deref())
+                });
+                let saved = saved.and_then(|end| match end {
+                    nanosb_host::agent::CloneEnd::Saved(notes) => Ok(notes),
+                    nanosb_host::agent::CloneEnd::Shared(shared) => Err(shared.kept()),
                 });
                 match saved {
                     Ok(notes) => {
@@ -3063,7 +3071,7 @@ mod cli {
                     );
                     continue;
                 }
-                match nanosb_host::disk::gc_save_clone(&dir, &configs) {
+                match nanosb_host::disk::gc_save_clone(&root, &dir, &configs) {
                     Ok(notes) => {
                         removed_clones += 1;
                         println!("Saved and removed unreferenced clone: {}", dir.display());
