@@ -186,7 +186,9 @@ running: one that was told to stop, whose sandbox ended, or whose restart failed
 Every start waits up to 10 s for it (`apply` and `restart`, which have just
 stopped it, as long as any stop takes), and longer while it saves the sandbox's
 work and that moves on (Windows), says so after one second, and is refused
-("still stopping") only after that. `gc` keeps a folder whose start is under way.
+("still stopping") only after that. While a front end clones the project it names
+the clone in `start-clone.json` beside the lock, so whoever removes a clone knows
+who will work in it. `gc` keeps a folder whose start is under way.
 The detached form gives the lock up with its return: from then on the state says that the
 sandbox is started. On Windows it can take longer while a desktop update replaces
 the runtime's files, which the supervisor waits for.

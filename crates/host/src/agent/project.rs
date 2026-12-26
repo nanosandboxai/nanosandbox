@@ -173,6 +173,22 @@ pub fn shared_with(
     }))
 }
 
+/// Before `nanosb cleanup` takes `clone`: the one sandbox that works in it and is
+/// there still, as a Kill leaves its folder; `None` when there is none. `Err`: why
+/// the clone stays. With two of them one is a fork, which could not start without
+/// it.
+pub fn only_user(
+    sandboxes_root: &std::path::Path,
+    clone: &std::path::Path,
+) -> Result<Option<String>, String> {
+    let one = crate::clone_ops::other_user_of(sandboxes_root, clone, None)?;
+    let one = one.filter(|user| !user.unreadable).map(|user| user.sandbox);
+    match shared_with(sandboxes_root, one.as_deref(), clone)? {
+        Some(shared) => Err(shared.kept()),
+        None => Ok(one),
+    }
+}
+
 /// Run `save`, which saves the work in `clone` and removes the clone, unless
 /// another sandbox than `me` under `sandboxes_root` works in it (`me`: `None` when
 /// the clone's own sandbox is gone). That is asked before, and once more right

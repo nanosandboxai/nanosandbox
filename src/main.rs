@@ -2844,17 +2844,13 @@ mod cli {
                     println!("Skipping clone {name}: sandbox '{user}' runs in it");
                     continue;
                 }
-                match nanosb_host::agent::shared_with(&sandboxes, None, &clone_path) {
-                    Ok(None) => {}
-                    Ok(Some(shared)) => {
-                        println!("Skipping clone {name}: {}", shared.kept());
-                        continue;
-                    }
+                let own = match nanosb_host::agent::only_user(&sandboxes, &clone_path) {
+                    Ok(own) => own,
                     Err(why) => {
                         println!("Skipping clone {name}: {why}");
                         continue;
                     }
-                }
+                };
                 if referenced.contains(&clone_path) {
                     println!("Skipping clone referenced by a session: {}", name);
                     continue;
@@ -2873,9 +2869,14 @@ mod cli {
                 // Its sandbox's `nanosb.branch` label, when a saved config names it.
                 let branch = nanosb_host::clone_ops::leftover_branch(&configs, &clone_path);
                 // Not under a sandbox that was made meanwhile.
-                let saved = nanosb_host::agent::end_clone(&sandboxes, None, &clone_path, || {
-                    sandbox::project::save_leftover_clone(&layout, &clone_path, branch.as_deref())
-                });
+                let saved =
+                    nanosb_host::agent::end_clone(&sandboxes, own.as_deref(), &clone_path, || {
+                        sandbox::project::save_leftover_clone(
+                            &layout,
+                            &clone_path,
+                            branch.as_deref(),
+                        )
+                    });
                 let saved = saved.and_then(|end| match end {
                     nanosb_host::agent::CloneEnd::Saved(notes) => Ok(notes),
                     nanosb_host::agent::CloneEnd::Shared(shared) => Err(shared.kept()),

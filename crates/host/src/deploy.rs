@@ -916,7 +916,7 @@ pub fn own_clone_files(sandbox_dir: &Path, done: &dyn Fn(usize)) -> Result<usize
             // work can be saved.
             match sandbox::clone_worker::met_a_limit() {
                 true => format!(
-                    "{why}. Remove this sandbox with `nanosb rm`, which leaves the clone; then `nanosb cleanup --no-limits --clone {}`, run in the project folder, saves its work to the project, and you can create the sandbox again",
+                    "{why}. `nanosb cleanup --no-limits --clone {}`, run in the project folder, saves its work to the project; then remove this sandbox and create it again",
                     clone.display()
                 ),
                 false => why,

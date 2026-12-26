@@ -98,9 +98,9 @@ which later removes content that only `refs/nanosb/*` points to.
 sandbox's branch (its `nanosb.branch` label, else `nanosb/<id>`) to
 `refs/nanosb/<branch>` when that ref is new or moves forward, otherwise (and
 for a moved HEAD) a new `-moved-<n>` ref, never a ref named after the clone's
-HEAD; a clone they cannot fully save is kept and listed, and so is one that a
-sandbox, also a stopped one, works in (`nanosb rm` leaves the clone and makes
-way). `nanosb gc` skips
+HEAD; a clone they cannot fully save is kept and listed, and so is one that
+several sandboxes work in (a fork), also stopped ones: remove one first
+(`nanosb rm` leaves the clone). `nanosb gc` skips
 clones the desktop app's panes hold.
 Clones live in `$NANOSB_HOME/clones` (default `~/.nanosandbox/clones`);
 with a custom `NANOSB_HOME`, clones made before this release stay in
