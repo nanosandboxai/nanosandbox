@@ -817,7 +817,9 @@ mod tests {
         reg.create(&shared_spec("a", Some(64 << 20))).unwrap();
         reg.create(&spec("old")).unwrap();
         let copy = reg.copy("a", "b", &|| None).unwrap();
-        assert!(copy.managed && copy.disk_image.unwrap().contains("/b/"));
+        assert!(copy.managed);
+        let disk = tmp.path().join("volumes").join("b").join("disk.raw");
+        assert_eq!(PathBuf::from(copy.disk_image.unwrap()), disk);
         for (from, to) in [("a", "b"), ("old", "c"), ("none", "c"), ("a", "../c")] {
             assert!(reg.copy(from, to, &|| None).is_err(), "{from} {to}");
         }
