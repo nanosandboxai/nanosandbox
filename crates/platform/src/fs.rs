@@ -43,6 +43,15 @@ pub fn replace_file(tmp: &Path, dst: &Path) -> io::Result<()> {
     return crate::fs_windows::replace_file(tmp, dst);
 }
 
+/// Give the file at `path` the Linux `mode` (file type and permission bits) a
+/// guest sees when its folder is shared into a sandbox, as WSL does: NTFS has no
+/// such mode, and the share shows a file without one as `0644`. An error where
+/// the volume keeps no extended attributes.
+#[cfg(windows)]
+pub fn set_guest_mode(path: &Path, mode: u32) -> io::Result<()> {
+    crate::fs_windows::set_guest_mode(path, mode)
+}
+
 /// What identifies a file or directory on its volume: `(volume, id)`.
 ///
 /// - Unix: `(st_dev, st_ino)`, the inode in the first 8 bytes of `id`

@@ -165,8 +165,14 @@ fn write_spawn_files(sp: &SupervisorSpawn) -> anyhow::Result<std::fs::File> {
 /// `deploy.json` extra mounts a restart re-uses point at host paths that are
 /// gone. A missing project clone (under `.nanosandbox/clones`) gets
 /// [`CLONE_REMOVED`]. `Ok` when every path exists, or there is no readable
-/// `deploy.json` (nothing to check; the runtime reports its own error).
+/// `deploy.json` (nothing to check; the runtime reports its own error). The
+/// place of an isolated workspace on Windows is not checked: the sandbox works
+/// on its own disk there, and its work must stay reachable.
 pub fn check_restart_mounts(sandbox_dir: &Path) -> Result<(), String> {
+    check_restart_mounts_on(sandbox_dir, cfg!(windows))
+}
+
+fn check_restart_mounts_on(sandbox_dir: &Path, windows: bool) -> Result<(), String> {
     let Ok(raw) = std::fs::read_to_string(sandbox_dir.join("deploy.json")) else {
         return Ok(());
     };
@@ -177,9 +183,13 @@ pub fn check_restart_mounts(sandbox_dir: &Path) -> Result<(), String> {
     else {
         return Ok(());
     };
+    let own_disk = crate::deploy::workspace_on_its_disk(sandbox_dir, windows);
     for m in mounts {
         let host = Path::new(&m.host_path);
-        if host.exists() {
+        let unused = own_disk
+            .as_ref()
+            .is_some_and(|p| p.mount_point.trim_end_matches('/') == m.target.trim_end_matches('/'));
+        if unused || host.exists() {
             continue;
         }
         let in_clones = sandbox::project::clones_roots()
@@ -428,6 +438,47 @@ mod admission_tests {
         assert!(check_restart_mounts(&dir)
             .unwrap_err()
             .contains("no longer exists"));
+    }
+
+    /// A sandbox the app made on Windows before its clone was the workspace
+    /// there works on its own disk: the clone its record names is not used, and
+    /// a start does not need it. Any other mount still has to be there.
+    #[test]
+    fn a_restart_needs_no_clone_the_sandbox_does_not_use() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("sandboxes/sb");
+        std::fs::create_dir_all(&dir).unwrap();
+        let clone = tmp.path().join(".nanosandbox/clones/abcd/1234");
+        let write = |mode: &str, other: &Path| {
+            let config = serde_json::json!({
+                "project": {"path": tmp.path(), "mount_point": "/home/developer/app"},
+                "workspace_mode": mode,
+            })
+            .to_string();
+            let mount = |host: &Path, target: &str| {
+                serde_json::json!({
+                    "tag": "t", "host_path": host, "target": target, "readonly": false
+                })
+            };
+            let mounts = serde_json::json!([
+                mount(&clone, "/home/developer/app/"),
+                mount(other, "/home/developer/.claude"),
+            ]);
+            let deploy = serde_json::json!({
+                "config_json": config, "extra_mounts_json": mounts.to_string()
+            });
+            std::fs::write(dir.join("config.json"), config).unwrap();
+            std::fs::write(dir.join("deploy.json"), deploy.to_string()).unwrap();
+        };
+        let removed = Err(CLONE_REMOVED.to_string());
+        write("isolated", tmp.path());
+        assert_eq!(check_restart_mounts_on(&dir, true), Ok(()));
+        assert_eq!(check_restart_mounts_on(&dir, false), removed);
+        write("isolated", &tmp.path().join("gone"));
+        let why = check_restart_mounts_on(&dir, true).unwrap_err();
+        assert!(why.contains("no longer exists"), "{why}");
+        write("shared", tmp.path());
+        assert_eq!(check_restart_mounts_on(&dir, true), removed);
     }
 
     #[test]

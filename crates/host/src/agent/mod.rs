@@ -18,12 +18,12 @@ use std::path::PathBuf;
 pub(crate) use abort::{abort_spawned, ControlStopper};
 pub use env::resolve_goose_env;
 pub use plan::{
-    deploy_plan_for, deploy_plan_with_clone, extra_mounts_from_plan, materialize_plan,
-    resolved_or_default,
+    deploy_plan_for, deploy_plan_with_clone, deploy_plan_with_clone_on, extra_mounts_from_plan,
+    materialize_plan, resolved_or_default,
 };
 pub use project::{
-    create_project_mount, create_project_mount_resuming_each, is_plain_folder, setup_project_mount,
-    setup_project_mount_with, works_in_folder,
+    create_project_mount, create_project_mount_resuming_each, is_plain_folder, refuse_unsaved_disk,
+    save_and_remove_clone, setup_project_mount, setup_project_mount_with, works_in_folder,
 };
 pub use spawn::{
     check_restart_mounts, prepare_agent_spawn, spawn_supervisor_foreground,
@@ -234,6 +234,7 @@ pub fn create_agent(req: CreateAgent) -> anyhow::Result<CreatedAgent> {
     };
     // The VM a killed supervisor left.
     crate::supervisor::vm::end_orphan(&sandbox_dir).map_err(anyhow::Error::msg)?;
+    refuse_unsaved_disk(&sandbox_dir)?;
 
     // Shared, or a plain folder (never copied: see `works_in_folder`).
     let shared = project::works_in_folder(&config.sandbox);

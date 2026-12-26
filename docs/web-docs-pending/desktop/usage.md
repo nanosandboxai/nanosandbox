@@ -381,10 +381,25 @@ With a project chosen, **Project as** says how the agent works on it:
   `nanosb/<id>` branch, which you review, sync and apply: your folder changes
   only through `/sync` or `/apply`. Only for git
   repositories (otherwise it is disabled: "Not a git repository").
+  The files in the copy have the line ends they have in git (LF, unless
+  `.gitattributes` says otherwise), so `git status` in the sandbox starts empty.
 - **Folder** — the agent edits the files in your folder directly: nothing is
   copied and there is no branch to review. Killing or recreating the sandbox
   never touches the folder; `/sync`, `/apply` and `/discard` don't apply.
   `/add` has no option for this, so the sheet shows no `/add` line.
+
+On **Windows** both work as on macOS and Linux, and the project's files stay on
+your Windows drive. Expect projects with many small files (`node_modules`) to be slower
+in the sandbox, and let file watchers there poll: they don't see changes made on
+Windows. Symbolic links in the project arrive as small text files unless git may
+make links on your computer (Developer Mode and `core.symlinks`). To commit a new
+script as executable, the agent uses `git add --chmod=+x`.
+
+A sandbox made on Windows with 0.4.0-rc1 to rc5 works on its own disk, so its
+changes don't show in the app. It says so when it starts. Stop it: its work goes to
+`refs/nanosb/<id>` in your repository, and the app names it. Then recreate the
+sandbox. While work is not saved, Kill, Recreate and Remove say so and delete
+nothing.
 
 Inside the sandbox the project is in a folder of its own,
 `/home/developer/<project>`, and the agent starts there. So agents that ask

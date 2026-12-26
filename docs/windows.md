@@ -203,7 +203,49 @@ check that the pipe's server is the same user before sending anything; see
 
 ### Project workspaces
 
-`workspace.mode` in `sandbox.yml` picks how a `project:` reaches the sandbox:
+**The desktop app and the TUI** work on Windows as on macOS and Linux: a sandbox
+with a git project gets a clone that the host makes under
+`%NANOSB_HOME%\clones`, shared into the sandbox at the project's mount point.
+Changes, Sync, Discard, Create PR, Kill and Recreate all use that clone, folders
+with several repositories work, and the image needs no `git`. A folder that is no
+git repository is shared itself. The price is that the files lie on NTFS and
+every access from the sandbox crosses into Windows:
+
+- Trees with many small files (`node_modules`, large checkouts) are slower than
+  on the sandbox's own disk. Install dependencies outside the project folder
+  where that matters.
+- File watchers in the sandbox (hot reload, `inotify`) do not see changes made
+  on Windows; let them poll. They do see what the sandbox itself changes.
+- Symbolic links in the project arrive as Git for Windows writes them: a small
+  text file with the target in it, unless `core.symlinks` is on (which needs
+  Developer Mode). Git in the sandbox does not show them as changed. Links the
+  agent makes work in the sandbox.
+- `chmod` works in the sandbox, but git there does not record it
+  (`core.fileMode` is off in the clone, as in every repository on Windows). To
+  commit a new script as executable: `git add --chmod=+x <file>`. Files that are
+  executable in git are executable in the sandbox after the create; one that
+  the host writes anew (Discard while the sandbox is stopped) is not.
+
+The files of the clone have the line ends the project has in git (LF, unless a
+`.gitattributes` says otherwise), whatever `core.autocrlf` is on Windows, so
+scripts run and `git status` in the sandbox is empty after the create. Your own
+folder keeps its line ends.
+
+**Sandboxes the app or the TUI made with 0.4.0-rc1 to rc5** worked on a clone of
+their own on the sandbox's disk, which the app did not show. They go on that way
+until you recreate them, and say so when they start:
+
+- One that runs keeps running. Stop it: its work goes to your repository's
+  `refs/nanosb/<id>`, and the app names the ref.
+- A stopped one starts also when the app's own clone of it is gone. If its work
+  was not saved, start it and stop it again.
+- Kill, Recreate, Remove and `/restart` in the TUI refuse while its work is not
+  all in the project, and keep its disk and its clone. After a Recreate it works
+  in the shared clone; merge the ref the app named to go on with the earlier work.
+- For a folder with several repositories those versions could not save: start the
+  sandbox and copy out what you need.
+
+**`nanosb apply`** and the desktop's *Import sandbox.yml*: `workspace.mode` in `sandbox.yml` picks how a `project:` reaches the sandbox:
 
 - **`isolated` (default)**: the sandbox works on its own git clone on the
   guest's disk. Changes move by git, every 2 s with `auto_sync: true`: your
@@ -234,7 +276,8 @@ check that the pipe's server is the same user before sending anything; see
   host saves, then the VM ends with the workload's exit code. A save the host
   can't finish then stays on the disk, and *Save and remove* does it later.
   The desktop's *Save and remove* starts the sandbox without its workload,
-  only for its stop to save. Repositories inside the project (a clone, a submodule) with work of
+  only for its stop to save. A sandbox without a `branch:` keeps the branch of its
+  first start, and each save goes to that branch's ref. Repositories inside the project (a clone, a submodule) with work of
   their own are named, not brought. Each complete save is recorded for its
   run; without one (a forced stop, a supervisor or a computer that stopped
   meanwhile, or a save that could not bring everything) the sandbox's work

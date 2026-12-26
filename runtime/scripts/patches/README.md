@@ -64,7 +64,7 @@
 
   **The runtime must match**: it records the owner of image files
   (`finish_entry` in `crates/runtime/src/image.rs`) and of what it makes itself
-  (`set_guest_owner` in `crates/runtime/src/runtime/libkrun.rs`). With an older
+  (`set_guest_owner` in `crates/runtime/src/runtime/guest_owner.rs`). With an older
   runtime all of these are root's in the guest.
 
 - `d1188046`, `f3f66ed4` — virtiofs on Linux: `stat` of a file that the host

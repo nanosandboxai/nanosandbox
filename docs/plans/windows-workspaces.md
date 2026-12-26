@@ -1,6 +1,11 @@
 # Project workspaces on Windows
 
 > **Status:** implemented for 0.4.0: both modes (`isolated`, `shared`) ship; see `docs/windows.md`.
+>
+> **Superseded for the desktop app and the TUI** (2026-12-26): they share the
+> host's clone of the project into the sandbox on Windows too, as on macOS and
+> Linux. What follows holds for `nanosb apply` and the desktop's *Import
+> sandbox.yml*.
 
 A sandbox with a `project:` gets the project in one of two modes
 (`workspace.mode` in `sandbox.yml`):

@@ -1096,10 +1096,10 @@ impl WhpRuntime {
             move |client| Ok(saving.save(client, kill)),
         );
         let state = match saved {
-            Ok(Ok((head, left))) if left.is_empty() && !head.is_empty() => {
-                super::WorkState::Saved { head }
+            Ok(Ok((head, to, left))) if left.is_empty() && !head.is_empty() => {
+                super::WorkState::Saved { head, to }
             }
-            Ok(Ok((_, left))) if !left.is_empty() => super::WorkState::Stuck(left.join("; ")),
+            Ok(Ok((_, _, left))) if !left.is_empty() => super::WorkState::Stuck(left.join("; ")),
             Ok(Ok(_)) => super::WorkState::Unsaved("the sandbox has no branch".into()),
             Ok(Err(e)) => super::WorkState::Unsaved(e.to_string()),
             Err(e) => {

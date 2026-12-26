@@ -955,6 +955,13 @@ fn the_work_of_a_real_sandbox_reaches_the_project() {
             s.contains("did-42")
         })
     };
+    // The guest's git finds the clone as the project has it, whatever the
+    // user's git does to line ends.
+    let clean = ask(
+        &name,
+        "echo changed=$(git status --porcelain | wc -l | tr -d ' ')=",
+    );
+    assert!(clean.contains("changed=0="), "{clean}");
     ask(
         &name,
         "git config user.name a; git config user.email a@a; echo one > d1/new.txt; \

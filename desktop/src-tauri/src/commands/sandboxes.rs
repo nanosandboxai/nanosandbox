@@ -685,6 +685,12 @@ pub(crate) fn settle_in_background(
                 crate::stopped::REQUESTED_STOP_GRACE,
                 true,
             );
+            if stopped.is_some() {
+                let dir = nanosb_host::supervisor::sandboxes_root().join(&name);
+                if let Some(at) = nanosb_host::deploy::saved_work(&dir) {
+                    super::app::notify(&app, format!("{name}: {}.", own_disk_saved(&at)));
+                }
+            }
             let ws = app.state::<crate::commands::workspace::Workspace>();
             if crate::stopped::settle(&ws, &name, &panes, stopped) {
                 super::workspace::emit(&app);
@@ -693,6 +699,12 @@ pub(crate) fn settle_in_background(
     if let Err(e) = spawned {
         eprintln!("nanosb-desktop: cannot wait for a sandbox to stop: {e}");
     }
+}
+
+/// Where a save put the work of a sandbox that works on its own disk (Windows,
+/// made by an earlier version or by `nanosb apply`).
+fn own_disk_saved(at: &str) -> String {
+    format!("the work on its own disk was saved to the project as {at}")
 }
 
 /// Stop `name` (unless stopped) and wait for it, save its project work (a
@@ -826,6 +838,8 @@ pub(crate) fn remove_sandbox(
                 return Err(String::new());
             }
             save_pane_work(&ws, &pane_ids, &mut notes)?;
+            let own_disk = nanosb_host::deploy::saved_work(dir.sandbox_dir());
+            notes.extend(own_disk.map(|at| own_disk_saved(&at)));
         }
         let home = nanosb_host::supervisor::nanosb_home();
         let projects = scan_projects(&ws, label_project.as_deref());

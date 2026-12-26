@@ -460,6 +460,25 @@ fn start_commit<'r>(
         .map_err(|e| format!("git2 head commit failed: {}", e))
 }
 
+/// Take Windows' read-only attribute off the files in the folders of `objects`.
+#[cfg(windows)]
+#[allow(clippy::permissions_set_readonly_false)]
+fn make_writable(objects: &Path) -> std::io::Result<()> {
+    for dir in std::fs::read_dir(objects)?.flatten() {
+        if !dir.path().is_dir() {
+            continue;
+        }
+        for file in std::fs::read_dir(dir.path())?.flatten() {
+            let mut mode = file.metadata()?.permissions();
+            if mode.readonly() {
+                mode.set_readonly(false);
+                std::fs::set_permissions(file.path(), mode)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Give a new clone objects of its own. git makes them second names of the
 /// source repository's files, and the agent, who owns its clone, could write
 /// to those. A copy costs no space where the file system shares it (APFS,
@@ -481,8 +500,11 @@ fn own_objects(objects: &Path) -> std::io::Result<()> {
         }
         // libgit2 never links a local clone's objects on Windows (its
         // `can_link` is false there): they are copies already, and read-only
-        // ones, which a rename could not replace.
-        if n == 1 && cfg!(windows) {
+        // ones, which a rename could not replace, nor the guest's git delete
+        // when it packs them.
+        #[cfg(windows)]
+        if n == 1 {
+            make_writable(&from)?;
             continue;
         }
         for dir in std::fs::read_dir(&from)?.flatten() {
@@ -509,6 +531,45 @@ fn own_objects(objects: &Path) -> std::io::Result<()> {
     }
 }
 
+/// Clone `repo_path` to `clone_path`, its files not checked out yet, with the
+/// settings that git in the guest needs for them: it has none of the user's.
+/// Line ends stay as the project has them in git (Git for Windows turns them to
+/// CRLF, which the guest's git takes for a change of every file, and which a
+/// script does not run with); a `.gitattributes` still counts.
+fn clone_for_guest(repo_path: &Path, clone_path: &Path) -> Result<git2::Repository, git2::Error> {
+    let mut no_files = git2::build::CheckoutBuilder::new();
+    no_files.dry_run();
+    let cloned = git2::build::RepoBuilder::new()
+        .with_checkout(no_files)
+        .clone(repo_path.to_string_lossy().as_ref(), clone_path)?;
+    let mut own = cloned.config()?.open_level(git2::ConfigLevel::Local)?;
+    own.set_str("core.autocrlf", "false")?;
+    own.set_str("core.eol", "lf")?;
+    // The share makes its folders case-sensitive when the sandbox starts.
+    #[cfg(windows)]
+    own.set_bool("core.ignorecase", false)?;
+    // Opened again: one that is open remembers the settings before.
+    git2::Repository::open(clone_path)
+}
+
+/// Mark the files of the new clone `cloned` that are executable in git as such
+/// for the guest: Windows has no such mode, and a share would show them without
+/// it. Best-effort: a volume may keep no such marks (FAT).
+#[cfg(windows)]
+fn keep_executables(cloned: &git2::Repository) {
+    let (Some(root), Ok(index)) = (cloned.workdir(), cloned.index()) else {
+        return;
+    };
+    for entry in index.iter().filter(|e| e.mode == 0o100_755) {
+        let Some(path) = clone_git::path_of(&entry.path) else {
+            continue;
+        };
+        if let Err(e) = nanosb_platform::fs::set_guest_mode(&root.join(&path), entry.mode) {
+            warn!("{}: not marked as executable: {e}", path.display());
+        }
+    }
+}
+
 /// Create a local clone of a repository on a new branch.
 ///
 /// 1. Clones from HEAD (no branch created in source repo)
@@ -525,18 +586,16 @@ fn git_clone_local(
     resume: bool,
 ) -> Result<Vec<SkippedLooseItem>, String> {
     // Clone from current HEAD (default branch) — no source branch created.
-    let cloned = git2::build::RepoBuilder::new()
-        .clone(repo_path.to_string_lossy().as_ref(), clone_path)
-        .map_err(|e| {
-            let msg = format!("git2 clone failed: {}", e);
-            warn!(
-                "git_clone_local: {} (repo={}, clone={})",
-                msg,
-                repo_path.display(),
-                clone_path.display()
-            );
-            msg
-        })?;
+    let cloned = clone_for_guest(repo_path, clone_path).map_err(|e| {
+        let msg = format!("git2 clone failed: {}", e);
+        warn!(
+            "git_clone_local: {} (repo={}, clone={})",
+            msg,
+            repo_path.display(),
+            clone_path.display()
+        );
+        msg
+    })?;
 
     own_objects(&clone_path.join(".git").join("objects"))
         .map_err(|e| format!("copying the project's objects failed: {e}"))?;
@@ -579,7 +638,10 @@ fn git_clone_local(
         })?;
 
     write_agent_state_excludes(clone_path);
-    give_lfs_contents(&cloned, repo_path, true, LFS_COPY_MAX)
+    let left = give_lfs_contents(&cloned, repo_path, true, LFS_COPY_MAX);
+    #[cfg(windows)]
+    keep_executables(&cloned);
+    left
 }
 
 /// Create a local clone from the current HEAD without creating a named branch in source.
@@ -594,18 +656,16 @@ fn git_clone_local_from_head(
     resume: bool,
 ) -> Result<Vec<SkippedLooseItem>, String> {
     // Clone from current HEAD (default branch).
-    let cloned = git2::build::RepoBuilder::new()
-        .clone(repo_path.to_string_lossy().as_ref(), clone_path)
-        .map_err(|e| {
-            let msg = format!("git2 clone failed: {}", e);
-            warn!(
-                "git_clone_local_from_head: {} (repo={}, clone={})",
-                msg,
-                repo_path.display(),
-                clone_path.display()
-            );
-            msg
-        })?;
+    let cloned = clone_for_guest(repo_path, clone_path).map_err(|e| {
+        let msg = format!("git2 clone failed: {}", e);
+        warn!(
+            "git_clone_local_from_head: {} (repo={}, clone={})",
+            msg,
+            repo_path.display(),
+            clone_path.display()
+        );
+        msg
+    })?;
 
     own_objects(&clone_path.join(".git").join("objects"))
         .map_err(|e| format!("copying the project's objects failed: {e}"))?;
@@ -658,7 +718,10 @@ fn git_clone_local_from_head(
         })?;
 
     write_agent_state_excludes(clone_path);
-    give_lfs_contents(&cloned, repo_path, true, LFS_COPY_MAX)
+    let left = give_lfs_contents(&cloned, repo_path, true, LFS_COPY_MAX);
+    #[cfg(windows)]
+    keep_executables(&cloned);
+    left
 }
 
 /// How much space the contents of files in Git LFS may take in a new clone where
@@ -5720,7 +5783,7 @@ pub(crate) mod tests {
         }
         git_in(&base.join("repo-a"), &["fsck", "--strict"]);
         git_in(&a, &["fsck", "--strict"]);
-        for (repo, crlf) in [("repo-a", "true"), ("repo-b", "false")] {
+        for (repo, crlf) in [("repo-a", "input"), ("repo-b", "false")] {
             assert_eq!(project_of(&base.join(repo)).unwrap(), pm.source_path);
             let git = CloneGit::open(&base.join(repo)).unwrap();
             let config = std::fs::read_to_string(git.git_dir().join("config")).unwrap();
