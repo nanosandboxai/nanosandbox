@@ -6,7 +6,28 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { cases, ofRun, stepsOf } from "./live.mjs";
+import { cases, ofRun, stepsOf, thenCleanUp } from "./live.mjs";
+
+const fail = (message) => async () => {
+  throw new Error(message);
+};
+const pass = async () => {};
+
+test("a failure and a failed clean-up are both reported", async () => {
+  await assert.rejects(thenCleanUp(fail("the real one"), fail("the other")), {
+    message: "the real one\n--- the clean-up failed: the other",
+  });
+  let cleaned = false;
+  await assert.rejects(
+    thenCleanUp(fail("the real one"), async () => {
+      cleaned = true;
+    }),
+    { message: "the real one" },
+  );
+  assert.ok(cleaned);
+  await assert.rejects(thenCleanUp(pass, fail("the other")), { message: "the clean-up failed: the other" });
+  await thenCleanUp(pass, pass);
+});
 
 test("only the exact run id is ours", () => {
   const names = ["go1", "go1-a", "go1x", "go10-a", "ago1", "go"];

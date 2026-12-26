@@ -131,12 +131,19 @@ internal static class Live {
         return names;
     });
 
-    /// `work`, then `clean` however that ended.
+    /// `work`, then `clean` however that ended. When both fail, both are
+    /// reported.
     public static void ThenCleanUp(Action work, Action clean) {
-        try {
-            work();
-        } finally {
-            clean();
+        var problems = new List<string>();
+        foreach (var (step, title) in new[] { (work, ""), (clean, "the clean-up failed: ") }) {
+            try {
+                step();
+            } catch (Exception e) {
+                problems.Add(title + e.Message);
+            }
+        }
+        if (problems.Count > 0) {
+            throw new Exception(string.Join("\n--- ", problems));
         }
     }
 

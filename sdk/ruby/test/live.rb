@@ -104,11 +104,17 @@ module Live
     end
   end
 
-  # `work`, then `clean` however that ended.
+  # `work`, then `clean` however that ended. When both fail, both are reported.
   def then_clean_up(work, clean)
-    work.call
-  ensure
-    clean.call
+    problems = []
+    [[work, ""], [clean, "the clean-up failed: "]].each do |step, title|
+      begin
+        step.call
+      rescue StandardError, Minitest::Assertion => e
+        problems << "#{title}#{e.message}"
+      end
+    end
+    raise Failure, problems.join("\n--- ") unless problems.empty?
   end
 
   # A helper of our own whose output is kept, for the report of a failure

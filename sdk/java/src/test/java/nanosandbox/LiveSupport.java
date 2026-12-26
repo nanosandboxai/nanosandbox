@@ -190,17 +190,24 @@ public final class LiveSupport {
   }
 
   /**
-   * {@code work}, then {@code clean} however that ended.
+   * {@code work}, then {@code clean} however that ended. When both fail, both
+   * are reported.
    */
   public static void thenCleanUp(Work work, Work clean) {
+    AssertionError failure = null;
     try {
-      try {
-        work.run();
-      } finally {
-        clean.run();
-      }
-    } catch (Exception e) {
-      throw new AssertionError(e.getMessage(), e);
+      work.run();
+    } catch (Exception | AssertionError e) {
+      failure = new AssertionError(e.getMessage() == null ? e.toString() : e.getMessage(), e);
+    }
+    try {
+      clean.run();
+    } catch (Exception | AssertionError e) {
+      String real = failure == null ? "" : failure.getMessage() + "\n--- ";
+      failure = new AssertionError(real + "the clean-up failed: " + e.getMessage(), failure == null ? e : failure);
+    }
+    if (failure != null) {
+      throw failure;
     }
   }
 

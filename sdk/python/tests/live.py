@@ -132,11 +132,16 @@ def _clean_up(socket: str, run: str) -> List[str]:
 
 
 def then_clean_up(work: Callable[[], Any], clean: Callable[[], Any]) -> None:
-    """``work()``, then ``clean()`` however that ended."""
-    try:
-        work()
-    finally:
-        clean()
+    """``work()``, then ``clean()`` however that ended. When both fail, both are
+    reported."""
+    problems = []
+    for step, title in ((work, ""), (clean, "the clean-up failed: ")):
+        try:
+            step()
+        except Exception as err:  # noqa: BLE001 - raised below
+            problems.append(f"{title}{err}" if isinstance(err, AssertionError) else f"{title}{err!r}")
+    if problems:
+        raise AssertionError("\n--- ".join(problems))
 
 
 class Helper:

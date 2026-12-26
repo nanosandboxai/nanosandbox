@@ -1,6 +1,21 @@
 /// <summary>Unit tests of Live.cs, the support of the live tests: no helper, no sandbox.</summary>
 [TestClass]
 public class LiveSupportTest {
+    private static Action Fail(string message) => () => throw new Exception(message);
+
+    private static string Failure(Action work, Action clean) =>
+        Assert.ThrowsException<Exception>(() => Live.ThenCleanUp(work, clean)).Message;
+
+    [TestMethod]
+    public void A_failure_and_a_failed_clean_up_are_both_reported() {
+        Assert.AreEqual("the real one\n--- the clean-up failed: the other",
+            Failure(Fail("the real one"), Fail("the other")));
+        var cleaned = false;
+        Assert.AreEqual("the real one", Failure(Fail("the real one"), () => cleaned = true));
+        Assert.IsTrue(cleaned);
+        Assert.AreEqual("the clean-up failed: the other", Failure(() => { }, Fail("the other")));
+    }
+
     [TestMethod]
     public void Only_the_exact_run_id_is_ours() {
         var names = new[] { "go1", "go1-a", "go1x", "go10-a", "ago1", "go" };

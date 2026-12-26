@@ -106,13 +106,13 @@ export function cleanUp(socket, run) {
   });
 }
 
-/** `work()`, then `clean()` however that ended. */
+/** `work()`, then `clean()` however that ended. When both fail, both are
+ * reported. */
 export async function thenCleanUp(work, clean) {
-  try {
-    await work();
-  } finally {
-    await clean();
-  }
+  const problems = [];
+  await work().catch((err) => problems.push(err.message));
+  await clean().catch((err) => problems.push(`the clean-up failed: ${err.message}`));
+  if (problems.length) throw new Error(problems.join("\n--- "));
 }
 
 /** A helper of our own whose output is kept, for the report of a failure

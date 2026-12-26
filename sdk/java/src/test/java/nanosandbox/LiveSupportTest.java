@@ -7,11 +7,33 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 /** Unit tests of {@link LiveSupport}, of Java and Kotlin: no helper, no sandbox. */
 class LiveSupportTest {
+  private static LiveSupport.Work fail(String message) {
+    return () -> {
+      throw new AssertionError(message);
+    };
+  }
+
+  private static String failure(LiveSupport.Work work, LiveSupport.Work clean) {
+    return assertThrows(AssertionError.class, () -> LiveSupport.thenCleanUp(work, clean)).getMessage();
+  }
+
+  @Test
+  void aFailureAndAFailedCleanUpAreBothReported() {
+    assertEquals(
+        "the real one\n--- the clean-up failed: the other",
+        failure(fail("the real one"), fail("the other")));
+    AtomicBoolean cleaned = new AtomicBoolean();
+    assertEquals("the real one", failure(fail("the real one"), () -> cleaned.set(true)));
+    assertTrue(cleaned.get());
+    assertEquals("the clean-up failed: the other", failure(() -> {}, fail("the other")));
+  }
+
   @Test
   void onlyTheExactRunIdIsOurs() {
     List<String> names = List.of("go1", "go1-a", "go1x", "go10-a", "ago1", "go");
