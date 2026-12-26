@@ -213,9 +213,14 @@ an embedded copy shipped in the gem. Provisioning is configured by env:
 | `NANOSB_HOME` | Install root (default `~/.nanosandbox`) |
 | `NANOSB_VERSION` | Runtime version to install (defaults to the SDK's own version, e.g. `0.3.0`) |
 | `NANOSB_RUNTIME_URL` | Release base URL (default the GitHub release) |
-| `NANOSB_RUNTIME_SHA256` | Expected sha256 of the bundle (optional, verified) |
+| `NANOSB_RUNTIME_SHA256` | Expected sha256 of the bundle (default: the `<bundle>.sha256` published beside it) |
 | `NANOSB_OFFLINE` | `1` = never download (fail if missing) |
 | `NANOSB_PROVISIONER` | Explicit path to the provisioner script |
+
+The bundle is checked against the sha256 published beside it
+(`<bundle>.sha256`), or against `NANOSB_RUNTIME_SHA256` when that is set.
+A mismatch installs nothing, and neither does a mirror (`NANOSB_RUNTIME_URL`)
+without that file: set `NANOSB_RUNTIME_SHA256` for it.
 
 ## Windows
 

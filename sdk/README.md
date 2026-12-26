@@ -76,8 +76,13 @@ install is the only step needed.
 Provisioning is configured by environment variables: `NANOSB_HOME` (install
 root, default `~/.nanosandbox`), `NANOSB_VERSION` (runtime version to download,
 pinned to the SDK's release version), `NANOSB_RUNTIME_URL` (release base URL),
-`NANOSB_RUNTIME_SHA256` (expected sha256, verified), `NANOSB_OFFLINE=1` (never
+`NANOSB_RUNTIME_SHA256` (expected sha256), `NANOSB_OFFLINE=1` (never
 download), and `NANOSB_PROVISIONER` (explicit provisioner path).
+
+The bundle is checked against the sha256 published beside it
+(`<bundle>.sha256`), or against `NANOSB_RUNTIME_SHA256` when that is set.
+A mismatch installs nothing, and neither does a mirror (`NANOSB_RUNTIME_URL`)
+without that file: set `NANOSB_RUNTIME_SHA256` for it.
 
 **Windows 11 x64.** All eight SDKs run on Windows against the same helper
 (`nanosb-runtime.exe`, WHP microVMs). An endpoint is still a path; it maps to
