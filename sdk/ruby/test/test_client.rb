@@ -184,6 +184,14 @@ class ClientTest < Minitest::Test
     assert_equal "test", client.helper_version
   end
 
+  def test_long_non_ascii_text_is_kept
+    # Whatever a read's size, one half has a character across its end.
+    text = "\u00e9" * 60_000 + "a" + "\u00e9" * 60_000
+    @helper.push("type" => "fs_content", "content" => text)
+    client = SandboxClient.connect(@helper.path)
+    assert client.sandbox("a").fs_read_to_string("/tmp/a") == text
+  end
+
   def test_hello_offers_protocol_range
     SandboxClient.connect(@helper.path)
     hello = @helper.requests.find { |r| r["type"] == "hello" }

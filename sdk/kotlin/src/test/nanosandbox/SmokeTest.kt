@@ -80,6 +80,10 @@ private fun listenUnix(sock: Path): ServerSocketChannel {
     return listener
 }
 
+/** Text longer than one read: whatever a read's size, one of the two halves
+ *  has a two-byte character across its end. */
+private val LONG_TEXT = "\u00e9".repeat(12 * 1024) + "a" + "\u00e9".repeat(12 * 1024)
+
 /** A tiny scripted NDJSON helper: hello, exec, get-missing. */
 private fun serveFakeHelper(listener: ServerSocketChannel) {
     try {
@@ -89,7 +93,7 @@ private fun serveFakeHelper(listener: ServerSocketChannel) {
                 try {
                     readLine(ch) // hello handshake on every connection
                     writeLine(ch, "{\"type\":\"hello_ok\",\"protocol\":\"1.0.0\","
-                            + "\"helper_version\":\"test\",\"capabilities\":[\"lifecycle\",\"exec\"]}")
+                            + "\"helper_version\":\"test\",\"capabilities\":[\"lifecycle\",\"exec\",\"fs\"]}")
                     while (true) {
                         val reqLine = try {
                             readLine(ch)
@@ -106,6 +110,8 @@ private fun serveFakeHelper(listener: ServerSocketChannel) {
                                     + "\"exited_at_ms\":123,\"state\":\"stopped\"}")
                         } else if (type == "kill" || type == "restart") {
                             writeLine(ch, "{\"type\":\"ok\"}")
+                        } else if (type == "fs_read_to_string") {
+                            writeLine(ch, "{\"type\":\"fs_content\",\"content\":\"$LONG_TEXT\"}")
                         } else if (type == "attach") {
                             writeLine(ch, "{\"type\":\"ok\",\"version\":\"1\"}")
                             writeLine(ch, "{\"type\":\"guest\",\"event\":\"stdout\",\"data\":\"one\"}")
@@ -137,8 +143,8 @@ private fun serveFakeHelper(listener: ServerSocketChannel) {
 }
 
 /** The fake helper's script for the nanosb-conformance harness. */
-private const val SMOKE_SCENARIO = """
-{"id": "kotlin_smoke", "capabilities": ["lifecycle", "exec", "restart", "wait"], "steps": [
+private val SMOKE_SCENARIO = """
+{"id": "kotlin_smoke", "capabilities": ["lifecycle", "exec", "restart", "wait", "fs"], "steps": [
   {"expect": {"type": "exec", "name": "box", "command": "echo", "args": ["hi"]},
    "respond": {"type": "exec_result", "exit_code": 0, "stdout": "hi\n", "stderr": "", "duration_ms": 1}},
   {"expect": {"type": "kill", "name": "box", "signal": 9}, "respond": {"type": "ok"}},
@@ -147,6 +153,8 @@ private const val SMOKE_SCENARIO = """
    "respond": {"type": "wait_result", "exit_code": 0, "exited_at_ms": 123, "state": "stopped"}},
   {"expect": {"type": "wait", "name": "box", "timeout_secs": 5},
    "respond": {"type": "wait_result", "exit_code": 0, "exited_at_ms": 123, "state": "stopped"}},
+  {"expect": {"type": "fs_read_to_string", "name": "box", "path": "/tmp/a"},
+   "respond": {"type": "fs_content", "content": "$LONG_TEXT"}},
   {"expect": {"type": "attach", "name": "box"},
    "respond": [{"type": "ok", "version": "1"}, {"type": "guest", "event": "stdout", "data": "one"}]},
   {"expect": {"type": "attach_input", "data": "x"},
@@ -164,7 +172,7 @@ private fun facadeChecks(endpoint: String, label: String) {
     val client = KotlinClient.connect(endpoint)
     check(client.supports("lifecycle"), "$label: supports lifecycle")
     check(client.supports("exec"), "$label: supports exec")
-    check(!client.supports("fs"), "$label: does not support fs")
+    check(!client.supports("metrics"), "$label: does not support metrics")
     check(client.protocolVersion() == "1.0.0" || client.protocolVersion() == "1.1.0",
         "$label: protocol ${client.protocolVersion()}")
 
@@ -180,6 +188,9 @@ private fun facadeChecks(endpoint: String, label: String) {
     check(wr.exitedAtMs == 123L, "$label: wait exitedAtMs")
     check(wr.state == "stopped", "$label: wait state")
     check(box.waitUntilStopped(5.seconds) == "stopped", "$label: waitUntilStopped state")
+
+    // A character split between two reads is kept.
+    check(box.fsReadToString("/tmp/a") == LONG_TEXT, "$label: long non-ASCII text")
 
     // Console output that comes before an ack is kept, in order.
     val session = box.attachSession()

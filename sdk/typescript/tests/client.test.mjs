@@ -463,6 +463,16 @@ test("attach input while a read waits: both get their own frames, in order", asy
   });
 });
 
+test("long non-ASCII text is kept", async () => {
+  await withHelper(async (helper) => {
+    // Whatever a read's size, one half has a character across its end.
+    const text = "\u00e9".repeat(60_000) + "a" + "\u00e9".repeat(60_000);
+    helper.push({ type: "fs_content", content: text });
+    const client = await SandboxClient.connect(helper.path);
+    assert.equal((await client.sandbox("a").fsReadToString("/tmp/a")) === text, true);
+  });
+});
+
 test("metrics stream", async () => {
   await withHelper(async (helper) => {
     helper.push({ type: "ok", version: "1" });
