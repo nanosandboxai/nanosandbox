@@ -228,6 +228,7 @@ pub fn create(
             disk_image: None,
             fstype: None,
             quota_bytes,
+            managed: false,
         })
         .map_err(volume_error)?;
     Ok(rows(vec![info], &[]).remove(0))
@@ -400,6 +401,7 @@ mod tests {
             fstype: image.map(|_| "ext4".to_string()),
             quota_bytes: image.map(|_| 10 << 30),
             used_bytes: 12,
+            managed: false,
         }
     }
 
