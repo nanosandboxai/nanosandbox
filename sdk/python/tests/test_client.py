@@ -441,6 +441,24 @@ class ClientTest(unittest.TestCase):
             session.resize(80, 24)
         self.assertEqual(ctx.exception.code, "io")
         self.assertEqual(session.read_events()["data"], "kept")
+        self._assert_ended(session)
+
+    def test_attach_ends_with_an_error_met_while_reading(self) -> None:
+        session = self._attach_with(
+            self._stdout("kept"), {"type": "error", "code": "io", "message": "gone"}
+        )
+        self.assertEqual(session.read_events()["data"], "kept")
+        with self.assertRaises(NanosbError) as ctx:
+            session.read_events()
+        self.assertEqual(ctx.exception.code, "io")
+        self._assert_ended(session)
+
+    def _assert_ended(self, session) -> None:
+        """The helper sends nothing more after an error and keeps the
+        connection open: a further read must not wait for it."""
+        session._conn._sock.settimeout(5)
+        self.assertIsNone(session.read_events())
+        self.assertIsNone(session.read_events())
 
     def test_metrics_stream(self) -> None:
         self.helper.push({"type": "ok", "version": "1"})

@@ -15,6 +15,7 @@ require "fileutils"
 require "json"
 require "base64"
 require "thread"
+require "timeout"
 
 $LOAD_PATH.unshift(File.expand_path("../lib", __dir__))
 require "nanosandbox"
@@ -164,6 +165,20 @@ class AttachTest < Minitest::Test
     err = assert_raises(NanosbError) { s.resize(80, 24) }
     assert_equal "io", err.code
     assert_equal "kept", s.read_events["data"]
+    assert_ended s
+  end
+
+  def test_an_error_met_while_reading_ends_the_session
+    s = attach_with(stdout("kept"), "type" => "error", "code" => "io", "message" => "gone")
+    assert_equal "kept", s.read_events["data"]
+    assert_equal "io", assert_raises(NanosbError) { s.read_events }.code
+    assert_ended s
+  end
+
+  # The helper sends nothing more after an error and keeps the connection
+  # open: a further read must not wait for it.
+  def assert_ended(session)
+    Timeout.timeout(5) { 2.times { assert_nil session.read_events } }
   end
 end
 

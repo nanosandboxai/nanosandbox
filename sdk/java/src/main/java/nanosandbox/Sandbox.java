@@ -520,10 +520,17 @@ public final class Sandbox {
             throw new NanosbError("transport", "attach stream ended before the ack");
         }
 
-        /** Reads one frame, keeping a guest event or noting the end; returns its type. */
+        /**
+         * Reads one frame, keeping a guest event or noting the end; returns its
+         * type. An {@code error} frame ends the stream and is thrown.
+         */
         private String readFrame() throws IOException, NanosbError {
-            Json resp = conn.nextFrame();
+            Json resp = conn.recv();
             String type = resp.getStr("type");
+            if ("error".equals(type)) {
+                ended = true;
+                throw errorFrom(resp);
+            }
             if ("guest".equals(type)) {
                 String ev = resp.getStr("event");
                 if ("exit".equals(ev) || "error".equals(ev)) {

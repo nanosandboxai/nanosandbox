@@ -282,10 +282,13 @@ export class AttachSession {
    * `sendInput` that wait at the same time wait for the same frame. */
   _readFrame() {
     this._reading ??= this._conn
-      .nextFrame()
+      .recv()
       .then((resp) => {
         if (resp.type === "ok") this._acked += 1;
-        else if (resp.type === "guest") {
+        else if (resp.type === "error") {
+          this._ended = true; // nothing follows an error
+          throw new NanosbError(resp.code ?? "internal", resp.message ?? "");
+        } else if (resp.type === "guest") {
           if (resp.event === "exit" || resp.event === "error") this._ended = true;
           else this._pending.push(resp);
         }

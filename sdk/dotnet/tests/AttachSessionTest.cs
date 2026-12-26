@@ -59,13 +59,28 @@ public class AttachSessionTest {
         });
     }
 
-    [TestMethod]
+    [TestMethod, Timeout(10000)]
     public void Test_An_error_that_answers_input_is_thrown() {
         String error = "{\"type\":\"error\",\"code\":\"io\",\"message\":\"no pty\"}";
         WithAttach(new[] { OK, Stdout("kept") + "\n" + error }, session => {
             var e = Assert.ThrowsException<NanosbError>(() => session.resize(80, 24));
             Assert.AreEqual("io", e.errorCode);
             Assert.AreEqual("kept", session.readEvents()?.str("data"));
+            // Not read on: the helper sends nothing more and keeps the connection open.
+            Assert.IsNull(session.readEvents());
+            Assert.IsNull(session.readEvents());
+        });
+    }
+
+    [TestMethod, Timeout(10000)]
+    public void Test_An_error_met_while_reading_ends_the_session() {
+        String error = "{\"type\":\"error\",\"code\":\"io\",\"message\":\"gone\"}";
+        WithAttach(new[] { OK + "\n" + Stdout("kept") + "\n" + error }, session => {
+            Assert.AreEqual("kept", session.readEvents()?.str("data"));
+            var e = Assert.ThrowsException<NanosbError>(() => session.readEvents());
+            Assert.AreEqual("io", e.errorCode);
+            Assert.IsNull(session.readEvents());
+            Assert.IsNull(session.readEvents());
         });
     }
 }

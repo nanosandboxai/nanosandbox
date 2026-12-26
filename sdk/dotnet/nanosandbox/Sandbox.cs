@@ -580,10 +580,15 @@ public class AttachSession {
         throw new NanosbError("transport", "attach stream ended before the ack");
     }
 
-    /// Reads one frame, keeping a guest event or noting the end; returns its type.
+    /// Reads one frame, keeping a guest event or noting the end; returns its
+    /// type. An `error` frame ends the stream and is thrown.
     private String readFrame() {
-        JsonValue resp = conn.nextFrame();
+        JsonValue resp = conn.recv();
         String type = resp.str("type");
+        if (type.Equals("error")) {
+            ended = true;
+            throw new NanosbError(resp.str("code"), resp.str("message"));
+        }
         if (type.Equals("guest")) {
             String ev = resp.str("event");
             if (ev.Equals("exit") || ev.Equals("error")) {

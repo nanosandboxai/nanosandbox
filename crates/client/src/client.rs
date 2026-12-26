@@ -933,6 +933,7 @@ impl Sandbox {
         Ok(ExecPtySession {
             conn,
             pending: std::collections::VecDeque::new(),
+            ended: false,
         })
     }
 
@@ -1508,7 +1509,10 @@ impl AttachSession {
             match self.conn.next_response()? {
                 None => return Err(Error::unexpected("attach stream closed before ack")),
                 Some(Response::Ok { .. }) => return Ok(()),
-                Some(Response::Error(e)) => return Err(Error::Protocol(e)),
+                Some(Response::Error(e)) => {
+                    self.ended = true; // nothing follows an error
+                    return Err(Error::Protocol(e));
+                }
                 Some(Response::Guest(ev)) => {
                     if is_stream_end(&ev) {
                         // Kept for `read_events`, like the output before it.
@@ -1544,7 +1548,10 @@ impl AttachSession {
                     }
                     return Ok(Some(ev));
                 }
-                Response::Error(e) => return Err(Error::Protocol(e)),
+                Response::Error(e) => {
+                    self.ended = true;
+                    return Err(Error::Protocol(e));
+                }
                 _ => {}
             }
         }
@@ -1583,6 +1590,7 @@ fn input_chunks(text: &str, max: usize) -> impl Iterator<Item = &str> {
 pub struct ExecPtySession {
     conn: Connection,
     pending: std::collections::VecDeque<GuestEvent>,
+    ended: bool,
 }
 
 impl ExecPtySession {
@@ -1605,11 +1613,14 @@ impl ExecPtySession {
             match self.conn.next_response()? {
                 None => return Err(Error::unexpected("exec pty stream closed before ack")),
                 Some(Response::Ok { .. }) => return Ok(()),
-                Some(Response::Error(e)) => return Err(Error::Protocol(e)),
+                Some(Response::Error(e)) => {
+                    self.ended = true; // nothing follows an error
+                    return Err(Error::Protocol(e));
+                }
                 Some(Response::Guest(ev)) => {
-                    let ended = is_stream_end(&ev);
+                    self.ended = is_stream_end(&ev);
                     self.pending.push_back(ev);
-                    if ended {
+                    if self.ended {
                         return Err(Error::unexpected("exec pty stream ended before ack"));
                     }
                 }
@@ -1620,22 +1631,22 @@ impl ExecPtySession {
 
     /// Read the next guest event, or `None` when the exec stream has ended.
     pub fn read_events(&mut self) -> Result<Option<GuestEvent>> {
-        // An end that came before an ack stays there: every later read ends.
-        if self.pending.front().is_some_and(is_stream_end) {
-            return Ok(None);
-        }
         if let Some(ev) = self.pending.pop_front() {
-            return Ok(Some(ev));
+            return Ok((!is_stream_end(&ev)).then_some(ev));
+        }
+        if self.ended {
+            return Ok(None);
         }
         while let Some(resp) = self.conn.next_response()? {
             match resp {
                 Response::Guest(ev) => {
-                    if is_stream_end(&ev) {
-                        return Ok(None);
-                    }
-                    return Ok(Some(ev));
+                    self.ended = is_stream_end(&ev);
+                    return Ok((!self.ended).then_some(ev));
                 }
-                Response::Error(e) => return Err(Error::Protocol(e)),
+                Response::Error(e) => {
+                    self.ended = true;
+                    return Err(Error::Protocol(e));
+                }
                 _ => {}
             }
         }
@@ -1659,7 +1670,7 @@ impl ExecPtySession {
                 reader,
                 scratch,
                 pending: self.pending,
-                ended: false,
+                ended: self.ended,
             },
             PtyWriter { stream },
         ))
@@ -1682,12 +1693,11 @@ impl PtyReader {
     // Fallible (`Result<Option<_>>`), so it cannot be `Iterator::next`.
     #[allow(clippy::should_implement_trait)]
     pub fn next(&mut self) -> Result<Option<GuestEvent>> {
+        if let Some(ev) = self.pending.pop_front() {
+            return Ok(Some(ev));
+        }
         if self.ended {
             return Ok(None);
-        }
-        if let Some(ev) = self.pending.pop_front() {
-            self.ended = is_stream_end(&ev);
-            return Ok(Some(ev));
         }
         loop {
             let frame =
@@ -1701,7 +1711,10 @@ impl PtyReader {
                     self.ended = is_stream_end(&ev);
                     return Ok(Some(ev));
                 }
-                Some(Response::Error(e)) => return Err(Error::Protocol(e)),
+                Some(Response::Error(e)) => {
+                    self.ended = true; // nothing follows an error
+                    return Err(Error::Protocol(e));
+                }
                 // `ok` acks for frames the writer sent, and anything else
                 // a newer helper may interleave.
                 Some(_) => {}
@@ -2191,6 +2204,74 @@ mod tests {
         let exit = session.read_events().unwrap();
         assert!(matches!(exit, Some(GuestEvent::Exit { code: 3 })));
         assert_eq!(session.read_events().unwrap(), None);
+    }
+
+    const ERROR: &str = r#"{"type":"error","code":"io","message":"gone"}"#;
+    const LAST: &str = r#"{"type":"guest","event":"stdout","data":"last"}"#;
+
+    /// An error ends the stream (the helper sends nothing more and keeps the
+    /// connection open), so a further read must not ask the connection again:
+    /// the fake helper would answer an input with another error.
+    #[test]
+    fn an_error_frame_ends_an_attach_session() {
+        // The error answers an input, or is met while reading.
+        for by_input in [true, false] {
+            let h = FakeHelper::start();
+            h.push_script(r#"{"type":"ok","version":"1"}"#);
+            h.push_script(LAST);
+            h.push_script(ERROR);
+            let c = SandboxClient::connect(h.path()).unwrap();
+            let mut session = c.sandbox("a").attach_session().unwrap();
+            session
+                .conn
+                .set_read_timeout(Duration::from_secs(5))
+                .unwrap();
+            if by_input {
+                let err = session.send_input(b"x").unwrap_err();
+                assert_eq!(err.code(), Some(nanosb_protocol::ErrorCode::Io));
+            }
+            let last = session.read_events().unwrap();
+            assert!(matches!(last, Some(GuestEvent::Stdout { .. })));
+            if !by_input {
+                assert!(session.read_events().is_err());
+            }
+            assert_eq!(session.read_events().unwrap(), None);
+            assert_eq!(session.read_events().unwrap(), None);
+        }
+    }
+
+    #[test]
+    fn an_error_frame_ends_an_exec_pty_session() {
+        for by_input in [true, false] {
+            let h = FakeHelper::start();
+            h.push_script(r#"{"type":"ok","version":"1"}"#);
+            h.push_script(LAST);
+            h.push_script(ERROR);
+            let c = SandboxClient::connect(h.path()).unwrap();
+            let mut session = c.sandbox("a").exec_pty(ExecRequest::new("cat")).unwrap();
+            session
+                .conn
+                .set_read_timeout(Duration::from_secs(5))
+                .unwrap();
+            if by_input {
+                assert!(session.send_input(b"x").is_err());
+                // Also for the reader of a session split after that.
+                let (mut reader, _writer) = session.split().unwrap();
+                assert!(matches!(
+                    reader.next().unwrap(),
+                    Some(GuestEvent::Stdout { .. })
+                ));
+                assert_eq!(reader.next().unwrap(), None);
+                continue;
+            }
+            assert!(matches!(
+                session.read_events().unwrap(),
+                Some(GuestEvent::Stdout { .. })
+            ));
+            assert!(session.read_events().is_err());
+            assert_eq!(session.read_events().unwrap(), None);
+            assert_eq!(session.read_events().unwrap(), None);
+        }
     }
 
     #[test]

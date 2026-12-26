@@ -737,24 +737,27 @@ class AttachSession:
         if not self._ended:
             self._conn.send(message)
         while not self._ended:
-            resp = self._conn.next_frame()
-            if resp.get("type") == "ok":
+            if self._read_frame() == "ok":
                 return
-            if resp.get("type") == "guest":
-                self._take(resp)
         raise NanosbError("transport", "attach stream ended before the ack")
 
-    def _take(self, event: Dict[str, Any]) -> None:
-        if event.get("event") in ("exit", "error"):
+    def _read_frame(self) -> Optional[str]:
+        """Read one frame, keeping a guest event or noting the stream's end;
+        returns its type. An ``error`` frame ends the stream and is raised."""
+        frame = self._conn.recv()
+        if frame.get("type") == "error":
             self._ended = True
-        else:
-            self._pending.append(event)
+            raise NanosbError(frame.get("code", "internal"), frame.get("message", ""))
+        if frame.get("type") == "guest":
+            if frame.get("event") in ("exit", "error"):
+                self._ended = True
+            else:
+                self._pending.append(frame)
+        return frame.get("type")
 
     def read_events(self) -> Optional[Dict[str, Any]]:
         while not self._pending and not self._ended:
-            resp = self._conn.next_frame()
-            if resp.get("type") == "guest":
-                self._take(resp)
+            self._read_frame()
         return self._pending.popleft() if self._pending else None
 
     def close(self) -> None:

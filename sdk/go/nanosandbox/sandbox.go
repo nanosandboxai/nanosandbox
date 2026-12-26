@@ -502,13 +502,18 @@ func (s *AttachSession) control(req JsonValue) error {
 }
 
 // readFrame reads one frame, keeping a guest event or noting the stream's
-// end, and returns the frame's type.
+// end, and returns the frame's type. An error frame ends the stream and is
+// returned as an error.
 func (s *AttachSession) readFrame() (string, error) {
-	resp, err := s.Conn.nextFrame()
+	resp, err := s.Conn.Recv()
 	if err != nil {
 		return "", err
 	}
 	rtype := ackType(resp)
+	if rtype == "error" {
+		s.ended = true
+		return rtype, errorFrom(resp)
+	}
 	if rtype == "guest" {
 		if IsTerminalFrame(resp) {
 			s.ended = true
