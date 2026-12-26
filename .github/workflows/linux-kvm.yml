@@ -346,11 +346,11 @@ jobs:
         timeout-minutes: 45
         run: |
           cargo test --release -p nanosb-desktop --lib a_full_disk_stops_a_save_and_leaves_nothing -- --ignored --nocapture --test-threads=1
-      - name: "sdk · crates/client/tests/windows_conformance_live.rs"
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && contains('crates/client/tests/windows_conformance_live.rs', inputs.only) }}
+      - name: "sdk · crates/client/tests/conformance_live.rs"
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && contains('crates/client/tests/conformance_live.rs', inputs.only) }}
         timeout-minutes: 45
         run: |
-          cargo test --release -p nanosb-client --test windows_conformance_live -- --ignored --nocapture --test-threads=1
+          cargo test --release -p nanosb-client --test conformance_live -- --ignored --nocapture --test-threads=1
       - name: Leave nothing behind
         if: always()
         run: |
@@ -506,11 +506,11 @@ jobs:
         run: |
           pkg-config --exists webkit2gtk-4.1 || { echo "::error::OPEN: the azure-kvm image has no WebKitGTK (libwebkit2gtk-4.1-dev), so nanosb-desktop cannot build here"; exit 1; }
           cargo test --release -p nanosb-desktop --test e2e_vm -- --ignored --nocapture --test-threads=1
-      - name: "sdk · crates/client/tests/windows_conformance_live.rs"
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && contains('crates/client/tests/windows_conformance_live.rs', inputs.only) }}
+      - name: "sdk · crates/client/tests/conformance_live.rs"
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && contains('crates/client/tests/conformance_live.rs', inputs.only) }}
         timeout-minutes: 45
         run: |
-          cargo test --release -p nanosb-client --test windows_conformance_live -- --ignored --nocapture --test-threads=1
+          cargo test --release -p nanosb-client --test conformance_live -- --ignored --nocapture --test-threads=1
       - name: "runtime · runtime/scripts/linux-kvm-e2e.sh"
         if: ${{ !cancelled() && steps.build.outcome == 'success' && contains('runtime/scripts/linux-kvm-e2e.sh', inputs.only) }}
         timeout-minutes: 30
@@ -784,17 +784,17 @@ jobs:
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         uses: actions/upload-artifact@v4
         with: { name: "winlog-e2e_vm", path: 'C:\nsblog', retention-days: 7 }
-      - name: "sdk · crates/client/tests/windows_conformance_live.rs"
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && contains('crates/client/tests/windows_conformance_live.rs', inputs.only) }}
+      - name: "sdk · crates/client/tests/conformance_live.rs"
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && contains('crates/client/tests/conformance_live.rs', inputs.only) }}
         timeout-minutes: 45
         run: |
           New-Item -ItemType Directory -Force C:\nsblog | Out-Null
           $o = Get-CimInstance Win32_OperatingSystem; "free MB $([int]($o.FreePhysicalMemory/1024)) commit free MB $([int]($o.FreeVirtualMemory/1024)) boot $($o.LastBootUpTime)" | Tee-Object -Append C:\nsblog\machine.txt
-          cargo test --release -p nanosb-client --test windows_conformance_live -- --ignored --nocapture --test-threads=1 2>&1 | Tee-Object -Append C:\nsblog\windows_conformance_live.txt
-      - name: "Save logs windows_conformance_live"
+          cargo test --release -p nanosb-client --test conformance_live -- --ignored --nocapture --test-threads=1 2>&1 | Tee-Object -Append C:\nsblog\conformance_live.txt
+      - name: "Save logs conformance_live"
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         uses: actions/upload-artifact@v4
-        with: { name: "winlog-windows_conformance_live", path: 'C:\nsblog', retention-days: 7 }
+        with: { name: "winlog-conformance_live", path: 'C:\nsblog', retention-days: 7 }
       - name: "runtime · crates/client/tests/windows_workspace_live.rs isolated_workspace_lives_on_the_guest_disk_and_auto_syncs"
         if: ${{ !cancelled() && steps.build.outcome == 'success' && contains('crates/client/tests/windows_workspace_live.rs', inputs.only) }}
         timeout-minutes: 45

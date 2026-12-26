@@ -135,7 +135,7 @@ nothing written into `$NANOSB_HOME`, the app data kept unless `-RemoveData`,
 the CLI's `bin\` untouched; one more cycle the documented way, Windows
 PowerShell 5.1 with the script piped into `iex`, checking that the caller's
 session keeps its preferences and strict mode) run in CI's `desktop-windows`
-(stub runtime) and
+(`checks-desktop.yml`, stub runtime) and
 release's `build-desktop-windows` (the release installer).
 
 `uninstall-desktop.sh` removes `Nanosandbox.app` from `/Applications` and
@@ -364,7 +364,7 @@ see above; installer over 40 MB: a warning), and attaches
 `nanosandbox-desktop-linux-amd64.deb`,
 `nanosandbox-desktop-linux-amd64.AppImage` and
 `nanosandbox-desktop-windows-amd64-setup.exe` to the release (with their own
-`checksums-desktop.sha256`). CI's `desktop-windows` job (`ci.yml`) runs the
+`checksums-desktop.sha256`). CI's `desktop-windows` job (`checks-desktop.yml`, called by `ci.yml`) runs the
 desktop core tests and clippy on Windows (with `HOME`, `USERPROFILE` and
 `NANOSB_HOME` pointed at a temp dir, failing if the real
 `%USERPROFILE%\.nanosandbox` changes), the UI kit and frontend tests, the

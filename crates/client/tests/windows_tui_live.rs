@@ -152,9 +152,10 @@ fn focus_global(t: &ConPty) {
     }
 }
 
-/// `sh -c` in the guest, retried while the exec channel comes up.
+/// `sh -c` in the guest, retried while the exec channel comes up. A command
+/// that waits for input fails the test after a minute.
 fn guest(name: &str, script: &str) -> String {
-    let r = sh(name, script);
+    let r = sh_within(Duration::from_secs(60), name, script);
     format!("{}{}", r.out, r.err)
 }
 
@@ -310,12 +311,14 @@ fn tui_flags_keys_paste_resize_commands_and_sessions() {
     );
     let pj = guest(
         &tw,
-        "cat /home/developer/README.md; id -un; touch /home/developer/from-agent \
-         && echo write-ok",
+        "cat /home/developer/README.md; id -un; \
+         touch /home/developer/from-agent && echo write-ok",
     );
     c.ok(
         "--project is mounted and writable for the agent user",
-        pj.contains("hello from the project") && pj.contains("write-ok"),
+        pj.contains("hello from the project")
+            && pj.lines().any(|l| l == "developer")
+            && pj.contains("write-ok"),
         || pj.clone(),
     );
     let projects = nanosb(&["--format", "json", "projects"]).json();

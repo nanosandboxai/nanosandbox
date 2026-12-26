@@ -3621,6 +3621,7 @@ dependencies = [
  "dirs 7.0.0",
  "env_logger",
  "filetime",
+ "flate2",
  "indicatif",
  "libc",
  "log",
@@ -3637,6 +3638,7 @@ dependencies = [
  "sandbox",
  "serde",
  "serde_json",
+ "sha1-checked",
  "sha2 0.11.0",
  "tabled",
  "tempfile",
@@ -3654,6 +3656,7 @@ dependencies = [
 name = "nanosb-client"
 version = "0.3.0"
 dependencies = [
+ "filetime",
  "nanosb-platform",
  "nanosb-protocol",
  "serde_json",

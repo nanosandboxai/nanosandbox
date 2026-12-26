@@ -1,0 +1,42 @@
+name: "Checks: TUI"
+
+# The CLI and TUI group; runs after the runtime group.
+# Called by ci.yml (docs/ci.md); runs on GitHub's runners only.
+
+on:
+  workflow_call:
+
+env:
+  CARGO_TERM_COLOR: always
+
+# Every job has a timeout-minutes of about twice its usual time (with room for
+# a cold cache), so a hang fails fast instead of running to GitHub's 6 h limit.
+jobs:
+  tui:
+    name: CLI and TUI
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Rust, cargo cache and libkrun
+        uses: ./.github/actions/rust-libkrun
+
+      # The CLI library and the headless TUI suite (src/tui/tests.rs). HOME
+      # points at a fresh temp dir and `$HOME/.nanosandbox` must not appear.
+      - name: Unit tests (CLI/TUI, isolated HOME)
+        run: |
+          set -euo pipefail
+          test_home="$(mktemp -d)"
+          # cargo/rustup live under the real HOME; keep finding them there.
+          export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
+          export RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
+          HOME="$test_home" cargo test -p nanosb-cli
+          if [ -e "$test_home/.nanosandbox" ]; then
+            echo "::error::cli tests wrote into \$HOME/.nanosandbox"
+            find "$test_home/.nanosandbox" | head -20
+            exit 1
+          fi

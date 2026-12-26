@@ -28,6 +28,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use nanosb_client::{Sandbox, SandboxBuilder, SandboxClient};
+use nanosb_protocol::{ErrorCode, SandboxState};
 
 struct Daemon {
     child: Child,
@@ -370,10 +371,21 @@ fn a_kill_does_not_wait_for_the_guest() {
                     8
                 }
                 "kill after stop" => {
+                    // `stop` returns once the stop has begun: the kill follows
+                    // at once, from a connection of its own.
+                    let second = SandboxClient::connect(&d.socket).unwrap();
                     sb.stop(false).unwrap();
-                    std::thread::sleep(Duration::from_millis(300));
                     t = Instant::now();
-                    sb.kill().expect("a kill while it stops");
+                    if let Err(e) = second.sandbox(&name).kill() {
+                        // The stop may be done already: the one refusal there is.
+                        let gone = matches!(&e, nanosb_client::Error::Protocol(p)
+                            if p.code == ErrorCode::InvalidState
+                                && p.message.contains("is not running"));
+                        assert!(
+                            gone && sb.state().unwrap() == SandboxState::Stopped,
+                            "a kill while it stops: {e}"
+                        );
+                    }
                     3
                 }
                 _ => {
