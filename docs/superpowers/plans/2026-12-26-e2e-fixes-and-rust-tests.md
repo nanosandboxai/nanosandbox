@@ -17,6 +17,7 @@
 3. **Tests are written in the app's language.** Scripts only start or coordinate processes. Recorded in `AGENTS.md`.
 4. **Every feature behaves the same on Windows, macOS and Linux.** macOS and Linux are the reference: on Windows the desktop and the TUI share the host's clone with the sandbox. A difference that cannot be removed is the maintainer's decision.
 5. **`nanosanbox-win` is tested from its `main`,** then moves into this repository in its own pull request (#436), after this one.
+6. **The missing end-to-end tests land in this pull request too** (Part 4), not in a second one.
 
 ## Findings
 
@@ -235,11 +236,35 @@ Found while these were fixed (Windows runs 51960991991 and 51974346051, reviews,
 
 ### Task 18: Same behaviour, and what no test covers
 
-- [ ] For the runtime, CLI, TUI, desktop and SDKs: a list of every difference between the three systems and of every feature without an end-to-end test, with what it takes to close each.
+- [x] The check was made on 2026-12-26 for the runtime and CLI, the TUI, the desktop and the SDKs. The faults it found are fixed before the new tests (Tasks 19 to 24); the new tests are Part 4.
+- [ ] After the full run: every difference between the three systems that is left, for the maintainer to decide.
+
+### Tasks 19 to 24: faults the check found
+
+- [ ] 19: the TUI: session files, sign-in links on Windows, `/env`.
+- [ ] 20: the SDKs: attach, text, waits, builders, verified downloads; the scripted stand-in refuses what the helper refuses.
+- [ ] 22: only a name is accepted as a sandbox's name, on every way in.
+- [ ] 23: network and security settings do what they say on every system.
+- [ ] 24: a sandbox keeps its environment over a stop and a start; the old sandbox registry goes; smaller points.
+
+## Part 4: the missing end-to-end tests
+
+Every one is listed for macOS, Linux and Windows, fails when its precondition is missing, and is written in the language of what it tests.
+
+- [ ] **25, SDKs:** the live smoke test of each of the seven other SDKs, never skipped; then about twelve shared cases against real sandboxes (streams, large and binary data, attach, cancel, first use from an empty home).
+- [ ] **26, TUI:** one suite for the three systems from `windows_tui_live.rs`. It checks with git on the host that an agent's work reaches the project after `/sync`, `/apply`, `/kill`, `/quit` and `/destroy`, and that a resumed session still has it.
+- [ ] **27, CLI:** Tasks 9 to 11, with every `sandbox.yml` field and a guard for new ones.
+- [ ] **28, desktop, no VM:** the UI and the core agree on every command, argument, event and permission; on every pull request.
+- [ ] **29, desktop, whole app:** window, create, terminal, Changes, Kill, a crash of the app and of the helper. A test-only build carries the driver; no release build does.
+- [ ] **30, release:** the built installers and bundles are installed, started, and start a sandbox.
+- [ ] **31, upgrade:** a home folder of the last release, with a stopped sandbox, opened by the new one.
+- [ ] **32, limits and boundaries:** network settings, secrets in no file and no log, time and resource limits, a full disk, no network.
+- [ ] **33, cloud:** the specs that the node agent and the containerd shim really send.
+- [ ] **34, the live workflow:** all live suites after a merge and in the release, on the self-hosted machines, blocking (#413, #414); the old `e2e.yml` and `linux-kvm.yml` go.
 
 ## Order
 
-Tasks 1, 2 and 6 first: small, and they open up Windows. Then 3 to 5 with one fork bump. Task 7 runs beside them. Part 2 follows Task 5; Tasks 8 to 11 are independent of each other. Part 3 comes before Tasks 9 to 12: 13, 14, 15, 16, 17; Task 18 is last, after the full run.
+Tasks 1, 2 and 6 first: small, and they open up Windows. Then 3 to 5 with one fork bump. Task 7 runs beside them. Part 2 follows Task 5; Tasks 8 to 11 are independent of each other. Part 3 comes before Tasks 9 to 12: 13, 14, 22, 19, 15, 23, 24, 17, 16, with 20 beside them. Then Part 4, with Tasks 9 to 11 as its 27, and 28 first, since it is cheap. Task 12, the full run, is last, then the rest of Task 18.
 
 ## Not known yet
 
