@@ -1,4 +1,8 @@
 using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
 
 /// <summary>
 /// Input and resize on an attach session. The helper sends the console's
@@ -82,5 +86,80 @@ public class AttachSessionTest {
             Assert.IsNull(session.readEvents());
             Assert.IsNull(session.readEvents());
         });
+    }
+
+    /// A console that prints each input before it is acked and, for every third
+    /// input, once more after. "exit" ends it.
+    private static void EchoConsole(Stream conn) {
+        using (conn)
+        using (StreamReader reader = new StreamReader(conn)) {
+            int n = 0;
+            String line;
+            while ((line = reader.ReadLine()) != null) {
+                JsonValue req = JsonValue.parse(line);
+                String type = req.str("type");
+                String data = req.has("data") ? req.str("data") : "";
+                String answer = OK + "\n";
+                if (type == "hello") {
+                    answer = "{\"type\":\"hello_ok\",\"protocol\":\"1.1.0\",\"capabilities\":[\"exec\"]}\n";
+                } else if (data == "exit") {
+                    answer += EXIT + "\n";
+                } else if (type == "attach_input") {
+                    answer = Stdout(data) + "\n" + OK + "\n" + (n % 3 == 0 ? Stdout(data) + "\n" : "");
+                    n++;
+                }
+                byte[] bytes = System.Text.Encoding.UTF8.GetBytes(answer);
+                conn.Write(bytes, 0, bytes.Length);
+                conn.Flush();
+            }
+        }
+    }
+
+    private static Task OnThread(Action run) {
+        return Task.Factory.StartNew(run, TaskCreationOptions.LongRunning);
+    }
+
+    [TestMethod, Timeout(60000)]
+    public void Test_One_thread_reads_while_another_writes() {
+        const int inputs = 3000;
+        String path = TestEndpoint.TempEndpointPath();
+        using (TestEndpoint listener = TestEndpoint.Listen(path)) {
+            OnThread(() => {
+                while (true) {
+                    Stream conn;
+                    try { conn = listener.Accept(); } catch { return; }
+                    OnThread(() => { try { EchoConsole(conn); } catch (IOException) { } });
+                }
+            });
+            AttachSession session = SandboxClient.connect(path).sandbox("box").attachSession();
+            try {
+                Task writer = OnThread(() => {
+                    for (int i = 0; i < inputs; i++) {
+                        session.sendInput(System.Text.Encoding.UTF8.GetBytes(i.ToString()));
+                        if (i % 10 == 0) {
+                            session.resize(80, 24);
+                        }
+                    }
+                    session.sendInput(System.Text.Encoding.UTF8.GetBytes("exit"));
+                });
+                List<String> got = new List<String>();
+                Task reader = OnThread(() => {
+                    for (JsonValue ev = session.readEvents(); ev != null; ev = session.readEvents()) {
+                        got.Add(ev.str("data"));
+                    }
+                });
+                Assert.IsTrue(Task.WaitAll(new[] { writer, reader }, 30000), "the session is stuck");
+                List<String> want = new List<String>();
+                for (int i = 0; i < inputs; i++) {
+                    want.Add(i.ToString());
+                    if (i % 3 == 0) {
+                        want.Add(i.ToString());
+                    }
+                }
+                CollectionAssert.AreEqual(want, got);
+            } finally {
+                session.close();
+            }
+        }
     }
 }

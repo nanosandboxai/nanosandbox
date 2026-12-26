@@ -205,7 +205,7 @@ Every call dials a fresh connection and re-negotiates the `hello` handshake
 connection for the duration of the stream: an opening `ok` ack, then frames
 until the terminal frame (`guest exit/error` or `event done`).
 
-**Attach sessions:** `SendInput` and `Resize` wait for the helper's ack; console output that arrives before it is kept and given out by the next `ReadEvents`, in order. If the console ends while one of them waits, it fails with code `transport`, and `ReadEvents` still gives out the rest and then the end. Call them from one goroutine at a time.
+**Attach sessions:** `SendInput` and `Resize` wait for the helper's ack; console output that arrives before it is kept and given out by the next `ReadEvents`, in order. If the console ends while one of them waits, it fails with code `transport`, and `ReadEvents` still gives out the rest and then the end. One goroutine can read while another writes.
 
 **Output size:** `exec` buffers the command's output in the helper: at most 64 MB of stdout and stderr together, past which the call fails. `exec_stream` streams it and has no limit.
 

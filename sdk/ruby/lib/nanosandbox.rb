@@ -329,12 +329,24 @@ module Nanosandbox
   end
 
   # A live attach session: drive input/resize and read events on one connection.
+  #
+  # One thread can read while another writes. Whoever waits reads the
+  # connection, one at a time, and hands each frame to where it belongs.
   class AttachSession
     def initialize(conn)
       @conn = conn
-      # Guest events read while waiting for an ack, for read_events.
-      @pending = []
+      @sending = Mutex.new # requests go out in the order they are counted
+      @lock = Mutex.new # guards everything below
+      @changed = ConditionVariable.new # a frame has come, or the connection can be read
+      @reading = false # someone reads the connection
+      @pending = [] # guest events not yet given out by read_events
       @ended = false
+      @sent = 0 # requests sent
+      @acked = 0 # requests acked (acks come in request order)
+      # The `error` frame that ended the stream, until it is raised: by the
+      # request that waited for its ack, else by read_events.
+      @failure = nil
+      @answers_request = false
     end
 
     def send_input(data)
@@ -348,8 +360,11 @@ module Nanosandbox
 
     # Returns the next guest event hash, or nil once the stream ends.
     def read_events
-      next_frame while @pending.empty? && !@ended
-      @pending.shift
+      @lock.synchronize do
+        await { !@pending.empty? }
+        raise_failure if @pending.empty? && @failure && !@answers_request
+        @pending.shift
+      end
     end
 
     def close
@@ -362,30 +377,82 @@ module Nanosandbox
     # whenever there is some, so also before the ack: it is kept for
     # read_events.
     def control(message)
-      @conn.send_msg(message) unless @ended
-      until @ended
-        resp = next_frame
-        return resp if resp["type"] == "ok"
+      request = send_request(message)
+      @lock.synchronize do
+        await { @acked >= request }
+        return @ack if @acked >= request
+
+        raise_failure if @failure && @answers_request
+        raise ended_error
       end
-      raise NanosbError.new("transport", "attach stream ended before the ack")
     end
 
-    # Reads one frame, keeping a guest event or noting the stream's end. An
-    # `error` frame ends the stream and is raised.
-    def next_frame
-      resp = @conn.recv
-      if resp["type"] == "error"
-        @ended = true
-        raise NanosbError.new(resp["code"] || "internal", resp["message"] || "")
+    # Sends `message` and returns its number.
+    def send_request(message)
+      @sending.synchronize do
+        request = @lock.synchronize do
+          raise ended_error if @ended
+
+          @sent += 1
+        end
+        begin
+          @conn.send_msg(message)
+        rescue StandardError
+          @lock.synchronize { @sent -= 1 }
+          raise
+        end
+        request
       end
-      if resp["type"] == "guest"
-        if %w[exit error].include?(resp["event"])
+    end
+
+    # Waits until the block holds or the stream ends, reading the connection
+    # while nobody else does. Called with @lock held.
+    def await
+      until yield || @ended
+        if @reading
+          @changed.wait(@lock)
+          next
+        end
+        @reading = true
+        @lock.unlock
+        begin
+          frame = @conn.recv
+        ensure
+          @lock.lock
+          @reading = false
+          @changed.broadcast
+        end
+        take(frame)
+      end
+    end
+
+    # Keeps one frame. Called with @lock held.
+    def take(frame)
+      case frame["type"]
+      when "ok"
+        @acked += 1
+        @ack = frame
+      when "error"
+        @ended = true
+        @failure = NanosbError.new(frame["code"] || "internal", frame["message"] || "")
+        @answers_request = @sent > @acked
+      when "guest"
+        if %w[exit error].include?(frame["event"])
           @ended = true
         else
-          @pending << resp
+          @pending << frame
         end
       end
-      resp
+    end
+
+    def raise_failure
+      failure = @failure
+      @failure = nil
+      raise failure
+    end
+
+    def ended_error
+      NanosbError.new("transport", "attach stream ended before the ack")
     end
   end
 

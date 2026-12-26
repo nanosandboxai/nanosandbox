@@ -240,7 +240,8 @@ export class Sandbox {
 }
 
 /** A live attach session: drive console input/resize and read guest events
- * on the same connection. `readEvents` returns `null` once the stream ends. */
+ * on the same connection. `readEvents` returns `null` once the stream ends.
+ * A pending `readEvents` and a `sendInput` or `resize` may overlap. */
 export class AttachSession {
   constructor(conn) {
     this._conn = conn;

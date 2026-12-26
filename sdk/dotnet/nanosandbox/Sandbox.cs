@@ -5,6 +5,7 @@
 
 using System.Collections.Generic;
 using System.Text;
+using System.Threading;
 using System;
 
 /// A handle bound to one named sandbox.
@@ -537,16 +538,32 @@ public sealed record WaitResult(int ExitCode, ulong ExitedAtMs, String State);
 
 /// A live attach session: drive console input/resize and read guest events on
 /// the same connection. `readEvents` returns null once the stream ends.
+///
+/// One thread can read while another writes. Whoever waits reads the
+/// connection, one at a time, and hands each frame to where it belongs.
 public class AttachSession {
     private Conn conn;
-    /// Guest events read while waiting for an ack, for `readEvents`.
+    /// Requests go out in the order they are counted.
+    private readonly object sending = new object();
+    /// Guards everything below; pulsed when a frame has come or the connection
+    /// can be read.
+    private readonly object gate = new object();
+    /// Someone reads the connection.
+    private bool reading;
+    /// Guest events not yet given out by `readEvents`.
     private Queue<JsonValue> pending;
     private bool ended;
+    private long sent;
+    /// Requests acked (acks come in request order).
+    private long acked;
+    /// The `error` frame that ended the stream, until it is thrown: by the
+    /// request that waited for its ack, else by `readEvents`.
+    private NanosbError failure;
+    private bool answersRequest;
 
     public AttachSession(Conn conn) {
         this.conn = conn;
         this.pending = new Queue<JsonValue>();
-        this.ended = false;
     }
 
     public void sendInput(byte[] data) {
@@ -569,43 +586,104 @@ public class AttachSession {
     /// whenever there is some, so also before the ack: it is kept for
     /// `readEvents`.
     private void control(JsonValue req) {
-        if (!ended) {
-            conn.send(req);
-        }
-        while (!ended) {
-            if (readFrame().Equals("ok")) {
+        long request = sendRequest(req);
+        lock (gate) {
+            waitFor(() => acked >= request);
+            if (acked >= request) {
                 return;
             }
+            if (failure != null && answersRequest) {
+                throw takeFailure();
+            }
+            throw endedError();
         }
-        throw new NanosbError("transport", "attach stream ended before the ack");
     }
 
-    /// Reads one frame, keeping a guest event or noting the end; returns its
-    /// type. An `error` frame ends the stream and is thrown.
-    private String readFrame() {
-        JsonValue resp = conn.recv();
-        String type = resp.str("type");
-        if (type.Equals("error")) {
-            ended = true;
-            throw new NanosbError(resp.str("code"), resp.str("message"));
+    /// Sends `req` and returns its number.
+    private long sendRequest(JsonValue req) {
+        lock (sending) {
+            long request;
+            lock (gate) {
+                if (ended) {
+                    throw endedError();
+                }
+                request = ++sent;
+            }
+            try {
+                conn.send(req);
+            } catch {
+                lock (gate) {
+                    sent--;
+                }
+                throw;
+            }
+            return request;
         }
-        if (type.Equals("guest")) {
-            String ev = resp.str("event");
+    }
+
+    /// Waits until `done` or the end of the stream, reading the connection
+    /// while nobody else does. Called with `gate` held.
+    private void waitFor(Func<bool> done) {
+        while (!done() && !ended) {
+            if (reading) {
+                Monitor.Wait(gate);
+                continue;
+            }
+            reading = true;
+            Monitor.Exit(gate);
+            JsonValue frame;
+            try {
+                frame = conn.recv();
+            } finally {
+                Monitor.Enter(gate);
+                reading = false;
+                Monitor.PulseAll(gate);
+            }
+            take(frame);
+        }
+    }
+
+    /// Keeps one frame. Called with `gate` held.
+    private void take(JsonValue frame) {
+        String type = frame.str("type");
+        if (type.Equals("ok")) {
+            acked++;
+        } else if (type.Equals("error")) {
+            ended = true;
+            failure = new NanosbError(frame.str("code"), frame.str("message"));
+            answersRequest = sent > acked;
+        } else if (type.Equals("guest")) {
+            String ev = frame.str("event");
             if (ev.Equals("exit") || ev.Equals("error")) {
                 ended = true;
             } else {
-                pending.Enqueue(resp);
+                pending.Enqueue(frame);
             }
         }
-        return type;
+    }
+
+    private NanosbError takeFailure() {
+        NanosbError e = failure;
+        failure = null;
+        return e;
+    }
+
+    private static NanosbError endedError() {
+        return new NanosbError("transport", "attach stream ended before the ack");
     }
 
     /// Returns the next guest event, or null at the terminal frame.
     public JsonValue readEvents() {
-        while (pending.Count == 0 && !ended) {
-            readFrame();
+        lock (gate) {
+            waitFor(() => pending.Count > 0);
+            if (pending.Count > 0) {
+                return pending.Dequeue();
+            }
+            if (failure != null && !answersRequest) {
+                throw takeFailure();
+            }
+            return null;
         }
-        return pending.Count == 0 ? null : pending.Dequeue();
     }
 
     public void close() {
