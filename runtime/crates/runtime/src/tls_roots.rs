@@ -9,12 +9,19 @@
 //!
 //! Roots: the OS trust store (`rustls-native-certs`: the macOS keychains with
 //! their trust settings, or the Linux CA bundle / `SSL_CERT_FILE` /
-//! `SSL_CERT_DIR`), so locally added and corporate CAs keep working. When the
-//! OS set is empty or cannot be loaded, the Mozilla root set
-//! (`webpki-root-certs`) is used instead. Load errors are logged, never fatal.
+//! `SSL_CERT_DIR`; the Windows certificate store), so locally added and
+//! corporate CAs keep working. When the OS set is empty or cannot be loaded,
+//! the Mozilla root set (`webpki-root-certs`) is used instead. Load errors are
+//! logged, never fatal.
+//!
+//! Windows gets both: it adds a root to its store only when Windows' own TLS
+//! first needs it, so the store of a fresh machine is not complete (Docker
+//! Hub's root is missing), and the Mozilla set is added to the OS roots. A root
+//! an administrator removed is therefore trusted again through the bundled set.
 
 use oci_client::client::{Certificate, CertificateEncoding};
 use rustls_pki_types::CertificateDer;
+use std::collections::HashSet;
 use std::sync::OnceLock;
 use tracing::{debug, warn};
 
@@ -23,6 +30,8 @@ use tracing::{debug, warn};
 enum RootSource {
     /// The OS trust store.
     Os,
+    /// The OS trust store plus the bundled Mozilla root set (Windows).
+    OsAndBundled,
     /// The bundled Mozilla root set (the OS set was empty or unloadable).
     Bundled,
 }
@@ -50,13 +59,13 @@ fn roots_in(
     load_off_the_worker(|| cell.get_or_init(load).clone())
 }
 
-/// Load the OS roots (bundled ones as the fallback).
+/// Load the OS roots (with the bundled ones: see [`choose_roots`]).
 fn load_roots() -> Vec<Certificate> {
     let os = std::panic::catch_unwind(load_os_roots).unwrap_or_else(|_| {
         warn!("Loading the OS trust store panicked; using the bundled roots");
         Vec::new()
     });
-    let (source, certs) = choose_roots(os);
+    let (source, certs) = choose_roots(os, cfg!(windows));
     debug!(
         "Image pulls trust {} root certificates ({:?})",
         certs.len(),
@@ -99,20 +108,34 @@ fn load_os_roots() -> Vec<CertificateDer<'static>> {
     result.certs
 }
 
-/// Keeps the OS roots rustls can use; falls back to the bundled set when none
-/// are left.
-fn choose_roots(os: Vec<CertificateDer<'static>>) -> (RootSource, Vec<Certificate>) {
-    let usable: Vec<Certificate> = os.into_iter().filter_map(usable_root).collect();
-    if !usable.is_empty() {
+/// Keeps the OS roots rustls can use and, with `add_bundled`, adds the bundled
+/// roots they lack; falls back to the bundled set when no OS root is left.
+fn choose_roots(
+    os: Vec<CertificateDer<'static>>,
+    add_bundled: bool,
+) -> (RootSource, Vec<Certificate>) {
+    let mut usable: Vec<Certificate> = os.into_iter().filter_map(usable_root).collect();
+    if usable.is_empty() {
+        warn!("No usable OS root certificates; using the bundled Mozilla roots");
+        return (RootSource::Bundled, bundled_roots().collect());
+    }
+    if !add_bundled {
         return (RootSource::Os, usable);
     }
-    warn!("No usable OS root certificates; using the bundled Mozilla roots");
-    let bundled = webpki_root_certs::TLS_SERVER_ROOT_CERTS
+    let os_ders: HashSet<&[u8]> = usable.iter().map(|c| c.data.as_slice()).collect();
+    let missing: Vec<Certificate> = bundled_roots()
+        .filter(|c| !os_ders.contains(c.data.as_slice()))
+        .collect();
+    usable.extend(missing);
+    (RootSource::OsAndBundled, usable)
+}
+
+/// The bundled Mozilla roots rustls can use.
+fn bundled_roots() -> impl Iterator<Item = Certificate> {
+    webpki_root_certs::TLS_SERVER_ROOT_CERTS
         .iter()
         .cloned()
         .filter_map(usable_root)
-        .collect();
-    (RootSource::Bundled, bundled)
 }
 
 /// `Some` when rustls accepts `der` as a trust anchor. One bad OS certificate
@@ -193,18 +216,77 @@ mod tests {
         assert!(!registry_roots().is_empty());
     }
 
+    /// A self-signed CA that is not in the Mozilla set, as a company CA is
+    /// not (P-256, `CN=Nanosandbox test CA`, DER).
+    const COMPANY_CA: &[u8] = &[
+        0x30, 0x82, 0x01, 0x57, 0x30, 0x81, 0xfe, 0xa0, 0x03, 0x02, 0x01, 0x02, 0x02, 0x09, 0x00,
+        0xc7, 0xd8, 0x5a, 0x2c, 0xd2, 0xcc, 0x2b, 0x76, 0x30, 0x0a, 0x06, 0x08, 0x2a, 0x86, 0x48,
+        0xce, 0x3d, 0x04, 0x03, 0x02, 0x30, 0x1e, 0x31, 0x1c, 0x30, 0x1a, 0x06, 0x03, 0x55, 0x04,
+        0x03, 0x0c, 0x13, 0x4e, 0x61, 0x6e, 0x6f, 0x73, 0x61, 0x6e, 0x64, 0x62, 0x6f, 0x78, 0x20,
+        0x74, 0x65, 0x73, 0x74, 0x20, 0x43, 0x41, 0x30, 0x20, 0x17, 0x0d, 0x32, 0x36, 0x31, 0x32,
+        0x32, 0x36, 0x31, 0x34, 0x30, 0x30, 0x34, 0x35, 0x5a, 0x18, 0x0f, 0x32, 0x31, 0x32, 0x36,
+        0x31, 0x32, 0x30, 0x32, 0x31, 0x34, 0x30, 0x30, 0x34, 0x35, 0x5a, 0x30, 0x1e, 0x31, 0x1c,
+        0x30, 0x1a, 0x06, 0x03, 0x55, 0x04, 0x03, 0x0c, 0x13, 0x4e, 0x61, 0x6e, 0x6f, 0x73, 0x61,
+        0x6e, 0x64, 0x62, 0x6f, 0x78, 0x20, 0x74, 0x65, 0x73, 0x74, 0x20, 0x43, 0x41, 0x30, 0x59,
+        0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x08, 0x2a, 0x86,
+        0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0x03, 0x42, 0x00, 0x04, 0xf6, 0x92, 0xe3, 0xf3, 0x6e,
+        0x41, 0x4f, 0x1b, 0x7f, 0xe9, 0x47, 0x74, 0xd5, 0x38, 0x55, 0x2f, 0xc8, 0xa1, 0xbe, 0x8d,
+        0x8b, 0x19, 0x91, 0x21, 0x02, 0xcc, 0x57, 0x9d, 0xea, 0x9b, 0x5f, 0x82, 0xfb, 0x3b, 0x5d,
+        0xe9, 0xf5, 0x5b, 0xd4, 0x2a, 0xa4, 0x7f, 0x98, 0x68, 0xc9, 0x64, 0x46, 0x9d, 0x63, 0xff,
+        0xdc, 0xa9, 0x2f, 0x27, 0xd0, 0x73, 0xd2, 0x5b, 0x54, 0x52, 0x0a, 0x32, 0x90, 0x77, 0xa3,
+        0x23, 0x30, 0x21, 0x30, 0x0f, 0x06, 0x03, 0x55, 0x1d, 0x13, 0x01, 0x01, 0xff, 0x04, 0x05,
+        0x30, 0x03, 0x01, 0x01, 0xff, 0x30, 0x0e, 0x06, 0x03, 0x55, 0x1d, 0x0f, 0x01, 0x01, 0xff,
+        0x04, 0x04, 0x03, 0x02, 0x02, 0x04, 0x30, 0x0a, 0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d,
+        0x04, 0x03, 0x02, 0x03, 0x48, 0x00, 0x30, 0x45, 0x02, 0x21, 0x00, 0x91, 0xc2, 0x08, 0x0d,
+        0x93, 0x3a, 0xbe, 0xd3, 0x27, 0x29, 0x9b, 0x9c, 0xed, 0x5a, 0xdc, 0xde, 0xd2, 0xab, 0x8c,
+        0x14, 0x56, 0xbd, 0x5c, 0x98, 0x4b, 0xee, 0x11, 0x8f, 0x4c, 0xd4, 0x49, 0xd1, 0x02, 0x20,
+        0x32, 0x69, 0x19, 0x88, 0xb2, 0xe6, 0xc7, 0xd7, 0x6c, 0xf9, 0x81, 0x46, 0xff, 0xfe, 0xe6,
+        0x7b, 0x13, 0x28, 0xb4, 0xeb, 0x68, 0x4e, 0x72, 0xef, 0x36, 0xd8, 0xbe, 0xed, 0x74, 0xfb,
+        0x10, 0xaa,
+    ];
+
+    fn bundled() -> &'static [CertificateDer<'static>] {
+        webpki_root_certs::TLS_SERVER_ROOT_CERTS
+    }
+
+    #[test]
+    fn windows_adds_the_bundled_roots() {
+        let company = CertificateDer::from(COMPANY_CA);
+        assert!(!bundled().contains(&company));
+        // As on a real machine, the store also holds a root of the bundled set.
+        let os = vec![company.clone(), bundled()[0].clone()];
+        let (source, certs) = choose_roots(os, true);
+        assert_eq!(source, RootSource::OsAndBundled);
+        let ders: HashSet<&[u8]> = certs.iter().map(|c| c.data.as_slice()).collect();
+        assert_eq!(ders.len(), certs.len(), "a root is listed twice");
+        assert!(ders.contains(company.as_ref()));
+        assert!(bundled().iter().all(|c| ders.contains(c.as_ref())));
+        assert_eq!(certs.len(), bundled().len() + 1);
+    }
+
+    #[test]
+    fn elsewhere_the_os_store_alone_is_used() {
+        let company = CertificateDer::from(COMPANY_CA);
+        let (source, certs) = choose_roots(vec![company.clone()], false);
+        assert_eq!(source, RootSource::Os);
+        assert_eq!(certs.len(), 1);
+        assert_eq!(certs[0].data, company.as_ref());
+    }
+
     #[test]
     fn an_empty_os_store_falls_back_to_the_bundled_roots() {
-        let (source, certs) = choose_roots(Vec::new());
-        assert_eq!(source, RootSource::Bundled);
-        assert_eq!(certs.len(), webpki_root_certs::TLS_SERVER_ROOT_CERTS.len());
+        for add_bundled in [false, true] {
+            let (source, certs) = choose_roots(Vec::new(), add_bundled);
+            assert_eq!(source, RootSource::Bundled);
+            assert_eq!(certs.len(), bundled().len());
+        }
     }
 
     #[test]
     fn unusable_os_certificates_are_skipped_not_fatal() {
         let garbage = CertificateDer::from(vec![0x30, 0x03, 0x02, 0x01, 0x00]);
-        let good = webpki_root_certs::TLS_SERVER_ROOT_CERTS[0].clone();
-        let (source, certs) = choose_roots(vec![garbage, good.clone()]);
+        let good = bundled()[0].clone();
+        let (source, certs) = choose_roots(vec![garbage, good.clone()], false);
         assert_eq!(source, RootSource::Os);
         assert_eq!(certs.len(), 1);
         assert_eq!(certs[0].data, good.as_ref());
@@ -212,9 +294,11 @@ mod tests {
 
     #[test]
     fn only_garbage_from_the_os_falls_back_to_the_bundled_roots() {
-        let garbage = CertificateDer::from(vec![0x01, 0x02]);
-        let (source, certs) = choose_roots(vec![garbage]);
-        assert_eq!(source, RootSource::Bundled);
-        assert!(!certs.is_empty());
+        for add_bundled in [false, true] {
+            let garbage = CertificateDer::from(vec![0x01, 0x02]);
+            let (source, certs) = choose_roots(vec![garbage], add_bundled);
+            assert_eq!(source, RootSource::Bundled);
+            assert!(!certs.is_empty());
+        }
     }
 }
