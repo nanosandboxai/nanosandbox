@@ -148,7 +148,9 @@ work to do).
 
 `scripts/ci/check-live-suites.py` (in the runtime group) fails when a file
 with live tests, in any of the languages, is missing from the list, when an SDK
-has none, or when a listed file is gone:
+has none, or when a listed file is gone. In the SDKs it looks at every source
+file, whatever its name; the few that only support the live tests are named in
+its `SDK_SUPPORT`:
 
 ```bash
 python3 -m unittest discover -s scripts/ci -p 'test_*.py'
