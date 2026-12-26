@@ -58,9 +58,8 @@ pub fn claim_telling(dir: &Path, say: &dyn Fn(&str)) -> anyhow::Result<StartClai
 }
 
 fn claim_saying(dir: &Path, within: Duration, say: &dyn Fn(&str)) -> anyhow::Result<StartClaim> {
-    let lock = lock(dir, within, true)?
+    let lock = take(dir, within, ENDING_WAIT, true, say)?
         .map_err(|e| anyhow::anyhow!(nanosb_platform::sys::no_lock(&dir.join(LOCK_FILE), &e)))?;
-    wait_ended(dir, ENDING_WAIT, say)?;
     // When it began, for [`stopped_already`].
     lock.set_modified(std::time::SystemTime::now())?;
     Ok(StartClaim {
@@ -80,18 +79,29 @@ pub fn stopped_already(dir: &Path) -> bool {
     matches!((began, ended), (Ok(began), Some(run)) if std::time::SystemTime::from(run) >= began)
 }
 
-/// Wait up to `within` for a supervisor that is ending. `Err` at once when it
-/// goes on.
-fn wait_ended(dir: &Path, within: Duration, say: &dyn Fn(&str)) -> anyhow::Result<()> {
+/// Take the sandbox in `dir` for the caller alone: its lock ([`lock`], for which
+/// it waits up to `within`) once nothing runs there. A supervisor that is on its
+/// way out is waited for, up to `ending`, and `say` tells the user after a second
+/// of it. `Err` at once when one runs.
+fn take(
+    dir: &Path,
+    within: Duration,
+    ending: Duration,
+    create: bool,
+    say: &dyn Fn(&str),
+) -> anyhow::Result<std::io::Result<File>> {
+    let lock = lock(dir, within, create)?;
     let client = SupervisorClient::at(dir.to_path_buf());
     let name = name(dir);
     let since = std::time::Instant::now();
     let mut said = false;
     loop {
         match client.life() {
-            Life::Down => return Ok(()),
-            Life::Up => anyhow::bail!("sandbox '{name}' is already running"),
-            Life::Ending if since.elapsed() >= within => {
+            Life::Down => return Ok(lock),
+            Life::Up => {
+                anyhow::bail!("sandbox '{name}' is already running (`nanosb stop {name}` stops it)")
+            }
+            Life::Ending if since.elapsed() >= ending => {
                 anyhow::bail!("sandbox '{name}' is still stopping. Try again in a moment")
             }
             Life::Ending => {}
@@ -154,28 +164,16 @@ pub struct Held {
     lock: Option<File>,
 }
 
-/// Hold the sandbox in `dir` for its removal. `Err`: it is still being started
-/// or still runs after `within` (a start that was waited for succeeded).
+/// Hold the sandbox in `dir` for its removal, waiting up to `within` for a start
+/// to be given up and for a supervisor that is ending. `Err`: it is still being
+/// started, or it runs (a start that was waited for succeeded).
 pub fn hold(dir: &Path, within: Duration) -> std::io::Result<Held> {
-    let until = std::time::Instant::now() + within;
-    // One that can't be locked can still be removed.
-    let lock = lock(dir, within, false)
-        .map_err(std::io::Error::other)?
-        .ok();
-    let client = SupervisorClient::at(dir.to_path_buf());
-    while client.is_running() {
-        // It may have been asked to stop, and is on its way out.
-        if std::time::Instant::now() >= until {
-            let name = name(dir);
-            return Err(std::io::Error::other(format!(
-                "sandbox '{name}' is running. Stop it first (`nanosb stop {name}`)"
-            )));
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    let say = |what: &str| eprintln!("{what}");
+    let lock = take(dir, within, within, false, &say).map_err(std::io::Error::other)?;
     Ok(Held {
         dir: dir.to_path_buf(),
-        lock,
+        // One that can't be locked can still be removed.
+        lock: lock.ok(),
     })
 }
 
@@ -358,7 +356,8 @@ pub(crate) mod tests {
         state(&dir, "running", true, me);
         let said = std::cell::RefCell::new(Vec::new());
         let say = |what: &str| said.borrow_mut().push(what.to_string());
-        let why = wait_ended(&dir, Duration::from_millis(1200), &say).unwrap_err();
+        let ending = Duration::from_millis(1200);
+        let why = take(&dir, Duration::ZERO, ending, true, &say).unwrap_err();
         assert!(why.to_string().contains("still stopping"), "{why}");
         assert_eq!(
             said.take(),
@@ -389,7 +388,7 @@ pub(crate) mod tests {
         starter.join().unwrap();
         assert!(dir.join("rw.ext4").exists());
         let why = removed.unwrap_err().to_string();
-        assert!(why.contains("is running"), "{why}");
+        assert!(why.contains("already running"), "{why}");
     }
 
     /// An ephemeral sandbox removes its folder itself.
