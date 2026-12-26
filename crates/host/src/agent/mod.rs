@@ -160,11 +160,22 @@ pub struct CreateAgent {
 
 /// Undo a create that failed after its supervisor (`pid`) was spawned: stop
 /// the supervisor, then tear the project clone down (kept if the supervisor
-/// could not be stopped). Blocks up to ~20 s. Returns what was done, for the
-/// error message. The same cleanup [`create_agent`] does; the TUI calls it
-/// from its own create path.
-pub fn abort_failed_create(name: &str, pid: u32, project: Option<sandbox::ProjectMount>) -> String {
-    abort::abort_spawned(&abort::ControlStopper::default(), name, pid, project)
+/// could not be stopped) and remove the folder of an ephemeral sandbox
+/// (`starting`: the claim on this start). Blocks up to ~20 s. Returns what was
+/// done, for the error message. The same cleanup [`create_agent`] does; the TUI
+/// calls it from its own create path.
+pub fn abort_failed_create(
+    name: &str,
+    pid: u32,
+    project: Option<sandbox::ProjectMount>,
+    starting: &crate::starting::StartClaim,
+) -> String {
+    let stopper = abort::ControlStopper::default();
+    let done = abort::abort_spawned(&stopper, name, pid, project);
+    match starting.clear_ephemeral() {
+        Ok(()) => done,
+        Err(e) => format!("{done}; its folder was not removed: {e}"),
+    }
 }
 
 /// The branch a project clone works on (`nanosb/<id>` unless named), if any.
@@ -230,7 +241,7 @@ pub fn create_agent(req: CreateAgent) -> anyhow::Result<CreatedAgent> {
     let sandbox_dir = crate::supervisor::sandbox_dir(&name);
 
     // Held until the sandbox runs.
-    let _starting = match starting {
+    let starting = match starting {
         Some(claim) => claim,
         None => std::sync::Arc::new(crate::starting::claim(&sandbox_dir)?),
     };
@@ -313,7 +324,7 @@ pub fn create_agent(req: CreateAgent) -> anyhow::Result<CreatedAgent> {
             Ok(())
         });
     if let Err(e) = started {
-        let cleanup = abort::abort_spawned(&abort::ControlStopper::default(), &name, pid, project);
+        let cleanup = abort_failed_create(&name, pid, project, &starting);
         return Err(anyhow::anyhow!("{e} ({cleanup})"));
     }
 

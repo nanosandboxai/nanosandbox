@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::supervisor::client::{Life, SupervisorClient};
+use crate::supervisor::{SandboxState, SupervisorState};
 
 /// The lock file in the sandbox's folder.
 pub const LOCK_FILE: &str = "start.lock";
@@ -21,8 +22,6 @@ pub const LOCK_FILE: &str = "start.lock";
 #[derive(Debug)]
 pub struct StartClaim {
     dir: PathBuf,
-    /// The folder was made for the claim.
-    fresh: bool,
     _lock: File,
 }
 
@@ -59,7 +58,6 @@ pub fn claim_telling(dir: &Path, say: &dyn Fn(&str)) -> anyhow::Result<StartClai
 }
 
 fn claim_saying(dir: &Path, within: Duration, say: &dyn Fn(&str)) -> anyhow::Result<StartClaim> {
-    let fresh = !dir.exists();
     let lock = lock(dir, within, true)?
         .map_err(|e| anyhow::anyhow!(nanosb_platform::sys::no_lock(&dir.join(LOCK_FILE), &e)))?;
     wait_ended(dir, ENDING_WAIT, say)?;
@@ -67,7 +65,6 @@ fn claim_saying(dir: &Path, within: Duration, say: &dyn Fn(&str)) -> anyhow::Res
     lock.set_modified(std::time::SystemTime::now())?;
     Ok(StartClaim {
         dir: dir.to_path_buf(),
-        fresh,
         _lock: lock,
     })
 }
@@ -211,6 +208,34 @@ impl Held {
     }
 }
 
+impl StartClaim {
+    /// The start was given up and its supervisor has ended: delete the folder of
+    /// an ephemeral sandbox, down to the lock, which goes with the claim. Its
+    /// supervisor could not, as the claim was held. Kept when the start failed
+    /// (its state says why), or when something of it still runs.
+    pub fn clear_ephemeral(&self) -> std::io::Result<()> {
+        let config = std::fs::read(self.dir.join("config.json")).unwrap_or_default();
+        let config: serde_json::Value = serde_json::from_slice(&config).unwrap_or_default();
+        let client = SupervisorClient::at(self.dir.clone());
+        let failed = |s: SupervisorState| s.state == SandboxState::Error;
+        if config["ephemeral"] != true
+            || client.read_state().is_some_and(failed)
+            || !client.wait_down(Duration::ZERO)
+        {
+            return Ok(());
+        }
+        for entry in std::fs::read_dir(&self.dir)? {
+            let entry = entry?;
+            match entry.file_type()?.is_dir() {
+                _ if entry.file_name() == LOCK_FILE => {}
+                true => std::fs::remove_dir_all(entry.path())?,
+                false => std::fs::remove_file(entry.path())?,
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Whether somebody holds the claim on `dir` now; `true` when that can't be
 /// told.
 pub fn under_way(dir: &Path) -> bool {
@@ -218,10 +243,11 @@ pub fn under_way(dir: &Path) -> bool {
 }
 
 impl Drop for StartClaim {
-    /// A start that was given up before it wrote anything leaves no folder.
+    /// A start that was given up before it wrote anything leaves no folder, nor
+    /// does one that was cleared.
     fn drop(&mut self) {
         let empty = || std::fs::read_dir(&self.dir).is_ok_and(|d| d.count() == 1);
-        if self.fresh && empty() {
+        if empty() {
             let _ = std::fs::remove_file(self.dir.join(LOCK_FILE));
             let _ = std::fs::remove_dir(&self.dir);
         }
@@ -430,6 +456,7 @@ pub(crate) mod tests {
         drop(claimed);
 
         assert!(given_up(&dir));
+        std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("config.json"), "{}").unwrap();
         hold(&dir, Duration::ZERO)
             .unwrap()

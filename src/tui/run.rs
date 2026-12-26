@@ -2298,7 +2298,7 @@ pub(crate) async fn spawn_supervisor_panel(
         .await
         .unwrap_or_else(|e| Err(e.into())),
     };
-    let _starting = match starting {
+    let starting = match starting {
         Ok(claim) => claim,
         Err(e) => {
             let _ = tx.send(AppEvent::SandboxFailed {
@@ -2406,7 +2406,7 @@ pub(crate) async fn spawn_supervisor_panel(
         let (stopped, pid) = (name.clone(), spawned.pid);
         let clone = project_mount.as_ref().and_then(|p| p.worktree_base.clone());
         let cleanup = tokio::task::spawn_blocking(move || {
-            agent::abort_failed_create(&stopped, pid, project_mount)
+            agent::abort_failed_create(&stopped, pid, project_mount, &starting)
         })
         .await
         .unwrap_or_else(|e| format!("cleanup failed: {e}"));
