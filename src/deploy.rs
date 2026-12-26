@@ -251,7 +251,19 @@ pub fn restart_sandbox(
     allow_no_env: bool,
     timeout_secs: u64,
 ) -> anyhow::Result<()> {
-    restart_claimed(sandbox_id, allow_no_env, timeout_secs, None)
+    let stays = &|| false;
+    start_for(sandbox_id, allow_no_env, timeout_secs, None, stays)
+}
+
+/// [`restart_sandbox`] for somebody who may be `gone` before it is this start's
+/// turn: then nothing is started. One that it stopped is started in any case.
+pub fn restart_unless(
+    sandbox_id: &str,
+    allow_no_env: bool,
+    timeout_secs: u64,
+    gone: &dyn Fn() -> bool,
+) -> anyhow::Result<()> {
+    start_for(sandbox_id, allow_no_env, timeout_secs, None, gone)
 }
 
 /// [`restart_sandbox`]; with `claim`, of a stopped sandbox whose start the
@@ -261,6 +273,17 @@ pub fn restart_claimed(
     allow_no_env: bool,
     timeout_secs: u64,
     claim: Option<&StartClaim>,
+) -> anyhow::Result<()> {
+    let stays = &|| false;
+    start_for(sandbox_id, allow_no_env, timeout_secs, claim, stays)
+}
+
+fn start_for(
+    sandbox_id: &str,
+    allow_no_env: bool,
+    timeout_secs: u64,
+    claim: Option<&StartClaim>,
+    gone: &dyn Fn() -> bool,
 ) -> anyhow::Result<()> {
     let client = SupervisorClient::new(sandbox_id);
     let dir = client.sandbox_dir().to_path_buf();
@@ -312,11 +335,16 @@ pub fn restart_claimed(
     };
 
     // Held until it runs.
+    use nanosb_host::starting::{claim_for, claim_within, claim_within_for, Waiter};
+    let waiter = Waiter {
+        say: &|what| eprintln!("{what}"),
+        gone,
+    };
     let own;
     let starting = match (claim, client.life()) {
         (Some(claim), _) => claim,
         (None, Life::Down) => {
-            own = nanosb_host::starting::claim(&dir)?;
+            own = claim_for(&dir, &waiter)?;
             &own
         }
         (None, life) => {
@@ -330,7 +358,10 @@ pub fn restart_claimed(
             }
             // It may have been starting.
             let within = nanosb_host::starting::STOPPED_WAIT;
-            own = nanosb_host::starting::claim_within(&dir, within)?;
+            own = match life {
+                Life::Up => claim_within(&dir, within)?,
+                _ => claim_within_for(&dir, within, &waiter)?,
+            };
             &own
         }
     };

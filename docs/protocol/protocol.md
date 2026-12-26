@@ -308,7 +308,10 @@ or blank, not `.` or `..`, and without `/`, `\`, control characters or a drive
 (`C:`), on every system; on Windows also without any other `:` and without a dot
 or a space at the end, which Windows leaves out (`box ` would be `box`). Anything else is answered with `bad_request` before the sandbox is looked
 for, and nothing is read, written or removed. The same holds for the names of
-snapshots and volumes. Unusual names that are one (spaces, capitals, `.hidden`)
+snapshots and volumes. A name is taken as it is given: `v ` is not `v`.
+A sandbox that an earlier version gave a name that is refused now is still in
+`list`; only `nanosb stop` and `nanosb rm` take its name, if a sandbox's folder
+is called exactly that. Unusual names that are one (spaces, capitals, `.hidden`)
 stay usable.
 
 ### 4.1 Request verbs
@@ -682,6 +685,12 @@ answered), or the sandbox ended. A terminal state whose `supervisor_pid` still
 runs and whose control socket still answers means the same (a restart in place that failed). Whoever
 starts the sandbox waits for such a supervisor instead of taking it for a running
 one. The field is additive and omitted when false.
+
+That wait can be longer than a client's read timeout. A `create`, `start` or
+`restart` whose client has closed the connection before the wait is over starts
+nothing. Once the supervisor is spawned the start goes on, whoever is there: a
+client that timed out later finds the sandbox with `status`. (So does the start of
+a sandbox that the request itself has stopped or replaced.)
 
 Next to `supervisor_pid`, `state.json` may carry `supervisor_created`, an
 optional unsigned 64-bit integer: the supervisor process's own creation

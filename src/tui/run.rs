@@ -1699,7 +1699,7 @@ fn save_clone(
     };
     let dir = supervisor_sandbox_dir(name);
     let clone = mount.worktree_base.clone().unwrap_or_default();
-    let end = nanosb_host::agent::save_and_remove_clone(&dir, mount).map_err(|e| {
+    let end = nanosb_host::agent::save_and_remove_clone(&dir, None, mount).map_err(|e| {
         match nanosb_host::deploy::unsaved_work(&dir) {
             Some(_) => format!("{e}{}", nanosb_host::deploy::save_by_cli(&dir, name)),
             None => e,
@@ -2253,8 +2253,12 @@ async fn undo_start(start: PanelStart) -> Result<(), String> {
 }
 
 /// Tear down the clone a start made that has no sandbox yet.
-fn undo_clone(project: Option<sandbox::ProjectMount>) -> StartEnd {
-    match project.map(|mut pm| (pm.teardown(), pm.worktree_base)) {
+fn undo_clone(
+    starting: &nanosb_host::starting::StartClaim,
+    project: Option<sandbox::ProjectMount>,
+) -> StartEnd {
+    let undo = nanosb_host::agent::undo_clone;
+    match project.map(|mut pm| (undo(starting, &mut pm), pm.worktree_base)) {
         Some((Err(e), clone)) => StartEnd::Left(format!(
             "its clone {} was kept: {e}",
             clone.unwrap_or_default().display()
@@ -2289,19 +2293,28 @@ pub(crate) async fn spawn_supervisor_panel(
         message: "Planning deploy...".into(),
     });
 
-    // Held until the sandbox runs. It may wait for the last run to end.
-    let (dir, tell) = (sandbox_dir.clone(), tx.clone());
+    // Held until the sandbox runs. It may wait for the last run to end, unless it
+    // is given up meanwhile.
+    let (dir, tell, given_up) = (sandbox_dir.clone(), tx.clone(), cancelled.clone());
     let starting = match nanosb_protocol::check_sandbox_name(&name) {
         Err(e) => Err(anyhow::anyhow!(e.message)),
         Ok(()) => tokio::task::spawn_blocking(move || {
-            nanosb_host::starting::claim_telling(&dir, &|what| {
+            let say = |what: &str| {
                 let message = what.to_string();
                 let _ = tell.send(AppEvent::SandboxCreating { panel_id, message });
-            })
+            };
+            let waiter = nanosb_host::starting::Waiter {
+                say: &say,
+                gone: &|| *given_up.borrow(),
+            };
+            nanosb_host::starting::claim_for(&dir, &waiter)
         })
         .await
         .unwrap_or_else(|e| Err(e.into())),
     };
+    if *cancelled.borrow() {
+        return StartEnd::Undone;
+    }
     let starting = match starting {
         Ok(claim) => claim,
         Err(e) => {
@@ -2312,9 +2325,6 @@ pub(crate) async fn spawn_supervisor_panel(
             return StartEnd::Undone;
         }
     };
-    if *cancelled.borrow() {
-        return StartEnd::Undone;
-    }
     if let Err(e) = agent::refuse_unsaved_disk(&sandbox_dir) {
         let _ = tx.send(AppEvent::SandboxFailed {
             panel_id,
@@ -2344,7 +2354,7 @@ pub(crate) async fn spawn_supervisor_panel(
     let prepared = match prepared {
         Ok(p) => p,
         Err(e) => {
-            let end = undo_clone(project_mount);
+            let end = undo_clone(&starting, project_mount);
             let _ = tx.send(AppEvent::SandboxFailed {
                 panel_id,
                 error: e.to_string(),
@@ -2353,7 +2363,7 @@ pub(crate) async fn spawn_supervisor_panel(
         }
     };
     if *cancelled.borrow() {
-        return undo_clone(project_mount);
+        return undo_clone(&starting, project_mount);
     }
 
     let _ = tx.send(AppEvent::SandboxCreating {
@@ -2371,7 +2381,7 @@ pub(crate) async fn spawn_supervisor_panel(
         Ok(spawned) => spawned,
         Err(e) => {
             // Nothing runs in the clone yet: tear it down (work fetched back).
-            let end = undo_clone(project_mount);
+            let end = undo_clone(&starting, project_mount);
             let _ = tx.send(AppEvent::SandboxFailed {
                 panel_id,
                 error: format!("Failed to spawn supervisor: {}", e),

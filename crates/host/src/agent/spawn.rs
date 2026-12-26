@@ -59,6 +59,12 @@ fn spawn_supervisor_child(
         let (need_mb, need_cpus) = sandbox_resources(&sp.config_json);
         crate::capacity::reserve(&sp.name, need_mb, need_cpus).map_err(|e| anyhow::anyhow!("{e}"))
     })?;
+    // Whoever removes the clone asks who works in it once nobody finds it any more.
+    // This start can be seen by now, so it looks only now.
+    if let Err(why) = clone_is_there(&sp.sandbox_dir, sandbox::project::IN_USE * 2) {
+        crate::capacity::release_reservation(&sp.name);
+        anyhow::bail!(why);
+    }
     let supervisor_log_err = match supervisor_log.try_clone() {
         Ok(f) => f,
         Err(e) => {
@@ -181,35 +187,11 @@ pub fn check_restart_mounts(sandbox_dir: &Path) -> Result<(), String> {
 }
 
 fn check_restart_mounts_on(sandbox_dir: &Path, windows: bool) -> Result<(), String> {
-    let Ok(raw) = std::fs::read_to_string(sandbox_dir.join("deploy.json")) else {
-        return Ok(());
-    };
-    let Some(mounts) = serde_json::from_str::<serde_json::Value>(&raw)
-        .ok()
-        .and_then(|v| v.get("extra_mounts_json")?.as_str().map(str::to_string))
-        .and_then(|m| serde_json::from_str::<Vec<runtime_config::ExtraMount>>(&m).ok())
-    else {
-        return Ok(());
-    };
-    let own_disk = crate::deploy::workspace_on_its_disk(sandbox_dir, windows)
-        .ok()
-        .flatten();
-    for m in mounts {
-        let host = Path::new(&m.host_path);
-        let unused = own_disk
-            .as_ref()
-            .is_some_and(|p| p.mount_point.trim_end_matches('/') == m.target.trim_end_matches('/'));
-        if unused || host.exists() {
+    for (host, in_clones) in missing_mounts(sandbox_dir, windows) {
+        // One that is only aside is back in a moment, or refused by the start.
+        if in_clones && sandbox::project::moved_aside(&host).is_some() {
             continue;
         }
-        let in_clones = sandbox::project::clones_roots()
-            .iter()
-            .any(|r| host.starts_with(r))
-            || host
-                .components()
-                .collect::<Vec<_>>()
-                .windows(2)
-                .any(|w| w[0].as_os_str() == ".nanosandbox" && w[1].as_os_str() == "clones");
         return Err(if in_clones {
             CLONE_REMOVED.to_string()
         } else {
@@ -220,6 +202,88 @@ fn check_restart_mounts_on(sandbox_dir: &Path, windows: bool) -> Result<(), Stri
         });
     }
     Ok(())
+}
+
+/// Whether the clone that the saved mounts in `sandbox_dir` name is there. The
+/// caller's start can be seen (its claim, its records): from then on nobody removes
+/// the clone. One that is being asked about gets its name back when that finds
+/// this start: that is waited for, up to `within`.
+fn clone_is_there(sandbox_dir: &Path, within: std::time::Duration) -> Result<(), String> {
+    let until = std::time::Instant::now() + within;
+    loop {
+        let missing = missing_mounts(sandbox_dir, cfg!(windows));
+        let Some((host, _)) = missing.into_iter().find(|(_, in_clones)| *in_clones) else {
+            return Ok(());
+        };
+        match sandbox::project::moved_aside(&host) {
+            Some(_) if std::time::Instant::now() < until => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            Some((clone, _)) => sandbox::project::restore_clone(&clone)
+                .map_err(|why| format!("This sandbox's project clone is not there: {why}"))?,
+            // It may have got its name back since the first look.
+            None if host.exists() => {}
+            None => return Err(CLONE_REMOVED.to_string()),
+        }
+    }
+}
+
+/// Whether the sandbox in `sandbox_dir` can't be started any more once `clone` is
+/// gone. (One that works on its own disk can.)
+pub fn needs_clone(sandbox_dir: &Path, clone: &Path) -> bool {
+    needs_clone_on(sandbox_dir, clone, cfg!(windows))
+}
+
+fn needs_clone_on(sandbox_dir: &Path, clone: &Path, windows: bool) -> bool {
+    let without = |host: &Path| host.exists() && !host.starts_with(clone);
+    let missing = missing_mounts_but(sandbox_dir, windows, &without);
+    missing.iter().any(|(host, _)| host.starts_with(clone))
+}
+
+/// The host paths of the saved mounts in `sandbox_dir` that are not there, and
+/// whether each is a project clone's.
+fn missing_mounts(sandbox_dir: &Path, windows: bool) -> Vec<(PathBuf, bool)> {
+    missing_mounts_but(sandbox_dir, windows, &|host| host.exists())
+}
+
+fn missing_mounts_but(
+    sandbox_dir: &Path,
+    windows: bool,
+    there: &dyn Fn(&Path) -> bool,
+) -> Vec<(PathBuf, bool)> {
+    let Ok(raw) = std::fs::read_to_string(sandbox_dir.join("deploy.json")) else {
+        return Vec::new();
+    };
+    let Some(mounts) = serde_json::from_str::<serde_json::Value>(&raw)
+        .ok()
+        .and_then(|v| v.get("extra_mounts_json")?.as_str().map(str::to_string))
+        .and_then(|m| serde_json::from_str::<Vec<runtime_config::ExtraMount>>(&m).ok())
+    else {
+        return Vec::new();
+    };
+    let own_disk = crate::deploy::workspace_on_its_disk(sandbox_dir, windows)
+        .ok()
+        .flatten();
+    let mut missing = Vec::new();
+    for m in mounts {
+        let host = Path::new(&m.host_path);
+        let unused = own_disk
+            .as_ref()
+            .is_some_and(|p| p.mount_point.trim_end_matches('/') == m.target.trim_end_matches('/'));
+        if unused || there(host) {
+            continue;
+        }
+        let in_clones = sandbox::project::clones_roots()
+            .iter()
+            .any(|r| host.starts_with(r))
+            || host
+                .components()
+                .collect::<Vec<_>>()
+                .windows(2)
+                .any(|w| w[0].as_os_str() == ".nanosandbox" && w[1].as_os_str() == "clones");
+        missing.push((host.to_path_buf(), in_clones));
+    }
+    missing
 }
 
 /// [`check_restart_mounts`]'s answer for a removed project clone.
@@ -485,11 +549,49 @@ mod admission_tests {
         write("isolated", tmp.path());
         assert_eq!(check_restart_mounts_on(&dir, true), Ok(()));
         assert_eq!(check_restart_mounts_on(&dir, false), removed);
+        assert!(!needs_clone_on(&dir, &clone, true));
+        assert!(needs_clone_on(&dir, &clone, false));
         write("isolated", &tmp.path().join("gone"));
         let why = check_restart_mounts_on(&dir, true).unwrap_err();
         assert!(why.contains("no longer exists"), "{why}");
         write("shared", tmp.path());
         assert_eq!(check_restart_mounts_on(&dir, true), removed);
+    }
+
+    /// A start whose clone is being asked about for the last time waits for the
+    /// answer: the clone is back, as the start is seen, or it is gone.
+    #[test]
+    fn a_start_waits_for_a_clone_that_is_asked_about() {
+        use std::time::Duration;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("sandboxes/sb");
+        std::fs::create_dir_all(&dir).unwrap();
+        let clones = tmp.path().join(".nanosandbox/clones/abcd");
+        let (clone, aside) = (clones.join("1234"), clones.join(".aside-1234-1"));
+        let mounts = serde_json::json!([{
+            "tag": "t", "host_path": clone, "target": "/app", "readonly": false
+        }]);
+        let deploy = serde_json::json!({ "extra_mounts_json": mounts.to_string() });
+        std::fs::write(dir.join("deploy.json"), deploy.to_string()).unwrap();
+        let long = Duration::from_secs(60);
+        let removed = Err(CLONE_REMOVED.to_string());
+
+        std::fs::create_dir_all(&aside).unwrap();
+        assert_eq!(check_restart_mounts(&dir), Ok(()));
+        for (to, is) in [(&clone, Ok(())), (&clones.join(".removed-1234-1"), removed)] {
+            let answer = std::thread::scope(|s| {
+                s.spawn(|| {
+                    std::thread::sleep(Duration::from_millis(300));
+                    std::fs::rename(&aside, to).unwrap();
+                });
+                clone_is_there(&dir, long)
+            });
+            assert_eq!(answer, is);
+            std::fs::rename(to, &aside).unwrap();
+        }
+        // Left there by a removal that was cut short.
+        assert_eq!(clone_is_there(&dir, Duration::ZERO), Ok(()));
+        assert!(clone.exists() && !aside.exists());
     }
 
     #[test]

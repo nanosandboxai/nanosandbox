@@ -218,6 +218,90 @@ fn a_start_that_was_just_stopped_is_told_as_stopped() {
     assert!(String::from_utf8_lossy(&stop.stdout).contains("Stopped"));
 }
 
+#[cfg(unix)]
+struct Helper {
+    process: std::process::Child,
+    socket: PathBuf,
+}
+
+#[cfg(unix)]
+impl Drop for Helper {
+    fn drop(&mut self) {
+        let _ = self.process.kill();
+        let _ = self.process.wait();
+    }
+}
+
+/// A helper of `home`, whose supervisors are `supervisor`.
+#[cfg(unix)]
+fn helper(home: &Path, supervisor: &Path) -> Helper {
+    let socket = home.join("h.sock");
+    let process = Command::new(env!("CARGO_BIN_EXE_nanosb-runtime"))
+        .args(["serve", "--socket", socket.to_str().unwrap()])
+        .env("NANOSB_HOME", home)
+        .env("NANOSB_BINARY_PATH", supervisor)
+        .spawn()
+        .unwrap();
+    let helper = Helper { process, socket };
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while nanosb_client::SandboxClient::connect(&helper.socket).is_err() {
+        assert!(
+            std::time::Instant::now() < until,
+            "the helper did not start"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    helper
+}
+
+/// A start by the helper waits for a run that is ending. A client that gives up
+/// meanwhile gets no sandbox later that it does not know of; one that waits does.
+#[cfg(unix)]
+#[test]
+fn a_start_whose_client_has_gone_is_given_up() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::Duration;
+    let home = home("running");
+    let started = home.tmp.path().join("started");
+    let stub = home.tmp.path().join("supervisor.sh");
+    std::fs::write(&stub, format!("#!/bin/sh\n: > '{}'\n", started.display())).unwrap();
+    std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let deploy = r#"{"config_json":"{}","extra_mounts_json":"[]"}"#;
+    std::fs::write(home.dir.join("deploy.json"), deploy).unwrap();
+    std::fs::write(home.dir.join("origin.json"), r#"{"source":"cli"}"#).unwrap();
+    let state = |state: &str, pid: Option<u32>| {
+        let state = serde_json::json!({
+            "sandbox_name": NAME, "state": state, "ending": true, "pid": null,
+            "exit_code": null, "started_at": "t", "config_hash": "h", "supervisor_pid": pid,
+        });
+        let tmp = home.dir.join("state.tmp");
+        std::fs::write(&tmp, state.to_string()).unwrap();
+        std::fs::rename(&tmp, home.dir.join("state.json")).unwrap();
+    };
+    let helper = helper(home.tmp.path(), &stub);
+    for (waits, starts) in [
+        (Duration::from_millis(500), false),
+        (Duration::from_secs(20), true),
+    ] {
+        // This process stands for the supervisor.
+        state("running", Some(std::process::id()));
+        let client = nanosb_client::SandboxClient::connect(&helper.socket).unwrap();
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                let client = client.with_timeout(waits);
+                assert!(client.sandbox(NAME).start().is_err());
+            });
+            std::thread::sleep(Duration::from_secs(1));
+            state("stopped", None);
+        });
+        std::thread::sleep(Duration::from_secs(2));
+        assert_eq!(started.exists(), starts, "it waited for {waits:?}");
+        // Nothing of the last run was touched.
+        let log = std::fs::read_to_string(home.dir.join("logs/supervisor.log"));
+        assert_eq!(log.is_ok_and(|log| log == "as it was"), !starts);
+    }
+}
+
 /// A snapshot is not restored over a sandbox that runs.
 #[cfg(unix)]
 #[test]
@@ -228,22 +312,9 @@ fn a_restore_does_not_write_over_a_running_sandbox() {
     std::fs::create_dir(&source).unwrap();
     std::fs::write(source.join("config.json"), r#"{"name":"source"}"#).unwrap();
     std::fs::write(source.join("exec.log"), "another").unwrap();
-    let socket = home.tmp.path().join("h.sock");
-    let mut helper = Command::new(env!("CARGO_BIN_EXE_nanosb-runtime"))
-        .args(["serve", "--socket", socket.to_str().unwrap()])
-        .env("NANOSB_HOME", home.tmp.path())
-        .spawn()
-        .unwrap();
-    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    while nanosb_client::SandboxClient::connect(&socket).is_err() {
-        assert!(
-            std::time::Instant::now() < until,
-            "the helper did not start"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
+    let helper = helper(home.tmp.path(), Path::new("none"));
     let before = files(&home.dir);
-    let client = nanosb_client::SandboxClient::connect(&socket).unwrap();
+    let client = nanosb_client::SandboxClient::connect(&helper.socket).unwrap();
     let source = client.sandbox("source");
     let made = source.snapshot_create(None);
     let restored = made.and_then(|s| {
@@ -252,8 +323,7 @@ fn a_restore_does_not_write_over_a_running_sandbox() {
             .map_err(|e| e.to_string());
         source.snapshot_restore(&s.id, "fresh").map(|()| onto)
     });
-    helper.kill().unwrap();
-    helper.wait().unwrap();
+    drop(helper);
     let why = restored.unwrap().unwrap_err();
     assert!(why.contains("already running"), "{why}");
     assert_eq!(files(&home.dir), before);

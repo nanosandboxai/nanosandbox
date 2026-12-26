@@ -89,8 +89,13 @@ fn supervisor_alive(state: &SupervisorState) -> bool {
     }
 }
 
-/// Whether a server is at the endpoint of the sandbox, by what a connect to it said.
-/// (`TimedOut`: on Windows every instance of its pipe stayed busy.)
+/// Whether a server is at the local endpoint `path`.
+pub fn is_served(path: &Path) -> bool {
+    served(LocalStream::connect(path).map(drop))
+}
+
+/// Whether a server is there, by what a connect to it said. (`TimedOut`: on Windows
+/// every instance of its pipe stayed busy.)
 fn served(connect: std::io::Result<()>) -> bool {
     connect.map_or_else(|e| e.kind() == std::io::ErrorKind::TimedOut, |()| true)
 }
@@ -144,7 +149,7 @@ impl SupervisorClient {
     pub fn life(&self) -> Life {
         // Once for each look: a Windows pipe can be busy for the next one.
         let endpoint = self.control_socket_path();
-        let answered = served(LocalStream::connect(&endpoint).map(drop));
+        let answered = is_served(&endpoint);
         let Some(state) = self.read_state() else {
             return if answered { Life::Up } else { Life::Down };
         };
@@ -471,6 +476,39 @@ mod tests {
         let says = |kind: ErrorKind| served(Err(kind.into()));
         assert!(served(Ok(())) && says(ErrorKind::TimedOut));
         assert!(!says(ErrorKind::NotFound) && !says(ErrorKind::ConnectionRefused));
+    }
+
+    /// Nobody asks a sandbox's endpoint in another way, which would take a busy one
+    /// for nobody's.
+    #[test]
+    fn a_probe_of_an_endpoint_goes_through_is_served() {
+        fn walk(dir: &Path, found: &mut Vec<PathBuf>) {
+            for e in std::fs::read_dir(dir).unwrap().flatten() {
+                let path = e.path();
+                if path.is_dir() {
+                    walk(&path, found);
+                } else if path.extension().is_some_and(|e| e == "rs")
+                    && !path.ends_with("test_endpoint.rs")
+                {
+                    let text = std::fs::read_to_string(&path).unwrap();
+                    let code = text.split("\nmod tests").next().unwrap_or_default();
+                    let code: String = code.split_whitespace().collect();
+                    let probes = code.split("LocalStream::connect(").skip(1);
+                    if probes
+                        .filter_map(|rest| rest.split_once(')'))
+                        .any(|(_, then)| then.starts_with(".is_ok") || then.starts_with(".is_err"))
+                    {
+                        found.push(path);
+                    }
+                }
+            }
+        }
+        let mut found = Vec::new();
+        let host = Path::new(env!("CARGO_MANIFEST_DIR"));
+        for dir in ["src", "../../src"] {
+            walk(&host.join(dir), &mut found);
+        }
+        assert_eq!(found, Vec::<PathBuf>::new());
     }
 
     fn reaped_pid() -> i32 {

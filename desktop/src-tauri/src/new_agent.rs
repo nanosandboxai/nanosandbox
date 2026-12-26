@@ -17,7 +17,7 @@ use nanosb_host::agent::{CreateAgent, CreateProgress, CreateStep, CreatedAgent};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::agents::{kill_and_teardown, SandboxKiller};
+use crate::agents::{kill_and_teardown_claimed, SandboxKiller};
 use crate::commands::pty::{write_pane_command, PaneCommand, PANE_COMMAND_FILE};
 use crate::commands::workspace::Workspace;
 use crate::dto::label_keys;
@@ -1572,10 +1572,16 @@ pub fn finish_create(
         name,
         project,
         exec_pty,
+        starting,
         ..
     } = created;
     let undo = |mut project: Option<sandbox::ProjectMount>, why: String| -> ApiError {
-        let cleanup = match kill_and_teardown(env.killer, &name, project.as_mut()) {
+        let cleanup = match kill_and_teardown_claimed(
+            env.killer,
+            &name,
+            starting.as_deref(),
+            project.as_mut(),
+        ) {
             Ok(t) => t.message(&name),
             Err(e) => format!("Killing '{name}' failed too: {}", e.message),
         };
@@ -2484,6 +2490,7 @@ mod tests {
                 "claude".into(),
                 vec!["--model".into(), "opus".into()],
             )),
+            starting: None,
         }
     }
 
@@ -2723,7 +2730,8 @@ mod tests {
         let recent = crate::recent::read(&h.root.path().join("desktop/recent.json"));
         assert_eq!(recent[0].path, folder.path().display().to_string());
 
-        let teardown = kill_and_teardown(&h.killer, "claude-folder01", None).unwrap();
+        let teardown =
+            crate::agents::kill_and_teardown(&h.killer, "claude-folder01", None).unwrap();
         assert!(!teardown.message("claude-folder01").is_empty());
         assert_eq!(h.killed(), vec!["claude-folder01".to_string()]);
         let left: Vec<_> = std::fs::read_dir(folder.path())

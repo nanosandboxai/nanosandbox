@@ -1833,14 +1833,24 @@ A clone another sandbox's saved config names too (a fork, a restored snapshot,
 running or not: `clone_ops::other_user_of`) is not saved or removed at the end of
 the first one: a Kill answers `Teardown::Shared`, a Remove leaves a note, a
 Recreate is refused, and `/gc` and the launch clean-up pass it over. This is asked
-before the save and again right before the clone goes, after every wait
-(`agent::end_clone`). A sandbox that is being made says which clone it makes
+before the save and again right before the clone goes, after every wait, by the
+one function that every removal of a clone goes through (`agent::end_clone`). The
+ended sandbox counts as well once somebody starts it again (`nanosb restart`
+beside a Kill): that is an error, *the sandbox … was started again*, and its pane
+and clone stay. The last question comes when the clone has already lost its name
+(`.aside-<id>-…` beside it, `project::remove_clone`), and every start looks for
+its clone only once its claim and records are there
+(`agent::spawn::clone_is_there`): so either the removal sees the start and the
+clone gets its name back, for which the start waits, or the start finds no clone
+and is refused. A clone that can't get its name back (Windows, a file in it is
+open) is never deleted: the message says where it is, and the next removal,
+`nanosb cleanup`, `nanosb gc` or launch of the app puts it back
+(`project::sweep_removed`). A sandbox that is being made says which clone it makes
 before it copies the project (`StartClaim::works_in`, `start-clone.json`), so an
 unrelated one does not count. One that does not say (a fork, for a moment) is
 waited for up to 10 s; then the end is an error, *still being made … try again*,
 and the pane and the clone stay. One whose records can't be read counts, and the
-message says that this is why. Where a repository of several was already saved and
-removed when the other sandbox came, the message names it. A Remove of
+message says that this is why. A Remove of
 the last one saves it, or `nanosb cleanup` after an `nanosb rm`, which leaves clones. The TUI's `/kill` and `/destroy` do the same.
 
 On Windows the project clone is the workspace too, as on macOS and Linux
@@ -1861,7 +1871,7 @@ guest, and a stop that saves; then Remove; the dialog comes again while the save
 is not complete), or *Remove and lose its work* (`keepClones`);
 `UnsavedWorkStuck` (what saving again does not change) offers only the latter. A new clone
 never takes the folder of one that is there (`<id>-2`); the other sub-repos of a multi-repo project are
-still saved and removed. A single-repo deferred `/sync` fetches and records
+still saved, and the clone goes as a whole once all of them are. A single-repo deferred `/sync` fetches and records
 the clone's own deferred name, like a multi-repo one (it used to pick a `-2`
 name the clone lacked and fail); a clone moved off that name is not synced
 ("not synced: the clone is on main instead of nanosb/<id>").

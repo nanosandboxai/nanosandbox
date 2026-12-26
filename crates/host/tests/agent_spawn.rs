@@ -120,6 +120,37 @@ fn spawn_uses_explicit_exe() {
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
+/// The clone of a sandbox goes between the first look for it and the start: the
+/// start looks again once it can be seen, and starts nothing.
+#[test]
+fn a_start_whose_clone_has_just_gone_is_refused() {
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let tmp = tmp_dir("no-clone");
+    std::env::set_var("NANOSB_HOME", tmp.join("home"));
+    std::env::set_var("NANOSB_ADMISSION", "off");
+    let started = tmp.join("started");
+    let stub = tmp.join("stub-supervisor.sh");
+    write_script(&stub, &format!("echo __END__ > '{}'\n", started.display()));
+    let clone = tmp.join("home/clones/0123456789abcdef/1a2b3c4d");
+    let mut sp = sample_spawn(&tmp, "no-clone-test");
+    sp.extra_mounts_json = serde_json::json!([{
+        "tag": "t", "host_path": clone, "target": "/app", "readonly": false
+    }])
+    .to_string();
+    let start = || spawn_supervisor_with_pid(&stub, &sp, &claim(&sp.sandbox_dir).unwrap());
+
+    let why = start().unwrap_err().to_string();
+    assert_eq!(why, nanosb_host::agent::CLONE_REMOVED);
+    assert!(!started.exists());
+    std::fs::create_dir_all(&clone).unwrap();
+    start().unwrap();
+    wait_for_file(&started);
+
+    std::env::remove_var("NANOSB_ADMISSION");
+    std::env::remove_var("NANOSB_HOME");
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
 #[test]
 fn foreground_spawn_with_explicit_exe_is_reapable() {
     let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());

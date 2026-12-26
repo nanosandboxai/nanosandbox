@@ -80,8 +80,9 @@ lacks, that HEAD is saved too, under a new `refs/nanosb/<id>-moved-<n>` (never
 an existing ref), and the kill message says so. So is the HEAD of a clone whose
 branch the agent renamed or deleted, and every other branch and stash with
 commits of its own. A clone whose work could not be saved is kept with its
-panel (the message names its path and why) while the other repositories of a
-multi-repo project are still saved and removed. `/kill` tries again;
+panel (the message names its path and why). The other repositories of a
+multi-repo project are still saved; the clone goes as a whole, once all of them
+are. `/kill` tries again;
 `/kill --keep-clone` removes the panel and leaves the clone, which nothing but
 `nanosb cleanup` removes then (`nanosb cleanup --clone <path>` for that one,
 also after the project was moved: run it in the project folder or add
@@ -100,7 +101,8 @@ sandbox's branch (its `nanosb.branch` label, else `nanosb/<id>`) to
 for a moved HEAD) a new `-moved-<n>` ref, never a ref named after the clone's
 HEAD; a clone they cannot fully save is kept and listed, and so is one that
 several sandboxes work in (a fork), also stopped ones: remove one first
-(`nanosb rm` leaves the clone). `nanosb gc` skips
+(`nanosb rm` leaves the clone). `nanosb cleanup` says when a stopped sandbox can't
+be started any more because its clone is gone. `nanosb gc` skips
 clones the desktop app's panes hold.
 Clones live in `$NANOSB_HOME/clones` (default `~/.nanosandbox/clones`);
 with a custom `NANOSB_HOME`, clones made before this release stay in

@@ -74,10 +74,36 @@ impl Ending {
     }
 }
 
+/// The one who waits for a claim.
+#[derive(Clone, Copy)]
+pub struct Waiter<'a> {
+    /// Tell the user what is waited for, when that takes longer than a second, and
+    /// again how far it is.
+    pub say: &'a dyn Fn(&str),
+    /// Whether nobody wants the sandbox any more: then it is not claimed.
+    pub gone: &'a dyn Fn() -> bool,
+}
+
+/// One who waits to the end, and is told on stderr.
+const PATIENT: Waiter<'static> = Waiter {
+    say: &|what| eprintln!("{what}"),
+    gone: &|| false,
+};
+
+impl Waiter<'_> {
+    fn stays(&self, name: &str) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            !(self.gone)(),
+            "the start of '{name}' was given up before it began"
+        );
+        Ok(())
+    }
+}
+
 /// Claim the start of the sandbox in `dir`, once a supervisor that is on its way
 /// out is gone. `Err`, with nothing changed: it runs, or is being started.
 pub fn claim(dir: &Path) -> anyhow::Result<StartClaim> {
-    claim_saying(dir, LOOKED_AT, ENDING_WAIT, &|what| eprintln!("{what}"))
+    claim_for(dir, &PATIENT)
 }
 
 /// One who only looks ([`under_way`]) holds the lock for an instant.
@@ -85,24 +111,30 @@ const LOOKED_AT: Duration = Duration::from_millis(200);
 
 /// [`claim`], waiting up to `within` for somebody else's claim to be given up.
 pub fn claim_within(dir: &Path, within: Duration) -> anyhow::Result<StartClaim> {
-    claim_saying(dir, within, STOPPED_ENDING_WAIT, &|what| {
-        eprintln!("{what}")
-    })
+    claim_within_for(dir, within, &PATIENT)
 }
 
-/// [`claim`], where `say` tells the user what it waits for when that takes longer
-/// than a second. (The others write it to stderr.)
-pub fn claim_telling(dir: &Path, say: &dyn Fn(&str)) -> anyhow::Result<StartClaim> {
-    claim_saying(dir, LOOKED_AT, ENDING_WAIT, say)
+/// [`claim`] for `waiter`.
+pub fn claim_for(dir: &Path, waiter: &Waiter) -> anyhow::Result<StartClaim> {
+    claim_as(dir, LOOKED_AT, ENDING_WAIT, waiter)
 }
 
-fn claim_saying(
+/// [`claim_within`] for `waiter`.
+pub fn claim_within_for(
+    dir: &Path,
+    within: Duration,
+    waiter: &Waiter,
+) -> anyhow::Result<StartClaim> {
+    claim_as(dir, within, STOPPED_ENDING_WAIT, waiter)
+}
+
+fn claim_as(
     dir: &Path,
     within: Duration,
     ending: Duration,
-    say: &dyn Fn(&str),
+    waiter: &Waiter,
 ) -> anyhow::Result<StartClaim> {
-    let lock = take(dir, within, Ending::start(ending), true, say)?
+    let lock = take(dir, within, Ending::start(ending), true, waiter)?
         .map_err(|e| anyhow::anyhow!(nanosb_platform::sys::no_lock(&dir.join(LOCK_FILE), &e)))?;
     // One that a start left which was killed.
     let _ = std::fs::remove_file(dir.join(CLONE_FILE));
@@ -116,27 +148,34 @@ fn claim_saying(
 
 /// Take the sandbox in `dir` for the caller alone: its lock ([`lock`], for which
 /// it waits up to `within`) once nothing runs there. A supervisor that is on its
-/// way out is waited for, as long as `ending` says, and `say` tells the user after a second
-/// of it. `Err` at once when one runs.
+/// way out is waited for, as long as `ending` says and `waiter` stays. `Err` at once
+/// when one runs.
 fn take(
     dir: &Path,
     within: Duration,
     mut ending: Ending,
     create: bool,
-    say: &dyn Fn(&str),
+    waiter: &Waiter,
 ) -> anyhow::Result<std::io::Result<File>> {
-    let lock = lock(dir, within, create)?;
+    let lock = lock(dir, within, create, waiter)?;
     let client = SupervisorClient::at(dir.to_path_buf());
     let name = name(dir);
     let since = std::time::Instant::now();
-    let mut said = false;
+    let mut said: Option<(Instant, String)> = None;
     loop {
         let life = client.life();
         // Also before it gives up: a look can take seconds (a busy pipe).
-        if life == Life::Ending && !said && since.elapsed() >= Duration::from_secs(1) {
-            said = true;
-            say(&format!("Waiting for the last run of '{name}' to end..."));
+        if life == Life::Ending && since.elapsed() >= Duration::from_secs(1) {
+            let what = what_ends(dir, &name);
+            let news = said
+                .as_ref()
+                .is_none_or(|(at, last)| at.elapsed() >= SAY_AGAIN && *last != what);
+            if news {
+                (waiter.say)(&what);
+                said = Some((Instant::now(), what));
+            }
         }
+        waiter.stays(&name)?;
         match life {
             Life::Down => return Ok(lock),
             Life::Up => {
@@ -151,13 +190,35 @@ fn take(
     }
 }
 
+/// How often one who waits is told how far the save is.
+const SAY_AGAIN: Duration = match cfg!(test) {
+    true => Duration::from_millis(500),
+    false => Duration::from_secs(10),
+};
+
+/// What the last run of the sandbox `name` in `dir` still does.
+fn what_ends(dir: &Path, name: &str) -> String {
+    match crate::supervisor::save_progress::moving(dir) {
+        Some(save) => format!(
+            "Waiting for the last run of '{name}', which saves its work to the project ({} MB so far)...",
+            save.moved_bytes / 1_000_000
+        ),
+        None => format!("Waiting for the last run of '{name}' to end..."),
+    }
+}
+
 fn name(dir: &Path) -> std::borrow::Cow<'_, str> {
     dir.file_name().unwrap_or_default().to_string_lossy()
 }
 
 /// The lock of `dir`, made with the folder when `create`. `Err`: somebody else
 /// holds it all the time. `Ok(Err)`: it can't be locked.
-fn lock(dir: &Path, within: Duration, create: bool) -> anyhow::Result<std::io::Result<File>> {
+fn lock(
+    dir: &Path,
+    within: Duration,
+    create: bool,
+    waiter: &Waiter,
+) -> anyhow::Result<std::io::Result<File>> {
     let path = dir.join(LOCK_FILE);
     let until = std::time::Instant::now() + within;
     loop {
@@ -174,6 +235,7 @@ fn lock(dir: &Path, within: Duration, create: bool) -> anyhow::Result<std::io::R
             Err(e) if create && e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Ok(Err(e)),
         }
+        waiter.stays(&name(dir))?;
         if std::time::Instant::now() >= until {
             let name = name(dir);
             anyhow::bail!(
@@ -205,9 +267,8 @@ pub struct Held {
 /// to be given up and for a supervisor that is ending. `Err`: it is still being
 /// started, or it runs (a start that was waited for succeeded).
 pub fn hold(dir: &Path, within: Duration) -> std::io::Result<Held> {
-    let say = |what: &str| eprintln!("{what}");
-    let lock =
-        take(dir, within, Ending::removal(within), false, &say).map_err(std::io::Error::other)?;
+    let lock = take(dir, within, Ending::removal(within), false, &PATIENT)
+        .map_err(std::io::Error::other)?;
     Ok(Held {
         dir: dir.to_path_buf(),
         // One that can't be locked can still be removed.
@@ -455,13 +516,30 @@ pub(crate) mod tests {
         state(&dir, "running", true, me);
         let said = std::cell::RefCell::new(Vec::new());
         let say = |what: &str| said.borrow_mut().push(what.to_string());
+        let waiter = Waiter {
+            say: &say,
+            ..PATIENT
+        };
         let ending = Ending::start(Duration::from_millis(1200));
-        let why = take(&dir, Duration::ZERO, ending, true, &say).unwrap_err();
+        let why = take(&dir, Duration::ZERO, ending, true, &waiter).unwrap_err();
         assert!(why.to_string().contains("still stopping"), "{why}");
         assert_eq!(
             said.take(),
             ["Waiting for the last run of 'runs' to end..."]
         );
+
+        // Nobody waits for it any more: it is not claimed, also once it could be.
+        let asked = std::cell::Cell::new(0);
+        let waiter = Waiter {
+            gone: &|| asked.replace(asked.get() + 1) >= 3,
+            ..PATIENT
+        };
+        let began = std::time::Instant::now();
+        let why = claim_for(&dir, &waiter).unwrap_err().to_string();
+        assert!(why.contains("was given up"), "{why}");
+        assert!(began.elapsed() < Duration::from_secs(1) && given_up(&dir));
+        state(&dir, "stopped", false, None);
+        assert!(claim_for(&dir, &waiter).is_err());
     }
 
     /// A stop that saves the sandbox's work takes as long as that needs: a start is
@@ -490,21 +568,49 @@ pub(crate) mod tests {
         };
         save_progress::write(&dir, &moves).unwrap();
         let short = Duration::from_millis(300);
+        let said = std::cell::RefCell::new(Vec::new());
+        let waiter = Waiter {
+            say: &|what| said.borrow_mut().push(what.to_string()),
+            ..PATIENT
+        };
         std::thread::scope(|s| {
             s.spawn(|| {
-                std::thread::sleep(short * 4);
+                for mb in 1..=3 {
+                    let moves = SaveProgress {
+                        moved_bytes: mb * 1_000_000,
+                        ..moves
+                    };
+                    save_progress::write(&dir, &moves).unwrap();
+                    std::thread::sleep(short * 4);
+                }
                 save_progress::clear(&dir);
                 state("stopped", None);
             });
-            let taken = take(&dir, Duration::ZERO, Ending::start(short), true, &|_| {});
+            let taken = take(&dir, Duration::ZERO, Ending::start(short), true, &waiter);
             assert!(taken.is_ok(), "{taken:?}");
         });
+        // How far it is, again and again, and nothing twice.
+        let said = said.take();
+        assert!(said.len() >= 2, "{said:?}");
+        assert!(
+            said.iter().all(|s| s.contains("saves its work")),
+            "{said:?}"
+        );
+        assert!(said.last().unwrap().contains("3 MB so far"), "{said:?}");
+        assert!(said.windows(2).all(|two| two[0] != two[1]), "{said:?}");
         // One who waits for less than a whole stop, with nothing that moves.
         state("running", Some(std::process::id()));
-        assert!(take(&dir, Duration::ZERO, Ending::start(short), true, &|_| {}).is_err());
+        assert!(take(&dir, Duration::ZERO, Ending::start(short), true, &PATIENT).is_err());
         // And a removal does not wait for a save.
         save_progress::write(&dir, &moves).unwrap();
-        assert!(take(&dir, Duration::ZERO, Ending::removal(short), false, &|_| {}).is_err());
+        assert!(take(
+            &dir,
+            Duration::ZERO,
+            Ending::removal(short),
+            false,
+            &PATIENT
+        )
+        .is_err());
     }
 
     /// Whoever has just stopped the sandbox waits as long as any stop takes.

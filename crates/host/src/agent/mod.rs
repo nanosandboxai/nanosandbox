@@ -24,10 +24,10 @@ pub use plan::{
 pub use project::{
     create_project_mount, create_project_mount_resuming_each, end_clone, is_plain_folder,
     only_user, refuse_unsaved_disk, save_and_remove_clone, setup_project_mount,
-    setup_project_mount_with, shared_with, works_in_folder, CloneEnd, Shared,
+    setup_project_mount_with, shared_with, undo_clone, works_in_folder, CloneEnd, Own, Shared,
 };
 pub use spawn::{
-    check_restart_mounts, prepare_agent_spawn, spawn_supervisor_foreground,
+    check_restart_mounts, needs_clone, prepare_agent_spawn, spawn_supervisor_foreground,
     spawn_supervisor_with_pid, supervisor_exe_default, wire_interactive_exec, AgentSpawn, ExecPty,
     CLONE_REMOVED,
 };
@@ -174,6 +174,7 @@ pub fn abort_failed_create(
     // Asked first: what follows ends it, and records that.
     let unexplained = abort::has_ended(pid) && starting.only_its_log_says_why();
     let stopper = abort::ControlStopper::default();
+    let project = project.map(|pm| (pm, starting));
     let done = abort::abort_spawned(&stopper, name, pid, project);
     if unexplained {
         // The error names that log.
@@ -213,6 +214,9 @@ pub struct CreatedAgent {
     pub project: Option<sandbox::ProjectMount>,
     /// Exec-PTY wiring for an interactive agent.
     pub exec_pty: Option<ExecPty>,
+    /// The claim on its start that the caller gave ([`CreateAgent::starting`]): one
+    /// that gives the sandbox up still has it for itself.
+    pub starting: Option<std::sync::Arc<crate::starting::StartClaim>>,
 }
 
 /// Create an agent sandbox end to end: project mount → plan → materialize →
@@ -248,6 +252,7 @@ pub fn create_agent(req: CreateAgent) -> anyhow::Result<CreatedAgent> {
     let sandbox_dir = crate::supervisor::sandbox_dir(&name);
 
     // Held until the sandbox runs.
+    let given = starting.clone();
     let starting = match starting {
         Some(claim) => claim,
         None => std::sync::Arc::new(crate::starting::claim(&sandbox_dir)?),
@@ -303,7 +308,9 @@ pub fn create_agent(req: CreateAgent) -> anyhow::Result<CreatedAgent> {
         Ok(p) => p,
         Err(e) => {
             if let Some(pm) = project.as_mut() {
-                let _ = pm.teardown();
+                if let Err(why) = undo_clone(&starting, pm) {
+                    eprintln!("nanosb-host: the clone of '{name}' was kept: {why}");
+                }
             }
             return Err(e);
         }
@@ -316,7 +323,9 @@ pub fn create_agent(req: CreateAgent) -> anyhow::Result<CreatedAgent> {
         Ok(spawned) => spawned,
         Err(e) => {
             if let Some(pm) = project.as_mut() {
-                let _ = pm.teardown();
+                if let Err(why) = undo_clone(&starting, pm) {
+                    eprintln!("nanosb-host: the clone of '{name}' was kept: {why}");
+                }
             }
             return Err(anyhow::anyhow!("Failed to spawn supervisor: {}", e));
         }
@@ -344,6 +353,7 @@ pub fn create_agent(req: CreateAgent) -> anyhow::Result<CreatedAgent> {
         pid,
         project,
         exec_pty: prepared.exec_pty,
+        starting: given,
     })
 }
 

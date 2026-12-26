@@ -385,13 +385,12 @@ fn is_incomplete(marker: &Path) -> bool {
 }
 
 fn validate_name(name: &str) -> Result<String, VolumeError> {
-    let name = name.trim();
-    if name.is_empty() {
+    if name.trim().is_empty() {
         return Err(VolumeError::Invalid("volume name is required".to_string()));
     }
     if !nanosb_protocol::is_plain_name(name) {
         return Err(VolumeError::Invalid(format!(
-            "invalid volume name '{name}'"
+            "invalid volume name {name:?}"
         )));
     }
     Ok(name.to_string())

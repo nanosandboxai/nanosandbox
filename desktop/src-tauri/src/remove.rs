@@ -106,11 +106,13 @@ fn end_clone(
     clone: &Path,
     save: impl FnOnce() -> Result<Vec<String>, String>,
 ) -> Result<Vec<String>, String> {
-    use nanosb_host::agent::{end_clone, CloneEnd};
-    Ok(match end_clone(sandboxes_root, Some(me), clone, save)? {
-        CloneEnd::Saved(notes) => notes,
-        CloneEnd::Shared(shared) => vec![shared.message(clone)],
-    })
+    use nanosb_host::agent::{end_clone, CloneEnd, Own};
+    Ok(
+        match end_clone(sandboxes_root, Own::Sandbox(me), clone, save)? {
+            CloneEnd::Saved(notes) => notes,
+            CloneEnd::Shared(shared) => vec![shared.message(clone)],
+        },
+    )
 }
 
 /// Mark `clone` as one the user chose to keep. If even that can't be written

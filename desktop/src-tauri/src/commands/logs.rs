@@ -481,6 +481,13 @@ fn read_error(sandbox: &str, e: &std::io::Error) -> ApiError {
 /// Refuse anything but a plain sandbox name (it becomes a path segment).
 pub(crate) fn check_sandbox_name(sandbox: &str) -> Result<(), ApiError> {
     if !nanosb_protocol::is_plain_name(sandbox) {
+        let root = nanosb_host::supervisor::sandboxes_root();
+        if nanosb_protocol::folder_named(&root, sandbox).is_some() {
+            return Err(ApiError::new(
+                ApiErrorCode::Conflict,
+                format!("{sandbox:?} was named by an older version, and such a name is not used any more. In a terminal, `nanosb stop` and `nanosb rm` with exactly this name stop and remove it."),
+            ));
+        }
         return Err(ApiError::new(
             ApiErrorCode::NotFound,
             format!("not a sandbox name: {sandbox:?}"),

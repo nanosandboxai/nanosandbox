@@ -156,6 +156,16 @@ pub fn kill_and_teardown(
     sandbox: &str,
     project: Option<&mut ProjectMount>,
 ) -> Result<Teardown, ApiError> {
+    kill_and_teardown_claimed(killer, sandbox, None, project)
+}
+
+/// [`kill_and_teardown`] by one who may hold the sandbox's start.
+pub fn kill_and_teardown_claimed(
+    killer: &dyn SandboxKiller,
+    sandbox: &str,
+    claim: Option<&nanosb_host::starting::StartClaim>,
+    project: Option<&mut ProjectMount>,
+) -> Result<Teardown, ApiError> {
     match killer.kill(sandbox) {
         Ok(()) => {}
         Err(e) if e.code == ApiErrorCode::NotFound => {}
@@ -176,7 +186,7 @@ pub fn kill_and_teardown(
             ));
         }
     }
-    let saved = nanosb_host::agent::save_and_remove_clone(&killer.sandbox_dir(sandbox), pm);
+    let saved = nanosb_host::agent::save_and_remove_clone(&killer.sandbox_dir(sandbox), claim, pm);
     let saved = match saved {
         Ok(CloneEnd::Shared(shared)) => {
             let clone = clone.unwrap_or_default();

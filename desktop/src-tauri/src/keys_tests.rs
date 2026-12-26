@@ -268,21 +268,30 @@ fn run_with_timeout_kills_a_slow_command_on_windows() {
         .contains("exited"));
 }
 
-/// Windows: an output over the cap is refused without reading it all.
-#[cfg(windows)]
+/// An output over the cap is refused as soon as it is, also when the command
+/// stays afterwards: it is killed. (The limit leaves room for a PowerShell that
+/// starts slowly; what counts is that nobody waits for the command's end.)
 #[test]
-fn login_shell_output_is_capped_on_windows() {
-    let mut big = Command::new("powershell");
-    big.args([
-        "-NoProfile",
-        "-NonInteractive",
-        "-Command",
-        "[Console]::Out.Write('0' * 3000000)",
-    ]);
+fn output_over_the_cap_ends_the_command() {
+    let big = if cfg!(windows) {
+        let mut c = Command::new("powershell");
+        c.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "try { [Console]::Out.Write('0' * 3000000) } catch {}; Start-Sleep 300",
+        ]);
+        c
+    } else {
+        let mut c = Command::new("/bin/sh");
+        c.args(["-c", "head -c 3000000 /dev/zero; sleep 300"]);
+        c
+    };
+    let limit = Duration::from_secs(if cfg!(windows) { 120 } else { 10 });
     let started = Instant::now();
-    let err = run_with_timeout(big, Duration::from_secs(20)).unwrap_err();
+    let err = run_with_timeout(big, limit).unwrap_err();
     assert!(err.contains("more than 1024 KiB"), "{err}");
-    assert!(started.elapsed() < Duration::from_secs(20));
+    assert!(started.elapsed() < limit);
 }
 
 /// Windows: a process the command started that keeps its output open is

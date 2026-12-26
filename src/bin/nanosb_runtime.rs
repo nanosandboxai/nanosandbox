@@ -217,7 +217,7 @@ fn hello_response_with(hello: &nanosb_protocol::HelloRequest, served: Vec<Capabi
 /// (started by another front end) owns it and must not be replaced. Only a
 /// stale endpoint (nothing accepting) is replaced by the bind.
 fn bind_unless_served(socket: &Path) -> std::io::Result<Option<LocalListener>> {
-    if LocalStream::connect(socket).is_ok() {
+    if nanosb_host::supervisor::client::is_served(socket) {
         return Ok(None);
     }
     LocalListener::bind(socket).map(Some)
@@ -319,6 +319,10 @@ fn map_host_state(s: nanosb_cli::supervisor::SandboxState) -> nanosb_protocol::S
 fn start_or_restart(writer: &mut LocalStream, name: String, restart: bool) -> anyhow::Result<()> {
     use nanosb_cli::supervisor::client::{Life, SupervisorClient};
     let client = SupervisorClient::new(&name);
+    // One who hung up (its read timed out) gets no sandbox later that it does not
+    // know of.
+    let caller = writer.try_clone()?;
+    let gone = || peer_closed(&caller);
     // A supervisor that is on its way out is waited for, and the sandbox booted
     // afresh instead of proxying into it. One of an earlier version does not
     // record that, but it answers no ping (its accept thread outlives the VM).
@@ -330,6 +334,9 @@ fn start_or_restart(writer: &mut LocalStream, name: String, restart: bool) -> an
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     let mut left = leaves();
     while left && std::time::Instant::now() < deadline {
+        if gone() {
+            anyhow::bail!("the start of '{name}' was given up by its client");
+        }
         std::thread::sleep(std::time::Duration::from_millis(100));
         left = leaves();
     }
@@ -344,10 +351,11 @@ fn start_or_restart(writer: &mut LocalStream, name: String, restart: bool) -> an
         };
         return proxy(writer, name, req);
     }
-    match nanosb_cli::deploy::restart_sandbox(
+    match nanosb_cli::deploy::restart_unless(
         &name,
         false,
         nanosb_cli::deploy::SUPERVISOR_START_TIMEOUT_SECS,
+        &gone,
     ) {
         Ok(()) => send(
             writer,
@@ -738,7 +746,8 @@ fn create(writer: &mut LocalStream, spec: nanosb_protocol::SandboxSpec) -> anyho
         }
     };
     let dir = nanosb_host::supervisor::sandbox_dir(&name);
-    if dir.join(nanosb_protocol::STATE_FILE).exists() {
+    let replaced = dir.join(nanosb_protocol::STATE_FILE).exists();
+    if replaced {
         if !spec.replace {
             return send(
                 writer,
@@ -755,7 +764,10 @@ fn create(writer: &mut LocalStream, spec: nanosb_protocol::SandboxSpec) -> anyho
             return send(writer, &Response::Error(e));
         }
     }
-    nanosb_cli::helper::create_sandbox(&spec)?;
+    // (One it was to replace is gone: that is not left half done.)
+    let caller = writer.try_clone()?;
+    let gone = || !replaced && peer_closed(&caller);
+    nanosb_cli::helper::create_sandbox(&spec, &gone)?;
     send(
         writer,
         &Response::Ok {
@@ -1239,9 +1251,11 @@ fn list_sandboxes(
     if let Ok(entries) = std::fs::read_dir(sandboxes_dir()) {
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().to_string();
-            if let Some(info) =
-                sandbox_info_unpaused(&nanosb_host::supervisor::sandbox_dir(&name), &name)
-            {
+            // (Also one whose name is refused now.)
+            let Some(dir) = nanosb_protocol::folder_named(&sandboxes_dir(), &name) else {
+                continue;
+            };
+            if let Some(info) = sandbox_info_unpaused(&dir, &name) {
                 if !all && !matches!(info.state, nanosb_protocol::SandboxState::Running) {
                     continue;
                 }
@@ -1272,11 +1286,9 @@ fn list_sandboxes(
     let paused = nanosb_platform::process::suspended_among(&pids).unwrap_or_default();
     for info in &mut page {
         let suspended = !info.detached && info.pid.is_some_and(|p| paused.contains(&p));
-        tell_suspended(
-            info,
-            &nanosb_host::supervisor::sandbox_dir(&info.name),
-            suspended,
-        );
+        if let Some(dir) = nanosb_protocol::folder_named(&sandboxes_dir(), &info.name) {
+            tell_suspended(info, &dir, suspended);
+        }
     }
     let next_cursor = match limit {
         Some(n) if page.len() > n => {

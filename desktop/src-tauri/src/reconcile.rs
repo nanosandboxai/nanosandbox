@@ -347,9 +347,12 @@ pub fn teardown_dropped(
             report.unattributed.push(clone);
             continue;
         }
-        let end = nanosb_host::agent::end_clone(sandboxes_root, Some(sandbox), &clone, || {
-            saved.to_mount().teardown_with_notes()
-        });
+        let end = nanosb_host::agent::end_clone(
+            sandboxes_root,
+            nanosb_host::agent::Own::Sandbox(sandbox),
+            &clone,
+            || saved.to_mount().teardown_with_notes(),
+        );
         match end {
             // A fork of it works there.
             Ok(nanosb_host::agent::CloneEnd::Shared(_)) => report.unattributed.push(clone),
@@ -391,7 +394,9 @@ pub fn reconcile_orphans(
         if !seen_projects.insert(source.clone()) {
             continue;
         }
-        sandbox::project::sweep_removed(&clones_dir(&source));
+        for stays in sandbox::project::sweep_removed(&clones_dir(&source)) {
+            eprintln!("nanosb-desktop: not moved back: {stays}");
+        }
         let Ok(clones) = sandbox::project::clones_in(&clones_dir(&source)) else {
             continue;
         };
@@ -454,9 +459,12 @@ pub fn reconcile_orphans(
                 .collect();
             let branch = nanosb_host::clone_ops::leftover_branch(&texts, &clone);
             // Its sandboxes are gone, but not one that was made of them meanwhile.
-            let end = nanosb_host::agent::end_clone(ctx.sandboxes_root, None, &clone, || {
-                save_leftover(&source, &clone, branch.as_deref())
-            });
+            let end = nanosb_host::agent::end_clone(
+                ctx.sandboxes_root,
+                nanosb_host::agent::Own::Nobody,
+                &clone,
+                || save_leftover(&source, &clone, branch.as_deref()),
+            );
             match end {
                 Ok(nanosb_host::agent::CloneEnd::Saved(notes)) => {
                     report.torn_down.push(clone);
@@ -1028,12 +1036,12 @@ mod tests {
         assert_eq!(report.failed.len(), 1, "{report:?}");
         assert!(clone.exists(), "the base holding b is kept");
         assert!(clone.join("b").exists(), "b's clone could not be saved");
-        // Each sub-clone on its own: `a`'s work is saved and its clone gone.
+        // `a`'s work is saved all the same; the clone stays whole.
         git(
             &proj.join("a"),
             &["cat-file", "-e", "refs/nanosb/multi001:work.txt"],
         );
-        assert!(!a.exists());
+        assert!(a.join("work.txt").exists());
     }
 
     #[test]

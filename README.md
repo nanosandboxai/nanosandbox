@@ -417,7 +417,9 @@ nanosb supervise [--foreground] --name <n> --spec <spec.json>  # Spawn a supervi
 
 A `<sandbox>` is a single name, never a path: every command refuses an empty or
 blank one, `.` and `..`, `/`, `\`, a drive (`C:`) and control characters (on
-Windows also `:` and a dot or space at the end), and changes nothing (so `nanosb rm "$NAME"` with an unset `NAME` is an error). A
+Windows also `:` and a dot or space at the end), and changes nothing (so `nanosb rm "$NAME"` with an unset `NAME` is an error).
+A sandbox that an earlier version gave such a name is still listed, and
+`nanosb stop` and `nanosb rm` take exactly that name. A
 sandbox declared in `sandbox.yml` has a stricter rule: `a-z`, `0-9` and `-`, at
 most 64.
 
@@ -883,8 +885,8 @@ hooks, its branches. git, and any program that runs git, obeys those the next
 time you use it there. Use a clone for an agent you don't trust with that.
 
 A sandbox that is still being started when its panel is killed or the TUI is left
-(`/kill`, `/destroy`, `/quit`) is stopped too, and the clone made for that start
-is removed; what can't be undone is named.
+(`/kill`, `/destroy`, `/quit`) is stopped too, also while it still waits for the
+sandbox's last run to end, and the clone made for that start is removed; what can't be undone is named.
 
 At teardown (`/kill`, `/destroy`, a sandbox that ended) each clone is
 auto-committed and its branch fetched back to `refs/nanosb/<id>`. If the agent
@@ -899,8 +901,9 @@ that was there, of an earlier sandbox with the same branch name or from before
 the agent rewrote its branch, is kept as `refs/nanosb/<id>-moved-<n>`. The
 agent's tags never become yours. A clone whose work could not
 be saved (its project was moved, the disk is full) is kept, with its panel, and
-the message names its path and why, while the other repositories of a
-multi-repo project are still saved and removed. `/kill` tries again;
+the message names its path and why. The other repositories of a multi-repo
+project are still saved; the clone goes as a whole, once all of them are.
+`/kill` tries again;
 `/kill --keep-clone` (in the desktop app *Close pane, keep the clone* and
 *Remove, keep the clone*) goes on without saving. Nothing removes such a clone
 any more but `nanosb cleanup`, which saves it first;
@@ -931,9 +934,11 @@ what its agent writes until then is on the branch; if it does not stop in time
 (15 s in the TUI, 30 s in the desktop app) the panel and the clone stay and a
 message says so. The copy of a folder that is not a git repository is never
 deleted: the message names its path. `nanosb cleanup` skips a clone a running
-sandbox works in, and one that several do (a fork), also when they are stopped,
+sandbox works in, also one that was started while its work was being saved, and
+one that several do (a fork), also when they are stopped,
 as they could not start without it: it names one to remove first (`nanosb rm`
-leaves the clone). `nanosb gc` skips every clone a sandbox still works in.
+leaves the clone). When it takes the clone of a single stopped sandbox, it says
+(also with `--dry-run`) that this sandbox can't be started any more. `nanosb gc` skips every clone a sandbox still works in.
 
 `nanosb cleanup` and `nanosb gc` save each leftover clone the same way
 before removing it: uncommitted changes are auto-committed and the
@@ -946,9 +951,8 @@ so). A HEAD the agent moved off that branch is saved under a new `-moved-<n>`
 ref too; a clone whose branch nothing names has its HEAD saved under
 `refs/nanosb/<id>-moved-<n>`. Neither command ever writes a ref named after
 the clone's HEAD (`refs/nanosb/main` may be another sandbox's work). Each
-sub-repo of a multi-repo clone is handled on its own, and a clone whose work
-could not all be saved is kept and listed ("Kept: …"), together with the
-folder holding it. `nanosb gc` also leaves alone every clone a saved session
+sub-repo of a multi-repo clone is saved on its own, and a clone whose work
+could not all be saved is kept whole and listed ("Kept: …"). `nanosb gc` also leaves alone every clone a saved session
 or a desktop pane (`$NANOSB_HOME/desktop/workspace.json`) holds (it skips
 clone collection when that file cannot be read), and finds each clone's
 project from its `origin` only when the clone sits in that project's own

@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use nanosb_platform::process::StopKind;
 
+use crate::starting::StartClaim;
 use crate::supervisor::client::SupervisorClient;
 
 /// Stops a spawned supervisor (a seam so the cleanup is testable).
@@ -141,12 +142,12 @@ pub(crate) fn abort_spawned(
     stopper: &dyn SupervisorStopper,
     name: &str,
     pid: u32,
-    project: Option<sandbox::ProjectMount>,
+    project: Option<(sandbox::ProjectMount, &StartClaim)>,
 ) -> String {
     match stopper.stop(name, pid) {
         Ok(()) => match project {
             None => "the supervisor was stopped".to_string(),
-            Some(mut pm) => match pm.teardown() {
+            Some((mut pm, starting)) => match super::undo_clone(starting, &mut pm) {
                 Ok(()) => "the supervisor was stopped and the project clone removed".to_string(),
                 Err(e) => format!(
                     "the supervisor was stopped, but the project clone teardown failed: {e}"
@@ -155,7 +156,7 @@ pub(crate) fn abort_spawned(
         },
         Err(e) => {
             let kept = project
-                .and_then(|pm| pm.worktree_base)
+                .and_then(|(pm, _)| pm.worktree_base)
                 .map(|p| format!("; the project clone {} was kept", p.display()))
                 .unwrap_or_default();
             format!("the supervisor could not be stopped: {e}{kept}")
@@ -228,7 +229,9 @@ mod tests {
             stopped: RefCell::new(Vec::new()),
             ok: true,
         };
-        let what = abort_spawned(&stopper, "sb", 42, Some(pm));
+        let sandboxes = tempfile::tempdir().unwrap();
+        let claim = crate::starting::claim(&sandboxes.path().join("sb")).unwrap();
+        let what = abort_spawned(&stopper, "sb", 42, Some((pm, &claim)));
         assert_eq!(*stopper.stopped.borrow(), vec![("sb".to_string(), 42)]);
         assert!(what.contains("clone removed"), "{what}");
         assert!(!clone.exists(), "clone torn down");
@@ -261,7 +264,9 @@ mod tests {
         let mut kept = sandbox::ProjectMount::detect(&pm.source_path).unwrap();
         kept.worktree_base = pm.worktree_base.clone();
         kept.created_branches = pm.created_branches.clone();
-        let what = abort_spawned(&stopper, "sb", 42, Some(pm));
+        let sandboxes = tempfile::tempdir().unwrap();
+        let claim = crate::starting::claim(&sandboxes.path().join("sb")).unwrap();
+        let what = abort_spawned(&stopper, "sb", 42, Some((pm, &claim)));
         assert!(what.contains("could not be stopped"), "{what}");
         assert!(what.contains("was kept"), "{what}");
         assert!(clone.exists(), "the supervisor may still use the clone");
