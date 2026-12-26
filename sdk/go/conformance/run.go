@@ -119,6 +119,8 @@ func recordError(state *DriverState, err error) {
 	ne, ok := errors.AsType[*nanosandbox.NanosbError](err)
 	if ok {
 		state.Errors = append(state.Errors, ErrorPair{Code: ne.Code, Message: ne.Message})
+	} else {
+		state.Errors = append(state.Errors, ErrorPair{Code: "(not a protocol error)", Message: err.Error()})
 	}
 }
 
@@ -908,6 +910,9 @@ func evaluateAssert(assertBlock nanosandbox.JsonValue, state *DriverState) []str
 		}
 	}
 
+	if !assertBlock.Has("error_code") && !assertBlock.Has("error_codes") && !assertBlock.Has("expects_unsupported") {
+		check(len(state.Errors) == 0, fmt.Sprintf("unexpected errors: %v", state.Errors))
+	}
 	if assertBlock.Has("exit_code") {
 		want, _ := assertBlock.Int("exit_code")
 		check(state.ExitCode == int(want), fmt.Sprintf("exit_code: expected %d, got %d", want, state.ExitCode))

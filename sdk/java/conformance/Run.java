@@ -170,6 +170,8 @@ public class Run {
     private static void recordError(DriverState state, Exception err) {
         if (err instanceof NanosbError ne) {
             state.errors.add(new ErrorPair(ne.code(), ne.message()));
+        } else {
+            state.errors.add(new ErrorPair("(not a protocol error)", String.valueOf(err)));
         }
     }
 
@@ -488,6 +490,12 @@ public class Run {
             }
         };
 
+        if (!assertBlock.has("error_code") && !assertBlock.has("error_codes")
+                && !assertBlock.has("expects_unsupported")) {
+            for (ErrorPair e : state.errors) {
+                check.accept(false, "unexpected error: " + e.code + ": " + e.message);
+            }
+        }
         if (assertBlock.has("exit_code")) {
             long want = assertBlock.getInt("exit_code");
             check.accept(state.exitCode == want,

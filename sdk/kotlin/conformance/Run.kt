@@ -111,6 +111,8 @@ private fun execStreamEvent(state: DriverState): (Json) -> Unit {
 private fun recordError(state: DriverState, err: Exception) {
     if (err is NanosbError) {
         state.errors.add(ErrorPair(err.code(), err.message()))
+    } else {
+        state.errors.add(ErrorPair("(not a protocol error)", err.toString()))
     }
 }
 
@@ -391,6 +393,11 @@ private fun evaluateAssert(assertBlock: Json, state: DriverState): List<String> 
         }
     }
 
+    if (listOf("error_code", "error_codes", "expects_unsupported").none { assertBlock.has(it) }) {
+        for (e in state.errors) {
+            check(false, "unexpected error: ${e.code}: ${e.message}")
+        }
+    }
     if (assertBlock.has("exit_code")) {
         val want = assertBlock.getInt("exit_code")
         check(state.exitCode.toLong() == want, "exit_code: expected $want, got ${state.exitCode}")
