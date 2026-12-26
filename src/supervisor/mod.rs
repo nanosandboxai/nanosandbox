@@ -1725,7 +1725,8 @@ fn never_ran(
     let disk_root = sb.is_some_and(|sb| sb.has_disk_root());
     let command = config.command.as_deref().filter(|_| disk_root);
     let reason = vm_log::exit_reason(&vm_log::tail(), exit_code, command);
-    Some((reason, exit_code))
+    // A VM that ended with 0 without its workload is no success.
+    Some((reason, exit_code.filter(|c| *c != 0)))
 }
 
 /// How long one [`guest_agent_answers`] probe waits for the agent's reply.

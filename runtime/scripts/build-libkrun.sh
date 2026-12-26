@@ -35,12 +35,15 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 #     and checks of what the guest asks for
 #   - virtiofs on Linux as an unprivileged user: the guest's owners and modes in
 #     the user.containers.override_stat xattr, as on macOS
+#   - virtiofs on Linux: `stat` of a file the host replaced describes the new one
+#   - the init says on the host that the workload's program was executed
+#     (krun_set_workload_ran_file), and reports 125 when it has no root
 #   - activity records: virtio-net and virtiofs audit fds, and the init's
 #     relay for them (KRUN_MONITOR), failing closed, with the workload's
 #     cgroup (KRUN_MONITOR_CGROUPS)
 # Base upstream tag: v1.19.5.
 LIBKRUN_TAG="nanosandbox"
-LIBKRUN_SHA="e506c631b24b9ffebf9c5e7390671f217b3e881b"
+LIBKRUN_SHA="ed0f9f8d3c7fcd368f13ad6f92b94982392d502a"
 
 # Nanosandbox libkrun fork (source of truth)
 LIBKRUN_REPO="https://github.com/nanosandboxai/libkrun.git"

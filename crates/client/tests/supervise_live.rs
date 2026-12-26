@@ -16,6 +16,9 @@
 //! (`<NANOSB_HOME>/guest-bin`), and KVM or Hypervisor.framework: without them
 //! every test fails, none is skipped. The folder sandboxes need no image and no
 //! network; the others run `NANOSB_TEST_IMAGE` (default `library/alpine:latest`).
+//!
+//! Every sandbox asks for one vCPU: the tests run beside each other, one for each
+//! core, and the host admits two vCPUs for each core.
 #![cfg(unix)]
 
 use std::path::{Path, PathBuf};
@@ -226,6 +229,7 @@ impl Folder {
             "image": "none",
             "rootfs": { "kind": "local_dir", "path": root },
             "command": "/program",
+            "cpus": 1,
             "memory_mb": 512,
         });
         std::fs::write(&spec, body.to_string()).unwrap();
@@ -325,6 +329,41 @@ fn an_unusable_root_is_a_failed_start() {
     sb.failed_to_start(start(&sb.root()));
 }
 
+/// A disk image of the user's can't be the root on macOS and Linux: no kernel is
+/// told of it. Without a workdir to make, the VM boots, and ends with exit code 0.
+#[test]
+#[ignore = "boots microVMs"]
+fn a_disk_image_root_is_a_failed_start() {
+    let sb = Folder::new("disk");
+    let image = sb.dir.path().join("root.raw");
+    std::fs::File::create(&image)
+        .and_then(|f| f.set_len(32 << 20))
+        .unwrap();
+    for workdir in [None, Some(".")] {
+        let mut cmd = sb.supervise(&sb.root());
+        let mut spec = serde_json::json!({
+            "image": "none",
+            "rootfs": { "kind": "disk_image", "path": image, "format": "raw" },
+            "command": "/program",
+            "cpus": 1,
+            "memory_mb": 512,
+        });
+        if let Some(workdir) = workdir {
+            spec["workdir"] = workdir.into();
+        }
+        std::fs::write(sb.dir.path().join("spec.json"), spec.to_string()).unwrap();
+        cmd.env("NANOSB_GUEST_BIN_DIR", sb.dir.path().join("no-agent"));
+        sb.failed_to_start(cmd);
+        let state = sb.state();
+        let why = state["failure"]["reason"].as_str().unwrap();
+        assert!(
+            why.starts_with("a disk image can't be the sandbox's root"),
+            "{why}"
+        );
+        assert_ne!(state["exit_code"], 0, "{state:#}");
+    }
+}
+
 #[test]
 #[ignore = "boots microVMs"]
 fn a_foreground_sandbox_writes_its_pid() {
@@ -409,7 +448,7 @@ impl Run {
         let said = tempfile::NamedTempFile::new().unwrap();
         let to = said.reopen().unwrap();
         let child = Command::new(nanosb())
-            .args(["run", "--name", &name, "--memory", "512"])
+            .args(["run", "--name", &name, "--cpus", "1", "--memory", "512"])
             .args(flags)
             .arg(image)
             .args(command)

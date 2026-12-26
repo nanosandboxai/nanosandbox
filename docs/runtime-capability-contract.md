@@ -320,13 +320,17 @@ stop a sandbox that is still starting.
 ### 3.2 Non-OCI rootfs (containerd snapshotter mounts)
 
 A `SandboxSpec.rootfs` of `{ "kind": "local_dir", "path": "<dir>" }` (or
-`"kind": "disk_image"` with `path`/`format`) boots **directly from that host path** — no
-OCI image pull and no OCI bundle. This is how a containerd snapshotter mount is
-handed to the VM. `start` and `start_next` support it, and `restart` re-runs
+`"kind": "disk_image"` with `path`/`format`, not yet on macOS and Linux: see below)
+boots **directly from that host path** — no OCI image pull and no OCI bundle.
+This is how a containerd snapshotter mount is handed to the VM. `start` and `start_next` support it, and `restart` re-runs
 `start_next` on the same sandbox, so a non-OCI rootfs survives a restart; an OCI
 rootfs still uses the bundle prepared by `create`. The old
 `RuntimeSandbox::restart` helper was removed because it re-created through
 `create` and dropped the next-mode console and mounts.
+
+On macOS and Linux a sandbox with a `disk_image` root **does not start**: the disk
+is attached, but the guest's kernel is not told that it is the root. The start
+fails (`state.json` `error`, exit code 1) and the reason says so. Use `local_dir`.
 
 The runtime never re-owns or chmods the path it is given. On Linux without
 `CAP_SETUID`, though, libkrun shows the files of a `local_dir` root as root's
@@ -441,8 +445,10 @@ PID-1 workload**, so exec works for a normal container that supplies a command
   low hard limit gives a notice with the number, also in `nanosb doctor`.
 - **What the host changes in a share.** The guest can go by what it knows for up
   to 5 s: `stat` can show the old size, or a file that was deleted, so `set -C` in
-  a shell can say "File exists". For a single mounted file (`file: true`),
-  `fstat`, `SEEK_END` and `sendfile` can give the old size too.
+  a shell can say "File exists". On macOS and Linux a file that was replaced by
+  rename is described as the new one at once, unless a program in the sandbox has
+  the old one open or the guest knows it by another name too. For a single mounted
+  file (`file: true`), `fstat`, `SEEK_END` and `sendfile` can give the old size too.
   A change by a path (`chmod`, `chown`, `truncate`, `utimes`, xattrs) of a file
   that the host has replaced, while a program in the sandbox still has the old
   one open, can reach the old file: the guest's kernel sends such calls with the
@@ -473,10 +479,12 @@ PID-1 workload**, so exec works for a normal container that supplies a command
   writes `<sandbox_dir>/workload-ran`, never a file in the directory. The
   supervisor removes it before each boot. So a container that fails at once ends
   `stopped` with its own code, also 125, 126 or 127. Where a directory root's
-  init has no way to report it, only exit code 0 counts. The sign comes from the
-  guest: a program in it can claim that the workload ran, which changes how the
-  end of its own sandbox is recorded and nothing else. On a directory root the
-  agent may answer before a program that does not exist has ended the VM.
+  init has no way to report it, only exit code 0 counts. A user's `disk_image`
+  root gives no such sign, only the runtime's own disk mode (the overlay over an
+  image) does: a VM with such a root never counts as run, whatever its exit
+  code. The sign comes from the guest: a program in it can claim that the workload
+  ran, which changes how the end of its own sandbox is recorded and nothing else.
+  On a directory root the agent may answer before a program that does not exist has ended the VM.
 - **A workload that ends on Windows with an isolated workspace.** The work is on
   the guest's disk alone, so the guest keeps the VM up after the workload ended
   (Windows only, isolated workspace only; the host sets
