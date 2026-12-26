@@ -280,6 +280,12 @@ class Ends(unittest.TestCase):
         self.assertEqual(said.splitlines()[0], f"go5a {self.tmp}/homes/go")
         self.assertEqual(self.swept, [])
 
+    def test_the_helpers_log_is_shown_after_a_failure(self):
+        write = 'echo "helper says $((6 * 7))" >> "$NANOSB_HELPER_LOG" || exit 0; '
+        self.assertNotIn("helper says 42", self.end(write + "exit 0")[2])
+        shutil.rmtree(self.tmp / "homes/go", ignore_errors=True)
+        self.assertIn("helper says 42", self.end(write + "kill -9 $$")[2])
+
     def test_both_homes_are_swept_however_it_ends(self):
         for script, minutes, ended in (("exit 3", 1, "exit status 3"), ("kill -9 $$", 1, "exit status -9"),
                                        ("sleep 100", 0.005, "stopped after")):

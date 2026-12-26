@@ -252,6 +252,38 @@ pub fn restrict_to_user(path: &Path, is_dir: bool) -> io::Result<()> {
     win_acl::set_user_only_dacl(path, is_dir)
 }
 
+/// Send what this process writes to its standard error, and what the programs do
+/// that it starts and that inherit it, to the end of the file `path`, which is
+/// made for the current user alone.
+pub fn stderr_to_file(path: &Path) -> io::Result<()> {
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).append(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let file = options.open(path)?;
+    // One that was there may be open to others.
+    restrict_to_user(path, false)?;
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd;
+        // SAFETY: both are open descriptors of this process.
+        if unsafe { libc::dup2(file.as_raw_fd(), libc::STDERR_FILENO) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::IntoRawHandle;
+        use windows_sys::Win32::System::Console::{SetStdHandle, STD_ERROR_HANDLE};
+        // Given to the process: it stays open for as long.
+        // SAFETY: an open handle that nobody else closes.
+        if unsafe { SetStdHandle(STD_ERROR_HANDLE, file.into_raw_handle()) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
 /// Mark a file executable by everyone (mode 0755 on Unix). Windows has no
 /// exec bit: no-op.
 #[cfg(unix)]

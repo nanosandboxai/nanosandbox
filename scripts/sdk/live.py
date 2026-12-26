@@ -252,7 +252,9 @@ def run(language, sdk, env, homes, run_id, minutes):
     name, first_home = CODE[language] + run_id, homes / CODE[language]
     first_home.mkdir()
     temp = Path(tempfile.gettempdir())
-    env = {**env, "NANOSB_LIVE_RUN": name, "NANOSB_LIVE_HOME": str(first_home)}
+    # Most SDKs throw the output of the helper they start away: it writes this.
+    log = sdk.parent / f"{CODE[language]}-helper.log"
+    env = {**env, "NANOSB_LIVE_RUN": name, "NANOSB_LIVE_HOME": str(first_home), "NANOSB_HELPER_LOG": str(log)}
     if WINDOWS:  # one of its own, see stop()
         temp = sdk.parent / "temp" / CODE[language]
         temp.mkdir(parents=True)
@@ -280,6 +282,8 @@ def run(language, sdk, env, homes, run_id, minutes):
             shutil.rmtree(first_home, ignore_errors=True)
         out.seek(0)
         said = out.read().decode("utf-8", "replace")
+        if status != 0 and log.exists():
+            said += f"\n----- the helper's log\n{log.read_text('utf-8', 'replace')}"
     return status == 0, time.monotonic() - began, f"{said}\n{' '.join(cmd)}\n{ended}\n"
 
 

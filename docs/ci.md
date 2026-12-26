@@ -186,6 +186,8 @@ python3 scripts/sdk/live.py --tools   # only look for the toolchains
 - A missing helper, image or toolchain is a failure that names it, never a skip.
   Without `NANOSB_E2E=1`, which the script sets, the tests stay out of the unit
   run and say so.
+- After a language that did not pass, the log of the helpers it started is
+  printed too (`NANOSB_HELPER_LOG`).
 - Every run has a random id (printed first), which is part of the name of every
   sandbox, volume and snapshot. After a language that did not pass, however it
   ended (a failure, a crash, the time limit, a cancelled run), what is left with

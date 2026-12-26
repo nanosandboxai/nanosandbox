@@ -79,6 +79,9 @@ pinned to the SDK's release version), `NANOSB_RUNTIME_URL` (release base URL),
 `NANOSB_RUNTIME_SHA256` (expected sha256), `NANOSB_OFFLINE=1` (never
 download), and `NANOSB_PROVISIONER` (explicit provisioner path).
 
+`NANOSB_HELPER_LOG=<file>` makes the helper that an SDK starts append its log to
+that file, readable by your user alone. Without it most SDKs discard the log.
+
 The bundle is checked against the sha256 published beside it
 (`<bundle>.sha256`), or against `NANOSB_RUNTIME_SHA256` when that is set.
 A mismatch installs nothing, and neither does a mirror (`NANOSB_RUNTIME_URL`)

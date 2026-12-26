@@ -40,10 +40,15 @@ fn wait_until(what: &str, done: impl Fn() -> bool) {
 
 impl Helper {
     fn start() -> Self {
+        Self::start_with(&[])
+    }
+
+    fn start_with(env: &[(&str, &Path)]) -> Self {
         let home = tempfile::Builder::new().prefix("nsb").tempdir().unwrap();
         let child = Command::new(env!("CARGO_BIN_EXE_nanosb-runtime"))
             .arg("serve")
             .env("NANOSB_HOME", home.path())
+            .envs(env.iter().copied())
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
@@ -634,4 +639,31 @@ fn a_connection_serves_the_next_request_after_a_stream() {
         }
         client.still_works();
     }
+}
+
+/// The helper's log goes to the file it is told, for the user alone, behind what
+/// an earlier helper wrote there: the SDKs throw its output away.
+#[test]
+fn the_log_goes_to_a_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let log = tmp.path().join("helper.log");
+    for helpers in 1..=2 {
+        drop(Helper::start_with(&[("NANOSB_HELPER_LOG", &log)]));
+        let text = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(
+            text.matches("nanosb-runtime: listening on").count(),
+            helpers
+        );
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&log).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+    // One that can't be written keeps no helper from its work.
+    let nowhere = tmp.path().join("none").join("helper.log");
+    Helper::start_with(&[("NANOSB_HELPER_LOG", &nowhere)])
+        .client()
+        .still_works();
 }

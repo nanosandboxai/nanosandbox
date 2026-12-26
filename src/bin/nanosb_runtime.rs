@@ -229,7 +229,17 @@ fn bind_unless_served(socket: &Path) -> std::io::Result<Option<LocalListener>> {
     LocalListener::bind(socket).map(Some)
 }
 
+/// The environment variable that names a file for the helper's log, which else
+/// goes to standard error: most SDKs start it without one.
+const HELPER_LOG_ENV: &str = "NANOSB_HELPER_LOG";
+
 fn serve(socket: &Path) -> anyhow::Result<()> {
+    if let Some(log) = std::env::var_os(HELPER_LOG_ENV).filter(|log| !log.is_empty()) {
+        if let Err(e) = sys::stderr_to_file(Path::new(&log)) {
+            let log = Path::new(&log).display();
+            eprintln!("nanosb-runtime: cannot write the log to {log} ({HELPER_LOG_ENV}): {e}");
+        }
+    }
     if let Some(parent) = socket.parent() {
         std::fs::create_dir_all(parent)?;
     }
