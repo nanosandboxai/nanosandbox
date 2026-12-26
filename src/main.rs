@@ -2436,8 +2436,8 @@ mod cli {
         let starting = nanosb_host::starting::claim(&dir)?;
         let sp = nanosb_cli::deploy::prepare_supervisor_spawn(&spec)?;
 
-        // Default: detached supervisor; report the pid at once, under a name
-        // that ran before as soon as `state.json` is this run's.
+        // Default: detached supervisor; report the pid as soon as `state.json`
+        // is this run's. Until then the start is claimed.
         if !foreground {
             let spawned = nanosb_cli::deploy::spawn_supervisor(
                 &sp.name,

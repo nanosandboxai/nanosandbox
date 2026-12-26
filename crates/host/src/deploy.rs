@@ -1165,16 +1165,17 @@ impl Spawned {
         Ok(state)
     }
 
-    /// Under a name that ran before, wait until `state.json` is this run's, for
-    /// a caller who hands the sandbox on to others who read it. `Err` also when
-    /// the start has failed by then (its supervisor was denied the capacity).
+    /// Wait until `state.json` is this run's, for a caller who gives the start's
+    /// claim up then and hands the sandbox on to others who read it: from there
+    /// on the state says that it runs. `Err` also when the start has failed by
+    /// then (its supervisor ended, or was denied the capacity).
     pub fn wait_for_state(
         &self,
         client: &crate::supervisor::client::SupervisorClient,
     ) -> anyhow::Result<()> {
         let quiet = Duration::from_secs(SUPERVISOR_START_TIMEOUT_SECS);
         let since = std::time::Instant::now();
-        while self.last_run.is_some() {
+        loop {
             if let Some(state) = self.state(client)? {
                 if state.state == crate::supervisor::SandboxState::Error {
                     anyhow::bail!("{}", state.start_failure_message());
@@ -1190,7 +1191,6 @@ impl Spawned {
             }
             std::thread::sleep(Duration::from_millis(25));
         }
-        Ok(())
     }
 }
 
@@ -1777,8 +1777,12 @@ mod tests {
         other.state = SandboxState::Error;
         write(&dir, &other);
         ours.wait_for_state(&client).unwrap_err();
-        // Under a new name nothing is waited for.
+        // The same under a new name.
         std::fs::remove_file(dir.join("state.json")).unwrap();
+        let gone = Spawned::new(dead_pid() as u32, None);
+        gone.wait_for_state(&client).unwrap_err();
+        other.state = SandboxState::Starting;
+        write(&dir, &other);
         here(None).wait_for_state(&client).unwrap();
         let _ = std::fs::remove_dir_all(dir);
     }

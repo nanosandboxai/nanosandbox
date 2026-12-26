@@ -160,9 +160,11 @@ the same pre-spawn wiring as the helper:
   failed start exits 1.
 
 Without `--foreground` the supervisor is spawned **detached** (`setsid`; the child
-is re-parented to init) and the command prints the pid and returns: at once for
-a new name, see below for one that ran before. Use this when the caller does not
-need to own the process.
+is re-parented to init) and the command prints the pid and returns once that
+supervisor has written its first state: moments later, before the image is pulled
+or the VM boots. It exits 1 when the supervisor ends before that, with the last
+line of `supervisor.log`, or when that state is already an `error`. Use this when
+the caller does not need to own the process.
 
 **A name that ran before.** `state.json` stays the last run's, with its exit code
 and `failure`, until the new supervisor writes its first one. A start the command
@@ -171,10 +173,8 @@ that is denied the capacity by its own check writes `error` (exit code -1). No h
 end takes it for the new run's: every wait for a start skips the run
 (`started_at`) that was there before the spawn (`nanosb_host::deploy::Spawned`),
 and fails at once, with the last line of `supervisor.log`, when the supervisor
-ends without a state of its own. Without `--foreground`, and only under a name
-that ran before, the command prints the pid once `state.json` is the new run's, so
-a caller that reads the file afterwards never sees the old one, and exits 1 when
-that state is already an `error`.
+ends without a state of its own. A caller that reads the file after the detached
+form has returned never sees the old one.
 
 **One start at a time.** Every host front end holds a lock on
 `<sandbox_dir>/start.lock` (`nanosb_host::starting`) from before it touches
@@ -184,13 +184,10 @@ nothing in its folder. A supervisor that is on its way out does not count as
 running: one that was told to stop, whose sandbox ended, or whose restart failed
 (`state.json` `ending`, additive, or a terminal state while it still answers).
 Every start waits up to 10 s for it, says so after one second, and is refused
-("still stopping") only after that; `gc` keeps a folder whose start is under way. The detached
-form gives the lock up with its return. Under a new name that is right after the
-spawn: until the first supervisor has taken over its control socket, a second
-start is refused by its own supervisor only, after the files of the spawn
-(`config.json`, `deploy.json`, the inline agent config, …) were written again. On
-Windows that moment can be longer: the supervisor waits for the runtime swap lock
-(a desktop update that replaces its files) before it binds the socket.
+("still stopping") only after that. `gc` keeps a folder whose start is under way.
+The detached form gives the lock up with its return: from then on the state says that the
+sandbox is started. On Windows it can take longer while a desktop update replaces
+the runtime's files, which the supervisor waits for.
 
 A folder whose start is under way is not removed either: `nanosb rm`, the
 helper's `remove` and a `create` with `replace` answer an error (`invalid_state`)
@@ -200,7 +197,9 @@ helper's `remove` without `force` deleted its folder. A snapshot is not restored
 or forked into a sandbox that runs or is being started, and an `ephemeral`
 sandbox's supervisor leaves the folder when somebody has started the sandbox
 again. `nanosb stop` ends a start as soon as it has a supervisor. Cloud / shim
-impact: no field or meaning changed; the first start of a name is as before.
+impact: no field or meaning changed. The detached form returns a moment later for
+the first start of a name too, and exits 1 where it printed the pid of a
+supervisor that had already ended.
 
 `--name` / `SandboxSpec.name` is a single name, never a path (`protocol.md` §4).
 `supervise` refuses anything else as a wrong argument (exit code 2) and the helper

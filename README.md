@@ -355,8 +355,8 @@ The supported supervisor entrypoint is `nanosb supervise`:
 # only once the sandbox is Running and exits with the task exit code.
 nanosb supervise --foreground --name my-sandbox --spec spec.json
 
-# Detached (default): prints the child pid and returns at once; under a name
-# that ran before, once the new run has written its first state.
+# Detached (default): prints the child pid and returns once the supervisor has
+# written its first state, within moments; exits 1 when it ends before that.
 nanosb supervise --name my-sandbox --spec spec.json
 ```
 
