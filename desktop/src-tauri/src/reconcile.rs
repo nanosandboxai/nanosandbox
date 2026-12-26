@@ -1028,12 +1028,12 @@ mod tests {
         assert_eq!(report.failed.len(), 1, "{report:?}");
         assert!(clone.exists(), "the base holding b is kept");
         assert!(clone.join("b").exists(), "b's clone could not be saved");
-        // Each sub-clone on its own: `a`'s work is saved and its clone gone.
+        // `a`'s work is saved all the same; the clone stays whole.
         git(
             &proj.join("a"),
             &["cat-file", "-e", "refs/nanosb/multi001:work.txt"],
         );
-        assert!(!a.exists());
+        assert!(a.join("work.txt").exists());
     }
 
     #[test]

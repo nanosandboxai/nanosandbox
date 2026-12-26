@@ -1764,8 +1764,9 @@ fn remove_base(base: &Path) -> Option<CloneTeardown> {
     let why = remove_clone(base).err()?;
     Some(CloneTeardown {
         notes: vec![format!(
-            "the clone was kept at {} because {why}",
-            base.display()
+            "the clone was kept at {} because {why}. {}",
+            base.display(),
+            way_out(false, None, base)
         )],
         kept: true,
     })
@@ -1779,6 +1780,17 @@ struct CloneTeardown {
     notes: Vec<String>,
     /// The clone directory was kept: something in it could not be saved.
     kept: bool,
+}
+
+impl CloneTeardown {
+    fn keep(&mut self, label: &str, clone: &Path, why: &str, how: &str) {
+        warn!("teardown: clone kept ({}): {why}", clone.display());
+        self.kept = true;
+        self.notes.push(format!(
+            "{label}: the clone was kept at {} because {why}. {how}",
+            clone.display()
+        ));
+    }
 }
 
 /// How many of the refs besides the clone's own branch are saved at most, and
@@ -2150,7 +2162,7 @@ fn teardown_clone(source: &Path, clone: &Path, base: &str, label: &str) -> Clone
     teardown_clone_with(source, clone, base, label, BaseMode::Recorded)
 }
 
-/// How [`teardown_clone_with`] treats the clone's branch `base`.
+/// How [`save_in_place`] treats the clone's branch `base`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) enum BaseMode {
     /// On record (a teardown): `base` is fetched to `refs/nanosb/<base>`.
@@ -2563,6 +2575,24 @@ fn teardown_clone_with(
     label: &str,
     mode: BaseMode,
 ) -> CloneTeardown {
+    let mut out = save_in_place(source, clone, base, label, mode);
+    if !out.kept {
+        if let Err(why) = remove_clone(clone) {
+            out.keep(label, clone, &why, &way_out(false, None, clone));
+        }
+    }
+    out
+}
+
+/// Save the work in `clone` as [`teardown_clone`] does, and leave the clone: one
+/// repository of a clone of several, which goes as a whole ([`remove_base`]).
+fn save_in_place(
+    source: &Path,
+    clone: &Path,
+    base: &str,
+    label: &str,
+    mode: BaseMode,
+) -> CloneTeardown {
     if !clone.exists() {
         return CloneTeardown::default();
     }
@@ -2575,29 +2605,14 @@ fn teardown_clone_with(
     };
     let Answer {
         notes,
-        mut problems,
+        problems,
         over_a_limit,
         kind,
     } = job.done();
     let mut out = CloneTeardown { notes, kept: false };
-    if problems.is_empty() {
-        problems.extend(remove_clone(clone).err());
-    }
     if !problems.is_empty() {
-        warn!(
-            "teardown: clone kept (source={}, clone={}, branch={}): {}",
-            source.display(),
-            clone.display(),
-            base,
-            problems.join("; ")
-        );
-        out.kept = true;
-        out.notes.push(format!(
-            "{label}: the clone was kept at {} because {}. {}",
-            clone.display(),
-            problems.join("; "),
-            way_out(over_a_limit, kind, clone)
-        ));
+        let how = way_out(over_a_limit, kind, clone);
+        out.keep(label, clone, &problems.join("; "), &how);
     }
     out
 }
@@ -2815,8 +2830,8 @@ pub(crate) fn save_clone(
 /// (the branch goes to a new `-moved-<n>` ref, with a note). A HEAD moved
 /// off it is saved under a new `refs/nanosb/<branch>-moved-<n>`. A clone
 /// with neither has only its HEAD saved, under a new
-/// `refs/nanosb/<id>-moved-<n>`. A multi-repo base directory is handled per
-/// sub-clone and removed only when every sub-clone was saved.
+/// `refs/nanosb/<id>-moved-<n>`. In a multi-repo base directory each sub-clone is
+/// saved, and the whole is removed only when every one was.
 ///
 /// `Ok(notes)` when the clone is gone; `Err` (every note, the kept clones'
 /// paths and reasons included) when anything was kept.
@@ -2857,7 +2872,7 @@ pub fn save_leftover_clone(
                 let sub = clone_dir.join(&repo.relative_path);
                 let label = repo.relative_path.display().to_string();
                 let (base, mode) = own(&sub);
-                results.push(teardown_clone_with(
+                results.push(save_in_place(
                     &repo.absolute_path,
                     &sub,
                     &base,
@@ -3681,10 +3696,9 @@ impl ProjectMount {
     /// agent still writes would be lost.
     ///
     /// One clone that cannot be fully saved (its branch deleted, a failed
-    /// fetch) never stops the others: it is kept, and the `Err` lists every
-    /// note, the kept clones' paths and reasons included. The mount then
-    /// keeps its state, so a retry saves what is left (clones already saved
-    /// are gone and skipped).
+    /// fetch) never stops the others from being saved: the `Err` lists every
+    /// note, the paths and reasons included. The whole clone stays then, with
+    /// the mount's state, and a retry saves it again.
     pub fn teardown_with_notes(&mut self) -> Result<Vec<String>, String> {
         let clone_base = match &self.worktree_base {
             Some(base) => base.clone(),
@@ -3750,11 +3764,12 @@ impl ProjectMount {
                         self.created_branches.get(i).map(|(_, b)| b.clone())
                     };
                     match branch.filter(|b| !b.is_empty()) {
-                        Some(branch) => results.push(teardown_clone(
+                        Some(branch) => results.push(save_in_place(
                             &repo.absolute_path,
                             &clone_path,
                             &branch,
                             &label,
+                            BaseMode::Recorded,
                         )),
                         None if clone_path.exists() => results.push(CloneTeardown {
                             notes: vec![format!(
@@ -3768,7 +3783,8 @@ impl ProjectMount {
                 }
                 // Remove the base directory (with the copied loose files: changes
                 // to files outside the repositories are not carried back), unless
-                // a sub-clone in it was kept.
+                // a sub-clone in it could not be saved. It goes as a whole: a
+                // sandbox that works in it never finds a part of it missing.
                 if !results.iter().any(|r| r.kept) {
                     results.extend(remove_base(&clone_base));
                 }
@@ -5951,7 +5967,8 @@ pub(crate) mod tests {
     }
 
     /// In a multi-repo project one sub-clone that can't be saved keeps the
-    /// clone; the others are saved all the same.
+    /// clone, whole, as its sandbox may go on in it; the others are saved all the
+    /// same.
     #[test]
     fn teardown_keeps_a_sub_clone_it_cannot_save_and_goes_on() {
         let _home = TestHome::new();
@@ -5970,9 +5987,8 @@ pub(crate) mod tests {
 
         let kept = format!("repo-a: the clone was kept at {} because", api.display());
         assert!(err.contains(&kept), "{err}");
-        // repo-b was saved and its clone removed; repo-a's clone is kept.
         assert!(rev(&b, "refs/nanosb/del00001:b.txt").is_some());
-        assert!(!base.join("repo-b").exists());
+        assert!(base.join("repo-b/b.txt").exists());
         assert!(api.join("a.txt").exists());
         assert!(pm.worktree_base.is_some(), "the mount keeps its state");
 
@@ -6240,8 +6256,8 @@ pub(crate) mod tests {
         }
     }
 
-    /// A multi-repo leftover base dir: each sub-clone is saved on its own;
-    /// one that cannot be saved is kept, and so is the base dir holding it.
+    /// A multi-repo leftover base dir: each sub-clone is saved on its own; while
+    /// one cannot be saved the base dir is kept whole.
     #[test]
     fn a_leftover_multi_repo_clone_keeps_the_base_while_a_sub_clone_is_unsaved() {
         let _home = TestHome::new();
@@ -6270,8 +6286,10 @@ pub(crate) mod tests {
             )
         );
         assert!(rev(&a, "refs/nanosb/lft00003:a.txt").is_some());
-        assert!(!base.join("repo-a").exists());
-        assert!(web.exists() && base.exists());
+        assert!(base.join("repo-a/a.txt").exists() && web.exists());
+        // Trying again saves nothing twice.
+        assert_eq!(save_leftover_clone(&layout, &base, None).unwrap_err(), err);
+        assert!(rev(&a, "refs/nanosb/lft00003-moved-1").is_none());
 
         // A project that is not a git repository: kept, nothing run.
         let plain = TempDir::new().unwrap();

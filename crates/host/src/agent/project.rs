@@ -119,20 +119,15 @@ pub enum CloneEnd {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Shared {
     pub with: OtherUser,
-    /// The repositories of the clone that were saved and removed before the other
-    /// sandbox was there, and what their save said.
-    pub gone: Vec<String>,
-    pub said: String,
 }
 
 impl Shared {
     /// What to say of the `clone` that stays.
     pub fn message(&self, clone: &std::path::Path) -> String {
         format!(
-            "Its project clone {} stays, because {}. Its work is saved when the last of them is removed in the desktop app, or by `nanosb cleanup` after that (`nanosb rm` leaves the clone){}",
+            "Its project clone {} stays, because {}. Its work is saved when the last of them is removed in the desktop app, or by `nanosb cleanup` after that (`nanosb rm` leaves the clone)",
             clone.display(),
-            self.with.why(),
-            self.already_gone()
+            self.with.why()
         )
     }
 
@@ -140,21 +135,8 @@ impl Shared {
     pub fn kept(&self) -> String {
         let name = &self.with.sandbox;
         format!(
-            "{}; once it is removed (`nanosb rm {name}` leaves the clone) `nanosb cleanup` saves the clone's work{}",
-            self.with.why().replace(" too", ""),
-            self.already_gone()
-        )
-    }
-
-    /// The part of the clone that is gone, as a sentence; empty when it is whole.
-    pub fn already_gone(&self) -> String {
-        if self.gone.is_empty() {
-            return String::new();
-        }
-        format!(
-            ". Not in the clone any more, as it was saved to the project before that: {} ({})",
-            self.gone.join(", "),
-            self.said
+            "{}; once it is removed (`nanosb rm {name}` leaves the clone) `nanosb cleanup` saves the clone's work",
+            self.with.why().replace(" too", "")
         )
     }
 }
@@ -166,11 +148,7 @@ pub fn shared_with(
     clone: &std::path::Path,
 ) -> Result<Option<Shared>, String> {
     let with = crate::clone_ops::other_user_of(sandboxes_root, clone, me)?;
-    Ok(with.map(|with| Shared {
-        with,
-        gone: Vec::new(),
-        said: String::new(),
-    }))
+    Ok(with.map(|with| Shared { with }))
 }
 
 /// Before `nanosb cleanup` takes `clone`: the one sandbox that works in it and is
@@ -206,20 +184,15 @@ pub fn end_clone(
         return Ok(CloneEnd::Shared(shared));
     }
     let late = std::rc::Rc::new(std::cell::RefCell::new(None));
-    let parts = std::rc::Rc::new(std::cell::RefCell::new(std::collections::BTreeSet::new()));
     let keep = {
         let (root, me, whole) = (
             sandboxes_root.to_path_buf(),
             me.map(String::from),
             clone.to_path_buf(),
         );
-        let (late, parts) = (late.clone(), parts.clone());
-        // (The whole clone, also for one of several repositories in it.)
-        move |part: &std::path::Path| match other_user_of(&root, &whole, me.as_deref()) {
-            Ok(None) => {
-                parts.borrow_mut().insert(part.to_path_buf());
-                None
-            }
+        let late = late.clone();
+        move |_: &std::path::Path| match other_user_of(&root, &whole, me.as_deref()) {
+            Ok(None) => None,
             Ok(Some(with)) => {
                 let why = with.why();
                 late.replace(Some(with));
@@ -229,22 +202,10 @@ pub fn end_clone(
         }
     };
     let saved = sandbox::project::removing_unless(keep, save);
-    let Some(with) = late.take() else {
-        return saved.map(CloneEnd::Saved);
-    };
-    let gone = parts.take().into_iter().filter(|part| !part.exists());
-    Ok(CloneEnd::Shared(Shared {
-        with,
-        gone: gone
-            .map(|part| {
-                part.strip_prefix(clone)
-                    .unwrap_or(&part)
-                    .display()
-                    .to_string()
-            })
-            .collect(),
-        said: saved.err().unwrap_or_default(),
-    }))
+    match late.take() {
+        Some(with) => Ok(CloneEnd::Shared(Shared { with })),
+        None => saved.map(CloneEnd::Saved),
+    }
 }
 
 /// Save the work of the stopped sandbox in `sandbox_dir` from its clone `pm` to
@@ -400,8 +361,6 @@ mod tests {
                     sandbox: "fork".into(),
                     unreadable,
                 },
-                gone: Vec::new(),
-                said: String::new(),
             })
         };
         let end = save_and_remove_clone(&root.join("one"), &mut pm).unwrap();
@@ -417,7 +376,7 @@ mod tests {
         let Ok(CloneEnd::Shared(end)) = end else {
             panic!("{end:?}");
         };
-        assert_eq!((end.with.sandbox.as_str(), end.gone.len()), ("fork", 0));
+        assert_eq!(end.with.sandbox, "fork");
         assert!(clone.join("work").exists() && pm.worktree_base.is_some());
 
         // Its record can't be read; the sandboxes can't be listed.
@@ -435,10 +394,10 @@ mod tests {
         assert!(!clone.exists());
     }
 
-    /// A project of two repositories, whose fork is there only once the first one
-    /// is saved and gone: the message says which, and the other one stays.
+    /// A project of two repositories, whose fork comes once the first one is
+    /// saved: it finds both, as a clone goes as a whole or not at all.
     #[test]
-    fn the_part_of_a_clone_that_is_gone_is_named() {
+    fn a_clone_of_several_repositories_goes_as_a_whole() {
         let tmp = tempfile::tempdir().unwrap();
         let src = tmp.path().join("src");
         for name in ["repo-a", "repo-b"] {
@@ -455,36 +414,28 @@ mod tests {
         }
         let root = tmp.path().join("sandboxes");
         std::fs::create_dir_all(&root).unwrap();
-        let fork = root.join("fork");
-        let ends = std::thread::spawn({
-            let (clone, fork) = (clone.clone(), fork.clone());
-            move || {
-                while clone.join("repo-a").exists() {
+        let saved = || {
+            let shows = std::process::Command::new("git")
+                .args(["show", "refs/nanosb/parts001:work"])
+                .current_dir(src.join("repo-a"))
+                .output();
+            shows.unwrap().stdout == b"w"
+        };
+        let end = std::thread::scope(|s| {
+            s.spawn(|| {
+                while !saved() {
                     std::thread::sleep(std::time::Duration::from_millis(1));
                 }
                 let config = serde_json::json!({"mounts": [{"host_path": clone}]});
-                std::fs::create_dir_all(&fork).unwrap();
-                std::fs::write(fork.join("config.json"), config.to_string()).unwrap();
-            }
+                std::fs::create_dir_all(root.join("fork")).unwrap();
+                std::fs::write(root.join("fork/config.json"), config.to_string()).unwrap();
+            });
+            end_clone(&root, Some("one"), &clone, || pm.teardown_with_notes())
         });
-        let end = end_clone(&root, Some("one"), &clone, || pm.teardown_with_notes());
-        ends.join().unwrap();
-        let Ok(CloneEnd::Shared(end)) = end else {
-            panic!("{end:?}");
-        };
-        assert_eq!(end.gone, ["repo-a"]);
-        let said = end.message(&clone);
-        assert!(
-            said.contains("saved to the project before that: repo-a"),
-            "{said}"
-        );
-        assert!(clone.join("repo-b/work").exists());
-        let saved = std::process::Command::new("git")
-            .args(["show", "refs/nanosb/parts001:work"])
-            .current_dir(src.join("repo-a"))
-            .output()
-            .unwrap();
-        assert_eq!(saved.stdout, b"w");
+        assert!(matches!(end, Ok(CloneEnd::Shared(_))), "{end:?}");
+        for name in ["repo-a", "repo-b"] {
+            assert!(clone.join(name).join("work").exists(), "{name}");
+        }
     }
 
     fn git(dir: &std::path::Path, args: &[&str]) {

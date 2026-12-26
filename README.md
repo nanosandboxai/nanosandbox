@@ -899,8 +899,9 @@ that was there, of an earlier sandbox with the same branch name or from before
 the agent rewrote its branch, is kept as `refs/nanosb/<id>-moved-<n>`. The
 agent's tags never become yours. A clone whose work could not
 be saved (its project was moved, the disk is full) is kept, with its panel, and
-the message names its path and why, while the other repositories of a
-multi-repo project are still saved and removed. `/kill` tries again;
+the message names its path and why. The other repositories of a multi-repo
+project are still saved; the clone goes as a whole, once all of them are.
+`/kill` tries again;
 `/kill --keep-clone` (in the desktop app *Close pane, keep the clone* and
 *Remove, keep the clone*) goes on without saving. Nothing removes such a clone
 any more but `nanosb cleanup`, which saves it first;
@@ -946,9 +947,8 @@ so). A HEAD the agent moved off that branch is saved under a new `-moved-<n>`
 ref too; a clone whose branch nothing names has its HEAD saved under
 `refs/nanosb/<id>-moved-<n>`. Neither command ever writes a ref named after
 the clone's HEAD (`refs/nanosb/main` may be another sandbox's work). Each
-sub-repo of a multi-repo clone is handled on its own, and a clone whose work
-could not all be saved is kept and listed ("Kept: …"), together with the
-folder holding it. `nanosb gc` also leaves alone every clone a saved session
+sub-repo of a multi-repo clone is saved on its own, and a clone whose work
+could not all be saved is kept whole and listed ("Kept: …"). `nanosb gc` also leaves alone every clone a saved session
 or a desktop pane (`$NANOSB_HOME/desktop/workspace.json`) holds (it skips
 clone collection when that file cannot be read), and finds each clone's
 project from its `origin` only when the clone sits in that project's own

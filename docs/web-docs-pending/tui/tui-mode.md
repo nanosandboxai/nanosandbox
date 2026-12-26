@@ -80,8 +80,9 @@ lacks, that HEAD is saved too, under a new `refs/nanosb/<id>-moved-<n>` (never
 an existing ref), and the kill message says so. So is the HEAD of a clone whose
 branch the agent renamed or deleted, and every other branch and stash with
 commits of its own. A clone whose work could not be saved is kept with its
-panel (the message names its path and why) while the other repositories of a
-multi-repo project are still saved and removed. `/kill` tries again;
+panel (the message names its path and why). The other repositories of a
+multi-repo project are still saved; the clone goes as a whole, once all of them
+are. `/kill` tries again;
 `/kill --keep-clone` removes the panel and leaves the clone, which nothing but
 `nanosb cleanup` removes then (`nanosb cleanup --clone <path>` for that one,
 also after the project was moved: run it in the project folder or add
