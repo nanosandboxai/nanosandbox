@@ -215,7 +215,7 @@ fn start(app: &AppHandle, id: u32, conv: Conversation) -> Result<(), ApiError> {
     // Always set: Continue clears a request an earlier action left behind.
     panes.request(id, conv);
     emit(app);
-    let dir = nanosb_host::supervisor::sandboxes_root().join(&sandbox);
+    let dir = nanosb_host::supervisor::sandbox_dir(&sandbox);
     let stale = nanosb_host::supervisor::client::SupervisorClient::at(dir)
         .read_state()
         .map(|s| s.started_at);
@@ -268,7 +268,7 @@ fn spawn_run(
     stale: Option<String>,
     request: Box<dyn FnOnce() -> Result<(), ApiError> + Send>,
 ) -> Result<(), ApiError> {
-    let dir = nanosb_host::supervisor::sandboxes_root().join(&sandbox);
+    let dir = nanosb_host::supervisor::sandbox_dir(&sandbox);
     let client = nanosb_host::supervisor::client::SupervisorClient::at(dir.clone());
     let app = app.clone();
     std::thread::Builder::new()

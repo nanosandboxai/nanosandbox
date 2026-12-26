@@ -90,7 +90,7 @@ pub fn sandbox_dir_gone(sandboxes_root: &Path, name: &str) -> bool {
         && !name.contains('\0');
     plain
         && matches!(
-            std::fs::symlink_metadata(sandboxes_root.join(name)),
+            std::fs::symlink_metadata(nanosb_protocol::dir_of(sandboxes_root, name)),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound
         )
 }

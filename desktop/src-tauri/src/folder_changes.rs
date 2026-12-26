@@ -166,15 +166,11 @@ pub fn compare(base: &Scan, now: &Scan) -> Vec<(&'static str, String)> {
 }
 
 fn baseline_path(desktop_dir: &Path, sandbox: &str) -> PathBuf {
-    desktop_dir
-        .join(BASELINE_DIR)
-        .join(format!("{sandbox}.json"))
+    nanosb_protocol::dir_of(&desktop_dir.join(BASELINE_DIR), &format!("{sandbox}.json"))
 }
 
 fn copies_path(desktop_dir: &Path, sandbox: &str) -> PathBuf {
-    desktop_dir
-        .join(BASELINE_DIR)
-        .join(format!("{sandbox}.files"))
+    nanosb_protocol::dir_of(&desktop_dir.join(BASELINE_DIR), &format!("{sandbox}.files"))
 }
 
 /// Keep a copy of each text file of `scan` in `to`, within the limits; the

@@ -690,7 +690,7 @@ pub fn after_refused(name: &str, e: nanosb_client::Error) -> Result<Forced, ApiE
     if !should_force(&e) {
         return Err(e.into());
     }
-    let dir = nanosb_host::supervisor::sandboxes_root().join(name);
+    let dir = nanosb_host::supervisor::sandbox_dir(name);
     force_stop(&dir, name, &SystemProcesses, TERM_GRACE, KILL_GRACE)
 }
 

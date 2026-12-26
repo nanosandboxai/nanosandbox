@@ -3350,6 +3350,28 @@ async fn spawn_supervisor_panel_reports_project_mount_failure() {
     }
 }
 
+/// A name that is a path (`/add --name`) is refused with the rule for names.
+#[tokio::test]
+async fn a_panel_whose_name_is_no_name_is_not_started() {
+    ensure_fake_running_supervisor();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let config = sandbox::AgentSandboxConfig::builder()
+        .name("../x")
+        .image("alpine:latest")
+        .build();
+    let (_stop, stopped) = tokio::sync::watch::channel(false);
+    spawn_supervisor_panel(config, 7, &tx, stopped).await;
+    drop(tx);
+    let mut failed = None;
+    while let Some(event) = rx.recv().await {
+        if let AppEvent::SandboxFailed { error, .. } = event {
+            failed = Some(error);
+        }
+    }
+    let error = failed.expect("it is refused");
+    assert!(error.contains("is not a sandbox name"), "{error}");
+}
+
 /// `/stop`, then `/restart`: the panel starts the sandbox again, and the state
 /// its last run left says nothing about this start.
 #[cfg(unix)]

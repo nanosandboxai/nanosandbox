@@ -198,6 +198,12 @@ sandbox's supervisor leaves the folder when somebody has started the sandbox
 again. `nanosb stop` ends a start as soon as it has a supervisor. Cloud / shim
 impact: no field or meaning changed; the first start of a name is as before.
 
+`--name` / `SandboxSpec.name` is a single name, never a path (`protocol.md` §4).
+`supervise` refuses anything else as a wrong argument (exit code 2) and the helper
+with `bad_request`, before anything is touched; a removal deletes nothing but a
+folder directly in `$NANOSB_HOME/sandboxes`. Cloud / shim impact: none for the
+ids they use as names.
+
 **Boot phases in `state.json`.** While a sandbox is `starting`, the supervisor
 records its current boot phase in `<sandbox_dir>/state.json` as an optional
 `boot` object: `{ "phase", "detail"?, "phase_started_at", "bytes_done"?,

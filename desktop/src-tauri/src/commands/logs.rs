@@ -369,8 +369,9 @@ pub fn recent_logs(
     live: impl FnOnce() -> Result<Vec<LogLineDto>, ApiError>,
 ) -> Result<RecentLogs, ApiError> {
     check_sandbox_name(sandbox)?;
-    let supervisor =
-        nanosb_host::supervisor::client::SupervisorClient::at(sandboxes_root.join(sandbox));
+    let supervisor = nanosb_host::supervisor::client::SupervisorClient::at(
+        nanosb_protocol::dir_of(sandboxes_root, sandbox),
+    );
     if supervisor.is_running() {
         match live() {
             Ok(lines) => {
@@ -448,8 +449,7 @@ pub fn boot_log_tail(
 ) -> Result<Vec<String>, ApiError> {
     use std::io::{Read, Seek, SeekFrom};
     check_sandbox_name(sandbox)?;
-    let path = sandboxes_root
-        .join(sandbox)
+    let path = nanosb_protocol::dir_of(sandboxes_root, sandbox)
         .join("logs")
         .join("supervisor.log");
     let mut file = match std::fs::File::open(&path) {
@@ -480,11 +480,7 @@ fn read_error(sandbox: &str, e: &std::io::Error) -> ApiError {
 
 /// Refuse anything but a plain sandbox name (it becomes a path segment).
 pub(crate) fn check_sandbox_name(sandbox: &str) -> Result<(), ApiError> {
-    if sandbox.is_empty()
-        || sandbox == "."
-        || sandbox == ".."
-        || sandbox.contains(['/', '\\', '\0'])
-    {
+    if !nanosb_protocol::is_plain_name(sandbox) {
         return Err(ApiError::new(
             ApiErrorCode::NotFound,
             format!("not a sandbox name: {sandbox:?}"),

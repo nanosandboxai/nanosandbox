@@ -200,9 +200,10 @@ pub fn sandbox_control_socket(name: &str) -> PathBuf {
     sandbox_dir(name).join(nanosb_protocol::CONTROL_SOCKET_FILE)
 }
 
-/// Resolve a sandbox's state directory.
+/// Resolve a sandbox's state directory. For text that is no sandbox name, a
+/// path that can't be used ([`nanosb_protocol::dir_of`]).
 pub fn sandbox_dir(name: &str) -> PathBuf {
-    nanosb_home().join("sandboxes").join(name)
+    nanosb_protocol::dir_of(&nanosb_home().join("sandboxes"), name)
 }
 
 /// The nanosandbox state home: `NANOSB_HOME` if set and non-empty, else

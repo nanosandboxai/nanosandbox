@@ -22,7 +22,7 @@ pub trait SandboxKiller {
     /// The folder of `sandbox`, whose records say whether all of its work is
     /// in the project.
     fn sandbox_dir(&self, sandbox: &str) -> PathBuf {
-        nanosb_host::supervisor::sandboxes_root().join(sandbox)
+        nanosb_host::supervisor::sandbox_dir(sandbox)
     }
 }
 

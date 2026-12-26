@@ -436,15 +436,18 @@ pub fn gc_save_clone(clone: &Path, configs: &[String]) -> Result<Vec<String>, St
     Ok(notes)
 }
 
-/// Remove each dir `gc_scan` found, reporting every result: a dir that
+/// Remove each dir `gc_scan` found under `root`, reporting every result: a dir that
 /// could not be removed is never counted as removed. One that was started since
 /// the scan is not removed.
-pub fn gc_remove(dirs: &[PathBuf]) -> Vec<(PathBuf, std::io::Result<()>)> {
-    dirs.iter().map(|d| (d.clone(), gc_remove_one(d))).collect()
+pub fn gc_remove(root: &Path, dirs: &[PathBuf]) -> Vec<(PathBuf, std::io::Result<()>)> {
+    let sandboxes = root.join("sandboxes");
+    dirs.iter()
+        .map(|d| (d.clone(), gc_remove_one(&sandboxes, d)))
+        .collect()
 }
 
-fn gc_remove_one(dir: &Path) -> std::io::Result<()> {
-    crate::starting::hold(dir, Duration::from_millis(200))?.remove()
+fn gc_remove_one(sandboxes: &Path, dir: &Path) -> std::io::Result<()> {
+    crate::starting::hold(dir, Duration::from_millis(200))?.remove(sandboxes)
 }
 
 /// `/gc`'s scan under one state `root`: every `<root>/sandboxes/<name>`
@@ -890,7 +893,7 @@ mod tests {
         std::fs::create_dir_all(&stuck).unwrap();
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&locked_parent, std::fs::Permissions::from_mode(0o555)).unwrap();
-        let results = gc_remove(&[ok.clone(), stuck.clone()]);
+        let results = gc_remove(root.path(), &[ok.clone(), stuck.clone()]);
         std::fs::set_permissions(&locked_parent, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert_eq!(results.len(), 2);
         assert_eq!(results[0].0, ok);
@@ -918,7 +921,7 @@ mod tests {
             .share_mode(0)
             .open(stuck.join("state.json"))
             .unwrap();
-        let results = gc_remove(&[ok.clone(), stuck.clone()]);
+        let results = gc_remove(root.path(), &[ok.clone(), stuck.clone()]);
         drop(held);
         assert_eq!(results.len(), 2);
         assert_eq!(results[0].0, ok);

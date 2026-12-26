@@ -303,6 +303,14 @@ Sandbox-scoped verbs carry an optional `name`. On a per-sandbox socket the name
 may be omitted (the socket is already bound to one sandbox); on the global
 helper socket it is required.
 
+A name is one normal path component, as it names a folder of the host: not empty
+or blank, not `.` or `..`, and without `/`, `\`, control characters or a drive
+(`C:`), on every system; on Windows also no other `:` and not only dots and
+spaces. Anything else is answered with `bad_request` before the sandbox is looked
+for, and nothing is read, written or removed. The same holds for the names of
+snapshots and volumes. Unusual names that are one (spaces, capitals, `.hidden`)
+stay usable.
+
 ### 4.1 Request verbs
 
 The complete inventory, matching `crates/protocol/src/verbs.rs` 1:1.
@@ -785,7 +793,7 @@ on.
 
 | Code | Meaning |
 |---|---|
-| `bad_request` | The request could not be parsed / is malformed. |
+| `bad_request` | The request could not be parsed / is malformed, or a name in it is none (§4). |
 | `incompatible_version` | The protocol version is incompatible. |
 | `not_found` | The named sandbox does not exist. |
 | `invalid_state` | The sandbox exists but is not in a state to serve the request. |

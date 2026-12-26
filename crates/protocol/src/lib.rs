@@ -22,6 +22,7 @@ pub mod exec_v2;
 pub mod frame;
 pub mod guest_fs;
 pub mod hello;
+pub mod name;
 pub mod types;
 pub mod utf8_carry;
 pub mod verbs;
@@ -33,6 +34,7 @@ pub use guest_fs::{FsRequest, FsResponse};
 pub use hello::{
     capabilities_for, cmp_version, version_in_range, Capability, HelloRequest, HelloResponse,
 };
+pub use name::{check_sandbox_name, dir_of, is_plain_name};
 pub use types::*;
 pub use utf8_carry::Utf8Carry;
 pub use verbs::*;

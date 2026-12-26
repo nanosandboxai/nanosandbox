@@ -159,7 +159,10 @@ pub fn save_config_clones(
             }
             continue;
         }
-        let config = crate::reconcile::sandbox_config_text(&scan.sandboxes_root.join(name))?;
+        let config = crate::reconcile::sandbox_config_text(&nanosb_protocol::dir_of(
+            scan.sandboxes_root,
+            name,
+        ))?;
         let branch = nanosb_host::clone_ops::leftover_branch(&[config], &clone);
         notes.extend(save_leftover(&source, &clone, branch.as_deref())?);
     }
@@ -284,7 +287,8 @@ pub fn clones_of_sandbox(
     referenced: &HashSet<PathBuf>,
     clones_dir: &dyn Fn(&Path) -> PathBuf,
 ) -> Result<Vec<(PathBuf, PathBuf)>, String> {
-    let text = crate::reconcile::sandbox_config_text(&sandboxes_root.join(name))?;
+    let text =
+        crate::reconcile::sandbox_config_text(&nanosb_protocol::dir_of(sandboxes_root, name))?;
     let mut out = Vec::new();
     let mut seen = HashSet::new();
     for project in projects {

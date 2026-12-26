@@ -2237,7 +2237,10 @@ pub(crate) async fn spawn_supervisor_panel(
     });
 
     // Held until the sandbox runs.
-    let _starting = match nanosb_host::starting::claim(&sandbox_dir) {
+    let starting = nanosb_protocol::check_sandbox_name(&name)
+        .map_err(|e| anyhow::anyhow!(e.message))
+        .and_then(|()| nanosb_host::starting::claim(&sandbox_dir));
+    let _starting = match starting {
         Ok(claim) => claim,
         Err(e) => {
             let _ = tx.send(AppEvent::SandboxFailed {
@@ -2445,7 +2448,7 @@ fn handle_lifecycle(app: &mut App, target: Option<&str>, op: LifecycleOp) {
     };
     if matches!(op, LifecycleOp::Restart) {
         // A restart re-uses the saved mounts: refuse when the clone is gone.
-        let dir = nanosb_host::supervisor::sandboxes_root().join(&sname);
+        let dir = nanosb_host::supervisor::sandbox_dir(&sname);
         if let Err(why) = nanosb_host::agent::check_restart_mounts(&dir) {
             app.set_status_message(why);
             return;
@@ -3850,7 +3853,7 @@ async fn handle_command_inner(app: &mut App, cmd: Command, tx: &mpsc::UnboundedS
                     // A restart re-uses the saved mounts: refuse when the
                     // clone is gone (as `handle_lifecycle` does for a live one).
                     if let Some(name) = app.panels[idx].supervisor_name() {
-                        let dir = nanosb_host::supervisor::sandboxes_root().join(name);
+                        let dir = nanosb_host::supervisor::sandbox_dir(name);
                         if let Err(why) = nanosb_host::agent::check_restart_mounts(&dir) {
                             app.set_status_message(why);
                             return;
@@ -3990,7 +3993,7 @@ fn handle_gc(app: &mut App, dry_run: bool) {
     let scan = nanosb_host::disk::gc_scan(&root);
     let failed: Vec<String> = match dry_run {
         true => Vec::new(),
-        false => nanosb_host::disk::gc_remove(&scan.dead_dirs)
+        false => nanosb_host::disk::gc_remove(&root, &scan.dead_dirs)
             .into_iter()
             .filter_map(|(dir, done)| Some(format!("Kept {}: {}.", dir.display(), done.err()?)))
             .collect(),
@@ -5936,8 +5939,7 @@ fn add_agent(
         panel.agent_type = Some(agent_type);
     }
 
-    // An empty name maps the sandbox dir to the shared sandboxes root (see
-    // `run_supervisor`), so always resolve a concrete name when one is omitted.
+    // A sandbox needs a name of its own: always resolve one when it is omitted.
     let resolved_name = match name {
         Some(n) => n.to_string(),
         None => generate_sandbox_name(agent),

@@ -296,10 +296,11 @@ fn handle(stream: LocalStream) -> anyhow::Result<()> {
             req => dispatch(&mut writer, req),
         };
         if let Err(e) = result {
-            let _ = write_message(
-                &mut writer,
-                &Response::Error(ProtocolError::internal(e.to_string())),
-            );
+            let e = match e.downcast::<NoName>() {
+                Ok(NoName(e)) => e,
+                Err(e) => ProtocolError::internal(e.to_string()),
+            };
+            let _ = write_message(&mut writer, &Response::Error(e));
         }
     }
 }
@@ -391,10 +392,13 @@ fn dispatch(writer: &mut LocalStream, req: Request) -> anyhow::Result<()> {
                 }),
             )
         }
-        Request::Get { name } => match sandbox_info(&name) {
-            Some(info) => send(writer, &Response::Sandbox(info)),
-            None => send(writer, &Response::Error(not_found(&name))),
-        },
+        Request::Get { name } => {
+            let name = require_name(Some(name))?;
+            match sandbox_info(&name) {
+                Some(info) => send(writer, &Response::Sandbox(info)),
+                None => send(writer, &Response::Error(not_found(&name))),
+            }
+        }
         Request::Create(spec) => create(writer, spec.spec),
         Request::Start { name } => start_or_restart(writer, require_name(name)?, false),
         Request::Restart { name } => start_or_restart(writer, require_name(name)?, true),
@@ -722,7 +726,7 @@ fn create(writer: &mut LocalStream, spec: nanosb_protocol::SandboxSpec) -> anyho
         return send(writer, &Response::Error(err));
     }
     let name = match spec.name.clone() {
-        Some(n) => n,
+        Some(n) => require_name(Some(n))?,
         None => {
             return send(
                 writer,
@@ -730,7 +734,7 @@ fn create(writer: &mut LocalStream, spec: nanosb_protocol::SandboxSpec) -> anyho
             )
         }
     };
-    let dir = sandboxes_dir().join(&name);
+    let dir = nanosb_host::supervisor::sandbox_dir(&name);
     if dir.join(nanosb_protocol::STATE_FILE).exists() {
         if !spec.replace {
             return send(
@@ -800,8 +804,24 @@ fn host_volume(
     nanosb_cli::supervisor::volumes::respond(registry, req)
 }
 
+/// A request names a sandbox with text that is no name: answered as it is,
+/// where any other error of a verb is `internal`.
+#[derive(Debug)]
+struct NoName(ProtocolError);
+
+impl std::fmt::Display for NoName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl std::error::Error for NoName {}
+
+/// The sandbox a request is about, before anything is done with its name.
 fn require_name(name: Option<String>) -> anyhow::Result<String> {
-    name.ok_or_else(|| anyhow::anyhow!("sandbox name is required for this verb"))
+    let name = name.ok_or_else(|| anyhow::anyhow!("sandbox name is required for this verb"))?;
+    nanosb_protocol::check_sandbox_name(&name).map_err(NoName)?;
+    Ok(name)
 }
 
 fn not_found(name: &str) -> ProtocolError {
@@ -814,7 +834,7 @@ fn snapshot_create(
 ) -> anyhow::Result<()> {
     let store = nanosb_cli::supervisor::snapshots::SnapshotStore::new();
     let name = require_name(spec.name.clone())?;
-    let dir = sandboxes_dir().join(&name);
+    let dir = nanosb_host::supervisor::sandbox_dir(&name);
     if !dir.exists() {
         return send(writer, &Response::Error(not_found(&name)));
     }
@@ -856,7 +876,11 @@ fn snapshot_materialize(
     spec: nanosb_protocol::SnapshotRestoreSpec,
 ) -> anyhow::Result<()> {
     let store = nanosb_cli::supervisor::snapshots::SnapshotStore::new();
-    let new_dir = sandboxes_dir().join(&spec.name);
+    let spec = nanosb_protocol::SnapshotRestoreSpec {
+        name: require_name(Some(spec.name))?,
+        ..spec
+    };
+    let new_dir = nanosb_host::supervisor::sandbox_dir(&spec.name);
     // Never over a sandbox that runs or is being started.
     let _starting = match nanosb_host::starting::claim(&new_dir) {
         Ok(claim) => claim,
@@ -871,7 +895,7 @@ fn snapshot_materialize(
         Ok(info) => {
             rebind_restored(
                 &new_dir,
-                &sandboxes_dir().join(&info.sandbox),
+                &nanosb_host::supervisor::sandbox_dir(&info.sandbox),
                 &info.sandbox,
                 &spec.name,
             );
@@ -1037,9 +1061,7 @@ fn rebind_restored(new_dir: &Path, old_dir: &Path, old_name: &str, new_name: &st
 }
 
 fn sandbox_facing_socket(name: &str) -> PathBuf {
-    sandboxes_dir()
-        .join(name)
-        .join(nanosb_protocol::CONTROL_SOCKET_FILE)
+    nanosb_host::supervisor::sandbox_dir(name).join(nanosb_protocol::CONTROL_SOCKET_FILE)
 }
 
 /// Forward a sandbox-scoped request to the target sandbox's control socket and
@@ -1210,7 +1232,9 @@ fn list_sandboxes(
     if let Ok(entries) = std::fs::read_dir(sandboxes_dir()) {
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().to_string();
-            if let Some(info) = sandbox_info_unpaused(&sandboxes_dir().join(&name), &name) {
+            if let Some(info) =
+                sandbox_info_unpaused(&nanosb_host::supervisor::sandbox_dir(&name), &name)
+            {
                 if !all && !matches!(info.state, nanosb_protocol::SandboxState::Running) {
                     continue;
                 }
@@ -1241,7 +1265,11 @@ fn list_sandboxes(
     let paused = nanosb_platform::process::suspended_among(&pids).unwrap_or_default();
     for info in &mut page {
         let suspended = !info.detached && info.pid.is_some_and(|p| paused.contains(&p));
-        tell_suspended(info, &sandboxes_dir().join(&info.name), suspended);
+        tell_suspended(
+            info,
+            &nanosb_host::supervisor::sandbox_dir(&info.name),
+            suspended,
+        );
     }
     let next_cursor = match limit {
         Some(n) if page.len() > n => {
@@ -1265,7 +1293,7 @@ fn selector_matches(labels: &std::collections::HashMap<String, String>, selector
 }
 
 fn sandbox_info(name: &str) -> Option<SandboxInfo> {
-    sandbox_info_in(&sandboxes_dir().join(name), name)
+    sandbox_info_in(&nanosb_host::supervisor::sandbox_dir(name), name)
 }
 
 /// What the sandbox folder `dir` of `name` says about it.
@@ -1348,7 +1376,7 @@ fn sandbox_info_unpaused(dir: &Path, name: &str) -> Option<SandboxInfo> {
 /// The answer to a stop of `name` whose supervisor died and left its VM: it
 /// is ended here. `None`: there is no such VM, ask the supervisor.
 fn end_orphan(name: &str) -> Option<Response> {
-    match nanosb_host::supervisor::vm::end_orphan(&sandboxes_dir().join(name)) {
+    match nanosb_host::supervisor::vm::end_orphan(&nanosb_host::supervisor::sandbox_dir(name)) {
         Ok(nanosb_host::supervisor::vm::Orphan::None) => None,
         Ok(_) => Some(Response::Ok {
             version: HELPER_VERSION.to_string(),
@@ -1361,7 +1389,7 @@ fn remove_sandbox(writer: &mut LocalStream, name: &str, force: bool) -> anyhow::
     if force {
         stop_sandbox(name);
     }
-    let dir = sandboxes_dir().join(name);
+    let dir = nanosb_host::supervisor::sandbox_dir(name);
     // Never under a VM that still writes to it.
     if let Some(refused @ Response::Error(_)) = end_orphan(name) {
         return send(writer, &refused);
@@ -1386,7 +1414,7 @@ fn remove_folder(dir: &Path) -> Result<(), ProtocolError> {
     use nanosb_host::starting::{hold, REMOVE_WAIT};
     hold(dir, REMOVE_WAIT)
         .map_err(|e| ProtocolError::invalid_state(e.to_string()))?
-        .remove()
+        .remove(&sandboxes_dir())
         .map_err(|e| ProtocolError::io(format!("cannot remove {}: {e}", dir.display())))
 }
 

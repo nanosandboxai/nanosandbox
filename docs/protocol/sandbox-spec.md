@@ -38,7 +38,7 @@ or has a serde default, so a minimal create is `{"image":"alpine"}`.
 
 | Field | Type | JSON key | Default | Required | Units | Notes |
 |---|---|---|---|---|---|---|
-| `name` | `Option<String>` | `name` | `None` (skip) | no | — | Optional sandbox handle name. |
+| `name` | `Option<String>` | `name` | `None` (skip) | no | — | Optional sandbox handle name: a single name, not a path (protocol.md §4); anything else is `bad_request`. |
 | `image` | `String` | `image` | — | **yes** | — | OCI image reference. |
 | `cpus` | `Option<u32>` | `cpus` | `None` (skip) | no | vCPU count | Cloud `vcpu`. |
 | `memory_mb` | `Option<u32>` | `memory_mb` | `None` (skip) | no | MiB | Cloud `memory_mib`. |

@@ -389,7 +389,7 @@ pub(crate) fn record_mcp(
     super::mcp::prune_to(app, name, &mcp);
     if let Err(e) = crate::sandbox_mcp::record_created(
         &nanosb_host::supervisor::nanosb_home(),
-        &nanosb_host::supervisor::sandboxes_root().join(name),
+        &nanosb_host::supervisor::sandbox_dir(name),
         name,
         mcp,
         started_ms,
@@ -510,7 +510,7 @@ pub fn remove_leftover(
     sandbox: &str,
     killer: &dyn crate::agents::SandboxKiller,
 ) -> Result<(), ApiError> {
-    let dir = sandboxes_root.join(sandbox);
+    let dir = nanosb_protocol::dir_of(sandboxes_root, sandbox);
     if !dir.is_dir() {
         return Ok(());
     }
@@ -527,7 +527,7 @@ pub fn remove_leftover(
     }
     if dir.exists() {
         nanosb_host::starting::hold(&dir, nanosb_host::starting::REMOVE_WAIT)
-            .and_then(|held| held.remove())
+            .and_then(|held| held.remove(sandboxes_root))
             .map_err(|e| ApiError::internal(format!("cannot remove {}: {e}", dir.display())))?;
     }
     Ok(())
