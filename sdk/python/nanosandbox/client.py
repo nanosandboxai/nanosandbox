@@ -166,6 +166,12 @@ class SandboxBuilder:
     _hostname: Optional[str] = None
     _secret_env: Dict[str, str] = field(default_factory=dict)
 
+    # Setting `detached`, `hostname` or `secret_env` directly counts like
+    # calling the method of that name.
+    def __setattr__(self, name: str, value: Any) -> None:
+        private = name in ("detached", "hostname", "secret_env")
+        super().__setattr__(f"_{name}" if private else name, value)
+
     def with_name(self, name: str) -> "SandboxBuilder":
         self.name = name
         return self
