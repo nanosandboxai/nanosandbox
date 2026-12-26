@@ -137,6 +137,9 @@ with ManagedRuntime() as rt:
     box.remove(force=True)
 ```
 
+`remove(force=True)` stops the sandbox first. Without `force` a sandbox that runs is refused
+(`invalid_state`): wait until it has stopped, or try again.
+
 Codex waits for stdin when it is not a TTY, so redirect it from `/dev/null`;
 this image uses `CODEX_API_KEY` for API-key auth. For Claude, use
 `claude --print "<prompt>"` with `ANTHROPIC_API_KEY`. See

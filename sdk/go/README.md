@@ -108,6 +108,9 @@ func main() {
 }
 ```
 
+`Remove(true)` stops the sandbox first. `Remove(false)` of a sandbox that runs is refused
+(`invalid_state`): wait until it has stopped, or try again.
+
 Expected output:
 
 ```text

@@ -46,6 +46,9 @@ with ManagedRuntime() as rt:
     box.remove(force=True)
 ```
 
+`remove(force=True)` stops the sandbox first. Without `force` a sandbox that runs is refused
+(`invalid_state`): wait until it has stopped, or try again.
+
 Expected output:
 
 ```text
