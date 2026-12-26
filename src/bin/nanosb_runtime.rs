@@ -1042,7 +1042,11 @@ fn rebind_restored(new_dir: &Path, old_dir: &Path, old_name: &str, new_name: &st
         // Paths inside the JSON (and inside the JSON strings it embeds).
         let mut text = text.replace(&from, &to);
         let (from2, to2) = (esc(Path::new(&from)), esc(Path::new(&to)));
-        text = text.replace(&from2, &to2);
+        // (The same text where nothing is escaped: once is enough, or a new
+        // name that begins with the old one would be named twice.)
+        if from2 != from {
+            text = text.replace(&from2, &to2);
+        }
         let quoted = |n: &str| format!("\"name\":\"{n}\"");
         let quoted2 = |n: &str| format!("\\\"name\\\":\\\"{n}\\\"");
         text = text
@@ -1454,11 +1458,12 @@ mod tests {
 
     /// A fork or a restored snapshot of a sandbox with a project works in the
     /// same clone as the one it was taken of, on Windows too: its config still
-    /// says `shared` and its mount still names the clone.
+    /// says `shared` and its mount still names the clone. Its own folder is
+    /// named once, though its name begins with the source's (as the app's forks').
     #[test]
     fn a_fork_keeps_the_clone_as_its_workspace() {
         let tmp = tempfile::tempdir().unwrap();
-        let (old, new) = (tmp.path().join("one"), tmp.path().join("two"));
+        let (old, new) = (tmp.path().join("one"), tmp.path().join("one-fork"));
         std::fs::create_dir(&new).unwrap();
         let clone = tmp.path().join("clones/a1");
         let config = serde_json::json!({
@@ -1476,7 +1481,7 @@ mod tests {
         std::fs::write(new.join("config.json"), &config).unwrap();
         std::fs::write(new.join("deploy.json"), deploy.to_string()).unwrap();
 
-        rebind_restored(&new, &old, "one", "two");
+        rebind_restored(&new, &old, "one", "one-fork");
 
         let read = |f: &str| -> serde_json::Value {
             serde_json::from_str(&std::fs::read_to_string(new.join(f)).unwrap()).unwrap()
@@ -1486,7 +1491,7 @@ mod tests {
             serde_json::from_str(deploy[k].as_str().unwrap()).unwrap()
         };
         for config in [read("config.json"), inner("config_json")] {
-            assert_eq!(config["name"], "two");
+            assert_eq!(config["name"], "one-fork");
             assert_eq!(config["workspace_mode"], "shared");
         }
         let mounts = inner("extra_mounts_json");
