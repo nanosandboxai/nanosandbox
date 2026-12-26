@@ -50,60 +50,11 @@
   followed) instead of one lookup per level; prototyped at about 3 µs per
   `readlink` check and 21 µs per `check_change`, with the same answers.
 
-- `9b03eb93`..`e506c631` — virtiofs on Linux when the server is not root (it
-  cannot chown); a root server and the macOS server are unchanged:
-  - the guest's owner, group and mode are kept in the
-    `user.containers.override_stat` xattr, as on macOS, and `trusted.*`
-    attributes as `user.virtiofs.trusted.*`; owners of symlinks, fifos and
-    sockets last for one VM run
-  - on the root share an entry without a record is root's, not the host user's,
-    and host modes are only the server's own access (0600 / 0700); a host file
-    system without `user.*` xattrs is refused as a writable root
-  - a create of a name that already exists is ESTALE, so the guest's kernel
-    looks it up and checks the caller first
-
-  **The runtime must match**: it records the owner of image files
-  (`finish_entry` in `crates/runtime/src/image.rs`) and of what it makes itself
-  (`set_guest_owner` in `crates/runtime/src/runtime/libkrun.rs`). With an older
-  runtime all of these are root's in the guest.
-
 `runtime/scripts/build-libkrun.sh` fetches that branch's pinned commit by SHA
-(`e506c631`, the tip of `nanosandbox` on 2026-12-24; it contains `78c8c5b7`)
+(`be5ecd82`, the virtiofs work on top of the `nanosandbox` tip `ac1c9923`; it
+contains `78c8c5b7`)
 and no longer applies patches at build time. The patch file below
 is kept only as a historical record of the original next-mode change.
-
-## The Windows patches (`nanosanbox-win`, `deps/libkrun-patches`)
-
-Windows builds `krun.dll` from upstream libkrun 2.0 (`f6f5811a`) plus patches
-0001–0024, not from this fork. Checked on 2026-12-25 against the fork
-(`e506c631`), the fork's `main` (`be45d4cc`) and upstream `main` (`04d1f052`).
-The two never meet in one build. When one side changes, look at the other:
-
-| Subject | Fork (macOS, Linux) | Windows patch | Relation |
-|---|---|---|---|
-| Append at the host's end of file | `1dba2194`..`4f62a586` | 0008 | both backports of upstream; 0008 is upstream `6046d5c6` |
-| ESTALE for a file the host changed | `5494922d`..`78382466` | 0009, 0024 | `clock.rs` is the same file; `stale.rs` too, but for `is_nameless` (Windows only, 0024) |
-| Memory limit for each VM | `548ac8f4`, `f6460c15` | 0021 | `budget.rs` is the same file |
-| Malformed requests, plain names, read-only opens | `b6518526`, `e98b92bf`, `316f0304` | 0020 | same rules in `server.rs` / `read_only.rs`, ported to 2.0 |
-| Entries moved out of the share, changes by name | `fab3e2db`, `be5ecd82` | 0016 | same rule, own code |
-| Who owns an entry without a record | `31e6e523`: root on the root share, else the host user | 0007, 0022: the owner of the share, or of the mount point | different on purpose: on Windows the root is always a disk image, never a share |
-| Where owners are kept | `override_stat` xattr | `$LXUID` / `$LXGID` / `$LXMOD` attributes | different on purpose: the format WSL uses |
-| Create of a name that already exists | `e506c631`, Linux only | none | **OPEN**: `create` in `windows/passthrough.rs` and in the fork's `macos/passthrough.rs` still opens (and truncates) the existing file without the guest's permission check; macOS also gives it to the caller |
-
-0001–0006 are also in the fork's `main`, squashed into `be45d4cc`. No build
-uses that copy; the patch files are the source.
-
-What upstream has done since `f6f5811a`, for the next move of the Windows pin
-(21 of the 24 patches do not apply to `04d1f052` as they are):
-
-- `6046d5c6` is 0008: drop the patch.
-- `5f315080`, `04d1f052` (metadata through the inode's own file) and `37dd1669`
-  (rename over an open file) solve what 0009, 0010 and 0018 solve another way:
-  keep one of the two, not both.
-- `aa533d26` (a removed name goes at once although the file is open) has no
-  counterpart: 0001–0024 still delete with `FileDispositionInformation`.
-- `df895edb` (stored modes) touches the code of 0007 and 0023; the init rewrite
-  that of 0004 and 0005; per-CPU queues (`7b4f1ec3`) that of 0020 and 0021.
 
 ## Purpose
 

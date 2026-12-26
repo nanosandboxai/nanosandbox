@@ -27,8 +27,6 @@ pub use validation::{
 #[cfg(unix)]
 mod ffi;
 #[cfg(unix)]
-mod guest_owner;
-#[cfg(unix)]
 pub(crate) mod gvproxy;
 #[cfg(unix)]
 mod libkrun;

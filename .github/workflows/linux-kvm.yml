@@ -631,9 +631,9 @@ jobs:
           "NANOSB_DEPS_DIR=$d\bin" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
           "NANOSB_GUEST_BIN_DIR=$d\bin" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
           if (-not (Test-Path "$d\bin\exec-agent")) { throw "no exec-agent in the runtime zip" }
-          # Short: gvproxy's socket path below it must stay under 108 characters.
-          New-Item -ItemType Directory -Force 'C:\nsbh' | Out-Null
-          "NANOSB_HOME=C:\nsbh" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+          # On purpose the long path that once broke every sandbox (socket path limit).
+          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\nanosb-home" | Out-Null
+          "NANOSB_HOME=$env:RUNNER_TEMP\nanosb-home" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
           Get-ChildItem "$d\bin"
       - uses: actions/download-artifact@v4
         with:
@@ -650,34 +650,22 @@ jobs:
           @("NANOSB_RUNTIME_BIN=$env:NANOSB_DEPS_DIR\nanosb-runtime.exe", "NANOSB_BIN=$env:NANOSB_DEPS_DIR\nanosb.exe",
             "NANOSB_BINARY_PATH=$env:NANOSB_DEPS_DIR\nanosb.exe", "NANOSB_CLI=$env:NANOSB_DEPS_DIR\nanosb.exe",
             "NANOSB_AGENT_TEST_BIN=$env:RUNNER_TEMP\guest-tests\exec-agent-lib-tests") | Out-File $env:GITHUB_ENV -Append -Encoding utf8
-      - name: "Diagnose: roots for Docker Hub, gvproxy socket path length"
+      - name: "Proof: the first pull on a fresh machine"
         run: |
-          New-Item -ItemType Directory -Force C:\nsblog | Out-Null; Start-Transcript C:\nsblog\diagnose.txt | Out-Null
+          New-Item -ItemType Directory -Force C:\nsblog | Out-Null
+          "roots before: $(@(Get-ChildItem Cert:\CurrentUser\Root).Count), Starfield G2: $(@(Get-ChildItem Cert:\CurrentUser\Root | Where-Object Subject -match 'Starfield Services Root Certificate Authority - G2').Count)" | Tee-Object C:\nsblog\first_pull.txt
+          & "$env:NANOSB_DEPS_DIR\nanosb.exe" pull library/alpine:latest 2>&1 | Tee-Object -Append C:\nsblog\first_pull.txt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: "Diagnose: /proc/meminfo in the guest"
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
           $ErrorActionPreference = 'Continue'
-          function Roots($when) {
-            "== $when"
-            Get-ChildItem Cert:\CurrentUser\Root | Where-Object Subject -match 'Amazon|Starfield|ISRG|Sectigo|USERTrust' | ForEach-Object { "  $($_.Subject)" } | Sort-Object -Unique
-            "  total: $(@(Get-ChildItem Cert:\CurrentUser\Root).Count)"
-          }
-          $nsb = "$env:NANOSB_DEPS_DIR\nanosb.exe"
-          Roots 'before anything'
-          $env:RUST_LOG = 'debug'
-          & $nsb pull library/alpine:latest 2>&1 | Select-String -Pattern 'root|cert|tls|error|Issuer|pull' | Select-Object -First 30; "pull 1 exit=$LASTEXITCODE"
-          Roots 'after pull 1'
-          try { $x = Invoke-WebRequest https://index.docker.io/v2/ -SkipHttpErrorCheck; "Windows' own TLS: HTTP $($x.StatusCode)" } catch { "Windows' own TLS failed: $_" }
-          Roots 'after a request through Windows'
-          & $nsb pull library/alpine:latest 2>&1 | Select-String -Pattern 'root|cert|tls|error|Issuer|pull' | Select-Object -First 30; "pull 2 exit=$LASTEXITCODE"
-          $env:RUST_LOG = ''
-          foreach ($len in 100, 106, 107, 108, 110) {
-            $d = 'C:\nsbg\' + ('x' * ($len - 'C:\nsbg\'.Length - '\gvproxy-vm.sock'.Length))
-            New-Item -ItemType Directory -Force $d | Out-Null
-            $vm = "$d\gvproxy-vm.sock"; $u = 'unix://' + $vm.Substring(2).Replace('\', '/')
-            $p = Start-Process "$env:NANOSB_DEPS_DIR\gvproxy.exe" -ArgumentList '-listen-qemu', $u, '-ssh-port', '-1' -WorkingDirectory $d -PassThru -NoNewWindow -RedirectStandardError "$d\e.txt" -RedirectStandardOutput "$d\o.txt"
-            Start-Sleep 2
-            "path $($vm.Length) chars: exited=$($p.HasExited) socket=$(Test-Path $vm) $((Get-Content "$d\e.txt" -ErrorAction SilentlyContinue | Select-Object -Last 2) -join ' / ')"
-            if (-not $p.HasExited) { $p.Kill() }
-          }
+          & "$env:NANOSB_DEPS_DIR\nanosb.exe" run -f --name meminfo --memory 1536 library/alpine:latest sh -c "uname -r; grep -n Total /proc/meminfo; ls -l /proc/meminfo; mount | grep -i meminfo" 2>&1 | Tee-Object C:\nsblog\meminfo.txt
           exit 0
+      - name: "Save logs early"
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with: { name: "winlog-early", path: 'C:\nsblog', retention-days: 7 }
       - name: Pull the Docker test image
         run: '& "$env:NANOSB_DEPS_DIR\nanosb.exe" pull $env:NANOSB_TEST_DOCKER_IMAGE'
       - name: "runtime · crates/client/tests/kill_durability_live.rs"

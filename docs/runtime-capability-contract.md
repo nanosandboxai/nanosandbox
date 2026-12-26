@@ -296,13 +296,6 @@ rootfs still uses the bundle prepared by `create`. The old
 `RuntimeSandbox::restart` helper was removed because it re-created through
 `create` and dropped the next-mode console and mounts.
 
-The runtime never re-owns or chmods the path it is given. On Linux without
-`CAP_SETUID`, though, libkrun shows the files of a `local_dir` root as root's
-(it keeps guest owners in an xattr, and these have none), so a workload with
-another `user` cannot write to folders that were there before, its home
-included. Folders the runtime makes for it (a missing home, mount targets) are
-its own. A root host, such as a node agent or shim run as root, is unaffected.
-
 ### 3.3 Resident exec agent and workload stdin (Epic 178)
 
 The exec channel is served by the guest `exec-agent` (a vsock server on port

@@ -33,19 +33,7 @@ const WHITEOUT_PREFIX: &str = ".wh.";
 /// Format stamp of a rootfs cache entry (`extracted/<digest>/format`). An
 /// entry without this exact stamp (older layouts, which kept whiteout files
 /// in the tree, or a half-written entry) is rebuilt, never cloned.
-/// A Linux entry also names where its owners are: in xattrs, with host modes
-/// only the server can use, or on the files themselves. A host user of one
-/// kind cannot use the other's entry, nor an unprivileged one that of format 2.
-fn rootfs_cache_format() -> &'static str {
-    #[cfg(target_os = "linux")]
-    return if ownership_in_xattrs() {
-        "nanosb-rootfs-cache 3 xattr-owners\n"
-    } else {
-        "nanosb-rootfs-cache 3 host-owners\n"
-    };
-    #[cfg(not(target_os = "linux"))]
-    "nanosb-rootfs-cache 2\n"
-}
+const ROOTFS_CACHE_FORMAT: &str = "nanosb-rootfs-cache 2\n";
 /// Held (flock) by every publisher of a rootfs cache entry, so a valid entry
 /// is never moved aside as stale by a racing create.
 const ROOTFS_PUBLISH_LOCK: &str = ".publish.lock";
@@ -147,49 +135,15 @@ fn clear_lower_children(
     Ok(())
 }
 
-/// The guest's `uid:gid:mode` of an entry, read by libkrun's virtiofs servers.
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-pub(crate) const OVERRIDE_STAT: &str = "user.containers.override_stat";
-
-/// Whether image ownership goes into xattrs: on macOS always, on Linux when
-/// the host user cannot chown. There the test is libkrun's own (its virtiofs
-/// server's `virtual_owner`): no effective `CAP_SETUID`, whatever the uid.
-#[cfg(target_os = "macos")]
-pub(crate) fn ownership_in_xattrs() -> bool {
-    true
-}
-
-#[cfg(target_os = "linux")]
-pub(crate) fn ownership_in_xattrs() -> bool {
-    static IN_XATTRS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *IN_XATTRS.get_or_init(|| {
-        let status = fs::read_to_string("/proc/self/status").unwrap_or_default();
-        // SAFETY: geteuid has no preconditions and cannot fail.
-        !has_cap_setuid(&status).unwrap_or_else(|| unsafe { libc::geteuid() } == 0)
-    })
-}
-
-/// Whether `/proc/<pid>/status` shows an effective `CAP_SETUID` (bit 7).
-#[cfg(any(target_os = "linux", test))]
-fn has_cap_setuid(status: &str) -> Option<bool> {
-    let caps = status.lines().find_map(|l| l.strip_prefix("CapEff:"))?;
-    let caps = u64::from_str_radix(caps.trim(), 16).ok()?;
-    Some(caps & (1 << 7) != 0)
-}
-
 /// After an entry is unpacked: keep the host owner able to read it (and to
 /// enter and write a directory), so the tree can be cloned, copied and deleted
-/// as the host user, and record its image ownership/mode for the guest
-/// (macOS, and Linux as an unprivileged user).
+/// as the host user, and record its image ownership/mode for the guest (macOS).
 ///
-/// There, libkrun's virtiofs passthrough reports the mode/uid/gid stored in
-/// the [`OVERRIDE_STAT`] xattr, so the guest still sees the image's exact
-/// mode; files also get owner write, which setting the xattr needs. On Linux
-/// a file or folder with the xattr then has exactly the server's own access
-/// on the host (0600 / 0700, no setuid, group or other bits), as the server
-/// keeps what it makes on the root share. One the xattr could not be set on
-/// keeps its mode. Extracted as root on Linux, a `0000` file becomes `0400`
-/// and a `0555` directory `0755`, and nothing is recorded.
+/// On macOS, libkrun's virtiofs passthrough reports the mode/uid/gid stored in
+/// the `user.containers.override_stat` xattr, so the guest still sees the
+/// image's exact mode; files also get owner write there, which setting the
+/// xattr needs. On Linux a `0000` file becomes `0400` and a `0555` directory
+/// `0755` (the host user owns the tree there anyway).
 fn finish_entry(path: &Path, header: &tar::Header) {
     let kind = header.entry_type();
     let mode = header.mode().unwrap_or(0o644);
@@ -197,18 +151,15 @@ fn finish_entry(path: &Path, header: &tar::Header) {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
-        let xattrs = ownership_in_xattrs();
-        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-        let xattrs = false;
+        let file_need = if cfg!(target_os = "macos") {
+            0o600
+        } else {
+            0o400
+        };
         let need = if kind.is_dir() {
             0o700
         } else if kind.is_file() || kind == tar::EntryType::Continuous {
-            if xattrs {
-                0o600
-            } else {
-                0o400
-            }
+            file_need
         } else {
             0
         };
@@ -220,23 +171,15 @@ fn finish_entry(path: &Path, header: &tar::Header) {
         }
     }
 
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    if ownership_in_xattrs() {
+    #[cfg(target_os = "macos")]
+    {
+        const XATTR_KEY: &str = "user.containers.override_stat";
         let uid = header.uid().unwrap_or(0);
         let gid = header.gid().unwrap_or(0);
         let value = format!("{}:{}:{:o}", uid, gid, mode);
-        // `xattr::set` does not follow symlinks (which take no `user.*`
-        // xattr on Linux).
-        match xattr::set(path, OVERRIDE_STAT, value.as_bytes()) {
-            #[cfg(target_os = "linux")]
-            Ok(()) => strict_host_mode(path),
-            #[cfg(not(target_os = "linux"))]
-            Ok(()) => {}
-            // Without it a file or folder is root's in a Linux guest.
-            Err(e) if kind.is_file() || kind.is_dir() => {
-                warn!("Failed to record the owner of {}: {}", path.display(), e)
-            }
-            Err(e) => tracing::trace!("Failed to set xattr on {}: {}", path.display(), e),
+        // `xattr::set` does not follow symlinks.
+        if let Err(e) = xattr::set(path, XATTR_KEY, value.as_bytes()) {
+            tracing::trace!("Failed to set xattr on {}: {}", path.display(), e);
         }
     }
 
@@ -244,28 +187,6 @@ fn finish_entry(path: &Path, header: &tar::Header) {
     // Unix modes, so there is nothing to adjust here.
     #[cfg(not(unix))]
     let _ = (path, kind, mode);
-}
-
-/// Leave a file or folder whose guest mode is in the xattr only the server's
-/// own access on the host (see [`finish_entry`]).
-#[cfg(target_os = "linux")]
-fn strict_host_mode(path: &Path) {
-    use std::os::unix::fs::PermissionsExt;
-    let Ok(meta) = fs::symlink_metadata(path) else {
-        return;
-    };
-    let host = if meta.is_dir() {
-        0o700
-    } else if meta.is_file() {
-        0o600
-    } else {
-        return;
-    };
-    if meta.permissions().mode() & 0o7777 != host {
-        if let Err(e) = fs::set_permissions(path, fs::Permissions::from_mode(host)) {
-            warn!("Failed to restrict {}: {}", path.display(), e);
-        }
-    }
 }
 
 /// Upper bound on symlinks followed while resolving one entry's parents, as
@@ -320,7 +241,7 @@ fn confined_entry_target(dest: &Path, entry_path: &Path) -> Option<PathBuf> {
 /// Resolve the directory `rel_dir` (relative to `dest`) inside the image,
 /// following in-image symlinks while staying confined to `dest`. See
 /// [`confined_entry_target`] for the rules.
-pub(crate) fn resolve_confined_dir(dest: &Path, rel_dir: &Path) -> Option<PathBuf> {
+fn resolve_confined_dir(dest: &Path, rel_dir: &Path) -> Option<PathBuf> {
     use std::collections::VecDeque;
     use std::ffi::OsString;
     use std::path::Component;
@@ -1729,7 +1650,7 @@ impl ImageManager {
 /// A cache entry is usable only with the current format stamp (written last,
 /// before the atomic rename) and a rootfs directory.
 fn rootfs_cache_valid(entry: &Path) -> bool {
-    fs::read_to_string(entry.join("format")).is_ok_and(|f| f == rootfs_cache_format())
+    fs::read_to_string(entry.join("format")).is_ok_and(|f| f == ROOTFS_CACHE_FORMAT)
         && entry.join("rootfs").is_dir()
 }
 
@@ -1764,7 +1685,7 @@ fn rootfs_build_running(dir: &Path) -> bool {
 /// (older format) is moved aside and deleted first; if another create won the
 /// race with a valid entry, ours is discarded.
 fn publish_rootfs_cache(temp: &Path, entry: &Path, extracted_dir: &Path) -> std::io::Result<()> {
-    fs::write(temp.join("format"), rootfs_cache_format())?;
+    fs::write(temp.join("format"), ROOTFS_CACHE_FORMAT)?;
     let stale = {
         let _publishing = lock_cache(&extracted_dir.join(ROOTFS_PUBLISH_LOCK), true, false)?;
         // Entries change only under this lock (or are deleted), so an entry
@@ -1874,11 +1795,11 @@ fn try_clonefile(src: &Path, dest: &Path) -> bool {
 ///
 /// Keeps modes, symlinks, hard links within the tree (one copy, then links),
 /// and fifos (recreated, never opened: reading one would hang the create);
-/// sockets and device nodes are skipped with a note. On macOS and Linux the
-/// `override_stat` ownership xattr is carried to every entry that has one. A directory's
+/// sockets and device nodes are skipped with a note. On macOS the
+/// `override_stat` ownership xattr is carried to every entry. A directory's
 /// mode is applied after its children are copied, so a read-only directory
 /// does not block them.
-pub(crate) fn copy_dir_recursive(src: &Path, dest: &Path) -> Result<()> {
+fn copy_dir_recursive(src: &Path, dest: &Path) -> Result<()> {
     let mut links = HashMap::new();
     copy_tree(src, dest, &mut links)
 }
@@ -1887,14 +1808,15 @@ fn copy_err(what: &str, path: &Path, e: std::io::Error) -> Error {
     Error::LayerExtractionFailed(format!("{} {}: {}", what, path.display(), e))
 }
 
-/// macOS and Linux: copy the guest ownership xattr (see [`finish_entry`])
-/// without following symlinks.
+/// macOS: copy the guest ownership xattr (see [`finish_entry`]) without
+/// following symlinks.
 fn copy_override_stat(src: &Path, dest: &Path) {
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[cfg(target_os = "macos")]
     {
-        match xattr::get(src, OVERRIDE_STAT) {
+        const XATTR_KEY: &str = "user.containers.override_stat";
+        match xattr::get(src, XATTR_KEY) {
             Ok(Some(value)) => {
-                if let Err(e) = xattr::set(dest, OVERRIDE_STAT, &value) {
+                if let Err(e) = xattr::set(dest, XATTR_KEY, &value) {
                     tracing::trace!("Failed to set xattr on {}: {}", dest.display(), e);
                 }
             }
@@ -1902,7 +1824,7 @@ fn copy_override_stat(src: &Path, dest: &Path) {
             Err(e) => tracing::trace!("Failed to read xattr of {}: {}", src.display(), e),
         }
     }
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(not(target_os = "macos"))]
     let _ = (src, dest);
 }
 
@@ -2488,6 +2410,9 @@ mod tests {
             b"keep"
         );
     }
+
+    #[cfg(target_os = "macos")]
+    const OVERRIDE_STAT: &str = "user.containers.override_stat";
 
     /// Apply `bytes` onto `dest` (errors ignored): `apply_layer` records
     /// each entry's ownership xattr as it unpacks it.
@@ -3242,69 +3167,6 @@ mod tests {
         assert_eq!(whiteout_name(".hidden"), Some(".hidden"));
         for bad in ["", ".", "..", "a/b", "a/", "/a", "../a"] {
             assert_eq!(whiteout_name(bad), None, "{bad:?}");
-        }
-    }
-
-    #[test]
-    fn the_ownership_kind_follows_cap_setuid_not_the_uid() {
-        let status = |caps: &str| format!("Uid:\t0\t0\t0\t0\nCapEff:\t{caps}\n");
-        assert_eq!(has_cap_setuid(&status("000001ffffffffff")), Some(true));
-        assert_eq!(has_cap_setuid(&status("0000000000000000")), Some(false));
-        assert_eq!(has_cap_setuid(&status("00000000a80425db")), Some(true));
-        assert_eq!(has_cap_setuid(&status("00000000a804255b")), Some(false));
-        assert_eq!(has_cap_setuid("Name:\tx\n"), None);
-    }
-
-    /// Linux, unprivileged: image ownership goes into the xattr libkrun's
-    /// virtiofs server reads, the host keeps only the server's own access,
-    /// and a rootfs copy keeps both.
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn linux_unprivileged_keeps_image_ownership_in_xattrs() {
-        use std::os::unix::fs::PermissionsExt;
-        if !ownership_in_xattrs() {
-            eprintln!("SKIPPED: running as root, which records nothing");
-            return;
-        }
-        let dir = tempfile::tempdir().unwrap();
-        if xattr::set(dir.path(), "user.probe", b"1").is_err() {
-            eprintln!("SKIPPED: no user xattrs on this file system");
-            return;
-        }
-        let mut b = tar::Builder::new(Vec::new());
-        for (path, kind, mode, uid, gid) in [
-            ("etc/", tar::EntryType::Directory, 0o555, 0, 0),
-            ("etc/shadow", tar::EntryType::Regular, 0o040, 0, 42),
-            ("usr/bin/su", tar::EntryType::Regular, 0o4755, 0, 0),
-        ] {
-            let mut h = tar::Header::new_gnu();
-            h.set_entry_type(kind);
-            h.set_path(path).unwrap();
-            h.set_size(u64::from(kind.is_file()));
-            h.set_mode(mode);
-            h.set_uid(uid);
-            h.set_gid(gid);
-            h.set_cksum();
-            let body: &[u8] = if kind.is_file() { b"x" } else { b"" };
-            b.append(&h, body).unwrap();
-        }
-        let root = dir.path().canonicalize().unwrap().join("r");
-        fs::create_dir(&root).unwrap();
-        apply_layer(std::io::Cursor::new(b.into_inner().unwrap()), &root).unwrap();
-        let copy = root.with_file_name("copy");
-        copy_dir_recursive(&root, &copy).unwrap();
-        for tree in [&root, &copy] {
-            for (path, value, host) in [
-                ("etc", &b"0:0:555"[..], 0o700),
-                ("etc/shadow", b"0:42:40", 0o600),
-                ("usr/bin/su", b"0:0:4755", 0o600),
-            ] {
-                let p = tree.join(path);
-                let got = xattr::get(&p, OVERRIDE_STAT).unwrap();
-                assert_eq!(got.as_deref(), Some(value), "{}", p.display());
-                let mode = fs::metadata(&p).unwrap().permissions().mode() & 0o7777;
-                assert_eq!(mode, host, "{}", p.display());
-            }
         }
     }
 

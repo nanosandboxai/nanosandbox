@@ -136,7 +136,7 @@ if nothing else uses it.
 | `%USERPROFILE%\.nanosandbox` | the nanosandbox home (`NANOSB_HOME` moves it) |
 | `<home>\bin` | `nanosb.exe` and its support files; `nanosb-runtime.exe` loads `krun.dll`, `libkrunfw.dll` and `krun-init` from its own directory (`NANOSB_DEPS_DIR` overrides) |
 | `<home>\bin\exec-agent` | the in-guest exec agent (`NANOSB_GUEST_BIN_DIR` or `<home>\guest-bin` take precedence) |
-| `<home>\bundles\<id>\run\net` | a running sandbox's network sockets and `gvproxy.log`. Windows takes socket paths of at most 107 bytes, so with a home of more than 37 bytes they are in `%TEMP%\nsb-<first 12 hex digits of the id>` instead, removed when the sandbox stops. If that path is too long as well, the start fails and names it |
+| `<home>\bundles\<id>\run\net` | a running sandbox's network sockets and `gvproxy.log`. Windows takes socket paths of at most 107 bytes, so with a home of more than 37 bytes they are in `%TEMP%\nsb-<first 12 hex digits of the id>` instead, removed when the sandbox stops (after a killed supervisor it stays until `nanosb cache prune`). If that path is too long as well, the start fails and names it |
 
 ## Desktop app
 

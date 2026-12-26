@@ -69,13 +69,11 @@ libc = "0.2"
 # Windows backend (WHP microVM, gvproxy sidecar, setup checks) from the
 # nanosanbox-win repo, pinned by commit.
 [target.'cfg(windows)'.dependencies]
-nanosb-win-vmm = { git = "https://github.com/nanosandboxai/nanosanbox-win", rev = "878a3c42af218c6e7b691a7c15280918bd3e4612" }
-nanosb-win-net = { git = "https://github.com/nanosandboxai/nanosanbox-win", rev = "878a3c42af218c6e7b691a7c15280918bd3e4612" }
-nanosb-win-setup = { git = "https://github.com/nanosandboxai/nanosanbox-win", rev = "878a3c42af218c6e7b691a7c15280918bd3e4612" }
+nanosb-win-vmm = { git = "https://github.com/nanosandboxai/nanosanbox-win", rev = "5573162088dec43e70891a9a2079d6428d844450" }
+nanosb-win-net = { git = "https://github.com/nanosandboxai/nanosanbox-win", rev = "5573162088dec43e70891a9a2079d6428d844450" }
+nanosb-win-setup = { git = "https://github.com/nanosandboxai/nanosanbox-win", rev = "5573162088dec43e70891a9a2079d6428d844450" }
 
-# The guest's ownership of image files, kept in an xattr where the host
-# cannot chown (macOS; Linux as an unprivileged user).
-[target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
+[target.'cfg(target_os = "macos")'.dependencies]
 xattr = "1"
 
 # Vendored OpenSSL for Linux: compiles OpenSSL from bundled source so the build
