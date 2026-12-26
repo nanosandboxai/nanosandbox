@@ -363,7 +363,7 @@ class Ends(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.tmp = Path(tmp.name)
-        for name in ("sdk/go", "homes", "home/sandboxes"):
+        for name in ("sdk/go", "homes", "home/sandboxes", "temp"):
             (self.tmp / name).mkdir(parents=True)
         self.swept = []
 
@@ -374,6 +374,7 @@ class Ends(unittest.TestCase):
         env = {**os.environ, "NANOSB_HOME": str(self.tmp / "home")}
         with mock.patch.object(live, "missing_tools", lambda language: []), \
                 mock.patch.object(live, "command", lambda language, files, own_temp: ["sh", "-c", script]), \
+                mock.patch.object(live.tempfile, "gettempdir", lambda: str(self.tmp / "temp")), \
                 mock.patch.object(live, "sweep", sweep):
             return live.run("go", self.tmp / "sdk", env, self.tmp / "homes", "5a", minutes)
 
@@ -403,6 +404,21 @@ class Ends(unittest.TestCase):
     def test_what_a_killed_program_started_is_ended(self):
         _, _, said = self.end("sleep 100 & echo $!; kill -9 $$")
         self.assertTrue(ended(int(said.split()[0])))
+
+    def test_a_machine_without_ps_is_swept_and_shows_the_output(self):
+        run = live.subprocess.run
+
+        def no_ps(cmd, **options):
+            if cmd[0] == "ps":
+                raise FileNotFoundError(2, "No such file or directory", "ps")
+            return run(cmd, **options)
+        with mock.patch.object(live.subprocess, "run", no_ps):
+            passed, _, said = self.end("sleep 100 & echo $!; exit 3")
+        self.assertFalse(passed)
+        self.assertTrue(ended(int(said.split()[0])))
+        self.assertIn("exit status 3", said)
+        self.assertRegex(said, "what left its process group may still run: .*'ps'")
+        self.assertEqual(self.swept, [("home", "go5a"), ("go", "go5a")])
 
     def test_a_program_that_left_the_group_is_found_by_the_runs_mark(self):
         """As Gradle's build process does. One with another run's mark stays."""

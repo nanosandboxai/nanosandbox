@@ -169,7 +169,9 @@ class Quiet(http.server.SimpleHTTPRequestHandler):
 
 
 def stop(process, temp, run_name):
-    """End a program and what it started and left behind."""
+    """End a program and what it started and left behind. Returns what could not
+    be done, one line each."""
+    problems = []
     if WINDOWS:
         subprocess.run(["taskkill", "/T", "/F", "/PID", str(process.pid)], capture_output=True)
         # The helpers of a program that has already ended have no parent to be
@@ -181,14 +183,18 @@ def stop(process, temp, run_name):
                        env={**os.environ, "NSB_TEMP": str(temp), "NSB_MARK": mark(run_name)})
     else:
         end_group(process.pid)
-        for _ in range(5):
-            groups = marked_groups(run_name)
-            if not groups:
-                break
-            for group in groups:
-                end_group(group)
-            time.sleep(0.2)
+        try:
+            for _ in range(5):
+                groups = marked_groups(run_name)
+                if not groups:
+                    break
+                for group in groups:
+                    end_group(group)
+                time.sleep(0.2)
+        except OSError as err:  # no `ps`, as in a slim image
+            problems.append(f"what left its process group may still run: {err}")
     process.wait()
+    return problems
 
 
 def end_group(group):
@@ -338,7 +344,8 @@ def run(language, sdk, env, homes, run_id, minutes):
         if status is None:
             ended = f"stopped after {(time.monotonic() - began) / 60:.1f} minutes"
         if status != 0:
-            stop(process, temp, name)
+            for problem in stop(process, temp, name):
+                ended += f"\n{problem}"
             for home in (Path(env["NANOSB_HOME"]), first_home):
                 for problem in sweep(home, name, remover(sdk, env, temp)):
                     ended += f"\n{problem}"

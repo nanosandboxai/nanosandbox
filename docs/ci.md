@@ -217,7 +217,8 @@ administrator rights):
 | Kotlin | JDK 21; `gradlew` fetches Gradle 9 | `actions/setup-java` |
 | .NET | .NET SDK 8; on Linux ICU, or `DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1` | `actions/setup-dotnet` |
 
-Also: `bash`, `curl`, `tar` and `sha256sum` or `shasum` (Linux, macOS), and
-`codesign` (macOS); Windows PowerShell 5.1 is part of Windows. Maven, Gradle,
+Also: `bash`, `curl`, `tar`, `ps` (procps; slim Linux images lack it, and the
+clean-up after a failure then misses what left its process group) and `sha256sum`
+or `shasum` (Linux, macOS), and `codesign` (macOS); Windows PowerShell 5.1 is part of Windows. Maven, Gradle,
 NuGet and Ruby's minitest come from the internet on a first run unless their
 caches are in the image.
