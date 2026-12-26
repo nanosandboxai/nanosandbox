@@ -1,7 +1,9 @@
 """The live tests of the language SDKs, without a sandbox: the corpus, the list
 of missing methods, and scripts/sdk/live.py (run: python3 -m unittest discover
 -s scripts/ci -p 'test_*.py')."""
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import re
@@ -165,6 +167,37 @@ class Runner(unittest.TestCase):
         self.assertIn("-Pkotlin.compiler.execution.strategy=in-process", cmd)
         self.assertIn('-Dorg.gradle.jvmargs=-Xmx1g "-Djava.io.tmpdir=/a b/nsb-kt5a-gradle"', cmd)
 
+    def main(self, *args, build=lambda *args: None):
+        """live.main() with a helper and a home of the test; what run() got, what is left."""
+        ran = []
+        with tempfile.TemporaryDirectory() as tmp:
+            def run(language, *rest):
+                ran.append(language)
+                return True, 0.0, ""
+            argv = ["live.py", "--helper", sys.executable, "--home", tmp, *args]
+            temp = Path(tmp, "temp")
+            temp.mkdir()
+            before = signal.getsignal(signal.SIGTERM)
+            try:
+                with mock.patch.object(sys, "argv", argv), mock.patch.object(tempfile, "tempdir", str(temp)), \
+                        mock.patch.object(live, "build_bundle", build), mock.patch.object(live, "run", run), \
+                        contextlib.redirect_stdout(io.TextIOWrapper(io.BytesIO())):
+                    try:
+                        live.main()
+                    except subprocess.CalledProcessError:
+                        pass
+            finally:
+                signal.signal(signal.SIGTERM, before)
+            return ran, sorted(p.name for p in temp.iterdir())
+
+    def test_a_language_named_twice_runs_once(self):
+        self.assertEqual(self.main("go", "python", "go"), (["go", "python"], []))
+
+    def test_a_failed_bundle_leaves_nothing(self):
+        def build(*args):
+            raise subprocess.CalledProcessError(1, "build")
+        self.assertEqual(self.main("go", build=build), ([], []))
+
     def test_the_users_own_home_is_refused(self):
         with tempfile.TemporaryDirectory() as user:
             real = Path(user, ".nanosandbox")
@@ -174,6 +207,9 @@ class Runner(unittest.TestCase):
             self.assertTrue(live.is_real_home(Path(user, "link"), Path(user)))
             Path(user, "other").mkdir()
             self.assertFalse(live.is_real_home(Path(user, "other"), Path(user)))
+            shouted = Path(user, ".NANOSANDBOX")  # the same folder on macOS and Windows
+            if shouted.exists():
+                self.assertTrue(live.is_real_home(shouted, Path(user)))
             res = subprocess.run(
                 [sys.executable, str(ROOT / "scripts/sdk/live.py"), "--helper", sys.executable, "--home", str(real)],
                 capture_output=True, text=True, env={**os.environ, "HOME": user, "USERPROFILE": user})

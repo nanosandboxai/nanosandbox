@@ -300,7 +300,8 @@ def remover(sdk, env, temp, script=REMOVE, seconds=150):
 
 def is_real_home(home, user=None):
     """Whether this is the runtime folder of the user who runs this."""
-    return Path(home).resolve() == ((user or Path.home()) / ".nanosandbox").resolve()
+    real = (user or Path.home()) / ".nanosandbox"
+    return real.exists() and os.path.samefile(home, real)
 
 
 def run(language, sdk, env, homes, run_id, minutes):
@@ -380,7 +381,7 @@ def main():
     parser.add_argument("--tools", action="store_true", help="only look for the toolchains")
     args = parser.parse_args()
     sys.stdout.reconfigure(errors="replace")  # the tests print more than a Windows console knows
-    languages = args.languages or list(LANGUAGES)
+    languages = list(dict.fromkeys(args.languages or LANGUAGES))
     unknown = set(languages) - set(LANGUAGES)
     if unknown:
         parser.error(f"no such language: {', '.join(sorted(unknown))}")
@@ -405,13 +406,13 @@ def main():
     print(f"run {run_id}", flush=True)
 
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
-    # The homes of the first uses: in a folder with a short path.
-    homes = Path(tempfile.mkdtemp(prefix="nsb-"))
     with tempfile.TemporaryDirectory(prefix="nsb-sdk-", ignore_cleanup_errors=True) as tmp:
         work = Path(tmp).resolve()
         sdk, served = work / "sdk", work / "release"
         shutil.copytree(ROOT / "sdk", sdk, ignore=shutil.ignore_patterns(*BUILD_FOLDERS))
         build_bundle(helper, home, served)
+        # The homes of the first uses: in a folder with a short path.
+        homes = Path(tempfile.mkdtemp(prefix="nsb-"))
         handler = functools.partial(Quiet, directory=str(served))
         with http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
             threading.Thread(target=server.serve_forever, daemon=True).start()
