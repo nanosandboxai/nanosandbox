@@ -1069,6 +1069,20 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         let _ = rt.block_on(sb.destroy());
     }
 
+    // The VM is gone, and its disks take no more writes.
+    if !restart_failed {
+        for mount in config.mounts.iter().filter(|m| !m.readonly) {
+            let Some(name) = &mount.volume else { continue };
+            let saved =
+                nanosb_host::shared_volumes::SharedVolume::open(&volumes::volumes_root(), name)
+                    .and_then(|v| v.checkpoint(nanosb_protocol::CheckpointReason::Stop, &|| None));
+            if let Err(e) = saved {
+                warn!("no version of the volume '{name}' was saved: {e}");
+                notices.push(format!("no version of the volume '{name}' was saved: {e}"));
+            }
+        }
+    }
+
     // A VM that ended on its own reports its status; a requested stop
     // (graceful or kill, on every OS) records 0. See `final_exit_code`.
     let exit_code = final_exit_code(vm_exited_on_its_own, vm_exit_code);
@@ -1721,7 +1735,11 @@ fn never_ran(
     // 127 may be its own exit code.
     let disk_root = sb.is_some_and(|sb| sb.has_disk_root());
     let command = config.command.as_deref().filter(|_| disk_root);
-    let reason = vm_log::exit_reason(&vm_log::tail(), exit_code, command);
+    let mut lines = vm_log::tail();
+    if let Some(why) = sb.and_then(|sb| sb.boot_failure()) {
+        lines.push(guest_text::clean(&format!("{}{why}", vm_log::GAVE_UP)));
+    }
+    let reason = vm_log::exit_reason(&lines, exit_code, command);
     Some((reason, exit_code))
 }
 

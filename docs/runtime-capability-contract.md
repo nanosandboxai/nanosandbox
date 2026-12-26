@@ -33,6 +33,7 @@ must check that a capability is present before calling the verbs it gates
 | `logs` | logs (+ follow + cursor) |
 | `metrics` | metrics / metrics_stream |
 | `volumes` | `volumes/*` verbs |
+| `shared_volumes` | shared volumes: `VolumeSpec.managed`, `MountSpec.volume`, `volume_checkpoint` / `volume_checkpoints` / `volume_restore` / `volume_copy` — **helper only** ([decision](decisions/shared-volumes.md)) |
 | `secrets` | `secrets/*` verbs |
 | `snapshots` | `snapshot/*` verbs |
 | `pause` | pause / resume |
@@ -389,6 +390,13 @@ PID-1 workload**, so exec works for a normal container that supplies a command
   Windows share (SMB/CIFS) from macOS or Linux, where a lock would keep the VM
   itself out, it is on a file under `$NANOSB_HOME/locks/disks`: another nanosandbox
   home, another computer or another path to the same file is not seen then.
+- **Shared volumes** (`MountSpec.volume`) are stricter than other mounts: the VM holds `disk.lock` beside the
+  disk, and a start that cannot lock or mount it fails. Their disk
+  cannot be attached by its path. They need a disk root; a folder root (the containerd
+  shim) refuses them. Existing specs are unchanged. See [the decision](decisions/shared-volumes.md).
+- **The reason of a failed boot.** A guest agent that gives up a boot writes the reason beside the sign that the
+  workload ran (`<ran file>.boot-failed`), and `failure` in `state.json` quotes it. Its line on the console can
+  be lost when the VM ends right after it.
 - **Read-only disk images after a forced stop.** An ext4 image whose sandbox was
   killed has a journal to recover, and a read-only device cannot take that. It is
   mounted without the journal (`noload`) then, with a notice: files or folders can

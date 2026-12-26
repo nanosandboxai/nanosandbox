@@ -17,6 +17,7 @@ pub mod gitcmd;
 pub mod installations;
 pub mod lock;
 pub mod mounts;
+pub mod shared_volumes;
 pub mod spec;
 pub mod supervisor;
 #[cfg(test)]

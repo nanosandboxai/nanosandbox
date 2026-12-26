@@ -31,6 +31,8 @@ pub struct Image {
     pub path: PathBuf,
     pub format: String,
     pub readonly: bool,
+    /// The shared volume it is the disk of.
+    pub volume: Option<String>,
 }
 
 /// The locks of one VM.
@@ -52,10 +54,23 @@ fn acquire_within(
     own_dir: Option<&Path>,
     wait: Duration,
 ) -> Result<DiskLocks, String> {
+    let mut locks = DiskLocks::default();
+    let deadline = Instant::now() + wait;
+    for image in images.iter().filter(|i| !i.readonly) {
+        if let Some(name) = &image.volume {
+            locks.files.push(lock_volume(name, &image.path, deadline)?);
+        }
+    }
     let mut wanted: Vec<(PathBuf, bool)> = Vec::new();
     let mut seen = Vec::new();
     for image in images {
         for (n, path) in chain(&image.path, &image.format).into_iter().enumerate() {
+            if let Some(name) = own_volume(image, &path) {
+                return Err(format!(
+                    "{} is the disk of the shared volume '{name}': attach the volume by its name",
+                    path.display()
+                ));
+            }
             // Only the image itself is written, not what it is based on.
             let exclusive = n == 0 && !image.readonly;
             let path = path.canonicalize().unwrap_or(path);
@@ -70,8 +85,6 @@ fn acquire_within(
             }
         }
     }
-    let mut locks = DiskLocks::default();
-    let deadline = Instant::now() + wait;
     for (path, exclusive) in wanted {
         loop {
             match try_lock(&path, exclusive) {
@@ -91,6 +104,46 @@ fn acquire_within(
         }
     }
     Ok(locks)
+}
+
+/// The shared volume that `path`, a file of `image`, belongs to when it is not
+/// attached as that volume. Its writer would go without the volume's lock, so
+/// a restore could take the disk away under it.
+fn own_volume(image: &Image, path: &Path) -> Option<String> {
+    if image.volume.is_some() {
+        return None;
+    }
+    runtime_config::shared_volume_of(&path.canonicalize().ok()?)
+}
+
+/// Take the right to write to the shared volume `name`. Unlike for the user's
+/// own images there is no going on without it.
+fn lock_volume(name: &str, disk: &Path, deadline: Instant) -> Result<File, String> {
+    let path = disk.with_file_name(runtime_config::VOLUME_LOCK_FILE);
+    let change = disk.with_file_name(runtime_config::VOLUME_CHANGE_LOCK_FILE);
+    // The host may still be saving it after the last sandbox: that can take
+    // long where a version is a whole copy, but it ends.
+    let saving = || nanosb_platform::sys::is_locked(&change).unwrap_or(false);
+    loop {
+        match nanosb_platform::sys::try_lock_exclusive(&path) {
+            Ok(Some(file)) => return Ok(file),
+            Ok(None) if Instant::now() < deadline || saving() => {
+                std::thread::sleep(Duration::from_millis(50))
+            }
+            Ok(None) => {
+                return Err(format!(
+                    "the volume '{name}' is in use by another sandbox. Only one can write to it: \
+                     stop that one first, attach it read-only, or use a copy"
+                ))
+            }
+            Err(e) => {
+                return Err(format!(
+                    "the volume '{name}' cannot be locked, so it is not used: {}",
+                    nanosb_platform::sys::no_lock(&path, &e)
+                ))
+            }
+        }
+    }
 }
 
 /// What tells one file from another: not its path, as a file can have several names.
@@ -370,6 +423,7 @@ mod tests {
             path: path.to_path_buf(),
             format: format.into(),
             readonly,
+            volume: None,
         }
     }
 
@@ -561,5 +615,87 @@ mod tests {
             assert!(locks.files.is_empty());
             assert!(locks.notices[0].contains("cannot be locked"));
         }
+    }
+
+    /// A shared volume has one writer, by the lock beside its disk, and is not
+    /// used without that lock.
+    #[test]
+    fn a_shared_volume_needs_its_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let disk = dir.path().join("disk.raw");
+        std::fs::write(&disk, "x").unwrap();
+        let volume = |readonly| Image {
+            volume: Some("home".into()),
+            ..image(&disk, "raw", readonly)
+        };
+        let first = get(&[volume(false)]).unwrap();
+        assert_eq!(first.files.len(), 2);
+        let e = get(&[volume(false)]).unwrap_err();
+        assert!(e.contains("'home' is in use"), "{e}");
+        drop(first);
+        get(&[volume(false)]).unwrap();
+        // Nothing can be locked under this name.
+        let lock = dir.path().join(runtime_config::VOLUME_LOCK_FILE);
+        std::fs::remove_file(&lock).unwrap();
+        std::fs::create_dir(&lock).unwrap();
+        let e = get(&[volume(false)]).unwrap_err();
+        assert!(e.contains("cannot be locked"), "{e}");
+    }
+
+    /// The disk of a shared volume is not a disk image to attach by its path,
+    /// whatever leads there.
+    #[test]
+    fn the_disk_of_a_shared_volume_is_attached_by_name_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let volume = dir.path().join("home");
+        std::fs::create_dir(&volume).unwrap();
+        let disk = volume.join("disk.raw");
+        std::fs::write(&disk, "x").unwrap();
+        get(&[image(&disk, "raw", false)]).unwrap();
+        std::fs::write(volume.join("volume.json"), r#"{"managed":true}"#).unwrap();
+        #[cfg(unix)]
+        let link = dir.path().join("link");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&disk, &link).unwrap();
+        let ways = [
+            disk.clone(),
+            #[cfg(unix)]
+            link,
+        ];
+        for path in ways {
+            for readonly in [false, true] {
+                let e = get(&[image(&path, "raw", readonly)]).unwrap_err();
+                assert!(e.contains("shared volume 'home'"), "{e}");
+            }
+        }
+    }
+
+    /// A start waits for a save that is still going on, however long.
+    #[test]
+    fn a_start_waits_for_a_running_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let disk = dir.path().join("disk.raw");
+        std::fs::write(&disk, "x").unwrap();
+        let lock = |name| {
+            let path = dir.path().join(name);
+            nanosb_platform::sys::try_lock_exclusive(&path)
+                .unwrap()
+                .unwrap()
+        };
+        let (writer, change) = (
+            lock(runtime_config::VOLUME_LOCK_FILE),
+            lock(runtime_config::VOLUME_CHANGE_LOCK_FILE),
+        );
+        let save = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(400));
+            drop(writer);
+            drop(change);
+        });
+        let image = Image {
+            volume: Some("home".into()),
+            ..image(&disk, "raw", false)
+        };
+        acquire_within(&[image], None, Duration::from_millis(50)).unwrap();
+        save.join().unwrap();
     }
 }

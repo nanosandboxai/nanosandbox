@@ -484,6 +484,32 @@ mod linux {
         Ok(())
     }
 
+    /// The file of [`Ran`]: where the host names it, else in the boot root.
+    fn ran_file(boot_root: Option<&OwnedFd>) -> Option<PathBuf> {
+        if let Some(p) = std::env::var_os(runtime_config::WORKLOAD_RAN_ENV) {
+            return Some(p.into());
+        }
+        let name = runtime_config::WORKLOAD_RAN_FILE.trim_start_matches('/');
+        Some(exec_agent::tree::proc_path(boot_root?).join(name))
+    }
+
+    /// Leave the reason for a boot that is given up for the host: what this
+    /// process writes to the console can be lost when the VM ends with it.
+    fn tell_failure(boot_root: Option<&OwnedFd>, reason: &str) {
+        let Some(file) = ran_file(boot_root) else {
+            return;
+        };
+        let mut name = file.into_os_string();
+        name.push(runtime_config::BOOT_FAILED_SUFFIX);
+        let told = File::create(&name).and_then(|mut f| {
+            f.write_all(reason.as_bytes())?;
+            f.sync_all()
+        });
+        if let Err(e) = told {
+            diag(&format!("exec-agent: {}: {e}", Path::new(&name).display()));
+        }
+    }
+
     /// The host's sign that the workload ran: a file in the boot root, which
     /// macOS and Linux hosts share with the guest, or in the share a Windows
     /// host names. Without it a VM that ends
@@ -494,13 +520,9 @@ mod linux {
     impl Ran {
         /// Create the file, empty. Done while still root.
         fn open(boot_root: Option<&OwnedFd>) -> Option<Ran> {
-            let named = std::env::var_os(runtime_config::WORKLOAD_RAN_ENV);
+            let file = ran_file(boot_root);
             std::env::remove_var(runtime_config::WORKLOAD_RAN_ENV);
-            let file = match named {
-                Some(p) => PathBuf::from(p),
-                None => exec_agent::tree::proc_path(boot_root?)
-                    .join(runtime_config::WORKLOAD_RAN_FILE.trim_start_matches('/')),
-            };
+            let file = file?;
             match std::fs::File::create(&file) {
                 Ok(f) => Some(Ran(f, file)),
                 Err(e) => {
@@ -863,21 +885,22 @@ mod linux {
         ran: Option<Ran>,
     }
 
-    fn setup(a: &BootArgs) -> Result<Setup, String> {
+    /// `boot_root` gets the folder the host shares, once another root is over
+    /// it.
+    fn setup(a: &BootArgs, boot_root: &mut Option<OwnedFd>) -> Result<Setup, String> {
         let mut image = None;
-        let mut boot_root = None;
         if let (Some(lower), Some(rw)) = (&a.lower, &a.rw) {
             let sys = std::path::Path::new("/sys/block");
             let lower = super::resolve_device(lower, sys)?;
             let rw = super::resolve_device(rw, sys)?;
             let (lower, old) = overlay_root(&lower, &rw)?;
-            (image, boot_root) = (Some(lower), Some(old));
+            (image, *boot_root) = (Some(lower), Some(old));
         }
         let user = a.user.as_deref().and_then(|spec| expected_user(spec, a));
         let mut tree = Tree::open(Path::new("/"), image, user, crate::notice)
             .map_err(|e| format!("open /: {e}"))?;
         let mut patched = Vec::new();
-        if let Some(boot_root) = &boot_root {
+        if let Some(boot_root) = boot_root.as_ref() {
             patched = apply_patches(&tree, boot_root)?;
             runtime_dir();
             write_scripts()?;
@@ -893,7 +916,7 @@ mod linux {
         }
         // Before the mounts, like everything root writes to `/etc`.
         write_hostname();
-        let crate::Started { docker, give } = crate::apply_startup_config(&tree);
+        let crate::Started { docker, give } = crate::apply_startup_config(&tree)?;
         // After the mounts: the directory may be one of them.
         if let Some(w) = a.workdir.as_deref().filter(|w| w.starts_with('/')) {
             if let Err(e) = home::enter_workdir(&tree, Path::new(w)) {
@@ -922,10 +945,12 @@ mod linux {
                 std::process::exit(2);
             }
         };
-        let Setup { user, docker, ran } = match setup(&a) {
+        let mut boot_root = None;
+        let Setup { user, docker, ran } = match setup(&a, &mut boot_root) {
             Ok(s) => s,
             Err(e) => {
                 diag(&format!("exec-agent boot: {e}"));
+                tell_failure(boot_root.as_ref(), &e);
                 std::process::exit(EXIT_SETUP_FAILED);
             }
         };

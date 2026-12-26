@@ -71,6 +71,25 @@ pub fn boot_plan(
     }
 }
 
+/// Put each shared volume of a mount plan before the mounts that lie in it, or
+/// it would hide them. The rest keeps its order.
+pub fn volumes_first(plans: Vec<serde_json::Value>) -> Vec<serde_json::Value> {
+    let target = |p: &serde_json::Value| PathBuf::from(p["target"].as_str().unwrap_or_default());
+    let holds = |volume: &serde_json::Value| {
+        let dir = target(volume);
+        volume["volume"] == true
+            && plans.iter().any(|p| {
+                let t = target(p);
+                t != dir && t.starts_with(&dir)
+            })
+    };
+    let (mut first, rest): (Vec<_>, Vec<_>) = plans.iter().cloned().partition(holds);
+    // One that lies in another comes after it.
+    first.sort_by_key(|p| target(p).components().count());
+    first.extend(rest);
+    first
+}
+
 /// Is `user` root? (`exec-agent boot` runs a root workload without `--user`.)
 pub fn user_is_root(user: &str) -> bool {
     matches!(user.trim(), "" | "0" | "0:0" | "root" | "root:root")
@@ -300,5 +319,39 @@ mod tests {
         use std::os::unix::fs::MetadataExt;
         let (a, b) = (std::fs::metadata(a).unwrap(), std::fs::metadata(b).unwrap());
         (a.dev(), a.ino()) == (b.dev(), b.ino())
+    }
+
+    #[test]
+    fn a_volume_goes_before_what_lies_in_it() {
+        let plan =
+            |target: &str, volume: bool| serde_json::json!({"target": target, "volume": volume});
+        let order = |plans: Vec<serde_json::Value>| -> Vec<String> {
+            let sorted = volumes_first(plans);
+            let target = |p: &serde_json::Value| p["target"].as_str().unwrap().to_string();
+            sorted.iter().map(target).collect()
+        };
+        let mixed = vec![
+            plan("/agent", false),
+            plan("/home/dev/project", false),
+            plan("/home/dev/data", true),
+            plan("/home/dev/data/x", false),
+            plan("/other", true),
+            plan("/home/dev", true),
+            plan("/home/developer", false),
+        ];
+        let want = [
+            "/home/dev",
+            "/home/dev/data",
+            "/agent",
+            "/home/dev/project",
+            "/home/dev/data/x",
+            "/other",
+            "/home/developer",
+        ];
+        assert_eq!(order(mixed), want);
+        assert_eq!(
+            order(vec![plan("/b", false), plan("/a", true)]),
+            ["/b", "/a"]
+        );
     }
 }

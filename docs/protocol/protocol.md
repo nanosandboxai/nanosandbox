@@ -219,7 +219,7 @@ check capabilities before calling an optional verb.
   either answer.
 - `accept_unknown_capabilities` — optional, default `false`. `true` says the
   client ignores capability strings it does not know, so the helper may
-  advertise capabilities added after 0.3.0 (today: `images`, `fs_write_relay`, `host_volumes`). A hello without
+  advertise capabilities added after 0.3.0 (today: `images`, `fs_write_relay`, `host_volumes`, `shared_volumes`). A hello without
   it gets only the capabilities a 0.3.0 client knows. Additive: it never
   changes the protocol version.
 
@@ -259,6 +259,7 @@ Clients gate optional verbs on these. The full set (`Capability::all()`):
 | `images` | `image_list` / `image_pull` / `image_remove` / `image_prune` — advertised by the `nanosb-runtime` helper only, never by a sandbox supervisor |
 | `fs_write_relay` | `fs_write_stream` through the `nanosb-runtime` helper relays the client's `fs_data` frames (a 0.3.0 helper does not, so an upload through it hangs) — advertised by the helper only; clients gate uploads through the helper on it |
 | `host_volumes` | `volume_create` / `volume_list` / `volume_get` / `volume_remove` **without** a sandbox `name`, served by the `nanosb-runtime` helper from the host registry (an older helper answers "sandbox name is required") — advertised by the helper only; clients gate the name-less form on it |
+| `shared_volumes` | Shared volumes: `VolumeSpec.managed`, `MountSpec.volume`, and `volume_checkpoint` / `volume_checkpoints` / `volume_restore` / `volume_copy`, served by the `nanosb-runtime` helper ([decision](../decisions/shared-volumes.md)) |
 | `docker` | helper advertises Docker-in-VM config support; clients gate on it. Container operations use `exec`; bridge networking needs `docker_bridge`. Advertised only on a `1.1.0` hello (see below). |
 | `docker_bridge` | helper advertises Docker-in-VM bridge networking (Epic 8 Tier 2). Clients gate `docker.network: bridge` on it; without it use `host`. Advertised only when the installed libkrunfw carries the `libkrunfw.docker-netfilter` marker. `docker.runtime` must be `dockerd`, `storage_driver` `overlay2`/`vfs`, `network` `host`/`bridge`, `data_size_bytes` >= 1 GiB, `socket` under `/run` or `/var/run`; other values are rejected. Like `docker`, it also needs a `1.1.0` hello (see below). |
 
@@ -266,7 +267,7 @@ Clients must **ignore capability strings they do not know**: new
 capabilities are additive and never change the protocol version. Rust clients
 up to and including 0.3.0 (`nanosb-protocol` ≤ 0.3.0 — the `nanosb` CLI/TUI,
 the Rust SDK) reject an unknown capability in `hello_ok`, so the helper
-withholds every capability added after 0.3.0 (today: `images`, `fs_write_relay`, `host_volumes`) unless the
+withholds every capability added after 0.3.0 (today: `images`, `fs_write_relay`, `host_volumes`, `shared_volumes`) unless the
 `hello` sent `accept_unknown_capabilities: true`. Clients built from this
 release on (`HelloRequest::new` in `nanosb-protocol`, and so `nanosb-client`,
 the Rust SDK, the desktop app and the CLI) opt in. The other language SDKs
@@ -356,6 +357,10 @@ The complete inventory, matching `crates/protocol/src/verbs.rs` 1:1.
 | `volume_list` | `{ name? }` | volumes |
 | `volume_get` | `VolumeRef` | volumes |
 | `volume_remove` | `VolumeRef` | volumes |
+| `volume_checkpoint` | `SharedVolumeRef` | shared_volumes |
+| `volume_checkpoints` | `SharedVolumeRef` | shared_volumes |
+| `volume_restore` | `VolumeRestoreSpec` | shared_volumes |
+| `volume_copy` | `VolumeCopySpec` | shared_volumes |
 | `mount_add` | `MountAddSpec` | volumes |
 | `secret_set` | `SecretSetSpec` | secrets |
 | `secret_list` | `{ name? }` | secrets |
@@ -394,6 +399,8 @@ The complete inventory, matching `crates/protocol/src/verbs.rs` 1:1.
 | `logs` | `{ lines: [LogLine], next_cursor? }` |
 | `volumes` | `{ volumes: [VolumeInfo] }` |
 | `volume` | `VolumeInfo` |
+| `volume_checkpoint` | `VolumeCheckpointInfo` |
+| `volume_checkpoints` | `{ checkpoints: [VolumeCheckpointInfo] }`, newest first |
 | `secrets` | `{ secrets: [SecretEntry] }` |
 | `snapshot` | `SnapshotInfo` |
 | `snapshots` | `{ snapshots: [SnapshotInfo] }` |
@@ -451,6 +458,10 @@ a streamed write; `fs_data` frames follow.
 **`VolumeCreateSpec`** — `{ name?, volume: VolumeSpec }`.
 
 **`VolumeRef`** — `{ name?, volume }`.
+
+**`SharedVolumeRef`** — `{ volume }`. **`VolumeRestoreSpec`** — `{ volume, checkpoint }`. **`VolumeCopySpec`** — `{ volume, new_name }`.
+`volume_restore` and `volume_copy` answer `volume`. All four take no sandbox name. An unknown volume or version is `not_found`, a volume that is not
+shared `bad_request`, and one that is in use where it must be free `invalid_state`.
 
 The volume registry is host-wide (`$NANOSB_HOME/volumes`), so `name` on
 `volume_create` / `volume_list` / `volume_get` / `volume_remove` only picks
@@ -541,8 +552,9 @@ depend on the runtime crate.
   Epic 1 **config surface**; enforcement is Epic 3.
 - **`Rlimit`** — `{ resource, soft?, hard? }`.
 - **`PullPolicy`** — `always` | `missing` | `never`.
-- **`VolumeSpec`** — `{ name, dir?, disk_image?, fstype?, quota_bytes? }`.
-- **`VolumeInfo`** — `{ name, dir?, disk_image?, fstype?, used_bytes }`.
+- **`VolumeSpec`** — `{ name, dir?, disk_image?, fstype?, quota_bytes?, managed? }`. With `managed` only `quota_bytes` is set, and required.
+- **`VolumeInfo`** — `{ name, dir?, disk_image?, fstype?, quota_bytes?, used_bytes, managed? }`.
+- **`VolumeCheckpointInfo`** — `{ id, volume, created_at_ms, reason, disk_bytes, notice? }`; `reason` is `stop` or `manual`.
 - **`SecretEntry`** — `{ key, value? }`. Values are never returned in responses
   and never persisted.
 - **`SnapshotInfo`** — `{ id, sandbox, image?, path?, hash?, created_at_ms,

@@ -17,7 +17,8 @@ use crate::hello::{HelloRequest, HelloResponse};
 use crate::types::{
     DockerStatus, ExecResult, FsEntry, FsStat, GuestEvent, ImageInfo, ImagePruneResult,
     ImagePullProgress, LogLine, LogSource, Metrics, ModifySpec, MountSpec, Rlimit, SandboxInfo,
-    SandboxList, SandboxSpec, SandboxState, SecretEntry, SnapshotInfo, VolumeInfo, VolumeSpec,
+    SandboxList, SandboxSpec, SandboxState, SecretEntry, SnapshotInfo, VolumeCheckpointInfo,
+    VolumeInfo, VolumeSpec,
 };
 
 /// Client -> helper request.
@@ -186,6 +187,15 @@ pub enum Request {
     },
     VolumeGet(VolumeRef),
     VolumeRemove(VolumeRef),
+    /// Save a version of a shared volume. These four serve the host's
+    /// registry; no sandbox is named.
+    VolumeCheckpoint(SharedVolumeRef),
+    VolumeCheckpoints(SharedVolumeRef),
+    /// Make a saved version the volume's content. The present content is
+    /// saved first.
+    VolumeRestore(VolumeRestoreSpec),
+    /// Make a new shared volume with the present content of another one.
+    VolumeCopy(VolumeCopySpec),
     /// Mount a volume into a running sandbox.
     MountAdd(MountAddSpec),
 
@@ -291,6 +301,11 @@ pub enum Response {
         volumes: Vec<VolumeInfo>,
     },
     Volume(VolumeInfo),
+    VolumeCheckpoint(VolumeCheckpointInfo),
+    /// Newest first.
+    VolumeCheckpoints {
+        checkpoints: Vec<VolumeCheckpointInfo>,
+    },
     Secrets {
         secrets: Vec<SecretEntry>,
     },
@@ -544,6 +559,26 @@ pub struct VolumeRef {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     pub volume: String,
+}
+
+/// Name a shared volume of the host.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SharedVolumeRef {
+    pub volume: String,
+}
+
+/// Go back to a saved version of a shared volume.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct VolumeRestoreSpec {
+    pub volume: String,
+    pub checkpoint: String,
+}
+
+/// Copy a shared volume.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct VolumeCopySpec {
+    pub volume: String,
+    pub new_name: String,
 }
 
 /// Mount an existing volume into a running sandbox.

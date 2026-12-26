@@ -87,6 +87,7 @@ A mount in a create request.
 | `options` | `Vec<String>` | `options` | `[]` | no | e.g. `noexec`, `nosuid`, `nodev`. |
 | `uid` | `Option<u32>` | `uid` | `None` (skip) | no | |
 | `gid` | `Option<u32>` | `gid` | `None` (skip) | no | |
+| `volume` | `Option<String>` | `volume` | `None` (skip) | no | Attach the [shared volume](../decisions/shared-volumes.md) with this name. `host_path` is empty then; only `guest_path`, `readonly` and `options` apply. |
 
 `MountType` — `bind` | `virtiofs` | `tmpfs` (serde `lowercase`).
 

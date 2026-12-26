@@ -333,6 +333,9 @@ fn plan(
         if let Some(g) = m.gid {
             o["gid"] = g.into();
         }
+        if m.volume.is_some() {
+            o["volume"] = true.into();
+        }
     }
     o
 }
@@ -345,7 +348,9 @@ fn user_images(mounts: &[Mount]) -> Vec<super::disk_locks::Image> {
             Some(super::disk_locks::Image {
                 path: m.host_path.clone(),
                 format: m.disk_image.clone()?,
-                readonly: m.readonly,
+                readonly: m.readonly && m.volume.is_none(),
+                // A sandbox that only reads has a disk of its own.
+                volume: m.volume.clone().filter(|_| !m.readonly),
             })
         })
         .collect()
@@ -383,7 +388,9 @@ fn mount_layout(mounts: &[Mount], extra: &[ExtraMount]) -> Result<MountLayout> {
             }
             l.disks.push(Disk {
                 path: host_path(&m.host_path)?,
-                read_only: m.readonly,
+                // The private disk of a sandbox that only reads a volume may
+                // have a journal to replay; the guest mounts it read-only.
+                read_only: m.readonly && m.volume.is_none(),
                 format,
             });
             // The VMM names each disk `vd<letter>` and libkrun exposes that
@@ -476,6 +483,7 @@ fn mount_layout(mounts: &[Mount], extra: &[ExtraMount]) -> Result<MountLayout> {
             read_only: em.readonly,
         });
     }
+    l.plans = super::disk_boot::volumes_first(std::mem::take(&mut l.plans));
     Ok(l)
 }
 
@@ -1303,6 +1311,11 @@ impl super::VmDriver for WhpRuntime {
             Some(p) => std::fs::metadata(p).is_ok_and(|m| m.len() > 0),
             None => self.vm_exit_code(id) == Some(0),
         }
+    }
+
+    fn boot_failure(&self, id: &str) -> Option<String> {
+        let ran = lock(&self.sandboxes).get(id)?.ran_sign.clone()?;
+        runtime_config::boot_failure(&ran)
     }
 
     fn save_work(&self, id: &str, kill: bool, cancel: &dyn Fn() -> bool) {

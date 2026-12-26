@@ -82,6 +82,25 @@ pub const BOOT_NOTICES_PATH: &str = "/.nanosb/notices";
 /// empty once the workload's program runs.
 pub const WORKLOAD_RAN_FILE: &str = "/.nanosb/workload-ran";
 
+/// After the name of the ran file: why the guest agent gave up the boot. Its
+/// output on the console can be lost when the VM ends right after it.
+pub const BOOT_FAILED_SUFFIX: &str = ".boot-failed";
+
+/// The guest agent's reason beside the ran file `ran`, for the host.
+pub fn boot_failure(ran: &std::path::Path) -> Option<String> {
+    use std::io::Read;
+    let mut name = ran.as_os_str().to_owned();
+    name.push(BOOT_FAILED_SUFFIX);
+    let mut text = Vec::new();
+    std::fs::File::open(name)
+        .ok()?
+        .take(4096)
+        .read_to_end(&mut text)
+        .ok()?;
+    let text = String::from_utf8_lossy(&text).trim().to_string();
+    (!text.is_empty()).then_some(text)
+}
+
 /// In the file of every guest agent that knows the verb `give`. The host looks for
 /// it before it asks: an agent from before takes the word for a normal start.
 pub const AGENT_KNOWS_GIVE: &str = "exec-agent verb give";
@@ -678,6 +697,29 @@ pub struct Mount {
     /// Guest gid owning the mount point.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gid: Option<u32>,
+
+    /// The shared volume this disk belongs to. Such a mount must work: the
+    /// start fails when it cannot be locked or mounted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volume: Option<String>,
+}
+
+/// The file beside the disk of a shared volume that the VM writing to it locks
+/// for its life.
+pub const VOLUME_LOCK_FILE: &str = "disk.lock";
+
+/// The file beside it that the host locks while it saves, copies, restores or
+/// removes the volume.
+pub const VOLUME_CHANGE_LOCK_FILE: &str = "change.lock";
+
+/// The name of the shared volume whose disk lies at `disk`, by the
+/// `volume.json` beside it.
+pub fn shared_volume_of(disk: &std::path::Path) -> Option<String> {
+    let dir = disk.parent()?;
+    let meta = std::fs::read(dir.join("volume.json")).ok()?;
+    let meta: serde_json::Value = serde_json::from_slice(&meta).ok()?;
+    let name = dir.file_name()?.to_string_lossy().into_owned();
+    (meta["managed"].as_bool() == Some(true)).then_some(name)
 }
 
 impl Mount {
@@ -694,6 +736,7 @@ impl Mount {
             options: Vec::new(),
             uid: None,
             gid: None,
+            volume: None,
         }
     }
 

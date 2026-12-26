@@ -261,7 +261,7 @@ fn disk_mounts_plan(extra_mounts: &[ExtraMount], mount_specs: &[Mount]) -> serde
     if let serde_json::Value::Array(rest) = mounts_env_json(mount_specs) {
         plans.extend(rest);
     }
-    serde_json::Value::Array(plans)
+    serde_json::Value::Array(super::disk_boot::volumes_first(plans))
 }
 /// libkrun serializes the exec argv (and bootstrap env) into the kernel command
 /// line, which only accepts printable ASCII (`' '..='~'`). Replace any other
@@ -397,17 +397,24 @@ fn user_images(boot: &BootConfig, rootfs_path: &str) -> Vec<super::disk_locks::I
     let mut images: Vec<_> = boot
         .disk_mounts
         .iter()
-        .map(|(_, path, format, readonly)| super::disk_locks::Image {
-            path: path.into(),
-            format: format.clone(),
-            readonly: *readonly,
-        })
+        // The same mounts, in the same order.
+        .zip(boot.mount_specs.iter().filter(|m| m.disk_image.is_some()))
+        .map(
+            |((_, path, format, readonly), m)| super::disk_locks::Image {
+                path: path.into(),
+                format: format.clone(),
+                readonly: *readonly,
+                // A sandbox that only reads has a disk of its own.
+                volume: m.volume.clone().filter(|_| !m.readonly),
+            },
+        )
         .collect();
     if boot.disk.is_none() && boot.rootfs_source == "disk_image" {
         images.push(super::disk_locks::Image {
             path: rootfs_path.into(),
             format: boot.rootfs_format.clone().unwrap_or_else(|| "raw".into()),
             readonly: boot.rootfs_read_only,
+            volume: None,
         });
     }
     images
@@ -510,6 +517,9 @@ fn mounts_env_json(mounts: &[Mount]) -> serde_json::Value {
             obj.insert("gid".into(), serde_json::Value::Number(gid.into()));
         }
         obj.insert("readonly".into(), serde_json::Value::Bool(m.readonly));
+        if m.volume.is_some() {
+            obj.insert("volume".into(), true.into());
+        }
         arr.push(serde_json::Value::Object(obj));
     }
     serde_json::Value::Array(arr)
@@ -1934,6 +1944,14 @@ impl LibkrunRuntime {
         code == Some(0)
     }
 
+    /// Why the guest agent gave up the last boot of a disk root.
+    pub fn boot_failure(&self, id: &str) -> Option<String> {
+        let sandboxes = self.lock_sandboxes();
+        let s = sandboxes.get(id).filter(|s| s.boot.disk.is_some())?;
+        let ran = runtime_config::WORKLOAD_RAN_FILE.trim_start_matches('/');
+        runtime_config::boot_failure(&s.rootfs_path.join(ran))
+    }
+
     /// What the last boot's host side wants the user to know.
     pub fn boot_notices(&self, id: &str) -> Vec<String> {
         let sandboxes = self.lock_sandboxes();
@@ -2091,7 +2109,10 @@ impl LibkrunRuntime {
                     format!("disk{}", disk_mounts.len()),
                     canonical.to_string_lossy().to_string(),
                     format.to_string(),
-                    m.readonly,
+                    // The private disk of a sandbox that only reads a volume
+                    // may have a journal to replay; the guest mounts it
+                    // read-only.
+                    m.readonly && m.volume.is_none(),
                 ));
             } else if m.mount_type == MountType::VirtioFs || m.mount_type == MountType::Bind {
                 let tag = format!("mount{}", mounts.len());
@@ -2496,6 +2517,11 @@ impl LibkrunRuntime {
     ) -> std::result::Result<(i32, Vec<String>), String> {
         if let Some(bundle) = boot.files_dir.parent() {
             super::file_mounts::sweep(bundle);
+        }
+        if boot.disk.is_none() && boot.mount_specs.iter().any(|m| m.volume.is_some()) {
+            return Err(
+                "a shared volume needs a sandbox whose root is a disk, not a folder".into(),
+            );
         }
         // Before anything reads or prepares them; the VM process inherits these.
         let locks = super::disk_locks::acquire(
@@ -3708,6 +3734,7 @@ mod tests {
                 options: vec!["noexec".to_string()],
                 uid: Some(1000),
                 gid: None,
+                volume: None,
             },
             Mount {
                 host_path: std::path::PathBuf::from("/host/data.img"),
@@ -3720,6 +3747,7 @@ mod tests {
                 options: Vec::new(),
                 uid: None,
                 gid: None,
+                volume: None,
             },
         ];
         // Only the Windows driver asks for a share's root to be given away.

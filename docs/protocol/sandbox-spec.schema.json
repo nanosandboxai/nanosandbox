@@ -62,7 +62,8 @@
         "fstype": { "type": "string" },
         "options": { "type": "array", "items": { "type": "string" } },
         "uid": { "type": "integer" },
-        "gid": { "type": "integer" }
+        "gid": { "type": "integer" },
+        "volume": { "type": "string" }
       },
       "required": ["host_path", "guest_path"],
       "additionalProperties": false

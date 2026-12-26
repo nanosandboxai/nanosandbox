@@ -996,6 +996,7 @@ snapshots, published ports, and an explicit security context. Design decisions:
 
 - [Snapshots](docs/decisions/snapshots.md) — disk-only snapshots.
 - [Volume backings](docs/decisions/volume-backings.md) — directory-backed volumes.
+- [Shared volumes](docs/decisions/shared-volumes.md) — disks that go from sandbox to sandbox, with saved versions.
 - [Networking & dynamic publish scope](docs/decisions/networking-dynamic-publish-scope.md).
 - [Security context contract](docs/decisions/security-context-contract.md).
 - [Multi-container-per-VM](docs/decisions/multi-container-per-vm.md) — v1 keeps one container per VM.

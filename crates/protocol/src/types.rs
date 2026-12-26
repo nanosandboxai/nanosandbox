@@ -199,9 +199,23 @@ pub struct MountSpec {
     pub uid: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gid: Option<u32>,
+    /// Attach the shared volume with this name ([`VolumeSpec::managed`]).
+    /// `host_path` is empty then, and of the other fields only `guest_path`,
+    /// `readonly` and `options` apply.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volume: Option<String>,
 }
 
 impl MountSpec {
+    /// Attach the shared volume `name` at `guest`.
+    pub fn volume(name: impl Into<String>, guest: impl Into<String>, readonly: bool) -> Self {
+        Self {
+            readonly,
+            volume: Some(name.into()),
+            ..Self::bind("", guest)
+        }
+    }
+
     pub fn bind(host: impl Into<String>, guest: impl Into<String>) -> Self {
         Self {
             host_path: host.into(),
@@ -215,6 +229,7 @@ impl MountSpec {
             options: Vec::new(),
             uid: None,
             gid: None,
+            volume: None,
         }
     }
 
@@ -333,7 +348,7 @@ pub enum PullPolicy {
     Never,
 }
 
-/// A named volume backed by a host directory.
+/// A named volume.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct VolumeSpec {
     pub name: String,
@@ -347,6 +362,11 @@ pub struct VolumeSpec {
     pub fstype: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quota_bytes: Option<u64>,
+    /// A shared volume: the runtime makes and formats its disk (ext4, of
+    /// `quota_bytes`, which is required), attaches it by name and keeps saved
+    /// versions of it. `dir`, `disk_image` and `fstype` must be empty.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub managed: bool,
 }
 
 /// A resolved volume.
@@ -363,6 +383,35 @@ pub struct VolumeInfo {
     pub quota_bytes: Option<u64>,
     #[serde(default)]
     pub used_bytes: u64,
+    /// A shared volume ([`VolumeSpec::managed`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub managed: bool,
+}
+
+/// Why a version of a volume was saved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckpointReason {
+    /// A sandbox that wrote to the volume stopped. The oldest of these are
+    /// removed when there are many.
+    Stop,
+    /// Someone asked for it, or it was saved before an earlier version was
+    /// restored. Never removed by the runtime.
+    Manual,
+}
+
+/// One saved version of a shared volume.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct VolumeCheckpointInfo {
+    pub id: String,
+    pub volume: String,
+    pub created_at_ms: u64,
+    pub reason: CheckpointReason,
+    /// The size of the disk.
+    pub disk_bytes: u64,
+    /// What the user should know: the last changes may be missing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice: Option<String>,
 }
 
 /// A named secret entry. Values are never returned (`value` is always empty in

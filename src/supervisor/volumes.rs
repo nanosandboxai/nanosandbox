@@ -9,6 +9,7 @@
 
 use std::path::{Path, PathBuf};
 
+use nanosb_host::shared_volumes::{self, SharedVolume};
 use nanosb_protocol::{ProtocolError, Request, Response, VolumeInfo, VolumeSpec};
 
 /// Default size of an owned raw disk-image volume when no quota is given.
@@ -48,7 +49,14 @@ pub enum VolumeError {
     Incomplete(String),
     Invalid(String),
     Unsupported(String),
+    Shared(shared_volumes::Error),
     Io(std::io::Error),
+}
+
+impl From<shared_volumes::Error> for VolumeError {
+    fn from(e: shared_volumes::Error) -> Self {
+        VolumeError::Shared(e)
+    }
 }
 
 impl std::fmt::Display for VolumeError {
@@ -61,6 +69,7 @@ impl std::fmt::Display for VolumeError {
             }
             VolumeError::Invalid(msg) => write!(f, "invalid volume: {msg}"),
             VolumeError::Unsupported(msg) => write!(f, "unsupported volume backing: {msg}"),
+            VolumeError::Shared(e) => write!(f, "{e}"),
             VolumeError::Io(e) => write!(f, "volume io error: {e}"),
         }
     }
@@ -85,8 +94,21 @@ impl VolumeError {
             VolumeError::Unsupported(msg) => {
                 nanosb_protocol::ProtocolError::unsupported(msg.clone())
             }
+            VolumeError::Shared(e) => shared_error(e),
             VolumeError::Io(e) => nanosb_protocol::ProtocolError::io(e.to_string()),
         }
+    }
+}
+
+/// The protocol error for what went wrong with a shared volume.
+pub fn shared_error(e: &shared_volumes::Error) -> ProtocolError {
+    use shared_volumes::Error as E;
+    let text = e.to_string();
+    match e {
+        E::NotFound(_) | E::NoCheckpoint { .. } => ProtocolError::not_found(text),
+        E::NotShared(_) | E::Size(_) => ProtocolError::bad_request(text),
+        E::InUse(_) | E::StopFirst(_) | E::NoVersion(_) => ProtocolError::invalid_state(text),
+        E::Io(..) => ProtocolError::io(text),
     }
 }
 
@@ -129,35 +151,36 @@ impl VolumeRegistry {
     /// it removes the marker again, leaving no half-created volume behind.
     pub fn create(&self, spec: &VolumeSpec) -> Result<VolumeInfo, VolumeError> {
         let name = validate_name(&spec.name)?;
-        let marker = self.root.join(&name);
+        let marker = self.claim(&name)?;
+        let created = match &spec.disk_image {
+            _ if spec.managed => self.create_shared(spec, &name, &marker),
+            Some(format) => self.create_disk_image(spec, &name, &marker, format),
+            None => self.create_dir_backed(spec, name, &marker),
+        };
+        if created.is_err() {
+            give_up(&marker);
+        }
+        created
+    }
+
+    /// Claim the folder of a new volume `name`.
+    fn claim(&self, name: &str) -> Result<PathBuf, VolumeError> {
+        let marker = self.root.join(name);
         std::fs::create_dir_all(&self.root).map_err(VolumeError::Io)?;
         match std::fs::create_dir(&marker) {
-            Ok(()) => {}
+            Ok(()) => Ok(marker),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
                 // No `volume.json` on a marker that is not fresh: left by a
                 // create that was cut short (a fresh one is a create still
                 // running, which a racing create must see as "exists").
                 // Never listed, so say how to free the name.
                 if is_incomplete(&marker) {
-                    return Err(VolumeError::Incomplete(name));
+                    return Err(VolumeError::Incomplete(name.into()));
                 }
-                return Err(VolumeError::AlreadyExists(name));
+                Err(VolumeError::AlreadyExists(name.into()))
             }
-            Err(e) => return Err(VolumeError::Io(e)),
+            Err(e) => Err(VolumeError::Io(e)),
         }
-        let created = match &spec.disk_image {
-            Some(format) => self.create_disk_image(spec, &name, &marker, format),
-            None => self.create_dir_backed(spec, name, &marker),
-        };
-        if created.is_err() {
-            if let Err(e) = std::fs::remove_dir_all(&marker) {
-                eprintln!(
-                    "nanosb: cannot remove half-created volume {}: {e}",
-                    marker.display()
-                );
-            }
-        }
-        created
     }
 
     fn create_dir_backed(
@@ -200,7 +223,82 @@ impl VolumeRegistry {
             fstype: None,
             quota_bytes: spec.quota_bytes,
             used_bytes: dir_size(&backing),
+            managed: false,
         })
+    }
+
+    fn create_shared(
+        &self,
+        spec: &VolumeSpec,
+        name: &str,
+        marker: &Path,
+    ) -> Result<VolumeInfo, VolumeError> {
+        if spec.dir.is_some() || spec.disk_image.is_some() || spec.fstype.is_some() {
+            return Err(VolumeError::Invalid(
+                "a shared volume takes only a name and quota_bytes".into(),
+            ));
+        }
+        let bytes = spec.quota_bytes.ok_or_else(|| {
+            VolumeError::Invalid("a shared volume needs quota_bytes, the size of its disk".into())
+        })?;
+        shared_volumes::check_size(bytes)?;
+        let disk = marker.join(shared_volumes::DISK_FILE);
+        runtime::disk_image::create_writable_disk(&disk, bytes)
+            .map_err(|e| VolumeError::Invalid(format!("format the disk: {e}")))?;
+        self.register_shared(name, &disk, bytes)
+    }
+
+    /// Write `volume.json` for the shared disk of `name`. An older runtime
+    /// reads it as a disk volume.
+    fn register_shared(
+        &self,
+        name: &str,
+        disk: &Path,
+        bytes: u64,
+    ) -> Result<VolumeInfo, VolumeError> {
+        let meta = serde_json::json!({
+            "disk_image": disk.to_string_lossy(),
+            "format": "raw",
+            "fstype": "ext4",
+            "quota_bytes": bytes,
+            "managed": true,
+        });
+        std::fs::write(
+            self.root.join(name).join("volume.json"),
+            serde_json::to_string_pretty(&meta).unwrap_or_default(),
+        )
+        .map_err(VolumeError::Io)?;
+        self.get(name)
+    }
+
+    /// The shared volume `name`.
+    pub fn shared(&self, name: &str) -> Result<SharedVolume, VolumeError> {
+        Ok(SharedVolume::open(&self.root, &validate_name(name)?)?)
+    }
+
+    /// Make the shared volume `new_name` with the present content of `name`.
+    /// `flush` as for [`SharedVolume::checkpoint`].
+    pub fn copy(
+        &self,
+        name: &str,
+        new_name: &str,
+        flush: &dyn Fn() -> Option<String>,
+    ) -> Result<VolumeInfo, VolumeError> {
+        let source = self.shared(name)?;
+        let new_name = validate_name(new_name)?;
+        let marker = self.claim(&new_name)?;
+        let disk = marker.join(shared_volumes::DISK_FILE);
+        let made = source
+            .copy_to(&disk, flush)
+            .map_err(VolumeError::from)
+            .and_then(|()| {
+                let bytes = std::fs::metadata(&disk).map_err(VolumeError::Io)?.len();
+                self.register_shared(&new_name, &disk, bytes)
+            });
+        if made.is_err() {
+            give_up(&marker);
+        }
+        made
     }
 
     fn create_disk_image(
@@ -264,6 +362,7 @@ impl VolumeRegistry {
             fstype: spec.fstype.clone(),
             quota_bytes: quota,
             used_bytes,
+            managed: false,
         })
     }
 
@@ -305,6 +404,7 @@ impl VolumeRegistry {
                 used_bytes: std::fs::metadata(img)
                     .map(|m| nanosb_platform::sys::file_usage_bytes(Path::new(img), &m))
                     .unwrap_or(0),
+                managed: meta["managed"].as_bool() == Some(true),
             });
         }
         let dir = meta
@@ -319,6 +419,7 @@ impl VolumeRegistry {
             fstype: None,
             quota_bytes,
             used_bytes: dir_size(Path::new(&dir)),
+            managed: false,
         })
     }
 
@@ -336,7 +437,20 @@ impl VolumeRegistry {
         if !marker.exists() {
             return Err(VolumeError::NotFound(name));
         }
+        if let Ok(shared) = SharedVolume::open(&self.root, &name) {
+            return Ok(shared.remove()?);
+        }
         std::fs::remove_dir_all(&marker).map_err(VolumeError::Io)
+    }
+}
+
+/// Remove what a create that failed has made.
+fn give_up(marker: &Path) {
+    if let Err(e) = std::fs::remove_dir_all(marker) {
+        eprintln!(
+            "nanosb: cannot remove half-created volume {}: {e}",
+            marker.display()
+        );
     }
 }
 
@@ -443,6 +557,7 @@ mod tests {
             disk_image: None,
             fstype: None,
             quota_bytes: None,
+            managed: false,
         }
     }
 
@@ -661,5 +776,61 @@ mod tests {
         let dir = PathBuf::from(info.dir.unwrap());
         std::fs::write(dir.join("f.bin"), vec![0u8; 4096]).unwrap();
         assert_eq!(reg.get("data").unwrap().used_bytes, 4096);
+    }
+
+    fn shared_spec(name: &str, bytes: Option<u64>) -> VolumeSpec {
+        VolumeSpec {
+            quota_bytes: bytes,
+            managed: true,
+            ..spec(name)
+        }
+    }
+
+    #[test]
+    fn a_shared_volume_is_a_formatted_disk() {
+        let tmp = tempfile::tempdir().unwrap();
+        let reg = VolumeRegistry::with_root(tmp.path().join("volumes"));
+        let made = reg.create(&shared_spec("home", Some(64 << 20))).unwrap();
+        assert!(made.managed);
+        assert_eq!(made.fstype.as_deref(), Some("ext4"));
+        assert_eq!(made.quota_bytes, Some(64 << 20));
+        let disk = PathBuf::from(made.disk_image.as_deref().unwrap());
+        assert_eq!(std::fs::metadata(&disk).unwrap().len(), 64 << 20);
+        // The mark of ext4, in its superblock.
+        let head = std::fs::read(&disk).unwrap();
+        assert_eq!(head[1024 + 0x38..1024 + 0x3a], [0x53, 0xef]);
+        assert_eq!(reg.list(), vec![reg.get("home").unwrap()]);
+
+        for bad in [None, Some(1 << 20), Some((64 << 20) + 1)] {
+            assert!(reg.create(&shared_spec("bad", bad)).is_err(), "{bad:?}");
+        }
+        let mut both = shared_spec("bad", Some(64 << 20));
+        both.dir = Some("/tmp".into());
+        assert!(matches!(reg.create(&both), Err(VolumeError::Invalid(_))));
+        assert!(!tmp.path().join("volumes/bad").exists());
+    }
+
+    #[test]
+    fn a_shared_volume_is_copied_and_only_removed_when_free() {
+        let tmp = tempfile::tempdir().unwrap();
+        let reg = VolumeRegistry::with_root(tmp.path().join("volumes"));
+        reg.create(&shared_spec("a", Some(64 << 20))).unwrap();
+        reg.create(&spec("old")).unwrap();
+        let copy = reg.copy("a", "b", &|| None).unwrap();
+        assert!(copy.managed);
+        let disk = tmp.path().join("volumes").join("b").join("disk.raw");
+        assert_eq!(PathBuf::from(copy.disk_image.unwrap()), disk);
+        for (from, to) in [("a", "b"), ("old", "c"), ("none", "c"), ("a", "../c")] {
+            assert!(reg.copy(from, to, &|| None).is_err(), "{from} {to}");
+        }
+        assert!(!tmp.path().join("volumes/c").exists());
+
+        let lock = tmp.path().join("volumes/a").join(shared_volumes::LOCK_FILE);
+        let vm = nanosb_platform::sys::try_lock_exclusive(&lock).unwrap();
+        let refused = reg.remove("a").unwrap_err().to_protocol();
+        assert_eq!(refused.code, nanosb_protocol::ErrorCode::InvalidState);
+        drop(vm);
+        reg.remove("a").unwrap();
+        reg.get("b").unwrap();
     }
 }

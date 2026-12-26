@@ -559,3 +559,138 @@ fn only_a_read_only_ext4_disk_goes_without_its_journal() {
         assert!(!crate::skips_journal(&disk("disk", "ext4", true), &err(e)));
     }
 }
+
+/// A tmpfs in the place of a shared volume's disk. It is empty at each mount.
+fn volume(target: &str) -> MountPlan {
+    let mut p = plan(target, "tmpfs", None);
+    p.volume = true;
+    p
+}
+
+fn owner_and_mode(p: &Path) -> (u32, u32, u32) {
+    let m = std::fs::symlink_metadata(p).unwrap();
+    (m.uid(), m.gid(), m.mode() & 0o7777)
+}
+
+/// An empty volume starts with what the image has in its place, as it is there.
+#[test]
+fn an_empty_volume_gets_the_contents_of_the_image() {
+    let Some((root, tree)) = Root::new("vol-fill") else {
+        return;
+    };
+    let home = root.at("home/dev");
+    let mode = |p: &str, m: u32| {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(home.join(p), std::fs::Permissions::from_mode(m)).unwrap();
+    };
+    std::fs::create_dir_all(home.join(".config/app")).unwrap();
+    std::fs::write(home.join(".config/app/a"), "text").unwrap();
+    std::fs::hard_link(home.join(".config/app/a"), home.join("b")).unwrap();
+    symlink("/nowhere", home.join("link")).unwrap();
+    std::fs::write(home.join("tool"), "x").unwrap();
+    std::os::unix::fs::chown(home.join("tool"), Some(77), Some(78)).unwrap();
+    mode("tool", 0o4750);
+    mode(".config", 0o700);
+    mode("", 0o750);
+    let time = |p: &Path| std::fs::symlink_metadata(p).unwrap().mtime();
+    std::fs::File::open(home.join("tool"))
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1000))
+        .unwrap();
+    let below = dev(&home);
+
+    apply_one_mount(&volume("/home/dev"), &tree).unwrap();
+
+    assert_ne!(dev(&home), below);
+    assert_eq!(owner_and_mode(&home), (UID, UID, 0o750));
+    assert_eq!(owner_and_mode(&home.join(".config")).2, 0o700);
+    assert_eq!(owner_and_mode(&home.join("tool")), (77, 78, 0o4750));
+    assert_eq!(time(&home.join("tool")), 1000);
+    assert_eq!(std::fs::read(home.join("b")).unwrap(), b"text");
+    let inode = |p: &str| std::fs::metadata(home.join(p)).unwrap().ino();
+    assert_eq!(inode("b"), inode(".config/app/a"));
+    assert_eq!(
+        std::fs::read_link(home.join("link")).unwrap(),
+        Path::new("/nowhere")
+    );
+    let names = std::fs::read_dir(&home).unwrap().count();
+    assert_eq!(names, 4);
+}
+
+/// What is in a volume stays, unless its first copy was cut short.
+#[test]
+fn a_volume_is_filled_once() {
+    let Some((root, _tree)) = Root::new("vol-once") else {
+        return;
+    };
+    let (below, disk) = (root.at("home/dev"), root.at("disk"));
+    std::fs::write(below.join("new"), "image").unwrap();
+    std::fs::create_dir_all(disk.join("lost+found")).unwrap();
+    let fds = || (open_dir(&disk).unwrap(), open_dir(&below).unwrap());
+    let fill = || {
+        let (disk, below) = fds();
+        crate::volume::fill(&disk, &below, None).unwrap()
+    };
+    assert!(fill());
+    std::fs::write(disk.join("new"), "mine").unwrap();
+    assert!(!fill());
+    assert_eq!(std::fs::read(disk.join("new")).unwrap(), b"mine");
+    // Nothing the user can put there empties the volume or is followed.
+    let outside = root.at("etc/file");
+    std::fs::write(&outside, "root's").unwrap();
+    symlink(&outside, disk.join(".nanosb-first-copy")).unwrap();
+    assert!(!fill());
+    assert_eq!(std::fs::read(&outside).unwrap(), b"root's");
+    // As after a power cut in the middle.
+    let path = std::ffi::CString::new(disk.to_str().unwrap()).unwrap();
+    let name = c"trusted.nanosb.first-copy";
+    let marked =
+        unsafe { libc::setxattr(path.as_ptr(), name.as_ptr(), c"1".as_ptr().cast(), 1, 0) };
+    assert_eq!(marked, 0, "{}", std::io::Error::last_os_error());
+    std::fs::create_dir(disk.join("half")).unwrap();
+    assert!(fill());
+    assert_eq!(std::fs::read(&outside).unwrap(), b"root's");
+    assert!(!fill(), "the mark is gone");
+    assert_eq!(std::fs::read(disk.join("new")).unwrap(), b"image");
+    let mut names: Vec<_> = std::fs::read_dir(&disk)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["lost+found", "new"]);
+}
+
+/// The home of one user is refused for another; other places are not a home.
+#[test]
+fn a_home_of_another_user_stops_the_start() {
+    let Some((root, _tree)) = Root::new("vol-owner") else {
+        return;
+    };
+    let disk = root.at("disk");
+    std::fs::create_dir(&disk).unwrap();
+    std::os::unix::fs::chown(&disk, Some(1000), Some(1000)).unwrap();
+    let fd = open_dir(&disk).unwrap();
+    assert_eq!(crate::volume::check_owner(&fd, 1000), Ok(()));
+    let e = crate::volume::check_owner(&fd, UID).unwrap_err();
+    assert!(e.contains("1000") && e.contains("4242"), "{e}");
+}
+
+/// A volume is the user's like the sandbox's own disk: a place the image does
+/// not have, and folders made for mounts in it.
+#[test]
+fn a_volume_belongs_to_the_user() {
+    let Some((root, tree)) = Root::new("vol-user") else {
+        return;
+    };
+    apply_one_mount(&volume("/data"), &tree).unwrap();
+    assert_eq!(owner_and_mode(&root.at("data")).0, UID);
+    apply_one_mount(&volume("/home/dev"), &tree).unwrap();
+    apply_one_mount(&plan("/home/dev/.config/x/y", "tmpfs", None), &tree).unwrap();
+    for made in [".config", ".config/x"] {
+        assert_eq!(
+            owner_and_mode(&root.at("home/dev").join(made)).0,
+            UID,
+            "{made}"
+        );
+    }
+}

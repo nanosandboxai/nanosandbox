@@ -10,13 +10,20 @@ use nanosb_protocol::{
     ImageInfo, ImagePruneResult, ImagePullProgress, ImagePullSpec, ImageRemoveSpec, LogLine,
     LogSource, LogsSpec, Metrics, ModifySpec, MountSpec,
     Request::{self, *},
-    Response, SandboxInfo, SandboxList, SandboxSpec, SandboxState, SecretEntry, SnapshotInfo,
-    StreamEvent, VolumeInfo, VolumeSpec,
+    Response, SandboxInfo, SandboxList, SandboxSpec, SandboxState, SecretEntry, SharedVolumeRef,
+    SnapshotInfo, StreamEvent, VolumeCheckpointInfo, VolumeCopySpec, VolumeInfo, VolumeRestoreSpec,
+    VolumeSpec,
 };
 
 use crate::builder::SandboxBuilder;
 use crate::connection::{default_helper_socket, nanosb_home, sandbox_control_socket, Connection};
 use crate::error::{Error, Result};
+
+fn shared(volume: &str) -> SharedVolumeRef {
+    SharedVolumeRef {
+        volume: volume.to_string(),
+    }
+}
 
 /// The backend a client talks to.
 #[derive(Debug, Clone)]
@@ -321,6 +328,50 @@ impl SandboxClient {
             volume: volume.to_string(),
         }))? {
             Response::Ok { .. } => Ok(()),
+            other => Err(Error::unexpected(format!("{other:?}"))),
+        }
+    }
+
+    // ── shared volumes ─────────────────────────────────────────────────
+
+    /// Save the present content of a shared volume as a version. A sandbox
+    /// that uses it goes on; where the host cannot clone files it must be
+    /// stopped first (`invalid_state`).
+    pub fn volume_checkpoint(&self, volume: &str) -> Result<VolumeCheckpointInfo> {
+        match self.call(&VolumeCheckpoint(shared(volume)))? {
+            Response::VolumeCheckpoint(c) => Ok(c),
+            other => Err(Error::unexpected(format!("{other:?}"))),
+        }
+    }
+
+    /// The saved versions of a shared volume, newest first.
+    pub fn volume_checkpoints(&self, volume: &str) -> Result<Vec<VolumeCheckpointInfo>> {
+        match self.call(&VolumeCheckpoints(shared(volume)))? {
+            Response::VolumeCheckpoints { checkpoints } => Ok(checkpoints),
+            other => Err(Error::unexpected(format!("{other:?}"))),
+        }
+    }
+
+    /// Make a saved version the content of a shared volume that no sandbox
+    /// uses. What it holds now is saved as a version first.
+    pub fn volume_restore(&self, volume: &str, checkpoint: &str) -> Result<VolumeInfo> {
+        match self.call(&VolumeRestore(VolumeRestoreSpec {
+            volume: volume.to_string(),
+            checkpoint: checkpoint.to_string(),
+        }))? {
+            Response::Volume(v) => Ok(v),
+            other => Err(Error::unexpected(format!("{other:?}"))),
+        }
+    }
+
+    /// Make the shared volume `new_name` with the present content of
+    /// `volume`. Later changes to one do not reach the other.
+    pub fn volume_copy(&self, volume: &str, new_name: &str) -> Result<VolumeInfo> {
+        match self.call(&VolumeCopy(VolumeCopySpec {
+            volume: volume.to_string(),
+            new_name: new_name.to_string(),
+        }))? {
+            Response::Volume(v) => Ok(v),
             other => Err(Error::unexpected(format!("{other:?}"))),
         }
     }
@@ -2345,6 +2396,38 @@ mod tests {
         let c = SandboxClient::connect(h.path()).unwrap();
         let err = c.volume_remove("pg").unwrap_err();
         assert!(err.to_string().contains("pg-test"), "{err}");
+    }
+
+    #[test]
+    fn shared_volume_calls() {
+        let h = FakeHelper::start();
+        let version =
+            r#"{"id":"c1","volume":"home","created_at_ms":5,"reason":"stop","disk_bytes":64}"#;
+        h.push_script(&version.replacen('{', r#"{"type":"volume_checkpoint","#, 1));
+        h.push_script(&format!(
+            r#"{{"type":"volume_checkpoints","checkpoints":[{version}]}}"#
+        ));
+        let volume = r#"{"type":"volume","name":"home","used_bytes":0,"managed":true}"#;
+        h.push_script(volume);
+        h.push_script(volume);
+        let c = SandboxClient::connect(h.path()).unwrap();
+        let saved = c.volume_checkpoint("home").unwrap();
+        assert_eq!(c.volume_checkpoints("home").unwrap(), [saved]);
+        assert!(c.volume_restore("home", "c1").unwrap().managed);
+        c.volume_copy("home", "home 2").unwrap();
+        let sent: Vec<serde_json::Value> = h
+            .requests()
+            .iter()
+            .map(|r| serde_json::from_str(r).unwrap())
+            .collect();
+        assert_eq!(
+            sent[sent.len() - 2],
+            serde_json::json!({"type":"volume_restore","volume":"home","checkpoint":"c1"})
+        );
+        assert_eq!(
+            sent[sent.len() - 1],
+            serde_json::json!({"type":"volume_copy","volume":"home","new_name":"home 2"})
+        );
     }
 
     #[test]

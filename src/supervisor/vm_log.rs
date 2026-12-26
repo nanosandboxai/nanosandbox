@@ -152,9 +152,23 @@ fn damaged_disk(line: &str) -> Option<&str> {
     None
 }
 
+/// How the guest agent's line begins, after the logger's prefix, that says why it
+/// gave up the boot. The agent also leaves the reason in a file, as the line can be
+/// lost: the supervisor adds it to the lines in this form.
+pub const GAVE_UP: &str = "exec-agent boot: ";
+
+/// The lines that say most about a boot that failed: the guest agent's own
+/// reason, else the last [`QUOTED`] ones. Other parts of the VM can still write
+/// after the agent did.
+fn telling(lines: &[String]) -> &[String] {
+    match lines.iter().rposition(|l| l.contains(GAVE_UP)) {
+        Some(n) => &lines[n..=n],
+        None => &lines[lines.len().saturating_sub(QUOTED)..],
+    }
+}
+
 /// Why the boot failed when the VM exited before its guest exec agent
-/// answered: that, the exit code when known, and the VM's last
-/// [`QUOTED`] lines.
+/// answered: that, the exit code when known, and the [`telling`] lines.
 /// `command` is the workload's program where the guest itself ends with a shell's
 /// codes when that cannot be executed (a disk root), else `None`.
 pub fn exit_reason(lines: &[String], exit_code: Option<i32>, command: Option<&str>) -> String {
@@ -167,7 +181,7 @@ pub fn exit_reason(lines: &[String], exit_code: Option<i32>, command: Option<&st
     };
     let quoted = match program {
         Some(_) => &[],
-        None => &lines[lines.len().saturating_sub(QUOTED)..],
+        None => telling(lines),
     };
     let mut reason = program.unwrap_or_else(|| match exit_code {
         Some(code) => format!("the VM exited (code {code}) before its guest agent answered"),
@@ -248,6 +262,22 @@ mod tests {
         assert_eq!(vm_line("[vm-e4799a41-stdout] hello"), Some("hello"));
         assert_eq!(vm_line("VM exited for sandbox 'x'"), None);
         assert_eq!(vm_line("[vm-e4799a41] "), None);
+    }
+
+    #[test]
+    fn the_agents_own_reason_is_quoted() {
+        let lines = [
+            "[2026-12-26T20:41:06Z ERROR init_or_kernel] exec-agent boot: the volume at /home/developer: Invalid argument",
+            "init: configure_static_network: eth0",
+            "init: wrote /etc/resolv.conf",
+        ]
+        .map(String::from);
+        let reason = exit_reason(&lines, Some(125), None);
+        assert!(
+            reason.ends_with("exec-agent boot: the volume at /home/developer: Invalid argument"),
+            "{reason}"
+        );
+        assert!(exit_reason(&lines[1..], Some(125), None).contains("eth0; init: wrote"));
     }
 
     #[test]

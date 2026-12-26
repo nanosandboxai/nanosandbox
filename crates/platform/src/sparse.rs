@@ -8,8 +8,8 @@
 //! [`data_ranges`] lists the ranges that hold data (`SEEK_DATA`/`SEEK_HOLE`
 //! on Unix, `FSCTL_QUERY_ALLOCATED_RANGES` on Windows) and [`copy_sparse`]
 //! copies only those, so copying a 16 GiB image with 200 MiB of data moves
-//! 200 MiB and the copy stays sparse. On macOS the copy is an APFS clone when
-//! the file system supports it.
+//! 200 MiB and the copy stays sparse. Where the file system can clone a file
+//! (APFS, Btrfs, XFS with reflinks) the copy is a clone.
 
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -199,7 +199,33 @@ fn try_clone(src: &Path, dst: &Path) -> io::Result<bool> {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+/// Clone `src` to the new file `dst` (Btrfs, XFS with reflinks); `false` when
+/// the file system cannot clone, so the caller copies instead.
+#[cfg(target_os = "linux")]
+fn try_clone(src: &Path, dst: &Path) -> io::Result<bool> {
+    use std::os::fd::AsRawFd;
+
+    let from = File::open(src)?;
+    let to = File::options().write(true).create_new(true).open(dst)?;
+    // SAFETY: both descriptors are open for the call, which has no other
+    // arguments.
+    if unsafe { libc::ioctl(to.as_raw_fd(), libc::FICLONE as _, from.as_raw_fd()) } == 0 {
+        // As the other ways to copy do.
+        to.set_permissions(from.metadata()?.permissions())?;
+        return Ok(true);
+    }
+    let e = io::Error::last_os_error();
+    drop(to);
+    std::fs::remove_file(dst)?;
+    match e.raw_os_error() {
+        Some(libc::EOPNOTSUPP | libc::ENOTTY | libc::EXDEV | libc::EINVAL | libc::ENOSYS) => {
+            Ok(false)
+        }
+        _ => Err(e),
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 fn try_clone(_src: &Path, _dst: &Path) -> io::Result<bool> {
     Ok(false)
 }
@@ -216,8 +242,8 @@ pub fn clones(src: &Path, dst: &Path) -> bool {
 }
 
 /// Copy the disk image `src` to `dst` (replaced if it exists), keeping it
-/// sparse: only the data ranges of `src` are read and written. On APFS the
-/// copy is a clone. Returns the data bytes the copy holds.
+/// sparse: only the data ranges of `src` are read and written, or none where
+/// the file system clones. Returns the data bytes the copy holds.
 pub fn copy_sparse(src: &Path, dst: &Path) -> io::Result<u64> {
     let mut from = File::open(src)?;
     let len = from.metadata()?.len();
@@ -302,5 +328,25 @@ mod tests {
         let q = dir.path().join("f.img");
         assert_eq!(copy_sparse(&p, &q).unwrap(), 0);
         assert_eq!(std::fs::metadata(&q).unwrap().len(), 0);
+    }
+
+    /// A clone or a copy has the content of that moment, and the holes.
+    /// `NANOSB_TEST_CLONES` says whether the temporary folder can clone.
+    #[test]
+    fn a_copy_does_not_follow_its_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let (src, dst) = (dir.path().join("a"), dir.path().join("b"));
+        sparse_file(&src);
+        let before = std::fs::read(&src).unwrap();
+        if let Ok(want) = std::env::var("NANOSB_TEST_CLONES") {
+            assert_eq!(clones(&src, &dst), want == "yes");
+        }
+        assert!(!dst.exists());
+        std::fs::write(&dst, "old").unwrap();
+        copy_sparse(&src, &dst).unwrap();
+        let mut f = File::options().write(true).open(&src).unwrap();
+        f.write_all(b"later").unwrap();
+        assert!(std::fs::read(&dst).unwrap() == before);
+        assert!(data_bytes(&dst).unwrap() < 32 << 20);
     }
 }

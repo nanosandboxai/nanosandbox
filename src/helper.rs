@@ -70,6 +70,18 @@ pub fn create_sandbox(spec: &SandboxSpec) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The protocol error when `e` is about a shared volume.
+pub fn volume_error(e: &anyhow::Error) -> Option<nanosb_protocol::ProtocolError> {
+    use crate::supervisor::volumes::shared_error;
+    if let Some(e) = e.downcast_ref::<nanosb_host::shared_volumes::Error>() {
+        return Some(shared_error(e));
+    }
+    match e.downcast_ref::<MountError>() {
+        Some(MountError::Volume(e)) => Some(shared_error(e)),
+        _ => None,
+    }
+}
+
 /// Default label map helper (kept for SDK parity in future verbs).
 pub fn empty_labels() -> HashMap<String, String> {
     HashMap::new()
@@ -179,6 +191,7 @@ mod tests {
             options: Vec::new(),
             uid: None,
             gid: None,
+            volume: None,
         }
     }
 
