@@ -233,8 +233,9 @@ fi
 
 begin "install-deps/install.sh: a bundle with a wrong checksum is refused"
 make_deps_tarball "$SANDBOX/deps3.tar.gz" marker three
-if MOCK_SUMS=wrong run_deps "$SANDBOX/deps3.tar.gz"; then
-  fail "installed a bundle with a wrong checksum"
+MOCK_SUMS=wrong run_deps "$SANDBOX/deps3.tar.gz"; rc=$?
+if [ $rc -ne 3 ]; then
+  fail "exit $rc"
 elif [ "$(cat "$NSB_D/bin/gvproxy")" != "deps-gvproxy-two" ]; then
   fail "gvproxy was replaced"
 elif ! grep -q "Checksum mismatch for deps-darwin-arm64.tar.gz" "$D/out"; then
@@ -245,8 +246,9 @@ fi
 
 begin "install-deps/install.sh: a bundle without a checksum is refused"
 : > "$SANDBOX/empty-sums"
-if NANOSB_CHECKSUMS="$SANDBOX/empty-sums" run_deps "$SANDBOX/deps3.tar.gz"; then
-  fail "installed an unverified bundle"
+NANOSB_CHECKSUMS="$SANDBOX/empty-sums" run_deps "$SANDBOX/deps3.tar.gz"; rc=$?
+if [ $rc -ne 3 ]; then
+  fail "exit $rc"
 elif [ "$(cat "$NSB_D/bin/gvproxy")" != "deps-gvproxy-two" ]; then
   fail "gvproxy was replaced"
 elif ! grep -q "NANOSB_CHECKSUMS" "$D/out"; then
