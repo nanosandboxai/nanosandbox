@@ -1,0 +1,20 @@
+{
+  "about": "Volume checkpoint format, version 1 (docs/decisions/volume-checkpoints.md). This folder is a store: blocks/ and lists/. The key is for tests only. The content of the block is byte i = i mod 251, for 1 MiB; the other positions are zeros.",
+  "test_volume_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+  "set": "6f1d2c3b-4a59-4687-9786-a5b4c3d2e1f0",
+  "metadata": {
+    "checkpoint": "0b6e7a52-93c4-4d18-8f27-5e9a1c3d7b46",
+    "volume": "c2a4e6f8-1b3d-4f5a-8c7e-9d0b2f4a6c8e",
+    "previous": "1f2e3d4c-5b6a-4978-8695-a4b3c2d1e0ff",
+    "disk_bytes": 4194304,
+    "arch": "x86_64",
+    "uid": 1000,
+    "gid": 1001,
+    "created_at_ms": 1798243200000,
+    "reason": "handover"
+  },
+  "blocks": [
+    [1, "9bf2c4b001bcdc3bfd0610e1ebbad62ba9cd4bf59c10a2d6649b6fe100a082e3"],
+    [3, "9bf2c4b001bcdc3bfd0610e1ebbad62ba9cd4bf59c10a2d6649b6fe100a082e3"]
+  ]
+}

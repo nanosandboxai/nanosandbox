@@ -7,6 +7,8 @@ mod block;
 mod envelope;
 mod error;
 mod files;
+#[cfg(test)]
+mod golden;
 mod keys;
 mod list;
 mod restore;
