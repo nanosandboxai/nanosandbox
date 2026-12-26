@@ -1702,6 +1702,14 @@ async fn a_kill_that_cannot_save_offers_to_keep_the_clone() {
         assert!(said.contains(part), "{part}: {said}");
     }
     assert!(!sandbox::project::is_kept_clone(&clone));
+    // All of it is on the screen, and stays there until Esc.
+    assert!(app.system_message_ticks.is_none());
+    let screen: String = render_screen(&mut app, 100, 40)
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != '│')
+        .collect();
+    let end = "/kill--keep-cloneremovesthepanelandleavestheclone.";
+    assert!(screen.contains(end), "{screen}");
 
     handle_command(&mut app, kill(true), &tx).await;
 

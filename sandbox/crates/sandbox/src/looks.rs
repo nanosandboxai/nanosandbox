@@ -87,6 +87,31 @@ impl Turn {
     }
 }
 
+impl Turn {
+    /// To take `clone` away: wait until no look at it, or at a clone in it, is
+    /// under way, up to `within`, and let none begin. `None`: one still is.
+    pub fn to_remove(clone: &Path, within: Duration) -> Option<Self> {
+        let until = Instant::now() + within;
+        let clone = key(clone);
+        let mut held = all();
+        loop {
+            let states = held.get_or_insert_default();
+            if !states
+                .iter()
+                .any(|(at, s)| s.busy && at.starts_with(&clone))
+            {
+                states.entry(clone.clone()).or_default().busy = true;
+                return Some(Self(clone));
+            }
+            let left = until.checked_duration_since(Instant::now())?;
+            held = FREED
+                .wait_timeout(held, left)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+    }
+}
+
 impl Drop for Turn {
     fn drop(&mut self) {
         let mut held = all();
