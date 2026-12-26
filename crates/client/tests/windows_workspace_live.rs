@@ -52,6 +52,12 @@ fn nanosb(args: &[&str]) -> (i32, String, String) {
     )
 }
 
+fn sandbox_dir(name: &str) -> PathBuf {
+    let home = std::env::var("NANOSB_HOME")
+        .unwrap_or_else(|_| format!("{}\\.nanosandbox", std::env::var("USERPROFILE").unwrap()));
+    PathBuf::from(home).join("sandboxes").join(name)
+}
+
 /// `sh -c script` in the sandbox, retried while the exec channel comes up.
 fn sh(name: &str, script: &str) -> (i32, String, String) {
     let deadline = Instant::now() + Duration::from_secs(60);
@@ -280,6 +286,11 @@ fn isolated_workspace_without_auto_sync_leaves_the_project_alone() {
     let refs = git(&repo, &["for-each-ref", "--format=%(refname)"]);
     let review = format!("refs/nanosb/{}", branch.trim_start_matches("nanosb/"));
     assert_eq!(refs, format!("refs/heads/main\n{review}"));
+    // And it is recorded as saved, so nothing asks when it is removed.
+    let record = std::fs::read_to_string(sandbox_dir(&name).join("work.json")).unwrap();
+    assert!(record.contains("\"saved\""), "{record}");
+    let (code, out, err) = nanosb(&["rm", &name]);
+    assert_eq!(code, 0, "a saved sandbox is removed: {out}{err}");
     drop(sb);
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -314,12 +325,7 @@ fn a_headless_run_saves_its_work_before_its_vm_ends() {
     };
     let (code, out, err) = nanosb(&["apply", "-f", &file.to_string_lossy()]);
     assert_eq!(code, 0, "apply: {out}\n{err}");
-    let dir =
-        PathBuf::from(std::env::var("NANOSB_HOME").unwrap_or_else(|_| {
-            format!("{}\\.nanosandbox", std::env::var("USERPROFILE").unwrap())
-        }))
-        .join("sandboxes")
-        .join(&name);
+    let dir = sandbox_dir(&name);
     // It ends by itself, saved first.
     let ended = retry(300, || {
         let state = std::fs::read_to_string(dir.join("state.json")).ok()?;
