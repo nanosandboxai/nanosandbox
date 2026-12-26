@@ -263,6 +263,31 @@ fn a_sandbox_with_an_unusual_name_can_be_removed() {
     assert!(home.dir().join("sandboxes/one/rw.ext4").exists());
 }
 
+/// `text` without its test modules, wherever in the file they are: each ends at
+/// the brace in the first column.
+fn without_tests(text: &str) -> String {
+    let mut code = String::new();
+    let mut lines = text.lines().peekable();
+    while let Some(line) = lines.next() {
+        let next = lines.peek().copied().unwrap_or_default();
+        let module = next.starts_with("mod ") || next.starts_with("pub(crate) mod ");
+        if line == "#[cfg(test)]" && module && next.ends_with('{') {
+            lines.by_ref().find(|l| *l == "}");
+        } else {
+            code.push_str(line);
+            code.push('\n');
+        }
+    }
+    code
+}
+
+#[test]
+fn code_after_a_test_module_is_seen() {
+    let text = "a\n#[cfg(test)]\nmod tests {\n    b\n}\n\nc\n#[cfg(test)]\nmod more;\nd\n";
+    let code = without_tests(text);
+    assert_eq!(code, "a\n\nc\n#[cfg(test)]\nmod more;\nd\n");
+}
+
 /// The folder of a sandbox is only made by `sandbox_dir` / `dir_of`, which never
 /// lead anywhere but to a folder of its own: no other code joins a name to the
 /// folder of all sandboxes.
@@ -272,6 +297,7 @@ fn only_dir_of_makes_a_sandboxes_folder_from_a_name() {
         "sandboxes_root().join(",
         "sandboxes_dir().join(",
         "sandboxes_root.join(",
+        "sandboxes.join(",
         "join(\"sandboxes\").join(",
     ];
     fn walk(dir: &Path, found: &mut Vec<PathBuf>) {
@@ -286,11 +312,7 @@ fn only_dir_of_makes_a_sandboxes_folder_from_a_name() {
                 && !name.ends_with("_test.rs")
             {
                 let text = std::fs::read_to_string(&path).unwrap();
-                // The tests of a file are at its end.
-                let tests = ["\nmod tests", "\npub(crate) mod tests"];
-                let end = tests.iter().filter_map(|m| text.find(m)).min();
-                let end = end.unwrap_or(text.len());
-                let code: String = text[..end].split_whitespace().collect();
+                let code: String = without_tests(&text).split_whitespace().collect();
                 if JOINS.iter().any(|j| code.contains(j)) {
                     found.push(path);
                 }

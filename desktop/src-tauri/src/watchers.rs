@@ -97,7 +97,8 @@ fn asked_before(root: &std::path::Path, rows: &[SandboxRow]) -> Vec<(String, u64
         .filter(|r| !matches!(r.state, SandboxRowState::Stopped | SandboxRowState::Error))
         .filter_map(|r| {
             let run = r.started_at_ms?;
-            let (asked, age) = crate::stopped::asked_to_stop(&root.join(&r.name))?;
+            let (asked, age) =
+                crate::stopped::asked_to_stop(&nanosb_protocol::dir_of(root, &r.name))?;
             (parse_started_at_ms(&asked) == Some(run)).then(|| (r.name.clone(), run, age))
         })
         .collect()
