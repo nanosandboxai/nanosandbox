@@ -1171,6 +1171,14 @@ func evaluateAssert(assertBlock nanosandbox.JsonValue, state *DriverState) []str
 		want, _ := assertBlock.Int("attach_exit_code")
 		check(state.AttachExitCode == int(want), fmt.Sprintf("attach_exit_code: expected %d, got %d", want, state.AttachExitCode))
 	}
+	if assertBlock.Has("error_codes") {
+		want, _ := assertBlock.GetArr("error_codes")
+		var got []string
+		for _, e := range state.Errors {
+			got = append(got, e.Code)
+		}
+		check(strings.Join(got, ",") == joinStrings(want), fmt.Sprintf("error_codes: expected %q, got %q", joinStrings(want), strings.Join(got, ",")))
+	}
 	if assertBlock.Has("error_code") {
 		want, _ := assertBlock.Str("error_code")
 		got := ""
@@ -1277,7 +1285,7 @@ func main() {
 		os.Exit(1)
 	}
 	sortStrings(files)
-	files = append(files, "sdk/conformance/builders.json")
+	files = append(files, "sdk/conformance/builders.json", "sdk/conformance/late_error.json")
 
 	passed := 0
 	failed := 0

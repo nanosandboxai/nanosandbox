@@ -363,8 +363,8 @@ java -cp sdk/java/target/classes sdk/java/conformance/Run.java
 
 Run from the repository root (the driver resolves `sdk/conformance/scenarios`
 and `target/debug/nanosb-conformance` relative to the working directory).
-Expected output: `41 passed, 0 failed` (the 40 scenarios
-and `builders.json`), exit code 0.
+Expected output: `42 passed, 0 failed` (the 40 scenarios,
+`builders.json` and `late_error.json`), exit code 0.
 
 Live microVM E2E (opt-in; needs the helper + libkrun/gvproxy + a cached image):
 

@@ -37,6 +37,7 @@ class Run {
         }
         sortStrings(files);
         files.Add(repoRoot() + "/sdk/conformance/builders.json");
+        files.Add(repoRoot() + "/sdk/conformance/late_error.json");
 
         int passed = 0;
         int failed = 0;

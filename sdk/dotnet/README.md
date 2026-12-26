@@ -328,5 +328,5 @@ Live microVM E2E (opt-in; needs the helper + libkrun/gvproxy + a cached image):
 NANOSB_E2E=1 dotnet test sdk/dotnet --filter E2ETest
 ```
 
-Expected conformance output: `41 passed, 0 failed` (the 40 scenarios
-and `builders.json`), exit code 0.
+Expected conformance output: `42 passed, 0 failed` (the 40 scenarios,
+`builders.json` and `late_error.json`), exit code 0.

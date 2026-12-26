@@ -28,6 +28,7 @@ include Nanosandbox
 REPO_ROOT = File.expand_path("../../..", __dir__)
 SCENARIOS_DIR = File.join(REPO_ROOT, "sdk", "conformance", "scenarios")
 BUILDERS = File.join(REPO_ROOT, "sdk", "conformance", "builders.json")
+LATE_ERROR = File.join(REPO_ROOT, "sdk", "conformance", "late_error.json")
 SCENARIO_BUDGET = 60
 
 class DriverState
@@ -418,6 +419,10 @@ def evaluate_assert(assert, state)
   if assert.key?("session_output")
     check.call(state.session_output == assert["session_output"], "session_output expected #{assert['session_output']} got #{state.session_output}")
   end
+  if assert.key?("error_codes")
+    got = state.errors.map(&:first)
+    check.call(got == assert["error_codes"], "error_codes expected #{assert['error_codes']} got #{got}")
+  end
   if assert.key?("error_code")
     got = state.errors.empty? ? nil : state.errors[0][0]
     check.call(got == assert["error_code"], "error_code expected #{assert['error_code']} got #{got}")
@@ -545,7 +550,7 @@ end
 bin_path = find_binary
 scenarios = Dir.glob(File.join(SCENARIOS_DIR, "*.json")).sort
 abort("error: no scenarios in #{SCENARIOS_DIR}") if scenarios.empty?
-scenarios << BUILDERS
+scenarios << BUILDERS << LATE_ERROR
 
 passed = 0
 failed = 0

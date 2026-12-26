@@ -198,6 +198,11 @@ spec with every method and field of its SDK's `SandboxBuilder` and one with its
 `VolumeBuilder`, and sends them. The steps hold the expected specs, one for each
 set of builder methods an SDK has, told apart by the name. Any error fails it.
 
+**Late errors.** `late_error.json` (also beside `scenarios/`) is driven like a
+scenario. Each stream sends its ack, one event and then an `error` frame, and the
+connection stays open: the SDK must give out the event and then raise the error.
+It has no live counterpart, since no command makes a real helper do that.
+
 **Timeout steps.** When `assert.expects_timeout` is true, the driver must
 **not** send the request for the timeout step. It waits for the server's
 `timeout` error frame and verifies the code. After the timeout the cursor is
@@ -329,6 +334,7 @@ The driver interprets these keys (all optional; unknown keys ignored):
 | `attach_events`, `attach_exit_code` | Expected guest event sequence and exit code of an attach. |
 | `session_output` | Data of the output events read from an attach session, in order, up to its end. |
 | `exec_exit_code`, `exec_stdout` | Exit code and stdout of the last buffered exec. |
+| `error_codes` | Codes of all errors, in order. |
 | `error_code`, `second_error_code` | Expected error code(s) of the first/second erroring step. |
 | `wait_exit_code`, `wait_state` | Expected terminal exit code / state of the `wait` result. |
 | `wait_acked`, `restart_acked` | The `wait` / `restart` operation acked. |

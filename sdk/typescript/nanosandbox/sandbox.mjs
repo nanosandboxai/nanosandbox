@@ -113,7 +113,7 @@ export class Sandbox {
       }
       let code = -1;
       while (true) {
-        const resp = await conn.recv();
+        const resp = await conn.nextFrame();
         if (resp.type !== "guest") continue;
         const event = resp.event;
         if (event === "exit") {
@@ -147,7 +147,7 @@ export class Sandbox {
         throw new NanosbError(ack.code ?? "internal", ack.message ?? "");
       }
       while (true) {
-        const resp = await conn.recv();
+        const resp = await conn.nextFrame();
         if (resp.type !== "guest") continue;
         onEvent(resp);
         if (resp.event === "exit" || resp.event === "error") break;
@@ -186,7 +186,7 @@ export class Sandbox {
         throw new NanosbError(ack.code ?? "internal", ack.message ?? "");
       }
       while (true) {
-        const resp = await conn.recv();
+        const resp = await conn.nextFrame();
         if (resp.type !== "event") continue;
         if (resp.event === "done") break;
         if (resp.event === "metrics") onEvent(resp);
@@ -228,7 +228,7 @@ export class Sandbox {
         throw new NanosbError(ack.code ?? "internal", ack.message ?? "");
       }
       while (true) {
-        const resp = await conn.recv();
+        const resp = await conn.nextFrame();
         if (resp.type !== "event") continue;
         if (resp.event === "done") break;
         if (resp.event === "log") onLine(resp);
@@ -282,12 +282,10 @@ export class AttachSession {
    * `sendInput` that wait at the same time wait for the same frame. */
   _readFrame() {
     this._reading ??= this._conn
-      .recv()
+      .nextFrame()
       .then((resp) => {
         if (resp.type === "ok") this._acked += 1;
-        else if (resp.type === "error") {
-          throw new NanosbError(resp.code ?? "internal", resp.message ?? "");
-        } else if (resp.type === "guest") {
+        else if (resp.type === "guest") {
           if (resp.event === "exit" || resp.event === "error") this._ended = true;
           else this._pending.push(resp);
         }

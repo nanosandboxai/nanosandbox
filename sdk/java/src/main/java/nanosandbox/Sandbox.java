@@ -224,7 +224,7 @@ public final class Sandbox {
             }
             int code = -1;
             while (true) {
-                Json resp = conn.recv();
+                Json resp = conn.nextFrame();
                 if (!"guest".equals(resp.getStr("type"))) {
                     continue;
                 }
@@ -261,7 +261,7 @@ public final class Sandbox {
                 throw errorFrom(ack);
             }
             while (true) {
-                Json resp = conn.recv();
+                Json resp = conn.nextFrame();
                 if (!"guest".equals(resp.getStr("type"))) {
                     continue;
                 }
@@ -522,11 +522,8 @@ public final class Sandbox {
 
         /** Reads one frame, keeping a guest event or noting the end; returns its type. */
         private String readFrame() throws IOException, NanosbError {
-            Json resp = conn.recv();
+            Json resp = conn.nextFrame();
             String type = resp.getStr("type");
-            if ("error".equals(type)) {
-                throw errorFrom(resp);
-            }
             if ("guest".equals(type)) {
                 String ev = resp.getStr("event");
                 if ("exit".equals(ev) || "error".equals(ev)) {

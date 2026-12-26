@@ -148,7 +148,7 @@ public class Sandbox {
                 throw new NanosbError(ack.str("code"), ack.str("message"));
             }
             while (true) {
-                JsonValue resp = conn.recv();
+                JsonValue resp = conn.nextFrame();
                 if (!resp.str("type").Equals("guest")) {
                     continue;
                 }
@@ -180,7 +180,7 @@ public class Sandbox {
                 throw new NanosbError(ack.str("code"), ack.str("message"));
             }
             while (true) {
-                JsonValue resp = conn.recv();
+                JsonValue resp = conn.nextFrame();
                 if (!resp.str("type").Equals("guest")) {
                     continue;
                 }
@@ -224,7 +224,7 @@ public class Sandbox {
                 throw new NanosbError(ack.str("code"), ack.str("message"));
             }
             while (true) {
-                JsonValue resp = conn.recv();
+                JsonValue resp = conn.nextFrame();
                 if (!resp.str("type").Equals("event")) {
                     continue;
                 }
@@ -276,7 +276,7 @@ public class Sandbox {
                 throw new NanosbError(ack.str("code"), ack.str("message"));
             }
             while (true) {
-                JsonValue resp = conn.recv();
+                JsonValue resp = conn.nextFrame();
                 if (!resp.str("type").Equals("event")) {
                     continue;
                 }
@@ -582,11 +582,8 @@ public class AttachSession {
 
     /// Reads one frame, keeping a guest event or noting the end; returns its type.
     private String readFrame() {
-        JsonValue resp = conn.recv();
+        JsonValue resp = conn.nextFrame();
         String type = resp.str("type");
-        if (type.Equals("error")) {
-            throw new NanosbError(resp.str("code"), resp.str("message"));
-        }
         if (type.Equals("guest")) {
             String ev = resp.str("event");
             if (ev.Equals("exit") || ev.Equals("error")) {

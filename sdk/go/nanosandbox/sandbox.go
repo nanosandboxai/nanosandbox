@@ -233,7 +233,7 @@ func (b *Sandbox) ExecStream(request JsonValue, onEvent func(JsonValue)) (int, e
 			err = errorFrom(ack)
 		} else {
 			for {
-				resp, rerr := conn.Recv()
+				resp, rerr := conn.nextFrame()
 				if rerr != nil {
 					err = rerr
 					break
@@ -292,7 +292,7 @@ func (b *Sandbox) Attach(onEvent func(JsonValue)) error {
 			err = errorFrom(ack)
 		} else {
 			for {
-				resp, rerr := conn.Recv()
+				resp, rerr := conn.nextFrame()
 				if rerr != nil {
 					err = rerr
 					break
@@ -429,7 +429,7 @@ func (b *Sandbox) streamEvents(req JsonValue, eventName string, onEvent func(Jso
 			err = errorFrom(ack)
 		} else {
 			for {
-				resp, rerr := conn.Recv()
+				resp, rerr := conn.nextFrame()
 				if rerr != nil {
 					err = rerr
 					break
@@ -504,14 +504,11 @@ func (s *AttachSession) control(req JsonValue) error {
 // readFrame reads one frame, keeping a guest event or noting the stream's
 // end, and returns the frame's type.
 func (s *AttachSession) readFrame() (string, error) {
-	resp, err := s.Conn.Recv()
+	resp, err := s.Conn.nextFrame()
 	if err != nil {
 		return "", err
 	}
 	rtype := ackType(resp)
-	if rtype == "error" {
-		return rtype, errorFrom(resp)
-	}
 	if rtype == "guest" {
 		if IsTerminalFrame(resp) {
 			s.ended = true

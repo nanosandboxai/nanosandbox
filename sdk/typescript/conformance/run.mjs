@@ -30,6 +30,7 @@ const SDK_ROOT = dirname(HERE); // sdk/typescript
 const REPO_ROOT = dirname(dirname(SDK_ROOT)); // repo root
 const SCENARIOS_DIR = join(REPO_ROOT, "sdk", "conformance", "scenarios");
 const BUILDERS = join(REPO_ROOT, "sdk", "conformance", "builders.json");
+const LATE_ERROR = join(REPO_ROOT, "sdk", "conformance", "late_error.json");
 
 // A generous per-scenario wall-clock budget so a wedged stream cannot hang CI.
 const SCENARIO_BUDGET_MS = 60_000;
@@ -773,6 +774,11 @@ function evaluateAssert(assertBlock, state) {
       `session_output: expected ${JSON.stringify(assertBlock.session_output)}, got ${JSON.stringify(state.sessionOutput)}`,
     );
   }
+  if ("error_codes" in assertBlock) {
+    const got = JSON.stringify(state.errors.map(([code]) => code));
+    const want = JSON.stringify(assertBlock.error_codes);
+    check(got === want, `error_codes: expected ${want}, got ${got}`);
+  }
   if ("error_code" in assertBlock) {
     const got = state.errors.length ? state.errors[0][0] : null;
     check(got === assertBlock.error_code, `error_code: expected ${assertBlock.error_code}, got ${got}`);
@@ -847,7 +853,7 @@ async function main() {
     process.exit(1);
   }
 
-  scenarios.push(BUILDERS);
+  scenarios.push(BUILDERS, LATE_ERROR);
 
   let passed = 0;
   let failed = 0;

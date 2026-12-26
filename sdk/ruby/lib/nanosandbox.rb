@@ -134,6 +134,11 @@ module Nanosandbox
 
     def call(message)
       send_msg(message)
+      next_frame
+    end
+
+    # The next frame; an `error` frame is raised.
+    def next_frame
       resp = recv
       if resp["type"] == "error"
         raise NanosbError.new(resp["code"] || "internal", resp["message"] || "")
@@ -367,9 +372,7 @@ module Nanosandbox
 
     # Reads one frame, keeping a guest event or noting the stream's end.
     def next_frame
-      resp = @conn.recv
-      raise NanosbError.new(resp["code"] || "internal", resp["message"] || "") if resp["type"] == "error"
-
+      resp = @conn.next_frame
       if resp["type"] == "guest"
         if %w[exit error].include?(resp["event"])
           @ended = true
@@ -490,7 +493,7 @@ module Nanosandbox
         raise NanosbError.new(ack["code"] || "internal", ack["message"] || "") if ack["type"] == "error"
 
         loop do
-          resp = conn.recv
+          resp = conn.next_frame
           next unless resp["type"] == "guest"
 
           event = resp["event"]
@@ -523,7 +526,7 @@ module Nanosandbox
         raise NanosbError.new(ack["code"] || "internal", ack["message"] || "") if ack["type"] == "error"
 
         loop do
-          resp = conn.recv
+          resp = conn.next_frame
           next unless resp["type"] == "guest"
 
           on_event.call(resp) if on_event
@@ -559,7 +562,7 @@ module Nanosandbox
         raise NanosbError.new(ack["code"] || "internal", ack["message"] || "") if ack["type"] == "error"
 
         loop do
-          resp = conn.recv
+          resp = conn.next_frame
           next unless resp["type"] == "event"
 
           break if resp["event"] == "done"
@@ -601,7 +604,7 @@ module Nanosandbox
         raise NanosbError.new(ack["code"] || "internal", ack["message"] || "") if ack["type"] == "error"
 
         loop do
-          resp = conn.recv
+          resp = conn.next_frame
           next unless resp["type"] == "event"
 
           break if resp["event"] == "done"

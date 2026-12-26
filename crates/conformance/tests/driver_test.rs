@@ -36,6 +36,13 @@ const SCENARIOS_DIR: &str = concat!(
     "/../../sdk/conformance/scenarios"
 );
 
+/// Beside the corpus: no command makes a real helper answer like this, so it
+/// has no live counterpart.
+const LATE_ERROR: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../sdk/conformance/late_error.json"
+);
+
 /// Helper-only scenarios (verbs no language SDK wraps yet, e.g. `images`).
 /// Kept out of the shared corpus so the per-language drivers, which run every
 /// file in `SCENARIOS_DIR`, are unaffected.
@@ -261,9 +268,9 @@ fn drive_step(
             });
             if let Some(code) = result? {
                 state.stream_exit = Some(code);
-                state.stream_stdout = stdout;
-                state.stream_stderr = stderr;
             }
+            state.stream_stdout = stdout;
+            state.stream_stderr = stderr;
         }
         "shell" => {
             let script = expect["script"].as_str().unwrap();
@@ -274,7 +281,7 @@ fn drive_step(
         "attach" => {
             let mut events = Vec::new();
             let mut exit_code = None;
-            if drive(state, || {
+            drive(state, || {
                 sb.unwrap().attach(|ev| match ev {
                     GuestEvent::Started { .. } => events.push("started".to_string()),
                     GuestEvent::Stdout { .. } => events.push("stdout".to_string()),
@@ -285,12 +292,9 @@ fn drive_step(
                     }
                     GuestEvent::Error { .. } => events.push("error".to_string()),
                 })
-            })?
-            .is_some()
-            {
-                state.attach_events = events;
-                state.attach_exit_code = exit_code;
-            }
+            })?;
+            state.attach_events = events;
+            state.attach_exit_code = exit_code;
         }
         "attach_input" => {
             let data = expect["data"].as_str().unwrap();
@@ -399,13 +403,10 @@ fn drive_step(
             if follow {
                 let mut lines = Vec::new();
                 let sb = sb.unwrap();
-                if drive(state, || {
+                drive(state, || {
                     sb.logs_follow_with(tail, cursor, source, |line| lines.push(line))
-                })?
-                .is_some()
-                {
-                    state.follow_logs_lines = lines;
-                }
+                })?;
+                state.follow_logs_lines = lines;
             } else if state.logs_expect.as_ref() == Some(expect) {
                 // The same request again: raw, for the frame's next_cursor.
                 let spec: LogsSpec =
@@ -433,13 +434,10 @@ fn drive_step(
         "metrics_stream" => {
             let interval = expect["interval_ms"].as_u64();
             let mut samples = Vec::new();
-            if drive(state, || {
+            drive(state, || {
                 sb.unwrap().metrics_stream(interval, |m| samples.push(m))
-            })?
-            .is_some()
-            {
-                state.metrics_samples = samples;
-            }
+            })?;
+            state.metrics_samples = samples;
         }
         "volume_create" => {
             let volume: VolumeSpec = serde_json::from_value(expect["volume"].clone())
@@ -1033,6 +1031,11 @@ fn evaluate_assert(assert: &Value, state: &DriverState) -> Result<(), String> {
         let exec = state.last_exec.as_ref().ok_or("assert: no exec result")?;
         check_eq("exec_stdout", expected, exec.stdout.as_str())?;
     }
+    if let Some(expected) = a.get("error_codes").and_then(Value::as_array) {
+        let actual: Vec<&str> = state.errors.iter().map(|c| c.as_str()).collect();
+        let expected: Vec<&str> = expected.iter().map(|v| v.as_str().unwrap()).collect();
+        check_eq("error_codes", expected, actual)?;
+    }
     if let Some(expected) = a.get("error_code").and_then(Value::as_str) {
         let actual = state
             .errors
@@ -1278,6 +1281,13 @@ fn reference_client_passes_all_scenarios() {
 #[test]
 fn reference_client_passes_helper_only_scenarios() {
     run_corpus(HELPER_SCENARIOS_DIR);
+}
+
+/// A stream that ends with an error frame after its ack: what came first is
+/// given out, then the call fails.
+#[test]
+fn reference_client_raises_a_late_error() {
+    run_scenario(Path::new(LATE_ERROR)).unwrap();
 }
 
 fn run_corpus(dir: &str) {
