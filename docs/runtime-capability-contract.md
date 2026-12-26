@@ -180,7 +180,11 @@ that state is already an `error`.
 `<sandbox_dir>/start.lock` (`nanosb_host::starting`) from before it touches
 anything of the sandbox until the start is over. `nanosb supervise` and `nanosb
 run` of a sandbox that runs, or that somebody else is starting, exit 1 and change
-nothing in its folder; `gc` keeps a folder whose start is under way. The detached
+nothing in its folder. A supervisor that is on its way out does not count as
+running: one that was told to stop, whose sandbox ended, or whose restart failed
+(`state.json` `ending`, additive, or a terminal state while it still answers).
+Every start waits up to 10 s for it, says so after one second, and is refused
+("still stopping") only after that; `gc` keeps a folder whose start is under way. The detached
 form gives the lock up with its return. Under a new name that is right after the
 spawn: until the first supervisor has taken over its control socket, a second
 start is refused by its own supervisor only, after the files of the spawn

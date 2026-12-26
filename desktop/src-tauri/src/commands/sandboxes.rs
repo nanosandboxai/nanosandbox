@@ -3,7 +3,7 @@
 //! each runs on `spawn_blocking`.
 
 use nanosb_client::SandboxClient;
-use nanosb_host::supervisor::client::SupervisorClient;
+use nanosb_host::supervisor::client::{Life, SupervisorClient};
 use tauri::{AppHandle, Manager, State};
 
 use crate::acting::{with_activity, with_stop, StopTaken, TellingOps};
@@ -413,7 +413,8 @@ pub(crate) fn run_action(
             };
             let watch_later = |panes| watch_restart_in_background(app, name, before.clone(), panes);
             // A sandbox that was not running has no stop to show: its list starts at the boot.
-            let from_stopped = !state_of.is_running();
+            // (Nor has one that is ending already.)
+            let from_stopped = state_of.life() != Life::Up;
             let steps = || crate::stopping::for_restart(super::agents::now_ms(), from_stopped);
             let hooks = crate::restart::RestartHooks {
                 changed: &|| super::workspace::emit(app),

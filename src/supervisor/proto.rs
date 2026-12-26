@@ -769,6 +769,7 @@ fn ack_stop(stream: &mut LocalStream, ctx: &Ctx, force: bool) -> std::io::Result
         ctx.force_stop.store(true, Ordering::SeqCst);
     }
     ctx.stop_requested.store(true, Ordering::SeqCst);
+    super::record_ending(ctx.sandbox_dir);
     ack_ok(stream)
 }
 
@@ -970,6 +971,7 @@ fn handle_restart(stream: &mut LocalStream, ctx: &Ctx) -> std::io::Result<()> {
             workload_ended: false,
             notices: Vec::new(),
             exec_ready: false,
+            ending: false,
         },
     );
     ctx.restart_requested.store(true, Ordering::SeqCst);
@@ -2249,6 +2251,7 @@ mod tests {
                 workload_ended: false,
                 notices: Vec::new(),
                 exec_ready: false,
+                ending: false,
             };
             crate::supervisor::write_state(&self.dir, &s);
         }
@@ -2671,6 +2674,19 @@ mod tests {
         assert!(matches!(recv_resp(&mut client), Response::Ok { .. }));
         assert!(h.stop_requested.load(Ordering::SeqCst));
         assert!(!h.force_stop.load(Ordering::SeqCst));
+    }
+
+    /// Whoever starts the sandbox right after the answer reads that this
+    /// supervisor is on its way out.
+    #[test]
+    fn a_stop_is_recorded_before_it_is_answered() {
+        let h = TestHarness::new();
+        h.write_state(crate::supervisor::SandboxState::Running, None);
+        assert!(!crate::supervisor::read_current_state(&h.dir).ending);
+        let (mut server, mut client) = pair();
+        ack_stop(&mut server, &h.ctx(), false).unwrap();
+        assert!(matches!(recv_resp(&mut client), Response::Ok { .. }));
+        assert!(crate::supervisor::read_current_state(&h.dir).ending);
     }
 
     #[test]

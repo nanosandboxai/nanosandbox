@@ -48,6 +48,7 @@ fn write_state(dir: &Path, hash: &str, state: SandboxState) {
         workload_ended: false,
         notices: Vec::new(),
         exec_ready: false,
+        ending: false,
     };
     std::fs::write(dir.join("state.json"), serde_json::to_string(&s).unwrap()).unwrap();
 }
@@ -77,6 +78,34 @@ fn plan_apply_reads_the_saved_state() {
         plan_apply(&config("web"), &dir, false).unwrap().action,
         ApplyAction::Recreated
     );
+}
+
+/// A sandbox that was told to stop is no running one: it is started again, not
+/// left as it is (its config is the same).
+#[test]
+fn plan_apply_starts_a_sandbox_that_is_ending() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("web");
+    let hash = plan_apply(&config("web"), &dir, false)
+        .unwrap()
+        .desired_hash;
+    for (ending, action) in [
+        (false, ApplyAction::Unchanged),
+        (true, ApplyAction::Started),
+    ] {
+        write_state(&dir, &hash, SandboxState::Running);
+        let mut state = SupervisorClient::at(dir.clone()).read_state().unwrap();
+        // This process stands for its supervisor.
+        state.supervisor_pid = Some(std::process::id() as i32);
+        state.ending = ending;
+        std::fs::write(
+            dir.join("state.json"),
+            serde_json::to_string(&state).unwrap(),
+        )
+        .unwrap();
+        let p = plan_apply(&config("web"), &dir, false).unwrap();
+        assert_eq!((p.action, p.running), (action, !ending));
+    }
 }
 
 #[test]

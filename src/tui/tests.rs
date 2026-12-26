@@ -169,6 +169,7 @@ async fn an_early_vm_exit_fails_the_loading_panel_at_once_with_its_reason() {
         workload_ended: false,
         notices: Vec::new(),
         exec_ready: false,
+        ending: false,
     };
     std::fs::write(
         dir.join("state.json"),
@@ -2013,6 +2014,29 @@ fn plan_reconnect_stopped_sandbox_with_saved_config_restarts() {
         matches!(plan_reconnect(&panel), ReconnectPlan::Restart(_)),
         "a stopped sandbox must be redeployed, not re-attached"
     );
+}
+
+/// Nobody attaches to a sandbox that was told to stop and is not down yet.
+#[test]
+fn plan_reconnect_of_a_sandbox_that_is_ending_restarts() {
+    ensure_fake_running_supervisor();
+    let name = format!("reconnect-ending-{}", std::process::id());
+    let dir = nanosb_host::supervisor::sandbox_dir(&name);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut panel = AgentPanel::new("claude");
+    panel.set_supervisor(name.clone());
+    panel.original_config = Some(sandbox::AgentSandboxConfig::default());
+    let restarts = [false, true].map(|ending| {
+        let state = serde_json::json!({
+            "sandbox_name": name, "state": "running", "ending": ending, "pid": null,
+            "exit_code": null, "started_at": "t", "config_hash": "h",
+            "supervisor_pid": std::process::id(),
+        });
+        std::fs::write(dir.join("state.json"), state.to_string()).unwrap();
+        matches!(plan_reconnect(&panel), ReconnectPlan::Restart(_))
+    });
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(restarts, [false, true]);
 }
 
 #[test]

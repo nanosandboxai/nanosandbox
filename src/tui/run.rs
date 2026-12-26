@@ -2102,7 +2102,7 @@ fn try_attach_supervisor(
     if sandbox_name.is_empty() {
         return false;
     }
-    if crate::supervisor::client::SupervisorClient::new(sandbox_name).is_running() {
+    if goes_on(sandbox_name) {
         let short_id = sandbox_name.chars().take(8).collect::<String>();
         let _ = tx.send(AppEvent::SupervisorReady {
             panel_id,
@@ -2115,6 +2115,13 @@ fn try_attach_supervisor(
     } else {
         false
     }
+}
+
+/// Whether sandbox `name` runs or starts, and is not about to end: one that is
+/// can only be started again.
+fn goes_on(name: &str) -> bool {
+    use crate::supervisor::client::{Life, SupervisorClient};
+    SupervisorClient::new(name).life() == Life::Up
 }
 
 fn supervisor_sandbox_dir(name: &str) -> std::path::PathBuf {
@@ -2259,10 +2266,19 @@ pub(crate) async fn spawn_supervisor_panel(
         message: "Planning deploy...".into(),
     });
 
-    // Held until the sandbox runs.
-    let starting = nanosb_protocol::check_sandbox_name(&name)
-        .map_err(|e| anyhow::anyhow!(e.message))
-        .and_then(|()| nanosb_host::starting::claim(&sandbox_dir));
+    // Held until the sandbox runs. It may wait for the last run to end.
+    let (dir, tell) = (sandbox_dir.clone(), tx.clone());
+    let starting = match nanosb_protocol::check_sandbox_name(&name) {
+        Err(e) => Err(anyhow::anyhow!(e.message)),
+        Ok(()) => tokio::task::spawn_blocking(move || {
+            nanosb_host::starting::claim_telling(&dir, &|what| {
+                let message = what.to_string();
+                let _ = tell.send(AppEvent::SandboxCreating { panel_id, message });
+            })
+        })
+        .await
+        .unwrap_or_else(|e| Err(e.into())),
+    };
     let _starting = match starting {
         Ok(claim) => claim,
         Err(e) => {
@@ -2521,7 +2537,7 @@ pub(crate) fn plan_reconnect(panel: &AgentPanel) -> ReconnectPlan {
     let Some(name) = panel.supervisor_name() else {
         return ReconnectPlan::NoSandbox;
     };
-    if !crate::supervisor::client::SupervisorClient::new(name).is_running() {
+    if !goes_on(name) {
         if let Some(config) = panel.original_config.clone() {
             return ReconnectPlan::Restart(Box::new(config));
         }
@@ -3866,11 +3882,9 @@ async fn handle_command_inner(app: &mut App, cmd: Command, tx: &mpsc::UnboundedS
         Command::Restart { target } => {
             // A stopped sandbox has no supervisor to ask: start it again from
             // the panel's config, as /reconnect does.
-            let stopped = app.resolve_panel_target(target.as_deref()).filter(|&i| {
-                app.panels[i].supervisor_name().is_some_and(|n| {
-                    !crate::supervisor::client::SupervisorClient::new(n).is_running()
-                })
-            });
+            let stopped = app
+                .resolve_panel_target(target.as_deref())
+                .filter(|&i| app.panels[i].supervisor_name().is_some_and(|n| !goes_on(n)));
             match stopped {
                 Some(idx) => {
                     // A restart re-uses the saved mounts: refuse when the

@@ -49,6 +49,18 @@ pub struct SupervisorClient {
     sandbox_dir: PathBuf,
 }
 
+/// What a sandbox's supervisor does ([`SupervisorClient::life`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Life {
+    /// There is none.
+    Down,
+    /// It is on its way out, and says so in its state: the sandbox is over (a
+    /// restart that failed), or it was told to stop.
+    Ending,
+    /// It runs the sandbox, or starts it.
+    Up,
+}
+
 /// Whether the supervisor process `state` names still runs. Not one that
 /// ended and is not reaped yet, nor a later process with its pid (known by its
 /// creation stamp, or, where an older state has none, by being younger than
@@ -118,21 +130,35 @@ impl SupervisorClient {
     /// Check whether the supervisor is actually alive: a connectable control
     /// socket, or a live owner PID for a non-terminal sandbox.
     pub fn is_running(&self) -> bool {
-        if LocalStream::connect(&self.control_socket_path()).is_ok() {
-            // The final state (terminal, owner dropped) is written after the
-            // endpoint is closed; a Windows pipe instance can still accept
-            // until the process exits, so it does not count as running.
-            let finished = self
-                .read_state()
-                .is_some_and(|st| !st.state.is_active() && st.supervisor_pid.is_none());
-            return !finished;
-        }
-        // A terminal (`stopped`/`error`) state means the supervisor finished, so
-        // never report it running even if its reaped PID was reused by an
+        self.life() != Life::Down
+    }
+
+    /// Whether the supervisor is alive, as [`SupervisorClient::is_running`] says
+    /// it, and whether it goes on.
+    pub fn life(&self) -> Life {
+        let answers = || LocalStream::connect(&self.control_socket_path()).is_ok();
+        let answered = answers();
+        let Some(state) = self.read_state() else {
+            return if answered { Life::Up } else { Life::Down };
+        };
+        let over = !state.state.is_active();
+        // The final state (terminal, owner dropped) is written after the
+        // endpoint is closed; a Windows pipe instance can still accept
+        // until the process exits, so it does not count as running.
+        //
+        // Without an endpoint a terminal (`stopped`/`error`) state means the
+        // supervisor finished, even if its reaped PID was reused by an
         // unrelated process (which would make `kill(pid, 0)` falsely succeed).
-        match self.read_state() {
-            Some(state) if state.state.is_active() => supervisor_alive(&state),
-            _ => false,
+        if over && (!answered || state.supervisor_pid.is_none()) {
+            return Life::Down;
+        }
+        match supervisor_alive(&state) {
+            true if over || state.ending => Life::Ending,
+            true => Life::Up,
+            // Another one that has written no state yet, or this one went
+            // between the two looks.
+            false if answered && answers() => Life::Up,
+            false => Life::Down,
         }
     }
 

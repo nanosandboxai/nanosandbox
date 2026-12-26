@@ -16,7 +16,7 @@ use crate::deploy::{
     extract_boot_env, Origin, Spawned, SupervisorSpawn, SUPERVISOR_START_TIMEOUT_SECS,
 };
 use crate::starting::StartClaim;
-use crate::supervisor::client::SupervisorClient;
+use crate::supervisor::client::{Life, SupervisorClient};
 use crate::supervisor::SandboxState;
 
 /// How long a stopped sandbox gets to reach a terminal state; one still
@@ -359,7 +359,8 @@ pub fn plan_apply(
 
     let client = SupervisorClient::at(sandbox_dir.to_path_buf());
     let state = client.read_state();
-    let running = client.is_running();
+    // One that is ending is a stopped one: its start waits for that.
+    let running = client.life() == Life::Up;
     // Same config when the config parts match, or a pre-upgrade supervisor
     // recorded the legacy hash of this very config_json. Same env when both
     // sides have an env digest and they match; a side without one (no salt
@@ -428,7 +429,7 @@ impl ApplyBackend for SupervisorBackend {
         wait_stopped(&client, STOP_WAIT_SECS);
         // Never stage files or respawn over a live VM: that would unlink its
         // exec socket and rewrite its agent.
-        if client.is_running() {
+        if client.life() == Life::Up {
             anyhow::bail!("sandbox is still running after {STOP_WAIT_SECS}s; not recreating it");
         }
         Ok(())

@@ -12,7 +12,7 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::supervisor::client::SupervisorClient;
+use crate::supervisor::client::{Life, SupervisorClient};
 
 /// The lock file in the sandbox's folder.
 pub const LOCK_FILE: &str = "start.lock";
@@ -34,21 +34,35 @@ pub const REMOVE_WAIT: Duration = Duration::from_secs(5);
 /// stopped: whoever made it notices, and clears up after it.
 pub const STOPPED_WAIT: Duration = Duration::from_secs(10);
 
-/// Claim the start of the sandbox in `dir`. `Err`, with nothing changed: it
-/// runs, or is being started.
+/// How long a start waits for the last run's supervisor to end: one whose
+/// restart failed, or that was told to stop.
+const ENDING_WAIT: Duration = Duration::from_secs(10);
+
+/// Claim the start of the sandbox in `dir`, once a supervisor that is on its way
+/// out is gone. `Err`, with nothing changed: it runs, or is being started.
 pub fn claim(dir: &Path) -> anyhow::Result<StartClaim> {
-    // One who only looks ([`under_way`]) holds the lock for an instant.
-    claim_within(dir, Duration::from_millis(200))
+    claim_within(dir, LOOKED_AT)
 }
+
+/// One who only looks ([`under_way`]) holds the lock for an instant.
+const LOOKED_AT: Duration = Duration::from_millis(200);
 
 /// [`claim`], waiting up to `within` for somebody else's claim to be given up.
 pub fn claim_within(dir: &Path, within: Duration) -> anyhow::Result<StartClaim> {
+    claim_saying(dir, within, &|what| eprintln!("{what}"))
+}
+
+/// [`claim`], where `say` tells the user what it waits for when that takes longer
+/// than a second. (The others write it to stderr.)
+pub fn claim_telling(dir: &Path, say: &dyn Fn(&str)) -> anyhow::Result<StartClaim> {
+    claim_saying(dir, LOOKED_AT, say)
+}
+
+fn claim_saying(dir: &Path, within: Duration, say: &dyn Fn(&str)) -> anyhow::Result<StartClaim> {
     let fresh = !dir.exists();
     let lock = lock(dir, within, true)?
         .map_err(|e| anyhow::anyhow!(nanosb_platform::sys::no_lock(&dir.join(LOCK_FILE), &e)))?;
-    if SupervisorClient::at(dir.to_path_buf()).is_running() {
-        anyhow::bail!("sandbox '{}' is already running", name(dir));
-    }
+    wait_ended(dir, ENDING_WAIT, say)?;
     // When it began, for [`stopped_already`].
     lock.set_modified(std::time::SystemTime::now())?;
     Ok(StartClaim {
@@ -67,6 +81,30 @@ pub fn stopped_already(dir: &Path) -> bool {
         .filter(|s| !s.state.is_active())
         .and_then(|s| chrono::DateTime::parse_from_rfc3339(&s.started_at).ok());
     matches!((began, ended), (Ok(began), Some(run)) if std::time::SystemTime::from(run) >= began)
+}
+
+/// Wait up to `within` for a supervisor that is ending. `Err` at once when it
+/// goes on.
+fn wait_ended(dir: &Path, within: Duration, say: &dyn Fn(&str)) -> anyhow::Result<()> {
+    let client = SupervisorClient::at(dir.to_path_buf());
+    let name = name(dir);
+    let since = std::time::Instant::now();
+    let mut said = false;
+    loop {
+        match client.life() {
+            Life::Down => return Ok(()),
+            Life::Up => anyhow::bail!("sandbox '{name}' is already running"),
+            Life::Ending if since.elapsed() >= within => {
+                anyhow::bail!("sandbox '{name}' is still stopping. Try again in a moment")
+            }
+            Life::Ending => {}
+        }
+        if !said && since.elapsed() >= Duration::from_secs(1) {
+            said = true;
+            say(&format!("Waiting for the last run of '{name}' to end..."));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 fn name(dir: &Path) -> std::borrow::Cow<'_, str> {
@@ -193,6 +231,7 @@ impl Drop for StartClaim {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use nanosb_platform::local::LocalListener;
 
     /// Given up. Not always at once: a process another test spawns has a copy of
     /// the lock's descriptor until it runs its program.
@@ -235,6 +274,70 @@ pub(crate) mod tests {
         let why = claim(&dir).unwrap_err().to_string();
         assert!(why.contains("already running"), "{why}");
         assert!(given_up(&dir));
+    }
+
+    /// A supervisor whose restart failed, or that was told to stop, answers for a
+    /// moment longer: it is waited for. One that runs is refused at once.
+    #[test]
+    fn a_start_waits_for_a_supervisor_that_is_ending() {
+        let root = tempfile::tempdir().unwrap();
+        let state = |dir: &Path, state: &str, ending: bool, pid: Option<u32>| {
+            let state = serde_json::json!({
+                "sandbox_name": "sb", "state": state, "ending": ending, "pid": null,
+                "exit_code": null, "started_at": "t", "config_hash": "h", "supervisor_pid": pid,
+            });
+            let tmp = dir.join("s.tmp");
+            std::fs::write(&tmp, state.to_string()).unwrap();
+            std::fs::rename(&tmp, dir.join("state.json")).unwrap();
+        };
+        // This process stands for the supervisor.
+        let me = Some(std::process::id());
+        for (n, (at, ending)) in [("error", false), ("running", true), ("starting", true)]
+            .into_iter()
+            .enumerate()
+        {
+            let dir = root.path().join(n.to_string());
+            std::fs::create_dir(&dir).unwrap();
+            let socket = LocalListener::bind(&dir.join("control.sock")).unwrap();
+            state(&dir, at, ending, me);
+            let began = std::time::Instant::now();
+            let supervisor = std::thread::spawn({
+                let dir = dir.clone();
+                move || {
+                    std::thread::sleep(Duration::from_secs(1));
+                    drop(socket);
+                    let _ = std::fs::remove_file(dir.join("control.sock"));
+                    if ending {
+                        state(&dir, "stopped", false, None);
+                    }
+                }
+            });
+            let claimed = claim(&dir);
+            let took = began.elapsed();
+            supervisor.join().unwrap();
+            claimed.unwrap_or_else(|e| panic!("{at}: {e}"));
+            assert!(took >= Duration::from_secs(1), "{at}: {took:?}");
+        }
+
+        let dir = root.path().join("runs");
+        std::fs::create_dir(&dir).unwrap();
+        let _socket = LocalListener::bind(&dir.join("control.sock")).unwrap();
+        state(&dir, "running", false, me);
+        let began = std::time::Instant::now();
+        let why = claim(&dir).unwrap_err().to_string();
+        assert!(why.contains("already running"), "{why}");
+        assert!(began.elapsed() < Duration::from_secs(1));
+
+        // One that takes too long is not started over, and is told as it is.
+        state(&dir, "running", true, me);
+        let said = std::cell::RefCell::new(Vec::new());
+        let say = |what: &str| said.borrow_mut().push(what.to_string());
+        let why = wait_ended(&dir, Duration::from_millis(1200), &say).unwrap_err();
+        assert!(why.to_string().contains("still stopping"), "{why}");
+        assert_eq!(
+            said.take(),
+            ["Waiting for the last run of 'runs' to end..."]
+        );
     }
 
     /// A removal that waited for a start, which then succeeded.

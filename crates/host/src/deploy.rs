@@ -1666,6 +1666,7 @@ mod tests {
             workload_ended: false,
             notices: Vec::new(),
             exec_ready: false,
+            ending: false,
         }
     }
 

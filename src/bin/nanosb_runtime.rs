@@ -317,23 +317,26 @@ fn map_host_state(s: nanosb_cli::supervisor::SandboxState) -> nanosb_protocol::S
 }
 
 fn start_or_restart(writer: &mut LocalStream, name: String, restart: bool) -> anyhow::Result<()> {
-    use nanosb_cli::supervisor::client::SupervisorClient;
+    use nanosb_cli::supervisor::client::{Life, SupervisorClient};
     let client = SupervisorClient::new(&name);
-    // A supervisor that is shutting down keeps accepting on its endpoint but
-    // answers nothing (its accept thread outlives the VM). One that does not
-    // answer a ping is on its way out: wait for it to go, then boot afresh
-    // instead of proxying into it.
-    if client.is_running() && client.ping().is_err() {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-        while client.is_running() && client.ping().is_err() && std::time::Instant::now() < deadline
-        {
-            std::thread::sleep(std::time::Duration::from_millis(200));
-        }
-        if client.ping().is_err() {
-            let _ = std::fs::remove_file(client.control_socket_path());
-        }
+    // A supervisor that is on its way out is waited for, and the sandbox booted
+    // afresh instead of proxying into it. One of an earlier version does not
+    // record that, but it answers no ping (its accept thread outlives the VM).
+    let leaves = || match client.life() {
+        Life::Down => false,
+        Life::Ending => true,
+        Life::Up => client.ping().is_err(),
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let mut left = leaves();
+    while left && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        left = leaves();
     }
-    if client.is_running() {
+    if left && client.life() == Life::Up {
+        let _ = std::fs::remove_file(client.control_socket_path());
+    }
+    if client.life() == Life::Up {
         let req = if restart {
             Request::Restart { name: None }
         } else {

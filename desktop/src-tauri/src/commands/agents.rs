@@ -514,7 +514,9 @@ pub fn remove_leftover(
     if !dir.is_dir() {
         return Ok(());
     }
-    if nanosb_host::supervisor::client::SupervisorClient::at(dir.clone()).is_running() {
+    // One that is ending is a leftover too: the removal waits for it.
+    use nanosb_host::supervisor::client::{Life, SupervisorClient};
+    if SupervisorClient::at(dir.clone()).life() == Life::Up {
         return Err(ApiError::new(
             ApiErrorCode::Conflict,
             format!("{sandbox} is running, so the failed create can't be retried"),

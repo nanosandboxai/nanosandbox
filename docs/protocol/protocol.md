@@ -676,6 +676,13 @@ protocol frame changes.
 `true` once the in-guest exec agent answered a handshake on `exec.sock`. This
 field is additive, and readers that don't know it must ignore it.
 
+`ending: true` in `state.json`, beside `starting` or `running`, says that the
+supervisor is on its way out: it was told to stop (written before the stop is
+answered), or the sandbox ended. A terminal state whose `supervisor_pid` still
+runs and whose control socket still answers means the same (a restart in place that failed). Whoever
+starts the sandbox waits for such a supervisor instead of taking it for a running
+one. The field is additive and omitted when false.
+
 Next to `supervisor_pid`, `state.json` may carry `supervisor_created`, an
 optional unsigned 64-bit integer: the supervisor process's own creation
 stamp, which it reads from the kernel at start. The encoding is fixed; a

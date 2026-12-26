@@ -81,6 +81,7 @@ fn write_state(root: &Path, name: &str, hash: &str) {
         workload_ended: false,
         notices: Vec::new(),
         exec_ready: false,
+        ending: false,
     };
     std::fs::write(dir.join("state.json"), serde_json::to_string(&s).unwrap()).unwrap();
 }

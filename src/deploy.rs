@@ -5,7 +5,7 @@
 //! and are re-exported here for compatibility. The `spawn_supervisor*` wrappers
 //! keep their signatures and spawn [`supervisor_exe_default`].
 
-use crate::supervisor::client::SupervisorClient;
+use crate::supervisor::client::{Life, SupervisorClient};
 
 pub use nanosb_host::deploy::{
     ensure_docker_data_disk, exec_agent_path, extract_boot_env, guest_bin_dir, materialize_docker,
@@ -309,19 +309,22 @@ pub fn restart_claimed(
     };
 
     // Held until it runs.
-    let _starting = match claim {
-        Some(_) => None,
-        None if client.is_running() => {
-            let _ = client.stop(true);
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-            while client.is_running() && std::time::Instant::now() < deadline {
-                std::thread::sleep(std::time::Duration::from_millis(200));
+    let _starting = match (claim, client.life()) {
+        (Some(_), _) => None,
+        (None, Life::Down) => Some(nanosb_host::starting::claim(&dir)?),
+        (None, life) => {
+            // One that is ending is left to it: a kill would cut its stop short.
+            if life == Life::Up {
+                let _ = client.stop(true);
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+                while client.is_running() && std::time::Instant::now() < deadline {
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                }
             }
             // It may have been starting.
             let within = nanosb_host::starting::STOPPED_WAIT;
             Some(nanosb_host::starting::claim_within(&dir, within)?)
         }
-        None => Some(nanosb_host::starting::claim(&dir)?),
     };
     // The VM a killed supervisor left.
     nanosb_host::supervisor::vm::end_orphan(&dir).map_err(anyhow::Error::msg)?;
