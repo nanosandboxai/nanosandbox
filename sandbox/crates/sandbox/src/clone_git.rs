@@ -493,7 +493,9 @@ impl CloneGit {
 
         let taken = take_objects(&git, git_path, &at, source_objects, budget)?;
         let nested = nested_lfs(&at.join("index"), &tree);
-        let links = settings.symlinks && !turned_off(&git, "symlinks");
+        // On Windows the user's setting is off as a rule (Git for Windows), and
+        // says nothing of a clone that was given its links ([`fit_for_guest`]).
+        let links = (blind() || settings.symlinks) && !turned_off(&git, "symlinks");
         let modes = !turned_off(&git, "filemode");
         std::fs::write(
             at.join("config"),

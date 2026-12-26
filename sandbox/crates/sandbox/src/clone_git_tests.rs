@@ -1598,6 +1598,8 @@ fn links_libgit2_wrote_as_files_are_links_to_the_guest() {
         git(&c.clone, &["config", "core.symlinks", "false"]);
     };
     let mut c = Case::new();
+    // As Git for Windows sets it for the user.
+    git(&c.source, &["config", "core.symlinks", "false"]);
     as_files(&c);
     let clone = git2::Repository::open(&c.clone).unwrap();
     BLIND.set(true);
@@ -1698,7 +1700,11 @@ fn what_the_host_resets_is_a_link_again() {
     std::fs::remove_file(c.clone.join("link")).unwrap();
     symlink("elsewhere", c.clone.join("link")).unwrap();
     BLIND.set(true);
-    let host = CloneGit::open(&c.clone).unwrap();
+    git2::Config::open(&c.source.join(".git/config"))
+        .and_then(|mut config| config.set_bool("core.symlinks", false))
+        .unwrap();
+    let own = c.own();
+    let host = CloneGit::open_to_save(&c.clone, &own).unwrap();
     let dir = host.git_dir().display().to_string();
     host.unsettle().unwrap();
     git(
@@ -1714,7 +1720,8 @@ fn what_the_host_resets_is_a_link_again() {
     assert_eq!(git(&c.clone, &["status", "--porcelain"]), "?? work");
 }
 
-/// Where the user has links as files, a link stays one.
+/// Where the user has links as files, a link stays one. (Not on Windows, where
+/// the clone's own setting says so: the user's is off as a rule.)
 #[test]
 fn links_as_files_stay_links() {
     let mut c = Case::new();
