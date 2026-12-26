@@ -646,7 +646,10 @@ The contract:
    - An `error` frame can end any of them, also after other frames. The client
      must report it: nothing follows, and the connection can stay open.
 4. The client must not send another request on the same connection until the
-   stream has terminated.
+   stream has terminated. Then the connection serves the next one, as after any
+   other answer. (Helpers up to 0.3.0 did not after `exec_stream` and `attach`: a
+   client that has to work with them opens a new connection.) Input frames that
+   were still under way when the stream ended are dropped without an answer.
 
 **Interactive carve-out.** A tty `exec_stream` (`ExecRequest.tty: true`) is
 bidirectional: after the opening ack the client may interleave `exec_input`
@@ -654,8 +657,8 @@ bidirectional: after the opening ack the client may interleave `exec_input`
 `ok` ack, until the terminal `guest exit`/`error` frame. This is the same
 client→server-frame pattern already used by `fs_write_stream`. An
 `exec_stream` without a tty takes `exec_input` too. Sent outside an
-`exec_stream`, these frames are answered `unsupported` by the helper
-(`invalid_state` on a sandbox's own socket).
+`exec_stream` and not right behind one, these frames are answered `unsupported` by
+the helper (`invalid_state` on a sandbox's own socket).
 
 `attach` works the same way with `attach_input` and `attach_resize`. The ack of
 such a frame is not always the next frame: the helper sends `guest` output as

@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 
 use live_common::{read_state, start_daemon, Daemon, SandboxGuard};
 use nanosb_client::{Error, SandboxBuilder, SandboxClient};
+use nanosb_platform::process::{terminate, StopKind};
 use nanosb_protocol::{ErrorCode, SandboxState};
 
 /// No answer about a sandbox that ends takes longer.
@@ -77,11 +78,29 @@ impl How {
             How::SupervisorKilled => {
                 let state = read_state(sb.name()).expect("state.json");
                 let pid = state["supervisor_pid"].as_i64().unwrap() as i32;
-                let kind = nanosb_platform::process::StopKind::Force;
-                nanosb_platform::process::terminate(pid, kind).map_err(Error::from)
+                let network = network_of(pid);
+                terminate(pid, StopKind::Force)?;
+                // (It outlives a supervisor that is killed on macOS.)
+                for pid in network {
+                    let _ = terminate(pid, StopKind::Force);
+                }
+                Ok(())
             }
         }
     }
+}
+
+/// The `gvproxy` that the supervisor `pid` started. Windows ends it itself.
+fn network_of(pid: i32) -> Vec<i32> {
+    if cfg!(windows) {
+        return Vec::new();
+    }
+    let found = std::process::Command::new("pgrep")
+        .args(["-P", &pid.to_string(), "gvproxy"])
+        .output()
+        .expect("pgrep");
+    let pids = String::from_utf8_lossy(&found.stdout);
+    pids.lines().filter_map(|l| l.trim().parse().ok()).collect()
 }
 
 /// End `sb` as `how` says while it is asked from all sides; what went wrong.

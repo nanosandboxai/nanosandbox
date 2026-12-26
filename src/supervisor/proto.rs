@@ -143,16 +143,24 @@ pub fn serve(
     }
 
     let mut scratch = String::new();
+    // Read while a command ran, and none of its input: the next request.
+    let mut next = None;
+    let mut after_stream = false;
     loop {
         scratch.clear();
-        match super::transport::read_line_bounded(
-            &mut reader,
-            &mut scratch,
-            super::transport::MAX_CONTROL_LINE,
-        ) {
-            Ok(0) => break,
-            Ok(_) => {
-                let trimmed = scratch.trim();
+        let read = match next.take() {
+            Some(req) => Ok(Some(req)),
+            None => super::transport::read_line_bounded(
+                &mut reader,
+                &mut scratch,
+                super::transport::MAX_CONTROL_LINE,
+            )
+            .map(|n| (n > 0).then(|| std::mem::take(&mut scratch))),
+        };
+        match read {
+            Ok(None) => break,
+            Ok(Some(line)) => {
+                let trimmed = line.trim();
                 if trimmed.is_empty() {
                     continue;
                 }
@@ -168,6 +176,12 @@ pub fn serve(
                         continue;
                     }
                 };
+                // Input that was under way when its command ended: the client
+                // reads no answer to it any more.
+                if after_stream && is_exec_input(&req) {
+                    continue;
+                }
+                after_stream = matches!(req, Request::ExecStream(_));
                 // The supervisor stays until this is answered. Not for a stream
                 // that ends when its client says so: a console is told the exit,
                 // an upload has its client to wait for.
@@ -178,13 +192,18 @@ pub fn serve(
                         | Request::FsWriteStream(_)
                 ))
                 .then(|| ctx.end.answering());
-                if handle(&mut stream, &mut reader, ctx, req).is_err() {
+                if handle(&mut stream, &mut reader, ctx, req, &mut next).is_err() {
                     break;
                 }
             }
             Err(_) => break,
         }
     }
+}
+
+/// A body frame of an `exec_stream`.
+fn is_exec_input(req: &Request) -> bool {
+    matches!(req, Request::ExecInput { .. } | Request::ExecResize { .. })
 }
 
 fn send(stream: &mut LocalStream, resp: &Response) -> std::io::Result<()> {
@@ -291,11 +310,13 @@ fn exec_client(ctx: &Ctx) -> ExecClient {
     ExecClient::new(ctx.sandbox_dir.join("exec.sock"))
 }
 
+/// Answer `req`. `next`: a line that was read meanwhile and is the next request.
 fn handle(
     stream: &mut LocalStream,
     reader: &mut BufReader<LocalStream>,
     ctx: &Ctx,
     req: Request,
+    next: &mut Option<String>,
 ) -> std::io::Result<()> {
     use nanosb_protocol::ErrorCode;
     match req {
@@ -414,7 +435,8 @@ fn handle(
             };
             let args: Vec<String> = spec.args.clone();
             let argrefs: Vec<&str> = args.iter().map(String::as_str).collect();
-            stream_exec_stream(stream, reader, ctx, &spec.command, &argrefs, opts)
+            *next = stream_exec_stream(stream, reader, ctx, &spec.command, &argrefs, opts)?;
+            Ok(())
         }
         Request::Attach { .. } | Request::AttachDefault { .. } => {
             stream_attach(stream, reader, ctx)
@@ -1367,6 +1389,8 @@ fn exec_default(
     )
 }
 
+/// Run a command and stream it. Returns a line the client sent meanwhile that is
+/// no input of the command.
 fn stream_exec_stream(
     stream: &mut LocalStream,
     reader: &mut BufReader<LocalStream>,
@@ -1374,7 +1398,7 @@ fn stream_exec_stream(
     command: &str,
     args: &[&str],
     opts: ExecOptions,
-) -> std::io::Result<()> {
+) -> std::io::Result<Option<String>> {
     let c = exec_client(ctx);
     if !c.is_available() {
         send_error(
@@ -1382,7 +1406,7 @@ fn stream_exec_stream(
             nanosb_protocol::ErrorCode::InvalidState,
             "exec channel is not available",
         );
-        return Ok(());
+        return Ok(None);
     }
     ack_ok(stream)?;
     let mut handle = match c.start(command, args, opts) {
@@ -1393,7 +1417,7 @@ fn stream_exec_stream(
                 nanosb_protocol::ErrorCode::Io,
                 format!("cannot start exec: {e}"),
             );
-            return Ok(());
+            return Ok(None);
         }
     };
 
@@ -1411,7 +1435,7 @@ fn stream_exec_stream(
                 nanosb_protocol::ErrorCode::Io,
                 format!("cannot clone exec writer: {e}"),
             );
-            return Ok(());
+            return Ok(None);
         }
     };
     // Share `serve`'s BufReader so frames pipelined behind the exec_stream
@@ -1422,20 +1446,26 @@ fn stream_exec_stream(
     let out_for_input = out.clone();
     let done_for_input = done.clone();
     let input_reader = &mut *reader;
-    std::thread::scope(|scope| -> std::io::Result<()> {
-        scope.spawn(move || {
-            exec_input_reader(input_reader, writer, &out_for_input, &done_for_input);
+    let next = std::thread::scope(|scope| -> std::io::Result<_> {
+        let input = scope.spawn(move || {
+            exec_input_reader(input_reader, writer, &out_for_input, &done_for_input)
         });
-        let result = exec_output_loop(&mut handle, &out);
+        let result = exec_output_loop(&mut handle, &out, &done);
         done.store(true, Ordering::SeqCst);
-        result
+        let next = input.join().unwrap_or_default();
+        result.map(|()| next)
     })?;
     let _ = reader.get_ref().set_read_timeout(None);
-    Ok(())
+    Ok(next)
 }
 
-/// Stream guest output frames to the client until the exec terminates.
-fn exec_output_loop(handle: &mut ExecHandle, out: &Mutex<LocalStream>) -> std::io::Result<()> {
+/// Stream guest output frames to the client until the exec terminates. `done` is
+/// set with the last frame: nothing is sent behind it.
+fn exec_output_loop(
+    handle: &mut ExecHandle,
+    out: &Mutex<LocalStream>,
+    done: &AtomicBool,
+) -> std::io::Result<()> {
     let (code, err_msg) = loop {
         match handle.next_event(None) {
             Ok(Some(ExecEvent::Output(chunk))) => {
@@ -1459,7 +1489,9 @@ fn exec_output_loop(handle: &mut ExecHandle, out: &Mutex<LocalStream>) -> std::i
             message: "exec stream closed before exit".to_string(),
         },
     };
-    send_locked(out, &Response::Guest(exit))
+    let mut out = out.lock().unwrap_or_else(|e| e.into_inner());
+    done.store(true, Ordering::SeqCst);
+    send(&mut out, &Response::Guest(exit))
 }
 
 /// How long a guest has to answer a Kill with its exit once the client is gone.
@@ -1498,13 +1530,21 @@ fn end_after_client_left(exec: &mut impl EndExec, done: &AtomicBool, grace: Dura
 
 /// Forward `exec_input`/`exec_resize` frames from the shared control reader to
 /// the exec handle while [`exec_output_loop`] streams. Acks only a successful
-/// write; a failed write errors the client instead of a false `ok`.
+/// write; a failed write errors the client instead of a false `ok`, and nothing
+/// is said once the stream is `done`. Returns a line that is no such frame: the
+/// next request.
 fn exec_input_reader(
     reader: &mut BufReader<LocalStream>,
     mut writer: runtime::exec::ExecWriter,
     out: &Mutex<LocalStream>,
     done: &AtomicBool,
-) {
+) -> Option<String> {
+    let say = |resp: Response| {
+        let mut out = out.lock().unwrap_or_else(|e| e.into_inner());
+        if !done.load(Ordering::SeqCst) {
+            let _ = send(&mut out, &resp);
+        }
+    };
     let mut line = String::new();
     loop {
         if done.load(Ordering::SeqCst) {
@@ -1523,30 +1563,21 @@ fn exec_input_reader(
                 break;
             }
             Ok(_) => {
-                let parsed = serde_json::from_str::<Request>(line.trim());
-                line.clear();
-                let Ok(req) = parsed else { continue };
-                let result = match req {
-                    Request::ExecInput { data } => writer.write_stdin(&data),
-                    Request::ExecResize { cols, rows } => writer.resize(cols, rows),
-                    _ => continue,
+                let line = std::mem::take(&mut line);
+                let result = match serde_json::from_str::<Request>(line.trim()) {
+                    Ok(Request::ExecInput { data }) => writer.write_stdin(&data),
+                    Ok(Request::ExecResize { cols, rows }) => writer.resize(cols, rows),
+                    _ if line.trim().is_empty() => continue,
+                    _ => return Some(line),
                 };
                 match result {
-                    Ok(()) => {
-                        let _ = send_locked(
-                            out,
-                            &Response::Ok {
-                                version: HELPER_VERSION.to_string(),
-                            },
-                        );
-                    }
+                    Ok(()) => say(Response::Ok {
+                        version: HELPER_VERSION.to_string(),
+                    }),
                     Err(e) => {
-                        let _ = send_locked(
-                            out,
-                            &Response::Error(nanosb_protocol::ProtocolError::io(format!(
-                                "exec input failed: {e}"
-                            ))),
-                        );
+                        say(Response::Error(nanosb_protocol::ProtocolError::io(
+                            format!("exec input failed: {e}"),
+                        )));
                         break;
                     }
                 }
@@ -1560,6 +1591,7 @@ fn exec_input_reader(
             Err(_) => break,
         }
     }
+    None
 }
 
 fn stream_attach(
@@ -2305,6 +2337,7 @@ mod tests {
             &mut reader,
             &ctx,
             Request::Status { name: None },
+            &mut None,
         )
         .unwrap();
         match recv_resp(&mut client) {
@@ -2410,7 +2443,7 @@ mod tests {
             let ctx = h.ctx();
             let (mut server, mut client) = pair();
             let mut reader = BufReader::new(server.try_clone().unwrap());
-            handle(&mut server, &mut reader, &ctx, req).unwrap();
+            handle(&mut server, &mut reader, &ctx, req, &mut None).unwrap();
             recv_resp(&mut client)
         };
         // What get and list say, once they agree. They can disagree for a
@@ -2804,6 +2837,86 @@ mod tests {
             h.end.log.store(true, Ordering::SeqCst);
             assert_eq!(data(next()), "bye");
             assert_eq!(next(), Response::Event(StreamEvent::Done));
+        });
+    }
+
+    /// After a command's last frame the connection serves the next request,
+    /// however soon it comes, and drops input that was under way.
+    #[test]
+    fn a_command_that_ended_leaves_the_connection_usable() {
+        use nanosb_platform::local::LocalListener;
+        use std::io::Read;
+        fn read(s: &mut LocalStream) -> serde_json::Value {
+            let mut len = [0u8; 4];
+            s.read_exact(&mut len).unwrap();
+            let mut frame = vec![0u8; u32::from_le_bytes(len) as usize];
+            s.read_exact(&mut frame).unwrap();
+            serde_json::from_slice(&frame).unwrap()
+        }
+        fn write(s: &mut LocalStream, event: serde_json::Value) {
+            let event = event.to_string();
+            s.write_all(&(event.len() as u32).to_le_bytes()).unwrap();
+            s.write_all(event.as_bytes()).unwrap();
+        }
+        const ROUNDS: usize = 20;
+        let h = TestHarness::new();
+        let listener = LocalListener::bind(&h.dir.join("exec.sock")).unwrap();
+        let (server, client) = pair();
+        client
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        // A guest whose command ends with its first input. (Not waited for: a test
+        // that fails sends it nothing more.)
+        std::thread::spawn(move || {
+            for _ in 0..ROUNDS {
+                let mut s = listener.accept().unwrap();
+                assert_eq!(read(&mut s)["type"], "hello");
+                let v1 = serde_json::json!({"type": "error", "message": "v1"});
+                write(&mut s, v1);
+                assert_eq!(read(&mut s)["command"], "cat");
+                write(&mut s, serde_json::json!({"type": "started", "pid": 1}));
+                assert_eq!(read(&mut s)["type"], "stdin");
+                write(&mut s, serde_json::json!({"type": "exit", "code": 0}));
+            }
+        });
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let reader = BufReader::new(server.try_clone().unwrap());
+                let hello = HelloRequest::new("test", PROTOCOL_VERSION);
+                serve(server.try_clone().unwrap(), reader, &h.ctx(), hello);
+            });
+            let mut writer = client.try_clone().unwrap();
+            let mut reader = BufReader::new(client);
+            let mut next = || {
+                let mut line = String::new();
+                reader.read_line(&mut line).expect("no answer in time");
+                serde_json::from_str::<Response>(line.trim()).unwrap()
+            };
+            let mut say = |lines: &[&str]| {
+                let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+                writer.write_all(text.as_bytes()).unwrap();
+            };
+            assert!(matches!(next(), Response::HelloOk(_)));
+            let exec = r#"{"type":"exec_stream","command":"cat"}"#;
+            let input = r#"{"type":"exec_input","data":"x"}"#;
+            let ping = r#"{"type":"ping"}"#;
+            for round in 0..ROUNDS {
+                match round % 2 {
+                    0 => say(&[exec, input]),
+                    _ => say(&[exec, input, ping]),
+                }
+                // The ack of the input may be too late to be said.
+                while next() != Response::Guest(GuestEvent::Exit { code: 0 }) {}
+                if round % 2 == 0 {
+                    say(&[input, ping]);
+                }
+                let answer = next();
+                assert!(
+                    matches!(answer, Response::Pong { .. }),
+                    "{round}: {answer:?}"
+                );
+            }
+            drop((writer, reader));
         });
     }
 

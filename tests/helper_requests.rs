@@ -502,7 +502,7 @@ fn log_event(cursor: u64, data: &str) -> Response {
 }
 
 /// One who follows the log gets all of it and its end, though the supervisor was
-/// gone before it had told the rest.
+/// gone before it had told the rest. The connection serves the next request.
 #[test]
 fn a_follow_ends_with_the_rest_of_the_log() {
     let helper = Helper::start();
@@ -578,5 +578,60 @@ fn every_stream_ends_when_the_supervisor_is_gone() {
             _ => last == Response::Guest(GuestEvent::Exit { code: 3 }),
         };
         assert!(right, "{verb}: {last:?}");
+        client.still_works();
+    }
+}
+
+/// After a stream has ended the connection serves the next request, however
+/// soon it comes; input that was under way when the command ended is dropped.
+#[test]
+fn a_connection_serves_the_next_request_after_a_stream() {
+    let helper = Helper::start();
+    if !has_driver(&helper) {
+        return;
+    }
+    let sandbox = helper.sandbox("sb", "running", Some(std::process::id()));
+    let listener = sandbox.listen();
+    let mut client = helper.client();
+    let streams = ["exec_stream", "attach", "attach_default"];
+    // At once: the input and the next request are in the helper's buffer when the
+    // stream begins.
+    for (verb, at_once) in streams.iter().flat_map(|s| [(*s, false), (*s, true)]) {
+        let input = |data: &str| match verb {
+            "exec_stream" => Request::ExecInput { data: data.into() },
+            _ => Request::AttachInput { data: data.into() },
+        };
+        let mut open = json!({"type": verb, "name": "sb"});
+        if verb == "exec_stream" {
+            open["command"] = "cat".into();
+        }
+        client.send(&request(open));
+        if at_once {
+            client.send(&input("one"));
+            client.send(&Request::Ping);
+        }
+        let (mut asked, _) = accept(&listener);
+        asked.answer(&ok());
+        if !at_once {
+            std::thread::sleep(Duration::from_millis(100));
+            client.send(&input("one"));
+        }
+        let got: Request = read_message(&mut asked.reader, &mut String::new())
+            .unwrap()
+            .unwrap();
+        assert_eq!(got, input("one"));
+        asked.answer(&ok());
+        let exit = Response::Guest(GuestEvent::Exit { code: 0 });
+        asked.answer(&exit);
+        for want in [ok(), ok(), exit] {
+            assert_eq!(client.next(), want);
+        }
+        if at_once {
+            assert!(matches!(client.next(), Response::Pong { .. }));
+        } else {
+            client.send(&input("late"));
+            client.still_works();
+        }
+        client.still_works();
     }
 }

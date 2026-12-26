@@ -9,6 +9,7 @@
 
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
@@ -264,8 +265,14 @@ fn handle(stream: LocalStream) -> anyhow::Result<()> {
     let mut reader = BufReader::new(stream);
     let mut scratch = String::new();
 
+    let mut next = None;
+    let mut after_stream = false;
+
     loop {
-        let req: Request = match read_message(&mut reader, &mut scratch) {
+        let read = next
+            .take()
+            .unwrap_or_else(|| read_message(&mut reader, &mut scratch));
+        let req: Request = match read {
             Ok(Some(r)) => r,
             Ok(None) => return Ok(()),
             Err(e) => {
@@ -273,6 +280,12 @@ fn handle(stream: LocalStream) -> anyhow::Result<()> {
                 return Ok(());
             }
         };
+        // Input that was under way when its stream ended: the client reads no
+        // answer to it any more.
+        if after_stream && is_input(&req) {
+            continue;
+        }
+        after_stream = takes_input(&req);
 
         if let Request::Hello(hello) = req {
             let resp = hello_response(&hello);
@@ -298,7 +311,13 @@ fn handle(stream: LocalStream) -> anyhow::Result<()> {
                 ),
                 Err(e) => Err(e),
             },
-            req => dispatch(&mut writer, req),
+            req => {
+                let input = Input {
+                    from: &mut reader,
+                    next: &mut next,
+                };
+                dispatch(&mut writer, input, req)
+            }
         };
         if let Err(e) = result {
             let e = match e.downcast::<Refused>() {
@@ -306,6 +325,61 @@ fn handle(stream: LocalStream) -> anyhow::Result<()> {
                 Err(e) => ProtocolError::internal(e.to_string()),
             };
             let _ = write_message(&mut writer, &Response::Error(e));
+        }
+    }
+}
+
+/// A request whose stream takes the client's input ([`is_input`]) while it runs.
+fn takes_input(req: &Request) -> bool {
+    matches!(
+        req,
+        Request::ExecStream(_) | Request::Attach { .. } | Request::AttachDefault { .. }
+    )
+}
+
+/// A body frame of such a stream.
+fn is_input(frame: &Request) -> bool {
+    matches!(
+        frame,
+        Request::ExecInput { .. }
+            | Request::ExecResize { .. }
+            | Request::AttachInput { .. }
+            | Request::AttachResize { .. }
+    )
+}
+
+/// What the client sends while its stream runs. There is one reader for a
+/// connection: what it has buffered belongs to the stream, and what comes behind
+/// the stream's last frame is the next request.
+struct Input<'a> {
+    from: &'a mut BufReader<LocalStream>,
+    /// What was read that is none of the stream's frames: the next request, the
+    /// end of the connection, or an error.
+    next: &'a mut Option<Result<Option<Request>, ProtocolError>>,
+}
+
+impl Input<'_> {
+    /// Hand the stream's frames on to `sandbox` until the stream is `over`.
+    fn relay(self, sandbox: &mut LocalStream, over: &AtomicBool) {
+        let mut line = String::new();
+        let mut takes = true;
+        while !over.load(Ordering::SeqCst) {
+            let look = Instant::now() + Duration::from_millis(50);
+            // (An error of the connection is what the read reports.)
+            if self.from.buffer().is_empty()
+                && !self.from.get_ref().wait_readable(look).unwrap_or(true)
+            {
+                continue;
+            }
+            match read_message(self.from, &mut line) {
+                Ok(Some(frame)) if is_input(&frame) => {
+                    takes = takes && write_message(sandbox, &frame).is_ok();
+                }
+                other => {
+                    *self.next = Some(other);
+                    return;
+                }
+            }
         }
     }
 }
@@ -376,7 +450,7 @@ fn start_or_restart(writer: &mut LocalStream, name: String, restart: bool) -> an
     }
 }
 
-fn dispatch(writer: &mut LocalStream, req: Request) -> anyhow::Result<()> {
+fn dispatch(writer: &mut LocalStream, input: Input, req: Request) -> anyhow::Result<()> {
     if needs_driver(&req) {
         if let Some(err) = driver_unavailable() {
             return send(writer, &Response::Error(err));
@@ -470,7 +544,7 @@ fn dispatch(writer: &mut LocalStream, req: Request) -> anyhow::Result<()> {
         Request::ExecStream(mut s) => {
             let n = require_sandbox(s.name.clone())?;
             s.name = None;
-            proxy(writer, n, Request::ExecStream(s))
+            proxy_with(writer, Some(input), n, Request::ExecStream(s))
         }
         Request::ExecDefault(mut s) => {
             let n = require_sandbox(s.name.clone())?;
@@ -482,13 +556,15 @@ fn dispatch(writer: &mut LocalStream, req: Request) -> anyhow::Result<()> {
             s.name = None;
             proxy(writer, n, Request::Shell(s))
         }
-        Request::Attach { name } => proxy(
+        Request::Attach { name } => proxy_with(
             writer,
+            Some(input),
             require_sandbox(name)?,
             Request::Attach { name: None },
         ),
-        Request::AttachDefault { name } => proxy(
+        Request::AttachDefault { name } => proxy_with(
             writer,
+            Some(input),
             require_sandbox(name)?,
             Request::AttachDefault { name: None },
         ),
@@ -1092,9 +1168,14 @@ enum Passed {
 }
 
 /// Forward a sandbox-scoped request to the target sandbox's control socket and
-/// relay every response frame back verbatim. `Err`: the client is gone, or the
-/// sandbox's answer can't be read.
-fn pass_on(writer: &mut LocalStream, name: &str, req: &Request) -> anyhow::Result<Passed> {
+/// relay every response frame back verbatim, and the client's `input` meanwhile.
+/// `Err`: the client is gone, or the sandbox's answer can't be read.
+fn pass_on(
+    writer: &mut LocalStream,
+    input: Option<Input>,
+    name: &str,
+    req: &Request,
+) -> anyhow::Result<Passed> {
     // A finished supervisor's endpoint can linger (Windows pipes accept
     // until the process exits) and would only drop the connection.
     if !SupervisorClient::new(name).is_running() {
@@ -1118,46 +1199,51 @@ fn pass_on(writer: &mut LocalStream, name: &str, req: &Request) -> anyhow::Resul
     if next()?.is_some() {
         let _ = write_message(&mut upstream_writer, req);
     }
-    // Streams that take client frames after the opening request (attach
-    // input/resize, exec stdin, fs_data chunks): relay those upstream too.
-    if matches!(
-        req,
-        Request::Attach { .. }
-            | Request::AttachDefault { .. }
-            | Request::ExecStream(_)
-            | Request::FsWriteStream(_)
-    ) {
-        let mut client_in = BufReader::new(writer.try_clone()?);
-        let mut upstream = upstream_writer.try_clone()?;
-        std::thread::spawn(move || {
-            let mut line = String::new();
-            while let Ok(Some(frame)) = read_message::<_, Request>(&mut client_in, &mut line) {
-                if write_message(&mut upstream, &frame).is_err() {
-                    break;
-                }
+    let mut answers = || {
+        let streaming = request_streams(req);
+        let (mut begun, mut line) = (false, None);
+        while let Some(resp) = next()? {
+            if let Response::Event(StreamEvent::Log(l)) = &resp {
+                line = Some(l.cursor);
             }
-        });
-    }
-    let streaming = request_streams(req);
-    let (mut begun, mut line) = (false, None);
-    while let Some(resp) = next()? {
-        if let Response::Event(nanosb_protocol::StreamEvent::Log(l)) = &resp {
-            line = Some(l.cursor);
+            write_message(writer, &resp)?;
+            if !streaming || is_stream_terminal(&resp) {
+                return Ok(Passed::Answered);
+            }
+            begun = true;
         }
-        write_message(writer, &resp)?;
-        if !streaming || is_stream_terminal(&resp) {
-            return Ok(Passed::Answered);
-        }
-        begun = true;
-    }
-    Ok(Passed::Gone { begun, line })
+        Ok(Passed::Gone { begun, line })
+    };
+    let Some(input) = input else {
+        return answers();
+    };
+    let over = AtomicBool::new(false);
+    let sandbox = upstream_writer.try_clone()?;
+    std::thread::scope(|scope| {
+        scope.spawn(|| input.relay(&mut upstream_writer, &over));
+        let passed = answers();
+        over.store(true, Ordering::SeqCst);
+        // Also one who still writes to a command that reads no input.
+        let _ = sandbox.shutdown(std::net::Shutdown::Both);
+        passed
+    })
+}
+
+/// [`proxy_with`] for a request whose client only listens.
+fn proxy(writer: &mut LocalStream, name: String, req: Request) -> anyhow::Result<()> {
+    proxy_with(writer, None, name, req)
 }
 
 /// [`pass_on`], and what the client is told when the sandbox does not answer.
-fn proxy(writer: &mut LocalStream, name: String, req: Request) -> anyhow::Result<()> {
+fn proxy_with(
+    writer: &mut LocalStream,
+    input: Option<Input>,
+    name: String,
+    req: Request,
+) -> anyhow::Result<()> {
     let client = SupervisorClient::new(&name);
     let asked = client.read_state();
-    let (begun, line) = match pass_on(writer, &name, &req)? {
+    let (begun, line) = match pass_on(writer, input, &name, &req)? {
         Passed::Answered => return Ok(()),
         Passed::Gone { begun, line } => (begun, line),
         Passed::NotRunning(why) => {
@@ -1258,7 +1344,7 @@ fn wait(writer: &mut LocalStream, name: &str, timeout_secs: Option<u64>) -> anyh
             name: None,
             timeout_secs: left.map(|l| l.as_secs_f64().ceil() as u64),
         };
-        if let Passed::Answered = pass_on(writer, name, &req)? {
+        if let Passed::Answered = pass_on(writer, None, name, &req)? {
             return Ok(());
         }
         // Asked again now and then: a supervisor that is only starting, or
@@ -1285,7 +1371,7 @@ fn wait(writer: &mut LocalStream, name: &str, timeout_secs: Option<u64>) -> anyh
 /// `status`: by the sandbox's supervisor while it has one, else from its state.
 fn status(writer: &mut LocalStream, name: &str) -> anyhow::Result<()> {
     let ask = Request::Status { name: None };
-    if let Passed::Answered = pass_on(writer, name, &ask)? {
+    if let Passed::Answered = pass_on(writer, None, name, &ask)? {
         return Ok(());
     }
     let status = match SupervisorClient::new(name).settled_state() {

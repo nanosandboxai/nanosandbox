@@ -21,6 +21,7 @@ crates/client/tests/epic7_docker_live.rs	runtime	macos,linux
 crates/client/tests/epic8_bridge_live.rs	runtime	macos,linux	
 crates/client/tests/registry_auth_live.rs	runtime	macos,linux	
 crates/client/tests/kill_durability_live.rs	runtime	macos,linux,windows	
+crates/client/tests/helper_requests_live.rs	runtime	macos,linux,windows	
 crates/client/tests/sandbox_end_live.rs	runtime	macos,linux,windows	
 crates/client/tests/docker_lifecycle_live.rs	runtime	macos,linux,windows	
 runtime/crates/runtime/tests/next_mode_test.rs	runtime	macos,linux	
