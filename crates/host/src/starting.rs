@@ -23,6 +23,8 @@ pub const LOCK_FILE: &str = "start.lock";
 #[derive(Debug)]
 pub struct StartClaim {
     dir: PathBuf,
+    /// The run whose state was there before, by its `started_at`.
+    last_run: Option<String>,
     _lock: File,
 }
 
@@ -98,8 +100,10 @@ fn claim_saying(
 ) -> anyhow::Result<StartClaim> {
     let lock = take(dir, within, Ending::start(ending), true, say)?
         .map_err(|e| anyhow::anyhow!(nanosb_platform::sys::no_lock(&dir.join(LOCK_FILE), &e)))?;
+    let last = SupervisorClient::at(dir.to_path_buf()).read_state();
     Ok(StartClaim {
         dir: dir.to_path_buf(),
+        last_run: last.map(|s| s.started_at),
         _lock: lock,
     })
 }
@@ -250,6 +254,14 @@ impl StartClaim {
             name(dir)
         );
         Ok(())
+    }
+
+    /// Whether this start's supervisor, which has ended by itself, wrote no last
+    /// state: only its log says why.
+    pub fn only_its_log_says_why(&self) -> bool {
+        let state = SupervisorClient::at(self.dir.clone()).read_state();
+        !state
+            .is_some_and(|s| !s.state.is_active() && self.last_run.as_ref() != Some(&s.started_at))
     }
 
     /// The start was given up and its supervisor has ended: delete the folder of

@@ -82,6 +82,11 @@ fn vm_gone(client: &SupervisorClient, within: Duration) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Whether supervisor `pid` has ended (by itself, before anybody asked it to).
+pub(crate) fn has_ended(pid: u32) -> bool {
+    i32::try_from(pid).is_ok_and(|pid| wait_exit(pid, Duration::ZERO))
+}
+
 /// `SIGTERM` / `SIGKILL` on Unix; the stop event / `TerminateProcess` on
 /// Windows. A failure (the process is already gone, or has no stop handler)
 /// is ignored: [`wait_exit`] decides whether the process is gone.
