@@ -29,7 +29,9 @@
 #
 # Environment variables:
 #   NANOSB_VERSION   - CLI version to install (default: "latest")
-#   DEPS_VERSION     - Dependencies version (default: "latest")
+#   DEPS_VERSION     - Dependencies version (default: "latest"). A release up to
+#                      v0.4.0-rc5 brings an install-deps.sh that downloads its
+#                      bundle again and does not check it
 #   NANOSB_HOME      - Base directory (default: ~/.nanosandbox; NANOSANDBOX_HOME
 #                      is still accepted)
 #   NANOSB_BINARY    - Path to a local binary to install (skips download)
@@ -103,11 +105,15 @@ expected_sha256() {  # <checksums> <name>
 
 checksums_file() { printf '%s' "$WORK/checksums-${1//\//_}"; }  # <tag>
 
-# Download a release asset and check it. Returns 1 when it can't be downloaded;
-# ends the installation when it can't be verified.
+# Download a release asset and check it. Returns 1 when the release has no such
+# asset (404); ends the installation when the download fails otherwise or can't
+# be verified.
 download_verified() {  # <tag> <asset> <file>
     local base="https://github.com/${RELEASE_REPO}/releases/download/$1"
-    curl -fsSL "${base}/$2" -o "$3" || return 1
+    local status rc=0
+    status="$(curl -fsSL -w '%{http_code}' "${base}/$2" -o "$3")" || rc=$?
+    [[ $rc -eq 0 || "$status" != 404 ]] || return 1
+    [[ $rc -eq 0 ]] || error "Could not download $2 of release $1 (curl exit code ${rc}); nothing was installed."
 
     local sums="${NANOSB_CHECKSUMS:-}"
     if [[ -n "$sums" ]]; then
@@ -206,7 +212,7 @@ fetch() {  # <tag> <asset>
     if download_verified "$1" "$2" "$WORK/$2.part"; then
         mv "$WORK/$2.part" "$WORK/$2"
     else
-        warn "Could not download $2 (release $1 may not include it)"
+        warn "Release $1 has no $2"
     fi
 }
 
@@ -221,6 +227,13 @@ download_all() {
     [[ -n "${NANOSB_BINARY:-}" ]] || fetch "$TAG" "$CLI_ASSET"
     [[ -f "${NANOSANDBOX_HOME}/agent_defaults.yaml" ]] || fetch "$TAG" agent_defaults.yaml
     [[ -n "${NANOSB_EXEC_AGENT:-}" ]] || fetch "$TAG" "$EXEC_AGENT_ASSET"
+
+    [[ -z "${NANOSB_BINARY:-}" && ! -f "${NANOSB_EXEC_AGENT:-}" ]] || return 0
+    local asset
+    for asset in "$RUNTIME_ASSET" "$DEPS_ASSET" "$CLI_ASSET" "$EXEC_AGENT_ASSET"; do
+        [[ -z "$asset" || ! -f "$WORK/$asset" ]] || return 0
+    done
+    error "There is nothing to install: no release was found for this computer. See https://github.com/${RELEASE_REPO}/releases"
 }
 
 # ─── Step 1: Runtime dependencies (libkrunfw + gvproxy) ──────────────────────
@@ -228,23 +241,19 @@ download_all() {
 install_deps() {
     header "Installing runtime dependencies"
 
-    if [[ ! -f "$WORK/install-deps.sh" ]]; then
-        warn "No dependency installer"
+    if [[ ! -f "$WORK/install-deps.sh" || -z "$DEPS_ASSET" || ! -f "$WORK/$DEPS_ASSET" ]]; then
+        warn "No runtime dependencies were downloaded"
         info "Install libkrunfw + gvproxy manually — see:"
         info "  https://github.com/${RELEASE_REPO}/releases"
         return 0
     fi
 
     # The bundle is here and checked: install-deps.sh need not download it.
-    local bundle="" sums="${NANOSB_CHECKSUMS:-}"
-    if [[ -n "$DEPS_ASSET" && -f "$WORK/$DEPS_ASSET" ]]; then
-        bundle="$WORK/$DEPS_ASSET"
-        [[ -n "$sums" ]] || sums="$(checksums_file "$DEPS_TAG")"
-    fi
+    local sums="${NANOSB_CHECKSUMS:-$(checksums_file "$DEPS_TAG")}"
 
     info "Running dependency installer..."
     local rc=0
-    DEPS_VERSION="$DEPS_TAG" DEPS_BUNDLE="$bundle" NANOSB_CHECKSUMS="$sums" \
+    DEPS_VERSION="$DEPS_TAG" DEPS_BUNDLE="$WORK/$DEPS_ASSET" NANOSB_CHECKSUMS="$sums" \
         NANOSANDBOX_HOME="$NANOSANDBOX_HOME" bash "$WORK/install-deps.sh" || rc=$?
     if [[ $rc -eq 0 ]]; then
         success "Runtime dependencies installed"
@@ -410,9 +419,8 @@ install_exec_agent() {
         chmod +x "$dest"
         success "Installed at ${dest}"
     else
-        warn "No exec-agent was downloaded"
-        rm -f "$dest"
-        info "Sandboxes need it at ${dest} to run."
+        warn "No separate exec-agent was downloaded"
+        [[ -f "$dest" ]] || info "Sandboxes need it at ${dest} to run."
     fi
 }
 
