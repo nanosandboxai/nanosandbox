@@ -434,17 +434,34 @@ fn errors_bad_request(c: &Ctx) -> R {
 }
 
 fn capability_gating(c: &Ctx) -> R {
-    // A helper without its VM support files advertises no exec.
+    // A helper advertises only what it can do (docs/protocol/protocol.md). On
+    // Windows without the VM support files that leaves no `exec`; Linux and
+    // macOS always advertise it, and withhold `docker_bridge` when the firmware
+    // has no Docker netfilter marker, as in an empty runtime folder.
     let empty = c.tmp.join("no-deps");
     std::fs::create_dir_all(&empty).map_err(e)?;
-    let d = start_daemon(
-        "gating",
-        &[("NANOSB_DEPS_DIR", empty.to_str().unwrap_or_default())],
-    );
+    let var = if cfg!(windows) {
+        "NANOSB_DEPS_DIR"
+    } else {
+        "NANOSB_RUNTIME_DIR"
+    };
+    let d = start_daemon("gating", &[(var, empty.to_str().unwrap_or_default())]);
     let client = SandboxClient::connect(&d.socket).map_err(e)?;
-    check(!client.supports(Capability::Exec), "exec advertised")?;
+    if cfg!(windows) {
+        check(!client.supports(Capability::Exec), "exec advertised")?;
+        return expect_code(
+            client.sandbox("box").exec("true", &[]),
+            ErrorCode::Unsupported,
+        );
+    }
+    // `docker` shows that the hello can carry the Docker capabilities at all.
+    check(client.supports(Capability::Docker), "docker not advertised")?;
+    check(
+        !client.supports(Capability::DockerBridge),
+        "docker_bridge advertised",
+    )?;
     expect_code(
-        client.sandbox("box").exec("true", &[]),
+        client.require(Capability::DockerBridge),
         ErrorCode::Unsupported,
     )
 }
