@@ -20,6 +20,25 @@ func unset(t *testing.T, name string) {
 	}
 }
 
+// capturedStderr is what work and the programs it starts write to os.Stderr.
+func capturedStderr(t *testing.T, work func()) string {
+	t.Helper()
+	file, err := os.Create(filepath.Join(t.TempDir(), "stderr"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	own := os.Stderr
+	os.Stderr = file
+	defer func() { os.Stderr = own }()
+	work()
+	said, err := os.ReadFile(file.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(said)
+}
+
 // TestLiveFirstUse is the first use of the SDK on a computer without the
 // runtime: from an empty NANOSB_HOME, StartRuntime downloads the bundle, checks
 // it, installs it and starts it, and one command runs in a sandbox.
@@ -33,12 +52,19 @@ func TestLiveFirstUse(t *testing.T) {
 	if url == "" {
 		t.Fatal("NANOSB_LIVE_BUNDLE_URL is not set (scripts/sdk/live.py sets it)")
 	}
-	// Short: the sockets of a sandbox are below it.
-	home, err := os.MkdirTemp("", "nsb-")
-	if err != nil {
-		t.Fatal(err)
+	// Short: the sockets of a sandbox are below it. live.py gives one that it
+	// finds again if this program is killed, and removes it.
+	home := os.Getenv("NANOSB_LIVE_HOME")
+	if home == "" {
+		var err error
+		if home, err = os.MkdirTemp("", "nsb-"); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(home) })
 	}
-	t.Cleanup(func() { _ = os.RemoveAll(home) })
+	if files, err := os.ReadDir(home); err != nil || len(files) > 0 {
+		t.Fatalf("%s is not empty: %v (%v)", home, files, err)
+	}
 	for _, entry := range os.Environ() {
 		if name, _, _ := strings.Cut(entry, "="); strings.HasPrefix(name, "NANOSB_") {
 			unset(t, name)
@@ -55,9 +81,18 @@ func TestLiveFirstUse(t *testing.T) {
 		installed += ".exe"
 	}
 	t.Setenv("NANOSB_RUNTIME_SHA256", strings.Repeat("0", 64))
-	if rt, err := nanosandbox.StartRuntime(15 * time.Second); err == nil {
-		rt.Close()
-		t.Fatal("a bundle with the wrong sha256 was accepted")
+	var refused error
+	said := capturedStderr(t, func() {
+		refused = limited("a bundle with the wrong sha256", 120*time.Second, func() error {
+			rt, err := nanosandbox.StartRuntime(15 * time.Second)
+			if err == nil {
+				rt.Close()
+			}
+			return err
+		})
+	})
+	if refused == nil || !strings.Contains(said, "sha256 mismatch") {
+		t.Fatalf("a bundle with the wrong sha256: %v\n%s", refused, said)
 	}
 	if _, err := os.Stat(installed); err == nil {
 		t.Fatal("a bundle with the wrong sha256 was installed")
@@ -65,7 +100,7 @@ func TestLiveFirstUse(t *testing.T) {
 	unset(t, "NANOSB_RUNTIME_SHA256")
 
 	var rt *nanosandbox.ManagedRuntime
-	err = limited("install and start", 120*time.Second, func() (err error) {
+	err := limited("install and start", 120*time.Second, func() (err error) {
 		rt, err = nanosandbox.StartRuntime(15 * time.Second)
 		return err
 	})
@@ -74,7 +109,7 @@ func TestLiveFirstUse(t *testing.T) {
 	}
 	defer rt.Close()
 	defer func() {
-		if _, err := cleanUp(rt.Socket, "one"); err != nil {
+		if _, err := cleanUp(rt.Socket, thisRun); err != nil {
 			t.Errorf("clean up: %v", err)
 		}
 	}()
@@ -88,7 +123,7 @@ func TestLiveFirstUse(t *testing.T) {
 			return err
 		}
 		box, err := client.Create(toValue(object{
-			"image": testImage, "name": "one", "cpus": 1, "memory_mb": 256, "detached": true,
+			"image": testImage, "name": thisRun, "cpus": 1, "memory_mb": 256, "detached": true,
 		}))
 		if err != nil {
 			return err
@@ -98,6 +133,6 @@ func TestLiveFirstUse(t *testing.T) {
 		return err
 	})
 	if want := (object{"exit_code": 0.0, "stdout": "first\n", "stderr": ""}); err != nil || !reflect.DeepEqual(got, want) {
-		t.Fatalf("got %v (%v)%s", got, err, boxLogs("one"))
+		t.Fatalf("got %v (%v)%s", got, err, boxLogs(thisRun))
 	}
 }

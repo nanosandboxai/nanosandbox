@@ -22,6 +22,7 @@ require "nanosandbox"
 require_relative "test_winpipe"
 require_relative "test_runtime"
 require_relative "test_windows_helper"
+require_relative "test_live_support"
 
 include Nanosandbox
 

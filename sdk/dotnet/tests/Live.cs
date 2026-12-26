@@ -22,6 +22,11 @@ internal static class Live {
 
     public static readonly string Image = Env("NANOSB_TEST_IMAGE") ?? "library/alpine:latest";
 
+    /// Part of every name the tests give: scripts/sdk/live.py removes what is
+    /// left by it.
+    public static readonly string Run = Env("NANOSB_LIVE_RUN")
+        ?? "cs" + Convert.ToHexString(RandomNumberGenerator.GetBytes(4)).ToLowerInvariant();
+
     public static string? Env(string name) {
         var value = Environment.GetEnvironmentVariable(name);
         return string.IsNullOrEmpty(value) ? null : value;
@@ -88,21 +93,34 @@ internal static class Live {
         return said.ToString();
     }
 
-    /// Removes every sandbox whose name begins with `prefix`, and its snapshots
-    /// and volumes. Returns the names of the sandboxes.
-    public static List<string> CleanUp(string socket, string prefix) => Limited("clean up", Limit, () => {
+    /// `Limited`, whose failure shows what the runtime says about `names`.
+    public static void WithLogs(IEnumerable<string> names, string what, int seconds, Action work) {
+        try {
+            Limited(what, seconds, work);
+        } catch (Exception e) {
+            throw new Exception($"{e.GetType().Name}: {e.Message}{BoxLogs(names)}", e);
+        }
+    }
+
+    /// Whether a sandbox, volume or snapshot is of this run: exactly its id.
+    public static bool OfRun(string name, string run) =>
+        name == run || name.StartsWith(run + "-", StringComparison.Ordinal);
+
+    /// Removes every sandbox of `run`, and its snapshots and volumes. Returns
+    /// the names of the sandboxes.
+    public static List<string> CleanUp(string socket, string run) => Limited("clean up", Limit, () => {
         var client = SandboxClient.connect(socket);
         foreach (var snapshot in client.snapshots()) {
             var of = snapshot.str("sandbox");
-            if (snapshot.str("id").StartsWith(prefix) || of.StartsWith(prefix)) {
+            if (OfRun(snapshot.str("id"), run) || OfRun(of, run)) {
                 client.sandbox(of).snapshotRemove(snapshot.str("id"));
             }
         }
-        var names = client.list(true).Select(s => s.str("name")).Where(n => n.StartsWith(prefix)).ToList();
+        var names = client.list(true).Select(s => s.str("name")).Where(n => OfRun(n, run)).ToList();
         foreach (var name in names) {
             var box = client.sandbox(name);
             try { // a running sandbox answers for the volumes
-                foreach (var volume in box.volumeList().Select(v => v.str("name")).Where(v => v.StartsWith(prefix))) {
+                foreach (var volume in box.volumeList().Select(v => v.str("name")).Where(v => OfRun(v, run))) {
                     box.volumeRemove(volume);
                 }
             } catch (NanosbError) {
@@ -112,6 +130,15 @@ internal static class Live {
         }
         return names;
     });
+
+    /// `work`, then `clean` however that ended.
+    public static void ThenCleanUp(Action work, Action clean) {
+        try {
+            work();
+        } finally {
+            clean();
+        }
+    }
 
     public static void DeleteTree(string dir) {
         try {
@@ -194,12 +221,29 @@ internal static class Live {
     private static JsonNode Read(string file) =>
         JsonNode.Parse(File.ReadAllText(Path.Combine(Conformance(), file)))!;
 
-    public static List<JsonNode> StepsOf(string name) =>
-        Read($"live/{name}.json")["steps"]!.AsArray().Select(s => s!).ToList();
+    /// The steps of a case. One that checks nothing is refused.
+    public static List<JsonNode> StepsOf(string name, string? folder = null) {
+        var file = Path.Combine(folder ?? Path.Combine(Conformance(), "live"), name + ".json");
+        var steps = JsonNode.Parse(File.ReadAllText(file))!["steps"]!.AsArray().Select(s => s!).ToList();
+        if (steps.Count == 0) {
+            throw new Exception($"{name} has no steps");
+        }
+        var joined = steps.Where(s => (string?) s["op"] == "join").Select(s => (string?) s["of"]).ToHashSet();
+        foreach (var step in steps) {
+            var expects = step.AsObject().ContainsKey("expect") || step.AsObject().ContainsKey("error");
+            if (step["start"] is JsonNode start && expects && !joined.Contains((string?) start)) {
+                throw new Exception($"{name}: {start} expects something and is never joined");
+            }
+        }
+        return steps;
+    }
 
-    public static List<string> Cases() =>
-        Directory.GetFiles(Path.Combine(Conformance(), "live"), "*.json")
+    public static List<string> Cases(string? folder = null) {
+        folder ??= Path.Combine(Conformance(), "live");
+        var names = Directory.GetFiles(folder, "*.json")
             .Select(f => Path.GetFileNameWithoutExtension(f)!).Order(StringComparer.Ordinal).ToList();
+        return names.Count > 0 ? names : throw new Exception($"no cases in {folder}");
+    }
 
     /// The steps live-methods.json says this SDK has no method for.
     public static List<string> MissingOps() =>
@@ -224,7 +268,7 @@ internal sealed class LiveHelper : IDisposable {
 
     public LiveHelper() {
         var binary = Live.HelperBin();
-        dir = Directory.CreateTempSubdirectory("nsb-live-").FullName;
+        dir = Directory.CreateTempSubdirectory($"nsb-{Live.Run}-").FullName;
         Socket = Path.Combine(dir, "helper.sock");
         var start = new ProcessStartInfo(binary) { RedirectStandardOutput = true, RedirectStandardError = true };
         foreach (var arg in new[] { "serve", "--socket", Socket }) {
@@ -362,7 +406,7 @@ internal sealed class LiveCase {
 
     /// Only this run's: other tests may use the same machine.
     private JsonArray Ours(IEnumerable<JsonValue> items, string key) =>
-        Strings(items.Select(i => i.str(key)).Where(id => id.StartsWith(run)).Order(StringComparer.Ordinal));
+        Strings(items.Select(i => i.str(key)).Where(id => Live.OfRun(id, run)).Order(StringComparer.Ordinal));
 
     private static JsonObject Pick(JsonValue answer, params string[] keys) {
         var all = Live.Node(answer);
@@ -416,7 +460,7 @@ internal sealed class LiveCase {
             got["paused"] = info.boolVal("paused");
             return got;
         },
-        ["list"] = (c, s) => new JsonObject(c.client.list(true).Where(i => i.str("name").StartsWith(c.run))
+        ["list"] = (c, s) => new JsonObject(c.client.list(true).Where(i => Live.OfRun(i.str("name"), c.run))
             .Select(i => KeyValuePair.Create(i.str("name"), (JsonNode?) i.str("state")))),
         ["start"] = Done((c, s) => c.Box(s).start()),
         ["stop"] = Done((c, s) => c.Box(s).stop(Yes(s, "force"))),

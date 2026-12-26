@@ -7,6 +7,8 @@
 require "digest"
 require "fileutils"
 require "json"
+require "minitest"
+require "securerandom"
 require "tmpdir"
 
 $LOAD_PATH.unshift(File.expand_path("../lib", __dir__))
@@ -19,6 +21,9 @@ module Live
   WHY_NOT = "a live test: set NANOSB_E2E=1 to run it (docs/ci.md)"
   IMAGE = ENV["NANOSB_TEST_IMAGE"].to_s.empty? ? "library/alpine:latest" : ENV["NANOSB_TEST_IMAGE"]
   CONFORMANCE = File.expand_path("../../conformance", __dir__)
+  LIVE = File.join(CONFORMANCE, "live")
+  # Part of every name the tests give: scripts/sdk/live.py removes what is left by it.
+  RUN = ENV["NANOSB_LIVE_RUN"].to_s.empty? ? "rb#{SecureRandom.hex(4)}" : ENV["NANOSB_LIVE_RUN"]
   LIMIT = 60 # seconds for a step
   CREATE_LIMIT = 180 # the first one pulls the image
 
@@ -65,28 +70,45 @@ module Live
     end.join
   end
 
-  # Remove every sandbox whose name begins with `prefix`, and its snapshots and
-  # volumes. Returns the names of the sandboxes.
-  def clean_up(socket, prefix)
+  # `limited`, whose failure shows what the runtime says about `names`.
+  def with_logs(names, what, seconds, &work)
+    limited(what, seconds, &work)
+  rescue StandardError, Minitest::Assertion => e
+    raise Failure, "#{e.class}: #{e.message}\n#{(e.backtrace || []).first(3).join("\n")}#{box_logs(names)}"
+  end
+
+  # Whether a sandbox, volume or snapshot is of this run: exactly its id.
+  def of_run?(name, run)
+    name == run || name.start_with?("#{run}-")
+  end
+
+  # Remove every sandbox of `run`, and its snapshots and volumes. Returns the
+  # names of the sandboxes.
+  def clean_up(socket, run)
     limited("clean up", LIMIT) do
       client = Nanosandbox::SandboxClient.connect(socket)
       client.snapshots.each do |s|
-        next unless s["id"].start_with?(prefix) || s["sandbox"].start_with?(prefix)
-
-        client.sandbox(s["sandbox"]).snapshot_remove(s["id"])
+        client.sandbox(run).snapshot_remove(s["id"]) if of_run?(s["id"], run) || of_run?(s["sandbox"], run)
       end
-      names = client.list(true).map { |s| s["name"] }.select { |n| n.start_with?(prefix) }
+      names = client.list(true).map { |s| s["name"] }.select { |n| of_run?(n, run) }
       names.each do |name|
         box = client.sandbox(name)
         begin # a running sandbox answers for the volumes
           volumes = box.volume_list.map { |v| v["name"] }
-          volumes.each { |v| box.volume_remove(v) if v.start_with?(prefix) }
+          volumes.each { |v| box.volume_remove(v) if of_run?(v, run) }
         rescue Nanosandbox::NanosbError
           nil # it has ended
         end
         box.remove(true)
       end
     end
+  end
+
+  # `work`, then `clean` however that ended.
+  def then_clean_up(work, clean)
+    work.call
+  ensure
+    clean.call
   end
 
   # A helper of our own whose output is kept, for the report of a failure
@@ -96,7 +118,7 @@ module Live
 
     def initialize
       binary = Live.helper_bin
-      @dir = Dir.mktmpdir("nsb-live-")
+      @dir = Dir.mktmpdir("nsb-#{RUN}-")
       @socket = Nanosandbox.helper_endpoint(@dir)
       @log = File.join(@dir, "helper.log")
       @ended = Process.detach(spawn(binary, "serve", "--socket", @socket, %i[out err] => [@log, "w"]))
@@ -220,12 +242,12 @@ module Live
 
     # Only this run's sandboxes: other tests may use the same machine.
     def states(sandboxes)
-      ours = sandboxes.select { |s| s["name"].start_with?(@run) }
+      ours = sandboxes.select { |s| Live.of_run?(s["name"], @run) }
       ours.map { |s| [s["name"], s["state"]] }.to_h
     end
 
     def ours(items, key)
-      items.map { |item| item[key] }.select { |id| id.start_with?(@run) }.sort
+      items.map { |item| item[key] }.select { |id| Live.of_run?(id, @run) }.sort
     end
 
     def streamed(step)
@@ -398,12 +420,24 @@ module Live
     JSON.parse(File.read(File.join(CONFORMANCE, path), encoding: "UTF-8"))
   end
 
-  def steps_of(name)
-    read_json("live/#{name}.json")["steps"]
+  # A case that checks nothing is refused.
+  def steps_of(name, folder = LIVE)
+    steps = JSON.parse(File.read(File.join(folder, "#{name}.json"), encoding: "UTF-8"))["steps"]
+    raise Failure, "#{name} has no steps" if steps.empty?
+
+    joined = steps.select { |s| s["op"] == "join" }.map { |s| s["of"] }
+    steps.each do |s|
+      next if s["start"].nil? || joined.include?(s["start"]) || !(s.key?("expect") || s.key?("error"))
+
+      raise Failure, "#{name}: #{s['start']} expects something and is never joined"
+    end
   end
 
-  def cases
-    Dir.children(File.join(CONFORMANCE, "live")).grep(/\.json\z/).map { |f| File.basename(f, ".json") }.sort
+  def cases(folder = LIVE)
+    found = Dir.children(folder).grep(/\.json\z/).map { |f| File.basename(f, ".json") }.sort
+    raise Failure, "no cases in #{folder}" if found.empty?
+
+    found
   end
 
   # The steps live-methods.json says this SDK has no method for.

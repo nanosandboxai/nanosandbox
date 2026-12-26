@@ -321,6 +321,7 @@ sdk/ruby/
 ├── test/test_live.rb         # opt-in: the live corpus, one test per case
 ├── test/test_first_use.rb    # opt-in: download, install, start from an empty home
 ├── test/live.rb              # support of the live tests + the steps of the live corpus
+├── test/test_live_support.rb # unit tests of live.rb
 ├── conformance/run.rb        # conformance driver
 └── README.md
 ```

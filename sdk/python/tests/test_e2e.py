@@ -9,7 +9,6 @@ helper or image is a failure, never a skip. NANOSB_TEST_IMAGE sets the image.
 
 from __future__ import annotations
 
-import os
 import sys
 import unittest
 from pathlib import Path
@@ -24,14 +23,12 @@ from nanosandbox.runtime import ManagedRuntime  # noqa: E402
 @unittest.skipUnless(live.ENABLED, live.WHY_NOT)
 class LiveE2ETest(unittest.TestCase):
     def test_live_microvm_smoke(self) -> None:
-        name = f"pysmoke{os.getpid()}"
+        name = f"{live.RUN}-smoke"
         with ManagedRuntime(live.helper_bin()) as rt:
-            try:
-                live.limited("the smoke test", 180, lambda: self.smoke(rt, name))
-            except Exception as err:
-                raise AssertionError(f"{err}{live.box_logs([name])}") from err
-            finally:
-                live.limited("clean up", 60, lambda: live.clean_up(str(rt.socket), name))
+            live.then_clean_up(
+                lambda: live.with_logs([name], "the smoke test", 180, lambda: self.smoke(rt, name)),
+                lambda: live.clean_up(str(rt.socket), live.RUN),
+            )
 
     def smoke(self, rt: ManagedRuntime, name: str) -> None:
         client = SandboxClient.connect(str(rt.socket))

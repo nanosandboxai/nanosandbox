@@ -3,12 +3,15 @@ of missing methods, and scripts/sdk/live.py (run: python3 -m unittest discover
 -s scripts/ci -p 'test_*.py')."""
 import importlib.util
 import json
+import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 _spec = importlib.util.spec_from_file_location("sdk_live", ROOT / "scripts/sdk/live.py")
@@ -21,14 +24,21 @@ CASES = {p.stem: json.loads(p.read_text("utf-8")) for p in sorted((ROOT / "sdk/c
 OWN = {"join", "seen", "host_read", "host_write"}
 # Where the public methods of each SDK are, and how one is declared.
 SOURCES = {
-    "python": ("python/nanosandbox/*.py", r"^    def {}\("),
-    "typescript": ("typescript/nanosandbox/*.mjs", r"^  async {}\("),
-    "go": ("go/nanosandbox/*.go", r"^func \(\w+ \*\w+\) {}\("),
-    "ruby": ("ruby/lib/*.rb", r"^    def {}\b"),
-    "java": ("java/src/main/java/nanosandbox/*.java", r"^ +public [\w.<>\[\]]+ {}\("),
-    "kotlin": ("kotlin/src/nanosandbox/*.kt", r"^    fun {}\("),
-    "dotnet": ("dotnet/nanosandbox/*.cs", r"^    public [\w.<>\[\]?]+ {}\("),
+    "python": ("python/nanosandbox/*.py", r"^    (?:async )?def {}\("),
+    "typescript": ("typescript/nanosandbox/*.mjs",
+                   r"^  (?:static )?(?:(?:async )?\*? ?{}(?:<[^>]*>)?\([^)]*\) \{|{}(?:: | = )(?:async )?(?:\(|\w+ =>))"),
+    "go": ("go/nanosandbox/*.go", r"^func \(\w+ \*?\w+(?:\[\w+\])?\) {}\("),
+    "ruby": ("ruby/lib/*.rb", r"^    def (?:self\.)?{}\b(?![?!=])"),
+    "java": ("java/src/main/java/nanosandbox/*.java",
+             r"^ +public (?:(?:static|final|synchronized) )*(?:<[^(]*> )?[\w.<>\[\], ?]+ {}\("),
+    "kotlin": ("kotlin/src/nanosandbox/*.kt", r"^ +(?:(?:suspend|inline|override|open) )*fun (?:<[^(]*> )?{}\("),
+    "dotnet": ("dotnet/nanosandbox/*.cs",
+               r"^    public (?:(?:static|async|virtual|override|sealed) )*[\w.<>\[\], ?]+ {}(?:<[^(]*>)?\("),
 }
+
+
+def declares(language, name, text):
+    return bool(re.search(SOURCES[language][1].replace("{}", re.escape(name)), text, re.M))
 
 
 def spelled(name, language):
@@ -45,14 +55,46 @@ class LiveCorpus(unittest.TestCase):
         used = {step["op"] for case in CASES.values() for step in case["steps"]}
         self.assertEqual(used - OWN, set(OPS), "live/*.json and live-methods.json differ")
 
+    def test_the_check_knows_the_ways_to_declare_a_method(self):
+        there = {
+            "python": ["    def go(self)", "    async def go(self)"],
+            "typescript": ["  async go(a) {", "  go(a) {", "  static async go() {", "  async *go() {",
+                           "  go: async (a) =>"],
+            "go": ["func (b *Box) go(", "func (b Box) go("],
+            "ruby": ["    def go(a)", "    def go\n", "    def self.go(a)"],
+            "java": ["    public Json go(", "  public static final int go(", "    public <T> List<T> go(",
+                     "    public Map<String, Json> go(", "    public synchronized byte[] go("],
+            "kotlin": ["    fun go(", "    suspend fun go(", "    inline fun <T> go("],
+            "dotnet": ["    public void go(", "    public static async Task<int> go(", "    public T go<T>(",
+                       "    public Dictionary<String, int> go("],
+        }
+        not_there = {
+            "python": ["    def gone(self)", "        go(1)"],
+            "typescript": ["    await go(a)", "  gone() {", "  go(a);"],
+            "go": ["func (b *Box) gone(", "func go("], "ruby": ["    def gone", "    def go?"],
+            "java": ["    private Json go(", "    Json go(", "    public Json gone("],
+            "kotlin": ["    private fun go(", "    fun gone("],
+            "dotnet": ["    private void go(", "    public void gone("],
+        }
+        self.assertEqual((set(there), set(not_there)), (set(SOURCES), set(SOURCES)))
+        for lines, expected in ((there, True), (not_there, False)):
+            for language, texts in lines.items():
+                for text in texts:
+                    with self.subTest(language=language, text=text):
+                        self.assertEqual(declares(language, "go", text), expected)
+
     def test_background_steps(self):
         for name, case in CASES.items():
+            self.assertTrue(case["steps"], f"{name} has no steps")
+            joined = {step["of"] for step in case["steps"] if step["op"] == "join"}
             started = set()
             for step in case["steps"]:
                 if step["op"] in ("join", "seen"):
                     self.assertIn(step["of"], started, name)
                 if "start" in step:
                     started.add(step["start"])
+                    if {"expect", "error"} & set(step):
+                        self.assertIn(step["start"], joined, f"{name}: never joined, so never checked")
                 self.assertFalse("expect" in step and "error" in step, f"{name}: {step}")
 
     def test_a_sandbox_stays_small(self):
@@ -63,11 +105,11 @@ class LiveCorpus(unittest.TestCase):
     def test_the_missing_methods_are_the_listed_ones(self):
         """In both directions: a method that goes away or is added changes the list."""
         self.assertEqual(set(SOURCES), set(live.LANGUAGES))
-        for language, (files, declared) in SOURCES.items():
+        for language, (files, _) in SOURCES.items():
             text = "\n".join(p.read_text("utf-8") for p in sorted((ROOT / "sdk").glob(files)))
             for op, entry in OPS.items():
                 name = entry.get("names", {}).get(language) or spelled(entry["method"], language)
-                there = bool(re.search(declared.format(name), text, re.M))
+                there = declares(language, name, text)
                 missing = language in entry.get("missing", [])
                 with self.subTest(language=language, method=name):
                     self.assertNotEqual(there, missing, "in the SDK" if there else "not in the SDK")
@@ -90,14 +132,48 @@ class Runner(unittest.TestCase):
                 self.assertIn(Path(file).stem, said)
 
     def test_a_missing_toolchain_fails_and_is_named(self):
-        self.assertEqual(live.missing_tools("java", which=lambda tool: None), ["java", "mvn"])
-        real, live.missing_tools = live.missing_tools, lambda language: ["mvn"]
-        try:
-            passed, _, said = live.run("java", ROOT / "sdk", {}, 1)
-        finally:
-            live.missing_tools = real
+        self.assertEqual(live.missing_tools("java", which=lambda tool: None),
+                         ["java is not on the PATH", "mvn is not on the PATH"])
+        with mock.patch.object(live, "missing_tools", lambda language: ["mvn is not on the PATH"]):
+            passed, _, said = live.run("java", ROOT / "sdk", {}, None, "0", 1)
         self.assertFalse(passed)
-        self.assertEqual(said, "java: not on the PATH: mvn\n")
+        self.assertEqual(said, "java: mvn is not on the PATH\n")
+
+    def test_a_tool_that_does_not_run_is_missing(self):
+        """As macOS's /usr/bin/java without a JDK: it is there, and fails."""
+        version, problem = live.ask_tool("java", "--no-such-option", which=lambda tool: sys.executable)
+        self.assertIsNone(version)
+        self.assertIn("java does not run (exit status 2)", problem)
+        version, problem = live.ask_tool("java", "--version", which=lambda tool: sys.executable)
+        self.assertEqual((version.split()[0], problem), ("Python", None))
+
+    def test_the_arguments_after_the_files_are_minitests(self):
+        ruby = shutil.which("ruby")
+        if not ruby:
+            self.skipTest("no ruby")
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "a.rb").write_text("puts 'a'")
+            Path(tmp, "b.rb").write_text("puts 'b'; at_exit { p ARGV }")
+            cmd = live.command("ruby", ["a.rb", "b.rb"], which=lambda tool: ruby)
+            said = subprocess.run(cmd, cwd=tmp, capture_output=True, text=True, check=True).stdout
+        self.assertEqual(said.split(), ["a", "b", '["-v"]'])
+
+    def test_kotlin_leaves_no_compiler_daemon(self):
+        self.assertIn("-Pkotlin.compiler.execution.strategy=in-process", live.command("kotlin", ["e2e/E2E.kt"]))
+
+    def test_the_users_own_home_is_refused(self):
+        with tempfile.TemporaryDirectory() as user:
+            real = Path(user, ".nanosandbox")
+            real.mkdir()
+            Path(user, "link").symlink_to(real)
+            self.assertTrue(live.is_real_home(real, Path(user)))
+            self.assertTrue(live.is_real_home(Path(user, "link"), Path(user)))
+            self.assertFalse(live.is_real_home(Path(user, "other"), Path(user)))
+            res = subprocess.run(
+                [sys.executable, str(ROOT / "scripts/sdk/live.py"), "--helper", sys.executable, "--home", str(real)],
+                capture_output=True, text=True, env={**os.environ, "HOME": user, "USERPROFILE": user})
+        self.assertEqual(res.returncode, 2)
+        self.assertIn("is your own", res.stderr)
 
     def test_a_missing_helper_fails_before_anything_starts(self):
         with tempfile.TemporaryDirectory() as home:
@@ -106,6 +182,73 @@ class Runner(unittest.TestCase):
                 capture_output=True, text=True)
         self.assertEqual(res.returncode, 2)
         self.assertIn("no helper", res.stderr)
+
+
+class Sweep(unittest.TestCase):
+    """What a run left behind, in a home the test makes."""
+
+    RUN = "go1"
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+
+    def make(self, *names, kind="sandboxes", listed=True):
+        for name in names:
+            folder = self.home / kind / name
+            folder.mkdir(parents=True)
+            if listed:
+                (folder / "state.json").write_text("{}")
+
+    def names(self, kind="sandboxes"):
+        return sorted(p.name for p in (self.home / kind).glob("*"))
+
+    def helper(self, home, run):
+        """Removes what the helper lists, as clean_up in live.py of the Python SDK."""
+        self.assertEqual((home, run), (self.home, self.RUN))
+        for path in live.left_of(home, run):
+            if path.parent.name != "sandboxes" or (path / "state.json").exists():
+                shutil.rmtree(path)
+
+    def test_only_this_run_is_removed(self):
+        others = ["go", "go1x", "go10", "go10-a", "ago1", "go1x-a", "py1-a", "one"]
+        self.make("go1", "go1-a", "go1-smoke-restored", *others)
+        self.make("go1-cut", listed=False)
+        self.make("go1x-cut", listed=False)
+        self.make("go1-s", "go1x-s", kind="snapshots")
+        self.make("go1-v", "go1x-v", kind="volumes")
+        self.assertEqual(live.sweep(self.home, self.RUN, self.helper, seconds=0.2), [])
+        self.assertEqual(self.names(), sorted([*others, "go1x-cut"]))
+        self.assertEqual(self.names("snapshots") + self.names("volumes"), ["go1x-s", "go1x-v"])
+
+    def test_nothing_left_asks_no_helper(self):
+        self.make("go1x")
+        self.assertEqual(live.sweep(self.home, self.RUN, None), [])
+
+    def test_a_sandbox_that_is_still_starting_is_waited_for(self):
+        self.make("go1-a", listed=False)
+        calls = []
+
+        def helper(home, run):
+            calls.append(run)
+            self.helper(home, run)
+            if len(calls) == 2:
+                (self.home / "sandboxes/go1-a/state.json").write_text("{}")
+
+        self.assertEqual(live.sweep(self.home, self.RUN, helper, seconds=2), [])
+        self.assertEqual((len(calls), self.names()), (3, []))
+
+    def test_a_helper_that_hangs_ends_nothing_else(self):
+        self.make("go1-a")
+
+        def helper(home, run):
+            raise subprocess.TimeoutExpired("helper", 60)
+
+        problems = live.sweep(self.home, self.RUN, helper)
+        self.assertIn("timed out after 60 seconds", problems[0])
+        self.assertEqual(problems[1], f"left behind: {self.home}/sandboxes/go1-a".replace("/", os.sep))
+        self.assertEqual(self.names(), ["go1-a"], "a listed sandbox still runs: its folder stays")
 
 
 if __name__ == "__main__":

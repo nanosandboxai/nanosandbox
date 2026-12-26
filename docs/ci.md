@@ -186,6 +186,11 @@ python3 scripts/sdk/live.py --tools   # only look for the toolchains
 - A missing helper, image or toolchain is a failure that names it, never a skip.
   Without `NANOSB_E2E=1`, which the script sets, the tests stay out of the unit
   run and say so.
+- Every run has a random id (printed first), which is part of the name of every
+  sandbox, volume and snapshot. What is left with exactly that id is
+  removed when a language is stopped.
+- It refuses your own `~/.nanosandbox` as `NANOSB_HOME`, unless you say
+  `--real-home`.
 - Three languages run at a time (`--jobs`), each with a helper of its own. A
   language has at most three sandboxes at once, of 1 vCPU and 256 MB each. It
   takes about a minute, plus the first build of Java, Kotlin, Go and .NET.

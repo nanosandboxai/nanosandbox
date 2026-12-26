@@ -12,22 +12,19 @@ import { join } from "node:path";
 
 import { SandboxClient } from "../nanosandbox/index.mjs";
 import { ManagedRuntime } from "../nanosandbox/runtime.mjs";
-import { IMAGE, SKIP, boxLogs, cleanUp, helperBin, limited } from "./live.mjs";
+import { IMAGE, RUN, SKIP, cleanUp, helperBin, thenCleanUp, withLogs } from "./live.mjs";
 
 test("live microVM smoke", { skip: SKIP }, async () => {
   helperBin();
-  const name = `tssmoke${process.pid}`;
+  const name = `${RUN}-smoke`;
   const rt = await ManagedRuntime.start();
   try {
-    await limited("the smoke test", 180, () => smoke(rt, name));
-  } catch (err) {
-    assert.fail(`${err.stack}${boxLogs([name])}`);
+    await thenCleanUp(
+      () => withLogs([name], "the smoke test", 180, () => smoke(rt, name)),
+      () => cleanUp(rt.socket, RUN),
+    );
   } finally {
-    try {
-      await limited("clean up", 60, () => cleanUp(rt.socket, name));
-    } finally {
-      await rt.close();
-    }
+    await rt.close();
   }
 });
 

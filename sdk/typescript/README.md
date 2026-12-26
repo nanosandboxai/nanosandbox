@@ -372,6 +372,7 @@ sdk/typescript/
 │   ├── live.test.mjs       # opt-in: the live corpus, one test per case
 │   ├── first-use.test.mjs  # opt-in: download, install, start from an empty home
 │   ├── live.mjs            # support of the live tests + the steps of the live corpus
+│   ├── live-support.test.mjs # unit tests of live.mjs
 │   ├── endpoint.mjs        # test support: serve an endpoint on every OS
 │   └── fake-checker.mjs    # test stand-in for pipe-identity.ps1
 ├── examples/

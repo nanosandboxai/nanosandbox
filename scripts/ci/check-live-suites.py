@@ -34,15 +34,17 @@ NOT_A_LANGUAGE = {"conformance", "rust"}
 # Live: it says NANOSB_E2E, or uses the live support of its language.
 SDK_LIVE = re.compile(
     r"NANOSB_E2E|\bLiveSupport\b|\bLive(::|\.\w)|\blive\.\w+\(|\blive\.(ENABLED|RUN)\b|/live\.mjs\"|\blive\(t\)")
-# Not tests to be run live: parts of the live tests that other files use.
+# Not tests to be run live: parts of the live tests that other files use, and
+# the unit tests of these parts.
 SDK_SUPPORT = {
-    "sdk/python/tests/live.py",
-    "sdk/typescript/tests/live.mjs",
-    "sdk/go/e2e/corpus_test.go",
-    "sdk/ruby/test/live.rb",
+    "sdk/python/tests/live.py", "sdk/python/tests/test_live_support.py",
+    "sdk/typescript/tests/live.mjs", "sdk/typescript/tests/live-support.test.mjs",
+    "sdk/go/e2e/corpus_test.go", "sdk/go/e2e/support_test.go",
+    "sdk/ruby/test/live.rb", "sdk/ruby/test/test_live_support.rb",
     "sdk/java/src/test/java/nanosandbox/LiveSupport.java", "sdk/java/src/test/java/nanosandbox/LiveOps.java",
+    "sdk/java/src/test/java/nanosandbox/LiveSupportTest.java",
     "sdk/kotlin/e2e/Live.kt", "sdk/kotlin/e2e/FirstUse.kt",
-    "sdk/dotnet/tests/Live.cs",
+    "sdk/dotnet/tests/Live.cs", "sdk/dotnet/tests/LiveSupportTest.cs",
 }
 
 

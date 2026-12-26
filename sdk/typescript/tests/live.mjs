@@ -4,7 +4,7 @@
 // corpus".
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { closeSync, existsSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -20,6 +20,8 @@ export const LANGUAGE = "typescript";
 export const SKIP =
   process.env.NANOSB_E2E === "1" ? false : "a live test: set NANOSB_E2E=1 to run it (docs/ci.md)";
 export const IMAGE = process.env.NANOSB_TEST_IMAGE || "library/alpine:latest";
+/** Part of every name the tests give: scripts/sdk/live.py removes what is left by it. */
+export const RUN = process.env.NANOSB_LIVE_RUN || `ts${randomBytes(4).toString("hex")}`;
 export const LIMIT = 60; // seconds for a step
 export const CREATE_LIMIT = 180; // the first one pulls the image
 const CONFORMANCE = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "conformance");
@@ -67,27 +69,50 @@ export function boxLogs(names) {
   return out;
 }
 
-/** Remove every sandbox whose name begins with `prefix`, and its snapshots and
- * volumes. Returns the names of the sandboxes. */
-export async function cleanUp(socket, prefix) {
-  const client = await SandboxClient.connect(socket);
-  const boxes = (await client.list(true)).filter((s) => s.name.startsWith(prefix));
-  for (const { id, sandbox } of await client.snapshots()) {
-    if (id.startsWith(prefix) || sandbox.startsWith(prefix)) await client.sandbox(prefix).snapshotRemove(id);
+/** `limited`, whose failure shows what the runtime says about `names`. */
+export async function withLogs(names, what, seconds, work) {
+  try {
+    return await limited(what, seconds, work);
+  } catch (err) {
+    throw new Error(`${err.stack}${boxLogs(names)}`);
   }
-  for (const { name } of boxes) {
-    const box = client.sandbox(name);
-    try {
-      // A running sandbox answers for the volumes.
-      for (const volume of await box.volumeList()) {
-        if (volume.name.startsWith(prefix)) await box.volumeRemove(volume.name);
-      }
-    } catch (err) {
-      if (!(err instanceof NanosbError)) throw err; // it has ended
+}
+
+/** Whether a sandbox, volume or snapshot is of this run: exactly its id. */
+export const ofRun = (name, run) => name === run || name.startsWith(`${run}-`);
+
+/** Remove every sandbox of `run`, and its snapshots and volumes. Returns the
+ * names of the sandboxes. */
+export function cleanUp(socket, run) {
+  return limited("clean up", LIMIT, async () => {
+    const client = await SandboxClient.connect(socket);
+    const names = (await client.list(true)).map((s) => s.name).filter((name) => ofRun(name, run));
+    for (const { id, sandbox } of await client.snapshots()) {
+      if (ofRun(id, run) || ofRun(sandbox, run)) await client.sandbox(run).snapshotRemove(id);
     }
-    await box.remove(true);
+    for (const name of names) {
+      const box = client.sandbox(name);
+      try {
+        // A running sandbox answers for the volumes.
+        for (const volume of await box.volumeList()) {
+          if (ofRun(volume.name, run)) await box.volumeRemove(volume.name);
+        }
+      } catch (err) {
+        if (!(err instanceof NanosbError)) throw err; // it has ended
+      }
+      await box.remove(true);
+    }
+    return names;
+  });
+}
+
+/** `work()`, then `clean()` however that ended. */
+export async function thenCleanUp(work, clean) {
+  try {
+    await work();
+  } finally {
+    await clean();
   }
-  return boxes.map((s) => s.name);
 }
 
 /** A helper of our own whose output is kept, for the report of a failure
@@ -96,7 +121,7 @@ export class Helper {
   static async start() {
     const helper = new Helper();
     const binary = helperBin();
-    helper.dir = mkdtempSync(join(tmpdir(), "nsb-live-"));
+    helper.dir = mkdtempSync(join(tmpdir(), `nsb-${RUN}-`));
     helper.socket = join(helper.dir, "helper.sock");
     helper.log = join(helper.dir, "helper.log");
     const log = openSync(helper.log, "w");
@@ -225,12 +250,12 @@ export class Case {
 
   /** name: state of the sandboxes of this run; other tests may use the same machine. */
   states(sandboxes) {
-    const ours = sandboxes.filter((s) => s.name.startsWith(this.run));
+    const ours = sandboxes.filter((s) => ofRun(s.name, this.run));
     return Object.fromEntries(ours.map((s) => [s.name, s.state]));
   }
 
   ours(items, key) {
-    return items.map((item) => item[key]).filter((id) => id.startsWith(this.run)).sort();
+    return items.map((item) => item[key]).filter((id) => ofRun(id, this.run)).sort();
   }
 
   async streamed(step, call) {
@@ -391,12 +416,22 @@ export const OPS = {
   snapshot_remove: (c, s) => c.box(s).snapshotRemove(s.snapshot),
 };
 
-function stepsOf(name) {
-  return JSON.parse(readFileSync(join(CONFORMANCE, "live", `${name}.json`), "utf8")).steps;
+const LIVE = join(CONFORMANCE, "live");
+
+export function stepsOf(name, folder = LIVE) {
+  const { steps } = JSON.parse(readFileSync(join(folder, `${name}.json`), "utf8"));
+  assert.ok(steps.length, `${name} has no steps`);
+  const joined = steps.filter((s) => s.op === "join").map((s) => s.of);
+  for (const { start, expect, error } of steps) {
+    const looked = !start || joined.includes(start) || (expect === undefined && !error);
+    assert.ok(looked, `${name}: ${start} expects something and is never joined`);
+  }
+  return steps;
 }
 
-export function cases() {
-  const files = readdirSync(join(CONFORMANCE, "live")).filter((f) => f.endsWith(".json"));
+export function cases(folder = LIVE) {
+  const files = readdirSync(folder).filter((f) => f.endsWith(".json"));
+  assert.ok(files.length, `no cases in ${folder}`);
   return files.map((f) => basename(f, ".json")).sort();
 }
 

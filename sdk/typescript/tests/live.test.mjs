@@ -10,10 +10,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { SandboxClient } from "../nanosandbox/index.mjs";
-import { Case, Helper, SKIP, cases, cleanUp, limited, missingFor, missingOps, tail } from "./live.mjs";
+import {
+  Case, Helper, RUN, SKIP, cases, cleanUp, limited, missingFor, missingOps, tail, thenCleanUp,
+} from "./live.mjs";
 
 describe("live corpus", { skip: SKIP }, () => {
-  const run = `ts${process.pid}`;
   let helper;
 
   before(async () => {
@@ -23,7 +24,7 @@ describe("live corpus", { skip: SKIP }, () => {
   after(async () => {
     if (!helper) return;
     try {
-      const left = await limited("clean up", 60, () => cleanUp(helper.socket, run));
+      const left = await cleanUp(helper.socket, RUN);
       assert.deepEqual(left, [], "sandboxes left behind");
     } finally {
       await helper.close();
@@ -41,15 +42,19 @@ describe("live corpus", { skip: SKIP }, () => {
       continue;
     }
     test(name, async () => {
-      const folder = mkdtempSync(join(tmpdir(), "nsb-live-"));
+      const folder = mkdtempSync(join(tmpdir(), `nsb-${RUN}-`));
       try {
-        const client = await limited("connect", 30, () => SandboxClient.connect(helper.socket));
-        await new Case(client, name, run, folder).all();
+        await thenCleanUp(
+          async () => {
+            const client = await limited("connect", 30, () => SandboxClient.connect(helper.socket));
+            await new Case(client, name, RUN, folder).all();
+          },
+          () => cleanUp(helper.socket, RUN),
+        );
       } catch (err) {
         assert.fail(`${name}: ${err.message}\n--- the helper\n${tail(helper.log)}`);
       } finally {
         rmSync(folder, { recursive: true, force: true, maxRetries: 5 });
-        await limited("clean up", 60, () => cleanUp(helper.socket, run));
       }
     });
   }

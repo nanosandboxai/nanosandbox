@@ -9,8 +9,6 @@ require "minitest/autorun"
 require_relative "live"
 
 class LiveCorpusTest < Minitest::Test
-  RUN = "rb#{Process.pid}"
-
   def self.helper
     @helper ||= Live::Helper.new.tap { |h| Minitest.after_run { h.close } }
   end
@@ -25,16 +23,15 @@ class LiveCorpusTest < Minitest::Test
   end
 
   def run_case(name)
-    Dir.mktmpdir("nsb-live-") do |folder|
-      begin
+    Dir.mktmpdir("nsb-#{Live::RUN}-") do |folder|
+      run = lambda do
         client = Live.limited("connect", 30) { Nanosandbox::SandboxClient.connect(@socket) }
-        Live::Case.new(client, name, RUN, folder).run
-      rescue StandardError => e
-        flunk "#{name}: #{e.message}\n--- the helper\n#{Live.tail(LiveCorpusTest.helper.log)}"
-      ensure
-        Live.clean_up(@socket, RUN)
+        Live::Case.new(client, name, Live::RUN, folder).run
       end
+      Live.then_clean_up(run, -> { Live.clean_up(@socket, Live::RUN) })
     end
+  rescue Live::Failure => e
+    flunk "#{name}: #{e.message}\n--- the helper\n#{Live.tail(LiveCorpusTest.helper.log)}"
   end
 
   Live.cases.each do |name|

@@ -62,7 +62,8 @@ sdk/java/
 │   ├── LiveCorpusTest.java          # opt-in: the live corpus, one test per case
 │   ├── FirstUseTest.java            # opt-in: download, install, start from an empty home
 │   ├── LiveOps.java                 # the steps of the live corpus
-│   └── LiveSupport.java             # support of the live tests (Kotlin's use it too)
+│   ├── LiveSupport.java             # support of the live tests (Kotlin's use it too)
+│   └── LiveSupportTest.java         # unit tests of LiveSupport
 ├── conformance/
 │   └── Run.java                     # conformance driver (single-file source launch)
 └── examples/

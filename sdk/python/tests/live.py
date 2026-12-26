@@ -7,6 +7,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import secrets
 import shutil
 import subprocess
 import sys
@@ -26,6 +27,8 @@ ENABLED = os.environ.get("NANOSB_E2E") == "1"
 WHY_NOT = "a live test: set NANOSB_E2E=1 to run it (docs/ci.md)"
 IMAGE = os.environ.get("NANOSB_TEST_IMAGE") or "library/alpine:latest"
 CONFORMANCE = Path(__file__).resolve().parents[2] / "conformance"
+# Part of every name the tests give: scripts/sdk/live.py removes what is left by it.
+RUN = os.environ.get("NANOSB_LIVE_RUN") or "py" + secrets.token_hex(4)
 LIMIT = 60.0  # seconds for a step
 CREATE_LIMIT = 180.0  # the first one pulls the image
 
@@ -91,24 +94,49 @@ def box_logs(names: List[str]) -> str:
     return out
 
 
-def clean_up(socket: str, prefix: str) -> List[str]:
-    """Remove every sandbox whose name begins with ``prefix``, and its
-    snapshots and volumes. Returns the names of the sandboxes."""
+def with_logs(names: List[str], what: str, seconds: float, work: Callable[[], Any]) -> Any:
+    """``limited``, whose failure shows what the runtime says about ``names``."""
+    try:
+        return limited(what, seconds, work)
+    except Exception as err:
+        raise AssertionError(f"{type(err).__name__}: {err}{box_logs(names)}") from err
+
+
+def of_run(name: str, run: str) -> bool:
+    """Whether a sandbox, volume or snapshot is of this run: exactly its id."""
+    return name == run or name.startswith(run + "-")
+
+
+def clean_up(socket: str, run: str) -> List[str]:
+    """Remove every sandbox of ``run``, and its snapshots and volumes. Returns
+    the names of the sandboxes."""
+    return limited("clean up", LIMIT, lambda: _clean_up(socket, run))
+
+
+def _clean_up(socket: str, run: str) -> List[str]:
     client = SandboxClient.connect(socket)
-    boxes = [s for s in client.list(True) if s["name"].startswith(prefix)]
+    boxes = [s["name"] for s in client.list(True) if of_run(s["name"], run)]
     for snapshot in client.snapshots():
-        if snapshot["id"].startswith(prefix) or snapshot["sandbox"].startswith(prefix):
-            client.sandbox(prefix).snapshot_remove(snapshot["id"])
-    for box in boxes:
-        sandbox = client.sandbox(box["name"])
+        if of_run(snapshot["id"], run) or of_run(snapshot["sandbox"], run):
+            client.sandbox(run).snapshot_remove(snapshot["id"])
+    for name in boxes:
+        sandbox = client.sandbox(name)
         try:  # a running sandbox answers for the volumes
             for volume in sandbox.volume_list():
-                if volume["name"].startswith(prefix):
+                if of_run(volume["name"], run):
                     sandbox.volume_remove(volume["name"])
         except NanosbError:
             pass  # it has ended
         sandbox.remove(True)
-    return [box["name"] for box in boxes]
+    return boxes
+
+
+def then_clean_up(work: Callable[[], Any], clean: Callable[[], Any]) -> None:
+    """``work()``, then ``clean()`` however that ended."""
+    try:
+        work()
+    finally:
+        clean()
 
 
 class Helper:
@@ -117,7 +145,7 @@ class Helper:
 
     def __init__(self) -> None:
         binary = helper_bin()
-        self.dir = Path(tempfile.mkdtemp(prefix="nsb-live-"))
+        self.dir = Path(tempfile.mkdtemp(prefix=f"nsb-{RUN}-"))
         self.socket = str(self.dir / "helper.sock")
         self.log = self.dir / "helper.log"
         with open(self.log, "wb") as log:
@@ -172,7 +200,7 @@ class Case:
 
     def __init__(self, client: SandboxClient, name: str, run: str, folder: Path) -> None:
         self.client = client
-        self.steps = json.loads((CONFORMANCE / "live" / f"{name}.json").read_text("utf-8"))["steps"]
+        self.steps = steps_of(name)
         self.vars = {"run": run, "image": IMAGE, "tmp": str(folder)}
         self.run_name = run
         self.names: List[str] = []
@@ -255,10 +283,10 @@ class Case:
 
     def states(self, sandboxes: List[Dict[str, Any]]) -> Dict[str, str]:
         """Only this run's: other tests may use the same machine."""
-        return {s["name"]: s["state"] for s in sandboxes if s["name"].startswith(self.run_name)}
+        return {s["name"]: s["state"] for s in sandboxes if of_run(s["name"], self.run_name)}
 
     def ours(self, items: List[Dict[str, Any]], key: str) -> List[str]:
-        return sorted(i[key] for i in items if i[key].startswith(self.run_name))
+        return sorted(i[key] for i in items if of_run(i[key], self.run_name))
 
     def wait(self, step: Dict[str, Any]) -> Dict[str, Any]:
         code, _, state = self.box(step).wait(step["timeout"])
@@ -432,8 +460,22 @@ OPS: Dict[str, Callable[[Case, Dict[str, Any]], Any]] = {
 }
 
 
-def cases() -> List[str]:
-    return sorted(p.stem for p in (CONFORMANCE / "live").glob("*.json"))
+def cases(folder: Path = CONFORMANCE / "live") -> List[str]:
+    found = sorted(p.stem for p in folder.glob("*.json"))
+    if not found:
+        raise AssertionError(f"no cases in {folder}")
+    return found
+
+
+def steps_of(case: str, folder: Path = CONFORMANCE / "live") -> List[Dict[str, Any]]:
+    steps = json.loads((folder / f"{case}.json").read_text("utf-8"))["steps"]
+    if not steps:
+        raise AssertionError(f"{case} has no steps")
+    joined = {s["of"] for s in steps if s["op"] == "join"}
+    for step in steps:
+        if step.get("start", "") not in joined | {""} and {"expect", "error"} & set(step):
+            raise AssertionError(f"{case}: {step['start']} expects something and is never joined")
+    return steps
 
 
 def missing_ops() -> List[str]:
@@ -443,5 +485,4 @@ def missing_ops() -> List[str]:
 
 
 def missing_for(case: str) -> List[str]:
-    steps = json.loads((CONFORMANCE / "live" / f"{case}.json").read_text("utf-8"))["steps"]
-    return sorted({s["op"] for s in steps} - {"join"} - set(OPS))
+    return sorted({s["op"] for s in steps_of(case)} - {"join"} - set(OPS))

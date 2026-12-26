@@ -5,7 +5,6 @@
 /// </summary>
 [TestClass]
 public class LiveCorpusTest {
-    private static readonly string run = "net" + Environment.ProcessId;
     private static LiveHelper? helper;
 
     [TestInitialize]
@@ -20,7 +19,7 @@ public class LiveCorpusTest {
             return;
         }
         try {
-            CollectionAssert.AreEqual(new List<string>(), Live.CleanUp(helper.Socket, run), "left behind");
+            CollectionAssert.AreEqual(new List<string>(), Live.CleanUp(helper.Socket, Live.Run), "left behind");
         } finally {
             helper.Dispose();
         }
@@ -45,15 +44,16 @@ public class LiveCorpusTest {
     [TestMethod]
     [DynamicData(nameof(Cases), DynamicDataSourceType.Method)]
     public void Case(string name) {
-        var folder = Directory.CreateTempSubdirectory("nsb-live-").FullName;
+        var folder = Directory.CreateTempSubdirectory($"nsb-{Live.Run}-").FullName;
         try {
-            var client = Live.Limited("connect", 30, () => SandboxClient.connect(helper!.Socket));
-            new LiveCase(client, name, run, folder).Run();
+            Live.ThenCleanUp(() => {
+                var client = Live.Limited("connect", 30, () => SandboxClient.connect(helper!.Socket));
+                new LiveCase(client, name, Live.Run, folder).Run();
+            }, () => Live.CleanUp(helper!.Socket, Live.Run));
         } catch (Exception e) {
             Assert.Fail($"{name}: {e.Message}\n--- the helper\n{helper!.Log()}");
         } finally {
             Live.DeleteTree(folder);
-            Live.CleanUp(helper!.Socket, run);
         }
     }
 }

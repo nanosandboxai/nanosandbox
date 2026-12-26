@@ -18,7 +18,6 @@ import (
 func TestLiveCorpus(t *testing.T) {
 	live(t)
 	h := startHelper(t)
-	run := fmt.Sprintf("go%d", os.Getpid())
 	missing := []string{}
 	for _, name := range cases(t) {
 		if ops := missingFor(t, name); len(ops) > 0 {
@@ -29,13 +28,13 @@ func TestLiveCorpus(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			steps, folder := stepsOf(t, name), t.TempDir()
 			defer func() {
-				if _, err := cleanUp(h.socket, run); err != nil {
+				if _, err := cleanUp(h.socket, thisRun); err != nil {
 					t.Errorf("clean up: %v", err)
 				}
 			}()
 			c := &testCase{
-				run:    run,
-				vars:   map[string]string{"run": run, "image": image(), "tmp": folder},
+				run:    thisRun,
+				vars:   map[string]string{"run": thisRun, "image": image(), "tmp": folder},
 				tasks:  map[string]chan error{},
 				output: map[string]*output{},
 			}
@@ -55,7 +54,7 @@ func TestLiveCorpus(t *testing.T) {
 	if listed := missingOps(t); !slices.Equal(slices.Compact(missing), listed) {
 		t.Errorf("missing: %v, listed in live-methods.json: %v", missing, listed)
 	}
-	if left, err := cleanUp(h.socket, run); err != nil || len(left) > 0 {
+	if left, err := cleanUp(h.socket, thisRun); err != nil || len(left) > 0 {
 		t.Errorf("left behind: %v (%v)", left, err)
 	}
 }

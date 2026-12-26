@@ -40,7 +40,8 @@ sdk/go/
 │   ├── e2e_test.go        # smoke test
 │   ├── live_test.go       # the live corpus, one subtest per case
 │   ├── first_use_test.go  # download, install, start from an empty home
-│   └── corpus_test.go     # their support + the steps of the live corpus
+│   ├── corpus_test.go     # their support + the steps of the live corpus
+│   └── support_test.go    # unit tests of that support
 ├── examples/
 │   ├── quickstart/main.go # runnable: create, exec, fs, logs, stop, remove
 │   └── docker/main.go     # runnable: Docker-in-VM hello-world

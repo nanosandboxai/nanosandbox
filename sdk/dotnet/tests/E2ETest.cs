@@ -16,15 +16,11 @@ public class E2ETest {
     public void LiveMicroVmSmoke() {
         Live.Only();
         Live.HelperBin();
-        var name = "netsmoke" + Environment.ProcessId;
+        var name = Live.Run + "-smoke";
         using var rt = ManagedRuntime.start();
-        try {
-            Live.Limited("the smoke test", 180, () => Smoke(rt, name));
-        } catch (Exception e) {
-            throw new Exception(e.Message + Live.BoxLogs(new[] { name }), e);
-        } finally {
-            Live.CleanUp(rt.Socket, name);
-        }
+        Live.ThenCleanUp(
+            () => Live.WithLogs(new[] { name }, "the smoke test", 180, () => Smoke(rt, name)),
+            () => Live.CleanUp(rt.Socket, Live.Run));
     }
 
     private static void Smoke(ManagedRuntime rt, String name) {

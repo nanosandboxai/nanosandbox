@@ -41,7 +41,8 @@ sdk/dotnet/
 │   ├── E2ETest.cs                   # opt-in: live smoke test (NANOSB_E2E=1)
 │   ├── LiveCorpusTest.cs            # opt-in: the live corpus, one test per case
 │   ├── FirstUseTest.cs              # opt-in: download, install, start from an empty home
-│   └── Live.cs                      # support of the live tests + the steps of the live corpus
+│   ├── Live.cs                      # support of the live tests + the steps of the live corpus
+│   └── LiveSupportTest.cs           # unit tests of Live.cs
 ├── conformance/
 │   ├── conformance.csproj           # exe
 │   ├── Run.cs                       # conformance driver

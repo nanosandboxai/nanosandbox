@@ -22,7 +22,7 @@ import org.junit.jupiter.params.provider.MethodSource;
  */
 @EnabledIfEnvironmentVariable(named = "NANOSB_E2E", matches = "1", disabledReason = LiveSupport.WHY_NOT)
 class LiveCorpusTest {
-  private static final String RUN = "java" + ProcessHandle.current().pid();
+  private static final String RUN = LiveSupport.run("jv");
   private static final Set<String> OPS = ops();
   private static LiveSupport.Helper helper;
 
@@ -70,14 +70,16 @@ class LiveCorpusTest {
   @MethodSource("cases")
   void live(String name, @TempDir Path folder) throws Exception {
     try {
-      SandboxClient client =
-          LiveSupport.limited("connect", 30, () -> SandboxClient.connect(helper.socket));
-      LiveSupport.Case run = new LiveSupport.Case(name, RUN, folder);
-      run.run(new LiveOps(client, run).ops);
-    } catch (Exception | AssertionError e) {
+      LiveSupport.thenCleanUp(
+          () -> {
+            SandboxClient client =
+                LiveSupport.limited("connect", 30, () -> SandboxClient.connect(helper.socket));
+            LiveSupport.Case run = new LiveSupport.Case(name, RUN, folder);
+            run.run(new LiveOps(client, run).ops);
+          },
+          () -> LiveSupport.cleanUp(helper.socket, RUN));
+    } catch (AssertionError e) {
       throw new AssertionError(name + ": " + e.getMessage() + "\n--- the helper\n" + helper.log());
-    } finally {
-      LiveSupport.cleanUp(helper.socket, RUN);
     }
   }
 }

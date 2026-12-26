@@ -24,15 +24,11 @@ class E2ETest {
   @Test
   void liveMicroVmSmoke() throws Exception {
     LiveSupport.helperBin();
-    String name = "jvsmoke" + ProcessHandle.current().pid();
+    String name = LiveSupport.run("jv") + "-smoke";
     try (ManagedRuntime rt = ManagedRuntime.start()) {
-      try {
-        LiveSupport.limited("the smoke test", 180, () -> smoke(rt, name));
-      } catch (Exception | AssertionError e) {
-        throw new AssertionError(e + LiveSupport.boxLogs(List.of(name)), e);
-      } finally {
-        LiveSupport.cleanUp(rt.socket.toString(), name);
-      }
+      LiveSupport.thenCleanUp(
+          () -> LiveSupport.withLogs(List.of(name), "the smoke test", 180, () -> smoke(rt, name)),
+          () -> LiveSupport.cleanUp(rt.socket.toString(), LiveSupport.run("jv")));
     }
   }
 

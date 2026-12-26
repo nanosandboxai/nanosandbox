@@ -8,7 +8,7 @@ import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 class FirstUseTest {
   @Test
   void downloadInstallStartAndRun() throws Exception {
-    LiveSupport.firstUse(FirstUseTest.class.getName());
+    LiveSupport.firstUse(FirstUseTest.class.getName(), LiveSupport.run("jv"));
   }
 
   public static void main(String[] args) throws Exception {

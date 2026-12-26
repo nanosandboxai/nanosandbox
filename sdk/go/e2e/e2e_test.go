@@ -6,8 +6,6 @@
 package e2e
 
 import (
-	"fmt"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -43,12 +41,12 @@ func TestLiveMicroVMSmoke(t *testing.T) {
 	if _, err := helperBin(); err != nil {
 		t.Fatal(err)
 	}
-	name := fmt.Sprintf("gosmoke%d", os.Getpid())
+	name := thisRun + "-smoke"
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Log(boxLogs(name))
 		}
-		if _, err := cleanUp(startHelper(t).socket, name); err != nil {
+		if _, err := cleanUp(startHelper(t).socket, thisRun); err != nil {
 			t.Errorf("clean up: %v", err)
 		}
 	})

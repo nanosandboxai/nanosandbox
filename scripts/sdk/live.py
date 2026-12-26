@@ -16,10 +16,16 @@ From the environment, or the option of the same meaning:
                                     NANOSB_DEPS_DIR or <home>\\bin
     NANOSB_TEST_IMAGE  (--image)    a small image with a shell (Alpine)
 
+The user's own ~/.nanosandbox is refused as NANOSB_HOME, except with
+--real-home.
+
 It runs the files that scripts/ci/live-suites.tsv lists for a language on this
 system, from a copy of sdk/, so that nothing is built in the repository and an
 SDK finds no helper there. For the first use of each SDK it packs the runtime
 bundle and serves it on 127.0.0.1, laid out as a release.
+
+Every run has a random id, which is part of the name of everything it makes.
+What is left with exactly that id is removed when a language is stopped.
 
 Exit status: 0 when every language passed. A language whose toolchain is
 missing has failed.
@@ -29,7 +35,7 @@ import functools
 import http.server
 import json
 import os
-import re
+import secrets
 import shutil
 import signal
 import subprocess
@@ -55,9 +61,10 @@ TOOLS = {
     "kotlin": [("java", "-version")],  # gradlew fetches Gradle
     "dotnet": [("dotnet", "--version")],
 }
-# The names of the sandboxes the tests make: these and the process id.
-PREFIX = {"python": "py", "typescript": "ts", "go": "go", "ruby": "rb", "java": "(?:java|jv)",
-          "kotlin": "kt", "dotnet": "net"}
+# A language's run is this and the id of the whole run. Short: the sockets of a
+# sandbox are below its name.
+CODE = {"python": "py", "typescript": "ts", "go": "go", "ruby": "rb", "java": "jv", "kotlin": "kt",
+        "dotnet": "cs"}
 BUILD_FOLDERS = ("bin", "obj", "target", "build", "TestResults", "node_modules", ".gradle", ".kotlin",
                  "__pycache__")
 CANCELLED = threading.Event()  # set when this script is told to end
@@ -74,14 +81,31 @@ def listed_files(root, language, platform):
     return files
 
 
-def missing_steps(root, language):
-    """The steps of the live corpus this SDK has no method for."""
+def missing_methods(root, language):
+    """The methods of the live corpus that this SDK does not have."""
     ops = json.loads((root / "sdk/conformance/live-methods.json").read_text("utf-8"))["ops"]
-    return [op for op, entry in ops.items() if language in entry.get("missing", [])]
+    return sorted({entry["method"] for entry in ops.values() if language in entry.get("missing", [])})
+
+
+def ask_tool(tool, question, which=shutil.which):
+    """(its version, None), or (None, what is wrong with it)."""
+    path = which(tool)
+    if not path:
+        return None, f"{tool} is not on the PATH"
+    try:
+        said = subprocess.run([path, question], capture_output=True, text=True, errors="replace", timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as err:
+        return None, f"{tool} does not run: {err}"
+    line = next(iter((said.stdout.strip() or said.stderr.strip()).splitlines()), "")
+    if said.returncode:
+        return None, f"{tool} does not run (exit status {said.returncode}): {line}"
+    return line, None
 
 
 def missing_tools(language, which=shutil.which):
-    return [tool for tool, _ in TOOLS[language] if not which(tool)]
+    """What keeps this language from running here; empty when nothing does."""
+    answers = [ask_tool(tool, question, which) for tool, question in TOOLS[language]]
+    return [problem for _, problem in answers if problem]
 
 
 def command(language, files, windows=WINDOWS, which=shutil.which):
@@ -95,13 +119,16 @@ def command(language, files, windows=WINDOWS, which=shutil.which):
         folders = sorted({"./" + Path(f).parent.as_posix() for f in files})
         return [which("go"), "test", "-count=1", "-timeout=15m", "-v", *folders]
     if language == "ruby":
-        return [which("ruby"), "-e", "ARGV.shift(ARGV.index('--')).each { |f| require File.expand_path(f) }",
-                *files, "--", "-v"]
+        # What is left in ARGV is Minitest's.
+        return [which("ruby"), "-e", f"ARGV.shift({len(files)}).each {{ |f| require File.expand_path(f) }}",
+                *files, "-v"]
     if language == "java":
         return [which("mvn"), "-B", "-ntp", "test", "-Dtest=" + ",".join(names)]
     if language == "kotlin":
         gradlew = "gradlew.bat" if windows else "./gradlew"
-        return [gradlew, "--no-daemon", "--console=plain", "-q", "e2e"]
+        # In process, or the Kotlin compiler leaves a daemon of its own.
+        return [gradlew, "--no-daemon", "-Pkotlin.compiler.execution.strategy=in-process",
+                "--console=plain", "-q", "e2e"]
     return [which("dotnet"), "test", "--filter", "|".join(names), "--logger", "console;verbosity=detailed",
             "--", "RunConfiguration.TreatNoTestsAsError=true"]
 
@@ -134,50 +161,101 @@ class Quiet(http.server.SimpleHTTPRequestHandler):
         pass
 
 
-def stop(process):
-    """End a program and everything it started."""
+def stop(process, temp):
+    """End a program and what it started and left behind."""
     if WINDOWS:
         subprocess.run(["taskkill", "/T", "/F", "/PID", str(process.pid)], capture_output=True)
+        # The helpers of a program that has already ended have no parent to be
+        # found by, but their socket is in its temporary folder.
+        script = ("Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and "
+                  "$_.CommandLine.Contains($env:NSB_TEMP) } | "
+                  "ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }")
+        subprocess.run(["powershell", "-NoProfile", "-Command", script], capture_output=True,
+                       env={**os.environ, "NSB_TEMP": str(temp)})
     else:
         try:
             os.killpg(process.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
+        except OSError:
+            pass  # nothing is left of it
     process.wait()
 
 
-def sweep(sdk, env, language):
-    """Remove the sandboxes of tests that were killed before they could."""
-    code = (
-        "import re, sys; import live\n"
-        "h = live.Helper()\n"
-        "try:\n"
-        "    for s in live.SandboxClient.connect(h.socket).list(True):\n"
-        "        if re.match(sys.argv[1], s['name']): live.clean_up(h.socket, s['name'])\n"
-        "finally: h.close()\n"
-    )
-    pattern = rf"^{PREFIX[language]}(?:smoke)?\d+(?:-|$)"
-    boxes = Path(env["NANOSB_HOME"]) / "sandboxes"
-    for _ in range(2):
-        subprocess.run([sys.executable, "-c", code, pattern], cwd=sdk / "python/tests", env=env, timeout=120)
-        left = [b for b in boxes.glob("*") if re.match(pattern, b.name)]
-        if not left:
-            return
-        time.sleep(3)  # one whose create was cut off is not listed: it may still be starting
-    for box in left:
-        if not (box / "state.json").exists():
-            shutil.rmtree(box, ignore_errors=True)
+def of_run(name, run):
+    """Whether a sandbox, volume, snapshot is of this run: exactly its id."""
+    return name == run or name.startswith(run + "-")
 
 
-def run(language, sdk, env, minutes):
+def left_of(home, run):
+    return [path for kind in ("sandboxes", "snapshots", "volumes")
+            for path in sorted((home / kind).glob("*")) if of_run(path.name, run)]
+
+
+def sweep(home, run, remove, seconds=5):
+    """Remove what a run left in a home: `remove(home, run)` asks the helper to.
+    Returns what went wrong, one line each."""
+    problems, deadline = [], time.monotonic() + seconds
+    while left_of(home, run):
+        try:
+            remove(home, run)
+        except (OSError, subprocess.SubprocessError) as err:
+            problems.append(f"cleaning {home} failed: {err}")
+            break
+        # The helper does not list one whose create was cut off: it may still
+        # be starting.
+        if not left_of(home, run) or time.monotonic() > deadline:
+            break
+        time.sleep(min(1, seconds / 5))
+    for path in left_of(home, run):
+        if path.parent.name == "sandboxes" and not (path / "state.json").exists():
+            shutil.rmtree(path, ignore_errors=True)
+    problems += [f"left behind: {path}" for path in left_of(home, run)]
+    return problems
+
+
+# Through the Python SDK; the volumes without a sandbox, which it has no method for.
+REMOVE = """
+import sys, live
+helper, run = live.Helper(), sys.argv[1]
+try:
+    live.clean_up(helper.socket, run)
+    client = live.SandboxClient.connect(helper.socket)
+    for volume in client._call({"type": "volume_list"})["volumes"]:
+        if live.of_run(volume["name"], run):
+            client._call({"type": "volume_remove", "volume": volume["name"]})
+finally:
+    helper.close()
+"""
+
+
+def remover(sdk, env):
+    def remove(home, run):
+        subprocess.run([sys.executable, "-c", REMOVE, run], cwd=sdk / "python/tests", check=True, timeout=60,
+                       capture_output=True, env={**env, "NANOSB_HOME": str(home)})
+    return remove
+
+
+def is_real_home(home, user=None):
+    """Whether this is the runtime folder of the user who runs this."""
+    return Path(home).resolve() == ((user or Path.home()) / ".nanosandbox").resolve()
+
+
+def run(language, sdk, env, homes, run_id, minutes):
     """Run one language; (passed, seconds, what it printed)."""
     began = time.monotonic()
     tools = missing_tools(language)
     if tools:
-        return False, 0.0, f"{language}: not on the PATH: {', '.join(tools)}\n"
+        return False, 0.0, f"{language}: {'; '.join(tools)}\n"
     files = listed_files(ROOT, language, PLATFORM)
     if not files:
         return False, 0.0, f"{language}: live-suites.tsv lists no file for {PLATFORM}\n"
+    name, first_home = CODE[language] + run_id, homes / CODE[language]
+    first_home.mkdir()
+    temp = Path(tempfile.gettempdir())
+    env = {**env, "NANOSB_LIVE_RUN": name}
+    if WINDOWS:  # one of its own, see stop()
+        temp = sdk.parent / "temp" / CODE[language]
+        temp.mkdir(parents=True)
+        env.update(TEMP=str(temp), TMP=str(temp))
     cmd = command(language, files)
     with tempfile.TemporaryFile() as out:
         process = subprocess.Popen(cmd, cwd=sdk / language, env=env, stdin=subprocess.DEVNULL, stdout=out,
@@ -186,15 +264,37 @@ def run(language, sdk, env, minutes):
         while process.poll() is None:
             if CANCELLED.wait(0.2) or time.monotonic() - began > minutes * 60:
                 break
-        if process.poll() is None:
-            stop(process)
-            sweep(sdk, env, language)
-            status = f"none: stopped after {(time.monotonic() - began) / 60:.1f} minutes"
-        else:
-            status = str(process.returncode)
+        status = process.returncode
+        ended = f"exit status {status}"
+        if status is None:
+            ended = f"stopped after {(time.monotonic() - began) / 60:.1f} minutes"
+        if status is None:
+            stop(process, temp)
+            for problem in sweep(Path(env["NANOSB_HOME"]), name, remover(sdk, env)):
+                ended += f"\n{problem}"
+            for folder in temp.glob(f"nsb-{name}-*"):
+                shutil.rmtree(folder, ignore_errors=True)
+        if not left_of(first_home, name):
+            shutil.rmtree(first_home, ignore_errors=True)
         out.seek(0)
         said = out.read().decode("utf-8", "replace")
-    return status == "0", time.monotonic() - began, f"{said}\n{' '.join(cmd)}\nexit status {status}\n"
+    return status == 0, time.monotonic() - began, f"{said}\n{' '.join(cmd)}\n{ended}\n"
+
+
+def wait_for(future):
+    """Its result. In steps: on Windows a wait without a limit takes no Ctrl-C."""
+    while not future.done():
+        time.sleep(0.2)
+    return future.result()
+
+
+def outcome(future):
+    """What run() returned, or why it returned nothing."""
+    if future.cancelled():
+        return False, 0.0, "not started\n"
+    if future.exception():
+        return False, 0.0, f"live.py failed: {future.exception()!r}\n"
+    return future.result()
 
 
 def main():
@@ -205,6 +305,7 @@ def main():
     parser.add_argument("--image", default=os.environ.get("NANOSB_TEST_IMAGE") or "library/alpine:latest")
     parser.add_argument("--jobs", type=int, default=3, help="languages at the same time (default 3)")
     parser.add_argument("--minutes", type=int, default=15, help="limit for one language, with its build (default 15)")
+    parser.add_argument("--real-home", action="store_true", help="allow the user's own ~/.nanosandbox as --home")
     parser.add_argument("--tools", action="store_true", help="only look for the toolchains")
     args = parser.parse_args()
     sys.stdout.reconfigure(errors="replace")  # the tests print more than a Windows console knows
@@ -214,21 +315,27 @@ def main():
         parser.error(f"no such language: {', '.join(sorted(unknown))}")
 
     if args.tools:
+        found = []
         for language in languages:
-            for tool, ask in TOOLS[language]:
-                path = shutil.which(tool)
-                said = subprocess.run([path, ask], capture_output=True, text=True) if path else None
-                version = (said.stdout or said.stderr).strip().splitlines()[0] if said else "MISSING"
-                print(f"{language}: {tool}: {version}")
-        return 1 if any(missing_tools(language) for language in languages) else 0
+            for tool, question in TOOLS[language]:
+                version, problem = ask_tool(tool, question)
+                found.append(problem is None)
+                print(f"{language}: {version if problem is None else 'MISSING: ' + problem}")
+        return 0 if all(found) else 1
 
     if not args.helper or not Path(args.helper).is_file():
         parser.error(f"no helper: NANOSB_RUNTIME_BIN or --helper is {args.helper!r}")
     if not args.home or not Path(args.home).is_dir():
         parser.error(f"no folder with the runtime's files: NANOSB_HOME or --home is {args.home!r}")
     helper, home = Path(args.helper).resolve(), Path(args.home).resolve()
+    if is_real_home(home) and not args.real_home:
+        parser.error(f"{home} is your own: use another folder as NANOSB_HOME, or --real-home")
+    run_id = secrets.token_hex(4)
+    print(f"run {run_id}", flush=True)
 
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+    # The homes of the first uses: in a folder with a short path.
+    homes = Path(tempfile.mkdtemp(prefix="nsb-"))
     with tempfile.TemporaryDirectory(prefix="nsb-sdk-", ignore_cleanup_errors=True) as tmp:
         work = Path(tmp).resolve()
         sdk, served = work / "sdk", work / "release"
@@ -247,22 +354,31 @@ def main():
                 "PYTHONDONTWRITEBYTECODE": "1",
                 "PYTHONUTF8": "1",
             }
-            results = {}
+            results, cancelled = {}, None
             with ThreadPoolExecutor(max(1, args.jobs)) as pool:
-                started = {lang: pool.submit(run, lang, sdk, env, args.minutes) for lang in languages}
-                try:
-                    for language, result in started.items():
-                        passed, seconds, said = results[language] = result.result()
-                        print(f"===== {language}\n{said}", flush=True)
-                except BaseException:
-                    CANCELLED.set()
-                    pool.shutdown(cancel_futures=True)
-                    raise
+                started = {language: pool.submit(run, language, sdk, env, homes, run_id, args.minutes)
+                           for language in languages}
+                for language, future in started.items():
+                    try:
+                        if not cancelled:
+                            wait_for(future)
+                    except (KeyboardInterrupt, SystemExit) as err:
+                        cancelled = err
+                        CANCELLED.set()
+                        pool.shutdown(cancel_futures=True)
+                    except Exception:
+                        pass  # shown below
+                    results[language] = outcome(future)
+                    print(f"===== {language}\n{results[language][2]}", flush=True)
             server.shutdown()
+    if not any(homes.iterdir()):
+        homes.rmdir()  # else a sandbox still runs from it, and its language says so
     for language, (passed, seconds, _) in results.items():
-        missing = missing_steps(ROOT, language)
+        missing = missing_methods(ROOT, language)
         note = f"; cases left out, as the SDK has no {', '.join(missing)}" if missing else ""
         print(f"{'PASS' if passed else 'FAIL'} {language} ({seconds:.0f} s){note}")
+    if cancelled:
+        return getattr(cancelled, "code", 130)
     return 0 if all(passed for passed, _, _ in results.values()) else 1
 
 

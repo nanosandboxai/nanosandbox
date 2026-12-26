@@ -158,16 +158,17 @@ private class LiveOps(private val client: () -> KotlinClient, private val run: (
     )
 }
 
-private fun runCase(name: String, prefix: String, helper: LiveSupport.Helper) {
-    val folder = Files.createTempDirectory("nsb-live-")
+private fun runCase(name: String, helper: LiveSupport.Helper) {
+    val folder = Files.createTempDirectory("nsb-$RUN-")
     try {
-        val client = LiveSupport.limited("connect", 30) { KotlinClient.connect(helper.socket) }
-        val case = LiveSupport.Case(name, prefix, folder)
-        val ops = LiveOps({ client }, { case })
-        case.atEnd.add { ops.session?.close() }
-        case.run(ops.ops)
+        LiveSupport.thenCleanUp({
+            val client = LiveSupport.limited("connect", 30) { KotlinClient.connect(helper.socket) }
+            val case = LiveSupport.Case(name, RUN, folder)
+            val ops = LiveOps({ client }, { case })
+            case.atEnd.add { ops.session?.close() }
+            case.run(ops.ops)
+        }, { LiveSupport.cleanUp(helper.socket, RUN) })
     } finally {
-        LiveSupport.cleanUp(helper.socket, prefix)
         LiveSupport.deleteTree(folder)
     }
 }
@@ -175,7 +176,6 @@ private fun runCase(name: String, prefix: String, helper: LiveSupport.Helper) {
 /** Runs every case; the failures. */
 fun liveCorpus(): List<String> {
     val failed = mutableListOf<String>()
-    val prefix = "kt" + ProcessHandle.current().pid()
     val known = LiveOps({ error("no client") }, { error("no case") }).ops.keys + LiveSupport.Case.OWN
     val missing = sortedSetOf<String>()
     LiveSupport.Helper().use { helper ->
@@ -187,7 +187,7 @@ fun liveCorpus(): List<String> {
                 continue
             }
             val start = System.nanoTime()
-            val problem = runCatching { runCase(name, prefix, helper) }.exceptionOrNull()
+            val problem = runCatching { runCase(name, helper) }.exceptionOrNull()
             val took = "%.1f s".format((System.nanoTime() - start) / 1e9)
             if (problem == null) {
                 println("PASS $name ($took)")
@@ -201,7 +201,7 @@ fun liveCorpus(): List<String> {
             println("FAIL missing: $missing, listed in live-methods.json: $listed")
             failed += "missing"
         }
-        val left = LiveSupport.cleanUp(helper.socket, prefix)
+        val left = LiveSupport.cleanUp(helper.socket, RUN)
         if (left.isNotEmpty()) {
             println("FAIL left behind: $left")
             failed += "left behind"

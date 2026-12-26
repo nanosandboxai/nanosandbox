@@ -6,6 +6,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.security.SecureRandom;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -41,12 +42,25 @@ public final class LiveSupport {
   public static final String WHY_NOT = "a live test: set NANOSB_E2E=1 to run it (docs/ci.md)";
   public static final String IMAGE = env("NANOSB_TEST_IMAGE", "library/alpine:latest");
 
+  private static String run;
+
   /** Seconds for a step, and for a create: the first one pulls the image. */
   public static final int LIMIT = 60;
 
   public static final int CREATE_LIMIT = 180;
 
   private LiveSupport() {}
+
+  /**
+   * Part of every name the tests give: scripts/sdk/live.py removes what is left
+   * by it. {@code code} is the language's, for a run without live.py.
+   */
+  public static synchronized String run(String code) {
+    if (run == null) {
+      run = env("NANOSB_LIVE_RUN", code + "%08x".formatted(new SecureRandom().nextInt()));
+    }
+    return run;
+  }
 
   static String env(String name, String otherwise) {
     String value = System.getenv(name);
@@ -122,43 +136,72 @@ public final class LiveSupport {
     return out.toString();
   }
 
+  /** {@code limited}, whose failure shows what the runtime says about {@code names}. */
+  public static <T> T withLogs(List<String> names, String what, int seconds, Callable<T> work) {
+    try {
+      return limited(what, seconds, work);
+    } catch (Exception | AssertionError e) {
+      throw new AssertionError(e + boxLogs(names), e);
+    }
+  }
+
+  /** Whether a sandbox, volume or snapshot is of this run: exactly its id. */
+  static boolean ofRun(String name, String run) {
+    return name.equals(run) || name.startsWith(run + "-");
+  }
+
   /**
-   * Removes every sandbox whose name begins with {@code prefix}, and its
-   * snapshots and volumes. Returns the names of the sandboxes.
+   * Removes every sandbox of {@code run}, and its snapshots and volumes. Returns
+   * the names of the sandboxes.
    */
-  public static List<String> cleanUp(String socket, String prefix) throws Exception {
-    return limited(
-        "clean up",
-        LIMIT,
-        () -> {
-          SandboxClient client = SandboxClient.connect(socket);
-          for (Json snapshot : client.snapshots()) {
-            String of = snapshot.getStr("sandbox");
-            if (snapshot.getStr("id").startsWith(prefix) || of.startsWith(prefix)) {
-              client.sandbox(of).snapshotRemove(snapshot.getStr("id"));
-            }
+  public static List<String> cleanUp(String socket, String run) throws Exception {
+    return limited("clean up", LIMIT, () -> removeAll(SandboxClient.connect(socket), run));
+  }
+
+  private static List<String> removeAll(SandboxClient client, String run) throws Exception {
+    for (Json snapshot : client.snapshots()) {
+      String of = snapshot.getStr("sandbox");
+      if (ofRun(snapshot.getStr("id"), run) || ofRun(of, run)) {
+        client.sandbox(of).snapshotRemove(snapshot.getStr("id"));
+      }
+    }
+    List<String> names =
+        client.list(true).stream().map(s -> s.getStr("name")).filter(n -> ofRun(n, run)).toList();
+    for (String name : names) {
+      Sandbox box = client.sandbox(name);
+      try { // a running sandbox answers for the volumes
+        for (Json volume : box.volumeList()) {
+          if (ofRun(volume.getStr("name"), run)) {
+            box.volumeRemove(volume.getStr("name"));
           }
-          List<String> names = new ArrayList<>();
-          for (Json info : client.list(true)) {
-            String name = info.getStr("name");
-            if (!name.startsWith(prefix)) {
-              continue;
-            }
-            names.add(name);
-            Sandbox box = client.sandbox(name);
-            try { // a running sandbox answers for the volumes
-              for (Json volume : box.volumeList()) {
-                if (volume.getStr("name").startsWith(prefix)) {
-                  box.volumeRemove(volume.getStr("name"));
-                }
-              }
-            } catch (NanosbError ended) {
-              // it has ended
-            }
-            box.remove(true);
-          }
-          return names;
-        });
+        }
+      } catch (NanosbError ended) {
+        // it has ended
+      }
+      box.remove(true);
+    }
+    return names;
+  }
+
+  /** What can fail. */
+  @FunctionalInterface
+  public interface Work {
+    void run() throws Exception;
+  }
+
+  /**
+   * {@code work}, then {@code clean} however that ended.
+   */
+  public static void thenCleanUp(Work work, Work clean) {
+    try {
+      try {
+        work.run();
+      } finally {
+        clean.run();
+      }
+    } catch (Exception e) {
+      throw new AssertionError(e.getMessage(), e);
+    }
   }
 
   public static void deleteTree(Path dir) {
@@ -183,7 +226,7 @@ public final class LiveSupport {
 
     public Helper() throws Exception {
       String binary = helperBin();
-      dir = Files.createTempDirectory("nsb-live-");
+      dir = Files.createTempDirectory("nsb-" + env("NANOSB_LIVE_RUN", "live") + "-");
       Path endpoint = dir.resolve("helper.sock");
       socket = endpoint.toString();
       log = dir.resolve("helper.log");
@@ -338,26 +381,55 @@ public final class LiveSupport {
     throw new AssertionError("no sdk/conformance/live near " + Path.of("").toAbsolutePath());
   }
 
-  private static Json read(String file) {
+  private static Json read(Path file) {
     try {
-      return Json.parse(Files.readString(conformance().resolve(file)));
+      return Json.parse(Files.readString(file));
     } catch (IOException e) {
       throw new AssertionError(e);
     }
   }
 
   static List<Json> stepsOf(String name) {
-    return read("live/" + name + ".json").getArr("steps");
+    return stepsOf(name, conformance().resolve("live"));
+  }
+
+  /** The steps of a case. One that checks nothing is refused. */
+  static List<Json> stepsOf(String name, Path folder) {
+    List<Json> steps = read(folder.resolve(name + ".json")).getArr("steps");
+    if (steps.isEmpty()) {
+      throw new AssertionError(name + " has no steps");
+    }
+    Set<String> joined =
+        steps.stream()
+            .filter(s -> "join".equals(s.getStr("op")))
+            .map(s -> s.getStr("of"))
+            .collect(Collectors.toSet());
+    for (Json step : steps) {
+      String start = step.getStr("start");
+      if (start != null && !joined.contains(start) && (step.has("expect") || step.has("error"))) {
+        throw new AssertionError(name + ": " + start + " expects something and is never joined");
+      }
+    }
+    return steps;
   }
 
   public static List<String> cases() {
-    try (Stream<Path> files = Files.list(conformance().resolve("live"))) {
-      return files
-          .map(file -> file.getFileName().toString())
-          .filter(name -> name.endsWith(".json"))
-          .map(name -> name.substring(0, name.length() - 5))
-          .sorted()
-          .toList();
+    return cases(conformance().resolve("live"));
+  }
+
+  static List<String> cases(Path folder) {
+    try (Stream<Path> files = Files.list(folder)) {
+      List<String> names =
+          files
+              .map(file -> file.getFileName().toString())
+              .filter(name -> name.endsWith(".json"))
+              .map(name -> name.substring(0, name.length() - 5))
+              .sorted()
+              .toList();
+      if (names.isEmpty()) {
+        throw new AssertionError("no cases in " + folder);
+      }
+      return names;
     } catch (IOException e) {
       throw new AssertionError(e);
     }
@@ -366,7 +438,7 @@ public final class LiveSupport {
   /** The steps live-methods.json says the SDK of {@code language} has no method for. */
   public static Set<String> missingOps(String language) {
     Set<String> out = new TreeSet<>();
-    read("live-methods.json")
+    read(conformance().resolve("live-methods.json"))
         .get("ops")
         .asObject()
         .forEach(
@@ -514,7 +586,7 @@ public final class LiveSupport {
     public Json states(List<Json> sandboxes) {
       Json out = Json.object();
       for (Json info : sandboxes) {
-        if (info.getStr("name").startsWith(run)) {
+        if (ofRun(info.getStr("name"), run)) {
           out.set(info.getStr("name"), info.get("state"));
         }
       }
@@ -523,7 +595,7 @@ public final class LiveSupport {
 
     public Json ours(List<Json> items, String key) {
       return strings(
-          items.stream().map(i -> i.getStr(key)).filter(id -> id.startsWith(run)).sorted().toList());
+          items.stream().map(i -> i.getStr(key)).filter(id -> ofRun(id, run)).sorted().toList());
     }
   }
 
@@ -569,13 +641,18 @@ public final class LiveSupport {
    * {@code .sha256}, as in a release; scripts/sdk/live.py builds the bundle and
    * serves it.
    */
-  public static void firstUse(String mainClass) throws Exception {
+  public static void firstUse(String mainClass, String run) throws Exception {
     String url = env("NANOSB_LIVE_BUNDLE_URL", null);
     if (url == null) {
       throw new AssertionError("NANOSB_LIVE_BUNDLE_URL is not set (scripts/sdk/live.py sets it)");
     }
-    // Short: the sockets of a sandbox are below it.
-    Path home = Files.createTempDirectory("nsb");
+    // Short: the sockets of a sandbox are below it. live.py gives one that it
+    // finds again if this program is killed, and removes it.
+    String given = env("NANOSB_LIVE_HOME", null);
+    Path home = given == null ? Files.createTempDirectory("nsb") : Path.of(given);
+    if (home.toFile().list().length > 0) {
+      throw new AssertionError(home + " is not empty");
+    }
     Path out = Files.createTempFile("nsb-live-", ".log");
     try {
       for (String mode : List.of("refuse", "run")) {
@@ -591,6 +668,7 @@ public final class LiveSupport {
         env.put("NANOSB_HOME", home.toString());
         env.put("NANOSB_RUNTIME_URL", url);
         env.put("NANOSB_TEST_IMAGE", IMAGE);
+        env.put("NANOSB_LIVE_RUN", run);
         if (mode.equals("refuse")) {
           env.put("NANOSB_RUNTIME_SHA256", "0".repeat(64));
         }
@@ -601,14 +679,20 @@ public final class LiveSupport {
           process.descendants().forEach(ProcessHandle::destroyForcibly);
           process.destroyForcibly().waitFor(5, TimeUnit.SECONDS);
         }
-        if (!ended || process.exitValue() != 0) {
+        boolean passed = ended && process.exitValue() == 0;
+        if (passed && mode.equals("refuse")) {
+          passed = tail(out).contains("sha256 mismatch");
+        }
+        if (!passed) {
           throw new AssertionError(
               mainClass + " " + mode + (ended ? " failed" : " did not end") + ":\n" + tail(out));
         }
       }
     } finally {
       Files.deleteIfExists(out);
-      deleteTree(home);
+      if (given == null) {
+        deleteTree(home);
+      }
     }
   }
 
@@ -639,21 +723,22 @@ public final class LiveSupport {
       throw new AssertionError("a bundle with the wrong sha256 was accepted");
     }
     try (ManagedRuntime rt = limited("install and start", 120, ManagedRuntime::start)) {
-      String socket = rt.socket.toString();
-      try {
-        if (!installed.toString().equals(ManagedRuntime.findRuntimeBin())) {
-          throw new AssertionError("the runtime is not " + installed);
-        }
-        Json got = limited("create and exec", CREATE_LIMIT, () -> command.run(socket, spec("one")));
-        String wanted = canonical(resultOf(0, "first\n", "", Json.object()));
-        if (!canonical(resultOf(got, Json.object())).equals(wanted)) {
-          throw new AssertionError("got " + got.stringify());
-        }
-      } catch (Exception | AssertionError e) {
-        throw new AssertionError(e + boxLogs(List.of("one")));
-      } finally {
-        cleanUp(socket, "one");
+      if (!installed.toString().equals(ManagedRuntime.findRuntimeBin())) {
+        throw new AssertionError("the runtime is not " + installed);
       }
+      String socket = rt.socket.toString();
+      String run = System.getenv("NANOSB_LIVE_RUN");
+      thenCleanUp(
+          () -> {
+            Json got =
+                withLogs(
+                    List.of(run), "create and exec", CREATE_LIMIT, () -> command.run(socket, spec(run)));
+            String wanted = canonical(resultOf(0, "first\n", "", Json.object()));
+            if (!canonical(resultOf(got, Json.object())).equals(wanted)) {
+              throw new AssertionError("got " + got.stringify());
+            }
+          },
+          () -> cleanUp(socket, run));
     }
   }
 

@@ -330,6 +330,7 @@ sdk/python/
 │   ├── test_runtime.py         # ManagedRuntime lookup/provisioning, POSIX + Windows branches
 │   ├── test_windows_helper.py  # opt-in handshake against a running helper
 │   ├── live.py                 # support of the live tests + the steps of the live corpus
+│   ├── test_live_support.py    # unit tests of live.py
 │   ├── test_live.py            # opt-in: the live corpus, one test per case
 │   ├── test_first_use.py       # opt-in: download, install, start from an empty home
 │   └── test_e2e.py             # opt-in: live smoke test

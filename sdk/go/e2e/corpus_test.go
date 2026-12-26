@@ -6,6 +6,7 @@ package e2e
 
 import (
 	"bytes"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -107,53 +108,80 @@ func boxLogs(names ...string) string {
 	return out
 }
 
-// cleanUp removes every sandbox whose name begins with prefix, and its
-// snapshots and volumes. It returns the names of the sandboxes.
-func cleanUp(socket, prefix string) ([]string, error) {
-	names := []string{}
-	return names, limited("clean up", limit, func() error {
-		client, err := nanosandbox.Connect(socket)
-		if err != nil {
-			return err
-		}
-		snapshots, err := client.Snapshots()
-		if err != nil {
-			return err
-		}
-		for _, snapshot := range snapshots {
-			id, _ := snapshot.Str("id")
-			of, _ := snapshot.Str("sandbox")
-			if strings.HasPrefix(id, prefix) || strings.HasPrefix(of, prefix) {
-				if err := client.Sandbox(of).SnapshotRemove(id); err != nil {
-					return err
-				}
-			}
-		}
-		boxes, err := client.List(true)
-		if err != nil {
-			return err
-		}
-		for _, info := range boxes {
-			name, _ := info.Str("name")
-			if !strings.HasPrefix(name, prefix) {
-				continue
-			}
-			names = append(names, name)
-			box := client.Sandbox(name)
-			// A running sandbox answers for the volumes.
-			if volumes, err := box.VolumeList(); err == nil {
-				for _, volume := range volumes {
-					if id, _ := volume.Str("name"); strings.HasPrefix(id, prefix) {
-						_ = box.VolumeRemove(id)
-					}
-				}
-			}
-			if err := box.Remove(true); err != nil {
-				return err
-			}
-		}
-		return nil
+// thisRun is part of every name the tests give: scripts/sdk/live.py removes
+// what is left by it.
+var thisRun = func() string {
+	if run := os.Getenv("NANOSB_LIVE_RUN"); run != "" {
+		return run
+	}
+	id := make([]byte, 4)
+	_, _ = rand.Read(id)
+	return "go" + hex.EncodeToString(id)
+}()
+
+// ofRun is whether a sandbox, volume or snapshot is of this run: exactly its id.
+func ofRun(name, run string) bool {
+	return name == run || strings.HasPrefix(name, run+"-")
+}
+
+// cleanUp removes every sandbox of run, and its snapshots and volumes. It
+// returns the names of the sandboxes.
+func cleanUp(socket, run string) ([]string, error) {
+	names := make(chan []string, 1)
+	err := limited("clean up", limit, func() error {
+		found, err := removeAll(socket, run)
+		names <- found
+		return err
 	})
+	if err != nil {
+		return nil, err
+	}
+	return <-names, nil
+}
+
+func removeAll(socket, run string) ([]string, error) {
+	client, err := nanosandbox.Connect(socket)
+	if err != nil {
+		return nil, err
+	}
+	snapshots, err := client.Snapshots()
+	if err != nil {
+		return nil, err
+	}
+	for _, snapshot := range snapshots {
+		id, _ := snapshot.Str("id")
+		of, _ := snapshot.Str("sandbox")
+		if ofRun(id, run) || ofRun(of, run) {
+			if err := client.Sandbox(of).SnapshotRemove(id); err != nil {
+				return nil, err
+			}
+		}
+	}
+	boxes, err := client.List(true)
+	if err != nil {
+		return nil, err
+	}
+	names := []string{}
+	for _, info := range boxes {
+		name, _ := info.Str("name")
+		if !ofRun(name, run) {
+			continue
+		}
+		names = append(names, name)
+		box := client.Sandbox(name)
+		// A running sandbox answers for the volumes.
+		if volumes, err := box.VolumeList(); err == nil {
+			for _, volume := range volumes {
+				if id, _ := volume.Str("name"); ofRun(id, run) {
+					_ = box.VolumeRemove(id)
+				}
+			}
+		}
+		if err := box.Remove(true); err != nil {
+			return names, err
+		}
+	}
+	return names, nil
 }
 
 // helper is one of our own whose output is kept, for the report of a failure
@@ -171,7 +199,7 @@ func startHelper(t *testing.T) *helper {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir, err := os.MkdirTemp("", "nsb-live-")
+	dir, err := os.MkdirTemp("", "nsb-"+thisRun+"-")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -422,7 +450,7 @@ func (c *testCase) box(s step) *nanosandbox.Sandbox { return c.client.Sandbox(s.
 func (c *testCase) states(list []value, err error) (any, error) {
 	out := object{}
 	for _, info := range list {
-		if name, _ := info.Str("name"); strings.HasPrefix(name, c.run) {
+		if name, _ := info.Str("name"); ofRun(name, c.run) {
 			out[name], _ = info.Str("state")
 		}
 	}
@@ -432,7 +460,7 @@ func (c *testCase) states(list []value, err error) (any, error) {
 func (c *testCase) ours(list []value, err error, key string) (any, error) {
 	names := []string{}
 	for _, item := range list {
-		if name, _ := item.Str(key); strings.HasPrefix(name, c.run) {
+		if name, _ := item.Str(key); ofRun(name, c.run) {
 			names = append(names, name)
 		}
 	}
@@ -754,34 +782,64 @@ func init() {
 	}
 }
 
-func readJSON(t *testing.T, path string, into any) {
-	t.Helper()
-	data, err := os.ReadFile(filepath.Join(conformance, path))
-	if err == nil {
-		err = json.Unmarshal(data, into)
-	}
+func readJSON(path string, into any) error {
+	data, err := os.ReadFile(path)
 	if err != nil {
-		t.Fatal(err)
+		return err
 	}
+	return json.Unmarshal(data, into)
 }
 
-func stepsOf(t *testing.T, name string) []step {
-	t.Helper()
+// loadSteps reads a case. One that checks nothing is refused.
+func loadSteps(folder, name string) ([]step, error) {
 	var file struct{ Steps []step }
-	readJSON(t, "live/"+name+".json", &file)
-	return file.Steps
+	if err := readJSON(filepath.Join(folder, name+".json"), &file); err != nil {
+		return nil, err
+	}
+	if len(file.Steps) == 0 {
+		return nil, fmt.Errorf("%s has no steps", name)
+	}
+	joined := map[string]bool{"": true}
+	for _, s := range file.Steps {
+		if s.str("op") == "join" {
+			joined[s.str("of")] = true
+		}
+	}
+	for _, s := range file.Steps {
+		if !joined[s.str("start")] && (s["expect"] != nil || s["error"] != nil) {
+			return nil, fmt.Errorf("%s: %s expects something and is never joined", name, s.str("start"))
+		}
+	}
+	return file.Steps, nil
 }
 
-func cases(t *testing.T) []string {
-	t.Helper()
-	files, err := filepath.Glob(filepath.Join(conformance, "live", "*.json"))
-	if err != nil || len(files) == 0 {
-		t.Fatalf("no cases in %s/live: %v", conformance, err)
+func loadCases(folder string) ([]string, error) {
+	files, err := filepath.Glob(filepath.Join(folder, "*.json"))
+	if err == nil && len(files) == 0 {
+		err = fmt.Errorf("no cases in %s", folder)
 	}
 	for i := range files {
 		files[i] = strings.TrimSuffix(filepath.Base(files[i]), ".json")
 	}
-	return files
+	return files, err
+}
+
+func stepsOf(t *testing.T, name string) []step {
+	t.Helper()
+	steps, err := loadSteps(conformance+"/live", name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return steps
+}
+
+func cases(t *testing.T) []string {
+	t.Helper()
+	names, err := loadCases(conformance + "/live")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return names
 }
 
 // missingOps has the steps live-methods.json says this SDK has no method for.
@@ -790,7 +848,9 @@ func missingOps(t *testing.T) []string {
 	var file struct {
 		Ops map[string]struct{ Missing []string }
 	}
-	readJSON(t, "live-methods.json", &file)
+	if err := readJSON(conformance+"/live-methods.json", &file); err != nil {
+		t.Fatal(err)
+	}
 	out := []string{}
 	for op, entry := range file.Ops {
 		if slices.Contains(entry.Missing, language) {

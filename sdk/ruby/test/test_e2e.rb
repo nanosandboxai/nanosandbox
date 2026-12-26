@@ -14,15 +14,12 @@ require_relative "live"
 class LiveE2ETest < Minitest::Test
   def test_live_microvm_smoke
     skip Live::WHY_NOT unless Live::ENABLED
-    name = "rbsmoke#{Process.pid}"
+    name = "#{Live::RUN}-smoke"
     Nanosandbox::ManagedRuntime.open(binary: Live.helper_bin) do |rt|
-      begin
-        Live.limited("the smoke test", 180) { smoke(rt, name) }
-      rescue StandardError, Minitest::Assertion => e
-        flunk "#{e.message}\n#{e.backtrace.first(3).join("\n")}#{Live.box_logs([name])}"
-      ensure
-        Live.clean_up(rt.socket, name)
-      end
+      Live.then_clean_up(
+        -> { Live.with_logs([name], "the smoke test", 180) { smoke(rt, name) } },
+        -> { Live.clean_up(rt.socket, Live::RUN) }
+      )
     end
   end
 

@@ -14,10 +14,13 @@ import nanosandbox.ManagedRuntime
 import nanosandbox.SandboxBuilder
 import kotlin.system.exitProcess
 
+/** Part of every name the tests give. */
+val RUN: String = LiveSupport.run("kt")
+
 private val SUITES: Map<String, () -> List<String>> = linkedMapOf(
     "smoke" to { report("smoke", ::liveSmoke) },
     "corpus" to ::liveCorpus,
-    "first-use" to { report("first-use") { LiveSupport.firstUse("nanosandbox.kt.FirstUse") } },
+    "first-use" to { report("first-use") { LiveSupport.firstUse("nanosandbox.kt.FirstUse", RUN) } },
 )
 
 fun main(args: Array<String>) {
@@ -48,15 +51,12 @@ private fun report(name: String, test: () -> Unit): List<String> =
  */
 private fun liveSmoke() {
     LiveSupport.helperBin()
-    val name = "ktsmoke" + ProcessHandle.current().pid()
+    val name = "$RUN-smoke"
     ManagedRuntime.start().use { rt ->
-        try {
-            LiveSupport.limited("the smoke test", 180) { smoke(rt, name) }
-        } catch (problem: Throwable) {
-            throw AssertionError("$problem${LiveSupport.boxLogs(listOf(name))}", problem)
-        } finally {
-            LiveSupport.cleanUp(rt.socket.toString(), name)
-        }
+        LiveSupport.thenCleanUp(
+            { LiveSupport.withLogs(listOf(name), "the smoke test", 180) { smoke(rt, name) } },
+            { LiveSupport.cleanUp(rt.socket.toString(), RUN) },
+        )
     }
 }
 
