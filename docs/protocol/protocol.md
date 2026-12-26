@@ -426,6 +426,12 @@ timeout_secs?, stdin?, rlimits, tty?, cols?, rows?, workload_user? }`.
 (initial size `cols`×`rows`) and makes `exec_stream` a bidirectional session
 (see §6).
 
+**`stdin`** is for `exec` alone: the command gets all of the text and then the end
+of its input, and may leave a part unread; with `""` it gets the end at once.
+Without the field its input stays open and empty, so a command that reads to the
+end of it does not end. Helpers up to 0.3.0 ignored the field. An `exec_stream`
+takes its input as `exec_input` frames instead.
+
 **Who it runs as.** `exec`, `exec_stream`, `exec_default`, `shell` and the
 `fs_*` verbs run as the spec `user`, with that user's home, when the spec has
 no `command` and no Docker; beside a `command`, with Docker, or without a spec

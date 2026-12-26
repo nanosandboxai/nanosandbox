@@ -72,3 +72,38 @@ fn one_connection_serves_request_after_request() {
         }
     }
 }
+
+/// `exec` with `stdin` gives the command its input and its end: all of it to one
+/// that reads, and no more than it wants to one that does not.
+#[test]
+#[ignore = "boots a microVM"]
+fn exec_gives_a_command_its_input() {
+    let d = start_daemon("stdin");
+    let sb = sandbox(&d, "stdin");
+    let run = |script: &str, input: &str| {
+        let mut req = command(&sb, script);
+        req.stdin = Some(input.into());
+        sb.client.sandbox(sb.name.clone()).exec_with(req)
+    };
+    let large = "0123456789\u{e9}\u{20ac}\n".repeat(40_000);
+    for (script, input, code, out) in [
+        ("cat; exit 3", "abc", 3, "abc"),
+        ("cat; echo end", "", 0, "end\n"),
+        ("cat", &large, 0, &large),
+        ("wc -c", &large, 0, &format!("{}\n", large.len())),
+        // One that reads a part, one that reads nothing and ends at once, and one
+        // that takes its time.
+        ("head -c 3", &large, 0, "012"),
+        ("true", &large, 0, ""),
+        ("sleep 2; echo done", &large, 0, "done\n"),
+        ("exec <&-; sleep 1; echo closed", &large, 0, "closed\n"),
+    ] {
+        for _ in 0..2 {
+            let since = std::time::Instant::now();
+            let r = run(script, input).unwrap_or_else(|e| panic!("{script}: {e}"));
+            eprintln!("{script}, {} bytes: {:?}", input.len(), since.elapsed());
+            assert_eq!(r.exit_code, code, "{script}: {}", r.stderr);
+            assert!(r.stdout == out, "{script}: {} bytes", r.stdout.len());
+        }
+    }
+}

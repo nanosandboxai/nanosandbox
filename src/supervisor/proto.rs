@@ -394,6 +394,7 @@ fn handle(
                 spec.timeout_secs,
                 spec.rlimits,
                 identity,
+                spec.stdin,
             )
         }
         Request::Shell(spec) => exec_buffered(
@@ -407,6 +408,7 @@ fn handle(
             spec.timeout_secs,
             Vec::new(),
             ExecIdentity::Sandbox,
+            None,
         ),
         Request::ExecDefault(spec) => exec_default(stream, ctx, *spec),
         Request::ExecStream(spec) => {
@@ -1299,6 +1301,7 @@ fn exec_buffered(
     timeout_secs: Option<u64>,
     rlimits: Vec<nanosb_protocol::Rlimit>,
     identity: ExecIdentity,
+    stdin: Option<String>,
 ) -> std::io::Result<()> {
     let c = exec_client(ctx);
     if !c.is_available() {
@@ -1330,7 +1333,11 @@ fn exec_buffered(
         ..ExecOptions::default()
     };
     let argrefs: Vec<&str> = args.iter().map(String::as_str).collect();
-    match c.exec_with(&command, &argrefs, opts) {
+    let ended = match stdin {
+        Some(input) => c.exec_with_input(&command, &argrefs, opts, &input),
+        None => c.exec_with(&command, &argrefs, opts),
+    };
+    match ended {
         Ok(r) => send(
             stream,
             &Response::ExecResult(ExecResult {
@@ -1386,6 +1393,7 @@ fn exec_default(
         spec.timeout_secs,
         spec.rlimits,
         ExecIdentity::Sandbox,
+        None,
     )
 }
 

@@ -452,6 +452,20 @@ enum Open<'a> {
 /// The most output [`ExecClient::exec_with`] buffers.
 pub const MAX_BUFFERED: usize = 64 << 20;
 
+/// `input` in pieces of at most 64 KiB, none cut within a character.
+fn input_chunks(input: &str) -> impl Iterator<Item = &str> {
+    let mut rest = input;
+    std::iter::from_fn(move || {
+        let mut at = rest.len().min(64 * 1024);
+        while !rest.is_char_boundary(at) {
+            at -= 1;
+        }
+        let (chunk, left) = rest.split_at(at);
+        rest = left;
+        (!chunk.is_empty()).then_some(chunk)
+    })
+}
+
 /// Host-side exec client bound to one sandbox's exec socket.
 pub struct ExecClient {
     socket: PathBuf,
@@ -527,7 +541,41 @@ impl ExecClient {
         options: ExecOptions,
     ) -> ExecResultT<ExecResult> {
         let start = Instant::now();
-        let mut handle = self.start(command, args, options)?;
+        Self::collect(self.start(command, args, options)?, start, false)
+    }
+
+    /// [`Self::exec_with`], with all of `input` given to the command's stdin, and
+    /// then its end. A command that ends without reading it all is no error, and
+    /// the call ends with the command.
+    pub fn exec_with_input(
+        &self,
+        command: &str,
+        args: &[&str],
+        options: ExecOptions,
+        input: &str,
+    ) -> ExecResultT<ExecResult> {
+        let start = Instant::now();
+        let handle = self.start(command, args, options)?;
+        let mut writer = handle.try_clone_writer()?;
+        let closer = handle.try_clone_writer()?;
+        // Beside the reading of its output: a command that writes while it reads
+        // would wait for us, and we for it.
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                // (It fails when the command is over, or its VM: what the reader
+                // is told.)
+                let _ = input_chunks(input)
+                    .try_for_each(|chunk| writer.write_stdin(chunk))
+                    .and_then(|()| writer.close_stdin());
+            });
+            let result = Self::collect(handle, start, true);
+            let _ = closer.shutdown();
+            result
+        })
+    }
+
+    /// Read a command to its end. `fed`: it is given input, which it may leave.
+    fn collect(mut handle: ExecHandle, start: Instant, fed: bool) -> ExecResultT<ExecResult> {
         let mut stdout = String::new();
         let mut stderr = String::new();
         loop {
@@ -552,6 +600,9 @@ impl ExecClient {
                         duration_ms: start.elapsed().as_millis() as u64,
                     });
                 }
+                // The guest agent's words for input that nobody reads any more.
+                Some(ExecEvent::Error { message })
+                    if fed && message.starts_with("stdin write:") => {}
                 Some(ExecEvent::Error { message }) => return Err(ExecError::Agent(message)),
                 Some(ExecEvent::Started { .. }) => {}
                 None => {
@@ -2003,6 +2054,86 @@ mod tests {
         assert_eq!(res.stdout, "hello\n");
         assert_eq!(res.exit_code, 0);
         assert!(res.success());
+        h.join().unwrap();
+    }
+
+    /// All of the input reaches the command, while it writes as much, and then
+    /// its end. (`input` is not cut within a character.)
+    #[test]
+    fn exec_gives_the_input_and_its_end() {
+        let input = "x\u{20ac}".repeat(1 << 20);
+        let (path, h) = fake_agent(|s| {
+            assert_eq!(read_frame(s)["command"], "cat");
+            write_frame(s, &serde_json::json!({"type":"started","pid":1}));
+            loop {
+                let frame = read_frame(s);
+                match frame["type"].as_str().unwrap() {
+                    "stdin" => write_frame(
+                        s,
+                        &serde_json::json!({"type":"stdout","data":frame["data"]}),
+                    ),
+                    "stdin_close" => break,
+                    other => panic!("{other}"),
+                }
+            }
+            write_frame(s, &serde_json::json!({"type":"exit","code":3}));
+        });
+        let client = ExecClient::new(&path);
+        let res = client
+            .exec_with_input("cat", &[], ExecOptions::default(), &input)
+            .unwrap();
+        assert!(
+            res.stdout == input,
+            "{} of {}",
+            res.stdout.len(),
+            input.len()
+        );
+        assert_eq!(res.exit_code, 3);
+        h.join().unwrap();
+    }
+
+    /// Without any input there is only its end.
+    #[test]
+    fn exec_with_empty_input_gives_the_end() {
+        let (path, h) = fake_agent(|s| {
+            let _req = read_frame(s);
+            write_frame(s, &serde_json::json!({"type":"started","pid":1}));
+            assert_eq!(read_frame(s)["type"], "stdin_close");
+            write_frame(s, &serde_json::json!({"type":"exit","code":0}));
+        });
+        let client = ExecClient::new(&path);
+        client
+            .exec_with_input("cat", &[], ExecOptions::default(), "")
+            .unwrap();
+        h.join().unwrap();
+    }
+
+    /// A command that reads nothing, while the input fills every buffer: the call
+    /// ends with it. What the guest says of the rest of the input is no failure.
+    #[test]
+    fn exec_ends_with_a_command_that_reads_no_input() {
+        let (over, wait) = std::sync::mpsc::channel::<()>();
+        let (path, h) = fake_agent(move |s| {
+            let _req = read_frame(s);
+            write_frame(s, &serde_json::json!({"type":"started","pid":1}));
+            std::thread::sleep(Duration::from_millis(200));
+            write_frame(
+                s,
+                &serde_json::json!({"type":"error","message":"stdin write: Broken pipe (os error 32)"}),
+            );
+            write_frame(s, &serde_json::json!({"type":"exit","code":0}));
+            // It keeps the connection.
+            let _ = wait.recv();
+        });
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let input = "x".repeat(8 << 20);
+            let client = ExecClient::new(&path);
+            tx.send(client.exec_with_input("true", &[], ExecOptions::default(), &input))
+        });
+        let res = rx.recv_timeout(Duration::from_secs(10)).expect("it hangs");
+        assert_eq!(res.unwrap().exit_code, 0);
+        drop(over);
         h.join().unwrap();
     }
 
