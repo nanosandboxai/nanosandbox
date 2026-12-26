@@ -264,7 +264,7 @@ pub fn gc_may_be_live(dir: &Path, now: SystemTime) -> bool {
 /// [`gc_may_be_live`] with the host facts injected.
 pub fn gc_may_be_live_with(dir: &Path, now: SystemTime, facts: &dyn HostFacts) -> bool {
     let sock = dir.join("control.sock");
-    if nanosb_platform::local::LocalStream::connect(&sock).is_ok() {
+    if crate::supervisor::client::is_served(&sock) {
         return true;
     }
     if crate::starting::under_way(dir) {

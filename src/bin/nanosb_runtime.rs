@@ -217,7 +217,7 @@ fn hello_response_with(hello: &nanosb_protocol::HelloRequest, served: Vec<Capabi
 /// (started by another front end) owns it and must not be replaced. Only a
 /// stale endpoint (nothing accepting) is replaced by the bind.
 fn bind_unless_served(socket: &Path) -> std::io::Result<Option<LocalListener>> {
-    if LocalStream::connect(socket).is_ok() {
+    if nanosb_host::supervisor::client::is_served(socket) {
         return Ok(None);
     }
     LocalListener::bind(socket).map(Some)

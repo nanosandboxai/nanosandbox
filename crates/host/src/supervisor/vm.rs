@@ -283,7 +283,7 @@ fn record_stopped(dir: &Path) -> bool {
     }
     // The endpoint the dead supervisor left; one that answers is not its.
     let sock = dir.join("control.sock");
-    if nanosb_platform::local::LocalStream::connect(&sock).is_err() {
+    if !super::client::is_served(&sock) {
         let _ = std::fs::remove_file(&sock);
     }
     true
