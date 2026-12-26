@@ -198,9 +198,17 @@ Expected: `42 passed, 0 failed` (the 40 scenarios,
 
 ## Real microVM end-to-end
 
-Beyond the scripted harness, each SDK has an **opt-in live test** that boots a
-real microVM through the nanosandbox runtime and drives the same operations as
-the Rust reference (`NANOSB_E2E=1`). See
+Beyond the scripted harness, the seven other SDKs have **opt-in live tests**
+(`NANOSB_E2E=1`) on real sandboxes: a smoke test, the
+[live corpus](conformance/README.md#the-live-corpus) (cases as data, run through
+each SDK's own methods) and the first use from an empty `NANOSB_HOME`. The Rust
+client has its own (`crates/client/tests/conformance_live.rs` and others).
+
+```bash
+python3 scripts/sdk/live.py            # all seven; or name some: python go
+```
+
+What it needs: [`docs/ci.md`](../docs/ci.md#the-sdks-live-tests). See also
 [`docs/live-verification.md`](../docs/live-verification.md) and
 [`docs/plans/2026-10-11-sdk-live-e2e-plan.md`](../docs/plans/2026-10-11-sdk-live-e2e-plan.md).
 
@@ -216,7 +224,7 @@ the Rust reference (`NANOSB_E2E=1`). See
 
 ```
 sdk/
-├── conformance/     # harness contract (SPEC.md) + 40 shared scenarios
+├── conformance/     # harness contract (SPEC.md) + 40 shared scenarios + the live corpus
 ├── rust/            # Rust client (re-exports nanosb-client) + ManagedRuntime
 ├── python/          # Python client + ManagedRuntime
 ├── typescript/      # TypeScript/Node client + ManagedRuntime

@@ -75,6 +75,46 @@ class CheckLiveSuites(unittest.TestCase):
         self.write("src/tui/vm_test.rs", IGNORED)
         self.assertEqual(find_suites(self.root), {"src/tui/vm_test.rs"})
 
+    def test_unlisted_sdk_test_is_named_in_every_language(self):
+        files = {
+            "python": ("tests/test_x.py", '@unittest.skipUnless(live.ENABLED, "")'),
+            "typescript": ("tests/x.test.mjs", 'import { SKIP } from "./live.mjs";'),
+            "go": ("e2e/x_test.go", "func TestX(t *testing.T) { live(t) }"),
+            "ruby": ("test/test_x.rb", "skip Live::WHY_NOT"),
+            "java": ("src/test/java/a/XTest.java", '@EnabledIfEnvironmentVariable(named = "NANOSB_E2E")'),
+            "kotlin": ("e2e/X.kt", "// NANOSB_E2E\nfun main() {}"),
+            "dotnet": ("tests/XTest.cs", "Live.Only();"),
+        }
+        self.assertEqual(set(files), set(mod.SDK_TESTS))
+        for language, (name, text) in files.items():
+            self.write(f"sdk/{language}/{name}", text)
+        self.manifest()
+        found = problems(self.root)
+        for language, (name, _) in files.items():
+            self.assertIn(f"sdk/{language}/{name}: has live tests but is not in scripts/ci/live-suites.tsv", found)
+
+    def test_other_sdk_files_are_no_suites(self):
+        self.write("sdk/python/tests/test_unit.py", "def test(): pass")
+        self.write("sdk/python/tests/live.py", 'os.environ["NANOSB_E2E"]')
+        self.write("sdk/go/e2e/help_test.go", "func live(t *testing.T) {} // NANOSB_E2E")
+        self.write("sdk/java/target/XTest.java", "NANOSB_E2E")
+        self.assertEqual(find_suites(self.root), set())
+
+    def test_build_folders_are_left_out_below_sdk_only(self):
+        self.write("sdk/dotnet/obj/XTest.cs", "NANOSB_E2E")
+        self.write("src/bin/tool.rs", IGNORED)
+        self.assertEqual(find_suites(self.root), {"src/bin/tool.rs"})
+
+    def test_every_sdk_needs_a_live_test(self):
+        self.write("sdk/python/tests/test_live.py", "NANOSB_E2E")
+        self.write("sdk/swift/live.swift", "")
+        self.write("sdk/rust/src/lib.rs", "")
+        self.write("sdk/conformance/README.md", "")
+        self.manifest(("sdk/python/tests/test_live.py", "sdk", "linux", ""))
+        self.assertEqual(problems(self.root), [
+            "sdk/swift: no live test in scripts/ci/live-suites.tsv",
+            "sdk/swift: SDK_TESTS in check-live-suites.py does not know its test files"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -57,7 +57,12 @@ sdk/java/
 │   ├── PipeIdentityTest.java        # pinned identity cache + checker protocol
 │   ├── ManagedRuntimeTest.java      # helper/provisioner lookup per OS + script sync
 │   ├── HelperEndpointTest.java      # opt-in: NANOSB_HELPER_SOCKET against a running helper
-│   └── TestHarness.java             # fake helpers served by nanosb-conformance
+│   ├── TestHarness.java             # fake helpers served by nanosb-conformance
+│   ├── E2ETest.java                 # opt-in: live smoke test (NANOSB_E2E=1)
+│   ├── LiveCorpusTest.java          # opt-in: the live corpus, one test per case
+│   ├── FirstUseTest.java            # opt-in: download, install, start from an empty home
+│   ├── LiveOps.java                 # the steps of the live corpus
+│   └── LiveSupport.java             # support of the live tests (Kotlin's use it too)
 ├── conformance/
 │   └── Run.java                     # conformance driver (single-file source launch)
 └── examples/
@@ -369,8 +374,12 @@ and `target/debug/nanosb-conformance` relative to the working directory).
 Expected output: `42 passed, 0 failed` (the 40 scenarios,
 `builders.json` and `late_error.json`), exit code 0.
 
-Live microVM E2E (opt-in; needs the helper + libkrun/gvproxy + a cached image):
+Live tests (opt-in: `NANOSB_E2E=1`; without it they are skipped, with it a
+missing helper or image is a failure): a smoke test through `ManagedRuntime`,
+the [live corpus](../conformance/README.md#the-live-corpus) and the first use
+from an empty `NANOSB_HOME`. All of them, with the runtime in `NANOSB_HOME`:
 
 ```bash
-NANOSB_E2E=1 mvn -f sdk/java/pom.xml test -Dtest=E2ETest
+python3 scripts/sdk/live.py java   # needs NANOSB_RUNTIME_BIN and NANOSB_HOME (docs/ci.md)
+NANOSB_E2E=1 mvn -f sdk/java/pom.xml test -Dtest=LiveCorpusTest   # the corpus only
 ```

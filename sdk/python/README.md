@@ -305,10 +305,14 @@ python3 sdk/python/conformance/run.py
 # NANOSB_CONFORMANCE_BIN=/path/to/nanosb-conformance python3 sdk/python/conformance/run.py
 ```
 
-Live microVM E2E (opt-in; needs the helper + libkrun/gvproxy + a cached image):
+Live tests (opt-in: `NANOSB_E2E=1`; without it they are skipped, with it a
+missing helper or image is a failure): a smoke test through `ManagedRuntime`,
+the [live corpus](../conformance/README.md#the-live-corpus) and the first use
+from an empty `NANOSB_HOME`. All of them, with the runtime in `NANOSB_HOME`:
 
 ```bash
-NANOSB_E2E=1 python3 sdk/python/tests/test_e2e.py
+python3 scripts/sdk/live.py python   # needs NANOSB_RUNTIME_BIN and NANOSB_HOME (docs/ci.md)
+NANOSB_E2E=1 python3 -m unittest sdk/python/tests/test_live.py -k attach   # one case
 ```
 
 ## Layout
@@ -325,7 +329,10 @@ sdk/python/
 │   ├── test_winpipe.py         # pipe-name vectors + identity decision (every OS)
 │   ├── test_runtime.py         # ManagedRuntime lookup/provisioning, POSIX + Windows branches
 │   ├── test_windows_helper.py  # opt-in handshake against a running helper
-│   └── test_e2e.py             # opt-in live microVM smoke
+│   ├── live.py                 # support of the live tests + the steps of the live corpus
+│   ├── test_live.py            # opt-in: the live corpus, one test per case
+│   ├── test_first_use.py       # opt-in: download, install, start from an empty home
+│   └── test_e2e.py             # opt-in: live smoke test
 └── conformance/
     └── run.py                  # conformance driver
 ```
