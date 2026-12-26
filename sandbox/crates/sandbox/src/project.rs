@@ -1724,16 +1724,17 @@ fn remove_clone(clone: &Path) -> Result<(), String> {
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
     let aside = clone.with_file_name(format!("{REMOVED_PREFIX}{name}-{stamp}"));
-    // Its save may have taken minutes.
-    if let Some(why) = KEEP.with_borrow(|k| k.as_ref().and_then(|keep| keep(clone))) {
-        return Err(why);
-    }
     // On Windows a folder can't be moved while a file or folder in it is open: a
     // look of this program is waited for, another program (a virus scanner, the
     // app beside the TUI) is given some time. (One that takes longer is told of.)
     let _turn = crate::looks::Turn::to_remove(clone, LOOKED_AT);
     let until = std::time::Instant::now() + IN_USE;
     let moved = loop {
+        // Before each try, as the save and the waits here can take minutes: nothing
+        // may come between this and the move.
+        if let Some(why) = KEEP.with_borrow(|k| k.as_ref().and_then(|keep| keep(clone))) {
+            return Err(why);
+        }
         match std::fs::rename(clone, &aside) {
             Err(e) if in_use(&e) && std::time::Instant::now() < until => {
                 std::thread::sleep(std::time::Duration::from_millis(100));
@@ -5743,6 +5744,44 @@ pub(crate) mod tests {
         std::fs::remove_file(&filler).unwrap();
         pm.teardown_with_notes().unwrap();
         assert!(rev(&repo, "refs/nanosb/full0001:big").is_some() && !clone.exists());
+    }
+
+    /// Whether the clone may go is asked right before it goes: a fork of its sandbox
+    /// that was started while a look, or on Windows another program, was waited for
+    /// keeps it.
+    #[test]
+    fn a_reason_to_keep_a_clone_that_comes_while_it_waits_counts() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::Duration;
+        let _home = TestHome::new();
+        let forked = std::sync::Arc::new(AtomicBool::new(false));
+        let mut held: Vec<(&str, fn(&Path) -> Box<dyn Send>)> =
+            vec![("fork0001", |clone| Box::new(CloneGit::look(clone).unwrap()))];
+        if cfg!(windows) {
+            held.push(("fork0002", |clone| {
+                Box::new(nanosb_platform::beneath::Dir::open(&clone.join(".git")).unwrap())
+            }));
+        }
+        for (id, hold) in held {
+            forked.store(false, Ordering::SeqCst);
+            let (_tmp, _repo, mut pm, clone) = worked_clone(id);
+            let holds = hold(&clone);
+            let ends = std::thread::spawn({
+                let forked = forked.clone();
+                move || {
+                    // (Its save is done by then.)
+                    std::thread::sleep(Duration::from_millis(3000));
+                    forked.store(true, Ordering::SeqCst);
+                    drop(holds);
+                }
+            });
+            let asked = forked.clone();
+            let keep = move |_: &Path| asked.load(Ordering::SeqCst).then(|| "a fork".into());
+            let end = removing_unless(keep, || pm.teardown_with_notes());
+            ends.join().unwrap();
+            assert!(clone.exists(), "{id}: {end:?}");
+            assert!(end.unwrap_err().contains("a fork"));
+        }
     }
 
     /// A look at the clone (the list of changed files, the poll for commits) holds
