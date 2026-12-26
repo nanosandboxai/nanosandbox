@@ -456,9 +456,10 @@ PID-1 workload**, so exec works for a normal container that supplies a command
   low hard limit gives a notice with the number, also in `nanosb doctor`.
 - **What the host changes in a share.** The guest can go by what it knows for up
   to 5 s: `stat` can show the old size, or a file that was deleted, so `set -C` in
-  a shell can say "File exists". On macOS and Linux a file that was replaced by
-  rename is described as the new one at once, unless a program in the sandbox has
-  the old one open or the guest knows it by another name too. For a single mounted
+  a shell can say "File exists". On macOS and Linux, when
+  the guest's kernel asks again, a file that was replaced by rename is described as
+  the new one, unless a program in the sandbox has the old one open or another name
+  the guest knows leads elsewhere. For a single mounted
   file (`file: true`), `fstat`, `SEEK_END` and `sendfile` can give the old size too.
   A change by a path (`chmod`, `chown`, `truncate`, `utimes`, xattrs) of a file
   that the host has replaced, while a program in the sandbox still has the old

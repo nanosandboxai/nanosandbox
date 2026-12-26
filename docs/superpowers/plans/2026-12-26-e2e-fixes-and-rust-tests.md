@@ -15,6 +15,8 @@
 1. **A folder sandbox passes on its program's own exit code.** A start from a `local_dir` root whose program ends at once with code 42 is a sandbox that ran, not a failed start.
 2. **Owners in shares on Linux are stored beside the file, as on macOS,** when the host user cannot change owners.
 3. **Tests are written in the app's language.** Scripts only start or coordinate processes. Recorded in `AGENTS.md`.
+4. **Every feature behaves the same on Windows, macOS and Linux.** macOS and Linux are the reference: on Windows the desktop and the TUI share the host's clone with the sandbox. A difference that cannot be removed is the maintainer's decision.
+5. **`nanosanbox-win` is tested from its `main`,** then moves into this repository in its own pull request (#436), after this one.
 
 ## Findings
 
@@ -35,6 +37,19 @@ Linux run 51945021298 plus re-runs 51949842742 and 51949840012: **9 of 17 suites
 | 11 | `windows_cli_live` `a_version_help_and_doctor` (Windows) | `status` is `ok`, the test wants `pass` | `doctor`'s JSON changed, the test did not | 6 |
 | 12 | `windows_tui_live` (Windows) | hangs 15 minutes, then 12 checks fail | the test runs `su developer`; `exec` is already that user, so `su` waits for a password until the sandbox's `--timeout 900` ends it. Most checks after it meet a stopped sandbox; `/restart runs it again` is looked at again once this is fixed | 6 |
 | 13 | `e2e_vm` (Linux) | does not build | no WebKitGTK in the runner image | 7 |
+
+Found while these were fixed (Windows runs 51960991991 and 51974346051, reviews, and new tests):
+
+| # | Where | Failure | Root cause | Task |
+|---|---|---|---|---|
+| 14 | `windows_cli_live` (Windows), once | a line of output came twice | not known; not seen again in two runs | open |
+| 15 | TUI, CLI, desktop, SDKs | `/restart` after `/stop`: "failed to start (state: Stopped)" | every wait for a start read the previous run's `state.json` | 13 |
+| 16 | a user's `disk_image` root (macOS, Linux) | never boots; could count as a success | the runtime never asks libkrun for it. It now fails with a clear message; making it work is the maintainer's decision | 5 |
+| 17 | `NANOSB_MAX_VMS=1` | no sandbox starts | the supervisor counts itself in its admission check | open |
+| 18 | `nanosb run` under a used name | prints the last run's output first | `console.log` is appended to and read from its start | open |
+| 19 | `e2e_vm` (Windows), 6 of 13 | work not saved, changes not shown, a failed create, `\\?\` paths, no `e2fsck` | the desktop and the guest work in two clones; the rest are test and machine faults | 14, 16 |
+| 20 | `windows_workspace_live` (Windows), 1 of 5 | a saved run is recorded as "unsaved" | a second save while the VM ends | 15 |
+| 21 | TUI | `/destroy` during a start leaves the sandbox running | only the start's own task knew it | 13 |
 
 ## Global Constraints
 
@@ -194,11 +209,39 @@ Linux run 51945021298 plus re-runs 51949842742 and 51949840012: **9 of 17 suites
 - [ ] **Step 2:** Every suite PASS on every system it lists. What fails is OPEN with its cause and goes back to its task.
 - [ ] **Step 3:** Record the run in #413 and #414.
 
+## Part 3: found on the way
+
+### Task 13: One start at a time, and no wait reads the last run's state
+
+- [x] Waits skip the run that was there before (`Spawned`, `StartWatch`); `start.lock` is held from before anything is touched until the sandbox runs; nothing is removed or written over under a sandbox that runs.
+- [ ] `/kill` during a start, then Ctrl+C, leaves nothing behind.
+- [ ] Detached `supervise` under a new name keeps its lock until the first state is written.
+
+### Task 14: One clone on Windows for the desktop and the TUI
+
+- [ ] The host's clone is shared into the sandbox, as on macOS. A Kill checks that the work is saved before it deletes a clone or says so. Sandboxes of 0.4.0-rc1 to rc5 keep a way to their work.
+
+### Task 15: Work on the guest's disk is always saved (Windows)
+
+- [ ] A complete save stands. One branch name for a sandbox's life. A folder that is no repository is shared, as on macOS and Linux.
+
+### Task 16: The desktop suite runs on Windows
+
+- [ ] Paths and tools of the tests; the guest's boot messages reach the failure reason; no process of a test keeps the step waiting.
+
+### Task 17: Two small bugs
+
+- [ ] Findings 17 and 18, each with a failing test first.
+
+### Task 18: Same behaviour, and what no test covers
+
+- [ ] For the runtime, CLI, TUI, desktop and SDKs: a list of every difference between the three systems and of every feature without an end-to-end test, with what it takes to close each.
+
 ## Order
 
-Tasks 1, 2 and 6 first: small, and they open up Windows. Then 3 to 5 with one fork bump. Task 7 runs beside them. Part 2 follows Task 5; Tasks 8 to 11 are independent of each other.
+Tasks 1, 2 and 6 first: small, and they open up Windows. Then 3 to 5 with one fork bump. Task 7 runs beside them. Part 2 follows Task 5; Tasks 8 to 11 are independent of each other. Part 3 comes before Tasks 9 to 12: 13, 14, 15, 16, 17; Task 18 is last, after the full run.
 
 ## Not known yet
 
-- What the four Windows suites without a result, and the Windows suites behind findings 1 and 2, still show. Run 51953601176 (short home) was still going when this was written; add its findings here, and confirm the causes of findings 1 and 2, before starting Tasks 1 and 2.
+- Why a Windows machine went offline during the workspace tests in run 51953601176. It has not happened again (run 51960991991 finished).
 - macOS-only findings from run 51848100318: `a_file_the_host_moved_aside…` failed once with "Directory not empty" and passed in the run before; `test_interactive_launches_agent_command` got no terminal output. Neither has a root cause; they need their own investigation before a fix.
