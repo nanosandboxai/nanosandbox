@@ -88,21 +88,29 @@ pub fn save_pane_work(
             let Some(m) = mount else {
                 return Ok(Vec::new());
             };
-            match shared_with(sandboxes_root, m.worktree_base.as_deref(), &name) {
-                Some(note) => Ok(vec![note]),
-                None => m.teardown_with_notes(),
-            }
+            let Some(clone) = m.worktree_base.clone() else {
+                return m.teardown_with_notes();
+            };
+            end_clone(sandboxes_root, &name, &clone, || m.teardown_with_notes())
         });
         notes.extend(saved.map_err(|e| e.message)??);
     }
     Ok(())
 }
 
-/// What to say of `clone` when another sandbox than `me` works in it too.
-pub(crate) fn shared_with(sandboxes_root: &Path, clone: Option<&Path>, me: &str) -> Option<String> {
-    let clone = clone?;
-    let other = nanosb_host::clone_ops::other_user_of(sandboxes_root, clone, me)?;
-    Some(nanosb_host::agent::shared_clone(clone, &other))
+/// [`nanosb_host::agent::end_clone`]: what the user is told, also when the clone
+/// stays for another sandbox.
+fn end_clone(
+    sandboxes_root: &Path,
+    me: &str,
+    clone: &Path,
+    save: impl FnOnce() -> Result<Vec<String>, String>,
+) -> Result<Vec<String>, String> {
+    use nanosb_host::agent::{end_clone, shared_clone, CloneEnd};
+    Ok(match end_clone(sandboxes_root, me, clone, save)? {
+        CloneEnd::Saved(notes) => notes,
+        CloneEnd::Shared(other) => vec![shared_clone(clone, &other)],
+    })
 }
 
 /// Mark `clone` as one the user chose to keep. If even that can't be written
@@ -169,12 +177,6 @@ pub fn save_config_clones(
         if (scan.sessions)(&source)?.contains(&clone) {
             return Err(format!("{} is open in a TUI session", clone.display()));
         }
-        if let Some(note) = shared_with(scan.sandboxes_root, Some(&clone), name) {
-            if !notes.contains(&note) {
-                notes.push(note);
-            }
-            continue;
-        }
         // A plain folder's copy is the only one with its work: it stays.
         let plain = sandbox::ProjectMount::detect(&source)?.layout == sandbox::ProjectLayout::NoGit;
         if plain {
@@ -192,7 +194,14 @@ pub fn save_config_clones(
             name,
         ))?;
         let branch = nanosb_host::clone_ops::leftover_branch(&[config], &clone);
-        notes.extend(save_leftover(&source, &clone, branch.as_deref())?);
+        let said = end_clone(scan.sandboxes_root, name, &clone, || {
+            save_leftover(&source, &clone, branch.as_deref())
+        })?;
+        for note in said {
+            if !notes.contains(&note) {
+                notes.push(note);
+            }
+        }
     }
     Ok(())
 }

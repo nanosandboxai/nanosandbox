@@ -26,9 +26,18 @@ pub(crate) fn override_executable(text: &[u8]) -> Option<bool> {
 /// `None`: it has no mode, or is not whole.
 pub(crate) fn override_with(text: &[u8], executable: bool) -> Option<String> {
     override_executable(text)?;
-    let (owner, _) = std::str::from_utf8(text).ok()?.rsplit_once(':')?;
-    let mode = u32::from_le_bytes(mode(executable));
+    let text = std::str::from_utf8(text).ok()?.trim_end_matches('\0');
+    let (owner, mode) = text.rsplit_once(':')?;
+    let mode = with_run_bits(u32::from_str_radix(mode, 8).ok()?, executable);
     Some(format!("{owner}:0{mode:o}"))
+}
+
+/// `mode` for a file that may be run by those who may read it, or by nobody.
+pub(crate) fn with_run_bits(mode: u32, executable: bool) -> u32 {
+    match executable {
+        true => mode | (mode & 0o444) >> 2 | OWNER_RUNS,
+        false => mode & !0o111,
+    }
 }
 
 /// The reparse point of a link (`IO_REPARSE_TAG_LX_SYMLINK`).
@@ -182,7 +191,10 @@ mod tests {
             assert_eq!(override_executable(odd), None);
         }
         let with = |text: &[u8]| override_with(text, true);
-        assert_eq!(with(b"1000:20:0100600").unwrap(), "1000:20:0100755");
+        assert_eq!(with(b"1000:20:0100600").unwrap(), "1000:20:0100700");
+        assert_eq!(with(b"1000:20:0100644\0").unwrap(), "1000:20:0100755");
+        let not = override_with(b"1000:20:0100750", false);
+        assert_eq!(not.unwrap(), "1000:20:0100640");
         assert_eq!(with(b"1000:20:x"), None);
     }
 

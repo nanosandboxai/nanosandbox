@@ -1352,7 +1352,8 @@ all** in the head empties the list. Tab cycles through the popover's buttons,
 Esc or an outside click closes it, and opening it marks everything read. A
 kill is worded by the app from the teardown result ("Killed" with the sandbox
 as its chip: work committed and fetched back, no clone on record so teardown
-was skipped, or an error card when the teardown failed).
+was skipped, "Killed, its clone stays" when another sandbox works in it, or an
+error card when the teardown failed).
 
 Errors are worded plainly (`desktop/src/errors.ts`): the title says what
 failed ("Could not remove pgdata"), the detail one sentence for the class of
@@ -1831,8 +1832,11 @@ stops that save first (`Workspace::stop_saving`); what it saved stays.
 A clone another sandbox's saved config names too (a fork, a restored snapshot,
 running or not: `clone_ops::other_user_of`) is not saved or removed at the end of
 the first one: a Kill answers `Teardown::Shared`, a Remove leaves a note, a
-Recreate is refused, and `/gc` and the launch clean-up pass it over. The end of
-the last one saves it. The TUI's `/kill` and `/destroy` do the same.
+Recreate is refused, and `/gc` and the launch clean-up pass it over. This is asked
+before the save and again right before the clone goes (`agent::end_clone`); a
+sandbox that is being made is waited for until it says what it works in (10 s,
+else it counts), and one whose records can't be read counts too. A Remove of
+the last one saves it, or `nanosb cleanup` after an `nanosb rm`, which leaves clones. The TUI's `/kill` and `/destroy` do the same.
 
 On Windows the project clone is the workspace too, as on macOS and Linux
 (`nanosb_host::agent::deploy_plan_with_clone` writes `workspace_mode: shared` with

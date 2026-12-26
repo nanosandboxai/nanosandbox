@@ -1997,6 +1997,7 @@ fn conclude(
     clone: Option<std::path::PathBuf>,
     tx: &tokio::sync::mpsc::UnboundedSender<AppEvent>,
 ) {
+    let failed = down.is_err() || saved.is_err();
     let panel = &mut app.panels[idx];
     let content = match (down, saved) {
         (Ok(()), Err(why)) => {
@@ -2051,10 +2052,15 @@ fn conclude(
         }
     };
     app.set_status_message(content.lines().next().unwrap_or_default().to_string());
-    app.set_system_message(ChatMessage {
-        role: MessageRole::System,
-        content,
-    });
+    let role = MessageRole::System;
+    if failed {
+        // Its reason is long, and what to do is at its end: it stays until Esc,
+        // and is in the log.
+        tracing::warn!("{content}");
+        app.set_system_message_persistent(ChatMessage { role, content });
+    } else {
+        app.set_system_message(ChatMessage { role, content });
+    }
 }
 
 /// Remove a panel, whose project work is seen to, from the panel list.

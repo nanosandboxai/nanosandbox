@@ -1678,6 +1678,43 @@ pub fn sweep_removed(clones: &Path) {
     }
 }
 
+/// Whether the clone at the path stays though its work is saved, and why.
+type Keep = Box<dyn Fn(&Path) -> Option<String>>;
+
+thread_local! {
+    /// What a removal on this thread asks right before a clone goes.
+    static KEEP: std::cell::RefCell<Option<Keep>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Run `save`, which saves clones and removes them; each is removed only if
+/// `keep` has no reason against it right before, and is kept with that reason
+/// otherwise.
+pub fn removing_unless<T>(
+    keep: impl Fn(&Path) -> Option<String> + 'static,
+    save: impl FnOnce() -> T,
+) -> T {
+    struct Asked;
+    impl Drop for Asked {
+        fn drop(&mut self) {
+            KEEP.set(None);
+        }
+    }
+    KEEP.set(Some(Box::new(keep)));
+    let _asked = Asked;
+    save()
+}
+
+/// How long a clone that is to go waits for a look at it, which has 10 s to read
+/// and then runs git; and for another program that has something of it open.
+const LOOKED_AT: std::time::Duration = std::time::Duration::from_secs(30);
+const IN_USE: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Whether Windows refused to move a folder because something in it is open:
+/// access denied, or a sharing violation.
+fn in_use(e: &std::io::Error) -> bool {
+    cfg!(windows) && matches!(e.raw_os_error(), Some(5 | 32 | 33))
+}
+
 /// Delete `clone`, whose work is saved. It is renamed first: whoever is cut
 /// short (the app is closed) never leaves half of it under its own name. If
 /// it can't be renamed it stays, and `Err` says why.
@@ -1687,7 +1724,24 @@ fn remove_clone(clone: &Path) -> Result<(), String> {
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
     let aside = clone.with_file_name(format!("{REMOVED_PREFIX}{name}-{stamp}"));
-    match std::fs::rename(clone, &aside) {
+    // Its save may have taken minutes.
+    if let Some(why) = KEEP.with_borrow(|k| k.as_ref().and_then(|keep| keep(clone))) {
+        return Err(why);
+    }
+    // On Windows a folder can't be moved while a file or folder in it is open: a
+    // look of this program is waited for, another program (a virus scanner, the
+    // app beside the TUI) is given some time. (One that takes longer is told of.)
+    let _turn = crate::looks::Turn::to_remove(clone, LOOKED_AT);
+    let until = std::time::Instant::now() + IN_USE;
+    let moved = loop {
+        match std::fs::rename(clone, &aside) {
+            Err(e) if in_use(&e) && std::time::Instant::now() < until => {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            moved => break moved,
+        }
+    };
+    match moved {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(e) => {
@@ -2067,7 +2121,7 @@ fn save_worktrees(
                     "{label}: its git worktree {name} was saved as {saved_as}"
                 ));
             }
-            let more = lfs_notes(&git, nanosb_ref);
+            let more = notes_of(&git, nanosb_ref);
             notes.extend(more.iter().map(|n| format!("{label}: {n}")));
             Ok(())
         });
@@ -2436,11 +2490,17 @@ fn elsewhere(source: &git2::Repository, id: git2::Oid, but: &str) -> bool {
     reached().unwrap_or(false)
 }
 
-/// What the user is told of contents in Git LFS: `git lfs prune` keeps those of
+/// What the user is told of a save: a mode that could not be read, and contents in
+/// Git LFS: `git lfs prune` keeps those of
 /// branches and tags only, and one that nobody has can't be saved.
-fn lfs_notes(git: &CloneGit, nanosb_ref: &str) -> Vec<String> {
+fn notes_of(git: &CloneGit, nanosb_ref: &str) -> Vec<String> {
     let (missing, refs) = git.lfs_result();
     let mut out = Vec::new();
+    out.extend(git.unread_mode().map(|file| {
+        format!(
+            "whether files may be run could not be read ({file}): they were saved as git had them"
+        )
+    }));
     if let Some(first) = refs.first() {
         let and = match refs.len() {
             1 => String::new(),
@@ -2491,7 +2551,7 @@ pub(crate) fn sync_here(source: &Path, clone: &Path, branch: &str) -> Result<Vec
     let source = source.open()?;
     let kept = save_base(&source, &git, branch, tip, &nanosb_ref)?;
     let kept = kept.iter().map(|k| kept_earlier(&nanosb_ref, k));
-    Ok(kept.chain(lfs_notes(&git, &nanosb_ref)).collect())
+    Ok(kept.chain(notes_of(&git, &nanosb_ref)).collect())
 }
 
 /// [`teardown_clone`] with the [`BaseMode`] for `base`.
@@ -2733,7 +2793,7 @@ pub(crate) fn save_clone(
                 warn!("{} was not told of the commit: {e}", clone.display());
             }
         }
-        let more = lfs_notes(&git, &nanosb_ref);
+        let more = notes_of(&git, &nanosb_ref);
         out.notes
             .extend(more.iter().map(|n| format!("{label}: {n}")));
     })();
@@ -5683,6 +5743,35 @@ pub(crate) mod tests {
         std::fs::remove_file(&filler).unwrap();
         pm.teardown_with_notes().unwrap();
         assert!(rev(&repo, "refs/nanosb/full0001:big").is_some() && !clone.exists());
+    }
+
+    /// A look at the clone (the list of changed files, the poll for commits) holds
+    /// its folders open, and on Windows a folder that is open can't be moved: the
+    /// clone goes once the look is over. So with a folder another program holds.
+    #[test]
+    fn a_saved_clone_goes_once_the_look_at_it_is_over() {
+        let _home = TestHome::new();
+        let (_tmp, _repo, mut pm, clone) = worked_clone("look0001");
+        let look = CloneGit::look(&clone).unwrap();
+        let ends = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+            drop(look);
+            std::time::Instant::now()
+        });
+        pm.teardown_with_notes().unwrap();
+        let gone = std::time::Instant::now();
+        assert!(ends.join().unwrap() <= gone, "deleted under a look");
+        assert!(!clone.exists());
+
+        let (_tmp, _repo, mut pm, clone) = worked_clone("look0002");
+        let held = nanosb_platform::beneath::Dir::open(&clone.join(".git")).unwrap();
+        let ends = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+            drop(held);
+        });
+        pm.teardown_with_notes().unwrap();
+        ends.join().unwrap();
+        assert!(!clone.exists());
     }
 
     /// The clone's object files are its own: writing to one does not reach the

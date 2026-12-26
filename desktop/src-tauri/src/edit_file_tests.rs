@@ -14,6 +14,45 @@ fn leftovers(dir: &Path) -> Vec<String> {
         .collect()
 }
 
+/// A script the agent made executable stays one when the user edits it. On macOS
+/// and Windows that is not in the file's own mode, but where the share keeps it.
+#[test]
+fn a_save_keeps_what_the_guest_may_run() {
+    use nanosb_platform::beneath::Dir;
+    let t = tempfile::tempdir().unwrap();
+    std::fs::write(t.path().join("run.sh"), "one\n").unwrap();
+    let dir = Dir::open(t.path()).unwrap();
+    dir.set_executable("run.sh", true).unwrap();
+    // As the guest's chmod on macOS leaves it: the file's own mode is as before.
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let at = t.path().join("run.sh");
+        std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let given = std::process::Command::new("xattr")
+            .args(["-w", "user.containers.override_stat", "1000:20:0100700"])
+            .arg(&at)
+            .status();
+        assert!(given.unwrap().success());
+    }
+    write_guarded(t.path(), "run.sh", b"two\n", None).unwrap();
+    assert_eq!(dir.read("run.sh", 9).unwrap(), b"two\n");
+    assert_eq!(dir.executable("run.sh").unwrap(), Some(true));
+    // Nobody else may read it for that.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |at: &str| t.path().join(at).metadata().unwrap().permissions().mode();
+        #[cfg(target_os = "macos")]
+        assert_eq!(mode("run.sh") & 0o777, 0o700);
+        std::fs::write(t.path().join("plain"), "one\n").unwrap();
+        let own = std::fs::Permissions::from_mode(0o600);
+        std::fs::set_permissions(t.path().join("plain"), own).unwrap();
+        write_guarded(t.path(), "plain", b"two\n", None).unwrap();
+        assert_eq!(mode("plain") & 0o777, 0o600);
+    }
+}
+
 #[test]
 fn a_saved_file_has_the_new_text_and_hash() {
     let tmp = tempfile::tempdir().unwrap();

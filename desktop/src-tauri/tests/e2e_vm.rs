@@ -667,7 +667,10 @@ fn a_kill_leaves_the_clone_a_running_fork_works_in() {
     let (_, teardown) = ws.kill_pane(pane, &killer).expect("kill");
     assert!(
         matches!(&teardown, Teardown::Shared { with, .. } if *with == fork),
-        "{teardown:?}"
+        "{teardown:?}; the clone was {}, the fork's record: {}",
+        clone.display(),
+        std::fs::read_to_string(nanosb_client::sandbox_dir(&fork).join("deploy.json"))
+            .unwrap_or_else(|e| e.to_string())
     );
     in_guest(&fork, "cat one.txt two.txt && echo three > three.txt; sync");
     assert!(clone.join("three.txt").is_file());

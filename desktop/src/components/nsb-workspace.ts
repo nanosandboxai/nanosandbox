@@ -115,6 +115,14 @@ export function killedNotice(sandbox: string, res: PaneKilled): NotifyOptions {
         detail: `The clone is at ${t.clone}. In the project folder, \`${t.cleanup}\` saves its work and removes it; nothing else does.`,
         source: "workspace"
       };
+    case "Shared":
+      return {
+        tone: "success",
+        title: "Killed, its clone stays",
+        subject: sandbox,
+        detail: `The sandbox '${t.with}' works in the clone too (${t.clone}). Its work is saved when the last of them is removed here.`,
+        source: "workspace"
+      };
     case "NoClone":
       return {
         tone: "success",

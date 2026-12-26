@@ -107,9 +107,50 @@ pub enum CloneEnd {
 /// What to say of a clone that stays for the sandbox `other`.
 pub fn shared_clone(clone: &std::path::Path, other: &str) -> String {
     format!(
-        "Its project clone {} stays, because the sandbox '{other}' works in it too; removing the last of them saves its work",
+        "Its project clone {} stays, because the sandbox '{other}' works in it too. Its work is saved when the last of them is removed in the desktop app, or by `nanosb cleanup` after that (`nanosb rm` leaves the clone)",
         clone.display()
     )
+}
+
+/// Run `save`, which saves the work in `clone` of the sandbox `me` and removes
+/// the clone, unless another sandbox under `sandboxes_root` works in it. That is
+/// asked before, and once more right before the clone goes: a save takes minutes
+/// when there is much to save, and a fork may have been started meanwhile.
+pub fn end_clone(
+    sandboxes_root: &std::path::Path,
+    me: &str,
+    clone: &std::path::Path,
+    save: impl FnOnce() -> Result<Vec<String>, String>,
+) -> Result<CloneEnd, String> {
+    use crate::clone_ops::other_user_of;
+    if let Some(other) = other_user_of(sandboxes_root, clone, me)? {
+        return Ok(CloneEnd::Shared(other));
+    }
+    let late = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let keep = {
+        let (root, me, whole) = (
+            sandboxes_root.to_path_buf(),
+            me.to_string(),
+            clone.to_path_buf(),
+        );
+        let late = late.clone();
+        // (The whole clone, also for one of several repositories in it.)
+        move |_: &std::path::Path| match other_user_of(&root, &whole, &me) {
+            Ok(None) => None,
+            Ok(Some(other)) => {
+                let why = format!("the sandbox '{other}' works in it too");
+                late.replace(Some(other));
+                Some(why)
+            }
+            Err(why) => Some(why),
+        }
+    };
+    let saved = sandbox::project::removing_unless(keep, save);
+    let other = late.take();
+    match other {
+        Some(other) => Ok(CloneEnd::Shared(other)),
+        None => saved.map(CloneEnd::Saved),
+    }
 }
 
 /// Save the work of the stopped sandbox in `sandbox_dir` from its clone `pm` to
@@ -136,20 +177,27 @@ fn save_and_remove_clone_on(
     if let Some(why) = crate::deploy::unsaved_work_on(sandbox_dir, windows) {
         return Err(why);
     }
-    if let (Some(clone), Some(root), Some(me)) = (
-        &pm.worktree_base,
+    let own_disk = || {
+        let at = crate::deploy::saved_work_on(sandbox_dir, windows);
+        at.map(|at| format!("the work on the sandbox's own disk was saved as {at}"))
+    };
+    let (Some(clone), Some(root), Some(me)) = (
+        pm.worktree_base.clone(),
         sandbox_dir.parent(),
         sandbox_dir.file_name(),
-    ) {
-        let other = crate::clone_ops::other_user_of(root, clone, &me.to_string_lossy());
-        if let Some(other) = other {
-            return Ok(CloneEnd::Shared(other));
+    ) else {
+        return Ok(CloneEnd::Saved(pm.teardown_with_notes()?));
+    };
+    let end = end_clone(root, &me.to_string_lossy(), &clone, || {
+        pm.teardown_with_notes()
+    })?;
+    Ok(match end {
+        CloneEnd::Saved(mut notes) => {
+            notes.extend(own_disk());
+            CloneEnd::Saved(notes)
         }
-    }
-    let mut notes = pm.teardown_with_notes()?;
-    let at = crate::deploy::saved_work_on(sandbox_dir, windows);
-    notes.extend(at.map(|at| format!("the work on the sandbox's own disk was saved as {at}")));
-    Ok(CloneEnd::Saved(notes))
+        shared => shared,
+    })
 }
 
 /// Before a create over the folder of an earlier sandbox of that name, whose
@@ -249,6 +297,24 @@ mod tests {
         let end = save_and_remove_clone(&root.join("one"), &mut pm).unwrap();
         assert_eq!(end, CloneEnd::Shared("fork".into()));
         assert!(clone.join("work").exists() && pm.worktree_base.is_some());
+
+        // Started while the work was being saved.
+        std::fs::remove_file(root.join("fork/deploy.json")).unwrap();
+        let end = end_clone(&root, "one", &clone, || {
+            std::fs::write(root.join("fork/deploy.json"), &config).unwrap();
+            pm.teardown_with_notes()
+        });
+        assert_eq!(end, Ok(CloneEnd::Shared("fork".into())));
+        assert!(clone.join("work").exists() && pm.worktree_base.is_some());
+
+        // Its record can't be read; the sandboxes can't be listed.
+        std::fs::write(root.join("fork/deploy.json"), "{").unwrap();
+        let end = save_and_remove_clone(&root.join("one"), &mut pm);
+        assert_eq!(end, Ok(CloneEnd::Shared("fork".into())));
+        let no_folder = root.join("one/deploy.json");
+        let why = end_clone(&no_folder, "one", &clone, || Ok(Vec::new())).unwrap_err();
+        assert!(why.contains("could not be listed"), "{why}");
+        assert!(clone.exists());
 
         std::fs::remove_dir_all(root.join("fork")).unwrap();
         let end = save_and_remove_clone(&root.join("one"), &mut pm).unwrap();

@@ -7,6 +7,11 @@ use std::process::Command;
 use super::*;
 use crate::project::{BranchStrategy, ProjectMount};
 
+thread_local! {
+    /// How many folders were listed for what git can't see in them.
+    pub(super) static LISTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 struct Case {
     _tmp: tempfile::TempDir,
     source: PathBuf,
@@ -1598,6 +1603,8 @@ fn links_libgit2_wrote_as_files_are_links_to_the_guest() {
         git(&c.clone, &["config", "core.symlinks", "false"]);
     };
     let mut c = Case::new();
+    // As Git for Windows sets it for the user.
+    git(&c.source, &["config", "core.symlinks", "false"]);
     as_files(&c);
     let clone = git2::Repository::open(&c.clone).unwrap();
     BLIND.set(true);
@@ -1687,6 +1694,34 @@ fn modes_that_git_cannot_see_are_saved() {
     }
 }
 
+/// The guest chooses how files and folders follow each other in the index: each
+/// folder is listed once, and the time a look has ends it.
+#[test]
+fn a_folder_is_listed_once_and_a_look_has_its_time() {
+    let c = Case::new();
+    for n in 0..20 {
+        std::fs::write(c.clone.join(format!("n{n}-a")), "f").unwrap();
+        std::fs::create_dir(c.clone.join(format!("n{n}-b"))).unwrap();
+        std::fs::write(c.clone.join(format!("n{n}-b/f")), "f").unwrap();
+    }
+    git(&c.clone, &["add", "-A"]);
+    let tree = Dir::open(&c.clone).unwrap();
+    let repo = git2::Repository::open(&c.clone).unwrap();
+    let index = repo.index().unwrap();
+    LISTED.set(0);
+    let mut files = 0;
+    each_file(&index, &tree, &|| Ok(()), |_, _, _, _| {
+        files += 1;
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!((files, LISTED.get()), (42, 21));
+    let budget = Budget::new(Duration::ZERO, 1);
+    std::thread::sleep(Duration::from_millis(1));
+    let why = each_file(&index, &tree, &|| budget.in_time(), |_, _, _, _| Ok(()));
+    assert!(why.unwrap_err().contains("took too long") && budget.hit.get());
+}
+
 /// Discard by the host: git on Windows writes a link anew as a file, which
 /// becomes the link again.
 #[test]
@@ -1698,7 +1733,11 @@ fn what_the_host_resets_is_a_link_again() {
     std::fs::remove_file(c.clone.join("link")).unwrap();
     symlink("elsewhere", c.clone.join("link")).unwrap();
     BLIND.set(true);
-    let host = CloneGit::open(&c.clone).unwrap();
+    git2::Config::open(&c.source.join(".git/config"))
+        .and_then(|mut config| config.set_bool("core.symlinks", false))
+        .unwrap();
+    let own = c.own();
+    let host = CloneGit::open_to_save(&c.clone, &own).unwrap();
     let dir = host.git_dir().display().to_string();
     host.unsettle().unwrap();
     git(
@@ -1714,7 +1753,8 @@ fn what_the_host_resets_is_a_link_again() {
     assert_eq!(git(&c.clone, &["status", "--porcelain"]), "?? work");
 }
 
-/// Where the user has links as files, a link stays one.
+/// Where the user has links as files, a link stays one. (Not on Windows, where
+/// the clone's own setting says so: the user's is off as a rule.)
 #[test]
 fn links_as_files_stay_links() {
     let mut c = Case::new();

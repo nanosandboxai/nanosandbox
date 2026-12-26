@@ -151,8 +151,9 @@ impl Dir {
 
     /// The names in it whose link (Windows) or mode (macOS, Windows) the host's own
     /// programs, git among them, may not see. `None`: nothing is known of them.
+    /// So it is for a folder with more than 100,000 names.
     pub fn hidden(&self) -> io::Result<Option<HashSet<OsString>>> {
-        self.0.hidden()
+        self.0.hidden(100_000)
     }
 
     /// Where the link `name` leads, as it is written.
@@ -388,8 +389,8 @@ mod imp {
 
         pub fn set_executable(&self, name: &OsStr, executable: bool) -> io::Result<()> {
             use std::os::unix::fs::PermissionsExt;
-            let mode = if executable { 0o755 } else { 0o644 };
             let file = self.file(name)?;
+            let mode = crate::lx::with_run_bits(file.metadata()?.permissions().mode(), executable);
             file.set_permissions(std::fs::Permissions::from_mode(mode))?;
             #[cfg(target_os = "macos")]
             if let Some(text) = crate::lx::override_with(&given_by_guest(&file)?, executable) {
@@ -417,7 +418,7 @@ mod imp {
         }
 
         #[cfg(not(target_os = "macos"))]
-        pub fn hidden(&self) -> io::Result<Option<super::HashSet<OsString>>> {
+        pub fn hidden(&self, _: usize) -> io::Result<Option<super::HashSet<OsString>>> {
             Ok(None)
         }
 
@@ -425,7 +426,11 @@ mod imp {
         /// time that opening each takes: the answer only says where to look, and
         /// that is done by handle.
         #[cfg(target_os = "macos")]
-        pub fn hidden(&self) -> io::Result<Option<super::HashSet<OsString>>> {
+        pub fn hidden(&self, max: usize) -> io::Result<Option<super::HashSet<OsString>>> {
+            let names = self.names(max + 1)?;
+            if names.len() > max {
+                return Ok(None);
+            }
             let mut path = vec![0u8; libc::PATH_MAX as usize];
             // SAFETY: an open directory, and `path` writable for `PATH_MAX`.
             check(unsafe { libc::fcntl(self.0.as_raw_fd(), libc::F_GETPATH, path.as_mut_ptr()) })?;
@@ -434,7 +439,7 @@ mod imp {
             path.push(b'/');
             let folder = path.len();
             let mut out = super::HashSet::new();
-            for name in self.names(usize::MAX)? {
+            for name in names {
                 path.truncate(folder);
                 path.extend(name.as_bytes());
                 path.push(0);
@@ -789,8 +794,8 @@ mod imp {
 
         /// Those with extended attributes, and those that are reparse points,
         /// from the listing alone.
-        pub fn hidden(&self) -> io::Result<Option<super::HashSet<OsString>>> {
-            fs_windows::names_with_more(&self.held.handle).map(Some)
+        pub fn hidden(&self, max: usize) -> io::Result<Option<super::HashSet<OsString>>> {
+            fs_windows::names_with_more(&self.held.handle, max)
         }
 
         pub fn share(&self, _: &File, _: &OsStr) -> io::Result<bool> {

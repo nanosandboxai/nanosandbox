@@ -707,6 +707,13 @@ describe("nsb-workspace", () => {
       subject: "codex-1",
       detail: "Work committed and fetched back to the project; clone removed. HEAD saved under refs/nanosb/x-moved-1."
     });
+    // A fork works in the clone: it is not saved yet, and the user is told what saves it.
+    expect(killedNotice("codex-1", { teardown: { kind: "Shared", clone: "/c/a1", with: "codex-1-fork" }, message: "" })).toMatchObject({
+      tone: "success",
+      title: "Killed, its clone stays",
+      subject: "codex-1",
+      detail: "The sandbox 'codex-1-fork' works in the clone too (/c/a1). Its work is saved when the last of them is removed here."
+    });
     // Many: the first three, and all of them under the details.
     const notes = Array.from({ length: 40 }, (_, n) => `its branch b${n} was saved as refs/nanosb/x-moved-${n + 1}`);
     const many = killedNotice("codex-1", { teardown: { kind: "Done", clone: "/c", notes }, message: "" });

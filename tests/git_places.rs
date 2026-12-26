@@ -109,7 +109,7 @@ fn walk(dir: &Path, root: &Path, found: &mut BTreeMap<String, usize>) {
 const READS: &[(&str, usize, &str)] = &[
     (
         "crates/host/src/clone_ops.rs",
-        7,
+        8,
         "the host's sandbox records",
     ),
     (

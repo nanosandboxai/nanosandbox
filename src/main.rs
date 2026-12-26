@@ -2928,8 +2928,18 @@ mod cli {
                 // whose work could not all be saved is kept.
                 // Its sandbox's `nanosb.branch` label, when a saved config names it.
                 let branch = nanosb_host::clone_ops::leftover_branch(&configs, &clone_path);
-                match sandbox::project::save_leftover_clone(&layout, &clone_path, branch.as_deref())
-                {
+                // Not under a sandbox that was started meanwhile.
+                let keep = {
+                    let (sandboxes, clone) = (sandboxes.clone(), clone_path.clone());
+                    move |_: &std::path::Path| {
+                        let user = nanosb_host::clone_ops::running_user_of(&sandboxes, &clone)?;
+                        Some(format!("sandbox '{user}' runs in it"))
+                    }
+                };
+                let saved = sandbox::project::removing_unless(keep, || {
+                    sandbox::project::save_leftover_clone(&layout, &clone_path, branch.as_deref())
+                });
+                match saved {
                     Ok(notes) => {
                         for note in notes {
                             println!("  {}", note);

@@ -101,7 +101,8 @@ fn a_pane_names_its_clone_until_it_is_saved() {
 /// and another Kill saves it.
 #[test]
 fn a_kill_that_could_not_save_can_be_repeated() {
-    struct Down;
+    /// Where its sandboxes are.
+    struct Down(PathBuf);
     impl crate::agents::SandboxKiller for Down {
         fn kill(&self, _: &str) -> Result<(), ApiError> {
             Ok(())
@@ -109,8 +110,16 @@ fn a_kill_that_could_not_save_can_be_repeated() {
         fn wait_down(&self, _: &str, _: Duration) -> bool {
             true
         }
+        fn sandbox_dir(&self, sandbox: &str) -> PathBuf {
+            self.0.join(sandbox)
+        }
     }
     let tmp = tempfile::tempdir().unwrap();
+    let down = Down(tmp.path().join("sandboxes"));
+    let pane = || NewPane {
+        sandbox: "web".into(),
+        ..NewPane::default()
+    };
     let src = tmp.path().join("src");
     std::fs::create_dir(&src).unwrap();
     let git = |dir: &Path, args: &[&str]| {
@@ -131,12 +140,12 @@ fn a_kill_that_could_not_save_can_be_repeated() {
         .unwrap();
     std::fs::write(clone.join("work"), "w").unwrap();
     let ws = Workspace::default();
-    let id = ws.add(NewPane::default(), None);
+    let id = ws.add(pane(), None);
     assert!(ws.set_project(id, Some(pm)).is_ok());
     // The project was moved.
     let away = tmp.path().join("away");
     std::fs::rename(&src, &away).unwrap();
-    let e = ws.kill_pane(id, &Down).unwrap_err();
+    let e = ws.kill_pane(id, &down).unwrap_err();
     let path = clone.display().to_string();
     assert_eq!(e.code, ApiErrorCode::SaveFailed);
     for part in ["cannot be opened", path.as_str(), "Kill it again"] {
@@ -144,7 +153,7 @@ fn a_kill_that_could_not_save_can_be_repeated() {
     }
     assert!(ws.has_pane(id) && ws.has_clone(id) && clone.exists());
     std::fs::rename(&away, &src).unwrap();
-    ws.kill_pane(id, &Down).unwrap();
+    ws.kill_pane(id, &down).unwrap();
     assert!(!ws.has_pane(id) && !clone.exists());
 
     // Or the pane is closed and the clone stays, for `nanosb cleanup` only.
@@ -152,11 +161,11 @@ fn a_kill_that_could_not_save_can_be_repeated() {
     let clones = tmp.path().join("clones");
     let clone = pm.setup_in(&clones, "again002", &auto).unwrap();
     std::fs::write(clone.join("work"), "w").unwrap();
-    let id = ws.add(NewPane::default(), None);
+    let id = ws.add(pane(), None);
     assert!(ws.set_project(id, Some(pm)).is_ok());
     std::fs::rename(&src, &away).unwrap();
-    assert!(ws.kill_pane(id, &Down).is_err());
-    let (_, left) = ws.kill_pane_keeping_clone(id, &Down).unwrap();
+    assert!(ws.kill_pane(id, &down).is_err());
+    let (_, left) = ws.kill_pane_keeping_clone(id, &down).unwrap();
     let path = clone.display().to_string();
     assert!(left.message("web").contains(&path), "{left:?}");
     let cleanup = nanosb_host::clone_ops::cleanup_command(&path);

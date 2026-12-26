@@ -1702,6 +1702,14 @@ async fn a_kill_that_cannot_save_offers_to_keep_the_clone() {
         assert!(said.contains(part), "{part}: {said}");
     }
     assert!(!sandbox::project::is_kept_clone(&clone));
+    // All of it is on the screen, and stays there until Esc.
+    assert!(app.system_message_ticks.is_none());
+    let screen: String = render_screen(&mut app, 100, 40)
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != '│')
+        .collect();
+    let end = "/kill--keep-cloneremovesthepanelandleavestheclone.";
+    assert!(screen.contains(end), "{screen}");
 
     handle_command(&mut app, kill(true), &tx).await;
 
@@ -2958,6 +2966,8 @@ pub(crate) fn ensure_fake_running_supervisor() {
             "config_hash": "",
             "supervisor_pid": std::process::id() as i32,
         });
+        // (As every sandbox that runs has: what it works in is known.)
+        let _ = std::fs::write(sbox.join("config.json"), "{}");
         let _ = std::fs::write(sbox.join("state.json"), state.to_string());
         let _ = std::fs::write(sbox.join("config.json"), r#"{"mounts":[]}"#);
         std::env::set_var("NANOSB_HOME", home);

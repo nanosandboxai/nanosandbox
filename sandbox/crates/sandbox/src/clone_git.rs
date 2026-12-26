@@ -100,6 +100,15 @@ impl Budget {
         Ok(())
     }
 
+    /// [`Budget::spend`] of nothing: whether there is time left.
+    fn in_time(&self) -> Result<(), String> {
+        if Instant::now() > self.until {
+            self.hit.set(true);
+            return Err(over_a_limit("reading its files took too long"));
+        }
+        Ok(())
+    }
+
     /// The names in `dir`, called `what`.
     fn names(&self, what: &str, dir: &Dir) -> Result<Vec<OsString>, String> {
         let names = dir.names_up_to(self.left.get()).map_err(|e| {
@@ -229,6 +238,8 @@ pub struct CloneGit {
     /// The agent's extra git worktrees: their name and where they are in the
     /// clone, if they are.
     worktrees: Vec<(String, Option<PathBuf>)>,
+    /// The first file whose mode a commit could not read, and why.
+    unread_mode: RefCell<Option<String>>,
     /// Contents in Git LFS: see [`Lfs`].
     lfs: RefCell<Lfs>,
     /// Of a look that comes by itself.
@@ -493,7 +504,9 @@ impl CloneGit {
 
         let taken = take_objects(&git, git_path, &at, source_objects, budget)?;
         let nested = nested_lfs(&at.join("index"), &tree);
-        let links = settings.symlinks && !turned_off(&git, "symlinks");
+        // On Windows the user's setting is off as a rule (Git for Windows), and
+        // says nothing of a clone that was given its links ([`fit_for_guest`]).
+        let links = (blind() || settings.symlinks) && !turned_off(&git, "symlinks");
         let modes = !turned_off(&git, "filemode");
         std::fs::write(
             at.join("config"),
@@ -502,7 +515,7 @@ impl CloneGit {
         .map_err(made)?;
         let mut settled = Vec::new();
         if blind_to_modes() && at.join("index").exists() {
-            settled = settle(&at, &tree, settings.file_mode.then_some(modes))?;
+            settled = settle(&at, &tree, settings.file_mode.then_some(modes), budget)?;
             if !settled.is_empty() {
                 keep_time();
             }
@@ -530,6 +543,7 @@ impl CloneGit {
             modes,
             settled,
             worktrees,
+            unread_mode: RefCell::default(),
             lfs: RefCell::default(),
             _turn: None,
         })
@@ -856,7 +870,11 @@ impl CloneGit {
             Ok(Kind::File { exec }) => {
                 let was_mode = was.map_or(FILE, |(mode, _)| mode);
                 let runs = match self.settings.file_mode {
-                    true if blind_to_modes() => dir.executable(name).map_err(|e| failed(&e))?,
+                    true if blind_to_modes() => dir.executable(name).unwrap_or_else(|e| {
+                        let mut unread = self.unread_mode.borrow_mut();
+                        unread.get_or_insert_with(|| format!("{shown}: {e}"));
+                        None
+                    }),
                     true => Some(exec),
                     // A user's git that has no use for modes: as it was.
                     false => None,
@@ -1077,6 +1095,12 @@ impl CloneGit {
         let lfs = self.lfs.borrow();
         let came = lfs.came.iter().cloned().collect();
         (lfs.missing.iter().cloned().collect(), came)
+    }
+
+    /// A file whose mode a commit could not read, and why: it was saved with the
+    /// mode git had, or as one that may not be run.
+    pub(crate) fn unread_mode(&self) -> Option<String> {
+        self.unread_mode.borrow().clone()
     }
 
     pub(crate) fn lfs_came_into(&self, refs: impl Iterator<Item = String>) {
@@ -1513,16 +1537,20 @@ const VALID: u16 = 0x8000;
 
 /// Call `f` with each file and link of `index` (not one of a conflict), the folder
 /// of `tree` it is in, its name there, and whether git on this system may not see
-/// all of it ([`Dir::hidden`]).
+/// all of it ([`Dir::hidden`]). A folder is listed once, however often the index
+/// comes back to it from the folders in it; `in_time` ends it.
 fn each_file(
     index: &git2::Index,
     tree: &Dir,
+    in_time: &dyn Fn() -> Result<(), String>,
     mut f: impl FnMut(git2::IndexEntry, &Dir, &OsStr, bool) -> Result<(), String>,
 ) -> Result<(), String> {
     let mut above = None;
     let mut dir = None;
-    let mut hidden = None;
+    // Not the folders themselves: they are open while they are kept.
+    let mut listed: HashMap<PathBuf, Option<HashSet<OsString>>> = HashMap::new();
     for entry in index.iter() {
+        in_time()?;
         let file = matches!(entry.mode, FILE | EXEC | LINK) && (entry.flags >> 12) & 3 == 0;
         let Some(path) = path_of(&entry.path).filter(|_| file) else {
             continue;
@@ -1532,11 +1560,16 @@ fn each_file(
         };
         if above.as_deref() != Some(folder) {
             dir = tree.walk(folder).ok();
-            hidden = dir.as_ref().and_then(|d| d.hidden().unwrap_or_default());
             above = Some(folder.to_path_buf());
+            if let (Some(dir), false) = (&dir, listed.contains_key(folder)) {
+                #[cfg(all(test, unix))]
+                tests::LISTED.set(tests::LISTED.get() + 1);
+                listed.insert(folder.to_path_buf(), dir.hidden().unwrap_or_default());
+            }
         }
         if let Some(dir) = &dir {
-            let more = hidden.as_ref().is_none_or(|h| h.contains(name));
+            let hidden = listed.get(folder).and_then(|h| h.as_ref());
+            let more = hidden.is_none_or(|h| h.contains(name));
             f(entry, dir, name, more)?;
         }
     }
@@ -1566,6 +1599,7 @@ fn settle(
     at: &Path,
     tree: &Dir,
     off: Option<bool>,
+    budget: &Budget,
 ) -> Result<Vec<(git2::IndexEntry, git2::IndexEntry)>, String> {
     let e = |e: git2::Error| format!("its index: {e}");
     let repo = git2::Repository::open(at).map_err(e)?;
@@ -1574,40 +1608,45 @@ fn settle(
         return Ok(Vec::new());
     };
     let mut done = Vec::new();
-    each_file(&index, tree, |entry, dir, name, more| {
-        if !more && cfg!(windows) {
-            return Ok(());
-        }
-        let mut new = copy_of(&entry);
-        match dir.kind(name) {
-            Ok(Kind::Link) if blind() => {
-                // (One that can't be read is for the commit to name.)
-                let Ok(to) = dir.read_link(name) else {
-                    return Ok(());
-                };
-                new.mode = LINK;
-                new.id = repo.blob(&to).map_err(e)?;
-                new.flags |= VALID;
+    each_file(
+        &index,
+        tree,
+        &|| budget.in_time(),
+        |entry, dir, name, more| {
+            if !more && cfg!(windows) {
+                return Ok(());
             }
-            Ok(Kind::File { exec }) if entry.mode != LINK => {
-                let Some(off) = off else {
-                    return Ok(());
-                };
-                // (Else the host's own mode counts.)
-                let runs = match more {
-                    true => dir.executable(name).unwrap_or_default(),
-                    false => Some(exec),
-                };
-                new.mode = mode_of(runs, entry.mode, off);
-                if new.mode == entry.mode {
-                    return Ok(());
+            let mut new = copy_of(&entry);
+            match dir.kind(name) {
+                Ok(Kind::Link) if blind() => {
+                    // (One that can't be read is for the commit to name.)
+                    let Ok(to) = dir.read_link(name) else {
+                        return Ok(());
+                    };
+                    new.mode = LINK;
+                    new.id = repo.blob(&to).map_err(e)?;
+                    new.flags |= VALID;
                 }
+                Ok(Kind::File { exec }) if entry.mode != LINK => {
+                    let Some(off) = off else {
+                        return Ok(());
+                    };
+                    // (Else the host's own mode counts.)
+                    let runs = match more {
+                        true => dir.executable(name).unwrap_or_default(),
+                        false => Some(exec),
+                    };
+                    new.mode = mode_of(runs, entry.mode, off);
+                    if new.mode == entry.mode {
+                        return Ok(());
+                    }
+                }
+                _ => return Ok(()),
             }
-            _ => return Ok(()),
-        }
-        done.push((entry, new));
-        Ok(())
-    })?;
+            done.push((entry, new));
+            Ok(())
+        },
+    )?;
     for (_, new) in &done {
         index.add(new).map_err(e)?;
     }
@@ -1657,7 +1696,7 @@ fn fit_files(
 ) -> Result<(bool, bool), String> {
     let index = repo.index().map_err(|e| format!("its index: {e}"))?;
     let (give_links, give_modes) = (links, modes);
-    each_file(&index, tree, |entry, dir, name, more| {
+    each_file(&index, tree, &in_time, |entry, dir, name, more| {
         if !matches!(dir.kind(name), Ok(Kind::File { .. })) {
             return Ok(());
         }

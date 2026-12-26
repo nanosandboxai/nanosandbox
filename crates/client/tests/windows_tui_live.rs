@@ -731,7 +731,22 @@ fn the_work_of_a_panel_reaches_the_project() {
         last.clone()
     });
     command(&t, &format!("/kill {name}"));
-    c.text(&t, "/kill", 120, "Killed");
+    if !c.text(&t, "/kill", 120, "Killed") {
+        // The whole reason: the screen may be too small for it.
+        for log in std::fs::read_dir(home().join("logs"))
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            let text = std::fs::read_to_string(log.path()).unwrap_or_default();
+            for line in text
+                .lines()
+                .filter(|l| l.contains("WARN") || l.contains("ERROR"))
+            {
+                eprintln!("log: {line}");
+            }
+        }
+    }
     c.ok(
         "/kill saves what was not committed",
         saved("last.txt").as_deref() == Some("last\n")
