@@ -237,31 +237,18 @@ fn dns_servers_override_the_gateway() {
     sb.remove(true).unwrap();
 }
 
-/// A home path of 60 bytes for this process, not created yet: in the user's
-/// profile, or at the root of its drive when the profile's path is too long
-/// (a normal user may create folders in both). Not below `%TEMP%`, which has
-/// no room for it on accounts with a long name.
-fn home_of_60() -> PathBuf {
-    let profile = nanosb_platform::sys::user_home();
-    let root = profile.ancestors().last().unwrap().to_path_buf();
-    let name = format!("nsb-long-{}-", std::process::id());
-    let mut home = [profile, root]
-        .map(|base| base.join(&name))
-        .into_iter()
-        .find(|home| home.as_os_str().len() <= 60)
-        .expect("room for 60 bytes at the root of a drive");
-    let missing = 60 - home.as_os_str().len();
-    home.as_mut_os_string().push("h".repeat(missing));
-    home
-}
-
 /// Windows takes socket paths of 107 bytes. With a home of 60 characters
 /// gvproxy's would have 130 in the sandbox's own folder, and `exec.sock` has
 /// 121 (a named pipe, which has no such limit).
 #[test]
 #[ignore = "boots WHP microVMs"]
 fn a_long_home_still_has_a_network() {
-    let home = home_of_60();
+    let temp = std::env::temp_dir();
+    let mut home = temp.join(format!("nsb-net-long-{}-", std::process::id()));
+    let missing = 60usize
+        .checked_sub(home.as_os_str().len())
+        .expect("a temp folder short enough for a home of 60 characters");
+    home.as_mut_os_string().push("h".repeat(missing));
     // The new home has no exec agent: take the one of this machine's home.
     let agents = match std::env::var_os("NANOSB_GUEST_BIN_DIR") {
         Some(dir) => PathBuf::from(dir),
@@ -296,7 +283,7 @@ fn a_long_home_still_has_a_network() {
     let [id] = &bundles[..] else {
         panic!("one bundle expected: {bundles:?}");
     };
-    let sockets = std::env::temp_dir().join(format!("nsb-{}", &id.replace('-', "")[..12]));
+    let sockets = temp.join(format!("nsb-{}", &id.replace('-', "")[..12]));
     assert!(sockets.is_dir(), "{} is missing", sockets.display());
     sb.stop(true).unwrap();
     sb.remove(true).unwrap();

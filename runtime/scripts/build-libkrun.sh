@@ -33,12 +33,14 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 #   - workload env from NANOSB_ENV_FILE (unlinked once loaded) + KRUN_SCRUB_ENV
 #   - virtiofs: appends at the host's end of file, opens see the host's changes,
 #     and checks of what the guest asks for
+#   - virtiofs on Linux as an unprivileged user: the guest's owners and modes in
+#     the user.containers.override_stat xattr, as on macOS
 #   - activity records: virtio-net and virtiofs audit fds, and the init's
 #     relay for them (KRUN_MONITOR), failing closed, with the workload's
 #     cgroup (KRUN_MONITOR_CGROUPS)
 # Base upstream tag: v1.19.5.
 LIBKRUN_TAG="nanosandbox"
-LIBKRUN_SHA="be5ecd8241aaa1382c4f65a5ceb59fd3aecd49fa"
+LIBKRUN_SHA="f3f66ed405f5f773d4060fff851594c801369b9a"
 
 # Nanosandbox libkrun fork (source of truth)
 LIBKRUN_REPO="https://github.com/nanosandboxai/libkrun.git"
