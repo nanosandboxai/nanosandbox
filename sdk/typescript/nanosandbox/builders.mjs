@@ -161,8 +161,8 @@ export class SandboxBuilder {
 
 const VOLUME_FIELDS = [
   ["dir", "dir"],
-  ["disk_image", "_diskImage"],
-  ["fstype", "_fstype"],
+  ["disk_image", "diskImage"],
+  ["fstype", "fstype"],
   ["quota_bytes", "quotaBytes"],
 ];
 
@@ -199,7 +199,9 @@ export class VolumeBuilder {
   build() {
     const spec = { name: this.name };
     for (const [wireKey, field] of VOLUME_FIELDS) {
-      if (this[field] !== null) spec[wireKey] = this[field];
+      // A field set directly (`b.fstype = "ext4"`) counts like the method.
+      const value = Object.hasOwn(this, field) ? this[field] : this[`_${field}`];
+      if (value !== null) spec[wireKey] = value;
     }
     return spec;
   }
