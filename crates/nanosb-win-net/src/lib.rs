@@ -47,14 +47,17 @@ pub enum Error {
     NotFound(PathBuf),
     #[error("start gvproxy: {0}")]
     Spawn(#[source] std::io::Error),
-    #[error("gvproxy did not create {path} within {secs} s; see {log}")]
+    /// gvproxy runs, but its sockets did not appear. `last_line` as in
+    /// [`Error::Exited`].
+    #[error("gvproxy did not create {path} within {secs} s: {}; see {log}", said(.last_line))]
     StartTimeout {
         path: PathBuf,
         secs: u64,
+        last_line: String,
         log: PathBuf,
     },
     /// gvproxy ended before its sockets existed. `last_line` is the last line
-    /// of its log, empty when it wrote none.
+    /// of its log, empty when it wrote none, or why the log can't be read.
     #[error("gvproxy ended while it started ({}): {}; see {log}", exit_code(.code), said(.last_line))]
     Exited {
         code: Option<i32>,
