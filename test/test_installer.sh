@@ -91,7 +91,7 @@ esac
 if [ -n "$url" ] && printf '%s' "$url" | grep -q '^https://api.github.com'; then
   body='[{"tag_name": "v0.9.0-rc.1", "prerelease": true}]'
 elif [ -n "$url" ] && printf '%s' "$url" | grep -q 'install-deps.sh'; then
-  body=$'#!/bin/bash\n# mock deps installer\nexit 0\n'
+  body="$(cat "$MOCK_DEPS_SCRIPT")"
 else
   body='mock-binary-content'
 fi
@@ -99,6 +99,11 @@ if [ -n "$out" ]; then printf '%s' "$body" > "$out"; else printf '%s\n' "$body";
 exit 0
 EOF
   chmod +x "$MOCKBIN/curl"
+
+  # The dependency installer: the real one with MOCK_DEPS=real, else a script
+  # that exits with $MOCK_DEPS (default 0).
+  if [ "${MOCK_DEPS:-0}" = real ]; then cp "$ROOT/install-deps/install.sh" "$SANDBOX/deps.sh"
+  else printf '#!/bin/bash\nexit %s\n' "${MOCK_DEPS:-0}" > "$SANDBOX/deps.sh"; fi
 
   # The runtime bundle, and the release's checksums of what the mock serves.
   mkdir -p "$SANDBOX/rt/bin"
@@ -111,7 +116,7 @@ EOF
               nanosandbox-runtime-darwin-arm64.tar.gz nanosandbox-runtime-linux-arm64.tar.gz; do
     case "$name" in
       nanosandbox-runtime-*) sum="$(sha_of < "$SANDBOX/rt.tar.gz")" ;;
-      install-deps.sh) sum="$(printf '#!/bin/bash\n# mock deps installer\nexit 0\n' | sha_of)" ;;
+      install-deps.sh) sum="$(printf '%s' "$(cat "$SANDBOX/deps.sh")" | sha_of)" ;;
       *) sum="$(printf 'mock-binary-content' | sha_of)" ;;
     esac
     [ "${MOCK_SUMS:-good}" = "without:$name" ] && continue
@@ -169,7 +174,7 @@ run_installer() { # $1 = codesign mock mode, $2 = NANOSB_BINARY ("" = download)
   HOME="$HOME_DIR" NANOSB_HOME="$NSB_HOME" \
   NANOSB_VERSION="latest" DEPS_VERSION="latest" \
   NANOSB_BINARY="$2" NANOSB_CHECKSUMS="${CHECKSUMS:-}" \
-  MOCK_BUNDLE="$SANDBOX/rt.tar.gz" MOCK_SUMS="${MOCK_SUMS:-good}" MOCK_SUMS_FILE="$SANDBOX/sums" \
+  MOCK_DEPS_SCRIPT="$SANDBOX/deps.sh" MOCK_BUNDLE="$SANDBOX/rt.tar.gz" MOCK_SUMS="${MOCK_SUMS:-good}" MOCK_SUMS_FILE="$SANDBOX/sums" \
   PATH="$MOCKBIN:$PATH" bash "$INSTALLER" > "$OUTLOG" 2>&1
   RUN_RC=$?
   cd - >/dev/null 2>&1 || true
@@ -269,7 +274,8 @@ refused() {
   MOCK_SUMS="$1" new_sandbox
   mkdir -p "$(dirname "$NSB_HOME/$2")"
   printf 'old' > "$NSB_HOME/$2"
-  if MOCK_SUMS="$1" MOCK_ARCH="arm64" run_installer "valid" ""; then fail "exit 0: $(tail -3 "$OUTLOG")"
+  MOCK_SUMS="$1" MOCK_ARCH="arm64" run_installer "valid" ""; local rc=$?
+  if [ $rc -ne 3 ]; then fail "exit $rc: $(tail -3 "$OUTLOG")"
   elif [ "$(cat "$NSB_HOME/$2")" != "old" ]; then fail "$2 was replaced"
   elif ! grep -q "$3" "$OUTLOG"; then fail "message: $(tail -3 "$OUTLOG")"
   else ok; fi
@@ -290,6 +296,23 @@ begin "a dependency installer with a wrong checksum is not run"
 MOCK_SUMS="wrong:install-deps.sh" new_sandbox
 if MOCK_SUMS="wrong:install-deps.sh" run_installer "valid" ""; then fail "exit 0"
 elif grep -q "Running dependency installer" "$OUTLOG"; then fail "it was run"
+else ok; fi
+
+# A refused dependency bundle ends the installation with exit code 3; the
+# dependency installer's other errors are warnings.
+begin "a dependency bundle without a checksum ends the installation"
+MOCK_DEPS=real new_sandbox
+printf '#!/bin/bash\necho 1\n' > "$MOCKBIN/sysctl"; chmod +x "$MOCKBIN/sysctl"
+run_installer "valid" ""; rc=$?
+if [ $rc -ne 3 ]; then fail "exit $rc: $(tail -3 "$OUTLOG")"
+elif ! grep -q "No checksum for deps-darwin-arm64.tar.gz" "$OUTLOG"; then fail "message: $(tail -3 "$OUTLOG")"
+elif grep -q "Installation complete" "$OUTLOG"; then fail "it went on"
+else ok; fi
+
+begin "another error of the dependency installer is a warning"
+MOCK_DEPS=1 new_sandbox
+if ! run_installer "valid" ""; then fail "exit $?: $(tail -3 "$OUTLOG")"
+elif ! grep -q "dependency installer exited with an error" "$OUTLOG"; then fail "no warning"
 else ok; fi
 
 begin "matching checksums install everything"

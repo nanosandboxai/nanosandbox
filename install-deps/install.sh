@@ -20,7 +20,7 @@
 #                      instead of the release's checksums.sha256
 #
 # The download is checked against the release's checksums.sha256; without a
-# matching checksum nothing is installed.
+# matching checksum nothing is installed and the exit code is 3.
 
 set -euo pipefail
 
@@ -165,28 +165,28 @@ expected_sha256() {  # <checksums> <name>
     awk -v n="$2" '{ f = $2; sub(/^\*/, "", f); sub(/^\.\//, "", f); if (f == n) { print $1; exit } }' "$1"
 }
 
-# Check a downloaded release asset; exits when it can't be verified.
+# Check a downloaded release asset; exits with 3 when it can't be verified.
 verify() {  # <file> <asset> <work dir>
     local sums="${NANOSB_CHECKSUMS:-}" want got
     if [ -z "$sums" ]; then
         sums="$3/checksums.sha256"
         curl -fsSL -o "$sums" "https://github.com/${GITHUB_REPO}/releases/download/${VERSION}/checksums.sha256" || {
             error "Could not download checksums.sha256 of release ${VERSION}; refusing to install $2 unverified. Set NANOSB_CHECKSUMS to a file with its checksum."
-            exit 1
+            exit 3
         }
     elif [ ! -f "$sums" ]; then
         error "NANOSB_CHECKSUMS not found: $sums"
-        exit 1
+        exit 3
     fi
     want="$(expected_sha256 "$sums" "$2")"
     if [ -z "$want" ]; then
         error "No checksum for $2 of release ${VERSION}; refusing to install it. Set NANOSB_CHECKSUMS to a file with its checksum."
-        exit 1
+        exit 3
     fi
     got="$(sha256_of "$1")"
     if [ "$got" != "$want" ]; then
         error "Checksum mismatch for $2 (expected ${want}, got ${got}); refusing to install it."
-        exit 1
+        exit 3
     fi
     success "Checksum verified: $2"
 }

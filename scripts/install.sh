@@ -37,7 +37,8 @@
 #                      instead of the release's checksums.sha256
 #
 # Every download is checked against the release's checksums.sha256 before it is
-# installed or run. A mismatch or a missing checksum ends the installation.
+# installed or run. A mismatch or a missing checksum ends the installation with
+# exit code 3.
 #
 
 set -eo pipefail
@@ -67,6 +68,8 @@ info()    { printf '  %s\n' "$1"; }
 success() { printf '  %s[OK]%s %s\n' "$GREEN" "$NC" "$1"; }
 warn()    { printf '  %s[WARN]%s %s\n' "$YELLOW" "$NC" "$1"; }
 error()   { printf '  %s[ERROR]%s %s\n' "$RED" "$NC" "$1" >&2; exit 1; }
+# A download that can't be verified ends the installation.
+refuse()  { printf '  %s[ERROR]%s %s\n' "$RED" "$NC" "$1" >&2; exit 3; }
 header()  { printf '\n%s==>%s %s\n' "$BLUE" "$NC" "$1"; }
 
 # ─── Platform detection ──────────────────────────────────────────────────────
@@ -105,17 +108,17 @@ download_verified() {  # <tag> <asset> <file>
 
     local sums="${NANOSB_CHECKSUMS:-}"
     if [[ -n "$sums" ]]; then
-        [[ -f "$sums" ]] || error "NANOSB_CHECKSUMS not found: $sums"
+        [[ -f "$sums" ]] || refuse "NANOSB_CHECKSUMS not found: $sums"
     else
         sums="$WORK/checksums-${1//\//_}"
         [[ -f "$sums" ]] || curl -fsSL "${base}/checksums.sha256" -o "$sums" \
-            || error "Could not download checksums.sha256 of release $1; refusing to install $2 unverified. Set NANOSB_CHECKSUMS to a file with its checksum."
+            || refuse "Could not download checksums.sha256 of release $1; refusing to install $2 unverified. Set NANOSB_CHECKSUMS to a file with its checksum."
     fi
     local want got
     want="$(expected_sha256 "$sums" "$2")"
-    [[ -n "$want" ]] || error "No checksum for $2 of release $1; refusing to install it. Use the install.sh of that release, or set NANOSB_CHECKSUMS to a file with its checksum."
+    [[ -n "$want" ]] || refuse "No checksum for $2 of release $1; refusing to install it. Use the install.sh of that release, or set NANOSB_CHECKSUMS to a file with its checksum."
     got="$(sha256_of "$3")"
-    [[ "$got" == "$want" ]] || error "Checksum mismatch for $2 (expected ${want}, got ${got}); refusing to install it."
+    [[ "$got" == "$want" ]] || refuse "Checksum mismatch for $2 (expected ${want}, got ${got}); refusing to install it."
 }
 
 # ─── Step 1: Runtime dependencies (libkrunfw + gvproxy) ──────────────────────
@@ -176,8 +179,12 @@ install_deps() {
     fi
 
     info "Running dependency installer..."
-    if DEPS_VERSION="$resolved_version" NANOSANDBOX_HOME="$NANOSANDBOX_HOME" bash "$tmpfile"; then
+    local rc=0
+    DEPS_VERSION="$resolved_version" NANOSANDBOX_HOME="$NANOSANDBOX_HOME" bash "$tmpfile" || rc=$?
+    if [[ $rc -eq 0 ]]; then
         success "Runtime dependencies installed"
+    elif [[ $rc -eq 3 ]]; then
+        exit 3  # it could not verify its download, and said so
     else
         warn "dependency installer exited with an error"
         warn "Install libkrunfw + gvproxy manually if needed"
