@@ -3,6 +3,8 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crate::starting::StartClaim;
+
 /// Guest vsock port the exec agent listens on (bridged to a host socket).
 pub const EXEC_VSOCK_PORT: u32 = 1024;
 
@@ -349,6 +351,7 @@ pub struct SupervisorSpawn {
 /// extra mount. Shared by every entry point that spawns a supervisor.
 pub fn prepare_supervisor_spawn(
     spec: &nanosb_protocol::SandboxSpec,
+    starting: &StartClaim,
 ) -> anyhow::Result<SupervisorSpawn> {
     let name = spec
         .name
@@ -358,6 +361,7 @@ pub fn prepare_supervisor_spawn(
     let mut config = crate::spec::spec_to_config(spec)?;
 
     let sandbox_dir = crate::supervisor::sandbox_dir(&name);
+    starting.check(&sandbox_dir)?;
 
     // Materialize inline agent config files and append file mounts after the
     // spec's existing mounts so they override directory mounts.
@@ -394,10 +398,10 @@ pub fn prepare_supervisor_spawn(
         }
     }
 
-    let mut extra_mounts = vec![wire_exec_agent(&mut config, &sandbox_dir)?];
+    let mut extra_mounts = vec![wire_exec_agent(&mut config, starting)?];
     // The exec channel is already wired above, so this only adds the data disk;
     // it is the same call the local front doors (`apply`, the TUI) make.
-    extra_mounts.extend(wire_docker(&mut config, &sandbox_dir)?);
+    extra_mounts.extend(wire_docker(&mut config, starting)?);
 
     let extra_mounts_json = serde_json::to_string(&extra_mounts)?;
     let config_json = serde_json::to_string(&config)?;
@@ -463,7 +467,8 @@ pub fn plan_exec_agent(
 /// `wait_for_exec_channel` cannot mistake it for the new listener. Never call
 /// it for a running sandbox: that socket is the live libkrun listener (libkrun
 /// itself also unlinks the path right before binding at boot).
-pub fn materialize_exec_agent(sandbox_dir: &Path) -> anyhow::Result<()> {
+pub fn materialize_exec_agent(starting: &StartClaim) -> anyhow::Result<()> {
+    let sandbox_dir = starting.dir();
     stage_exec_agent(&sandbox_dir.join("agent"))?;
     let _ = std::fs::remove_file(sandbox_dir.join("exec.sock"));
     Ok(())
@@ -926,10 +931,10 @@ pub fn own_clone_files(sandbox_dir: &Path, done: &dyn Fn(usize)) -> Result<usize
 /// always (re)spawn (the spec path, the TUI).
 pub fn wire_exec_agent(
     config: &mut runtime_config::SandboxConfig,
-    sandbox_dir: &Path,
+    starting: &StartClaim,
 ) -> anyhow::Result<runtime_config::ExtraMount> {
-    materialize_exec_agent(sandbox_dir)?;
-    Ok(plan_exec_agent(config, sandbox_dir))
+    materialize_exec_agent(starting)?;
+    Ok(plan_exec_agent(config, starting.dir()))
 }
 
 /// What [`plan_docker`] decided; feed it to [`materialize_docker`].
@@ -969,16 +974,16 @@ pub fn plan_docker(
 /// right before (re)spawning the sandbox, never for a running one.
 pub fn materialize_docker(
     config: &runtime_config::SandboxConfig,
-    sandbox_dir: &Path,
+    starting: &StartClaim,
     wiring: &DockerWiring,
 ) -> anyhow::Result<()> {
     if !docker_enabled(config) {
         return Ok(());
     }
     if wiring.agent_mount.is_some() {
-        materialize_exec_agent(sandbox_dir)?;
+        materialize_exec_agent(starting)?;
     }
-    create_docker_data_image(config, sandbox_dir)
+    create_docker_data_image(config, starting.dir())
 }
 
 /// [`plan_docker`] + [`materialize_docker`], for front doors that always
@@ -986,10 +991,10 @@ pub fn materialize_docker(
 /// wired one; the caller must mount it FIRST.
 pub fn wire_docker(
     config: &mut runtime_config::SandboxConfig,
-    sandbox_dir: &Path,
+    starting: &StartClaim,
 ) -> anyhow::Result<Option<runtime_config::ExtraMount>> {
-    let wiring = plan_docker(config, sandbox_dir)?;
-    materialize_docker(config, sandbox_dir, &wiring)?;
+    let wiring = plan_docker(config, starting.dir())?;
+    materialize_docker(config, starting, &wiring)?;
     Ok(wiring.agent_mount)
 }
 
@@ -1417,6 +1422,17 @@ pub fn wait_for_exec_channel_at(
 
 #[cfg(test)]
 mod tests {
+    use crate::starting::claim;
+
+    /// With a claim, as every front door has one.
+    fn prepare_supervisor_spawn(
+        spec: &nanosb_protocol::SandboxSpec,
+    ) -> anyhow::Result<super::SupervisorSpawn> {
+        let name = spec.name.as_deref().unwrap_or("unnamed");
+        let starting = claim(&crate::supervisor::sandbox_dir(name))?;
+        super::prepare_supervisor_spawn(spec, &starting)
+    }
+
     /// A start only to save is asked for where work is on the sandbox's disk
     /// alone, and used once.
     #[test]
@@ -2405,7 +2421,9 @@ mod tests {
             }),
             ..Default::default()
         };
-        let mount = wire_docker(&mut cfg, &sandbox_dir).unwrap().unwrap();
+        let mount = wire_docker(&mut cfg, &claim(&sandbox_dir).unwrap())
+            .unwrap()
+            .unwrap();
         assert_eq!(mount.tag, "agent");
         assert_eq!(mount.target, "/agent");
         assert_eq!(cfg.command.as_deref(), Some("claude"));
@@ -2428,7 +2446,9 @@ mod tests {
         // the disk is added, no second agent mount.
         let mut cfg2 = cfg.clone();
         cfg2.mounts.clear();
-        assert!(wire_docker(&mut cfg2, &sandbox_dir).unwrap().is_none());
+        assert!(wire_docker(&mut cfg2, &claim(&sandbox_dir).unwrap())
+            .unwrap()
+            .is_none());
         assert_eq!(
             cfg2.mounts
                 .iter()
@@ -2439,7 +2459,9 @@ mod tests {
 
         // Docker disabled: strict no-op.
         let mut cfg3 = runtime_config::SandboxConfig::default();
-        assert!(wire_docker(&mut cfg3, &tmp.join("sb3")).unwrap().is_none());
+        assert!(wire_docker(&mut cfg3, &claim(&tmp.join("sb3")).unwrap())
+            .unwrap()
+            .is_none());
         assert!(cfg3.vsock_socket.is_none() && cfg3.mounts.is_empty());
         assert!(!tmp.join("sb3").exists());
 

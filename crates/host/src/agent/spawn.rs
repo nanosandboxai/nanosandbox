@@ -7,6 +7,7 @@ use crate::deploy::{
     extract_boot_env, stage_exec_agent, wire_docker, Origin, Spawned, SupervisorSpawn,
     EXEC_AGENT_IDLE_ARG, EXEC_VSOCK_PORT,
 };
+use crate::starting::StartClaim;
 
 /// The supervisor executable used when the caller does not supply one:
 /// `NANOSB_BINARY_PATH` when set and non-empty, else the current executable.
@@ -24,8 +25,12 @@ pub fn supervisor_exe_default() -> anyhow::Result<PathBuf> {
 /// Spawn a detached supervisor process via `exe`. The child is re-parented to
 /// init; use [`spawn_supervisor_foreground`] when the caller must own and reap
 /// it.
-pub fn spawn_supervisor_with_pid(exe: &Path, sp: &SupervisorSpawn) -> anyhow::Result<Spawned> {
-    let (_child, spawned) = spawn_supervisor_child(exe, sp, false)?;
+pub fn spawn_supervisor_with_pid(
+    exe: &Path,
+    sp: &SupervisorSpawn,
+    starting: &StartClaim,
+) -> anyhow::Result<Spawned> {
+    let (_child, spawned) = spawn_supervisor_child(exe, sp, starting, false)?;
     Ok(spawned)
 }
 
@@ -35,15 +40,18 @@ pub fn spawn_supervisor_with_pid(exe: &Path, sp: &SupervisorSpawn) -> anyhow::Re
 pub fn spawn_supervisor_foreground(
     exe: &Path,
     sp: &SupervisorSpawn,
+    starting: &StartClaim,
 ) -> anyhow::Result<(std::process::Child, Spawned)> {
-    spawn_supervisor_child(exe, sp, true)
+    spawn_supervisor_child(exe, sp, starting, true)
 }
 
 fn spawn_supervisor_child(
     exe: &Path,
     sp: &SupervisorSpawn,
+    starting: &StartClaim,
     foreground: bool,
 ) -> anyhow::Result<(std::process::Child, Spawned)> {
+    starting.check(&sp.sandbox_dir)?;
     // The last run's state stays until this one writes its own: a start that is
     // refused or fails before that changes nothing about it.
     let last_run = last_run(&sp.sandbox_dir)?;
@@ -247,10 +255,11 @@ pub struct AgentSpawn {
 pub fn prepare_agent_spawn(
     config: &sandbox::AgentSandboxConfig,
     name: &str,
-    sandbox_dir: &Path,
+    starting: &StartClaim,
     plan: &sandbox::deploy::DeployPlan,
     mut rc: runtime_config::SandboxConfig,
 ) -> anyhow::Result<AgentSpawn> {
+    let sandbox_dir = starting.dir();
     let mut interactive_exec: Option<(String, Vec<String>)> = None;
     let mut exec_agent_mount: Option<runtime_config::ExtraMount> = None;
     if config.interactive {
@@ -282,7 +291,7 @@ pub fn prepare_agent_spawn(
     // Docker: same wiring as the spec path. Provisions the `/var/lib/docker`
     // data disk and, when the exec agent is not already PID 1 (interactive),
     // stages it resident so it can bootstrap dockerd.
-    if let Some(mount) = wire_docker(&mut rc, sandbox_dir)
+    if let Some(mount) = wire_docker(&mut rc, starting)
         .map_err(|e| anyhow::anyhow!("Failed to set up Docker: {}", e))?
     {
         exec_agent_mount = Some(mount);

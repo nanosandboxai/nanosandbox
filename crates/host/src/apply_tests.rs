@@ -352,15 +352,19 @@ impl ApplyBackend for Fake {
         self.calls.borrow_mut().push(format!("stop {name}"));
         Ok(())
     }
-    fn claim(&self, _dir: &Path, stopped: bool) -> anyhow::Result<Option<StartClaim>> {
+    fn claim(&self, dir: &Path, stopped: bool) -> anyhow::Result<StartClaim> {
         self.stopped.set(Some(stopped));
-        Ok(None)
+        crate::starting::claim(dir)
     }
-    fn materialize(&self, _dir: &Path, _plan: &sandbox::deploy::DeployPlan) -> anyhow::Result<()> {
+    fn materialize(
+        &self,
+        _: &StartClaim,
+        _plan: &sandbox::deploy::DeployPlan,
+    ) -> anyhow::Result<()> {
         self.calls.borrow_mut().push("materialize".into());
         Ok(())
     }
-    fn spawn(&self, sp: &SupervisorSpawn) -> anyhow::Result<Spawned> {
+    fn spawn(&self, sp: &SupervisorSpawn, _: &StartClaim) -> anyhow::Result<Spawned> {
         self.calls.borrow_mut().push(format!("spawn {}", sp.name));
         *self.spawned.borrow_mut() = Some(sp.clone());
         Ok(Spawned::new(42, None))

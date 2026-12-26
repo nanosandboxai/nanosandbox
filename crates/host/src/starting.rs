@@ -194,6 +194,23 @@ impl Held {
 }
 
 impl StartClaim {
+    /// The sandbox's folder: what prepares or spawns a start takes the claim for
+    /// it, so nobody can forget to have one.
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// `Err` when this is the claim on another sandbox than the one in `dir`.
+    pub fn check(&self, dir: &Path) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            self.dir == dir,
+            "the start of '{}' was claimed, not that of '{}'",
+            name(&self.dir),
+            name(dir)
+        );
+        Ok(())
+    }
+
     /// The start was given up and its supervisor has ended: delete the folder of
     /// an ephemeral sandbox, down to the lock, which goes with the claim. Its
     /// supervisor could not, as the claim was held. Kept when the start failed

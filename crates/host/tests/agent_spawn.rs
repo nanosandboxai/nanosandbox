@@ -15,6 +15,7 @@ use nanosb_host::agent::{
     CreateAgent, CreateProgress, CreateStep,
 };
 use nanosb_host::deploy::{wait_for_running_at, SupervisorSpawn};
+use nanosb_host::starting::claim;
 use nanosb_host::supervisor::client::SupervisorClient;
 use nanosb_host::supervisor::SandboxState;
 
@@ -83,7 +84,7 @@ fn spawn_uses_explicit_exe() {
     );
 
     let sp = sample_spawn(&tmp, "explicit-exe-test");
-    let spawned = spawn_supervisor_with_pid(&stub, &sp).unwrap();
+    let spawned = spawn_supervisor_with_pid(&stub, &sp, &claim(&sp.sandbox_dir).unwrap()).unwrap();
     assert!(spawned.pid > 0);
 
     let argv = wait_for_file(&argv_file);
@@ -132,7 +133,8 @@ fn foreground_spawn_with_explicit_exe_is_reapable() {
         "for a in \"$@\"; do [ \"$a\" = --foreground ] && exit 7; done\nexit 1\n",
     );
     let sp = sample_spawn(&tmp, "fg-explicit-test");
-    let (mut child, _) = spawn_supervisor_foreground(&stub, &sp).unwrap();
+    let (mut child, _) =
+        spawn_supervisor_foreground(&stub, &sp, &claim(&sp.sandbox_dir).unwrap()).unwrap();
     let status = child.wait().unwrap();
     assert_eq!(status.code(), Some(7), "--foreground must be passed");
 
@@ -723,7 +725,8 @@ fn a_restart_does_not_read_the_last_runs_state() {
             r#"{{"sandbox_name":"b","pid":null,"started_at":"old","config_hash":"x",{last}}}"#
         );
         std::fs::write(&state, last).unwrap();
-        let spawned = spawn_supervisor_with_pid(&stub, &sp).unwrap();
+        let spawned =
+            spawn_supervisor_with_pid(&stub, &sp, &claim(&sp.sandbox_dir).unwrap()).unwrap();
         wait_for_running_at(&client, &spawned, Duration::from_secs(10), &mut |_| {})
             .unwrap_or_else(|e| panic!("after {how}: {e}"));
         let now = client.read_state().unwrap();
@@ -733,10 +736,16 @@ fn a_restart_does_not_read_the_last_runs_state() {
 
     // One that is refused or can't be spawned leaves the last run's state.
     let last = std::fs::read(&state).unwrap();
-    spawn_supervisor_with_pid(&tmp.join("no-such-program"), &sp).unwrap_err();
+    spawn_supervisor_with_pid(
+        &tmp.join("no-such-program"),
+        &sp,
+        &claim(&sp.sandbox_dir).unwrap(),
+    )
+    .unwrap_err();
     std::env::remove_var("NANOSB_ADMISSION");
     std::env::set_var("NANOSB_MAX_VMS", "0");
-    let refused = spawn_supervisor_with_pid(&stub, &sp).unwrap_err();
+    let refused =
+        spawn_supervisor_with_pid(&stub, &sp, &claim(&sp.sandbox_dir).unwrap()).unwrap_err();
     std::env::remove_var("NANOSB_MAX_VMS");
     assert!(refused.to_string().contains("cap reached"), "{refused}");
     assert_eq!(std::fs::read(&state).unwrap(), last);

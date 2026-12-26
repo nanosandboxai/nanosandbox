@@ -429,7 +429,8 @@ mod tests {
         use crate::agent::{deploy_plan_with_clone_on, prepare_agent_spawn};
         let dir = tempfile::tempdir().unwrap();
         let (plan, rc) = deploy_plan_with_clone_on(config, dir.path(), Some(pm), windows).unwrap();
-        let spawn = prepare_agent_spawn(config, "one-clone", dir.path(), &plan, rc)
+        let starting = crate::starting::claim(dir.path()).unwrap();
+        let spawn = prepare_agent_spawn(config, "one-clone", &starting, &plan, rc)
             .unwrap()
             .spawn;
         (

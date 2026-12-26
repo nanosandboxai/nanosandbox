@@ -280,9 +280,9 @@ pub fn create_agent(req: CreateAgent) -> anyhow::Result<CreatedAgent> {
         // mounts the project folder itself).
         let (plan, rc) = deploy_plan_with_clone(&config, &sandbox_dir, project.as_ref())
             .map_err(|e| anyhow::anyhow!("Failed to plan deploy: {}", e))?;
-        materialize_plan(&sandbox_dir, &plan)
+        materialize_plan(&starting, &plan)
             .map_err(|e| anyhow::anyhow!("Failed to materialize deploy plan: {}", e))?;
-        let prepared = prepare_agent_spawn(&config, &name, &sandbox_dir, &plan, rc)?;
+        let prepared = prepare_agent_spawn(&config, &name, &starting, &plan, rc)?;
         if let (Some(hook), Some(exec_pty)) = (&before_spawn, &prepared.exec_pty) {
             hook(&sandbox_dir, exec_pty)?;
         }
@@ -301,7 +301,7 @@ pub fn create_agent(req: CreateAgent) -> anyhow::Result<CreatedAgent> {
     // Admission: the spawn reserves host capacity, then the supervisor
     // checks it before it writes its first state.
     progress(CreateProgress::booting(boot::ADMISSION, None, None));
-    let spawned = match spawn_supervisor_with_pid(&exe, &prepared.spawn) {
+    let spawned = match spawn_supervisor_with_pid(&exe, &prepared.spawn, &starting) {
         Ok(spawned) => spawned,
         Err(e) => {
             if let Some(pm) = project.as_mut() {

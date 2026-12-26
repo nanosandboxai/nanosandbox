@@ -59,8 +59,8 @@ pub fn create_sandbox(spec: &SandboxSpec) -> anyhow::Result<()> {
     // Held until it runs.
     let name = spec.name.as_deref().unwrap_or_default();
     nanosb_protocol::check_sandbox_name(name)?;
-    let _starting = nanosb_host::starting::claim(&nanosb_host::supervisor::sandbox_dir(name))?;
-    let sp = deploy::prepare_supervisor_spawn(spec)?;
+    let starting = nanosb_host::starting::claim(&nanosb_host::supervisor::sandbox_dir(name))?;
+    let sp = deploy::prepare_supervisor_spawn(spec, &starting)?;
     let spawned = deploy::spawn_supervisor(
         &sp.name,
         &sp.config_json,
@@ -68,6 +68,7 @@ pub fn create_sandbox(spec: &SandboxSpec) -> anyhow::Result<()> {
         &sp.boot_env_json,
         &sp.origin_json,
         sp.timeout_secs,
+        &starting,
     )?;
     deploy::wait_for_running(&sp.name, &spawned, deploy::SUPERVISOR_START_TIMEOUT_SECS)?;
     deploy::wait_for_exec_channel(&sp.name, deploy::SUPERVISOR_START_TIMEOUT_SECS)?;

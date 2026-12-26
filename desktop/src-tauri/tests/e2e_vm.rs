@@ -1421,7 +1421,9 @@ fn a_recreate_replaces_a_damaged_disk_and_keeps_the_rest() {
         branch.trim_start_matches("nanosb/")
     );
     assert_eq!(git(&src, &["show", &saved]), "w");
-    let swap = disk_swap::set_aside(&dir).unwrap().expect("damaged");
+    let swap = disk_swap::set_aside(&nanosb_host::starting::claim(&dir).unwrap())
+        .unwrap()
+        .expect("damaged");
     let kept = swap.kept_at().expect("kept").to_path_buf();
     assert!(kept.exists() && !disk.exists());
     req.name = Some(name.clone());

@@ -6,6 +6,7 @@
 //! keep their signatures and spawn [`supervisor_exe_default`].
 
 use crate::supervisor::client::{Life, SupervisorClient};
+use nanosb_host::starting::StartClaim;
 
 pub use nanosb_host::deploy::{
     ensure_docker_data_disk, exec_agent_path, extract_boot_env, guest_bin_dir, materialize_docker,
@@ -29,6 +30,7 @@ pub fn spawn_supervisor(
     boot_env_json: &str,
     origin_json: &str,
     timeout_secs: u32,
+    starting: &StartClaim,
 ) -> anyhow::Result<Spawned> {
     let sp = SupervisorSpawn {
         name: sandbox_name.to_string(),
@@ -41,7 +43,7 @@ pub fn spawn_supervisor(
         origin_json: origin_json.to_string(),
         timeout_secs,
     };
-    nanosb_host::agent::spawn_supervisor_with_pid(&supervisor_exe_default()?, &sp)
+    nanosb_host::agent::spawn_supervisor_with_pid(&supervisor_exe_default()?, &sp, starting)
 }
 
 /// Spawn the supervisor as a live child of the caller (no `setsid`, no `drop`),
@@ -50,13 +52,14 @@ pub fn spawn_supervisor(
 /// child lives: it ties the child's lifetime to the caller where the OS needs it.
 pub fn spawn_supervisor_foreground(
     sp: &SupervisorSpawn,
+    starting: &StartClaim,
 ) -> anyhow::Result<(
     std::process::Child,
     Spawned,
     nanosb_platform::process::OwnedChildGuard,
 )> {
     let (mut child, spawned) =
-        nanosb_host::agent::spawn_supervisor_foreground(&supervisor_exe_default()?, sp)?;
+        nanosb_host::agent::spawn_supervisor_foreground(&supervisor_exe_default()?, sp, starting)?;
     match nanosb_platform::process::own_child(&child) {
         Ok(guard) => Ok((child, spawned, guard)),
         Err(e) => {
@@ -257,7 +260,7 @@ pub fn restart_claimed(
     sandbox_id: &str,
     allow_no_env: bool,
     timeout_secs: u64,
-    claim: Option<&nanosb_host::starting::StartClaim>,
+    claim: Option<&StartClaim>,
 ) -> anyhow::Result<()> {
     let client = SupervisorClient::new(sandbox_id);
     let dir = client.sandbox_dir().to_path_buf();
@@ -309,9 +312,13 @@ pub fn restart_claimed(
     };
 
     // Held until it runs.
-    let _starting = match (claim, client.life()) {
-        (Some(_), _) => None,
-        (None, Life::Down) => Some(nanosb_host::starting::claim(&dir)?),
+    let own;
+    let starting = match (claim, client.life()) {
+        (Some(claim), _) => claim,
+        (None, Life::Down) => {
+            own = nanosb_host::starting::claim(&dir)?;
+            &own
+        }
         (None, life) => {
             // One that is ending is left to it: a kill would cut its stop short.
             if life == Life::Up {
@@ -323,7 +330,8 @@ pub fn restart_claimed(
             }
             // It may have been starting.
             let within = nanosb_host::starting::STOPPED_WAIT;
-            Some(nanosb_host::starting::claim_within(&dir, within)?)
+            own = nanosb_host::starting::claim_within(&dir, within)?;
+            &own
         }
     };
     // The VM a killed supervisor left.
@@ -337,6 +345,7 @@ pub fn restart_claimed(
         &boot_env_json,
         &origin.to_json(),
         boot_timeout,
+        starting,
     )?;
 
     wait_for_running_at(
@@ -578,7 +587,11 @@ mod tests {
             origin_json: "{}".to_string(),
             timeout_secs: 1,
         };
-        let (mut child, _, _owned) = spawn_supervisor_foreground(&sp).unwrap();
+        let (mut child, _, _owned) = spawn_supervisor_foreground(
+            &sp,
+            &nanosb_host::starting::claim(&sp.sandbox_dir).unwrap(),
+        )
+        .unwrap();
         let status = child.wait().unwrap();
         assert_eq!(exit_code_from_status(status), 7);
         assert!(sp.sandbox_dir.join("logs/supervisor.log").exists());

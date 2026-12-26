@@ -2336,7 +2336,7 @@ pub(crate) async fn spawn_supervisor_panel(
         }
     };
 
-    let prepared = prepare_panel_spawn(&config, &name, &sandbox_dir, project_mount.as_ref());
+    let prepared = prepare_panel_spawn(&config, &name, &starting, project_mount.as_ref());
     let prepared = match prepared {
         Ok(p) => p,
         Err(e) => {
@@ -2362,7 +2362,7 @@ pub(crate) async fn spawn_supervisor_panel(
     });
 
     let spawned = match deploy::supervisor_exe_default()
-        .and_then(|exe| agent::spawn_supervisor_with_pid(&exe, &prepared.spawn))
+        .and_then(|exe| agent::spawn_supervisor_with_pid(&exe, &prepared.spawn, &starting))
     {
         Ok(spawned) => spawned,
         Err(e) => {
@@ -2440,26 +2440,26 @@ pub(crate) async fn spawn_supervisor_panel(
 pub(crate) fn prepare_panel_spawn(
     config: &sandbox::AgentSandboxConfig,
     name: &str,
-    sandbox_dir: &std::path::Path,
+    starting: &nanosb_host::starting::StartClaim,
     project: Option<&sandbox::ProjectMount>,
 ) -> anyhow::Result<nanosb_host::agent::AgentSpawn> {
-    prepare_panel_spawn_on(config, name, sandbox_dir, project, cfg!(windows))
+    prepare_panel_spawn_on(config, name, starting, project, cfg!(windows))
 }
 
 /// [`prepare_panel_spawn`] on Windows or not.
 pub(crate) fn prepare_panel_spawn_on(
     config: &sandbox::AgentSandboxConfig,
     name: &str,
-    sandbox_dir: &std::path::Path,
+    starting: &nanosb_host::starting::StartClaim,
     project: Option<&sandbox::ProjectMount>,
     windows: bool,
 ) -> anyhow::Result<nanosb_host::agent::AgentSpawn> {
     use nanosb_host::agent;
-    let (plan, rc) = agent::deploy_plan_with_clone_on(config, sandbox_dir, project, windows)
+    let (plan, rc) = agent::deploy_plan_with_clone_on(config, starting.dir(), project, windows)
         .map_err(|e| anyhow::anyhow!("Failed to plan deploy: {}", e))?;
-    agent::materialize_plan(sandbox_dir, &plan)
+    agent::materialize_plan(starting, &plan)
         .map_err(|e| anyhow::anyhow!("Failed to materialize deploy plan: {}", e))?;
-    agent::prepare_agent_spawn(config, name, sandbox_dir, &plan, rc)
+    agent::prepare_agent_spawn(config, name, starting, &plan, rc)
 }
 
 /// A panel's loading message for a create step, e.g.

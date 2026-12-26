@@ -919,8 +919,9 @@ fn panel_spawn_mounts_the_project_clone_not_the_source() {
         )
         .unwrap();
     let sandbox_dir = tmp.join("sandbox");
+    let starting = nanosb_host::starting::claim(&sandbox_dir).unwrap();
     let spawn =
-        crate::tui::run::prepare_panel_spawn(&config, "tui-clone-mount", &sandbox_dir, Some(&pm))
+        crate::tui::run::prepare_panel_spawn(&config, "tui-clone-mount", &starting, Some(&pm))
             .unwrap()
             .spawn;
     let mounts: Vec<runtime::ExtraMount> = serde_json::from_str(&spawn.extra_mounts_json).unwrap();
@@ -934,7 +935,7 @@ fn panel_spawn_mounts_the_project_clone_not_the_source() {
     let on_windows = crate::tui::run::prepare_panel_spawn_on(
         &config,
         "tui-clone-mount",
-        &sandbox_dir,
+        &starting,
         Some(&pm),
         true,
     )
@@ -1240,9 +1241,14 @@ async fn add_with_a_plain_folder_works_in_the_folder_and_says_so() {
     // Headless for the plan, so no exec agent is staged.
     let mut headless = config.clone();
     headless.interactive = false;
-    let spawn = crate::tui::run::prepare_panel_spawn(&headless, "tui-plain", &sandbox_dir, None)
-        .unwrap()
-        .spawn;
+    let spawn = crate::tui::run::prepare_panel_spawn(
+        &headless,
+        "tui-plain",
+        &nanosb_host::starting::claim(&sandbox_dir).unwrap(),
+        None,
+    )
+    .unwrap()
+    .spawn;
     let mounts: Vec<runtime::ExtraMount> = serde_json::from_str(&spawn.extra_mounts_json).unwrap();
     let ws = mounts
         .iter()

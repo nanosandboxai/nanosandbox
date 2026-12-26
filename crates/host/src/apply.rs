@@ -401,12 +401,16 @@ pub trait ApplyBackend {
     /// Stop sandbox `name` (state in `dir`) and wait for it to stop.
     fn stop(&self, name: &str, dir: &Path) -> anyhow::Result<()>;
     /// Materialize the deploy plan into the sandbox state dir.
-    fn materialize(&self, dir: &Path, plan: &sandbox::deploy::DeployPlan) -> anyhow::Result<()>;
+    fn materialize(
+        &self,
+        starting: &StartClaim,
+        plan: &sandbox::deploy::DeployPlan,
+    ) -> anyhow::Result<()>;
     /// Claim the start of the sandbox in `dir` ([`crate::starting`]), `stopped`
     /// by this apply a moment ago.
-    fn claim(&self, dir: &Path, stopped: bool) -> anyhow::Result<Option<StartClaim>>;
+    fn claim(&self, dir: &Path, stopped: bool) -> anyhow::Result<StartClaim>;
     /// Spawn the supervisor.
-    fn spawn(&self, sp: &SupervisorSpawn) -> anyhow::Result<Spawned>;
+    fn spawn(&self, sp: &SupervisorSpawn, starting: &StartClaim) -> anyhow::Result<Spawned>;
     /// Wait until the sandbox whose supervisor was `spawned` reports `Running`.
     fn wait_running(&self, name: &str, dir: &Path, spawned: &Spawned) -> anyhow::Result<()>;
     /// Stop a supervisor spawned by this apply whose start failed; returns
@@ -435,27 +439,30 @@ impl ApplyBackend for SupervisorBackend {
         Ok(())
     }
 
-    fn claim(&self, dir: &Path, stopped: bool) -> anyhow::Result<Option<StartClaim>> {
+    fn claim(&self, dir: &Path, stopped: bool) -> anyhow::Result<StartClaim> {
         use crate::starting::{claim, claim_within, STOPPED_WAIT};
         match stopped {
             true => claim_within(dir, STOPPED_WAIT),
             false => claim(dir),
         }
-        .map(Some)
     }
 
-    fn materialize(&self, dir: &Path, plan: &sandbox::deploy::DeployPlan) -> anyhow::Result<()> {
-        crate::agent::materialize_plan(dir, plan)
+    fn materialize(
+        &self,
+        starting: &StartClaim,
+        plan: &sandbox::deploy::DeployPlan,
+    ) -> anyhow::Result<()> {
+        crate::agent::materialize_plan(starting, plan)
     }
 
-    fn spawn(&self, sp: &SupervisorSpawn) -> anyhow::Result<Spawned> {
+    fn spawn(&self, sp: &SupervisorSpawn, starting: &StartClaim) -> anyhow::Result<Spawned> {
         let exe = match &self.exe {
             Some(exe) => exe.clone(),
             None => crate::agent::supervisor_exe_default()?,
         };
         // The VM a killed supervisor left.
         crate::supervisor::vm::end_orphan(&sp.sandbox_dir).map_err(anyhow::Error::msg)?;
-        crate::agent::spawn_supervisor_with_pid(&exe, sp)
+        crate::agent::spawn_supervisor_with_pid(&exe, sp, starting)
     }
 
     fn wait_running(&self, _name: &str, dir: &Path, spawned: &Spawned) -> anyhow::Result<()> {
@@ -527,12 +534,12 @@ pub fn apply_planned(
         backend.stop(&p.name, &p.sandbox_dir).map_err(fail)?;
     }
     // Held until it runs. Nothing is staged under one that runs again by now.
-    let _starting = backend.claim(&p.sandbox_dir, p.running).map_err(fail)?;
+    let starting = backend.claim(&p.sandbox_dir, p.running).map_err(fail)?;
     if p.action != ApplyAction::Started {
-        backend.materialize(&p.sandbox_dir, &p.plan).map_err(fail)?;
+        backend.materialize(&starting, &p.plan).map_err(fail)?;
     }
     // No VM runs now (stopped above, or never started).
-    crate::deploy::materialize_docker(&p.rc, &p.sandbox_dir, &p.docker).map_err(fail)?;
+    crate::deploy::materialize_docker(&p.rc, &starting, &p.docker).map_err(fail)?;
     let origin = Origin::manifest(
         Some(manifest_path.to_string()),
         p.rc.env.keys().cloned().collect(),
@@ -546,7 +553,7 @@ pub fn apply_planned(
         origin_json: origin.to_json(),
         timeout_secs: p.rc.timeout_secs,
     };
-    let spawned = backend.spawn(&sp).map_err(fail)?;
+    let spawned = backend.spawn(&sp, &starting).map_err(fail)?;
     let pid = spawned.pid;
     match backend.wait_running(&p.name, &p.sandbox_dir, &spawned) {
         Ok(()) => Ok(Some(pid)),
