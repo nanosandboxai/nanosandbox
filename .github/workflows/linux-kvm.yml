@@ -3,7 +3,8 @@
 # on each, until the live layer (docs/ci.md, #413) replaces it. Started by hand:
 #   gh workflow run linux-kvm.yml --ref ci/runner-probe -f what=live -f platform=all
 # The test steps are generated from the manifest (one step per row).
-name: Runner probe and live suites (throwaway)
+name: End-to-end tests (Linux, macOS, Windows)
+run-name: "${{ inputs.what == 'probe' && 'Runner check' || 'End-to-end tests' }} (${{ inputs.what == 'live' && inputs.platform != 'all' && inputs.platform || 'Linux, macOS, Windows' }})"
 
 on:
   workflow_dispatch:
@@ -171,7 +172,7 @@ jobs:
           retention-days: 3
 
   live-macos:
-    name: Live suites (Mac mini)
+    name: End-to-end (macOS)
     needs: kernel-aarch64
     if: github.repository == 'nanosandboxai/nanosandbox' && inputs.what == 'live' && (inputs.platform == 'all' || inputs.platform == 'macos')
     runs-on: [self-hosted, macOS, ARM64, nanosb-mac]
@@ -351,7 +352,7 @@ jobs:
           rm -rf "$RUNNER_TEMP/nanosb-home" "$RUNNER_TEMP/libkrun" "$RUNNER_TEMP/snapshots.sparseimage" "$RUNNER_TEMP/agent-tests"
 
   live-linux:
-    name: Live suites (Linux, azure-kvm)
+    name: End-to-end (Linux)
     needs: kernel-x86_64
     if: github.repository == 'nanosandboxai/nanosandbox' && inputs.what == 'live' && (inputs.platform == 'all' || inputs.platform == 'linux')
     runs-on: [self-hosted, azure-kvm]
@@ -532,7 +533,7 @@ jobs:
           retention-days: 3
 
   live-windows:
-    name: Live suites (Windows, azure-windows)
+    name: End-to-end (Windows)
     needs: guest-tests-x86_64
     if: github.repository == 'nanosandboxai/nanosandbox' && inputs.what == 'live' && (inputs.platform == 'all' || inputs.platform == 'windows')
     runs-on: [self-hosted, azure-windows]
