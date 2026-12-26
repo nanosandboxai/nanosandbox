@@ -2931,6 +2931,34 @@ async fn gc_scans_and_checks_liveness_under_nanosb_home() {
     );
 }
 
+/// `/gc` counts what it removed, and names what it could not.
+#[cfg(unix)]
+#[tokio::test]
+async fn gc_says_what_it_could_not_remove() {
+    use std::os::unix::fs::PermissionsExt;
+    let _env = crate::deploy::SPAWN_ENV.lock().await;
+    ensure_fake_running_supervisor();
+    let dir = nanosb_host::supervisor::sandboxes_root().join("gc-stuck-fixture");
+    let stuck = dir.join("stuck");
+    std::fs::create_dir_all(&stuck).unwrap();
+    std::fs::write(stuck.join("file"), "").unwrap();
+    let state = r#"{"sandbox_name":"s","state":"stopped","pid":null,"exit_code":0,"started_at":"0","config_hash":""}"#;
+    std::fs::write(dir.join("state.json"), state).unwrap();
+    let mode = |m| std::fs::set_permissions(&stuck, std::fs::Permissions::from_mode(m)).unwrap();
+    mode(0o500);
+    let mut app = App::new();
+    app.panels.push(AgentPanel::new("claude"));
+    let (tx, _rx) = mpsc::unbounded_channel();
+    handle_command(&mut app, Command::Gc { dry_run: false }, &tx).await;
+    mode(0o700);
+    // root ignores the permissions: nothing to see there.
+    if dir.exists() {
+        std::fs::remove_dir_all(&dir).unwrap();
+        let said = &app.panels[0].chat_history.last().unwrap().content;
+        assert!(said.contains("gc-stuck-fixture"), "{said}");
+    }
+}
+
 #[tokio::test]
 async fn console_read_error_keeps_panel_and_reconnects() {
     ensure_fake_running_supervisor();

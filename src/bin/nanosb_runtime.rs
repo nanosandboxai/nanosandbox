@@ -857,6 +857,16 @@ fn snapshot_materialize(
 ) -> anyhow::Result<()> {
     let store = nanosb_cli::supervisor::snapshots::SnapshotStore::new();
     let new_dir = sandboxes_dir().join(&spec.name);
+    // Never over a sandbox that runs or is being started.
+    let _starting = match nanosb_host::starting::claim(&new_dir) {
+        Ok(claim) => claim,
+        Err(e) => {
+            return send(
+                writer,
+                &Response::Error(ProtocolError::invalid_state(e.to_string())),
+            )
+        }
+    };
     match store.materialize(&spec.snapshot, &spec.name, &new_dir) {
         Ok(info) => {
             rebind_restored(

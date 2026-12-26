@@ -3943,15 +3943,21 @@ fn handle_disk_usage(app: &mut App) {
 fn handle_gc(app: &mut App, dry_run: bool) {
     let root = nanosb_host::supervisor::nanosb_home();
     let scan = nanosb_host::disk::gc_scan(&root);
-    if !dry_run {
-        for dir in &scan.dead_dirs {
-            let _ = std::fs::remove_dir_all(dir);
-        }
-    }
+    let failed: Vec<String> = match dry_run {
+        true => Vec::new(),
+        false => nanosb_host::disk::gc_remove(&scan.dead_dirs)
+            .into_iter()
+            .filter_map(|(dir, done)| Some(format!("Kept {}: {}.", dir.display(), done.err()?)))
+            .collect(),
+    };
 
     // Clones are only reclaimed conservatively by the CLI `nanosb gc`, which can
     // cross-check saved sessions; the TUI removes only dead supervisor dirs here.
-    let mut said = nanosb_host::disk::gc_message(scan.dead_dirs.len(), scan.clone_trees, dry_run);
+    let gone = scan.dead_dirs.len() - failed.len();
+    let mut said = nanosb_host::disk::gc_message(gone, scan.clone_trees, dry_run);
+    for why in failed {
+        said = format!("{said} {why}");
+    }
     if let Some(line) = nanosb_host::disk::kept_line(&scan.kept) {
         said = format!("{said} {line}");
     }

@@ -604,8 +604,10 @@ fn recreate(app: &AppHandle, sandbox: &str) -> Result<u32, ApiError> {
         return Err(ApiError::new(e.code, msg));
     }
     // Claimed before the disk is touched, and until the swap is over.
-    let starting = match nanosb_host::starting::claim_within(&sandbox_dir, Duration::from_secs(10))
-    {
+    let starting = match nanosb_host::starting::claim_within(
+        &sandbox_dir,
+        nanosb_host::starting::STOPPED_WAIT,
+    ) {
         Ok(claim) => std::sync::Arc::new(claim),
         Err(e) => {
             let msg = format!("{e}. {AFTER_STOP_NOTE}");

@@ -317,9 +317,8 @@ pub fn restart_claimed(
             while client.is_running() && std::time::Instant::now() < deadline {
                 std::thread::sleep(std::time::Duration::from_millis(200));
             }
-            // It may have been starting: whoever started it notices the stop,
-            // and clears up after it.
-            let within = std::time::Duration::from_secs(10);
+            // It may have been starting.
+            let within = nanosb_host::starting::STOPPED_WAIT;
             Some(nanosb_host::starting::claim_within(&dir, within)?)
         }
         None => Some(nanosb_host::starting::claim(&dir)?),

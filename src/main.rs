@@ -2179,6 +2179,10 @@ mod cli {
                 || nanosb_host::starting::under_way(client.sandbox_dir()) && !client.is_running();
             let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
             while client.sandbox_dir().exists() && preparing() {
+                if nanosb_host::starting::stopped_already(client.sandbox_dir()) {
+                    println!("{} Stopped {}", "✓".green(), sandbox_id.bold());
+                    return Ok(());
+                }
                 if std::time::Instant::now() >= until {
                     anyhow::bail!(
                         "sandbox '{sandbox_id}' is still being prepared and has no supervisor to stop yet. Try again in a moment, or end the program that starts it (nanosb, or the desktop app)"
@@ -2331,6 +2335,11 @@ mod cli {
                         );
                     }
                 }
+                // From here on nobody starts it.
+                let held = nanosb_host::starting::hold(
+                    client.sandbox_dir(),
+                    nanosb_host::starting::REMOVE_WAIT,
+                )?;
                 if let Some(why) = nanosb_host::deploy::unsaved_work(client.sandbox_dir()) {
                     if !discard_unsaved {
                         anyhow::bail!(
@@ -2342,11 +2351,7 @@ mod cli {
                 nanosb_host::supervisor::vm::end_orphan(client.sandbox_dir())
                     .map_err(anyhow::Error::msg)?;
                 let clones = nanosb_host::clone_ops::clones_of(client.sandbox_dir());
-                nanosb_host::starting::hold(
-                    client.sandbox_dir(),
-                    nanosb_host::starting::REMOVE_WAIT,
-                )?
-                .remove()?;
+                held.remove()?;
                 println!("{} Removed {}", "✓".green(), sandbox_id.bold());
                 for clone in clones {
                     println!(
@@ -2448,6 +2453,13 @@ mod cli {
             &spawned,
             nanosb_cli::deploy::SUPERVISOR_START_TIMEOUT_SECS,
         ) {
+            // One that ends by itself removes the folder of an ephemeral
+            // sandbox, for which it needs the claim.
+            drop(starting);
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            while child.try_wait()?.is_none() && std::time::Instant::now() < until {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
             let _ = child.kill();
             let _ = child.wait();
             return Err(e);

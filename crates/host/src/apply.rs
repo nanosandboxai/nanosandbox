@@ -401,8 +401,9 @@ pub trait ApplyBackend {
     fn stop(&self, name: &str, dir: &Path) -> anyhow::Result<()>;
     /// Materialize the deploy plan into the sandbox state dir.
     fn materialize(&self, dir: &Path, plan: &sandbox::deploy::DeployPlan) -> anyhow::Result<()>;
-    /// Claim the start of the sandbox in `dir` ([`crate::starting`]).
-    fn claim(&self, dir: &Path) -> anyhow::Result<Option<StartClaim>>;
+    /// Claim the start of the sandbox in `dir` ([`crate::starting`]), `stopped`
+    /// by this apply a moment ago.
+    fn claim(&self, dir: &Path, stopped: bool) -> anyhow::Result<Option<StartClaim>>;
     /// Spawn the supervisor.
     fn spawn(&self, sp: &SupervisorSpawn) -> anyhow::Result<Spawned>;
     /// Wait until the sandbox whose supervisor was `spawned` reports `Running`.
@@ -433,8 +434,13 @@ impl ApplyBackend for SupervisorBackend {
         Ok(())
     }
 
-    fn claim(&self, dir: &Path) -> anyhow::Result<Option<StartClaim>> {
-        crate::starting::claim(dir).map(Some)
+    fn claim(&self, dir: &Path, stopped: bool) -> anyhow::Result<Option<StartClaim>> {
+        use crate::starting::{claim, claim_within, STOPPED_WAIT};
+        match stopped {
+            true => claim_within(dir, STOPPED_WAIT),
+            false => claim(dir),
+        }
+        .map(Some)
     }
 
     fn materialize(&self, dir: &Path, plan: &sandbox::deploy::DeployPlan) -> anyhow::Result<()> {
@@ -520,7 +526,7 @@ pub fn apply_planned(
         backend.stop(&p.name, &p.sandbox_dir).map_err(fail)?;
     }
     // Held until it runs. Nothing is staged under one that runs again by now.
-    let _starting = backend.claim(&p.sandbox_dir).map_err(fail)?;
+    let _starting = backend.claim(&p.sandbox_dir, p.running).map_err(fail)?;
     if p.action != ApplyAction::Started {
         backend.materialize(&p.sandbox_dir, &p.plan).map_err(fail)?;
     }

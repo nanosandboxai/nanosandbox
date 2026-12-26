@@ -191,7 +191,11 @@ Windows that moment can be longer: the supervisor waits for the runtime swap loc
 A folder whose start is under way is not removed either: `nanosb rm`, the
 helper's `remove` and a `create` with `replace` answer an error (`invalid_state`)
 that names `nanosb stop`, after 5 s in which a start that was just stopped is
-given up. `nanosb stop` ends a start as soon as it has a supervisor. Cloud / shim
+given up. So does the removal of a sandbox that still runs by then; before, the
+helper's `remove` without `force` deleted its folder. A snapshot is not restored
+or forked into a sandbox that runs or is being started, and an `ephemeral`
+sandbox's supervisor leaves the folder when somebody has started the sandbox
+again. `nanosb stop` ends a start as soon as it has a supervisor. Cloud / shim
 impact: no field or meaning changed; the first start of a name is as before.
 
 **Boot phases in `state.json`.** While a sandbox is `starting`, the supervisor

@@ -528,7 +528,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
                 ..state.clone()
             },
         );
-        cleanup_after_stop(&sandbox_dir, ephemeral);
+        cleanup_after_stop(&sandbox_dir, ephemeral, &started_at);
         end_start(0);
     }
     if guest == GuestWait::TimedOut {
@@ -1111,6 +1111,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         let _ = std::fs::remove_file(sandbox_dir.join("supervisor.pid"));
     }
 
+    let run = started_at.clone();
     // A failed restart leaves the real `error` state in place; do not overwrite
     // it with a `stopped` state that would hide the failure.
     if owned && !restart_failed {
@@ -1166,7 +1167,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         if ephemeral && running_since.elapsed() < Duration::from_secs(1) {
             std::thread::sleep(Duration::from_millis(500));
         }
-        cleanup_after_stop(&sandbox_dir, ephemeral);
+        cleanup_after_stop(&sandbox_dir, ephemeral, &run);
     }
 
     std::process::exit(exit_code);
@@ -2072,14 +2073,28 @@ fn boot_existing(
     })
 }
 
-fn cleanup_after_stop(sandbox_dir: &Path, ephemeral: bool) {
-    if ephemeral {
-        info!(
-            "ephemeral sandbox stopped; removing {}",
-            sandbox_dir.display()
-        );
-        let _ = std::fs::remove_dir_all(sandbox_dir);
+/// The run that began at `run` is over: an ephemeral sandbox's folder goes with
+/// it, unless somebody has started the sandbox again since.
+fn cleanup_after_stop(sandbox_dir: &Path, ephemeral: bool, run: &str) {
+    use nanosb_host::starting::{hold, REMOVE_WAIT};
+    if !ephemeral {
+        return;
     }
+    let kept = match hold(sandbox_dir, REMOVE_WAIT) {
+        Ok(_) if read_current_state(sandbox_dir).started_at != run => "it is another run's".into(),
+        Ok(held) => match held.remove() {
+            Ok(()) => {
+                info!(
+                    "ephemeral sandbox stopped; removed {}",
+                    sandbox_dir.display()
+                );
+                return;
+            }
+            Err(e) => e.to_string(),
+        },
+        Err(e) => e.to_string(),
+    };
+    warn!("{} was kept: {kept}", sandbox_dir.display());
 }
 
 // ---------------------------------------------------------------------------
@@ -3379,8 +3394,19 @@ exit 0
     fn test_ephemeral_cleanup_removes_dir() {
         let tmp = std::env::temp_dir().join(format!("nsb-ephemeral-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&tmp);
-        std::fs::write(tmp.join("state.json"), "{}").unwrap();
-        cleanup_after_stop(&tmp, true);
+        let state = |at: &str| {
+            let state = serde_json::json!({
+                "sandbox_name": "e", "state": "stopped", "pid": null, "exit_code": 0,
+                "started_at": at, "config_hash": "h",
+            });
+            std::fs::write(tmp.join("state.json"), state.to_string()).unwrap();
+        };
+        // It was started again and has stopped since.
+        state("later");
+        cleanup_after_stop(&tmp, true, "this");
+        assert!(tmp.exists());
+        state("this");
+        cleanup_after_stop(&tmp, true, "this");
         assert!(!tmp.exists());
     }
 
@@ -3389,7 +3415,7 @@ exit 0
         let tmp = std::env::temp_dir().join(format!("nsb-persistent-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&tmp);
         std::fs::write(tmp.join("state.json"), "{}").unwrap();
-        cleanup_after_stop(&tmp, false);
+        cleanup_after_stop(&tmp, false, "this");
         assert!(tmp.exists());
         let _ = std::fs::remove_dir_all(&tmp);
     }

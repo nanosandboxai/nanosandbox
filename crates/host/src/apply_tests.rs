@@ -313,6 +313,8 @@ fn legacy_hash_of_running_sandbox_plans_unchanged() {
 struct Fake {
     calls: RefCell<Vec<String>>,
     spawned: RefCell<Option<SupervisorSpawn>>,
+    /// Whether the start was claimed as one after a stop.
+    stopped: std::cell::Cell<Option<bool>>,
     fail_wait: bool,
 }
 
@@ -321,7 +323,8 @@ impl ApplyBackend for Fake {
         self.calls.borrow_mut().push(format!("stop {name}"));
         Ok(())
     }
-    fn claim(&self, _dir: &Path) -> anyhow::Result<Option<StartClaim>> {
+    fn claim(&self, _dir: &Path, stopped: bool) -> anyhow::Result<Option<StartClaim>> {
+        self.stopped.set(Some(stopped));
         Ok(None)
     }
     fn materialize(&self, _dir: &Path, _plan: &sandbox::deploy::DeployPlan) -> anyhow::Result<()> {
@@ -371,6 +374,7 @@ fn apply_planned_runs_the_cli_sequence() {
         *fake.calls.borrow(),
         ["stop web", "materialize", "spawn web", "wait web"]
     );
+    assert_eq!(fake.stopped.get(), Some(true));
     let sp = fake.spawned.borrow().clone().unwrap();
     let origin: Origin = serde_json::from_str(&sp.origin_json).unwrap();
     assert_eq!(origin.source, "manifest");
@@ -388,6 +392,7 @@ fn started_and_unchanged_skip_steps() {
     let fake = Fake::default();
     apply_planned(&planned(ApplyAction::Started, false), "f", &fake, false).unwrap();
     assert_eq!(*fake.calls.borrow(), ["spawn web", "wait web"]);
+    assert_eq!(fake.stopped.get(), Some(false));
 
     let fake = Fake::default();
     let pid = apply_planned(&planned(ApplyAction::Unchanged, true), "f", &fake, false).unwrap();

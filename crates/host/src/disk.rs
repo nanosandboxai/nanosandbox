@@ -444,11 +444,7 @@ pub fn gc_remove(dirs: &[PathBuf]) -> Vec<(PathBuf, std::io::Result<()>)> {
 }
 
 fn gc_remove_one(dir: &Path) -> std::io::Result<()> {
-    let held = crate::starting::hold(dir, Duration::from_millis(200))?;
-    if crate::supervisor::client::SupervisorClient::at(dir.to_path_buf()).is_running() {
-        return Err(std::io::Error::other("it was started again"));
-    }
-    held.remove()
+    crate::starting::hold(dir, Duration::from_millis(200))?.remove()
 }
 
 /// `/gc`'s scan under one state `root`: every `<root>/sandboxes/<name>`

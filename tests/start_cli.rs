@@ -133,3 +133,64 @@ fn a_sandbox_that_is_being_started_is_not_removed() {
     assert!(rm.status.success(), "{rm:?}");
     assert!(!home.dir.exists());
 }
+
+/// `nanosb stop` of a start that was stopped a moment ago and whose starter
+/// still clears up.
+#[test]
+fn a_start_that_was_just_stopped_is_told_as_stopped() {
+    let home = home("stopped");
+    let _starter = nanosb_host::starting::claim(&home.dir).unwrap();
+    let state = serde_json::json!({
+        "sandbox_name": NAME, "state": "stopped", "pid": null, "exit_code": 0,
+        "started_at": chrono::Utc::now().to_rfc3339(), "config_hash": "h",
+    });
+    std::fs::write(home.dir.join("state.json"), state.to_string()).unwrap();
+    let stop = Command::new(env!("CARGO_BIN_EXE_nanosb"))
+        .args(["stop", NAME])
+        .env("NANOSB_HOME", home.tmp.path())
+        .output()
+        .unwrap();
+    assert!(stop.status.success(), "{stop:?}");
+}
+
+/// A snapshot is not restored over a sandbox that runs.
+#[cfg(unix)]
+#[test]
+fn a_restore_does_not_write_over_a_running_sandbox() {
+    let home = home("running");
+    let sandboxes = home.dir.parent().unwrap();
+    let source = sandboxes.join("source");
+    std::fs::create_dir(&source).unwrap();
+    std::fs::write(source.join("config.json"), r#"{"name":"source"}"#).unwrap();
+    std::fs::write(source.join("exec.log"), "another").unwrap();
+    let socket = home.tmp.path().join("h.sock");
+    let mut helper = Command::new(env!("CARGO_BIN_EXE_nanosb-runtime"))
+        .args(["serve", "--socket", socket.to_str().unwrap()])
+        .env("NANOSB_HOME", home.tmp.path())
+        .spawn()
+        .unwrap();
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while nanosb_client::SandboxClient::connect(&socket).is_err() {
+        assert!(
+            std::time::Instant::now() < until,
+            "the helper did not start"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let before = files(&home.dir);
+    let client = nanosb_client::SandboxClient::connect(&socket).unwrap();
+    let source = client.sandbox("source");
+    let made = source.snapshot_create(None);
+    let restored = made.and_then(|s| {
+        let onto = source
+            .snapshot_restore(&s.id, NAME)
+            .map_err(|e| e.to_string());
+        source.snapshot_restore(&s.id, "fresh").map(|()| onto)
+    });
+    helper.kill().unwrap();
+    helper.wait().unwrap();
+    let why = restored.unwrap().unwrap_err();
+    assert!(why.contains("already running"), "{why}");
+    assert_eq!(files(&home.dir), before);
+    assert!(sandboxes.join("fresh/config.json").exists());
+}
