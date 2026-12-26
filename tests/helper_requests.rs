@@ -1,13 +1,18 @@
 //! `nanosb-runtime serve` with the real program and no VM: what a client is told
-//! about a sandbox that does not exist.
+//! about a sandbox that does not exist, that has ended, or that ends while it is
+//! asked. This process stands for the supervisors: it serves `control.sock` and
+//! writes `state.json`.
 
 use std::io::BufReader;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use nanosb_platform::local::LocalStream;
-use nanosb_protocol::{read_message, write_message, ErrorCode, HelloRequest, Request, Response};
+use nanosb_platform::local::{LocalListener, LocalStream};
+use nanosb_protocol::{
+    read_message, write_message, Capability, ErrorCode, GuestEvent, HelloRequest, HelloResponse,
+    LogLine, LogSource, Request, Response, SandboxState, StreamEvent, PROTOCOL_VERSION,
+};
 use serde_json::json;
 
 /// No answer takes longer than this; a read that does fails its test.
@@ -52,6 +57,36 @@ impl Helper {
 
     fn client(&self) -> Client {
         Client::to(&self.home.path().join("helper.sock"))
+    }
+
+    /// A sandbox whose supervisor is the process `pid`.
+    fn sandbox(&self, name: &str, state: &str, pid: Option<u32>) -> Sandbox {
+        let dir = self.home.path().join("sandboxes").join(name);
+        std::fs::create_dir_all(dir.join("logs")).unwrap();
+        let sandbox = Sandbox { dir };
+        sandbox.state(state, None, pid);
+        sandbox
+    }
+}
+
+struct Sandbox {
+    dir: PathBuf,
+}
+
+impl Sandbox {
+    fn state(&self, state: &str, exit_code: Option<i32>, pid: Option<u32>) {
+        let state = json!({
+            "sandbox_name": "sb", "state": state, "pid": null, "exit_code": exit_code,
+            "started_at": chrono::Utc::now().to_rfc3339(), "config_hash": "h",
+            "exited_at_ms": exit_code.map(|_| 1234), "supervisor_pid": pid,
+        });
+        let tmp = self.dir.join("state.tmp");
+        std::fs::write(&tmp, state.to_string()).unwrap();
+        std::fs::rename(&tmp, self.dir.join("state.json")).unwrap();
+    }
+
+    fn listen(&self) -> LocalListener {
+        LocalListener::bind(&self.dir.join("control.sock")).unwrap()
     }
 }
 
@@ -99,6 +134,57 @@ impl Client {
             Response::Error(e) => (e.code, e.message),
             other => panic!("{req:?}: {other:?}"),
         }
+    }
+
+    /// The next connection is served as well as the first.
+    fn still_works(&mut self) {
+        let answer = self.ask(&Request::Ping);
+        assert!(matches!(answer, Response::Pong { .. }), "{answer:?}");
+    }
+}
+
+/// The next connection that asks for something, up to its request (one look at
+/// whether the supervisor runs connects and leaves).
+fn accept(listener: &LocalListener) -> (Client, Request) {
+    loop {
+        let mut client = Client::of(listener.accept().unwrap());
+        let mut read = || read_message::<_, Request>(&mut client.reader, &mut String::new());
+        if !matches!(read(), Ok(Some(Request::Hello(_)))) {
+            continue;
+        }
+        let hello = Response::HelloOk(HelloResponse {
+            protocol: PROTOCOL_VERSION.into(),
+            helper_version: "test".into(),
+            capabilities: vec![Capability::Lifecycle],
+        });
+        write_message(&mut client.writer, &hello).unwrap();
+        let req = read_message::<_, Request>(&mut client.reader, &mut String::new());
+        return (client, req.unwrap().unwrap());
+    }
+}
+
+impl Client {
+    fn answer(&mut self, resp: &Response) {
+        write_message(&mut self.writer, resp).unwrap();
+    }
+}
+
+fn ok() -> Response {
+    Response::Ok {
+        version: "test".into(),
+    }
+}
+
+fn wait() -> Request {
+    Request::Wait {
+        name: Some("sb".into()),
+        timeout_secs: None,
+    }
+}
+
+fn status() -> Request {
+    Request::Status {
+        name: Some("sb".into()),
     }
 }
 
@@ -208,5 +294,289 @@ fn a_request_that_names_no_sandbox_is_a_bad_request() {
                 assert_eq!(missing, name.is_none(), "{message}");
             }
         }
+    }
+}
+
+/// One that exists and does not run is in the wrong state for most.
+#[test]
+fn a_stopped_sandbox_says_how_it_ended() {
+    let helper = Helper::start();
+    helper
+        .sandbox("sb", "stopped", None)
+        .state("stopped", Some(7), None);
+    let mut client = helper.client();
+    let ended = Response::Wait {
+        exit_code: 7,
+        exited_at_ms: 1234,
+        state: SandboxState::Stopped,
+    };
+    assert_eq!(client.ask(&wait()), ended);
+    let (code, message) = client.refusal(&request(json!({"type": "stop", "name": "sb"})));
+    assert_eq!(code, ErrorCode::InvalidState);
+    assert!(message.contains("is not running"), "{message}");
+}
+
+/// The supervisor goes without a word to one who waits, and the state it writes
+/// a moment later is the answer.
+#[test]
+fn a_wait_ends_with_the_state_when_the_supervisor_hangs_up() {
+    let helper = Helper::start();
+    let sandbox = helper.sandbox("sb", "running", Some(std::process::id()));
+    let listener = sandbox.listen();
+    let mut client = helper.client();
+    client.send(&wait());
+    let (asked, _) = accept(&listener);
+    drop(asked);
+    drop(listener);
+    std::thread::sleep(Duration::from_millis(300));
+    sandbox.state("stopped", Some(3), None);
+    match client.next() {
+        Response::Wait {
+            exit_code, state, ..
+        } => assert_eq!((exit_code, state), (3, SandboxState::Stopped)),
+        other => panic!("{other:?}"),
+    }
+    client.still_works();
+}
+
+/// A process that stands for a supervisor and can be killed.
+struct Supervisor(Child);
+
+impl Supervisor {
+    fn start() -> Self {
+        let mut cmd = Command::new(if cfg!(windows) { "ping" } else { "sleep" });
+        cmd.args(match cfg!(windows) {
+            true => &["-n", "60", "127.0.0.1"][..],
+            false => &["60"],
+        });
+        Self(cmd.stdout(Stdio::null()).spawn().unwrap())
+    }
+
+    fn kill(&mut self) {
+        self.0.kill().unwrap();
+        self.0.wait().unwrap();
+    }
+}
+
+impl Drop for Supervisor {
+    fn drop(&mut self) {
+        self.kill();
+    }
+}
+
+/// A killed supervisor writes no last state: how the sandbox ended is not known,
+/// but that it did is said.
+#[test]
+fn a_killed_supervisor_is_the_end_of_its_sandbox() {
+    let helper = Helper::start();
+    let mut supervisor = Supervisor::start();
+    let sandbox = helper.sandbox("sb", "running", Some(supervisor.0.id()));
+    let listener = sandbox.listen();
+    let mut client = helper.client();
+    client.send(&wait());
+    let (asked, _) = accept(&listener);
+    supervisor.kill();
+    drop(asked);
+    drop(listener);
+    let ended = |resp: Response| match resp {
+        Response::Wait {
+            exit_code, state, ..
+        } => assert_eq!((exit_code, state), (255, SandboxState::Stopped)),
+        other => panic!("{other:?}"),
+    };
+    ended(client.next());
+    // Also to one who asks later, and to one who asks for the state.
+    ended(client.ask(&wait()));
+    let get = request(json!({"type": "get", "name": "sb"}));
+    let list = request(json!({"type": "list", "all": true}));
+    for ask in [get, list] {
+        let info = match client.ask(&ask) {
+            Response::Sandbox(info) => info,
+            Response::List(mut list) => list.sandboxes.remove(0),
+            other => panic!("{other:?}"),
+        };
+        let got = (info.state, info.exit_code, info.pid);
+        assert_eq!(got, (SandboxState::Stopped, Some(255), None));
+    }
+    match client.ask(&status()) {
+        Response::Status {
+            state, exit_code, ..
+        } => assert_eq!((state, exit_code), (SandboxState::Stopped, Some(255))),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// One who waits for a run is not left waiting for the next one, nor for a
+/// sandbox that was removed.
+#[test]
+fn a_wait_ends_when_the_sandbox_is_removed_or_started_again() {
+    for removed in [true, false] {
+        let helper = Helper::start();
+        let mut supervisor = Supervisor::start();
+        let sandbox = helper.sandbox("sb", "running", Some(supervisor.0.id()));
+        let listener = sandbox.listen();
+        let mut client = helper.client();
+        client.send(&wait());
+        let (asked, _) = accept(&listener);
+        supervisor.kill();
+        if removed {
+            std::fs::remove_dir_all(&sandbox.dir).unwrap();
+        } else {
+            sandbox.state("running", None, Some(std::process::id()));
+        }
+        drop(asked);
+        let answer = client.next();
+        assert!(
+            matches!(&answer, Response::Wait { state, .. } if *state == SandboxState::Stopped),
+            "removed: {removed}: {answer:?}"
+        );
+    }
+}
+
+/// `wait` has a limit of its own while the sandbox ends, too.
+#[test]
+fn a_wait_ends_at_its_limit_while_the_sandbox_is_ending() {
+    let helper = Helper::start();
+    let sandbox = helper.sandbox("sb", "running", Some(std::process::id()));
+    let listener = sandbox.listen();
+    // Every one who asks is hung up on, and the state stays as it is.
+    std::thread::spawn(move || loop {
+        drop(accept(&listener));
+    });
+    let mut client = helper.client();
+    let req = Request::Wait {
+        name: Some("sb".into()),
+        timeout_secs: Some(1),
+    };
+    assert_eq!(client.refusal(&req).0, ErrorCode::Timeout);
+}
+
+/// The status is told also when the supervisor goes before it answers.
+#[test]
+fn a_status_is_told_when_the_supervisor_hangs_up() {
+    let helper = Helper::start();
+    let sandbox = helper.sandbox("sb", "running", Some(std::process::id()));
+    let listener = sandbox.listen();
+    let mut client = helper.client();
+    client.send(&status());
+    let (asked, _) = accept(&listener);
+    sandbox.state("stopped", Some(3), None);
+    drop(asked);
+    match client.next() {
+        Response::Status {
+            state, exit_code, ..
+        } => assert_eq!((state, exit_code), (SandboxState::Stopped, Some(3))),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A stop that the supervisor took and did not answer before it was gone is done.
+#[test]
+fn a_stop_is_done_when_the_supervisor_is_gone() {
+    for verb in ["stop", "kill", "drain"] {
+        let helper = Helper::start();
+        let sandbox = helper.sandbox("sb", "running", Some(std::process::id()));
+        let listener = sandbox.listen();
+        let mut client = helper.client();
+        client.send(&request(json!({"type": verb, "name": "sb"})));
+        let (asked, _) = accept(&listener);
+        drop(asked);
+        drop(listener);
+        sandbox.state("stopped", Some(0), None);
+        let answer = client.next();
+        assert!(matches!(answer, Response::Ok { .. }), "{verb}: {answer:?}");
+    }
+}
+
+fn line(cursor: u64, data: &str) -> LogLine {
+    LogLine {
+        cursor,
+        timestamp_ms: 0,
+        source: LogSource::Stdout,
+        data: data.into(),
+    }
+}
+
+fn log_event(cursor: u64, data: &str) -> Response {
+    Response::Event(StreamEvent::Log(line(cursor, data)))
+}
+
+/// One who follows the log gets all of it and its end, though the supervisor was
+/// gone before it had told the rest.
+#[test]
+fn a_follow_ends_with_the_rest_of_the_log() {
+    let helper = Helper::start();
+    let sandbox = helper.sandbox("sb", "running", Some(std::process::id()));
+    let listener = sandbox.listen();
+    let mut client = helper.client();
+    client.send(&request(
+        json!({"type": "logs", "name": "sb", "follow": true}),
+    ));
+    let (mut asked, _) = accept(&listener);
+    asked.answer(&ok());
+    asked.answer(&log_event(0, "one"));
+    let lines: String = ["one", "two", "three"]
+        .iter()
+        .enumerate()
+        .map(|(n, data)| json!({"cursor": n, "source": "stdout", "data": data}).to_string() + "\n")
+        .collect();
+    std::fs::write(sandbox.dir.join("logs/console.jsonl"), lines).unwrap();
+    sandbox.state("stopped", Some(0), None);
+    drop(asked);
+    drop(listener);
+    assert_eq!(client.next(), ok());
+    for (n, data) in ["one", "two", "three"].iter().enumerate() {
+        assert_eq!(client.next(), log_event(n as u64, data));
+    }
+    assert_eq!(client.next(), Response::Event(StreamEvent::Done));
+    client.still_works();
+}
+
+/// The verbs below need a VM driver.
+fn has_driver(helper: &Helper) -> bool {
+    let mut client =
+        Client::of(LocalStream::connect(&helper.home.path().join("helper.sock")).unwrap());
+    match client.ask(&Request::Hello(HelloRequest::current("test"))) {
+        Response::HelloOk(h) if h.supports(Capability::Exec) => true,
+        _ => {
+            eprintln!("SKIPPED: this helper has no VM driver");
+            false
+        }
+    }
+}
+
+/// A command, a console and the metrics end with the sandbox.
+#[test]
+fn every_stream_ends_when_the_supervisor_is_gone() {
+    let helper = Helper::start();
+    if !has_driver(&helper) {
+        return;
+    }
+    for (verb, more) in [
+        ("exec_stream", json!({"command": "cat"})),
+        ("attach", json!({})),
+        ("attach_default", json!({})),
+        ("metrics_stream", json!({})),
+    ] {
+        let sandbox = helper.sandbox("sb", "running", Some(std::process::id()));
+        let listener = sandbox.listen();
+        let mut client = helper.client();
+        let mut req = more;
+        req["type"] = verb.into();
+        req["name"] = "sb".into();
+        client.send(&request(req));
+        let (mut asked, _) = accept(&listener);
+        asked.answer(&ok());
+        assert_eq!(client.next(), ok(), "{verb}");
+        sandbox.state("stopped", Some(3), None);
+        drop(asked);
+        drop(listener);
+        let last = client.next();
+        let right = match verb {
+            "exec_stream" => matches!(&last, Response::Error(e) if e.code == ErrorCode::Transport),
+            "metrics_stream" => last == Response::Event(StreamEvent::Done),
+            _ => last == Response::Guest(GuestEvent::Exit { code: 3 }),
+        };
+        assert!(right, "{verb}: {last:?}");
     }
 }

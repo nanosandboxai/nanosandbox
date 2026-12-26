@@ -9,13 +9,18 @@
 
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
+use serde::Deserialize;
+
+use nanosb_cli::supervisor::client::{ended_unseen, is_abandoned, Life, SupervisorClient};
+use nanosb_cli::supervisor::{proto, SupervisorState};
 use nanosb_platform::local::{LocalListener, LocalStream};
 use nanosb_platform::sys;
 
 use nanosb_protocol::{
     read_message, write_message, Capability, ErrorCode, HelloResponse, ProtocolError, Request,
-    Response, SandboxInfo, SandboxList,
+    Response, SandboxInfo, SandboxList, StreamEvent,
 };
 
 const HELPER_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -317,7 +322,6 @@ fn map_host_state(s: nanosb_cli::supervisor::SandboxState) -> nanosb_protocol::S
 }
 
 fn start_or_restart(writer: &mut LocalStream, name: String, restart: bool) -> anyhow::Result<()> {
-    use nanosb_cli::supervisor::client::{Life, SupervisorClient};
     let client = SupervisorClient::new(&name);
     // One who hung up (its read timed out) gets no sandbox later that it does not
     // know of.
@@ -373,7 +377,6 @@ fn start_or_restart(writer: &mut LocalStream, name: String, restart: bool) -> an
 }
 
 fn dispatch(writer: &mut LocalStream, req: Request) -> anyhow::Result<()> {
-    use nanosb_cli::supervisor::client::SupervisorClient;
     if needs_driver(&req) {
         if let Some(err) = driver_unavailable() {
             return send(writer, &Response::Error(err));
@@ -413,55 +416,8 @@ fn dispatch(writer: &mut LocalStream, req: Request) -> anyhow::Result<()> {
         Request::Create(spec) => create(writer, spec.spec),
         Request::Start { name } => start_or_restart(writer, require_sandbox(name)?, false),
         Request::Restart { name } => start_or_restart(writer, require_sandbox(name)?, true),
-        Request::Status { name } => {
-            let name = require_sandbox(name)?;
-            let client = SupervisorClient::new(&name);
-            if client.is_running() {
-                proxy(writer, name, Request::Status { name: None })
-            } else {
-                match client.read_state() {
-                    Some(st) => send(
-                        writer,
-                        &Response::Status {
-                            state: map_host_state(st.state),
-                            pid: st.pid,
-                            exit_code: st.exit_code,
-                            started_at: Some(st.started_at),
-                            config_hash: Some(st.config_hash),
-                            // The VM is not running, so there is no guest daemon.
-                            docker: None,
-                        },
-                    ),
-                    None => send(writer, &Response::Error(not_found(&name))),
-                }
-            }
-        }
-        Request::Wait { name, timeout_secs } => {
-            let name = require_sandbox(name)?;
-            let client = SupervisorClient::new(&name);
-            if client.is_running() {
-                proxy(
-                    writer,
-                    name,
-                    Request::Wait {
-                        name: None,
-                        timeout_secs,
-                    },
-                )
-            } else {
-                match client.read_state() {
-                    Some(st) => send(
-                        writer,
-                        &Response::Wait {
-                            exit_code: st.exit_code.unwrap_or(0),
-                            exited_at_ms: st.exited_at_ms.unwrap_or(0),
-                            state: map_host_state(st.state),
-                        },
-                    ),
-                    None => send(writer, &Response::Error(not_found(&name))),
-                }
-            }
-        }
+        Request::Status { name } => status(writer, &require_sandbox(name)?),
+        Request::Wait { name, timeout_secs } => wait(writer, &require_sandbox(name)?, timeout_secs),
         Request::Stop { name, force } => {
             let name = require_sandbox(name)?;
             match end_orphan(&name) {
@@ -1124,41 +1080,44 @@ fn sandbox_facing_socket(name: &str) -> PathBuf {
     nanosb_host::supervisor::sandbox_dir(name).join(nanosb_protocol::CONTROL_SOCKET_FILE)
 }
 
+/// How a request that was passed on to a sandbox ended for the client.
+enum Passed {
+    /// It has its answer, a stream to its end.
+    Answered,
+    /// Nobody could be asked: no supervisor runs, or it takes no connection (why).
+    NotRunning(Option<std::io::Error>),
+    /// The supervisor went without the last word. `begun`: the client has a part
+    /// of the answer; `line`: the last one of the log it got.
+    Gone { begun: bool, line: Option<u64> },
+}
+
 /// Forward a sandbox-scoped request to the target sandbox's control socket and
-/// relay every response frame back verbatim.
-fn proxy(writer: &mut LocalStream, name: String, req: Request) -> anyhow::Result<()> {
+/// relay every response frame back verbatim. `Err`: the client is gone, or the
+/// sandbox's answer can't be read.
+fn pass_on(writer: &mut LocalStream, name: &str, req: &Request) -> anyhow::Result<Passed> {
     // A finished supervisor's endpoint can linger (Windows pipes accept
     // until the process exits) and would only drop the connection.
-    if !nanosb_cli::supervisor::client::SupervisorClient::new(&name).is_running() {
-        return send(
-            writer,
-            &Response::Error(ProtocolError::invalid_state(format!(
-                "sandbox '{name}' is not running"
-            ))),
-        );
+    if !SupervisorClient::new(name).is_running() {
+        return Ok(Passed::NotRunning(None));
     }
-    let socket = sandbox_facing_socket(&name);
-    let stream = match LocalStream::connect(&socket) {
+    let stream = match LocalStream::connect(&sandbox_facing_socket(name)) {
         Ok(s) => s,
-        Err(e) => {
-            return send(
-                writer,
-                &Response::Error(ProtocolError::invalid_state(format!(
-                    "sandbox '{name}' is not running ({e})"
-                ))),
-            )
-        }
+        Err(e) => return Ok(Passed::NotRunning(Some(e))),
     };
     let mut upstream_writer = stream.try_clone()?;
     let mut upstream_reader = BufReader::new(stream);
     let mut scratch = String::new();
-    write_message(
-        &mut upstream_writer,
-        &Request::Hello(nanosb_protocol::HelloRequest::current("nanosb-runtime")),
-    )?;
-    let _hello_ok = read_message::<_, Response>(&mut upstream_reader, &mut scratch)?;
-    write_message(&mut upstream_writer, &req)?;
-    let streaming = request_streams(&req);
+    // `None`: the supervisor is gone, however that shows.
+    let mut next = || match read_message::<_, Response>(&mut upstream_reader, &mut scratch) {
+        Err(e) if e.code == ErrorCode::Transport => Ok(None),
+        other => other,
+    };
+    let hello = Request::Hello(nanosb_protocol::HelloRequest::current("nanosb-runtime"));
+    // (One that can't be written to says so by its end.)
+    let _ = write_message(&mut upstream_writer, &hello);
+    if next()?.is_some() {
+        let _ = write_message(&mut upstream_writer, req);
+    }
     // Streams that take client frames after the opening request (attach
     // input/resize, exec stdin, fs_data chunks): relay those upstream too.
     if matches!(
@@ -1179,31 +1138,169 @@ fn proxy(writer: &mut LocalStream, name: String, req: Request) -> anyhow::Result
             }
         });
     }
-    let mut first = true;
-    while let Some(resp) = read_message::<_, Response>(&mut upstream_reader, &mut scratch)? {
-        let terminal = if streaming {
-            is_stream_terminal(&resp)
-        } else {
-            first
-        };
-        first = false;
-        write_message(writer, &resp)?;
-        if terminal {
-            break;
+    let streaming = request_streams(req);
+    let (mut begun, mut line) = (false, None);
+    while let Some(resp) = next()? {
+        if let Response::Event(nanosb_protocol::StreamEvent::Log(l)) = &resp {
+            line = Some(l.cursor);
         }
+        write_message(writer, &resp)?;
+        if !streaming || is_stream_terminal(&resp) {
+            return Ok(Passed::Answered);
+        }
+        begun = true;
     }
-    if first {
+    Ok(Passed::Gone { begun, line })
+}
+
+/// [`pass_on`], and what the client is told when the sandbox does not answer.
+fn proxy(writer: &mut LocalStream, name: String, req: Request) -> anyhow::Result<()> {
+    let client = SupervisorClient::new(&name);
+    let asked = client.read_state();
+    let (begun, line) = match pass_on(writer, &name, &req)? {
+        Passed::Answered => return Ok(()),
+        Passed::Gone { begun, line } => (begun, line),
+        Passed::NotRunning(why) => {
+            let why = why.map(|e| format!(" ({e})")).unwrap_or_default();
+            let message = format!("sandbox '{name}' is not running{why}");
+            return send(
+                writer,
+                &Response::Error(ProtocolError::invalid_state(message)),
+            );
+        }
+    };
+    let within = Some(Instant::now() + ENDING_WAIT);
+    let last = match &req {
+        Request::Logs(spec) if begun => {
+            // What it had not told yet, unless that is another run's by now.
+            let again = client.over_since(asked.as_ref())
+                && client.read_state().is_some_and(|s| s.state.is_active());
+            let mut log = proto::read_logs(client.sandbox_dir(), spec.source);
+            match line {
+                _ if again => log.clear(),
+                Some(last) => log.retain(|l| l.cursor > last),
+                None => drop(log.drain(..proto::log_start(spec, log.len()))),
+            }
+            for line in log {
+                send(writer, &Response::Event(StreamEvent::Log(line)))?;
+            }
+            Some(Response::Event(StreamEvent::Done))
+        }
+        Request::MetricsStream { .. } if begun => Some(Response::Event(StreamEvent::Done)),
+        Request::Attach { .. } | Request::AttachDefault { .. } if begun => {
+            how_it_ended(&client, asked.as_ref(), within)
+                .map(|(code, ..)| Response::Guest(nanosb_protocol::GuestEvent::Exit { code }))
+        }
+        // That is what was asked for.
+        Request::Stop { .. } | Request::Kill { .. } | Request::Drain { .. } => {
+            how_it_ended(&client, asked.as_ref(), within).map(|_| Response::Ok {
+                version: HELPER_VERSION.to_string(),
+            })
+        }
+        _ => None,
+    };
+    let last = last.unwrap_or_else(|| {
         // It is stopping: say so, or the client would wait for an answer that
         // never comes.
-        return send(
-            writer,
-            &Response::Error(ProtocolError::new(
-                ErrorCode::Transport,
-                format!("transport: sandbox '{name}' closed the connection without an answer"),
-            )),
-        );
+        Response::Error(ProtocolError::new(
+            ErrorCode::Transport,
+            format!(
+                "transport: sandbox '{name}' closed the connection {}",
+                match begun {
+                    true => "before the end of the answer",
+                    false => "without an answer",
+                }
+            ),
+        ))
+    });
+    send(writer, &last)
+}
+
+/// How long a supervisor that hung up on a client has to end.
+const ENDING_WAIT: Duration = Duration::from_secs(20);
+
+/// How the run of a sandbox ended whose state was `asked`: its exit code, when,
+/// and `stopped` or `error`. Waits for the end; `None` when it has not come at
+/// `until`. One that ended without saying how (its supervisor was killed), that
+/// was removed, or was started again since, is `stopped` with the code 255.
+fn how_it_ended(
+    client: &SupervisorClient,
+    asked: Option<&SupervisorState>,
+    until: Option<Instant>,
+) -> Option<(i32, u64, nanosb_protocol::SandboxState)> {
+    loop {
+        if client.over_since(asked) || client.life() == Life::Down {
+            let end = client.settled_state().filter(|s| !s.state.is_active());
+            let end = end.or_else(|| asked.cloned().map(ended_unseen))?;
+            let state = map_host_state(end.state);
+            let at = end.exited_at_ms.unwrap_or_default();
+            return Some((end.exit_code.unwrap_or(255), at, state));
+        }
+        if until.is_some_and(|until| Instant::now() >= until) {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(50));
     }
-    Ok(())
+}
+
+/// `wait`: by the sandbox's supervisor while it has one, else from its state.
+/// Whatever happens to the supervisor meanwhile, the client is told how the run
+/// ended that it asked about, or that its time is up.
+fn wait(writer: &mut LocalStream, name: &str, timeout_secs: Option<u64>) -> anyhow::Result<()> {
+    let client = SupervisorClient::new(name);
+    let Some(asked) = client.read_state() else {
+        return send(writer, &Response::Error(not_found(name)));
+    };
+    let until = timeout_secs.map(|s| Instant::now() + Duration::from_secs(s));
+    loop {
+        let left = until.map(|u| u.saturating_duration_since(Instant::now()));
+        let req = Request::Wait {
+            name: None,
+            timeout_secs: left.map(|l| l.as_secs_f64().ceil() as u64),
+        };
+        if let Passed::Answered = pass_on(writer, name, &req)? {
+            return Ok(());
+        }
+        // Asked again now and then: a supervisor that is only starting, or
+        // ending, may take the question the next time.
+        let look = Instant::now() + Duration::from_secs(1);
+        let look = until.map_or(look, |u| u.min(look));
+        if let Some((exit_code, exited_at_ms, state)) =
+            how_it_ended(&client, Some(&asked), Some(look))
+        {
+            let ended = Response::Wait {
+                exit_code,
+                exited_at_ms,
+                state,
+            };
+            return send(writer, &ended);
+        }
+        if until.is_some_and(|until| Instant::now() >= until) {
+            let late = ProtocolError::new(ErrorCode::Timeout, "wait timed out");
+            return send(writer, &Response::Error(late));
+        }
+    }
+}
+
+/// `status`: by the sandbox's supervisor while it has one, else from its state.
+fn status(writer: &mut LocalStream, name: &str) -> anyhow::Result<()> {
+    let ask = Request::Status { name: None };
+    if let Passed::Answered = pass_on(writer, name, &ask)? {
+        return Ok(());
+    }
+    let status = match SupervisorClient::new(name).settled_state() {
+        Some(st) => Response::Status {
+            state: map_host_state(st.state),
+            pid: st.pid,
+            exit_code: st.exit_code,
+            started_at: Some(st.started_at),
+            config_hash: Some(st.config_hash),
+            // The VM is not running, so there is no guest daemon.
+            docker: None,
+        },
+        None => Response::Error(not_found(name)),
+    };
+    send(writer, &status)
 }
 
 /// Relay a streamed fs write (`fs_write_stream`, then the client's `fs_data`
@@ -1264,6 +1361,7 @@ fn request_streams(req: &Request) -> bool {
         req,
         Request::ExecStream(_)
             | Request::Attach { .. }
+            | Request::AttachDefault { .. }
             | Request::MetricsStream { .. }
             | Request::FsWriteStream(_)
             | Request::Logs(nanosb_protocol::LogsSpec { follow: true, .. })
@@ -1377,8 +1475,24 @@ fn tell_suspended(info: &mut SandboxInfo, dir: &Path, suspended: bool) {
 
 /// [`sandbox_info_in`] without looking whether its VM is paused.
 fn sandbox_info_unpaused(dir: &Path, name: &str) -> Option<SandboxInfo> {
-    let state_raw = std::fs::read_to_string(dir.join(nanosb_protocol::STATE_FILE)).ok()?;
-    let state: serde_json::Value = serde_json::from_str(&state_raw).ok()?;
+    let read = || -> Option<serde_json::Value> {
+        let raw = std::fs::read_to_string(dir.join(nanosb_protocol::STATE_FILE)).ok()?;
+        serde_json::from_str(&raw).ok()
+    };
+    let mut state = read()?;
+    // A supervisor that was killed leaves `running` behind; one that ended as it
+    // should wrote the end just before.
+    let abandoned = |state: &serde_json::Value| {
+        SupervisorState::deserialize(state)
+            .ok()
+            .filter(is_abandoned)
+    };
+    if abandoned(&state).is_some() {
+        state = read()?;
+        if let Some(left) = abandoned(&state) {
+            state = serde_json::to_value(ended_unseen(left)).ok()?;
+        }
+    }
     let config: serde_json::Value = std::fs::read_to_string(dir.join("config.json"))
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())

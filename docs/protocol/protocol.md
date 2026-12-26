@@ -25,7 +25,9 @@ resolution. One transport carries everything: `exec_stream`, `attach`,
     directory. It is served from the moment the supervisor writes `starting`;
     until the guest agent answers only `ping`, `status` and `stop` / `kill` /
     `remove` / `drain` are served, every other verb answers `invalid_state`
-    ("… is starting") (see `docs/runtime-capability-contract.md` §3.1).
+    ("… is starting") (see `docs/runtime-capability-contract.md` §3.1). While
+    the sandbox stops, `wait` is served beside those, and every other verb
+    answers `invalid_state` ("… is stopping").
   - `exec.sock` — per-sandbox exec bridge socket.
   - `helper.sock` — the global helper daemon socket, relative to
     `$HOME/.nanosandbox`.
@@ -669,6 +671,32 @@ A sandbox is `starting → running → (stopped | error)`. A **terminal** state
 that dies without a clean exit is reconciled to a deterministic terminal code
 (`128 + signal`, e.g. `137` for `SIGKILL`; `255` when unknowable) — a sandbox is
 never left stuck in `running`.
+
+### When the sandbox ends
+
+A client that asks the helper is always told, however the sandbox ends: its
+program ends, it is stopped, killed or removed, or its supervisor dies.
+
+| Request under way, or sent while it ends | Answer |
+|---|---|
+| `wait` | `wait` with the exit code and the state. When the supervisor died without saying how the run ended: `stopped` (`error` while it was starting) with 255 |
+| `status` | the state; once it is over, the terminal one |
+| `logs` with `follow: true` | the rest of the log, then `done` |
+| `metrics_stream` | `done` |
+| `attach` | `guest exit` with the exit code |
+| `exec_stream` | `guest error`, or an `error` frame (`transport`) |
+| `stop`, `kill`, `drain`, `remove` | `ok` |
+| anything else | `invalid_state` while it stops and afterwards; `transport` for a request the sandbox had taken and can't answer any more |
+
+`wait` is about the run that is under way when it is asked. It does not end with a
+`restart` of the running sandbox, which is the same supervisor going on, but with
+that of the last boot. A sandbox that was stopped and then started again is
+another run: who waited is told the end of the first. `get`, `list` and `status`
+show a sandbox whose supervisor died as `stopped` with 255, too.
+
+On a sandbox's own socket the supervisor answers in the same way, and exits only
+after the requests it took are answered (up to 5 s). One that dies closes the
+connection.
 
 While `starting`, the persisted `state.json` may also carry an optional `boot`
 object with the current boot phase (`image`, `rootfs`, `network`, `vm`,

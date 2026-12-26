@@ -6,7 +6,7 @@
 //! clients speak the versioned protocol.
 
 use std::io::{BufReader, Write};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -50,8 +50,8 @@ pub struct Ctx<'a> {
     pub secrets: &'a SecretStore,
     pub volumes: &'a VolumeRegistry,
     pub exec_session: &'a Mutex<Option<ExecHandle>>,
-    /// In-flight `wait` handlers; the supervisor drains them before exiting.
-    pub active_waiters: &'a AtomicUsize,
+    /// The sandbox's end, for a `wait` and a followed log.
+    pub end: &'a super::End,
     /// Set by a restart handler; the lifecycle loop re-boots the VM.
     pub restart_requested: &'a AtomicBool,
     /// One-shot reply slot owned by the restart handler that set the flag.
@@ -168,6 +168,16 @@ pub fn serve(
                         continue;
                     }
                 };
+                // The supervisor stays until this is answered. Not for a stream
+                // that ends when its client says so: a console is told the exit,
+                // an upload has its client to wait for.
+                let _answering = (!matches!(
+                    req,
+                    Request::Attach { .. }
+                        | Request::AttachDefault { .. }
+                        | Request::FsWriteStream(_)
+                ))
+                .then(|| ctx.end.answering());
                 if handle(&mut stream, &mut reader, ctx, req).is_err() {
                     break;
                 }
@@ -307,7 +317,7 @@ fn handle(
             },
         ),
         Request::Status { .. } => {
-            let state = read_current_state(ctx.sandbox_dir);
+            let state = ctx.end.state(ctx.sandbox_dir);
             let docker = docker_status_for(ctx.sandbox_dir, &state);
             send(
                 stream,
@@ -334,7 +344,9 @@ fn handle(
         ),
         Request::Stop { force, .. } => ack_stop(stream, ctx, force),
         Request::Kill { signal, .. } => handle_kill(stream, ctx, signal),
-        Request::Wait { timeout_secs, .. } => handle_wait(stream, ctx, timeout_secs),
+        Request::Wait { timeout_secs, .. } => {
+            send(stream, &ctx.end.wait(ctx.sandbox_dir, timeout_secs))
+        }
         Request::Remove { force, .. } => ack_stop(stream, ctx, force),
         Request::Drain { .. } => ack_stop(stream, ctx, false),
         Request::Touch { .. } => send(
@@ -793,50 +805,6 @@ fn handle_kill(stream: &mut LocalStream, ctx: &Ctx, signal: Option<i32>) -> std:
             );
             Ok(())
         }
-    }
-}
-
-/// Block until the sandbox reaches a terminal state (`stopped`/`error`),
-/// polling the persisted state every ~50ms. Returns the terminal exit code and
-/// exit timestamp; an already-terminal sandbox returns immediately. A
-/// `timeout_secs` budget that elapses answers `timeout`.
-fn handle_wait(
-    stream: &mut LocalStream,
-    ctx: &Ctx,
-    timeout_secs: Option<u64>,
-) -> std::io::Result<()> {
-    ctx.active_waiters.fetch_add(1, Ordering::SeqCst);
-    let deadline = timeout_secs.map(|s| Instant::now() + Duration::from_secs(s));
-    loop {
-        let state = read_current_state(ctx.sandbox_dir);
-        if matches!(
-            state.state,
-            crate::supervisor::SandboxState::Stopped | crate::supervisor::SandboxState::Error
-        ) {
-            let exited_at_ms = state.exited_at_ms.unwrap_or_else(now_ms);
-            let exit_code = state.exit_code.unwrap_or(255);
-            ctx.active_waiters.fetch_sub(1, Ordering::SeqCst);
-            return send(
-                stream,
-                &Response::Wait {
-                    exit_code,
-                    exited_at_ms,
-                    state: map_state(state.state),
-                },
-            );
-        }
-        if let Some(d) = deadline {
-            if Instant::now() >= d {
-                ctx.active_waiters.fetch_sub(1, Ordering::SeqCst);
-                send_error(
-                    stream,
-                    nanosb_protocol::ErrorCode::Timeout,
-                    "wait timed out",
-                );
-                return Ok(());
-            }
-        }
-        std::thread::sleep(Duration::from_millis(50));
     }
 }
 
@@ -1706,87 +1674,67 @@ fn read_jsonl_logs(path: &std::path::Path) -> Vec<LogLine> {
         .unwrap_or_default()
 }
 
-fn handle_logs(
-    stream: &mut LocalStream,
-    ctx: &Ctx,
-    spec: nanosb_protocol::LogsSpec,
-) -> std::io::Result<()> {
-    let logs_dir = ctx.sandbox_dir.join("logs");
-    let page = |all: Vec<LogLine>| -> (Vec<LogLine>, u64) {
-        let start = match spec.tail {
-            Some(n) if all.len() > n => all.len() - n,
-            _ => 0,
-        };
-        let start = spec
-            .cursor
-            .map(|c| (c as usize).min(all.len()))
-            .unwrap_or(start);
-        let next = all.len() as u64;
-        (all[start..].to_vec(), next)
-    };
-
-    let mut lines = match spec.source {
-        Some(src) => {
-            let path = logs_dir.join(format!("{}.log", log_source_name(src)));
-            std::fs::read_to_string(&path)
+/// The log of the sandbox in `dir` as it is now: of one stream, or of all.
+pub fn read_logs(dir: &std::path::Path, source: Option<LogSource>) -> Vec<LogLine> {
+    let logs = dir.join("logs");
+    match source {
+        Some(source) => {
+            std::fs::read_to_string(logs.join(format!("{}.log", log_source_name(source))))
                 .unwrap_or_default()
                 .lines()
                 .enumerate()
                 .map(|(i, l)| LogLine {
                     cursor: i as u64,
                     timestamp_ms: 0,
-                    source: src,
+                    source,
                     data: l.to_string(),
                 })
-                .collect::<Vec<_>>()
+                .collect()
         }
-        None => read_jsonl_logs(&logs_dir.join("console.jsonl")),
-    };
+        None => read_jsonl_logs(&logs.join("console.jsonl")),
+    }
+}
 
+/// Where in a log of `len` lines `spec` begins.
+pub fn log_start(spec: &nanosb_protocol::LogsSpec, len: usize) -> usize {
+    match (spec.cursor, spec.tail) {
+        (Some(cursor), _) => (cursor as usize).min(len),
+        (None, Some(tail)) => len.saturating_sub(tail),
+        (None, None) => 0,
+    }
+}
+
+fn handle_logs(
+    stream: &mut LocalStream,
+    ctx: &Ctx,
+    spec: nanosb_protocol::LogsSpec,
+) -> std::io::Result<()> {
+    // Asked before it is read, so what is read after the end is all of it.
+    let mut ended = ctx.end.log_ended();
+    let mut lines = read_logs(ctx.sandbox_dir, spec.source);
+    let mut seen = log_start(&spec, lines.len());
     if !spec.follow {
-        let (page_lines, next) = page(lines);
         return send(
             stream,
             &Response::Logs {
-                next_cursor: Some(next),
-                lines: page_lines,
+                next_cursor: Some(lines.len() as u64),
+                lines: lines.split_off(seen),
             },
         );
     }
-
-    let (page_lines, _) = page(lines.clone());
     ack_ok(stream)?;
-    for line in &page_lines {
-        send(stream, &Response::Event(StreamEvent::Log(line.clone())))?;
-    }
-    let mut seen = lines.len();
-    lines.clear();
-    while ctx.running.load(Ordering::SeqCst) {
-        std::thread::sleep(Duration::from_millis(200));
-        let fresh = match spec.source {
-            Some(src) => {
-                std::fs::read_to_string(logs_dir.join(format!("{}.log", log_source_name(src))))
-                    .unwrap_or_default()
-                    .lines()
-                    .enumerate()
-                    .map(|(i, l)| LogLine {
-                        cursor: i as u64,
-                        timestamp_ms: 0,
-                        source: src,
-                        data: l.to_string(),
-                    })
-                    .collect::<Vec<_>>()
-            }
-            None => read_jsonl_logs(&logs_dir.join("console.jsonl")),
-        };
-        if fresh.len() > seen {
-            for line in &fresh[seen..] {
-                send(stream, &Response::Event(StreamEvent::Log(line.clone())))?;
-            }
-            seen = fresh.len();
+    loop {
+        for line in lines.drain(seen.min(lines.len())..) {
+            send(stream, &Response::Event(StreamEvent::Log(line)))?;
+            seen += 1;
         }
+        if ended {
+            return send(stream, &Response::Event(StreamEvent::Done));
+        }
+        std::thread::sleep(Duration::from_millis(200));
+        ended = ctx.end.log_ended();
+        lines = read_logs(ctx.sandbox_dir, spec.source);
     }
-    send(stream, &Response::Event(StreamEvent::Done))
 }
 
 fn stream_metrics(
@@ -2177,7 +2125,7 @@ mod tests {
         stop_requested: AtomicBool,
         force_stop: AtomicBool,
         running: AtomicBool,
-        active_waiters: AtomicUsize,
+        end: crate::supervisor::End,
         scrollback: Arc<Mutex<ScrollbackRing>>,
         subscribers: Subscribers,
         stdin_writer: Arc<Mutex<std::io::PipeWriter>>,
@@ -2205,13 +2153,12 @@ mod tests {
             let secrets = SecretStore::new();
             let volumes = VolumeRegistry::with_root(dir.join("volumes"));
             let exec_session = Mutex::new(None::<ExecHandle>);
-            let active_waiters = AtomicUsize::new(0);
             Self {
                 dir,
                 stop_requested,
                 force_stop,
                 running,
-                active_waiters,
+                end: Default::default(),
                 scrollback,
                 subscribers,
                 stdin_writer: Arc::new(Mutex::new(stdin_writer)),
@@ -2240,7 +2187,7 @@ mod tests {
                 secrets: &self.secrets,
                 volumes: &self.volumes,
                 exec_session: &self.exec_session,
-                active_waiters: &self.active_waiters,
+                end: &self.end,
                 restart_requested: &self.restart_requested,
                 restart_reply: &self.restart_reply,
             }
@@ -2774,7 +2721,7 @@ mod tests {
         h.write_state(crate::supervisor::SandboxState::Stopped, Some(137));
         let ctx = h.ctx();
         let (mut server, mut client) = pair();
-        handle_wait(&mut server, &ctx, Some(5)).unwrap();
+        send(&mut server, &ctx.end.wait(ctx.sandbox_dir, Some(5))).unwrap();
         let resp = recv_resp(&mut client);
         assert!(matches!(
             resp,
@@ -2784,7 +2731,80 @@ mod tests {
                 state: nanosb_protocol::SandboxState::Stopped
             }
         ));
-        assert_eq!(h.active_waiters.load(Ordering::SeqCst), 0);
+    }
+
+    /// A sandbox that was removed has no state any more, and one that was started
+    /// again has another run's: who waited still gets how this run ended.
+    #[test]
+    fn a_wait_does_not_depend_on_the_file() {
+        use crate::supervisor::SandboxState as S;
+        for again in [false, true] {
+            let h = TestHarness::new();
+            h.write_state(S::Running, None);
+            let answer = std::thread::scope(|scope| {
+                let wait = scope.spawn(|| h.end.wait(&h.dir, Some(10)));
+                std::fs::remove_file(h.dir.join("state.json")).unwrap();
+                if again {
+                    h.write_state(S::Running, None);
+                }
+                std::thread::sleep(Duration::from_millis(120));
+                assert!(!wait.is_finished(), "it still runs");
+                h.end.is(S::Stopped, 3);
+                wait.join().unwrap()
+            });
+            assert!(
+                matches!(answer, Response::Wait { exit_code: 3, .. }),
+                "{answer:?}"
+            );
+        }
+    }
+
+    /// Who follows the log gets what is written while the sandbox stops, then
+    /// the end.
+    #[test]
+    fn a_follow_ends_with_the_last_lines() {
+        let h = TestHarness::new();
+        std::fs::create_dir_all(h.dir.join("logs")).unwrap();
+        let write = |lines: &[&str]| {
+            let text: String = lines
+                .iter()
+                .enumerate()
+                .map(|(n, l)| {
+                    format!("{{\"cursor\":{n},\"source\":\"stdout\",\"data\":\"{l}\"}}\n")
+                })
+                .collect();
+            std::fs::write(h.dir.join("logs/console.jsonl"), text).unwrap();
+        };
+        write(&["one"]);
+        let (mut server, client) = pair();
+        client
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let mut reader = BufReader::new(client);
+        let mut next = || {
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            serde_json::from_str::<Response>(line.trim()).unwrap()
+        };
+        let data = |resp: Response| match resp {
+            Response::Event(StreamEvent::Log(line)) => line.data,
+            other => panic!("{other:?}"),
+        };
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let spec = serde_json::from_str(r#"{"follow":true}"#).unwrap();
+                handle_logs(&mut server, &h.ctx(), spec).unwrap()
+            });
+            assert!(matches!(next(), Response::Ok { .. }));
+            assert_eq!(data(next()), "one");
+            // It is told to stop, and says something before it does.
+            h.running.store(false, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(300));
+            write(&["one", "bye"]);
+            h.end.log.store(true, Ordering::SeqCst);
+            assert_eq!(data(next()), "bye");
+            assert_eq!(next(), Response::Event(StreamEvent::Done));
+        });
     }
 
     #[test]
@@ -2793,13 +2813,12 @@ mod tests {
         h.write_state(crate::supervisor::SandboxState::Running, None);
         let ctx = h.ctx();
         let (mut server, mut client) = pair();
-        handle_wait(&mut server, &ctx, Some(1)).unwrap();
+        send(&mut server, &ctx.end.wait(ctx.sandbox_dir, Some(1))).unwrap();
         let resp = recv_resp(&mut client);
         assert!(matches!(
             resp,
             Response::Error(e) if e.code == nanosb_protocol::ErrorCode::Timeout
         ));
-        assert_eq!(h.active_waiters.load(Ordering::SeqCst), 0);
     }
 
     #[test]
@@ -2960,7 +2979,7 @@ mod tests {
         let secrets = SecretStore::new();
         let volumes = VolumeRegistry::with_root(dir.join("volumes"));
         let exec_session = Mutex::new(None::<ExecHandle>);
-        let active_waiters = AtomicUsize::new(0);
+        let end = crate::supervisor::End::default();
         let restart_requested = AtomicBool::new(false);
         let restart_reply: Mutex<Option<std::sync::mpsc::Sender<std::result::Result<(), String>>>> =
             Mutex::new(None);
@@ -2979,7 +2998,7 @@ mod tests {
             secrets: &secrets,
             volumes: &volumes,
             exec_session: &exec_session,
-            active_waiters: &active_waiters,
+            end: &end,
             restart_requested: &restart_requested,
             restart_reply: &restart_reply,
         };
