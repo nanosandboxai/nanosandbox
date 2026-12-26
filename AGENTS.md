@@ -647,10 +647,12 @@ provisioner to download, verify, and install it. Rules:
    below).
 3. **Version is pinned to the SDK release.** The runtime version is the SDK's
    release version (root [`VERSION`](VERSION)); the provisioner downloads
-   `v${NANOSB_VERSION}/nanosandbox-runtime-<os>-<arch>.tar.gz` and verifies it
-   with `NANOSB_RUNTIME_SHA256`.
+   `v${NANOSB_VERSION}/nanosandbox-runtime-<os>-<arch>.tar.gz` and installs it
+   only if it matches the `<bundle>.sha256` published beside it, or
+   `NANOSB_RUNTIME_SHA256` when that is set.
 4. **The release MUST publish per-platform runtime bundles.** Every release must
-   attach `nanosandbox-runtime-<os>-<arch>.tar.gz` for each supported platform.
+   attach `nanosandbox-runtime-<os>-<arch>.tar.gz` for each supported platform,
+   each with its `.sha256` beside it.
    Bundle layout: `bin/nanosb-runtime`, `bin/gvproxy`, `libs/libkrunfw*.dylib`,
    `libs/libkrunfw.docker-netfilter` (when the firmware carries the Docker
    netfilter overlay), `guest-bin/exec-agent`, and `entitlements.plist`.

@@ -14,6 +14,10 @@ its target path; drop that comment line when copying.
 | `building.md` | `content/docs/desktop/building.md` |
 | `architecture-images.md` | `content/docs/architecture/images.md` |
 | `../tui/tui-mode.md` | `content/docs/cli/tui-mode.md` (a new *Start-up progress* section: the TUI's boot-phase loading line) |
+| `../sdk/runtime.md` | `content/docs/sdk/runtime.md` (the runtime download is verified by default; mirrors) |
+| `../sdk/errors.md` | `content/docs/sdk/errors.md` (a new *Errors in streams* section) |
+| `../cli/environment.md` | `content/docs/cli/environment.md` (`NANOSB_CHECKSUMS`, `NANOSB_RUNTIME_URL`, `NANOSB_RUNTIME_SHA256`) |
+| `../getting-started/installation.md` | `content/docs/getting-started/installation.md` (a new *Verified downloads* section) |
 
 `_meta.json` entries to add to existing files there:
 
