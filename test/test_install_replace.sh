@@ -11,7 +11,8 @@
 # (otherwise `docker_bridge` stays advertised for firmware without the
 # overlay). scripts/sdk/ensure-runtime.sh and scripts/install.sh (its runtime
 # bundle step, with install-deps failing soft) are driven the same way for the
-# marker.
+# marker; ensure-runtime.sh also for the check of its download, against a web
+# server on this machine.
 #
 # lib.sh is intentionally NOT sourced: it requires a real nanosb binary in PATH.
 
@@ -75,17 +76,25 @@ cat > "$MOCKBIN/codesign" << 'EOF2'
 #!/bin/bash
 exit 0
 EOF2
-# curl: serve $MOCK_TARBALL for any -o download.
+# curl: serve $MOCK_TARBALL for any -o download, and its sha256 for the
+# runtime bundle's published checksum.
 cat > "$MOCKBIN/curl" << 'EOF2'
 #!/bin/bash
-out=""
+out="" sum=""
 while [ $# -gt 0 ]; do
   case "$1" in
     -o) out="$2"; shift 2 ;;
+    */nanosandbox-runtime-*.sha256) sum=1; shift ;;
     *) shift ;;
   esac
 done
-[ -n "$out" ] && cp "$MOCK_TARBALL" "$out"
+[ -n "$out" ] || exit 0
+if [ -n "$sum" ]; then
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum "$MOCK_TARBALL" > "$out"
+  else shasum -a 256 "$MOCK_TARBALL" > "$out"; fi
+else
+  cp "$MOCK_TARBALL" "$out"
+fi
 exit 0
 EOF2
 chmod +x "$MOCKBIN"/*
@@ -257,6 +266,80 @@ elif [ -e "$R2/libs/libkrunfw.docker-netfilter" ]; then
 else
   ok
 fi
+
+# The download is verified (a real curl against a web server on this machine).
+WEB="$SANDBOX/web"
+WEBBIN="$SANDBOX/webbin"
+ASSET="nanosandbox-runtime-darwin-arm64.tar.gz"   # the mocked uname
+mkdir -p "$WEB" "$WEBBIN"
+cp "$MOCKBIN/uname" "$MOCKBIN/codesign" "$WEBBIN/"
+python3 -u -m http.server --bind 127.0.0.1 --directory "$WEB" 0 > "$SANDBOX/web.log" 2>&1 &
+WEB_PID=$!
+trap 'kill "$WEB_PID"; wait "$WEB_PID" 2>/dev/null; cleanup' EXIT
+WEB_PORT=""
+for _ in $(seq 100); do
+  WEB_PORT="$(sed -n 's/^Serving HTTP on .* port \([0-9]*\).*/\1/p' "$SANDBOX/web.log")"
+  [ -n "$WEB_PORT" ] && break
+  sleep 0.1
+done
+
+sha_of() {
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1
+}
+# $1 = release (the bundle is published there), $2 = the published checksum
+# file's text, "" for none
+publish() {
+  mkdir -p "$WEB/v$1"
+  cp "$SANDBOX/rt1.tar.gz" "$WEB/v$1/$ASSET"
+  if [ -n "$2" ]; then printf '%s\n' "$2" > "$WEB/v$1/$ASSET.sha256"; fi
+}
+# $1 = release; $2 = NANOSB_RUNTIME_SHA256; installs into $SANDBOX/web-$1
+run_web_ensure() {
+  HOME="$SANDBOX/rt-home" NANOSB_HOME="$SANDBOX/web-$1" NANOSB_VERSION="$1" \
+    NANOSB_RUNTIME_URL="http://127.0.0.1:$WEB_PORT" NANOSB_RUNTIME_SHA256="$2" \
+    PATH="$WEBBIN:$PATH" bash "$ENSURE" > "$SANDBOX/rt-out" 2>&1
+}
+installed() { [ -x "$SANDBOX/web-$1/bin/nanosb-runtime" ]; }
+untouched() { [ ! -e "$SANDBOX/web-$1" ]; }
+GOOD="$(sha_of "$SANDBOX/rt1.tar.gz")"
+WRONG="$(printf '0%.0s' $(seq 64))"
+
+begin "ensure-runtime.sh: a bundle that matches its published checksum is installed"
+publish good "$GOOD  $ASSET"
+if ! run_web_ensure good ""; then fail "refused: $(tail -5 "$SANDBOX/rt-out")"
+elif ! installed good; then fail "runtime was not installed"
+else ok; fi
+
+begin "ensure-runtime.sh: a bundle that does not match its published checksum is refused"
+publish bad "$WRONG  $ASSET"
+if run_web_ensure bad ""; then fail "installed a bundle with a wrong checksum"
+elif ! untouched bad; then fail "something was written into the install folder"
+elif ! grep -q "sha256 mismatch" "$SANDBOX/rt-out"; then fail "message: $(cat "$SANDBOX/rt-out")"
+else ok; fi
+
+begin "ensure-runtime.sh: a bundle without a published checksum is refused"
+publish none ""
+if run_web_ensure none ""; then fail "installed an unverified bundle"
+elif ! untouched none; then fail "something was written into the install folder"
+elif ! grep -q "NANOSB_RUNTIME_SHA256" "$SANDBOX/rt-out"; then fail "message: $(cat "$SANDBOX/rt-out")"
+else ok; fi
+
+begin "ensure-runtime.sh: a published checksum that is none is refused"
+publish page "<html>sign in</html>"
+if run_web_ensure page ""; then fail "installed an unverified bundle"
+elif ! untouched page; then fail "something was written into the install folder"
+elif ! grep -q "NANOSB_RUNTIME_SHA256" "$SANDBOX/rt-out"; then fail "message: $(cat "$SANDBOX/rt-out")"
+else ok; fi
+
+begin "ensure-runtime.sh: NANOSB_RUNTIME_SHA256 counts, with or without a published checksum"
+publish own1 ""
+publish own2 "$GOOD  $ASSET"
+UPPER="$(printf '%s' "$GOOD" | tr 'a-f' 'A-F')"
+if ! run_web_ensure own1 "$UPPER"; then fail "refused: $(tail -5 "$SANDBOX/rt-out")"
+elif ! installed own1; then fail "runtime was not installed"
+elif run_web_ensure own2 "$WRONG"; then fail "installed against NANOSB_RUNTIME_SHA256"
+elif ! untouched own2; then fail "something was written into the install folder"
+else ok; fi
 
 # ═════════════════════════════════════════════════════════════════════
 # 4. scripts/install.sh install_runtime_bundle (the curl | bash installer)

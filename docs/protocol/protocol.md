@@ -183,8 +183,8 @@ the repo `target\debug`), with `NANOSB_HOME` defaulting to
 `scripts/sdk/ensure-runtime.ps1` (or the copy embedded in the SDK) with
 `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File`,
 which downloads `nanosandbox-runtime-windows-amd64.zip` from
-`$NANOSB_RUNTIME_URL/v$NANOSB_VERSION/`, verifies `NANOSB_RUNTIME_SHA256`
-when set, honours `NANOSB_OFFLINE=1`, and unpacks it into `NANOSB_HOME`
+`$NANOSB_RUNTIME_URL/v$NANOSB_VERSION/`, verifies its sha256
+(`NANOSB_RUNTIME_SHA256`, else the published `<bundle>.sha256`), honours `NANOSB_OFFLINE=1`, and unpacks it into `NANOSB_HOME`
 (everything in `bin\`: `nanosb-runtime.exe`, `krun.dll`, `libkrunfw.dll`,
 `krun-init`, `gvproxy.exe`, `exec-agent`). It then starts `nanosb-runtime.exe
 serve --socket <private temp dir>\helper.sock`, waits for the endpoint file,

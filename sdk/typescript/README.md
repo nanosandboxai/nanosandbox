@@ -171,6 +171,11 @@ release version. Config comes from the environment: `NANOSB_HOME`,
 `NANOSB_PROVISIONER`. So `npm install nanosandbox-sdk` is the only setup step
 needed.
 
+The bundle is checked against the sha256 published beside it
+(`<bundle>.sha256`), or against `NANOSB_RUNTIME_SHA256` when that is set.
+A mismatch installs nothing, and neither does a mirror (`NANOSB_RUNTIME_URL`)
+without that file: set `NANOSB_RUNTIME_SHA256` for it.
+
 ## Windows
 
 On Windows every endpoint is still a **path** (`helper.sock`, `rt.socket`, the

@@ -110,7 +110,8 @@ The release pipeline builds one bundle per platform (macOS arm64, Linux x86_64,
 Linux arm64) from already-built pieces (helper from `target/release/nanosb-runtime`,
 gvproxy + libkrunfw + exec-agent from `$NANOSB_SRC_HOME`, `entitlements.plist`
 from the repo root) and attaches it to each GitHub release, along with a
-`.sha256` sidecar:
+`.sha256` sidecar. The provisioner installs a bundle only if it matches that
+file, or `NANOSB_RUNTIME_SHA256` when that is set:
 
 ```bash
 scripts/sdk/build-runtime-bundle.sh 0.3.0 --out dist

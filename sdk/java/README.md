@@ -284,6 +284,11 @@ pinned to the SDK's release version. Config env: `NANOSB_HOME`, `NANOSB_VERSION`
 (required to download), `NANOSB_RUNTIME_URL`, `NANOSB_OFFLINE`,
 `NANOSB_RUNTIME_SHA256`, and `NANOSB_PROVISIONER`.
 
+The bundle is checked against the sha256 published beside it
+(`<bundle>.sha256`), or against `NANOSB_RUNTIME_SHA256` when that is set.
+A mismatch installs nothing, and neither does a mirror (`NANOSB_RUNTIME_URL`)
+without that file: set `NANOSB_RUNTIME_SHA256` for it.
+
 ## Windows
 
 On Windows 11 x64 the same API works unchanged: an endpoint path
