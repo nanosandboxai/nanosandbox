@@ -775,6 +775,8 @@ mod tests {
 
     #[test]
     fn test_session_dir_deterministic() {
+        // (Others change it meanwhile.)
+        let _home = crate::project::tests::TestHome::new();
         let path = Path::new("/home/user/my-project");
         let dir1 = session_dir(path);
         let dir2 = session_dir(path);
@@ -783,6 +785,8 @@ mod tests {
 
     #[test]
     fn test_session_dir_different_paths() {
+        // (Others change it meanwhile.)
+        let _home = crate::project::tests::TestHome::new();
         let dir1 = session_dir(Path::new("/home/user/project-a"));
         let dir2 = session_dir(Path::new("/home/user/project-b"));
         assert_ne!(dir1, dir2);
