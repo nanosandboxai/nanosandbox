@@ -325,7 +325,13 @@ In detail:
   `a/b` and `a`), the sandbox's branch goes to `refs/nanosb/<own>` instead, at every save;
   a notice then says so, at the stop (`nanosb stop`, the desktop) and at each later start
   (also in the TUI). `nanosb stop` and the questions before a remove always name the ref. Work that earlier versions saved to
-  `refs/nanosb-more/<id>/…` stays there. Repositories inside the project (a clone, a submodule) with work of
+  `refs/nanosb-more/<id>/…` stays there. A branch whose name has other characters than
+  letters, digits, `.`, `_`, `-` and `/` goes to `<own>` too: a ref in a command that
+  nanosb shows is always a plain name. To list the refs that are merged into the branch
+  you are on now, run `git for-each-ref --merged=HEAD refs/nanosb refs/nanosb-more` in the
+  project; to delete those (Git Bash): `git for-each-ref --merged=HEAD
+  --format='delete %(refname) %(objectname)' refs/nanosb refs/nanosb-more | git
+  update-ref --stdin`. Repositories inside the project (a clone, a submodule) with work of
   their own are named, not brought, and so is a folder or a repository there that
   can't be read, and a changed file that git was told not to look at (`git update-index
   --skip-worktree`, `--assume-unchanged`). A commit that only a tag holds in a
@@ -345,10 +351,6 @@ In detail:
   databases): the record names the topmost of them and how many there are, and every
   question before a remove says so. The save is complete all the same. (A save by
   0.4.0-rc5 or earlier did not end programs first: it may lack what they wrote last.)
-  To list the refs that your branch has already, run `git for-each-ref --merged=HEAD
-  refs/nanosb refs/nanosb-more` in the project; to delete them (Git Bash):
-  `git for-each-ref --merged=HEAD --format='delete %(refname)' refs/nanosb
-  refs/nanosb-more | git update-ref --stdin`.
   A complete save also counts only as long as a ref of the project has its commit:
   delete `refs/nanosb/<id>`, or one under `refs/nanosb-more/<own>/`, without merging it, and the sandbox counts as unsaved
   again. So nothing deletes a sandbox

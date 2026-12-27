@@ -2137,7 +2137,8 @@ fn conclude(
                 std::thread::spawn(move || {
                     if let Err(why) = kill_and_wait(&name, DOWN_WAIT) {
                         let _ = tx.send(AppEvent::Notice(format!(
-                            "{why}. Its panel is closed; `nanosb stop {name}` ends it."
+                            "{why}. Its panel is closed; `nanosb stop {}` ends it.",
+                            nanosb_platform::shell::word_or(&name, "name")
                         )));
                     }
                 });
