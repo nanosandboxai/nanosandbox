@@ -589,12 +589,19 @@ fn clones_under(roots: &[PathBuf]) -> Vec<PathBuf> {
 /// Why nothing can be copied out of `clone` of another home now: a sandbox of this
 /// home or of that one may be writing to it.
 pub fn written_to(clone: &Path) -> Option<String> {
+    use crate::supervisor::client::{Life, SupervisorClient};
     let homes = [
         Some(nanosb_platform::sys::nanosb_home()),
         sandbox::project::other_home(),
     ];
     homes.into_iter().flatten().find_map(|home| {
-        let user = running_user_of(&home.join("sandboxes"), clone)?;
+        let sandboxes = home.join("sandboxes");
+        let mut user = running_user_of(&sandboxes, clone)?;
+        // One that was stopped a moment ago is not told to be stopped.
+        let client = SupervisorClient::at(nanosb_protocol::dir_of(&sandboxes, &user));
+        if client.life() != Life::Up && client.wait_down(std::time::Duration::from_secs(10)) {
+            user = running_user_of(&sandboxes, clone)?;
+        }
         Some(format!(
             "the sandbox '{user}' of {} runs in its clone {}. Stop it first",
             home.display(),
