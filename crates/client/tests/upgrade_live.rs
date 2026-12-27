@@ -1098,6 +1098,9 @@ fn clients_of_both_versions(m: &Machine, cases: &mut Cases) {
             "enabled": true, "publish": [], "dns": [], "dns_zones": {},
         },
     });
+    let mut plain = spec.clone();
+    plain["name"] = json!("old-plain");
+    plain["env"] = json!({});
     let requests = [
         ("create", json!({ "type": "create", "spec": spec }), "ok"),
         (
@@ -1123,23 +1126,46 @@ fn clients_of_both_versions(m: &Machine, cases: &mut Cases) {
             json!({ "type": "status", "name": "old-client" }),
             "status",
         ),
+        // The values are saved nowhere, and an old client can't give them again.
         (
-            "start",
+            "start without its env",
             json!({ "type": "start", "name": "old-client" }),
-            "ok",
+            "error",
         ),
         (
             "remove",
             json!({ "type": "remove", "name": "old-client", "force": true }),
             "ok",
         ),
+        (
+            "create without env",
+            json!({ "type": "create", "spec": plain }),
+            "ok",
+        ),
+        (
+            "stop of that",
+            json!({ "type": "stop", "name": "old-plain", "force": false }),
+            "ok",
+        ),
+        (
+            "start",
+            json!({ "type": "start", "name": "old-plain" }),
+            "ok",
+        ),
+        (
+            "remove of that",
+            json!({ "type": "remove", "name": "old-plain", "force": true }),
+            "ok",
+        ),
     ];
     for (what, request, want) in requests {
         cases.case(&format!("an old client's {what}"), || {
             // A stop is answered before the sandbox is down, as in the old helper.
-            let answer = within(if what == "start" { 60 } else { 0 }, || {
+            let answer = within(if what.starts_with("start") { 60 } else { 0 }, || {
                 let answer = helper.ask_as(version, request.clone())?;
                 check(answer["type"] == want, || answer.to_string())?;
+                let named = want != "error" || answer.to_string().contains("SDK_WORD");
+                check(named, || answer.to_string())?;
                 Ok(answer)
             })?;
             match what {
