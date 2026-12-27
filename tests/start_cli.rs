@@ -160,53 +160,6 @@ fn a_detached_start_is_held_until_its_first_state() {
     assert!(first.wait_with_output().unwrap().status.success());
 }
 
-/// `nanosb run` under the name of an earlier run shows and returns the output of
-/// this one only.
-#[cfg(unix)]
-#[test]
-fn a_run_under_a_used_name_shows_its_own_output() {
-    use std::os::unix::fs::PermissionsExt;
-    let tmp = tempfile::tempdir().unwrap();
-    let stub = tmp.path().join("supervisor.sh");
-    // As the real one: it clears the last run's console (`begin_logs`), says `running`,
-    // appends to the console, and ends.
-    let text = r#"#!/bin/sh
-cd "$NANOSB_HOME/sandboxes/$2" || exit 1
-state() {
-  printf '{"sandbox_name":"s","state":"%s","pid":null,"exit_code":%s,"started_at":"%s","config_hash":"h","supervisor_pid":%s}' "$1" "$2" $$ $$ > s.tmp
-  mv s.tmp state.json
-}
-sleep 0.2
-rm -f logs/console.log
-state running null
-sleep 0.3
-echo "output of $$" >> logs/console.log
-echo $$ > pid
-state stopped 0
-"#;
-    std::fs::write(&stub, text).unwrap();
-    std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
-    for how in [
-        &["--format", "json", "run"][..],
-        &["run", "-f"],
-        &["run", "-f"],
-    ] {
-        let out = Command::new(env!("CARGO_BIN_EXE_nanosb"))
-            .args(how)
-            .args(["--name", NAME, "alpine", "true"])
-            .env("NANOSB_HOME", tmp.path())
-            .env("NANOSB_BINARY_PATH", &stub)
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "{out:?}");
-        let said = String::from_utf8(out.stdout).unwrap();
-        let pid = std::fs::read_to_string(tmp.path().join("sandboxes").join(NAME).join("pid"));
-        let own = format!("output of {}", pid.unwrap().trim());
-        assert!(said.contains(&own), "{said}");
-        assert_eq!(said.matches("output of").count(), 1, "{said}");
-    }
-}
-
 /// Neither the folder nor its damaged disk is taken from under a start.
 #[test]
 fn a_sandbox_that_is_being_started_is_not_removed() {
@@ -343,11 +296,7 @@ fn a_start_whose_client_has_gone_is_given_up() {
     std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
     let deploy = r#"{"config_json":"{}","extra_mounts_json":"[]"}"#;
     std::fs::write(home.dir.join("deploy.json"), deploy).unwrap();
-    std::fs::write(
-        home.dir.join("origin.json"),
-        r#"{"source":"cli","names_env":true}"#,
-    )
-    .unwrap();
+    std::fs::write(home.dir.join("origin.json"), r#"{"source":"cli"}"#).unwrap();
     let state = |state: &str, pid: Option<u32>| {
         let state = serde_json::json!({
             "sandbox_name": NAME, "state": state, "ending": true, "pid": null,

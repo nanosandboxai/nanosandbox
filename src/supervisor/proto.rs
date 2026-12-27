@@ -52,8 +52,6 @@ pub struct Ctx<'a> {
     pub exec_session: &'a Mutex<Option<ExecHandle>>,
     /// The sandbox's end, for a `wait` and a followed log.
     pub end: &'a super::End,
-    /// What this connection is still owed when the supervisor ends.
-    pub owed: &'a super::owed::Owed,
     /// Set by a restart handler; the lifecycle loop re-boots the VM.
     pub restart_requested: &'a AtomicBool,
     /// One-shot reply slot owned by the restart handler that set the flag.
@@ -143,7 +141,6 @@ pub fn serve(
     if send(&mut stream, &hello_ok).is_err() {
         return;
     }
-    ctx.owed.greeted();
 
     let mut scratch = String::new();
     // Read while a command ran, and none of its input: the next request.
@@ -188,15 +185,14 @@ pub fn serve(
                 // The supervisor stays until this is answered. Not for a stream
                 // that ends when its client says so: a console is told the exit,
                 // an upload has its client to wait for.
-                match req {
+                let _answering = (!matches!(
+                    req,
                     Request::Attach { .. }
-                    | Request::AttachDefault { .. }
-                    | Request::FsWriteStream(_) => ctx.owed.nothing(),
-                    _ => ctx.owed.asked(),
-                }
-                let done = handle(&mut stream, &mut reader, ctx, req, &mut next);
-                ctx.owed.nothing();
-                if done.is_err() {
+                        | Request::AttachDefault { .. }
+                        | Request::FsWriteStream(_)
+                ))
+                .then(|| ctx.end.answering());
+                if handle(&mut stream, &mut reader, ctx, req, &mut next).is_err() {
                     break;
                 }
             }
@@ -2265,7 +2261,6 @@ mod tests {
         force_stop: AtomicBool,
         running: AtomicBool,
         end: crate::supervisor::End,
-        owed: crate::supervisor::owed::Owed,
         scrollback: Arc<Mutex<ScrollbackRing>>,
         subscribers: Subscribers,
         stdin_writer: Arc<Mutex<std::io::PipeWriter>>,
@@ -2299,7 +2294,6 @@ mod tests {
                 force_stop,
                 running,
                 end: Default::default(),
-                owed: crate::supervisor::owed::Owed::accepted(),
                 scrollback,
                 subscribers,
                 stdin_writer: Arc::new(Mutex::new(stdin_writer)),
@@ -2329,7 +2323,6 @@ mod tests {
                 volumes: &self.volumes,
                 exec_session: &self.exec_session,
                 end: &self.end,
-                owed: &self.owed,
                 restart_requested: &self.restart_requested,
                 restart_reply: &self.restart_reply,
             }
@@ -3503,7 +3496,6 @@ mod tests {
             volumes: &volumes,
             exec_session: &exec_session,
             end: &end,
-            owed: &crate::supervisor::owed::Owed::accepted(),
             restart_requested: &restart_requested,
             restart_reply: &restart_reply,
         };

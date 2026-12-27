@@ -35,16 +35,12 @@ fn forward_body(host_port: u16, remote_host: &str, guest_port: u16, protocol: &s
 pub struct GvproxyInstance {
     /// The gvproxy child process.
     child: Child,
-    /// Ends it when this process is killed.
-    _heir: Option<nanosb_platform::limited::Heir>,
     /// Path to the vfkit unixgram socket used by libkrun.
     socket_path: PathBuf,
     /// Path to the gvproxy HTTP control socket (for port forwarding API).
     control_socket_path: PathBuf,
     /// Path to the notification socket (for VM readiness events).
     notification_socket_path: PathBuf,
-    /// The sandbox's ports are published.
-    pub(super) published: bool,
 }
 
 impl GvproxyInstance {
@@ -428,7 +424,8 @@ impl GvproxyManager {
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::piped());
 
-        // Create a new process group so gvproxy can be killed as a group.
+        // Create a new process group so gvproxy can be killed as a group
+        // and doesn't become an orphan if the parent crashes.
         unsafe {
             cmd.pre_exec(|| {
                 libc::setpgid(0, 0);
@@ -441,16 +438,6 @@ impl GvproxyManager {
             .map_err(|e| format!("Failed to spawn gvproxy: {}", e))?;
 
         info!("gvproxy started (pid: {})", child.id());
-        // It does not look for the end of this process, as the VM does.
-        let sockets = [
-            &*socket_path,
-            &*control_socket_path,
-            &*notification_socket_path,
-        ];
-        let heir = nanosb_platform::limited::Heir::new(child.id(), &sockets);
-        if heir.is_none() {
-            warn!("gvproxy will not end by itself if this process is killed");
-        }
 
         // Wait for the socket to appear (gvproxy needs a moment to create it)
         let start = Instant::now();
@@ -462,11 +449,9 @@ impl GvproxyManager {
                 info!("gvproxy socket ready: {}", socket_path.display());
                 return Ok(GvproxyInstance {
                     child,
-                    _heir: heir,
                     socket_path,
                     control_socket_path,
                     notification_socket_path,
-                    published: false,
                 });
             }
             std::thread::sleep(poll_interval);
@@ -475,11 +460,9 @@ impl GvproxyManager {
         // Timeout -- try to get stderr for diagnostics
         let mut instance = GvproxyInstance {
             child,
-            _heir: heir,
             socket_path: socket_path.clone(),
             control_socket_path,
             notification_socket_path,
-            published: false,
         };
 
         // Check if the process is still running

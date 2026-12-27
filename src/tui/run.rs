@@ -2700,40 +2700,6 @@ enum LifecycleOp {
     Resume,
 }
 
-/// What a restart gives the sandbox `name` in `dir`, when that has stopped meanwhile:
-/// the variables it had, from its panel, else from the shell this runs in. `None`: it
-/// runs, and keeps what it has.
-pub(crate) fn restart_env(
-    dir: &std::path::Path,
-    name: &str,
-    panel: &std::collections::HashMap<String, String>,
-) -> Result<Option<std::collections::HashMap<String, String>>, String> {
-    use crate::supervisor::client::{Life, SupervisorClient};
-    use nanosb_host::boot_env::{find, process_env, Host};
-    if SupervisorClient::at(dir.to_path_buf()).life() == Life::Up {
-        return Ok(None);
-    }
-    let origin = nanosb_host::boot_env::origin(dir);
-    let had = |k: &&String| origin.env_keys.contains(k);
-    let given = panel.iter().filter(|(k, _)| had(k));
-    let given: std::collections::HashMap<_, _> =
-        given.map(|(k, v)| (k.clone(), v.clone())).collect();
-    let found = find(
-        dir,
-        Some(&given).filter(|g| !g.is_empty()),
-        Host::of_user(&process_env),
-    );
-    match found.lacks() {
-        // (Nobody knows what it had: its notice says so.)
-        None if found.unnamed => Ok(None),
-        None => Ok(Some(found.env)),
-        Some(lacks) => Err(format!(
-            "'{name}' was not started, as its environment can't be found: {lacks}. In a shell: nanosb restart -e NAME=VALUE {}",
-            nanosb_host::boot_env::shell_word(name)
-        )),
-    }
-}
-
 fn handle_lifecycle(app: &mut App, target: Option<&str>, op: LifecycleOp) {
     let Some(idx) = app.resolve_panel_target(target) else {
         app.set_status_message("No panel selected.");
@@ -2747,32 +2713,18 @@ fn handle_lifecycle(app: &mut App, target: Option<&str>, op: LifecycleOp) {
         app.set_status_message(format!("'{display}' has no supervised sandbox."));
         return;
     };
-    let mut env = None;
     if matches!(op, LifecycleOp::Restart) {
         // A restart re-uses the saved mounts: refuse when the clone is gone.
         let dir = nanosb_host::supervisor::sandbox_dir(&sname);
-        let checked = nanosb_host::agent::check_restart_mounts(&dir)
-            .and_then(|()| restart_env(&dir, &sname, &app.panels[idx].env));
-        match checked {
-            Ok(found) => env = found,
-            Err(why) => {
-                app.set_status_message(why);
-                return;
-            }
+        if let Err(why) = nanosb_host::agent::check_restart_mounts(&dir) {
+            app.set_status_message(why);
+            return;
         }
     }
-    // (One that has stopped has no socket of its own.)
-    let client = match env {
-        Some(_) => nanosb_client::SandboxClient::local(),
-        None => nanosb_client::SandboxClient::for_sandbox(&sname),
-    };
-    let result = client.and_then(|client| {
+    let result = nanosb_client::SandboxClient::for_sandbox(&sname).and_then(|client| {
         let sandbox = client.sandbox(&sname);
         match op {
-            LifecycleOp::Restart => match &env {
-                Some(env) => sandbox.restart_with_env(env),
-                None => sandbox.restart(),
-            },
+            LifecycleOp::Restart => sandbox.restart(),
             LifecycleOp::Pause => sandbox.pause(),
             LifecycleOp::Resume => sandbox.resume(),
         }

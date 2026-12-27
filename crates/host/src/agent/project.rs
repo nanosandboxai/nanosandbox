@@ -304,7 +304,12 @@ fn save_and_remove_clone_on(
     }
     let own_disk = || {
         let at = crate::deploy::saved_work_on(sandbox_dir, windows);
-        at.map(|at| format!("the work on the sandbox's own disk was saved as {at}. That disk stays, with the files git ignores and anything written after the save, until `nanosb rm --discard-unsaved`"))
+        // (An earlier version ended no program before its save.)
+        let rest = match crate::deploy::ended_programs_first(sandbox_dir) {
+            true => "any files git ignores",
+            false => "the files git ignores and anything written after the save",
+        };
+        at.map(|at| format!("the work on the sandbox's own disk was saved as {at}. That disk stays, with {rest}, until `nanosb rm --discard-unsaved`"))
     };
     let (Some(clone), Some(root), Some(me)) = (
         pm.worktree_base.clone(),
@@ -390,8 +395,11 @@ mod tests {
         // Elsewhere the host has all of it.
         refuse_unsaved_disk_on(&dir, false).unwrap();
 
-        let saved = ("0123456789abcdef".into(), "refs/nanosb/a1b2c3d4".into());
-        crate::deploy::record_work(&dir, "t1", Ok(saved)).unwrap();
+        let head = crate::deploy::tests::saved_project(src.path());
+        let short = head[..12].to_string();
+        let saved = (head, "refs/nanosb/a1b2c3d4".into());
+        let (head, to): &(String, String) = &saved;
+        crate::deploy::record_saved(&dir, "t1", head, to, ".env", &[]).unwrap();
         // Saved, and still not made again over a disk nobody would ask about.
         let why = refuse_unsaved_disk_on(&dir, true).unwrap_err().to_string();
         assert!(
@@ -402,7 +410,7 @@ mod tests {
         assert_eq!(
             save_and_remove_clone_on(&dir, None, &mut pm, true).unwrap(),
             CloneEnd::Saved(vec![
-                "the work on the sandbox's own disk was saved as refs/nanosb/a1b2c3d4 (commit 0123456789ab). That disk stays, with the files git ignores and anything written after the save, until `nanosb rm --discard-unsaved`".into()
+                format!("the work on the sandbox's own disk was saved as refs/nanosb/a1b2c3d4 (commit {short}). That disk stays, with any files git ignores, until `nanosb rm --discard-unsaved`")
             ])
         );
         assert!(!clone.exists());

@@ -420,9 +420,10 @@ impl Sandbox {
     /// What the last boot's host side wants the user to know: a mount left
     /// out, a copy shared instead of a file.
     pub fn boot_notices(&self) -> Vec<String> {
-        let boot = self.runtime.iter().flat_map(|rt| rt.boot_notices(&self.id));
-        let pull = self.image_manager.sign_in_notice();
-        pull.into_iter().chain(boot).collect()
+        self.runtime
+            .as_ref()
+            .map(|rt| rt.boot_notices(&self.id))
+            .unwrap_or_default()
     }
 
     /// Where what the last boot said is, when it is not in this process's log
@@ -703,9 +704,11 @@ impl Sandbox {
         }
 
         // Remove the bundle directory.
-        if let Some(bundle) = self.bundle.take() {
-            if let Err(e) = bundle.remove() {
-                warn!("Failed to remove bundle directory: {}", e);
+        if let Some(bundle) = &self.bundle {
+            if bundle.path.exists() {
+                if let Err(e) = std::fs::remove_dir_all(&bundle.path) {
+                    warn!("Failed to remove bundle directory: {}", e);
+                }
             }
         }
 

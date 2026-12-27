@@ -95,7 +95,6 @@ class _Conn:
                 "sdk_version": _sdk_version(),
                 "protocol_min": PROTOCOL_MIN,
                 "protocol_max": PROTOCOL_MAX,
-                "accept_unknown_capabilities": True,
             }
         )
         resp = self.recv()
@@ -371,23 +370,8 @@ class Sandbox:
     def info(self) -> Dict[str, Any]:
         return self._client.get(self._name)
 
-    def start(self, env: Optional[Dict[str, str]] = None) -> None:
-        """Start the stopped sandbox. The values of its environment are saved
-        nowhere: what the helper can't find again is named in the
-        ``invalid_state`` error, and has to be given in ``env``."""
-        self._start("start", env)
-
-    def _start(self, verb: str, env: Optional[Dict[str, str]]) -> None:
-        req: Dict[str, Any] = {"type": verb, "name": self._name}
-        if env is not None:
-            if not self._client.supports("start_env"):
-                raise NanosbError(
-                    "unsupported",
-                    "this helper would start the sandbox without the environment it is"
-                    " given; update the runtime",
-                )
-            req["env"] = env
-        self._client._call(req)
+    def start(self) -> None:
+        self._client._call({"type": "start", "name": self._name})
 
     def stop(self, force: bool = False) -> None:
         self._client._call({"type": "stop", "name": self._name, "force": force})
@@ -398,9 +382,8 @@ class Sandbox:
     def kill_with(self, signal: int) -> None:
         self._client._call({"type": "kill", "name": self._name, "signal": signal})
 
-    def restart(self, env: Optional[Dict[str, str]] = None) -> None:
-        """Restart the sandbox; ``env`` as for :meth:`start`, of a stopped one."""
-        self._start("restart", env)
+    def restart(self) -> None:
+        self._client._call({"type": "restart", "name": self._name})
 
     def wait(self, timeout=None):
         """Block until the sandbox reaches a terminal state."""

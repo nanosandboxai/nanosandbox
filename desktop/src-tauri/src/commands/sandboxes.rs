@@ -415,11 +415,6 @@ pub(crate) fn run_action(
             // A sandbox that was not running has no stop to show: its list starts at the boot.
             // (Nor has one that is ending already.)
             let from_stopped = state_of.life() != Life::Up;
-            // (One that runs keeps the environment it has.)
-            let env = match from_stopped {
-                true => super::env::start_env(app, name)?,
-                false => None,
-            };
             let steps = || crate::stopping::for_restart(super::agents::now_ms(), from_stopped);
             let hooks = crate::restart::RestartHooks {
                 changed: &|| super::workspace::emit(app),
@@ -440,11 +435,7 @@ pub(crate) fn run_action(
                     || {
                         // The panes' steps follow the restart while it runs.
                         watch_restart_steps(app, name, before.clone());
-                        match &env {
-                            Some(env) => restarter.restart_with_env(env)?,
-                            None => restarter.restart()?,
-                        }
-                        Ok(())
+                        Ok(restarter.restart()?)
                     },
                 )
             })?;
@@ -727,13 +718,28 @@ fn own_disk_saved(at: &str) -> String {
 /// Remove refused: `name`'s disk may have what its project lacks (`why`,
 /// [`nanosb_host::deploy::kept_work`]).
 pub(crate) fn unsaved_work(name: &str, why: &str) -> ApiError {
-    let dir = nanosb_host::supervisor::client::SupervisorClient::new(name);
-    let stuck = nanosb_host::deploy::work_stuck(dir.sandbox_dir());
+    unsaved_work_in(&nanosb_host::supervisor::sandbox_dir(name), why)
+}
+
+/// Why the user is asked before the sandbox in `dir` is removed
+/// ([`nanosb_host::deploy::kept_work`]); that somebody starts it is said first.
+fn asks_first(dir: &std::path::Path) -> Result<Option<String>, ApiError> {
+    let why = nanosb_host::deploy::kept_work(dir);
+    if why.is_some() {
+        super::env::not_being_started(dir)?;
+    }
+    Ok(why)
+}
+
+fn unsaved_work_in(dir: &std::path::Path, why: &str) -> ApiError {
+    let stuck = nanosb_host::deploy::work_stuck(dir);
     let why = nanosb_host::deploy::kept_work_sentence(why);
-    if nanosb_host::deploy::saved_work(dir.sandbox_dir()).is_some() {
+    if nanosb_host::deploy::saved_work(dir).is_some() {
         return ApiError::new(ApiErrorCode::SavedWork, why);
     }
-    if nanosb_host::deploy::no_save_reaches(dir.sandbox_dir()) {
+    // Nothing to save: no way to it, or its records were given up by a Recreate that
+    // failed.
+    if nanosb_host::deploy::no_save_reaches(dir) || nanosb_host::deploy::is_given_up(dir) {
         return ApiError::new(ApiErrorCode::UnsavedWorkStuck, why);
     }
     match stuck {
@@ -834,6 +840,7 @@ pub(crate) fn remove_sandbox(
     // notice per remove.
     let mut notes = Vec::new();
     let mut unsaved = None;
+    let mut refused = None;
     let mut save = || -> Result<(), String> {
         let keep = |clones: Vec<String>, notes: &mut Vec<String>| {
             notes.extend(clones.iter().map(|c| {
@@ -849,10 +856,17 @@ pub(crate) fn remove_sandbox(
         } else {
             // Its disk may have what its project lacks (Windows), whatever the
             // last save came to: only the user decides to remove it anyway.
-            let dir = nanosb_host::supervisor::client::SupervisorClient::new(name);
-            if let Some(why) = nanosb_host::deploy::kept_work(dir.sandbox_dir()) {
-                unsaved = Some(why);
-                return Err(String::new());
+            let dir = nanosb_host::supervisor::sandbox_dir(name);
+            match asks_first(&dir) {
+                Ok(None) => {}
+                Ok(why) => {
+                    unsaved = why;
+                    return Err(String::new());
+                }
+                Err(e) => {
+                    refused = Some(e);
+                    return Err(String::new());
+                }
             }
             save_pane_work(
                 &ws,
@@ -894,6 +908,10 @@ pub(crate) fn remove_sandbox(
         let telling = TellingOps { ops: &ops, taken };
         stop_and_remove(&telling, name, STOP_WAIT, &mut save)
     });
+    let removed = match (removed, refused) {
+        (Err(e), Some(refused)) if e.code == ApiErrorCode::SaveFailed => Err(refused),
+        (r, _) => r,
+    };
     let removed = match (removed, unsaved) {
         (Err(e), Some(why)) if e.code == ApiErrorCode::SaveFailed => Err(unsaved_work(name, &why)),
         (r, _) => r,
@@ -1050,6 +1068,30 @@ mod tests {
     use std::collections::BTreeMap;
 
     use super::*;
+
+    /// After a Recreate that gave the work up and failed there is nothing to save
+    /// any more: a remove does not offer it.
+    #[test]
+    fn a_remove_after_a_failed_recreate_offers_no_save() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        std::fs::write(dir.join("rw.ext4"), "disk").unwrap();
+        let why = Err(("the disk was full".to_string(), false));
+        nanosb_host::deploy::record_work(dir, "t", why).unwrap();
+        let code = || {
+            let why = nanosb_host::deploy::kept_work(dir).unwrap();
+            super::unsaved_work_in(dir, &why).code
+        };
+        assert_eq!(code(), ApiErrorCode::UnsavedWork);
+        // Somebody else starts it: that is said, and nothing asked.
+        assert!(super::asks_first(dir).unwrap().is_some());
+        let start = nanosb_host::starting::claim(dir).unwrap();
+        let said = super::asks_first(dir).unwrap_err().message;
+        assert!(said.contains("is being started"), "{said}");
+        drop(start);
+        nanosb_host::deploy::give_up_disk_work(dir).unwrap();
+        assert_eq!(code(), ApiErrorCode::UnsavedWorkStuck);
+    }
 
     /// The drawer's details come from `config.json`: limits, workdir and
     /// ports, never the environment; no file → nothing but `home`.

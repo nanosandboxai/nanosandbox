@@ -224,7 +224,7 @@ pub fn status_if_stopped(
     if client.is_running() {
         return None;
     }
-    let state = client.settled_state();
+    let state = client.read_state();
     let requested = requested || was_requested(&dir, state.as_ref());
     Some(status(
         state.as_ref(),
@@ -307,7 +307,7 @@ pub fn wait_stopped(
 pub fn stopped_status(sandboxes_root: &Path, sandbox: &str, code: Option<i32>) -> PaneStatus {
     let dir = nanosb_protocol::dir_of(sandboxes_root, sandbox);
     let start = startable(&dir);
-    let state = SupervisorClient::at(dir.clone()).settled_state();
+    let state = SupervisorClient::at(dir.clone()).read_state();
     let requested = was_requested(&dir, state.as_ref());
     status(
         state.as_ref(),
@@ -364,8 +364,8 @@ pub fn status(
 /// no readable `state.json` (never ran, or no such sandbox). Failed and
 /// reason are read as a stopped pane's ([`status`]). `stopped_ms` is
 /// `exited_at_ms`, else (an older supervisor) `state.json`'s modification
-/// time; of a run whose supervisor was killed, the last word in its files, as
-/// everywhere else ([`SupervisorClient::settled_state`]).
+/// time, but only for a terminal state: one that still says starting or
+/// running (its supervisor is gone) has no stop time.
 pub fn last_run(sandboxes_root: &Path, sandbox: &str) -> Result<Option<LastRun>, ApiError> {
     crate::commands::logs::check_sandbox_name(sandbox)?;
     let dir = nanosb_protocol::dir_of(sandboxes_root, sandbox);
@@ -373,10 +373,15 @@ pub fn last_run(sandboxes_root: &Path, sandbox: &str) -> Result<Option<LastRun>,
     if client.is_running() {
         return Ok(None);
     }
-    let Some(state) = client.settled_state() else {
+    let Some(state) = client.read_state() else {
         return Ok(None);
     };
+    // A state that still reads active (its supervisor died before writing a
+    // terminal state) has no stop time: its mtime is the last write of the run.
     let stopped_ms = state.exited_at_ms.or_else(|| {
+        if state.state.is_active() {
+            return None;
+        }
         let modified = std::fs::metadata(dir.join("state.json"))
             .ok()?
             .modified()
@@ -539,10 +544,10 @@ mod tests {
     }
 
     /// A `state.json` that still says running or starting (its supervisor
-    /// died without writing a terminal state) is told as everywhere else: over,
-    /// with 255, at the last word in its files.
+    /// died without writing a terminal state) has no stop time: its mtime
+    /// is when the run was last written, not when it stopped.
     #[test]
-    fn last_run_of_a_dead_supervisor_ended_unseen() {
+    fn last_run_of_a_stale_active_state_has_no_stop_time() {
         let root = tempfile::tempdir().unwrap();
         for (name, st) in [("stale", "running"), ("boot", "starting")] {
             let dir = root.path().join(name);
@@ -556,10 +561,7 @@ mod tests {
             )
             .unwrap();
             let run = last_run(root.path(), name).unwrap().unwrap();
-            let settled = SupervisorClient::at(dir).settled_state().unwrap();
-            assert_eq!(run.stopped_ms, settled.exited_at_ms, "{name}");
-            assert!(run.stopped_ms.is_some(), "{name}");
-            assert_eq!(run.exit_code, Some(255), "{name}");
+            assert_eq!(run.stopped_ms, None, "{name}");
             assert_eq!(run.started_ms, Some(1_797_411_600_000), "{name}");
         }
     }

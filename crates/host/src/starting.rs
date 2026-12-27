@@ -200,8 +200,9 @@ const SAY_AGAIN: Duration = match cfg!(test) {
 fn what_ends(dir: &Path, name: &str) -> String {
     match crate::supervisor::save_progress::moving(dir) {
         Some(save) => format!(
-            "Waiting for the last run of '{name}', which saves its work to the project ({} MB so far)...",
-            save.moved_bytes / 1_000_000
+            "Waiting for the last run of '{name}', which saves its work to the project{}...",
+            crate::supervisor::save_progress::size(save.moved_bytes)
+                .map_or_else(String::new, |size| format!(" ({size} so far)"))
         ),
         None => format!("Waiting for the last run of '{name}' to end..."),
     }
@@ -699,17 +700,18 @@ pub(crate) mod tests {
         let root = tempfile::tempdir().unwrap();
         let (dir, project) = (root.path().join("sb"), root.path().join("app"));
         std::fs::create_dir(&dir).unwrap();
-        std::fs::create_dir_all(project.join(".git")).unwrap();
+        let head = crate::deploy::tests::saved_project(&project);
         let config = serde_json::json!({"project": {"path": project, "mount_point": "/work"}});
         std::fs::write(dir.join("config.json"), config.to_string()).unwrap();
         std::fs::write(dir.join("deploy.json"), r#"{"extra_mounts_json":"[]"}"#).unwrap();
         let state = r#"{"sandbox_name":"sb","state":"stopped","pid":null,"exit_code":0,"started_at":"t","config_hash":"h","exec_ready":true}"#;
         std::fs::write(dir.join("state.json"), state).unwrap();
-        let saved = ("0123abcd".to_string(), "refs/nanosb/a1".to_string());
+        let at = format!("refs/nanosb/a1 (commit {})", &head[..12]);
+        let saved = (head, "refs/nanosb/a1".to_string());
         crate::deploy::record_work(&dir, "t", Ok(saved)).unwrap();
         let hold = || hold(&dir, REMOVE_WAIT).unwrap();
         let why = hold().remove_on(root.path(), true).unwrap_err().to_string();
-        assert!(why.contains("refs/nanosb/a1 (commit 0123abcd)"), "{why}");
+        assert!(why.contains(&at), "{why}");
         assert!(why.contains("--discard-unsaved sb"), "{why}");
         assert!(dir.join("work.json").exists());
         hold().remove_anyway(root.path()).unwrap();

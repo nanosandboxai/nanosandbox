@@ -5,7 +5,6 @@ import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.List;
-import java.util.Map;
 import java.util.function.Consumer;
 
 /**
@@ -63,29 +62,6 @@ public final class Sandbox {
         client.call(req);
     }
 
-    /**
-     * Starts the stopped sandbox with {@code env}. The values of its environment
-     * are saved nowhere: what the helper can't find again is named in the
-     * {@code invalid_state} error of {@link #start()}, and has to be given here.
-     */
-    public void start(Map<String, String> env) throws IOException, NanosbError {
-        startWith("start", env);
-    }
-
-    private void startWith(String verb, Map<String, String> env) throws IOException, NanosbError {
-        if (!client.supports("start_env")) {
-            throw new NanosbError("unsupported",
-                    "this helper would start the sandbox without the environment it is given; update the runtime");
-        }
-        Json vars = Json.object();
-        env.forEach((k, v) -> vars.set(k, Json.ofString(v)));
-        Json req = Json.object();
-        req.set("type", Json.ofString(verb));
-        req.set("name", Json.ofString(name));
-        req.set("env", vars);
-        client.call(req);
-    }
-
     /** Stops the sandbox. */
     public void stop(boolean force) throws IOException, NanosbError {
         Json req = Json.object();
@@ -110,11 +86,6 @@ public final class Sandbox {
         req.set("name", Json.ofString(name));
         req.set("signal", Json.ofNumber(signal));
         client.call(req);
-    }
-
-    /** {@link #restart()} of a stopped sandbox, {@code env} as for {@link #start(Map)}. */
-    public void restart(Map<String, String> env) throws IOException, NanosbError {
-        startWith("restart", env);
     }
 
     /** Re-boots the sandbox in place. */

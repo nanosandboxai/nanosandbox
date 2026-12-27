@@ -1087,18 +1087,8 @@ impl ImageManager {
     }
 
     /// Get authentication for a registry
-    async fn get_auth(&self, registry: &str) -> RegistryAuth {
-        // It may ask a program.
-        let (credentials, registry) = (self.credentials.clone(), registry.to_string());
-        tokio::task::spawn_blocking(move || credentials.get_auth(&registry))
-            .await
-            .unwrap_or(RegistryAuth::Anonymous)
-    }
-
-    /// What the user has to know of the sign-ins that the pulls used
-    /// ([`CredentialStore::notice`]).
-    pub fn sign_in_notice(&self) -> Option<String> {
-        self.credentials.notice()
+    fn get_auth(&self, registry: &str) -> RegistryAuth {
+        self.credentials.get_auth(registry)
     }
 
     /// Get the cache directory
@@ -1339,7 +1329,7 @@ impl ImageManager {
 
         // Get appropriate client and auth for this registry
         let client = self.get_client(&image_ref.registry);
-        let auth = self.get_auth(&image_ref.registry).await;
+        let auth = self.get_auth(&image_ref.registry);
 
         match &auth {
             RegistryAuth::Anonymous => debug!("Using anonymous auth for {}", image_ref.registry),
@@ -1381,10 +1371,7 @@ impl ImageManager {
             }
         }
         let Some((manifest, manifest_digest)) = manifest_result else {
-            let mut msg = last_err.unwrap_or_else(|| "unknown error".to_string());
-            if let Some(notice) = self.sign_in_notice() {
-                msg = format!("{msg}. {notice}");
-            }
+            let msg = last_err.unwrap_or_else(|| "unknown error".to_string());
             // Registry unreachable or the reference is gone: an image whose
             // manifest record and every layer are cached can still start.
             if let Some(cached) = self.cached_pull(&image_ref) {
@@ -2064,24 +2051,24 @@ impl ImageManager {
     pub fn prune(&self, all: bool) -> Result<PruneResult> {
         let mut result = PruneResult::default();
 
-        // 1. Remove the bundles of sandboxes that are over
-        let bundles = self
+        // 1. Remove orphaned bundles (bundles with no registry entry, older than 1 hour)
+        let bundles_dir = self
             .cache_dir
             .join(nanosb_platform::sys::home_dirs::BUNDLES);
-        let hour = std::time::Duration::from_secs(3600);
-        for bundle in orphaned_bundles(&bundles, &self.cache_dir.join("sandboxes"), hour) {
-            let size = dir_size(&bundle);
-            if let Err(e) = fs::remove_dir_all(&bundle) {
-                warn!("Failed to remove {}: {}", bundle.display(), e);
-                continue;
+        if bundles_dir.exists() {
+            if let Ok(registry) = crate::registry::SandboxRegistry::new() {
+                match registry.cleanup_orphaned_bundles(&bundles_dir) {
+                    Ok(count) => {
+                        // Re-scan to get byte count (cleanup already removed them)
+                        result.orphaned_bundles = count;
+                    }
+                    Err(e) => warn!("Failed to cleanup orphaned bundles: {}", e),
+                }
+                // Also cleanup stale registry entries
+                if let Err(e) = registry.cleanup_stale() {
+                    warn!("Failed to cleanup stale registry entries: {}", e);
+                }
             }
-            #[cfg(windows)]
-            crate::runtime::net_dir::forget(
-                &std::env::temp_dir(),
-                &bundle.file_name().unwrap_or_default().to_string_lossy(),
-            );
-            result.orphaned_bundles += 1;
-            result.orphaned_bundles_bytes += size;
         }
 
         // 2. Remove decompressed .tar files and stale temp files
@@ -2184,64 +2171,6 @@ impl ImageManager {
     }
 }
 
-/// The bundles in `bundles` that no sandbox has any more, older than `age` (a new one
-/// is marked a moment after it is made). The sandbox's process keeps its bundle
-/// locked. One without a lock file is of an earlier version, or its file system has
-/// no locks: it is an orphan only when no sandbox in `sandboxes` may be running.
-fn orphaned_bundles(bundles: &Path, sandboxes: &Path, age: std::time::Duration) -> Vec<PathBuf> {
-    let old = |e: &fs::DirEntry| {
-        let made = e.metadata().and_then(|m| m.modified()).ok();
-        made.and_then(|t| t.elapsed().ok()).is_some_and(|t| t > age)
-    };
-    let mut any_runs = None;
-    let mut unused = |bundle: &Path| {
-        let lock = bundle.join(crate::oci::IN_USE_FILE);
-        match lock.try_exists() {
-            Ok(true) => nanosb_platform::sys::is_locked(&lock).is_ok_and(|held| !held),
-            Ok(false) => !*any_runs.get_or_insert_with(|| may_run(sandboxes)),
-            Err(_) => false,
-        }
-    };
-    let entries = fs::read_dir(bundles).into_iter().flatten().flatten();
-    entries
-        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()) && old(e))
-        .map(|e| e.path())
-        .filter(|bundle| unused(bundle))
-        .collect()
-}
-
-/// Whether a sandbox in the folder `sandboxes` may be running: its VM holds
-/// `vm.lock`, or a process that its state names is there. (A state says `running` for
-/// ever when the supervisor was killed.) What can't be read counts.
-fn may_run(sandboxes: &Path) -> bool {
-    let there = |pid: &serde_json::Value| {
-        let pid = pid.as_i64().and_then(|p| i32::try_from(p).ok());
-        pid.filter(|p| *p > 0).is_some_and(|pid| {
-            let open = nanosb_platform::process::ProcessHandle::open(pid);
-            !matches!(open, Err(e) if e.kind() == std::io::ErrorKind::NotFound)
-        })
-    };
-    let runs = |dir: PathBuf| {
-        let state = match fs::read(dir.join("state.json")) {
-            Ok(text) => serde_json::from_slice::<serde_json::Value>(&text).ok(),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(serde_json::Value::Null),
-            Err(_) => None,
-        };
-        let over = state.is_some_and(|s| {
-            let ended = s["state"] == "stopped" || s["state"] == "error";
-            ended || !(there(&s["supervisor_pid"]) || there(&s["pid"]))
-        });
-        !over || nanosb_platform::sys::is_locked(&dir.join("vm.lock")).unwrap_or(true)
-    };
-    match fs::read_dir(sandboxes) {
-        Ok(entries) => entries.into_iter().any(|e| match e {
-            Ok(e) => e.path().is_dir() && runs(e.path()),
-            Err(_) => true,
-        }),
-        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
-    }
-}
-
 /// Result of a cache prune operation
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PruneResult {
@@ -2259,8 +2188,7 @@ pub struct PruneResult {
     pub total_bytes: u64,
 }
 
-/// Calculate total size of a directory recursively. (What a link leads to is not in
-/// it.)
+/// Calculate total size of a directory recursively
 fn dir_size(path: &Path) -> u64 {
     fs::read_dir(path)
         .ok()
@@ -2268,7 +2196,7 @@ fn dir_size(path: &Path) -> u64 {
             entries
                 .filter_map(|e| e.ok())
                 .map(|e| {
-                    if e.file_type().is_ok_and(|t| t.is_dir()) {
+                    if e.path().is_dir() {
                         dir_size(&e.path())
                     } else {
                         e.metadata().map(|m| m.len()).unwrap_or(0)
@@ -3784,67 +3712,6 @@ mod tests {
             }
             println!("create {run}: {whiteouts} whiteout files left");
         }
-    }
-
-    /// `prune` keeps the bundle of a sandbox that runs, however old it is, and one
-    /// it can't tell about.
-    #[test]
-    fn only_a_bundle_whose_sandbox_is_over_is_an_orphan() {
-        let home = tempfile::TempDir::new().unwrap();
-        let manager = ImageManager::new(home.path().to_path_buf()).unwrap();
-        let bundles = home.path().join("bundles");
-        let sandbox = home.path().join("sandboxes/web");
-        std::fs::create_dir_all(&sandbox).unwrap();
-        let state = |state: &str, supervisor: u32| {
-            let state = format!(r#"{{"state":"{state}","supervisor_pid":{supervisor}}}"#);
-            std::fs::write(sandbox.join("state.json"), state).unwrap();
-        };
-        let orphans = || {
-            let now = std::time::Duration::ZERO;
-            let mut names: Vec<String> = orphaned_bundles(&bundles, sandbox.parent().unwrap(), now)
-                .iter()
-                .map(|b| b.file_name().unwrap().to_string_lossy().into_owned())
-                .collect();
-            names.sort();
-            names
-        };
-        let runs = crate::oci::OciBundle::create(&bundles, "runs").unwrap();
-        let over = crate::oci::OciBundle::create(&bundles, "over").unwrap();
-        std::fs::write(over.path.join("file"), "12345").unwrap();
-        drop(over);
-        std::fs::create_dir(bundles.join("earlier")).unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(20));
-
-        state("running", std::process::id());
-        assert_eq!(orphans(), ["over"]);
-        // It was killed.
-        state("running", i32::MAX as u32);
-        assert_eq!(orphans(), ["earlier", "over"]);
-        std::fs::write(sandbox.join("state.json"), "{").unwrap();
-        assert_eq!(orphans(), ["over"]);
-        state("stopped", 0);
-        let vm = nanosb_platform::sys::lock_exclusive(&sandbox.join("vm.lock")).unwrap();
-        assert_eq!(orphans(), ["over"]);
-        drop(vm);
-        assert_eq!(orphans(), ["earlier", "over"]);
-        // They are young.
-        manager.prune(true).unwrap();
-        assert!(bundles.join("over").exists());
-        #[cfg(unix)]
-        {
-            let old = std::time::SystemTime::now() - std::time::Duration::from_secs(7200);
-            for name in ["runs", "over", "earlier"] {
-                let dir = std::fs::File::open(bundles.join(name)).unwrap();
-                dir.set_modified(old).unwrap();
-            }
-            let pruned = manager.prune(false).unwrap();
-            assert_eq!(pruned.orphaned_bundles, 2);
-            assert_eq!(pruned.orphaned_bundles_bytes, 5);
-            assert!(!bundles.join("over").exists() && runs.path.exists());
-        }
-        let path = runs.path.clone();
-        runs.remove().unwrap();
-        assert!(!path.exists());
     }
 
     #[test]
