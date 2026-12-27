@@ -120,14 +120,15 @@ fn pane_repo_branches(
 }
 
 /// The environment to start the stopped `sandbox` with ([`crate::start_env`]). A
-/// fork is looked up as the sandbox it was made from.
+/// fork is looked up as the sandbox it was made from. `None`: nobody knows whether it
+/// had one.
 pub fn start_env(
     app: &AppHandle,
     sandbox: &str,
-) -> Result<std::collections::HashMap<String, String>, ApiError> {
+) -> Result<Option<std::collections::HashMap<String, String>>, ApiError> {
     let dir = nanosb_host::supervisor::sandbox_dir(sandbox);
     if nanosb_host::deploy::save_only_asked(&dir, std::time::SystemTime::now()) {
-        return Ok(Default::default());
+        return Ok(None);
     }
     let store = app.state::<SandboxEnvStore>();
     let keys = app.state::<Keys>().inner().clone();

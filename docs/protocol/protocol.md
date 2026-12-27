@@ -748,8 +748,9 @@ taken from a variable of the helper's own environment only when the whole
 environment is then that of the last run. When a name is left without a value,
 nothing is started and the answer is `invalid_state` with the names. The client
 then sends them in `env` (`start_env` capability); values in `env` win over those
-the helper finds. An `env` of a sandbox whose names are not on record (an earlier
-version started it) is taken as all it had; `{}` says that it had none. For a
+the helper finds. A sandbox whose names are not on record (an earlier
+version made it) starts, and its notices say that nobody knows whether it had an
+environment; an `env` is taken as all it had, and `{}` says that it had none. For a
 running sandbox a non-empty `env` is `invalid_state`: a restart in place keeps
 the environment.
 

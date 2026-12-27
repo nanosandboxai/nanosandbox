@@ -2,7 +2,8 @@
 //! file of the sandbox: for one that was created here they are looked up as at
 //! its create (stores, provider keys, env file), for any other where its records
 //! say. The names stay those it had, a change of its picks waits for its recreate;
-//! a name without a value refuses the start.
+//! a name without a value refuses the start. `None`: an earlier version did not
+//! record whether it had one; it starts, and its notice says so.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -24,8 +25,18 @@ pub fn of_request(
     host: Host<'_>,
     custom: &[CustomKey],
     layers: &EnvLayers,
-) -> Result<HashMap<String, String>, ApiError> {
+) -> Result<Option<HashMap<String, String>>, ApiError> {
     let mut env = agent_env(req, host, custom, layers)?;
+    // With what the agent's plan sets, which an earlier version did not record.
+    if let Ok(agent) = req.agent.trim().parse::<sandbox::AgentType>() {
+        let permissions = req.permissions.as_deref().and_then(|p| p.parse().ok());
+        env = sandbox::deploy::AgentCommandBuilder::build_env(
+            &agent,
+            req.headless_prompt.is_some(),
+            permissions.unwrap_or_default(),
+            &env,
+        );
+    }
     let had = origin(dir);
     if had.names_env {
         env.retain(|k, _| had.env_keys.contains(k));
@@ -38,13 +49,13 @@ pub fn of_records(
     name: &str,
     dir: &Path,
     host: Host<'_>,
-) -> Result<HashMap<String, String>, ApiError> {
+) -> Result<Option<HashMap<String, String>>, ApiError> {
     whole(name, find(dir, None, host))
 }
 
-fn whole(name: &str, found: Found) -> Result<HashMap<String, String>, ApiError> {
+fn whole(name: &str, found: Found) -> Result<Option<HashMap<String, String>>, ApiError> {
     match found.lacks() {
-        None => Ok(found.env),
+        None => Ok((!found.unnamed).then_some(found.env)),
         Some(lacks) => Err(ApiError::new(
             ApiErrorCode::Conflict,
             format!(
@@ -90,7 +101,7 @@ mod tests {
             ("TOKEN", "new value"),
             ("TMPDIR", "/its/own"),
         ];
-        assert_eq!(env, vars(&want).into_iter().collect());
+        assert_eq!(env, Some(vars(&want).into_iter().collect()));
 
         // A key that is gone, and a pick that was removed.
         let e = of_request("box", &dir, &req, &|_| None, &[], &EnvLayers::default()).unwrap_err();
@@ -108,5 +119,18 @@ mod tests {
             e.message
         );
         assert!(!e.message.contains("key\""), "{}", e.message);
+        // What the plan sets is not of the request.
+        had.own_env.clear();
+        std::fs::write(dir.join("origin.json"), had.to_json()).unwrap();
+        let env = of_request("box", &dir, &req, &key, &[], &layers).unwrap();
+        assert_eq!(env.unwrap()["TMPDIR"], "/home/developer/.nanosandbox");
+
+        // An earlier version recorded no names.
+        std::fs::write(dir.join("origin.json"), r#"{"source":"cli"}"#).unwrap();
+        assert_eq!(of_records("box", &dir, &key).unwrap(), None);
+        let env = of_request("box", &dir, &req, &key, &[], &layers).unwrap();
+        let env = env.expect("the app knows it");
+        assert_eq!(env["TOKEN"], "new value");
+        assert_eq!(env["CLAUDE_CONFIG_DIR"], "/home/developer/.claude");
     }
 }

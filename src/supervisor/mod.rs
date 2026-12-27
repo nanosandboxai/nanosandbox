@@ -1988,6 +1988,7 @@ fn boot_notices(
     let files = nanosb_platform::open_files::most();
     notices.extend(files.and_then(nanosb_platform::open_files::too_few));
     notices.extend(nanosb_host::deploy::older_workspace_notice(sandbox_dir));
+    notices.extend(nanosb_host::boot_env::unknown_notice(sandbox_dir));
     if agent_answers {
         let client =
             ExecClient::new(sandbox_dir.join("exec.sock")).with_io_timeout(AGENT_PROBE_TIMEOUT);

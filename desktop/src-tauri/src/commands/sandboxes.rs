@@ -417,7 +417,7 @@ pub(crate) fn run_action(
             let from_stopped = state_of.life() != Life::Up;
             // (One that runs keeps the environment it has.)
             let env = match from_stopped {
-                true => Some(super::env::start_env(app, name)?),
+                true => super::env::start_env(app, name)?,
                 false => None,
             };
             let steps = || crate::stopping::for_restart(super::agents::now_ms(), from_stopped);

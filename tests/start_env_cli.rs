@@ -148,6 +148,39 @@ fn a_restart_has_the_environment_of_run() {
     assert_eq!(home.given("web"), map(&all[..2]));
 }
 
+/// Whether a sandbox of an earlier version had an environment is not on record. It
+/// starts, and its notice (the supervisor's) is asked for until its user says so.
+#[test]
+fn a_sandbox_of_an_earlier_version_starts_until_its_user_says_more() {
+    let home = Home::new();
+    let out = home.nanosb(&["run", "-d", "--name", "old", "alpine"], &[], ".");
+    assert!(out.status.success(), "{out:?}");
+    let dir = home.path("sandboxes/old");
+    let record = dir.join("origin.json");
+    let unknown = || nanosb_host::boot_env::unknown_notice(&dir).is_some();
+    // As 0.3 wrote it for the TUI and the SDKs.
+    let old = r#"{"source":"cli","env_keys":[],"env_files":[],"manifest_path":null}"#;
+    let restart = |args: &[&str]| {
+        let out = home.nanosb(&[&["restart"], args, &["old"]].concat(), &[], ".");
+        assert!(out.status.success(), "{out:?}");
+        home.given("old")
+    };
+    for (args, given) in [
+        (&["-e", "KEY=v"][..], &[("KEY", "v")][..]),
+        (&["--allow-no-env"], &[]),
+    ] {
+        std::fs::write(&record, old).unwrap();
+        for _ in 0..2 {
+            assert_eq!(restart(&[]), map(&[]));
+            assert!(unknown());
+        }
+        assert_eq!(restart(args), map(given));
+        assert!(!unknown());
+    }
+    assert_eq!(restart(&[]), map(&[]));
+    assert!(!unknown());
+}
+
 #[test]
 fn a_restart_has_the_environment_of_its_sandbox_yml() {
     let home = Home::new();

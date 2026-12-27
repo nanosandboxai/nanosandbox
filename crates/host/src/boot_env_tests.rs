@@ -102,26 +102,70 @@ fn a_value_of_the_same_name_is_not_taken_for_the_sandboxs() {
 }
 
 /// Earlier versions saved no names for a sandbox of the TUI, the desktop app or an
-/// SDK. Whether it had an environment is known by the digest of its last run.
+/// SDK. It starts, and its user is told, unless the digest of its last run says that
+/// it had none.
 #[test]
-fn an_environment_whose_names_were_not_saved_is_not_taken_for_none() {
+fn a_sandbox_of_an_earlier_version_starts_and_says_what_nobody_knows() {
     let old = Origin {
         source: "cli".into(),
         ..Origin::default()
     };
     let none = |_: &str| None;
+    let look = |dir: &Path, given| {
+        let found = find(dir, given, &none);
+        assert_eq!(found.lacks(), None);
+        found.unnamed
+    };
     let had = ran(&old, &map(&[("KEY", "secret")]));
-    assert!(find(&had.dir, None, &none).lacks().is_some());
-    assert_eq!(find(&had.dir, Some(&map(&[])), &none).lacks(), None);
+    assert!(look(&had.dir, None));
+    assert!(!look(&had.dir, Some(&map(&[]))));
     let had_none = ran(&old, &map(&[]));
-    assert_eq!(find(&had_none.dir, None, &none).lacks(), None);
+    assert!(!look(&had_none.dir, None));
+    // Until somebody says so, also after a start without.
+    let asked = Origin {
+        env_unknown: true,
+        ..old.clone()
+    };
+    let started = ran(&asked, &map(&[]));
+    assert!(look(&started.dir, None));
+    let notice = unknown_notice(&started.dir).unwrap();
+    assert!(
+        notice.contains("nanosb restart -e NAME=VALUE web"),
+        "{notice}"
+    );
+    assert_eq!(unknown_notice(&had.dir), None);
     // Nothing is known: before the digest, or no records at all.
     std::fs::remove_file(had_none.dir.join("env.salt")).unwrap();
-    assert!(find(&had_none.dir, None, &none).unnamed);
-    // One that says that it has none.
-    let new = ran(&Origin::given("{}"), &map(&[]));
-    std::fs::remove_file(new.dir.join("state.json")).unwrap();
-    assert_eq!(find(&new.dir, None, &none).lacks(), None);
+    assert!(look(&had_none.dir, None));
+    std::fs::remove_file(had_none.dir.join("origin.json")).unwrap();
+    assert!(look(&had_none.dir, None));
+    // `nanosb apply` always recorded them, and so does this version.
+    for known in [Origin::manifest(None, vec![]), Origin::given("{}")] {
+        let known = Origin {
+            names_env: known.source == "cli",
+            ..known
+        };
+        let known = ran(&known, &map(&[]));
+        std::fs::remove_file(known.dir.join("state.json")).unwrap();
+        assert!(!look(&known.dir, None));
+    }
+}
+
+/// Names that an earlier version recorded are asked for. What the agent's plan set is
+/// among them, and is known; a file without its folder could be another one now.
+#[test]
+fn a_record_of_an_earlier_version_is_kept_to() {
+    let old = Origin {
+        source: "cli".into(),
+        env_keys: flags(&["KEY", "FILED", "TMPDIR", "CLAUDE_CONFIG_DIR"]),
+        env_files: flags(&["Cargo.toml"]),
+        ..Origin::default()
+    };
+    let ran = ran(&old, &map(&[]));
+    let found = find(&ran.dir, None, &|_| None);
+    assert_eq!(found.missing, names(&["KEY", "FILED"]));
+    assert!(found.lacks().unwrap().contains("`Cargo.toml`"));
+    assert_eq!(found.env["CLAUDE_CONFIG_DIR"], "/home/developer/.claude");
 }
 
 #[test]

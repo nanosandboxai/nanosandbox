@@ -312,7 +312,8 @@ unreachable.
 names of the variables and where each came from, never a value (but those that
 the agent's own plan sets, such as `TMPDIR`: `own_env`). `nanosb_host::boot_env`
 looks them up again for every front door; a name without a value refuses the
-start before anything is touched. Cloud / shim impact: none for `nanosb
+start before anything is touched. A sandbox of an earlier version without names on
+record starts with a notice. Cloud / shim impact: none for `nanosb
 supervise`, which gets the whole spec at each start; a caller that starts a
 stopped sandbox through the helper gets `invalid_state` with the names instead of
 a sandbox without them, and sends `env` ([protocol](protocol/protocol.md#restart)).

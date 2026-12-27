@@ -171,6 +171,29 @@ fn a_stopped_sandbox_starts_with_its_environment_or_not_at_all() {
     assert_eq!(sh_ok(&sandbox, SHOW).trim(), "f,h3,g3");
 }
 
+/// Nothing says whether a sandbox of an earlier version had an environment: it
+/// starts, and says so.
+#[test]
+#[ignore = "boots microVMs"]
+fn a_sandbox_of_an_earlier_version_starts_with_a_notice() {
+    let _turn = turn();
+    let sb = Named::new("old");
+    ok(&mut sb.run(&["-e", "NSB_GIVEN=g"]));
+    sb.stop();
+    // As 0.3 left one of the TUI or an SDK.
+    let dir = nanosb_client::sandbox_dir(&sb.0);
+    let old = r#"{"source":"cli","env_keys":[],"env_files":[],"manifest_path":null}"#;
+    std::fs::write(dir.join("origin.json"), old).unwrap();
+    std::fs::remove_file(dir.join("env.salt")).unwrap();
+    let said = ok(&mut nanosb(&["restart", &sb.0]));
+    assert!(said.contains("did not record which environment"), "{said}");
+    assert_eq!(sb.sh(SHOW).trim(), ",,");
+    sb.stop();
+    let said = ok(&mut nanosb(&["restart", "-e", "NSB_GIVEN=g", &sb.0]));
+    assert!(!said.contains("did not record"), "{said}");
+    assert_eq!(sb.sh(SHOW).trim(), ",,g");
+}
+
 #[test]
 #[ignore = "boots microVMs"]
 fn a_sandbox_of_a_sandbox_yml_starts_with_its_environment() {

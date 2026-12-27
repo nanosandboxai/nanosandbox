@@ -243,6 +243,10 @@ pub struct Origin {
     /// (Earlier versions did not record them for every sandbox.)
     #[serde(default)]
     pub names_env: bool,
+    /// It was started although nobody knows whether it had an environment
+    /// ([`crate::boot_env::unknown_notice`]), until somebody says so.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub env_unknown: bool,
     /// The sandbox it was made from (a fork, a restore), and the digest of what
     /// that one ran with, until it has run itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]

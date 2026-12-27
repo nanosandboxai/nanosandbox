@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use crate::supervisor::client::{Life, SupervisorClient};
+use nanosb_host::boot_env::Found;
 use nanosb_host::starting::StartClaim;
 
 pub use nanosb_host::deploy::{
@@ -167,8 +168,8 @@ pub fn parse_env_vars(
 /// ([`nanosb_host::boot_env`]).
 #[derive(Clone, Copy, Default)]
 pub struct StartEnv<'a> {
-    /// What whoever starts it gives. `Some` of a sandbox whose names no record has
-    /// says that this is all of it.
+    /// What whoever starts it gives. For a sandbox whose names no record has this is
+    /// all of it.
     pub given: Option<&'a HashMap<String, String>>,
     /// Start without what can't be found (`--allow-no-env`).
     pub allow_missing: bool,
@@ -185,7 +186,7 @@ pub fn check_env(dir: &Path, name: &str, env: StartEnv<'_>) -> anyhow::Result<()
 
 /// Look up the environment of the sandbox in `dir`. Refused when not all of it can
 /// be found, unless `env` allows that: then what it lacks is said.
-fn boot_env(dir: &Path, name: &str, env: StartEnv<'_>) -> anyhow::Result<HashMap<String, String>> {
+fn boot_env(dir: &Path, name: &str, env: StartEnv<'_>) -> anyhow::Result<Found> {
     let host = &nanosb_host::boot_env::process_env;
     let found = nanosb_host::boot_env::find(dir, env.given, host);
     match found.lacks() {
@@ -195,7 +196,7 @@ fn boot_env(dir: &Path, name: &str, env: StartEnv<'_>) -> anyhow::Result<HashMap
         }
         Some(lacks) => return Err(EnvMissing(name.to_string(), lacks).into()),
     }
-    Ok(found.env)
+    Ok(found)
 }
 
 /// A stopped sandbox was not started: `.1` of its environment can't be found.
@@ -303,7 +304,13 @@ fn start_for(
         .map(|c| c.timeout_secs)
         .unwrap_or(600);
     let mut origin = nanosb_host::boot_env::origin(&dir);
-    let boot_env = boot_env(&dir, sandbox_id, env)?;
+    let found = boot_env(&dir, sandbox_id, env)?;
+    // Of one that an earlier version made nobody knows, until its user says so here.
+    let known = env.given.is_some() || env.allow_missing;
+    origin.env_unknown = (found.unnamed || origin.env_unknown) && !known;
+    if origin.env_keys.is_empty() && known {
+        origin.names_env = true;
+    }
     // The next start has to ask for what was given now too.
     let new = env.given.into_iter().flat_map(|g| g.keys());
     for name in new.collect::<std::collections::BTreeSet<_>>() {
@@ -312,7 +319,7 @@ fn start_for(
             origin.given_keys.push(name.clone());
         }
     }
-    let boot_env_json = serde_json::to_string(&boot_env)?;
+    let boot_env_json = serde_json::to_string(&found.env)?;
 
     // Held until it runs.
     use nanosb_host::starting::{claim_for, claim_within, claim_within_for, Waiter};

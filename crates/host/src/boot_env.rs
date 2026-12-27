@@ -24,8 +24,8 @@ pub struct Found {
     /// Names whose value was given by hand (or by a program). The host has a
     /// variable of that name, but nothing says that it is the same value.
     pub unsure: BTreeSet<String>,
-    /// It had an environment, or may have had one, whose names no record has: an
-    /// earlier version started it.
+    /// An earlier version started it and did not record whether it had an
+    /// environment, or not its names. It starts, with [`unknown_notice`].
     pub unnamed: bool,
     /// Why a file it came from can't be read.
     pub problems: Vec<String>,
@@ -45,19 +45,13 @@ impl std::fmt::Debug for Found {
 }
 
 impl Found {
-    /// What is not there, or `None` when the environment is whole.
+    /// What of the names on record has no value, or `None` when all have one.
     pub fn lacks(&self) -> Option<String> {
         let list = |names: &BTreeSet<String>| {
             let names: Vec<&str> = names.iter().map(String::as_str).collect();
             names.join(", ")
         };
         let mut said = Vec::new();
-        if self.unnamed {
-            said.push(
-                "an earlier version started it and did not save the names of its variables"
-                    .to_string(),
-            );
-        }
         if !self.missing.is_empty() {
             said.push(format!("no value for {}", list(&self.missing)));
         }
@@ -81,6 +75,17 @@ pub fn origin(dir: &Path) -> Origin {
         .ok()
         .and_then(|raw| serde_json::from_slice(&raw).ok())
         .unwrap_or_default()
+}
+
+/// What the user has to know of a sandbox that runs, but whose environment nobody
+/// knows ([`Origin::env_unknown`]).
+pub fn unknown_notice(dir: &Path) -> Option<String> {
+    let name = dir.file_name().unwrap_or_default().to_string_lossy();
+    origin(dir).env_unknown.then(|| {
+        format!(
+            "An earlier version made this sandbox and did not record which environment variables it had, if any: they are not set now. If it needs some, stop it, then give them with `nanosb restart -e NAME=VALUE {name}` or `nanosb restart --env-file FILE {name}`."
+        )
+    })
 }
 
 /// The digest of the environment in a recorded config hash.
@@ -146,8 +151,17 @@ fn find_in(
     if let Some(given) = given {
         found.env.extend(given.clone());
     }
-    let named = !origin.env_keys.is_empty() || origin.names_env;
-    found.unnamed = !named && given.is_none() && is_last_run(&found.env) != Some(true);
+    let named = !origin.env_keys.is_empty() || origin.names_env || origin.source == "manifest";
+    let had_none = !origin.env_unknown && is_last_run(&found.env) == Some(true);
+    found.unnamed = !named && given.is_none() && !had_none;
+    if !origin.names_env {
+        // Earlier versions recorded these too, as if they were the user's.
+        for (name, value) in plan_constants() {
+            if origin.env_keys.contains(&name) {
+                found.env.entry(name).or_insert(value);
+            }
+        }
+    }
 
     let lost: Vec<&String> = origin
         .env_keys
@@ -189,6 +203,13 @@ fn of_file(origin: &Origin, name: &String) -> bool {
 /// `nanosb run`: its files, then `-e NAME`. A `-e NAME=VALUE` is nowhere.
 fn from_flags(origin: &Origin, host: Host<'_>, found: &mut Found) {
     for file in &origin.env_files {
+        if Path::new(file).is_relative() {
+            // The current folder may have another file of that name.
+            found.problems.push(format!(
+                "an earlier version saved its env file as `{file}`, without the folder"
+            ));
+            continue;
+        }
         match crate::deploy::read_env_file(file) {
             Ok(vars) => found.env.extend(vars),
             Err(e) => found.problems.push(e.to_string()),
@@ -232,6 +253,22 @@ fn from_manifest(dir: &Path, origin: &Origin, host: Host<'_>, found: &mut Found)
         }
     }
     found.env.retain(|k, _| origin.env_keys.contains(k));
+}
+
+/// What the plan of an agent sets to the same value for everybody.
+fn plan_constants() -> HashMap<String, String> {
+    use sandbox::{AgentType, Permissions};
+    let of = |agent| {
+        sandbox::deploy::AgentCommandBuilder::build_env(
+            &agent,
+            false,
+            Permissions::Default,
+            &HashMap::new(),
+        )
+    };
+    let mut all = of(AgentType::Claude);
+    all.extend(of(AgentType::Cursor));
+    all
 }
 
 /// The variables of `env` that the plan of the agent in `config` set itself, such

@@ -450,8 +450,9 @@ whole environment is then the one of the last run (by its keyed digest).
 Otherwise `nanosb restart` names what is missing and starts nothing: give it with
 `-e KEY=VALUE`, `-e KEY` or `--env-file`, or start without it with
 `--allow-no-env`. The desktop app looks in its own stores first. A sandbox that an
-earlier version started has no names on record; if it had an environment, or
-nothing says so, the first restart asks for it. A restart in place keeps the
+earlier version made may have no names on record. It starts, and a notice says that
+nobody knows whether it had variables, until you give them, or say that there are
+none with `--allow-no-env`. A restart in place keeps the
 environment.
 
 `nanosb apply` compares each entry with the config hash its running/stopped
