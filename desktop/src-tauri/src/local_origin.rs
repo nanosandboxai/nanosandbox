@@ -143,6 +143,8 @@ struct Runs {
     /// Its folders of hooks.
     hooks: Vec<PathBuf>,
     settings: Vec<Setting>,
+    /// Files that its settings name as more of them, there or not.
+    included: Vec<PathBuf>,
 }
 
 impl Runs {
@@ -159,7 +161,8 @@ impl Runs {
         };
         let line = |args| Ok::<_, String>(PathBuf::from(ask(args)?.trim_end_matches(['\r', '\n'])));
         let own = line(&["rev-parse", "--absolute-git-dir"])?;
-        let common = own.join(line(&["rev-parse", "--git-common-dir"])?);
+        // (Relative to where it is asked.)
+        let common = base.join(line(&["rev-parse", "--git-common-dir"])?);
         let all = ask(&["config", "--list", "--show-scope", "--show-origin", "-z"])?;
         let mut settings = Vec::new();
         let mut parts = all.split('\0');
@@ -176,15 +179,31 @@ impl Runs {
             }
         }
         let mut hooks = vec![own.join("hooks"), common.join("hooks")];
-        for set in settings.iter().filter(|s| s.name == "core.hookspath") {
-            // (Git means it from where a hook runs.)
-            hooks.extend([&own, base].map(|from| from.join(&set.value)));
+        if settings.iter().any(|s| s.name == "core.hookspath") {
+            // As git reads it, `~` and all; it means it from where a hook runs.
+            let set = line(&["config", "--type=path", "--get", "core.hooksPath"])?;
+            hooks.extend([&*own, base].map(|from| from.join(&set)));
         }
         hooks.dedup();
+        let includes = settings.iter().filter(|s| {
+            s.name == "include.path"
+                || (s.name.starts_with("includeif.") && s.name.ends_with(".path"))
+        });
+        let mut included = Vec::new();
+        for set in includes {
+            let from = set.file.parent().unwrap_or(&own);
+            let at = folders_of(&set.value, from, &homes(), cfg!(windows))?;
+            // (One that looks like an address is a file's name here.)
+            match at.is_empty() {
+                true => included.push(from.join(&set.value)),
+                false => included.extend(at),
+            }
+        }
         Ok(Self {
             dirs: vec![own, common],
             hooks,
             settings,
+            included,
         })
     }
 
@@ -221,7 +240,8 @@ impl Runs {
     /// Which of `folders` something of it is in.
     fn folder<'a>(&self, folders: &'a [Folder]) -> Result<Option<&'a Folder>, String> {
         let hooks = self.hook_files()?;
-        let files = self.settings.iter().map(|s| &s.file).chain(&hooks);
+        let files = self.settings.iter().map(|s| &s.file);
+        let files = files.chain(&self.included).chain(&hooks);
         let files: Vec<PathBuf> = files.map(|f| real(f)).collect();
         let dirs = self.dirs.iter().chain(&self.hooks);
         let dirs: Vec<PathBuf> = dirs.map(|d| real(d)).collect();
@@ -405,10 +425,7 @@ impl Sandboxes {
 /// Why nothing is pushed to one of `addresses` from the repository at `base`, by
 /// the folders of the sandboxes of the app whose data is in `desktop`.
 pub fn refuse(addresses: &[String], base: &Path, desktop: &Path, git: Git) -> Result<(), String> {
-    let set = std::env::var_os("HOME").filter(|h| !h.is_empty());
-    let mut homes: Vec<PathBuf> = set.map(PathBuf::from).into_iter().collect();
-    homes.extend(crate::fsio::home_var().map(PathBuf::from));
-    homes.dedup();
+    let homes = homes();
     let mut sandboxes = None;
     for address in addresses {
         let shown = crate::pull_request::without_secrets(address);
@@ -424,6 +441,15 @@ pub fn refuse(addresses: &[String], base: &Path, desktop: &Path, git: Git) -> Re
         }
     }
     Ok(())
+}
+
+/// Where git takes `~` for: `HOME`, on Windows the user's folder without it.
+fn homes() -> Vec<PathBuf> {
+    let set = std::env::var_os("HOME").filter(|h| !h.is_empty());
+    let mut out: Vec<PathBuf> = set.map(PathBuf::from).into_iter().collect();
+    out.extend(crate::fsio::home_var().map(PathBuf::from));
+    out.dedup();
+    out
 }
 
 fn missing(e: &std::io::Error) -> bool {
@@ -635,7 +661,25 @@ mod tests {
         std::fs::write(&more, "[a]\n\tb = c\n").unwrap();
         git(&mono, &["config", "include.path", more.to_str().unwrap()]);
         part.refuse_at(&mono, &run).unwrap_err();
+        // Also one that is not there yet, by a path from the settings' own file.
+        for path in ["../pkg/later", more.with_extension("x").to_str().unwrap()] {
+            git(&mono, &["config", "include.path", path]);
+            part.refuse_at(&mono, &run).unwrap_err();
+        }
         git(&mono, &["config", "--unset", "include.path"]);
+        assert_eq!(part.refuse_at(&mono, &run), Ok(()));
+        // A second work tree of it has its git directory there.
+        let tree = root.join("tree");
+        std::fs::write(mono.join("f"), "x").unwrap();
+        git(&mono, &["add", "f"]);
+        git(&mono, &["commit", "-qm", "f"]);
+        git(&mono, &["worktree", "add", "-q", tree.to_str().unwrap()]);
+        assert_eq!(part.refuse_at(&tree, &run), Ok(()));
+        let whole = Sandboxes {
+            have: folder(&mono),
+            had: Vec::new(),
+        };
+        whole.refuse_at(&tree, &run).unwrap_err();
         git(&mono, &["config", "core.hooksPath", "pkg/hooks"]);
         part.refuse_at(&mono, &run).unwrap_err();
         // A folder in its git directory.
@@ -664,6 +708,16 @@ mod tests {
         std::fs::write(odd.join("HEAD"), "?").unwrap();
         let why = says(&odd).unwrap_err();
         assert!(why.contains("can't be told"), "{why}");
+    }
+
+    #[test]
+    fn a_folder_of_hooks_is_where_git_takes_it_for() {
+        let (_tmp, root, _) = places();
+        let at = bare(root.join("r.git"));
+        git(&at, &["config", "core.hooksPath", "~/no such folder"]);
+        let runs = Runs::of(&at, &run).unwrap();
+        let home = homes()[0].join("no such folder");
+        assert!(runs.hooks.contains(&home), "{:?}", runs.hooks);
     }
 
     #[test]
