@@ -3733,7 +3733,10 @@ back.
 Restarting a stopped sandbox re-uses its saved mounts (`deploy.json`): when
 its project clone is gone, Restart is refused with "This sandbox's project
 clone was removed; recreate the sandbox." (`check_restart_mounts`, also in
-the TUI's `/restart` and `nanosb restart`).
+the TUI's `/restart` and `nanosb restart`). A sandbox of which `nanosb apply` of an
+earlier version saved relative paths can't be started before the user says which
+folder they start at: its pane has no Start, and says the command that does it,
+`nanosb restart --from <folder> <name>` (`refuse_relative_paths`).
 
 `/add` has no flag to choose Folder mode for a git repository (a git
 repository always gets a clone; a non-git folder is always used in place),

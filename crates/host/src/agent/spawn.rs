@@ -182,41 +182,138 @@ fn write_spawn_files(sp: &SupervisorSpawn) -> anyhow::Result<std::fs::File> {
     Ok(supervisor_log)
 }
 
-/// Why the sandbox in `sandbox_dir` can't be started from its records: `nanosb
-/// apply` of an earlier version saved a path of its sandbox.yml that is relative
-/// to a folder they don't name. Taken from the current one, it could be another
-/// folder with the same name.
-pub fn refuse_relative_paths(sandbox_dir: &Path) -> Result<(), String> {
-    let read = |file: &str| std::fs::read(sandbox_dir.join(file)).ok();
-    let from_file = read("origin.json")
-        .and_then(|t| serde_json::from_slice::<Origin>(&t).ok())
-        .is_some_and(|o| o.source == "manifest");
-    let Some(deploy) = read("deploy.json")
-        .filter(|_| from_file)
-        .and_then(|t| serde_json::from_slice::<serde_json::Value>(&t).ok())
-    else {
-        return Ok(());
-    };
-    let inner = |field: &str| {
-        let text = deploy.get(field).and_then(|v| v.as_str());
-        text.and_then(|t| serde_json::from_str::<serde_json::Value>(t).ok())
-            .unwrap_or_default()
-    };
-    let (config, extra) = (inner("config_json"), inner("extra_mounts_json"));
-    let mounts = [&config["mounts"], &extra].map(|m| m.as_array().cloned().unwrap_or_default());
-    let hosts = mounts.iter().flatten().map(|m| &m["host_path"]);
-    let relative = std::iter::once(&config["project"]["path"])
-        .chain(hosts)
-        .filter_map(|p| p.as_str())
+/// What `nanosb apply` saved of a sandbox: its `deploy.json`, with the two JSON
+/// texts in it, and its origin.
+struct Applied {
+    deploy: serde_json::Value,
+    config: serde_json::Value,
+    mounts: serde_json::Value,
+    origin: Origin,
+}
+
+impl Applied {
+    /// `None` when it was not made by `nanosb apply`, or has no such records.
+    fn read(sandbox_dir: &Path) -> Option<Self> {
+        let read = |file: &str| std::fs::read(sandbox_dir.join(file)).ok();
+        let origin: Origin = serde_json::from_slice(&read("origin.json")?).ok()?;
+        if origin.source != "manifest" {
+            return None;
+        }
+        let deploy: serde_json::Value = serde_json::from_slice(&read("deploy.json")?).ok()?;
+        let inner = |field: &str| serde_json::from_str(deploy.get(field)?.as_str()?).ok();
+        let (config, mounts) = (inner("config_json"), inner("extra_mounts_json"));
+        Some(Self {
+            config: config.unwrap_or_default(),
+            mounts: mounts.unwrap_or_default(),
+            deploy,
+            origin,
+        })
+    }
+
+    /// The saved paths that are relative to a folder which is not saved.
+    fn relative(&mut self) -> Vec<&mut serde_json::Value> {
+        let mut all = Vec::new();
+        let mut mounts = vec![&mut self.mounts];
+        for (key, value) in self.config.as_object_mut().into_iter().flatten() {
+            match key.as_str() {
+                "mounts" => mounts.push(value),
+                "project" => all.extend(value.get_mut("path")),
+                _ => {}
+            }
+        }
+        let mounts = mounts.into_iter().filter_map(|m| m.as_array_mut());
+        all.extend(mounts.flatten().filter_map(|m| m.get_mut("host_path")));
         // (`~name/x` was never a path from the file's folder.)
-        .find(|p| Path::new(p).is_relative() && !p.starts_with('~'));
-    let Some(path) = relative else {
+        all.retain(|p| {
+            p.as_str()
+                .is_some_and(|p| Path::new(p).is_relative() && !p.starts_with('~'))
+        });
+        all
+    }
+}
+
+/// Why the sandbox in `sandbox_dir` can't be started from its records: `nanosb
+/// apply` of an earlier version saved paths of its sandbox.yml that are relative
+/// to a folder they don't name. Taken from the current one, that could be another
+/// folder with the same name. [`save_whole_paths`] is the way out.
+pub fn refuse_relative_paths(sandbox_dir: &Path) -> Result<(), String> {
+    let Some(mut applied) = Applied::read(sandbox_dir) else {
         return Ok(());
     };
-    let path = if path.is_empty() { "." } else { path };
+    let mut paths: Vec<String> = Vec::new();
+    for path in applied.relative() {
+        let path = path.as_str().unwrap_or_default();
+        let shown = format!("`{}`", if path.is_empty() { "." } else { path });
+        if !paths.contains(&shown) {
+            paths.push(shown);
+        }
+    }
+    if paths.is_empty() {
+        return Ok(());
+    }
+    let name = sandbox_dir.file_name().unwrap_or_default();
+    let name = name.to_string_lossy();
     Err(format!(
-        "An earlier version saved the path `{path}` of this sandbox without the folder it starts at, and a restart could take another one. Stop the sandbox if it runs, then run `nanosb apply -f <its sandbox.yml>` once: that starts it as it is and saves the whole path."
+        "An earlier version saved {} of the sandbox '{name}' without the folder that starts at. Say which one it is, the folder `nanosb apply` was run in: `nanosb restart --from <folder> {name}`. That saves the whole paths and starts the sandbox as it is.",
+        paths.join(", ")
     ))
+}
+
+/// Save the relative paths in the records of the sandbox whose start is `claimed`
+/// ([`refuse_relative_paths`]) as whole ones, from `folder`, as `nanosb apply`
+/// saves them now. Whether there were any. `Err`, with nothing changed: one of
+/// them leads to nothing there.
+pub fn save_whole_paths(claimed: &StartClaim, folder: &Path) -> Result<bool, String> {
+    let dir = claimed.dir();
+    let Some(mut applied) = Applied::read(dir) else {
+        return Ok(false);
+    };
+    let folder = sandbox::whole_config_file(&folder.join("sandbox.yml"))?;
+    let folder = folder.parent().unwrap_or(&folder);
+    // The folder of the file, as the file was named from `folder`.
+    let manifest = PathBuf::from(applied.origin.manifest_path.clone().unwrap_or_default());
+    let whole = sandbox::whole_config_file(&folder.join(&manifest))?;
+    let of_file = whole.parent().unwrap_or(&whole).to_path_buf();
+    let named = manifest.parent().unwrap_or(Path::new("")).to_path_buf();
+    let mut any = false;
+    for path in applied.relative() {
+        let saved = path.as_str().unwrap_or_default().to_string();
+        // As text, so it is what an apply of that file saves: `./app` keeps its `./`.
+        let before = named.join("");
+        let new = match saved.strip_prefix(before.to_str().unwrap_or_default()) {
+            _ if named.as_os_str() == saved.as_str() => of_file.clone(),
+            Some(rest) => of_file.join(rest),
+            None => folder.join(&saved),
+        };
+        if !new.exists() {
+            let shown = if saved.is_empty() { "." } else { &saved };
+            return Err(format!(
+                "there is no `{shown}` in {}, so nothing was changed",
+                folder.display()
+            ));
+        }
+        *path = serde_json::to_value(&new).map_err(|e| e.to_string())?;
+        any = true;
+    }
+    if !any {
+        return Ok(false);
+    }
+    applied.origin.manifest_path = Some(whole.to_string_lossy().into_owned());
+    let config = applied.config.to_string();
+    applied.deploy["config_json"] = config.clone().into();
+    applied.deploy["extra_mounts_json"] = applied.mounts.to_string().into();
+    // `deploy.json` last: until it is written, all of this can be done again.
+    for (file, text) in [
+        ("config.json", config),
+        ("origin.json", applied.origin.to_json()),
+        ("deploy.json", applied.deploy.to_string()),
+    ] {
+        let tmp = dir.join(format!("{file}.{}.tmp", std::process::id()));
+        std::fs::write(&tmp, text)
+            .and_then(|()| std::fs::rename(&tmp, dir.join(file)))
+            .map_err(|e| format!("{file} of the sandbox could not be written: {e}"))?;
+    }
+    Ok(true)
 }
 
 /// Why a stopped sandbox's restart would fail on its saved mounts: the
@@ -566,7 +663,7 @@ mod admission_tests {
             config(path);
             let why = check_restart_mounts(&dir).unwrap_err();
             assert!(
-                why.contains(said) && why.contains("nanosb apply -f"),
+                why.contains(said) && why.contains("nanosb restart --from <folder> sb"),
                 "{why}"
             );
         }

@@ -268,6 +268,11 @@ mod cli {
             /// lacks (Windows): that work is lost
             #[arg(long, requires = "new_disk")]
             discard_unsaved: bool,
+
+            /// The folder `nanosb apply` was run in, for a sandbox of which an
+            /// earlier version saved relative paths: saves the whole paths
+            #[arg(long, value_name = "FOLDER")]
+            from: Option<std::path::PathBuf>,
         },
 
         /// Show a sandbox's state, config, and mounts
@@ -842,12 +847,14 @@ mod cli {
                 allow_no_env,
                 new_disk,
                 discard_unsaved,
+                from,
             }) => {
                 cmd_restart(
                     &sandbox,
                     allow_no_env,
                     new_disk,
                     discard_unsaved,
+                    from.as_deref(),
                     cli.verbose,
                 )
                 .await
@@ -1481,10 +1488,25 @@ mod cli {
         allow_no_env: bool,
         new_disk: bool,
         discard_unsaved: bool,
+        from: Option<&std::path::Path>,
         verbose: bool,
     ) -> anyhow::Result<()> {
         if verbose {
             eprintln!("Restarting sandbox '{}'", sandbox_id);
+        }
+        if let Some(folder) = from {
+            let dir = nanosb_host::supervisor::sandbox_dir(sandbox_id);
+            if !dir.exists() {
+                anyhow::bail!("sandbox not found: {}", sandbox_id);
+            }
+            anyhow::ensure!(folder.is_dir(), "{} is no folder", folder.display());
+            // Refused while it runs: its supervisor has the paths it needs.
+            let claim = nanosb_host::starting::claim(&dir)?;
+            let saved =
+                nanosb_host::agent::save_whole_paths(&claim, folder).map_err(anyhow::Error::msg)?;
+            if !saved {
+                eprintln!("note: '{sandbox_id}' has no relative paths; --from changes nothing");
+            }
         }
         // A restart re-uses the saved mounts: refuse when the clone is gone.
         nanosb_host::agent::check_restart_mounts(&nanosb_host::supervisor::sandbox_dir(sandbox_id))

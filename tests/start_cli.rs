@@ -350,7 +350,9 @@ fn a_start_of_a_record_with_a_relative_path_is_refused() {
     let client = nanosb_client::SandboxClient::connect(&helper.socket).unwrap();
     let why = client.sandbox(NAME).start().unwrap_err().to_string();
     assert!(
-        why.contains("nanosb apply -f") && !started.exists(),
+        why.contains("`./src`")
+            && why.contains("nanosb restart --from <folder> busy")
+            && !started.exists(),
         "{why}"
     );
 }

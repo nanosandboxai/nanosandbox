@@ -400,7 +400,8 @@ nanosb pause <sandbox>         # Pause a running sandbox (freeze the guest)
 nanosb resume <sandbox>        # Resume a paused sandbox
 nanosb restart <sandbox>       # Restart a sandbox (in place when running);
                                #   --new-disk replaces a damaged disk, keeping its state
-                               #   (--discard-unsaved: also one with the project on it, Windows)
+                               #   (--discard-unsaved: also one with the project on it, Windows);
+                               #   --from <folder>: once, where an earlier version saved relative paths
 nanosb rm [-f] [--discard-unsaved] <sandbox>  # Remove a sandbox (--discard-unsaved: also one that works on its own disk, saved or not, Windows)
 nanosb describe <sandbox>      # Show a sandbox's resolved configuration (and `docker: <state>` when Docker is enabled)
 nanosb apply [-f sandbox.yml]  # Apply sandbox.yml (redeploy); supports --dry-run/--prune
@@ -431,8 +432,10 @@ A relative path in the file (`project.path`, `mounts`, `env_file`) starts at the
 folder of the file, wherever you run the command and however you name the file.
 What is saved and compared is the whole path. Earlier versions saved
 such paths as they were; that still counts as the same config. A stopped sandbox
-with such a record is not started by `nanosb restart`, which can't know the
-folder: run `nanosb apply -f <its sandbox.yml>` once.
+with such a record is not started by a restart, in the CLI, the TUI or the
+desktop app, as nobody knows the folder. Say which one it is, the folder
+`nanosb apply` was run in: `nanosb restart --from <folder> <sandbox>` saves the
+whole paths and starts it as it is (so does the next `nanosb apply` of its file).
 **Behaviour change:** the config hash no longer includes the env values (they
 travel in the boot env, never in the config) or the desktop app's `nanosb.*`
 labels, so a running sandbox whose entry sets `env:` / `env_file` is now

@@ -370,7 +370,7 @@ fn a_restart_never_takes_a_relative_path_for_another_folder() {
         let took = std::fs::read_to_string(&started);
         assert!(took.is_err(), "it was started in {took:?}: {out}");
         assert!(
-            !ok && out.contains("./app") && out.contains("nanosb apply -f"),
+            !ok && out.contains("./app") && out.contains("nanosb restart --from <folder> web"),
             "{out}"
         );
     }
