@@ -257,6 +257,30 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version: '1.27'
+      # The Mac mini has none of these: pinned here, as in checks-sdk.yml.
+      - uses: actions/setup-node@v7
+        if: ${{ inputs.only == '' || contains(inputs.only, 'sdk-live') }}
+        with:
+          node-version: '24'
+      - uses: actions/setup-java@v6
+        if: ${{ inputs.only == '' || contains(inputs.only, 'sdk-live') }}
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/setup-dotnet@v6
+        if: ${{ inputs.only == '' || contains(inputs.only, 'sdk-live') }}
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}/dotnet
+        with:
+          dotnet-version: '8.0.x'
+      - name: Maven
+        if: ${{ inputs.only == '' || contains(inputs.only, 'sdk-live') }}
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 5 -o maven.tar.gz https://archive.apache.org/dist/maven/maven-3/3.9.16/binaries/apache-maven-3.9.16-bin.tar.gz
+          echo "80ffca22aed9e8b9713a232f3394fd81d7f20322df75efdb2b047dbd3e3a23bb  maven.tar.gz" | shasum -a 256 -c -
+          tar xzf maven.tar.gz && rm maven.tar.gz
+          echo "$RUNNER_TEMP/apache-maven-3.9.16/bin" >> "$GITHUB_PATH"
       - name: Check macOS build dependencies
         run: |
           opt="$(brew --prefix)/opt"

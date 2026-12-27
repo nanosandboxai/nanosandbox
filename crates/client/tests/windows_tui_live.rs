@@ -424,6 +424,11 @@ fn tui_flags_keys_paste_resize_commands_and_sessions() {
         s.contains("Git sync:") || s.contains("nothing to sync") || s.contains("refs/nanosb")
     });
     command(&t, "/env TUI_SET=v1");
+    c.text(&t, "/env offers a restart", 15, "Restart it now? (y/n)");
+    t.send(b"n");
+    c.screen(&t, "n leaves it running", 15, |s| {
+        !s.contains("Restart it now?")
+    });
     command(&t, "/env");
     c.text(&t, "/env set and list", 15, "TUI_SET=****");
     command(&t, "/theme");
