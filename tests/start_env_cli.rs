@@ -308,9 +308,10 @@ fn a_restart_after_the_desktops_start_reads_the_env_file() {
     assert!(out.status.success(), "{out:?}");
     assert_eq!(home.given("web"), both);
 
-    // Taken out of the file, it is gone.
+    // Taken out of the file, it is missed.
     std::fs::write(&file, "OLD=val-o\n").unwrap();
     let out = home.nanosb(&["restart", "web"], &[], "elsewhere");
-    assert!(out.status.success(), "{out:?}");
-    assert_eq!(home.given("web"), map(&[("OLD", "val-o")]));
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert!(said(&out).contains("no value for NEW"), "{out:?}");
+    home.not_started("web");
 }

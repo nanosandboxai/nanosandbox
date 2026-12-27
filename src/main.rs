@@ -1590,6 +1590,7 @@ mod cli {
         let Some(EnvMissing(name, _)) = e.downcast_ref::<EnvMissing>() else {
             return e;
         };
+        let name = nanosb_host::boot_env::shell_word(name);
         anyhow::anyhow!(
             "{e}.\n  With values:    nanosb restart -e KEY=VALUE {name}   (-e KEY: this shell's value; --env-file FILE)\n  Without them:   nanosb restart --allow-no-env {name}"
         )

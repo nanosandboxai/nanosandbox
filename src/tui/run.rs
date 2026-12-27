@@ -2728,7 +2728,8 @@ pub(crate) fn restart_env(
         None if found.unnamed => Ok(None),
         None => Ok(Some(found.env)),
         Some(lacks) => Err(format!(
-            "'{name}' was not started, as its environment can't be found: {lacks}. In a shell: nanosb restart -e NAME=VALUE {name}"
+            "'{name}' was not started, as its environment can't be found: {lacks}. In a shell: nanosb restart -e NAME=VALUE {}",
+            nanosb_host::boot_env::shell_word(name)
         )),
     }
 }

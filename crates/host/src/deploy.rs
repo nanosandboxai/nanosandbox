@@ -315,11 +315,8 @@ impl Origin {
             if self.env_keys.contains(name) || self.own_env.get(name) == Some(value) {
                 continue;
             }
-            if of_files.get(name) == Some(value) {
-                continue;
-            }
             self.env_keys.push(name.clone());
-            if flags.is_none() {
+            if flags.is_none() && of_files.get(name) != Some(value) {
                 self.given_keys.push(name.clone());
             }
         }
