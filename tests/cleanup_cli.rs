@@ -25,13 +25,14 @@ struct Case {
 /// A project and a leftover clone of it with a file of the agent's.
 fn case(id: &str) -> Case {
     let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path().canonicalize().unwrap();
+    // (As a user has it: without the `\\?\` of Windows.)
+    let root = nanosb_platform::path::simplify(&tmp.path().canonicalize().unwrap());
     let home = root.join("home");
     let project = root.join("app");
     std::fs::create_dir_all(&project).unwrap();
     git(&project, &["init", "-q", "-b", "main"]);
     git(&project, &["commit", "-q", "--allow-empty", "-m", "init"]);
-    let hash = sandbox::project::clones_dir(&project);
+    let hash = sandbox::project::clones_dir(&project.canonicalize().unwrap());
     let clones = home
         .join(".nanosandbox/clones")
         .join(hash.file_name().unwrap());
