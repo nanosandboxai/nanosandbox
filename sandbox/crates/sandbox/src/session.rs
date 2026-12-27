@@ -8,10 +8,14 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::hash_map::DefaultHasher;
+use std::collections::HashMap;
 use std::fs;
 use std::hash::{Hash, Hasher};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
+
+use crate::config::{AgentSandboxConfig, McpServerConfig};
 
 /// Schema version for forward compatibility.
 pub const SESSION_VERSION: u32 = 1;
@@ -43,7 +47,8 @@ pub struct SessionPanel {
     pub display_name: Option<String>,
     /// Short sandbox ID (first 8 chars of UUID) — used to locate clone dir.
     pub sandbox_short_id: String,
-    /// Full sandbox config needed to recreate the sandbox.
+    /// Full sandbox config needed to recreate the sandbox. Saved without the
+    /// values of variables ([`Session::save_with_id`]); [`give_back`] fills them in.
     pub config: crate::config::AgentSandboxConfig,
     /// Absolute host path to the project clone directory.
     /// `None` if no project was mounted.
@@ -65,8 +70,14 @@ pub struct SessionPanel {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt: Option<String>,
     /// Environment variable **keys** that were set for this panel.
-    /// Values are NOT stored (security). On resume, values are re-read from host env.
+    /// Values are NOT stored (security). On resume they are looked up again, and
+    /// the ones that are not set are named.
     pub env_keys: Vec<String>,
+    /// Where their values came from, so a resume does not take another value of
+    /// the same name for them. A name that is missing here was derived. `None`:
+    /// saved by an older nanosb.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub env_from: Option<HashMap<String, EnvFrom>>,
     /// Whether the panel was visible in the grid.
     pub visible: bool,
     /// Whether the user actually interacted with the agent (sent keystrokes).
@@ -78,6 +89,33 @@ pub struct SessionPanel {
     /// When set, CLI should prefer this ID over generic latest-continue flags.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selected_agent_session_id: Option<String>,
+}
+
+/// Where the value of a panel's variable came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EnvFrom {
+    SandboxYml,
+    /// `.env`, `--env-file` or `--env` of the start of nanosb.
+    Startup,
+    /// `/add --env-file`.
+    PanelFile,
+    /// `/env KEY=VALUE`.
+    Typed,
+    /// The environment nanosb runs in.
+    Host,
+}
+
+impl std::fmt::Display for EnvFrom {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::SandboxYml => "sandbox.yml",
+            Self::Startup => "the startup env",
+            Self::PanelFile => "/add --env-file",
+            Self::Typed => "/env",
+            Self::Host => "the host's environment",
+        })
+    }
 }
 
 /// Issues discovered when validating a saved session.
@@ -107,6 +145,124 @@ impl std::fmt::Display for SessionIssue {
         } else {
             write!(f, "{}", self.message)
         }
+    }
+}
+
+impl SessionPanel {
+    /// The project the panel works on in its clone, as a resume takes it: what the
+    /// clone's own record says, else what was saved for the panel, else the one its
+    /// recorded branches are in; never the session's, which may be another. `Err`: why
+    /// it can't be resumed, as it is not sure where its work belongs.
+    pub fn project(&self) -> Result<PathBuf, String> {
+        let saved = self.config.sandbox.project.as_ref().map(|p| p.path.clone());
+        let Some(clone) = &self.clone_path else {
+            return saved.ok_or("it has no project".to_string());
+        };
+        let there = clone.exists();
+        let project = crate::project::leftover_clone_project(clone)
+            .or(saved)
+            .or_else(|| self.project_of_branches(clone, there))
+            .ok_or("its project is not known")?;
+        let real = project
+            .canonicalize()
+            .map_err(|e| format!("its project {}: {e}", project.display()))?;
+        crate::ProjectMount::detect(&project)?;
+        // They say where its work is saved. (Of a clone that is gone, only from
+        // which branch the next one is made.)
+        let inside = |repo: &Path| repo.canonicalize().is_ok_and(|r| r.starts_with(&real));
+        if there && !self.branches.iter().all(|(repo, _)| inside(repo)) {
+            let project = project.display();
+            return Err(format!("its branches are not all of its project {project}"));
+        }
+        Ok(project)
+    }
+
+    /// The folder above the recorded repositories whose clones are where `clone`
+    /// is; of a clone that is gone also the one repository there is.
+    fn project_of_branches(&self, clone: &Path, there: bool) -> Option<PathBuf> {
+        let dir = clone.parent()?.file_name()?;
+        let whose = |p: &&Path| crate::project::clones_dir(p).file_name() == Some(dir);
+        let mut above = self.branches.iter().flat_map(|(repo, _)| repo.ancestors());
+        let found = above.find(whose).map(Path::to_path_buf);
+        found.or_else(|| match &self.branches[..] {
+            [(repo, _)] if !there => Some(repo.clone()),
+            _ => None,
+        })
+    }
+}
+
+/// A saved session that names a clone.
+pub struct NamedIn {
+    file: PathBuf,
+    id: String,
+    /// `None`: it can't be read, or a newer nanosb wrote it.
+    session: Option<Session>,
+}
+
+impl NamedIn {
+    /// Every saved session that names `clone`, of whatever project.
+    pub fn all(clone: &Path) -> Vec<NamedIn> {
+        let root = nanosb_platform::sys::nanosb_home().join("sessions");
+        let entries = |dir: &Path| fs::read_dir(dir).into_iter().flatten().flatten();
+        let written = serde_json::to_string(clone).unwrap_or_default();
+        let mut found = Vec::new();
+        for file in entries(&root).flat_map(|dir| entries(&dir.path())) {
+            let id = file
+                .file_name()
+                .to_str()
+                .and_then(parse_session_id_from_filename);
+            let (Some(id), Ok(text)) = (id, fs::read_to_string(file.path())) else {
+                continue;
+            };
+            let session = serde_json::from_str::<Session>(&text).ok();
+            let session = session.filter(|s| s.version <= SESSION_VERSION);
+            let names = match &session {
+                Some(s) => s
+                    .panels
+                    .iter()
+                    .any(|p| p.clone_path.as_deref() == Some(clone)),
+                None => text.contains(&written),
+            };
+            if names {
+                let file = file.path();
+                found.push(NamedIn { file, id, session });
+            }
+        }
+        found
+    }
+
+    /// Whether a resume may go on in `clone`: not if every panel that names it is
+    /// refused ([`SessionPanel::project`]).
+    pub fn resumes(&self, clone: &Path) -> bool {
+        self.session.as_ref().is_none_or(|s| {
+            let mut panels = s.panels.iter();
+            panels.any(|p| p.clone_path.as_deref() == Some(clone) && p.project().is_ok())
+        })
+    }
+
+    /// How the user goes on in it, for a message.
+    pub fn how_to_resume(&self) -> String {
+        let id = &self.id;
+        let of = self.session.as_ref().map(|s| s.project_path.display());
+        let of = of.map_or("its project's folder".to_string(), |p| p.to_string());
+        format!("the saved session {id} goes on in it (`nanosb --session {id}` in {of})")
+    }
+
+    /// The clone is saved and removed: take the panels that name it out of the
+    /// session, and the session away with the last of them.
+    pub fn forget(self, clone: &Path) -> Result<(), String> {
+        let Some(mut session) = self.session else {
+            return Ok(());
+        };
+        let of = |p: &SessionPanel| p.clone_path.as_deref() == Some(clone);
+        session.panels.retain(|p| !of(p));
+        let done = match (session.is_empty(), self.file.parent()) {
+            (false, Some(dir)) => serde_json::to_vec_pretty(&session.without_values())
+                .map_err(std::io::Error::from)
+                .and_then(|text| write_private(dir, &self.file, &text)),
+            _ => fs::remove_file(&self.file),
+        };
+        done.map_err(|e| format!("{}: {e}", self.file.display()))
     }
 }
 
@@ -188,6 +344,103 @@ pub fn format_age(dt: &DateTime<Utc>) -> String {
         format!("{}m ago", duration.num_minutes())
     } else {
         "just now".to_string()
+    }
+}
+
+/// Write `file` in `dir`, whole or not at all and for the user only, in place of
+/// an earlier one.
+fn write_private(dir: &Path, file: &Path, content: &[u8]) -> std::io::Result<()> {
+    // Created with mode 0600 on Unix.
+    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+    nanosb_platform::sys::restrict_to_user(tmp.path(), false)?;
+    tmp.write_all(content)?;
+    tmp.as_file().sync_all()?;
+    tmp.persist(file).map_err(|e| e.error)?;
+    Ok(())
+}
+
+// ── What is not saved ────────────────────────────────────────────────
+
+/// The servers of `config`, those of its resolved agent too.
+fn servers_of(config: &mut AgentSandboxConfig) -> Vec<&mut HashMap<String, McpServerConfig>> {
+    let resolved = config.resolved_agent.as_mut();
+    std::iter::once(&mut config.mcp_servers)
+        .chain(resolved.map(|r| &mut r.mcp_servers))
+        .collect()
+}
+
+/// Stands for a value that is not saved, as an empty one can be meant.
+const NOT_SAVED: &str = "(not saved)";
+
+/// Take the values of variables out of `config`: its `env`, registry logins,
+/// and what an MCP server is given (`env`, `headers`, `url`; the names in the
+/// first two stay). Returns the names in `env`.
+fn take_values(config: &mut AgentSandboxConfig) -> Vec<String> {
+    for server in servers_of(config).into_iter().flat_map(|s| s.values_mut()) {
+        let values = server.env.values_mut().chain(server.headers.values_mut());
+        values
+            .filter(|v| !v.is_empty())
+            .for_each(|v| *v = NOT_SAVED.into());
+        server.url = None;
+    }
+    if let Some(docker) = config.sandbox.docker.as_mut() {
+        docker.registry_auths.clear();
+    }
+    std::mem::take(&mut config.sandbox.env)
+        .into_keys()
+        .collect()
+}
+
+/// Give the `config` of a saved session back what is not saved, from `now`: the
+/// same sandbox in the sandbox.yml that is loaded this time, whose values win
+/// over those an older nanosb saved. Returns the MCP servers that still lack
+/// something; one without its address is left out.
+pub fn give_back(config: &mut AgentSandboxConfig, now: Option<&AgentSandboxConfig>) -> Vec<String> {
+    let mut lacking = std::collections::BTreeSet::new();
+    if let Some(now) = now {
+        config.sandbox.env.extend(now.sandbox.env.clone());
+        if let (Some(docker), Some(now)) = (&mut config.sandbox.docker, &now.sandbox.docker) {
+            docker.registry_auths.clone_from(&now.registry_auths);
+        }
+    }
+    let known = |name: &str| {
+        let now = now?;
+        let resolved = now.resolved_agent.as_ref();
+        let own = now.mcp_servers.get(name);
+        own.or_else(|| resolved.and_then(|r| r.mcp_servers.get(name)))
+    };
+    for servers in servers_of(config) {
+        servers.retain(|name, server| {
+            if let Some(now) = known(name) {
+                server.clone_from(now);
+                return true;
+            }
+            let no_address = server.transport.is_remote() && server.url.is_none();
+            let given = server.env.len() + server.headers.len();
+            server.env.retain(|_, v| v != NOT_SAVED);
+            server.headers.retain(|_, v| v != NOT_SAVED);
+            if no_address || server.env.len() + server.headers.len() < given {
+                lacking.insert(name.clone());
+            }
+            !no_address
+        });
+    }
+    lacking.into_iter().collect()
+}
+
+/// Put the MCP servers `names`, which [`give_back`] found lacking, into `config` as
+/// `saved` has them: so the next session has them too.
+pub fn keep_lacking(
+    config: &mut AgentSandboxConfig,
+    mut saved: AgentSandboxConfig,
+    names: &[String],
+) {
+    for (servers, saved) in servers_of(config).into_iter().zip(servers_of(&mut saved)) {
+        for name in names {
+            if let Some(server) = saved.remove(name) {
+                servers.insert(name.clone(), server);
+            }
+        }
     }
 }
 
@@ -316,9 +569,14 @@ impl Session {
     ///
     /// When `session_id` is provided, the corresponding session file is overwritten.
     /// When `None`, a new session id is generated.
+    ///
+    /// The file holds the names of variables, never their values, and only the
+    /// user can read it.
     pub fn save_with_id(&self, session_id: Option<&str>) -> Result<String, String> {
         let dir = session_dir(&self.project_path);
         fs::create_dir_all(&dir).map_err(|e| format!("Failed to create session dir: {}", e))?;
+        // Older nanosb left files in it that others could read.
+        let _ = nanosb_platform::sys::restrict_to_user(&dir, true);
 
         let session_id = session_id
             .map(str::trim)
@@ -326,12 +584,24 @@ impl Session {
             .map(std::string::ToString::to_string)
             .unwrap_or_else(generate_session_id);
         let file = session_file_from_id(&dir, &session_id);
-        let content = serde_json::to_string_pretty(self)
+        let content = serde_json::to_string_pretty(&self.without_values())
             .map_err(|e| format!("Failed to serialize session: {}", e))?;
 
-        fs::write(&file, content).map_err(|e| format!("Failed to write session file: {}", e))?;
+        write_private(&dir, &file, content.as_bytes())
+            .map_err(|e| format!("Failed to write session file: {}", e))?;
 
         Ok(session_id)
+    }
+
+    /// This session as it is saved.
+    fn without_values(&self) -> Self {
+        let mut saved = self.clone();
+        for panel in &mut saved.panels {
+            panel.env_keys.extend(take_values(&mut panel.config));
+            panel.env_keys.sort();
+            panel.env_keys.dedup();
+        }
+        saved
     }
 
     /// Delete the session file and optionally the entire session directory.
@@ -484,6 +754,7 @@ mod tests {
                 model: None,
                 prompt: None,
                 env_keys: vec!["ANTHROPIC_API_KEY".to_string()],
+                env_from: None,
                 visible: true,
                 had_interaction: false,
                 selected_agent_session_id: None,
@@ -517,8 +788,113 @@ mod tests {
         assert!(err.contains("session-2.json"), "{err}");
     }
 
+    fn server(json: serde_json::Value) -> McpServerConfig {
+        serde_json::from_value(json).unwrap()
+    }
+
+    /// A panel whose config has a value everywhere one can be.
+    fn session_with_values(project: &Path) -> Session {
+        let mut s = make_test_session(project);
+        let config = &mut s.panels[0].config;
+        config.sandbox.env = [("A".to_string(), "marker-env".to_string())].into();
+        let local = serde_json::json!({"command": "c", "env": {"T": "marker-local", "EMPTY": ""}});
+        let remote = serde_json::json!({
+            "type": "http", "url": "https://h/marker-url", "headers": {"X": "marker-header"}
+        });
+        config.mcp_servers.insert("local".into(), server(local));
+        config
+            .mcp_servers
+            .insert("plain".into(), server(serde_json::json!({"command": "p"})));
+        let resolved = serde_json::json!({
+            "agent_name": "a", "prompt": "", "skills": [], "mcp_servers": {"remote": remote}
+        });
+        config.resolved_agent = Some(serde_json::from_value(resolved).unwrap());
+        config.sandbox.docker = Some(runtime_config::DockerConfig {
+            registry_auths: vec![serde_json::from_value(serde_json::json!({
+                "host": "r", "username": "u", "password": "marker-login"
+            }))
+            .unwrap()],
+            ..Default::default()
+        });
+        s
+    }
+
+    #[test]
+    fn what_is_saved_holds_names_and_no_values() {
+        let s = session_with_values(Path::new("/tmp/p"));
+        assert!(serde_json::to_string(&s).unwrap().contains("marker-login"));
+        let saved = s.without_values();
+        let text = serde_json::to_string(&saved).unwrap();
+        assert!(!text.contains("marker-"), "{text}");
+        assert_eq!(saved.panels[0].env_keys, ["A", "ANTHROPIC_API_KEY"]);
+        let _: Session = serde_json::from_str(&text).unwrap();
+    }
+
+    #[test]
+    fn what_was_not_saved_is_given_back_or_named() {
+        let whole = session_with_values(Path::new("/tmp/p")).panels.remove(0);
+        let saved = session_with_values(Path::new("/tmp/p")).without_values();
+        let saved = &saved.panels[0].config;
+
+        let mut config = saved.clone();
+        assert!(give_back(&mut config, Some(&whole.config)).is_empty());
+        let json = |c: &AgentSandboxConfig| serde_json::to_value(c).unwrap();
+        assert_eq!(json(&config), json(&whole.config));
+
+        // No sandbox.yml this time.
+        let mut config = saved.clone();
+        assert_eq!(give_back(&mut config, None), ["local", "remote"]);
+        let env = &config.mcp_servers["local"].env;
+        assert_eq!(
+            env.iter().collect::<Vec<_>>(),
+            [(&"EMPTY".into(), &"".into())]
+        );
+        assert_eq!(config.mcp_servers["plain"].command, "p");
+        let mut again = config.clone();
+        keep_lacking(
+            &mut again,
+            saved.clone(),
+            &["local".into(), "remote".into()],
+        );
+        assert_eq!(json(&again)["mcp_servers"], json(saved)["mcp_servers"]);
+        assert_eq!(
+            json(&again)["resolved_agent"],
+            json(saved)["resolved_agent"]
+        );
+        assert!(config.resolved_agent.unwrap().mcp_servers.is_empty());
+
+        // An older nanosb saved the values.
+        let mut config = whole.config.clone();
+        assert!(give_back(&mut config, None).is_empty());
+        assert_eq!(json(&config), json(&whole.config));
+    }
+
+    /// The file is new, the old one with its open mode is gone.
+    #[test]
+    fn a_session_file_is_replaced_by_one_for_the_user_only() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let file = tmp.path().join("session-1.json");
+        std::fs::write(&file, "older and longer").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        write_private(tmp.path(), &file, b"new").unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "new");
+        assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 1);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+    }
+
     #[test]
     fn test_session_dir_deterministic() {
+        // (Others change it meanwhile.)
+        let _home = crate::project::tests::TestHome::new();
         let path = Path::new("/home/user/my-project");
         let dir1 = session_dir(path);
         let dir2 = session_dir(path);
@@ -527,6 +903,8 @@ mod tests {
 
     #[test]
     fn test_session_dir_different_paths() {
+        // (Others change it meanwhile.)
+        let _home = crate::project::tests::TestHome::new();
         let dir1 = session_dir(Path::new("/home/user/project-a"));
         let dir2 = session_dir(Path::new("/home/user/project-b"));
         assert_ne!(dir1, dir2);

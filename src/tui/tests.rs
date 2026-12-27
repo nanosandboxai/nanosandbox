@@ -1122,13 +1122,14 @@ async fn resume_restores_model_onto_config() {
             model: Some("claude-sonnet-4-5-20250929".to_string()),
             prompt: None,
             env_keys: vec![],
+            env_from: None,
             visible: true,
             had_interaction: false,
             selected_agent_session_id: None,
         }],
     };
 
-    super::run::resume_session(&mut app, &session, &tx)
+    super::run::resume_session(&mut app, &session, &[], &tx)
         .expect("resume_session must accept a saved panel");
 
     assert_eq!(app.panels.len(), 1, "should resume 1 panel");
@@ -1141,6 +1142,347 @@ async fn resume_restores_model_onto_config() {
         Some("claude-sonnet-4-5-20250929"),
         "resume must restore the saved model onto the config"
     );
+}
+
+// ── Sign-in pages ────────────────────────────────────────────────────────────
+
+/// What the terminal shows opens a page once for each host, and only so many.
+#[tokio::test]
+async fn sign_in_pages_are_opened_once_and_not_without_end() {
+    use super::run::{due_sign_ins, scan_dirty_panel_urls, MAX_SIGN_INS, SIGN_IN_WINDOW};
+    use std::time::{Duration, Instant};
+    let start = Instant::now();
+    let mut app = App::new();
+    app.push_panel(AgentPanel::new("claude"));
+    let show_in = |app: &mut App, url: &str, at: Instant| {
+        let mut terminal = PanelTerminal::new(200, 5);
+        terminal.process_bytes(format!("{url}\r\n\r\nPrompt >").as_bytes());
+        app.panels[0].terminal = Some(terminal);
+        app.panels[0].url_scan_dirty = true;
+        scan_dirty_panel_urls(app, at);
+        let early = due_sign_ins(&mut app.panels[0], at + Duration::from_secs(1));
+        assert!(early.0.is_empty(), "it may still grow");
+        due_sign_ins(&mut app.panels[0], at + Duration::from_secs(2))
+    };
+    let mut refused = Vec::new();
+    let mut show = |url: &str, at: Instant| {
+        let (open, not) = show_in(&mut app, url, at);
+        refused.extend(not);
+        open
+    };
+    let port = |p| format!("https://claude.ai/a?redirect_uri=http://localhost:{p}/");
+    assert_eq!(show(&port(2001), start), [port(2001)]);
+    assert!(show(&port(2002), start).is_empty(), "another port");
+    let upper = port(2003).replace("claude", "CLAUDE");
+    assert!(show(&upper, start).is_empty(), "another spelling");
+
+    let hosts = [
+        "claude.com",
+        "cursor.com",
+        "github.com",
+        "goose.ai",
+        "charm.sh",
+        "cursor.sh",
+    ];
+    let shown = hosts.map(|h| show(&format!("https://{h}/a?x=1"), start).len());
+    assert_eq!(1 + shown.iter().sum::<usize>(), MAX_SIGN_INS);
+    let later = start + SIGN_IN_WINDOW + Duration::from_secs(5);
+    assert_eq!(show("https://opencode.ai/a?x=1", later).len(), 1);
+    assert_eq!(refused.last().unwrap(), "https://cursor.sh/a?x=1");
+    assert_eq!(1 + hosts.len() - MAX_SIGN_INS, refused.len());
+}
+
+/// The address of a page that was not opened is shown, and `/reconnect` allows it.
+#[tokio::test]
+async fn a_sign_in_page_past_the_limit_can_be_opened() {
+    use super::run::{MAX_SIGN_INS, SIGN_IN_WINDOW};
+    use std::time::{Duration, Instant};
+    let mut app = App::new();
+    let mut panel = AgentPanel::new("claude");
+    panel.set_supervisor("sign-in-limit".into());
+    app.push_panel(panel);
+    let now = Instant::now();
+    let (tx, _rx) = mpsc::unbounded_channel();
+    for host in ["claude.ai", "cursor.com"] {
+        app.panels[0].sign_ins = vec![now; MAX_SIGN_INS];
+        let url = format!("https://{host}/a?x=1");
+        let seen = now - Duration::from_secs(3);
+        let pending = &mut app.panels[0].pending_urls;
+        pending.insert(format!("https://{host}"), (url, seen));
+        let _ = handle_event(&mut app, AppEvent::Tick, &tx).await;
+    }
+    let said: Vec<_> = app.system_messages.iter().map(|m| &m.content).collect();
+    assert_eq!(said.len(), 1, "only the last: {said:?}");
+    assert!(said[0].ends_with("\nhttps://cursor.com/a?x=1"), "{said:?}");
+    assert!(said[0].contains("/reconnect"), "{said:?}");
+    assert!(now.elapsed() < SIGN_IN_WINDOW);
+
+    handle_command(&mut app, Command::Reconnect, &tx).await;
+    let panel = &app.panels[0];
+    assert!(panel.sign_ins.is_empty() && panel.opened_urls.is_empty());
+}
+
+// ── Saved sessions ───────────────────────────────────────────────────────────
+
+/// Forget the starts under way before they do anything (nothing has awaited).
+fn drop_starts(app: &mut App) {
+    for (_, start) in app.starts.drain() {
+        start.task.abort();
+    }
+}
+
+fn add_claude(env_file: Option<String>) -> Command {
+    Command::AddAgent {
+        agent: "claude".into(),
+        image: None,
+        tag: None,
+        project: None,
+        branch: None,
+        name: None,
+        auto_mode: false,
+        interactive: true,
+        prompt: None,
+        model: None,
+        use_env: vec![],
+        env_file,
+        run_as_root: false,
+        timeout: None,
+        permissions: None,
+    }
+}
+
+/// `/quit` saves the session without the value of any variable, whatever it
+/// came from, and says which ones a resume needs.
+#[tokio::test]
+async fn a_saved_session_holds_no_values_of_variables() {
+    let _env = crate::deploy::SPAWN_ENV.lock().await;
+    ensure_fake_running_supervisor();
+    ensure_test_agent_env();
+    let tmp = tempfile::tempdir().unwrap();
+    let project = tmp.path().canonicalize().unwrap();
+    let env_file = project.join("panel.env");
+    std::fs::write(&env_file, "FROM_FILE=marker-file\n").unwrap();
+    let mut app = App::new();
+    app.project_path = Some(project.clone());
+    app.runtime_env_pool
+        .insert("FROM_START".into(), "marker-start".into());
+    let (tx, mut rx) = mpsc::unbounded_channel();
+
+    let add = add_claude(Some(env_file.display().to_string()));
+    handle_command(&mut app, add, &tx).await;
+    let mut config = sandbox::AgentSandboxConfig::builder()
+        .name("from-yml")
+        .image("alpine:latest")
+        .env("FROM_YML", "marker-yml")
+        .build();
+    let server = sandbox::McpServerConfig {
+        env: [("TOKEN".to_string(), "marker-mcp".to_string())].into(),
+        command: "server".into(),
+        ..Default::default()
+    };
+    config.mcp_servers.insert("tools".into(), server);
+    super::run::add_agent_from_config(&mut app, "from-yml", config, &tx);
+    app.focused_panel = 0;
+    let set = Some(("TYPED".to_string(), "marker-typed".to_string()));
+    handle_command(&mut app, Command::Env { assignment: set }, &tx).await;
+    drop_starts(&mut app);
+    shut_down(&mut app, &mut rx, None).await;
+
+    let dir = sandbox::session::session_dir(&project);
+    let files: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    let saved = sandbox::session::Session::list(&project);
+    let text = std::fs::read_to_string(&files[0]).unwrap();
+    let _ = sandbox::session::Session::delete(&project, true);
+    assert_eq!(files.len(), 1, "{files:?}");
+    assert!(!text.contains("marker-"), "a value was saved");
+    assert!(!text.contains("test-anthropic"), "a detected key was saved");
+    let panels = &saved[0].session.panels;
+    for key in ["FROM_FILE", "FROM_START", "TYPED", "ANTHROPIC_API_KEY"] {
+        assert!(panels[0].env_keys.iter().any(|k| k == key), "{key}");
+    }
+    assert!(panels[1].env_keys.iter().any(|k| k == "FROM_YML"));
+    use sandbox::session::EnvFrom;
+    let from = |i: usize, key: &str| panels[i].env_from.as_ref().unwrap().get(key).copied();
+    assert_eq!(from(0, "FROM_FILE"), Some(EnvFrom::PanelFile));
+    assert_eq!(from(0, "FROM_START"), Some(EnvFrom::Startup));
+    assert_eq!(from(0, "TYPED"), Some(EnvFrom::Typed));
+    assert_eq!(from(0, "ANTHROPIC_API_KEY"), Some(EnvFrom::Host));
+    assert_eq!(from(1, "FROM_YML"), Some(EnvFrom::SandboxYml));
+}
+
+fn resume_t(key: &str) -> String {
+    format!("RESUME_T_{key}")
+}
+
+fn resume_config(keys: &[&str], value: &str) -> sandbox::AgentSandboxConfig {
+    let mut c = sandbox::AgentSandboxConfig::builder()
+        .name("resume-values")
+        .image("alpine:latest")
+        .build();
+    let env = keys.iter().map(|k| (resume_t(k), value.to_string()));
+    c.sandbox.env = env.collect();
+    c
+}
+
+/// A session with a panel whose variables `RESUME_T_*` came `from` those places;
+/// `None`: an older nanosb saved it, with the values `old`.
+fn resumable(
+    from: Option<&[(&str, sandbox::session::EnvFrom)]>,
+    keys: &[&str],
+    old: &[&str],
+) -> sandbox::session::Session {
+    sandbox::session::Session {
+        version: sandbox::session::SESSION_VERSION,
+        created_at: chrono::Utc::now(),
+        updated_at: chrono::Utc::now(),
+        project_path: std::env::temp_dir(),
+        config_hash: "test".to_string(),
+        panels: vec![sandbox::session::SessionPanel {
+            agent_name: "shell".to_string(),
+            display_name: None,
+            sandbox_short_id: "abcd1234".to_string(),
+            config: resume_config(old, "old"),
+            clone_path: None,
+            branches: vec![],
+            auto_mode: false,
+            permissions: sandbox::Permissions::Default,
+            agent_type: None,
+            model: None,
+            prompt: None,
+            env_keys: keys.iter().map(|k| resume_t(k)).collect(),
+            env_from: from.map(|f| f.iter().map(|(k, from)| (resume_t(k), *from)).collect()),
+            visible: true,
+            had_interaction: false,
+            selected_agent_session_id: None,
+        }],
+    }
+}
+
+/// Resume [`resumable`]. Every name but `GONE` has a value on the host; `yml` and
+/// `start` say what else has one now.
+async fn resumed(
+    from: Option<&[(&str, sandbox::session::EnvFrom)]>,
+    keys: &[&str],
+    old: &[&str],
+    yml: &[&str],
+    start: &[&str],
+) -> App {
+    for key in keys.iter().filter(|k| **k != "GONE") {
+        std::env::set_var(resume_t(key), "host");
+    }
+    let session = resumable(from, keys, old);
+    let mut app = App::new();
+    let start = start.iter().map(|k| (resume_t(k), "start".to_string()));
+    app.runtime_env_pool.extend(start);
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let yml = vec![("s".to_string(), resume_config(yml, "yml"))];
+    super::run::resume_session(&mut app, &session, &yml, &tx).unwrap();
+    drop_starts(&mut app);
+    app
+}
+
+fn resumed_values(app: &App, keys: &[&str]) -> Vec<String> {
+    let env = &app.panels[0].original_config.as_ref().unwrap().sandbox.env;
+    let value = |k: &&str| env.get(&format!("RESUME_T_{k}")).cloned();
+    keys.iter().map(|k| value(k).unwrap_or_default()).collect()
+}
+
+/// A resume looks the values up again. The host's value of a name that came from
+/// elsewhere is another one: it is not taken, and the name is said.
+#[tokio::test]
+async fn a_resume_gets_the_values_again_or_names_them() {
+    use sandbox::session::EnvFrom::*;
+    let from = [
+        ("YML", SandboxYml),
+        ("START", Startup),
+        ("HOST", Host),
+        ("FILE", PanelFile),
+        ("TYPED", Typed),
+        ("MOVED", Typed),
+    ];
+    let keys = from.map(|(k, _)| k);
+    let app = resumed(Some(&from), &keys, &[], &["YML"], &["START", "MOVED"]).await;
+    let got = resumed_values(&app, &keys);
+    assert_eq!(got, ["yml", "start", "host", "", "", "start"]);
+    let said = &app.system_messages[0].content;
+    assert!(
+        said.contains("shell: RESUME_T_FILE, RESUME_T_TYPED\n"),
+        "{said}"
+    );
+    let moved = "RESUME_T_MOVED from the startup env, before from /env\n";
+    assert!(said.contains(moved), "{said}");
+    assert!(
+        !said.contains("RESUME_T_HOST") && !said.contains("MCP"),
+        "{said}"
+    );
+}
+
+/// A session of an older nanosb: its own values are used if nothing nearer has
+/// them, and the host's for a name without one, which is said.
+#[tokio::test]
+async fn a_resume_of_an_older_session_says_what_the_host_gave() {
+    let keys = ["OLDYML", "OLD", "OLDHOST", "GONE"];
+    let old = ["OLDYML", "OLD"];
+    let app = resumed(None, &keys, &old, &["OLDYML"], &[]).await;
+    assert_eq!(resumed_values(&app, &keys), ["yml", "old", "host", ""]);
+    let said = &app.system_messages[0].content;
+    assert!(said.contains("shell: RESUME_T_GONE\n"), "{said}");
+    let host = "RESUME_T_OLDHOST from the host's environment\n";
+    assert!(said.contains(host), "{said}");
+}
+
+/// The agent's key is the host's now, not the one an older nanosb saved, and it
+/// is said.
+#[tokio::test]
+async fn the_hosts_key_wins_over_one_in_an_older_session() {
+    ensure_test_agent_env();
+    let mut session = resumable(None, &[], &[]);
+    let panel = &mut session.panels[0];
+    panel.config.sandbox.image = "claude".into();
+    let old = ("ANTHROPIC_API_KEY".to_string(), "old".to_string());
+    panel.env_keys = vec![old.0.clone()];
+    panel.config.sandbox.env = [old].into();
+    let mut app = App::new();
+    let (tx, _rx) = mpsc::unbounded_channel();
+    super::run::resume_session(&mut app, &session, &[], &tx).unwrap();
+    drop_starts(&mut app);
+    assert_eq!(app.panels[0].env["ANTHROPIC_API_KEY"], "test-anthropic");
+    let said = &app.system_messages[0].content;
+    assert!(said.contains("ANTHROPIC_API_KEY from the host"), "{said}");
+}
+
+/// What a resume lacks is in the session that is saved next: a later one, with
+/// the value there again, gets it.
+#[tokio::test]
+async fn what_a_resume_lacks_is_saved_again() {
+    use sandbox::session::EnvFrom::Typed;
+    let _env = crate::deploy::SPAWN_ENV.lock().await;
+    ensure_fake_running_supervisor();
+    let mut session = resumable(Some(&[("GONE", Typed)]), &["GONE"], &[]);
+    let server: sandbox::McpServerConfig =
+        serde_json::from_value(serde_json::json!({"type": "http"})).unwrap();
+    let servers = &mut session.panels[0].config.mcp_servers;
+    servers.insert("remote".into(), server);
+    let tmp = tempfile::tempdir().unwrap();
+    let project = tmp.path().canonicalize().unwrap();
+    let mut app = App::new();
+    app.project_path = Some(project.clone());
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    super::run::resume_session(&mut app, &session, &[], &tx).unwrap();
+    drop_starts(&mut app);
+    let config = app.panels[0].original_config.as_ref().unwrap();
+    assert!(config.mcp_servers.is_empty(), "the agent does not get it");
+    shut_down(&mut app, &mut rx, None).await;
+    let saved = sandbox::session::Session::list(&project);
+    let _ = sandbox::session::Session::delete(&project, true);
+    let panel = &saved[0].session.panels[0];
+    assert_eq!(panel.env_keys, ["RESUME_T_GONE"]);
+    let from = panel.env_from.as_ref().unwrap();
+    assert_eq!(from.get("RESUME_T_GONE"), Some(&Typed));
+    assert!(panel.config.mcp_servers.contains_key("remote"));
 }
 
 #[tokio::test]
@@ -1587,6 +1929,7 @@ async fn kill_says_where_a_moved_clone_was_saved() {
         }
         let mut app = App::new();
         let mut panel = AgentPanel::new("claude");
+        panel.original_config = config_of("moved-clone");
         panel.project_mount = Some(pm);
         app.panels.push(panel);
         app.focused_panel = 0;
@@ -1641,6 +1984,13 @@ async fn saved(
     }
 }
 
+/// A config of the sandbox `name`: every panel with a clone has one.
+fn config_of(name: &str) -> Option<sandbox::AgentSandboxConfig> {
+    ensure_fake_running_supervisor();
+    let config = sandbox::AgentSandboxConfig::builder().name(name).build();
+    Some(config)
+}
+
 /// A project `project` in `tmp` with a clone `id` that has work in it.
 fn worked_project(tmp: &std::path::Path, id: &str) -> (std::path::PathBuf, AgentPanel) {
     let src = tmp.join("project");
@@ -1663,6 +2013,7 @@ fn worked_project(tmp: &std::path::Path, id: &str) -> (std::path::PathBuf, Agent
     let clone = pm.setup_in(&tmp.join("clones"), id, &auto).unwrap();
     std::fs::write(clone.join("work"), "w").unwrap();
     let mut panel = AgentPanel::new("claude");
+    panel.original_config = config_of(id);
     panel.project_mount = Some(pm);
     (clone, panel)
 }
@@ -1735,7 +2086,7 @@ async fn restart_gives_up_work_on_a_disk_only_when_told_to() {
     config.sandbox.name = name.into();
     let (tx, mut rx) = mpsc::unbounded_channel();
     let (_give_up, cancelled) = tokio::sync::watch::channel(false);
-    super::run::spawn_supervisor_panel(config, 1, &tx, cancelled).await;
+    super::run::spawn_supervisor_panel(config, 1, &tx, cancelled, None).await;
     let failed = loop {
         match rx.recv().await.unwrap() {
             AppEvent::SandboxFailed { error, .. } => break error,
@@ -1961,44 +2312,237 @@ async fn an_automatic_removal_leaves_other_panels_usable() {
     assert!(super::run::drops_keys(&app));
 }
 
+fn env_app() -> App {
+    let mut app = App::new();
+    let mut panel = AgentPanel::new("claude");
+    panel.original_config = Some(sandbox::AgentSandboxConfig::default());
+    app.push_panel(panel);
+    app.focused_panel = 0;
+    app
+}
+
+async fn set_env(app: &mut App, key: &str, value: &str) {
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let assignment = Some((key.to_string(), value.to_string()));
+    handle_command(app, Command::Env { assignment }, &tx).await;
+}
+
+/// The next start reads the panel's config, so the value is there too.
 #[tokio::test]
 async fn handler_env_set() {
-    let mut app = App::new();
-    app.panels.push(AgentPanel::new("claude"));
-    app.focused_panel = 0;
+    let mut app = env_app();
+    set_env(&mut app, "K", "V").await;
+    let panel = &app.panels[0];
+    let config = panel.original_config.as_ref().unwrap();
+    assert_eq!(panel.env.get("K"), Some(&"V".into()));
+    assert_eq!(config.sandbox.env.get("K"), Some(&"V".into()));
+    // It has no sandbox, so no restart is offered.
+    let said = &app.system_messages[0].content;
+    assert!(said.contains("no sandbox"), "{said}");
+    assert!(app.offered_restart.is_none());
+}
+
+/// `n` leaves the sandbox alone, and says how it is done later.
+#[tokio::test]
+async fn a_restart_for_env_can_wait() {
+    let mut app = env_app();
+    app.panels[0].set_supervisor("env-later".into());
+    set_env(&mut app, "K", "V").await;
+    let text = render_screen(&mut app, 100, 40);
+    assert!(text.contains("Restart it now? (y/n)"), "{text}");
+
     let (tx, _rx) = mpsc::unbounded_channel();
+    let key = |c| {
+        AppEvent::Terminal(ratatui::crossterm::event::Event::Key(
+            ratatui::crossterm::event::KeyCode::Char(c).into(),
+        ))
+    };
+    let _ = handle_event(&mut app, key('x'), &tx).await;
+    assert!(app.offered_restart.is_some(), "any other key: still asked");
+    let _ = handle_event(&mut app, key('n'), &tx).await;
+    assert!(app.offered_restart.is_none() && app.system_messages.is_empty());
+    assert!(app.starts.is_empty() && !app.panels[0].reconnecting);
+    handle_command(&mut app, Command::Env { assignment: None }, &tx).await;
+    let list = &app.panels[0].chat_history.last().unwrap().content;
+    assert!(list.contains("/restart"), "{list}");
 
-    handle_command(
-        &mut app,
-        Command::Env {
-            assignment: Some(("K".into(), "V".into())),
-        },
-        &tx,
-    )
-    .await;
+    // Another message took the question's place: keys are typed again.
+    set_env(&mut app, "K", "W").await;
+    app.set_system_message(ChatMessage {
+        role: MessageRole::System,
+        content: "other".into(),
+    });
+    app.focus_global();
+    let _ = handle_event(&mut app, key('x'), &tx).await;
+    assert_eq!(app.global_input.text(), "x");
+}
 
+/// While the question shows, only a plain `y` is a yes: with Ctrl or Alt a key is
+/// what it always is.
+#[tokio::test]
+async fn keys_with_ctrl_do_not_answer_the_question() {
+    use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    let mut app = env_app();
+    app.panels[0].set_supervisor("env-ctrl".into());
+    set_env(&mut app, "K", "V").await;
+    app.focus_global();
+    app.global_input.set_text("typed before".into());
+    let (tx, _rx) = mpsc::unbounded_channel();
+    for (key, with) in [('y', KeyModifiers::CONTROL), ('y', KeyModifiers::ALT)] {
+        let key = KeyEvent::new(KeyCode::Char(key), with);
+        super::run::handle_key_event(&mut app, key, &tx).await;
+        assert!(app.starts.is_empty() && app.offered_restart.is_some());
+    }
+    let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+    super::run::handle_key_event(&mut app, ctrl_c, &tx).await;
+    assert_eq!(app.global_input.text(), "", "Ctrl+C clears the bar");
+    assert!(app.offered_restart.is_some());
+}
+
+/// The history that Up brings back has the command without the value.
+#[tokio::test]
+async fn the_command_history_holds_no_value() {
+    use ratatui::crossterm::event::KeyCode;
+    let mut app = env_app();
+    app.focus_global();
+    app.global_input.set_text("/env KEY=a secret".into());
+    let (tx, _rx) = mpsc::unbounded_channel();
+    super::run::handle_key_event(&mut app, KeyCode::Enter.into(), &tx).await;
+    assert_eq!(app.panels[0].env.get("KEY").unwrap(), "a secret");
+    assert_eq!(app.command_history.navigate_up(""), Some("/env KEY="));
+    assert_eq!(app.command_history.navigate_up(""), None);
+}
+
+/// What must be read stays until Esc; what comes later is added to it.
+#[tokio::test]
+async fn a_later_notice_leaves_a_message_that_stays() {
+    let mut app = App::new();
+    let message = |content: &str| ChatMessage {
+        role: MessageRole::System,
+        content: content.into(),
+    };
+    app.set_system_message_persistent(message("not set: A"));
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let notice = AppEvent::Notice("a notice".into());
+    let _ = handle_event(&mut app, notice, &tx).await;
+    let shown: Vec<_> = app.system_messages.iter().map(|m| &m.content).collect();
+    assert_eq!(shown, ["not set: A", "a notice"]);
+    assert_eq!(app.system_message_ticks, None);
+
+    // One that goes by itself is replaced.
+    app.set_system_message(message("short"));
+    let notice = AppEvent::Notice("a notice".into());
+    let _ = handle_event(&mut app, notice, &tx).await;
+    assert_eq!(app.system_messages.len(), 1);
+
+    let failed = AppEvent::StayingNotice("https://claude.ai/login?x=1".into());
+    let _ = handle_event(&mut app, failed, &tx).await;
+    let said = &app.system_messages.last().unwrap().content;
+    assert!(said.contains("https://claude.ai/login?x=1"), "{said}");
     assert_eq!(
-        app.panels[0].env.get("K"),
-        Some(&"V".into()),
-        "env should have K=V"
+        app.system_message_ticks, None,
+        "it stays: it is to be copied"
     );
 }
 
+/// A headless agent would run its task again: the question says so, also when it
+/// is done, and a new run shows nothing of the one before.
 #[tokio::test]
-async fn handler_env_list_no_assignment() {
-    let mut app = App::new();
-    let mut panel = AgentPanel::new("claude");
-    panel.env.insert("EXISTING".into(), "value".into());
-    app.panels.push(panel);
-    app.focused_panel = 0;
-    let (tx, _rx) = mpsc::unbounded_channel();
+async fn a_restart_of_a_headless_panel_runs_its_task_again() {
+    use super::app::HeadlessState;
+    for (status, says) in [
+        ("running", "runs its task again from the start"),
+        (
+            "completed",
+            "runs its task, which has ended, again from the start",
+        ),
+    ] {
+        let mut app = env_app();
+        let panel = &mut app.panels[0];
+        panel.auto_mode = true;
+        panel.set_supervisor("env-headless".into());
+        let mut state = HeadlessState::new("the task");
+        state.status = status.into();
+        state.agent_text = "earlier".into();
+        if status == "completed" {
+            state.finish(status);
+        }
+        panel.headless_state = Some(state);
+        set_env(&mut app, "K", "V").await;
+        let said = &app.system_messages[0].content;
+        assert!(said.contains(says), "{said}");
 
-    handle_command(&mut app, Command::Env { assignment: None }, &tx).await;
+        // Down by now, as nothing runs it: the start is a new one.
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let y = ratatui::crossterm::event::KeyCode::Char('y').into();
+        super::run::handle_key_event(&mut app, y, &tx).await;
+        assert_eq!(app.starts.len(), 1);
+        drop_starts(&mut app);
+        let state = app.panels[0].headless_state.as_ref().unwrap();
+        assert_eq!(
+            (state.task.as_str(), state.status.as_str()),
+            ("the task", "starting")
+        );
+        assert!(state.agent_text.is_empty() && state.completed_at.is_none());
+    }
+}
 
-    assert!(
-        !app.panels[0].chat_history.is_empty(),
-        "env list should push to chat_history"
+/// No part of a value is shown, in whatever script it is.
+#[tokio::test]
+async fn handler_env_list_shows_no_value() {
+    let mut app = env_app();
+    let env = &mut app.panels[0].env;
+    env.insert(
+        "WIDE".into(),
+        "\u{e9}\u{4e16}\u{754c}\u{1f511}-long-value".into(),
     );
+    env.insert("KEY".into(), "sk-secret1".into());
+    let (tx, _rx) = mpsc::unbounded_channel();
+    handle_command(&mut app, Command::Env { assignment: None }, &tx).await;
+    let list = &app.panels[0].chat_history[0].content;
+    assert_eq!(list, "Environment variables:\n  KEY=****\n  WIDE=****");
+
+    // A panel that joined a sandbox, which runs in a clone it does not know.
+    ensure_fake_running_supervisor();
+    let name = format!("env-joined-{}", std::process::id());
+    let dir = nanosb_host::supervisor::sandbox_dir(&name);
+    std::fs::create_dir_all(&dir).unwrap();
+    let state = serde_json::json!({
+        "sandbox_name": name, "state": "running", "pid": null, "exit_code": null,
+        "started_at": "t", "config_hash": "h", "supervisor_pid": std::process::id(),
+    });
+    std::fs::write(dir.join("state.json"), state.to_string()).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    new_repository(tmp.path());
+    let panel = &mut app.panels[0];
+    let config = panel.original_config.as_mut().unwrap();
+    config.sandbox.project = Some(runtime::config::ProjectConfig {
+        path: tmp.path().to_path_buf(),
+        branch: None,
+        mount_point: "/home/developer".into(),
+        auto_sync: false,
+    });
+    panel.set_supervisor(name);
+    panel.env_changed = true;
+    handle_command(&mut app, Command::Env { assignment: None }, &tx).await;
+    let _ = std::fs::remove_dir_all(&dir);
+    let list = &app.panels[0].chat_history[1].content;
+    assert!(list.contains("/stop, then /restart"), "{list}");
+}
+
+/// A git repository with a commit (without one it is a plain folder).
+fn new_repository(dir: &std::path::Path) {
+    for args in [
+        &["init", "-q"][..],
+        &["commit", "-q", "--allow-empty", "-m", "init"],
+    ] {
+        let done = std::process::Command::new("git")
+            .args(["-c", "user.email=t@t", "-c", "user.name=t"])
+            .args(args)
+            .current_dir(dir)
+            .status();
+        assert!(done.unwrap().success());
+    }
 }
 
 #[tokio::test]
@@ -3428,7 +3972,7 @@ async fn spawn_supervisor_panel_reports_project_mount_failure() {
 
     let (tx, mut rx) = mpsc::unbounded_channel();
     let (_cancel, cancelled) = tokio::sync::watch::channel(false);
-    spawn_supervisor_panel(config, 7, &tx, cancelled).await;
+    spawn_supervisor_panel(config, 7, &tx, cancelled, None).await;
     drop(tx);
 
     let mut events = Vec::new();
@@ -3479,7 +4023,7 @@ async fn a_start_that_waits_can_be_given_up() {
     let (tx, mut rx) = mpsc::unbounded_channel();
     let (cancel, cancelled) = tokio::sync::watch::channel(false);
     let start =
-        tokio::spawn(async move { spawn_supervisor_panel(config, 7, &tx, cancelled).await });
+        tokio::spawn(async move { spawn_supervisor_panel(config, 7, &tx, cancelled, None).await });
     let mut said = String::new();
     while !said.contains("Waiting for the last run") {
         match rx.recv().await {
@@ -3505,7 +4049,7 @@ async fn a_panel_whose_name_is_no_name_is_not_started() {
         .image("alpine:latest")
         .build();
     let (_stop, stopped) = tokio::sync::watch::channel(false);
-    spawn_supervisor_panel(config, 7, &tx, stopped).await;
+    spawn_supervisor_panel(config, 7, &tx, stopped, None).await;
     drop(tx);
     let mut failed = None;
     while let Some(event) = rx.recv().await {
@@ -3585,6 +4129,7 @@ async fn a_restart_after_a_stop_does_not_fail_on_the_last_runs_state() {
 mod a_start_under_way {
     use super::*;
     use crate::tui::run::add_agent_from_config;
+    use ratatui::crossterm::event::{Event, KeyCode};
     use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
     use std::time::{Duration, Instant};
@@ -3600,7 +4145,9 @@ mod a_start_under_way {
 
     /// A panel on a git project, whose supervisor says that the sandbox is
     /// `state` and goes no further. As nobody can ask it to end, it does so by
-    /// itself: after 3 s, one that runs at once. The start has not begun yet.
+    /// itself: after 3 s (also "runs", which is "running"), one that is "running"
+    /// at once, and one that "hangs" (running too) after a minute. The start has
+    /// not begun yet.
     async fn case(tag: &str, state: &str) -> Case {
         let env = crate::deploy::SPAWN_ENV.lock().await;
         ensure_fake_running_supervisor();
@@ -3612,12 +4159,17 @@ mod a_start_under_way {
         let name = format!("under-way-{tag}-{}", std::process::id());
         let stub = tmp.path().join("stub.sh");
         let script = format!(
-            "#!/bin/sh\necho $$ > '{}'\ncd '{}' || exit 1\nprintf '%s' '{}'$$'}}' > s.tmp && mv s.tmp state.json\nexec sleep {}\n",
+            "#!/bin/sh\necho $$ > '{}'\nprintf '%s' \"$NANOSB_BOOT_ENV\" > '{}'\ncd '{}' || exit 1\nprintf '%s' '{}'$$'}}' > s.tmp && mv s.tmp state.json\nexec sleep {}\n",
             tmp.path().join("pid").display(),
+            tmp.path().join("env").display(),
             sandbox_dir(&name).display(),
-            r#"{"sandbox_name":"b","state":"STATE","pid":null,"exit_code":null,"started_at":"new","config_hash":"x","supervisor_pid":"#
-                .replace("STATE", state),
-            if state == "running" { 0 } else { 3 }
+            r#"{"sandbox_name":"b","state":"STATE","pid":null,"exit_code":null,"started_at":"'$$'","config_hash":"x","supervisor_pid":"#
+                .replace("STATE", if ["runs", "hangs"].contains(&state) { "running" } else { state }),
+            match state {
+                "running" => 0,
+                "hangs" => 60,
+                _ => 3,
+            }
         );
         std::fs::write(&stub, script).unwrap();
         std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -3756,6 +4308,586 @@ mod a_start_under_way {
         assert_eq!(panel.clone_path, None);
         assert!(panel.config.sandbox.project.is_some(), "it is cloned again");
         let _ = sandbox::session::Session::delete(&project, true);
+    }
+
+    impl Case {
+        /// Until `done`, for 30 s at most.
+        async fn until(&mut self, what: &str, done: impl Fn(&Case) -> bool) {
+            let until = Instant::now() + Duration::from_secs(30);
+            while !done(self) {
+                assert!(Instant::now() < until, "{what}");
+                self.pump(Duration::from_millis(20)).await;
+            }
+        }
+
+        fn error(&self) -> Option<&str> {
+            self.app.panels[0].loading_error.as_deref()
+        }
+
+        /// A sandbox that runs, with work that is only in its clone, and `/env`
+        /// just asked for a restart.
+        async fn with_work_and_env(tag: &str, state: &str) -> (Case, PathBuf) {
+            let mut c = case(tag, state).await;
+            c.until("it runs", |c| c.app.panels[0].supervisor_name().is_some())
+                .await;
+            let clone = c.clones().remove(0);
+            std::fs::write(clone.join("work"), "by the agent").unwrap();
+            set_env(&mut c.app, "TYPED", "v").await;
+            (c, clone)
+        }
+
+        async fn restart(&mut self) {
+            let restart = Command::Restart {
+                target: None,
+                discard_unsaved: false,
+            };
+            handle_command(&mut self.app, restart, &self.tx).await;
+        }
+
+        /// The work is in the one clone there is, which the panel has.
+        fn goes_on_in(&self, clone: &Path) {
+            assert_eq!(self.clones(), [clone]);
+            assert!(clone.join("work").exists());
+            let mount = self.app.panels[0].project_mount.as_ref().unwrap();
+            assert_eq!(mount.worktree_base.as_deref(), Some(clone));
+        }
+
+        /// What the project's refs of saved work have of it.
+        fn saved_work(&self) -> String {
+            let git = |args: &[&str]| {
+                let out = std::process::Command::new("git")
+                    .args(args)
+                    .current_dir(self.tmp.path().join("project"))
+                    .output()
+                    .unwrap();
+                String::from_utf8_lossy(&out.stdout).into_owned()
+            };
+            let refs = git(&["for-each-ref", "--format=%(refname)", "refs/nanosb/"]);
+            let shown = refs.lines().map(|r| git(&["show", &format!("{r}:work")]));
+            shown.collect()
+        }
+
+        fn env_has_it(&self) -> bool {
+            let env = std::fs::read_to_string(self.tmp.path().join("env"));
+            env.is_ok_and(|env| env.contains("TYPED"))
+        }
+    }
+
+    /// A restart whose stop takes too long, and one whose start fails, leave the
+    /// work in a clone that the panel has; the next one goes on in it.
+    #[tokio::test]
+    async fn a_failed_restart_keeps_the_clone() {
+        let (mut c, clone) = Case::with_work_and_env("env-hang", "hangs").await;
+        c.restart().await;
+        c.until("the stop is given up", |c| c.app.starts.is_empty())
+            .await;
+        let error = c.error().unwrap();
+        assert!(
+            error.contains("still stopping") && error.contains("/restart"),
+            "{error}"
+        );
+        c.goes_on_in(&clone);
+        let force = nanosb_platform::process::StopKind::Force;
+        nanosb_platform::process::terminate(c.supervisor().unwrap(), force).unwrap();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+
+        // Stopped by now; this start fails.
+        let stub = std::env::var_os("NANOSB_BINARY_PATH").unwrap();
+        std::env::set_var("NANOSB_BINARY_PATH", "/usr/bin/false");
+        c.restart().await;
+        c.until("the start fails", |c| c.app.starts.is_empty())
+            .await;
+        let error = c.error().unwrap();
+        assert!(error.contains("/kill saves it"), "{error}");
+        c.goes_on_in(&clone);
+
+        std::env::set_var("NANOSB_BINARY_PATH", stub);
+        c.restart().await;
+        c.until("it is started", |c| c.app.starts.is_empty()).await;
+        assert_eq!(c.error(), None);
+        assert!(c.env_has_it());
+        c.goes_on_in(&clone);
+    }
+
+    /// The same with a sandbox that runs until it is asked: the stop works, the
+    /// start does not.
+    #[tokio::test]
+    async fn a_start_that_fails_after_the_stop_keeps_the_clone() {
+        let (mut c, clone) = Case::with_work_and_env("env-fail", "runs").await;
+        std::env::set_var("NANOSB_BINARY_PATH", "/usr/bin/false");
+        c.restart().await;
+        c.until("the start fails", |c| c.app.starts.is_empty())
+            .await;
+        assert!(c.error().is_some());
+        c.goes_on_in(&clone);
+        // `/kill` saves it to the project.
+        let kill = Command::Kill {
+            panel: None,
+            keep_clone: false,
+        };
+        handle_command(&mut c.app, kill, &c.tx).await;
+        c.until("it is killed", |c| c.app.panels.is_empty()).await;
+        assert!(c.clones().is_empty());
+        assert_eq!(c.saved_work(), "by the agent");
+    }
+
+    impl Case {
+        async fn down(&mut self) {
+            let name = self.name.clone();
+            let down =
+                move |_: &Case| super::super::run::kill_and_wait(&name, Duration::ZERO).is_ok();
+            self.until("it ended", down).await;
+        }
+
+        /// Start another sandbox of this name, on `project`.
+        async fn again_on(&mut self, project: &Path) {
+            let mut config = sandbox::AgentSandboxConfig::builder()
+                .name(&self.name)
+                .image("alpine:latest")
+                .cpus(1)
+                .memory_mb(64)
+                .project(project, None)
+                .build();
+            config.sandbox.command = Some("/bin/sh".into());
+            add_agent_from_config(&mut self.app, &self.name, config, &self.tx);
+            self.until("it is started", |c| c.app.starts.is_empty())
+                .await;
+            assert_eq!(self.error(), None);
+        }
+
+        /// The clone and its work are there, and the user is told once how to
+        /// save it to `project`.
+        fn kept_and_named(&self, clone: &Path, project: &Path) {
+            assert_eq!(
+                std::fs::read_to_string(clone.join("work")).unwrap(),
+                "by the agent"
+            );
+            let clone = clone.display().to_string();
+            let said = self.app.system_messages.iter().map(|m| &m.content);
+            let said: Vec<_> = said.filter(|m| m.contains(&clone)).collect();
+            assert_eq!(said.len(), 1, "{said:?}");
+            let how = format!("nanosb cleanup --clone {clone}");
+            assert!(said[0].contains(&how), "{said:?}");
+            let project = project.canonicalize().unwrap().display().to_string();
+            assert!(said[0].contains(&project), "{said:?}");
+            assert_eq!(self.app.system_message_ticks, None, "it stays");
+        }
+    }
+
+    /// Two projects have a sandbox of one name: the start of the second leaves the
+    /// clone of the first alone.
+    #[tokio::test]
+    async fn a_start_keeps_the_clone_of_another_project() {
+        let (mut c, clone) = Case::with_work_and_env("same-name", "runs").await;
+        c.down().await;
+        let first = c.app.project_path.clone().unwrap();
+        // Moved meanwhile: it is named where it was.
+        let was = first.canonicalize().unwrap().display().to_string();
+        let away = first.with_file_name("away");
+        std::fs::rename(&first, &away).unwrap();
+        let left = super::super::run::clones_left(&c.name, &sandbox_dir(&c.name));
+        assert!(left[0].contains(&format!(" of {was}.")), "{left:?}");
+        std::fs::rename(&away, &first).unwrap();
+
+        let other = c.tmp.path().join("other");
+        std::fs::create_dir(&other).unwrap();
+        new_repository(&other);
+        c.app = App::new();
+        c.again_on(&other).await;
+        c.kept_and_named(&clone, &first);
+        let refs = std::process::Command::new("git")
+            .args(["for-each-ref", "refs/nanosb/"])
+            .current_dir(&other)
+            .output();
+        assert!(
+            refs.unwrap().stdout.is_empty(),
+            "nothing of it is saved here"
+        );
+    }
+
+    /// A saved session's clone stays, also one of another project than the
+    /// session's.
+    #[tokio::test]
+    async fn a_start_keeps_the_clone_of_a_saved_session() {
+        let (mut c, clone) = Case::with_work_and_env("in-session", "runs").await;
+        let project = c.app.project_path.clone().unwrap();
+        let elsewhere = c.tmp.path().join("elsewhere");
+        std::fs::create_dir(&elsewhere).unwrap();
+        c.app.project_path = Some(elsewhere.clone());
+        c.app.should_quit = true;
+        shut_down(&mut c.app, &mut c.rx, None).await;
+        let saved = sandbox::session::Session::list(&elsewhere);
+        let of = saved[0].session.panels[0].clone_path.as_deref();
+        assert_eq!(of, Some(clone.as_path()));
+
+        c.down().await;
+        c.app = App::new();
+        c.again_on(&project).await;
+        let _ = sandbox::session::Session::delete(&elsewhere, true);
+        assert!(clone.join("work").exists());
+        assert_eq!(c.names(&clone), 1);
+        let said = &c.app.system_messages.last().unwrap().content;
+        assert!(
+            said.contains(&format!("--session {}", saved[0].id)),
+            "{said}"
+        );
+    }
+
+    impl Case {
+        /// `/quit`, for a session of the project `of`, which is returned.
+        async fn quit(&mut self, of: &Path) -> sandbox::session::Session {
+            self.app.project_path = Some(of.to_path_buf());
+            self.app.should_quit = true;
+            shut_down(&mut self.app, &mut self.rx, None).await;
+            self.down().await;
+            self.app = App::new();
+            let saved = sandbox::session::Session::list(of);
+            let _ = sandbox::session::Session::delete(of, true);
+            saved[0].session.clone()
+        }
+
+        async fn resume(&mut self, session: &sandbox::session::Session) {
+            super::super::run::resume_session(&mut self.app, session, &[], &self.tx).unwrap();
+            self.until("its start is over", |c| c.app.starts.is_empty())
+                .await;
+        }
+
+        fn names(&self, clone: &Path) -> usize {
+            let clone = clone.display().to_string();
+            let said = self.app.system_messages.iter();
+            said.filter(|m| m.content.contains(&clone)).count()
+        }
+
+        /// Another git project, in which nobody works.
+        fn other_project(&self) -> PathBuf {
+            let other = self.tmp.path().join("other");
+            std::fs::create_dir(&other).unwrap();
+            new_repository(&other);
+            other
+        }
+    }
+
+    /// The form in which a session was saved after a first resume.
+    fn as_saved_before(session: &mut sandbox::session::Session, clone: &Path) {
+        let config = &mut session.panels[0].config.sandbox;
+        config.project = None;
+        let home = sandbox::deploy::GUEST_HOME;
+        config.mounts.push(sandbox::Mount::virtiofs(clone, home));
+    }
+
+    fn saved_refs(project: &Path) -> String {
+        let refs = std::process::Command::new("git")
+            .args(["for-each-ref", "refs/nanosb/"])
+            .current_dir(project)
+            .output();
+        String::from_utf8(refs.unwrap().stdout).unwrap()
+    }
+
+    /// The clone a panel was resumed in is in use: nobody is told to clean it up,
+    /// and `/restart` goes on in it.
+    #[tokio::test]
+    async fn a_resumed_panel_works_in_its_clone() {
+        for before in [false, true] {
+            let (mut c, clone) = Case::with_work_and_env("resumed", "runs").await;
+            let project = c.app.project_path.clone().unwrap();
+            let mut session = c.quit(&project).await;
+            if before {
+                as_saved_before(&mut session, &clone);
+            }
+            c.resume(&session).await;
+            assert_eq!((c.error(), c.names(&clone)), (None, 0));
+            c.goes_on_in(&clone);
+            c.down().await;
+            c.restart().await;
+            c.until("it is started", |c| c.app.starts.is_empty()).await;
+            assert_eq!((c.error(), c.names(&clone)), (None, 0));
+            c.goes_on_in(&clone);
+            // The clone is mounted once.
+            let deploy = sandbox_dir(&c.name).join("deploy.json");
+            let deploy = std::fs::read_to_string(deploy).unwrap();
+            let deploy: serde_json::Value = serde_json::from_str(&deploy).unwrap();
+            let all = format!("{}{}", deploy["config_json"], deploy["extra_mounts_json"]);
+            assert_eq!(
+                all.matches(&clone.display().to_string()).count(),
+                1,
+                "{all}"
+            );
+        }
+    }
+
+    /// A panel on another project than its session's: its work goes to its own,
+    /// however often it was resumed.
+    #[tokio::test]
+    async fn a_panel_resumed_twice_keeps_its_own_project() {
+        for before in [false, true] {
+            let (mut c, clone) = Case::with_work_and_env("two-projects", "runs").await;
+            let own = c.app.project_path.clone().unwrap();
+            let of_session = c.other_project();
+            let mut session = c.quit(&of_session).await;
+            if before {
+                as_saved_before(&mut session, &clone);
+            }
+            for time in ["one", "two"] {
+                c.resume(&session).await;
+                assert_eq!(c.error(), None);
+                std::fs::write(clone.join("work"), time).unwrap();
+                session = c.quit(&of_session).await;
+                assert_eq!(c.saved_work(), time, "saved by /quit");
+                assert_eq!(saved_refs(&of_session), "");
+                let saved = session.panels[0].config.sandbox.project.as_ref();
+                let real = |p: &Path| p.canonicalize().unwrap();
+                assert_eq!(saved.map(|p| real(&p.path)), Some(real(&own)));
+            }
+            c.resume(&session).await;
+            std::fs::write(clone.join("work"), "last").unwrap();
+            c.down().await;
+            let kill = Command::Kill {
+                panel: None,
+                keep_clone: false,
+            };
+            handle_command(&mut c.app, kill, &c.tx).await;
+            c.until("it is killed", |c| c.app.panels.is_empty()).await;
+            assert!(!clone.exists());
+            assert_eq!(c.saved_work(), "last", "saved by /kill");
+            assert_eq!(saved_refs(&of_session), "");
+        }
+    }
+
+    /// A clone whose project is not known is not resumed, nor touched, and the
+    /// session goes on naming it.
+    #[tokio::test]
+    async fn a_clone_of_an_unknown_project_is_left_alone() {
+        let (mut c, clone) = Case::with_work_and_env("unknown", "runs").await;
+        let of_session = c.other_project();
+        let mut session = c.quit(&of_session).await;
+        let stray = c.tmp.path().join("stray");
+        std::fs::rename(&clone, &stray).unwrap();
+        as_saved_before(&mut session, &stray);
+        session.panels[0].clone_path = Some(stray.clone());
+        c.resume(&session).await;
+        assert!(c.error().unwrap().contains("project is not known"));
+        assert_eq!(c.names(&stray), 1);
+        let said = c.app.system_messages.last().unwrap().content.clone();
+        assert!(said.contains("stays as it is") && said.contains("--project"));
+        let again = c.quit(&of_session).await;
+        assert_eq!(again.panels[0].clone_path.as_ref(), Some(&stray));
+        assert!(stray.join("work").exists());
+        assert_eq!(saved_refs(&of_session), "");
+    }
+
+    /// The older form of a session, with the clone and its folder's record gone: it is
+    /// cloned again from the project that the branches are of, also when one of
+    /// several repositories has another name now. While the clone is there it is
+    /// not resumed then, as it is not sure where its work would go.
+    #[tokio::test]
+    async fn a_clone_that_is_gone_is_made_again() {
+        for (several, there) in [(false, false), (true, false), (true, true)] {
+            let mut c = case("gone", "runs").await;
+            let mut project = c.app.project_path.clone().unwrap();
+            if several {
+                drop_starts(&mut c.app);
+                c.app = App::new();
+                let all = c.tmp.path().join("all");
+                for repo in ["a", "b"] {
+                    std::fs::create_dir_all(all.join(repo)).unwrap();
+                    new_repository(&all.join(repo));
+                }
+                project = all;
+                c.again_on(&project).await;
+            } else {
+                c.until("it runs", |c| c.app.panels[0].supervisor_name().is_some())
+                    .await;
+            }
+            let mount = c.app.panels[0].project_mount.as_ref().unwrap();
+            let clone = mount.worktree_base.clone().unwrap();
+            let mut session = c.quit(&project).await;
+            as_saved_before(&mut session, &clone);
+            session.project_path = c.tmp.path().to_path_buf();
+            let _ = std::fs::remove_file(clone.with_file_name(".source"));
+            if !there {
+                std::fs::remove_dir_all(&clone).unwrap();
+            }
+            if several {
+                std::fs::rename(project.join("b"), project.join("renamed")).unwrap();
+            }
+            c.resume(&session).await;
+            let said = c.names(&clone);
+            if there {
+                assert!(c.error().unwrap().contains("not all of its project"));
+                assert_eq!(said, 1);
+                assert!(clone.join("a/.git").exists() && clone.join("b/.git").exists());
+                continue;
+            }
+            assert_eq!((c.error(), said), (None, 0), "{several}");
+            let panel = &c.app.panels[0];
+            let new = panel.project_mount.as_ref().unwrap();
+            assert!(new.worktree_base.as_ref().unwrap().exists());
+            let config = panel.original_config.as_ref().unwrap();
+            let real = |p: &Path| p.canonicalize().unwrap();
+            let of = &config.sandbox.project.as_ref().unwrap().path;
+            assert_eq!(real(of), real(&project));
+        }
+    }
+
+    /// A clone that is gone is not said to stay.
+    #[tokio::test]
+    async fn a_missing_clone_is_said_to_be_gone() {
+        let (mut c, clone) = Case::with_work_and_env("gone-all", "runs").await;
+        let project = c.app.project_path.clone().unwrap();
+        let session = c.quit(&project).await;
+        std::fs::remove_dir_all(&clone).unwrap();
+        std::fs::rename(&project, project.with_file_name("away")).unwrap();
+        c.resume(&session).await;
+        assert!(c.error().is_some());
+        let said = &c.app.system_messages.last().unwrap().content;
+        assert!(
+            said.contains("is gone") && !said.contains("stays"),
+            "{said}"
+        );
+    }
+
+    /// A clone that a fork works in too stays, also when the panel's sandbox was
+    /// never started.
+    #[tokio::test]
+    async fn the_clone_of_a_fork_stays_when_the_start_failed() {
+        for destroy in [false, true] {
+            let (mut c, clone) = Case::with_work_and_env("forked", "runs").await;
+            let project = c.app.project_path.clone().unwrap();
+            let session = c.quit(&project).await;
+            let fork = format!("{}-fork", c.name);
+            let records = sandbox_dir(&fork);
+            std::fs::create_dir_all(&records).unwrap();
+            for file in ["config.json", "deploy.json"] {
+                let copy = std::fs::read(sandbox_dir(&c.name).join(file)).unwrap();
+                std::fs::write(records.join(file), copy).unwrap();
+            }
+            let state = serde_json::json!({
+                "sandbox_name": fork, "state": "stopped", "pid": null, "exit_code": 0,
+                "started_at": "t", "config_hash": "h",
+            });
+            std::fs::write(records.join("state.json"), state.to_string()).unwrap();
+
+            std::env::set_var("NANOSB_BINARY_PATH", "/usr/bin/false");
+            c.resume(&session).await;
+            assert!(c.error().is_some());
+            assert_eq!(c.app.panels[0].supervisor_name(), None);
+            if destroy {
+                c.app.project_path = Some(project);
+                handle_command(&mut c.app, Command::Destroy, &c.tx).await;
+                shut_down(&mut c.app, &mut c.rx, None).await;
+            } else {
+                let kill = Command::Kill {
+                    panel: None,
+                    keep_clone: false,
+                };
+                handle_command(&mut c.app, kill, &c.tx).await;
+                c.until("it is killed", |c| c.app.panels.is_empty()).await;
+            }
+            let there = clone.join("work").exists();
+            let _ = std::fs::remove_dir_all(&records);
+            assert!(there, "the fork's clone is gone (destroy: {destroy})");
+        }
+    }
+
+    /// A panel that joined a sandbox does not know its clone. A start that failed
+    /// can be tried again, and the clone stays.
+    #[tokio::test]
+    async fn a_joined_panel_can_try_a_failed_start_again() {
+        let (mut c, clone) = Case::with_work_and_env("env-joined", "runs").await;
+        c.app.panels[0].project_mount = None;
+        c.app.offered_restart = None;
+        c.app.system_messages.clear();
+        let project = c.app.project_path.clone().unwrap();
+        c.down().await;
+        let stub = std::env::var_os("NANOSB_BINARY_PATH").unwrap();
+        std::env::set_var("NANOSB_BINARY_PATH", "/usr/bin/false");
+        c.restart().await;
+        c.until("the start fails", |c| c.app.starts.is_empty())
+            .await;
+        assert!(c.error().is_some());
+        c.kept_and_named(&clone, &project);
+
+        std::env::set_var("NANOSB_BINARY_PATH", stub);
+        c.restart().await;
+        assert_eq!(c.app.starts.len(), 1, "{:?}", c.app.status_message);
+        c.until("it is started", |c| c.app.starts.is_empty()).await;
+        assert_eq!(c.error(), None);
+        assert!(c.env_has_it());
+        assert_eq!(c.clones().len(), 2);
+        c.kept_and_named(&clone, &project);
+    }
+
+    /// `/restart` after `/stop` goes on in the same clone, whenever the end of the
+    /// terminal is heard of.
+    #[tokio::test]
+    async fn a_restart_after_a_stop_goes_on_in_the_clone() {
+        for (at_once, read_error) in [(true, false), (false, false), (false, true)] {
+            let (mut c, clone) = Case::with_work_and_env("stop-order", "runs").await;
+            c.app.offered_restart = None;
+            handle_command(&mut c.app, Command::Stop { target: None }, &c.tx).await;
+            if !at_once {
+                c.down().await;
+            }
+            let panel_id = c.app.panels[0].panel_id;
+            let end = match read_error {
+                true => AppEvent::ConsoleReadError {
+                    panel_id,
+                    error: "gone".into(),
+                },
+                false => AppEvent::TerminalDisconnected {
+                    panel_id,
+                    error: None,
+                },
+            };
+            let _ = handle_event(&mut c.app, end, &c.tx).await;
+            // Whatever that began.
+            for _ in 0..20 {
+                c.pump(Duration::from_millis(10)).await;
+            }
+            assert_eq!(c.app.panels.len(), 1, "{at_once} {read_error}");
+            c.restart().await;
+            assert_eq!(c.app.starts.len(), 1, "{:?}", c.app.status_message);
+            c.until("it is started", |c| c.app.starts.is_empty()).await;
+            assert_eq!(c.error(), None);
+            c.goes_on_in(&clone);
+        }
+    }
+
+    /// `/env` offers a restart; the sandbox then starts with the value, in the
+    /// clone it had.
+    #[tokio::test]
+    async fn the_restart_that_env_offers_gives_the_agent_the_value() {
+        let mut c = case("env", "runs").await;
+        let until = Instant::now() + Duration::from_secs(20);
+        while c.app.panels[0].supervisor_name().is_none() {
+            assert!(Instant::now() < until, "it never ran");
+            c.pump(Duration::from_millis(20)).await;
+        }
+        let clones = c.clones();
+        assert_eq!(clones.len(), 1);
+        let first = c.supervisor();
+        let assignment = Some(("TYPED".to_string(), "v 1".to_string()));
+        handle_command(&mut c.app, Command::Env { assignment }, &c.tx).await;
+        let said = c.app.system_messages[0].content.clone();
+        assert!(said.contains("Restart it now? (y/n)"), "{said}");
+        assert_eq!(c.supervisor(), first, "not before the user says so");
+
+        let y = AppEvent::Terminal(Event::Key(KeyCode::Char('y').into()));
+        let _ = handle_event(&mut c.app, y, &c.tx).await;
+        assert!(c.app.system_messages.is_empty());
+        let until = Instant::now() + Duration::from_secs(30);
+        while c.supervisor() == first || !c.app.starts.is_empty() {
+            assert!(Instant::now() < until, "it was not restarted");
+            c.pump(Duration::from_millis(20)).await;
+            assert_eq!(c.app.panels[0].loading_error, None);
+        }
+        let env = std::fs::read_to_string(c.tmp.path().join("env")).unwrap();
+        let env: std::collections::HashMap<String, String> = serde_json::from_str(&env).unwrap();
+        assert_eq!(env.get("TYPED").map(String::as_str), Some("v 1"));
+        assert_eq!(c.clones(), clones);
+        let mount = c.app.panels[0].project_mount.as_ref().unwrap();
+        assert_eq!(mount.worktree_base.as_ref(), clones.first());
+        drop_starts(&mut c.app);
     }
 
     #[tokio::test]

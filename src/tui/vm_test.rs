@@ -380,6 +380,127 @@ async fn test_interactive_tty_roundtrip() {
     );
 }
 
+/// `/env` reaches the agent: the restart it offers starts the sandbox with the
+/// value, and what the agent left in the project's clone is still there, also
+/// after a restart that failed, `/stop` and `/restart`, and `/quit` and a resume.
+///
+/// Run: `NANOSB_BINARY_PATH="$PWD/target/debug/nanosb" \
+///   cargo test -p nanosb-cli tui::vm_test::env_reaches_the_agent_by_the_restart_it_offers -- --ignored --nocapture`
+#[tokio::test]
+#[ignore]
+async fn env_reaches_the_agent_by_the_restart_it_offers() {
+    use ratatui::crossterm::event::{Event, KeyCode};
+    let name = format!("tui-env-test-{}", std::process::id());
+    let tmp = tempfile::tempdir().unwrap();
+    let project = tmp.path().canonicalize().unwrap().join("project");
+    std::fs::create_dir(&project).unwrap();
+    for args in [
+        &["init", "-q", "-b", "main"][..],
+        &["commit", "-q", "--allow-empty", "-m", "init"],
+    ] {
+        let git = std::process::Command::new("git")
+            .args(["-c", "user.email=t@t", "-c", "user.name=t"])
+            .args(args)
+            .current_dir(&project)
+            .status();
+        assert!(git.unwrap().success());
+    }
+    let mut config = AgentSandboxConfig::builder()
+        .name(&name)
+        .image("alpine:latest")
+        .cpus(1)
+        .memory_mb(512)
+        .timeout_secs(600)
+        .project(&project, None)
+        .build();
+    config.interactive = true;
+    config.sandbox.command = Some("/bin/sh".to_string());
+    // Counts its runs in the project, and says what it was given.
+    let script = "cd /home/developer; echo run >> runs; \
+                  echo \"RUN:$(wc -l < runs | tr -d ' ') GOT:[$TUI_TYPED]\"; \
+                  while read line; do :; done";
+    config.sandbox.command_args = vec!["-c".to_string(), script.to_string()];
+
+    let mut app = App::new();
+    let (tx, mut rx) = mpsc::unbounded_channel::<AppEvent>();
+    add_agent_from_config(&mut app, &name, config, &tx);
+    async fn shows(
+        app: &mut App,
+        rx: &mut mpsc::UnboundedReceiver<AppEvent>,
+        tx: &mpsc::UnboundedSender<AppEvent>,
+        what: &str,
+    ) -> bool {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
+        while tokio::time::Instant::now() < deadline {
+            let next = tokio::time::timeout(Duration::from_millis(500), rx.recv());
+            if let Ok(Some(ev)) = next.await {
+                let _ = handle_event(app, ev, tx).await;
+            }
+            let panel = &app.panels[0];
+            if let Some(why) = &panel.loading_error {
+                eprintln!("panel: {why}");
+                return false;
+            }
+            let screen = panel.terminal.as_ref().map(|t| t.screen().contents());
+            if screen.is_some_and(|s| s.contains(what)) {
+                return true;
+            }
+        }
+        false
+    }
+    let first = shows(&mut app, &mut rx, &tx, "RUN:1 GOT:[]").await;
+    let assignment = Some(("TUI_TYPED".to_string(), "typed value".to_string()));
+    handle_command(&mut app, Command::Env { assignment }, &tx).await;
+    let offered = app.offered_restart.is_some();
+    // The stop works, the start does not.
+    let supervisor = std::env::var_os("NANOSB_BINARY_PATH").expect("NANOSB_BINARY_PATH");
+    std::env::set_var("NANOSB_BINARY_PATH", "/usr/bin/false");
+    let y = AppEvent::Terminal(Event::Key(KeyCode::Char('y').into()));
+    let _ = handle_event(&mut app, y, &tx).await;
+    let ran = shows(&mut app, &mut rx, &tx, "RUN:2").await;
+    let failed = app.panels[0].loading_error.clone().unwrap_or_default();
+    std::env::set_var("NANOSB_BINARY_PATH", supervisor);
+    let restart = Command::Restart {
+        target: None,
+        discard_unsaved: false,
+    };
+    handle_command(&mut app, restart, &tx).await;
+    let second = shows(&mut app, &mut rx, &tx, "RUN:2 GOT:[typed value]").await;
+    handle_command(&mut app, Command::Stop { target: None }, &tx).await;
+    let restart = Command::Restart {
+        target: None,
+        discard_unsaved: false,
+    };
+    handle_command(&mut app, restart, &tx).await;
+    let third = shows(&mut app, &mut rx, &tx, "RUN:3 GOT:[typed value]").await;
+    // `/quit`, and a resume.
+    app.project_path = Some(project.clone());
+    app.should_quit = true;
+    super::run::shut_down(&mut app, &mut rx, None).await;
+    let saved = sandbox::session::Session::list(&project).remove(0).session;
+    let _ = sandbox::session::Session::delete(&project, true);
+    app = App::new();
+    super::run::resume_session(&mut app, &saved, &[], &tx).unwrap();
+    let resumed = shows(&mut app, &mut rx, &tx, "RUN:4 GOT:[]").await;
+
+    let client = crate::supervisor::client::SupervisorClient::new(&name);
+    let down = super::run::kill_and_wait(&name, Duration::from_secs(30));
+    if let Some(mut mount) = app.panels[0].project_mount.take() {
+        let _ = mount.teardown_with_notes();
+    }
+    let _ = std::fs::remove_dir_all(client.sandbox_dir());
+    assert!(first, "the first run did not show");
+    assert!(offered, "/env offered no restart");
+    assert!(
+        !ran && failed.contains("/restart goes on in it"),
+        "{failed}"
+    );
+    assert!(second, "the second run lacks the value or the clone's work");
+    assert!(third, "/stop and /restart did not go on in the clone");
+    assert!(resumed, "a resume did not go on in the clone");
+    assert_eq!(down, Ok(()));
+}
+
 /// Interactive mode launches the **real agent command** (no shell override).
 ///
 /// Unlike [`test_interactive_tty_roundtrip`] (which overrides the command with

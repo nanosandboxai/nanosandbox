@@ -80,7 +80,7 @@ impl ModelsRegistry {
                 }
             }
         }
-        Self::from_json(include_str!("../../../../../registries/models/models.json"))
+        Self::from_json(&crate::embedded::models())
     }
 
     /// Load from a specific file path. Auto-detects JSON vs YAML by extension.
