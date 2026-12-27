@@ -731,7 +731,7 @@ per-agent resolution rules (mode single/collapse/derived, overrides, OAuth) live
 `registries/models/providers.yaml` and are compiled by `scripts/models/sync.py` into
 `registries/models/provider-catalog.json`. Every consumer reads that artifact:
 
-- runtime — `sandbox/crates/sandbox/src/providers.rs` (embedded via `include_str!`)
+- runtime — `sandbox/crates/sandbox/src/providers.rs` (embedded, compressed by its `build.rs`)
 - configurator — `nanosandbox-ai/src/app/lib/agentKeys.ts` (reads the copied artifact)
 - validator — `scripts/models/validate.py` (collapse-aware)
 
