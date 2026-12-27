@@ -40,7 +40,7 @@ function Get-Sha256([string]$path) {
   }
 }
 
-# Unpack over what is there; nothing outside $into.
+# Unpack; nothing outside $into.
 function Expand-Zip([string]$path, [string]$into) {
   [void][Reflection.Assembly]::Load('System.IO.Compression.FileSystem, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089')
   $sep = [string][IO.Path]::DirectorySeparatorChar
@@ -61,6 +61,19 @@ function Expand-Zip([string]$path, [string]$into) {
     }
   } finally {
     $archive.Dispose()
+  }
+}
+
+# Rename what is in $from to its place in $into, over what is there; $last last.
+function Move-Files([string]$from, [string]$into, [string]$last) {
+  $files = [Collections.ArrayList]@([IO.Directory]::GetFiles($from, '*', [IO.SearchOption]::AllDirectories))
+  $files.Remove($last)
+  [void]$files.Add($last)
+  foreach ($file in $files) {
+    $to = [IO.Path]::Combine($into, $file.Substring($from.Length + 1))
+    [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($to))
+    [IO.File]::Delete($to)
+    [IO.File]::Move($file, $to)
   }
 }
 
@@ -95,6 +108,7 @@ $url = "$($base.TrimEnd('/'))/v$ver/$asset"
 
 $tmp = Join-Path ([IO.Path]::GetTempPath()) ("nanosb-ensure-" + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $tmp | Out-Null
+$stage = $null
 try {
   $zip = Join-Path $tmp $asset
   # TLS 1.2 for Windows PowerShell 5.1 on older .NET defaults.
@@ -127,13 +141,28 @@ try {
     Fail "sha256 mismatch for $url (expected $want, got $got)"
   }
 
+  # Unpacked beside its place and renamed into it, the helper last: a full disk or
+  # a kill in the middle leaves no half of a runtime that the next call takes for
+  # installed.
   New-Item -ItemType Directory -Force -Path $binDir | Out-Null
+  foreach ($left in [IO.Directory]::GetDirectories($home_, '.ensure-runtime-*')) {
+    if ([IO.Directory]::GetCreationTimeUtc($left) -lt [DateTime]::UtcNow.AddHours(-1)) {
+      Remove-Item -LiteralPath $left -Recurse -Force -ErrorAction SilentlyContinue
+    }
+  }
+  $stage = [IO.Path]::GetFullPath([IO.Path]::Combine($home_, '.ensure-runtime-' + [Guid]::NewGuid().ToString('N')))
+  Expand-Zip $zip $stage
+  $helper = [IO.Path]::Combine($stage, 'bin', 'nanosb-runtime.exe')
+  if (-not [IO.File]::Exists($helper)) { Fail "install failed (no bin\nanosb-runtime.exe in $asset)" }
   # A stale Docker-netfilter marker would keep bridge networking advertised for
   # firmware without the overlay; the bundle carries a fresh one when it applies.
   Remove-Item -LiteralPath (Join-Path $binDir 'libkrunfw.docker-netfilter') -Force -ErrorAction SilentlyContinue
-  Expand-Zip $zip $home_
+  Move-Files $stage $home_ $helper
+} catch {
+  Fail "install failed: $($_.Exception.Message)"
 } finally {
   Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
+  if ($stage) { Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue }
 }
 
 if (-not (Test-Path -LiteralPath $bin -PathType Leaf)) { Fail "install failed ($bin missing)" }
