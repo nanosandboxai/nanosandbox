@@ -67,6 +67,9 @@ impl std::fmt::Display for Stopped {
     }
 }
 
+/// How long the rest of its output may take once it has ended.
+const OUTPUT_REST: Duration = Duration::from_secs(5);
+
 /// How much of stderr is kept.
 const STDERR_MAX: u64 = 1 << 20;
 
@@ -111,6 +114,14 @@ pub fn run_in(
     #[cfg(windows)]
     let _ = heir;
     drop(guard);
+    // Something that it started and that left its group may hold its output open.
+    let until = Instant::now() + OUTPUT_REST;
+    while !(out.is_finished() && err.is_finished()) {
+        if Instant::now() >= until {
+            return Err(ended.err().unwrap_or(Stopped::Idle));
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
     let (stdout, stderr) = (out.join(), err.join());
     let cut = too_much.load(Ordering::SeqCst);
     let status = match ended {
@@ -228,7 +239,8 @@ impl Heir {
         // number can be another process's later.
         // `kill -9 -<group>`, never `kill -9 -- -<group>`: dash (Linux's
         // /bin/sh) takes `--` for a pid and kills nothing.
-        const WAIT: &str = "g=$1; shift; s=$(ps -o lstart= -p \"$g\"); read -r _; \
+        // (In UTC: the time zone may change while it waits.)
+        const WAIT: &str = "export TZ=UTC0; g=$1; shift; s=$(ps -o lstart= -p \"$g\"); read -r _; \
                             n=$(ps -o lstart= -p \"$g\"); \
                             if [ -z \"$n\" ] || [ \"$n\" = \"$s\" ]; then kill -9 \"-$g\" 2>/dev/null; fi; \
                             rm -rf -- \"$@\"; sleep 1; rm -rf -- \"$@\"";
@@ -462,6 +474,19 @@ mod tests {
     }
 
     /// It waits for what it started, which works: it is not idle.
+    /// Its answer is not whole while something holds its output open, and that is not
+    /// waited for either.
+    #[cfg(unix)]
+    #[test]
+    fn a_program_that_leaves_and_holds_the_output_holds_nothing_up() {
+        // (`perl` is on macOS and on the CI's Linux; `setsid` is not on macOS.)
+        let leaves = "perl -e 'use POSIX; exit if fork; POSIX::setsid(); sleep 60' ; echo done";
+        let start = Instant::now();
+        let done = sh(leaves, |_| {});
+        assert!(matches!(done, Err(Stopped::Idle)), "{done:?}");
+        assert!(start.elapsed() < Duration::from_secs(30));
+    }
+
     #[test]
     fn what_it_started_counts() {
         let ms = Duration::from_millis;

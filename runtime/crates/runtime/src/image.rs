@@ -2211,8 +2211,16 @@ fn orphaned_bundles(bundles: &Path, sandboxes: &Path, age: std::time::Duration) 
 }
 
 /// Whether a sandbox in the folder `sandboxes` may be running: its VM holds
-/// `vm.lock`, or its last state is not one of the end. What can't be read counts.
+/// `vm.lock`, or a process that its state names is there. (A state says `running` for
+/// ever when the supervisor was killed.) What can't be read counts.
 fn may_run(sandboxes: &Path) -> bool {
+    let there = |pid: &serde_json::Value| {
+        let pid = pid.as_i64().and_then(|p| i32::try_from(p).ok());
+        pid.filter(|p| *p > 0).is_some_and(|pid| {
+            let open = nanosb_platform::process::ProcessHandle::open(pid);
+            !matches!(open, Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+        })
+    };
     let runs = |dir: PathBuf| {
         let state = match fs::read(dir.join("state.json")) {
             Ok(text) => serde_json::from_slice::<serde_json::Value>(&text).ok(),
@@ -2220,8 +2228,8 @@ fn may_run(sandboxes: &Path) -> bool {
             Err(_) => None,
         };
         let over = state.is_some_and(|s| {
-            let state = &s["state"];
-            state.is_null() || state == "stopped" || state == "error"
+            let ended = s["state"] == "stopped" || s["state"] == "error";
+            ended || !(there(&s["supervisor_pid"]) || there(&s["pid"]))
         });
         !over || nanosb_platform::sys::is_locked(&dir.join("vm.lock")).unwrap_or(true)
     };
@@ -3787,8 +3795,8 @@ mod tests {
         let bundles = home.path().join("bundles");
         let sandbox = home.path().join("sandboxes/web");
         std::fs::create_dir_all(&sandbox).unwrap();
-        let state = |state: &str| {
-            let state = format!(r#"{{"state":"{state}"}}"#);
+        let state = |state: &str, supervisor: u32| {
+            let state = format!(r#"{{"state":"{state}","supervisor_pid":{supervisor}}}"#);
             std::fs::write(sandbox.join("state.json"), state).unwrap();
         };
         let orphans = || {
@@ -3807,11 +3815,14 @@ mod tests {
         std::fs::create_dir(bundles.join("earlier")).unwrap();
         std::thread::sleep(std::time::Duration::from_millis(20));
 
-        state("running");
+        state("running", std::process::id());
         assert_eq!(orphans(), ["over"]);
+        // It was killed.
+        state("running", i32::MAX as u32);
+        assert_eq!(orphans(), ["earlier", "over"]);
         std::fs::write(sandbox.join("state.json"), "{").unwrap();
         assert_eq!(orphans(), ["over"]);
-        state("stopped");
+        state("stopped", 0);
         let vm = nanosb_platform::sys::lock_exclusive(&sandbox.join("vm.lock")).unwrap();
         assert_eq!(orphans(), ["over"]);
         drop(vm);
