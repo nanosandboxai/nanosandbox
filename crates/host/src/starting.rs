@@ -371,7 +371,9 @@ impl StartClaim {
         let config = std::fs::read(self.dir.join("config.json")).unwrap_or_default();
         let config: serde_json::Value = serde_json::from_slice(&config).unwrap_or_default();
         let client = SupervisorClient::at(self.dir.clone());
-        let failed = |s: SupervisorState| s.state == SandboxState::Error;
+        // (One whose supervisor was killed says `error` too, while it was starting:
+        // that is no failure that its state explains.)
+        let failed = |s: SupervisorState| s.state == SandboxState::Error && !s.ended_unseen;
         if config["ephemeral"] != true
             || crate::deploy::kept_work(&self.dir).is_some()
             || client.read_state().is_some_and(failed)
