@@ -271,7 +271,7 @@ fn docker_status_in(sandbox_dir: &std::path::Path) -> Option<DockerStatus> {
 }
 
 /// True when `pid` is stopped (a `pause`d VM: SIGSTOP on Unix,
-/// `NtSuspendProcess` on Windows). If the state cannot be read, the VM counts
+/// every thread suspended on Windows). If the state cannot be read, the VM counts
 /// as not stopped and the guest read relies on [`DOCKER_STATUS_TIMEOUT`].
 pub fn process_is_stopped(pid: i32) -> bool {
     nanosb_platform::process::is_suspended(pid).unwrap_or(false)
@@ -840,8 +840,7 @@ fn handle_wait(
     }
 }
 
-/// Pausing a paused VM changes nothing: Windows counts suspends, so a second
-/// one would need a second resume.
+/// Pausing a paused VM changes nothing.
 fn pause_vm(stream: &mut LocalStream, ctx: &Ctx) -> std::io::Result<()> {
     // Not while a snapshot has the VM suspended: it resumes it afterwards.
     let Some(_hold) = snapshot_hold(stream, ctx) else {
@@ -2506,7 +2505,7 @@ mod tests {
                 Response::Ok { .. }
             ));
             let paused = wait_for(true);
-            // Twice: one resume is still enough (Windows counts suspends).
+            // Twice: one resume is still enough.
             assert!(matches!(
                 ask(Request::Pause { name: None }),
                 Response::Ok { .. }

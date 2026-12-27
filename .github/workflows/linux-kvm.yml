@@ -97,7 +97,8 @@ jobs:
           USERPROFILE="$(cygpath -w "$test_home")"; NANOSB_HOME="$(cygpath -w "$test_home/nanosb-home")"
           export HOME="$test_home" USERPROFILE NANOSB_HOME
           IFS=, read -ra names <<< "$ONLY"
-          bad=0; for i in 1 2 3; do cargo test -p nanosb-desktop --lib -- --nocapture "${names[@]}" || bad=1; done; exit $bad
+          pkg=nanosb-desktop; case "${names[0]}" in platform) pkg=nanosb-platform; names=("${names[@]:1}");; esac
+          bad=0; for i in 1 2 3; do cargo test -p $pkg --lib -- --nocapture "${names[@]}" || bad=1; done; exit $bad
 
   linux:
     name: Probe Linux (azure-kvm)
