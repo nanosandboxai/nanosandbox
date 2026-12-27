@@ -169,6 +169,7 @@ async fn an_early_vm_exit_fails_the_loading_panel_at_once_with_its_reason() {
         notices: Vec::new(),
         exec_ready: false,
         ending: false,
+        ended_unseen: false,
     };
     std::fs::write(
         dir.join("state.json"),

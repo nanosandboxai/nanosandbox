@@ -492,6 +492,14 @@ describe("a stopped sandbox", () => {
     ipc.recreateBlocked = null;
   });
 
+  it("a_run_that_ended_unseen_is_stopped_with_its_reason", async () => {
+    const reason = "It ended without a word: the computer restarted, or its process was killed.";
+    const el = await mount(stopped({ status: { kind: "Stopped", code: null, failed: false, reason, startable: true } }));
+    expect(el.shadowRoot?.querySelector(".startup .head")?.textContent?.trim()).toBe("Stopped");
+    expect(el.shadowRoot?.querySelector(".startup .msg.plain")?.textContent).toBe(reason);
+    expect(el.shadowRoot?.querySelector(".ph .chip")?.textContent).toBe("Stopped");
+  });
+
   it("a_sandbox_that_cannot_be_started_again_offers_no_start", async () => {
     ipc.recreateBlocked = null;
     ipc.starts = [];

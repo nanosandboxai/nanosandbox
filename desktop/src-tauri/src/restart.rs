@@ -242,6 +242,7 @@ mod tests {
             notices: Vec::new(),
             exec_ready: false,
             ending: false,
+            ended_unseen: false,
         }
     }
 

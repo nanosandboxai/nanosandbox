@@ -1740,7 +1740,7 @@ mod cli {
             println!("State:     {:?}", state.state);
             println!("PID:       {:?}", state.pid);
             println!("Exit code: {:?}", state.exit_code);
-            if client.is_unseen(&state) {
+            if state.gone_without_a_word() {
                 println!(
                     "Ended:     {}",
                     nanosb_host::supervisor::client::ENDED_UNSEEN
@@ -1986,11 +1986,11 @@ mod cli {
                 captured.push_str(&new);
             }
             if let Some(state) = ended {
-                let unseen = client.is_unseen(&state);
+                let unseen = state.gone_without_a_word();
                 if unseen {
                     eprintln!("{}", nanosb_host::supervisor::client::ENDED_UNSEEN);
                 }
-                let failed = state.failure.is_some() && !unseen;
+                let failed = state.failure.is_some() && !state.ended_unseen;
                 let why = failed.then(|| state.start_failure_message());
                 break (state.exit_code.unwrap_or(255), why);
             }

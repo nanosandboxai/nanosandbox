@@ -502,6 +502,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         notices: Vec::new(),
         exec_ready: false,
         ending: false,
+        ended_unseen: false,
     };
     write_state(&sandbox_dir, &state);
 
@@ -711,6 +712,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         notices: notices.clone(),
         exec_ready,
         ending: false,
+        ended_unseen: false,
     };
     write_state(&sandbox_dir, &state);
 
@@ -958,6 +960,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
                         notices: notices.clone(),
                         exec_ready,
                         ending: false,
+                        ended_unseen: false,
                     };
                     let lines = || {
                         // The readers have what the VM that ended left.
@@ -1268,6 +1271,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
             notices,
             exec_ready: false,
             ending: false,
+            ended_unseen: false,
         };
         match unrun {
             Some(reason) => {
@@ -2506,6 +2510,7 @@ fn write_error_state(sandbox_dir: &Path, name: &str, started_at: &str, config_ha
         notices: Vec::new(),
         exec_ready: false,
         ending: false,
+        ended_unseen: false,
     };
     write_state(sandbox_dir, &state);
 }
@@ -3248,6 +3253,7 @@ fn read_current_state(sandbox_dir: &Path) -> SupervisorState {
             notices: Vec::new(),
             exec_ready: false,
             ending: false,
+            ended_unseen: false,
         });
     reconcile(state)
 }
@@ -3658,6 +3664,7 @@ exit 0
             notices: Vec::new(),
             exec_ready: false,
             ending: false,
+            ended_unseen: false,
         };
         write_state(dir.path(), &st);
         assert!(owns_sandbox_dir(dir.path()));
@@ -3873,6 +3880,7 @@ exit 0
             notices: Vec::new(),
             exec_ready: false,
             ending: false,
+            ended_unseen: false,
         }
     }
 
@@ -3917,6 +3925,7 @@ exit 0
             notices: Vec::new(),
             exec_ready: false,
             ending: false,
+            ended_unseen: false,
         };
         let reconciled = reconcile(state.clone());
         assert_eq!(reconciled, state);
@@ -4387,6 +4396,7 @@ exit 0
                 notices: Vec::new(),
                 exec_ready: false,
                 ending: false,
+                ended_unseen: false,
             },
         );
         let ctl = Arc::new(boot_control::BootControl {
@@ -4492,6 +4502,7 @@ exit 0
             notices: Vec::new(),
             exec_ready: false,
             ending: false,
+            ended_unseen: false,
         };
         let reason = vm_log::exit_reason(
             &["Couldn't find or load libkrunfw.5.dylib".to_string()],
@@ -4568,6 +4579,7 @@ exit 0
             notices: Vec::new(),
             exec_ready: false,
             ending: false,
+            ended_unseen: false,
         };
         write_state(&tmp, &state);
         assert!(!tmp.join("state.json.tmp").exists());
@@ -4634,6 +4646,7 @@ exit 0
             notices: Vec::new(),
             exec_ready: false,
             ending: false,
+            ended_unseen: false,
         };
         let read = || -> SupervisorState {
             serde_json::from_str(&std::fs::read_to_string(tmp.join("state.json")).unwrap()).unwrap()

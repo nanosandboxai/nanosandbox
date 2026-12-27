@@ -550,15 +550,20 @@ fn every_look_at_a_dead_sandbox_says_the_same() {
         let first = client.ask(&wait());
         std::thread::sleep(Duration::from_millis(20));
         assert_eq!(client.ask(&wait()), first, "another end");
-        // `nanosb ps` looks at the files itself.
+        // `nanosb ps` and `describe` look at the files themselves.
         let dir = helper.home.path().join("sandboxes/sb");
         std::fs::write(dir.join("config.json"), "{}").unwrap();
-        let ps = Command::new(env!("CARGO_BIN_EXE_nanosb"))
-            .args(["--format", "json", "ps", "-a"])
-            .env("NANOSB_HOME", helper.home.path())
-            .output()
-            .unwrap();
-        let ps = String::from_utf8(ps.stdout).unwrap();
+        let nanosb = |args: &[&str]| {
+            let mut cmd = Command::new(env!("CARGO_BIN_EXE_nanosb"));
+            let cmd = cmd.args(args).env("NANOSB_HOME", helper.home.path());
+            String::from_utf8(cmd.output().unwrap().stdout).unwrap()
+        };
+        let ended = nanosb(&["describe", "sb"]);
+        assert!(
+            ended.contains("Ended:     It ended without a word"),
+            "{ended}"
+        );
+        let ps = nanosb(&["--format", "json", "ps", "-a"]);
         let ps: serde_json::Value = serde_json::from_str(&ps).expect(&ps);
         let said = ps.to_string();
         assert!(
