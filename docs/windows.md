@@ -334,9 +334,35 @@ In detail:
 - **`shared` (best effort)**: the project directory itself is mounted over
   virtio-fs from NTFS. Guest writes land at once, but: names differing only by
   case become distinct files (the share is made case-sensitive), POSIX modes
-  and symlinks are emulated (see the symbolic links note below), CRLF checkouts look modified to git in the guest, guest
+  and symlinks are emulated (see the symbolic links note below), guest
   inotify watchers do not see host edits (use polling), and trees with many
   small files are slow.
+
+**What differs from macOS and Linux when a sandbox works in your own folder:**
+
+- **Line ends.** Git for Windows checks files out with CRLF by default. git in the
+  sandbox is told so (`core.autocrlf=input`, by environment, git 2.31 or newer): it
+  sees no change in them and commits LF. New files, and files that git in the sandbox
+  checks out, have LF; git on Windows takes them as unchanged. A script that was
+  checked out with CRLF does not run in the sandbox: give it `eol=lf` in
+  `.gitattributes`.
+- **Upper and lower case.** The first start makes every folder of the project
+  case-sensitive (Linux needs it) and leaves it so. Programs on Windows that spell a
+  name with other case than the file has then no longer find it. `fsutil file
+  setCaseSensitiveInfo <folder> disable` undoes it, folder by folder. On some
+  Windows 11 systems this needs every folder to be movable: a program that holds a file
+  or folder open in it (an editor, a terminal in it) stops the start, which names the path.
+- **Executable files and links.** Git for Windows records neither in its
+  repositories (`core.fileMode` and `core.symlinks` are false), and git in the sandbox
+  goes by that: `chmod +x` works there but is not in its commits (`git add --chmod=+x`
+  records it), links of the project are small text files, and a link the sandbox makes
+  can show as changed or unreadable to git on Windows.
+- **Packing.** git in the sandbox does not pack the repository by itself (`gc.auto=0`):
+  objects that Git for Windows wrote are read-only and can't be deleted from there. Your git does it.
+- **Speed and watchers**, as above.
+
+A clone (the desktop's *Git repo*, the TUI's `/add --project`) has none of the first
+three.
 
 Windows stores no Linux owner for its files. In a writable shared folder they
 belong to the sandbox's user (or to the `uid` / `gid` set for the mount), also

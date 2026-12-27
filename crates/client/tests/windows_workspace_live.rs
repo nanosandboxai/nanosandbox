@@ -469,7 +469,10 @@ fn a_git_project_is_worked_on_in_its_own_folder() {
         assert!(out.status.success(), "{args:?}: {out:?}");
         String::from_utf8_lossy(&out.stdout).into_owned()
     };
-    git(&repo, &["config", "core.autocrlf", "true"]);
+    // In the user's own settings, which the guest does not see.
+    let settings = root.join("gitconfig");
+    std::fs::write(&settings, "[core]\n\tautocrlf = true\n").unwrap();
+    std::env::set_var("GIT_CONFIG_GLOBAL", &settings);
     for f in ["a.txt", "many.txt"] {
         std::fs::remove_file(repo.join(f)).unwrap();
     }
@@ -522,6 +525,7 @@ fn a_git_project_is_worked_on_in_its_own_folder() {
     let (code, out, err) = nanosb(&["rm", &name]);
     assert_eq!(code, 0, "nothing to ask about: {out}{err}");
     assert!(repo.join("made.sh").exists());
+    std::env::remove_var("GIT_CONFIG_GLOBAL");
     drop(sb);
     let _ = std::fs::remove_dir_all(&root);
 }

@@ -924,6 +924,21 @@ impl WhpRuntime {
         } else {
             ConsoleMode::Pipes
         };
+        // Not for a clone of the app's, which has settings of its own.
+        let own_folder = config.project.as_ref().filter(|p| {
+            let at = |m: &&ExtraMount| {
+                m.target.trim_end_matches('/') == p.mount_point.trim_end_matches('/')
+            };
+            sb.workspace.is_none()
+                && extra_mounts
+                    .iter()
+                    .find(at)
+                    .is_some_and(|m| Path::new(&m.host_path) == p.path)
+        });
+        if let Some(p) = own_folder {
+            spec.env
+                .extend(workspace::folder_git_env(&p.path, &config.env));
+        }
         spec.env.extend(guest_env(&config, tty));
         spec.env.extend(docker_env(&config));
         if config.network.enabled && !config.network.dns.is_empty() {

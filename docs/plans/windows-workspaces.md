@@ -66,6 +66,6 @@ Limits, as measured on Windows 11 (`windows_workspace_live`):
 | Case | Names that differ only by case stay distinct files: the share's directories are made case-sensitive when the sandbox starts (new directories inherit it). Windows programs that assume case-insensitive names can still be confused by such pairs. |
 | Modes | `chmod` in the guest reads back (`chmod 755` then `stat` gives `755`). NTFS has no POSIX modes or owners: Windows programs ignore them, and files created on the host start with modes synthesised by the share. |
 | Symlinks | `ln -s` works without Developer Mode or elevation: links are WSL-style `LX_SYMLINK` reparse points that the guest resolves. Windows programs do not follow them. |
-| CRLF | Bytes pass through unchanged. A checkout made on the host with `core.autocrlf=true` has CRLF line endings, which `git status` in the guest reports as modified unless the guest uses the same setting. |
+| CRLF | Bytes pass through unchanged. A checkout made on the host with `core.autocrlf=true` has CRLF line endings, which git in the guest is told of (`core.autocrlf=input`), so nothing shows as modified. |
 | Notifications | Host edits are visible to the next read in the guest, but inotify watchers in the guest are not told about them (virtio-fs carries no change notifications). File watchers and hot reload need polling. |
 | Performance | Every file operation crosses the VM boundary; trees with many small files (`node_modules`) are slow. Prefer the isolated mode for them. |
