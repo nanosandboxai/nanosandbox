@@ -211,8 +211,8 @@ pub struct Quiesced {
     pub left: Vec<String>,
 }
 
-/// The host's time. The guest sets its clock to it when that is off by more than a
-/// second, forward or back.
+/// The host's time, read right after the handshake of this connection. The guest sets
+/// its clock to it when that is off by more than a second, forward or back.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Clock {
     /// Milliseconds since 1970, UTC.
@@ -230,6 +230,10 @@ pub struct ClockChecked {
     /// Why it could not be set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// More than a second went by in the guest since the handshake (it was paused):
+    /// the time is an old one, and nothing was set.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub late: bool,
 }
 
 /// What happens to a persistent session when its connection goes away.

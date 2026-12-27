@@ -300,7 +300,7 @@ a sandbox's and nobody owns it. Cloud / shim impact: one more process
 **The guest's clock follows the host's**, over the exec channel
 ([exec-channel.md](protocol/exec-channel.md#the-guests-clock-v2)). Cloud / shim
 impact: a workload that sets its sandbox's clock as root has it set back within a
-minute.
+minute. After a resume the clock is right within about a second (about ten at most).
 
 **A published port works, or the start fails.** A port that another program has,
 or a `bind_address` other than loopback, was only a line in the log on macOS and

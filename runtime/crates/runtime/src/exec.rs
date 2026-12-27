@@ -178,6 +178,12 @@ impl From<std::io::Error> for ExecError {
 pub type ExecResultT<T> = Result<T, ExecError>;
 
 impl ExecError {
+    /// The guest's agent is of a version that does not know the request: asking it
+    /// again changes nothing.
+    pub fn is_unknown_request(&self) -> bool {
+        matches!(self, ExecError::Agent(m) if m.starts_with("unknown frame kind"))
+    }
+
     /// Whether retrying the same request may succeed once the guest agent is up.
     ///
     /// The host exec socket exists from VM start (libkrun's vsock acceptor), so
@@ -696,8 +702,8 @@ impl ExecClient {
     }
 
     /// Tell the guest this computer's time, now. Its agent sets the guest's clock
-    /// when that is off by more than a second. `Err(Agent)`: it is of a version that
-    /// does not know the request.
+    /// when that is off by more than a second. An agent of a version that does not
+    /// know the request: [`ExecError::is_unknown_request`].
     pub fn tell_time(&self) -> ExecResultT<exec_v2::ClockChecked> {
         let mut h = self.connect_v2()?;
         // Read last, right before it is sent.
@@ -1075,7 +1081,8 @@ impl ExecHandle {
 
     /// Offer v2. A v2 agent acks and the connection switches framing; a v1
     /// agent cannot parse the hello and answers with an `error` event, after
-    /// which the connection simply continues in v1.
+    /// which the connection simply continues in v1. An agent of either version that
+    /// has too many connections says so in an `error` too, and closes this one.
     fn negotiate(&mut self) -> ExecResultT<Wire> {
         self.send_raw(&v1_frame(&exec_v2::hello_frame()))?;
         let deadline = Instant::now() + EXEC_READY_READ_TIMEOUT;
@@ -1113,7 +1120,12 @@ impl ExecHandle {
                 }
                 Wire::V2
             }
-            Some("error") => Wire::V1,
+            Some("error") => match reply.get("message").and_then(|m| m.as_str()) {
+                Some(busy) if busy.starts_with("exec agent busy") => {
+                    return Err(ExecError::Busy(busy.to_string()))
+                }
+                _ => Wire::V1,
+            },
             _ => {
                 return Err(ExecError::Protocol(format!(
                     "unexpected handshake reply: {reply}"
@@ -1916,7 +1928,7 @@ mod tests {
         let checked = exec_v2::ClockChecked {
             off_ms: -3_600_000,
             set: true,
-            error: None,
+            ..Default::default()
         };
         let older = serde_json::json!({ "message": "unknown frame kind 0x34" });
         for (n, answer) in [
@@ -1948,10 +1960,32 @@ mod tests {
             assert!(late < 60_000, "{late}");
             match n {
                 0 => assert_eq!(got.unwrap(), checked),
-                _ => assert!(matches!(got, Err(ExecError::Agent(e)) if e.contains("0x34"))),
+                _ => assert!(got.unwrap_err().is_unknown_request()),
             }
             let _ = std::fs::remove_file(&path);
         }
+    }
+
+    /// An agent with too many connections is not one of an old version.
+    #[test]
+    fn a_busy_agent_is_not_an_old_one() {
+        let path = std::env::temp_dir().join(format!("nsb-cb{}.sock", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let listener = LocalListener::bind(&path).unwrap();
+        let agent = std::thread::spawn(move || {
+            let mut s = listener.accept().unwrap();
+            let _hello = read_frame(&mut s);
+            let busy = "exec agent busy: too many connections";
+            write_frame(
+                &mut s,
+                &serde_json::json!({ "type": "error", "message": busy }),
+            );
+        });
+        let got = ExecClient::new(&path).tell_time().unwrap_err();
+        assert!(matches!(got, ExecError::Busy(_)), "{got:?}");
+        assert!(!got.is_unknown_request());
+        agent.join().unwrap();
+        let _ = std::fs::remove_file(&path);
     }
 
     /// Only a guest in which nothing is left is quiet; an agent that doesn't know the

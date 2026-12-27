@@ -718,7 +718,12 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     let scrollback = Arc::new(Mutex::new(ScrollbackRing::new(SCROLLBACK_CAPACITY)));
     let running = Arc::new(AtomicBool::new(true));
     if exec_ready {
-        clock::follow(sandbox_dir.join("exec.sock"), running.clone());
+        let sandbox = sandbox.clone();
+        clock::follow(sandbox_dir.join("exec.sock"), running.clone(), move || {
+            let guard = sandbox.lock().unwrap_or_else(|e| e.into_inner());
+            let pid = guard.as_ref().and_then(|sb| sb.vm_pid());
+            pid.is_some_and(proto::process_is_stopped)
+        });
     }
     let log = Arc::new(Mutex::new(log));
     let stdin_writer = Arc::new(Mutex::new(booted.stdin_writer));
