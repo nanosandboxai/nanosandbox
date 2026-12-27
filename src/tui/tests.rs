@@ -3911,6 +3911,56 @@ fn frame_panel_card_has_no_title_duplicate() {
     );
 }
 
+/// A prompt is cut at a character, wherever its 300th byte is.
+#[tokio::test]
+async fn agent_show_cuts_a_prompt_between_characters() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let index = r#"{"version": "1.0", "skills": [], "agents": [
+        {"name": "a", "description": "", "tags": [], "path": "a.yaml"}
+    ]}"#;
+    std::fs::write(dir.path().join("index.json"), index).unwrap();
+    for before in ["", "x", "xx"] {
+        let prompt = format!("{before}{}", "\u{4e16}".repeat(150));
+        let agent = format!("metadata:\n  name: a\nspec:\n  prompt: \"{prompt}\"\n");
+        std::fs::write(dir.path().join("a.yaml"), agent).unwrap();
+        let mut app = App::new();
+        app.registry = Some(sandbox::AgentsRegistryClient::from_path(dir.path()).unwrap());
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let show = Command::AgentInfo { name: "a".into() };
+        handle_command(&mut app, show, &tx).await;
+        let said = &app.system_messages[0].content;
+        assert!(
+            said.contains("\u{4e16}...") && !said.contains(&prompt),
+            "{said}"
+        );
+    }
+}
+
+/// What a start says, its error and a headless task are cut to a panel's width, not to
+/// a number of bytes.
+#[test]
+fn long_wide_texts_are_cut_between_characters() {
+    let wide = "\u{4e16}\u{754c}".repeat(60);
+    for before in ["", "x", "xx"] {
+        let text = format!("{before}{wide}");
+        let mut app = App::new();
+        let mut loading = AgentPanel::new("claude");
+        loading.mode = PanelMode::Loading;
+        loading.loading_message = Some(text.clone());
+        loading.loading_error = Some(text.clone());
+        app.push_panel(loading);
+        let shown = render_screen(&mut app, 80, 40);
+        assert!(shown.matches("...").count() >= 2, "{shown}");
+
+        let mut app = App::new();
+        let mut headless = AgentPanel::new("claude");
+        headless.mode = PanelMode::Headless;
+        headless.headless_state = Some(super::app::HeadlessState::new(&text));
+        app.push_panel(headless);
+        assert!(render_screen(&mut app, 80, 40).contains("..."));
+    }
+}
+
 #[test]
 fn resolve_agent_configs_errors_on_unknown_skill_with_registry() {
     let dir = tempfile::TempDir::new().unwrap();

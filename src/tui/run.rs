@@ -6014,9 +6014,11 @@ fn strip_ansi_escapes(s: &str) -> String {
     out
 }
 
+/// `s`, or its first `max` bytes at most and `...`; never a part of a character.
 fn truncate_str(s: &str, max: usize) -> String {
     if s.len() > max {
-        format!("{}...", &s[..max])
+        let end = (0..=max).rev().find(|&i| s.is_char_boundary(i));
+        format!("{}...", &s[..end.unwrap_or(0)])
     } else {
         s.to_string()
     }
@@ -7537,11 +7539,7 @@ fn handle_agent_info(app: &mut App, name: &str) {
                     lines.push(format!("MCPs: {}", mcp_names.join(", ")));
                 }
                 if !agent.prompt.is_empty() {
-                    let truncated = if agent.prompt.len() > 300 {
-                        format!("{}...", &agent.prompt[..300])
-                    } else {
-                        agent.prompt.clone()
-                    };
+                    let truncated = truncate_str(&agent.prompt, 300);
                     lines.push(format!("\nPrompt:\n{}", truncated));
                 }
                 lines.join("\n")
