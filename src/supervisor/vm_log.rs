@@ -436,6 +436,12 @@ pub fn no_run_reason(lines: &[String], exit_code: Option<i32>, command: Option<&
     exit_reason_before("the sandbox's program ran", lines, exit_code, command)
 }
 
+/// [`no_run_reason`] when the lines name a damaged disk, else `None`.
+pub fn damage(lines: &[String], exit_code: Option<i32>) -> Option<Reason> {
+    let named = !damaged_disks(lines).is_empty();
+    named.then(|| no_run_reason(lines, exit_code, None))
+}
+
 fn exit_reason_before(
     what: &str,
     lines: &[String],
