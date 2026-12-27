@@ -535,6 +535,46 @@ mod tests {
         assert_eq!(server.peek(&mut head).unwrap(), 0, "EOF");
     }
 
+    /// A peer that has left is noticed though what it wrote is still unread, on
+    /// either end, and the look takes nothing of it.
+    #[test]
+    fn hung_up_shows_behind_unread_data() {
+        for server_leaves in [false, true] {
+            let (_d, server, client) = pair();
+            let (mut leaves, mut stays) = match server_leaves {
+                true => (server, client),
+                false => (client, server),
+            };
+            assert!(!stays.hung_up());
+            leaves.write_all(b"line one\nline two\n").unwrap();
+            assert!(!stays.hung_up(), "it only wrote");
+            stays.read_exact(&mut [0u8; 9]).unwrap();
+            assert!(!stays.hung_up(), "it is still there");
+            drop(leaves);
+            let t = Instant::now();
+            while !stays.hung_up() {
+                assert!(t.elapsed() < Duration::from_secs(5), "{server_leaves}");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let mut rest = [0u8; 9];
+            stays.read_exact(&mut rest).unwrap();
+            assert_eq!(&rest, b"line two\n");
+            assert!(stays.hung_up());
+        }
+    }
+
+    /// Nor does one that only ended its writing send anything more.
+    #[cfg(unix)]
+    #[test]
+    fn a_peer_that_ended_its_writing_has_hung_up() {
+        let (_d, server, mut client) = pair();
+        client.write_all(b"last words").unwrap();
+        assert!(!server.hung_up());
+        client.shutdown(std::net::Shutdown::Write).unwrap();
+        assert!(server.hung_up());
+        assert!(!client.hung_up(), "the server is there");
+    }
+
     #[test]
     fn peer_is_same_user_on_both_ends() {
         let (_d, server, client) = pair();

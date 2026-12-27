@@ -1451,7 +1451,10 @@ fn stream_exec_stream(
     let out = Mutex::new(stream.try_clone()?);
     let done = AtomicBool::new(false);
 
-    let writer = match handle.try_clone_writer() {
+    let writers = handle
+        .try_clone_writer()
+        .and_then(|w| Ok((w, handle.try_clone_writer()?)));
+    let (writer, connection) = match writers {
         Ok(w) => w,
         Err(e) => {
             send_error(
@@ -1467,12 +1470,25 @@ fn stream_exec_stream(
     let _ = reader
         .get_ref()
         .set_read_timeout(Some(Duration::from_millis(200)));
-    let over = AtomicBool::new(false);
+    let id = handle.id().to_string();
+    let (over, taken) = (AtomicBool::new(false), AtomicU64::new(0));
+    let client = reader.get_ref().try_clone()?;
     let input_reader = &mut *reader;
     let next = std::thread::scope(|scope| -> std::io::Result<_> {
-        let input = scope.spawn(|| exec_input_reader(input_reader, writer, &out, &done, &over));
+        let input =
+            scope.spawn(|| exec_input_reader(input_reader, writer, &out, &done, &over, &taken));
+        // The command takes nothing, so its connection takes no Kill either.
+        let watch = scope.spawn(|| {
+            if client_left(&client, &taken, &over) {
+                let _ = connection.shutdown();
+                if let Err(e) = c.end(&id) {
+                    tracing::warn!("ending a command whose client left: {e}");
+                }
+            }
+        });
         let result = exec_output_loop(&mut handle, &out, &done);
         over.store(true, Ordering::SeqCst);
+        watch.thread().unpark();
         done.store(true, Ordering::SeqCst);
         let next = input.join().unwrap_or_default();
         result.map(|()| next)
@@ -1533,6 +1549,30 @@ fn exec_output_loop(
     say_last(out, done, &Response::Guest(exit))
 }
 
+/// How long input that a client left behind may lie without any of it being taken.
+const LEFT_BEHIND: Duration = Duration::from_millis(500);
+
+/// Waits until the stream is `over`, or its client has left: `true`. What the
+/// client sent before it left is still handed on while somebody takes it (`taken`
+/// counts the frames); who reads it notices the end behind it, unless he waits for
+/// one who takes nothing. Unparked, it looks at once.
+pub fn client_left(client: &LocalStream, taken: &AtomicU64, over: &AtomicBool) -> bool {
+    let mut left: Option<(Instant, u64)> = None;
+    while !over.load(Ordering::SeqCst) {
+        let now = taken.load(Ordering::SeqCst);
+        left = match left {
+            _ if !client.hung_up() => None,
+            Some((since, then)) if then == now => Some((since, then)),
+            _ => Some((Instant::now(), now)),
+        };
+        if left.is_some_and(|(since, _)| since.elapsed() >= LEFT_BEHIND) {
+            return true;
+        }
+        std::thread::park_timeout(Duration::from_millis(100));
+    }
+    false
+}
+
 /// How long a guest has to answer a Kill with its exit once the client is gone.
 const EXIT_GRACE: Duration = Duration::from_millis(1500);
 
@@ -1578,6 +1618,7 @@ fn exec_input_reader(
     out: &Mutex<LocalStream>,
     done: &AtomicBool,
     over: &AtomicBool,
+    taken: &AtomicU64,
 ) -> Option<String> {
     let mut line = String::new();
     while !done.load(Ordering::SeqCst) {
@@ -1600,6 +1641,7 @@ fn exec_input_reader(
                 };
                 match result {
                     Ok(()) => {
+                        taken.fetch_add(1, Ordering::SeqCst);
                         let version = HELPER_VERSION.to_string();
                         let _ = say(out, done, &Response::Ok { version });
                         continue;
@@ -3097,6 +3139,40 @@ mod tests {
             .unwrap();
         let answer = next();
         assert!(matches!(answer, Response::Pong { .. }), "{answer:?}");
+        let _ = std::fs::remove_dir_all(&h.dir);
+    }
+
+    /// A client that leaves behind input that its command does not take, on the
+    /// sandbox's own socket: the command's connection ends, though the supervisor
+    /// still writes to it and the client's end is behind what was not read.
+    #[test]
+    fn a_command_ends_when_its_client_leaves_behind_unread_input() {
+        use nanosb_platform::local::LocalListener;
+        let h: &TestHarness = Box::leak(Box::new(TestHarness::new()));
+        let listener = LocalListener::bind(&h.dir.join("exec.sock")).unwrap();
+        let (server, client) = pair();
+        let (over, served) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let reader = BufReader::new(server.try_clone().unwrap());
+            let hello = HelloRequest::new("test", PROTOCOL_VERSION);
+            serve(server, reader, &h.ctx(), hello);
+            let _ = over.send(());
+        });
+        let mut writer = client.try_clone().unwrap();
+        writer
+            .write_all(b"{\"type\":\"exec_stream\",\"command\":\"cat\"}\n")
+            .unwrap();
+        // A guest that reads nothing.
+        let guest = guest_starts(&listener);
+        let data = "x".repeat(1000);
+        let input = serde_json::json!({"type": "exec_input", "data": data}).to_string() + "\n";
+        let limit = Some(Duration::from_millis(500));
+        writer.set_write_timeout(limit).unwrap();
+        while writer.write_all(input.as_bytes()).is_ok() {}
+        drop((writer, client));
+        let within = Duration::from_secs(5);
+        served.recv_timeout(within).expect("the command goes on");
+        drop(guest);
         let _ = std::fs::remove_dir_all(&h.dir);
     }
 

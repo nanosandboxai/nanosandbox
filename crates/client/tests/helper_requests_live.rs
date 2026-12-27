@@ -11,7 +11,8 @@ use std::time::Duration;
 use live_common::{start_daemon, Daemon, SandboxGuard};
 use nanosb_client::connection::Connection;
 use nanosb_client::{SandboxBuilder, SandboxClient};
-use nanosb_protocol::{ExecRequest, GuestEvent, Request, Response};
+use nanosb_platform::local::LocalStream;
+use nanosb_protocol::{write_message, ExecRequest, GuestEvent, HelloRequest, Request, Response};
 
 fn sandbox(d: &Daemon, name: &str) -> SandboxGuard {
     let client = SandboxClient::connect(&d.socket).unwrap();
@@ -223,5 +224,56 @@ fn a_command_ends_with_its_client() {
     while running() > 0 {
         assert!(std::time::Instant::now() < until, "the command goes on");
         std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// The same for one that reads no input, while more of it is under way than anybody
+/// has read: through the helper, and on the sandbox's own socket.
+#[test]
+#[ignore = "boots a microVM"]
+fn a_command_that_reads_nothing_ends_with_its_client() {
+    let d = start_daemon("unread");
+    let sb = sandbox(&d, "unread");
+    let on = sb.client.sandbox(sb.name.clone());
+    let running = |what: &str| {
+        let count = format!("ps | grep -c '[s]leep {what}'; true");
+        let out = on.shell(&count).unwrap().stdout;
+        out.trim().parse::<u32>().unwrap()
+    };
+    let own = nanosb_client::sandbox_control_socket(&sb.name);
+    for (socket, tty, secs) in [
+        (&d.socket, false, "6001"),
+        (&own, false, "6002"),
+        (&own, true, "6003"),
+    ] {
+        let mut stream = LocalStream::connect(socket).unwrap();
+        let mut req = command(&sb, &format!("exec sleep {secs}"));
+        req.tty = tty;
+        if !tty && socket == &own {
+            req.name = None;
+        }
+        let hello = Request::Hello(HelloRequest::current("test"));
+        for ask in [hello, Request::ExecStream(Box::new(req))] {
+            write_message(&mut stream, &ask).unwrap();
+        }
+        let until = std::time::Instant::now() + Duration::from_secs(20);
+        while running(secs) == 0 {
+            assert!(std::time::Instant::now() < until, "{secs}: did not start");
+        }
+        let limit = Some(Duration::from_secs(2));
+        stream.set_write_timeout(limit).unwrap();
+        let data = "x".repeat(32 << 10);
+        let input = Request::ExecInput { data };
+        let mut frames = 0;
+        while frames < 2000 && write_message(&mut stream, &input).is_ok() {
+            frames += 1;
+        }
+        eprintln!("{secs}: {frames} frames were taken");
+        drop(stream);
+        let until = std::time::Instant::now() + Duration::from_secs(10);
+        while running(secs) > 0 {
+            assert!(std::time::Instant::now() < until, "{secs}: goes on");
+            std::thread::sleep(Duration::from_millis(100));
+        }
     }
 }

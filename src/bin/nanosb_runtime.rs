@@ -10,7 +10,7 @@
 use std::collections::VecDeque;
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -422,12 +422,11 @@ struct Input<'a> {
 impl Input<'_> {
     /// Hand the stream's frames on to `sandbox` until the stream is `over`. `true`:
     /// it is by the client, who has left, or sent what is no request. (The first to
-    /// set `over` has the stream's last word.) `turn` is held for a look at
-    /// the client's side, and not while a frame is handed on.
-    fn relay(self, sandbox: &mut LocalStream, over: &AtomicBool, turn: &Mutex<()>) -> bool {
+    /// set `over` has the stream's last word.) `taken` counts the
+    /// frames.
+    fn relay(self, sandbox: &mut LocalStream, over: &AtomicBool, taken: &AtomicU64) -> bool {
         let mut takes = true;
         while !over.load(Ordering::SeqCst) {
-            let reading = turn.lock();
             let look = Instant::now() + Duration::from_millis(50);
             // (An error of the connection shows when it is read.)
             if self.from.buffer().is_empty()
@@ -436,10 +435,10 @@ impl Input<'_> {
                 continue;
             }
             let sent = read_request(self.from);
-            drop(reading);
             match sent {
                 Sent::Request(frame) if is_input(&frame) => {
                     takes = takes && write_message(sandbox, &frame).is_ok();
+                    taken.fetch_add(1, Ordering::SeqCst);
                 }
                 sent @ Sent::Request(_) => {
                     *self.next = Some(sent);
@@ -474,7 +473,7 @@ fn start_or_restart(writer: &mut LocalStream, name: String, restart: bool) -> an
     // One who hung up (its read timed out) gets no sandbox later that it does not
     // know of.
     let caller = writer.try_clone()?;
-    let gone = || peer_closed(&caller);
+    let gone = || caller.hung_up();
     // A supervisor that is on its way out is waited for, and the sandbox booted
     // afresh instead of proxying into it. One of an earlier version does not
     // record that, but it answers no ping (its accept thread outlives the VM).
@@ -906,7 +905,7 @@ fn create(writer: &mut LocalStream, spec: nanosb_protocol::SandboxSpec) -> anyho
     }
     // (One it was to replace is gone: that is not left half done.)
     let caller = writer.try_clone()?;
-    let gone = || !replaced && peer_closed(&caller);
+    let gone = || !replaced && caller.hung_up();
     nanosb_cli::helper::create_sandbox(&spec, &gone)?;
     send(
         writer,
@@ -1133,25 +1132,6 @@ fn image_prune(writer: &mut LocalStream) -> anyhow::Result<()> {
     }
 }
 
-/// Whether the peer of `stream` has hung up (EOF on a non-consuming peek).
-fn peer_closed(stream: &LocalStream) -> bool {
-    // Poll without blocking; a pending byte is left for the reader.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1);
-    match stream.wait_readable(deadline) {
-        Ok(false) => false,
-        Ok(true) => {
-            let mut byte = [0u8; 1];
-            !matches!(stream.peek(&mut byte), Ok(n) if n > 0)
-        }
-        Err(e) => !matches!(
-            e.kind(),
-            std::io::ErrorKind::WouldBlock
-                | std::io::ErrorKind::TimedOut
-                | std::io::ErrorKind::Interrupted
-        ),
-    }
-}
-
 /// `image_pull`: ack, stream `event: image_pull` frames, end with
 /// `event: done` (or an `error`). A client hang-up aborts the pull.
 fn image_pull(writer: &mut LocalStream, reference: String) -> anyhow::Result<()> {
@@ -1177,7 +1157,7 @@ fn image_pull(writer: &mut LocalStream, reference: String) -> anyhow::Result<()>
             let mut w = sink_stream.lock().unwrap_or_else(|e| e.into_inner());
             write_message(&mut *w, &Response::Event(StreamEvent::ImagePull(p))).is_ok()
         },
-        move || peer_closed(&probe),
+        move || probe.hung_up(),
         std::time::Duration::from_millis(200),
     );
     match outcome {
@@ -1307,7 +1287,7 @@ fn pass_on(
         return answers();
     };
     let left = AtomicBool::new(false);
-    let turn = Mutex::new(());
+    let taken = AtomicU64::new(0);
     let (sandbox, client) = (
         upstream_writer.try_clone()?,
         input.from.get_ref().try_clone()?,
@@ -1322,19 +1302,14 @@ fn pass_on(
     };
     let passed = std::thread::scope(|scope| {
         scope.spawn(|| {
-            if input.relay(&mut upstream_writer, &over, &turn) {
+            if input.relay(&mut upstream_writer, &over, &taken) {
                 leave();
             }
         });
-        // While the relay hands a frame on, and once it has the next request.
+        // Who hands a frame on, or has the next request, does not notice it.
         let watch = scope.spawn(|| {
-            while !over.load(Ordering::SeqCst) {
-                if turn.try_lock().is_ok_and(|_turn| peer_closed(&client))
-                    && !over.swap(true, Ordering::SeqCst)
-                {
-                    return leave();
-                }
-                std::thread::park_timeout(Duration::from_millis(100));
+            if proto::client_left(&client, &taken, &over) && !over.swap(true, Ordering::SeqCst) {
+                leave();
             }
         });
         let passed = answers();

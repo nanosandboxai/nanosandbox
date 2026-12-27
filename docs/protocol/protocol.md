@@ -671,7 +671,9 @@ The contract:
 5. A client ends a stream early by closing the connection. The helper notices it
    at once for `exec_stream` and `attach`, also when they say nothing (closing only
    the sending side counts, too): the command of an `exec_stream` is killed, a
-   console only loses a listener.
+   console only loses a listener. Input that was sent before is still handed on as
+   long as it is taken; when nothing takes it for half a second the rest is dropped.
+   A sandbox's own socket does the same for `exec_stream`.
 
 **Interactive carve-out.** A tty `exec_stream` (`ExecRequest.tty: true`) is
 bidirectional: after the opening ack the client may interleave `exec_input`

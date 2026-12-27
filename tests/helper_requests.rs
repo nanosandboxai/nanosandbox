@@ -932,12 +932,54 @@ fn a_stream_ends_when_a_client_leaves_its_input_behind() {
     });
     std::thread::sleep(Duration::from_millis(300));
     drop(client);
-    std::thread::sleep(Duration::from_secs(1));
+    std::thread::sleep(Duration::from_secs(2));
     let since = Instant::now();
     let mut got = Vec::new();
     let _ = std::io::Read::read_to_end(&mut asked.reader, &mut got);
     assert!(since.elapsed() < LIMIT / 2, "the helper goes on");
     assert!(got.len() < 8 << 20, "all of it was handed on");
+}
+
+/// The same for many frames, of which the last ones are not even read when the
+/// client leaves: its end is behind them.
+#[test]
+fn a_stream_ends_when_a_client_leaves_behind_unread_input() {
+    let helper = Helper::start();
+    if !has_driver(&helper) {
+        return;
+    }
+    let sandbox = helper.sandbox("sb", "running", Some(std::process::id()));
+    let listener = sandbox.listen();
+    for verb in ["exec_stream", "attach", "attach_default"] {
+        let data = "x".repeat(1000);
+        let (input, mut open) = match verb {
+            "exec_stream" => (Request::ExecInput { data }, json!({"command": "cat"})),
+            _ => (Request::AttachInput { data }, json!({})),
+        };
+        open["type"] = verb.into();
+        open["name"] = "sb".into();
+        let mut client = helper.client();
+        client.send(&request(open));
+        let (mut asked, _) = accept(&listener);
+        asked.answer(&ok());
+        assert_eq!(client.next(), ok());
+        // Until nobody takes any more of it.
+        let limit = Some(Duration::from_millis(500));
+        client.writer.set_write_timeout(limit).unwrap();
+        let mut sent = 0;
+        while write_message(&mut client.writer, &input).is_ok() {
+            sent += 1;
+        }
+        drop(client);
+        std::thread::sleep(Duration::from_secs(2));
+        // The sandbox's side has ended: only what was handed on before is there.
+        let since = Instant::now();
+        let mut got = Vec::new();
+        let _ = std::io::Read::read_to_end(&mut asked.reader, &mut got);
+        assert!(since.elapsed() < LIMIT / 2, "{verb}: the helper goes on");
+        let whole = got.iter().filter(|b| **b == b'\n').count();
+        assert!((1..sent).contains(&whole), "{verb}: {whole} of {sent}");
+    }
 }
 
 /// After a stream has ended the connection serves the next request, however

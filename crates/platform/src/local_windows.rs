@@ -16,6 +16,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
+use windows_sys::Wdk::Storage::FileSystem::{
+    FilePipeLocalInformation, NtQueryInformationFile, FILE_PIPE_CONNECTED_STATE,
+    FILE_PIPE_LOCAL_INFORMATION,
+};
 use windows_sys::Win32::Foundation::LocalFree;
 use windows_sys::Win32::Foundation::{
     GetLastError, ERROR_ACCESS_DENIED, ERROR_BROKEN_PIPE, ERROR_IO_PENDING, ERROR_NO_DATA,
@@ -47,7 +51,9 @@ use windows_sys::Win32::System::Threading::{
     CreateEventW, GetCurrentProcess, GetCurrentThread, OpenProcess, OpenProcessToken,
     OpenThreadToken, WaitForSingleObject, INFINITE, PROCESS_QUERY_LIMITED_INFORMATION,
 };
-use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
+use windows_sys::Win32::System::IO::{
+    CancelIoEx, GetOverlappedResult, IO_STATUS_BLOCK, OVERLAPPED,
+};
 
 const PIPE_PREFIX: &str = r"\\.\pipe\nanosb-";
 const PIPE_BUFFER: u32 = 64 * 1024;
@@ -792,6 +798,32 @@ impl LocalStream {
             return Ok(n);
         }
         Ok(n + got as usize)
+    }
+
+    /// Whether the peer has hung up, also behind data that is still unread. Never
+    /// blocks and takes nothing, so any clone may ask while another reads.
+    pub fn hung_up(&self) -> bool {
+        if self.shared.shut.load(Ordering::SeqCst) {
+            return true;
+        }
+        let h = handle_of(&self.handle);
+        // The pipe's own state: a peek succeeds as long as there is data.
+        let mut about = FILE_PIPE_LOCAL_INFORMATION::default();
+        let mut done = IO_STATUS_BLOCK::default();
+        let status = unsafe {
+            NtQueryInformationFile(
+                h,
+                &mut done,
+                (&mut about as *mut FILE_PIPE_LOCAL_INFORMATION).cast(),
+                std::mem::size_of::<FILE_PIPE_LOCAL_INFORMATION>() as u32,
+                FilePipeLocalInformation,
+            )
+        };
+        if status >= 0 {
+            return about.NamedPipeState != FILE_PIPE_CONNECTED_STATE;
+        }
+        // Could not be asked: at least a pipe that is broken and empty.
+        unsafe { PeekNamedPipe(h, null_mut(), 0, null_mut(), null_mut(), null_mut()) == 0 }
     }
 
     /// Whether the peer runs as the current token user.
