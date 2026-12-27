@@ -704,11 +704,9 @@ impl Sandbox {
         }
 
         // Remove the bundle directory.
-        if let Some(bundle) = &self.bundle {
-            if bundle.path.exists() {
-                if let Err(e) = std::fs::remove_dir_all(&bundle.path) {
-                    warn!("Failed to remove bundle directory: {}", e);
-                }
+        if let Some(bundle) = self.bundle.take() {
+            if let Err(e) = bundle.remove() {
+                warn!("Failed to remove bundle directory: {}", e);
             }
         }
 

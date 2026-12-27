@@ -428,7 +428,7 @@ nanosb sessions [--project P]  # List saved sessions
 nanosb projects                # List registered projects
 nanosb projects-forget <path>  # Forget a registered project
 nanosb gc [--dry-run]          # Reclaim dead supervisor state
-nanosb cache prune [--all]     # Reclaim disk space from image cache
+nanosb cache prune [--all]     # Reclaim disk space from image cache (never a running sandbox's files)
 nanosb supervise [--foreground] --name <n> --spec <spec.json>  # Spawn a supervisor (host/shim entrypoint)
 ```
 
