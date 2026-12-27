@@ -977,13 +977,7 @@ mod linux {
             (Some(port), false) => {
                 // Fork before any thread exists: the child serves the exec
                 // channel, this process becomes the workload.
-                // The host saves the workspace once the workload ended: this process
-                // waits for that then.
-                let hold = hold_secs();
                 let server = fork_server(|pipe| {
-                    if hold.is_some() {
-                        crate::quiet::first_waits_for_host();
-                    }
                     // The serving child stays root: it bootstraps
                     // dockerd and runs exec sessions (see `identity`).
                     crate::start_docker(docker);
@@ -993,7 +987,8 @@ mod linux {
                     1
                 });
                 std::process::exit(match server {
-                    Ok(pipe) => match hold {
+                    // The host saves the workspace once the workload ended.
+                    Ok(pipe) => match hold_secs() {
                         Some(secs) => run_and_hold(
                             &a.command,
                             user.as_ref(),

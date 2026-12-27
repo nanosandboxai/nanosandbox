@@ -36,10 +36,6 @@ const SEED: &str = "seed.bundle";
 const OUT: &str = "out.bundle";
 /// Numbers the host -> guest bundles.
 static PUSHES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-/// How long the sandbox's programs have to end by themselves before its last save,
-/// at a stop and at a kill.
-const QUIET_GRACE: Duration = Duration::from_secs(5);
-const KILL_GRACE: Duration = Duration::from_secs(1);
 /// How often the `auto_sync` watcher looks for changes.
 const POLL: Duration = Duration::from_secs(2);
 /// Paths a snapshot of a non-git project leaves out.
@@ -84,9 +80,6 @@ pub(super) trait Guest {
         args: &[&str],
         workload_user: bool,
     ) -> std::result::Result<ExecResult, String>;
-
-    /// End everything else that runs there, for good ([`ExecClient::quiesce`]).
-    fn quiesce(&self, grace: Duration) -> std::result::Result<(), String>;
 }
 
 impl Guest for ExecClient {
@@ -103,10 +96,6 @@ impl Guest for ExecClient {
         };
         self.exec_with(cmd, args, options)
             .map_err(|e| e.to_string())
-    }
-
-    fn quiesce(&self, grace: Duration) -> std::result::Result<(), String> {
-        ExecClient::quiesce(self, grace).map_err(|e| e.to_string())
     }
 }
 
@@ -223,95 +212,50 @@ fn guest_git_as_owner<'a>(target: &'a str, args: &[&'a str]) -> Vec<&'a str> {
 
 /// [`Workspace::commit_guest`]'s script: `$1` is the checkout, `$2` says
 /// what ends the sandbox (`stop`, `kill`). Each line `LEFT <what>` on its
-/// output names work it could not take, or could not look at: that stays in the
-/// sandbox alone. Each line `IGNORED <path>` names what git ignores, which no
-/// save takes.
-///
+/// output names work it could not take: that stays in the sandbox alone.
 /// A repository inside the checkout with no commit yet (a `git init` in a
 /// folder) is left out of the save, which `git add -A` would refuse as a
-/// whole; it is named with the other repositories inside it that have work of
-/// their own. A git command that fails there counts as such work. The
-/// checkout's own worktrees are told apart by git's spelling of their paths
-/// (`rev-parse --show-toplevel`), the one `worktree list` uses, and by the git
-/// directory they share.
+/// whole; it is named below with the other repositories inside it. The
+/// checkout's own worktree is told apart by git's spelling of its path
+/// (`rev-parse --show-toplevel`), the one `worktree list` uses.
 const COMMIT_GUEST: &str = r#"cd "$1" || exit 1
 why=$2
-export LC_ALL=C
-g() { git -c safe.directory=* -c core.hooksPath=/dev/null -c core.quotePath=false "$@"; }
-left() { printf 'LEFT %s\n' "$*"; }
-inner() { find . -path ./.git -prune -o -name .git -prune -print; }
-common() { ( cd "$1" && cd "$(g rev-parse --git-common-dir)" && pwd -P ) 2>/dev/null; }
+g() { git -c safe.directory=* -c core.hooksPath=/dev/null "$@"; }
+unborn() {
+  find . -mindepth 2 -maxdepth 8 -name .git -not -path './.git/*' 2>/dev/null | while IFS= read -r d; do
+    r=${d%/.git}
+    g -C "$r" rev-parse -q --verify HEAD >/dev/null 2>&1 || printf '%s\n' "${r#./}"
+  done
+}
 save() {
   set -- .
-  while IFS= read -r d; do
-    r=${d%/.git}
-    [ -z "$d" ] || g -C "$r" rev-parse -q --verify HEAD >/dev/null 2>&1 || set -- "$@" ":(exclude)${r#./}"
-  done <<EOF
-$(inner 2>/dev/null)
+  while IFS= read -r x; do [ -n "$x" ] && set -- "$@" ":(exclude)$x"; done <<EOF
+$(unborn)
 EOF
   g add -A -- "$@" && { g diff --cached --quiet || g -c user.name=nanosandbox \
     -c user.email=nanosandbox@localhost commit -q --no-verify \
     -m "nanosb: auto-save on sandbox $why"; }
 }
-# Work of its own in the repository $1, or nobody can tell.
-own_work() {
-  s=$(g -C "$1" status --porcelain 2>/dev/null) || return 0
-  [ -z "$s" ] || return 0
-  r=$1
-  set --
-  g -C "$r" rev-parse -q --verify HEAD >/dev/null 2>&1 && set -- "$@" HEAD
-  g -C "$r" rev-parse -q --verify refs/stash >/dev/null 2>&1 && set -- "$@" refs/stash
-  n=$(g -C "$r" for-each-ref --count=1 refs/heads 2>/dev/null) || return 0
-  [ -z "$n" ] || set -- "$@" --branches
-  [ $# -gt 0 ] || return 1
-  n=$(g -C "$r" rev-list -1 "$@" --not --remotes 2>/dev/null) || return 0
-  [ -n "$n" ]
-}
-# What git ignores in the repository $1, named from $2 on.
-ignored() {
-  n=$(g -C "$1" ls-files -o -i --exclude-standard --directory 2>/dev/null) \
-    || { printf 'IGNORED %s (its ignored files could not be listed)\n' "${2:-the project}"; return; }
-  printf '%s\n' "$n" | head -n 5000 | while IFS= read -r p; do
-    [ -z "$p" ] || printf 'IGNORED %s%s\n' "$2" "$p"
-  done
-}
-save || left "the changes in $(pwd) could not be committed"
-old=$(g for-each-ref --format='%(refname)' refs/nanosb-out) || left "its marked commits could not be listed"
-for r in $old; do g update-ref -d "$r"; done
-g symbolic-ref -q HEAD >/dev/null || g update-ref refs/nanosb-out/head HEAD || left "the commit it is on, which is on no branch"
+save || echo "LEFT the changes in $(pwd) could not be committed"
+for r in $(g for-each-ref --format='%(refname)' refs/nanosb-out); do g update-ref -d "$r"; done
+g symbolic-ref -q HEAD >/dev/null || g update-ref refs/nanosb-out/head HEAD
 i=0
-stashes=$(g stash list --format=%H) || left "its stashes could not be listed"
-for s in $stashes; do
-  g update-ref "refs/nanosb-out/stash-$i" "$s" || left "its stash $i"
-  i=$((i+1))
-done
-ignored . ""
+for s in $(g stash list --format=%H); do g update-ref "refs/nanosb-out/stash-$i" "$s"; i=$((i+1)); done
 here=$(g rev-parse --show-toplevel)
-all=$(g worktree list --porcelain) || left "its other worktrees could not be listed"
-printf '%s\n' "$all" | sed -n 's/^worktree //p' | while IFS= read -r w; do
+g worktree list --porcelain | sed -n 's/^worktree //p' | while IFS= read -r w; do
   [ "$w" = "$here" ] && continue
-  ( cd "$w" 2>/dev/null && save ) || { left "the changes in the worktree $w could not be committed"; continue; }
-  ignored "$w" "$w/"
+  ( cd "$w" 2>/dev/null && save ) || { echo "LEFT the changes in the worktree $w could not be committed"; continue; }
   ( cd "$w" && g symbolic-ref -q HEAD >/dev/null ) && continue
   n=$(basename "$w")
-  g update-ref "refs/nanosb-out/worktree/$n" "$(cd "$w" && g rev-parse HEAD)" 2>/dev/null \
-    || left "the worktree $w, whose name git can't take as a ref"
+  g update-ref "refs/nanosb-out/worktree/$n" "$(cd "$w" && g rev-parse HEAD)" 2>/dev/null     || echo "LEFT the worktree $w, whose name git can't take as a ref"
 done
 # Repositories inside it (a clone, a submodule): their own work is not in the
 # sandbox's commits.
-mine=$(common .)
-inner 2>/dev/null | while IFS= read -r d; do
+find . -mindepth 2 -maxdepth 8 -name .git -not -path './.git/*' 2>/dev/null | while IFS= read -r d; do
   r=${d%/.git}
-  # Git takes one it can't read for a folder of the repository around it.
-  p=$(g -C "$r" rev-parse --show-prefix 2>/dev/null) && [ -z "$p" ] \
-    || { left "the repository ${r#./} inside it, which git can't read"; continue; }
-  [ -n "$mine" ] && [ "$(common "$r")" = "$mine" ] && continue
-  own_work "$r" && left "the repository ${r#./} inside it, which has work of its own"
-  ignored "$r" "${r#./}/"
-done
-# A folder nobody here may read, unless git ignores it anyway.
-inner 2>&1 >/dev/null | sed -n "s/^find: '*\(.*[^']\)'*: Permission denied$/\1/p" | while IFS= read -r p; do
-  g check-ignore -q -- "$p" || left "the folder ${p#./}, which could not be read"
+  { [ -n "$(g -C "$r" status --porcelain 2>/dev/null)" ] \
+    || [ -n "$(g -C "$r" log -1 --format=%H --branches --not --remotes 2>/dev/null)" ]; } \
+    && echo "LEFT the repository ${r#./} inside it, which has work of its own"
 done
 exit 0
 "#;
@@ -323,44 +267,6 @@ fn left_lines(out: &str) -> Vec<String> {
         .map(|l| l.chars().filter(|c| !c.is_control()).take(500).collect())
         .take(50)
         .collect()
-}
-
-/// What [`COMMIT_GUEST`] says git ignores: the topmost entries, and how many there
-/// are in all. Empty: nothing.
-fn ignored_entries(out: &str) -> String {
-    let all: Vec<String> = out
-        .lines()
-        .filter_map(|l| l.strip_prefix("IGNORED "))
-        .map(|l| l.chars().filter(|c| !c.is_control()).take(120).collect())
-        .collect();
-    // Without what lies in another one of them (sorted, it follows that one).
-    let mut all: Vec<&str> = all.iter().map(String::as_str).collect();
-    all.sort_unstable();
-    let mut top: Vec<&str> = Vec::new();
-    for path in all {
-        let inside = |dir: &&str| dir.ends_with('/') && path.starts_with(*dir);
-        if !top.last().is_some_and(inside) {
-            top.push(path);
-        }
-    }
-    top.sort_by_key(|p| p.trim_end_matches('/').matches('/').count());
-    let named = &top[..top.len().min(5)];
-    match top.len() - named.len() {
-        0 => named.join(", "),
-        more => format!("{} and {more} more", named.join(", ")),
-    }
-}
-
-/// What a save came to ([`Workspace::save`]).
-#[derive(Debug, Default)]
-pub(super) struct Saved {
-    /// The sandbox's branch head, now in the project, and the ref it is in there.
-    pub head: String,
-    pub to: String,
-    /// Work that stayed in the sandbox alone.
-    pub left: Vec<String>,
-    /// What git ignores, which stayed there too ([`ignored_entries`]).
-    pub ignored: String,
 }
 
 /// Per-sandbox workspace state.
@@ -585,8 +491,8 @@ impl Workspace {
     pub fn pull_guest(&self, client: &dyn Guest) -> Result<String> {
         let (branch, _) = self.guest_head(client)?;
         let out = format!("{WS_GUEST_DIR}/{OUT}");
-        // Its branches and tags, and what `commit_guest` marked: a detached
-        // HEAD, stashes, other worktrees.
+        // Its branches, and what `commit_guest` marked: a detached HEAD,
+        // stashes, other worktrees.
         let args = guest_git(
             &self.target,
             &[
@@ -595,7 +501,6 @@ impl Workspace {
                 "-q",
                 &out,
                 "--branches",
-                "--tags",
                 "--glob=refs/nanosb-out/*",
             ],
         );
@@ -610,6 +515,7 @@ impl Workspace {
         let mut over = None;
         if !done.lfs.is_empty() {
             let files = std::mem::take(&mut done.lfs);
+            done.pointers.clear();
             let left = self.bring_lfs(client, &git, &files, &private);
             over = done.left_lfs(left);
         }
@@ -638,8 +544,7 @@ impl Workspace {
     }
 
     /// Bring the contents in Git LFS of the files at `paths` of `dest` from the
-    /// guest to the project's store. Returns those that did not come, and which of
-    /// them the guest has, or may have.
+    /// guest to the project's store. Returns those that did not come.
     fn bring_lfs(
         &self,
         client: &dyn Guest,
@@ -647,23 +552,17 @@ impl Workspace {
         files: &[crate::runtime::workspace_fetch::LfsFile],
         private: &Path,
     ) -> crate::runtime::workspace_fetch::LfsLeft {
-        use crate::runtime::workspace_fetch::{take_lfs, LFS_TOTAL_MAX};
+        use crate::runtime::workspace_fetch::{take_lfs, LfsLeft, LFS_TOTAL_MAX};
         let out = format!("{WS_GUEST_DIR}/lfs");
-        // Each by its name, from the guest's store to the shared folder. `HAS`
-        // names those that are there, whether they could be copied or not.
+        let lfs = format!("{}/.git/lfs/objects", self.target);
+        // Each by its name, from the guest's store to the shared folder.
         let mut args = vec![
             "-c",
-            "out=$1; cd \"$2\" || exit 1; shift 2; \
-             g() { git -c safe.directory=* \"$@\"; }; \
-             common=$(cd \"$(g rev-parse --git-common-dir)\" && pwd) || exit 1; \
-             store=$(g config --type=path --get lfs.storage); \
-             case \"$store\" in '') store=$common/lfs;; /*) ;; *) store=$common/$store;; esac; \
-             mkdir -p \"$out\" || exit 1; \
-             for p; do f=$store/objects/$p; [ -e \"$f\" ] || continue; \
-             echo \"HAS ${p##*/}\"; cp \"$f\" \"$out/${p##*/}\"; done; exit 0",
+            "out=$1; shift; mkdir -p \"$out\" && cd \"$1\" 2>/dev/null || exit 0; shift; \
+             for p; do [ -f \"$p\" ] && cp \"$p\" \"$out/${p##*/}\"; done; exit 0",
             "sh",
             &out,
-            &self.target,
+            &lfs,
         ];
         let places: Vec<String> = files
             .iter()
@@ -671,20 +570,15 @@ impl Workspace {
             .collect();
         args.extend(places.iter().map(String::as_str));
         let shared = self.dir.join("lfs");
-        let has = Self::exec_cmd(client, "sh", &args, "guest LFS contents");
-        // (What the project has already is not missed, whatever the guest said.)
-        let mut left = take_lfs(git, &shared, private, files, LFS_TOTAL_MAX, &self.progress);
-        let there = |path: &String| match &has {
-            Ok(has) => files.iter().any(|(p, oid, _)| {
-                p == path && has.lines().any(|l| l.strip_prefix("HAS ") == Some(oid))
-            }),
-            // Nobody could look.
-            Err(_) => true,
+        let left = match Self::exec_cmd(client, "sh", &args, "guest LFS contents") {
+            Ok(_) => take_lfs(git, &shared, private, files, LFS_TOTAL_MAX, &self.progress),
+            Err(_) => LfsLeft {
+                missing: files.iter().map(|f| f.0.clone()).collect(),
+                over: Vec::new(),
+            },
         };
-        (left.kept, left.missing) = std::mem::take(&mut left.missing)
-            .into_iter()
-            .partition(there);
         let _ = std::fs::remove_dir_all(&shared);
+        // A pointer that names nothing readable stays as it is too.
         left
     }
 
@@ -693,9 +587,7 @@ impl Workspace {
     /// `refs/nanosb-out/`: a detached HEAD, stashes, other worktrees' HEADs.
     /// The sandbox may be removed next, and its disk with it. As the workload
     /// user, with no hooks.
-    /// Returns what it could not take, and what git ignores there
-    /// ([`ignored_entries`]).
-    pub fn commit_guest(&self, client: &dyn Guest, kill: bool) -> Result<(Vec<String>, String)> {
+    pub fn commit_guest(&self, client: &dyn Guest, kill: bool) -> Result<Vec<String>> {
         let why = if kill { "kill" } else { "stop" };
         let args = ["-c", COMMIT_GUEST, "sh", &self.target, why];
         let r = client
@@ -707,33 +599,29 @@ impl Workspace {
         }
         // Paths as the project has them.
         let here = format!("{}/", self.target.trim_end_matches('/'));
-        let left = left_lines(&r.stdout)
+        Ok(left_lines(&r.stdout)
             .into_iter()
             .map(|l| {
                 l.replace(&here, "")
                     .replace(&format!(" {}", self.target), " its top folder")
             })
-            .collect();
-        Ok((left, ignored_entries(&r.stdout)))
+            .collect())
     }
 
-    /// The last save before the VM ends. Commit and bring the branch and the rest
-    /// to the project while programs still run, which takes the longest; then end
-    /// them ([`Guest::quiesce`]) and do it once more for what they wrote meanwhile.
-    /// Only the second one counts: after it nothing is written. A guest that can't
-    /// be made quiet has the first in the project, but is not saved. One save at a
-    /// time; it ends at the next step once [`Workspace::give_up`] was called.
-    pub fn save(&self, client: &dyn Guest, kill: bool) -> Result<Saved> {
+    /// Commit, then bring the branch and the rest to the project ([`Self::sync_changes`]
+    /// with `auto_sync`, else [`Self::pull_guest`]). One at a time; ends at
+    /// the next step once [`Workspace::give_up`] was called.
+    ///
+    /// Returns the sandbox's branch head now in the project, the ref it is in
+    /// there, and what stayed in the sandbox alone.
+    pub fn save(&self, client: &dyn Guest, kill: bool) -> Result<(String, String, Vec<String>)> {
         // Where nothing would keep it, nothing is "saved".
         if let HostRepo::Snapshot { work_tree, .. } = &self.repo {
             let left = format!(
                 "the project folder is no git repository, so nothing can be saved to it: {}",
                 nanosb_platform::path::simplify(work_tree).display()
             );
-            return Ok(Saved {
-                left: vec![left],
-                ..Saved::default()
-            });
+            return Ok((String::new(), String::new(), vec![left]));
         }
         // No auto_sync round meanwhile: it shares the bundle and the refs.
         let asked = self.give_ups.load(Ordering::SeqCst);
@@ -744,20 +632,7 @@ impl Workspace {
         }
         self.progress.stop.store(false, Ordering::SeqCst);
         let _stopping = crate::runtime::workspace_fetch::Stopping::on(&self.progress.stop);
-        let first = self.commit_guest(client, kill);
-        self.step()?;
-        if let Err(e) = first.and_then(|_| self.pull_guest(client)) {
-            debug!("the save while its programs run: {e}");
-        }
-        self.step()?;
-        let grace = if kill { KILL_GRACE } else { QUIET_GRACE };
-        client.quiesce(grace).map_err(|e| {
-            ws_error(format!(
-                "its programs could not be ended first, and what they wrote last may be missing: {e}"
-            ))
-        })?;
-        self.step()?;
-        let (mut left, ignored) = self.commit_guest(client, kill)?;
+        let mut left = self.commit_guest(client, kill)?;
         self.step()?;
         // All of it, whatever an earlier round brought.
         let dest = self.pull_guest(client)?;
@@ -777,12 +652,7 @@ impl Workspace {
                 "{dest} is not the sandbox's commit {head} that came"
             )));
         }
-        Ok(Saved {
-            head,
-            to: dest,
-            left,
-            ignored,
-        })
+        Ok((head, dest, left))
     }
 
     /// What to tell the user of a save that did not bring everything: `why`,
@@ -898,7 +768,6 @@ mod tests {
     struct Here<'a> {
         shared: PathBuf,
         after: &'a dyn Fn(&[&str]),
-        quiet: &'a dyn Fn() -> std::result::Result<(), String>,
     }
 
     impl Guest for Here<'_> {
@@ -920,10 +789,6 @@ mod tests {
                 stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
                 duration_ms: 0,
             })
-        }
-
-        fn quiesce(&self, _: Duration) -> std::result::Result<(), String> {
-            (self.quiet)()
         }
     }
 
@@ -1066,238 +931,12 @@ mod tests {
         let guest = Here {
             shared: ws.dir.clone(),
             after: &commit,
-            quiet: &|| Ok(()),
         };
-        let Saved {
-            head,
-            to: dest,
-            left,
-            ..
-        } = ws.save(&guest, false).unwrap();
+        let (head, dest, left) = ws.save(&guest, false).unwrap();
         assert_eq!((dest.as_str(), left.len()), ("refs/nanosb/0a0a0a0a", 0));
         assert_eq!(git(&src, &["rev-parse", &dest]).trim(), head);
         let log = git(&src, &["log", "--format=%s", &dest]);
-        assert!(
-            log.ends_with("meanwhile\nnanosb: auto-save on sandbox stop\none\n"),
-            "{log}"
-        );
-    }
-
-    /// A project and its sandbox's clone, with the workspace that saves it.
-    fn saved_case(tmp: &Path) -> (PathBuf, PathBuf, Workspace) {
-        let (src, clone) = project_and_clone(tmp, "nanosb/0a0a0a0a");
-        let mut ws = Workspace::new(&project(&src), "0a0a0a0a", &tmp.join("b")).unwrap();
-        ws.target = clone.to_string_lossy().replace('\\', "/");
-        std::fs::create_dir_all(&ws.dir).unwrap();
-        (src, clone, ws)
-    }
-
-    /// What a program writes until it is ended comes too: only what is saved after
-    /// that counts. Where it can't be ended, nothing is saved, but what came before
-    /// is in the project.
-    #[test]
-    fn what_is_written_during_a_save_is_saved_or_it_is_no_save() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (src, clone, ws) = saved_case(tmp.path());
-        std::fs::write(clone.join("first"), "1").unwrap();
-        let ended = || {
-            assert_eq!(git(&src, &["show", "refs/nanosb/0a0a0a0a:first"]), "1");
-            std::fs::write(clone.join("last"), "2").unwrap();
-            Ok(())
-        };
-        let guest = |quiet| Here {
-            shared: ws.dir.clone(),
-            after: &|_| {},
-            quiet,
-        };
-        let saved = ws.save(&guest(&ended), false).unwrap();
-        assert!(saved.left.is_empty(), "{:?}", saved.left);
-        assert_eq!(git(&src, &["show", &format!("{}:last", saved.head)]), "2");
-
-        std::fs::write(clone.join("first"), "3").unwrap();
-        let goes_on = || Err("still running: node (7)".to_string());
-        let why = ws.save(&guest(&goes_on), true).unwrap_err().to_string();
-        assert!(why.contains("still running: node (7)"), "{why}");
-        assert_eq!(git(&src, &["show", "refs/nanosb/0a0a0a0a:first"]), "3");
-    }
-
-    /// Each repository inside the project with work that no remote of its has is
-    /// named, however deep it is and wherever that work is; also one git can't read.
-    #[test]
-    fn repositories_inside_with_work_of_their_own_are_named() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (_, clone, ws) = saved_case(tmp.path());
-        let theirs = tmp.path().join("theirs");
-        std::fs::create_dir(&theirs).unwrap();
-        git(&theirs, &["init", "-q", "-b", "main"]);
-        std::fs::write(theirs.join("f"), "f").unwrap();
-        git(&theirs, &["add", "."]);
-        git(&theirs, &["commit", "-q", "-m", "theirs"]);
-        let from = theirs.display().to_string();
-        let inside = |name: &str| {
-            let dir = clone.join(name);
-            std::fs::create_dir_all(dir.parent().unwrap()).unwrap();
-            git(&theirs, &["clone", "-q", &from, &dir.display().to_string()]);
-            dir
-        };
-        inside("clean");
-        let on_none = inside("detached");
-        git(&on_none, &["checkout", "-q", "--detach"]);
-        git(&on_none, &["commit", "-q", "--allow-empty", "-m", "own"]);
-        let stashed = inside("stashed");
-        std::fs::write(stashed.join("f"), "own").unwrap();
-        git(&stashed, &["stash", "-q"]);
-        let deep = inside("1/2/3/4/5/6/7/8/9/10/deep");
-        git(&deep, &["commit", "-q", "--allow-empty", "-m", "own"]);
-        let broken = inside("broken");
-        std::fs::write(broken.join(".git/HEAD"), "nonsense").unwrap();
-        // The project's own worktree inside it is saved with it.
-        git(&clone, &["worktree", "add", "-q", "wt", "-b", "other"]);
-        std::fs::write(clone.join("wt/w"), "w").unwrap();
-        let (mut left, _) = ws
-            .commit_guest(
-                &Here {
-                    shared: ws.dir.clone(),
-                    after: &|_| {},
-                    quiet: &|| Ok(()),
-                },
-                false,
-            )
-            .unwrap();
-        left.sort();
-        let named =
-            |name: &str| format!("the repository {name} inside it, which has work of its own");
-        let mut want: Vec<String> = ["1/2/3/4/5/6/7/8/9/10/deep", "detached", "stashed"]
-            .map(named)
-            .to_vec();
-        want.push("the repository broken inside it, which git can't read".to_string());
-        want.sort();
-        assert_eq!(left, want);
-        assert_eq!(git(&clone, &["show", "other:w"]), "w");
-    }
-
-    /// What git ignores is named, the topmost first, with how many there are; the
-    /// save is complete all the same.
-    #[test]
-    fn what_git_ignores_is_named() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (_, clone, ws) = saved_case(tmp.path());
-        let guest = Here {
-            shared: ws.dir.clone(),
-            after: &|_| {},
-            quiet: &|| Ok(()),
-        };
-        assert_eq!(ws.save(&guest, false).unwrap().ignored, "");
-        std::fs::write(clone.join(".gitignore"), "node_modules/\n.env\n*.log\n").unwrap();
-        for dir in ["node_modules/a", "packages/web/node_modules"] {
-            std::fs::create_dir_all(clone.join(dir)).unwrap();
-            std::fs::write(clone.join(dir).join("x.js"), "x").unwrap();
-        }
-        std::fs::write(clone.join(".env"), "KEY=1").unwrap();
-        std::fs::write(clone.join("packages/web/index.js"), "i").unwrap();
-        std::fs::create_dir(clone.join("logs")).unwrap();
-        std::fs::write(clone.join("logs/all.log"), "l").unwrap();
-        for n in 0..4 {
-            std::fs::write(clone.join(format!("packages/web/{n}.log")), "l").unwrap();
-        }
-        let saved = ws.save(&guest, false).unwrap();
-        assert!(saved.left.is_empty(), "{:?}", saved.left);
-        assert_eq!(
-            saved.ignored,
-            ".env, logs/, node_modules/, packages/web/0.log, packages/web/1.log and 3 more"
-        );
-    }
-
-    /// The contents in Git LFS of every commit that came, on another branch and of a
-    /// version changed again since too. One that the sandbox has and that does not
-    /// come is work left there; one that it has not either is only told.
-    #[test]
-    fn contents_in_git_lfs_that_do_not_come_are_left() {
-        use sha2::{Digest, Sha256};
-        let tmp = tempfile::tempdir().unwrap();
-        let (src, clone, ws) = saved_case(tmp.path());
-        // By hand: no `git lfs` here. `stored`: what the sandbox's store has of it.
-        let add = |path: &str, content: &str, stored: Option<&str>| {
-            let oid: String = Sha256::digest(content)
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect();
-            let size = content.len();
-            let text = format!(
-                "version https://git-lfs.github.com/spec/v1\noid sha256:{oid}\nsize {size}\n"
-            );
-            std::fs::write(clone.join(path), text).unwrap();
-            git(&clone, &["add", "."]);
-            git(&clone, &["commit", "-q", "-m", path]);
-            if let Some(stored) = stored {
-                let dir = clone.join(".git/lfs/objects").join(&oid[..2]);
-                let dir = dir.join(&oid[2..4]);
-                std::fs::create_dir_all(&dir).unwrap();
-                std::fs::write(dir.join(&oid), stored).unwrap();
-            }
-            src.join(".git/lfs/objects")
-                .join(&oid[..2])
-                .join(&oid[2..4])
-                .join(&oid)
-        };
-        let guest = Here {
-            shared: ws.dir.clone(),
-            after: &|_| {},
-            quiet: &|| Ok(()),
-        };
-        let first = add("a.bin", "first", Some("first"));
-        let second = add("a.bin", "second", Some("second"));
-        git(&clone, &["checkout", "-q", "-b", "side"]);
-        let side = add("side.bin", "side", Some("side"));
-        git(&clone, &["checkout", "-q", "nanosb/0a0a0a0a"]);
-        add("nowhere.bin", "nowhere", None);
-        let saved = ws.save(&guest, false).unwrap();
-        assert!(saved.left.is_empty(), "{:?}", saved.left);
-        for (there, content) in [(first, "first"), (second, "second"), (side, "side")] {
-            assert_eq!(std::fs::read_to_string(there).unwrap(), content);
-        }
-        let note = ws.note().unwrap();
-        assert!(note.contains("nowhere.bin: only the pointer"), "{note}");
-        // In its store, and not what it should be.
-        add("bad.bin", "good", Some("evil"));
-        let left = ws.save(&guest, false).unwrap().left;
-        assert_eq!(left.len(), 1, "{left:?}");
-        assert!(
-            left[0].starts_with("bad.bin: ") && !left[0].contains("nowhere"),
-            "{left:?}"
-        );
-    }
-
-    /// A commit only a tag holds comes along; the project's own tags do not count as
-    /// the sandbox's work.
-    #[test]
-    fn a_commit_only_a_tag_holds_comes_along() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (src, clone, ws) = saved_case(tmp.path());
-        git(&src, &["checkout", "-q", "--detach"]);
-        git(&src, &["commit", "-q", "--allow-empty", "-m", "release"]);
-        git(&src, &["tag", "v1"]);
-        git(&src, &["checkout", "-q", "main"]);
-        git(&clone, &["fetch", "-q", "--tags"]);
-        git(&clone, &["checkout", "-q", "--detach"]);
-        git(&clone, &["commit", "-q", "--allow-empty", "-m", "own"]);
-        git(&clone, &["tag", "-a", "-m", "keep", "keep/this"]);
-        let own = git(&clone, &["rev-parse", "HEAD"]);
-        git(&clone, &["checkout", "-q", "nanosb/0a0a0a0a"]);
-        let guest = Here {
-            shared: ws.dir.clone(),
-            after: &|_| {},
-            quiet: &|| Ok(()),
-        };
-        assert!(ws.save(&guest, false).unwrap().left.is_empty());
-        let more = git(
-            &src,
-            &["for-each-ref", "--format=%(refname)", "refs/nanosb-more"],
-        );
-        assert_eq!(more.trim(), "refs/nanosb-more/0a0a0a0a/tag/keep/this");
-        let came = git(&src, &["rev-parse", &format!("{}^{{commit}}", more.trim())]);
-        assert_eq!(came, own);
-        assert_eq!(git(&src, &["tag"]).trim(), "v1");
+        assert_eq!(log, "meanwhile\nnanosb: auto-save on sandbox stop\none\n");
     }
 
     /// A clone an earlier start made, on a branch of another name than this
@@ -1314,9 +953,8 @@ mod tests {
             let guest = Here {
                 shared: ws.dir.clone(),
                 after: &|_| {},
-                quiet: &|| Ok(()),
             };
-            let dest = ws.save(&guest, false).unwrap().to;
+            let (_, dest, _) = ws.save(&guest, false).unwrap();
             assert_eq!(dest, "refs/nanosb/0a0a0a0a");
             let count = git(&src, &["rev-list", "--count", &dest]);
             assert_eq!(count.trim(), (n + 2).to_string());
@@ -1341,14 +979,8 @@ mod tests {
         let guest = Here {
             shared: ws.dir.clone(),
             after: &|_| {},
-            quiet: &|| Ok(()),
         };
-        let Saved {
-            head,
-            to: dest,
-            left,
-            ..
-        } = ws.save(&guest, false).unwrap();
+        let (head, dest, left) = ws.save(&guest, false).unwrap();
         assert_eq!((head.as_str(), dest.as_str()), ("", ""));
         assert!(left[0].contains("no git repository"), "{left:?}");
         let said = ws.unsaved_notice(&left[0]);

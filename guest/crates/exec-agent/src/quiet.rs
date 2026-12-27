@@ -22,19 +22,8 @@ pub fn may(word: &str) -> Result<RwLockReadGuard<'static, Option<String>>, Strin
     }
 }
 
-/// Whether the VM's first process is the agent's own, not the workload.
-#[cfg(target_os = "linux")]
-static FIRST_WAITS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// The VM's first process only waits for its workload and then for the host: it stays
-/// (no signal ends it anyway), and writes nothing.
-#[cfg(target_os = "linux")]
-pub fn first_waits_for_host() {
-    FIRST_WAITS.store(true, std::sync::atomic::Ordering::SeqCst);
-}
-
-/// End everything but this agent and a first process that waits for the host
-/// ([`first_waits_for_host`]). Returns what is left.
+/// End everything but this agent and, where it is the same program, the VM's first
+/// process (which waits for the host then). Returns what is left.
 #[cfg(target_os = "linux")]
 pub fn run(ask: &Quiesce) -> Quiesced {
     use std::time::{Duration, Instant};
@@ -42,8 +31,6 @@ pub fn run(ask: &Quiesce) -> Quiesced {
     let all = |signal: i32| unsafe { libc::kill(-1, signal) };
     let until = Instant::now() + Duration::from_secs(ask.grace_secs.min(60));
     all(libc::SIGTERM);
-    // As when a terminal closes: interactive shells ignore the other one.
-    all(libc::SIGHUP);
     // A stopped program gets it only once it goes on.
     all(libc::SIGCONT);
     while !others().is_empty() && Instant::now() < until {
@@ -76,7 +63,12 @@ pub fn run(ask: &Quiesce) -> Quiesced {
 /// The programs that run besides the agent, by name, at most twenty.
 #[cfg(target_os = "linux")]
 fn others() -> Vec<String> {
-    let first_waits = FIRST_WAITS.load(std::sync::atomic::Ordering::SeqCst);
+    use std::os::unix::fs::MetadataExt;
+    let program = |pid: &str| {
+        std::fs::metadata(format!("/proc/{pid}/exe"))
+            .ok()
+            .map(|m| (m.dev(), m.ino()))
+    };
     let me = std::process::id().to_string();
     let Ok(all) = std::fs::read_dir("/proc") else {
         return vec!["programs that could not be listed".into()];
@@ -87,7 +79,7 @@ fn others() -> Vec<String> {
         let Some(pid) = name.to_str().filter(|n| n.parse::<u32>().is_ok()) else {
             continue;
         };
-        if pid == me || (pid == "1" && first_waits) {
+        if pid == me || (pid == "1" && program("1").is_some() && program("1") == program("self")) {
             continue;
         }
         let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
@@ -153,7 +145,7 @@ mod tests {
         };
         let server = || -> i32 {
             for script in [
-                "trap '' TERM HUP; while :; do sleep 0.01; done",
+                "trap '' TERM; while :; do sleep 0.01; done",
                 "kill -STOP $$",
                 "while :; do (sleep 5 &) ; sleep 0.05; done",
             ] {
@@ -164,12 +156,7 @@ mod tests {
                 }
             }
             std::thread::sleep(std::time::Duration::from_millis(300));
-            // A workload that is the first process would count as running.
-            if !others().iter().any(|p| p.ends_with("(1)")) {
-                return 18;
-            }
-            first_waits_for_host();
-            if others().len() < 3 || others().iter().any(|p| p.ends_with("(1)")) {
+            if others().len() < 3 {
                 return 11;
             }
             let ask = Quiesce {
@@ -178,32 +165,8 @@ mod tests {
             };
             let done = run(&ask);
             if !done.left.is_empty() {
-                // Past the test harness's capture, which this process only copied.
-                let states = done.left.iter().map(|l| {
-                    let pid = l.rsplit(['(', ')']).nth(1).unwrap_or_default();
-                    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat"));
-                    format!("{l}: {}", stat.unwrap_or_default())
-                });
-                let line = format!("\nleft: {:?}\n", states.collect::<Vec<_>>());
-                unsafe { libc::write(2, line.as_ptr().cast(), line.len()) };
+                eprintln!("left: {:?}", done.left);
                 return 12;
-            }
-            // An interactive shell alone does not take the whole time.
-            let mut c = Command::new("setsid");
-            c.args(["sh", "-i"])
-                .stdin(Stdio::piped())
-                .stdout(Stdio::null());
-            let Ok(_shell) = c.stderr(Stdio::null()).spawn() else {
-                return 16;
-            };
-            std::thread::sleep(std::time::Duration::from_millis(300));
-            let start = std::time::Instant::now();
-            let ask = Quiesce {
-                word: "w".into(),
-                grace_secs: 5,
-            };
-            if !run(&ask).left.is_empty() || start.elapsed().as_secs() >= 3 {
-                return 17;
             }
             std::thread::sleep(std::time::Duration::from_millis(200));
             match (others().is_empty(), may(""), may("w")) {
