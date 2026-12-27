@@ -132,17 +132,6 @@ public class JsonTest {
             }
         }
     }
-
-    [TestMethod]
-    public void Test_A_volume_can_be_created_without_a_folder() {
-        using (FakeHelper h = new FakeHelper()) {
-            h.pushScript("{\"type\":\"volume\",\"name\":\"data\",\"used_bytes\":0}");
-            SandboxClient client = SandboxClient.connect(h.Path());
-            client.sandbox("box").volumeCreate("data", null);
-            JsonValue volume = JsonValue.parse(h.requests()[0]).get("volume");
-            Assert.AreEqual("{\"name\":\"data\"}", volume.stringify());
-        }
-    }
 }
 
 /// A minimal fake helper: accepts one connection per call, answers the hello

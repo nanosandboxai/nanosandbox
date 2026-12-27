@@ -40,10 +40,6 @@ sdk/kotlin/
 │   └── SmokeTest.kt                  # smoke test: KtJson round-trip + facade vs a fake NDJSON helper
 ├── conformance/
 │   └── Run.kt                        # conformance driver (runs all 40 scenarios)
-├── e2e/                              # opt-in (NANOSB_E2E=1), real microVMs
-│   ├── E2E.kt                        # starts them; the smoke test
-│   ├── Live.kt                       # the steps of the live corpus
-│   └── FirstUse.kt                   # download, install, start from an empty home
 └── examples/
     ├── Quickstart.kt                 # runnable example (gradlew exampleQuickstart)
     └── Docker.kt                     # runnable Docker example (gradlew exampleDocker)
@@ -355,12 +351,8 @@ harness path with `NANOSB_CONFORMANCE_BIN`. Expected output: `42 passed, 0
 failed` (the 40 scenarios,
 `builders.json` and `late_error.json`), exit code 0.
 
-Live tests (opt-in: `NANOSB_E2E=1`; without it they are skipped, with it a
-missing helper or image is a failure): a smoke test through `ManagedRuntime`,
-the [live corpus](../conformance/README.md#the-live-corpus) and the first use
-from an empty `NANOSB_HOME`. All of them, with the runtime in `NANOSB_HOME`:
+Live microVM E2E (opt-in; needs the helper + libkrun/gvproxy + a cached image):
 
 ```bash
-python3 scripts/sdk/live.py kotlin   # needs NANOSB_RUNTIME_BIN and NANOSB_HOME (docs/ci.md)
-NANOSB_E2E=1 ./gradlew -p sdk/kotlin e2e --args="corpus"   # the corpus only; also: smoke, first-use
+NANOSB_E2E=1 java -cp sdk/kotlin/nanosandbox-sdk-kotlin.jar nanosandbox.kt.E2EKt
 ```

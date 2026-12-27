@@ -296,14 +296,10 @@ ruby -I sdk/ruby/lib sdk/ruby/conformance/run.rb
 Expected output: `42 passed, 0 failed` (the 40 scenarios,
 `builders.json` and `late_error.json`), exit code 0.
 
-Live tests (opt-in: `NANOSB_E2E=1`; without it they are skipped, with it a
-missing helper or image is a failure): a smoke test through `ManagedRuntime`,
-the [live corpus](../conformance/README.md#the-live-corpus) and the first use
-from an empty `NANOSB_HOME`. All of them, with the runtime in `NANOSB_HOME`:
+Live microVM E2E (opt-in; needs the helper + libkrun/gvproxy + a cached image):
 
 ```bash
-python3 scripts/sdk/live.py ruby   # needs NANOSB_RUNTIME_BIN and NANOSB_HOME (docs/ci.md)
-NANOSB_E2E=1 ruby sdk/ruby/test/test_live.rb -n test_attach   # one case
+NANOSB_E2E=1 ruby -I sdk/ruby/lib sdk/ruby/test/test_e2e.rb
 ```
 
 ## Layout
@@ -317,11 +313,6 @@ sdk/ruby/
 ├── test/test_winpipe.rb      # pipe-name vectors, identity decision, stream logic
 ├── test/test_runtime.rb      # runtime lookup / provisioner commands, both OSes
 ├── test/test_windows_helper.rb # opt-in: NANOSB_HELPER_SOCKET handshake + list
-├── test/test_e2e.rb          # opt-in: live smoke test (NANOSB_E2E=1)
-├── test/test_live.rb         # opt-in: the live corpus, one test per case
-├── test/test_first_use.rb    # opt-in: download, install, start from an empty home
-├── test/live.rb              # support of the live tests + the steps of the live corpus
-├── test/test_live_support.rb # unit tests of live.rb
 ├── conformance/run.rb        # conformance driver
 └── README.md
 ```
