@@ -35,7 +35,7 @@ pub struct StartClaim {
     dir: PathBuf,
     /// The run whose state was there before, by its `started_at`.
     last_run: Option<String>,
-    _lock: File,
+    lock: File,
 }
 
 /// How long a removal waits for a sandbox that was stopped a moment ago to end,
@@ -150,7 +150,7 @@ fn claim_as(
     Ok(StartClaim {
         dir: dir.to_path_buf(),
         last_run: last.map(|s| s.started_at),
-        _lock: lock,
+        lock,
     })
 }
 
@@ -489,6 +489,9 @@ impl Drop for StartClaim {
             let _ = std::fs::remove_file(self.dir.join(file));
         }
         remove_empty(&self.dir);
+        // Not only closed: a process that is being spawned meanwhile has a copy until
+        // it runs its program, which can take a while on a busy computer.
+        let _ = self.lock.unlock();
     }
 }
 
@@ -803,6 +806,17 @@ pub(crate) mod tests {
         let held = hold(&one, Duration::ZERO).unwrap();
         held.remove(&sandboxes).unwrap();
         assert!(!one.exists() && sandboxes.is_dir());
+    }
+
+    #[test]
+    fn a_claim_is_given_up_although_a_copy_of_its_lock_is_open() {
+        let root = tempfile::tempdir().unwrap();
+        let claimed = claim(root.path()).unwrap();
+        let _copy = claimed.lock.try_clone().unwrap();
+        assert!(under_way(root.path()));
+        std::fs::write(root.path().join("config.json"), "{}").unwrap();
+        drop(claimed);
+        claim(root.path()).unwrap();
     }
 
     /// A lock on a file that is no longer there keeps nobody out.
