@@ -78,6 +78,10 @@ pub mod kind {
     pub const FLUSH: u8 = 0x30;
     /// guest -> host: JSON [`super::Flushed`].
     pub const FLUSHED: u8 = 0x31;
+    /// host -> guest: JSON [`super::Quiesce`]; end everything but the agent.
+    pub const QUIESCE: u8 = 0x32;
+    /// guest -> host: JSON [`super::Quiesced`].
+    pub const QUIESCED: u8 = 0x33;
 
     /// True for kinds whose payload is raw bytes rather than JSON.
     pub fn is_data(k: u8) -> bool {
@@ -182,6 +186,25 @@ pub struct Flushed {
     /// Every disk is held.
     #[serde(default)]
     pub held: bool,
+}
+
+/// End everything in the guest but its agent, for the last save of the sandbox's
+/// work: the VM ends after it. From then on only a command that names `word`
+/// (`quiet_word` in its request) starts, and no file request is served.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Quiesce {
+    pub word: String,
+    /// How long programs have to end by themselves after SIGTERM.
+    #[serde(default)]
+    pub grace_secs: u64,
+}
+
+/// The answer to [`Quiesce`].
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Quiesced {
+    /// What still runs, after SIGKILL too.
+    #[serde(default)]
+    pub left: Vec<String>,
 }
 
 /// What happens to a persistent session when its connection goes away.
@@ -450,6 +473,8 @@ mod tests {
             (kind::SESSION_LIST_RESP, 0x26),
             (kind::FLUSH, 0x30),
             (kind::FLUSHED, 0x31),
+            (kind::QUIESCE, 0x32),
+            (kind::QUIESCED, 0x33),
         ];
         for (k, v) in pinned {
             assert_eq!(k, v);

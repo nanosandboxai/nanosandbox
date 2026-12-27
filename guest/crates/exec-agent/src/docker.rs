@@ -527,7 +527,10 @@ fn wait_cause(mut child: Child) -> String {
 
 /// One restart attempt: spawn dockerd and wait until it answers `/_ping`.
 fn restart_dockerd(cfg: &DockerConfig) -> Result<Child, String> {
-    let mut child = spawn_dockerd(cfg).map_err(|e| spawn_error(&e))?;
+    let mut child = {
+        let _may = crate::quiet::may("")?;
+        spawn_dockerd(cfg).map_err(|e| spawn_error(&e))?
+    };
     wait_ready(&cfg.socket, &mut child)?;
     Ok(child)
 }

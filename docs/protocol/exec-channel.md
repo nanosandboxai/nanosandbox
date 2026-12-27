@@ -122,6 +122,8 @@ reserved and set to 0. The header and payload are always written with a single
 | `SESSION_LIST_RESP` | `0x26` | g→h | JSON `{sessions: [SessionInfo]}` |
 | `FLUSH` | `0x30` | h→g | JSON `{hold}` (reply `FLUSHED`) |
 | `FLUSHED` | `0x31` | g→h | JSON `{errors: [string], held}` |
+| `QUIESCE` | `0x32` | h→g | JSON `{word, grace_secs}` (reply `QUIESCED`) |
+| `QUIESCED` | `0x33` | g→h | JSON `{left: [string]}` |
 
 There are three payload limits:
 
@@ -161,6 +163,18 @@ After that, or with an error, the VM still stops, and the sandbox's notices say
 that the last changes may be missing. An agent without `FLUSH` answers with an
 `ERROR`; the host then runs the image's `sync` program as before, which holds
 nothing and fails where there is none.
+
+## Ending every program before the last save (v2)
+
+On Windows, a sandbox with its workspace on its own disk is saved when it ends.
+What a program writes after that save would stay in the sandbox alone, so before the
+last part of it the host sends `QUIESCE`. The agent refuses every new command,
+session and file request from then on (a command of the host's own names `word` in
+`quiet_word`), sends SIGTERM to every program, waits `grace_secs`, then sends
+SIGKILL until none is left. It spares itself and the VM's first process where that is
+the agent's own program. `QUIESCED` names what still runs after 3 s more. It is never
+undone: the VM ends next. An agent without `QUIESCE` answers with an `ERROR`, and the
+save counts as incomplete.
 
 ## Persistent sessions (v2)
 
