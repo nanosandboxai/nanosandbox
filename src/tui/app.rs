@@ -343,6 +343,8 @@ pub struct AgentPanel {
     /// Per-panel environment variables (e.g., API keys), as its sandbox gets
     /// them when it starts.
     pub env: HashMap<String, String>,
+    /// Where the values in `env` came from; none for a derived one.
+    pub env_from: HashMap<String, sandbox::session::EnvFrom>,
     /// `/env` changed `env` since the sandbox was last started.
     pub env_changed: bool,
     /// Current operating mode of the panel.
@@ -441,6 +443,7 @@ impl AgentPanel {
             input: TextInput::new(),
             sandbox_id_short: String::new(),
             env: HashMap::new(),
+            env_from: HashMap::new(),
             env_changed: false,
             mode: PanelMode::Loading,
             last_input_width: 40,
@@ -477,6 +480,19 @@ impl AgentPanel {
             notification: None,
             exited: None,
             metrics: None,
+        }
+    }
+
+    /// Give the panel's sandbox a variable, in place of an earlier value.
+    pub fn set_env(&mut self, key: &str, value: &str, from: sandbox::session::EnvFrom) {
+        self.env.insert(key.to_string(), value.to_string());
+        self.env_from.insert(key.to_string(), from);
+    }
+
+    /// [`Self::set_env`], unless it has the variable already.
+    pub fn default_env(&mut self, key: &str, value: &str, from: sandbox::session::EnvFrom) {
+        if !self.env.contains_key(key) {
+            self.set_env(key, value, from);
         }
     }
 

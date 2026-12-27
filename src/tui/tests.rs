@@ -1122,6 +1122,7 @@ async fn resume_restores_model_onto_config() {
             model: Some("claude-sonnet-4-5-20250929".to_string()),
             prompt: None,
             env_keys: vec![],
+            env_from: None,
             visible: true,
             had_interaction: false,
             selected_agent_session_id: None,
@@ -1267,25 +1268,37 @@ async fn a_saved_session_holds_no_values_of_variables() {
         assert!(panels[0].env_keys.iter().any(|k| k == key), "{key}");
     }
     assert!(panels[1].env_keys.iter().any(|k| k == "FROM_YML"));
+    use sandbox::session::EnvFrom;
+    let from = |i: usize, key: &str| panels[i].env_from.as_ref().unwrap().get(key).copied();
+    assert_eq!(from(0, "FROM_FILE"), Some(EnvFrom::PanelFile));
+    assert_eq!(from(0, "FROM_START"), Some(EnvFrom::Startup));
+    assert_eq!(from(0, "TYPED"), Some(EnvFrom::Typed));
+    assert_eq!(from(0, "ANTHROPIC_API_KEY"), Some(EnvFrom::Host));
+    assert_eq!(from(1, "FROM_YML"), Some(EnvFrom::SandboxYml));
 }
 
-/// A resume looks the values up again, as a first start does, and names the
-/// variables it can't find.
-#[tokio::test]
-async fn a_resume_gets_the_values_again_or_names_them() {
-    let config = |env: &[(&str, &str)]| {
+/// Resume a panel whose variables `RESUME_T_*` came `from` those places; `None`:
+/// an older nanosb saved it, with the values `old`. Every one of them has a value on
+/// the host, `yml` and `start` say what else has one now.
+async fn resumed(
+    from: Option<&[(&str, sandbox::session::EnvFrom)]>,
+    keys: &[&str],
+    old: &[&str],
+    yml: &[&str],
+    start: &[&str],
+) -> App {
+    let var = |k: &&str| format!("RESUME_T_{k}");
+    let config = |keys: &[&str], value: &str| {
         let mut c = sandbox::AgentSandboxConfig::builder()
             .name("resume-values")
             .image("alpine:latest")
             .build();
-        for (k, v) in env {
-            c.sandbox.env.insert(k.to_string(), v.to_string());
-        }
+        c.sandbox.env = keys.iter().map(|k| (var(k), value.to_string())).collect();
         c
     };
-    std::env::set_var("RESUME_T_HOST", "host");
-    std::env::set_var("RESUME_T_YML", "host too");
-    let keys = ["YML", "START", "HOST", "OLD", "GONE"].map(|k| format!("RESUME_T_{k}"));
+    for key in keys.iter().filter(|k| **k != "GONE") {
+        std::env::set_var(var(key), "host");
+    }
     let session = sandbox::session::Session {
         version: sandbox::session::SESSION_VERSION,
         created_at: chrono::Utc::now(),
@@ -1296,8 +1309,7 @@ async fn a_resume_gets_the_values_again_or_names_them() {
             agent_name: "shell".to_string(),
             display_name: None,
             sandbox_short_id: "abcd1234".to_string(),
-            // As an older nanosb saved it.
-            config: config(&[("RESUME_T_OLD", "old"), ("RESUME_T_YML", "old")]),
+            config: config(old, "old"),
             clone_path: None,
             branches: vec![],
             auto_mode: false,
@@ -1305,25 +1317,71 @@ async fn a_resume_gets_the_values_again_or_names_them() {
             agent_type: None,
             model: None,
             prompt: None,
-            env_keys: keys.to_vec(),
+            env_keys: keys.iter().map(var).collect(),
+            env_from: from.map(|f| f.iter().map(|(k, from)| (var(k), *from)).collect()),
             visible: true,
             had_interaction: false,
             selected_agent_session_id: None,
         }],
     };
     let mut app = App::new();
-    let start = ("RESUME_T_START".to_string(), "start".to_string());
-    app.runtime_env_pool.extend([start]);
+    let start = start.iter().map(|k| (var(k), "start".to_string()));
+    app.runtime_env_pool.extend(start);
     let (tx, _rx) = mpsc::unbounded_channel();
-    let yml = vec![("s".to_string(), config(&[("RESUME_T_YML", "yml")]))];
+    let yml = vec![("s".to_string(), config(yml, "yml"))];
     super::run::resume_session(&mut app, &session, &yml, &tx).unwrap();
     drop_starts(&mut app);
+    app
+}
 
+fn resumed_values(app: &App, keys: &[&str]) -> Vec<String> {
     let env = &app.panels[0].original_config.as_ref().unwrap().sandbox.env;
-    let got = keys.map(|k| env.get(&k).cloned().unwrap_or_default());
-    assert_eq!(got, ["yml", "start", "host", "old", ""]);
+    let value = |k: &&str| env.get(&format!("RESUME_T_{k}")).cloned();
+    keys.iter().map(|k| value(k).unwrap_or_default()).collect()
+}
+
+/// A resume looks the values up again. The host's value of a name that came from
+/// elsewhere is another one: it is not taken, and the name is said.
+#[tokio::test]
+async fn a_resume_gets_the_values_again_or_names_them() {
+    use sandbox::session::EnvFrom::*;
+    let from = [
+        ("YML", SandboxYml),
+        ("START", Startup),
+        ("HOST", Host),
+        ("FILE", PanelFile),
+        ("TYPED", Typed),
+        ("MOVED", Typed),
+    ];
+    let keys = from.map(|(k, _)| k);
+    let app = resumed(Some(&from), &keys, &[], &["YML"], &["START", "MOVED"]).await;
+    let got = resumed_values(&app, &keys);
+    assert_eq!(got, ["yml", "start", "host", "", "", "start"]);
+    let said = &app.system_messages[0].content;
+    assert!(
+        said.contains("shell: RESUME_T_FILE, RESUME_T_TYPED\n"),
+        "{said}"
+    );
+    let moved = "RESUME_T_MOVED from the startup env, before from /env\n";
+    assert!(said.contains(moved), "{said}");
+    assert!(
+        !said.contains("RESUME_T_HOST") && !said.contains("MCP"),
+        "{said}"
+    );
+}
+
+/// A session of an older nanosb: its own values are used if nothing nearer has
+/// them, and the host's for a name without one, which is said.
+#[tokio::test]
+async fn a_resume_of_an_older_session_says_what_the_host_gave() {
+    let keys = ["OLDYML", "OLD", "OLDHOST", "GONE"];
+    let old = ["OLDYML", "OLD"];
+    let app = resumed(None, &keys, &old, &["OLDYML"], &[]).await;
+    assert_eq!(resumed_values(&app, &keys), ["yml", "old", "host", ""]);
     let said = &app.system_messages[0].content;
     assert!(said.contains("shell: RESUME_T_GONE\n"), "{said}");
+    let host = "RESUME_T_OLDHOST from the host's environment\n";
+    assert!(said.contains(host), "{said}");
 }
 
 #[tokio::test]

@@ -145,8 +145,10 @@ headless Goose never runs `goose configure`.
 A session that `/quit` saves holds the names of the variables its sandboxes had, never
 their values (nor an MCP server's `env`, `headers` and `url` values). `nanosb --resume`
 and `--session <id>` look the values up again: in `sandbox.yml`, then the startup env
-(`.env`, `--env-file`, `--env`), then the host's environment. The TUI names the ones
-that are not set.
+(`.env`, `--env-file`, `--env`). The host's environment is asked only for the agent's
+API keys and for names whose value came from there before (a session saved by
+0.4.0-rc5 or older does not say: for any name). The TUI says which names are not set,
+and which have a value from another place than before.
 
 Sessions are files in `$NANOSB_HOME/sessions/<project hash>/` (default
 `~/.nanosandbox/sessions`), which only you can read. Files that 0.4.0-rc5 or older saved

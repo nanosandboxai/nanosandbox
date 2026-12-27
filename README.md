@@ -205,8 +205,10 @@ Notes:
 - A saved session holds the names of the variables its sandboxes had, never their
   values (nor an MCP server's `env`, `headers` and `url` values, or registry logins).
   `--resume` / `--session` look them up again: in `sandbox.yml`, then the startup env
-  (`.env`, `--env-file`, `--env`), then the host's environment. The TUI names what is
-  not set.
+  (`.env`, `--env-file`, `--env`). The host's environment is asked only for the agent's
+  API keys and for names whose value came from there before (a session saved by
+  0.4.0-rc5 or older does not say: for any name). The TUI says which names are not set,
+  and which have a value from another place than before.
 - Sessions are files in `$NANOSB_HOME/sessions/<project hash>/` (default
   `~/.nanosandbox/sessions`), which only the user can read. Those that 0.4.0-rc5 or
   older saved can hold values: they are removed when that session is resumed and saved

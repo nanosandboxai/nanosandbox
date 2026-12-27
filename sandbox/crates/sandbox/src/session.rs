@@ -73,6 +73,11 @@ pub struct SessionPanel {
     /// Values are NOT stored (security). On resume they are looked up again, and
     /// the ones that are not set are named.
     pub env_keys: Vec<String>,
+    /// Where their values came from, so a resume does not take another value of
+    /// the same name for them. A name that is missing here was derived. `None`:
+    /// saved by an older nanosb.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub env_from: Option<HashMap<String, EnvFrom>>,
     /// Whether the panel was visible in the grid.
     pub visible: bool,
     /// Whether the user actually interacted with the agent (sent keystrokes).
@@ -84,6 +89,33 @@ pub struct SessionPanel {
     /// When set, CLI should prefer this ID over generic latest-continue flags.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selected_agent_session_id: Option<String>,
+}
+
+/// Where the value of a panel's variable came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EnvFrom {
+    SandboxYml,
+    /// `.env`, `--env-file` or `--env` of the start of nanosb.
+    Startup,
+    /// `/add --env-file`.
+    PanelFile,
+    /// `/env KEY=VALUE`.
+    Typed,
+    /// The environment nanosb runs in.
+    Host,
+}
+
+impl std::fmt::Display for EnvFrom {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::SandboxYml => "sandbox.yml",
+            Self::Startup => "the startup env",
+            Self::PanelFile => "/add --env-file",
+            Self::Typed => "/env",
+            Self::Host => "the host's environment",
+        })
+    }
 }
 
 /// Issues discovered when validating a saved session.
@@ -583,6 +615,7 @@ mod tests {
                 model: None,
                 prompt: None,
                 env_keys: vec!["ANTHROPIC_API_KEY".to_string()],
+                env_from: None,
                 visible: true,
                 had_interaction: false,
                 selected_agent_session_id: None,
