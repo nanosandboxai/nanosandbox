@@ -411,7 +411,9 @@ fn apply_planned_runs_the_cli_sequence() {
     let sp = fake.spawned.borrow().clone().unwrap();
     let origin: Origin = serde_json::from_str(&sp.origin_json).unwrap();
     assert_eq!(origin.source, "manifest");
-    assert_eq!(origin.manifest_path.as_deref(), Some("/p/sandbox.yml"));
+    // (Whole, as this system says it: with the drive on Windows.)
+    let whole = std::path::absolute("/p/sandbox.yml").unwrap();
+    assert_eq!(origin.manifest_path.as_deref(), whole.to_str());
     assert_eq!(origin.env_keys, ["API_KEY"]);
     assert!(
         !sp.config_json.contains("sekret") && !sp.origin_json.contains("sekret"),
@@ -649,13 +651,13 @@ fn apply_on_windows_keeps_the_disk_a_sandbox_has() {
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().join("sandboxes/web");
     let repo = root.path().join("repo");
-    let head = crate::deploy::tests::saved_project(&repo);
+    std::fs::create_dir_all(repo.join(".git")).unwrap();
     let c = project_config(&repo);
     let before = plan_apply_on(&c, &dir, false, false).unwrap();
     write_copy(&dir, &repo, &before.desired_hash);
     for (saved, says) in [(false, "each stop saves"), (true, "refs/nanosb/a1")] {
         if saved {
-            let saved = (head.clone(), "refs/nanosb/a1".to_string());
+            let saved = ("abc".to_string(), "refs/nanosb/a1".to_string());
             crate::deploy::record_work(&dir, "t", Ok(saved)).unwrap();
         }
         let p = plan_apply_on(&c, &dir, false, true).unwrap();
@@ -724,7 +726,7 @@ fn apply_on_windows_leaves_no_unsaved_work_behind() {
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().join("sandboxes/web");
     let repo = root.path().join("repo");
-    let head = crate::deploy::tests::saved_project(&repo);
+    std::fs::create_dir_all(repo.join(".git")).unwrap();
     write_copy(&dir, &repo, "h");
     let mut shared = project_config(&repo);
     // The same workspace goes on with what is on the disk.
@@ -738,7 +740,7 @@ fn apply_on_windows_leaves_no_unsaved_work_behind() {
         why.contains("not all in the project") && why.contains("nanosb stop web"),
         "{why}"
     );
-    let saved = (head.clone(), "refs/nanosb/a1".to_string());
+    let saved = ("abc".to_string(), "refs/nanosb/a1".to_string());
     crate::deploy::record_work(&dir, "t", Ok(saved)).unwrap();
     // Saved: still not everything (what git ignores), so the user decides.
     let err = apply_planned_on(&p, "f", &Fake::default(), false, true).unwrap_err();

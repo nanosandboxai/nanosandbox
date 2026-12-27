@@ -3577,6 +3577,28 @@ pub(crate) fn ensure_fake_running_supervisor() {
     });
 }
 
+/// A sandbox that stopped before its `/restart` came gets what its panel has, and what
+/// it had but nobody has is named, with the command that takes it.
+#[test]
+fn a_restart_of_one_that_stopped_has_its_environment() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("web");
+    std::fs::create_dir(&dir).unwrap();
+    let origin = nanosb_host::deploy::Origin::given(r#"{"NSB_T_KEY":"","NSB_T_OTHER":""}"#);
+    std::fs::write(dir.join("origin.json"), origin.to_json()).unwrap();
+    let vars = |vars: &[(&str, &str)]| -> std::collections::HashMap<String, String> {
+        let owned = vars.iter().map(|(k, v)| (k.to_string(), v.to_string()));
+        owned.collect()
+    };
+    let restart = |panel: &[(&str, &str)]| super::run::restart_env(&dir, "web", &vars(panel));
+    let all = [("NSB_T_KEY", "k"), ("NSB_T_OTHER", "o")];
+    let more = [all[0], all[1], ("NSB_T_LATER", "x")];
+    assert_eq!(restart(&more), Ok(Some(vars(&all))));
+    let why = restart(&all[..1]).unwrap_err();
+    assert!(why.contains("no value for NSB_T_OTHER"), "{why}");
+    assert!(why.contains("nanosb restart -e NAME=VALUE web"), "{why}");
+}
+
 /// `/gc` scans `$NANOSB_HOME/sandboxes` and checks each supervisor's
 /// liveness in that same directory: the running fixture (`sbox-1`, see
 /// [`ensure_fake_running_supervisor`]) is kept, a stopped one is removed

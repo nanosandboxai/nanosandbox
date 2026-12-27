@@ -101,7 +101,8 @@ module Nanosandbox
         "client" => client_name,
         "sdk_version" => VERSION,
         "protocol_min" => PROTOCOL_MIN,
-        "protocol_max" => PROTOCOL_MAX
+        "protocol_max" => PROTOCOL_MAX,
+        "accept_unknown_capabilities" => true
       )
       resp = recv
       unless resp["type"] == "hello_ok"
@@ -502,8 +503,11 @@ module Nanosandbox
       @client.get(@name)
     end
 
-    def start
-      @client.call_raw("type" => "start", "name" => @name)
+    # Start the stopped sandbox. The values of its environment are saved nowhere:
+    # what the helper can't find again is named in the `invalid_state` error, and
+    # has to be given in `env`.
+    def start(env = nil)
+      start_with("start", env)
     end
 
     def stop(force = false)
@@ -518,9 +522,22 @@ module Nanosandbox
       @client.call_raw("type" => "kill", "name" => @name, "signal" => signal)
     end
 
-    def restart
-      @client.call_raw("type" => "restart", "name" => @name)
+    # Restart the sandbox; `env` as for `start`, of a stopped one.
+    def restart(env = nil)
+      start_with("restart", env)
     end
+
+    def start_with(verb, env)
+      req = { "type" => verb, "name" => @name }
+      unless env.nil?
+        unless @client.supports("start_env")
+          raise NanosbError.new("unsupported", "this helper would start the sandbox without the environment it is given; update the runtime")
+        end
+        req["env"] = env
+      end
+      @client.call_raw(req)
+    end
+    private :start_with
 
     def wait(timeout_secs = nil)
       req = { "type" => "wait", "name" => @name }

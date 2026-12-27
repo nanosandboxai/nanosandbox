@@ -319,6 +319,8 @@ pub struct ApplyPlan {
     pub rc: runtime_config::SandboxConfig,
     pub config_json: String,
     pub boot_env_json: String,
+    /// What the agent's plan added to the entry's environment.
+    pub own_env: std::collections::BTreeMap<String, String>,
     pub extra_mounts_json: String,
     pub action: ApplyAction,
     /// The Docker wiring planned into `rc` ([`crate::deploy::plan_docker`]);
@@ -371,6 +373,7 @@ fn plan_apply_on(
         // `/agent` always resolves, so mount it first.
         extra_mounts.insert(0, agent_mount);
     }
+    let own_env = crate::boot_env::own_env(config, &rc.env);
     let config_json_full = serde_json::to_string(&rc)?;
     let (config_json, boot_env_json) = extract_boot_env(&config_json_full)?;
     // What the supervisor records for this config_json and env.
@@ -410,6 +413,7 @@ fn plan_apply_on(
         rc,
         config_json,
         boot_env_json,
+        own_env,
         extra_mounts_json,
         action,
         docker,
@@ -585,10 +589,12 @@ fn apply_planned_on(
     }
     // No VM runs now (stopped above, or never started).
     crate::deploy::materialize_docker(&p.rc, &starting, &p.docker).map_err(fail)?;
-    let origin = Origin::manifest(
-        Some(manifest_path.to_string()),
-        p.rc.env.keys().cloned().collect(),
-    );
+    // From whatever folder it is started again.
+    let manifest = std::path::absolute(manifest_path)
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| manifest_path.to_string());
+    let mut origin = Origin::manifest(Some(manifest), p.rc.env.keys().cloned().collect());
+    origin.own_env = p.own_env.clone();
     let sp = SupervisorSpawn {
         name: p.name.clone(),
         sandbox_dir: p.sandbox_dir.clone(),

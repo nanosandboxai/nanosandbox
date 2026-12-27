@@ -28,7 +28,7 @@ include Nanosandbox
 
 class FakeHelper
   attr_reader :path, :requests
-  attr_accessor :protocol
+  attr_accessor :protocol, :capabilities
 
   def initialize
     @dir = Dir.mktmpdir("nanosb-rb-")
@@ -98,7 +98,7 @@ class FakeHelper
         conn.write(JSON.generate(
                      "type" => "hello_ok", "protocol" => @protocol,
                      "helper_version" => "test",
-                     "capabilities" => %w[lifecycle exec fs logs metrics]
+                     "capabilities" => @capabilities || %w[lifecycle exec fs logs metrics]
                    ) + "\n")
         next
       end
@@ -522,6 +522,19 @@ class ClientTest < Minitest::Test
     client.sandbox("a").restart
     req = @helper.requests.find { |r| r["type"] == "restart" }
     assert_equal "a", req["name"]
+  end
+
+  def test_start_sends_the_environment_to_a_helper_that_takes_it
+    e = assert_raises(NanosbError) { SandboxClient.connect(@helper.path).sandbox("a").start("K" => "v") }
+    assert_equal "unsupported", e.code
+    @helper.capabilities = %w[lifecycle start_env]
+    sandbox = SandboxClient.connect(@helper.path).sandbox("a")
+    %w[start restart].each do |verb|
+      @helper.push("type" => "ok", "version" => "1")
+      sandbox.public_send(verb, "K" => "v")
+      req = @helper.requests.find { |r| r["type"] == verb }
+      assert_equal({ "K" => "v" }, req["env"])
+    end
   end
 
   # The helper reads `timeout_secs` as an unsigned integer and refuses 30.0.

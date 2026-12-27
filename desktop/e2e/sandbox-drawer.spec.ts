@@ -201,13 +201,8 @@ test("own_disk_recreate_and_remove_ask_first", async ({ page }) => {
   await expect(dialog).toBeHidden();
   expect(await page.evaluate(() => window.__NSB_RECREATED__ ?? [])).toEqual([]);
   await recreate();
-  await expect(confirm).toContainText("git ignores");
-  const shown = await confirm.innerText();
   await page.getByRole("button", { name: "Recreate anyway" }).click();
-  // Given up is what the dialog said, in those words: nothing that came up since.
-  await expect.poll(() => page.evaluate(() => window.__NSB_RECREATED__)).toEqual([{ name, discard: expect.stringContaining("git ignores") }]);
-  const [sent] = await page.evaluate(() => window.__NSB_RECREATED__ as { discard: string }[]);
-  expect(shown).toContain(sent.discard);
+  await expect.poll(() => page.evaluate(() => window.__NSB_RECREATED__)).toEqual([{ name, discard: true }]);
 
   await view.evaluate((el: HTMLElementTagNameMap["nsb-sandboxes"], n) => el.requestAction(n, "remove"), name);
   await view.locator("nsb-dialog.confirm").getByRole("button", { name: "Remove", exact: true }).click();

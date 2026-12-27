@@ -761,6 +761,8 @@ jobs:
       NANOSB_TEST_DOCKER_IMAGE: ghcr.io/nanosandboxai/nanosandbox/claude-docker:0.4.0-rc5
       # The WHP support files come from the latest published runtime; the
       # helper and CLI are built from this commit and put beside them.
+      # nanosanbox-win PR 41: krun.dll of its release-deps run instead of the zip's.
+      DEPS_TEST_RUN: '52177493138'
       RUNTIME_ZIP_TAG: v0.4.0-rc5
     steps:
       - uses: actions/checkout@v4
@@ -809,6 +811,24 @@ jobs:
           New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\nanosb-home" | Out-Null
           "NANOSB_HOME=$env:RUNNER_TEMP\nanosb-home" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
           Get-ChildItem "$d\bin"
+      - uses: actions/download-artifact@v4
+        if: ${{ env.DEPS_TEST_RUN != '' }}
+        with:
+          name: deps-windows-amd64
+          path: ${{ runner.temp }}/deps-test
+          repository: nanosandboxai/nanosanbox-win
+          run-id: ${{ env.DEPS_TEST_RUN }}
+          github-token: ${{ github.token }}
+      - name: krun.dll under test
+        if: ${{ env.DEPS_TEST_RUN != '' }}
+        run: |
+          $t = "$env:RUNNER_TEMP\deps-test"
+          Get-ChildItem $t -Filter *.zip | ForEach-Object { Expand-Archive $_.FullName -DestinationPath "$t\x" -Force }
+          $new = @(Get-ChildItem $t -Recurse -Filter krun.dll)
+          if ($new.Count -ne 1) { throw "krun.dll found $($new.Count) times" }
+          "before: $((Get-FileHash "$env:RUNNER_TEMP\rt\bin\krun.dll").Hash)"
+          Copy-Item $new[0].FullName "$env:RUNNER_TEMP\rt\bin\krun.dll" -Force
+          "now:    $((Get-FileHash "$env:RUNNER_TEMP\rt\bin\krun.dll").Hash)"
       - uses: actions/download-artifact@v4
         with:
           name: guest-tests-x86_64

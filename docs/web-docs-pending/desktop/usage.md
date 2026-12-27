@@ -463,6 +463,11 @@ other sandbox's saved work is touched; a repository added to the folder since
 the sandbox was created has no saved branch, so *Apply and recreate* is
 unavailable then.
 
+No file of a sandbox has the values of its variables. **Start** looks them up
+again, in the app's stores, your provider keys and its env file, for the names it
+had. If one has no value any more, nothing is started and the message names it:
+set it again, or recreate the sandbox.
+
 While the sandbox starts, its new pane lists what happens, one step at a
 time as each starts: Cloning project (Git repo only), Preparing sandbox,
 Checking resources, Image (`cached`, or the pull's progress in MB with a
