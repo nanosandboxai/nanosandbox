@@ -65,7 +65,7 @@ fn sandbox_env(app: &AppHandle, name: &str) -> Result<SandboxEnv, ApiError> {
         )
     });
     let dir = nanosb_host::supervisor::sandbox_dir(name);
-    match allowed.and_then(|req| stopped_first(&dir).map(|()| req)) {
+    match allowed.and_then(|req| may_ask(&dir).map(|()| req)) {
         Ok(req) => env.recreate_keeps = Some(recreate_keeps(name, &req, clone, repos.is_some())),
         Err(e) => env.recreate_blocked = Some(e.message),
     }
@@ -458,6 +458,28 @@ fn stopped_first(dir: &std::path::Path) -> Result<(), ApiError> {
     }
 }
 
+/// Said before the user is asked what may become of the disk of the sandbox in `dir`:
+/// somebody else is starting it, and nothing of that runs yet.
+pub(crate) fn not_being_started(dir: &std::path::Path) -> Result<(), ApiError> {
+    if !nanosb_host::starting::preparing(dir) {
+        return Ok(());
+    }
+    let name = dir.file_name().unwrap_or_default().to_string_lossy();
+    Err(ApiError::new(
+        ApiErrorCode::Conflict,
+        format!("{name} is being started. Wait until it runs, or stop it, then try again."),
+    ))
+}
+
+/// What comes before the question whether to give up the disk of the sandbox in `dir`
+/// ([`disk_given_up`]), if there is one. Not once this process has claimed its start.
+fn may_ask(dir: &std::path::Path) -> Result<(), ApiError> {
+    match nanosb_host::deploy::asked_work(dir) {
+        Some(_) => not_being_started(dir).and_then(|()| stopped_first(dir)),
+        None => Ok(()),
+    }
+}
+
 /// Whether a recreate of the sandbox in `dir` may leave what its own disk has of
 /// its project (Windows): the new one works in the host's clone, and nothing would
 /// ask about the disk any more. `told`: what the user was told of it when they said so
@@ -551,7 +573,9 @@ fn recreate(app: &AppHandle, sandbox: &str, discard: Option<&str>) -> Result<u32
         repos: repos.clone(),
     };
     // Before anything is stopped.
-    disk_given_up(&nanosb_host::supervisor::sandbox_dir(sandbox), discard)?;
+    let its_dir = nanosb_host::supervisor::sandbox_dir(sandbox);
+    may_ask(&its_dir)?;
+    disk_given_up(&its_dir, discard)?;
     let layers = env_layers(app, &saved.picks)?;
     let home = nanosb_host::supervisor::nanosb_home();
     // Its skills (a sandbox created in the app has a file) come back with
@@ -869,6 +893,13 @@ mod tests {
             "{why}"
         );
         super::disk_given_up(&dir, Some(&told(&dir))).unwrap();
+        // Somebody else starts it: that is said, and nothing asked.
+        super::may_ask(&dir).unwrap();
+        let start = nanosb_host::starting::claim(&dir).unwrap();
+        let why = super::may_ask(&dir).unwrap_err().message;
+        assert!(why.contains("web is being started"), "{why}");
+        drop(start);
+        super::may_ask(&dir).unwrap();
 
         // The app's own clone of it, unused.
         let project = tmp.path().join("app");

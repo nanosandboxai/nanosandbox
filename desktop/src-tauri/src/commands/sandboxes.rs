@@ -721,6 +721,16 @@ pub(crate) fn unsaved_work(name: &str, why: &str) -> ApiError {
     unsaved_work_in(&nanosb_host::supervisor::sandbox_dir(name), why)
 }
 
+/// Why the user is asked before the sandbox in `dir` is removed
+/// ([`nanosb_host::deploy::kept_work`]); that somebody starts it is said first.
+fn asks_first(dir: &std::path::Path) -> Result<Option<String>, ApiError> {
+    let why = nanosb_host::deploy::kept_work(dir);
+    if why.is_some() {
+        super::env::not_being_started(dir)?;
+    }
+    Ok(why)
+}
+
 fn unsaved_work_in(dir: &std::path::Path, why: &str) -> ApiError {
     let stuck = nanosb_host::deploy::work_stuck(dir);
     let why = nanosb_host::deploy::kept_work_sentence(why);
@@ -830,6 +840,7 @@ pub(crate) fn remove_sandbox(
     // notice per remove.
     let mut notes = Vec::new();
     let mut unsaved = None;
+    let mut refused = None;
     let mut save = || -> Result<(), String> {
         let keep = |clones: Vec<String>, notes: &mut Vec<String>| {
             notes.extend(clones.iter().map(|c| {
@@ -845,10 +856,17 @@ pub(crate) fn remove_sandbox(
         } else {
             // Its disk may have what its project lacks (Windows), whatever the
             // last save came to: only the user decides to remove it anyway.
-            let dir = nanosb_host::supervisor::client::SupervisorClient::new(name);
-            if let Some(why) = nanosb_host::deploy::kept_work(dir.sandbox_dir()) {
-                unsaved = Some(why);
-                return Err(String::new());
+            let dir = nanosb_host::supervisor::sandbox_dir(name);
+            match asks_first(&dir) {
+                Ok(None) => {}
+                Ok(why) => {
+                    unsaved = why;
+                    return Err(String::new());
+                }
+                Err(e) => {
+                    refused = Some(e);
+                    return Err(String::new());
+                }
             }
             save_pane_work(
                 &ws,
@@ -890,6 +908,10 @@ pub(crate) fn remove_sandbox(
         let telling = TellingOps { ops: &ops, taken };
         stop_and_remove(&telling, name, STOP_WAIT, &mut save)
     });
+    let removed = match (removed, refused) {
+        (Err(e), Some(refused)) if e.code == ApiErrorCode::SaveFailed => Err(refused),
+        (r, _) => r,
+    };
     let removed = match (removed, unsaved) {
         (Err(e), Some(why)) if e.code == ApiErrorCode::SaveFailed => Err(unsaved_work(name, &why)),
         (r, _) => r,
@@ -1061,6 +1083,12 @@ mod tests {
             super::unsaved_work_in(dir, &why).code
         };
         assert_eq!(code(), ApiErrorCode::UnsavedWork);
+        // Somebody else starts it: that is said, and nothing asked.
+        assert!(super::asks_first(dir).unwrap().is_some());
+        let start = nanosb_host::starting::claim(dir).unwrap();
+        let said = super::asks_first(dir).unwrap_err().message;
+        assert!(said.contains("is being started"), "{said}");
+        drop(start);
         nanosb_host::deploy::give_up_disk_work(dir).unwrap();
         assert_eq!(code(), ApiErrorCode::UnsavedWorkStuck);
     }
