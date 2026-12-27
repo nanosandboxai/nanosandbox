@@ -297,7 +297,7 @@ additive only.
   every component manifest that carries a version (root `Cargo.toml`
   `[workspace.package] version`, the workspace-member entries in `Cargo.lock`,
   `sdk/python/pyproject.toml`, `sdk/typescript/package.json`, `sdk/java/pom.xml`,
-  `guest/crates/exec-agent/Cargo.toml`, the desktop app's
+  `guest/crates/exec-agent/Cargo.toml` and its `Cargo.lock`, the desktop app's
   `desktop/package.json`, `desktop/package-lock.json` and
   `desktop/src-tauri/tauri.conf.json`, and the UI kit's `ui/package.json` and
   `ui/package-lock.json`, plus the linked `../ui` entry in
