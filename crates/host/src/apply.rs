@@ -335,8 +335,97 @@ pub struct ApplyPlan {
     /// What the user has to know of where the sandbox works
     /// ([`crate::deploy::place_workspace`]).
     pub notice: Option<String>,
+    /// The project's path as an earlier version saved it, when that is another
+    /// text for the same folder ([`as_recorded`]).
+    old_project: Option<PathBuf>,
     /// The apply will do nothing but say `notice`: it would lose work.
     pub refused: bool,
+}
+
+/// `rc` with the paths of its file as the last apply of it saved them, in the
+/// sandbox's records: earlier versions put them after the folder as the file was
+/// named (`app` for `-f sandbox.yml`, `work/app` for `-f work/sandbox.yml`). `None`
+/// when that was not a file in `config_dir`, as far as its name says.
+fn as_recorded(
+    rc: &runtime_config::SandboxConfig,
+    config_dir: Option<&Path>,
+    sandbox_dir: &Path,
+) -> Option<runtime_config::SandboxConfig> {
+    let read = |file: &str| std::fs::read(sandbox_dir.join(file)).ok();
+    let origin: Origin = serde_json::from_slice(&read("origin.json")?).ok()?;
+    let manifest = PathBuf::from(origin.manifest_path?);
+    let (named, config_dir) = (manifest.parent()?, config_dir?);
+    if !names_folder(named, config_dir) {
+        return None;
+    }
+    // Those that were whole in the file already stay as they are.
+    let saved: runtime_config::SandboxConfig =
+        serde_json::from_slice(&read("config.json")?).ok()?;
+    let saved: Vec<&Path> = (saved.mounts.iter().map(|m| m.host_path.as_path()))
+        .chain(saved.project.iter().map(|p| p.path.as_path()))
+        .collect();
+    let mut rc = rc.clone();
+    let paths = (rc.mounts.iter_mut().map(|m| &mut m.host_path))
+        .chain(rc.project.iter_mut().map(|p| &mut p.path));
+    for path in paths {
+        if saved.iter().any(|s| s.as_os_str() == path.as_os_str()) {
+            continue;
+        }
+        // (As text: `path: .` was saved as `.`, or `work/.`.)
+        if path.as_os_str() == config_dir.as_os_str() {
+            *path = named.to_path_buf();
+            continue;
+        }
+        // As text: `./app` is saved with its `./`.
+        let from = config_dir.join("");
+        let rest = match (path.to_str(), from.to_str()) {
+            (Some(p), Some(from)) => p.strip_prefix(from).map(PathBuf::from),
+            _ => None,
+        };
+        if let Some(rest) = rest {
+            *path = named.join(rest);
+        }
+    }
+    Some(rc)
+}
+
+/// Whether `named` can be a name of the folder `dir`: a whole path is one or not. The
+/// folder that a relative one started at is not known: it is one if it leads to
+/// `dir` from there or from a folder above, or has the same end.
+fn names_folder(named: &Path, dir: &Path) -> bool {
+    use nanosb_platform::fs::path_file_id;
+    use std::path::Component;
+    let is_dir = |path: &Path| {
+        let ids = (path_file_id(path), path_file_id(dir));
+        path == dir || matches!(ids, (Ok(a), Ok(b)) if a == b)
+    };
+    if named.is_absolute() {
+        return is_dir(named);
+    }
+    if dir.ancestors().any(|above| is_dir(&above.join(named))) {
+        return true;
+    }
+    let mut end = PathBuf::new();
+    for c in named.components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir => drop(end.pop()),
+            c => end.push(c),
+        }
+    }
+    dir.ends_with(end)
+}
+
+/// Save the project's path in the records of the sandbox in `sandbox_dir` as `new`,
+/// the same folder by its whole path: what looks for a sandbox's work on its own
+/// disk compares the two.
+fn name_project(sandbox_dir: &Path, new: &Path) -> anyhow::Result<()> {
+    let file = sandbox_dir.join("config.json");
+    let mut config: serde_json::Value = serde_json::from_slice(&std::fs::read(&file)?)?;
+    config["project"]["path"] = serde_json::to_value(new)?;
+    let tmp = sandbox_dir.join(format!("config.json.{}.tmp", std::process::id()));
+    std::fs::write(&tmp, config.to_string())?;
+    Ok(std::fs::rename(&tmp, &file)?)
 }
 
 /// Plan one entry against the sandbox state in `sandbox_dir` (its state
@@ -357,9 +446,14 @@ fn plan_apply_on(
     windows: bool,
 ) -> anyhow::Result<ApplyPlan> {
     let (plan, mut rc) = crate::agent::deploy_plan_for(config, sandbox_dir)?;
-    let notice = crate::deploy::place_workspace(sandbox_dir, &mut rc, config.own_disk, windows);
+    // The records are asked in their own words.
+    let config_dir = config.config_dir.as_deref();
+    let mut recorded = as_recorded(&rc, config_dir, sandbox_dir).unwrap_or_else(|| rc.clone());
+    let notice =
+        crate::deploy::place_workspace(sandbox_dir, &mut recorded, config.own_disk, windows);
+    rc.workspace_mode = recorded.workspace_mode;
     // Said by the dry run and the desktop's preview; the apply itself refuses.
-    let refused = crate::deploy::refuse_disk_loss_on(sandbox_dir, &rc, windows);
+    let refused = crate::deploy::refuse_disk_loss_on(sandbox_dir, &recorded, windows);
     let (refused, notice) = match refused {
         Err(why) => (true, Some(why)),
         Ok(()) => (false, notice),
@@ -379,22 +473,38 @@ fn plan_apply_on(
     // What the supervisor records for this config_json and env.
     let salt = read_env_salt(sandbox_dir);
     let desired_hash = recorded_hash(&config_json, &rc.env, salt.as_ref());
-    let (desired_cfg, desired_env) = split_recorded(&desired_hash);
+    let (_, desired_env) = split_recorded(&desired_hash);
     let extra_mounts_json = serde_json::to_string(&extra_mounts)?;
+    let old_form = match as_recorded(&rc, config_dir, sandbox_dir) {
+        Some(old) => Some(extract_boot_env(&serde_json::to_string(&old)?)?.0),
+        None => None,
+    };
+    let project = |rc: &runtime_config::SandboxConfig| rc.project.clone().map(|p| p.path);
+    let old_project = project(&recorded).filter(|old| Some(old) != project(&rc).as_ref());
 
     let client = SupervisorClient::at(sandbox_dir.to_path_buf());
     let state = client.read_state();
     // One that is ending is a stopped one: its start waits for that.
     let running = client.life() == Life::Up;
     // Same config when the config parts match, or a pre-upgrade supervisor
-    // recorded the legacy hash of this very config_json. Same env when both
+    // recorded the legacy hash of this very config_json, or either is that of its
+    // old form ([`as_recorded`]). Same env when both
     // sides have an env digest and they match; a side without one (no salt
     // yet, or recorded before env digests) is "unknown" and never forces a
     // recreate.
     let stored = state.as_ref().map(|s| {
         let (stored_cfg, stored_env) = split_recorded(&s.config_hash);
-        let same_config =
-            stored_cfg == desired_cfg || s.config_hash == legacy_config_hash(&config_json);
+        let is = |json: &str| {
+            stored_cfg == config_hash(json) || s.config_hash == legacy_config_hash(json)
+        };
+        // Its paths were made whole, and no start of it wrote a state since.
+        let not_started = || {
+            crate::agent::config_before_whole(sandbox_dir).is_some_and(|(whole, before)| {
+                config_hash(&config_json) == config_hash(&whole)
+                    && stored_cfg == config_hash(&before)
+            })
+        };
+        let same_config = is(&config_json) || old_form.as_deref().is_some_and(is) || not_started();
         let same_env = match (stored_env, desired_env) {
             (Some(a), Some(b)) => a == b,
             _ => true,
@@ -420,6 +530,7 @@ fn plan_apply_on(
         running,
         desired_hash,
         notice,
+        old_project,
         refused,
     })
 }
@@ -571,6 +682,9 @@ fn apply_planned_on(
     }
     // Before anything is stopped or written.
     let refuse_disk_loss = || {
+        if let (true, Some(_), Some(project)) = (windows, &p.old_project, &p.rc.project) {
+            name_project(&p.sandbox_dir, &project.path).map_err(fail)?;
+        }
         crate::deploy::refuse_disk_loss_on(&p.sandbox_dir, &p.rc, windows)
             .map_err(|why| fail(anyhow::Error::msg(why)))
     };

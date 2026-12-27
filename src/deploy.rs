@@ -317,6 +317,8 @@ fn start_for(
     let boot_timeout = serde_json::from_str::<runtime::config::SandboxConfig>(&config_json)
         .map(|c| c.timeout_secs)
         .unwrap_or(600);
+    nanosb_host::agent::refuse_relative_paths(&dir).map_err(anyhow::Error::msg)?;
+
     let mut origin = nanosb_host::boot_env::origin(&dir);
     let found = boot_env(&dir, sandbox_id, env)?;
     // Of one that an earlier version made nobody knows, until its user says so here.
