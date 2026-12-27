@@ -16,6 +16,7 @@ pub mod disk;
 pub mod doctor;
 pub mod gitcmd;
 pub mod installations;
+pub mod left_gvproxy;
 pub mod lock;
 pub mod mounts;
 pub mod spec;

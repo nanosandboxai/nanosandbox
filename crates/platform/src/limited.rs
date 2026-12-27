@@ -95,7 +95,7 @@ pub fn run_in(
         .map_err(Stopped::Failed)?;
     // Windows: what it starts ends with this guard, or this process.
     let guard = crate::process::own_child(&child);
-    let heir = scratch.and_then(|dir| Heir::new(child.id(), dir));
+    let heir = scratch.and_then(|dir| Heir::new(child.id(), &[dir]));
     let too_much = Arc::new(AtomicBool::new(false));
     if let Some(mut to) = child.stdin.take() {
         std::thread::spawn(move || to.write_all(&input));
@@ -214,27 +214,28 @@ fn read(
 }
 
 /// A small process that waits for the end of this one, however that comes, and
-/// then ends the process group `group` and removes its folder: no system but
-/// Windows does that by itself.
+/// then ends a process group and removes its files: no system but Windows does
+/// that by itself. Dropped, it does nothing any more.
 #[cfg(unix)]
-struct Heir(Child);
+pub struct Heir(Child);
 
 #[cfg(unix)]
 impl Heir {
-    fn new(group: u32, scratch: &Path) -> Option<Self> {
+    /// For the process group `group`, whose first process runs, and its `files`.
+    pub fn new(group: u32, files: &[&Path]) -> Option<Self> {
         // Its stdin is open for as long as this process lives.
         // Only while the group's first process is the one it was, or gone: a
         // number can be another process's later.
         // `kill -9 -<group>`, never `kill -9 -- -<group>`: dash (Linux's
         // /bin/sh) takes `--` for a pid and kills nothing.
-        const WAIT: &str = "s=$(ps -o lstart= -p \"$1\"); read -r _; \
-                            n=$(ps -o lstart= -p \"$1\"); \
-                            if [ -z \"$n\" ] || [ \"$n\" = \"$s\" ]; then kill -9 \"-$1\" 2>/dev/null; fi; \
-                            rm -rf -- \"$2\"; sleep 1; rm -rf -- \"$2\"";
+        const WAIT: &str = "g=$1; shift; s=$(ps -o lstart= -p \"$g\"); read -r _; \
+                            n=$(ps -o lstart= -p \"$g\"); \
+                            if [ -z \"$n\" ] || [ \"$n\" = \"$s\" ]; then kill -9 \"-$g\" 2>/dev/null; fi; \
+                            rm -rf -- \"$@\"; sleep 1; rm -rf -- \"$@\"";
         let mut cmd = Command::new("/bin/sh");
         cmd.args(["-c", WAIT, "nanosb-heir"])
             .arg(group.to_string())
-            .arg(scratch)
+            .args(files)
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
@@ -257,7 +258,7 @@ struct Heir;
 
 #[cfg(windows)]
 impl Heir {
-    fn new(_: u32, _: &Path) -> Option<Self> {
+    fn new(_: u32, _: &[&Path]) -> Option<Self> {
         None
     }
 }

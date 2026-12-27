@@ -3235,6 +3235,7 @@ mod cli {
                         dir.display()
                     );
                     continue;
+                Err(e) => eprintln!("Failed to kill orphaned gvproxy (pid {}): {}", pid, e),
                 }
                 match nanosb_host::disk::gc_save_clone(&root, &dir, &configs) {
                     Ok(notes) => {
@@ -3252,41 +3253,25 @@ mod cli {
             }
         }
 
-        // 3. Orphaned gvproxy processes left behind when a supervisor died
-        // without running its cleanup (PPID 1 = reparented to init).
+        // 3. gvproxy processes of sandboxes whose supervisor was killed.
         let mut killed_gvproxy = 0usize;
-        if let Ok(output) = std::process::Command::new("ps")
-            .args(["-eo", "pid,ppid,command"])
-            .output()
-        {
-            for line in String::from_utf8_lossy(&output.stdout).lines() {
-                let mut fields = line.split_whitespace();
-                let Some(pid) = fields.next().and_then(|p| p.parse::<i32>().ok()) else {
-                    continue;
-                };
-                let Some(ppid) = fields.next().and_then(|p| p.parse::<i32>().ok()) else {
-                    continue;
-                };
-                let rest: String = fields.collect::<Vec<_>>().join(" ");
-                if ppid != 1 || !rest.contains("gvproxy") {
-                    continue;
-                }
-                if dry_run {
+        let ps = std::process::Command::new("ps")
+            .args(["-ww", "-eo", "pid=,ppid=,command="])
+            .output();
+        let list = ps.map(|ps| ps.stdout).unwrap_or_default();
+        for pid in nanosb_host::left_gvproxy::in_list(&String::from_utf8_lossy(&list)) {
+            if dry_run {
+                killed_gvproxy += 1;
+                println!("Would kill orphaned gvproxy (pid {})", pid);
+                continue;
+            }
+            match nanosb_platform::process::terminate(
+                pid,
+                nanosb_platform::process::StopKind::Graceful,
+            ) {
+                Ok(()) => {
                     killed_gvproxy += 1;
-                    println!("Would kill orphaned gvproxy (pid {})", pid);
-                } else {
-                    match nanosb_platform::process::terminate(
-                        pid,
-                        nanosb_platform::process::StopKind::Graceful,
-                    ) {
-                        Ok(()) => {
-                            killed_gvproxy += 1;
-                            println!("Killed orphaned gvproxy (pid {})", pid);
-                        }
-                        Err(e) => {
-                            eprintln!("Failed to kill orphaned gvproxy (pid {}): {}", pid, e)
-                        }
-                    }
+                    println!("Killed orphaned gvproxy (pid {})", pid);
                 }
             }
         }
