@@ -635,7 +635,8 @@ pub(crate) async fn shut_down(
                     Ok(session_id) => {
                         eprintln!(
                             "Session saved (id: {}). Use `nanosb -r` to resume latest or `nanosb --session {}`.",
-                            session_id, session_id
+                            session_id,
+                            nanosb_platform::shell::word_or(&session_id, "id")
                         );
                         saved = Some(session_id);
                     }
@@ -1809,7 +1810,8 @@ pub(super) fn left_elsewhere(
     let how = match session {
         Some(id) => format!(
             "The saved session goes on in it: to save the work and remove the clone, resume \
-             that (`nanosb --session {id}`) and `/kill` the panel"
+             that (`nanosb --session {}`) and `/kill` the panel",
+            nanosb_platform::shell::word_or(id, "id")
         ),
         None => format!(
             "`{}` saves its work to the project and removes it",
@@ -2948,7 +2950,7 @@ pub(crate) fn restart_env(
         None => Ok(Some(found.env)),
         Some(lacks) => Err(format!(
             "'{name}' was not started, as its environment can't be found: {lacks}. In a shell: nanosb restart -e NAME=VALUE {}",
-            nanosb_host::boot_env::shell_word(name)
+            nanosb_platform::shell::word_or(name, "name")
         )),
     }
 }

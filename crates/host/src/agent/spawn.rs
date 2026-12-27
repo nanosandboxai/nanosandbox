@@ -286,8 +286,9 @@ pub fn refuse_relative_paths(sandbox_dir: &Path) -> Result<(), String> {
     let name = sandbox_dir.file_name().unwrap_or_default();
     let name = name.to_string_lossy();
     Err(format!(
-        "An earlier version saved {} of the sandbox '{name}' without the folder that starts at. Say which one it is, the folder `nanosb apply` was run in: `nanosb restart --from <folder> {name}`. That saves the whole paths and starts the sandbox as it is.",
-        paths.join(", ")
+        "An earlier version saved {} of the sandbox '{name}' without the folder that starts at. Say which one it is, the folder `nanosb apply` was run in: `nanosb restart --from <folder> {}`. That saves the whole paths and starts the sandbox as it is.",
+        paths.join(", "),
+        nanosb_platform::shell::word_or(&name, "name")
     ))
 }
 
@@ -783,6 +784,18 @@ mod admission_tests {
         let _sock = crate::test_endpoint::serve(&dir.join("control.sock"));
         assert_eq!(check_restart_mounts(&dir), Ok(()));
         refuse_relative_paths(&dir).unwrap_err();
+        // Its name is one word of the command to copy.
+        let odd = tmp.path().join("my box");
+        std::fs::create_dir(&odd).unwrap();
+        for file in ["origin.json", "deploy.json"] {
+            std::fs::copy(dir.join(file), odd.join(file)).unwrap();
+        }
+        let why = refuse_relative_paths(&odd).unwrap_err();
+        let command = match cfg!(windows) {
+            true => r#"`nanosb restart --from <folder> "my box"`"#,
+            false => "`nanosb restart --from <folder> 'my box'`",
+        };
+        assert!(why.contains(command), "{why}");
     }
 
     #[test]

@@ -248,7 +248,8 @@ impl NamedIn {
         let id = &self.id;
         let of = self.session.as_ref().map(|s| s.project_path.display());
         let of = of.map_or("its project's folder".to_string(), |p| p.to_string());
-        format!("the saved session {id} goes on in it (`nanosb --session {id}` in {of})")
+        let word = nanosb_platform::shell::word_or(id, "id");
+        format!("the saved session {id} goes on in it (`nanosb --session {word}` in {of})")
     }
 
     /// The clone is saved and removed: take the panels that name it out of the
@@ -730,6 +731,25 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_session_s_id_is_one_word_of_the_command_that_resumes_it() {
+        let how = |id: &str| {
+            let (file, id) = (PathBuf::new(), id.to_string());
+            NamedIn {
+                file,
+                id,
+                session: None,
+            }
+            .how_to_resume()
+        };
+        assert!(how("a1-b2").contains("`nanosb --session a1-b2`"));
+        let odd = match cfg!(windows) {
+            true => r#"`nanosb --session "a b"`"#,
+            false => "`nanosb --session 'a b'`",
+        };
+        assert!(how("a b").contains(odd), "{}", how("a b"));
+    }
 
     fn make_test_session(project_path: &Path) -> Session {
         Session {

@@ -5,6 +5,8 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 
+use nanosb_platform::shell::word_or;
+
 use crate::deploy::Origin;
 
 /// The variables of whoever looks an environment up.
@@ -140,24 +142,13 @@ impl Found {
         };
         let mut said = "nanosb restart".to_string();
         for k in self.unsure.iter().filter(|k| !has_source(k)) {
-            said.push_str(&format!(" -e {k}"));
+            said.push_str(&format!(" -e {}", word_or(k, "NAME")));
         }
         for k in &self.missing {
-            said.push_str(&format!(" -e {k}=VALUE"));
+            said.push_str(&format!(" -e {}=VALUE", word_or(k, "NAME")));
         }
-        format!("{said} {}", shell_word(name))
+        format!("{said} {}", word_or(name, "name"))
     }
-}
-
-/// `name` as one word of a command to type.
-pub fn shell_word(name: &str) -> String {
-    let plain = |c: char| c.is_alphanumeric() || "-_.".contains(c);
-    if !name.is_empty() && name.chars().all(plain) {
-        return name.to_string();
-    }
-    // (PowerShell has another way to say a quote.)
-    let quote = if cfg!(windows) { "''" } else { r"'\''" };
-    format!("'{}'", name.replace('\'', quote))
 }
 
 /// The runtime's variable for the `registry` of a spec, which the user never set by
@@ -175,7 +166,10 @@ pub fn origin(dir: &Path) -> Origin {
 /// What the user has to know of a sandbox that runs, but whose environment nobody
 /// knows ([`Origin::env_unknown`]).
 pub fn unknown_notice(dir: &Path) -> Option<String> {
-    let name = shell_word(&dir.file_name().unwrap_or_default().to_string_lossy());
+    let name = word_or(
+        &dir.file_name().unwrap_or_default().to_string_lossy(),
+        "name",
+    );
     origin(dir).env_unknown.then(|| {
         format!(
             "An earlier version made this sandbox and did not record which environment variables it had, if any: they are not set now. If it needs some, stop it, then give them with `nanosb restart -e NAME=VALUE {name}` or `nanosb restart --env-file FILE {name}`."

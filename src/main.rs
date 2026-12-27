@@ -1685,7 +1685,7 @@ mod cli {
         let Some(EnvMissing(name, _)) = e.downcast_ref::<EnvMissing>() else {
             return e;
         };
-        let name = nanosb_host::boot_env::shell_word(name);
+        let name = nanosb_platform::shell::word_or(name, "name");
         anyhow::anyhow!(
             "{e}.\n  With values:    nanosb restart -e KEY=VALUE {name}   (-e KEY: this shell's value; --env-file FILE)\n  Without them:   nanosb restart --allow-no-env {name}"
         )
@@ -1699,7 +1699,8 @@ mod cli {
         if SupervisorClient::new(sandbox_id).life() == Life::Up {
             if env.given.is_some() {
                 anyhow::bail!(
-                    "'{sandbox_id}' is running with the environment it was started with; `nanosb stop {sandbox_id}` first"
+                    "'{sandbox_id}' is running with the environment it was started with; `nanosb stop {}` first",
+                    nanosb_platform::shell::word_or(sandbox_id, "name")
                 );
             }
             // Its own supervisor does it, whether a helper runs or not.
