@@ -2051,7 +2051,7 @@ dependencies = [
 
 [[package]]
 name = "gateway"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "aes-gcm",
  "base64 0.23.1",
@@ -3312,7 +3312,7 @@ dependencies = [
 
 [[package]]
 name = "libkrun-sys"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "libc",
 ]
@@ -3601,14 +3601,14 @@ dependencies = [
 
 [[package]]
 name = "nanosandbox-sdk"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "nanosb-client",
 ]
 
 [[package]]
 name = "nanosb-cli"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "arboard",
@@ -3654,7 +3654,7 @@ dependencies = [
 
 [[package]]
 name = "nanosb-client"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "filetime",
  "nanosb-platform",
@@ -3667,7 +3667,7 @@ dependencies = [
 
 [[package]]
 name = "nanosb-commands"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "sandbox",
  "tempfile",
@@ -3675,7 +3675,7 @@ dependencies = [
 
 [[package]]
 name = "nanosb-conformance"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "nanosb-client",
  "nanosb-platform",
@@ -3686,7 +3686,7 @@ dependencies = [
 
 [[package]]
 name = "nanosb-desktop"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "chacha20poly1305",
@@ -3726,7 +3726,7 @@ dependencies = [
 
 [[package]]
 name = "nanosb-ext4"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "flate2",
  "nanosb-platform",
@@ -3739,7 +3739,7 @@ dependencies = [
 
 [[package]]
 name = "nanosb-host"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -3757,7 +3757,7 @@ dependencies = [
 
 [[package]]
 name = "nanosb-mcp-broker"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -3777,7 +3777,7 @@ dependencies = [
 
 [[package]]
 name = "nanosb-platform"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "libc",
  "sha2 0.11.0",
@@ -3787,7 +3787,7 @@ dependencies = [
 
 [[package]]
 name = "nanosb-protocol"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -5315,7 +5315,7 @@ dependencies = [
 
 [[package]]
 name = "runtime"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -5359,7 +5359,7 @@ dependencies = [
 
 [[package]]
 name = "runtime-config"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -5518,7 +5518,7 @@ dependencies = [
 
 [[package]]
 name = "sandbox"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "chrono",
