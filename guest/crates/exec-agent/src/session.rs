@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use nanosb_protocol::exec_v2::{DetachPolicy, SessionInfo};
@@ -28,8 +28,6 @@ struct Entry {
 /// All persistent sessions of this agent.
 pub struct SessionRegistry {
     sessions: Mutex<HashMap<String, Entry>>,
-    /// The plain commands that have an id. No sessions: they end with their connection.
-    plain: Mutex<HashMap<String, Weak<Proc>>>,
     next: AtomicU64,
 }
 
@@ -43,23 +41,7 @@ impl SessionRegistry {
     pub fn new() -> Self {
         Self {
             sessions: Mutex::new(HashMap::new()),
-            plain: Mutex::new(HashMap::new()),
             next: AtomicU64::new(1),
-        }
-    }
-
-    /// Remember the plain command `id` for [`Self::kill_plain`].
-    pub fn add_plain(&self, id: String, p: &Arc<Proc>) {
-        let mut plain = self.plain.lock().unwrap_or_else(|e| e.into_inner());
-        plain.retain(|_, p| p.upgrade().is_some_and(|p| !p.is_finished()));
-        plain.insert(id, Arc::downgrade(p));
-    }
-
-    /// Kill the plain command `id`, whatever its own connection waits for.
-    pub fn kill_plain(&self, id: &str) {
-        let plain = self.plain.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(p) = plain.get(id).and_then(Weak::upgrade) {
-            p.kill();
         }
     }
 

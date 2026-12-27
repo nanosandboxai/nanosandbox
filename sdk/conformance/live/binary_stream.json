@@ -1,9 +1,0 @@
-{
-  "why": "2 MB of random bytes, written as a stream and read back",
-  "steps": [
-    {"op": "create", "box": "${run}-a"},
-    {"op": "fs_write_stream", "box": "${run}-a", "path": "/tmp/data", "data": {"random": 2097152, "seed": 7}, "chunk": 524288},
-    {"op": "exec", "box": "${run}-a", "command": "sh", "args": ["-c", "sha256sum < /tmp/data"], "expect": {"exit_code": 0, "stdout": "eec76ee75d8ee65463304e690ddc365112c441e5044adfd343b6cb0044a50072  -\n", "stderr": ""}},
-    {"op": "fs_read", "box": "${run}-a", "path": "/tmp/data", "expect": {"bytes": 2097152, "sha256": "eec76ee75d8ee65463304e690ddc365112c441e5044adfd343b6cb0044a50072"}}
-  ]
-}

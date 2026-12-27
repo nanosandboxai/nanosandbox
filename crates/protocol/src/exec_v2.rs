@@ -50,8 +50,7 @@ pub mod kind {
     pub const STARTED: u8 = 0x09;
     /// host -> guest: close the process stdin (no payload).
     pub const STDIN_CLOSE: u8 = 0x0A;
-    /// host -> guest: SIGKILL the process (no payload), or the plain command that
-    /// another connection's `REQ` named: JSON `{"id"}` (additive).
+    /// host -> guest: SIGKILL the process (no payload).
     pub const KILL: u8 = 0x0B;
     /// host -> guest: JSON `FsRequest`.
     pub const FS_REQ: u8 = 0x10;

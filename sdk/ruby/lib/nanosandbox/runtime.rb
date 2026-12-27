@@ -123,41 +123,27 @@ module Nanosandbox
       fi
     fi
     
-    # Unpacked beside its place and renamed into it, the helper last: a full disk or a
-    # kill in the middle leaves no half of a runtime that the next call takes for
-    # installed.
-    mkdir -p "$home"
-    find "$home" -maxdepth 1 -name '.ensure-runtime.*' -mmin +60 -exec rm -rf {} + 2>/dev/null || true
-    stage="$(mktemp -d "$home/.ensure-runtime.XXXXXX")"
-    trap 'rm -rf "$tmp" "$stage"' EXIT
-    tar xzf "$tmp/$asset" -C "$stage"
-    [ -f "$stage/bin/nanosb-runtime" ] || { echo "ensure-runtime: install failed (no bin/nanosb-runtime in $asset)" >&2; exit 1; }
-    chmod +x "$stage/bin/nanosb-runtime"
-    [ -f "$stage/bin/gvproxy" ] && chmod +x "$stage/bin/gvproxy" || true
-    [ -f "$stage/guest-bin/exec-agent" ] && chmod +x "$stage/guest-bin/exec-agent" || true
+    mkdir -p "$home/bin" "$home/libs" "$home/guest-bin"
+    # A stale Docker-netfilter marker would keep bridge networking advertised for
+    # firmware without the overlay; the bundle carries a fresh one when it applies.
+    rm -f "$home/libs/libkrunfw.docker-netfilter"
+    tar xzf "$tmp/$asset" -C "$home"
+    chmod +x "$home/bin/nanosb-runtime" 2>/dev/null || true
+    [ -f "$home/bin/gvproxy" ] && chmod +x "$home/bin/gvproxy" || true
+    [ -f "$home/guest-bin/exec-agent" ] && chmod +x "$home/guest-bin/exec-agent" || true
     
     if [ "$os" = darwin ] && command -v codesign >/dev/null 2>&1; then
       # Re-sign ad-hoc. macOS requires the com.apple.security.hypervisor entitlement
       # for Hypervisor.framework; pass it when the bundle (or repo) ships a plist so
       # the re-sign does not strip it.
-      ent="$stage/entitlements.plist"
+      ent="$home/entitlements.plist"
       [ -f "$ent" ] || ent="$(cd "$(dirname "$0")/.." && pwd)/../entitlements.plist"
       if [ -f "$ent" ]; then
-        codesign --force --sign - --entitlements "$ent" "$stage/bin/nanosb-runtime" 2>/dev/null || true
+        codesign --force --sign - --entitlements "$ent" "$home/bin/nanosb-runtime" 2>/dev/null || true
       else
-        codesign --force --sign - "$stage/bin/nanosb-runtime" 2>/dev/null || true
+        codesign --force --sign - "$home/bin/nanosb-runtime" 2>/dev/null || true
       fi
     fi
-    
-    mkdir -p "$home/bin" "$home/libs" "$home/guest-bin"
-    # A stale Docker-netfilter marker would keep bridge networking advertised for
-    # firmware without the overlay; the bundle carries a fresh one when it applies.
-    rm -f "$home/libs/libkrunfw.docker-netfilter"
-    (cd "$stage" && find . ! -type d ! -path ./bin/nanosb-runtime) | while IFS= read -r file; do
-      mkdir -p "$home/$(dirname "$file")"
-      mv -f "$stage/$file" "$home/$file"
-    done
-    mv -f "$stage/bin/nanosb-runtime" "$bin"
     
     [ -x "$bin" ] || { echo "ensure-runtime: install failed ($bin not executable)" >&2; exit 1; }
     echo "ensure-runtime: installed $ver into $home" >&2
@@ -187,64 +173,13 @@ module Nanosandbox
     #                            published beside it, <bundle>.sha256)
     #   NANOSB_OFFLINE=1         never download (fail if missing)
     #
-    # Needs no administrator rights; works on Windows PowerShell 5.1 and 7. No
-    # commands of modules that load on demand (Get-FileHash, Expand-Archive): started
-    # by a program that runs in PowerShell 7, 5.1 inherits its PSModulePath, finds the
-    # modules of 7 first and can't load them.
+    # Needs no administrator rights; works on Windows PowerShell 5.1 and 7.
     $ErrorActionPreference = 'Stop'
     $ProgressPreference = 'SilentlyContinue'
 
     function Fail([string]$msg) {
       [Console]::Error.WriteLine("ensure-runtime: $msg")
       exit 1
-    }
-
-    function Get-Sha256([string]$path) {
-      $sha = [Security.Cryptography.SHA256]::Create()
-      $file = [IO.File]::OpenRead($path)
-      try {
-        return [BitConverter]::ToString($sha.ComputeHash($file)).Replace('-', '').ToLowerInvariant()
-      } finally {
-        $file.Dispose()
-        $sha.Dispose()
-      }
-    }
-
-    # Unpack; nothing outside $into.
-    function Expand-Zip([string]$path, [string]$into) {
-      [void][Reflection.Assembly]::Load('System.IO.Compression.FileSystem, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089')
-      $sep = [string][IO.Path]::DirectorySeparatorChar
-      $root = [IO.Path]::GetFullPath($into).TrimEnd($sep) + $sep
-      $archive = [IO.Compression.ZipFile]::OpenRead($path)
-      try {
-        $files = [Collections.ArrayList]::new()
-        foreach ($entry in $archive.Entries) {
-          $to = [IO.Path]::GetFullPath([IO.Path]::Combine($root, $entry.FullName.Replace([char]92, [char]47)))
-          if (-not $to.StartsWith($root, [StringComparison]::OrdinalIgnoreCase)) {
-            Fail "the bundle has a file outside its folder: $($entry.FullName)"
-          }
-          if (-not $to.EndsWith($sep)) { [void]$files.Add(@($entry, $to)) }
-        }
-        foreach ($file in $files) {
-          [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($file[1]))
-          [IO.Compression.ZipFileExtensions]::ExtractToFile($file[0], $file[1], $true)
-        }
-      } finally {
-        $archive.Dispose()
-      }
-    }
-
-    # Rename what is in $from to its place in $into, over what is there; $last last.
-    function Move-Files([string]$from, [string]$into, [string]$last) {
-      $files = [Collections.ArrayList]@([IO.Directory]::GetFiles($from, '*', [IO.SearchOption]::AllDirectories))
-      $files.Remove($last)
-      [void]$files.Add($last)
-      foreach ($file in $files) {
-        $to = [IO.Path]::Combine($into, $file.Substring($from.Length + 1))
-        [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($to))
-        [IO.File]::Delete($to)
-        [IO.File]::Move($file, $to)
-      }
     }
 
     $home_ = $env:NANOSB_HOME
@@ -278,7 +213,6 @@ module Nanosandbox
 
     $tmp = Join-Path ([IO.Path]::GetTempPath()) ("nanosb-ensure-" + [Guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $tmp | Out-Null
-    $stage = $null
     try {
       $zip = Join-Path $tmp $asset
       # TLS 1.2 for Windows PowerShell 5.1 on older .NET defaults.
@@ -306,33 +240,18 @@ module Nanosandbox
         Fail "download failed: $($_.Exception.Message)"
       }
 
-      $got = Get-Sha256 $zip
+      $got = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash.ToLowerInvariant()
       if ($got -ne $want.ToLowerInvariant()) {
         Fail "sha256 mismatch for $url (expected $want, got $got)"
       }
 
-      # Unpacked beside its place and renamed into it, the helper last: a full disk or
-      # a kill in the middle leaves no half of a runtime that the next call takes for
-      # installed.
       New-Item -ItemType Directory -Force -Path $binDir | Out-Null
-      foreach ($left in [IO.Directory]::GetDirectories($home_, '.ensure-runtime-*')) {
-        if ([IO.Directory]::GetCreationTimeUtc($left) -lt [DateTime]::UtcNow.AddHours(-1)) {
-          Remove-Item -LiteralPath $left -Recurse -Force -ErrorAction SilentlyContinue
-        }
-      }
-      $stage = [IO.Path]::GetFullPath([IO.Path]::Combine($home_, '.ensure-runtime-' + [Guid]::NewGuid().ToString('N')))
-      Expand-Zip $zip $stage
-      $helper = [IO.Path]::Combine($stage, 'bin', 'nanosb-runtime.exe')
-      if (-not [IO.File]::Exists($helper)) { Fail "install failed (no bin\nanosb-runtime.exe in $asset)" }
       # A stale Docker-netfilter marker would keep bridge networking advertised for
       # firmware without the overlay; the bundle carries a fresh one when it applies.
       Remove-Item -LiteralPath (Join-Path $binDir 'libkrunfw.docker-netfilter') -Force -ErrorAction SilentlyContinue
-      Move-Files $stage $home_ $helper
-    } catch {
-      Fail "install failed: $($_.Exception.Message)"
+      Expand-Archive -LiteralPath $zip -DestinationPath $home_ -Force
     } finally {
       Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
-      if ($stage) { Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue }
     }
 
     if (-not (Test-Path -LiteralPath $bin -PathType Leaf)) { Fail "install failed ($bin missing)" }

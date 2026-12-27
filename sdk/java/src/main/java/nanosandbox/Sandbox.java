@@ -480,12 +480,6 @@ public final class Sandbox {
      */
     public static final class AttachSession implements AutoCloseable {
 
-        /**
-         * The most of a text in one {@code attach_input} frame, 64 KiB at most:
-         * the helper refuses a frame that is too long.
-         */
-        private static final int INPUT_CHUNK = 16 * 1024;
-
         private final Connection conn;
         /** Guest events read while waiting for an ack, for {@link #readEvents()}. */
         private final Deque<Json> pending = new ArrayDeque<>();
@@ -497,19 +491,10 @@ public final class Sandbox {
 
         /** Writes bytes to the guest console. */
         public void sendInput(String data) throws IOException, NanosbError {
-            int at = 0;
-            do {
-                int end = Math.min(at + INPUT_CHUNK, data.length());
-                // Not between the halves of a character.
-                if (end < data.length() && Character.isLowSurrogate(data.charAt(end))) {
-                    end--;
-                }
-                Json req = Json.object();
-                req.set("type", Json.ofString("attach_input"));
-                req.set("data", Json.ofString(data.substring(at, end)));
-                control(req);
-                at = end;
-            } while (at < data.length());
+            Json req = Json.object();
+            req.set("type", Json.ofString("attach_input"));
+            req.set("data", Json.ofString(data));
+            control(req);
         }
 
         /** Resizes the guest console. */

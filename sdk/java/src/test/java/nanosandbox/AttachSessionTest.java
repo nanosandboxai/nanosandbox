@@ -44,35 +44,6 @@ class AttachSessionTest {
     }
 
     @Test
-    void aLargeInputGoesInFrames() throws Exception {
-        StringBuilder text = new StringBuilder();
-        for (int i = 0; i < 40000; i++) {
-            text.append(i).append("\uD83E\uDD80");
-        }
-        String acks = String.join("\n", java.util.Collections.nCopies(60, OK));
-        HandshakeTest.ScriptedTransport helper = new HandshakeTest.ScriptedTransport(HELLO + "\n" + acks);
-        Connection conn = new Connection("unused");
-        conn.open(helper);
-        try (Sandbox.AttachSession s = new Sandbox.AttachSession(conn)) {
-            s.sendInput(text.toString());
-            s.sendInput("");
-        }
-        java.util.List<String> sent = new java.util.ArrayList<>();
-        for (String line : helper.written.toString(java.nio.charset.StandardCharsets.UTF_8).split("\n")) {
-            Json req = Json.parse(line);
-            if ("attach_input".equals(req.getStr("type"))) {
-                sent.add(req.getStr("data"));
-            }
-        }
-        assertEquals("", sent.remove(sent.size() - 1), "an empty input is a frame");
-        assertTrue(sent.size() > 3, sent.size() + " frames");
-        for (String data : sent) {
-            assertTrue(data.getBytes(java.nio.charset.StandardCharsets.UTF_8).length <= 64 * 1024);
-        }
-        assertTrue(String.join("", sent).equals(text.toString()), "the input is damaged");
-    }
-
-    @Test
     void anEndBeforeAnAckIsKept() throws Exception {
         try (Sandbox.AttachSession s = attached(stdout("last"), EXIT)) {
             NanosbError e = assertThrows(NanosbError.class, () -> s.sendInput("x"));

@@ -333,6 +333,32 @@ fn opencode_lists_top_level_sessions_of_the_cwd_with_a_user_message() {
     assert_eq!(list[0].title, UNTITLED);
 }
 
+/// Our SQLite has no full text search (`LIBSQLITE3_FLAGS` in `.cargo/config.toml`):
+/// a store that has such a table beside those we read is read all the same.
+#[test]
+fn a_store_with_a_full_text_table_is_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    let db = d.join("state/.local_share_opencode/opencode.db");
+    sqlite(
+        &db,
+        "CREATE TABLE session_v2 (id TEXT, parent_id TEXT, directory TEXT, title TEXT, time_updated INTEGER);
+         CREATE TABLE session_message (id TEXT, session_id TEXT, type TEXT);
+         INSERT INTO session_v2 VALUES ('ses_a', NULL, '/home/developer', 'Refactor', 1);
+         INSERT INTO session_message VALUES ('1', 'ses_a', 'user');
+         PRAGMA writable_schema = ON;
+         INSERT INTO sqlite_master (type, name, tbl_name, rootpage, sql) VALUES
+           ('table', 'search', 'search', 0, 'CREATE VIRTUAL TABLE search USING fts5(text)'),
+           ('trigger', 'indexed', 'session_message', 0, 'CREATE TRIGGER indexed AFTER INSERT ON session_message BEGIN INSERT INTO search VALUES (new.id); END');",
+    );
+    let conn = Connection::open(&db).unwrap();
+    let used = conn.query_row("SELECT count(*) FROM search", [], |r| r.get::<_, i64>(0));
+    assert!(used.unwrap_err().to_string().contains("no such module"));
+    let list = list_sessions("opencode", d, None);
+    assert_eq!(ids(&list), ["ses_a"]);
+    assert_eq!(list[0].title, "Refactor");
+}
+
 #[test]
 fn opencode_with_only_sessions_without_messages_has_none() {
     let dir = tempfile::tempdir().unwrap();

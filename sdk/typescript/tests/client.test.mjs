@@ -496,27 +496,6 @@ test("attach input while a read waits: both get their own frames, in order", asy
   });
 });
 
-test("attach sends a large input in frames", { timeout: 20000 }, async () => {
-  const text = Array.from({ length: 40000 }, (_, i) => `${i}\u{1f980}`).join("");
-  await withHelper(async (helper) => {
-    for (let i = 0; i < 40; i++) helper.push(OK);
-    const client = await SandboxClient.connect(helper.path);
-    const session = await client.sandbox("a").attachSession();
-    // Another input at the same time does not come between its frames.
-    await Promise.all([session.sendInput(Buffer.from(text)), session.sendInput(Buffer.from("other"))]);
-    await session.sendInput(Buffer.alloc(0));
-    // (The scripted acks come at once: the helper may still be reading.)
-    const inputs = () => helper.requests().filter((r) => r.type === "attach_input").map((r) => r.data);
-    while (inputs().at(-1) !== "") await new Promise((done) => setTimeout(done, 5));
-    session.close();
-    const sent = inputs();
-    assert.deepEqual(sent.splice(-2), ["other", ""]);
-    assert.ok(sent.length > 3, `${sent.length} frames`);
-    assert.ok(sent.every((data) => Buffer.byteLength(data) <= 64 * 1024));
-    assert.ok(sent.join("") === text, "the input is damaged");
-  });
-});
-
 test("long non-ASCII text is kept", async () => {
   await withHelper(async (helper) => {
     // Whatever a read's size, one half has a character across its end.

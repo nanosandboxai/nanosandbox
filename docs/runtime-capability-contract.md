@@ -352,17 +352,6 @@ none to the `SandboxSpec` or the protocol; a consumer that connects during
 `starting` now gets an answer instead of a refused or missing socket, and can
 stop a sandbox that is still starting.
 
-**The control socket while the sandbox stops.** From the stop on, or from the end
-of its program, the supervisor serves `ping`, `status`, `stop` / `kill` /
-`remove` / `drain` (a kill cuts the stop short) and `wait`, which is answered once
-the end is written to `state.json`; every other verb answers `invalid_state` "the
-sandbox is stopping; …". Before, it closed the connection. The supervisor exits
-after the requests it took are answered (up to 5 s), so a `wait`, a followed log
-and the metrics all get their last word. What the helper tells a client whose
-supervisor dies: `docs/protocol/protocol.md`, "When the sandbox ends". Cloud /
-shim impact: none to the `SandboxSpec`; a consumer that asked during the stop now
-reads an answer where it read the end of the connection.
-
 ### 3.2 Non-OCI rootfs (containerd snapshotter mounts)
 
 A `SandboxSpec.rootfs` of `{ "kind": "local_dir", "path": "<dir>" }` (or

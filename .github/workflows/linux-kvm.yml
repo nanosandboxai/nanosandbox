@@ -95,8 +95,19 @@ jobs:
             target
           key: ${{ runner.os }}-desktop-cargo-${{ hashFiles('Cargo.lock') }}
           restore-keys: ${{ runner.os }}-desktop-cargo-
+      - name: Size of the desktop app
+        if: inputs.only == 'size'
+        run: |
+          set -euo pipefail
+          stub="$(mktemp -d)"; mkdir -p "$stub/bin"
+          for f in nanosb-runtime.exe gvproxy.exe krun.dll libkrunfw.dll krun-init exec-agent; do printf 'stub\n' > "$stub/bin/$f"; done
+          npm --prefix ui ci; npm --prefix desktop ci
+          scripts/desktop/bundle-sidecars.sh "$stub" --target x86_64-pc-windows-msvc
+          npm --prefix desktop run tauri -- build --config src-tauri/tauri.bundle.conf.json --bundles nsis -- --profile desktop-release
+          echo "SIZE $(stat -c %s target/desktop-release/nanosb-desktop.exe) limit $((22*1024*1024))"
       # only = names of tests, comma-separated; three times, for a race
       - name: The tests
+        if: inputs.only != 'size'
         run: |
           real_home="$(cygpath -u "$USERPROFILE")"; test_home="$(mktemp -d)"
           export CARGO_HOME="${CARGO_HOME:-$real_home/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$real_home/.rustup}"

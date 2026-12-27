@@ -270,7 +270,7 @@ mod tests {
     }
 
     /// The own window controls need exactly these window permissions on top
-    /// of `core:default` (whose window set already reads is-fullscreen /
+    /// of `core:window:default` (which already reads is-fullscreen /
     /// is-focused / is-maximized and toggles maximise from a drag region).
     #[test]
     fn capability_grants_only_the_window_permissions_the_controls_use() {
@@ -285,6 +285,7 @@ mod tests {
         assert_eq!(
             window,
             [
+                "core:window:default",
                 "core:window:allow-start-dragging",
                 "core:window:allow-close",
                 // The close asks about unsaved edits, then destroys the

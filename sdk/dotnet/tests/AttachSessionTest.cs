@@ -224,37 +224,6 @@ public class AttachSessionTest {
         });
     }
 
-    /// Also with another writer: no frame of it comes between them.
-    [TestMethod, Timeout(60000)]
-    public void Test_A_large_input_goes_in_frames() {
-        System.Text.StringBuilder text = new System.Text.StringBuilder();
-        for (int i = 0; i < 40000; i++) {
-            text.Append(i).Append("\U0001F980");
-        }
-        WithConsole(session => {
-            Task<List<String>> reader = Reader(session);
-            Task large = OnThread(() => session.sendInput(Bytes(text.ToString())));
-            Task other = OnThread(() => {
-                for (int i = 0; i < 20; i++) {
-                    session.sendInput(Bytes("other"));
-                }
-            });
-            Assert.IsNull(Failure(large));
-            Assert.IsNull(Failure(other));
-            session.sendInput(Bytes("exit"));
-            Assert.IsNull(Failure(reader));
-            List<String> frames = new List<String>();
-            foreach (String data in reader.Result) {
-                if (data != "other" && (frames.Count == 0 || data != frames[frames.Count - 1])) {
-                    Assert.IsTrue(Bytes(data).Length <= 64 * 1024, "too long");
-                    frames.Add(data);
-                }
-            }
-            Assert.IsTrue(frames.Count > 3, frames.Count + " frames");
-            Assert.IsTrue(String.Concat(frames) == text.ToString(), "the input is damaged");
-        });
-    }
-
     [TestMethod, Timeout(60000)]
     public void Test_Two_writers() {
         WithConsole(session => {
