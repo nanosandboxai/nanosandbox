@@ -494,7 +494,14 @@ fn plan_apply_on(
         let is = |json: &str| {
             stored_cfg == config_hash(json) || s.config_hash == legacy_config_hash(json)
         };
-        let same_config = is(&config_json) || old_form.as_deref().is_some_and(is);
+        // Its paths were made whole, and no start of it wrote a state since.
+        let not_started = || {
+            crate::agent::config_before_whole(sandbox_dir).is_some_and(|(whole, before)| {
+                config_hash(&config_json) == config_hash(&whole)
+                    && stored_cfg == config_hash(&before)
+            })
+        };
+        let same_config = is(&config_json) || old_form.as_deref().is_some_and(is) || not_started();
         let same_env = match (stored_env, desired_env) {
             (Some(a), Some(b)) => a == b,
             _ => true,

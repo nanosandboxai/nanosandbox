@@ -435,7 +435,9 @@ such paths as they were; that still counts as the same config. A stopped sandbox
 with such a record is not started by a restart, in the CLI, the TUI or the
 desktop app, as nobody knows the folder. Say which one it is, the folder
 `nanosb apply` was run in: `nanosb restart --from <folder> <sandbox>` saves the
-whole paths and starts it as it is (so does the next `nanosb apply` of its file).
+whole paths, prints them, and starts it as it is (so does the next `nanosb apply` of
+its file). If the `sandbox.yml` is not in that folder it asks first (without a
+terminal it needs `--yes`), and another `--from` corrects a wrong one.
 **Behaviour change:** the config hash no longer includes the env values (they
 travel in the boot env, never in the config) or the desktop app's `nanosb.*`
 labels, so a running sandbox whose entry sets `env:` / `env_file` is now

@@ -466,17 +466,60 @@ fn a_restart_takes_a_relative_path_only_from_the_folder_it_is_told() {
                 assert_eq!(took, saved_config, "{what}");
                 std::fs::remove_file(&started).unwrap();
             }
-            // That is the same config for an apply too.
-            std::fs::write(
-                dir.join("state.json"),
-                stopped.replace(
-                    r#""h""#,
-                    &format!("\"{}\"", nanosb_host::apply::config_hash(saved_config)),
-                ),
-            )
-            .unwrap();
-            let (_, out) = nanosb_in(home, &work, &["apply", "--dry-run"]);
-            assert!(out.contains("started"), "{what} {out}");
+            // The start wrote no state: that is no reason to make it again.
+            let old_hash = nanosb_host::apply::config_hash(&old);
+            for hash in [&old_hash, &nanosb_host::apply::config_hash(saved_config)] {
+                let state = stopped.replace(r#""h""#, &format!("\"{hash}\""));
+                std::fs::write(dir.join("state.json"), state).unwrap();
+                let (_, out) = nanosb_in(home, &work, &["apply", "--dry-run"]);
+                assert!(out.contains("started"), "{what} {out}");
+            }
         }
     }
+}
+
+/// `.` is in every folder: which one was taken is said, one without the file it was
+/// applied from only on the user's word, and another `--from` corrects the first.
+#[test]
+fn a_wrong_folder_for_the_relative_paths_is_noticed_and_corrected() {
+    let home = tempfile::tempdir().unwrap();
+    let home = &nanosb_platform::path::simplify(&home.path().canonicalize().unwrap());
+    let (work, dir, config) = relative(home, Some("."), ".");
+    let wrong = home.join("wrong");
+    std::fs::create_dir_all(&wrong).unwrap();
+    record(
+        &dir,
+        &before(&config, "sandbox.yml", Some("."), "."),
+        "sandbox.yml",
+    );
+    let stopped = r#"{"sandbox_name":"web","state":"stopped","pid":null,"exit_code":0,"started_at":"t","config_hash":"h"}"#;
+    std::fs::write(dir.join("state.json"), stopped).unwrap();
+    let project = || {
+        let deploy = std::fs::read(dir.join("deploy.json")).unwrap();
+        let deploy: serde_json::Value = serde_json::from_slice(&deploy).unwrap();
+        let config: serde_json::Value =
+            serde_json::from_str(deploy["config_json"].as_str().unwrap()).unwrap();
+        PathBuf::from(config["project"]["path"].as_str().unwrap())
+    };
+    let from = |more: &[&str]| {
+        let args = [&["restart", "web", "--from"], more].concat();
+        nanosb_in(home, home, &args).1
+    };
+    let out = from(&["wrong"]);
+    assert!(
+        out.contains("may be the wrong folder") && out.contains("--yes"),
+        "{out}"
+    );
+    assert_eq!(project(), Path::new("."), "{out}");
+    let out = from(&["wrong", "--yes"]);
+    assert!(
+        out.contains(&format!(". is {}", wrong.join(".").display())),
+        "{out}"
+    );
+    assert_eq!(project(), wrong);
+    let out = from(&["work"]);
+    assert_eq!(project(), work, "{out}");
+    let saved = std::fs::read_to_string(dir.join("config.json")).unwrap();
+    let hash = nanosb_host::apply::config_hash;
+    assert_eq!(hash(&saved), hash(&config));
 }

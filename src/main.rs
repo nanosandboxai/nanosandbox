@@ -270,9 +270,15 @@ mod cli {
             discard_unsaved: bool,
 
             /// The folder `nanosb apply` was run in, for a sandbox of which an
-            /// earlier version saved relative paths: saves the whole paths
+            /// earlier version saved relative paths: saves the whole paths.
+            /// Again with another folder, to correct it
             #[arg(long, value_name = "FOLDER")]
             from: Option<std::path::PathBuf>,
+
+            /// With --from: also when the sandbox.yml it was applied from is not
+            /// there
+            #[arg(long, requires = "from")]
+            yes: bool,
         },
 
         /// Show a sandbox's state, config, and mounts
@@ -848,13 +854,14 @@ mod cli {
                 new_disk,
                 discard_unsaved,
                 from,
+                yes,
             }) => {
                 cmd_restart(
                     &sandbox,
                     allow_no_env,
                     new_disk,
                     discard_unsaved,
-                    from.as_deref(),
+                    from.as_deref().map(|folder| (folder, yes)),
                     cli.verbose,
                 )
                 .await
@@ -1483,30 +1490,61 @@ mod cli {
         }
     }
 
+    /// `nanosb restart --from`: save the whole paths of `sandbox_id` for the relative
+    /// ones that an earlier version saved, which start at `folder`.
+    fn save_paths_from(
+        sandbox_id: &SandboxName,
+        folder: &std::path::Path,
+        yes: bool,
+    ) -> anyhow::Result<()> {
+        use std::io::IsTerminal;
+        let dir = nanosb_host::supervisor::sandbox_dir(sandbox_id);
+        if !dir.exists() {
+            anyhow::bail!("sandbox not found: {}", sandbox_id);
+        }
+        anyhow::ensure!(folder.is_dir(), "{} is no folder", folder.display());
+        // Refused while it runs: its supervisor has the paths it needs.
+        let claim = nanosb_host::starting::claim(&dir)?;
+        let whole = nanosb_host::agent::whole_paths(&dir, folder).map_err(anyhow::Error::msg)?;
+        let Some(whole) = whole else {
+            eprintln!("note: '{sandbox_id}' has no relative paths; --from changes nothing");
+            return Ok(());
+        };
+        for (saved, path) in &whole.paths {
+            println!("{saved} is {}", path.display());
+        }
+        // `.` is in every folder: that alone doesn't show that this is the one.
+        if !whole.manifest.is_file() && !yes {
+            let warning = format!(
+                "'{sandbox_id}' was applied from {}, which is not there: this may be the wrong folder",
+                whole.manifest.display()
+            );
+            if !std::io::stdin().is_terminal() || !std::io::stderr().is_terminal() {
+                anyhow::bail!("{warning}. Nothing was changed; --yes takes it anyway");
+            }
+            eprint!("{} {warning}. Take it? [y/N] ", "warning:".yellow());
+            let mut answer = String::new();
+            std::io::stdin().read_line(&mut answer)?;
+            if !["y", "yes"].contains(&answer.trim().to_lowercase().as_str()) {
+                anyhow::bail!("nothing was changed");
+            }
+        }
+        whole.save(&claim).map_err(anyhow::Error::msg)
+    }
+
     async fn cmd_restart(
         sandbox_id: &SandboxName,
         allow_no_env: bool,
         new_disk: bool,
         discard_unsaved: bool,
-        from: Option<&std::path::Path>,
+        from: Option<(&std::path::Path, bool)>,
         verbose: bool,
     ) -> anyhow::Result<()> {
         if verbose {
             eprintln!("Restarting sandbox '{}'", sandbox_id);
         }
-        if let Some(folder) = from {
-            let dir = nanosb_host::supervisor::sandbox_dir(sandbox_id);
-            if !dir.exists() {
-                anyhow::bail!("sandbox not found: {}", sandbox_id);
-            }
-            anyhow::ensure!(folder.is_dir(), "{} is no folder", folder.display());
-            // Refused while it runs: its supervisor has the paths it needs.
-            let claim = nanosb_host::starting::claim(&dir)?;
-            let saved =
-                nanosb_host::agent::save_whole_paths(&claim, folder).map_err(anyhow::Error::msg)?;
-            if !saved {
-                eprintln!("note: '{sandbox_id}' has no relative paths; --from changes nothing");
-            }
+        if let Some((folder, yes)) = from {
+            save_paths_from(sandbox_id, folder, yes)?;
         }
         // A restart re-uses the saved mounts: refuse when the clone is gone.
         nanosb_host::agent::check_restart_mounts(&nanosb_host::supervisor::sandbox_dir(sandbox_id))

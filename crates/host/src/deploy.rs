@@ -228,6 +228,19 @@ pub struct Origin {
     /// Path to the declaring `sandbox.yml`, when `source == "manifest"`.
     #[serde(default)]
     pub manifest_path: Option<String>,
+    /// The relative paths that `nanosb restart --from` made whole, until the
+    /// next `nanosb apply`: another `--from` can take another folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relative: Option<RelativePaths>,
+}
+
+/// Paths as `nanosb apply` of an earlier version saved them.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, Default, PartialEq, Eq)]
+pub struct RelativePaths {
+    /// The `sandbox.yml`, as it was named.
+    pub manifest_path: String,
+    /// Each path by its place in the sandbox's records.
+    pub paths: std::collections::BTreeMap<String, String>,
 }
 
 impl Origin {
@@ -237,6 +250,7 @@ impl Origin {
             env_keys,
             env_files,
             manifest_path: None,
+            relative: None,
         }
     }
 
@@ -246,6 +260,7 @@ impl Origin {
             env_keys,
             env_files: Vec::new(),
             manifest_path,
+            relative: None,
         }
     }
 

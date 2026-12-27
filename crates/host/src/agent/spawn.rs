@@ -1,11 +1,12 @@
 //! Supervisor spawning with an explicit supervisor executable, plus the
 //! agent-specific spawn payload (interactive exec agent, boot env, mounts).
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use crate::deploy::{
-    extract_boot_env, stage_exec_agent, wire_docker, Origin, Spawned, SupervisorSpawn,
-    EXEC_AGENT_IDLE_ARG, EXEC_VSOCK_PORT,
+    extract_boot_env, stage_exec_agent, wire_docker, Origin, RelativePaths, Spawned,
+    SupervisorSpawn, EXEC_AGENT_IDLE_ARG, EXEC_VSOCK_PORT,
 };
 use crate::starting::StartClaim;
 
@@ -210,40 +211,70 @@ impl Applied {
         })
     }
 
-    /// The saved paths that are relative to a folder which is not saved.
-    fn relative(&mut self) -> Vec<&mut serde_json::Value> {
+    /// The saved paths of the host, by their places in the records.
+    fn paths(&mut self) -> Vec<(String, &mut serde_json::Value)> {
         let mut all = Vec::new();
-        let mut mounts = vec![&mut self.mounts];
+        let mut mounts = vec![("extra", &mut self.mounts)];
         for (key, value) in self.config.as_object_mut().into_iter().flatten() {
             match key.as_str() {
-                "mounts" => mounts.push(value),
-                "project" => all.extend(value.get_mut("path")),
+                "mounts" => mounts.push(("mounts", value)),
+                "project" => {
+                    all.extend(value.get_mut("path").map(|p| ("project".to_string(), p)));
+                }
                 _ => {}
             }
         }
-        let mounts = mounts.into_iter().filter_map(|m| m.as_array_mut());
-        all.extend(mounts.flatten().filter_map(|m| m.get_mut("host_path")));
-        // (`~name/x` was never a path from the file's folder.)
-        all.retain(|p| {
-            p.as_str()
-                .is_some_and(|p| Path::new(p).is_relative() && !p.starts_with('~'))
-        });
+        for (list, mounts) in mounts {
+            for (n, mount) in mounts.as_array_mut().into_iter().flatten().enumerate() {
+                let host = mount.get_mut("host_path");
+                all.extend(host.map(|p| (format!("{list}/{n}"), p)));
+            }
+        }
         all
+    }
+
+    /// The paths that were saved relative to a folder which is not saved: also those
+    /// that [`WholePaths::save`] made whole since.
+    fn relative(&mut self) -> RelativePaths {
+        let manifest_path = self.origin.manifest_path.clone().unwrap_or_default();
+        self.origin.relative.clone().unwrap_or(RelativePaths {
+            paths: self.still_relative(),
+            manifest_path,
+        })
+    }
+
+    /// Those of them that are not whole yet, by their places.
+    fn still_relative(&mut self) -> BTreeMap<String, String> {
+        let paths = self.paths().into_iter().filter_map(|(at, path)| {
+            let path = path.as_str()?;
+            // (`~name/x` was never a path from the file's folder.)
+            let relative = Path::new(path).is_relative() && !path.starts_with('~');
+            relative.then(|| (at, path.to_string()))
+        });
+        paths.collect()
+    }
+}
+
+/// How a saved path is shown to the user.
+fn shown(path: &str) -> &str {
+    if path.is_empty() {
+        "."
+    } else {
+        path
     }
 }
 
 /// Why the sandbox in `sandbox_dir` can't be started from its records: `nanosb
 /// apply` of an earlier version saved paths of its sandbox.yml that are relative
 /// to a folder they don't name. Taken from the current one, that could be another
-/// folder with the same name. [`save_whole_paths`] is the way out.
+/// folder with the same name. [`whole_paths`] is the way out.
 pub fn refuse_relative_paths(sandbox_dir: &Path) -> Result<(), String> {
     let Some(mut applied) = Applied::read(sandbox_dir) else {
         return Ok(());
     };
     let mut paths: Vec<String> = Vec::new();
-    for path in applied.relative() {
-        let path = path.as_str().unwrap_or_default();
-        let shown = format!("`{}`", if path.is_empty() { "." } else { path });
+    for path in applied.still_relative().values() {
+        let shown = format!("`{}`", shown(path));
         if !paths.contains(&shown) {
             paths.push(shown);
         }
@@ -259,61 +290,107 @@ pub fn refuse_relative_paths(sandbox_dir: &Path) -> Result<(), String> {
     ))
 }
 
-/// Save the relative paths in the records of the sandbox whose start is `claimed`
-/// ([`refuse_relative_paths`]) as whole ones, from `folder`, as `nanosb apply`
-/// saves them now. Whether there were any. `Err`, with nothing changed: one of
-/// them leads to nothing there.
-pub fn save_whole_paths(claimed: &StartClaim, folder: &Path) -> Result<bool, String> {
-    let dir = claimed.dir();
-    let Some(mut applied) = Applied::read(dir) else {
-        return Ok(false);
+/// The relative paths in a sandbox's records as whole ones ([`whole_paths`]).
+pub struct WholePaths {
+    applied: Applied,
+    relative: RelativePaths,
+    /// The `sandbox.yml` they come from, in the folder the user named.
+    pub manifest: PathBuf,
+    /// Each path as it was saved, and the whole one.
+    pub paths: Vec<(String, PathBuf)>,
+}
+
+/// The relative paths in the records of the sandbox in `sandbox_dir`
+/// ([`refuse_relative_paths`]) from `folder`, as `nanosb apply` saves them now;
+/// also when they were made whole from another folder before. `None`: it has none.
+/// `Err`: one of them leads to nothing there. Nothing is changed yet.
+pub fn whole_paths(sandbox_dir: &Path, folder: &Path) -> Result<Option<WholePaths>, String> {
+    let Some(mut applied) = Applied::read(sandbox_dir) else {
+        return Ok(None);
     };
+    let relative = applied.relative();
+    if relative.paths.is_empty() {
+        return Ok(None);
+    }
     let folder = sandbox::whole_config_file(&folder.join("sandbox.yml"))?;
     let folder = folder.parent().unwrap_or(&folder);
     // The folder of the file, as the file was named from `folder`.
-    let manifest = PathBuf::from(applied.origin.manifest_path.clone().unwrap_or_default());
-    let whole = sandbox::whole_config_file(&folder.join(&manifest))?;
-    let of_file = whole.parent().unwrap_or(&whole).to_path_buf();
-    let named = manifest.parent().unwrap_or(Path::new("")).to_path_buf();
-    let mut any = false;
-    for path in applied.relative() {
-        let saved = path.as_str().unwrap_or_default().to_string();
+    let named = Path::new(&relative.manifest_path);
+    let manifest = sandbox::whole_config_file(&folder.join(named))?;
+    let of_file = manifest.parent().unwrap_or(&manifest);
+    let named = named.parent().unwrap_or(Path::new(""));
+    let before = named.join("");
+    let mut paths: Vec<(String, PathBuf)> = Vec::new();
+    for (at, value) in applied.paths() {
+        let Some(saved) = relative.paths.get(&at) else {
+            continue;
+        };
         // As text, so it is what an apply of that file saves: `./app` keeps its `./`.
-        let before = named.join("");
         let new = match saved.strip_prefix(before.to_str().unwrap_or_default()) {
-            _ if named.as_os_str() == saved.as_str() => of_file.clone(),
+            _ if named.as_os_str() == saved.as_str() => of_file.to_path_buf(),
             Some(rest) => of_file.join(rest),
-            None => folder.join(&saved),
+            None => folder.join(saved),
         };
         if !new.exists() {
-            let shown = if saved.is_empty() { "." } else { &saved };
             return Err(format!(
-                "there is no `{shown}` in {}, so nothing was changed",
+                "there is no `{}` in {}, so nothing was changed",
+                shown(saved),
                 folder.display()
             ));
         }
-        *path = serde_json::to_value(&new).map_err(|e| e.to_string())?;
-        any = true;
+        *value = serde_json::to_value(&new).map_err(|e| e.to_string())?;
+        let both = (shown(saved).to_string(), new);
+        if !paths.contains(&both) {
+            paths.push(both);
+        }
     }
-    if !any {
-        return Ok(false);
+    Ok(Some(WholePaths {
+        applied,
+        relative,
+        manifest,
+        paths,
+    }))
+}
+
+impl WholePaths {
+    /// Save them, for the sandbox whose start is `claimed`.
+    pub fn save(mut self, claimed: &StartClaim) -> Result<(), String> {
+        let origin = &mut self.applied.origin;
+        origin.manifest_path = Some(self.manifest.to_string_lossy().into_owned());
+        origin.relative = Some(self.relative);
+        let config = self.applied.config.to_string();
+        let deploy = &mut self.applied.deploy;
+        deploy["config_json"] = config.clone().into();
+        deploy["extra_mounts_json"] = self.applied.mounts.to_string().into();
+        // `deploy.json`, which a start reads, last: until then it can be done again.
+        for (file, text) in [
+            ("origin.json", self.applied.origin.to_json()),
+            ("config.json", config),
+            ("deploy.json", self.applied.deploy.to_string()),
+        ] {
+            let tmp = claimed
+                .dir()
+                .join(format!("{file}.{}.tmp", std::process::id()));
+            std::fs::write(&tmp, text)
+                .and_then(|()| std::fs::rename(&tmp, claimed.dir().join(file)))
+                .map_err(|e| format!("{file} of the sandbox could not be written: {e}"))?;
+        }
+        Ok(())
     }
-    applied.origin.manifest_path = Some(whole.to_string_lossy().into_owned());
-    let config = applied.config.to_string();
-    applied.deploy["config_json"] = config.clone().into();
-    applied.deploy["extra_mounts_json"] = applied.mounts.to_string().into();
-    // `deploy.json` last: until it is written, all of this can be done again.
-    for (file, text) in [
-        ("config.json", config),
-        ("origin.json", applied.origin.to_json()),
-        ("deploy.json", applied.deploy.to_string()),
-    ] {
-        let tmp = dir.join(format!("{file}.{}.tmp", std::process::id()));
-        std::fs::write(&tmp, text)
-            .and_then(|()| std::fs::rename(&tmp, dir.join(file)))
-            .map_err(|e| format!("{file} of the sandbox could not be written: {e}"))?;
+}
+
+/// The config of the sandbox in `sandbox_dir` as it is saved, and as it was before
+/// [`WholePaths::save`]: until a start of it wrote a state, that names the latter.
+pub(crate) fn config_before_whole(sandbox_dir: &Path) -> Option<(String, String)> {
+    let mut applied = Applied::read(sandbox_dir)?;
+    let relative = applied.origin.relative.clone()?;
+    let whole = applied.config.to_string();
+    for (at, path) in applied.paths() {
+        if let Some(saved) = relative.paths.get(&at) {
+            *path = saved.clone().into();
+        }
     }
-    Ok(true)
+    Some((whole, applied.config.to_string()))
 }
 
 /// Why a stopped sandbox's restart would fail on its saved mounts: the
