@@ -374,7 +374,7 @@ fn start_or_restart(
         &name,
         nanosb_cli::deploy::StartEnv {
             given: env.as_ref(),
-            allow_missing: false,
+            ..Default::default()
         },
         nanosb_cli::deploy::SUPERVISOR_START_TIMEOUT_SECS,
         &gone,

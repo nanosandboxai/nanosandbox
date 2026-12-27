@@ -7,10 +7,28 @@ use std::path::Path;
 
 use crate::deploy::Origin;
 
-/// The value of a variable of the host, by its name.
-pub type Host<'a> = &'a dyn Fn(&str) -> Option<String>;
+/// The variables of whoever looks an environment up.
+#[derive(Clone, Copy)]
+pub struct Host<'a> {
+    get: &'a dyn Fn(&str) -> Option<String>,
+    /// They are the ones of the user who starts the sandbox, in this shell. Those of
+    /// a helper or an app may be older ones, or another project's.
+    users: bool,
+}
 
-/// The host variables of this process.
+impl<'a> Host<'a> {
+    /// The shell in which the user starts the sandbox: what it has now counts.
+    pub fn of_user(get: &'a dyn Fn(&str) -> Option<String>) -> Self {
+        Self { get, users: true }
+    }
+
+    /// Any other process: a value counts only if it is the one of the last run.
+    pub fn of_other(get: &'a dyn Fn(&str) -> Option<String>) -> Self {
+        Self { get, users: false }
+    }
+}
+
+/// A variable of this process.
 pub fn process_env(name: &str) -> Option<String> {
     std::env::var(name).ok()
 }
@@ -48,8 +66,11 @@ impl Found {
     /// What of the names on record has no value, or `None` when all have one.
     pub fn lacks(&self) -> Option<String> {
         let list = |names: &BTreeSet<String>| {
-            let names: Vec<&str> = names.iter().map(String::as_str).collect();
-            names.join(", ")
+            let said = names.iter().map(|name| match name.as_str() {
+                REGISTRY_LOGIN => format!("the registry login ({REGISTRY_LOGIN})"),
+                name => name.to_string(),
+            });
+            said.collect::<Vec<_>>().join(", ")
         };
         let mut said = Vec::new();
         if !self.missing.is_empty() {
@@ -68,6 +89,10 @@ impl Found {
         Some(said.join("; "))
     }
 }
+
+/// The runtime's variable for the `registry` of a spec, which the user never set by
+/// that name.
+const REGISTRY_LOGIN: &str = runtime_config::DOCKER_AUTH_ENV;
 
 /// How the sandbox in `dir` was started last (none: nothing says).
 pub fn origin(dir: &Path) -> Origin {
@@ -111,7 +136,8 @@ pub fn forked(dir: &Path, source: &str) -> std::io::Result<()> {
 ///
 /// A value that was given by hand has no source. It is taken from the host only if
 /// the whole environment is then the last run's, by the keyed digest in
-/// `state.json`: another program's variable of the same name is not it.
+/// `state.json`: another program's variable of the same name is not it. So is every
+/// value of a host that is not the user's shell ([`Host::of_other`]).
 pub fn find(dir: &Path, given: Option<&HashMap<String, String>>, host: Host<'_>) -> Found {
     let last_run = crate::supervisor::client::SupervisorClient::at(dir.to_path_buf()).read_state();
     let salt = crate::apply::read_env_salt(dir);
@@ -142,14 +168,22 @@ fn find_in(
     is_last_run: &dyn Fn(&HashMap<String, String>) -> Option<bool>,
 ) -> Found {
     let mut found = Found::default();
-    match origin.source.as_str() {
-        "manifest" => from_manifest(dir, origin, host, &mut found),
-        _ => from_flags(origin, host, &mut found),
+    // Values of a host that may not be the user's: used only if they are the last
+    // run's.
+    let mut doubtful = HashMap::new();
+    if origin.source == "manifest" {
+        from_manifest(dir, origin, host, &mut found, &mut doubtful);
     }
+    from_flags(origin, host, &mut found, &mut doubtful);
     let own = origin.own_env.iter().map(|(k, v)| (k.clone(), v.clone()));
     found.env.extend(own);
     if let Some(given) = given {
         found.env.extend(given.clone());
+    }
+    if found.env.contains_key(REGISTRY_LOGIN) {
+        // Where the guest's agent puts it.
+        let at = runtime_config::DOCKER_CONFIG_DIR.to_string();
+        found.env.entry("DOCKER_CONFIG".into()).or_insert(at);
     }
     let named = !origin.env_keys.is_empty() || origin.names_env || origin.source == "manifest";
     let had_none = !origin.env_unknown && is_last_run(&found.env) == Some(true);
@@ -169,11 +203,12 @@ fn find_in(
         .filter(|k| !found.env.contains_key(*k))
         .collect();
     // One the file or the host no longer has is gone, whatever else has its name.
-    let from_host = |k: &&String| match origin.source.as_str() {
-        "manifest" => None,
-        _ if origin.host_keys.contains(k) => None,
-        _ if of_file(origin, k) => None,
-        _ => host(k),
+    let from_host = |k: &String| match doubtful.get(k) {
+        Some(value) => Some(value.clone()),
+        None if origin.given_keys.contains(k) => (host.get)(k),
+        None if origin.source == "manifest" || origin.host_keys.contains(k) => None,
+        None if of_file(origin, k) => None,
+        None => (host.get)(k),
     };
     let mut trial = found.env.clone();
     trial.extend(
@@ -187,7 +222,7 @@ fn find_in(
         return found;
     }
     for k in lost {
-        match from_host(&k) {
+        match from_host(k) {
             Some(_) => found.unsure.insert(k.clone()),
             None => found.missing.insert(k.clone()),
         };
@@ -201,7 +236,13 @@ fn of_file(origin: &Origin, name: &String) -> bool {
 }
 
 /// `nanosb run`: its files, then `-e NAME`. A `-e NAME=VALUE` is nowhere.
-fn from_flags(origin: &Origin, host: Host<'_>, found: &mut Found) {
+/// (A restart takes them too, of any sandbox.)
+fn from_flags(
+    origin: &Origin,
+    host: Host<'_>,
+    found: &mut Found,
+    doubtful: &mut HashMap<String, String>,
+) {
     for file in &origin.env_files {
         if Path::new(file).is_relative() {
             // The current folder may have another file of that name.
@@ -215,19 +256,29 @@ fn from_flags(origin: &Origin, host: Host<'_>, found: &mut Found) {
             Err(e) => found.problems.push(e.to_string()),
         }
     }
-    for name in &origin.given_keys {
+    for name in origin.given_keys.iter().chain(&origin.host_keys) {
         found.env.remove(name);
+        doubtful.remove(name);
     }
     for name in &origin.host_keys {
-        match host(name) {
-            Some(value) => found.env.insert(name.clone(), value),
-            None => found.env.remove(name),
-        };
+        if let Some(value) = (host.get)(name) {
+            let to = match host.users {
+                true => &mut found.env,
+                false => &mut *doubtful,
+            };
+            to.insert(name.clone(), value);
+        }
     }
 }
 
 /// `nanosb apply`: what its sandbox.yml says now, for the names it had.
-fn from_manifest(dir: &Path, origin: &Origin, host: Host<'_>, found: &mut Found) {
+fn from_manifest(
+    dir: &Path,
+    origin: &Origin,
+    host: Host<'_>,
+    found: &mut Found,
+    doubtful: &mut HashMap<String, String>,
+) {
     let Some(path) = origin.manifest_path.as_deref() else {
         return;
     };
@@ -239,20 +290,34 @@ fn from_manifest(dir: &Path, origin: &Origin, host: Host<'_>, found: &mut Found)
     }
     let folder = dir.file_name().unwrap_or_default().to_string_lossy();
     let name = origin.forked_from.as_deref().unwrap_or(&folder);
-    let (config, problems) = match sandbox::manifest_sandbox(Path::new(path), name, host) {
-        Ok(read) => read,
+    let read = |host: &dyn Fn(&str) -> Option<String>| {
+        let (config, problems) = sandbox::manifest_sandbox(Path::new(path), name, host)?;
+        // With what the agent's plan adds to it (no files are written).
+        let plan = crate::agent::deploy_plan_for(&config, dir);
+        let (_, rc) = plan.map_err(|e| e.to_string())?;
+        let mut env = rc.env;
+        env.retain(|k, _| origin.env_keys.contains(k));
+        Ok::<_, String>((env, problems))
+    };
+    let env = match read(host.get) {
+        Ok((env, problems)) => {
+            found.problems = problems;
+            env
+        }
         Err(e) => return found.problems.push(e),
     };
-    found.problems = problems;
-    // With what the agent's plan adds to it (no files are written).
-    match crate::agent::deploy_plan_for(&config, dir) {
-        Ok((_, rc)) => found.env = rc.env,
-        Err(e) => {
-            found.problems.push(e.to_string());
-            found.env = config.sandbox.env;
-        }
+    if host.users {
+        found.env = env;
+        return;
     }
-    found.env.retain(|k, _| origin.env_keys.contains(k));
+    // Which of them the host has a part in.
+    let without = read(&|_| None).map(|(env, _)| env).unwrap_or_default();
+    for (name, value) in env {
+        match without.get(&name) == Some(&value) {
+            true => found.env.insert(name, value),
+            false => doubtful.insert(name, value),
+        };
+    }
 }
 
 /// What the plan of an agent sets to the same value for everybody.

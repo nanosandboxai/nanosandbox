@@ -8,13 +8,14 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use nanosb_host::boot_env::{find, origin, Found};
+use nanosb_host::boot_env::{find, origin, Found, Host};
 
 use crate::error::{ApiError, ApiErrorCode};
 use crate::new_agent::{agent_env, EnvLayers, NewAgentReq};
 use crate::settings_store::CustomKey;
 
-type Host<'a> = &'a dyn Fn(&str) -> Option<String>;
+/// A variable the app finds: its own environment, the login shell, its stores.
+type Lookup<'a> = &'a dyn Fn(&str) -> Option<String>;
 
 /// For the sandbox `name` in `dir`, created here with `req` (its env file and its
 /// picks, in `layers`, as they are now).
@@ -22,7 +23,7 @@ pub fn of_request(
     name: &str,
     dir: &Path,
     req: &NewAgentReq,
-    host: Host<'_>,
+    host: Lookup<'_>,
     custom: &[CustomKey],
     layers: &EnvLayers,
 ) -> Result<Option<HashMap<String, String>>, ApiError> {
@@ -38,19 +39,20 @@ pub fn of_request(
         );
     }
     let had = origin(dir);
+    env.retain(|k, _| !had.own_env.contains_key(k));
     if had.names_env {
         env.retain(|k, _| had.env_keys.contains(k));
     }
-    whole(name, find(dir, Some(&env), &|_| None))
+    whole(name, find(dir, Some(&env), Host::of_other(&|_| None)))
 }
 
 /// For the sandbox `name` in `dir`, which was made elsewhere.
 pub fn of_records(
     name: &str,
     dir: &Path,
-    host: Host<'_>,
+    host: Lookup<'_>,
 ) -> Result<Option<HashMap<String, String>>, ApiError> {
-    whole(name, find(dir, None, host))
+    whole(name, find(dir, None, Host::of_other(host)))
 }
 
 fn whole(name: &str, found: Found) -> Result<Option<HashMap<String, String>>, ApiError> {

@@ -447,7 +447,9 @@ start looks them up there again: `nanosb run -e KEY` in the environment,
 `env_file` and `${VAR}`s). What was typed as `-e KEY=VALUE`, or given by the TUI,
 the desktop app or an SDK, is taken from a variable of the same name only if the
 whole environment is then the one of the last run (by its keyed digest).
-Otherwise `nanosb restart` names what is missing and starts nothing: give it with
+The helper, which starts sandboxes for the SDKs and the desktop app, uses any
+variable of its own only under that condition: it may have been started in another
+shell. Otherwise `nanosb restart` names what is missing and starts nothing: give it with
 `-e KEY=VALUE`, `-e KEY` or `--env-file`, or start without it with
 `--allow-no-env`. The desktop app looks in its own stores first. A sandbox that an
 earlier version made may have no names on record. It starts, and a notice says that

@@ -173,6 +173,11 @@ pub struct StartEnv<'a> {
     pub given: Option<&'a HashMap<String, String>>,
     /// Start without what can't be found (`--allow-no-env`).
     pub allow_missing: bool,
+    /// This process is the user's: its variables are those of the shell in which the
+    /// sandbox is started. (Not the helper's.)
+    pub users_shell: bool,
+    /// Where `given` came from: the `-e` flags as typed, and the env files.
+    pub flags: Option<(&'a [String], &'a [String])>,
 }
 
 /// Whether the sandbox in `dir` can be started with `env`: refused as its start
@@ -187,8 +192,12 @@ pub fn check_env(dir: &Path, name: &str, env: StartEnv<'_>) -> anyhow::Result<()
 /// Look up the environment of the sandbox in `dir`. Refused when not all of it can
 /// be found, unless `env` allows that: then what it lacks is said.
 fn boot_env(dir: &Path, name: &str, env: StartEnv<'_>) -> anyhow::Result<Found> {
-    let host = &nanosb_host::boot_env::process_env;
-    let found = nanosb_host::boot_env::find(dir, env.given, host);
+    use nanosb_host::boot_env::{find, process_env, Host};
+    let host = match env.users_shell {
+        true => Host::of_user(&process_env),
+        false => Host::of_other(&process_env),
+    };
+    let found = find(dir, env.given, host);
     match found.lacks() {
         None => {}
         Some(lacks) if env.allow_missing => {
@@ -311,13 +320,9 @@ fn start_for(
     if origin.env_keys.is_empty() && known {
         origin.names_env = true;
     }
-    // The next start has to ask for what was given now too.
-    let new = env.given.into_iter().flat_map(|g| g.keys());
-    for name in new.collect::<std::collections::BTreeSet<_>>() {
-        if !origin.env_keys.contains(name) {
-            origin.env_keys.push(name.clone());
-            origin.given_keys.push(name.clone());
-        }
+    // The next start looks where this one got it.
+    if let Some(given) = env.given {
+        origin.now_from(given, env.flags);
     }
     let boot_env_json = serde_json::to_string(&found.env)?;
 

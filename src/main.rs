@@ -1487,11 +1487,14 @@ mod cli {
             eprintln!("Restarting sandbox '{}'", sandbox_id);
         }
         let env_files: Vec<String> = env_file.iter().map(|s| s.to_string()).collect();
+        let env_files = whole_paths(&env_files);
         let given = parse_env_vars(env_args, &env_files)?;
         let given: std::collections::HashMap<String, String> = given.into_iter().collect();
         let env = nanosb_cli::deploy::StartEnv {
             given: Some(&given).filter(|g| !g.is_empty()),
             allow_missing: allow_no_env,
+            users_shell: true,
+            flags: Some((env_args, &env_files)),
         };
         // A restart re-uses the saved mounts: refuse when the clone is gone.
         nanosb_host::agent::check_restart_mounts(&nanosb_host::supervisor::sandbox_dir(sandbox_id))

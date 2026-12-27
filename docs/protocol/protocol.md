@@ -614,8 +614,10 @@ depend on the runtime crate.
   - A spec-origin sandbox cold-restarted through the helper (`start` /
     `restart` of a stopped sandbox: `start_or_restart` → `restart_sandbox`)
     is refused unless its registry auths are given again, exactly like its
-    sandbox secrets: `NANOSB_DOCKER_AUTH` is one of the names in the error. Give
-    it in `env`, or recreate the sandbox with the spec.
+    sandbox secrets: the error asks for "the registry login
+    (`NANOSB_DOCKER_AUTH`)". Give it in `env`, as the JSON array of the spec's
+    `registry` (`[{"host": …, "username": …, "password": …}]`), or recreate the
+    sandbox with the spec.
 - **`DockerState`** — `starting` | `ready` | `restarting` | `failed` | `stopped`.
 - **`DockerStatus`** — `{ state, error?, restarts, updated_ms }`. The guest
   writes it atomically to `/run/nanosb/docker-status.json` (`updated_ms` is
@@ -742,10 +744,11 @@ directory). Two paths, chosen by the caller:
 
 A stopped sandbox needs its environment again. The values (the spec's `env`,
 `secret_env` and registry auths) are in none of its files; their names are. The
-helper looks for them where they came from (`nanosb run` flags and files, the
-`sandbox.yml`); a value that a client gave with `create` has no such place, and is
-taken from a variable of the helper's own environment only when the whole
-environment is then that of the last run. When a name is left without a value,
+helper looks for them where they came from (`nanosb run` files, the `sandbox.yml`).
+A value of its own environment (for `-e NAME`, for a `${VAR}` of the `sandbox.yml`,
+or for what a client gave with `create`, which has no other place) is used only when
+the whole environment is then that of the last run: the helper may have been started
+in another shell. When a name is left without a value,
 nothing is started and the answer is `invalid_state` with the names. The client
 then sends them in `env` (`start_env` capability); values in `env` win over those
 the helper finds. A sandbox whose names are not on record (an earlier

@@ -279,9 +279,47 @@ impl Origin {
     /// The origin of an environment that a program gave (an SDK, the TUI, the
     /// desktop app, `nanosb supervise`): the names in `boot_env_json`.
     pub fn given(boot_env_json: &str) -> Self {
-        let env: std::collections::BTreeMap<String, String> =
+        let mut env: std::collections::BTreeMap<String, String> =
             serde_json::from_str(boot_env_json).unwrap_or_default();
-        Self::cli(env.into_keys().collect(), Vec::new())
+        // What the runtime set with a registry login: the same for everybody.
+        let own = env.contains_key(runtime_config::DOCKER_AUTH_ENV)
+            && env.get("DOCKER_CONFIG").map(String::as_str)
+                == Some(runtime_config::DOCKER_CONFIG_DIR);
+        let own_env = own.then(|| env.remove_entry("DOCKER_CONFIG")).flatten();
+        Self {
+            own_env: own_env.into_iter().collect(),
+            ..Self::cli(env.into_keys().collect(), Vec::new())
+        }
+    }
+
+    /// `given` was given to a start. With `flags` (`-e` as typed, and env files) it is
+    /// looked for there from now on. What a program gave has no source: a name that
+    /// has one on record keeps it.
+    pub fn now_from(
+        &mut self,
+        given: &std::collections::HashMap<String, String>,
+        flags: Option<(&[String], &[String])>,
+    ) {
+        for (name, value) in given {
+            if flags.is_some() {
+                self.host_keys.retain(|k| k != name);
+                self.given_keys.retain(|k| k != name);
+                self.own_env.remove(name);
+            }
+            if self.env_keys.contains(name) || self.own_env.get(name) == Some(value) {
+                continue;
+            }
+            self.env_keys.push(name.clone());
+            if flags.is_none() {
+                self.given_keys.push(name.clone());
+            }
+        }
+        self.env_keys.sort();
+        if let Some((args, files)) = flags {
+            self.env_files.retain(|f| !files.contains(f));
+            self.env_files.extend(files.iter().cloned());
+            *self = std::mem::take(self).with_flags(args);
+        }
     }
 
     /// Those of `-e` ([`Self::host_keys`], [`Self::given_keys`]) as they were
@@ -1912,7 +1950,7 @@ mod tests {
         let origin = super::Origin::given(r#"{"KEY":"v"}"#);
         std::fs::write(dir.join("origin.json"), origin.to_json()).unwrap();
         let whole = || {
-            crate::boot_env::find(dir, None, &|_| None)
+            crate::boot_env::find(dir, None, crate::boot_env::Host::of_user(&|_| None))
                 .lacks()
                 .is_none()
         };

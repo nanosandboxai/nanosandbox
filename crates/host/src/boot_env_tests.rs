@@ -1,5 +1,10 @@
 use super::*;
 
+/// The user's shell has these variables.
+fn shell(get: &dyn Fn(&str) -> Option<String>) -> Host<'_> {
+    Host::of_user(get)
+}
+
 fn map(vars: &[(&str, &str)]) -> HashMap<String, String> {
     vars.iter()
         .map(|(k, v)| (k.to_string(), v.to_string()))
@@ -51,21 +56,21 @@ fn the_flags_of_run_are_looked_up_again() {
     );
     let host = map(&[("A", "x"), ("B", "b2"), ("C", "x"), ("D", "d")]);
     let host = |n: &str| host.get(n).cloned();
-    let found = find(&ran.dir, None, &host);
+    let found = find(&ran.dir, None, shell(&host));
     // The file's value of C was not the sandbox's, and the host's is not either.
     assert_eq!(found.unsure, names(&["C"]));
     assert_eq!(found.missing, names(&[]));
     assert_eq!(found.env, map(&[("A", "file"), ("B", "b2"), ("D", "d")]));
-    let found = find(&ran.dir, Some(&map(&[("C", "now")])), &host);
+    let found = find(&ran.dir, Some(&map(&[("C", "now")])), shell(&host));
     assert_eq!(found.lacks(), None);
     assert_eq!(found.env["C"], "now");
 
     // Neither the host nor the file has them any more.
     std::fs::write(&file, "B=file\n").unwrap();
-    let found = find(&ran.dir, None, &|n| (n == "A").then(|| "x".into()));
+    let found = find(&ran.dir, None, shell(&|n| (n == "A").then(|| "x".into())));
     assert_eq!(found.missing, names(&["A", "B", "C", "D"]));
     std::fs::remove_file(&file).unwrap();
-    let why = find(&ran.dir, None, &host).lacks().unwrap();
+    let why = find(&ran.dir, None, shell(&host)).lacks().unwrap();
     assert!(why.contains("no value for A;"), "{why}");
     assert!(why.contains(&file), "{why}");
 }
@@ -77,27 +82,27 @@ fn a_value_of_the_same_name_is_not_taken_for_the_sandboxs() {
     let env = map(&[("KEY", "secret"), ("OTHER", "o")]);
     let ran = ran(&Origin::given(&serde_json::to_string(&env).unwrap()), &env);
     let mut host = env.clone();
-    let found = find(&ran.dir, None, &|n| host.get(n).cloned());
+    let found = find(&ran.dir, None, shell(&|n| host.get(n).cloned()));
     assert_eq!((found.lacks(), &found.env), (None, &env));
     host.insert("KEY".into(), "of another program".into());
     host.remove("OTHER");
-    let found = find(&ran.dir, None, &|n| host.get(n).cloned());
+    let found = find(&ran.dir, None, shell(&|n| host.get(n).cloned()));
     assert_eq!(found.unsure, names(&["KEY"]));
     assert_eq!(found.missing, names(&["OTHER"]));
     assert!(found.env.is_empty());
     assert!(!format!("{found:?} {:?}", found.lacks()).contains("of another program"));
     // A run without them, which was asked for, does not make it the whole.
     let without = self::ran(&origin(&ran.dir), &map(&[]));
-    let found = find(&without.dir, None, &|_| None);
+    let found = find(&without.dir, None, shell(&|_| None));
     assert_eq!(found.missing, names(&["KEY", "OTHER"]));
     // A fork has no last run of its own: that of its source counts.
     forked(&ran.dir, "source").unwrap();
     std::fs::remove_file(ran.dir.join("state.json")).unwrap();
-    let found = find(&ran.dir, None, &|n| env.get(n).cloned());
+    let found = find(&ran.dir, None, shell(&|n| env.get(n).cloned()));
     assert_eq!((found.lacks(), &found.env), (None, &env));
     assert_eq!(origin(&ran.dir).forked_from.as_deref(), Some("source"));
     std::fs::remove_file(ran.dir.join("env.salt")).unwrap();
-    let found = find(&ran.dir, None, &|n| env.get(n).cloned());
+    let found = find(&ran.dir, None, shell(&|n| env.get(n).cloned()));
     assert_eq!(found.unsure, names(&["KEY", "OTHER"]));
 }
 
@@ -111,14 +116,16 @@ fn a_sandbox_of_an_earlier_version_starts_and_says_what_nobody_knows() {
         ..Origin::default()
     };
     let none = |_: &str| None;
-    let look = |dir: &Path, given| {
-        let found = find(dir, given, &none);
+    let look = |dir: &Path, given: Option<&[(&str, &str)]>| {
+        let given = given.map(map);
+        let given = given.as_ref();
+        let found = find(dir, given, shell(&none));
         assert_eq!(found.lacks(), None);
         found.unnamed
     };
     let had = ran(&old, &map(&[("KEY", "secret")]));
     assert!(look(&had.dir, None));
-    assert!(!look(&had.dir, Some(&map(&[]))));
+    assert!(!look(&had.dir, Some(&[])));
     let had_none = ran(&old, &map(&[]));
     assert!(!look(&had_none.dir, None));
     // Until somebody says so, also after a start without.
@@ -162,10 +169,87 @@ fn a_record_of_an_earlier_version_is_kept_to() {
         ..Origin::default()
     };
     let ran = ran(&old, &map(&[]));
-    let found = find(&ran.dir, None, &|_| None);
+    let found = find(&ran.dir, None, shell(&|_| None));
     assert_eq!(found.missing, names(&["KEY", "FILED"]));
     assert!(found.lacks().unwrap().contains("`Cargo.toml`"));
     assert_eq!(found.env["CLAUDE_CONFIG_DIR"], "/home/developer/.claude");
+}
+
+/// The helper, or an app, may have another shell's value: it counts only if it is
+/// the one of the last run.
+#[test]
+fn a_value_of_another_process_is_used_only_if_it_is_the_last_runs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let yml = tmp.path().join("sandbox.yml");
+    let text = "sandboxes: { web: { image: alpine, env: { KEY: '${KEY}', PLAIN: p } } }";
+    std::fs::write(&yml, text).unwrap();
+    let env = map(&[("KEY", "mine"), ("PLAIN", "p")]);
+    let names_of = || flags(&["KEY", "PLAIN"]);
+    let file = tmp.path().join("env");
+    std::fs::write(&file, "PLAIN=p\n").unwrap();
+    let file = file.to_str().unwrap().to_string();
+    for origin in [
+        Origin::cli(names_of(), vec![file]).with_flags(&flags(&["KEY"])),
+        Origin::manifest(Some(yml.to_str().unwrap().into()), names_of()),
+    ] {
+        let ran = ran(&origin, &env);
+        for (value, used) in [("mine", true), ("of another project", false)] {
+            let get = |n: &str| (n == "KEY").then(|| value.to_string());
+            let found = find(&ran.dir, None, Host::of_other(&get));
+            assert_eq!(found.lacks().is_none(), used, "{origin:?} {value}");
+            assert_eq!(found.unsure.contains("KEY"), !used);
+            assert_eq!(found.env.contains_key("KEY"), used);
+            assert_eq!(found.env["PLAIN"], "p");
+            // The user's own shell is asked for what it has now.
+            let found = find(&ran.dir, None, shell(&get));
+            assert_eq!((found.lacks(), &*found.env["KEY"]), (None, value));
+        }
+    }
+}
+
+/// A registry login is one thing for the user, and not a variable of theirs.
+#[test]
+fn a_registry_login_is_asked_for_by_what_it_is() {
+    let env = map(&[
+        ("MINE", "m"),
+        ("NANOSB_DOCKER_AUTH", "[]"),
+        ("DOCKER_CONFIG", "/run/nanosb/docker"),
+    ]);
+    let ran = ran(&Origin::given(&serde_json::to_string(&env).unwrap()), &env);
+    let none = |_: &str| None;
+    let mine = map(&[("MINE", "m")]);
+    let found = find(&ran.dir, Some(&mine), shell(&none));
+    assert_eq!(
+        found.lacks().unwrap(),
+        "no value for the registry login (NANOSB_DOCKER_AUTH)"
+    );
+    let both = map(&[("MINE", "m"), ("NANOSB_DOCKER_AUTH", "[]")]);
+    let found = find(&ran.dir, Some(&both), shell(&none));
+    assert_eq!((found.lacks(), found.env), (None, env));
+    // One of the user's own is asked for.
+    let own = Origin::given(r#"{"DOCKER_CONFIG":"/mine"}"#);
+    assert_eq!(own.env_keys, ["DOCKER_CONFIG"]);
+}
+
+/// What a restart is given with flags is looked for there from then on; what a
+/// program gives does not change where a name came from.
+#[test]
+fn a_restart_changes_where_a_value_comes_from() {
+    let first =
+        Origin::cli(flags(&["A", "B", "C"]), vec!["/f".into()]).with_flags(&flags(&["A", "B=b"]));
+    let given = map(&[("A", "1"), ("B", "2"), ("C", "3"), ("D", "4")]);
+    let mut origin = first.clone();
+    origin.now_from(&given, Some((&flags(&["A=1", "B"]), &flags(&["/g"]))));
+    assert_eq!(origin.env_keys, ["A", "B", "C", "D"]);
+    assert_eq!(
+        (origin.host_keys, origin.given_keys),
+        (flags(&["B"]), flags(&["A"]))
+    );
+    assert_eq!(origin.env_files, ["/f", "/g"]);
+    let mut origin = first.clone();
+    origin.now_from(&given, None);
+    assert_eq!(origin.host_keys, first.host_keys);
+    assert_eq!(origin.given_keys, ["B", "D"]);
 }
 
 #[test]
@@ -196,7 +280,7 @@ sandboxes:
     };
     origin(yml.to_str().unwrap());
     let host = |n: &str| (n == "NSB_T_HOST").then(|| "h".to_string());
-    let found = find(&ran.dir, None, &host);
+    let found = find(&ran.dir, None, shell(&host));
     assert_eq!(found.lacks(), None, "{found:?}");
     let all = [
         ("HOSTED", "xhi"),
@@ -207,11 +291,15 @@ sandboxes:
     assert_eq!(found.env, map(&all));
 
     // Only what is not there is missing, and it says why.
-    let found = find(&ran.dir, None, &|n| (n == "HOSTED").then(|| "no".into()));
+    let found = find(
+        &ran.dir,
+        None,
+        shell(&|n| (n == "HOSTED").then(|| "no".into())),
+    );
     assert_eq!(found.missing, names(&["HOSTED"]));
     assert!(found.lacks().unwrap().contains("NSB_T_HOST"));
     std::fs::remove_file(ran.tmp.path().join("my.env")).unwrap();
-    let found = find(&ran.dir, None, &host);
+    let found = find(&ran.dir, None, shell(&host));
     assert_eq!(found.missing, names(&["HOSTED", "FILED"]));
 
     // The file is gone, or an earlier version saved half of its path.
@@ -220,7 +308,7 @@ sandboxes:
         "sandbox.yml",
     ] {
         origin(path);
-        let found = find(&ran.dir, None, &host);
+        let found = find(&ran.dir, None, shell(&host));
         assert_eq!(found.missing, names(&["HOSTED", "FILED", "PLAIN"]));
         assert!(found.lacks().unwrap().contains(path), "{found:?}");
     }

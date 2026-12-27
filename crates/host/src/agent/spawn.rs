@@ -406,11 +406,11 @@ pub fn prepare_agent_spawn(
             sandbox_dir: sandbox_dir.to_path_buf(),
             config_json,
             extra_mounts_json,
-            origin_json: Origin {
-                own_env,
-                ..Origin::given(&boot_env_json)
-            }
-            .to_json(),
+            origin_json: {
+                let mut origin = Origin::given(&boot_env_json);
+                origin.own_env.extend(own_env);
+                origin.to_json()
+            },
             boot_env_json,
             timeout_secs: rc.timeout_secs,
         },

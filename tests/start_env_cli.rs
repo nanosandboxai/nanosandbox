@@ -217,11 +217,18 @@ fn the_helper_starts_nothing_without_its_environment() {
     assert_eq!(home.given("sdk"), all);
     home.has_no_file_with(&["val-p", "val-s"]);
 
+    // One of the user's shell, whose value the helper has too: another one.
+    let run = ["run", "-d", "--name", "web", "-e", "HOSTED", "alpine"];
+    let out = home.nanosb(&run, &[("HOSTED", "val-h")], ".");
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(home.given("web"), map(&[("HOSTED", "val-h")]));
+
     let socket = home.path("h.sock");
     let mut helper = home
         .command(env!("CARGO_BIN_EXE_nanosb-runtime"))
         .args(["serve", "--socket", socket.to_str().unwrap()])
         .env("TOKEN", "of the helper")
+        .env("HOSTED", "of the helper")
         .spawn()
         .unwrap();
     let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
@@ -234,7 +241,10 @@ fn the_helper_starts_nothing_without_its_environment() {
     };
     let sandbox = client.sandbox("sdk");
     let refused = [sandbox.start(), sandbox.restart()].map(|r| r.unwrap_err().to_string());
-    let started_wrongly = home.path("sandboxes/sdk/given").exists();
+    let hosted = client.sandbox("web").start().unwrap_err().to_string();
+    let started_wrongly = ["sdk", "web"]
+        .iter()
+        .any(|name| home.path("sandboxes").join(name).join("given").exists());
     let given = sandbox.start_with_env(&all.clone().into_iter().collect());
     let _ = helper.kill();
     let _ = helper.wait();
@@ -242,6 +252,7 @@ fn the_helper_starts_nothing_without_its_environment() {
         assert!(why.contains("no value for PLAIN"), "{why}");
         assert!(why.contains("TOKEN is set here, but"), "{why}");
     }
+    assert!(hosted.contains("HOSTED is set here, but"), "{hosted}");
     assert!(!started_wrongly);
     given.unwrap();
     assert_eq!(home.given("sdk"), all);
