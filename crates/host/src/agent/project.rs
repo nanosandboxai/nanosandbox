@@ -304,7 +304,7 @@ fn save_and_remove_clone_on(
     }
     let own_disk = || {
         let at = crate::deploy::saved_work_on(sandbox_dir, windows);
-        at.map(|at| format!("the work on the sandbox's own disk was saved as {at}"))
+        at.map(|at| format!("the work on the sandbox's own disk was saved as {at}. That disk stays, with the files git ignores and anything written after the save, until `nanosb rm --discard-unsaved`"))
     };
     let (Some(clone), Some(root), Some(me)) = (
         pm.worktree_base.clone(),
@@ -326,14 +326,15 @@ fn save_and_remove_clone_on(
 }
 
 /// Before a create over the folder of an earlier sandbox of that name, whose
-/// disk stays: refused while that disk alone has work. The new sandbox works in
-/// the host's clone, and nothing would ask about the disk any more.
+/// disk stays: refused while its workspace is on that disk, saved or not
+/// ([`crate::deploy::kept_work`]). The new sandbox works in the host's clone, and
+/// nothing would ask about the disk any more.
 pub fn refuse_unsaved_disk(sandbox_dir: &std::path::Path) -> anyhow::Result<()> {
     refuse_unsaved_disk_on(sandbox_dir, cfg!(windows))
 }
 
 fn refuse_unsaved_disk_on(sandbox_dir: &std::path::Path, windows: bool) -> anyhow::Result<()> {
-    let Some(why) = crate::deploy::unsaved_work_on(sandbox_dir, windows) else {
+    let Some(why) = crate::deploy::kept_work_on(sandbox_dir, windows) else {
         return Ok(());
     };
     let name = sandbox_dir.file_name().unwrap_or_default();
@@ -391,11 +392,17 @@ mod tests {
 
         let saved = ("0123456789abcdef".into(), "refs/nanosb/a1b2c3d4".into());
         crate::deploy::record_work(&dir, "t1", Ok(saved)).unwrap();
-        refuse_unsaved_disk_on(&dir, true).unwrap();
+        // Saved, and still not made again over a disk nobody would ask about.
+        let why = refuse_unsaved_disk_on(&dir, true).unwrap_err().to_string();
+        assert!(
+            why.contains("`nanosb rm --discard-unsaved old-one`"),
+            "{why}"
+        );
+        // The clone goes; the disk stays, and that is said.
         assert_eq!(
             save_and_remove_clone_on(&dir, None, &mut pm, true).unwrap(),
             CloneEnd::Saved(vec![
-                "the work on the sandbox's own disk was saved as refs/nanosb/a1b2c3d4 (commit 0123456789ab)".into()
+                "the work on the sandbox's own disk was saved as refs/nanosb/a1b2c3d4 (commit 0123456789ab). That disk stays, with the files git ignores and anything written after the save, until `nanosb rm --discard-unsaved`".into()
             ])
         );
         assert!(!clone.exists());

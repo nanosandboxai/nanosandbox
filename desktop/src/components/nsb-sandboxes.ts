@@ -59,6 +59,10 @@ import { bulkNotice, count, keepShown, runBulk, shortList, type Noun } from "../
 import { bulkStyles, renderHeadBox, renderRowBox, renderSelectBar, rowKeydown, tableKeydown } from "./bulk-select";
 
 const SANDBOX: Noun = ["sandbox", "sandboxes"];
+/** Remove refused for what the sandbox's own disk may have (Windows). */
+const ON_ITS_DISK = ["UnsavedWork", "UnsavedWorkStuck", "SavedWork"] as const;
+type OnItsDisk = (typeof ON_ITS_DISK)[number];
+const onItsDisk = (code: string): code is OnItsDisk => ON_ITS_DISK.some((c) => c === code);
 
 /**
  * Column widths (%) measured from the sketch's Sandboxes table (screen 2:
@@ -766,7 +770,7 @@ export class NsbSandboxes extends LitElement {
           await this.track(name, "remove", () => whileRemoving(name, () => sandboxStopAndRemove(name)));
         } catch (err) {
           const e = toApiError(err);
-          if (e.code === "UnsavedWork" || e.code === "UnsavedWorkStuck") this.confirm = this.loseWork(name, drawer, e.message, e.code === "UnsavedWork");
+          if (onItsDisk(e.code)) this.confirm = this.loseWork(name, drawer, e.message, e.code);
           else if (e.code === "SaveFailed") this.confirm = this.keepClone(name, drawer, e.message);
           else throw err;
         } finally {
@@ -818,10 +822,13 @@ export class NsbSandboxes extends LitElement {
    * Its work is on its own disk alone (Windows, `why`): Save and remove (start
    * it without its workload, stop it, which saves, and remove it only if all
    * of it was saved; else this again with what is still missing), or remove
-   * it and lose that work. Without `canSave` (what is missing must be fixed in
-   * the sandbox, or it does not start) only the latter.
+   * it and lose that work. `UnsavedWorkStuck` (what is missing must be fixed in
+   * the sandbox, or it does not start) offers only the latter, and so does
+   * `SavedWork`: all was saved that a save brings, which is not all there may be.
    */
-  private loseWork(name: string, drawer: boolean, why: string, canSave: boolean): Confirm {
+  private loseWork(name: string, drawer: boolean, why: string, code: OnItsDisk): Confirm {
+    const canSave = code === "UnsavedWork";
+    const saved = code === "SavedWork";
     const saveAndRemove = async (): Promise<void> => {
       this.saving = new Set([...this.saving, name]);
       try {
@@ -829,16 +836,16 @@ export class NsbSandboxes extends LitElement {
         await this.track(name, "remove", () => whileRemoving(name, () => sandboxStopAndRemove(name)));
       } catch (err) {
         const e = toApiError(err);
-        if (e.code !== "UnsavedWork" && e.code !== "UnsavedWorkStuck") throw err;
-        this.confirm = this.loseWork(name, drawer, e.message, e.code === "UnsavedWork");
+        if (!onItsDisk(e.code)) throw err;
+        this.confirm = this.loseWork(name, drawer, e.message, e.code);
       } finally {
         this.saving = new Set([...this.saving].filter((n) => n !== name));
       }
     };
     return {
-      title: `${name}'s work is only on its disk`,
+      title: saved ? `Remove ${name} and its disk?` : `${name}'s work is only on its disk`,
       body: canSave ? `${why} Save and remove starts it without its workload, stops it to save its work, then removes it.` : why,
-      label: "Remove and lose its work",
+      label: saved ? "Remove anyway" : "Remove and lose its work",
       stay: true,
       alt: canSave ? { label: "Save and remove", plain: true, run: saveAndRemove } : undefined,
       run: async (progress) => {

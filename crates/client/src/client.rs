@@ -593,10 +593,23 @@ impl Sandbox {
         }
     }
 
+    /// Refused for a sandbox whose workspace is on its own disk (Windows,
+    /// `nanosb apply`), whatever `force` says: [`Self::remove_anyway`].
     pub fn remove(&self, force: bool) -> Result<()> {
         self.ack(Remove {
             name: self.name_arg()?,
             force,
+            discard_unsaved: false,
+        })
+    }
+
+    /// [`Self::remove`] also with work only the sandbox's disk has: it is lost.
+    /// Only on the user's word.
+    pub fn remove_anyway(&self, force: bool) -> Result<()> {
+        self.ack(Remove {
+            name: self.name_arg()?,
+            force,
+            discard_unsaved: true,
         })
     }
 

@@ -72,6 +72,10 @@ pub enum Request {
         name: Option<String>,
         #[serde(default)]
         force: bool,
+        /// Remove it also with a workspace on its own disk (Windows), which is
+        /// refused otherwise: what the project lacks of it is lost.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        discard_unsaved: bool,
     },
     Get {
         name: String,

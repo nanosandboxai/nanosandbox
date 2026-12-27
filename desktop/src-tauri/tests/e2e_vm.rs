@@ -218,6 +218,7 @@ fn desktop_vm_end_to_end() {
     let ops = ProtocolOps {
         client: &client,
         forced: std::cell::Cell::new(false),
+        discard: false,
     };
     let mut saved = 0;
     let removed = remove::stop_and_remove(&ops, &name, remove::STOP_WAIT, &mut || {
@@ -393,6 +394,7 @@ fn a_rows_state_follows_the_sandbox() {
     let ops = ProtocolOps {
         client: &client,
         forced: std::cell::Cell::new(false),
+        discard: false,
     };
     act(Activity::Remove, &|| {
         remove::stop_and_remove(&ops, &name, remove::STOP_WAIT, &mut || Ok(())).expect("remove");
@@ -1315,6 +1317,7 @@ fn the_work_of_a_real_sandbox_reaches_the_project() {
     let ops = ProtocolOps {
         client: &client,
         forced: std::cell::Cell::new(false),
+        discard: false,
     };
     let mut notes = Vec::new();
     let mut save = || {
@@ -1893,6 +1896,7 @@ fn a_sandbox_without_a_project_lists_and_saves_its_files() {
         let ops = ProtocolOps {
             client: &client,
             forced: std::cell::Cell::new(false),
+            discard: false,
         };
         remove::stop_and_remove(&ops, &name, remove::STOP_WAIT, &mut || Ok(())).expect("remove");
         assert_eq!(listed(&status.helper_socket, &name), None);
@@ -1987,6 +1991,7 @@ fn two_repositories_each_push_their_own_branch() {
     let ops = ProtocolOps {
         client: &nanosb_client::SandboxClient::connect(&status.helper_socket).unwrap(),
         forced: std::cell::Cell::new(false),
+        discard: false,
     };
     let _ = remove::stop_and_remove(&ops, &name, remove::STOP_WAIT, &mut || Ok(()));
 }
@@ -2096,6 +2101,7 @@ fn folders_with_and_without_git() {
         let ops = ProtocolOps {
             client: &client,
             forced: std::cell::Cell::new(false),
+            discard: false,
         };
         remove::stop_and_remove(&ops, &name, remove::STOP_WAIT, &mut || Ok(())).expect("remove");
     }
@@ -2182,6 +2188,7 @@ fn an_edit_the_agent_raced_is_not_lost() {
     let ops = ProtocolOps {
         client: &client,
         forced: std::cell::Cell::new(false),
+        discard: false,
     };
     remove::stop_and_remove(&ops, &name, remove::STOP_WAIT, &mut || Ok(())).expect("remove");
 
@@ -2266,6 +2273,7 @@ fn an_edit_the_agent_raced_is_not_lost() {
         let ops = ProtocolOps {
             client: &client,
             forced: std::cell::Cell::new(false),
+            discard: false,
         };
         remove::stop_and_remove(&ops, &name, remove::STOP_WAIT, &mut || Ok(())).expect("remove");
     }

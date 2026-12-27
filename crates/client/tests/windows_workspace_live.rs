@@ -144,6 +144,24 @@ fn host_repo(root: &Path) -> PathBuf {
     repo
 }
 
+/// A stopped sandbox whose last save was complete, in `saved`: no command deletes
+/// it on the word of that record, each says where the work is and what is never
+/// saved, and `--discard-unsaved` removes it.
+fn goes_only_when_told_to(name: &str, saved: &str) {
+    let (code, out, err) = nanosb(&["rm", name]);
+    assert_ne!(code, 0, "{out}");
+    for part in [saved, "git ignores", "after the save", "--discard-unsaved"] {
+        assert!(err.contains(part), "{part}: {out}{err}");
+    }
+    let (_, out, err) = nanosb(&["gc", "--dry-run"]);
+    let kept = out.lines().find(|l| l.starts_with("Kept "));
+    assert!(kept.is_some_and(|l| l.contains(name)), "{out}{err}");
+    assert!(sandbox_dir(name).join("rw.ext4").exists());
+    let (code, out, err) = nanosb(&["rm", "--discard-unsaved", name]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(!sandbox_dir(name).exists());
+}
+
 struct Sandbox {
     name: String,
     file: PathBuf,
@@ -189,7 +207,7 @@ impl Sandbox {
 impl Drop for Sandbox {
     fn drop(&mut self) {
         let _ = Command::new(nanosb_bin())
-            .args(["rm", "-f", &self.name])
+            .args(["rm", "-f", "--discard-unsaved", &self.name])
             .output();
     }
 }
@@ -295,18 +313,16 @@ fn isolated_workspace_without_auto_sync_leaves_the_project_alone() {
     let refs = git(&repo, &["for-each-ref", "--format=%(refname)"]);
     let review = format!("refs/nanosb/{}", branch.trim_start_matches("nanosb/"));
     assert_eq!(refs, format!("refs/heads/main\n{review}"));
-    // And it is recorded as saved, so nothing asks when it is removed.
+    // And it is recorded as saved.
     let record = std::fs::read_to_string(sandbox_dir(&name).join("work.json")).unwrap();
     assert!(record.contains("\"saved\""), "{record}");
-    let (code, out, err) = nanosb(&["rm", &name]);
-    assert_eq!(code, 0, "a saved sandbox is removed: {out}{err}");
+    goes_only_when_told_to(&name, &review);
     drop(sb);
     let _ = std::fs::remove_dir_all(&root);
 }
 
 /// A sandbox with no `branch:` has one branch for its life: what is committed
-/// after a stop and a start is saved to the same ref as what came before, and
-/// then the sandbox is removed without a question.
+/// after a stop and a start is saved to the same ref as what came before.
 #[test]
 #[ignore = "boots WHP microVMs"]
 fn a_workspace_without_a_branch_name_is_saved_at_every_stop() {
@@ -346,8 +362,7 @@ fn a_workspace_without_a_branch_name_is_saved_at_every_stop() {
     let log = git(&repo, &["log", "--format=%s", &saved]);
     assert_eq!(log, "two\none\nhost one");
     assert!(record().contains("\"saved\""), "{}", record());
-    let (code, out, err) = nanosb(&["rm", &name]);
-    assert_eq!(code, 0, "a saved sandbox is removed: {out}{err}");
+    goes_only_when_told_to(&name, &saved);
     drop(sb);
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -397,8 +412,7 @@ fn a_headless_run_saves_its_work_before_its_vm_ends() {
     );
     let record = std::fs::read_to_string(dir.join("work.json")).unwrap();
     assert!(record.contains("\"saved\""), "{record}");
-    let (code, out, _) = nanosb(&["rm", &name]);
-    assert_eq!(code, 0, "a saved sandbox is removed: {out}");
+    goes_only_when_told_to(&name, &review);
     drop(sb);
     let _ = std::fs::remove_dir_all(&root);
 }

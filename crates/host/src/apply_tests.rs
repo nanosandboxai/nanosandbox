@@ -660,8 +660,8 @@ fn apply_on_windows_keeps_an_earlier_copy() {
     }
 }
 
-/// A repository's isolated workspace gives way to another one only once its
-/// work is in the project.
+/// A repository's isolated workspace never gives way to another one unasked:
+/// nobody would ask about its disk any more.
 #[test]
 fn apply_on_windows_leaves_no_unsaved_work_behind() {
     let root = tempfile::tempdir().unwrap();
@@ -683,5 +683,13 @@ fn apply_on_windows_leaves_no_unsaved_work_behind() {
     );
     let saved = ("abc".to_string(), "refs/nanosb/a1".to_string());
     crate::deploy::record_work(&dir, "t", Ok(saved)).unwrap();
-    apply_planned_on(&p, "f", &Fake::default(), false, true).unwrap();
+    // Saved: still not everything (what git ignores), so the user decides.
+    let err = apply_planned_on(&p, "f", &Fake::default(), false, true).unwrap_err();
+    let why = err.error.to_string();
+    assert!(
+        why.contains("refs/nanosb/a1") && why.contains("rm --discard-unsaved web"),
+        "{why}"
+    );
+    let same = plan_apply_on(&project_config(&repo), &dir, false, true).unwrap();
+    apply_planned_on(&same, "f", &Fake::default(), false, true).unwrap();
 }

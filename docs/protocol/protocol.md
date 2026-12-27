@@ -329,7 +329,7 @@ The complete inventory, matching `crates/protocol/src/verbs.rs` 1:1.
 | `stop` | `{ name?, force }` | lifecycle |
 | `kill` | `{ name?, signal? }` — `signal` is a selector: `SIGTERM` graceful, `SIGKILL`/none force; anything else is `unsupported` | lifecycle |
 | `wait` | `{ name?, timeout_secs? }` | wait |
-| `remove` | `{ name?, force }` — `force` stops the sandbox first; one that still runs, or is being started, is refused with `invalid_state`: wait until it has stopped, or try again | lifecycle |
+| `remove` | `{ name?, force, discard_unsaved? }` — a sandbox whose workspace is on its own disk (Windows, `nanosb apply`) is refused with `invalid_state`, also with `force` and also by a `create` with `replace`, unless `discard_unsaved` is `true` (additive; an older helper ignores it and removes); `force` stops the sandbox first; one that still runs, or is being started, is refused with `invalid_state`: wait until it has stopped, or try again | lifecycle |
 | `get` | `{ name }` | lifecycle |
 | `list` | `{ all, limit?, cursor?, label? }` | lifecycle |
 | `modify` | `{ name?, spec: ModifySpec }` | lifecycle |

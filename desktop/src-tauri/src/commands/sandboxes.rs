@@ -715,13 +715,18 @@ fn own_disk_saved(at: &str) -> String {
 /// pane's clone, or the clones its saved config names: auto-commit, fetch
 /// back, remove), then remove it; close its panes and forget its env. On a
 /// stop that times out, a failed stop or a failed save nothing is removed.
-/// Remove refused: `name`'s work is on its disk alone (`why`).
+/// Remove refused: `name`'s disk may have what its project lacks (`why`,
+/// [`nanosb_host::deploy::kept_work`]).
 pub(crate) fn unsaved_work(name: &str, why: &str) -> ApiError {
     let dir = nanosb_host::supervisor::client::SupervisorClient::new(name);
     let stuck = nanosb_host::deploy::work_stuck(dir.sandbox_dir());
     let why = why.strip_prefix("its ").unwrap_or(why);
     let why = why.split(". Start it").next().unwrap_or(why);
+    let why = why.split(", or remove it anyway").next().unwrap_or(why);
     let why = format!("Its {why}.");
+    if nanosb_host::deploy::saved_work(dir.sandbox_dir()).is_some() {
+        return ApiError::new(ApiErrorCode::SavedWork, why);
+    }
     if nanosb_host::deploy::no_save_reaches(dir.sandbox_dir()) {
         return ApiError::new(ApiErrorCode::UnsavedWorkStuck, why);
     }
@@ -836,12 +841,10 @@ pub(crate) fn remove_sandbox(
                 &mut notes,
             );
         } else {
-            // Work its stop could not bring to the project (Windows): only
-            // the user decides to remove it anyway.
-            // Work its stop could not bring to the project (Windows): only
-            // the user decides to remove it anyway.
+            // Its disk may have what its project lacks (Windows), whatever the
+            // last save came to: only the user decides to remove it anyway.
             let dir = nanosb_host::supervisor::client::SupervisorClient::new(name);
-            if let Some(why) = nanosb_host::deploy::unsaved_work(dir.sandbox_dir()) {
+            if let Some(why) = nanosb_host::deploy::kept_work(dir.sandbox_dir()) {
                 unsaved = Some(why);
                 return Err(String::new());
             }
@@ -851,8 +854,6 @@ pub(crate) fn remove_sandbox(
                 &pane_ids,
                 &mut notes,
             )?;
-            let own_disk = nanosb_host::deploy::saved_work(dir.sandbox_dir());
-            notes.extend(own_disk.map(|at| own_disk_saved(&at)));
         }
         let home = nanosb_host::supervisor::nanosb_home();
         let projects = scan_projects(&ws, label_project.as_deref());
@@ -880,6 +881,7 @@ pub(crate) fn remove_sandbox(
     let ops = ProtocolOps {
         client,
         forced: std::cell::Cell::new(false),
+        discard: keep_clones,
     };
     // Its panes show Stopping meanwhile (they go once it is removed).
     let removed = requested_stop(app, name, saves, Activity::Remove, |taken| {

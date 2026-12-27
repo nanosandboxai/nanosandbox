@@ -493,7 +493,11 @@ fn dispatch(writer: &mut LocalStream, req: Request) -> anyhow::Result<()> {
             require_name(name)?,
             Request::Modify { name: None, spec },
         ),
-        Request::Remove { name, force } => remove_sandbox(writer, &require_name(name)?, force),
+        Request::Remove {
+            name,
+            force,
+            discard_unsaved,
+        } => remove_sandbox(writer, &require_name(name)?, force, discard_unsaved),
         Request::Exec(mut s) => {
             let n = require_name(s.name.clone())?;
             s.name = None;
@@ -756,11 +760,15 @@ fn create(writer: &mut LocalStream, spec: nanosb_protocol::SandboxSpec) -> anyho
                 ))),
             );
         }
+        // Before it is stopped: `replace` is no leave to lose work.
+        if let Err(why) = nanosb_host::deploy::refuse_removal(&dir) {
+            return send(writer, &Response::Error(ProtocolError::invalid_state(why)));
+        }
         stop_sandbox(&name);
         if let Some(refused @ Response::Error(_)) = end_orphan(&name) {
             return send(writer, &refused);
         }
-        if let Err(e) = remove_folder(&dir) {
+        if let Err(e) = remove_folder(&dir, false) {
             return send(writer, &Response::Error(e));
         }
     }
@@ -1404,17 +1412,28 @@ fn end_orphan(name: &str) -> Option<Response> {
     }
 }
 
-fn remove_sandbox(writer: &mut LocalStream, name: &str, force: bool) -> anyhow::Result<()> {
+fn remove_sandbox(
+    writer: &mut LocalStream,
+    name: &str,
+    force: bool,
+    discard_unsaved: bool,
+) -> anyhow::Result<()> {
+    let dir = nanosb_host::supervisor::sandbox_dir(name);
+    // Before it is stopped: `force` is no leave to lose work.
+    if !discard_unsaved {
+        if let Err(why) = nanosb_host::deploy::refuse_removal(&dir) {
+            return send(writer, &Response::Error(ProtocolError::invalid_state(why)));
+        }
+    }
     if force {
         stop_sandbox(name);
     }
-    let dir = nanosb_host::supervisor::sandbox_dir(name);
     // Never under a VM that still writes to it.
     if let Some(refused @ Response::Error(_)) = end_orphan(name) {
         return send(writer, &refused);
     }
     if dir.exists() {
-        if let Err(e) = remove_folder(&dir) {
+        if let Err(e) = remove_folder(&dir, discard_unsaved) {
             return send(writer, &Response::Error(e));
         }
         send(
@@ -1428,12 +1447,15 @@ fn remove_sandbox(writer: &mut LocalStream, name: &str, force: bool) -> anyhow::
     }
 }
 
-/// Delete the sandbox folder `dir`, refused while the sandbox is being started.
-fn remove_folder(dir: &Path) -> Result<(), ProtocolError> {
+/// Delete the sandbox folder `dir`, refused while the sandbox is being started,
+/// and without `discard_unsaved` while its disk may have what its project lacks.
+fn remove_folder(dir: &Path, discard_unsaved: bool) -> Result<(), ProtocolError> {
     use nanosb_host::starting::{hold, REMOVE_WAIT};
-    hold(dir, REMOVE_WAIT)
-        .map_err(|e| ProtocolError::invalid_state(e.to_string()))?
-        .remove(&sandboxes_dir())
+    let held = hold(dir, REMOVE_WAIT).map_err(|e| ProtocolError::invalid_state(e.to_string()))?;
+    if !discard_unsaved {
+        nanosb_host::deploy::refuse_removal(dir).map_err(ProtocolError::invalid_state)?;
+    }
+    held.remove_anyway(&sandboxes_dir())
         .map_err(|e| ProtocolError::io(format!("cannot remove {}: {e}", dir.display())))
 }
 

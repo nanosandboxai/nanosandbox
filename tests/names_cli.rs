@@ -275,6 +275,7 @@ fn a_sandbox_with_an_unusual_name_can_be_removed() {
                 let remove = Request::Remove {
                     name: Some(name.to_string()),
                     force: false,
+                    discard_unsaved: false,
                 };
                 home.helper().call(&remove).unwrap();
             } else {
@@ -286,6 +287,76 @@ fn a_sandbox_with_an_unusual_name_can_be_removed() {
         }
     }
     assert!(home.dir().join("sandboxes/one/rw.ext4").exists());
+}
+
+/// A sandbox whose disk may have what its project lacks is deleted by nobody
+/// without the user's word: not by `force`, nor by a create that replaces it.
+#[test]
+fn a_sandbox_with_work_on_its_disk_goes_only_when_told_to() {
+    let mut home = home();
+    let sandboxes = home.dir().join("sandboxes");
+    let state = std::fs::read(sandboxes.join("one/state.json")).unwrap();
+    let dir = sandboxes.join("held");
+    let make = || {
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("state.json"), &state).unwrap();
+        let record = r#"{"run":"t","state":"unsaved","why":"the disk was full"}"#;
+        std::fs::write(dir.join("work.json"), record).unwrap();
+    };
+    make();
+    let remove = |force: bool, discard_unsaved: bool| Request::Remove {
+        name: Some("held".into()),
+        force,
+        discard_unsaved,
+    };
+    let replace = serde_json::json!({
+        "type": "create", "spec": {"name": "held", "image": "alpine", "replace": true},
+    });
+    let replace: Request = serde_json::from_value(replace).unwrap();
+    for req in [remove(false, false), remove(true, false), replace] {
+        let answer = home.helper().call(&req);
+        let Err(nanosb_client::Error::Protocol(e)) = answer else {
+            panic!("{req:?}: {answer:?}");
+        };
+        assert_eq!(e.code, ErrorCode::InvalidState, "{e}");
+        assert!(e.message.contains("the disk was full"), "{e}");
+        assert!(
+            e.message.contains("nanosb rm --discard-unsaved held"),
+            "{e}"
+        );
+        assert!(dir.join("work.json").exists());
+    }
+    home.helper().call(&remove(false, true)).unwrap();
+    assert!(!dir.exists());
+
+    make();
+    let nanosb = |args: &[&str]| {
+        let mut c = home.command(env!("CARGO_BIN_EXE_nanosb"));
+        c.args(args).output().unwrap()
+    };
+    let out = nanosb(&["rm", "-f", "held"]);
+    assert!(!out.status.success());
+    let said = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(said.contains("--discard-unsaved held"), "{said}");
+    // A damaged disk is replaced only on the user's word too.
+    let mut damaged: serde_json::Value = serde_json::from_slice(&state).unwrap();
+    damaged["state"] = "error".into();
+    damaged["failure"] = serde_json::json!({
+        "phase": "guest", "reason": nanosb_host::supervisor::DISK_DAMAGED,
+    });
+    std::fs::write(dir.join("state.json"), damaged.to_string()).unwrap();
+    std::fs::write(dir.join("rw.ext4"), "disk").unwrap();
+    let out = nanosb(&["restart", "--new-disk", "held"]);
+    let said = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(
+        !out.status.success() && said.contains("--new-disk --discard-unsaved held"),
+        "{said}"
+    );
+    assert_eq!(std::fs::read(dir.join("rw.ext4")).unwrap(), b"disk");
+    assert!(nanosb(&["rm", "--discard-unsaved", "held"])
+        .status
+        .success());
+    assert!(!dir.exists());
 }
 
 /// Earlier versions took names that are refused now, and Unix has folders for them:

@@ -1858,10 +1858,11 @@ On Windows the project clone is the workspace too, as on macOS and Linux
 the clone as the mount; the TUI plans there as well). Only imported sandboxes
 (*Import sandbox.yml*, as `nanosb apply`) and those 0.4.0-rc1 to rc5 made keep
 their work on their own disk ([`windows.md`](windows.md), Project workspaces). A
-Kill or Recreate of one whose work is not all in its project says why and keeps
+Kill of one whose work is not all in its project says why and keeps
 the clone (`nanosb_host::agent::save_and_remove_clone`, over
-`deploy::unsaved_work`), and nothing is created over such a disk
-(`refuse_unsaved_disk`). Once a Stop, Kill or Remove saved it, the app names the
+`deploy::unsaved_work`). A Recreate is refused before anything stops, and nothing
+is created over such a disk, saved or not (`deploy::kept_work`,
+`refuse_unsaved_disk`). Once a Stop, Kill or Remove saved it, the app names the
 ref (`deploy::saved_work`, `ref` in `work.json`). One of rc1 to rc5 says at its start
 where it works (`deploy::older_workspace_notice`), and starts also when its unused
 clone is gone (`check_restart_mounts`). A Remove of one whose
@@ -1869,7 +1870,11 @@ work is not all in its project answers `UnsavedWork` (sketch 2c⁗′): *Save an
 remove* (`sandbox_save_work`: a start without its workload that waits for the
 guest, and a stop that saves; then Remove; the dialog comes again while the save
 is not complete), or *Remove and lose its work* (`keepClones`);
-`UnsavedWorkStuck` (what saving again does not change) offers only the latter. A new clone
+`UnsavedWorkStuck` (what saving again does not change) offers only the latter.
+`SavedWork` (its last save was complete) says what was saved and what a save never
+brings, and offers *Remove anyway*. The folder itself goes only through
+`starting::Held::remove`, which refuses all of these, or `remove_anyway` on the
+user's word. A new clone
 never takes the folder of one that is there (`<id>-2`); the other sub-repos of a multi-repo project are
 still saved, and the clone goes as a whole once all of them are. A single-repo deferred `/sync` fetches and records
 the clone's own deferred name, like a multi-repo one (it used to pick a `-2`
