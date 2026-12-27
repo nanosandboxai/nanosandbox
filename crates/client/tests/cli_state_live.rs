@@ -308,7 +308,9 @@ fn a_taken_port_fails_the_start() {
     let sb = Named::new("port");
     let other = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = other.local_addr().unwrap().port();
-    let why = fails(&mut sb.run(&["-p", &format!("{port}:80")]));
+    // (Asked for twice it is still one port.)
+    let publish = format!("{port}:80");
+    let why = fails(&mut sb.run(&["-p", &publish, "-p", &publish]));
     assert!(why.contains(&port.to_string()), "{why}");
     assert_eq!(sb.state()["state"], "error");
 
@@ -389,8 +391,8 @@ fn a_used_name_has_a_console_of_its_own() {
 }
 
 /// A guest whose clock is behind, as after a night of its host's sleep, gets the
-/// host's time, and one that is ahead. (Told every minute, and at once after a sleep,
-/// which no test here can bring about.)
+/// host's time, and one that is ahead. (Told every minute, at once after a pause, and
+/// at once after a sleep, which no test here can bring about.)
 #[test]
 #[ignore = "boots a microVM, and waits for up to a minute"]
 fn a_guest_that_is_behind_gets_the_hosts_time() {
@@ -410,6 +412,19 @@ fn a_guest_that_is_behind_gets_the_hosts_time() {
             assert!(Instant::now() < deadline, "{} s behind", behind());
             std::thread::sleep(Duration::from_secs(1));
         }
+    }
+
+    // Paused, it is told as soon as it goes on, not at the next minute.
+    let client = nanosb_client::SandboxClient::for_sandbox(&sb.0).unwrap();
+    let sandbox = client.sandbox(&sb.0);
+    sb.sh("date -s @$(( $(date +%s) - 3600 ))");
+    sandbox.pause().unwrap();
+    std::thread::sleep(Duration::from_secs(12));
+    sandbox.resume().unwrap();
+    let resumed = Instant::now();
+    while behind().abs() > 2 {
+        assert!(resumed.elapsed() < Duration::from_secs(15), "{}", behind());
+        std::thread::sleep(Duration::from_millis(200));
     }
 }
 
