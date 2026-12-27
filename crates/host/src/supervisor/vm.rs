@@ -166,10 +166,12 @@ pub enum Orphan {
 /// the sandbox as stopped. `Err`: something may still run, so nothing of the
 /// sandbox may be saved, deleted or started.
 pub fn end_orphan(dir: &Path) -> Result<Orphan, String> {
+    // The run is noted first: one that is started after the look below is not it.
+    let first = run_at(dir);
     if SupervisorClient::at(dir.to_path_buf()).is_running() {
         return Ok(Orphan::None);
     }
-    end_vm(dir)
+    end_vm_of(dir, first)
 }
 
 /// How long [`end_vm`] waits for the VM to be gone.
@@ -179,20 +181,20 @@ const END_WAIT: Duration = Duration::from_secs(5);
 /// whatever `state.json` says. The VM ends itself then, so what is found may
 /// be gone a moment later: it is looked at again until [`END_WAIT`] is over.
 pub fn end_vm(dir: &Path) -> Result<Orphan, String> {
+    end_vm_of(dir, run_at(dir))
+}
+
+/// [`end_vm`] for the run `first`, which was there when the look began.
+fn end_vm_of(dir: &Path, first: Option<Run>) -> Result<Orphan, String> {
     let name = dir.file_name().unwrap_or_default().to_string_lossy();
     let deadline = std::time::Instant::now() + END_WAIT;
     let mut ended = false;
     let mut signalled = None;
-    let run = || {
-        let state = SupervisorClient::at(dir.to_path_buf()).read_state();
-        state.map(run_of)
-    };
-    let first = run();
     loop {
         let found = vm_of(dir);
         // A new supervisor's VM is not ours to end. (Read after the VM was
         // found: one of a later run has a later state.)
-        if found != Vm::Gone && run() != first {
+        if found != Vm::Gone && another_run(dir, first.as_ref()) {
             return Err(format!("'{name}' was started again meanwhile"));
         }
         match found {
@@ -256,6 +258,22 @@ fn run_of(state: SupervisorState) -> Run {
         state.supervisor_pid,
         state.supervisor_created,
     )
+}
+
+fn run_at(dir: &Path) -> Option<Run> {
+    let state = SupervisorClient::at(dir.to_path_buf()).read_state();
+    state.map(run_of)
+}
+
+/// Whether the state in `dir` is another run's than `first`. The last word of
+/// `first` itself, which drops the supervisor's pid, is not.
+fn another_run(dir: &Path, first: Option<&Run>) -> bool {
+    let Some(now) = SupervisorClient::at(dir.to_path_buf()).read_state() else {
+        return first.is_some();
+    };
+    first.is_none_or(|first| {
+        first.0 != now.started_at || (now.state.is_active() && *first != run_of(now))
+    })
 }
 
 /// The `state.json` of the dead supervisor's run `first` says that the sandbox runs:
@@ -407,6 +425,31 @@ pub(crate) mod tests {
         assert!(end.ended_unseen, "{end:?}");
         assert_eq!((end.state, end.exit_code), (SandboxState::Error, Some(255)));
         assert_eq!(record_stopped(dir.path(), first.as_ref()), Some(false));
+    }
+
+    /// What was noted before the look is compared with: a later run is another one,
+    /// the last word of the same one is not.
+    #[test]
+    fn the_last_word_of_a_run_is_not_another_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |started: &str, state: &str, pid: Option<i32>| {
+            let state = serde_json::json!({
+                "sandbox_name": "sb", "state": state, "pid": null, "exit_code": null,
+                "started_at": started, "config_hash": "h", "supervisor_pid": pid,
+            });
+            std::fs::write(dir.path().join("state.json"), state.to_string()).unwrap();
+        };
+        assert!(!another_run(dir.path(), None));
+        write("first", "running", Some(1));
+        let first = run_at(dir.path());
+        assert!(another_run(dir.path(), None));
+        assert!(!another_run(dir.path(), first.as_ref()));
+        write("first", "stopped", None);
+        assert!(!another_run(dir.path(), first.as_ref()));
+        write("first", "running", Some(2));
+        assert!(another_run(dir.path(), first.as_ref()));
+        write("second", "stopped", None);
+        assert!(another_run(dir.path(), first.as_ref()));
     }
 
     /// A pid that names another process now is no VM, and is left alone.
