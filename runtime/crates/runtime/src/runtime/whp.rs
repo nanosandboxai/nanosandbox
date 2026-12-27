@@ -603,6 +603,21 @@ fn dns_zones(config: &SandboxConfig) -> Result<Vec<nanosb_win_net::DnsZone>> {
     Ok(nanosb_win_net::dns_zones_for(names))
 }
 
+/// The environment of the guest's boot. `own_folder`: the user's own folder it works
+/// in, for whose git it gets settings; they hold the user's own of that name too, and
+/// so go over them.
+fn boot_env(
+    config: &SandboxConfig,
+    tty: bool,
+    own_folder: Option<&Path>,
+) -> HashMap<String, String> {
+    let mut env: HashMap<String, String> = guest_env(config, tty).into_iter().collect();
+    if let Some(folder) = own_folder {
+        env.extend(workspace::folder_git_env(folder, &config.env));
+    }
+    env
+}
+
 /// Guest environment: the config's variables plus what the libkrun driver
 /// adds in next mode and the agent's startup config.
 fn guest_env(config: &SandboxConfig, tty: bool) -> BTreeMap<String, String> {
@@ -765,7 +780,8 @@ impl WhpRuntime {
         dns_zones(config)?;
         let workspace = match (&config.project, config.workspace_mode) {
             (Some(p), WorkspaceMode::Isolated) => {
-                let ws = Workspace::new(p, id, &bundle)?;
+                let mut ws = Workspace::new(p, id, &bundle)?;
+                ws.lfs_due = config.disk_dir.as_ref().map(|d| d.join("lfs-due.json"));
                 if ws.auto_sync && config.vsock_socket.is_none() {
                     return Err(Error::InvalidConfig(
                         "workspace auto_sync needs the exec channel".into(),
@@ -956,11 +972,8 @@ impl WhpRuntime {
                     .find(at)
                     .is_some_and(|m| Path::new(&m.host_path) == p.path)
         });
-        if let Some(p) = own_folder {
-            spec.env
-                .extend(workspace::folder_git_env(&p.path, &config.env));
-        }
-        spec.env.extend(guest_env(&config, tty));
+        let own_folder = own_folder.map(|p| p.path.as_path());
+        spec.env.extend(boot_env(&config, tty, own_folder));
         spec.env.extend(docker_env(&config));
         // (After the sandbox's own variables: it is ours to say.)
         spec.env.remove(runtime_config::BOOT_END_ENV);
@@ -1042,6 +1055,12 @@ impl WhpRuntime {
         info!("Started WHP VM for sandbox '{}' (pid {})", id, pid);
         // Files of a shared folder that an earlier, interrupted start moved aside.
         sb.boot_notices.extend(handle.notices());
+        if let Some(ws) = &sb.workspace {
+            // Not first at its stop, when the work is there.
+            let saves = matches!(ws.repo, workspace::HostRepo::WorkTree(_));
+            let old = saves.then(workspace::old_git).flatten();
+            sb.boot_notices.extend(old.map(|why| format!("{why}.")));
+        }
         // The next start of this size takes a spare instead of building one.
         if let Some(dir) = spare_dir {
             std::thread::spawn(move || {
@@ -1127,6 +1146,11 @@ impl WhpRuntime {
         cancel: &dyn Fn() -> bool,
     ) {
         if let Some(sb) = lock(&self.sandboxes).get_mut(id) {
+            // Never again in one run ([`super::WorkState::stands`]).
+            if matches!(sb.work, Some(super::WorkState::Saved { .. })) {
+                sb.saved_for_stop = true;
+                return;
+            }
             sb.saving = Some(ws.clone());
         }
         let saving = ws.clone();
@@ -1140,17 +1164,31 @@ impl WhpRuntime {
             move |client| Ok(saving.save(client, kill)),
         );
         let state = match saved {
-            Ok(Ok((head, to, left))) if left.is_empty() && !head.is_empty() => {
-                super::WorkState::Saved { head, to }
+            Ok(Ok(s)) if !s.left.is_empty() => super::WorkState::Stuck(s.left.join("; ")),
+            Ok(Ok(s)) if s.head.is_empty() => {
+                super::WorkState::Unsaved("the sandbox has no branch".into())
             }
-            Ok(Ok((_, _, left))) if !left.is_empty() => super::WorkState::Stuck(left.join("; ")),
-            Ok(Ok(_)) => super::WorkState::Unsaved("the sandbox has no branch".into()),
+            Ok(Ok(s)) => super::WorkState::Saved {
+                head: s.head,
+                to: s.to,
+                ignored: s.ignored,
+                more: s.more,
+            },
             Ok(Err(e)) => super::WorkState::Unsaved(e.to_string()),
             Err(e) => {
                 ws.give_up();
                 super::WorkState::Unsaved(e.to_string())
             }
         };
+        // Nothing runs there any more, so nothing is written after the save: the disks
+        // are held for the VM's end, whatever asks for it. (A kill's flush follows. One
+        // that failed is told by the stop's own, which comes too.)
+        if matches!(state, super::WorkState::Saved { .. }) && !kill {
+            let within = crate::exec::FLUSH_WITHIN;
+            if let Err(e) = crate::exec::flush_guest(Path::new(sock), true, within) {
+                warn!("the disks after the workspace's save: {e}");
+            }
+        }
         let mut map = lock(&self.sandboxes);
         let Some(sb) = map.get_mut(id) else { return };
         sb.saving = None;
@@ -1159,9 +1197,9 @@ impl WhpRuntime {
             // Told with the sandbox's state.
             sb.boot_notices.push(ws.unsaved_notice(why));
         }
-        sb.work = Some(state);
         // A save that was ended early leaves the stop's own to come.
-        sb.saved_for_stop = !cancel();
+        sb.saved_for_stop = state.stands(cancel());
+        sb.work = Some(state);
     }
 
     fn stop_impl(&self, id: &str) -> Result<()> {
@@ -1716,6 +1754,36 @@ mod tests {
         assert!(!e.contains_key("NANOSB_PIDS_MAX"), "no limit unless asked");
         c.max_pids = 64;
         assert_eq!(guest_env(&c, true)["NANOSB_PIDS_MAX"], "64");
+    }
+
+    /// The user's own settings for git by environment, and ours beside them. What the
+    /// folder's git says of line ends is the repository's own here, not this machine's.
+    #[test]
+    fn the_boot_has_both_the_users_git_settings_and_ours() {
+        let mut c = cfg();
+        let name = "GIT_CONFIG_PARAMETERS";
+        c.env.insert(name.into(), "'user.name=me'".into());
+        assert_eq!(boot_env(&c, true, None)[name], "'user.name=me'");
+        let ends = "'core.autocrlf=input' 'core.safecrlf=false' ";
+        for (crlf, ours) in [("false", ""), ("true", ends)] {
+            let tmp = tempfile::tempdir().unwrap();
+            for args in [&["init", "-q"][..], &["config", "core.autocrlf", crlf]] {
+                let mut git = std::process::Command::new("git");
+                assert!(git
+                    .arg("-C")
+                    .arg(tmp.path())
+                    .args(args)
+                    .status()
+                    .unwrap()
+                    .success());
+            }
+            let env = boot_env(&c, true, Some(tmp.path()));
+            assert_eq!(
+                env[name],
+                format!("'gc.auto=0' 'maintenance.auto=false' {ours}'user.name=me'"),
+                "core.autocrlf={crlf}"
+            );
+        }
     }
 
     #[test]
