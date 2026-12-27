@@ -1115,6 +1115,7 @@ async fn resume_restores_model_onto_config() {
             sandbox_short_id: "abcd1234".to_string(),
             config,
             clone_path: None,
+            made_elsewhere: false,
             branches: vec![],
             auto_mode: false,
             permissions: sandbox::Permissions::Default,
@@ -1346,6 +1347,7 @@ fn resumable(
             sandbox_short_id: "abcd1234".to_string(),
             config: resume_config(old, "old"),
             clone_path: None,
+            made_elsewhere: false,
             branches: vec![],
             auto_mode: false,
             permissions: sandbox::Permissions::Default,
@@ -2958,6 +2960,7 @@ async fn skipped_loose_files_are_named_with_their_reason() {
             name: "loose-note".into(),
             short_id: "loose1".into(),
             project_mount: Some(pm),
+            joined: false,
             exec_pty: None,
         },
         &tx,
@@ -2989,6 +2992,7 @@ async fn nothing_skipped_says_nothing() {
             name: "loose-none".into(),
             short_id: "loose2".into(),
             project_mount: None,
+            joined: false,
             exec_pty: None,
         },
         &tx,
@@ -4985,6 +4989,135 @@ mod a_start_under_way {
         }
     }
 
+    impl Case {
+        /// A TUI that joined a sandbox which another program started and that is down
+        /// by now, with work in its clone, and files there that git ignores.
+        async fn joined(tag: &str) -> (Case, PathBuf) {
+            let (mut c, clone) = Case::with_work_and_env(tag, "hangs").await;
+            let config = c.app.panels[0].original_config.clone().unwrap();
+            let project = c.app.project_path.clone();
+            c.app = App::new();
+            c.app.project_path = project;
+            let name = c.name.clone();
+            add_agent_from_config(&mut c.app, &name, config, &c.tx);
+            c.until("it joined", |c| c.app.panels[0].project_mount.is_some())
+                .await;
+            assert!(c.app.panels[0].made_elsewhere);
+            std::fs::write(clone.join(".gitignore"), ".env\nnode_modules/\n").unwrap();
+            std::fs::write(clone.join(".env"), "KEY=1").unwrap();
+            std::fs::create_dir(clone.join("node_modules")).unwrap();
+            std::fs::write(clone.join("node_modules/x"), "x").unwrap();
+            c.ended().await;
+            (c, clone)
+        }
+
+        /// It ends, however long it would run.
+        async fn ended(&mut self) {
+            let force = nanosb_platform::process::StopKind::Force;
+            nanosb_platform::process::terminate(self.supervisor().unwrap(), force).unwrap();
+            self.down().await;
+        }
+
+        fn untouched(&self, clone: &Path) {
+            for file in ["work", ".env", "node_modules/x"] {
+                assert!(clone.join(file).exists(), "{file}");
+            }
+            assert_eq!(self.saved_work(), "");
+        }
+    }
+
+    /// `/quit` and `/destroy` leave the clone of a sandbox that the panel only joined,
+    /// and name it. A session keeps in mind whose it is.
+    #[tokio::test]
+    async fn leaving_leaves_a_clone_that_was_made_elsewhere() {
+        for (destroy, project) in [(false, true), (false, false), (true, true)] {
+            let (mut c, clone) = Case::joined("joined-leave").await;
+            let of = c.app.project_path.clone().unwrap();
+            let said = super::super::run::left_elsewhere(&c.app.panels[0]).unwrap();
+            let how = format!("nanosb cleanup --clone {}", clone.display());
+            assert!(
+                said.contains("made elsewhere") && said.contains(&how),
+                "{said}"
+            );
+            if !project {
+                c.app.project_path = None;
+            }
+            if destroy {
+                handle_command(&mut c.app, Command::Destroy, &c.tx).await;
+            }
+            c.app.should_quit = true;
+            shut_down(&mut c.app, &mut c.rx, None).await;
+            c.untouched(&clone);
+            if destroy || !project {
+                continue;
+            }
+            let saved = sandbox::session::Session::list(&of);
+            let session = saved[0].session.clone();
+            assert!(session.panels[0].made_elsewhere);
+            let _ = sandbox::session::Session::delete(&of, true);
+            c.app = App::new();
+            c.app.project_path = Some(of);
+            c.resume(&session).await;
+            c.goes_on_in(&clone);
+            c.ended().await;
+            handle_command(&mut c.app, Command::Destroy, &c.tx).await;
+            shut_down(&mut c.app, &mut c.rx, None).await;
+            c.untouched(&clone);
+        }
+    }
+
+    /// `/kill` saves and removes such a clone, and says whose it was and what git
+    /// ignored in it. `/kill --keep-clone` and a panel that goes by itself leave it.
+    #[tokio::test]
+    async fn only_kill_removes_a_clone_that_was_made_elsewhere() {
+        let kill = |keep_clone| Command::Kill {
+            panel: None,
+            keep_clone,
+        };
+        let (mut c, clone) = Case::joined("joined-kill").await;
+        handle_command(&mut c.app, kill(false), &c.tx).await;
+        c.until("it is told before", |c| {
+            let said = c.app.status_message.as_ref();
+            said.is_some_and(|(m, ..)| m.contains(".env, node_modules/")) && clone.exists()
+        })
+        .await;
+        c.until("it is killed", |c| c.app.panels.is_empty()).await;
+        assert!(!clone.exists());
+        assert_eq!(c.saved_work(), "by the agent");
+        let said = &c.app.system_messages.last().unwrap().content;
+        for part in ["made elsewhere", ".env, node_modules/"] {
+            assert!(said.contains(part), "{said}");
+        }
+        drop(c);
+
+        let (mut c, clone) = Case::joined("joined-keep").await;
+        handle_command(&mut c.app, kill(true), &c.tx).await;
+        c.until("it is killed", |c| c.app.panels.is_empty()).await;
+        c.untouched(&clone);
+        drop(c);
+
+        // Its console can't be read any more, though it runs.
+        let (mut c, clone) = Case::joined("joined-drop").await;
+        let panel_id = c.app.panels[0].panel_id;
+        c.app.panels[0].set_supervisor("sbox-1".into());
+        ensure_fake_running_supervisor();
+        c.app.panels[0].reconnecting = true;
+        c.app.panels[0].reconnect_attempts = super::super::run::MAX_RECONNECT_ATTEMPTS;
+        let error = "gone".to_string();
+        let end = AppEvent::ConsoleReadError { panel_id, error };
+        let _ = handle_event(&mut c.app, end, &c.tx).await;
+        c.app.panels[0].set_supervisor(c.name.clone());
+        let down = AppEvent::PanelDown {
+            panel_id,
+            down: Ok(()),
+        };
+        let _ = handle_event(&mut c.app, down, &c.tx).await;
+        assert!(c.app.panels.is_empty());
+        c.untouched(&clone);
+        let said = &c.app.system_messages.last().unwrap().content;
+        assert!(said.contains("stays as it is"), "{said}");
+    }
+
     /// A panel that joins a sandbox which runs in a clone learns of it from the
     /// sandbox's records: `/env` offers the restart, which goes on in the clone.
     #[tokio::test]
@@ -5598,6 +5731,7 @@ mod exec_sessions {
                 name: "sb-test".into(),
                 short_id: "abc".into(),
                 project_mount: None,
+                joined: false,
                 exec_pty: Some((agent.path.clone(), "claude".into(), vec![])),
             },
             &tx,

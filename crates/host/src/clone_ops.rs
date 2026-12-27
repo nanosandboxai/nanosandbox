@@ -628,9 +628,38 @@ pub fn clone_in_use(sandbox_dir: &Path, project: &Path) -> Option<ProjectMount> 
     if real(&of)? != real(project)? {
         return None;
     }
-    let read = |file: &str| std::fs::read_to_string(sandbox_dir.join(file)).ok();
-    let label = read("config.json").and_then(|config| leftover_branch(&[config], clone));
-    mount_on(clone, project, label)
+    mount_on(clone, project, label_in(sandbox_dir, clone))
+}
+
+/// The branch of `clone` by the config of the sandbox in `sandbox_dir`.
+fn label_in(sandbox_dir: &Path, clone: &Path) -> Option<String> {
+    let config = std::fs::read_to_string(sandbox_dir.join("config.json")).ok()?;
+    leftover_branch(&[config], clone)
+}
+
+/// What git ignores in `mount`'s clone, so that only the clone has it: its paths
+/// there. A repository that can't be read is named instead.
+pub fn ignored_in(mount: &ProjectMount) -> Vec<String> {
+    use sandbox::project::ProjectLayout;
+    let Some(clone) = &mount.worktree_base else {
+        return Vec::new();
+    };
+    let repos = match &mount.layout {
+        ProjectLayout::MultiRepo { repos, .. } => {
+            let name = |r: &sandbox::GitRepo| r.relative_path.clone();
+            repos.iter().map(name).collect()
+        }
+        _ => vec![PathBuf::new()],
+    };
+    let of = |rel: PathBuf| {
+        let at = clone.join(&rel);
+        let ignored = CloneGit::open(&at).and_then(|git| git.ignored());
+        let names = ignored.unwrap_or_else(|e| vec![format!("(not known: {e})")]);
+        names
+            .into_iter()
+            .map(move |n| rel.join(n).to_string_lossy().into_owned())
+    };
+    repos.into_iter().flat_map(of).collect()
 }
 
 /// `project` with its clone `clone`: on the branch `label`, or the one a clone of that
@@ -1567,6 +1596,24 @@ mod tests {
             assert_eq!(known.worktree_base, made.worktree_base);
             assert_eq!(known.created_branches, made.created_branches);
             assert_eq!(known.created_branches.len(), repos.len());
+
+            // What only the clone has, but not the empty places of mounts.
+            assert_eq!(ignored_in(&known), Vec::<String>::new());
+            let last = match several {
+                true => clone.join("b"),
+                false => clone.clone(),
+            };
+            std::fs::write(last.join(".gitignore"), "/.env\n/deep/\n/empty*\n").unwrap();
+            for (file, text) in [(".env", "K=1"), ("empty", ""), ("deep/x", "x")] {
+                std::fs::create_dir_all(last.join(file).parent().unwrap()).unwrap();
+                std::fs::write(last.join(file), text).unwrap();
+            }
+            std::fs::create_dir(last.join("empty-dir")).unwrap();
+            let names = [".env", "deep/"].map(|n| match several {
+                true => Path::new("b").join(n).to_string_lossy().into_owned(),
+                false => n.to_string(),
+            });
+            assert_eq!(ignored_in(&known), names);
 
             let last = known.created_branches.last().unwrap();
             let repo = match several {

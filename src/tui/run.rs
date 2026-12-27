@@ -543,6 +543,7 @@ pub(crate) async fn shut_down(
                 panel_id,
                 name,
                 project_mount,
+                joined,
                 ..
             } = event
             else {
@@ -553,6 +554,7 @@ pub(crate) async fn shut_down(
                 panel.set_supervisor(name);
                 if project_mount.is_some() {
                     panel.project_mount = project_mount;
+                    panel.made_elsewhere = joined;
                 }
             }
         }
@@ -597,7 +599,9 @@ pub(crate) async fn shut_down(
         // Suspend session: auto-commit + sync but keep clones alive.
         eprintln!("Suspending session...");
         for panel in &mut app.panels {
-            if let Some(ref mut pm) = panel.project_mount {
+            if let Some(left) = left_elsewhere(panel) {
+                eprintln!("{left}");
+            } else if let Some(ref mut pm) = panel.project_mount {
                 let _ = pm.suspend();
             }
         }
@@ -632,6 +636,11 @@ pub(crate) async fn shut_down(
     } else {
         // Full teardown: auto-commit + sync + remove clones.
         for panel in &mut app.panels {
+            if let Some(left) = left_elsewhere(panel) {
+                eprintln!("{left}");
+                panel.project_mount = None;
+                continue;
+            }
             let name = panel.sandbox_name().map(str::to_string);
             let runs = name.as_ref().is_some_and(|n| still_running.contains(n));
             if let Some(mut pm) = panel.project_mount.take() {
@@ -971,6 +980,12 @@ async fn handle_event_inner(
             });
             app.system_message_ticks = None;
         }
+        AppEvent::KillLoses { panel_id, what } => {
+            if app.killing.as_ref().is_some_and(|k| k.panel_id == panel_id) {
+                app.set_status_message(what.clone());
+                app.kill_loses = Some(what);
+            }
+        }
         AppEvent::PanelText { panel_id, text } => match text {
             Ok(content) => {
                 let message = ChatMessage {
@@ -1115,6 +1130,7 @@ async fn handle_event_inner(
             name,
             short_id,
             project_mount,
+            joined,
             exec_pty,
         } => {
             app.starts.remove(&panel_id);
@@ -1147,6 +1163,7 @@ async fn handle_event_inner(
                 panel.sandbox_id_short = short_id;
                 if project_mount.is_some() {
                     panel.project_mount = project_mount;
+                    panel.made_elsewhere = joined;
                 }
                 panel.exec_pty = exec_pty.clone();
                 panel.loading_message = Some("Attaching to supervised sandbox...".into());
@@ -1738,6 +1755,47 @@ fn teardown_note(name: Option<&str>, pm: &mut sandbox::ProjectMount) -> Option<S
     }
 }
 
+fn made_elsewhere(clone: &std::path::Path) -> String {
+    format!(
+        "Its clone {} was made elsewhere, by the program that started the sandbox first",
+        clone.display()
+    )
+}
+
+/// What removing the clone of `mount`, which was made elsewhere, deletes for good.
+fn deletes_elsewhere(mount: &sandbox::ProjectMount) -> Option<String> {
+    const NAMED: usize = 5;
+    let mut names = nanosb_host::clone_ops::ignored_in(mount);
+    let more = names.len().saturating_sub(NAMED);
+    names.truncate(NAMED);
+    let more = match more {
+        0 => String::new(),
+        n => format!(" and {n} more"),
+    };
+    let clone = mount.worktree_base.as_ref()?;
+    (!names.is_empty()).then(|| {
+        format!(
+            "{}; what git ignores there is not saved, and goes with it: {}{more}",
+            made_elsewhere(clone),
+            names.join(", ")
+        )
+    })
+}
+
+/// What to say of the clone of `panel` when it is left as it is, as another program
+/// made it.
+pub(super) fn left_elsewhere(panel: &super::app::AgentPanel) -> Option<String> {
+    let clone = panel.project_mount.as_ref()?.worktree_base.as_ref()?;
+    panel.made_elsewhere.then(|| {
+        format!(
+            "{}: {}, and stays as it is. `{}` saves its work to the project and removes it.",
+            panel.agent_name,
+            made_elsewhere(clone),
+            nanosb_host::clone_ops::cleanup_command(&clone.to_string_lossy())
+        )
+    })
+}
+
 /// Kill the next panels that wait, as long as none is under way.
 fn next_kills(app: &mut App, tx: &tokio::sync::mpsc::UnboundedSender<AppEvent>) {
     // Those that ended meanwhile; one without a clone is done at once.
@@ -1891,7 +1949,10 @@ fn start_kill(
         app.undoing = Some(begin_undo(id, start, Some(tx.clone())));
         return Some(());
     }
+    app.kill_loses = None;
     let waits = panel.project_mount.is_some();
+    let elsewhere = panel.project_mount.clone();
+    let elsewhere = elsewhere.filter(|_| panel.made_elsewhere && kill.asked && !kill.keep_clone);
     match panel
         .supervisor_name()
         .map(str::to_string)
@@ -1914,6 +1975,10 @@ fn start_kill(
             app.set_status_message(what);
             let tx = tx.clone();
             std::thread::spawn(move || {
+                // While it can still be kept.
+                if let Some(what) = elsewhere.as_ref().and_then(deletes_elsewhere) {
+                    let _ = tx.send(AppEvent::KillLoses { panel_id: id, what });
+                }
                 let down = kill_and_wait(&name, DOWN_WAIT);
                 let _ = tx.send(AppEvent::PanelDown { panel_id: id, down });
             });
@@ -1944,6 +2009,12 @@ fn finish_kill(
         .and_then(|pm| pm.worktree_base.clone());
     let saved = match (&down, kill.keep_clone) {
         (Err(_), _) => Ok(None),
+        // Nobody asked for the end of a clone that is another program's.
+        (Ok(()), false) if !kill.asked && panel.made_elsewhere => {
+            let left = left_elsewhere(panel);
+            panel.project_mount = None;
+            Ok(left)
+        }
         (Ok(()), false) => match panel.project_mount.clone() {
             None => Ok(None),
             // Off the event loop; Esc keeps the clone meanwhile.
@@ -1953,6 +2024,12 @@ fn finish_kill(
                     "Saving the project work of '{}' (Esc keeps the clone as it is)",
                     panel.agent_name
                 );
+                let loses = app.kill_loses.take();
+                let what = match &loses {
+                    Some(loses) => format!("{what}. {loses}"),
+                    None => what,
+                };
+                let elsewhere = panel.made_elsewhere;
                 if let Some(clone) = clone.clone() {
                     app.saving.insert(panel_id, clone);
                 }
@@ -1960,7 +2037,13 @@ fn finish_kill(
                 app.set_status_message(what);
                 let tx = tx.clone();
                 tokio::task::spawn_blocking(move || {
-                    let saved = save_clone(name.as_deref(), &mut mount);
+                    let clone = mount.worktree_base.clone();
+                    let mut saved = save_clone(name.as_deref(), &mut mount);
+                    if let (Ok(notes), Some(clone), true) = (&mut saved, clone, elsewhere) {
+                        if !clone.exists() {
+                            notes.push(loses.unwrap_or_else(|| made_elsewhere(&clone)));
+                        }
+                    }
                     let _ = tx.send(AppEvent::PanelSaved {
                         panel_id,
                         mount: Box::new(mount),
@@ -2171,6 +2254,7 @@ async fn try_attach_supervisor(
             panel_id,
             name: sandbox_name.to_string(),
             short_id,
+            joined: project_mount.is_some(),
             project_mount,
             exec_pty: None,
         });
@@ -2601,6 +2685,7 @@ pub(crate) async fn spawn_supervisor_panel(
         name,
         short_id,
         project_mount,
+        joined: false,
         exec_pty: prepared.exec_pty,
     });
     StartEnd::Ready
@@ -6966,6 +7051,7 @@ pub(crate) fn resume_session(
                         mount_point: saved.map_or(home, |p| p.mount_point.clone()),
                         auto_sync: app.settings.gitsync.auto_sync,
                     });
+                    panel.made_elsewhere = sp.made_elsewhere && mount.is_some();
                     panel.project_mount = mount;
                 }
                 Err(why) => {
@@ -7284,6 +7370,7 @@ fn build_session_from_app(
             config,
             clone_path,
             branches,
+            made_elsewhere: panel.made_elsewhere,
             auto_mode: panel.auto_mode,
             permissions: panel.permissions,
             agent_type: panel.agent_type,

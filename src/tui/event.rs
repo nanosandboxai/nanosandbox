@@ -35,6 +35,8 @@ pub enum AppEvent {
         /// `Err`: it still runs.
         down: Result<(), String>,
     },
+    /// What the clone of the panel being killed has that a save does not save.
+    KillLoses { panel_id: u64, what: String },
     /// Like [`AppEvent::Notice`], in the popup until Esc.
     StayingNotice(String),
     /// Sandbox creation started for a panel: index and status message.
@@ -92,6 +94,8 @@ pub enum AppEvent {
         short_id: String,
         /// Host-side project mount for gitsync / edit, if a project is set.
         project_mount: Option<sandbox::ProjectMount>,
+        /// Another program started it, and made that clone.
+        joined: bool,
         /// Interactive exec session: (host exec socket, agent program, args).
         /// `Some` means attach via the in-guest exec-agent PTY instead of the console.
         exec_pty: Option<(std::path::PathBuf, String, Vec<String>)>,

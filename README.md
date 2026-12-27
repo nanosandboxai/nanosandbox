@@ -918,6 +918,11 @@ A sandbox that is still being started when its panel is killed or the TUI is lef
 (`/kill`, `/destroy`, `/quit`) is stopped too, also while it still waits for the
 sandbox's last run to end, and the clone made for that start is removed; what can't be undone is named.
 
+A panel that joined a sandbox which another program started (the desktop
+app, another TUI) leaves that sandbox's clone as it is at `/quit` and `/destroy`, and names
+it; only `/kill` saves and removes it, and names the files git ignores there, which are not
+saved.
+
 At teardown (`/kill`, `/destroy`, a sandbox that ended) each clone is
 auto-committed and its branch fetched back to `refs/nanosb/<id>`. If the agent
 left a clone on another branch or a detached HEAD with commits the branch
