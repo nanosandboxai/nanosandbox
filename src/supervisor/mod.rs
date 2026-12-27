@@ -1105,6 +1105,19 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
             .unwrap()
             .as_ref()
             .is_some_and(|sb| sb.workload_ran());
+    // A sandbox without an exec channel is not waited for when it starts, or
+    // restarts: a boot that failed, or crashed, is told here.
+    let asked = !vm_exited_on_its_own || config.vsock_socket.is_some() || save_only;
+    let unrun = match asked {
+        true => None,
+        false if says_it_ran(&config) => {
+            let lines = || last_lines.clone();
+            never_ran(GuestWait::VmExited, &sandbox, &config, &lines).map(|(reason, _)| reason)
+        }
+        false => (vm_exit_code == Some(GUEST_BOOT_FAILED))
+            .then(|| vm_log::damage(&last_lines, vm_exit_code))
+            .flatten(),
+    };
     if let Some(sb) = sandbox.lock().unwrap().take() {
         let _ = rt.block_on(sb.destroy());
     }
@@ -1112,8 +1125,8 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     // A VM that ended on its own reports its status; a requested stop
     // (graceful or kill, on every OS) records 0. See `final_exit_code`.
     let exit_code = final_exit_code(vm_exited_on_its_own, vm_exit_code);
-    // A restart that failed is no clean end, whatever the VM says.
-    let exit_code = match (restart_failed, exit_code) {
+    // A start or restart that failed is no clean end, whatever the VM says.
+    let exit_code = match (restart_failed || unrun.is_some(), exit_code) {
         (true, 0) => 1,
         (_, code) => code,
     };
@@ -1178,12 +1191,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
             exec_ready: false,
             ending: false,
         };
-        // A sandbox without an exec channel is not waited for when it starts, or
-        // restarts: a boot that ended on a damaged disk is told here.
-        let damaged = (vm_exited_on_its_own && !workload_ended && exit_code == GUEST_BOOT_FAILED)
-            .then(|| vm_log::damage(&last_lines, exit_code))
-            .flatten();
-        match damaged {
+        match unrun {
             Some(reason) => {
                 error!(
                     "Sandbox '{}' failed to start: {}",
@@ -1908,6 +1916,18 @@ fn console_stderr(
     }
 }
 
+/// The guest's exit code when its boot failed before the workload.
+const GUEST_BOOT_FAILED: i32 = 125;
+
+/// Whether the guest of `config` says that its program ran. One whose root is a disk
+/// image of the user's does not: that it said nothing is no sign of a failed start,
+/// only a boot that names a damaged disk is.
+fn says_it_ran(config: &runtime::config::SandboxConfig) -> bool {
+    config.rootfs.as_ref().is_none_or(|rootfs| {
+        rootfs.overlay || rootfs.source != runtime::config::RootfsSource::DiskImage
+    })
+}
+
 /// Why a start failed whose VM ended before its agent answered (with the last
 /// `lines` of that boot), and the VM's exit code; `None` when the workload ran
 /// and is simply over, or the VM still runs. The agent answers only once the workload's program was executed, so
@@ -1931,7 +1951,10 @@ fn never_ran(
     // ran, and 127 may be its own exit code.
     let disk_root = sb.is_some_and(|sb| sb.has_disk_root());
     let command = config.command.as_deref().filter(|_| disk_root);
-    let reason = vm_log::exit_reason(&lines(), exit_code, command);
+    let reason = match config.vsock_socket {
+        Some(_) => vm_log::exit_reason(&lines(), exit_code, command),
+        None => vm_log::no_run_reason(&lines(), exit_code, command),
+    };
     // A VM that ended with 0 without its workload is no success.
     Some((reason, exit_code.filter(|c| *c != 0)))
 }
@@ -2423,9 +2446,6 @@ fn write_failed_start(
     };
     write_state(sandbox_dir, &state);
 }
-
-/// The guest's exit code when its boot failed before the workload.
-const GUEST_BOOT_FAILED: i32 = 125;
 
 /// Unix epoch milliseconds.
 fn now_ms() -> u64 {
@@ -4243,6 +4263,22 @@ exit 0
         assert_eq!(guest_wait_from(Some("0")), Duration::from_secs(90));
         assert_eq!(guest_wait_from(Some("-3")), Duration::from_secs(90));
         assert_eq!(guest_wait_from(Some("soon")), Duration::from_secs(90));
+    }
+
+    #[test]
+    fn a_disk_image_of_the_user_s_does_not_say_that_its_program_ran() {
+        let of = |source: &str, overlay: bool| {
+            let rootfs = serde_json::json!({"source": source, "overlay": overlay});
+            says_it_ran(&runtime::config::SandboxConfig {
+                rootfs: Some(serde_json::from_value(rootfs).unwrap()),
+                ..Default::default()
+            })
+        };
+        assert!(!of("disk_image", false));
+        assert!(of("disk_image", true) && of("local_dir", false));
+        assert!(says_it_ran(&Default::default()));
+        let line = ["a panic".to_string()];
+        assert!(vm_log::damage(&line, Some(125)).is_none());
     }
 
     /// The failed start lands in `state.json` as `error` with the phase

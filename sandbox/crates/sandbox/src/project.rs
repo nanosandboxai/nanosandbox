@@ -1674,6 +1674,7 @@ const SOURCE_FILE: &str = ".source";
 
 /// Remove `dir`, a project's clones folder, when no clone is in it any more.
 pub fn drop_empty_clones_dir(dir: &Path) {
+    drop_old_markers(dir);
     let only = std::fs::read_dir(dir)
         .is_ok_and(|mut all| all.all(|e| e.is_ok_and(|e| e.file_name() == SOURCE_FILE)));
     if only {
@@ -1791,13 +1792,17 @@ pub fn clones_in(clones: &Path) -> std::io::Result<Vec<PathBuf>> {
     Ok(out)
 }
 
-/// Longer than any removal keeps a clone aside.
+/// For how long a clone that is aside is left to the removal that moved it. That one
+/// looks at all of the clone once more there, which takes seconds for a large one. If
+/// it takes longer than this and the clone gets its name back meanwhile, the removal
+/// does not find it any more, and leaves it.
 const ASIDE_MAX: std::time::Duration = std::time::Duration::from_secs(120);
 
 /// Finish the deletions in `clones` that were cut short, and give the clones their
-/// name back whose removal was cut short before it was decided. Those that can't
-/// get it back stay, and what is returned says where.
+/// name back whose removal was cut short before it was decided. What is returned
+/// says where those are that can't get it back, or don't yet.
 pub fn sweep_removed(clones: &Path) -> Vec<String> {
+    drop_old_markers(clones);
     let mut stay = Vec::new();
     for entry in std::fs::read_dir(clones).into_iter().flatten().flatten() {
         let path = entry.path();
@@ -1805,6 +1810,12 @@ pub fn sweep_removed(clones: &Path) -> Vec<String> {
             // (One that is asked about right now is left to who asks. If the clock
             // was set, that finds it gone and leaves the clone.)
             if since.elapsed().is_ok_and(|age| age < ASIDE_MAX) {
+                stay.push(format!(
+                    "the clone {}: a removal moved it to {} less than two minutes ago and may still look at it. `{}` moves it back now",
+                    clone.display(),
+                    path.display(),
+                    cleanup_command(&clone.to_string_lossy())
+                ));
                 continue;
             }
             if let Err(why) = put_back(&path, &clone) {
@@ -1891,6 +1902,79 @@ fn move_dir(
     }
 }
 
+/// The file beside `clone` that a removal holds locked from before it first asks who
+/// works in the clone until that one is gone or stays.
+fn removing_marker(clone: &Path) -> PathBuf {
+    let name = clone.file_name().unwrap_or_default().to_string_lossy();
+    clone.with_file_name(format!("{REMOVING_PREFIX}{name}"))
+}
+
+const REMOVING_PREFIX: &str = ".removing-";
+
+/// Remove the [`removing_marker`]s in `clones` of removals that died.
+fn drop_old_markers(clones: &Path) {
+    for entry in std::fs::read_dir(clones).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        if name.to_string_lossy().starts_with(REMOVING_PREFIX) {
+            // One that is held stays; this one goes as a removal's own does.
+            drop(Removing::take(entry.path()));
+        }
+    }
+}
+
+/// Whether a removal of the clone that `path` is, or is in, is under way. It may
+/// have asked who works there before a start could be seen, and move the clone
+/// aside a while later: a start that waits for its end finds the clone, or finds
+/// that it is gone. A removal that comes later sees the start first.
+pub fn removal_under_way(path: &Path) -> bool {
+    let mut clones = path.ancestors().take(3).map(removing_marker);
+    clones.any(|marker| nanosb_platform::sys::is_locked(&marker).unwrap_or(false))
+}
+
+/// A held [`removing_marker`].
+struct Removing(PathBuf, #[allow(dead_code)] std::fs::File);
+
+impl Removing {
+    /// `None`: another removal has it, or files can't be locked here.
+    fn of(clone: &Path) -> Option<Self> {
+        let marker = removing_marker(clone);
+        // A start that looks at it ([`removal_under_way`]) has it for a moment.
+        let until = std::time::Instant::now() + std::time::Duration::from_millis(500);
+        loop {
+            let taken = Self::take(marker.clone());
+            // On Windows one that is just being deleted answers "access denied".
+            let again = match &taken {
+                Ok(held) => held.is_none(),
+                Err(e) => cfg!(windows) && e.kind() == std::io::ErrorKind::PermissionDenied,
+            };
+            if !again || std::time::Instant::now() > until {
+                return taken.ok()?;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    /// `Ok(None)`: another one has it now.
+    fn take(marker: PathBuf) -> std::io::Result<Option<Self>> {
+        loop {
+            let Some(lock) = nanosb_platform::sys::try_lock_exclusive(&marker)? else {
+                return Ok(None);
+            };
+            // Else its holder removed it after it was opened here, and nobody sees
+            // this lock.
+            if nanosb_platform::fs::is_at(&lock, &marker) {
+                return Ok(Some(Self(marker, lock)));
+            }
+        }
+    }
+}
+
+impl Drop for Removing {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 /// Delete `clone`, whose work is saved, unless somebody works in it
 /// ([`removing_unless`]). `Err`: it stays, and why.
 ///
@@ -1909,6 +1993,7 @@ fn remove_clone(clone: &Path) -> Result<(), String> {
     // A look of this program is waited for: it holds the clone open. (One that
     // takes longer is told of.)
     let _turn = crate::looks::Turn::to_remove(clone, LOOKED_AT);
+    let _removing = Removing::of(clone);
     let name = clone.file_name().unwrap_or_default().to_string_lossy();
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -2811,7 +2896,7 @@ fn save_in_place(
 /// shell.
 pub fn cleanup_command(clone: &str) -> String {
     let plain =
-        |c: char| c.is_alphanumeric() || "/._-+=:,@%".contains(c) || (cfg!(windows) && c == '\\');
+        |c: char| c.is_alphanumeric() || "/._-+=:@%".contains(c) || (cfg!(windows) && c == '\\');
     let path = if clone.chars().all(plain) {
         clone.to_string()
     } else if cfg!(windows) {
@@ -6176,6 +6261,54 @@ pub(crate) mod tests {
         assert!(!dir.exists());
     }
 
+    /// The marker of a removal that died is no reason to keep a folder; the one of a
+    /// removal that is under way stays.
+    #[test]
+    fn a_marker_of_a_dead_removal_goes() {
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path().join("abcd");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join(SOURCE_FILE), "/p").unwrap();
+        let (dead, clone) = (dir.join(".removing-dead"), dir.join("lives"));
+        std::fs::write(&dead, "").unwrap();
+        let lives = Removing::of(&clone).unwrap();
+        drop_empty_clones_dir(&dir);
+        assert!(!dead.exists() && removal_under_way(&clone));
+
+        std::fs::write(&dead, "").unwrap();
+        assert!(sweep_removed(&dir).is_empty() && !dead.exists());
+        assert!(removal_under_way(&clone));
+
+        drop(lives);
+        std::fs::write(&dead, "").unwrap();
+        drop_empty_clones_dir(&dir);
+        assert!(!dir.exists());
+    }
+
+    /// Whoever waited for a marker that its holder removed takes the one that is there:
+    /// a removal that has it is always seen.
+    #[test]
+    fn a_removal_that_is_under_way_is_always_seen() {
+        let tmp = TempDir::new().unwrap();
+        let clone = tmp.path().join("c1");
+        let taken = std::sync::atomic::AtomicUsize::new(0);
+        std::thread::scope(|s| {
+            for _ in 0..4 {
+                s.spawn(|| {
+                    for _ in 0..300 {
+                        let Ok(Some(held)) = Removing::take(removing_marker(&clone)) else {
+                            continue;
+                        };
+                        assert!(removal_under_way(&clone));
+                        taken.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        drop(held);
+                    }
+                });
+            }
+        });
+        assert!(taken.into_inner() > 0);
+    }
+
     /// What is in the clones folder already may be the only copy of
     /// someone's work: a new clone takes another name. The mark that the
     /// user kept a clone goes with the clone.
@@ -6634,10 +6767,13 @@ pub(crate) mod tests {
         let there = clone.clone();
         let keep = move |at| {
             assert_eq!(there.exists(), at == Moment::Before);
+            // Who starts in it meanwhile can see that.
+            assert!(removal_under_way(&there) && removal_under_way(&there.join("a/b")));
             (at == Moment::Moved).then(|| "a fork".into())
         };
         let why = removing_unless(keep, || pm.teardown_with_notes()).unwrap_err();
         assert!(why.contains("because a fork"), "{why}");
+        assert!(!removal_under_way(&clone));
         assert!(clone.join("work.txt").exists() && pm.worktree_base.is_some());
         assert_eq!(moved_aside(&clone), None);
 
@@ -6656,7 +6792,12 @@ pub(crate) mod tests {
         assert_eq!(of, clone);
         assert!(why.contains(&aside.display().to_string()), "{why}");
         // It may still be asked about: left alone, and never deleted or listed.
-        assert!(sweep_removed(&clones).is_empty() && aside.join("work.txt").exists());
+        let stay = sweep_removed(&clones);
+        assert!(
+            stay.len() == 1 && stay[0].contains("nanosb cleanup --clone"),
+            "{stay:?}"
+        );
+        assert!(aside.join("work.txt").exists());
         assert!(clones_in(&clones).unwrap().is_empty());
         let old = clones.join(".aside-aside001-1");
         std::fs::rename(&aside, &old).unwrap();

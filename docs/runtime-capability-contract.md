@@ -325,7 +325,12 @@ another detail; `nanosb_host::deploy::StartWatch`), however long it takes in
 all, and the error names the phase and how far it got. Cloud / shim impact: a
 guest that needs longer than 90 s fails the start unless the node agent /
 shim sets `NANOSB_GUEST_WAIT_SECS` for `nanosb supervise`. A sandbox
-with no exec channel (no `vsock_socket`) has nothing to wait for.
+with no exec channel (no `vsock_socket`) has nothing to wait for: it is
+`running` at once, and when its VM ends before the workload's program ran (a
+boot that failed, a VM that crashed, a program that is not there), it ends
+`error` with the same `failure`, not `stopped`. With a disk image of the user's
+as its root nobody can tell whether the program ran: it ends `stopped` with the
+VM's exit code, unless the boot names a damaged disk.
 
 **The control socket while the sandbox starts.** The supervisor binds
 `control.sock` right after it writes `starting`, before the image pull and

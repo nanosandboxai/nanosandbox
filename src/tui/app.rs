@@ -381,6 +381,9 @@ pub struct AgentPanel {
     pub forwarded_ports: HashSet<u16>,
     /// Active project mount for this panel's sandbox.
     pub project_mount: Option<sandbox::ProjectMount>,
+    /// Its clone was made by another program, whose sandbox this panel joined: only
+    /// `/kill` removes it.
+    pub made_elsewhere: bool,
     /// Last known HEAD SHA in the clone (for commit auto-sync detection).
     pub last_known_head: Option<String>,
     /// Initial HEAD SHA of the clone at creation (base for committed files diff).
@@ -468,6 +471,7 @@ impl AgentPanel {
             sign_ins: Vec::new(),
             forwarded_ports: HashSet::new(),
             project_mount: None,
+            made_elsewhere: false,
             last_known_head: None,
             base_commit: None,
             sync_override: None,
@@ -628,6 +632,11 @@ pub struct App {
     pub killing: Option<Kill>,
     /// See [`Saving`].
     pub saving: Saving,
+    /// The work of sandboxes that ended by themselves, which goes to the project
+    /// while its clone stays: the panel, its clone, and the save.
+    pub backups: HashMap<u64, (std::path::PathBuf, tokio::task::JoinHandle<()>)>,
+    /// What the kill under way deletes that is saved nowhere, if it was told.
+    pub kill_loses: Option<String>,
     /// Panels whose sandbox ended while another was being killed: they are
     /// next, one at a time.
     pub kill_next: std::collections::VecDeque<Kill>,
@@ -804,6 +813,8 @@ impl App {
             should_quit: false,
             killing: None,
             saving: HashMap::new(),
+            backups: HashMap::new(),
+            kill_loses: None,
             kill_next: Default::default(),
             show_mcp_sidebar: false,
             show_sandbox_sidebar: true,
