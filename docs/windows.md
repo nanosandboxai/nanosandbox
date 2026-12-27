@@ -279,12 +279,11 @@ In detail:
 - **`isolated`**: the sandbox works on its own git clone on the
   guest's disk. Changes move by git, every 2 s with `auto_sync: true`: your
   branches into the guest (`refs/remotes/host/*`), the sandbox's branch into
-  your repository's `refs/nanosb/<id>`. No branch of yours is written; merge
-  that ref (`/apply`, or `git merge refs/nanosb/<id>`) as on macOS and Linux. None of the share limits below apply. Every stop first commits what is not committed yet (in each
+  your repository's `refs/nanosb/<id>`. No branch of yours is written: `nanosb stop`
+  says which ref to merge (`git merge refs/nanosb/<id>`). None of the share limits below apply. Every stop first commits what is not committed yet (in each
   worktree, as the sandbox's user, without hooks) and brings the sandbox's
-  branch to `refs/nanosb/<id>` (`refs/nanosb/as-…` where another ref is in the way of
-  that name: `a` of `a/b`, `Fix` of `fix`), its other branches, its tags, a detached HEAD, stashes
-  and other worktrees with work of their own to `refs/nanosb-more/<id>/…`, and
+  branch to `refs/nanosb/<id>`, its other branches, its tags, a detached HEAD, stashes
+  and other worktrees with work of their own to `refs/nanosb-more/<own>/…`, and
   its contents in Git LFS to your LFS store, each checked (up to 64 GB at
   once; one that the sandbox has and that can't be brought counts as left there until your
   store has it, also after you merged its commit: `lfs-due.json` in the sandbox's folder.
@@ -307,7 +306,8 @@ In detail:
   usual time (75 s; the desktop's "taking longer than usual" after 50 s), and
   beyond it as long as the save moves on (it grew in the last 20 s, for 2 h at
   most), then 30 s for the flush and the VM's end. Meanwhile the desktop says
-  "Saving its work · 12 MB", not that it is late; only a save that stalls is.
+  "Saving its work · 12 MB" (no size below 1 MB: while git works, `moved_bytes` grows by
+  one a second), not that it is late; only a save that stalls is.
   A kill keeps its 30 s. A start that never brings the guest up changes nothing. When a
   headless workload ends by itself, the guest keeps the VM up (2 minutes at
   most if the host does not answer, as long as it saves otherwise) while the
@@ -318,7 +318,14 @@ In detail:
   one name at its first start, `nanosb/<id>`, kept for its life in the file
   `workspace-branch` of its folder, so every save goes to the same
   `refs/nanosb/<id>` (one made by an earlier version keeps the branch its own
-  first start made). Repositories inside the project (a clone, a submodule) with work of
+  first start made). `<own>` is a name that no other sandbox has, also a fork or one with
+  the same branch: the branch in lower case and 16 random hex digits, kept in
+  `saved-refs.json` of the sandbox's folder. Where `refs/nanosb/<id>` is another
+  sandbox's (the same `branch:`, a fork), or can't be there beside one (`fix` and `Fix`,
+  `a/b` and `a`), the sandbox's branch goes to `refs/nanosb/<own>` instead, at every save;
+  a notice then says so, at the stop (`nanosb stop`, the desktop) and at each later start
+  (also in the TUI). `nanosb stop` and the questions before a remove always name the ref. Work that earlier versions saved to
+  `refs/nanosb-more/<id>/…` stays there. Repositories inside the project (a clone, a submodule) with work of
   their own are named, not brought, and so is a folder or a repository there that
   can't be read, and a changed file that git was told not to look at (`git update-index
   --skip-worktree`, `--assume-unchanged`). A commit that only a tag holds in a
@@ -338,8 +345,12 @@ In detail:
   databases): the record names the topmost of them and how many there are, and every
   question before a remove says so. The save is complete all the same. (A save by
   0.4.0-rc5 or earlier did not end programs first: it may lack what they wrote last.)
+  To list the refs that your branch has already, run `git for-each-ref --merged=HEAD
+  refs/nanosb refs/nanosb-more` in the project; to delete them (Git Bash):
+  `git for-each-ref --merged=HEAD --format='delete %(refname)' refs/nanosb
+  refs/nanosb-more | git update-ref --stdin`.
   A complete save also counts only as long as a ref of the project has its commit:
-  delete `refs/nanosb/<id>`, or one under `refs/nanosb-more/<id>/`, without merging it, and the sandbox counts as unsaved
+  delete `refs/nanosb/<id>`, or one under `refs/nanosb-more/<own>/`, without merging it, and the sandbox counts as unsaved
   again. So nothing deletes a sandbox
   with an `isolated` workspace on the word of its record, however complete its last
   save was. `nanosb rm`, `nanosb gc`, `nanosb apply --prune` (its `--dry-run` says

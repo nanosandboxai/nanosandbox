@@ -317,6 +317,28 @@ pub fn wait_stopped(
     }
 }
 
+/// What the end of the stopping run of `sandbox` has to say that `told`, its notices
+/// until then, did not have (where its work was saved, what stayed on its disk).
+/// Waits for that end as [`wait_stopped`] does. Nothing once another run began.
+pub fn stop_notices(
+    sandboxes_root: &Path,
+    sandbox: &str,
+    told: Option<SupervisorState>,
+    grace: Duration,
+) -> Vec<String> {
+    let Some(told) = told else { return Vec::new() };
+    if wait_stopped(sandboxes_root, sandbox, grace, true).is_none() {
+        return Vec::new();
+    }
+    let dir = nanosb_protocol::dir_of(sandboxes_root, sandbox);
+    let now = SupervisorClient::at(dir).read_state();
+    let now = now.filter(|now| now.started_at == told.started_at);
+    let all = now.map(|now| now.notices).unwrap_or_default();
+    all.into_iter()
+        .filter(|n| !told.notices.contains(n))
+        .collect()
+}
+
 /// The `Stopped` status of a sandbox known to be stopped (a restore's probe
 /// said so, with its exit `code`).
 pub fn stopped_status(sandboxes_root: &Path, sandbox: &str, code: Option<i32>) -> PaneStatus {
@@ -1290,6 +1312,27 @@ mod tests {
         after("no".into());
         std::fs::write(dir.join("config.json"), r#"{"disk_quota_mb": 1024}"#).unwrap();
         assert_eq!(recreate_disk(dir, false), RecreateDisk::New);
+    }
+
+    /// What only the end of the run says is told, and nothing of another run's.
+    #[test]
+    fn a_stop_tells_what_its_end_has_to_say() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("sb");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut before = state(SandboxState::Running, None, None);
+        before.notices = vec!["a mount failed".into()];
+        let mut end = state(SandboxState::Stopped, Some(0), None);
+        end.notices = vec!["a mount failed".into(), "saved as refs/nanosb/x-1".into()];
+        let told = |end: &SupervisorState, before: Option<&SupervisorState>| {
+            let text = serde_json::to_string(end).unwrap();
+            std::fs::write(dir.join("state.json"), text).unwrap();
+            stop_notices(root.path(), "sb", before.cloned(), Duration::ZERO)
+        };
+        assert_eq!(told(&end, Some(&before)), ["saved as refs/nanosb/x-1"]);
+        assert!(told(&end, None).is_empty());
+        end.started_at = "later".into();
+        assert!(told(&end, Some(&before)).is_empty());
     }
 
     #[test]

@@ -4497,8 +4497,10 @@ row goes out at once, without waiting for a list:
   longest time and a margin) it stays `stopping` with
   `overdue` set, and Kill is offered again. Not while a save of its work moves
   on (Windows, `save-progress.json`): then the row carries `saving_bytes`, says
-  "Saving its work · N MB", and the pane's Stopping the VM step says so too;
+  "Saving its work · N MB" (no size below 1 MB, as while only git works), and the pane's Stopping the VM step says so too;
   only once the save stalls (20 s without progress) or after 2 h is it late.
+  What the end of a stop has to say (`state.json` `notices` that the run did not
+  have before) comes as a notification.
 - A refused or failed request is forgotten at once: the row shows the real
   state again and the error is a notification. A Remove whose stop was taken
   but timed out stays `stopping` (overdue), because it is.
