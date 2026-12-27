@@ -2268,7 +2268,10 @@ async fn other_events_during_a_kill_are_not_lost() {
     let mut app = App::new();
     app.push_panel(panel);
     let mut dying = AgentPanel::new("codex");
-    dying.set_supervisor("no-such-sandbox".into());
+    // It runs, but its console can't be read, however often it is tried.
+    dying.set_supervisor("sbox-1".into());
+    dying.reconnecting = true;
+    dying.reconnect_attempts = super::run::MAX_RECONNECT_ATTEMPTS;
     app.push_panel(dying);
     let (first, second) = (app.panels[0].panel_id, app.panels[1].panel_id);
     app.focused_panel = 0;
@@ -2303,7 +2306,7 @@ async fn other_events_during_a_kill_are_not_lost() {
     assert_eq!(app.panels.len(), 1);
     assert_eq!(app.panels[0].panel_id, first);
     let said = &app.system_messages.last().unwrap().content;
-    assert!(said.contains("'codex' disconnected"), "{said}");
+    assert!(said.contains("'codex' dropped after"), "{said}");
 
     let kill = Command::Kill {
         panel: None,
@@ -4934,6 +4937,46 @@ mod a_start_under_way {
                 c.pump(Duration::from_millis(10)).await;
             }
             assert_eq!(c.app.panels.len(), 1, "{at_once} {read_error}");
+            c.restart().await;
+            assert_eq!(c.app.starts.len(), 1, "{:?}", c.app.status_message);
+            c.until("it is started", |c| c.app.starts.is_empty()).await;
+            assert_eq!(c.error(), None);
+            c.goes_on_in(&clone);
+        }
+    }
+
+    /// The same for a sandbox that ends by itself, whether `/restart` comes before the
+    /// TUI hears of the end or after it, and however it hears of it.
+    #[tokio::test]
+    async fn a_restart_of_an_ended_sandbox_goes_on_in_the_clone() {
+        for (heard, read_error) in [(false, false), (true, false), (true, true)] {
+            let (mut c, clone) = Case::with_work_and_env("end-order", "runs").await;
+            c.app.offered_restart = None;
+            c.down().await;
+            let panel_id = c.app.panels[0].panel_id;
+            if heard {
+                let end = match read_error {
+                    true => AppEvent::ConsoleReadError {
+                        panel_id,
+                        error: "gone".into(),
+                    },
+                    false => AppEvent::TerminalDisconnected {
+                        panel_id,
+                        error: None,
+                    },
+                };
+                let _ = handle_event(&mut c.app, end, &c.tx).await;
+                // Whatever that began.
+                for _ in 0..20 {
+                    c.pump(Duration::from_millis(10)).await;
+                }
+                assert_eq!(c.app.panels.len(), 1, "{read_error}");
+                c.goes_on_in(&clone);
+                let panel = &c.app.panels[0];
+                assert!(panel.exited.as_ref().unwrap().contains("sandbox ended"));
+                let said = &c.app.status_message.as_ref().unwrap().0;
+                assert!(said.contains("/restart goes on there"), "{said}");
+            }
             c.restart().await;
             assert_eq!(c.app.starts.len(), 1, "{:?}", c.app.status_message);
             c.until("it is started", |c| c.app.starts.is_empty()).await;

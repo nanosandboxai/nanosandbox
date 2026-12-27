@@ -65,8 +65,8 @@ sandbox."
 
 `/stop` leaves the project clone with its panel: `/restart` (and `/reconnect`) goes on
 in it, `/kill` saves it. The same goes for a restart that failed; the panel says where
-the clone is. When a sandbox ends by itself, its clone is saved to the project and
-removed, and `/restart` says so. A start never saves or removes a clone it finds: if an
+the clone is. A sandbox that ends by itself keeps its panel and its clone too, so
+`/restart` goes on there. A start never saves or removes a clone it finds: if an
 earlier sandbox of the same name worked in another clone, that
 one stays as it is, and the TUI names it and the command that saves it
 (`nanosb cleanup --clone <path>`). On Windows a sandbox made by
