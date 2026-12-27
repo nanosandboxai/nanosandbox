@@ -4927,8 +4927,8 @@ The tests end the helper they started (never one that was running before).
 `a_recreate_replaces_a_damaged_disk_and_keeps_the_rest` needs `NANOSB_E2FSCK`, the
 path of `e2fsck` with `debugfs` beside it (macOS: `brew install e2fsprogs`; Windows:
 Cygwin's `e2fsprogs`), and `a_shallow_lfs_project_is_saved_whole` needs `git-lfs`.
-On Windows the app is given its projects by their `\\?\` paths, as
-`canonicalize` returns them.
+On Windows most tests give the app its projects by their `\\?\` paths, as
+`canonicalize` returns them; git's own arguments are plain paths.
 
 Two more tests in the file use sandboxes of their own:
 `a_pane_runs_as_the_workload_user_and_starts_bring_the_agent` (the pane is
