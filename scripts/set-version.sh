@@ -11,7 +11,7 @@
 #   - sdk/python/pyproject.toml
 #   - sdk/typescript/package.json
 #   - sdk/java/pom.xml
-#   - guest/crates/exec-agent/Cargo.toml, and its own Cargo.lock
+#   - guest/crates/exec-agent/Cargo.toml
 #   - desktop/package.json, desktop/package-lock.json (root package entries)
 #   - ui/package.json, ui/package-lock.json (@nanosandbox/ui, root entries),
 #     and the linked `../ui` entry in desktop/package-lock.json
@@ -145,20 +145,6 @@ rewrite "$REPO_ROOT/guest/crates/exec-agent/Cargo.toml" '[package]' '
   in_pkg && /^version = / { if ($0 !~ "\"" new "\"") bad=1; found=1 }
   END { exit (bad || !found) }
 '
-
-# Its own lock file has the three of these crates that it is built from. A build
-# would write the new version there, and every checkout would be changed by it.
-for name in exec-agent nanosb-protocol runtime-config; do
-  rewrite "$REPO_ROOT/guest/crates/exec-agent/Cargo.lock" "name = \"$name\"" "
-    /^name = \"/ { want = (\$0 == \"name = \\\"$name\\\"\") }
-    want && /^version = / { sub(/^version = \".*\"/, \"version = \\\"\" new \"\\\"\"); want=0 }
-    { print }
-  " "
-    /^name = \"/ { want = (\$0 == \"name = \\\"$name\\\"\") }
-    want && /^version = / { found=1; if (\$0 != \"version = \\\"\" new \"\\\"\") bad=1; want=0 }
-    END { exit (bad || !found) }
-  "
-done
 
 # --- 7b. desktop app + UI kit (package.json, package-lock.json, tauri.conf.json)
 # Only the top-level `"version"` key (2-space indent) is the package's own

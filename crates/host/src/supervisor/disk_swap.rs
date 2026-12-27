@@ -20,11 +20,6 @@ const DISK: &str = "rw.ext4";
 /// Where a damaged one is kept meanwhile (see [`is_aside`]).
 pub const ASIDE: &str = "rw-damaged.ext4";
 
-/// Whether the disk of the sandbox in `dir` is set aside now, or could not be put back.
-pub fn is_set_aside(dir: &Path) -> bool {
-    !kept_disks(dir).is_empty()
-}
-
 /// A damaged disk set aside. Dropped without [`Swap::done`], it is put back.
 #[derive(Debug)]
 pub struct Swap {

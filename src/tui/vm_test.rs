@@ -30,23 +30,7 @@ use sandbox::AgentSandboxConfig;
 use super::app::{App, PanelMode};
 use super::commands::Command;
 use super::event::AppEvent;
-use super::run::{add_agent_from_config, handle_command, handle_event, kill_and_wait};
-
-/// Ends the sandbox of this name and removes its folder when a test is over, also one
-/// that failed: once it is down, as a supervisor without its folder leaves its VM.
-struct Ends(String);
-
-impl Drop for Ends {
-    fn drop(&mut self) {
-        match kill_and_wait(&self.0, Duration::from_secs(60)) {
-            Ok(()) => {
-                let dir = nanosb_host::supervisor::sandbox_dir(&self.0);
-                let _ = std::fs::remove_dir_all(dir);
-            }
-            Err(why) => eprintln!("{why}"),
-        }
-    }
-}
+use super::run::{add_agent_from_config, handle_command, handle_event};
 
 /// Run the full TUI VM end-to-end lifecycle.
 ///
@@ -68,7 +52,6 @@ impl Drop for Ends {
 #[ignore]
 async fn test_tui_vm_end_to_end() {
     let name = format!("tui-vm-test-{}", std::process::id());
-    let _ends = Ends(name.clone());
 
     // Build a minimal config for a plain shell image (no agent CLI).
     // A command is required: with none the guest just holds the VM open and
@@ -273,6 +256,13 @@ async fn test_tui_vm_end_to_end() {
         "supervisor for '{}' should be stopped after /kill",
         name
     );
+
+    // ── Cleanup (best-effort) ───────────────────────────────────────────
+    let _ = client.stop(true);
+    let sandbox_dir = client.sandbox_dir().to_path_buf();
+    if sandbox_dir.exists() {
+        let _ = std::fs::remove_dir_all(&sandbox_dir);
+    }
 }
 
 /// Interactive TTY end-to-end test.
@@ -290,7 +280,6 @@ async fn test_tui_vm_end_to_end() {
 #[ignore]
 async fn test_interactive_tty_roundtrip() {
     let name = format!("tui-interactive-test-{}", std::process::id());
-    let _ends = Ends(name.clone());
     // Default to a bare image; override with a real agent image (e.g. a local
     // registry Claude image) to prove the same path works there:
     //   NANOSB_TEST_INTERACTIVE_IMAGE=localhost:5050/claude:latest
@@ -374,6 +363,13 @@ async fn test_interactive_tty_roundtrip() {
         }
     }
 
+    let client = crate::supervisor::client::SupervisorClient::new(&name);
+    let _ = client.stop(true);
+    let sandbox_dir = client.sandbox_dir().to_path_buf();
+    if sandbox_dir.exists() {
+        let _ = std::fs::remove_dir_all(&sandbox_dir);
+    }
+
     assert!(
         saw_tty_yes,
         "guest stdin was not a TTY (expected TTY_CHECK:yes)"
@@ -396,7 +392,6 @@ async fn env_reaches_the_agent_by_the_restart_it_offers() {
     use ratatui::crossterm::event::{Event, KeyCode};
     let name = format!("tui-env-test-{}", std::process::id());
     let tmp = tempfile::tempdir().unwrap();
-    let _ends = Ends(name.clone());
     let project = tmp.path().canonicalize().unwrap().join("project");
     std::fs::create_dir(&project).unwrap();
     for args in [
@@ -546,7 +541,6 @@ async fn test_interactive_launches_agent_command() {
         std::env::set_var(key, "test-key");
     }
     let name = format!("tui-agent-cmd-test-{}", std::process::id());
-    let _ends = Ends(name.clone());
 
     let mut config = AgentSandboxConfig::builder()
         .name(&name)
@@ -586,6 +580,13 @@ async fn test_interactive_launches_agent_command() {
         }
     }
 
+    let client = crate::supervisor::client::SupervisorClient::new(&name);
+    let _ = client.stop(true);
+    let sandbox_dir = client.sandbox_dir().to_path_buf();
+    if sandbox_dir.exists() {
+        let _ = std::fs::remove_dir_all(&sandbox_dir);
+    }
+
     assert!(
         saw_output,
         "the real agent command produced no PTY output (agent did not launch)"
@@ -606,7 +607,6 @@ async fn docker_interactive_session_runs_as_developer() {
     let image = std::env::var("NANOSB_TEST_DOCKER_IMAGE")
         .unwrap_or_else(|_| "ghcr.io/nanosandboxai/nanosandbox/claude-docker:latest".to_string());
     let name = format!("tui-docker-dev-{}", std::process::id());
-    let _ends = Ends(name.clone());
     let dir = std::env::temp_dir().join(format!("nsb-tui-docker-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let manifest = dir.join("sandbox.yml");
@@ -662,6 +662,17 @@ async fn docker_interactive_session_runs_as_developer() {
         if screen.contains("DOCKER_INFO:") || tokio::time::Instant::now() > deadline {
             break;
         }
+    }
+
+    let client = crate::supervisor::client::SupervisorClient::new(&name);
+    let _ = client.stop(true);
+    let gone = tokio::time::Instant::now() + Duration::from_secs(30);
+    while client.is_running() && tokio::time::Instant::now() < gone {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    let sandbox_dir = client.sandbox_dir().to_path_buf();
+    if sandbox_dir.exists() {
+        let _ = std::fs::remove_dir_all(&sandbox_dir);
     }
 
     eprintln!("PTY screen:\n{screen}");

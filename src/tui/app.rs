@@ -381,12 +381,6 @@ pub struct AgentPanel {
     pub forwarded_ports: HashSet<u16>,
     /// Active project mount for this panel's sandbox.
     pub project_mount: Option<sandbox::ProjectMount>,
-    /// Its clone was made by another program, whose sandbox this panel joined: only
-    /// `/kill` removes it.
-    pub made_elsewhere: bool,
-    /// What the user was told that removing that clone deletes for good (empty:
-    /// nothing): the next `/kill` does it.
-    pub told_lost: Option<String>,
     /// Last known HEAD SHA in the clone (for commit auto-sync detection).
     pub last_known_head: Option<String>,
     /// Initial HEAD SHA of the clone at creation (base for committed files diff).
@@ -474,8 +468,6 @@ impl AgentPanel {
             sign_ins: Vec::new(),
             forwarded_ports: HashSet::new(),
             project_mount: None,
-            made_elsewhere: false,
-            told_lost: None,
             last_known_head: None,
             base_commit: None,
             sync_override: None,
@@ -594,33 +586,9 @@ pub struct Lacks {
 /// says how it ended is handled. Nobody else knows of what it made meanwhile.
 pub struct PanelStart {
     pub sandbox: String,
-    /// The save of the last run's work that it waits for.
-    pub backup: Option<StopBackup>,
     /// Set to `true`, it is given up and undone.
     pub cancel: tokio::sync::watch::Sender<bool>,
     pub task: tokio::task::JoinHandle<StartEnd>,
-}
-
-/// The save in the background of the work of a sandbox that ended by itself.
-pub struct Backup {
-    pub stop: StopBackup,
-    pub task: tokio::task::JoinHandle<()>,
-}
-
-/// Ends a [`Backup`].
-#[derive(Clone)]
-pub struct StopBackup {
-    pub clone: std::path::PathBuf,
-    /// Asked for before the save itself began.
-    pub asked: std::sync::Arc<std::sync::atomic::AtomicBool>,
-}
-
-impl StopBackup {
-    /// What was saved stays saved, and the clone is as it was. Its task ends then.
-    pub fn stop(&self) {
-        self.asked.store(true, std::sync::atomic::Ordering::SeqCst);
-        sandbox::clone_worker::stop_saving(&self.clone);
-    }
 }
 
 /// A [`PanelStart`] that is being undone.
@@ -660,9 +628,6 @@ pub struct App {
     pub killing: Option<Kill>,
     /// See [`Saving`].
     pub saving: Saving,
-    /// The work of sandboxes that ended by themselves, which goes to the project
-    /// while its clone stays, by panel.
-    pub backups: HashMap<u64, Backup>,
     /// Panels whose sandbox ended while another was being killed: they are
     /// next, one at a time.
     pub kill_next: std::collections::VecDeque<Kill>,
@@ -740,8 +705,6 @@ pub struct App {
     /// in the system popup. 'y' restarts, 'n'/Esc doesn't; the offer goes with
     /// the question.
     pub offered_restart: Option<(u64, String)>,
-    /// The same for a `/kill` that deletes what is saved nowhere.
-    pub offered_kill: Option<(u64, String)>,
     /// Startup runtime env pool (`.env`, `--env-file`, `--env`).
     /// This is in-memory only for the current process.
     pub runtime_env_pool: HashMap<String, String>,
@@ -841,7 +804,6 @@ impl App {
             should_quit: false,
             killing: None,
             saving: HashMap::new(),
-            backups: HashMap::new(),
             kill_next: Default::default(),
             show_mcp_sidebar: false,
             show_sandbox_sidebar: true,
@@ -880,7 +842,6 @@ impl App {
             undoing: None,
             command_history: CommandHistory::new(),
             offered_restart: None,
-            offered_kill: None,
             runtime_env_pool: HashMap::new(),
             metrics_poll_in_flight: false,
             host_capacity: None,

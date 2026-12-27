@@ -3,6 +3,7 @@
 pub mod boot;
 pub mod client;
 pub mod disk_swap;
+pub mod log_tail;
 pub mod save_progress;
 pub mod vm;
 

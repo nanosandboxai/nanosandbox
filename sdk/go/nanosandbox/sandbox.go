@@ -47,6 +47,29 @@ func (b *Sandbox) Start() error {
 	return err
 }
 
+// StartWithEnv starts the stopped sandbox with env. The values of its
+// environment are saved nowhere: what the helper can't find again is named in
+// the invalid_state error of Start, and has to be given here.
+func (b *Sandbox) StartWithEnv(env map[string]string) error {
+	return b.startWithEnv("start", env)
+}
+
+func (b *Sandbox) startWithEnv(verb string, env map[string]string) error {
+	if !b.Client.Supports("start_env") {
+		return &NanosbError{Code: "unsupported", Message: "this helper would start the sandbox without the environment it is given; update the runtime"}
+	}
+	vars := JsonObjectValue()
+	for k, v := range env {
+		vars.Set(k, JsonStringValue(v))
+	}
+	req := JsonObjectValue()
+	req.Set("type", JsonStringValue(verb))
+	req.Set("name", JsonStringValue(b.Name))
+	req.Set("env", vars)
+	_, err := b.Client.Call(req)
+	return err
+}
+
 // Stop stops the sandbox.
 func (b *Sandbox) Stop(force bool) error {
 	req := JsonObjectValue()
@@ -168,6 +191,11 @@ func (b *Sandbox) Restart() error {
 	req.Set("name", JsonStringValue(b.Name))
 	_, err := b.Client.Call(req)
 	return err
+}
+
+// RestartWithEnv is Restart of a stopped sandbox, with env as in StartWithEnv.
+func (b *Sandbox) RestartWithEnv(env map[string]string) error {
+	return b.startWithEnv("restart", env)
 }
 
 // WaitUntilStopped polls the sandbox state until it is stopped.

@@ -261,9 +261,7 @@ repositories inside the folder are worked on where they are. `branch:` and
   the sandbox's own disk. For many small files and for file watchers inside the
   project that is faster and closer to Linux, but the work is not in your folder
   until it is saved, and a save does not bring everything (below). It needs a git
-  repository with a commit, and git 2.31 or newer on your computer (an older one is named
-  when the sandbox starts: its saves can fail until you update it); any other folder is
-  shared anyway, and `apply` says so.
+  repository with a commit; any other folder is shared anyway, and `apply` says so.
 
 **Changed after 0.4.0-rc5:** up to it `isolated` was the default on Windows. A
 sandbox made then keeps its own disk, also after an update: nothing is switched
@@ -282,20 +280,10 @@ In detail:
   your repository's `refs/nanosb/<id>`. No branch of yours is written; merge
   that ref (`/apply`, or `git merge refs/nanosb/<id>`) as on macOS and Linux. None of the share limits below apply. Every stop first commits what is not committed yet (in each
   worktree, as the sandbox's user, without hooks) and brings the sandbox's
-  branch to `refs/nanosb/<id>` (`refs/nanosb/as-…` where another ref is in the way of
-  that name: `a` of `a/b`, `Fix` of `fix`), its other branches, its tags, a detached HEAD, stashes
+  branch to `refs/nanosb/<id>`, its other branches, a detached HEAD, stashes
   and other worktrees with work of their own to `refs/nanosb-more/<id>/…`, and
   its contents in Git LFS to your LFS store, each checked (up to 64 GB at
-  once; one that the sandbox has and that can't be brought counts as left there until your
-  store has it, also after you merged its commit: `lfs-due.json` in the sandbox's folder.
-  Merge the work, or give it a branch, before you run `git lfs prune`: that keeps the
-  contents of branches and tags only, and a later save does not notice what it removed).
-  That is done twice: first while programs still run, as it takes the longest, then
-  they are ended (SIGTERM and SIGHUP, 5 s, SIGKILL; a kill gives them 1 s, and nothing new
-  starts), and what they wrote meanwhile is saved the same way. Only that second
-  part makes the save complete: nothing is written after it. A sandbox whose guest
-  agent can't do that is of an earlier version, and gets a new one at its next
-  start. A stop goes on as long as the host makes progress (20 s without any
+  once). A stop goes on as long as the host makes progress (20 s without any
   end it); a kill does the same within 30 s, and a second kill ends it at
   once: a large save then usually stays on the sandbox's disk until its next
   Stop. After the save the guest writes its disks and holds them (`FLUSH`, 15 s
@@ -318,12 +306,9 @@ In detail:
   one name at its first start, `nanosb/<id>`, kept for its life in the file
   `workspace-branch` of its folder, so every save goes to the same
   `refs/nanosb/<id>` (one made by an earlier version keeps the branch its own
-  first start made). Repositories inside the project (a clone, a submodule) with work of
-  their own are named, not brought, and so is a folder or a repository there that
-  can't be read, and a changed file that git was told not to look at (`git update-index
-  --skip-worktree`, `--assume-unchanged`). A commit that only a tag holds in a
-  repository inside the project is not noticed: a clone's own release tags look the
-  same. Each complete save is recorded for its
+  first start made). A commit the agent makes while the sandbox is saved comes too, if
+  it is there when the guest bundles its branches. Repositories inside the project (a clone, a submodule) with work of
+  their own are named, not brought. Each complete save is recorded for its
   run; without one (a forced stop, a supervisor or a computer that stopped
   meanwhile, or a save that could not bring everything) the sandbox's work
   counts as unsaved: `nanosb rm`, `nanosb gc`, `nanosb apply --prune`, the TUI's
@@ -335,12 +320,7 @@ In detail:
 
   **What a save does not bring.** A save brings what git has: commits, and what it
   can commit. It never brings the files git ignores (`.env`, build output,
-  databases): the record names the topmost of them and how many there are, and every
-  question before a remove says so. The save is complete all the same. (A save by
-  0.4.0-rc5 or earlier did not end programs first: it may lack what they wrote last.)
-  A complete save also counts only as long as a ref of the project has its commit:
-  delete `refs/nanosb/<id>`, or one under `refs/nanosb-more/<id>/`, without merging it, and the sandbox counts as unsaved
-  again. So nothing deletes a sandbox
+  databases) nor anything written after the save. So nothing deletes a sandbox
   with an `isolated` workspace on the word of its record, however complete its last
   save was. `nanosb rm`, `nanosb gc`, `nanosb apply --prune` (its `--dry-run` says
   "kept"), `/gc`, an SDK's or the helper's remove, also with force, and a create

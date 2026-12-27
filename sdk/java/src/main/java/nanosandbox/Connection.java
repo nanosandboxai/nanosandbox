@@ -133,6 +133,7 @@ public final class Connection implements AutoCloseable {
         msg.set("sdk_version", Json.ofString(ManagedRuntime.SDK_VERSION));
         msg.set("protocol_min", Json.ofString(PROTOCOL_MIN));
         msg.set("protocol_max", Json.ofString(PROTOCOL_MAX));
+        msg.set("accept_unknown_capabilities", Json.ofBool(true));
         send(msg);
         Json resp = recv();
         String rtype = resp.getStr("type");

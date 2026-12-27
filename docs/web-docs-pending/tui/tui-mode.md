@@ -65,13 +65,9 @@ sandbox."
 
 `/stop` leaves the project clone with its panel: `/restart` (and `/reconnect`) goes on
 in it, `/kill` saves it. The same goes for a restart that failed; the panel says where
-the clone is. A sandbox that ends by itself keeps its panel and its clone too, so
-`/restart` goes on there; its work is saved to the project as `refs/nanosb/<id>` meanwhile,
-and a later start of that name says so. A panel that joined a sandbox which another program
-started (the desktop app, another TUI) leaves that sandbox's clone as it is at `/quit` and
-`/destroy`, and names it; only `/kill` saves and removes it,
-and asks first if git ignores files there: those are not saved, and go with the clone. A start never saves or removes a clone it finds: if an
-earlier sandbox of the same name worked in another clone, that
+the clone is. When a sandbox ends by itself, its clone is saved to the project and
+removed, and `/restart` says so. A start never saves or removes a clone it finds: if an
+earlier sandbox of the same name, or the one a panel joined, worked in another clone, that
 one stays as it is, and the TUI names it and the command that saves it
 (`nanosb cleanup --clone <path>`). On Windows a sandbox made by
 0.4.0-rc1 to rc5 works on its own disk: `/restart` of a stopped one says what is only
@@ -82,7 +78,7 @@ its clone.
 A project's symbolic links and executable files are the same in the sandbox and
 in the saved work on macOS, Linux and Windows.
 
-At teardown (`/kill`, `/destroy`) each clone is
+At teardown (`/kill`, `/destroy`, a sandbox that ended) each clone is
 auto-committed and its branch fetched back to `refs/nanosb/<id>`. If the agent
 left a clone on another branch or a detached HEAD with commits the branch
 lacks, that HEAD is saved too, under a new `refs/nanosb/<id>-moved-<n>` (never
@@ -176,10 +172,9 @@ variables when it starts, so the TUI asks "Restart it now? (y/n)": `y` stops the
 and starts it with the value, in the same project clone; `n` leaves that to a later
 `/restart`. A headless panel's agent then runs its task again from the start, also one
 that had ended; the question says so. The value is kept for this run of the TUI only (a saved session holds its
-name). Spaces in a value are kept as they are typed. A panel that joined a sandbox which
-was running already works the same way, if that sandbox's records say in which project
-clone it runs. If they don't, it needs `/stop` and then `/restart`, which makes a new
-clone; the TUI says how to save the one it had. `/env` alone lists the variables as `KEY=****`; no part of a value is shown.
+name). A panel that joined a sandbox which was running already, in a project clone, needs
+`/stop` and then `/restart`, which makes a new clone; the TUI says how to save the one it
+had. `/env` alone lists the variables as `KEY=****`; no part of a value is shown.
 
 If the browser can't be opened for a sign-in page, or there is no desktop (over SSH),
 the TUI shows its address. Only `http`
