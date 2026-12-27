@@ -831,7 +831,7 @@ impl Sandbox {
     }
 
     /// [`Sandbox::exec_stream_until`] with `input` sent to the command's
-    /// stdin first, as `exec_input` frames of at most [`EXEC_INPUT_CHUNK`]
+    /// stdin first, as `exec_input` frames of at most [`INPUT_CHUNK`]
     /// bytes each (a frame stays well under the helper's line limit, JSON
     /// escapes included). The wire has no end of input for an exec: the
     /// command reads as many bytes as it is told (`head -c <n>`).
@@ -850,7 +850,7 @@ impl Sandbox {
         }
         let mut conn = self.client.open()?;
         conn.call_stream(&ExecStream(Box::new(req)))?;
-        for data in input_chunks(input, EXEC_INPUT_CHUNK) {
+        for data in input_chunks(input, INPUT_CHUNK) {
             conn.send(&ExecInput {
                 data: data.to_string(),
             })?;
@@ -1539,8 +1539,7 @@ pub struct AttachSession {
 impl AttachSession {
     /// Send raw bytes to the guest console.
     pub fn send_input(&mut self, bytes: &[u8]) -> Result<()> {
-        let data = String::from_utf8_lossy(bytes).into_owned();
-        self.control(&AttachInput { data })
+        input_frames(bytes, |data| self.control(&AttachInput { data }))
     }
 
     /// Resize the attached PTY.
@@ -1609,14 +1608,26 @@ impl AttachSession {
     }
 }
 
-/// The most text of one `exec_input` frame of
-/// [`Sandbox::exec_stream_with_input_until`].
-pub const EXEC_INPUT_CHUNK: usize = 64 * 1024;
+/// The most text of one `exec_input` or `attach_input` frame: a longer input is
+/// sent in several, as the helper refuses a frame that is too long.
+pub const INPUT_CHUNK: usize = 64 * 1024;
 
 /// How early a read timeout may end before the deadline it was set for and
 /// still be that deadline: a Windows pipe's timer runs in ticks of about
 /// 16 ms.
 const TIMER_SLACK: Duration = Duration::from_millis(50);
+
+/// Send all of `input`, as text, in frames; an empty one too is a frame.
+fn input_frames(input: &[u8], mut send: impl FnMut(String) -> Result<()>) -> Result<()> {
+    let text = String::from_utf8_lossy(input);
+    if text.is_empty() {
+        return send(String::new());
+    }
+    for piece in input_chunks(&text, INPUT_CHUNK) {
+        send(piece.to_string())?;
+    }
+    Ok(())
+}
 
 /// `text` in pieces of at most `max` bytes, each cut at a character's start.
 fn input_chunks(text: &str, max: usize) -> impl Iterator<Item = &str> {
@@ -1646,8 +1657,7 @@ pub struct ExecPtySession {
 impl ExecPtySession {
     /// Send raw bytes to the guest process's stdin.
     pub fn send_input(&mut self, bytes: &[u8]) -> Result<()> {
-        let data = String::from_utf8_lossy(bytes).into_owned();
-        self.control(&ExecInput { data })
+        input_frames(bytes, |data| self.control(&ExecInput { data }))
     }
 
     /// Resize the exec PTY.
@@ -1789,9 +1799,10 @@ impl PtyWriter {
     /// with U+FFFD — the same lossy conversion as
     /// [`ExecPtySession::send_input`].
     pub fn input(&mut self, bytes: &[u8]) -> Result<()> {
-        let data = String::from_utf8_lossy(bytes).into_owned();
-        nanosb_protocol::write_message(&mut self.stream, &ExecInput { data })?;
-        Ok(())
+        input_frames(bytes, |data| {
+            nanosb_protocol::write_message(&mut self.stream, &ExecInput { data })?;
+            Ok(())
+        })
     }
 
     /// Resize the exec PTY.
@@ -2251,6 +2262,71 @@ mod tests {
             }
         }
         assert_eq!(out, "hi");
+    }
+
+    /// A large input goes in frames, none cut within a character; an empty one is
+    /// still a frame.
+    #[test]
+    fn sessions_send_large_input_in_frames() {
+        use nanosb_platform::local::LocalListener;
+        use nanosb_protocol::{read_message, write_message, PROTOCOL_VERSION};
+        let ok = || Response::Ok {
+            version: "test".into(),
+        };
+        let text = "x\u{20ac}".repeat(40_000);
+        type Send = fn(&Sandbox, &[&[u8]]);
+        let attach: Send = |sb, inputs| {
+            let mut session = sb.attach_session().unwrap();
+            inputs.iter().for_each(|i| session.send_input(i).unwrap());
+        };
+        let pty: Send = |sb, inputs| {
+            let mut session = sb.exec_pty(ExecRequest::new("cat")).unwrap();
+            inputs.iter().for_each(|i| session.send_input(i).unwrap());
+        };
+        let split: Send = |sb, inputs| {
+            let session = sb.exec_pty(ExecRequest::new("cat")).unwrap();
+            let (_reader, mut writer) = session.split().unwrap();
+            inputs.iter().for_each(|i| writer.input(i).unwrap());
+        };
+        for (n, send) in [attach, pty, split].into_iter().enumerate() {
+            let file = format!("nsb-frames{}-{n}.sock", std::process::id());
+            let path = std::env::temp_dir().join(file);
+            let listener = LocalListener::bind(&path).unwrap();
+            // Two connections: the client's first look, and the session.
+            let helper = std::thread::spawn(move || {
+                let mut frames = Vec::new();
+                for _ in 0..2 {
+                    let stream = listener.accept().unwrap();
+                    let mut w = stream.try_clone().unwrap();
+                    let mut r = std::io::BufReader::new(stream);
+                    let mut line = String::new();
+                    while let Ok(Some(req)) = read_message(&mut r, &mut line) {
+                        let answer = match req {
+                            Request::Hello(_) => Response::HelloOk(HelloResponse {
+                                protocol: PROTOCOL_VERSION.into(),
+                                helper_version: "test".into(),
+                                capabilities: Capability::all().to_vec(),
+                            }),
+                            Request::AttachInput { data } | Request::ExecInput { data } => {
+                                frames.push(data);
+                                ok()
+                            }
+                            _ => ok(),
+                        };
+                        let _ = write_message(&mut w, &answer);
+                    }
+                }
+                frames
+            });
+            let client = SandboxClient::connect(&path).unwrap();
+            send(&client.sandbox("a"), &[text.as_bytes(), b""]);
+            drop(client);
+            let frames = helper.join().unwrap();
+            assert_eq!(frames.len(), 4, "three, and the empty one");
+            assert!(frames.iter().all(|f| f.len() <= INPUT_CHUNK), "too long");
+            assert!(frames.concat() == text, "damaged");
+            let _ = std::fs::remove_file(&path);
+        }
     }
 
     /// A console that ends while an input waits for its ack: the input fails,
@@ -2743,7 +2819,7 @@ mod tests {
                     match req {
                         Request::ExecStream(_) => write_message(&mut w, &ok).unwrap(),
                         Request::ExecInput { data } => {
-                            assert!(data.len() <= EXEC_INPUT_CHUNK);
+                            assert!(data.len() <= INPUT_CHUNK);
                             frames += 1;
                             got.push_str(&data);
                             write_message(&mut w, &ok).unwrap();

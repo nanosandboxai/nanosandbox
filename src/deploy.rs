@@ -236,11 +236,12 @@ pub fn restart_should_respawn(err: &nanosb_client::Error) -> bool {
     use nanosb_client::Error;
     match err {
         Error::Connect(_) | Error::Unsupported(_) => true,
-        // (Transport: the sandbox stops, and did not take it.)
-        Error::Protocol(p) => matches!(
-            p.code,
-            nanosb_protocol::ErrorCode::Unsupported | nanosb_protocol::ErrorCode::Transport
-        ),
+        // (One that stops did not take it.)
+        Error::Protocol(p) => {
+            p.code == nanosb_protocol::ErrorCode::Unsupported
+                || p.message
+                    .starts_with(&format!("{};", crate::supervisor::STOPPING))
+        }
         Error::Io(e) => !matches!(
             e.kind(),
             std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
@@ -328,6 +329,7 @@ fn start_for(
     if let Some(given) = env.given {
         origin.now_from(given, env.flags);
     }
+    origin.record_files();
     let boot_env_json = serde_json::to_string(&found.env)?;
 
     // Held until it runs.
@@ -440,11 +442,13 @@ mod tests {
         assert!(restart_should_respawn(&Error::Unsupported(
             "restart".into()
         )));
-        for code in [ErrorCode::Unsupported, ErrorCode::Transport] {
-            assert!(restart_should_respawn(&Error::Protocol(
-                ProtocolError::new(code, "restart")
-            )));
-        }
+        assert!(restart_should_respawn(&Error::Protocol(
+            ProtocolError::new(ErrorCode::Unsupported, "restart")
+        )));
+        let stopping = "the sandbox is stopping; `restart` works once it runs again";
+        assert!(restart_should_respawn(&Error::Protocol(
+            ProtocolError::invalid_state(stopping)
+        )));
         assert!(restart_should_respawn(&Error::Io(IoError::from(
             ErrorKind::BrokenPipe
         ))));

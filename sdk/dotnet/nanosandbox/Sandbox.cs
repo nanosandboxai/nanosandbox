@@ -450,11 +450,14 @@ public class Sandbox {
 
     // Volumes / secrets / snapshots -------------------------------------
 
+    /// Create a volume; without `dir` (null) the runtime chooses its folder.
     public JsonValue volumeCreate(String volumeName, String dir) {
         JsonValue req = verb("volume_create");
         JsonValue vol = JsonValue.makeObject();
         vol.put("name", JsonValue.of(volumeName));
-        vol.put("dir", JsonValue.of(dir));
+        if (dir != null) {
+            vol.put("dir", JsonValue.of(dir));
+        }
         req.put("volume", vol);
         return client.call(req);
     }
@@ -586,6 +589,12 @@ public class AttachSession {
     private NanosbError failure;
     private bool answersRequest;
 
+    /// Held for a whole input: no other comes between its frames.
+    private readonly object typing = new object();
+    /// The most of a text in one `attach_input` frame, 64 KiB at most: the
+    /// helper refuses a frame that is too long.
+    private const int InputChunk = 16 * 1024;
+
     public AttachSession(Conn conn) {
         this.conn = conn;
         this.pending = new Queue<JsonValue>();
@@ -593,10 +602,21 @@ public class AttachSession {
 
     public void sendInput(byte[] data) {
         String text = new String(conn.utf8Codec().GetChars(data));
-        JsonValue req = JsonValue.makeObject();
-        req.put("type", JsonValue.of("attach_input"));
-        req.put("data", JsonValue.of(text));
-        control(req);
+        lock (typing) {
+            int at = 0;
+            do {
+                int end = Math.Min(at + InputChunk, text.Length);
+                // Not between the halves of a character.
+                if (end < text.Length && Char.IsLowSurrogate(text[end])) {
+                    end--;
+                }
+                JsonValue req = JsonValue.makeObject();
+                req.put("type", JsonValue.of("attach_input"));
+                req.put("data", JsonValue.of(text.Substring(at, end - at)));
+                control(req);
+                at = end;
+            } while (at < text.Length);
+        }
     }
 
     public void resize(int cols, int rows) {

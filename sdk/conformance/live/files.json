@@ -1,0 +1,22 @@
+{
+  "why": "the other file calls, also to and from the host",
+  "steps": [
+    {"op": "create", "box": "${run}-a"},
+    {"op": "fs_mkdir", "box": "${run}-a", "path": "/tmp/d/e", "recursive": true},
+    {"op": "fs_write", "box": "${run}-a", "path": "/tmp/d/a", "data": "čau"},
+    {"op": "fs_copy", "box": "${run}-a", "from": "/tmp/d/a", "to": "/tmp/d/b"},
+    {"op": "fs_rename", "box": "${run}-a", "from": "/tmp/d/b", "to": "/tmp/d/c"},
+    {"op": "fs_list", "box": "${run}-a", "path": "/tmp/d", "expect": {"a": 4, "c": 4, "e": "dir"}},
+    {"op": "fs_stat", "box": "${run}-a", "path": "/tmp/d/c", "expect": {"is_dir": false, "size": 4}},
+    {"op": "fs_remove", "box": "${run}-a", "path": "/tmp/d/a"},
+    {"op": "fs_exists", "box": "${run}-a", "path": "/tmp/d/a", "expect": false},
+    {"op": "fs_exists", "box": "${run}-a", "path": "/tmp/d/c", "expect": true},
+    {"op": "fs_remove_dir", "box": "${run}-a", "path": "/tmp/d", "recursive": true},
+    {"op": "fs_exists", "box": "${run}-a", "path": "/tmp/d", "expect": false},
+    {"op": "host_write", "path": "${tmp}/in.txt", "data": "from the host\n"},
+    {"op": "fs_copy_from_host", "box": "${run}-a", "host_path": "${tmp}/in.txt", "path": "/tmp/in.txt"},
+    {"op": "fs_write", "box": "${run}-a", "path": "/tmp/in.txt", "data": "and the guest\n", "append": true},
+    {"op": "fs_copy_to_host", "box": "${run}-a", "path": "/tmp/in.txt", "host_path": "${tmp}/out.txt"},
+    {"op": "host_read", "path": "${tmp}/out.txt", "expect": "from the host\nand the guest\n"}
+  ]
+}

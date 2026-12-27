@@ -25,7 +25,9 @@ resolution. One transport carries everything: `exec_stream`, `attach`,
     directory. It is served from the moment the supervisor writes `starting`;
     until the guest agent answers only `ping`, `status` and `stop` / `kill` /
     `remove` / `drain` are served, every other verb answers `invalid_state`
-    ("… is starting") (see `docs/runtime-capability-contract.md` §3.1).
+    ("… is starting") (see `docs/runtime-capability-contract.md` §3.1). While
+    the sandbox stops, `wait` is served beside those, and every other verb
+    answers `invalid_state` ("… is stopping").
   - `exec.sock` — per-sandbox exec bridge socket.
   - `helper.sock` — the global helper daemon socket, relative to
     `$HOME/.nanosandbox`.
@@ -302,7 +304,8 @@ frames terminated by an exit/done (see §6).
 
 Sandbox-scoped verbs carry an optional `name`. On a per-sandbox socket the name
 may be omitted (the socket is already bound to one sandbox); on the global
-helper socket it is required.
+helper socket it is required: without it the answer is `bad_request`, and for a
+sandbox that does not exist it is `not_found`, whatever the verb.
 
 A name is one normal path component, as it names a folder of the host: not empty
 or blank, not `.` or `..`, and without `/`, `\`, control characters or a drive
@@ -424,6 +427,12 @@ timeout_secs?, stdin?, rlimits, tty?, cols?, rows?, workload_user? }`.
 (initial size `cols`×`rows`) and makes `exec_stream` a bidirectional session
 (see §6).
 
+**`stdin`** is for `exec` alone: the command gets all of the text and then the end
+of its input, and may leave a part unread; with `""` it gets the end at once.
+Without the field its input stays open and empty, so a command that reads to the
+end of it does not end. Helpers up to 0.3.0 ignored the field. An `exec_stream`
+takes its input as `exec_input` frames instead.
+
 **Who it runs as.** `exec`, `exec_stream`, `exec_default`, `shell` and the
 `fs_*` verbs run as the spec `user`, with that user's home, when the spec has
 no `command` and no Docker; beside a `command`, with Docker, or without a spec
@@ -443,7 +452,18 @@ Runtimes whose guest exec agent predates this clamp return **no bytes** for a
 window that runs past the end of the file; the fix ships with the next runtime
 bundle / exec-agent release.
 
-**`FsWriteSpec`** — `{ name?, path, data_base64, append, mode? }`.
+**`FsWriteSpec`** — `{ name?, path, data_base64, append, mode? }`. The whole
+request, as one line, is at most 16 MiB: a file of about 12 MB. A longer one is
+answered `bad_request`; write such a file with `fs_write_stream`. The same holds for
+every request, so for the `stdin` of an `exec` too, and the connection goes on. (Helpers up to
+0.3.0 took 1 MiB, about 768 KB of a file, and closed the connection on more.)
+
+A body frame of a stream (`fs_data`, `exec_input`, `attach_input`) has the same
+limit. A longer one ends its stream: the client gets an `error` frame
+(`bad_request`) as the last frame, the command of an `exec_stream` is killed, and
+the connection serves the next request. Clients send input in smaller frames, each
+cut at a character: at most 64 KiB in the SDKs. (Helpers up to 0.3.0 took 1 MiB for these
+too, and did not answer a longer one.)
 
 **`FsWriteStreamSpec`** — `{ name?, path, append, mode? }`. The opening frame of
 a streamed write; `fs_data` frames follow.
@@ -648,7 +668,20 @@ The contract:
    - An `error` frame can end any of them, also after other frames. The client
      must report it: nothing follows, and the connection can stay open.
 4. The client must not send another request on the same connection until the
-   stream has terminated.
+   stream has terminated. Then the connection serves the next one, as after any
+   other answer. (Helpers up to 0.3.0 did not after `exec_stream` and `attach`: a
+   client that has to work with them opens a new connection.) Input frames that
+   were still under way when the stream ended are dropped without an answer, also one
+   that is too long: a stream has one last frame.
+5. A client ends a stream early by closing the connection. The helper notices it
+   at once for `exec_stream` and `attach`, also when they say nothing (closing only
+   the sending side counts, too): the command of an `exec_stream` is killed, a
+   console only loses a listener. Input that was sent before is still handed on as
+   long as it is taken; when nothing takes it for half a second the rest is dropped.
+   A sandbox's own socket does the same for `exec_stream`. An `exec_stream` that ends
+   with an error, and not with the command's exit, ends the command too.
+   For `create`, `start`, `restart` and `image_pull` a client that only closed its
+   sending side has not left: it gets the answers to all it had sent.
 
 **Interactive carve-out.** A tty `exec_stream` (`ExecRequest.tty: true`) is
 bidirectional: after the opening ack the client may interleave `exec_input`
@@ -656,8 +689,8 @@ bidirectional: after the opening ack the client may interleave `exec_input`
 `ok` ack, until the terminal `guest exit`/`error` frame. This is the same
 client→server-frame pattern already used by `fs_write_stream`. An
 `exec_stream` without a tty takes `exec_input` too. Sent outside an
-`exec_stream`, these frames are answered `unsupported` by the helper
-(`invalid_state` on a sandbox's own socket).
+`exec_stream` and not right behind one, these frames are answered `unsupported` by
+the helper (`invalid_state` on a sandbox's own socket).
 
 `attach` works the same way with `attach_input` and `attach_resize`. The ack of
 such a frame is not always the next frame: the helper sends `guest` output as
@@ -673,6 +706,34 @@ A sandbox is `starting → running → (stopped | error)`. A **terminal** state
 that dies without a clean exit is reconciled to a deterministic terminal code
 (`128 + signal`, e.g. `137` for `SIGKILL`; `255` when unknowable) — a sandbox is
 never left stuck in `running`.
+
+### When the sandbox ends
+
+A client that asks the helper is always told, however the sandbox ends: its
+program ends, it is stopped, killed or removed, or its supervisor dies.
+
+| Request under way, or sent while it ends | Answer |
+|---|---|
+| `wait` | `wait` with the exit code and the state. When the supervisor died without saying how the run ended: `stopped` (`error` while it was starting) with 255 |
+| `status` | the state; once it is over, the terminal one |
+| `logs` with `follow: true` | the rest of the log, then `done`; an `error` frame (`transport`) when the rest is gone, as the sandbox was started again or its folder removed |
+| `metrics_stream` | `done` |
+| `attach` | `guest exit` with the exit code |
+| `exec_stream`, `fs_write_stream` | `guest error` for the command, or an `error` frame (`transport`) |
+| `stop`, `kill`, `drain`, `remove` | `ok` |
+| anything else | `invalid_state` while it stops and afterwards; `transport` for a request the sandbox had taken and can't answer any more |
+
+`wait` is about the run that is under way when it is asked. It does not end with a
+`restart` of the running sandbox, which is the same supervisor going on, but with
+that of the last boot. A sandbox that was stopped and then started again is
+another run: who waited is told the end of the first, or 255 when that is not known
+any more. `get`, `list` and `status` show a sandbox whose supervisor died as
+`stopped` with 255, too; the time of such an end is that of the last word in its
+state and logs.
+
+On a sandbox's own socket the supervisor answers in the same way, and exits only
+after the requests it took are answered (up to 5 s). One that dies closes the
+connection.
 
 While `starting`, the persisted `state.json` may also carry an optional `boot`
 object with the current boot phase (`image`, `rootfs`, `network`, `vm`,
@@ -719,7 +780,8 @@ pid is still this supervisor, different means the pid was reused. Clock
 changes do not affect it. A reader that cannot read a stamp (or finds none in
 the file) must not treat that as a mismatch. It is omitted when it could not
 be read, and files written before it existed read as absent; it is a file
-field only.
+field only. A terminal state keeps it without a `supervisor_pid`: it tells whose
+end that is, when the sandbox has been started again since.
 
 `fs_write_stream` is the inverse: the client sends the opening request, reads
 the ack, then sends one `fs_data` frame per chunk (each answered with an `ok`
@@ -742,12 +804,6 @@ directory). Two paths, chosen by the caller:
   serves `restart` (and `start`) by spawning a fresh supervisor from the
   persisted `deploy.json`, then answering once the sandbox is `running`.
 
-While a sandbox stops, every request that reached it is answered before its
-supervisor ends: `status` with the state, `stop` and `kill` with `ok`, `wait` with
-the end once it is there. Any other is refused with `transport` ("the sandbox is
-stopping"). When a supervisor goes away without an answer, the helper answers
-`status` and `wait` from the state it left.
-
 A stopped sandbox needs its environment again. The values (the spec's `env`,
 `secret_env` and registry auths) are in none of its files; their names are. The
 helper looks for them where they came from (`nanosb run` files, the `sandbox.yml`).
@@ -765,7 +821,9 @@ running sandbox a non-empty `env` is `invalid_state`: a restart in place keeps
 the environment.
 
 In both cases `running → starting → running` is observable; a boot failure
-leaves the sandbox in `error` and the request returns an `internal` error.
+leaves the sandbox in `error` and the request returns an `internal` error. One
+that could not be tried (the sandbox is being started already, has no spec, or the
+host has no room for it) is `invalid_state`. The same holds for `start`.
 
 The in-place path can take longer than the usual per-request timeout: with
 Docker enabled it first drains dockerd (up to 25 s), then stops, re-boots, and
@@ -776,8 +834,8 @@ restart` falls back to respawning the supervisor only when the request was
 never delivered (no endpoint, broken connection, or `restart` unsupported),
 never after a delivered request, so it cannot race an in-place restart.
 `stop` keeps the sandbox directory (and therefore its persisted spec);
-`nanosb gc` may reclaim it, after which `restart`/`start` answer
-`invalid_state` because there is no spec left to boot.
+`nanosb gc` may reclaim it, after which `restart`/`start` answer `not_found`.
+A directory without a spec to boot answers `invalid_state`.
 
 ### images
 
@@ -845,9 +903,9 @@ on.
 
 | Code | Meaning |
 |---|---|
-| `bad_request` | The request could not be parsed / is malformed, or a name in it is none (§4). |
+| `bad_request` | The request could not be parsed / is malformed, or a name in it is none or missing (§4). |
 | `incompatible_version` | The protocol version is incompatible. |
-| `not_found` | The named sandbox does not exist. |
+| `not_found` | The named sandbox (snapshot, volume) does not exist. |
 | `invalid_state` | The sandbox exists but is not in a state to serve the request. |
 | `unsupported` | The requested verb is not supported by this helper build. |
 | `unauthorized` | Authentication / authorisation failure. |

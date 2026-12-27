@@ -2,13 +2,14 @@
 //! was asked is answered: a connection that closes without a word says neither how
 //! the sandbox ended nor that it did.
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 /// How long a client that has connected may take to say what it wants.
 pub const TO_ASK: Duration = Duration::from_secs(1);
-/// How long the end waits for the last answers.
+/// How long the end waits for the last answers, in all: on Windows the next
+/// supervisor has the pipe's name only once this process is gone.
 const LAST_ANSWERS: Duration = Duration::from_secs(5);
 /// For a connection that nobody has taken from the endpoint yet.
 const QUIET: Duration = Duration::from_millis(50);
@@ -21,7 +22,6 @@ enum Owes {
 }
 
 static OWED: Mutex<Vec<(u64, Owes)>> = Mutex::new(Vec::new());
-static OVER: AtomicBool = AtomicBool::new(false);
 
 fn owed() -> MutexGuard<'static, Vec<(u64, Owes)>> {
     OWED.lock().unwrap_or_else(|e| e.into_inner())
@@ -55,7 +55,15 @@ impl Owed {
         self.set(Some(Owes::Answer));
     }
 
-    /// It has its answer, or follows a stream, which ends with the sandbox.
+    /// It has its answer. After the greeting its request comes next.
+    pub fn answered(&self, greeting: bool) {
+        match greeting {
+            true => self.greeted(),
+            false => self.nothing(),
+        }
+    }
+
+    /// Nothing, or a stream that ends when its client says so.
     pub fn nothing(&self) {
         self.set(None);
     }
@@ -67,20 +75,14 @@ impl Drop for Owed {
     }
 }
 
-/// The sandbox's end is written, or never will be: who waits for it need not any more.
-pub fn is_over() -> bool {
-    OVER.load(Ordering::SeqCst)
-}
-
 /// The end of the sandbox is written: give the last answers, before this process ends
 /// or removes the sandbox's folder.
 pub fn answer_all() {
-    OVER.store(true, Ordering::SeqCst);
-    settle(LAST_ANSWERS);
+    static UNTIL: OnceLock<Instant> = OnceLock::new();
+    settle(*UNTIL.get_or_init(|| Instant::now() + LAST_ANSWERS));
 }
 
-fn settle(within: Duration) {
-    let end = Instant::now() + within;
+fn settle(end: Instant) {
     let mut quiet_since = None;
     while Instant::now() < end {
         let now = Instant::now();
@@ -115,7 +117,7 @@ mod tests {
                 std::thread::sleep(held);
                 drop(one);
             });
-            settle(ms(1500));
+            settle(start + ms(1500));
             let took = start.elapsed();
             t.join().unwrap();
             took

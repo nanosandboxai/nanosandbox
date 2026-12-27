@@ -7,16 +7,23 @@
 //! served by that sandbox's supervisor over its own control socket, which this
 //! daemon proxies verbatim.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
+use serde::Deserialize;
+
+use nanosb_cli::supervisor::client::{ended_unseen, is_end_of, Life, SupervisorClient};
+use nanosb_cli::supervisor::{proto, transport, SupervisorState};
 use nanosb_platform::local::{LocalListener, LocalStream};
 use nanosb_platform::sys;
 
 use nanosb_protocol::{
     read_message, write_message, Capability, ErrorCode, HelloResponse, ProtocolError, Request,
-    Response, SandboxInfo, SandboxList,
+    Response, SandboxInfo, SandboxList, StreamEvent,
 };
 
 const HELPER_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -225,7 +232,17 @@ fn bind_unless_served(socket: &Path) -> std::io::Result<Option<LocalListener>> {
     LocalListener::bind(socket).map(Some)
 }
 
+/// The environment variable that names a file for the helper's log, which else
+/// goes to standard error: most SDKs start it without one.
+const HELPER_LOG_ENV: &str = "NANOSB_HELPER_LOG";
+
 fn serve(socket: &Path) -> anyhow::Result<()> {
+    if let Some(log) = std::env::var_os(HELPER_LOG_ENV).filter(|log| !log.is_empty()) {
+        if let Err(e) = sys::stderr_to_file(Path::new(&log)) {
+            let log = Path::new(&log).display();
+            eprintln!("nanosb-runtime: cannot write the log to {log} ({HELPER_LOG_ENV}): {e}");
+        }
+    }
     if let Some(parent) = socket.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -256,20 +273,81 @@ fn serve(socket: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// What a client sent.
+enum Sent {
+    Request(Request),
+    /// It has left.
+    Nothing,
+    /// No request: the answer, after which the connection ends.
+    Malformed(ProtocolError),
+    /// A line that was read over, as it is too long: the answer, and whether it was
+    /// `input` of a stream.
+    TooLong {
+        refusal: Response,
+        input: bool,
+    },
+}
+
+/// The client's next line. No more of it is held than a request may have.
+fn read_request(client: &mut BufReader<LocalStream>) -> Sent {
+    loop {
+        let mut line = String::new();
+        match transport::read_request_line(client, &mut line, transport::MAX_REQUEST_LINE) {
+            Ok(0) => return Sent::Nothing,
+            // (A blank line only keeps the connection alive.)
+            Ok(_) if line.trim().is_empty() => {}
+            Ok(_) => {
+                return match serde_json::from_str(line.trim()) {
+                    Ok(req) => Sent::Request(req),
+                    Err(e) => {
+                        Sent::Malformed(ProtocolError::bad_request(format!("decode frame: {e}")))
+                    }
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
+                return Sent::TooLong {
+                    refusal: proto::too_long(&e),
+                    input: proto::was_input(&line),
+                }
+            }
+            Err(_) => return Sent::Nothing,
+        }
+    }
+}
+
 fn handle(stream: LocalStream) -> anyhow::Result<()> {
     let mut writer = stream.try_clone()?;
     let mut reader = BufReader::new(stream);
-    let mut scratch = String::new();
+
+    let mut next = None;
+    let mut after_stream = false;
 
     loop {
-        let req: Request = match read_message(&mut reader, &mut scratch) {
-            Ok(Some(r)) => r,
-            Ok(None) => return Ok(()),
-            Err(e) => {
+        // Input that was under way when its stream ended is dropped: the client
+        // reads no answer to it any more.
+        let sent = match next.take() {
+            Some(sent) => sent,
+            None => match read_request(&mut reader) {
+                Sent::TooLong { input: true, .. } if after_stream => continue,
+                sent => sent,
+            },
+        };
+        let req = match sent {
+            Sent::Request(req) => req,
+            Sent::Nothing => return Ok(()),
+            Sent::Malformed(e) => {
                 let _ = write_message(&mut writer, &Response::Error(e));
                 return Ok(());
             }
+            Sent::TooLong { refusal, .. } => {
+                write_message(&mut writer, &refusal)?;
+                continue;
+            }
         };
+        if after_stream && is_input(&req) {
+            continue;
+        }
+        after_stream = takes_input(&req);
 
         if let Request::Hello(hello) = req {
             let resp = hello_response(&hello);
@@ -285,7 +363,7 @@ fn handle(stream: LocalStream) -> anyhow::Result<()> {
             // The client streams `fs_data` frames after the opening ack, so
             // this verb needs the client's side too (`dispatch` only relays
             // the sandbox's responses).
-            Request::FsWriteStream(mut s) => match require_name(s.name.take()) {
+            Request::FsWriteStream(mut s) => match require_sandbox(s.name.take()) {
                 Ok(n) => relay_fs_write(
                     &mut reader,
                     &mut writer,
@@ -295,15 +373,88 @@ fn handle(stream: LocalStream) -> anyhow::Result<()> {
                 ),
                 Err(e) => Err(e),
             },
-            req => dispatch(&mut writer, req),
+            req => {
+                let input = Input {
+                    from: &mut reader,
+                    next: &mut next,
+                };
+                dispatch(&mut writer, input, req)
+            }
         };
         if let Err(e) = result {
-            let e = match e.downcast::<NoName>() {
-                Ok(NoName(e)) => e,
+            let e = match e.downcast::<Refused>() {
+                Ok(Refused(e)) => e,
                 Err(e) => ProtocolError::internal(e.to_string()),
             };
             let _ = write_message(&mut writer, &Response::Error(e));
         }
+    }
+}
+
+/// A request whose stream takes the client's input ([`is_input`]) while it runs.
+fn takes_input(req: &Request) -> bool {
+    matches!(
+        req,
+        Request::ExecStream(_) | Request::Attach { .. } | Request::AttachDefault { .. }
+    )
+}
+
+/// A body frame of such a stream.
+fn is_input(frame: &Request) -> bool {
+    matches!(
+        frame,
+        Request::ExecInput { .. }
+            | Request::ExecResize { .. }
+            | Request::AttachInput { .. }
+            | Request::AttachResize { .. }
+    )
+}
+
+/// What the client sends while its stream runs. There is one reader for a
+/// connection: what it has buffered belongs to the stream, and what comes behind
+/// the stream's last frame is the next request.
+struct Input<'a> {
+    from: &'a mut BufReader<LocalStream>,
+    /// What was read that is none of the stream's frames: the next request, the
+    /// end of the connection, or an error.
+    next: &'a mut Option<Sent>,
+}
+
+impl Input<'_> {
+    /// Hand the stream's frames on to `sandbox` until the stream is `over`. `true`:
+    /// it is by the client, who has left, or sent what is no request. (The first to
+    /// set `over` has the stream's last word.) `taken` counts the
+    /// frames.
+    fn relay(self, sandbox: &mut LocalStream, over: &AtomicBool, taken: &AtomicU64) -> bool {
+        let mut takes = true;
+        while !over.load(Ordering::SeqCst) {
+            let look = Instant::now() + Duration::from_millis(50);
+            // (An error of the connection shows when it is read.)
+            if self.from.buffer().is_empty()
+                && !self.from.get_ref().wait_readable(look).unwrap_or(true)
+            {
+                continue;
+            }
+            let sent = read_request(self.from);
+            match sent {
+                Sent::Request(frame) if is_input(&frame) => {
+                    takes = takes && write_message(sandbox, &frame).is_ok();
+                    taken.fetch_add(1, Ordering::SeqCst);
+                }
+                sent @ Sent::Request(_) => {
+                    *self.next = Some(sent);
+                    return false;
+                }
+                sent => {
+                    let last_word = !over.swap(true, Ordering::SeqCst);
+                    if last_word || !matches!(sent, Sent::TooLong { input: true, .. }) {
+                        *self.next = Some(sent);
+                    }
+                    return last_word;
+                }
+            }
+        }
+        false
     }
 }
 
@@ -324,12 +475,11 @@ fn start_or_restart(
     env: Option<HashMap<String, String>>,
     restart: bool,
 ) -> anyhow::Result<()> {
-    use nanosb_cli::supervisor::client::{Life, SupervisorClient};
     let client = SupervisorClient::new(&name);
     // One who hung up (its read timed out) gets no sandbox later that it does not
     // know of.
     let caller = writer.try_clone()?;
-    let gone = || peer_closed(&caller);
+    let gone = || caller.peer_gone();
     // A supervisor that is on its way out is waited for, and the sandbox booted
     // afresh instead of proxying into it. One of an earlier version does not
     // record that, but it answers no ping (its accept thread outlives the VM).
@@ -370,6 +520,8 @@ fn start_or_restart(
         };
         return proxy(writer, name, req);
     }
+    let before = client.read_state().map(|s| s.started_at);
+    keep_end(client.sandbox_dir());
     match nanosb_cli::deploy::restart_unless(
         &name,
         nanosb_cli::deploy::StartEnv {
@@ -386,17 +538,25 @@ fn start_or_restart(
             },
         ),
         Err(e) => {
+            // It was started and did not come up: this start has left its failure.
+            // Else it could not be started as it is.
+            let failed = client
+                .read_state()
+                .is_some_and(|s| s.failure.is_some() && Some(s.started_at) != before);
             let mut why = e.to_string();
             if e.is::<nanosb_cli::deploy::EnvMissing>() {
                 why.push_str(": pass them as `env` to `start` or `restart`");
             }
-            send(writer, &Response::Error(ProtocolError::invalid_state(why)))
+            let e = match failed {
+                true => ProtocolError::internal(why),
+                false => ProtocolError::invalid_state(why),
+            };
+            send(writer, &Response::Error(e))
         }
     }
 }
 
-fn dispatch(writer: &mut LocalStream, req: Request) -> anyhow::Result<()> {
-    use nanosb_cli::supervisor::client::SupervisorClient;
+fn dispatch(writer: &mut LocalStream, input: Input, req: Request) -> anyhow::Result<()> {
     if needs_driver(&req) {
         if let Some(err) = driver_unavailable() {
             return send(writer, &Response::Error(err));
@@ -434,196 +594,185 @@ fn dispatch(writer: &mut LocalStream, req: Request) -> anyhow::Result<()> {
             }
         }
         Request::Create(spec) => create(writer, spec.spec),
-        Request::Start { name, env } => start_or_restart(writer, require_name(name)?, env, false),
-        Request::Restart { name, env } => start_or_restart(writer, require_name(name)?, env, true),
-        Request::Status { name } => {
-            let name = require_name(name)?;
-            let client = SupervisorClient::new(&name);
-            if client.is_running() {
-                proxy(writer, name, Request::Status { name: None })
-            } else {
-                match client.read_state() {
-                    Some(st) => send(writer, &status_of(st)),
-                    None => send(writer, &Response::Error(not_found(&name))),
-                }
-            }
+        Request::Start { name, env } => {
+            start_or_restart(writer, require_sandbox(name)?, env, false)
         }
-        Request::Wait { name, timeout_secs } => {
-            let name = require_name(name)?;
-            let client = SupervisorClient::new(&name);
-            if client.is_running() {
-                proxy(
-                    writer,
-                    name,
-                    Request::Wait {
-                        name: None,
-                        timeout_secs,
-                    },
-                )
-            } else {
-                match client.read_state() {
-                    Some(st) => send(writer, &end_of(st)),
-                    None => send(writer, &Response::Error(not_found(&name))),
-                }
-            }
+        Request::Restart { name, env } => {
+            start_or_restart(writer, require_sandbox(name)?, env, true)
         }
+        Request::Status { name } => status(writer, &require_sandbox(name)?),
+        Request::Wait { name, timeout_secs } => wait(writer, &require_sandbox(name)?, timeout_secs),
         Request::Stop { name, force } => {
-            let name = require_name(name)?;
+            let name = require_sandbox(name)?;
             match end_orphan(&name) {
                 Some(done) => send(writer, &done),
                 None => proxy(writer, name, Request::Stop { name: None, force }),
             }
         }
         Request::Kill { name, signal } => {
-            let name = require_name(name)?;
+            let name = require_sandbox(name)?;
             match end_orphan(&name) {
                 Some(done) => send(writer, &done),
                 None => proxy(writer, name, Request::Kill { name: None, signal }),
             }
         }
-        Request::Drain { name } => {
-            proxy(writer, require_name(name)?, Request::Drain { name: None })
-        }
-        Request::Touch { name } => {
-            proxy(writer, require_name(name)?, Request::Touch { name: None })
-        }
-        Request::Pause { name } => {
-            proxy(writer, require_name(name)?, Request::Pause { name: None })
-        }
-        Request::Resume { name } => {
-            proxy(writer, require_name(name)?, Request::Resume { name: None })
-        }
+        Request::Drain { name } => proxy(
+            writer,
+            require_sandbox(name)?,
+            Request::Drain { name: None },
+        ),
+        Request::Touch { name } => proxy(
+            writer,
+            require_sandbox(name)?,
+            Request::Touch { name: None },
+        ),
+        Request::Pause { name } => proxy(
+            writer,
+            require_sandbox(name)?,
+            Request::Pause { name: None },
+        ),
+        Request::Resume { name } => proxy(
+            writer,
+            require_sandbox(name)?,
+            Request::Resume { name: None },
+        ),
         Request::Modify { name, spec } => proxy(
             writer,
-            require_name(name)?,
+            require_sandbox(name)?,
             Request::Modify { name: None, spec },
         ),
         Request::Remove {
             name,
             force,
             discard_unsaved,
-        } => remove_sandbox(writer, &require_name(name)?, force, discard_unsaved),
+        } => remove_sandbox(writer, &require_sandbox(name)?, force, discard_unsaved),
         Request::Exec(mut s) => {
-            let n = require_name(s.name.clone())?;
+            let n = require_sandbox(s.name.clone())?;
             s.name = None;
             proxy(writer, n, Request::Exec(s))
         }
         Request::ExecStream(mut s) => {
-            let n = require_name(s.name.clone())?;
+            let n = require_sandbox(s.name.clone())?;
             s.name = None;
-            proxy(writer, n, Request::ExecStream(s))
+            proxy_with(writer, Some(input), n, Request::ExecStream(s))
         }
         Request::ExecDefault(mut s) => {
-            let n = require_name(s.name.clone())?;
+            let n = require_sandbox(s.name.clone())?;
             s.name = None;
             proxy(writer, n, Request::ExecDefault(s))
         }
         Request::Shell(mut s) => {
-            let n = require_name(s.name.clone())?;
+            let n = require_sandbox(s.name.clone())?;
             s.name = None;
             proxy(writer, n, Request::Shell(s))
         }
-        Request::Attach { name } => {
-            proxy(writer, require_name(name)?, Request::Attach { name: None })
-        }
-        Request::AttachDefault { name } => proxy(
+        Request::Attach { name } => proxy_with(
             writer,
-            require_name(name)?,
+            Some(input),
+            require_sandbox(name)?,
+            Request::Attach { name: None },
+        ),
+        Request::AttachDefault { name } => proxy_with(
+            writer,
+            Some(input),
+            require_sandbox(name)?,
             Request::AttachDefault { name: None },
         ),
         Request::Logs(mut s) => {
-            let n = require_name(s.name.clone())?;
+            let n = require_sandbox(s.name.clone())?;
             s.name = None;
             proxy(writer, n, Request::Logs(s))
         }
-        Request::Metrics { name } => {
-            proxy(writer, require_name(name)?, Request::Metrics { name: None })
-        }
+        Request::Metrics { name } => proxy(
+            writer,
+            require_sandbox(name)?,
+            Request::Metrics { name: None },
+        ),
         Request::MetricsStream { name, interval_ms } => proxy(
             writer,
-            require_name(name)?,
+            require_sandbox(name)?,
             Request::MetricsStream {
                 name: None,
                 interval_ms,
             },
         ),
         Request::FsRead(mut s) => {
-            let n = require_name(s.name.clone())?;
+            let n = require_sandbox(s.name.clone())?;
             s.name = None;
             proxy(writer, n, Request::FsRead(s))
         }
         Request::FsReadToString(mut s) => {
-            let n = require_name(s.name.clone())?;
+            let n = require_sandbox(s.name.clone())?;
             s.name = None;
             proxy(writer, n, Request::FsReadToString(s))
         }
         Request::FsWrite(mut s) => {
-            let n = require_name(s.name.clone())?;
+            let n = require_sandbox(s.name.clone())?;
             s.name = None;
             proxy(writer, n, Request::FsWrite(s))
         }
         Request::FsList(mut s) => {
-            let n = require_name(s.name.clone())?;
+            let n = require_sandbox(s.name.clone())?;
             s.name = None;
             proxy(writer, n, Request::FsList(s))
         }
         Request::FsStat(mut s) => {
-            let n = require_name(s.name.clone())?;
+            let n = require_sandbox(s.name.clone())?;
             s.name = None;
             proxy(writer, n, Request::FsStat(s))
         }
         Request::FsExists(mut s) => {
-            let n = require_name(s.name.clone())?;
+            let n = require_sandbox(s.name.clone())?;
             s.name = None;
             proxy(writer, n, Request::FsExists(s))
         }
         Request::FsMkdir(mut s) => {
-            let n = require_name(s.name.clone())?;
+            let n = require_sandbox(s.name.clone())?;
             s.name = None;
             proxy(writer, n, Request::FsMkdir(s))
         }
         Request::FsRemove(mut s) => {
-            let n = require_name(s.name.clone())?;
+            let n = require_sandbox(s.name.clone())?;
             s.name = None;
             proxy(writer, n, Request::FsRemove(s))
         }
         Request::FsRemoveDir(mut s) => {
-            let n = require_name(s.name.clone())?;
+            let n = require_sandbox(s.name.clone())?;
             s.name = None;
             proxy(writer, n, Request::FsRemoveDir(s))
         }
         Request::FsCopy(mut s) => {
-            let n = require_name(s.name.clone())?;
+            let n = require_sandbox(s.name.clone())?;
             s.name = None;
             proxy(writer, n, Request::FsCopy(s))
         }
         Request::FsRename(mut s) => {
-            let n = require_name(s.name.clone())?;
+            let n = require_sandbox(s.name.clone())?;
             s.name = None;
             proxy(writer, n, Request::FsRename(s))
         }
         Request::FsCopyFromHost(mut s) => {
-            let n = require_name(s.name.clone())?;
+            let n = require_sandbox(s.name.clone())?;
             s.name = None;
             proxy(writer, n, Request::FsCopyFromHost(s))
         }
         Request::FsCopyToHost(mut s) => {
-            let n = require_name(s.name.clone())?;
+            let n = require_sandbox(s.name.clone())?;
             s.name = None;
             proxy(writer, n, Request::FsCopyToHost(s))
         }
         Request::SecretSet(mut s) => {
-            let n = require_name(s.name.clone())?;
+            let n = require_sandbox(s.name.clone())?;
             s.name = None;
             proxy(writer, n, Request::SecretSet(s))
         }
         Request::SecretList { name } => proxy(
             writer,
-            require_name(name)?,
+            require_sandbox(name)?,
             Request::SecretList { name: None },
         ),
         Request::SecretRemove(mut s) => {
-            let n = require_name(s.name.clone())?;
+            let n = require_sandbox(s.name.clone())?;
             s.name = None;
             proxy(writer, n, Request::SecretRemove(s))
         }
@@ -639,27 +788,27 @@ fn dispatch(writer: &mut LocalStream, req: Request) -> anyhow::Result<()> {
             send(writer, &host_volume(&registry, &sandboxes_dir(), &req))
         }
         Request::VolumeCreate(mut s) => {
-            let n = require_name(s.name.clone())?;
+            let n = require_sandbox(s.name.clone())?;
             s.name = None;
             proxy(writer, n, Request::VolumeCreate(s))
         }
         Request::VolumeList { name } => proxy(
             writer,
-            require_name(name)?,
+            require_sandbox(name)?,
             Request::VolumeList { name: None },
         ),
         Request::VolumeGet(mut s) => {
-            let n = require_name(s.name.clone())?;
+            let n = require_sandbox(s.name.clone())?;
             s.name = None;
             proxy(writer, n, Request::VolumeGet(s))
         }
         Request::VolumeRemove(mut s) => {
-            let n = require_name(s.name.clone())?;
+            let n = require_sandbox(s.name.clone())?;
             s.name = None;
             proxy(writer, n, Request::VolumeRemove(s))
         }
         Request::MountAdd(mut s) => {
-            let n = require_name(s.name.clone())?;
+            let n = require_sandbox(s.name.clone())?;
             s.name = None;
             proxy(writer, n, Request::MountAdd(s))
         }
@@ -785,7 +934,7 @@ fn create(writer: &mut LocalStream, spec: nanosb_protocol::SandboxSpec) -> anyho
     }
     // (One it was to replace is gone: that is not left half done.)
     let caller = writer.try_clone()?;
-    let gone = || !replaced && peer_closed(&caller);
+    let gone = || !replaced && caller.peer_gone();
     nanosb_cli::helper::create_sandbox(&spec, &gone)?;
     send(
         writer,
@@ -838,24 +987,39 @@ fn host_volume(
     nanosb_cli::supervisor::volumes::respond(registry, req)
 }
 
-/// A request names a sandbox with text that is no name: answered as it is,
-/// where any other error of a verb is `internal`.
+/// A request names no sandbox, or none that exists: answered as it is, where any
+/// other error of a verb is `internal`.
 #[derive(Debug)]
-struct NoName(ProtocolError);
+struct Refused(ProtocolError);
 
-impl std::fmt::Display for NoName {
+impl std::fmt::Display for Refused {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         self.0.fmt(f)
     }
 }
 
-impl std::error::Error for NoName {}
+impl std::error::Error for Refused {}
 
 /// The sandbox a request is about, before anything is done with its name.
 fn require_name(name: Option<String>) -> anyhow::Result<String> {
-    let name = name.ok_or_else(|| anyhow::anyhow!("sandbox name is required for this verb"))?;
-    nanosb_protocol::check_sandbox_name(&name).map_err(NoName)?;
+    let name = name.ok_or_else(|| {
+        // (The desktop knows an older helper by this text.)
+        Refused(ProtocolError::bad_request(
+            "sandbox name is required for this verb",
+        ))
+    })?;
+    nanosb_protocol::check_sandbox_name(&name).map_err(Refused)?;
     Ok(name)
+}
+
+/// [`require_name`] of a sandbox that exists: one without a folder is
+/// `not_found`, whatever is asked of it.
+fn require_sandbox(name: Option<String>) -> anyhow::Result<String> {
+    let name = require_name(name)?;
+    match nanosb_host::supervisor::sandbox_dir(&name).is_dir() {
+        true => Ok(name),
+        false => Err(Refused(not_found(&name)).into()),
+    }
 }
 
 fn not_found(name: &str) -> ProtocolError {
@@ -867,11 +1031,8 @@ fn snapshot_create(
     spec: nanosb_protocol::SnapshotCreateSpec,
 ) -> anyhow::Result<()> {
     let store = nanosb_cli::supervisor::snapshots::SnapshotStore::new();
-    let name = require_name(spec.name.clone())?;
+    let name = require_sandbox(spec.name.clone())?;
     let dir = nanosb_host::supervisor::sandbox_dir(&name);
-    if !dir.exists() {
-        return send(writer, &Response::Error(not_found(&name)));
-    }
     let image = std::fs::read_to_string(dir.join("config.json"))
         .ok()
         .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
@@ -1000,25 +1161,6 @@ fn image_prune(writer: &mut LocalStream) -> anyhow::Result<()> {
     }
 }
 
-/// Whether the peer of `stream` has hung up (EOF on a non-consuming peek).
-fn peer_closed(stream: &LocalStream) -> bool {
-    // Poll without blocking; a pending byte is left for the reader.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1);
-    match stream.wait_readable(deadline) {
-        Ok(false) => false,
-        Ok(true) => {
-            let mut byte = [0u8; 1];
-            !matches!(stream.peek(&mut byte), Ok(n) if n > 0)
-        }
-        Err(e) => !matches!(
-            e.kind(),
-            std::io::ErrorKind::WouldBlock
-                | std::io::ErrorKind::TimedOut
-                | std::io::ErrorKind::Interrupted
-        ),
-    }
-}
-
 /// `image_pull`: ack, stream `event: image_pull` frames, end with
 /// `event: done` (or an `error`). A client hang-up aborts the pull.
 fn image_pull(writer: &mut LocalStream, reference: String) -> anyhow::Result<()> {
@@ -1044,7 +1186,7 @@ fn image_pull(writer: &mut LocalStream, reference: String) -> anyhow::Result<()>
             let mut w = sink_stream.lock().unwrap_or_else(|e| e.into_inner());
             write_message(&mut *w, &Response::Event(StreamEvent::ImagePull(p))).is_ok()
         },
-        move || peer_closed(&probe),
+        move || probe.peer_gone(),
         std::time::Duration::from_millis(200),
     );
     match outcome {
@@ -1108,132 +1250,320 @@ fn sandbox_facing_socket(name: &str) -> PathBuf {
     nanosb_host::supervisor::sandbox_dir(name).join(nanosb_protocol::CONTROL_SOCKET_FILE)
 }
 
+/// How a request that was passed on to a sandbox ended for the client.
+enum Passed {
+    /// It has its answer, a stream to its end.
+    Answered,
+    /// Nobody could be asked: no supervisor runs, or it takes no connection (why).
+    NotRunning(Option<std::io::Error>),
+    /// The supervisor went without the last word. `begun`: the client has a part
+    /// of the answer; `line`: the last one of the log it got.
+    Gone { begun: bool, line: Option<u64> },
+    /// The client went first, or its stream was ended for what it sent.
+    Left,
+}
+
 /// Forward a sandbox-scoped request to the target sandbox's control socket and
-/// relay every response frame back verbatim. A supervisor that ends, or is ended,
-/// before it answers leaves its last word in the sandbox's folder.
-fn proxy(writer: &mut LocalStream, name: String, req: Request) -> anyhow::Result<()> {
+/// relay every response frame back verbatim, and the client's `input` meanwhile.
+/// `Err`: the client is gone, or the sandbox's answer can't be read.
+fn pass_on(
+    writer: &mut LocalStream,
+    input: Option<Input>,
+    name: &str,
+    req: &Request,
+) -> anyhow::Result<Passed> {
     // A finished supervisor's endpoint can linger (Windows pipes accept
     // until the process exits) and would only drop the connection.
-    if !nanosb_cli::supervisor::client::SupervisorClient::new(&name).is_running() {
-        return send(
-            writer,
-            &Response::Error(ProtocolError::invalid_state(format!(
-                "sandbox '{name}' is not running"
-            ))),
-        );
+    if !SupervisorClient::new(name).is_running() {
+        return Ok(Passed::NotRunning(None));
     }
-    let mut answered = false;
-    let gone = match LocalStream::connect(&sandbox_facing_socket(&name)) {
-        Ok(stream) => match relay(writer, stream, &req, &mut answered) {
-            Ok(()) if answered => return Ok(()),
-            // The client has a part of its answer, or is gone itself.
-            Err(e) if answered => return Err(e),
-            _ => ProtocolError::new(
-                ErrorCode::Transport,
-                format!("transport: sandbox '{name}' closed the connection without an answer"),
-            ),
-        },
-        Err(e) => ProtocolError::invalid_state(format!("sandbox '{name}' is not running ({e})")),
+    let stream = match LocalStream::connect(&sandbox_facing_socket(name)) {
+        Ok(s) => s,
+        Err(e) => return Ok(Passed::NotRunning(Some(e))),
     };
-    let end = match req {
-        Request::Wait { timeout_secs, .. } => ended(&name, timeout_secs).map(end_of),
-        Request::Status { .. } => ended(&name, None).map(status_of),
-        _ => None,
-    };
-    send(writer, &end.unwrap_or(Response::Error(gone)))
-}
-
-/// The state a supervisor that went away left, once it is gone: its last act is to
-/// write it. `None` when it is not gone within `timeout_secs`, or some seconds.
-fn ended(
-    name: &str,
-    timeout_secs: Option<u64>,
-) -> Option<nanosb_host::supervisor::SupervisorState> {
-    let client = nanosb_cli::supervisor::client::SupervisorClient::new(name);
-    let within = std::time::Duration::from_secs(timeout_secs.unwrap_or(15).min(15));
-    let until = std::time::Instant::now() + within;
-    while client.is_running() {
-        if std::time::Instant::now() >= until {
-            return None;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
-    client.read_state()
-}
-
-/// The answer to `wait` for a sandbox that is over.
-fn end_of(st: nanosb_host::supervisor::SupervisorState) -> Response {
-    Response::Wait {
-        exit_code: st.exit_code.unwrap_or(0),
-        exited_at_ms: st.exited_at_ms.unwrap_or(0),
-        state: map_host_state(st.state),
-    }
-}
-
-/// The answer to `status` for a sandbox that is over.
-fn status_of(st: nanosb_host::supervisor::SupervisorState) -> Response {
-    Response::Status {
-        state: map_host_state(st.state),
-        pid: st.pid,
-        exit_code: st.exit_code,
-        started_at: Some(st.started_at),
-        config_hash: Some(st.config_hash),
-        // The VM is not running, so there is no guest daemon.
-        docker: None,
-    }
-}
-
-/// Ask `upstream` for `req`, and pass on what it says; `answered` once it has said
-/// something.
-fn relay(
-    writer: &mut LocalStream,
-    upstream: LocalStream,
-    req: &Request,
-    answered: &mut bool,
-) -> anyhow::Result<()> {
-    let mut upstream_writer = upstream.try_clone()?;
-    let mut upstream_reader = BufReader::new(upstream);
+    let mut upstream_writer = stream.try_clone()?;
+    let mut upstream_reader = BufReader::new(stream);
     let mut scratch = String::new();
-    write_message(
-        &mut upstream_writer,
-        &Request::Hello(nanosb_protocol::HelloRequest::current("nanosb-runtime")),
-    )?;
-    let _hello_ok = read_message::<_, Response>(&mut upstream_reader, &mut scratch)?;
-    write_message(&mut upstream_writer, req)?;
-    let streaming = req.streams();
-    // Streams that take client frames after the opening request (attach
-    // input/resize, exec stdin, fs_data chunks): relay those upstream too.
-    if matches!(
-        req,
-        Request::Attach { .. }
-            | Request::AttachDefault { .. }
-            | Request::ExecStream(_)
-            | Request::FsWriteStream(_)
-    ) {
-        let mut client_in = BufReader::new(writer.try_clone()?);
-        let mut upstream = upstream_writer.try_clone()?;
-        std::thread::spawn(move || {
-            let mut line = String::new();
-            while let Ok(Some(frame)) = read_message::<_, Request>(&mut client_in, &mut line) {
-                if write_message(&mut upstream, &frame).is_err() {
-                    break;
-                }
+    // `None`: the supervisor is gone, however that shows.
+    let mut next = || match read_message::<_, Response>(&mut upstream_reader, &mut scratch) {
+        Err(e) if e.code == ErrorCode::Transport => Ok(None),
+        other => other,
+    };
+    let hello = Request::Hello(nanosb_protocol::HelloRequest::current("nanosb-runtime"));
+    // (One that can't be written to says so by its end.)
+    let _ = write_message(&mut upstream_writer, &hello);
+    if next()?.is_some() {
+        let _ = write_message(&mut upstream_writer, req);
+    }
+    let over = AtomicBool::new(false);
+    let mut answers = || {
+        let streaming = request_streams(req);
+        let (mut begun, mut line) = (false, None);
+        while let Some(resp) = next()? {
+            if let Response::Event(StreamEvent::Log(l)) = &resp {
+                line = Some(l.cursor);
+            }
+            let last = !streaming || is_stream_terminal(&resp);
+            if last && over.swap(true, Ordering::SeqCst) {
+                return Ok(Passed::Left);
+            }
+            write_message(writer, &resp)?;
+            if last {
+                return Ok(Passed::Answered);
+            }
+            begun = true;
+        }
+        Ok(Passed::Gone { begun, line })
+    };
+    let Some(input) = input else {
+        return answers();
+    };
+    let left = AtomicBool::new(false);
+    let taken = AtomicU64::new(0);
+    let (sandbox, client) = (
+        upstream_writer.try_clone()?,
+        input.from.get_ref().try_clone()?,
+    );
+    // Also ends one who still writes to a command that reads no input.
+    let end = || drop(sandbox.shutdown(std::net::Shutdown::Both));
+    // A stream that says nothing would not notice that its client is gone, and the
+    // command would go on: the sandbox's side is ended then.
+    let leave = || {
+        left.store(true, Ordering::SeqCst);
+        end();
+    };
+    let passed = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            if input.relay(&mut upstream_writer, &over, &taken) {
+                leave();
             }
         });
+        // Who hands a frame on, or has the next request, does not notice it.
+        let watch = scope.spawn(|| {
+            if proto::client_left(&client, &taken, &over) && !over.swap(true, Ordering::SeqCst) {
+                leave();
+            }
+        });
+        let passed = answers();
+        over.store(true, Ordering::SeqCst);
+        watch.thread().unpark();
+        end();
+        passed
+    });
+    match left.load(Ordering::SeqCst) {
+        true => Ok(Passed::Left),
+        false => passed,
     }
-    while let Some(resp) = read_message::<_, Response>(&mut upstream_reader, &mut scratch)? {
-        let terminal = if streaming {
-            is_stream_terminal(&resp)
-        } else {
-            true
-        };
-        *answered = true;
-        write_message(writer, &resp)?;
-        if terminal {
-            break;
+}
+
+/// [`proxy_with`] for a request whose client only listens.
+fn proxy(writer: &mut LocalStream, name: String, req: Request) -> anyhow::Result<()> {
+    proxy_with(writer, None, name, req)
+}
+
+/// [`pass_on`], and what the client is told when the sandbox does not answer.
+fn proxy_with(
+    writer: &mut LocalStream,
+    input: Option<Input>,
+    name: String,
+    req: Request,
+) -> anyhow::Result<()> {
+    let client = SupervisorClient::new(&name);
+    let (asked, since) = (client.read_state(), Instant::now());
+    let (begun, line) = match pass_on(writer, input, &name, &req)? {
+        Passed::Answered | Passed::Left => return Ok(()),
+        Passed::Gone { begun, line } => (begun, line),
+        Passed::NotRunning(why) => {
+            let why = why.map(|e| format!(" ({e})")).unwrap_or_default();
+            let message = format!("sandbox '{name}' is not running{why}");
+            return send(
+                writer,
+                &Response::Error(ProtocolError::invalid_state(message)),
+            );
+        }
+    };
+    let within = Instant::now() + ENDING_WAIT;
+    let last = match &req {
+        Request::Logs(spec) if begun => {
+            // What it had not told yet. (Gone, when the log is another run's by now,
+            // or its folder was removed. Asked once the log is read.)
+            let of_asked = |now: &SupervisorState| match &asked {
+                Some(asked) => is_end_of(now, asked),
+                None => !now.state.is_active(),
+            };
+            let mut log = proto::read_logs(client.sandbox_dir(), spec.source);
+            let gone = client
+                .read_state()
+                .is_none_or(|now| client.over_since(asked.as_ref()) && !of_asked(&now));
+            match line {
+                _ if gone => return send(writer, &Response::Error(hung_up(&name, begun))),
+                Some(last) => log.retain(|l| l.cursor > last),
+                None => drop(log.drain(..proto::log_start(spec, log.len()))),
+            }
+            for line in log {
+                send(writer, &Response::Event(StreamEvent::Log(line)))?;
+            }
+            Some(Response::Event(StreamEvent::Done))
+        }
+        Request::MetricsStream { .. } if begun => Some(Response::Event(StreamEvent::Done)),
+        Request::Attach { .. } | Request::AttachDefault { .. } if begun => {
+            how_it_ended(&client, asked.as_ref(), since, within)
+                .map(|(code, ..)| Response::Guest(nanosb_protocol::GuestEvent::Exit { code }))
+        }
+        // That is what was asked for.
+        Request::Stop { .. } | Request::Kill { .. } | Request::Drain { .. } => {
+            how_it_ended(&client, asked.as_ref(), since, within).map(|_| Response::Ok {
+                version: HELPER_VERSION.to_string(),
+            })
+        }
+        _ => None,
+    };
+    let last = last.unwrap_or_else(|| Response::Error(hung_up(&name, begun)));
+    send(writer, &last)
+}
+
+/// What a client is told whose sandbox can't answer any more: it would wait for
+/// what never comes. `begun`: it has a part of the answer.
+fn hung_up(name: &str, begun: bool) -> ProtocolError {
+    let when = match begun {
+        true => "before the end of the answer",
+        false => "without an answer",
+    };
+    ProtocolError::new(
+        ErrorCode::Transport,
+        format!("transport: sandbox '{name}' closed the connection {when}"),
+    )
+}
+
+/// How long a supervisor that hung up on a client has to end.
+const ENDING_WAIT: Duration = Duration::from_secs(20);
+
+/// How the run of a sandbox ended whose state was `asked`: its exit code, when,
+/// and `stopped` or `error`. Asked at `since`; waits for the end, `None` when it has
+/// not come at `until`. One that ended without saying how (its supervisor was killed), that
+/// was removed, or was started again since, is `stopped` with the code 255.
+fn how_it_ended(
+    client: &SupervisorClient,
+    asked: Option<&SupervisorState>,
+    since: Instant,
+    until: Instant,
+) -> Option<(i32, u64, nanosb_protocol::SandboxState)> {
+    loop {
+        if client.over_since(asked) || client.life() == Life::Down {
+            let ours = |end: &SupervisorState| match asked {
+                Some(asked) => is_end_of(end, asked),
+                None => !end.state.is_active(),
+            };
+            let known = asked.filter(|asked| !asked.state.is_active()).cloned();
+            let end = known
+                .or_else(|| client.settled_state().filter(ours))
+                .or_else(|| replaced_end(client.sandbox_dir(), since, ours))
+                .or_else(|| Some(ended_unseen(client.sandbox_dir(), asked?.clone())))?;
+            let state = map_host_state(end.state);
+            let at = end.exited_at_ms.unwrap_or_default();
+            return Some((end.exit_code.unwrap_or(255), at, state));
+        }
+        if Instant::now() >= until {
+            return None;
+        }
+        // Often: somebody else may remove the sandbox right after its end.
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// The last states of sandboxes that this helper removed or started again, and
+/// when: who still waits for the end looks for it when the file may be gone.
+static REPLACED: Mutex<VecDeque<(Instant, PathBuf, SupervisorState)>> = Mutex::new(VecDeque::new());
+
+/// How many of them are kept.
+const REPLACED_KEPT: usize = 64;
+
+/// Keep the end that the state of the sandbox in `dir` tells, before that goes.
+fn keep_end(dir: &Path) {
+    let state = SupervisorClient::at(dir.to_path_buf()).settled_state();
+    if let Some(state) = state.filter(|s| !s.state.is_active()) {
+        let mut replaced = REPLACED.lock().unwrap_or_else(|e| e.into_inner());
+        replaced.push_back((Instant::now(), dir.to_path_buf(), state));
+        if replaced.len() > REPLACED_KEPT {
+            replaced.pop_front();
         }
     }
-    Ok(())
+}
+
+/// The first end that was kept of the sandbox in `dir` after `since` and is `ours`.
+fn replaced_end(
+    dir: &Path,
+    since: Instant,
+    ours: impl Fn(&SupervisorState) -> bool,
+) -> Option<SupervisorState> {
+    let replaced = REPLACED.lock().unwrap_or_else(|e| e.into_inner());
+    let mut ends = replaced
+        .iter()
+        .filter(|(at, d, _)| *at >= since && d == dir);
+    ends.find(|(_, _, end)| ours(end))
+        .map(|(_, _, end)| end.clone())
+}
+
+/// `wait`: by the sandbox's supervisor while it has one, else from its state.
+/// Whatever happens to the supervisor meanwhile, the client is told how the run
+/// ended that it asked about, or that its time is up.
+fn wait(writer: &mut LocalStream, name: &str, timeout_secs: Option<u64>) -> anyhow::Result<()> {
+    let client = SupervisorClient::new(name);
+    let since = Instant::now();
+    let Some(asked) = client.read_state() else {
+        return send(writer, &Response::Error(not_found(name)));
+    };
+    // (A limit beyond all time is none.)
+    let until = timeout_secs.and_then(|s| Instant::now().checked_add(Duration::from_secs(s)));
+    loop {
+        let left = until.map(|u| u.saturating_duration_since(Instant::now()));
+        let req = Request::Wait {
+            name: None,
+            timeout_secs: left.map(|l| l.as_secs_f64().ceil() as u64),
+        };
+        if let Passed::Answered = pass_on(writer, None, name, &req)? {
+            return Ok(());
+        }
+        // Asked again now and then: a supervisor that is only starting, or
+        // ending, may take the question the next time.
+        let look = Instant::now() + Duration::from_secs(1);
+        let look = until.map_or(look, |u| u.min(look));
+        if let Some((exit_code, exited_at_ms, state)) =
+            how_it_ended(&client, Some(&asked), since, look)
+        {
+            let ended = Response::Wait {
+                exit_code,
+                exited_at_ms,
+                state,
+            };
+            return send(writer, &ended);
+        }
+        if until.is_some_and(|until| Instant::now() >= until) {
+            let late = ProtocolError::new(ErrorCode::Timeout, "wait timed out");
+            return send(writer, &Response::Error(late));
+        }
+    }
+}
+
+/// `status`: by the sandbox's supervisor while it has one, else from its state.
+fn status(writer: &mut LocalStream, name: &str) -> anyhow::Result<()> {
+    let ask = Request::Status { name: None };
+    if let Passed::Answered = pass_on(writer, None, name, &ask)? {
+        return Ok(());
+    }
+    let status = match SupervisorClient::new(name).settled_state() {
+        Some(st) => Response::Status {
+            state: map_host_state(st.state),
+            pid: st.pid,
+            exit_code: st.exit_code,
+            started_at: Some(st.started_at),
+            config_hash: Some(st.config_hash),
+            // The VM is not running, so there is no guest daemon.
+            docker: None,
+        },
+        None => Response::Error(not_found(name)),
+    };
+    send(writer, &status)
 }
 
 /// Relay a streamed fs write (`fs_write_stream`, then the client's `fs_data`
@@ -1260,31 +1590,55 @@ fn relay_fs_write(
     let mut upstream_writer = stream.try_clone()?;
     let mut upstream_reader = BufReader::new(stream);
     let mut scratch = String::new();
-    write_message(
+    // (One that can't be written to says so by its end.)
+    let _ = write_message(
         &mut upstream_writer,
         &Request::Hello(nanosb_protocol::HelloRequest::new(
             "nanosb-runtime",
             nanosb_protocol::PROTOCOL_VERSION,
         )),
-    )?;
-    let _hello_ok = read_message::<_, Response>(&mut upstream_reader, &mut scratch)?;
+    );
+    // `None`: the supervisor is gone, however that shows.
+    let mut next = || match read_message::<_, Response>(&mut upstream_reader, &mut scratch) {
+        Err(e) if e.code == ErrorCode::Transport => Ok(None),
+        other => other,
+    };
+    let _hello_ok = next()?;
     let mut frame = req;
+    let mut begun = false;
     loop {
         let last = matches!(frame, Request::FsData { eof: true, .. });
-        write_message(&mut upstream_writer, &frame)?;
-        let Some(resp) = read_message::<_, Response>(&mut upstream_reader, &mut scratch)? else {
-            return Ok(());
+        let _ = write_message(&mut upstream_writer, &frame);
+        let Some(resp) = next()? else {
+            return send(writer, &Response::Error(hung_up(name, begun)));
         };
+        begun = true;
         let failed = !matches!(resp, Response::Ok { .. });
         send(writer, &resp)?;
         if failed || last {
             return Ok(());
         }
-        frame = match read_message::<_, Request>(client, &mut scratch)? {
-            Some(f) => f,
-            None => return Ok(()),
+        frame = match read_request(client) {
+            Sent::Request(frame) => frame,
+            Sent::Nothing => return Ok(()),
+            Sent::Malformed(e) => return send(writer, &Response::Error(e)),
+            Sent::TooLong { refusal, .. } => return send(writer, &refusal),
         };
     }
+}
+
+/// A request that yields a multi-frame stream (an opening `ok` ack followed by
+/// events until a terminal frame), as opposed to a single response frame.
+fn request_streams(req: &Request) -> bool {
+    matches!(
+        req,
+        Request::ExecStream(_)
+            | Request::Attach { .. }
+            | Request::AttachDefault { .. }
+            | Request::MetricsStream { .. }
+            | Request::FsWriteStream(_)
+            | Request::Logs(nanosb_protocol::LogsSpec { follow: true, .. })
+    )
 }
 
 /// The frame that ends a streamed exchange. The opening `ok` ack is NOT
@@ -1394,8 +1748,16 @@ fn tell_suspended(info: &mut SandboxInfo, dir: &Path, suspended: bool) {
 
 /// [`sandbox_info_in`] without looking whether its VM is paused.
 fn sandbox_info_unpaused(dir: &Path, name: &str) -> Option<SandboxInfo> {
-    let state_raw = std::fs::read_to_string(dir.join(nanosb_protocol::STATE_FILE)).ok()?;
-    let state: serde_json::Value = serde_json::from_str(&state_raw).ok()?;
+    let read = || -> Option<serde_json::Value> {
+        let raw = std::fs::read_to_string(dir.join(nanosb_protocol::STATE_FILE)).ok()?;
+        serde_json::from_str(&raw).ok()
+    };
+    let mut state = read()?;
+    // A supervisor that was killed leaves `running` behind.
+    if SupervisorState::deserialize(&state).is_ok_and(|s| s.state.is_active()) {
+        let settled = SupervisorClient::at(dir.to_path_buf()).settled_state()?;
+        state = serde_json::to_value(settled).ok()?;
+    }
     let config: serde_json::Value = std::fs::read_to_string(dir.join("config.json"))
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
@@ -1506,6 +1868,7 @@ fn remove_folder(dir: &Path, discard_unsaved: bool) -> Result<(), ProtocolError>
     if !discard_unsaved {
         nanosb_host::deploy::refuse_removal(dir).map_err(ProtocolError::invalid_state)?;
     }
+    keep_end(dir);
     held.remove_anyway(&sandboxes_dir())
         .map_err(|e| ProtocolError::io(format!("cannot remove {}: {e}", dir.display())))
 }

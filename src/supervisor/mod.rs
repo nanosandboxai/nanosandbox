@@ -37,6 +37,7 @@
 //! See the plan §5 for verb definitions.
 
 mod boot_control;
+pub use boot_control::STOPPING;
 mod clock;
 pub mod guest_text;
 pub mod owed;
@@ -452,12 +453,14 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
             None
         }
     };
+    let end = Arc::new(End::default());
     // A start that ends here leaves no socket of its own behind (never
     // another supervisor's).
     let end_start = |code: i32| -> ! {
         if let Some(b) = &bound {
             b.remove_if_ours(&sandbox_dir);
         }
+        end.is_written(&sandbox_dir, code);
         owed::answer_all();
         std::process::exit(code);
     };
@@ -507,6 +510,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         sandbox_name: args.sandbox_name.clone(),
         stop_requested: stop_requested.clone(),
         force_stop: force_stop.clone(),
+        end: end.clone(),
         booting: AtomicBool::new(true),
     });
     let boot_server = bound
@@ -617,6 +621,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
                 ..state.clone()
             },
         );
+        end.is_written(&sandbox_dir, 0);
         owed::answer_all();
         cleanup_after_stop(&sandboxes_root(), &sandbox_dir, ephemeral, &started_at);
         end_start(0);
@@ -779,6 +784,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         let secrets = secrets.clone();
         let volumes = volumes.clone();
         let exec_session = exec_session.clone();
+        let end = end.clone();
         let restart_requested = restart_requested.clone();
         let restart_reply = restart_reply.clone();
         let sandbox = sandbox.clone();
@@ -800,6 +806,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
                 secrets,
                 volumes,
                 exec_session,
+                end,
                 restart_requested,
                 restart_reply,
                 sandbox,
@@ -1132,6 +1139,8 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     while !vm_threads.iter().all(|t| t.is_finished()) && Instant::now() < until {
         std::thread::sleep(Duration::from_millis(5));
     }
+    // Who follows the log gets its last lines, and that it is over.
+    end.log.store(true, Ordering::SeqCst);
     drop(cut);
     // The stop's own save is over, and the VM gone.
     drop(keep_alive);
@@ -1229,6 +1238,10 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     }
 
     let run = started_at.clone();
+    let mut how = match restart_failed {
+        true => SandboxState::Error,
+        false => SandboxState::Stopped,
+    };
     // A failed restart leaves the real `error` state in place; do not overwrite
     // it with a `stopped` state that would hide the failure.
     if owned && !restart_failed {
@@ -1245,7 +1258,8 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
             exited_at_ms: Some(now_ms()),
             // The owner is exiting: drop it so a later PID reuse can't read as running.
             supervisor_pid: None,
-            supervisor_created: None,
+            // (Its stamp stays: it tells whose end this is.)
+            supervisor_created: crate::supervisor::own_creation_stamp(),
             boot: None,
             failure: None,
             workload_ended,
@@ -1266,20 +1280,27 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
                 );
                 let failure = reason.failure(boot::GUEST);
                 write_failed_start(&sandbox_dir, &final_state, failure, exit_code);
+                how = SandboxState::Error;
             }
             None => write_state(&sandbox_dir, &final_state),
         }
     }
 
-    // Whoever waits for this end, or has just asked, is told before the folder goes
-    // and this process with it.
+    // Everyone who was asking gets the answer before the process exits (bounded:
+    // a client may not read it).
+    end.is(how, exit_code);
     owed::answer_all();
 
     if owned {
         // One who still waits for this start reads the state a few times a
         // second: a workload that was over at once must have been seen.
-        if ephemeral && running_since.elapsed() < Duration::from_secs(1) {
-            std::thread::sleep(Duration::from_millis(500));
+        // One who waits for its end, and found no supervisor to ask, a hundred.
+        if ephemeral {
+            let seen = match running_since.elapsed() < Duration::from_secs(1) {
+                true => 500,
+                false => 100,
+            };
+            std::thread::sleep(Duration::from_millis(seen));
         }
         cleanup_after_stop(&sandboxes_root(), &sandbox_dir, ephemeral, &run);
     }
@@ -1287,6 +1308,108 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     // (A Windows pipe takes connections until the process ends.)
     owed::answer_all();
     std::process::exit(exit_code);
+}
+
+/// The end of the sandbox, for the clients that wait for it or follow its log.
+#[derive(Default)]
+pub struct End {
+    /// The VM is gone: nothing more is written to the log.
+    log: AtomicBool,
+    /// The answer to a `wait`, once the end is written down.
+    how: Mutex<Option<nanosb_protocol::Response>>,
+}
+
+impl End {
+    pub fn log_ended(&self) -> bool {
+        self.log.load(Ordering::SeqCst)
+    }
+
+    fn is(&self, state: SandboxState, exit_code: i32) {
+        *self.how.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some(nanosb_protocol::Response::Wait {
+                exit_code,
+                exited_at_ms: now_ms(),
+                state: proto::map_state(state),
+            });
+    }
+
+    /// The start in `sandbox_dir` ended with `code`, and its state says how, unless
+    /// that could not be written.
+    fn is_written(&self, sandbox_dir: &Path, code: i32) {
+        self.log.store(true, Ordering::SeqCst);
+        let state = written_state(sandbox_dir).filter(|s| !s.state.is_active());
+        let (state, code) = match (state, code) {
+            (Some(s), _) => (s.state, s.exit_code.unwrap_or(255)),
+            (None, 0) => (SandboxState::Stopped, 0),
+            (None, code) => (SandboxState::Error, code),
+        };
+        if self.how.lock().is_ok_and(|how| how.is_none()) {
+            self.is(state, code);
+        }
+    }
+
+    /// Whether this run is over and the sandbox was started again since: a request that
+    /// still reaches this process is meant for the new run.
+    fn is_past(&self, sandbox_dir: &Path) -> bool {
+        self.how.lock().is_ok_and(|how| how.is_some())
+            && written_state(sandbox_dir).is_some_and(|s| s.state.is_active())
+    }
+
+    /// The state to tell a client. The folder of a sandbox that is being removed
+    /// goes when its end is written down, just before `how` is said: that is asked
+    /// then, as a file that is gone would read as an `error`.
+    fn state(&self, sandbox_dir: &Path) -> SupervisorState {
+        if let Some(state) = written_state(sandbox_dir) {
+            return reconcile(state);
+        }
+        let state = read_current_state(sandbox_dir);
+        match self.wait(sandbox_dir, Some(1)) {
+            nanosb_protocol::Response::Wait {
+                exit_code,
+                exited_at_ms,
+                state: how,
+            } => SupervisorState {
+                state: match how {
+                    nanosb_protocol::SandboxState::Stopped => SandboxState::Stopped,
+                    _ => SandboxState::Error,
+                },
+                exit_code: Some(exit_code),
+                exited_at_ms: Some(exited_at_ms),
+                ..state
+            },
+            _ => state,
+        }
+    }
+
+    /// Wait until the sandbox is over (`stopped` or `error`) and answer how it
+    /// ended; `timeout` once `timeout_secs` have passed. A restart in place is no
+    /// end. Not only `state.json` is asked: that is gone with a sandbox that was
+    /// removed, and is somebody else's once it was started again.
+    pub fn wait(&self, sandbox_dir: &Path, timeout_secs: Option<u64>) -> nanosb_protocol::Response {
+        // (A limit beyond all time is none.)
+        let deadline =
+            timeout_secs.and_then(|s| Instant::now().checked_add(Duration::from_secs(s)));
+        loop {
+            if let Some(how) = self.how.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+                return how;
+            }
+            let state = written_state(sandbox_dir).map(reconcile);
+            if let Some(state) = state.filter(|s| !s.state.is_active()) {
+                return nanosb_protocol::Response::Wait {
+                    exit_code: state.exit_code.unwrap_or(255),
+                    exited_at_ms: state.exited_at_ms.unwrap_or_else(now_ms),
+                    state: proto::map_state(state.state),
+                };
+            }
+            if deadline.is_some_and(|d| Instant::now() >= d) {
+                return nanosb_protocol::Response::Error(nanosb_protocol::ProtocolError::new(
+                    nanosb_protocol::ErrorCode::Timeout,
+                    "wait timed out",
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
 }
 
 /// The config hash a supervisor records in `state.json`: the config hash
@@ -2686,6 +2809,7 @@ fn accept_connections(
     secrets: Arc<secrets::SecretStore>,
     volumes: Arc<volumes::VolumeRegistry>,
     exec_session: Arc<Mutex<Option<ExecHandle>>>,
+    end: Arc<End>,
     restart_requested: Arc<AtomicBool>,
     restart_reply: RestartReply,
     sandbox: Arc<Mutex<Option<RuntimeSandbox>>>,
@@ -2696,6 +2820,7 @@ fn accept_connections(
     let sandbox_dir = sandbox_dir.to_path_buf();
     let force = force_stop.clone();
     let dir = sandbox_dir.clone();
+    let ending = end.clone();
 
     let mut on_connection = |stream: LocalStream, owed: owed::Owed| {
         debug!("Control connection accepted");
@@ -2713,6 +2838,7 @@ fn accept_connections(
         let secrets = secrets.clone();
         let volumes = volumes.clone();
         let exec_session = exec_session.clone();
+        let end = end.clone();
         let restart_requested = restart_requested.clone();
         let restart_reply = restart_reply.clone();
         let sandbox = sandbox.clone();
@@ -2735,28 +2861,31 @@ fn accept_connections(
                 secrets,
                 volumes,
                 exec_session,
+                end,
                 restart_requested,
                 restart_reply,
                 sandbox,
             );
         });
     };
-    serve_control_endpoint(&conns, &running, &dir, &force, &mut on_connection);
+    serve_control_endpoint(&conns, &running, &dir, &force, &ending, &mut on_connection);
 }
 
 /// Serve control connections for the life of the process. They come from
 /// the endpoint's only accept loop (`boot_control::spawn`, after
-/// `BootServer::finish`). One that arrives once `running` is false (shutdown in
-/// progress) may stop or kill the sandbox, ask for its status and wait for its end;
-/// any other request is refused with that reason ([`boot_control::serve_stopping`]).
-/// The listener stays open (the accept loop holds it), and the endpoint stays on
-/// disk, until the supervisor removes it after teardown; it ends only when every
-/// request it was asked is answered ([`owed`]).
+/// `BootServer::finish`); a connection that arrives once `running` is false
+/// (shutdown in progress) may stop or kill the sandbox, ask its status or wait
+/// for its end; any other request is refused, and one that says nothing is closed
+/// ([`boot_control::serve_stopping`]). The listener stays open (the accept loop
+/// holds it), and the endpoint stays on disk, until the supervisor removes it
+/// after teardown; it ends only when every request it was asked is answered
+/// ([`owed`]).
 fn serve_control_endpoint(
     conns: &boot_control::Conns,
     running: &AtomicBool,
     sandbox_dir: &Path,
     force_stop: &Arc<AtomicBool>,
+    end: &Arc<End>,
     mut on_connection: impl FnMut(LocalStream, owed::Owed),
 ) {
     for (stream, owed) in conns.iter() {
@@ -2764,8 +2893,9 @@ fn serve_control_endpoint(
             on_connection(stream, owed);
         } else {
             let (dir, force_stop) = (sandbox_dir.to_path_buf(), force_stop.clone());
+            let end = end.clone();
             std::thread::spawn(move || {
-                boot_control::serve_stopping(stream, &owed, &dir, &force_stop)
+                boot_control::serve_stopping(stream, &owed, &dir, &force_stop, &end)
             });
         }
     }
@@ -2789,6 +2919,7 @@ fn handle_connection(
     secrets: Arc<secrets::SecretStore>,
     volumes: Arc<volumes::VolumeRegistry>,
     exec_session: Arc<Mutex<Option<ExecHandle>>>,
+    end: Arc<End>,
     restart_requested: Arc<AtomicBool>,
     restart_reply: RestartReply,
     sandbox: Arc<Mutex<Option<RuntimeSandbox>>>,
@@ -2828,6 +2959,10 @@ fn handle_connection(
 
     loop {
         line.clear();
+        if !first {
+            // The last request has its answer.
+            owed.nothing();
+        }
         match transport::read_line_bounded(&mut reader, &mut line, transport::MAX_CONTROL_LINE) {
             Ok(0) => break, // EOF
             Ok(_) => {
@@ -2856,6 +2991,7 @@ fn handle_connection(
                             secrets: secrets.as_ref(),
                             volumes: volumes.as_ref(),
                             exec_session: exec_session.as_ref(),
+                            end: end.as_ref(),
                             owed,
                             restart_requested: restart_requested.as_ref(),
                             restart_reply: restart_reply.as_ref(),
@@ -3103,6 +3239,7 @@ fn read_current_state(sandbox_dir: &Path) -> SupervisorState {
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::AtomicUsize;
+
     /// No chunk is lost when the log begins anew, and a follower that is behind reads
     /// on in the one that was rotated.
     #[test]
@@ -3795,6 +3932,7 @@ exit 0
             sandbox_name: "box".into(),
             stop_requested: Arc::new(AtomicBool::new(false)),
             force_stop: Arc::new(AtomicBool::new(false)),
+            end: Default::default(),
             booting: AtomicBool::new(true),
         });
         let conns = boot_control::spawn(listener.clone(), ctl.clone()).finish(&ctl);
@@ -3806,6 +3944,7 @@ exit 0
                 &conns,
                 &running,
                 &served_dir,
+                &Arc::default(),
                 &Arc::default(),
                 |_stream, _owed| {
                     s.fetch_add(1, Ordering::SeqCst);
@@ -3868,19 +4007,27 @@ exit 0
         assert!(!path.exists());
     }
 
-    /// While the sandbox stops, a Kill still gets through, in either framing;
-    /// anything else is refused with that reason.
+    /// While the sandbox stops, a Kill still gets through, in either framing; what
+    /// needs a sandbox that runs is refused, and a Wait gets the end.
     #[test]
     fn a_kill_is_taken_while_the_sandbox_stops() {
+        let again = AtomicBool::new(false);
         let ask = |lines: &[&str]| {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("c.sock");
             let listener = LocalListener::bind(&path).unwrap();
             let force = Arc::new(AtomicBool::new(false));
             let flag = force.clone();
+            let over = End::default();
+            over.is(SandboxState::Stopped, 3);
+            if again.load(Ordering::SeqCst) {
+                let next = running_state(std::process::id() as i32);
+                write_state(dir.path(), &next);
+            }
             let t = std::thread::spawn(move || {
                 let stream = listener.accept().unwrap();
-                boot_control::serve_stopping(stream, &owed::Owed::accepted(), dir.path(), &flag)
+                let owed = owed::Owed::accepted();
+                boot_control::serve_stopping(stream, &owed, dir.path(), &flag, &over)
             });
             let mut c = LocalStream::connect(&path).unwrap();
             for l in lines {
@@ -3915,13 +4062,47 @@ exit 0
         let stop = serde_json::to_string(&ControlRequest::Stop { force: Some(true) }).unwrap();
         assert!(ask(&[&stop]).0);
         let (forced, out) = ask(&[&hello, &req(nanosb_protocol::Request::Pause { name: None })]);
-        assert!(!forced && !out.contains("\"ok\""), "{out}");
-        assert!(out.contains("transport") && out.contains("is stopping: `pause`"));
-        let (_, out) = ask(&[r#"{"type":"ping"}"#]);
-        assert!(
-            out.contains("error") && out.contains("is stopping"),
-            "{out}"
-        );
+        assert!(!forced && out.contains("\"invalid_state\""), "{out}");
+        assert!(out.contains("is stopping; `pause` works"), "{out}");
+        // The folder of one that was removed is gone before its supervisor is.
+        let status = req(nanosb_protocol::Request::Status { name: None });
+        let (_, out) = ask(&[&hello, &status]);
+        assert!(out.contains("\"state\":\"stopped\""), "{out}");
+        assert!(out.contains("\"exit_code\":3"), "{out}");
+        let wait = req(nanosb_protocol::Request::Wait {
+            name: None,
+            timeout_secs: None,
+        });
+        let (forced, out) = ask(&[&hello, &wait, &req(nanosb_protocol::Request::Ping)]);
+        assert!(!forced && out.contains("\"exit_code\":3"), "{out}");
+        assert!(out.contains("\"pong\""), "{out}");
+        // Also a large request is told so, and one that is too long why.
+        let write = |len: usize| {
+            let data = "A".repeat(len);
+            format!(r#"{{"type":"fs_write","path":"/f","append":false,"data_base64":"{data}"}}"#)
+        };
+        let (_, out) = ask(&[&hello, &write(2 << 20)]);
+        assert!(out.contains("is stopping; `fs_write` works"), "{out}");
+        let (_, out) = ask(&[&hello, &write(17 << 20)]);
+        assert!(out.contains("\"bad_request\""), "{out}");
+        // The legacy framing has other words for that, and for the state.
+        for other in [&*wait, r#"{"type":"ping"}"#] {
+            let (_, out) = ask(&[other]);
+            assert!(
+                out.contains("error") && out.contains("is stopping"),
+                "{out}"
+            );
+        }
+        let (_, out) = ask(&[r#"{"type":"status"}"#]);
+        assert!(out.contains("\"exit_code\":3"), "{out}");
+
+        // It was started again meanwhile: a kill is meant for that run.
+        again.store(true, Ordering::SeqCst);
+        let kill = kill(None);
+        for asked in [&[&*hello, &*kill][..], &[&*hello, &*wait], &[&*stop]] {
+            let (forced, out) = ask(asked);
+            assert!(!forced && out.contains("started again"), "{out}");
+        }
     }
 
     /// Who asks how a sandbox ended while it stops is told so once it has.
@@ -4184,6 +4365,7 @@ exit 0
             sandbox_name: "box".into(),
             stop_requested: Arc::new(AtomicBool::new(false)),
             force_stop: Arc::new(AtomicBool::new(false)),
+            end: Default::default(),
             booting: AtomicBool::new(true),
         });
         let server = boot_control::spawn(boot_control::bind(&dir).unwrap().listener, ctl.clone());

@@ -328,6 +328,22 @@ impl Origin {
         }
     }
 
+    /// The names that its env files have now are on record from now on: one that goes
+    /// later is missed.
+    pub fn record_files(&mut self) {
+        if !self.names_env {
+            return;
+        }
+        let files = self.env_files.iter().filter(|f| Path::new(f).is_absolute());
+        let vars = files.filter_map(|f| read_env_file(f).ok()).flatten();
+        for (name, _) in vars {
+            if !self.env_keys.contains(&name) && !self.own_env.contains_key(&name) {
+                self.env_keys.push(name);
+            }
+        }
+        self.env_keys.sort();
+    }
+
     /// Those of `-e` ([`Self::host_keys`], [`Self::given_keys`]) as they were
     /// typed: a later one of the same name wins.
     pub fn with_flags(mut self, env_args: &[String]) -> Self {

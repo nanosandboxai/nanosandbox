@@ -46,6 +46,8 @@ pub struct BootControl {
     /// ends is still seen by the lifecycle loop.
     pub stop_requested: Arc<AtomicBool>,
     pub force_stop: Arc<AtomicBool>,
+    /// How the sandbox ended, for who asks then.
+    pub end: Arc<super::End>,
     /// True while the sandbox starts; the accept loop ends when it is cleared.
     pub booting: AtomicBool,
 }
@@ -249,10 +251,7 @@ pub fn spawn(listener: Arc<LocalListener>, ctl: Arc<BootControl>) -> BootServer 
                     std::thread::spawn(move || serve(stream, &owed, &ctl));
                 } else if let Err(mpsc::SendError((stream, owed))) = tx.send((stream, owed)) {
                     // With no full server the start has ended.
-                    let ctl = ctl.clone();
-                    std::thread::spawn(move || {
-                        serve_stopping(stream, &owed, &ctl.sandbox_dir, &ctl.force_stop)
-                    });
+                    serve_after(stream, owed, &ctl);
                 }
             }
             Err(_) => std::thread::sleep(std::time::Duration::from_millis(20)),
@@ -316,10 +315,7 @@ pub fn serve(stream: LocalStream, owed: &Owed, ctl: &BootControl) {
         if sent.is_err() {
             return;
         }
-        match hello {
-            true => owed.greeted(),
-            false => owed.nothing(),
-        }
+        owed.answered(hello);
     }
 }
 
@@ -328,23 +324,29 @@ pub fn serve_rest(conns: Option<Conns>, ctl: Arc<BootControl>) {
     let Some(conns) = conns else { return };
     std::thread::spawn(move || {
         for (stream, owed) in conns.iter() {
-            let ctl = ctl.clone();
-            std::thread::spawn(move || {
-                serve_stopping(stream, &owed, &ctl.sandbox_dir, &ctl.force_stop)
-            });
+            serve_after(stream, owed, &ctl);
         }
     });
 }
 
-/// Serve one connection while the sandbox stops. A Kill (or a forced stop) sets
-/// `force_stop`, which cuts the graceful stop short; a Stop is acknowledged, as it is
-/// under way; the status is told, and the end to who waits for it. Anything else is
-/// refused with that reason: no request is left without an answer.
+fn serve_after(stream: LocalStream, owed: Owed, ctl: &Arc<BootControl>) {
+    let ctl = ctl.clone();
+    std::thread::spawn(move || {
+        serve_stopping(stream, &owed, &ctl.sandbox_dir, &ctl.force_stop, &ctl.end)
+    });
+}
+
+/// Serve one connection while the sandbox stops: a Kill (or a forced stop)
+/// sets `force_stop`, which cuts the graceful stop short, a Stop is
+/// acknowledged, as it is under way, the status is told, and a Wait gets how the
+/// sandbox ended. Any other request is answered `invalid_state`, in the legacy
+/// framing an error: none is left without an answer.
 pub fn serve_stopping(
     stream: LocalStream,
     owed: &Owed,
     sandbox_dir: &std::path::Path,
     force_stop: &AtomicBool,
+    end: &super::End,
 ) {
     if !stream.peer_is_same_user().unwrap_or(false) {
         return;
@@ -358,105 +360,175 @@ pub fn serve_stopping(
     let mut versioned = false;
     loop {
         line.clear();
-        let max = super::transport::MAX_CONTROL_LINE;
-        if !matches!(super::transport::read_line_bounded(&mut reader, &mut line, max), Ok(n) if n > 0)
-        {
-            return;
+        let max = super::transport::MAX_REQUEST_LINE;
+        match super::transport::read_request_line(&mut reader, &mut line, max) {
+            Ok(n) if n > 0 => {}
+            Err(e) if versioned && e.kind() == std::io::ErrorKind::InvalidData => {
+                if write_line(&mut out, &super::proto::too_long(&e)).is_err() {
+                    return;
+                }
+                continue;
+            }
+            _ => return,
         }
-        let asked = line.trim();
-        if asked.is_empty() {
+        if line.trim().is_empty() {
             continue;
         }
         owed.asked();
-        let req = serde_json::from_str::<Request>(asked);
-        let hello = matches!(req, Ok(Request::Hello(_)));
-        versioned |= hello;
-        let sent = if versioned {
-            let answer = match req {
-                Ok(req) => answer_stopping(req, sandbox_dir, force_stop),
-                Err(e) => {
-                    Response::Error(ProtocolError::bad_request(format!("invalid request: {e}")))
+        let mut greeted = false;
+        // The legacy framing's Stop reads as this protocol's, too.
+        let answer = match serde_json::from_str::<Request>(line.trim()) {
+            Ok(Request::Hello(hello)) => {
+                (versioned, greeted) = (true, true);
+                greet(&hello, vec![Capability::Lifecycle, Capability::Wait])
+            }
+            _ if end.is_past(sandbox_dir) => Response::Error(ProtocolError::invalid_state(
+                "the sandbox was started again, and its last run is only ending; try again",
+            )),
+            Ok(Request::Stop { force, .. }) => stop_faster(force, force_stop),
+            Ok(Request::Kill { signal, .. }) => match signal {
+                None | Some(SIGKILL) => stop_faster(true, force_stop),
+                Some(SIGTERM) => ok(),
+                Some(other) => no_such_signal(other),
+            },
+            Ok(req) if versioned => match req {
+                Request::Ping => pong(),
+                Request::Status { .. } => status(end.state(sandbox_dir)),
+                Request::Remove { force, .. } => stop_faster(force, force_stop),
+                Request::Drain { .. } => ok(),
+                Request::Wait { timeout_secs, .. } => end.wait(sandbox_dir, timeout_secs),
+                other => Response::Error(ProtocolError::invalid_state(format!(
+                    "{STOPPING}; `{}` works once it runs again",
+                    verb(&other)
+                ))),
+            },
+            Err(e) if versioned => {
+                Response::Error(ProtocolError::bad_request(format!("invalid request: {e}")))
+            }
+            _ => match serde_json::from_str::<ControlRequest>(line.trim()) {
+                Ok(ControlRequest::Stop { force }) => {
+                    stop_faster(force.unwrap_or(false), force_stop)
                 }
-            };
-            write_line(&mut out, &answer)
-        } else {
-            let answer = match serde_json::from_str::<ControlRequest>(asked) {
-                Ok(req) => answer_stopping_legacy(req, sandbox_dir, force_stop),
-                Err(e) => ControlResponse::Error {
-                    message: format!("Invalid request: {e}"),
+                Ok(ControlRequest::Status {}) => status(end.state(sandbox_dir)),
+                // A ping asks whether it goes on.
+                _ => Response::Error(ProtocolError::invalid_state(STOPPING)),
+            },
+        };
+        let sent = match (versioned, answer) {
+            (true, answer) => write_line(&mut out, &answer),
+            (false, Response::Ok { .. }) => write_line(
+                &mut out,
+                &ControlResponse::Ok {
+                    version: PROTOCOL_VERSION.to_string(),
                 },
-            };
-            write_line(&mut out, &answer)
+            ),
+            (false, Response::Status { .. }) => {
+                write_line(&mut out, &status_legacy(end.state(sandbox_dir)))
+            }
+            (false, other) => {
+                let message = match other {
+                    Response::Error(e) => e.message,
+                    _ => STOPPING.to_string(),
+                };
+                write_line(&mut out, &ControlResponse::Error { message })
+            }
         };
         if sent.is_err() {
             return;
         }
-        match hello {
-            true => owed.greeted(),
-            false => owed.nothing(),
-        }
+        owed.answered(greeted);
     }
 }
 
-const STOPPING: &str = "the sandbox is stopping";
+/// How the refusal of a request begins that a sandbox did not take, as it stops.
+pub const STOPPING: &str = "the sandbox is stopping";
 
-fn kill_now(force_stop: &AtomicBool) {
-    super::KILLS.fetch_add(1, Ordering::SeqCst);
-    force_stop.store(true, Ordering::SeqCst);
-}
-
-fn answer_stopping(
-    req: Request,
-    sandbox_dir: &std::path::Path,
-    force_stop: &AtomicBool,
-) -> Response {
-    let force = match req {
-        Request::Hello(hello) => {
-            return greet(&hello, vec![Capability::Lifecycle, Capability::Wait])
-        }
-        Request::Status { .. } => return status(sandbox_dir),
-        Request::Wait { timeout_secs, .. } => {
-            return super::proto::wait_for_end(sandbox_dir, timeout_secs)
-        }
-        Request::Stop { force, .. } => force,
-        Request::Kill { signal, .. } => match signal {
-            None | Some(SIGKILL) => true,
-            Some(SIGTERM) => false,
-            Some(other) => return no_such_kill(other),
-        },
-        // (As the helper says it when a sandbox went away under a request.)
-        other => {
-            return Response::Error(ProtocolError::new(
-                nanosb_protocol::ErrorCode::Transport,
-                format!("{STOPPING}: `{}` was not done", verb(&other)),
-            ))
-        }
-    };
+/// A stop while one is under way: with `force`, that one is cut short.
+fn stop_faster(force: bool, force_stop: &AtomicBool) -> Response {
     if force {
-        kill_now(force_stop);
+        super::KILLS.fetch_add(1, Ordering::SeqCst);
+        force_stop.store(true, Ordering::SeqCst);
     }
     ok()
 }
 
-fn answer_stopping_legacy(
-    req: ControlRequest,
-    sandbox_dir: &std::path::Path,
-    force_stop: &AtomicBool,
-) -> ControlResponse {
+/// The versioned protocol's answer to `req` while the sandbox starts.
+pub fn answer(ctl: &BootControl, req: Request) -> Response {
     match req {
-        ControlRequest::Status {} => status_legacy(sandbox_dir),
-        ControlRequest::Stop { force } => {
-            if force.unwrap_or(false) {
-                kill_now(force_stop);
+        Request::Hello(hello) => greet(&hello, vec![Capability::Lifecycle]),
+        Request::Ping => pong(),
+        Request::Status { .. } => status(read_current_state(&ctl.sandbox_dir)),
+        Request::Stop { force, .. } | Request::Remove { force, .. } => {
+            ctl.request_stop(force);
+            ok()
+        }
+        Request::Drain { .. } => {
+            ctl.request_stop(false);
+            ok()
+        }
+        Request::Kill { signal, .. } => match signal {
+            None | Some(SIGKILL) => {
+                ctl.request_stop(true);
+                ok()
             }
+            Some(SIGTERM) => {
+                ctl.request_stop(false);
+                ok()
+            }
+            Some(other) => no_such_signal(other),
+        },
+        other => Response::Error(ProtocolError::invalid_state(
+            ctl.starting(&format!("`{}`", verb(&other))),
+        )),
+    }
+}
+
+/// The protocol's signal numbers (the Unix ones on every host).
+const SIGTERM: i32 = 15;
+const SIGKILL: i32 = 9;
+
+/// The legacy framing's answer to `req` while the sandbox starts.
+pub fn answer_legacy(ctl: &BootControl, req: ControlRequest) -> ControlResponse {
+    match req {
+        ControlRequest::Ping {} => ControlResponse::Ok {
+            version: PROTOCOL_VERSION.to_string(),
+        },
+        ControlRequest::Status {} => status_legacy(read_current_state(&ctl.sandbox_dir)),
+        ControlRequest::Stop { force } => {
+            ctl.request_stop(force.unwrap_or(false));
             ControlResponse::Ok {
                 version: PROTOCOL_VERSION.to_string(),
             }
         }
-        // A ping asks whether it goes on.
-        _ => ControlResponse::Error {
-            message: STOPPING.to_string(),
+        ControlRequest::Attach {} | ControlRequest::LogsFollow { .. } => ControlResponse::Error {
+            message: ctl.starting("its console"),
         },
+        ControlRequest::ExposePort { .. } => ControlResponse::Error {
+            message: ctl.starting("exposing a port"),
+        },
+    }
+}
+
+/// `state` for a client. No Docker: dockerd starts after the guest does, and
+/// ends before it.
+fn status(state: super::SupervisorState) -> Response {
+    Response::Status {
+        state: super::proto::map_state(state.state),
+        pid: state.pid,
+        exit_code: state.exit_code,
+        started_at: Some(state.started_at),
+        config_hash: Some(state.config_hash),
+        docker: None,
+    }
+}
+
+fn status_legacy(state: super::SupervisorState) -> ControlResponse {
+    ControlResponse::Status {
+        state: state.state,
+        pid: state.pid,
+        exit_code: state.exit_code,
+        started_at: state.started_at,
+        config_hash: state.config_hash,
     }
 }
 
@@ -479,94 +551,16 @@ fn greet(hello: &nanosb_protocol::HelloRequest, capabilities: Vec<Capability>) -
     ))
 }
 
-fn no_such_kill(signal: i32) -> Response {
+fn pong() -> Response {
+    Response::Pong {
+        version: HELPER_VERSION.to_string(),
+    }
+}
+
+fn no_such_signal(signal: i32) -> Response {
     Response::Error(ProtocolError::unsupported(format!(
         "kill signal {signal} is not supported; use SIGTERM (15) or SIGKILL (9)"
     )))
-}
-
-/// The versioned protocol's answer to `req` while the sandbox starts.
-pub fn answer(ctl: &BootControl, req: Request) -> Response {
-    match req {
-        Request::Hello(hello) => greet(&hello, vec![Capability::Lifecycle]),
-        Request::Ping => Response::Pong {
-            version: HELPER_VERSION.to_string(),
-        },
-        Request::Status { .. } => status(&ctl.sandbox_dir),
-        Request::Stop { force, .. } | Request::Remove { force, .. } => {
-            ctl.request_stop(force);
-            ok()
-        }
-        Request::Drain { .. } => {
-            ctl.request_stop(false);
-            ok()
-        }
-        Request::Kill { signal, .. } => match signal {
-            None | Some(SIGKILL) => {
-                ctl.request_stop(true);
-                ok()
-            }
-            Some(SIGTERM) => {
-                ctl.request_stop(false);
-                ok()
-            }
-            Some(other) => no_such_kill(other),
-        },
-        other => Response::Error(ProtocolError::invalid_state(
-            ctl.starting(&format!("`{}`", verb(&other))),
-        )),
-    }
-}
-
-/// The protocol's signal numbers (the Unix ones on every host).
-const SIGTERM: i32 = 15;
-const SIGKILL: i32 = 9;
-
-/// The legacy framing's answer to `req` while the sandbox starts.
-pub fn answer_legacy(ctl: &BootControl, req: ControlRequest) -> ControlResponse {
-    match req {
-        ControlRequest::Ping {} => ControlResponse::Ok {
-            version: PROTOCOL_VERSION.to_string(),
-        },
-        ControlRequest::Status {} => status_legacy(&ctl.sandbox_dir),
-        ControlRequest::Stop { force } => {
-            ctl.request_stop(force.unwrap_or(false));
-            ControlResponse::Ok {
-                version: PROTOCOL_VERSION.to_string(),
-            }
-        }
-        ControlRequest::Attach {} | ControlRequest::LogsFollow { .. } => ControlResponse::Error {
-            message: ctl.starting("its console"),
-        },
-        ControlRequest::ExposePort { .. } => ControlResponse::Error {
-            message: ctl.starting("exposing a port"),
-        },
-    }
-}
-
-/// The recorded state. No Docker: dockerd starts after the guest does, and
-/// ends before it.
-fn status(sandbox_dir: &std::path::Path) -> Response {
-    let state = read_current_state(sandbox_dir);
-    Response::Status {
-        state: super::proto::map_state(state.state),
-        pid: state.pid,
-        exit_code: state.exit_code,
-        started_at: Some(state.started_at),
-        config_hash: Some(state.config_hash),
-        docker: None,
-    }
-}
-
-fn status_legacy(sandbox_dir: &std::path::Path) -> ControlResponse {
-    let state = read_current_state(sandbox_dir);
-    ControlResponse::Status {
-        state: state.state,
-        pid: state.pid,
-        exit_code: state.exit_code,
-        started_at: state.started_at,
-        config_hash: state.config_hash,
-    }
 }
 
 fn ok() -> Response {
@@ -594,6 +588,7 @@ mod tests {
             sandbox_name: "box".into(),
             stop_requested: Arc::new(AtomicBool::new(false)),
             force_stop: Arc::new(AtomicBool::new(false)),
+            end: Default::default(),
             booting: AtomicBool::new(true),
         })
     }

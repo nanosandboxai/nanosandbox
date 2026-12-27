@@ -334,8 +334,13 @@ module Nanosandbox
   # One thread can read while another writes. Whoever waits reads the
   # connection, one at a time, and hands each frame to where it belongs.
   class AttachSession
+    # The most bytes of one `attach_input` frame: the helper refuses a frame
+    # that is too long.
+    INPUT_CHUNK = 64 * 1024
+
     def initialize(conn)
       @conn = conn
+      @typing = Mutex.new # held for a whole input: no other comes between its frames
       @sending = Mutex.new # requests go out in the order they are counted
       @lock = Mutex.new # guards everything below
       @changed = ConditionVariable.new # a frame has come, or the connection can be read
@@ -352,7 +357,15 @@ module Nanosandbox
 
     def send_input(data)
       text = data.dup.force_encoding("UTF-8")
-      control("type" => "attach_input", "data" => text)
+      @typing.synchronize do
+        at = 0
+        loop do
+          size = frame_size(text, at)
+          ack = control("type" => "attach_input", "data" => text.byteslice(at, size))
+          at += size
+          return ack if at >= text.bytesize
+        end
+      end
     end
 
     def resize(cols, rows)
@@ -373,6 +386,18 @@ module Nanosandbox
     end
 
     private
+
+    # How many bytes of `text` from `from` on go in one frame. No character is cut.
+    def frame_size(text, from)
+      left = text.bytesize - from
+      return left if left <= INPUT_CHUNK
+
+      4.times do |less|
+        size = INPUT_CHUNK - less
+        return size unless text.getbyte(from + size) & 0xC0 == 0x80
+      end
+      INPUT_CHUNK # no text
+    end
 
     # Sends `message` and waits for its ack. The helper sends console output
     # whenever there is some, so also before the ack: it is kept for
