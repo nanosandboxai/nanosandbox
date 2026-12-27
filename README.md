@@ -260,7 +260,8 @@ Notes:
   browser redirect reaches the callback server inside the VM. Device-code flows
   remain the fallback for agents whose callback binds loopback and cannot be
   forwarded. Only `http` and `https` addresses are opened, on macOS, Linux and
-  Windows alike; if the browser can't be opened, the TUI shows the address.
+  Windows alike, at most five for a panel in ten minutes; if the browser can't be
+  opened, the TUI shows the address.
 
 ```bash
 # Add panel and import selected startup env keys

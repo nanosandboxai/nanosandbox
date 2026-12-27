@@ -364,6 +364,8 @@ pub struct AgentPanel {
     /// Terminal output arrived since the screen was last scanned for auth
     /// URLs. The scan runs once per frame (and on Tick), not once per chunk.
     pub url_scan_dirty: bool,
+    /// When sign-in pages were opened for this panel lately.
+    pub sign_ins: Vec<std::time::Instant>,
     /// OAuth callback ports already forwarded to the guest for this panel, so
     /// the same port is not re-exposed on every tick.
     pub forwarded_ports: HashSet<u16>,
@@ -448,6 +450,7 @@ impl AgentPanel {
             opened_urls: HashSet::new(),
             pending_urls: HashMap::new(),
             url_scan_dirty: false,
+            sign_ins: Vec::new(),
             forwarded_ports: HashSet::new(),
             project_mount: None,
             last_known_head: None,

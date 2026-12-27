@@ -1143,6 +1143,48 @@ async fn resume_restores_model_onto_config() {
     );
 }
 
+// ── Sign-in pages ────────────────────────────────────────────────────────────
+
+/// What the terminal shows opens a page once for each host, and only so many.
+#[test]
+fn sign_in_pages_are_opened_once_and_not_without_end() {
+    use super::run::{due_sign_ins, scan_dirty_panel_urls, MAX_SIGN_INS, SIGN_IN_WINDOW};
+    use std::time::{Duration, Instant};
+    let start = Instant::now();
+    let mut app = App::new();
+    app.push_panel(AgentPanel::new("claude"));
+    let mut show = |url: &str, at: Instant| {
+        let mut terminal = PanelTerminal::new(200, 5);
+        terminal.process_bytes(format!("{url}\r\n\r\nPrompt >").as_bytes());
+        app.panels[0].terminal = Some(terminal);
+        app.panels[0].url_scan_dirty = true;
+        scan_dirty_panel_urls(&mut app, at);
+        let early = due_sign_ins(&mut app.panels[0], at + Duration::from_secs(1));
+        assert!(early.is_empty(), "it may still grow");
+        due_sign_ins(&mut app.panels[0], at + Duration::from_secs(2))
+    };
+    let port = |p| format!("https://claude.ai/a?redirect_uri=http://localhost:{p}/");
+    assert_eq!(show(&port(2001), start), [port(2001)]);
+    assert!(show(&port(2002), start).is_empty(), "another port");
+    let upper = port(2003).replace("claude", "CLAUDE");
+    assert!(show(&upper, start).is_empty(), "another spelling");
+
+    let hosts = [
+        "claude.com",
+        "cursor.com",
+        "github.com",
+        "goose.ai",
+        "charm.sh",
+        "cursor.sh",
+    ];
+    let shown = hosts.map(|h| show(&format!("https://{h}/a?x=1"), start).len());
+    assert_eq!(1 + shown.iter().sum::<usize>(), MAX_SIGN_INS);
+    let later = start + SIGN_IN_WINDOW + Duration::from_secs(5);
+    assert_eq!(show("https://opencode.ai/a?x=1", later).len(), 1);
+    let (said, ..) = app.panels[0].notification.clone().unwrap();
+    assert!(said.contains("https://cursor.sh"), "{said}");
+}
+
 // ── Saved sessions ───────────────────────────────────────────────────────────
 
 /// Forget the starts under way before they do anything (nothing has awaited).

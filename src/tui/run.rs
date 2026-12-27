@@ -839,6 +839,42 @@ pub fn scan_dirty_panel_urls(app: &mut App, now: std::time::Instant) {
     }
 }
 
+/// How long a sign-in page must have stood on the screen unchanged.
+const SIGN_IN_DEBOUNCE: Duration = Duration::from_secs(2);
+
+/// The most sign-in pages (and callback ports with them) that are opened by
+/// themselves for one panel within [`SIGN_IN_WINDOW`]: what it shows decides them.
+pub(crate) const MAX_SIGN_INS: usize = 5;
+pub(crate) const SIGN_IN_WINDOW: Duration = Duration::from_secs(600);
+
+/// The sign-in pages of `panel` to open now, each once for a run of its
+/// terminal. Those past [`MAX_SIGN_INS`] are named instead.
+pub(crate) fn due_sign_ins(panel: &mut AgentPanel, now: std::time::Instant) -> Vec<String> {
+    let mut due = Vec::new();
+    panel.pending_urls.retain(|key, (url, seen)| {
+        let ready = now.duration_since(*seen) >= SIGN_IN_DEBOUNCE;
+        if ready {
+            due.push((key.clone(), url.clone()));
+        }
+        !ready
+    });
+    panel
+        .sign_ins
+        .retain(|at| now.duration_since(*at) < SIGN_IN_WINDOW);
+    let mut open = Vec::new();
+    for (key, url) in due {
+        if panel.sign_ins.len() < MAX_SIGN_INS {
+            panel.sign_ins.push(now);
+            open.push(url);
+        } else {
+            let said = format!("Not opened, too many sign-in pages: {key}");
+            panel.notification = Some((said, true, 40));
+        }
+        panel.opened_urls.insert(key);
+    }
+    open
+}
+
 /// Process a single [`AppEvent`], mutating `app` and possibly spawning work
 /// via `tx`. This is the headless event core: it performs NO terminal I/O.
 /// The one terminal-coupled event ([`AppEvent::OpenTuiTool`]) is returned to
@@ -1519,33 +1555,11 @@ async fn handle_event_inner(
             // 2s debounce window has elapsed.
             let now = std::time::Instant::now();
             scan_dirty_panel_urls(app, now);
-            let debounce = std::time::Duration::from_secs(2);
             for panel in app.panels.iter_mut() {
-                let ready: Vec<String> = panel
-                    .pending_urls
-                    .iter()
-                    .filter(|(_key, (_url, first_seen))| {
-                        now.duration_since(*first_seen) >= debounce
-                    })
-                    .map(|(key, _)| key.clone())
-                    .collect();
-                for key in ready {
-                    if let Some((url, _)) = panel.pending_urls.remove(&key) {
-                        tracing::debug!(
-                            panel = %panel.agent_name,
-                            dedup_key = %key,
-                            url = %url,
-                            "Auth URL debounce elapsed; opening in host browser"
-                        );
-                        panel.opened_urls.insert(key);
-                        forward_oauth_callback_port(panel, &url).await;
-                        tracing::debug!(
-                            panel = %panel.agent_name,
-                            url = %url,
-                            "Opening auth URL in host browser"
-                        );
-                        open_sign_in_page(url, tx);
-                    }
+                for url in due_sign_ins(panel, now) {
+                    tracing::debug!(panel = %panel.agent_name, url = %url, "Opening auth URL");
+                    forward_oauth_callback_port(panel, &url).await;
+                    open_sign_in_page(url, tx);
                 }
             }
 
