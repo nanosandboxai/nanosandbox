@@ -84,6 +84,7 @@ fn from_v0_3_0_with_a_home_of_its_own() {
     let clone = clone_of(&m, &session);
     quit(&tui).unwrap();
     drop(tui);
+    run_and_leave(&m, "run-on");
     // /quit of v0.3.0 is not waited for: its sandbox may still be going down.
     let down = within(30, || {
         let status = m.status("tui-quit")?;
@@ -94,6 +95,22 @@ fn from_v0_3_0_with_a_home_of_its_own() {
 
     let mut cases = Cases::new("v0.3.0 with NANOSB_HOME");
     install_new(&m, &mut cases);
+    cases.case(
+        "a prune without the NANOSB_HOME leaves what runs its root",
+        || {
+            // v0.3.0 had it in `~/.nanosandbox` all the same.
+            let bundles = m.clones.with_file_name("bundles");
+            let old = std::time::SystemTime::now() - Duration::from_secs(2 * 3600);
+            for bundle in std::fs::read_dir(bundles).unwrap() {
+                let bundle = bundle.unwrap().path();
+                filetime::set_file_mtime(bundle, old.into()).map_err(|e| e.to_string())?;
+            }
+            let mut prune = m.nanosb_command(&["cache", "prune"]);
+            run(prune.env_remove("NANOSB_HOME"), 60).ok()?;
+            m.sh("run-on", "cat /etc/passwd").map(drop)
+        },
+    );
+    let _ = m.stop("run-on");
     session_is_listed(&m, &session, &mut cases);
     let id = clone.file_name().unwrap().to_str().unwrap();
     let folder = session.to_str().unwrap();
