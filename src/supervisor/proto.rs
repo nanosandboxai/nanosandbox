@@ -207,7 +207,7 @@ pub fn serve(
 }
 
 /// The answer to a line that can't be taken (`e`): it is too long, or no text.
-fn too_long(e: &std::io::Error) -> Response {
+pub(super) fn too_long(e: &std::io::Error) -> Response {
     Response::Error(nanosb_protocol::ProtocolError::bad_request(format!(
         "{e}; send a large file with `fs_write_stream` and the input of a running \
          command in smaller frames"
@@ -1805,7 +1805,11 @@ fn stream_metrics(
             stream,
             &Response::Event(StreamEvent::Metrics(sample_metrics(ctx))),
         )?;
-        std::thread::sleep(interval);
+        // In steps: the supervisor stays until this stream has its end.
+        let next = Instant::now() + interval;
+        while ctx.running.load(Ordering::SeqCst) && Instant::now() < next {
+            std::thread::sleep(interval.min(Duration::from_millis(100)));
+        }
     }
     send(stream, &Response::Event(StreamEvent::Done))
 }
@@ -2907,6 +2911,26 @@ mod tests {
             }
             let _ = std::fs::remove_dir_all(&h.dir);
         }
+    }
+
+    /// Metrics that come once a minute do not keep the supervisor a minute.
+    #[test]
+    fn metrics_end_with_the_sandbox_whatever_their_interval() {
+        let h = TestHarness::new();
+        h.write_state(crate::supervisor::SandboxState::Running, None);
+        let (mut server, client) = pair();
+        std::thread::scope(|scope| {
+            let stream = scope.spawn(|| stream_metrics(&mut server, &h.ctx(), Some(3_000)));
+            std::thread::sleep(Duration::from_millis(700));
+            let since = Instant::now();
+            h.running.store(false, Ordering::SeqCst);
+            stream.join().unwrap().unwrap();
+            let took = since.elapsed();
+            assert!(took < Duration::from_secs(1), "{took:?}");
+        });
+        let last = BufReader::new(client).lines().map_while(Result::ok);
+        let last = last.take(3).last().unwrap();
+        assert!(last.contains("done"), "{last}");
     }
 
     /// Who follows the log gets what is written while the sandbox stops, then
