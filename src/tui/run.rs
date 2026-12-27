@@ -1532,7 +1532,7 @@ async fn handle_event_inner(
                             url = %url,
                             "Opening auth URL in host browser"
                         );
-                        super::terminal::open_url_in_browser(&url);
+                        open_sign_in_page(url, tx);
                     }
                 }
             }
@@ -2135,6 +2135,20 @@ fn supervisor_sandbox_dir(name: &str) -> std::path::PathBuf {
 /// untrusted workspace.
 fn sandbox_state_dir(name: &str) -> std::path::PathBuf {
     supervisor_sandbox_dir(name).join("state")
+}
+
+/// Open the sign-in page `url`, which a sandbox's output named, in the host's
+/// browser ([`nanosb_platform::browser`]). If that fails the user is given it.
+fn open_sign_in_page(url: String, tx: &mpsc::UnboundedSender<AppEvent>) {
+    let tx = tx.clone();
+    std::thread::spawn(move || {
+        if let Err(e) = nanosb_platform::browser::open_web_url(&url) {
+            tracing::warn!(error = %e, "the sign-in page could not be opened");
+            let _ = tx.send(AppEvent::Notice(format!(
+                "The browser could not be opened ({e}). Open this page to sign in:\n{url}"
+            )));
+        }
+    });
 }
 
 /// Forward an OAuth callback port from the host to the guest before the
