@@ -1710,10 +1710,7 @@ saved for it, the provider keys, `--use-env`. It has the names it had, with the
 values of now; a changed set of picks waits for the recreate. A fork is looked up
 as the sandbox it was made from, and one made by the CLI, the TUI or a
 `sandbox.yml` where its records say (`nanosb_host::boot_env`). When a name is left
-without a value nothing is started, and the pane or the notification names it. A
-sandbox imported from a `sandbox.yml` (label `nanosb.imported`) gets what that file
-says with the values of now, looked up as at its import (the app's process, then the
-file's `env_file`); the login shell and the provider keys fill in what neither has. For a
+without a value nothing is started, and the pane or the notification names it. For a
 sandbox made outside the app a value may also have changed since its last run, and the
 app can't tell whose it is: it says so, with the `nanosb restart` command that takes
 the values of now.
@@ -4288,10 +4285,7 @@ of a terminal error line), and when a session's stream ends and the sandbox
 stops within 5 s. The reason comes from `state.json` (the supervisor's
 recorded start failure) or, for a sandbox an older supervisor stopped with a
 non-zero exit and no recorded failure, the VM's last two lines in its
-`supervisor.log`. When the supervisor went without a word, the reason is "It
-ended without a word: the computer restarted, or its process was killed.",
-with no exit code (the runtime's 255 means "not known") and no log lines; that
-is a plain stop, a failure only while the sandbox was starting. The pane shows the same centred view as a failed start: a
+`supervisor.log`. The pane shows the same centred view as a failed start: a
 headline (**Failed** with a red x, or **Stopped**), the reason in plain words
 (raw text in its tooltip) or "The sandbox is not running.", and **Start**,
 for an agent pane that can continue one, a menu beside Start with
@@ -4676,8 +4670,8 @@ It reads these from the core beyond the sandbox's table row:
   call — `started_ms` (`started_at`), `stopped_ms` (`exited_at_ms`; a
   terminal state written by an older supervisor has none, so the file's
   modification time, the moment that state was written, stands in; a state
-  that still reads starting or running, its supervisor gone, ended at the last
-  word in its files, as the helper says), `exit_code`, and
+  that still reads starting or running, its supervisor gone, has no stop
+  time), `exit_code`, and
   `failed` / `reason` read exactly as a [stopped pane](#a-pane-whose-sandbox-is-not-running)
   reads them (the recorded `failure`, else the VM's last log lines for an
   exit the app did not ask for; a plain stop has no reason). `null` while

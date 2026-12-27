@@ -204,8 +204,7 @@ export function statusLine(row: SandboxRow, lastRun: LastRun | null, now: number
     case "stopped":
     case "error": {
       const failed = row.state === "error" || lastRun?.failed === true;
-      // (None in the last run: nothing says how it ended, which the row calls 255.)
-      const code = lastRun ? lastRun.exit_code : row.exit_code;
+      const code = lastRun?.exit_code ?? row.exit_code;
       const stopped = lastRun?.stopped_ms ?? null;
       return [
         failed ? { text: "Failed", tone: "err" } : { text: "Stopped" },

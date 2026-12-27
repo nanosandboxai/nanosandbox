@@ -303,7 +303,7 @@ impact: a workload that sets its sandbox's clock as root has it set back within 
 minute. After a resume the clock is right within about a second (about ten at most).
 
 **A published port works, or the start fails.** A port that another program has,
-or a `bind_address` other than `127.0.0.1`, was only a line in the log on macOS and
+or a `bind_address` other than loopback, was only a line in the log on macOS and
 Linux; it is the reason of a failed start now, on every system, and it is found before the
 VM boots: nothing of the workload has run. The same port asked for twice is
 published once. Cloud / shim

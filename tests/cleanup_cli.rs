@@ -296,3 +296,56 @@ fn many_files_are_saved_with_few_open_at_once() {
     }
     assert_eq!(found, 1000, "{said}");
 }
+
+/// With a `NANOSB_HOME`, the clones in `~/.nanosandbox` are another home's: whether
+/// a sandbox works in one can't be told from here. They are named, and stay.
+#[cfg(unix)]
+#[test]
+fn a_clone_of_another_home_is_named_and_stays() {
+    use std::os::unix::fs::PermissionsExt;
+    let c = case("theirs01");
+    // No program of this computer is ended by the gc.
+    let bin = c.home.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::write(bin.join("ps"), "#!/bin/sh\n").unwrap();
+    std::fs::set_permissions(bin.join("ps"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let nanosb = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_nanosb"))
+            .args(args)
+            .current_dir(&c.project)
+            .env("HOME", &c.home)
+            .env("NANOSB_HOME", c.home.join("custom"))
+            .env("PATH", &path)
+            .output()
+            .unwrap();
+        let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+        (out.status.success(), text(&out.stdout) + &text(&out.stderr))
+    };
+    // What a deletion that was cut short left is not swept there either.
+    let removed = c.clone.with_file_name(".removed-1-1");
+    std::fs::create_dir(&removed).unwrap();
+    let clone = c.clone.display().to_string();
+    for (args, done, way) in [
+        (&["gc"][..], true, "`env -u NANOSB_HOME nanosb gc`"),
+        (&["cleanup"], true, "`env -u NANOSB_HOME nanosb cleanup`"),
+        (
+            &["cleanup", "--clone", &clone],
+            false,
+            "`env -u NANOSB_HOME nanosb cleanup --clone",
+        ),
+    ] {
+        let (ok, said) = nanosb(args);
+        assert_eq!(ok, done, "{args:?}: {said}");
+        assert!(said.contains(way), "{args:?}: {said}");
+        assert!(c.clone.join("work").exists(), "{args:?}: {said}");
+        assert!(removed.exists(), "{args:?}: {said}");
+        assert_eq!(git(&c.project, &["for-each-ref", "refs/nanosb"]), "");
+    }
+    // That way is one.
+    let said = c.run(
+        env!("CARGO_BIN_EXE_nanosb"),
+        &["cleanup", "--clone", &clone],
+    );
+    assert!(!c.clone.exists(), "{said}");
+}

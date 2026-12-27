@@ -173,7 +173,7 @@ fn a_run_under_a_used_name_shows_its_own_output() {
     let text = r#"#!/bin/sh
 cd "$NANOSB_HOME/sandboxes/$2" || exit 1
 state() {
-  printf '{"sandbox_name":"s","state":"%s","pid":null,"exit_code":%s,"started_at":"%s","config_hash":"h","supervisor_pid":%s}' "$1" "$2" $$ $$ > s.tmp
+  printf '{"sandbox_name":"s","state":"%s","pid":null,"exit_code":%s,"started_at":"%s","config_hash":"h"}' "$1" "$2" $$ > s.tmp
   mv s.tmp state.json
 }
 sleep 0.2

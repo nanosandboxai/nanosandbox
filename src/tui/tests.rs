@@ -4697,6 +4697,49 @@ mod a_start_under_way {
         assert_eq!(saved_refs(&of_session), "");
     }
 
+    /// The sandbox of v0.3.0's TUI worked in the project's folder, not in the clone
+    /// that its session names. The resume moves nothing and says where the work is.
+    #[tokio::test]
+    async fn work_of_v0_3_0_in_the_projects_folder_is_named() {
+        let (mut c, clone) = Case::with_work_and_env("folder", "runs").await;
+        let project = c.app.project_path.clone().unwrap();
+        let session = c.quit(&project).await;
+        std::fs::write(project.join("by-the-agent"), "work").unwrap();
+        // As that version left its sandbox.
+        let deploy = sandbox_dir(&c.name).join("deploy.json");
+        let text = std::fs::read_to_string(&deploy).unwrap();
+        let (of_clone, of_project) = (clone.to_str().unwrap(), project.to_str().unwrap());
+        assert!(text.contains(of_clone), "{text}");
+        std::fs::write(&deploy, text.replace(of_clone, of_project)).unwrap();
+
+        c.resume(&session).await;
+        assert_eq!(c.error(), None);
+        let said = c.app.system_messages.last().unwrap().content.clone();
+        let real = project.canonicalize().unwrap();
+        let place = format!(
+            "in the project's own folder:\n  {}: {}\n",
+            c.name,
+            real.display()
+        );
+        assert!(said.contains(&place), "{said}");
+        assert!(
+            said.contains("commit it in that folder, then /kill"),
+            "{said}"
+        );
+        assert!(said.contains("Nothing was moved or lost"), "{said}");
+        assert_eq!(
+            std::fs::read(project.join("by-the-agent")).unwrap(),
+            b"work"
+        );
+        assert!(!clone.join("by-the-agent").exists());
+
+        // Its sandbox works in the clone now: that is said once.
+        let session = c.quit(&project).await;
+        c.resume(&session).await;
+        let again = c.app.system_messages.iter();
+        assert!(!again.map(|m| &m.content).any(|m| m.contains("own folder")));
+    }
+
     /// The older form of a session, with the clone and its folder's record gone: it is
     /// cloned again from the project that the branches are of, also when one of
     /// several repositories has another name now. While the clone is there it is

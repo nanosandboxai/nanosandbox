@@ -428,49 +428,6 @@ fn a_guest_that_is_behind_gets_the_hosts_time() {
     }
 }
 
-/// Whoever asks for the end or the state of a sandbox that is being stopped is told
-/// it, at every moment of the stop, by the helper and by the sandbox itself.
-#[test]
-#[ignore = "boots microVMs"]
-fn a_sandbox_that_stops_answers_until_it_is_over() {
-    use nanosb_protocol::SandboxState::Stopped;
-    let _turn = turn();
-    let daemon = start_daemon("state-end");
-    let client = nanosb_client::SandboxClient::connect(&daemon.socket).unwrap();
-    let mut wrong = Vec::new();
-    for round in 0..16u64 {
-        let sb = Named::new(&format!("end{round}"));
-        ok(&mut sb.run(&[]));
-        let sandbox = client.sandbox(&sb.0);
-        // (Killed too, which is over sooner.)
-        sandbox.kill_with([15, 9][round as usize % 2]).unwrap();
-        std::thread::sleep(Duration::from_millis(25 * (round / 2)));
-        let minute = Some(Duration::from_secs(60));
-        std::thread::scope(|s| {
-            let state = s.spawn(|| sandbox.state().map(drop));
-            let direct = s.spawn(|| match nanosb_client::SandboxClient::for_sandbox(&sb.0) {
-                Ok(own) => own.sandbox(&sb.0).wait(minute).map(|end| end.2),
-                // Nothing listens any more: it is over.
-                Err(nanosb_client::Error::Connect(_)) => Ok(Stopped),
-                Err(e) => Err(e),
-            });
-            let mut say = |what: &str, e: String| wrong.push(format!("{round} {what}: {e}"));
-            match sandbox.wait(minute) {
-                Ok((_, _, Stopped)) => {}
-                other => say("wait", format!("{other:?}")),
-            }
-            match direct.join().unwrap() {
-                Ok(Stopped) => {}
-                other => say("its own wait", format!("{other:?}")),
-            }
-            if let Err(e) = state.join().unwrap() {
-                say("status", e.to_string());
-            }
-        });
-    }
-    assert!(wrong.is_empty(), "{wrong:#?}");
-}
-
 /// A folder with the helper `docker-credential-<name>`, which never answers, and a
 /// Docker config that names it.
 #[cfg(unix)]

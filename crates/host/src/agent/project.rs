@@ -201,6 +201,10 @@ pub fn end_clone(
 ) -> Result<CloneEnd, String> {
     use crate::clone_ops::{other_user_within, Ended, RECORDS_WAIT};
     use sandbox::project::Moment;
+    // Whether its sandboxes run there can't be told from here.
+    if let Some(why) = sandbox::project::in_other_home(clone) {
+        return Err(why);
+    }
     let (me, ended) = match own {
         Own::Nobody => (None, None),
         Own::Sandbox(name) => {

@@ -183,6 +183,132 @@ fn write_spawn_files(sp: &SupervisorSpawn) -> anyhow::Result<std::fs::File> {
     Ok(supervisor_log)
 }
 
+/// Why the sandbox in `sandbox_dir` can't be restarted now, asked before anything of
+/// it is stopped: [`check_restart_mounts`]; and of one that runs, whether its own
+/// supervisor, which does it, can start the VM again.
+pub fn check_restart(sandbox_dir: &Path) -> Result<(), String> {
+    check_restart_mounts(sandbox_dir)?;
+    let client = crate::supervisor::client::SupervisorClient::at(sandbox_dir.to_path_buf());
+    if client.life() != crate::supervisor::client::Life::Up {
+        return Ok(());
+    }
+    let name = sandbox_dir
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy();
+    let how = format!("Nothing was stopped. {}", start_anew(sandbox_dir));
+    if let Some(source) = crate::forks::runs_as(sandbox_dir) {
+        return Err(format!(
+            "'{name}' was forked and started by an older nanosb, with the exec channel of '{source}', and would get that again. {how}"
+        ));
+    }
+    let supervisor = client.read_state().and_then(|s| s.supervisor_pid);
+    let gone = |pid| program_is_gone(&Path::new("/proc").join(format!("{pid}")));
+    if cfg!(target_os = "linux") && supervisor.is_some_and(gone) {
+        return Err(format!(
+            "'{name}' can't be restarted in place: the nanosb that runs it was replaced since, and it does not find its program any more. {how}"
+        ));
+    }
+    Ok(())
+}
+
+/// How the sandbox in `sandbox_dir`, which runs, is started with this version, with
+/// all of its variables.
+fn start_anew(sandbox_dir: &Path) -> String {
+    use crate::boot_env::{find, origin, process_env, Host};
+    let name = sandbox_dir
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy();
+    let found = find(sandbox_dir, None, Host::of_other(&process_env));
+    let restart = found.restart_command(&name, &origin(sandbox_dir));
+    if found.lacks().is_none() && !found.unnamed {
+        return format!(
+            "`nanosb stop {name}`, then `{restart}` starts it with this version and its variables."
+        );
+    }
+    let shown = shows_env(sandbox_dir, &name)
+        .map(|command| format!(" (`{command}` shows them)"))
+        .unwrap_or_default();
+    // Which it had is not on record either.
+    let (restart, each) = match found.unnamed {
+        true => (
+            format!("nanosb restart -e NAME=VALUE {name}"),
+            " (`-e` for each variable, or none if it had none)",
+        ),
+        false => (restart, ""),
+    };
+    format!(
+        "Values of variables that were given when it was made are not saved, and end with the run: note them first{shown}. Then `nanosb stop {name}`, and `{restart}`{each} starts it with this version."
+    )
+}
+
+/// What shows the user the variables of the sandbox in `sandbox_dir`, which runs: its
+/// guest, or on Linux what its supervisor was started with.
+fn shows_env(sandbox_dir: &Path, name: &str) -> Option<String> {
+    let config = std::fs::read(sandbox_dir.join("config.json")).unwrap_or_default();
+    let config: serde_json::Value = serde_json::from_slice(&config).unwrap_or_default();
+    if !config["vsock_socket"].is_null() {
+        return Some(format!("nanosb exec {name} -- env"));
+    }
+    let client = crate::supervisor::client::SupervisorClient::at(sandbox_dir.to_path_buf());
+    let environ = format!("/proc/{}/environ", client.read_state()?.supervisor_pid?);
+    let env = std::fs::read(&environ).ok()?;
+    env.split(|b| *b == 0)
+        .any(|v| v.starts_with(b"NANOSB_BOOT_ENV="))
+        .then(|| format!("tr '\\0' '\\n' < {environ} | grep ^NANOSB_BOOT_ENV="))
+}
+
+/// What the sandbox in `sandbox_dir` goes without after a restart in place, as an
+/// older nanosb runs it: reasons for [`older_run_note`].
+pub fn older_run_lacks(sandbox_dir: &Path) -> Vec<&'static str> {
+    let client = crate::supervisor::client::SupervisorClient::at(sandbox_dir.to_path_buf());
+    // (v0.3.0 did not record when its supervisor was created.)
+    let old = client
+        .read_state()
+        .is_some_and(|s| s.supervisor_created.is_none());
+    let config = std::fs::read(sandbox_dir.join("config.json")).unwrap_or_default();
+    let config: serde_json::Value = serde_json::from_slice(&config).unwrap_or_default();
+    let mounts = config["mounts"].as_array().is_some_and(|m| !m.is_empty());
+    let mut lacks = Vec::new();
+    if cfg!(unix) && old && mounts && config["vsock_socket"].is_null() {
+        lacks.push("its `mounts:` are not in it");
+    }
+    lacks
+}
+
+/// What the user has to know after a restart in place of the sandbox in
+/// `sandbox_dir` that an older nanosb runs, for all `reasons` together; `None`
+/// without any.
+pub fn older_run_note(sandbox_dir: &Path, reasons: &[&str]) -> Option<String> {
+    let name = sandbox_dir
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy();
+    (!reasons.is_empty()).then(|| {
+        format!(
+            "'{name}' still runs with the older nanosb that started it: {}. {}",
+            reasons.join("; "),
+            start_anew(sandbox_dir)
+        )
+    })
+}
+
+/// Whether the program with which the supervisor of the `/proc` folder `proc` starts
+/// a VM is not where it was: `NANOSB_BINARY_PATH`, else its own. Linux says
+/// `<path> (deleted)` for one that was replaced, and that is what it would start.
+fn program_is_gone(proc: &Path) -> bool {
+    let env = std::fs::read(proc.join("environ")).unwrap_or_default();
+    let given = env
+        .split(|b| *b == 0)
+        .find_map(|v| v.strip_prefix(b"NANOSB_BINARY_PATH="))
+        .map(|path| PathBuf::from(String::from_utf8_lossy(path).into_owned()));
+    match given {
+        Some(path) => !path.exists(),
+        None => std::fs::read_link(proc.join("exe")).is_ok_and(|exe| !exe.exists()),
+    }
+}
+
 /// Why a stopped sandbox's restart would fail on its saved mounts: the
 /// `deploy.json` extra mounts a restart re-uses point at host paths that are
 /// gone. A missing project clone (under `.nanosandbox/clones`) gets
@@ -195,6 +321,7 @@ pub fn check_restart_mounts(sandbox_dir: &Path) -> Result<(), String> {
 }
 
 fn check_restart_mounts_on(sandbox_dir: &Path, windows: bool) -> Result<(), String> {
+    not_in_other_home(sandbox_dir)?;
     for (host, in_clones) in missing_mounts(sandbox_dir, windows) {
         // One that is only aside is back in a moment, or refused by the start.
         if in_clones && sandbox::project::moved_aside(&host).is_some() {
@@ -212,11 +339,29 @@ fn check_restart_mounts_on(sandbox_dir: &Path, windows: bool) -> Result<(), Stri
     Ok(())
 }
 
+/// `Err` when the sandbox in `sandbox_dir` works in a project clone of the home that
+/// is only read: a session that v0.3.0 resumed with a `NANOSB_HOME`.
+fn not_in_other_home(sandbox_dir: &Path) -> Result<(), String> {
+    if sandbox::project::other_home().is_none() {
+        return Ok(());
+    }
+    let theirs = |(host, _): (PathBuf, bool)| sandbox::project::in_other_home(&host).map(|_| host);
+    let mut mounts = missing_mounts_but(sandbox_dir, false, &|_| false).into_iter();
+    match mounts.find_map(theirs) {
+        None => Ok(()),
+        Some(clone) => Err(format!(
+            "This sandbox's project clone {} is in another nanosandbox home, which this NANOSB_HOME only reads. `nanosb -r`, run in the project's folder, goes on in a copy of it.",
+            clone.display()
+        )),
+    }
+}
+
 /// Whether the clone that the saved mounts in `sandbox_dir` name is there. The
 /// caller's start can be seen (its claim, its records): from then on nobody removes
 /// the clone. One that is being asked about gets its name back when that finds
 /// this start: that is waited for, up to `within`.
 fn clone_is_there(sandbox_dir: &Path, within: std::time::Duration) -> Result<(), String> {
+    not_in_other_home(sandbox_dir)?;
     let until = std::time::Instant::now() + within;
     loop {
         let missing = missing_mounts(sandbox_dir, cfg!(windows));
@@ -278,7 +423,9 @@ fn missing_mounts_but(
         let unused = own_disk
             .as_ref()
             .is_some_and(|p| p.mount_point.trim_end_matches('/') == m.target.trim_end_matches('/'));
-        if unused || there(host) {
+        // Each start puts its guest agent there ([`crate::deploy::refresh_exec_agent`]):
+        // a fork and a restored sandbox have none before their first.
+        if unused || m.tag == "agent" || there(host) {
             continue;
         }
         let in_clones = sandbox::project::clones_roots()
@@ -499,6 +646,97 @@ mod admission_tests {
         // `None`: read between the two.
         assert!(read.is_none() || read.as_deref() == Some("old"));
         assert_eq!(last_run(tmp.path()).unwrap().as_deref(), Some("old"));
+    }
+
+    /// Linux says so of a program that an installer replaced.
+    #[cfg(unix)]
+    #[test]
+    fn a_supervisor_whose_program_was_replaced_is_known() {
+        use std::os::unix::fs::symlink;
+        let tmp = tempfile::tempdir().unwrap();
+        let (nanosb, proc) = (tmp.path().join("nanosb"), tmp.path().join("proc"));
+        std::fs::write(&nanosb, "").unwrap();
+        std::fs::create_dir(&proc).unwrap();
+        assert!(!program_is_gone(&proc), "nothing is known of it");
+        symlink(&nanosb, proc.join("exe")).unwrap();
+        assert!(!program_is_gone(&proc));
+        let _ = std::fs::remove_file(proc.join("exe"));
+        let deleted = format!("{} (deleted)", nanosb.display());
+        symlink(deleted, proc.join("exe")).unwrap();
+        assert!(program_is_gone(&proc));
+        // It starts another one.
+        let env = |of: &Path| format!("A=1\0NANOSB_BINARY_PATH={}\0B=2\0", of.display());
+        std::fs::write(proc.join("environ"), env(&nanosb)).unwrap();
+        assert!(!program_is_gone(&proc));
+        std::fs::write(proc.join("environ"), env(&tmp.path().join("no"))).unwrap();
+        assert!(program_is_gone(&proc));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn what_an_older_run_lacks_is_said_with_the_way_out() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("web");
+        std::fs::create_dir(&dir).unwrap();
+        let config = |channel: Option<&str>| {
+            let config = serde_json::json!({ "mounts": [{}], "vsock_socket": channel });
+            std::fs::write(dir.join("config.json"), config.to_string()).unwrap();
+        };
+        config(None);
+        assert!(older_run_lacks(&dir).is_empty(), "it never ran");
+        let state = r#"{"sandbox_name":"web","state":"running","pid":1,"exit_code":null,"started_at":"t","config_hash":"h"}"#;
+        std::fs::write(dir.join("state.json"), state).unwrap();
+        let origin =
+            r#"{"source":"cli","env_keys":["NANOSB_T_WORD"],"env_files":[],"manifest_path":null}"#;
+        std::fs::write(dir.join("origin.json"), origin).unwrap();
+        config(Some("/s"));
+        assert!(older_run_lacks(&dir).is_empty(), "v0.3.0 mounted them then");
+        config(None);
+        let lacks = older_run_lacks(&dir);
+        let note = older_run_note(&dir, &[&lacks[..], &["another reason"]].concat()).unwrap();
+        for part in [
+            "`mounts:` are not in it; another reason.",
+            "are not saved",
+            "`nanosb stop web`",
+            "`nanosb restart -e NANOSB_T_WORD=VALUE web`",
+        ] {
+            assert!(note.contains(part), "{part}: {note}");
+        }
+        assert_eq!(older_run_note(&dir, &[]), None);
+
+        // An SDK of v0.3.0 recorded no names.
+        let made = |origin: &str| {
+            std::fs::write(dir.join("origin.json"), origin).unwrap();
+            older_run_note(&dir, &["a reason"]).unwrap()
+        };
+        config(Some("/s"));
+        let note = made(r#"{"source":"cli","env_keys":[],"env_files":[],"manifest_path":null}"#);
+        for part in [
+            "`nanosb exec web -- env` shows them",
+            "`nanosb restart -e NAME=VALUE web`",
+        ] {
+            assert!(note.contains(part), "{part}: {note}");
+        }
+        // It had none: there is nothing to note.
+        let note = made(
+            r#"{"source":"cli","env_keys":[],"env_files":[],"manifest_path":null,"names_env":true}"#,
+        );
+        assert!(!note.contains("are not saved"), "{note}");
+        assert!(note.contains("`nanosb restart web`"), "{note}");
+    }
+
+    /// A fork of v0.3.0 has no `agent` folder until it is started.
+    #[test]
+    fn a_restart_does_not_ask_for_the_guest_agent_that_it_brings() {
+        let tmp = tempfile::tempdir().unwrap();
+        let share = |tag: &str| {
+            let mounts = serde_json::json!([{ "tag": tag, "host_path": tmp.path().join("agent"), "target": "/agent" }]);
+            let deploy = serde_json::json!({ "extra_mounts_json": mounts.to_string() });
+            std::fs::write(tmp.path().join("deploy.json"), deploy.to_string()).unwrap();
+            check_restart_mounts(tmp.path())
+        };
+        assert_eq!(share("agent"), Ok(()));
+        assert!(share("nanosb-0").unwrap_err().contains("no longer exists"));
     }
 
     #[test]

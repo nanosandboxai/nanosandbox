@@ -111,6 +111,14 @@ pub enum SessionStartMode {
     ResumeById(String),
 }
 
+/// The saved session `id` of `project`, as this home's: one that v0.3.0 left in
+/// another is copied ([`sandbox::session::Session::import`]).
+fn taken_over(project: &std::path::Path, id: &str) -> anyhow::Result<sandbox::session::Session> {
+    let in_use = &nanosb_host::clone_ops::written_to;
+    sandbox::session::Session::import(project, id, in_use)
+        .map_err(|why| anyhow::anyhow!("The session {id} was not resumed: {why}."))
+}
+
 /// Result of processing a single [`AppEvent`] in the headless event core.
 pub enum EventOutcome {
     /// Keep looping.
@@ -197,7 +205,7 @@ pub async fn run_tui(
                         } else {
                             eprintln!("Resuming latest session.");
                         }
-                        (Some(entry.session), Some(entry.id))
+                        (Some(taken_over(pp, &entry.id)?), Some(entry.id))
                     }
                 } else {
                     eprintln!("No previous session found. Starting fresh.");
@@ -225,7 +233,7 @@ pub async fn run_tui(
                         } else {
                             eprintln!("Resuming session '{}'.", session_id);
                         }
-                        (Some(session), Some(session_id.clone()))
+                        (Some(taken_over(pp, session_id)?), Some(session_id.clone()))
                     }
                 } else {
                     eprintln!(
@@ -656,6 +664,13 @@ pub(crate) async fn shut_down(
             if let Some(ref project_path) = app.project_path {
                 let _ = sandbox::session::Session::delete(project_path, true);
                 eprintln!("Session destroyed.");
+                let left = sandbox::session::Session::list(project_path).len();
+                if let Some(home) = sandbox::project::other_home().filter(|_| left > 0) {
+                    eprintln!(
+                        "{left} session(s) of this project that nanosb v0.3.0 left in {} stay there: /destroy without NANOSB_HOME removes them.",
+                        home.display()
+                    );
+                }
             }
         }
     }
@@ -2728,8 +2743,7 @@ pub(crate) fn restart_env(
         None if found.unnamed => Ok(None),
         None => Ok(Some(found.env)),
         Some(lacks) => Err(format!(
-            "'{name}' was not started, as its environment can't be found: {lacks}. In a shell: nanosb restart -e NAME=VALUE {}",
-            nanosb_host::boot_env::shell_word(name)
+            "'{name}' was not started, as its environment can't be found: {lacks}. In a shell: nanosb restart -e NAME=VALUE {name}"
         )),
     }
 }
@@ -2749,9 +2763,9 @@ fn handle_lifecycle(app: &mut App, target: Option<&str>, op: LifecycleOp) {
     };
     let mut env = None;
     if matches!(op, LifecycleOp::Restart) {
-        // A restart re-uses the saved mounts: refuse when the clone is gone.
+        // Refused before anything is stopped.
         let dir = nanosb_host::supervisor::sandbox_dir(&sname);
-        let checked = nanosb_host::agent::check_restart_mounts(&dir)
+        let checked = nanosb_host::agent::check_restart(&dir)
             .and_then(|()| restart_env(&dir, &sname, &app.panels[idx].env));
         match checked {
             Ok(found) => env = found,
@@ -6916,6 +6930,18 @@ fn resumed_project(
     Ok((project, Some(mount)))
 }
 
+/// For the resumed panels `lines` ("  <title>: <project>") whose sandbox worked in
+/// the project's own folder ([`sandbox::session::SessionPanel::worked_in_the_folder`]).
+fn work_in_folder_message(lines: &[String]) -> String {
+    format!(
+        "Panels whose earlier work is in the project's own folder:\n{}\nnanosb v0.3.0 let the \
+         agent work there. Now it goes on in a clone, which does not have that work. Nothing \
+         was moved or lost. To go on with it: commit it in that folder, then /kill the panel \
+         and /add the agent again; its new clone starts at your last commit.",
+        lines.join("\n")
+    )
+}
+
 /// Resume panels from a saved session.
 ///
 /// For each panel in the session, this creates a fresh sandbox with the saved config
@@ -6934,6 +6960,7 @@ pub(crate) fn resume_session(
 ) -> std::result::Result<(), String> {
     let (mut not_set, mut no_servers) = (Vec::<String>::new(), Vec::<String>::new());
     let (mut elsewhere, mut refused) = (Vec::<String>::new(), Vec::<String>::new());
+    let mut in_folder = Vec::<String>::new();
     for sp in &session.panels {
         let mut config = sp.config.clone();
         // Values that an older nanosb saved.
@@ -7038,6 +7065,12 @@ pub(crate) fn resume_session(
             config.sandbox.mounts.retain(|m| m.host_path != *clone);
             match resumed_project(sp, clone) {
                 Ok((path, mount)) => {
+                    // Its start writes the mounts anew: asked before that.
+                    let dir = nanosb_host::supervisor::sandbox_dir(&config.sandbox.name);
+                    if mount.is_some() && sp.worked_in_the_folder(&path, &dir) {
+                        let title = panel.display_name.as_ref().unwrap_or(&agent_type);
+                        in_folder.push(format!("  {title}: {}", path.display()));
+                    }
                     let branch = sp.branches.first().map(|(_, b)| b.clone());
                     let saved = sp.config.sandbox.project.as_ref();
                     let home = sandbox::deploy::GUEST_HOME.to_string();
@@ -7153,6 +7186,9 @@ pub(crate) fn resume_session(
             "Panels that were not resumed (the session keeps them):\n{}",
             refused.join("\n")
         ));
+    }
+    if !in_folder.is_empty() {
+        said.insert(0, work_in_folder_message(&in_folder));
     }
     if !said.is_empty() {
         app.set_system_message_persistent(ChatMessage {
