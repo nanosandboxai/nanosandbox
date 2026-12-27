@@ -368,6 +368,7 @@ pub struct ExecRequest {
     pub shell: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_secs: Option<u64>,
+    /// For `exec`: all the input of the command, which then gets its end.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stdin: Option<String>,
     #[serde(default)]
