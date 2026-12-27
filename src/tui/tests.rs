@@ -3406,7 +3406,8 @@ async fn handler_discard_falls_back_to_host_reset() {
         .to_lowercase();
     assert!(
         msg.contains("discard") || msg.contains("reset"),
-        "unexpected /discard message"
+        "unexpected /discard message: {msg:?}, status: {:?}",
+        app.status_message
     );
     let status = std::process::Command::new("git")
         .args(["status", "--porcelain"])
