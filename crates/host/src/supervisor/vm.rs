@@ -150,6 +150,10 @@ fn is_runtime(p: &nanosb_platform::process::ProcInfo) -> bool {
             .is_some_and(|program| file(Path::new(program)))
 }
 
+/// How an `Err` of [`end_orphan`] / [`end_vm`] ends when another run is there by
+/// now, which was left alone.
+pub const STARTED_AGAIN: &str = "was started again meanwhile";
+
 /// What [`end_orphan`] found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Orphan {
@@ -195,12 +199,12 @@ fn end_vm_of(dir: &Path, first: Option<Run>) -> Result<Orphan, String> {
         // A new supervisor's VM is not ours to end. (Read after the VM was
         // found: one of a later run has a later state.)
         if found != Vm::Gone && another_run(dir, first.as_ref()) {
-            return Err(format!("'{name}' was started again meanwhile"));
+            return Err(format!("'{name}' {STARTED_AGAIN}"));
         }
         match found {
             Vm::Gone => {
                 let recorded = record_stopped(dir, first.as_ref())
-                    .ok_or_else(|| format!("'{name}' was started again meanwhile"))?;
+                    .ok_or_else(|| format!("'{name}' {STARTED_AGAIN}"))?;
                 return Ok(match (recorded, ended) {
                     (_, true) => Orphan::Ended,
                     (true, false) => Orphan::Recorded,
