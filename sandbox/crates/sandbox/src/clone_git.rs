@@ -214,6 +214,8 @@ pub struct CloneGit {
     /// Where its HEAD and index are, to say so.
     own_path: PathBuf,
     clone: PathBuf,
+    /// The folder that was there when it was opened, where there are ids.
+    folder: Option<nanosb_platform::fs::FileId>,
     /// The clone's `HEAD`, as `ref: …` or an id.
     head: String,
     /// Its index when it was read.
@@ -525,6 +527,7 @@ impl CloneGit {
             (None, Some(_)) => find_worktrees(&tree, &git)?,
             _ => Vec::new(),
         };
+        let folder = nanosb_platform::fs::path_file_id(clone).ok();
         Ok(Self {
             dir,
             tree,
@@ -532,6 +535,7 @@ impl CloneGit {
             own: worktree,
             own_path: git_path.to_path_buf(),
             clone: clone.to_path_buf(),
+            folder,
             head,
             refs,
             odd_refs,
@@ -835,6 +839,17 @@ impl CloneGit {
                     .map_err(e("writing its tree"))?
             }
         };
+        // Files that went with their folder while they were read are no deletions.
+        let gone = match self.folder {
+            Some(id) => !nanosb_platform::fs::path_file_id(&self.clone).is_ok_and(|now| now == id),
+            None => !self.clone.exists(),
+        };
+        if gone {
+            return Err(format!(
+                "{} was moved or removed while it was read",
+                self.clone.display()
+            ));
+        }
         index.write().map_err(e("writing its index"))?;
         // (The index is written before the check below, as it always was. It
         // is the host's own copy, in the host's git directory: the clone is

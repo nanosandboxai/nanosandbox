@@ -1910,12 +1910,62 @@ fn removing_marker(clone: &Path) -> PathBuf {
 }
 
 const REMOVING_PREFIX: &str = ".removing-";
+const SAVING_PREFIX: &str = ".saving-";
 
-/// Remove the [`removing_marker`]s in `clones` of removals that died.
+thread_local! {
+    /// The clones that this thread saves.
+    static ALONE: std::cell::RefCell<Vec<PathBuf>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Held by whoever saves a clone, until that is over and the clone is removed if it is
+/// to go: one at a time, in all programs. One who read a clone while another removed it
+/// would save what was left of it as deletions.
+struct Alone(PathBuf, #[allow(dead_code)] Option<Removing>);
+
+impl Alone {
+    /// `Err`: another one saves it all the time.
+    fn with(clone: &Path) -> Result<Self, String> {
+        let mut marker = None;
+        if !ALONE.with_borrow(|all| all.iter().any(|c| c == clone)) {
+            let name = clone.file_name().unwrap_or_default().to_string_lossy();
+            let place = clone.with_file_name(format!("{SAVING_PREFIX}{name}"));
+            marker = match Removing::within(place, LOOKED_AT) {
+                Ok(Some(held)) => Some(held),
+                Ok(None) => {
+                    return Err(format!(
+                        "another program is saving the clone {}. Try again in a moment",
+                        clone.display()
+                    ))
+                }
+                // No locks here, or no folder: as it was without them.
+                Err(_) => None,
+            };
+        }
+        ALONE.with_borrow_mut(|all| all.push(clone.to_path_buf()));
+        Ok(Self(clone.to_path_buf(), marker))
+    }
+}
+
+impl Drop for Alone {
+    fn drop(&mut self) {
+        ALONE.with_borrow_mut(|all| {
+            if let Some(at) = all.iter().rposition(|c| *c == self.0) {
+                all.remove(at);
+            }
+        });
+    }
+}
+
+/// Remove the [`removing_marker`]s and those of [`Alone`] in `clones` of
+/// programs that died.
 fn drop_old_markers(clones: &Path) {
     for entry in std::fs::read_dir(clones).into_iter().flatten().flatten() {
         let name = entry.file_name();
-        if name.to_string_lossy().starts_with(REMOVING_PREFIX) {
+        let name = name.to_string_lossy();
+        if [REMOVING_PREFIX, SAVING_PREFIX]
+            .iter()
+            .any(|p| name.starts_with(p))
+        {
             // One that is held stays; this one goes as a removal's own does.
             drop(Removing::take(entry.path()));
         }
@@ -1937,9 +1987,14 @@ struct Removing(PathBuf, #[allow(dead_code)] std::fs::File);
 impl Removing {
     /// `None`: another removal has it, or files can't be locked here.
     fn of(clone: &Path) -> Option<Self> {
-        let marker = removing_marker(clone);
         // A start that looks at it ([`removal_under_way`]) has it for a moment.
-        let until = std::time::Instant::now() + std::time::Duration::from_millis(500);
+        let moment = std::time::Duration::from_millis(500);
+        Self::within(removing_marker(clone), moment).ok()?
+    }
+
+    /// `Ok(None)`: another one has `marker` for longer than `wait`.
+    fn within(marker: PathBuf, wait: std::time::Duration) -> std::io::Result<Option<Self>> {
+        let until = std::time::Instant::now() + wait;
         loop {
             let taken = Self::take(marker.clone());
             // On Windows one that is just being deleted answers "access denied".
@@ -1948,7 +2003,7 @@ impl Removing {
                 Err(e) => cfg!(windows) && e.kind() == std::io::ErrorKind::PermissionDenied,
             };
             if !again || std::time::Instant::now() > until {
-                return taken.ok()?;
+                return taken;
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
@@ -3119,6 +3174,7 @@ pub fn save_leftover_clone(
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .ok_or_else(|| format!("{} is not a clone directory", clone_dir.display()))?;
+    let _alone = Alone::with(clone_dir)?;
     let auto = format!("nanosb/{id}");
     // The clone's own branch and how to save it.
     let own = |clone: &Path| -> (String, BaseMode) {
@@ -3979,6 +4035,7 @@ impl ProjectMount {
             Some(base) => base.clone(),
             None => return Ok(Vec::new()),
         };
+        let _alone = Alone::with(&clone_base)?;
         let deferred = self.deferred_branch.as_ref().map(|(_, b)| b.clone());
         let mut results = Vec::new();
 
@@ -4094,6 +4151,7 @@ impl ProjectMount {
             Some(base) => base.clone(),
             None => return Ok(()),
         };
+        let _alone = Alone::with(&clone_base)?;
 
         match &self.layout {
             ProjectLayout::SingleRepo { repo_path, .. } => {
@@ -6283,6 +6341,65 @@ pub(crate) mod tests {
         std::fs::write(&dead, "").unwrap();
         drop_empty_clones_dir(&dir);
         assert!(!dir.exists());
+    }
+
+    /// What is read of a clone that is moved away or deleted meanwhile is not committed
+    /// as deletions.
+    #[test]
+    fn a_clone_that_goes_while_it_is_read_is_not_committed() {
+        let _home = TestHome::new();
+        let (_tmp, src, mut pm, clone) = worked_clone("goes0001");
+        std::fs::write(clone.join("more.txt"), "m").unwrap();
+        let own = UserRepo::of(&src, Some(&clone)).unwrap();
+        let git = CloneGit::open_to_save(&clone, &own).unwrap();
+        let away = clone.with_file_name(".aside-goes0001-1");
+        std::fs::rename(&clone, &away).unwrap();
+        for part in [false, true] {
+            if part {
+                std::fs::create_dir(&clone).unwrap();
+                std::fs::write(clone.join("more.txt"), "m").unwrap();
+            }
+            let saved = auto_save(&git, &own.open().unwrap());
+            assert!(saved.is_err(), "{part}: {saved:?}");
+        }
+        std::fs::remove_dir_all(&clone).unwrap();
+        std::fs::rename(&away, &clone).unwrap();
+        pm.suspend().unwrap();
+        for file in ["work.txt", "more.txt"] {
+            assert!(rev(&src, &format!("refs/nanosb/goes0001:{file}")).is_some());
+        }
+    }
+
+    /// A clone is saved by one at a time, also in another program; whoever saves it may
+    /// remove it too.
+    #[test]
+    fn a_clone_is_saved_by_one_at_a_time() {
+        let _home = TestHome::new();
+        let (_tmp, src, mut pm, clone) = worked_clone("alone001");
+        let held = Alone::with(&clone).unwrap();
+        let within = Alone::with(&clone).unwrap();
+        drop(within);
+        let ended = std::sync::atomic::AtomicBool::new(false);
+        let mut other = pm.clone();
+        std::thread::scope(|s| {
+            let save = s.spawn(|| {
+                let saved = other.suspend();
+                assert!(ended.load(std::sync::atomic::Ordering::SeqCst));
+                saved
+            });
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            assert!(rev(&src, "refs/nanosb/alone001").is_none());
+            ended.store(true, std::sync::atomic::Ordering::SeqCst);
+            drop(held);
+            save.join().unwrap().unwrap();
+        });
+        assert!(rev(&src, "refs/nanosb/alone001:work.txt").is_some());
+        pm.teardown_with_notes().unwrap();
+        assert!(!clone.exists());
+        let beside = std::fs::read_dir(clone.parent().unwrap()).unwrap();
+        let left = beside.flatten().map(|e| e.file_name());
+        let left: Vec<_> = left.filter(|n| *n != *SOURCE_FILE).collect();
+        assert!(left.is_empty(), "{left:?}");
     }
 
     /// Whoever waited for a marker that its holder removed takes the one that is there:
