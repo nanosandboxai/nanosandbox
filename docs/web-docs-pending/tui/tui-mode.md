@@ -172,7 +172,7 @@ variables when it starts, so the TUI asks "Restart it now? (y/n)": `y` stops the
 and starts it with the value, in the same project clone; `n` leaves that to a later
 `/restart`. A headless panel's agent then runs its task again from the start, also one
 that had ended; the question says so. The value is kept for this run of the TUI only (a saved session holds its
-name). A panel that joined a sandbox which was running already, in a project clone, needs
+name). Spaces in a value are kept as they are typed. A panel that joined a sandbox which was running already, in a project clone, needs
 `/stop` and then `/restart`, which makes a new clone; the TUI says how to save the one it
 had. `/env` alone lists the variables as `KEY=****`; no part of a value is shown.
 
