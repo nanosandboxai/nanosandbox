@@ -412,9 +412,9 @@ pub(super) struct Workspace {
     /// sandbox's folder: they outlive this run
     /// ([`crate::runtime::workspace_fetch::Ledger`]).
     pub lfs_due: Option<PathBuf>,
-    /// The refs that a save brought beside the sandbox's branch
-    /// ([`Saved::more`]).
-    others: Mutex<Vec<String>>,
+    /// Where the sandbox's work beside its branch is in the project, as of the last
+    /// fetch, and at which commits, whatever save brought it ([`Saved::more`]).
+    others: Mutex<Vec<(String, String)>>,
     /// How a long save is followed and ended ([`Workspace::save`]).
     pub progress: crate::runtime::workspace_fetch::Progress,
     /// Held while a save runs.
@@ -626,7 +626,7 @@ impl Workspace {
     /// [`Self::pull_guest`] without the commits up to `had`, which the project has.
     /// Only once nothing changes the guest's refs any more.
     fn pull_since(&self, client: &dyn Guest, had: &[String]) -> Result<String> {
-        use crate::runtime::workspace_fetch::{fetch_bundle, fetch_since, Since};
+        use crate::runtime::workspace_fetch::{fetch_bundle, Since};
         let (branch, _) = self.guest_head(client)?;
         let out = format!("{WS_GUEST_DIR}/{OUT}");
         // Its branches and tags, and what `commit_guest` marked: a detached
@@ -650,21 +650,18 @@ impl Workspace {
         let private = self.dir.with_file_name("ws-host");
         let git = || self.repo.git();
         let due = self.lfs_due.as_deref();
-        let done = match had {
-            [] => fetch_bundle(&git, &self.dir, OUT, &private, &branch, due),
+        let refs = match had {
+            [] => String::new(),
             _ => {
-                let format = "--format=%(objectname) %(refname)";
-                let of = ["refs/heads", "refs/tags", "refs/nanosb-out"];
-                let mut args = vec!["for-each-ref", format];
-                args.extend(of);
-                let since = Since {
-                    had,
-                    refs: &ask(&args, "guest refs")?,
-                };
-                let name = new.then_some(OUT);
-                fetch_since(&git, &self.dir, name, &private, &branch, due, &since)
+                let mut args = vec!["for-each-ref", "--format=%(objectname) %(refname)"];
+                args.extend(["refs/heads", "refs/tags", "refs/nanosb-out"]);
+                ask(&args, "guest refs")?
             }
         };
+        let since = Since { had, refs: &refs };
+        let since = (!had.is_empty()).then_some(&since);
+        let name = new.then_some(OUT);
+        let done = fetch_bundle(&git, &self.dir, name, &private, &branch, due, since);
         let mut done = done.map_err(ws_error)?;
         let _ = std::fs::remove_file(self.dir.join(OUT));
         let refused = done.unsaved();
@@ -677,11 +674,7 @@ impl Workspace {
             crate::runtime::workspace_fetch::Ledger::keep(due, still).map_err(ws_error)?;
             over = done.left_lfs(left);
         }
-        let mut others = self.others.lock().unwrap_or_else(|p| p.into_inner());
-        others.extend(done.others.iter().cloned());
-        others.sort();
-        others.dedup();
-        drop(others);
+        *self.others.lock().unwrap_or_else(|p| p.into_inner()) = std::mem::take(&mut done.tips);
         let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
         // As it came: the guest may have committed since it was asked.
         st.0 = Some(done.head.clone());
@@ -819,10 +812,6 @@ impl Workspace {
         }
         self.progress.stop.store(false, Ordering::SeqCst);
         let _stopping = crate::runtime::workspace_fetch::Stopping::on(&self.progress.stop);
-        self.others
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clear();
         let first = self.commit_guest(client, kill, false);
         self.step()?;
         let first = first.and_then(|_| self.pull_guest(client));
@@ -881,18 +870,23 @@ impl Workspace {
         })
     }
 
-    /// The refs that this save brought, the sandbox's branch in `dest`, and the commits
-    /// they are at.
+    /// Where all of the sandbox's work is in the project, its branch in `dest`, and the
+    /// commits: once each.
     fn brought(&self, dest: &str) -> Result<Vec<(String, String)>> {
         use crate::runtime::workspace_fetch::commits_of;
-        let git = || self.repo.git();
-        let others = self
-            .others
+        let head = self
+            .state
             .lock()
             .unwrap_or_else(|p| p.into_inner())
+            .0
             .clone();
-        let mut all = commits_of(&git, dest, &[dest.to_string()]).map_err(ws_error)?;
-        all.extend(commits_of(&git, "refs/nanosb-more", &others).map_err(ws_error)?);
+        let mut all = vec![(dest.to_string(), head.unwrap_or_default())];
+        let others = self.others.lock().unwrap_or_else(|p| p.into_inner());
+        all.extend(others.iter().cloned());
+        drop(others);
+        let mut all = commits_of(&|| self.repo.git(), &all).map_err(ws_error)?;
+        let mut seen = std::collections::HashSet::new();
+        all.retain(|(_, id)| seen.insert(id.clone()));
         Ok(all)
     }
 
@@ -1542,6 +1536,64 @@ mod tests {
         };
         assert_eq!(saved.left, ["a b", "assume", "skip"].map(said));
         assert_eq!(git(&clone, &["show", "HEAD:new"]), "n");
+    }
+
+    /// Side work that an earlier run saved is in the record of every later one: once its
+    /// ref is deleted, that says that it is on the sandbox's disk alone.
+    #[test]
+    fn side_work_of_an_earlier_run_stays_on_the_record() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (src, clone, _) = saved_case(tmp.path());
+        let run = |id: &str| {
+            let mut ws = Workspace::new(&project(&src), id, &tmp.path().join(id)).unwrap();
+            ws.target = clone.to_string_lossy().replace('\\', "/");
+            std::fs::create_dir_all(&ws.dir).unwrap();
+            let guest = Here {
+                shared: ws.dir.clone(),
+                after: &|_| {},
+                quiet: &|| Ok(()),
+            };
+            ws.save(&guest, false).unwrap()
+        };
+        let own = |branch: &str| {
+            git(&clone, &["checkout", "-q", "-b", branch]);
+            git(&clone, &["commit", "-q", "--allow-empty", "-m", branch]);
+            let id = git(&clone, &["rev-parse", "HEAD"]).trim().to_string();
+            git(&clone, &["checkout", "-q", "nanosb/0a0a0a0a"]);
+            id
+        };
+        let side = own("side");
+        let ids = |s: &Saved| s.more.iter().map(|m| m.1.clone()).collect::<Vec<_>>();
+        assert_eq!(ids(&run("0a0a0a0a")), [side.as_str()]);
+        // Nothing new in it, and a second branch: both are on the record.
+        assert_eq!(ids(&run("0b0b0b0b")), [side.as_str()]);
+        let second = own("second");
+        let third = run("0c0c0c0c");
+        assert_eq!(ids(&third).len(), 2, "{:?}", third.more);
+        assert!(ids(&third).contains(&second) && ids(&third).contains(&side));
+        for (name, id) in &third.more {
+            assert_eq!(git(&src, &["rev-parse", name]).trim(), id);
+        }
+        // The user deletes it: the next save brings it again.
+        git(
+            &src,
+            &["update-ref", "-d", "refs/nanosb-more/0a0a0a0a/branch/side"],
+        );
+        let on = |id: &str| git(&src, &["for-each-ref", "--contains", id]);
+        assert_eq!(on(&side), "");
+        run("0d0d0d0d");
+        assert!(on(&side).contains("branch/side"));
+        // What the user merged is the user's own.
+        git(&src, &["merge", "-q", "--ff-only", &second]);
+        git(
+            &src,
+            &[
+                "update-ref",
+                "-d",
+                "refs/nanosb-more/0a0a0a0a/branch/second",
+            ],
+        );
+        assert_eq!(ids(&run("0e0e0e0e")), [side]);
     }
 
     /// A commit only a tag holds comes along; the project's own tags do not count as

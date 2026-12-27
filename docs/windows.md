@@ -284,7 +284,9 @@ In detail:
   and other worktrees with work of their own to `refs/nanosb-more/<id>/…`, and
   its contents in Git LFS to your LFS store, each checked (up to 64 GB at
   once; one that the sandbox has and that can't be brought counts as left there until your
-  store has it, also after you merged its commit: `lfs-due.json` in the sandbox's folder).
+  store has it, also after you merged its commit: `lfs-due.json` in the sandbox's folder.
+  Merge the work, or give it a branch, before you run `git lfs prune`: that keeps the
+  contents of branches and tags only, and a later save does not notice what it removed).
   That is done twice: first while programs still run, as it takes the longest, then
   they are ended (SIGTERM and SIGHUP, 5 s, SIGKILL; a kill gives them 1 s, and nothing new
   starts), and what they wrote meanwhile is saved the same way. Only that second

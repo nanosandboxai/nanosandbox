@@ -73,29 +73,31 @@ pub(super) fn sandbox_branch(heads: &str, wanted: &str) -> Option<(String, Strin
         .map(|(_, name, id)| (name.to_string(), id.to_string()))
 }
 
-/// The commits that the refs `names` under `at` (or `at` itself) are at, tags
-/// followed; one that is at no commit is left out.
+/// `tips` with the commit each is at, tags followed; one that is at none (a tag of a
+/// file) is left out.
 pub(super) fn commits_of(
     git: &dyn Fn() -> Command,
-    at: &str,
-    names: &[String],
+    tips: &[(String, String)],
 ) -> Result<Vec<(String, String)>, String> {
+    if tips.is_empty() {
+        return Ok(Vec::new());
+    }
+    let input: String = tips
+        .iter()
+        .map(|(_, id)| format!("{id}^{{commit}}\n"))
+        .collect();
     let mut c = git();
-    c.args([
-        "for-each-ref",
-        "--format=%(refname) %(objecttype) %(objectname) %(*objecttype) %(*objectname)",
-        at,
-    ]);
-    let out = run_bytes_up_to(c, "its saved refs", Vec::new(), REFS_MAX)?;
+    c.args(["cat-file", "--batch-check=%(objectname) %(objecttype)"]);
+    let out = run_bytes_up_to(c, "its saved commits", input.into_bytes(), REFS_MAX)?;
     let out = String::from_utf8_lossy(&out);
-    let of = |line: &str| {
-        let mut words = line.split(' ');
-        let name = words.next()?.to_string();
-        let words: Vec<&str> = words.collect();
-        let at = words.chunks(2).find(|w| w[0] == "commit")?.get(1)?;
-        names.contains(&name).then(|| (name, at.to_string()))
-    };
-    Ok(out.lines().filter_map(of).collect())
+    if out.lines().count() != tips.len() {
+        return Err("its saved commits could not be read one by one".to_string());
+    }
+    let at = |line: &str| line.strip_suffix(" commit").map(str::to_string);
+    let all = tips.iter().zip(out.lines());
+    Ok(all
+        .filter_map(|((name, _), line)| Some((name.clone(), at(line)?)))
+        .collect())
 }
 
 /// Where a sandbox's other work is saved: its own namespace, apart from every
@@ -178,21 +180,28 @@ fn run_bytes_up_to(c: Command, what: &str, input: Vec<u8>, output: u64) -> Resul
 /// Other work that was there (an earlier sandbox with that branch name, or a
 /// rewritten branch) is kept as `<ref>-moved-<n>`. `ledger`: where the contents in
 /// Git LFS that are still to come are kept ([`Ledger`]).
+///
+/// `since`: the bundle leaves out what that says; no `name` where nothing is new. Fails
+/// where the project has not all of the rest.
 pub(super) fn fetch_bundle(
     git: &dyn Fn() -> Command,
     shared: &Path,
-    name: &str,
+    name: Option<&str>,
     private: &Path,
     branch: &str,
     ledger: Option<&Path>,
+    since: Option<&Since<'_>>,
 ) -> Result<Fetched, String> {
     std::fs::create_dir_all(private).map_err(|e| format!("{}: {e}", private.display()))?;
     let bundle = private.join("in.bundle");
     let _ = std::fs::remove_file(&bundle);
-    Dir::open(shared)
-        .and_then(|d| copy_counted(&d, name, &bundle, BUNDLE_MAX))
-        .map_err(|e| format!("the sandbox's bundle: {e}"))?;
-    let done = fetch_file(git, Some(&bundle), branch, ledger, None);
+    if let Some(name) = name {
+        Dir::open(shared)
+            .and_then(|d| copy_counted(&d, name, &bundle, BUNDLE_MAX))
+            .map_err(|e| format!("the sandbox's bundle: {e}"))?;
+    }
+    let file = name.map(|_| bundle.as_path());
+    let done = fetch_file(git, file, branch, ledger, since);
     let _ = std::fs::remove_file(&bundle);
     done
 }
@@ -206,78 +215,61 @@ pub(super) struct Since<'a> {
     pub refs: &'a str,
 }
 
-/// [`fetch_bundle`] of a bundle that leaves out what `since` says; `name`: none where
-/// nothing is new. Fails where the project has not all of the rest.
-pub(super) fn fetch_since(
-    git: &dyn Fn() -> Command,
-    shared: &Path,
-    name: Option<&str>,
-    private: &Path,
-    branch: &str,
-    ledger: Option<&Path>,
-    since: &Since<'_>,
-) -> Result<Fetched, String> {
-    std::fs::create_dir_all(private).map_err(|e| format!("{}: {e}", private.display()))?;
-    let bundle = private.join("in.bundle");
-    let _ = std::fs::remove_file(&bundle);
-    if let Some(name) = name {
-        Dir::open(shared)
-            .and_then(|d| copy_counted(&d, name, &bundle, BUNDLE_MAX))
-            .map_err(|e| format!("the sandbox's bundle: {e}"))?;
-    }
-    let file = name.map(|_| bundle.as_path());
-    let done = fetch_file(git, file, branch, ledger, Some(since));
-    let _ = std::fs::remove_file(&bundle);
-    done
+/// A ref of the guest's, by the name it has there. On the host it never gets that name
+/// as it is: the disk can take two of them for one (`Fix` and `fix`), or refuse one
+/// (`aux`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Came {
+    id: String,
+    name: String,
 }
 
-/// Point refs under `incoming` at the commits of `since.refs` that no bundle had. Only
-/// where the project has them on its own refs or in `since.had`: the guest says which,
+/// The refs in `text`, each as `<id> <name>`, that a save takes.
+fn refs_in(text: &str) -> Result<Vec<Came>, String> {
+    let hex = |id: &str| id.len() >= 40 && id.bytes().all(|b| b.is_ascii_hexdigit());
+    let taken = |name: &str| {
+        ["refs/heads/", "refs/tags/", "refs/nanosb-out/"]
+            .iter()
+            .any(|p| name.starts_with(p))
+    };
+    let mut out = Vec::new();
+    for line in text.lines().filter(|l| !l.is_empty()) {
+        let (id, name) = line.split_once(' ').ok_or("a ref that can't be read")?;
+        if !taken(name) {
+            continue;
+        }
+        if !hex(id) || !ref_name_ok(name) {
+            return Err(format!("the ref {name}"));
+        }
+        out.push(Came {
+            id: id.to_string(),
+            name: name.to_string(),
+        });
+    }
+    Ok(out)
+}
+
+/// Those of `since.refs` that are not in `came`, which no bundle had. Only where the
+/// project has their commits on its own refs or in `since.had`: the guest says which,
 /// and proves nothing by it.
 fn unmoved(
     g: &dyn Fn(&[&str]) -> Command,
-    incoming: &str,
+    came: &[Came],
     since: &Since<'_>,
-) -> Result<(), String> {
-    let came = run_bytes_up_to(
-        g(&["for-each-ref", "--format=%(refname)", incoming]),
-        "what came",
-        Vec::new(),
-        REFS_MAX,
-    )?;
-    let came = String::from_utf8_lossy(&came).into_owned();
-    let came: std::collections::HashSet<&str> = came.lines().collect();
-    let hex = |id: &str| id.len() >= 40 && id.bytes().all(|b| b.is_ascii_hexdigit());
-    let (mut ids, mut tx) = (String::new(), String::new());
-    for line in since.refs.lines() {
-        let (id, name) = line.split_once(' ').ok_or("a ref that can't be read")?;
-        let to = match name.split_once('/').and_then(|(_, n)| n.split_once('/')) {
-            Some(("heads", n)) => format!("{incoming}/heads/{n}"),
-            Some(("tags", n)) => format!("{incoming}/tags/{n}"),
-            Some(("nanosb-out", n)) => format!("{incoming}/out/{n}"),
-            _ => return Err(format!("the ref {name}")),
-        };
-        if came.contains(to.as_str()) {
-            continue;
-        }
-        if !hex(id) || !ref_name_ok(&to) {
-            return Err(format!("the ref {name}"));
-        }
-        ids.push_str(&format!("{id}\n"));
-        tx.push_str(&format!("create {to} {id}\n"));
+) -> Result<Vec<Came>, String> {
+    let names: std::collections::HashSet<&str> = came.iter().map(|c| c.name.as_str()).collect();
+    let mut rest = refs_in(since.refs)?;
+    rest.retain(|r| !names.contains(r.name.as_str()));
+    if rest.is_empty() {
+        return Ok(rest);
     }
-    if tx.is_empty() {
-        return Ok(());
-    }
-    ids.push_str("--not\n");
-    for id in since.had {
-        ids.push_str(&format!("{id}\n"));
-    }
+    let mut revs: String = rest.iter().map(|r| format!("{}\n", r.id)).collect();
+    revs.extend(since.had.iter().map(|id| format!("^{id}\n")));
     let ask = g(&["rev-list", "-1", "--stdin", "--not", "--branches", "--tags"]);
-    if !run_with(ask, "what it has already", ids.into_bytes())?.is_empty() {
-        return Err("the project has not all that came before".to_string());
+    match run_with(ask, "what it has already", revs.into_bytes())?.is_empty() {
+        true => Ok(rest),
+        false => Err("the project has not all that came before".to_string()),
     }
-    run_with(g(&["update-ref", "--stdin"]), "its refs", tx.into_bytes()).map(|_| ())
 }
 
 /// Copy the guest's file `name` of `dir` to the new file `to`, at most `max`
@@ -322,45 +314,68 @@ fn fetch_file(
         c
     };
     let dest = review_ref(branch);
+    // Each to a number: see [`Came`]. They hold the commits until the refs are written.
     let incoming = format!("refs/nanosb-incoming/{}", std::process::id());
-    let fetched = bundle.map_or(Ok(String::new()), |bundle| {
+    let fetch = || -> Result<Vec<Came>, String> {
+        let Some(bundle) = bundle else {
+            return Ok(Vec::new());
+        };
+        let mut heads = g(&["bundle", "list-heads"]);
+        heads.arg(bundle);
+        let heads = run_bytes_up_to(heads, "the sandbox's branches", Vec::new(), REFS_MAX)?;
+        let came = refs_in(&String::from_utf8_lossy(&heads))?;
+        let mut specs = String::new();
+        for (n, c) in came.iter().enumerate() {
+            specs.push_str(&format!("+{}:{incoming}/{n}\n", c.name));
+        }
         let mut fetch = g(FETCH);
-        fetch
-            .arg(bundle)
-            .arg(format!("+refs/heads/*:{incoming}/heads/*"))
-            .arg(format!("+refs/tags/*:{incoming}/tags/*"))
-            .arg(format!("+refs/nanosb-out/*:{incoming}/out/*"));
-        run(fetch, "fetch the sandbox branch")
-    });
-    let fetched = match since {
-        Some(since) => fetched.and_then(|_| unmoved(&g, &incoming, since)),
-        None => fetched.map(|_| ()),
+        fetch.arg("--stdin").arg(bundle);
+        run_with(fetch, "fetch the sandbox branch", specs.into_bytes())?;
+        // What the bundle says it has is what came.
+        let listed = g(&[
+            "for-each-ref",
+            "--format=%(objectname) %(refname)",
+            &incoming,
+        ]);
+        let listed = run_bytes_up_to(listed, "what came", Vec::new(), REFS_MAX)?;
+        let listed = String::from_utf8_lossy(&listed).into_owned();
+        let there: std::collections::HashSet<&str> = listed.lines().collect();
+        for (n, c) in came.iter().enumerate() {
+            if !there.contains(format!("{} {incoming}/{n}", c.id).as_str()) {
+                return Err(format!("{} did not come", c.name));
+            }
+        }
+        Ok(came)
     };
     // The head is the one in the bundle: the sandbox may have moved on since it
     // was asked, or since the bundle was made.
-    let written = fetched.and_then(|_| {
-        let main = format!("{incoming}/heads/{branch}");
-        let tip = run(g(&["rev-parse", "-q", "--verify", &main]), "")
-            .map_err(|_| format!("the sandbox has no branch {branch}"))?;
+    let written = fetch().and_then(|mut came| {
+        if let Some(since) = since {
+            came.extend(unmoved(&g, &came, since)?);
+        }
+        let main = format!("refs/heads/{branch}");
+        let tip = came.iter().find(|c| c.name == main);
+        let tip = tip.ok_or_else(|| format!("the sandbox has no branch {branch}"))?;
         // Before the user can merge any of it: then its files are no longer told
         // from the project's own.
         let mut due = Ledger::load(ledger)?;
-        due.look(&g, &incoming);
+        due.look(&g, &came);
         due.store(ledger)?;
-        write_ref(&g, &dest, &tip)?;
-        let (kept, refused) = others(&g, &incoming, &main, &more_refs(branch));
-        Ok((tip, kept, refused, due))
+        write_ref(&g, &dest, &tip.id)?;
+        let side = others(&g, &came, &main, &more_refs(branch));
+        Ok((tip.id.clone(), side, due))
     });
     clear(&g, &incoming);
-    let (head, others, refused, due) = written?;
+    let (head, side, due) = written?;
     Ok(Fetched {
         dest,
         head,
         pointers: names(&due.files),
         lfs_unread: due.unread.last().map(|u| u.why.clone()),
         lfs: due.files,
-        others,
-        refused,
+        others: side.new,
+        refused: side.refused,
+        tips: side.tips,
     })
 }
 
@@ -416,126 +431,174 @@ const REFS_MAX: u64 = 64 << 20;
 /// The most other refs of a sandbox kept at once; the rest stay unsaved.
 const MORE_MAX: usize = 1000;
 
-/// The sandbox's other work that came in under `incoming`, besides `main`:
-/// its other branches, its tags, a detached HEAD, stashes and other worktrees. Each with
-/// commits no branch or tag of the project, nor `refs/nanosb*`, has is kept
-/// under `more` (`<more>/branch/<name>`, `<more>/stash-<n>`, …), all in one
-/// transaction, at most [`MORE_MAX`]. Returns those refs, and what could not
-/// be kept (names git refuses, the refs over the limit, whatever git failed to say:
-/// nobody knows then that the project has it).
-fn others(
-    g: &dyn Fn(&[&str]) -> Command,
-    incoming: &str,
-    main: &str,
-    more: &str,
-) -> (Vec<String>, Vec<String>) {
-    let (mut out, mut refused) = (Vec::new(), Vec::new());
+/// The sandbox's other work that came, besides `main`: its other branches, its tags, a
+/// detached HEAD, stashes and other worktrees.
+#[derive(Debug, Default)]
+struct Side {
+    /// The refs written for it now.
+    new: Vec<String>,
+    /// What could not be kept: names git refuses, the refs over the limit, whatever git
+    /// failed to say (nobody knows then that the project has it).
+    refused: Vec<String>,
+    /// Where all of it is, and at which commit, also what an earlier save brought: the
+    /// project has to have these for as long as the sandbox counts as saved.
+    tips: Vec<(String, String)>,
+}
+
+/// Keep what is the sandbox's own of `came` under `more` (`<more>/branch/<name>`,
+/// `<more>/stash-<n>`, …): what no branch or tag of the project, nor `refs/nanosb*`,
+/// has. At most [`MORE_MAX`] refs.
+fn others(g: &dyn Fn(&[&str]) -> Command, came: &[Came], main: &str, more: &str) -> Side {
+    use std::collections::{HashMap, HashSet};
+    let mut side = Side::default();
     let refs_of = |format: &str, of: &[&str]| {
         let mut args = vec!["for-each-ref", format];
         args.extend(of);
         run_bytes_up_to(g(&args), "", Vec::new(), REFS_MAX)
             .map(|t| String::from_utf8_lossy(&t).into_owned())
     };
-    let listed = refs_of("--format=%(objectname) %(refname)", &[incoming]);
     let theirs = refs_of("--format=%(objectname)", &["refs/heads", "refs/tags"]);
     let kept = refs_of("--format=%(refname) %(objectname)", &[more]);
-    let (Ok(list), Ok(theirs), Ok(kept)) = (listed, theirs, kept) else {
-        refused.push("its other refs, which could not be listed".to_string());
-        return (out, refused);
+    let (Ok(theirs), Ok(kept)) = (theirs, kept) else {
+        side.refused
+            .push("its other refs, which could not be compared with the project's".to_string());
+        return side;
     };
-    // (Most tags came from the project.)
-    let theirs: std::collections::HashSet<&str> = theirs.lines().collect();
-    let mut came: Vec<(String, String)> = list
-        .lines()
-        .filter_map(|l| l.split_once(' '))
-        .filter(|(id, r)| *r != main && !theirs.contains(id))
-        .filter_map(|(id, r)| {
-            let rest = r.strip_prefix(incoming)?.strip_prefix('/')?;
-            let what = match rest.split_once('/')? {
-                ("heads", b) => format!("branch/{b}"),
-                ("tags", t) => format!("tag/{t}"),
-                ("out", x) => x.to_string(),
-                _ => return None,
-            };
-            Some((id.to_string(), what))
-        })
-        .collect();
-    if came.len() > MORE_MAX {
-        came.truncate(MORE_MAX);
-        refused.push(format!(
+    let theirs: HashSet<&str> = theirs.lines().collect();
+    let existing: HashMap<&str, &str> = kept.lines().filter_map(|l| l.split_once(' ')).collect();
+    let by_id: HashMap<&str, &str> = existing.iter().map(|(name, id)| (*id, *name)).collect();
+    let mut todo: Vec<(&str, String)> = Vec::new();
+    for c in came.iter().filter(|c| c.name != main) {
+        let what = match c.name.strip_prefix("refs/").and_then(|n| n.split_once('/')) {
+            Some(("heads", b)) => format!("branch/{b}"),
+            Some(("tags", t)) => format!("tag/{t}"),
+            Some((_, x)) => x.to_string(),
+            None => continue,
+        };
+        if let Some(at) = by_id.get(c.id.as_str()) {
+            side.tips.push((at.to_string(), c.id.clone()));
+        } else if !theirs.contains(c.id.as_str()) {
+            // (Most tags came from the project.)
+            todo.push((&c.id, what));
+        }
+    }
+    if todo.len() > MORE_MAX {
+        todo.truncate(MORE_MAX);
+        side.refused.push(format!(
             "its refs beyond the first {MORE_MAX}, which no save takes (merge or delete branches there)"
         ));
     }
-    // Own work: once per commit, whatever the number of refs on it.
-    let mut own = std::collections::HashMap::new();
-    let existing: std::collections::HashMap<String, String> = kept
-        .lines()
-        .filter_map(|l| {
-            l.split_once(' ')
-                .map(|(r, id)| (r.to_string(), id.to_string()))
-        })
+    // Whether any of these has it: once per commit, whatever the number of refs on it.
+    let users = ["--branches", "--tags"];
+    let ours = ["--glob=refs/nanosb/*", "--glob=refs/nanosb-more/*"];
+    let lacks = |id: &str, refs: &[&str]| {
+        let mut args = vec!["rev-list", "-1", id, "--not"];
+        args.extend(refs);
+        run(g(&args), "").map(|o| !o.is_empty()).ok()
+    };
+    let all: Vec<&str> = users.iter().chain(&ours).copied().collect();
+    let at: Vec<&str> = came
+        .iter()
+        .filter(|c| c.name == main)
+        .map(|c| c.id.as_str())
         .collect();
-    let mut tx = String::new();
+    let mut own: HashMap<&str, Option<bool>> = HashMap::new();
+    // Names that differ only in letter case can be one file.
+    let fold = |name: &str| name.to_lowercase();
+    let mut names: HashMap<String, String> =
+        existing.keys().map(|n| (fold(n), n.to_string())).collect();
+    let mut writes: Vec<(String, &str, String)> = Vec::new();
     let mut moved = 0usize;
-    for (tip, what) in came {
+    for (id, what) in todo {
         if stopped() {
-            refused.push(what);
+            side.refused.push(what);
             continue;
         }
-        let has = *own.entry(tip.clone()).or_insert_with(|| {
-            run(
-                g(&[
-                    "rev-list",
-                    "-1",
-                    &tip,
-                    "--not",
-                    "--branches",
-                    "--tags",
-                    "--glob=refs/nanosb/*",
-                    "--glob=refs/nanosb-more/*",
-                ]),
-                "",
-            )
-            .map(|o| !o.is_empty())
-            .ok()
-        });
-        match has {
+        match *own.entry(id).or_insert_with(|| lacks(id, &all)) {
             Some(true) => {}
-            Some(false) => continue,
+            // In the history of something the project has: of the sandbox's branch or the
+            // user's own, or of an earlier save, which has to stay then.
+            Some(false) => {
+                let mut known = users.to_vec();
+                known.extend(at.iter());
+                match lacks(id, &known) {
+                    Some(true) => side.tips.push((format!("{more}/{what}"), id.to_string())),
+                    Some(false) => {}
+                    None => side
+                        .refused
+                        .push(format!("{what}, which git could not read")),
+                }
+                continue;
+            }
             None => {
-                refused.push(format!("{what}, which git could not read"));
+                side.refused
+                    .push(format!("{what}, which git could not read"));
                 continue;
             }
         }
-        let name = format!("{more}/{what}");
-        if !ref_name_ok(&name) {
-            refused.push(what);
-            continue;
+        let mut name = format!("{more}/{what}");
+        if names.get(&fold(&name)).is_some_and(|n| *n != name) {
+            name = format!("{name}-{}", &id[..8]);
         }
+        names.insert(fold(&name), name.clone());
+        let mut tx = String::new();
         // Earlier work under that name that this does not go on from.
-        if let Some(old) = existing.get(&name).filter(|o| **o != tip) {
-            let forward = run(g(&["merge-base", "--is-ancestor", old, &tip]), "").is_ok();
-            if !forward {
-                moved += 1;
-                let keep = format!("{name}-moved-{moved}");
-                if existing.contains_key(&keep) {
-                    refused.push(what);
-                    continue;
-                }
-                tx.push_str(&format!("create {keep} {old}\n"));
+        if let Some(old) = existing.get(name.as_str()) {
+            if run(g(&["merge-base", "--is-ancestor", old, id]), "").is_err() {
+                let free = loop {
+                    moved += 1;
+                    let keep = format!("{name}-moved-{moved}");
+                    if !names.contains_key(&fold(&keep)) {
+                        break keep;
+                    }
+                };
+                names.insert(fold(&free), free.clone());
+                tx.push_str(&format!("create {free} {old}\n"));
             }
         }
-        tx.push_str(&format!("update {name} {tip}\n"));
-        out.push(name);
+        tx.push_str(&format!("update {name} {id}\n"));
+        writes.push((name, id, tx));
     }
-    if !tx.is_empty() && run_with(g(&["update-ref", "--stdin"]), "", tx.into_bytes()).is_err() {
-        refused.extend(out.drain(..).map(|n| {
-            n.trim_start_matches(more)
-                .trim_start_matches('/')
-                .to_string()
-        }));
+    let write = |tx: String| run_with(g(&["update-ref", "--stdin"]), "", tx.into_bytes());
+    let there = || refs_of("--format=%(refname) %(objectname)", &[more]).unwrap_or_default();
+    let holds = |all: &str, name: &str, id: &str| {
+        let line = format!("{name} {id}");
+        all.lines().any(|l| l == line)
+    };
+    if !writes.is_empty() && write(writes.iter().map(|w| w.2.as_str()).collect()).is_err() {
+        // One that can't be there (`a` beside `a/b`, a name the disk refuses) must not
+        // cost the others.
+        for (_, _, tx) in &writes {
+            let _ = write(tx.clone());
+        }
     }
-    (out, refused)
+    let mut now = there();
+    let plain = |id: &str| format!("{more}/as-{id}");
+    let odd: Vec<_> = writes
+        .iter()
+        .filter(|(name, id, _)| !holds(&now, name, id))
+        .map(|(_, id, _)| *id)
+        .collect();
+    if !odd.is_empty() {
+        for id in odd {
+            let _ = write(format!("update {} {id}\n", plain(id)));
+        }
+        now = there();
+    }
+    for (name, id, _) in writes {
+        let name = match holds(&now, &name, id) {
+            true => name,
+            false if holds(&now, &plain(id), id) => plain(id),
+            false => {
+                let what = name.trim_start_matches(more).trim_start_matches('/');
+                side.refused.push(what.to_string());
+                continue;
+            }
+        };
+        side.tips.push((name.clone(), id.to_string()));
+        side.new.push(name);
+    }
+    side
 }
 
 /// Whether git takes `name` as a ref (as `git check-ref-format` does, for
@@ -577,6 +640,8 @@ pub(super) struct Fetched {
     /// Its other work that has no ref now (see [`others`]): only the sandbox
     /// has it.
     pub refused: Vec<String>,
+    /// All its other work, whatever save brought it (see [`Side::tips`]).
+    pub tips: Vec<(String, String)>,
 }
 
 impl Fetched {
@@ -631,7 +696,7 @@ impl Fetched {
         }
         if let Some(why) = &self.lfs_unread {
             out.push(format!(
-                "its files in Git LFS could not be found ({why}): their contents stayed in it"
+                "its files in Git LFS could not be found ({why}): their contents stayed in it (`git lfs push` there brings them to your server)"
             ));
         }
         (!out.is_empty()).then(|| out.join("; "))
@@ -685,6 +750,21 @@ struct Unread {
     why: String,
 }
 
+/// Those of `ids` that the repository still has.
+fn existing_of(g: &dyn Fn(&[&str]) -> Command, ids: &[String]) -> Result<Vec<String>, String> {
+    let input: String = ids.iter().map(|id| format!("{id}\n")).collect();
+    let ask = g(&["cat-file", "--batch-check=%(objectname)"]);
+    let out = run_bytes_up_to(ask, "commits it saw", input.into_bytes(), REFS_MAX)?;
+    let out = String::from_utf8_lossy(&out);
+    // (`<id> missing` else.)
+    let there: std::collections::HashSet<&str> = out.lines().collect();
+    Ok(ids
+        .iter()
+        .filter(|id| there.contains(id.as_str()))
+        .cloned()
+        .collect())
+}
+
 impl Ledger {
     /// None is an empty one; one that can't be read is an error, as nobody knows what
     /// it said.
@@ -720,13 +800,23 @@ impl Ledger {
         write().map_err(|e| format!("{}: {e}", file.display()))
     }
 
-    /// Add what came under `incoming`, and what could not be looked at before.
-    fn look(&mut self, g: &dyn Fn(&[&str]) -> Command, incoming: &str) {
-        let came = format!("--glob={incoming}");
-        let new = [&came, "--not", "--branches", "--tags"];
-        let older = std::mem::take(&mut self.unread);
+    /// Add what `came`, and what could not be looked at before.
+    fn look(&mut self, g: &dyn Fn(&[&str]) -> Command, came: &[Came]) {
         let mut found = Vec::new();
-        for mut u in older {
+        for mut u in std::mem::take(&mut self.unread) {
+            // What git deleted since is on no ref of the project's, and the sandbox has it
+            // no more either: it would have come again. Nobody can look at that.
+            match (existing_of(g, &u.tips), existing_of(g, &u.base)) {
+                (Ok(tips), Ok(base)) => (u.tips, u.base) = (tips, base),
+                (Err(why), _) | (_, Err(why)) => {
+                    u.why = why;
+                    self.unread.push(u);
+                    continue;
+                }
+            }
+            if u.tips.is_empty() {
+                continue;
+            }
             let mut revs: String = u.tips.iter().map(|t| format!("{t}\n")).collect();
             revs.extend(u.base.iter().map(|b| format!("^{b}\n")));
             match pointers(g, &["--stdin"], &revs) {
@@ -737,29 +827,32 @@ impl Ledger {
                 }
             }
         }
-        match pointers(g, &new, "") {
+        let mut tips: Vec<String> = came.iter().map(|c| c.id.clone()).collect();
+        tips.sort();
+        tips.dedup();
+        let revs: String = tips.iter().map(|t| format!("{t}\n")).collect();
+        let new = ["--stdin", "--not", "--branches", "--tags"];
+        match pointers(g, &new, &revs) {
             Ok(files) => found.extend(files),
             Err(why) => {
-                let lines = |args: &[&str]| -> Vec<String> {
-                    let out = run_bytes_up_to(g(args), "", Vec::new(), REFS_MAX);
-                    let out = String::from_utf8_lossy(&out.unwrap_or_default()).into_owned();
-                    out.lines().map(str::to_string).collect()
-                };
-                let tips = lines(&["for-each-ref", "--format=%(objectname)", incoming]);
+                // Without it (git failed again) all of their history is looked at.
                 let mut boundary = vec!["rev-list", "--boundary"];
                 boundary.extend(new);
-                let mut base = lines(&boundary);
-                base.retain_mut(|l| l.starts_with('-') && l.remove(0) == '-');
+                let asked = run_bytes_up_to(g(&boundary), "", revs.into_bytes(), REFS_MAX);
+                let base: Vec<String> = String::from_utf8_lossy(&asked.unwrap_or_default())
+                    .lines()
+                    .filter_map(|l| l.strip_prefix('-').map(str::to_string))
+                    .collect();
                 // One entry for as long as the project has the same.
                 match self.unread.iter_mut().find(|u| u.base == base) {
-                    Some(u) => u.tips.extend(tips),
+                    Some(u) => {
+                        u.tips.extend(tips);
+                        u.tips.sort();
+                        u.tips.dedup();
+                    }
                     None => self.unread.push(Unread { tips, base, why }),
                 }
             }
-        }
-        for u in &mut self.unread {
-            u.tips.sort();
-            u.tips.dedup();
         }
         for f in found {
             if self.files.iter().all(|had| had.1 != f.1) {
@@ -1070,7 +1163,15 @@ mod tests {
             c
         };
         let private = shared.with_file_name("private");
-        let done = fetch_bundle(&git, shared, "out.bundle", &private, "nanosb/x", None)?;
+        let done = fetch_bundle(
+            &git,
+            shared,
+            Some("out.bundle"),
+            &private,
+            "nanosb/x",
+            None,
+            None,
+        )?;
         assert_eq!((done.pointers.len(), done.note()), (0, None));
         Ok(done.dest)
     }
@@ -1111,7 +1212,16 @@ mod tests {
         };
         let branch = named("nanosb/ffffffff").unwrap();
         let private = shared.with_file_name("private");
-        let done = fetch_bundle(&git, &shared, "out.bundle", &private, &branch, None).unwrap();
+        let done = fetch_bundle(
+            &git,
+            &shared,
+            Some("out.bundle"),
+            &private,
+            &branch,
+            None,
+            None,
+        )
+        .unwrap();
         assert_eq!(done.dest, "refs/nanosb/0a1b2c3d");
         let tip = git_in(&guest, &["rev-parse", "HEAD"]);
         assert_eq!(git_in(&src, &["rev-parse", &done.dest]), tip);
@@ -1150,7 +1260,16 @@ mod tests {
             c
         };
         let private = shared.with_file_name("private");
-        let done = fetch_bundle(&git, &shared, "out.bundle", &private, "nanosb/x", None).unwrap();
+        let done = fetch_bundle(
+            &git,
+            &shared,
+            Some("out.bundle"),
+            &private,
+            "nanosb/x",
+            None,
+            None,
+        )
+        .unwrap();
         assert_eq!(done.pointers, ["a b/new.bin"]);
         let note = done.note().unwrap();
         assert!(note.starts_with("a b/new.bin: only the pointer"), "{note}");
@@ -1331,6 +1450,7 @@ mod tests {
             lfs_unread: None,
             others: Vec::new(),
             refused: Vec::new(),
+            tips: Vec::new(),
         };
         let note = done.left_lfs(left).unwrap();
         assert!(
@@ -1385,7 +1505,16 @@ mod tests {
             c
         };
         let private = shared.with_file_name("private");
-        let done = fetch_bundle(&git, &shared, "out.bundle", &private, "nanosb/x", None).unwrap();
+        let done = fetch_bundle(
+            &git,
+            &shared,
+            Some("out.bundle"),
+            &private,
+            "nanosb/x",
+            None,
+            None,
+        )
+        .unwrap();
         assert_eq!(
             done.others,
             [
@@ -1399,6 +1528,95 @@ mod tests {
         assert!(note.contains("refs/nanosb-more/x/stash-0"), "{note}");
         let incoming = git_in(&src, &["for-each-ref", "refs/nanosb-incoming"]);
         assert!(incoming.is_empty());
+    }
+
+    /// Names that a disk can take for one (`Fix` and `fix`), or that can't be beside each
+    /// other, as an earlier save's `a` and a new `a/b`: each commit is on a ref after it.
+    #[test]
+    fn every_branch_is_kept_whatever_the_disk_makes_of_its_name() {
+        let (_tmp, src, guest, shared) = case();
+        let own = |branch: &str| {
+            git_in(&guest, &["checkout", "-q", "-b", branch, "main"]);
+            git_in(&guest, &["commit", "-q", "--allow-empty", "-m", branch]);
+            // So that the test's own disk can have both.
+            git_in(&guest, &["pack-refs", "--all"]);
+            git_in(&guest, &["rev-parse", "HEAD"])
+        };
+        let mut made = vec![own("Fix"), own("fix"), own("a")];
+        let git = || {
+            let mut c = Command::new("git");
+            c.arg("-C").arg(&src);
+            c
+        };
+        let private = shared.with_file_name("private");
+        let save = |text: &str| {
+            git_in(&guest, &["checkout", "-q", "nanosb/x"]);
+            std::fs::write(guest.join("f"), text).unwrap();
+            git_in(&guest, &["add", "f"]);
+            git_in(&guest, &["commit", "-qm", text]);
+            let out = shared.join("out.bundle").display().to_string();
+            git_in(&guest, &["bundle", "create", "-q", &out, "--branches"]);
+            let name = Some("out.bundle");
+            fetch_bundle(&git, &shared, name, &private, "nanosb/x", None, None).unwrap()
+        };
+        let all_there = |done: &Fetched, made: &[String]| {
+            assert!(done.refused.is_empty(), "{:?}", done.refused);
+            for id in made {
+                let at = done.tips.iter().find(|t| t.1 == *id);
+                let at = &at.unwrap_or_else(|| panic!("{id} is not named")).0;
+                assert_eq!(git_in(&src, &["rev-parse", at]), *id, "{at}");
+            }
+        };
+        all_there(&save("one"), &made);
+        git_in(&guest, &["branch", "-q", "-D", "a"]);
+        made[2] = own("a/b");
+        all_there(&save("two"), &made);
+        // Nor does a new one take the place of what an earlier save brought.
+        made.push(own("FIX"));
+        all_there(&save("three"), &made);
+        assert!(git_in(&src, &["for-each-ref", "refs/nanosb-incoming"]).is_empty());
+    }
+
+    /// Commits that could not be looked at, and that git has deleted since, don't make
+    /// every later save incomplete.
+    #[test]
+    fn commits_that_are_gone_are_no_longer_due() {
+        let (_tmp, src, _guest, shared) = case();
+        let g = |args: &[&str]| {
+            let mut c = Command::new("git");
+            c.arg("-C").arg(&src).args(args);
+            c
+        };
+        let due = shared.join("due.json");
+        let unread = |tips: &[&str]| Unread {
+            tips: tips.iter().map(|t| t.to_string()).collect(),
+            base: vec!["1".repeat(40)],
+            why: "git: no time".into(),
+        };
+        let gone = "2".repeat(40);
+        let mut ledger = Ledger {
+            files: Vec::new(),
+            unread: vec![unread(&[&gone])],
+        };
+        ledger.store(Some(&due)).unwrap();
+        ledger.look(&g, &[]);
+        assert!(ledger.unread.is_empty(), "{ledger:?}");
+        // Where git says nothing, it stays, and says so.
+        let mut ledger = Ledger::load(Some(&due)).unwrap();
+        let broken = |_: &[&str]| {
+            let mut c = Command::new("sh");
+            c.args(["-c", "exit 1"]);
+            c
+        };
+        let came = Came {
+            id: git_in(&src, &["rev-parse", "HEAD"]),
+            name: "refs/heads/b".into(),
+        };
+        ledger.look(&broken, std::slice::from_ref(&came));
+        assert_eq!(ledger.unread.len(), 2, "{ledger:?}");
+        assert_eq!(ledger.unread[1].tips, [came.id]);
+        ledger.look(&g, &[]);
+        assert!(ledger.unread.is_empty(), "{ledger:?}");
     }
 
     /// What could not be looked at for files in Git LFS is looked at again, also once
@@ -1430,10 +1648,11 @@ mod tests {
             fetch_bundle(
                 &git,
                 &shared,
-                "out.bundle",
+                Some("out.bundle"),
                 &private,
                 "nanosb/x",
                 Some(&due),
+                None,
             )
             .unwrap()
         };
@@ -1451,7 +1670,16 @@ mod tests {
         // A list that can't be read is no empty one.
         std::fs::write(&due, "{").unwrap();
         let name = "nanosb/x";
-        fetch_bundle(&git, &shared, "out.bundle", &private, name, Some(&due)).unwrap_err();
+        fetch_bundle(
+            &git,
+            &shared,
+            Some("out.bundle"),
+            &private,
+            name,
+            Some(&due),
+            None,
+        )
+        .unwrap_err();
     }
 
     /// Where git fails, nobody knows that the project has a commit: it counts as
@@ -1465,10 +1693,12 @@ mod tests {
         git_in(&guest, &["checkout", "-q", "nanosb/x"]);
         bundle(&guest, &shared, "one");
         let from = guest.display().to_string();
-        git_in(
-            &src,
-            &["fetch", "-q", &from, "+refs/heads/*:refs/in/heads/*"],
-        );
+        git_in(&src, &["fetch", "-q", &from, "+refs/heads/*:refs/in/*"]);
+        let came = |name: &str| Came {
+            id: git_in(&guest, &["rev-parse", name]),
+            name: format!("refs/heads/{name}"),
+        };
+        let came = [came("nanosb/x"), came("side")];
         for failing in ["rev-list", "for-each-ref"] {
             let g = |args: &[&str]| {
                 let mut c = Command::new("git");
@@ -1480,9 +1710,9 @@ mod tests {
                 c
             };
             let more = "refs/nanosb-more/x";
-            let (kept, refused) = others(&g, "refs/in", "refs/in/heads/nanosb/x", more);
-            assert!(kept.is_empty(), "{kept:?}");
-            assert_eq!(refused.len(), 1, "{failing}: {refused:?}");
+            let side = others(&g, &came, "refs/heads/nanosb/x", more);
+            assert!(side.new.is_empty() && side.tips.is_empty(), "{side:?}");
+            assert_eq!(side.refused.len(), 1, "{failing}: {side:?}");
         }
     }
 
@@ -1512,7 +1742,16 @@ mod tests {
         };
         let private = shared.with_file_name("private");
         let t = std::time::Instant::now();
-        let done = fetch_bundle(&git, &shared, "out.bundle", &private, "nanosb/x", None).unwrap();
+        let done = fetch_bundle(
+            &git,
+            &shared,
+            Some("out.bundle"),
+            &private,
+            "nanosb/x",
+            None,
+            None,
+        )
+        .unwrap();
         assert!(t.elapsed() < Duration::from_secs(60), "{:?}", t.elapsed());
         assert_eq!(done.others.len(), MORE_MAX);
         assert!(done.refused[0].starts_with(&format!("its refs beyond the first {MORE_MAX}")));
@@ -1546,7 +1785,16 @@ mod tests {
             c
         };
         let private = shared.with_file_name("private");
-        let done = fetch_bundle(&git, &shared, "out.bundle", &private, "nanosb/x", None).unwrap();
+        let done = fetch_bundle(
+            &git,
+            &shared,
+            Some("out.bundle"),
+            &private,
+            "nanosb/x",
+            None,
+            None,
+        )
+        .unwrap();
         assert_eq!(done.lfs_unread, None);
         assert_eq!(done.lfs, [("sub/real.bin".to_string(), oid, 9)]);
     }
@@ -1568,7 +1816,16 @@ mod tests {
             c
         };
         let private = shared.with_file_name("private");
-        let done = fetch_bundle(&git, &shared, "out.bundle", &private, "nanosb/x", None).unwrap();
+        let done = fetch_bundle(
+            &git,
+            &shared,
+            Some("out.bundle"),
+            &private,
+            "nanosb/x",
+            None,
+            None,
+        )
+        .unwrap();
         assert_eq!(done.lfs, [("left.bin".to_string(), oid, 4)]);
     }
 
@@ -1593,7 +1850,16 @@ mod tests {
             c
         };
         let private = shared.with_file_name("private");
-        let done = fetch_bundle(&git, &shared, "out.bundle", &private, "nanosb/x", None).unwrap();
+        let done = fetch_bundle(
+            &git,
+            &shared,
+            Some("out.bundle"),
+            &private,
+            "nanosb/x",
+            None,
+            None,
+        )
+        .unwrap();
         assert_eq!((done.lfs_unread.as_deref(), done.lfs.len()), (None, 0));
         assert!(done.unsaved().is_none());
         // With Git LFS: the one pointer among them is found.
@@ -1604,7 +1870,16 @@ mod tests {
         std::fs::write(guest.join("many/one.bin"), pointer).unwrap();
         git_in(&guest, &["add", "."]);
         bundle(&guest, &shared, "and one");
-        let done = fetch_bundle(&git, &shared, "out.bundle", &private, "nanosb/x", None).unwrap();
+        let done = fetch_bundle(
+            &git,
+            &shared,
+            Some("out.bundle"),
+            &private,
+            "nanosb/x",
+            None,
+            None,
+        )
+        .unwrap();
         assert_eq!(done.lfs_unread, None);
         assert_eq!(done.lfs, [("many/one.bin".to_string(), oid, 3)]);
     }
