@@ -181,10 +181,6 @@ export INIT_BLOB=1
 # On macOS, the Makefile downloads a Debian sysroot for cross-compiling the init blob.
 # We use the Makefile's sysroot target to set this up, then build with cargo.
 if [ "$(uname)" = "Darwin" ]; then
-    # Only the macOS host side sends the guest its time, every minute and right
-    # after this Mac slept. The init listens only when it is built with this.
-    export TIMESYNC=1
-
     info "Preparing Linux sysroot for init_blob cross-compilation..."
     make -j"$JOBS" linux-sysroot/.sysroot_ready 2>&1 | tail -5
 

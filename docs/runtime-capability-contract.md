@@ -297,6 +297,11 @@ ends a gvproxy that was left all the same, if its command line proves that it is
 a sandbox's and nobody owns it. Cloud / shim impact: one more process
 (`nanosb-heir`, `/bin/sh`) beside each networked sandbox.
 
+**The guest's clock follows the host's**, over the exec channel
+([exec-channel.md](protocol/exec-channel.md#the-guests-clock-v2)). Cloud / shim
+impact: a workload that sets its sandbox's clock as root has it set back within a
+minute.
+
 **A published port works, or the start fails.** A port that another program has,
 or a `bind_address` other than loopback, was only a line in the log on macOS and
 Linux; it is the reason of a failed start now, as on Windows. Cloud / shim

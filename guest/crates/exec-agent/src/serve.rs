@@ -4,7 +4,7 @@
 use std::sync::{Arc, Mutex};
 
 use nanosb_protocol::exec_v2::{
-    self, kind, Flush, Hello, HelloAck, Quiesce, SessionAttach, SessionOpen,
+    self, kind, Clock, Flush, Hello, HelloAck, Quiesce, SessionAttach, SessionOpen,
 };
 use nanosb_protocol::FsRequest;
 
@@ -290,6 +290,10 @@ fn serve_v2<R: std::io::Read>(
             },
             kind::QUIESCE => match json::<Quiesce>(&frame.payload) {
                 Ok(q) => writer.v2_json(kind::QUIESCED, &crate::quiet::run(&q)),
+                Err(e) => Err(e),
+            },
+            kind::CLOCK => match json::<Clock>(&frame.payload) {
+                Ok(c) => writer.v2_json(kind::CLOCK_CHECKED, &crate::clock::run(&c)),
                 Err(e) => Err(e),
             },
             kind::SESSION_LIST => writer.v2_json(

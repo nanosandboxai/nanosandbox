@@ -325,10 +325,9 @@ fn a_used_name_has_a_console_of_its_own() {
     }
 }
 
-/// A guest whose clock is behind, as after a night of this Mac's sleep, gets the
-/// host's time. (Sent every minute, and at once after a sleep, which no test here
-/// can bring about.)
-#[cfg(target_os = "macos")]
+/// A guest whose clock is behind, as after a night of its host's sleep, gets the
+/// host's time, and one that is ahead. (Told every minute, and at once after a sleep,
+/// which no test here can bring about.)
 #[test]
 #[ignore = "boots a microVM, and waits for up to a minute"]
 fn a_guest_that_is_behind_gets_the_hosts_time() {
@@ -340,12 +339,14 @@ fn a_guest_that_is_behind_gets_the_hosts_time() {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
         now.unwrap().as_secs() as i64 - guest
     };
-    sb.sh("date -s @$(( $(date +%s) - 3600 ))");
-    assert!(behind() > 3000);
-    let deadline = Instant::now() + Duration::from_secs(90);
-    while behind() > 2 {
-        assert!(Instant::now() < deadline, "{} s behind", behind());
-        std::thread::sleep(Duration::from_secs(1));
+    for off in ["- 3600", "+ 3600"] {
+        sb.sh(&format!("date -s @$(( $(date +%s) {off} ))"));
+        assert!(behind().abs() > 3000, "{off}");
+        let deadline = Instant::now() + Duration::from_secs(75);
+        while behind().abs() > 2 {
+            assert!(Instant::now() < deadline, "{} s behind", behind());
+            std::thread::sleep(Duration::from_secs(1));
+        }
     }
 }
 

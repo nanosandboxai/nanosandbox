@@ -405,6 +405,8 @@ pub enum RawExecEvent {
     Flushed(exec_v2::Flushed),
     /// Nothing but the agent runs, or what still does (v2 only).
     Quiesced(exec_v2::Quiesced),
+    /// How far the guest's clock was off (v2 only).
+    ClockChecked(exec_v2::ClockChecked),
 }
 
 #[derive(Serialize)]
@@ -686,6 +688,28 @@ impl ExecClient {
                         errors => Err(ExecError::Io(std::io::Error::other(errors.join("; ")))),
                     };
                 }
+                Some(RawExecEvent::Error { message }) => return Err(ExecError::Agent(message)),
+                Some(_) => {}
+                None => return Err(ExecError::NotAvailable("connection closed".into())),
+            }
+        }
+    }
+
+    /// Tell the guest this computer's time, now. Its agent sets the guest's clock
+    /// when that is off by more than a second. `Err(Agent)`: it is of a version that
+    /// does not know the request.
+    pub fn tell_time(&self) -> ExecResultT<exec_v2::ClockChecked> {
+        let mut h = self.connect_v2()?;
+        // Read last, right before it is sent.
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        let unix_ms = now.map_or(0, |d| d.as_millis() as u64);
+        h.send_raw(&exec_v2::encode_json(
+            kind::CLOCK,
+            &exec_v2::Clock { unix_ms },
+        ))?;
+        loop {
+            match h.next_raw_event(None)? {
+                Some(RawExecEvent::ClockChecked(done)) => return Ok(done),
                 Some(RawExecEvent::Error { message }) => return Err(ExecError::Agent(message)),
                 Some(_) => {}
                 None => return Err(ExecError::NotAvailable("connection closed".into())),
@@ -1232,6 +1256,10 @@ impl ExecHandle {
                         serde_json::from_slice(&f.payload)
                             .map_err(|e| ExecError::Protocol(format!("decode quiesced: {e}")))?,
                     ),
+                    kind::CLOCK_CHECKED => RawExecEvent::ClockChecked(
+                        serde_json::from_slice(&f.payload)
+                            .map_err(|e| ExecError::Protocol(format!("decode clock: {e}")))?,
+                    ),
                     // Unknown kinds from a newer agent are skipped.
                     _ => continue,
                 }));
@@ -1344,7 +1372,8 @@ impl ExecHandle {
                 RawExecEvent::SessionInfo(_)
                 | RawExecEvent::SessionList(_)
                 | RawExecEvent::Flushed(_)
-                | RawExecEvent::Quiesced(_) => continue,
+                | RawExecEvent::Quiesced(_)
+                | RawExecEvent::ClockChecked(_) => continue,
             }));
         }
     }
@@ -1876,6 +1905,52 @@ mod tests {
                     .contains("/data: Input/output error"));
             }
             agent.join().unwrap();
+        }
+    }
+
+    /// The guest is told this computer's time, and an agent that does not know the
+    /// request says so.
+    #[test]
+    fn a_guest_is_told_the_time() {
+        use std::io::{Read, Write};
+        let checked = exec_v2::ClockChecked {
+            off_ms: -3_600_000,
+            set: true,
+            error: None,
+        };
+        let older = serde_json::json!({ "message": "unknown frame kind 0x34" });
+        for (n, answer) in [
+            exec_v2::encode_json(kind::CLOCK_CHECKED, &checked),
+            exec_v2::encode_json(kind::ERROR, &older),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let path = std::env::temp_dir().join(format!("nsb-c{}-{n}.sock", std::process::id()));
+            let _ = std::fs::remove_file(&path);
+            let listener = LocalListener::bind(&path).unwrap();
+            let agent = std::thread::spawn(move || {
+                let mut s = listener.accept().unwrap();
+                let _hello = read_frame(&mut s);
+                let ack = serde_json::to_value(exec_v2::HelloAck::v2()).unwrap();
+                write_frame(&mut s, &ack);
+                let mut head = [0u8; exec_v2::HEADER_LEN];
+                s.read_exact(&mut head).unwrap();
+                let mut body = vec![0; u32::from_le_bytes(head[2..6].try_into().unwrap()) as usize];
+                s.read_exact(&mut body).unwrap();
+                assert_eq!(head[0], kind::CLOCK);
+                s.write_all(&answer).unwrap();
+                serde_json::from_slice::<exec_v2::Clock>(&body).unwrap()
+            });
+            let got = ExecClient::new(&path).tell_time();
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+            let late = now.unwrap().as_millis() as u64 - agent.join().unwrap().unix_ms;
+            assert!(late < 60_000, "{late}");
+            match n {
+                0 => assert_eq!(got.unwrap(), checked),
+                _ => assert!(matches!(got, Err(ExecError::Agent(e)) if e.contains("0x34"))),
+            }
+            let _ = std::fs::remove_file(&path);
         }
     }
 

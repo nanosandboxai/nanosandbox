@@ -37,6 +37,7 @@
 //! See the plan §5 for verb definitions.
 
 mod boot_control;
+mod clock;
 pub mod guest_text;
 pub mod proto;
 pub mod secrets;
@@ -656,6 +657,9 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     // Shared state between threads
     let scrollback = Arc::new(Mutex::new(ScrollbackRing::new(SCROLLBACK_CAPACITY)));
     let running = Arc::new(AtomicBool::new(true));
+    if exec_ready {
+        clock::follow(sandbox_dir.join("exec.sock"), running.clone());
+    }
     let log_file = Arc::new(Mutex::new(log_file));
     let current_log_size = Arc::new(Mutex::new(0u64));
     let stdin_writer = Arc::new(Mutex::new(booted.stdin_writer));

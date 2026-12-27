@@ -124,6 +124,8 @@ reserved and set to 0. The header and payload are always written with a single
 | `FLUSHED` | `0x31` | g→h | JSON `{errors: [string], held}` |
 | `QUIESCE` | `0x32` | h→g | JSON `{word, grace_secs}` (reply `QUIESCED`) |
 | `QUIESCED` | `0x33` | g→h | JSON `{left: [string]}` |
+| `CLOCK` | `0x34` | h→g | JSON `{unix_ms}` (reply `CLOCK_CHECKED`) |
+| `CLOCK_CHECKED` | `0x35` | g→h | JSON `{off_ms, set, error?}` |
 
 There are three payload limits:
 
@@ -175,6 +177,22 @@ SIGKILL until none is left. It spares itself and the VM's first process where th
 the agent's own program. `QUIESCED` names what still runs after 3 s more. It is never
 undone: the VM ends next. An agent without `QUIESCE` answers with an `ERROR`, and the
 save counts as incomplete.
+
+## The guest's clock (v2)
+
+A guest does not notice that its host slept, and would go on hours late. The
+supervisor sends the host's time in `CLOCK` when its sandbox runs, every minute, and
+within a second after the host woke up or its clock was set. The agent sets the
+guest's clock when that is off by more than a second, forward or back, and says in
+`off_ms` how far it was ahead (behind: negative). A guest that did not answer within
+half a second (it was paused, or the host slept in between) is told again after 5 s,
+since what it got may have been old by then.
+
+Only the host can ask for it: the agent takes connections from no program of the
+guest. An agent without `CLOCK` answers with an `ERROR`, and is not asked again. A
+sandbox without an exec channel (`nanosb run` without `--exec`, an entry of
+`nanosb apply` without Docker) has no agent that could set its clock, and an agent
+that is not root (a folder as root, with a `user` and no `command`) may not.
 
 ## Persistent sessions (v2)
 
