@@ -88,6 +88,11 @@ struct WhpSandbox {
     saving: Option<Arc<Workspace>>,
     /// The sign that this start's workload ran (`RAN_FILE`), on the host.
     ran_sign: Option<PathBuf>,
+    /// How long the VM process's log was when this start began: it is one
+    /// file for all starts of this supervisor.
+    vm_log_from: u64,
+    /// See [`super::BootOutput::end_mark`]; `None`: the agent knows none.
+    boot_end: Option<String>,
     /// Held while the VM has the user's disk images. The VM ends with this
     /// process (its job), so they never outlast each other.
     disk_locks: Vec<std::fs::File>,
@@ -539,6 +544,16 @@ const HOT_GUEST_DIR: &str = "/.nanosb/hot";
 /// earlier start that could not be deleted has another name.
 const RAN_FILE: &str = "workload-ran-";
 
+/// The VM process's own folder in a sandbox's `bundle`.
+fn run_dir(bundle: &Path) -> PathBuf {
+    bundle.join("run")
+}
+
+/// The VM process's log: libkrun's, with the guest kernel's console in it.
+fn vm_log(bundle: &Path) -> PathBuf {
+    run_dir(bundle).join(nanosb_win_vmm::LOG_FILE)
+}
+
 /// The name of the sign for the start that happens now.
 fn ran_file() -> String {
     let now = std::time::SystemTime::now()
@@ -794,6 +809,8 @@ impl WhpRuntime {
                 saved_for_stop: false,
                 saving: None,
                 ran_sign: None,
+                vm_log_from: 0,
+                boot_end: None,
                 disk_locks: Vec::new(),
             },
         );
@@ -852,8 +869,9 @@ impl WhpRuntime {
         )?;
         let t_rw_disk = t_start.elapsed();
 
-        let run_dir = sb.bundle.join("run");
+        let run_dir = run_dir(&sb.bundle);
         std::fs::create_dir_all(&run_dir)?;
+        sb.vm_log_from = std::fs::metadata(vm_log(&sb.bundle)).map_or(0, |m| m.len());
         let tty = console.as_ref().is_some_and(|c| c.tty);
         let plan = boot_plan(&config, agent_guest.as_deref());
         let mut spec = VmSpec::new(&boot_disk, guest_command(&plan, &config.workdir), &run_dir);
@@ -863,6 +881,9 @@ impl WhpRuntime {
             ws.bundle_host()?;
             spec.env.insert("NANOSB_WORKSPACE".into(), ws.guest_plan());
         }
+        // Another one for each start: no program says it by chance.
+        let knows = std::fs::read(&agent).is_ok_and(|a| runtime_config::agent_marks_boot_end(&a));
+        sb.boot_end = knows.then(|| format!("nanosb-boot-end-{}", uuid::Uuid::new_v4().simple()));
         let mut extra_mounts = workspace_mounts(&config, sb.workspace.as_deref(), extra_mounts);
         // Live mounts (`mount_add`) link host dirs into this share with
         // junctions; links of an earlier boot are gone in the guest, so
@@ -941,6 +962,12 @@ impl WhpRuntime {
         }
         spec.env.extend(guest_env(&config, tty));
         spec.env.extend(docker_env(&config));
+        // (After the sandbox's own variables: it is ours to say.)
+        spec.env.remove(runtime_config::BOOT_END_ENV);
+        if let Some(mark) = &sb.boot_end {
+            spec.env
+                .insert(runtime_config::BOOT_END_ENV.into(), mark.clone());
+        }
         if config.network.enabled && !config.network.dns.is_empty() {
             spec.env
                 .insert("NANOSANDBOX_DNS".into(), config.network.dns.join(","));
@@ -1400,6 +1427,17 @@ impl super::VmDriver for WhpRuntime {
         // None where no save ran this run (one that never came up, or a VM
         // that ended by itself): the supervisor knows which.
         lock(&self.sandboxes).get(id)?.work.clone()
+    }
+
+    fn boot_output(&self, id: &str) -> Option<super::BootOutput> {
+        let map = lock(&self.sandboxes);
+        let sb = map.get(id)?;
+        Some(super::BootOutput {
+            end_mark: sb.boot_end.clone()?,
+            ran_sign: sb.ran_sign.clone()?,
+            kernel_log: vm_log(&sb.bundle),
+            kernel_log_from: sb.vm_log_from,
+        })
     }
 
     fn boot_notices(&self, id: &str) -> Vec<String> {

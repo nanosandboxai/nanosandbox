@@ -417,6 +417,14 @@ impl Sandbox {
             .unwrap_or_default()
     }
 
+    /// Where what the last boot said is, when it is not in this process's log
+    /// (see [`crate::runtime::VmDriver::boot_output`]).
+    pub fn boot_output(&self) -> Option<crate::runtime::BootOutput> {
+        self.runtime
+            .as_ref()
+            .and_then(|rt| rt.boot_output(&self.id))
+    }
+
     /// What saves the sandbox's work before a stop or kill, without this
     /// sandbox's lock (see [`crate::runtime::WorkSaver`]).
     pub fn saver(&self) -> Option<crate::runtime::WorkSaver> {

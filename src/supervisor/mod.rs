@@ -484,7 +484,16 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
             if let Some(sb) = sandbox.lock().unwrap().take() {
                 let _ = rt.block_on(sb.destroy());
             }
-            write_failed_start(&sandbox_dir, &state, StartFailure { phase, reason: e }, -1);
+            write_failed_start(
+                &sandbox_dir,
+                &state,
+                StartFailure {
+                    phase,
+                    reason: e,
+                    disk_damaged: None,
+                },
+                -1,
+            );
             end_start(1);
         }
     };
@@ -538,33 +547,43 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     if guest == GuestWait::TimedOut {
         // A VM that runs but whose agent never answers would be `running`
         // with nothing to talk to: fail the start with a plain reason.
-        let reason = vm_log::timeout_reason(&vm_log::tail(), guest_cap);
-        error!(
-            "Sandbox '{}' failed to start: {}",
-            args.sandbox_name, reason
-        );
-        if let Some(sb) = sandbox.lock().unwrap().take() {
+        if let Some(said) = &booted.said {
+            said.note_kernel();
+        }
+        let mut lines = boot_lines(booted.said.as_ref());
+        // (Asked for after the lines were read.)
+        let ended = sandbox.lock().unwrap().take();
+        let ran = ended.as_ref().is_some_and(|sb| sb.workload_ran());
+        if let Some(sb) = ended {
             let _ = rt.block_on(sb.destroy());
         }
-        write_failed_start(
-            &sandbox_dir,
-            &state,
-            StartFailure {
-                phase: boot::GUEST.to_string(),
-                reason,
-            },
-            1,
+        if let Some(said) = &booted.said {
+            // Now that the VM is gone, its console ends.
+            said.read_rest(booted.stderr_read, BOOT_REST);
+            lines = said.lines();
+        }
+        let reason = vm_log::timeout_reason(&lines, guest_cap, ran);
+        error!(
+            "Sandbox '{}' failed to start: {}",
+            args.sandbox_name, reason.text
         );
+        write_failed_start(&sandbox_dir, &state, reason.failure(boot::GUEST), 1);
         end_start(1);
     }
     // A short workload may end before the agent was asked: that sandbox ran, and
     // goes on below to its end like any other.
-    if let Some((reason, exit_code)) = never_ran(guest, &sandbox, &config) {
+    let lines = || {
+        if let (Some(said), Ok(rest)) = (&booted.said, booted.stderr_read.try_clone()) {
+            said.read_rest(rest, BOOT_REST);
+        }
+        boot_lines(booted.said.as_ref())
+    };
+    if let Some((reason, exit_code)) = never_ran(guest, &sandbox, &config, &lines) {
         // Fail the start at once (not after the guest wait's cap): every
         // front door reads the reason from `state.json`.
         error!(
             "Sandbox '{}' failed to start: {}",
-            args.sandbox_name, reason
+            args.sandbox_name, reason.text
         );
         if let Some(sb) = sandbox.lock().unwrap().take() {
             let _ = rt.block_on(sb.destroy());
@@ -572,10 +591,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         write_failed_start(
             &sandbox_dir,
             &state,
-            StartFailure {
-                phase: boot::GUEST.to_string(),
-                reason,
-            },
+            reason.failure(boot::GUEST),
             exit_code.unwrap_or(1),
         );
         end_start(1);
@@ -650,6 +666,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     type RestartReply = std::sync::mpsc::Sender<std::result::Result<(), String>>;
     let restart_reply: Arc<Mutex<Option<RestartReply>>> = Arc::new(Mutex::new(None));
 
+    let mut said = booted.said;
     let mut vm_threads = vec![
         spawn_output_reader(
             booted.stdout_read,
@@ -662,7 +679,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
             nanosb_protocol::LogSource::Stdout,
         ),
         spawn_output_reader(
-            booted.stderr_read,
+            console_stderr(booted.stderr_read, said.as_ref()),
             running.clone(),
             scrollback.clone(),
             log_file.clone(),
@@ -805,6 +822,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
             ) {
                 Ok(booted) => {
                     *stdin_writer.lock().unwrap() = booted.stdin_writer;
+                    said = booted.said;
                     vm_threads = vec![
                         spawn_output_reader(
                             booted.stdout_read,
@@ -817,7 +835,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
                             nanosb_protocol::LogSource::Stdout,
                         ),
                         spawn_output_reader(
-                            booted.stderr_read,
+                            console_stderr(booted.stderr_read, said.as_ref()),
                             running.clone(),
                             scrollback.clone(),
                             log_file.clone(),
@@ -864,21 +882,30 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
                         exec_ready,
                         ending: false,
                     };
-                    if let Some((reason, exit_code)) = never_ran(guest, &sandbox, &config) {
+                    let lines = || {
+                        // The readers have what the VM that ended left.
+                        let until = Instant::now() + BOOT_REST;
+                        while said.is_some()
+                            && !vm_threads.iter().all(|t| t.is_finished())
+                            && Instant::now() < until
+                        {
+                            std::thread::sleep(Duration::from_millis(10));
+                        }
+                        boot_lines(said.as_ref())
+                    };
+                    if let Some((reason, exit_code)) = never_ran(guest, &sandbox, &config, &lines) {
                         // As at the first start: it did not come back.
                         error!(
                             "Failed to restart sandbox '{}': {}",
-                            args.sandbox_name, reason
+                            args.sandbox_name, reason.text
                         );
-                        let failure = StartFailure {
-                            phase: boot::GUEST.to_string(),
-                            reason: reason.clone(),
-                        };
+                        let said = reason.text.clone();
+                        let failure = reason.failure(boot::GUEST);
                         let live = live_notices();
                         write_failed_start(&sandbox_dir, &state, failure, exit_code.unwrap_or(1));
                         drop(live);
                         restart_failed = true;
-                        Err(reason)
+                        Err(said)
                     } else {
                         let live = live_notices();
                         write_state(&sandbox_dir, &state);
@@ -1077,6 +1104,11 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         std::thread::sleep(Duration::from_millis(100));
     }
 
+    // Before the VM's own folder goes, with its log.
+    let last_lines = match vm_exited_on_its_own {
+        true => boot_lines(said.as_ref()),
+        false => Vec::new(),
+    };
     let workload_ended = vm_exited_on_its_own
         && sandbox
             .lock()
@@ -1154,16 +1186,15 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         // A sandbox without an exec channel is not waited for when it starts, or
         // restarts: a boot that ended on a damaged disk is told here.
         let damaged = (vm_exited_on_its_own && !workload_ended && exit_code == GUEST_BOOT_FAILED)
-            .then(|| vm_log::damage(&vm_log::tail(), exit_code))
+            .then(|| vm_log::damage(&last_lines, exit_code))
             .flatten();
         match damaged {
             Some(reason) => {
                 error!(
                     "Sandbox '{}' failed to start: {}",
-                    args.sandbox_name, reason
+                    args.sandbox_name, reason.text
                 );
-                let phase = boot::GUEST.to_string();
-                let failure = StartFailure { phase, reason };
+                let failure = reason.failure(boot::GUEST);
                 write_failed_start(&sandbox_dir, &final_state, failure, exit_code);
             }
             None => write_state(&sandbox_dir, &final_state),
@@ -1749,15 +1780,35 @@ fn drain_docker(sandbox_dir: &Path) {
     }
 }
 
-/// Why a start failed whose VM ended before its agent answered, and the VM's
-/// exit code; `None` when the workload ran and is simply over, or the VM still
-/// runs. The agent answers only once the workload's program was executed, so
+/// How long the end of the console of a VM that is gone is waited for.
+const BOOT_REST: Duration = Duration::from_secs(2);
+
+/// The last lines of a boot: `said`'s, or those in this process's log.
+fn boot_lines(said: Option<&vm_log::Said>) -> Vec<String> {
+    said.map_or_else(vm_log::tail, vm_log::Said::lines)
+}
+
+/// The console's stderr as it is logged, listened to for what `said` is for.
+fn console_stderr(
+    stderr: std::io::PipeReader,
+    said: Option<&vm_log::Said>,
+) -> Box<dyn Read + Send> {
+    match said {
+        Some(said) => Box::new(said.through(stderr)),
+        None => Box::new(stderr),
+    }
+}
+
+/// Why a start failed whose VM ended before its agent answered (with the last
+/// `lines` of that boot), and the VM's exit code; `None` when the workload ran
+/// and is simply over, or the VM still runs. The agent answers only once the workload's program was executed, so
 /// [`GuestWait::Ready`] needs no second look.
 fn never_ran(
     guest: GuestWait,
     sandbox: &Arc<Mutex<Option<RuntimeSandbox>>>,
     config: &runtime::config::SandboxConfig,
-) -> Option<(String, Option<i32>)> {
+    lines: &dyn Fn() -> Vec<String>,
+) -> Option<(vm_log::Reason, Option<i32>)> {
     if guest != GuestWait::VmExited {
         return None;
     }
@@ -1771,7 +1822,7 @@ fn never_ran(
     // ran, and 127 may be its own exit code.
     let disk_root = sb.is_some_and(|sb| sb.has_disk_root());
     let command = config.command.as_deref().filter(|_| disk_root);
-    let reason = vm_log::exit_reason(&vm_log::tail(), exit_code, command);
+    let reason = vm_log::exit_reason(&lines(), exit_code, command);
     // A VM that ended with 0 without its workload is no success.
     Some((reason, exit_code.filter(|c| *c != 0)))
 }
@@ -1956,6 +2007,8 @@ struct BootedVm {
     stdout_read: std::io::PipeReader,
     stderr_read: std::io::PipeReader,
     vm_pid: Option<i32>,
+    /// What this boot says, when it is not in this process's log (Windows).
+    said: Option<vm_log::Said>,
 }
 
 type ConsoleParts = (
@@ -2114,6 +2167,7 @@ fn boot_existing(
     }
     let (spec, stdin_writer, stdin_read, stdout_read, stdout_write, stderr_read, stderr_write) =
         make_console().map_err(|e| e.to_string())?;
+    vm_log::forget();
     {
         let mut guard = sandbox.lock().unwrap();
         let sb = guard.as_mut().ok_or("sandbox handle missing")?;
@@ -2123,12 +2177,16 @@ fn boot_existing(
     drop(stdin_read);
     drop(stdout_write);
     drop(stderr_write);
-    let vm_pid = sandbox.lock().unwrap().as_ref().and_then(|sb| sb.vm_pid());
+    let (vm_pid, said) = match sandbox.lock().unwrap().as_ref() {
+        Some(sb) => (sb.vm_pid(), sb.boot_output().map(vm_log::Said::new)),
+        None => (None, None),
+    };
     Ok(BootedVm {
         stdin_writer,
         stdout_read,
         stderr_read,
         vm_pid,
+        said,
     })
 }
 
@@ -4073,15 +4131,7 @@ exit 0
             Some(1),
             None,
         );
-        write_failed_start(
-            &dir,
-            &base,
-            StartFailure {
-                phase: boot::GUEST.into(),
-                reason: reason.clone(),
-            },
-            1,
-        );
+        write_failed_start(&dir, &base, reason.clone().failure(boot::GUEST), 1);
         let read: SupervisorState =
             serde_json::from_str(&std::fs::read_to_string(dir.join("state.json")).unwrap())
                 .unwrap();
@@ -4091,7 +4141,8 @@ exit 0
         assert_eq!(read.sandbox_name, "box");
         let f = read.failure.unwrap();
         assert_eq!(f.phase, "guest");
-        assert_eq!(f.reason, reason);
+        assert_eq!(f.reason, reason.text);
+        assert_eq!(f.disk_damaged, Some(false));
         let _ = std::fs::remove_dir_all(dir);
     }
 

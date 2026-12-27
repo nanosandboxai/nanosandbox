@@ -2221,6 +2221,7 @@ mod tests {
         let failure = StartFailure {
             phase: "guest".into(),
             reason: "the last run's".into(),
+            disk_damaged: None,
         };
         for last in [
             st(SandboxState::Stopped, None, None),
@@ -2308,8 +2309,7 @@ mod tests {
             None,
             Some(StartFailure {
                 phase: "guest".into(),
-                reason: "the VM exited before its guest agent answered: Couldn't find or load libkrunfw.5.dylib".into(),
-            }),
+                reason: "the VM exited before its guest agent answered: Couldn't find or load libkrunfw.5.dylib".into(), disk_damaged: None }),
         );
         let dir = state_dir("failed", &failed);
         let client = SupervisorClient::at(dir.clone());

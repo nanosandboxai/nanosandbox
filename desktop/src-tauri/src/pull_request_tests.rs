@@ -47,6 +47,13 @@ pub(crate) fn target(source: &Path, clone: &Path, base: &str) -> BranchTarget {
 }
 
 #[test]
+fn an_address_is_what_the_settings_have_stand_for_it() {
+    let set = "a.b\nx\0url./long/.insteadof\nhttps://h/a/\0url./short/.insteadof\nhttps://h/\0url./push/.pushinsteadof\nhttps://h/\0";
+    assert_eq!(instead_of(set, "https://h/a/b"), ["/long/b", "/push/a/b"]);
+    assert!(instead_of(set, "https://g/a").is_empty());
+}
+
+#[test]
 fn the_gh_account_is_read_from_its_status() {
     let new = "github.com\n  ✓ Logged in to github.com account octo-cat (keyring)\n";
     let old = "github.com\n  ✓ Logged in to github.com as octocat (oauth_token)\n";
@@ -285,7 +292,9 @@ fn a_clone_of_a_folder_that_had_a_sandbox_is_asked_about() {
     let (t, source, clone, base) = project();
     let url = "https://github.com/acme/app.git";
     git(&source, &["remote", "add", "origin", url]);
-    pushes_to(&source, &t.path().join("bare.git"), url);
+    // Not in that folder: a push to it would be refused.
+    let far = tempfile::tempdir().unwrap();
+    pushes_to(&source, &far.path().join("bare.git"), url);
     let target = target(&source, &clone, &base);
     assert_eq!(ask(&target).confirm, []);
     let Of::Clone { desktop, .. } = &target.of else {

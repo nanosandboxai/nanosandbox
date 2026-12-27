@@ -233,6 +233,10 @@ impl FolderRepo {
         folder_first::doubts(&self.desktop, &self.start)
     }
 
+    pub(crate) fn desktop(&self) -> &Path {
+        &self.desktop
+    }
+
     /// They said yes.
     pub fn accept(&self) {
         folder_first::accept(&self.desktop, &self.start);
@@ -246,7 +250,8 @@ impl FolderRepo {
     /// The app's repository, made if it is not there.
     pub fn own(&self) -> Result<UserRepo, String> {
         let origin = self.start.origin.as_deref().unwrap_or_default();
-        make_own(&self.own, origin, &self.start.lfs, None)
+        let origin = crate::local_origin::for_another(origin, &self.start.place.tree);
+        make_own(&self.own, &origin, &self.start.lfs, None)
     }
 
     /// Take the commit the folder is on (still `at`) to `name` in the app's
