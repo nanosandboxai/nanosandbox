@@ -277,10 +277,22 @@ pub fn hold(dir: &Path, within: Duration) -> std::io::Result<Held> {
 }
 
 impl Held {
-    /// Delete the folder. One that is gone already (an ephemeral sandbox
-    /// removes its own) counts as deleted. Refused for anything but a folder
-    /// directly in `sandboxes`, whatever led here.
-    pub fn remove(mut self, sandboxes: &Path) -> std::io::Result<()> {
+    /// Delete the folder, unless the sandbox's disk may have what its project
+    /// lacks ([`crate::deploy::refuse_removal`]): nobody deletes that without
+    /// asking. One that is gone already (an ephemeral sandbox removes its own)
+    /// counts as deleted.
+    pub fn remove(self, sandboxes: &Path) -> std::io::Result<()> {
+        self.remove_on(sandboxes, cfg!(windows))
+    }
+
+    fn remove_on(self, sandboxes: &Path, windows: bool) -> std::io::Result<()> {
+        crate::deploy::refuse_removal_on(&self.dir, windows).map_err(std::io::Error::other)?;
+        self.remove_anyway(sandboxes)
+    }
+
+    /// Delete the folder whatever is on its disk: the user said so. Refused for
+    /// anything but a folder directly in `sandboxes`, whatever led here.
+    pub fn remove_anyway(mut self, sandboxes: &Path) -> std::io::Result<()> {
         if self.dir.file_name().is_none() || self.dir.parent() != Some(sandboxes) {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
@@ -364,6 +376,7 @@ impl StartClaim {
         let client = SupervisorClient::at(self.dir.clone());
         let failed = |s: SupervisorState| s.state == SandboxState::Error;
         if config["ephemeral"] != true
+            || crate::deploy::kept_work(&self.dir).is_some()
             || client.read_state().is_some_and(failed)
             || !client.wait_down(Duration::ZERO)
         {
@@ -658,6 +671,30 @@ pub(crate) mod tests {
             .unwrap()
             .remove(root.path())
             .unwrap();
+        assert!(!dir.exists());
+    }
+
+    /// A sandbox whose workspace is on its own disk (Windows) goes only on the
+    /// user's word, also when its last save is recorded as complete.
+    #[test]
+    fn a_removal_takes_no_record_for_a_yes() {
+        let root = tempfile::tempdir().unwrap();
+        let (dir, project) = (root.path().join("sb"), root.path().join("app"));
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::create_dir_all(project.join(".git")).unwrap();
+        let config = serde_json::json!({"project": {"path": project, "mount_point": "/work"}});
+        std::fs::write(dir.join("config.json"), config.to_string()).unwrap();
+        std::fs::write(dir.join("deploy.json"), r#"{"extra_mounts_json":"[]"}"#).unwrap();
+        let state = r#"{"sandbox_name":"sb","state":"stopped","pid":null,"exit_code":0,"started_at":"t","config_hash":"h","exec_ready":true}"#;
+        std::fs::write(dir.join("state.json"), state).unwrap();
+        let saved = ("0123abcd".to_string(), "refs/nanosb/a1".to_string());
+        crate::deploy::record_work(&dir, "t", Ok(saved)).unwrap();
+        let hold = || hold(&dir, REMOVE_WAIT).unwrap();
+        let why = hold().remove_on(root.path(), true).unwrap_err().to_string();
+        assert!(why.contains("refs/nanosb/a1 (commit 0123abcd)"), "{why}");
+        assert!(why.contains("--discard-unsaved sb"), "{why}");
+        assert!(dir.join("work.json").exists());
+        hold().remove_anyway(root.path()).unwrap();
         assert!(!dir.exists());
     }
 

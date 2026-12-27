@@ -263,6 +263,11 @@ mod cli {
             /// other files on the disk are lost; its state is kept
             #[arg(long)]
             new_disk: bool,
+
+            /// With --new-disk: also when that disk may have work the project
+            /// lacks (Windows): that work is lost
+            #[arg(long, requires = "new_disk")]
+            discard_unsaved: bool,
         },
 
         /// Show a sandbox's state, config, and mounts
@@ -420,8 +425,8 @@ mod cli {
             #[arg(short, long)]
             force: bool,
 
-            /// Remove it also with work that only the sandbox's disk holds
-            /// (Windows): that work is lost
+            /// Remove it also when its project is on the sandbox's own disk
+            /// (Windows): what was not saved, or git ignores, is lost
             #[arg(long)]
             discard_unsaved: bool,
         },
@@ -836,7 +841,17 @@ mod cli {
                 sandbox,
                 allow_no_env,
                 new_disk,
-            }) => cmd_restart(&sandbox, allow_no_env, new_disk, cli.verbose).await,
+                discard_unsaved,
+            }) => {
+                cmd_restart(
+                    &sandbox,
+                    allow_no_env,
+                    new_disk,
+                    discard_unsaved,
+                    cli.verbose,
+                )
+                .await
+            }
             Some(Commands::Describe { sandbox }) => cmd_describe(&sandbox).await,
             Some(Commands::Pull { image }) => cmd_pull(&image, cli.format, cli.verbose).await,
             Some(Commands::Images) => cmd_images(cli.format).await,
@@ -1382,9 +1397,7 @@ mod cli {
                 }
                 let client = SupervisorClient::new(&name);
                 if dry_run {
-                    // A running one is saved by its stop first.
-                    let kept =
-                        !client.is_running() && nanosb_host::deploy::unsaved_work(&dir).is_some();
+                    let kept = nanosb_host::deploy::kept_work(&dir).is_some();
                     let action = if kept { "kept" } else { "deleted" };
                     results.push((name, action.to_string(), "dry-run".to_string()));
                     continue;
@@ -1410,12 +1423,7 @@ mod cli {
                     .and_then(|_| {
                         nanosb_host::starting::hold(&dir, nanosb_host::starting::REMOVE_WAIT)
                     })
-                    .and_then(|held| match nanosb_host::deploy::unsaved_work(&dir) {
-                        Some(why) => Err(std::io::Error::other(format!(
-                            "kept: {why} (`nanosb rm --discard-unsaved {name}`)"
-                        ))),
-                        None => held.remove(&crate::supervisor::sandboxes_root()),
-                    });
+                    .and_then(|held| held.remove(&crate::supervisor::sandboxes_root()));
                 match removed {
                     Ok(()) => results.push((name, "deleted".to_string(), String::new())),
                     Err(e) => {
@@ -1460,6 +1468,7 @@ mod cli {
         sandbox_id: &SandboxName,
         allow_no_env: bool,
         new_disk: bool,
+        discard_unsaved: bool,
         verbose: bool,
     ) -> anyhow::Result<()> {
         if verbose {
@@ -1477,6 +1486,11 @@ mod cli {
             };
             if !nanosb_host::supervisor::disk_damaged(&dir) {
                 return Err(sound());
+            }
+            if let Some(why) = nanosb_host::deploy::kept_work(&dir).filter(|_| !discard_unsaved) {
+                anyhow::bail!(
+                    "the damaged disk of '{sandbox_id}' was kept: {why} (`nanosb restart --new-disk --discard-unsaved {sandbox_id}`)"
+                );
             }
             // Held until it runs on the new disk, or has its old one back.
             let claim = nanosb_host::starting::claim(&dir)?;
@@ -2379,18 +2393,15 @@ mod cli {
                     client.sandbox_dir(),
                     nanosb_host::starting::REMOVE_WAIT,
                 )?;
-                if let Some(why) = nanosb_host::deploy::unsaved_work(client.sandbox_dir()) {
-                    if !discard_unsaved {
-                        anyhow::bail!(
-                            "sandbox '{sandbox_id}' was kept: {why} (`nanosb rm --discard-unsaved {sandbox_id}`)."
-                        );
-                    }
+                if !discard_unsaved {
+                    nanosb_host::deploy::refuse_removal(client.sandbox_dir())
+                        .map_err(anyhow::Error::msg)?;
                 }
                 // Never under the VM of a supervisor that was killed.
                 nanosb_host::supervisor::vm::end_orphan(client.sandbox_dir())
                     .map_err(anyhow::Error::msg)?;
                 let clones = nanosb_host::clone_ops::clones_of(client.sandbox_dir());
-                held.remove(&crate::supervisor::sandboxes_root())?;
+                held.remove_anyway(&crate::supervisor::sandboxes_root())?;
                 println!("{} Removed {}", "✓".green(), sandbox_id.bold());
                 for clone in clones {
                     println!(

@@ -928,3 +928,39 @@ fn a_push_reaches_an_origin_that_is_a_local_folder() {
         assert_eq!(git(&remote, &["show", "work:a.txt"]), "work", "{form}");
     }
 }
+
+/// Whichever way it is written, and whichever sandbox has the folder.
+#[test]
+fn an_origin_in_a_sandboxs_folder_is_refused() {
+    let bare = |at: &Path| {
+        std::fs::create_dir_all(at).unwrap();
+        git(at, &["init", "-q", "--bare", "-b", "main"]);
+    };
+    // Its own folder, and that of another sandbox.
+    for origin in ["../remote.git", "../../other/remote.git"] {
+        let c = Case::new("work", |at| {
+            repository(&at.join("work/app"));
+            bare(&at.join("work/remote.git"));
+            bare(&at.join("other/remote.git"));
+            let app = at.join("work/app");
+            git(&app, &["remote", "add", "origin", origin]);
+        });
+        let sandboxes = c.tmp.path().join("sandboxes");
+        let other = c.tmp.path().join("other");
+        note(&c.desktop(), &sandboxes, "sb2", &other, false);
+        write(&c.folder.join("app"), "a.txt", "work\n");
+        let info = c.info("app", None);
+        let what = pr::Push {
+            shown: &info.branch,
+            head: &info.review.head,
+            new_branch: Some("work"),
+            commit: Some(("Work", &info.review.uncommitted_state)),
+            confirmed: &info.confirm,
+        };
+        let e = pr::push(&c.target("app"), what, &pr::Tools::default(), None).unwrap_err();
+        assert!(e.message.contains("a sandbox has or had"), "{}", e.message);
+        for at in ["work/remote.git", "other/remote.git"] {
+            assert_eq!(git(&c.tmp.path().join(at), &["for-each-ref"]), "");
+        }
+    }
+}

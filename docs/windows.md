@@ -233,15 +233,17 @@ folder keeps its line ends.
 
 **Sandboxes the app or the TUI made with 0.4.0-rc1 to rc5** worked on a clone of
 their own on the sandbox's disk, which the app did not show. They go on that way
-until you recreate them, and say so when they start:
+until you remove them, and say so when they start:
 
 - One that runs keeps running. Stop it: its work goes to your repository's
   `refs/nanosb/<id>`, and the app names the ref.
 - A stopped one starts also when the app's own clone of it is gone. If its work
   was not saved, start it and stop it again.
-- Kill, Recreate, Remove and `/restart` in the TUI refuse while its work is not
-  all in the project, and keep its disk and its clone. After a Recreate it works
-  in the shared clone; merge the ref the app named to go on with the earlier work.
+- A Kill refuses while its work is not all in the project, and keeps its clone;
+  its disk stays in any case. Recreate and `/restart` in the TUI always refuse,
+  and Remove asks (see *What a save does not bring* below). To work in the shared
+  clone, copy out what you need, remove the sandbox and create it again; merge the
+  ref the app named to go on with the earlier work.
 - For a folder with several repositories those versions could not save: start the
   sandbox and copy out what you need.
 
@@ -301,6 +303,19 @@ until you recreate them, and say so when they start:
   save its work (the desktop's *Save and remove* does both, then removes it);
   `nanosb rm --discard-unsaved` or the desktop's *Remove and lose its work*
   removes it anyway.
+
+  **What a save does not bring.** A save brings what git has: commits, and what it
+  can commit. It never brings the files git ignores (`.env`, build output,
+  databases) nor anything written after the save. So nothing deletes a sandbox
+  with an `isolated` workspace on the word of its record, however complete its last
+  save was. `nanosb rm`, `nanosb gc`, `nanosb apply --prune` (its `--dry-run` says
+  "kept"), `/gc`, an SDK's or the helper's remove, also with force, and a create
+  that replaces the sandbox keep it and name the ref and commit that hold its work;
+  the desktop's Remove asks with the same words. `nanosb restart --new-disk`,
+  Recreate, `/restart` in the TUI and an `apply` with another project refuse too.
+  Copy out what you need, then remove it with `nanosb rm --discard-unsaved` or the
+  desktop's *Remove anyway*; a damaged disk is replaced with `nanosb restart
+  --new-disk --discard-unsaved`.
 - **`shared` (best effort)**: the project directory itself is mounted over
   virtio-fs from NTFS. Guest writes land at once, but: names differing only by
   case become distinct files (the share is made case-sensitive), POSIX modes

@@ -796,7 +796,7 @@ fn older_workspace_notice_on(sandbox_dir: &Path, windows: bool) -> Option<String
     }
     let own = own_disk_workspace(sandbox_dir, windows).ok().flatten();
     own.filter(|(_, older)| *older).map(|_| {
-        "An earlier version made this sandbox: it works on a copy of the project on its own disk, which Changes, Sync, Discard and Create PR do not show. Stop it to save its work to the project (under refs/nanosb/); once that is done, recreate it to work in the clone the app shows."
+        "An earlier version made this sandbox: it works on a copy of the project on its own disk, which Changes, Sync, Discard and Create PR do not show. Stop it to save its work to the project (under refs/nanosb/). To work in the clone the app shows, copy out what git ignores there, remove the sandbox (`nanosb rm --discard-unsaved`) and create it again."
             .to_string()
     })
 }
@@ -927,6 +927,48 @@ pub(crate) fn unsaved_work_on(sandbox_dir: &Path, windows: bool) -> Option<Strin
     }
 }
 
+/// Why the sandbox in `sandbox_dir` is not deleted unless the user says so
+/// (`--discard-unsaved`, *Remove anyway*): its workspace is on its own disk
+/// (Windows). A record that everything was saved is no leave to delete it: a
+/// save never brings what git ignores, nor what was written after it. `None`:
+/// the host has its work.
+pub fn kept_work(sandbox_dir: &Path) -> Option<String> {
+    kept_work_on(sandbox_dir, cfg!(windows))
+}
+
+pub(crate) fn kept_work_on(sandbox_dir: &Path, windows: bool) -> Option<String> {
+    use crate::supervisor::client::{Life, SupervisorClient};
+    let runs = || SupervisorClient::at(sandbox_dir.to_path_buf()).life() == Life::Up;
+    if holds_work(sandbox_dir, windows) && !no_save_reaches_on(sandbox_dir, windows) && runs() {
+        return Some(
+            "it runs, and its work is on its own disk. Stop it to save its work, or remove it anyway"
+                .to_string(),
+        );
+    }
+    unsaved_work_on(sandbox_dir, windows).or_else(|| {
+        let at = saved_work_on(sandbox_dir, windows)?;
+        Some(format!(
+            "its last save brought its commits to the project as {at}, but not the files git ignores, nor anything written after the save: those are only on its disk. Copy out what you need, or remove it anyway"
+        ))
+    })
+}
+
+/// [`kept_work`] as the refusal to delete the sandbox, with the way through.
+pub fn refuse_removal(sandbox_dir: &Path) -> Result<(), String> {
+    refuse_removal_on(sandbox_dir, cfg!(windows))
+}
+
+pub(crate) fn refuse_removal_on(sandbox_dir: &Path, windows: bool) -> Result<(), String> {
+    let Some(why) = kept_work_on(sandbox_dir, windows) else {
+        return Ok(());
+    };
+    let name = sandbox_dir.file_name().unwrap_or_default();
+    let name = name.to_string_lossy();
+    Err(format!(
+        "sandbox '{name}' was kept: {why} (`nanosb rm --discard-unsaved {name}`)"
+    ))
+}
+
 /// Whether no save can bring the work on the sandbox's own disk to its project:
 /// one an earlier version made with a copy of a folder that is no repository
 /// itself (it may hold some).
@@ -993,8 +1035,8 @@ fn same_place(a: &runtime_config::ProjectConfig, b: &runtime_config::ProjectConf
 }
 
 /// Why the sandbox in `sandbox_dir` can't be made again as `config`: it would
-/// no longer work on what its own disk has, nor ask about it, and that is not
-/// all in its project.
+/// no longer work on what its own disk has, nor ask before that is deleted
+/// ([`kept_work`]).
 pub(crate) fn work_left_behind(
     sandbox_dir: &Path,
     config: &runtime_config::SandboxConfig,
@@ -1008,20 +1050,23 @@ pub(crate) fn work_left_behind(
     };
     match goes_on {
         true => None,
-        false => unsaved_work_on(sandbox_dir, windows),
+        false => kept_work_on(sandbox_dir, windows),
     }
 }
 
-/// To add to [`unsaved_work`] for a user of the command line: how to save the
+/// To add to [`kept_work`] for a user of the command line: how to save the
 /// work of the sandbox `name`. Empty when nothing does.
 pub fn save_by_cli(sandbox_dir: &Path, name: &str) -> String {
     save_by_cli_on(sandbox_dir, name, cfg!(windows))
 }
 
 pub(crate) fn save_by_cli_on(sandbox_dir: &Path, name: &str, windows: bool) -> String {
-    match no_save_reaches_on(sandbox_dir, windows) {
-        true => String::new(),
-        false => format!(" (`nanosb restart {name}`, then `nanosb stop {name}`, saves it)"),
+    if no_save_reaches_on(sandbox_dir, windows) {
+        return String::new();
+    }
+    match saved_work_on(sandbox_dir, windows) {
+        Some(_) => format!(" (`nanosb rm --discard-unsaved {name}`)"),
+        None => format!(" (`nanosb restart {name}`, then `nanosb stop {name}`, saves it)"),
     }
 }
 
@@ -1667,6 +1712,19 @@ mod tests {
         assert!(why(true).contains("no complete save"));
         super::record_work(dir, "t1", Ok(("abc".into(), "refs/nanosb/a1".into()))).unwrap();
         assert!(super::unsaved_work_on(dir, true).is_none());
+        // Saved is not "safe to delete": it says what came and what never does.
+        let kept = super::kept_work_on(dir, true).unwrap();
+        for part in [
+            "refs/nanosb/a1 (commit abc)",
+            "git ignores",
+            "after the save",
+        ] {
+            assert!(kept.contains(part), "{kept}");
+        }
+        let refused = super::refuse_removal_on(dir, true).unwrap_err();
+        assert!(refused.contains("nanosb rm --discard-unsaved"), "{refused}");
+        assert_eq!(super::kept_work_on(dir, false), None);
+        assert_eq!(super::refuse_removal_on(dir, false), Ok(()));
         // A later run whose guest never came up: still saved.
         state("t2", false);
         assert!(super::unsaved_work_on(dir, true).is_none());
@@ -1716,6 +1774,7 @@ mod tests {
         .unwrap();
         std::fs::remove_file(dir.join("work.json")).unwrap();
         assert!(super::unsaved_work_on(dir, true).is_none());
+        assert_eq!(super::kept_work_on(dir, true), None);
     }
 
     /// A sandbox made before the host's clone was the workspace on Windows: its
@@ -1806,7 +1865,11 @@ mod tests {
         assert_eq!(super::save_by_cli_on(dir, "a", true), "");
         std::fs::create_dir(app.join(".git")).unwrap();
         assert!(!super::no_save_reaches_on(dir, true) && !super::work_stuck_on(dir, true));
+        // It is saved; an unsaved one is told how to save.
+        assert!(super::save_by_cli_on(dir, "a", true).contains("rm --discard-unsaved a"));
+        super::record_work(dir, "t1", Err(("full".into(), false))).unwrap();
         assert!(super::save_by_cli_on(dir, "a", true).contains("`nanosb stop a`"));
+        std::fs::write(dir.join("work.json"), old).unwrap();
         std::fs::remove_dir(app.join(".git")).unwrap();
         assert_eq!(super::unsaved_work_on(dir, false), None);
     }
@@ -1914,6 +1977,7 @@ mod tests {
         let failure = StartFailure {
             phase: "guest".into(),
             reason: "the last run's".into(),
+            disk_damaged: None,
         };
         for last in [
             st(SandboxState::Stopped, None, None),
@@ -2001,8 +2065,7 @@ mod tests {
             None,
             Some(StartFailure {
                 phase: "guest".into(),
-                reason: "the VM exited before its guest agent answered: Couldn't find or load libkrunfw.5.dylib".into(),
-            }),
+                reason: "the VM exited before its guest agent answered: Couldn't find or load libkrunfw.5.dylib".into(), disk_damaged: None }),
         );
         let dir = state_dir("failed", &failed);
         let client = SupervisorClient::at(dir.clone());

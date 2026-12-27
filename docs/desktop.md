@@ -1858,10 +1858,11 @@ On Windows the project clone is the workspace too, as on macOS and Linux
 the clone as the mount; the TUI plans there as well). Only imported sandboxes
 (*Import sandbox.yml*, as `nanosb apply`) and those 0.4.0-rc1 to rc5 made keep
 their work on their own disk ([`windows.md`](windows.md), Project workspaces). A
-Kill or Recreate of one whose work is not all in its project says why and keeps
+Kill of one whose work is not all in its project says why and keeps
 the clone (`nanosb_host::agent::save_and_remove_clone`, over
-`deploy::unsaved_work`), and nothing is created over such a disk
-(`refuse_unsaved_disk`). Once a Stop, Kill or Remove saved it, the app names the
+`deploy::unsaved_work`). A Recreate is refused before anything stops, and nothing
+is created over such a disk, saved or not (`deploy::kept_work`,
+`refuse_unsaved_disk`). Once a Stop, Kill or Remove saved it, the app names the
 ref (`deploy::saved_work`, `ref` in `work.json`). One of rc1 to rc5 says at its start
 where it works (`deploy::older_workspace_notice`), and starts also when its unused
 clone is gone (`check_restart_mounts`). A Remove of one whose
@@ -1869,7 +1870,11 @@ work is not all in its project answers `UnsavedWork` (sketch 2c⁗′): *Save an
 remove* (`sandbox_save_work`: a start without its workload that waits for the
 guest, and a stop that saves; then Remove; the dialog comes again while the save
 is not complete), or *Remove and lose its work* (`keepClones`);
-`UnsavedWorkStuck` (what saving again does not change) offers only the latter. A new clone
+`UnsavedWorkStuck` (what saving again does not change) offers only the latter.
+`SavedWork` (its last save was complete) says what was saved and what a save never
+brings, and offers *Remove anyway*. The folder itself goes only through
+`starting::Held::remove`, which refuses all of these, or `remove_anyway` on the
+user's word. A new clone
 never takes the folder of one that is there (`<id>-2`); the other sub-repos of a multi-repo project are
 still saved, and the clone goes as a whole once all of them are. A single-repo deferred `/sync` fetches and records
 the clone's own deferred name, like a multi-repo one (it used to pick a `-2`
@@ -3753,8 +3758,9 @@ commits to a bare repository of the app's own first
 when Create PR is first opened) and goes from there with your own git and
 credentials to the noted address, also when the folder's `origin` is another one
 by then. An `origin` that is a relative path (`../app.git`) is meant from the
-repository, and noted as the folder it names (`origin_at`), unless the sandbox has
-that folder too: then it can't be pushed to from here. On the default branch the pushed branch needs a name that GitHub does
+repository. For a clone as for a folder, an `origin` (or a server for files in Git
+LFS) in a folder that a sandbox has or had is refused, and the message names the
+folder (`local_origin.rs`). On the default branch the pushed branch needs a name that GitHub does
 not have yet; the folder stays on its branch. With *Commit … first* the commit is
 made in the folder too, unless it is in the middle of a merge or a rebase, git is
 at work there, or a file goes through a git filter. A shallow clone needs
@@ -4917,8 +4923,8 @@ The tests end the helper they started (never one that was running before).
 `a_recreate_replaces_a_damaged_disk_and_keeps_the_rest` needs `NANOSB_E2FSCK`, the
 path of `e2fsck` with `debugfs` beside it (macOS: `brew install e2fsprogs`; Windows:
 Cygwin's `e2fsprogs`), and `a_shallow_lfs_project_is_saved_whole` needs `git-lfs`.
-On Windows the app is given its projects by their `\\?\` paths, as
-`canonicalize` returns them.
+On Windows most tests give the app its projects by their `\\?\` paths, as
+`canonicalize` returns them; git's own arguments are plain paths.
 
 Two more tests in the file use sandboxes of their own:
 `a_pane_runs_as_the_workload_user_and_starts_bring_the_agent` (the pane is

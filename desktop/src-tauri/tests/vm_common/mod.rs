@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use nanosb_client::SandboxClient;
 use nanosb_desktop::commands::pty::{pane_command, pane_request, PaneCommand};
 use nanosb_desktop::commands::workspace::Workspace;
+use nanosb_desktop::helper_stop::{SignalStopper, Stopper};
 use nanosb_desktop::new_agent::{self, CreateEnv, NewAgentReq};
 use nanosb_desktop::runtime_mgr::{self, RuntimeCfg, RuntimeSource, RuntimeStatus};
 
@@ -26,19 +27,21 @@ pub fn helper() -> Helper {
     let mut users = USERS.lock().unwrap_or_else(|e| e.into_inner());
     let status = ensure();
     users.count += 1;
-    users.started |= status.source != RuntimeSource::Running;
+    if status.source != RuntimeSource::Running {
+        users.started = SignalStopper.serving_pid(&status.helper_socket);
+    }
     Helper(status)
 }
 
 struct Users {
     count: usize,
-    /// One of the tests started the helper.
-    started: bool,
+    /// The process id of the helper that one of the tests started.
+    started: Option<i32>,
 }
 
 static USERS: std::sync::Mutex<Users> = std::sync::Mutex::new(Users {
     count: 0,
-    started: false,
+    started: None,
 });
 
 /// The helper, for as long as a test uses it.
@@ -54,10 +57,14 @@ impl std::ops::Deref for Helper {
 
 impl Drop for Helper {
     fn drop(&mut self) {
-        use nanosb_desktop::helper_stop::{SignalStopper, Stopper};
         let mut users = USERS.lock().unwrap_or_else(|e| e.into_inner());
         users.count -= 1;
-        if users.count == 0 && std::mem::take(&mut users.started) {
+        if users.count > 0 {
+            return;
+        }
+        let ours = users.started.take();
+        // (Another one may serve there by now: not ours to end.)
+        if ours.is_some() && SignalStopper.serving_pid(&self.0.helper_socket) == ours {
             if let Err(e) = SignalStopper.stop(&self.0.helper_socket) {
                 eprintln!("the helper was left running: {e:?}");
             }

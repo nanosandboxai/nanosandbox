@@ -256,6 +256,8 @@ pub fn stop_and_remove(
 pub struct ProtocolOps<'a> {
     pub client: &'a SandboxClient,
     pub forced: std::cell::Cell<bool>,
+    /// The user said to remove it with what only its disk has.
+    pub discard: bool,
 }
 
 impl RemoveOps for ProtocolOps<'_> {
@@ -310,7 +312,11 @@ impl RemoveOps for ProtocolOps<'_> {
     }
 
     fn remove(&self, name: &str) -> Result<(), ApiError> {
-        self.client.sandbox(name.to_string()).remove(false)?;
+        let sandbox = self.client.sandbox(name.to_string());
+        match self.discard {
+            true => sandbox.remove_anyway(false)?,
+            false => sandbox.remove(false)?,
+        }
         Ok(())
     }
 }

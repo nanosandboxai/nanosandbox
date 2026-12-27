@@ -15,6 +15,7 @@ const ipc = vi.hoisted(() => ({
   savedWidth: 440
 }));
 
+const SAVED = "Its last save brought its commits to the project as refs/nanosb/a1 (commit 0123abcd), but not the files git ignores.";
 vi.mock("../src/ipc/client", async (importOriginal) => {
   const real = await importOriginal<typeof import("../src/ipc/client")>();
   return {
@@ -32,6 +33,7 @@ vi.mock("../src/ipc/client", async (importOriginal) => {
       if (`${name}:save` === ipc.fail && !keepClones) throw { code: "SaveFailed", message: `${name} is stopped, but its project work could not be saved: disk full.` };
       if (`${name}:unsaved` === ipc.fail && !keepClones) throw { code: "UnsavedWork", message: "Its work is not all in the project (no progress for 20 s)." };
       if (`${name}:stuck` === ipc.fail && !keepClones) throw { code: "UnsavedWorkStuck", message: "Its work is not all in the project (the changes in tools could not be committed). Fix that in the sandbox, then stop it to save its work." };
+      if (`${name}:saved` === ipc.fail && !keepClones) throw { code: "SavedWork", message: SAVED };
       if (`${name}:stop-and-remove` === ipc.fail) throw { code: "Conflict", message: `${name} is still stopping, so it was not removed. Try again in a moment.` };
     },
     // The core's answer: only `web` has a clone to save.
@@ -564,6 +566,25 @@ describe("nsb-sandboxes", () => {
     expect(buttons().map((b) => b.textContent?.trim())).toEqual(["Cancel", "Remove and lose its work"]);
     confirmDialog(el)?.querySelector<HTMLElement>("nsb-button[solid]")?.click();
     await vi.waitFor(() => expect(ipc.actions.at(-1)).toEqual(["win", "remove-keeping-clones"]));
+    ipc.fail = "";
+    el.remove();
+  });
+
+  it("a_complete_save_does_not_remove_unasked", async () => {
+    ipc.actions.length = 0;
+    ipc.fail = "win:saved";
+    const el = await mount([row("win", "stopped")]);
+    el.requestAction("win", "remove");
+    await vi.waitFor(() => expect(confirmDialog(el)?.heading).toBe("Remove win?"));
+    await el.updateComplete;
+    confirmDialog(el)?.querySelector<HTMLElement>("nsb-button[solid]")?.click();
+    await vi.waitFor(() => expect(confirmDialog(el)?.heading).toBe("Remove win and its disk?"));
+    await el.updateComplete;
+    expect(confirmDialog(el)?.textContent).toContain(SAVED);
+    const buttons = [...(confirmDialog(el)?.querySelectorAll("nsb-button") ?? [])];
+    expect(buttons.map((b) => b.textContent?.trim())).toEqual(["Cancel", "Remove anyway"]);
+    buttons[1].click();
+    await vi.waitFor(() => expect(ipc.actions).toEqual([["win", "stop-and-remove"], ["win", "remove-keeping-clones"]]));
     ipc.fail = "";
     el.remove();
   });

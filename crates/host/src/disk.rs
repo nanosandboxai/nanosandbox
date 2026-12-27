@@ -114,8 +114,8 @@ pub struct GcScan {
     /// `<root>/sandboxes/<name>` directories proven dead: stopped, crashed
     /// or never started ([`gc_may_be_live`] is false).
     pub dead_dirs: Vec<PathBuf>,
-    /// Stopped sandbox dirs left alone: their work is not all in their
-    /// project ([`crate::deploy::unsaved_work`]). Sorted.
+    /// Stopped sandbox dirs left alone: their disk may have what their
+    /// project lacks ([`crate::deploy::kept_work`]). Sorted.
     pub kept: Vec<PathBuf>,
     /// Directories under `<root>/clones` (reported, never removed by `/gc`).
     pub clone_trees: usize,
@@ -480,7 +480,7 @@ pub fn gc_scan_with(root: &Path, is_running: impl Fn(&Path) -> bool) -> GcScan {
         for e in entries.flatten() {
             let dir = e.path();
             if dir.is_dir() && !is_running(&dir) {
-                match crate::deploy::unsaved_work(&dir) {
+                match crate::deploy::kept_work(&dir) {
                     Some(_) => kept.push(dir),
                     None => dead_dirs.push(dir),
                 }
@@ -530,7 +530,7 @@ pub fn kept_line(kept: &[PathBuf]) -> Option<String> {
         .collect();
     (!names.is_empty()).then(|| {
         format!(
-            "Kept {} stopped sandbox(es) whose work is not all in their project: {}. Start and stop each to save its work, or remove it anyway with `nanosb rm --discard-unsaved <name>`.",
+            "Kept {} stopped sandbox(es) whose disk may have work their project lacks: {}. `nanosb rm <name>` says what was saved of each; `nanosb rm --discard-unsaved <name>` removes it anyway.",
             names.len(),
             names.join(", ")
         )
@@ -890,7 +890,7 @@ mod tests {
         let line = kept_line(&scan.kept).unwrap();
         assert!(
             line.starts_with(
-                "Kept 1 stopped sandbox(es) whose work is not all in their project: held."
+                "Kept 1 stopped sandbox(es) whose disk may have work their project lacks: held."
             ),
             "{line}"
         );

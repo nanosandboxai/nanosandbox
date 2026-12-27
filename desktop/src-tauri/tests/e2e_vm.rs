@@ -218,6 +218,7 @@ fn desktop_vm_end_to_end() {
     let ops = ProtocolOps {
         client: &client,
         forced: std::cell::Cell::new(false),
+        discard: false,
     };
     let mut saved = 0;
     let removed = remove::stop_and_remove(&ops, &name, remove::STOP_WAIT, &mut || {
@@ -393,6 +394,7 @@ fn a_rows_state_follows_the_sandbox() {
     let ops = ProtocolOps {
         client: &client,
         forced: std::cell::Cell::new(false),
+        discard: false,
     };
     act(Activity::Remove, &|| {
         remove::stop_and_remove(&ops, &name, remove::STOP_WAIT, &mut || Ok(())).expect("remove");
@@ -860,7 +862,7 @@ fn a_shallow_lfs_project_is_saved_whole() {
     // clone's store.
     let work = format!(
         "git config user.name a; git config user.email a@a; \
-         test \"$(cat old.bin)\" = 'old content' && echo had-old; \
+         test \"$(cat old.bin)\" = 'old content' && echo had-$((6*7)); \
          d=.git/lfs/objects/{a}/{b}; mkdir -p $d; printf '{content_esc}' > $d/{oid}; \
          printf 'version https://git-lfs.github.com/spec/v1\\noid sha256:{oid}\\nsize {size}\\n' > new.bin; \
          git add new.bin; git commit -qm lfs; echo did-$((6*7))",
@@ -869,9 +871,10 @@ fn a_shallow_lfs_project_is_saved_whole() {
         content_esc = "made in the sandbox\\n",
         size = content.len(),
     );
-    run_and_expect(&name, shell_command(), Some(&work), "lfs work", |s| {
+    let shown = run_and_expect(&name, shell_command(), Some(&work), "lfs work", |s| {
         s.contains("did-42")
     });
+    assert!(shown.contains("had-42"), "old.bin is a pointer: {shown}");
     let shown = ws.snapshot();
     let branch = shown
         .panes
@@ -1312,6 +1315,7 @@ fn the_work_of_a_real_sandbox_reaches_the_project() {
     let ops = ProtocolOps {
         client: &client,
         forced: std::cell::Cell::new(false),
+        discard: false,
     };
     let mut notes = Vec::new();
     let mut save = || {
@@ -1893,6 +1897,7 @@ fn a_sandbox_without_a_project_lists_and_saves_its_files() {
         let ops = ProtocolOps {
             client: &client,
             forced: std::cell::Cell::new(false),
+            discard: false,
         };
         remove::stop_and_remove(&ops, &name, remove::STOP_WAIT, &mut || Ok(())).expect("remove");
         assert_eq!(listed(&status.helper_socket, &name), None);
@@ -1987,6 +1992,7 @@ fn two_repositories_each_push_their_own_branch() {
     let ops = ProtocolOps {
         client: &nanosb_client::SandboxClient::connect(&status.helper_socket).unwrap(),
         forced: std::cell::Cell::new(false),
+        discard: false,
     };
     let _ = remove::stop_and_remove(&ops, &name, remove::STOP_WAIT, &mut || Ok(()));
 }
@@ -2089,6 +2095,7 @@ fn folders_with_and_without_git() {
         let ops = ProtocolOps {
             client: &client,
             forced: std::cell::Cell::new(false),
+            discard: false,
         };
         remove::stop_and_remove(&ops, &name, remove::STOP_WAIT, &mut || Ok(())).expect("remove");
     }
@@ -2175,6 +2182,7 @@ fn an_edit_the_agent_raced_is_not_lost() {
     let ops = ProtocolOps {
         client: &client,
         forced: std::cell::Cell::new(false),
+        discard: false,
     };
     remove::stop_and_remove(&ops, &name, remove::STOP_WAIT, &mut || Ok(())).expect("remove");
 
@@ -2259,6 +2267,7 @@ fn an_edit_the_agent_raced_is_not_lost() {
         let ops = ProtocolOps {
             client: &client,
             forced: std::cell::Cell::new(false),
+            discard: false,
         };
         remove::stop_and_remove(&ops, &name, remove::STOP_WAIT, &mut || Ok(())).expect("remove");
     }

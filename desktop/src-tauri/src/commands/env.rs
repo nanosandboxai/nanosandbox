@@ -475,6 +475,16 @@ fn recreate(app: &AppHandle, sandbox: &str) -> Result<u32, ApiError> {
         clone,
         repos: repos.clone(),
     };
+    // Before anything is stopped: the new sandbox would work in the host's clone,
+    // and nothing would ask about this one's disk any more (Windows).
+    if let Err(why) =
+        nanosb_host::deploy::refuse_removal(&nanosb_host::supervisor::sandbox_dir(sandbox))
+    {
+        return Err(ApiError::new(
+            ApiErrorCode::Conflict,
+            format!("{why}. Remove it yourself, then create it again."),
+        ));
+    }
     let layers = env_layers(app, &saved.picks)?;
     let home = nanosb_host::supervisor::nanosb_home();
     // Its skills (a sandbox created in the app has a file) come back with

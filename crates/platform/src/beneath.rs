@@ -141,6 +141,29 @@ impl Dir {
         self.0.set_executable(name.as_ref(), executable)
     }
 
+    /// Set the mode of the regular file `name` (Windows: its read-only mark). Not
+    /// through [`Dir::file`]: Windows lets no handle that was opened for reading
+    /// change a file's mode or time.
+    pub fn set_permissions(
+        &self,
+        name: impl AsRef<OsStr>,
+        mode: std::fs::Permissions,
+    ) -> io::Result<()> {
+        one(name.as_ref())?;
+        self.0.set_permissions(name.as_ref(), mode)
+    }
+
+    /// Set when the regular file `name` was changed last; see
+    /// [`Dir::set_permissions`].
+    pub fn set_modified(
+        &self,
+        name: impl AsRef<OsStr>,
+        time: std::time::SystemTime,
+    ) -> io::Result<()> {
+        one(name.as_ref())?;
+        self.0.set_modified(name.as_ref(), time)
+    }
+
     /// Make `name`, which must not exist, a link to `target`, byte for byte, that
     /// the guest follows (on Windows not one of Windows' own, which most users
     /// can't make).
@@ -375,6 +398,10 @@ mod imp {
         /// descriptor of it).
         pub fn set_permissions(&self, name: &OsStr, mode: std::fs::Permissions) -> io::Result<()> {
             self.file(name)?.set_permissions(mode)
+        }
+
+        pub fn set_modified(&self, name: &OsStr, time: std::time::SystemTime) -> io::Result<()> {
+            self.file(name)?.set_modified(time)
         }
 
         pub fn executable(&self, name: &OsStr) -> io::Result<Option<bool>> {
@@ -707,14 +734,12 @@ mod imp {
         /// a handle opened for them, since one opened for reading can't
         /// change them (`Access is denied`).
         pub fn set_permissions(&self, name: &OsStr, mode: std::fs::Permissions) -> io::Result<()> {
-            let f = OpenOptions::new()
-                .access_mode(FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES)
-                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-                .open(self.path.join(name))?;
-            if is_link(&f.metadata()?) {
-                return Err(refused("a link"));
-            }
-            f.set_permissions(mode)
+            self.itself(name, FILE_WRITE_ATTRIBUTES)?
+                .set_permissions(mode)
+        }
+
+        pub fn set_modified(&self, name: &OsStr, time: std::time::SystemTime) -> io::Result<()> {
+            self.itself(name, FILE_WRITE_ATTRIBUTES)?.set_modified(time)
         }
 
         pub fn create(&self, name: &OsStr) -> io::Result<File> {
@@ -921,6 +946,37 @@ mod tests {
         }
         dir.remove("abs").unwrap();
         assert!(dir.kind("abs").is_err());
+    }
+
+    #[test]
+    fn a_files_mode_and_time_are_set_by_its_name() {
+        use std::time::{Duration, SystemTime};
+        let t = tempfile::tempdir().unwrap();
+        let dir = Dir::open(t.path()).unwrap();
+        dir.create("f", b"x").unwrap();
+        let meta = || dir.file("f").unwrap().metadata().unwrap();
+        let old = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let (open, mut fixed) = (meta().permissions(), meta().permissions());
+        fixed.set_readonly(true);
+        dir.set_permissions("f", fixed).unwrap();
+        // Also of a file that is read-only.
+        dir.set_modified("f", old).unwrap();
+        assert!(meta().permissions().readonly());
+        assert_eq!(meta().modified().unwrap(), old);
+        dir.set_permissions("f", open).unwrap();
+        assert!(!meta().permissions().readonly());
+        assert_eq!(dir.read("f", 9).unwrap(), b"x");
+        // Why it is by name.
+        #[cfg(windows)]
+        {
+            let e = dir.file("f").unwrap().set_modified(old).unwrap_err();
+            assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
+        }
+        dir.make_link("link", b"f").unwrap();
+        let e = dir.set_modified("link", SystemTime::now()).unwrap_err();
+        assert!(is_refusal(&e), "{e}");
+        assert!(dir.set_permissions("link", meta().permissions()).is_err());
+        assert_eq!(meta().modified().unwrap(), old);
     }
 
     #[cfg(unix)]

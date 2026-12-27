@@ -91,6 +91,8 @@ struct WhpSandbox {
     /// How long the VM process's log was when this start began: it is one
     /// file for all starts of this supervisor.
     vm_log_from: u64,
+    /// See [`super::BootOutput::end_mark`]; `None`: the agent knows none.
+    boot_end: Option<String>,
     /// Held while the VM has the user's disk images. The VM ends with this
     /// process (its job), so they never outlast each other.
     disk_locks: Vec<std::fs::File>,
@@ -808,6 +810,7 @@ impl WhpRuntime {
                 saving: None,
                 ran_sign: None,
                 vm_log_from: 0,
+                boot_end: None,
                 disk_locks: Vec::new(),
             },
         );
@@ -878,6 +881,9 @@ impl WhpRuntime {
             ws.bundle_host()?;
             spec.env.insert("NANOSB_WORKSPACE".into(), ws.guest_plan());
         }
+        // Another one for each start: no program says it by chance.
+        let knows = std::fs::read(&agent).is_ok_and(|a| runtime_config::agent_marks_boot_end(&a));
+        sb.boot_end = knows.then(|| format!("nanosb-boot-end-{}", uuid::Uuid::new_v4().simple()));
         let mut extra_mounts = workspace_mounts(&config, sb.workspace.as_deref(), extra_mounts);
         // Live mounts (`mount_add`) link host dirs into this share with
         // junctions; links of an earlier boot are gone in the guest, so
@@ -941,6 +947,12 @@ impl WhpRuntime {
         };
         spec.env.extend(guest_env(&config, tty));
         spec.env.extend(docker_env(&config));
+        // (After the sandbox's own variables: it is ours to say.)
+        spec.env.remove(runtime_config::BOOT_END_ENV);
+        if let Some(mark) = &sb.boot_end {
+            spec.env
+                .insert(runtime_config::BOOT_END_ENV.into(), mark.clone());
+        }
         if config.network.enabled && !config.network.dns.is_empty() {
             spec.env
                 .insert("NANOSANDBOX_DNS".into(), config.network.dns.join(","));
@@ -1406,6 +1418,7 @@ impl super::VmDriver for WhpRuntime {
         let map = lock(&self.sandboxes);
         let sb = map.get(id)?;
         Some(super::BootOutput {
+            end_mark: sb.boot_end.clone()?,
             ran_sign: sb.ran_sign.clone()?,
             kernel_log: vm_log(&sb.bundle),
             kernel_log_from: sb.vm_log_from,

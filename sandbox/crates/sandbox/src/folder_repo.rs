@@ -28,12 +28,6 @@ pub struct Start {
     pub worktree: bool,
     /// The address of its `origin`, as it is written in its settings.
     pub origin: Option<String>,
-    /// Where that is when it is a path from the repository to a folder on this
-    /// computer: git means it from the repository it runs in, and a push runs in
-    /// the app's. `None` too when the sandbox has that folder: hooks in it would
-    /// run on the host.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub origin_at: Option<PathBuf>,
     pub default_branch: String,
     /// The commit it was at.
     pub head: String,
@@ -159,17 +153,10 @@ impl Start {
             tree,
         };
         CloneGit::look_at(&place)?;
-        let origin = text("remote.origin.url");
-        let origin_at = origin
-            .as_deref()
-            .filter(|o| is_relative_path(o))
-            .and_then(|o| real(&place.tree.join(o)).ok())
-            .filter(|at| real(folder).is_ok_and(|folder| !at.starts_with(folder)));
         Ok(Self {
             place,
             worktree: repo.is_worktree(),
-            origin,
-            origin_at,
+            origin: text("remote.origin.url"),
             default_branch,
             head: head.to_string(),
             branch,
@@ -179,16 +166,6 @@ impl Start {
             email: text("user.email"),
         })
     }
-}
-
-/// Whether git takes the address `url` for a path from where it runs. By its rule
-/// a colon before the first slash makes it another computer's or a drive's.
-fn is_relative_path(url: &str) -> bool {
-    let host = url
-        .split(['/', '\\'])
-        .next()
-        .is_some_and(|first| first.contains(':'));
-    !host && !Path::new(url).has_root()
 }
 
 /// What `job` answers as JSON.

@@ -609,11 +609,14 @@ jobs:
           ls -l "$RUNNER_TEMP/agent-tests"
           echo "NANOSB_AGENT_TESTS_DIR=$RUNNER_TEMP/agent-tests" >> "$GITHUB_ENV"
           # windows_mounts_live wants the library's test program
-          lib="$(awk '$1=="lib"{print $2}' "$RUNNER_TEMP/agent-tests.txt" | head -1)"; cp "$lib" "$RUNNER_TEMP/exec-agent-lib-tests"
+          lib="$(awk '$1=="lib"{print $2}' "$RUNNER_TEMP/agent-tests.txt" | head -1)"; mkdir -p "$RUNNER_TEMP/win-guest"; cp "$lib" "$RUNNER_TEMP/win-guest/exec-agent-lib-tests"
+          # the agent of this commit, not the released one
+          ( cd guest/crates/exec-agent && RUSTFLAGS="-C linker=rust-lld" cargo build --release --target x86_64-unknown-linux-musl )
+          cp guest/crates/exec-agent/target/x86_64-unknown-linux-musl/release/exec-agent "$RUNNER_TEMP/win-guest/exec-agent"
       - uses: actions/upload-artifact@v7
         with:
           name: guest-tests-x86_64
-          path: ${{ runner.temp }}/exec-agent-lib-tests
+          path: ${{ runner.temp }}/win-guest
           retention-days: 3
 
   # The azure-windows image has no LLVM: take clang + ld.lld from GitHub's
@@ -719,6 +722,7 @@ jobs:
           cargo build --release -p nanosb-cli --bin nanosb
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Copy-Item target\release\nanosb-runtime.exe, target\release\nanosb.exe $env:NANOSB_DEPS_DIR -Force
+          Copy-Item "$env:RUNNER_TEMP\guest-tests\exec-agent" $env:NANOSB_DEPS_DIR -Force
           @("NANOSB_RUNTIME_BIN=$env:NANOSB_DEPS_DIR\nanosb-runtime.exe", "NANOSB_BIN=$env:NANOSB_DEPS_DIR\nanosb.exe",
             "NANOSB_BINARY_PATH=$env:NANOSB_DEPS_DIR\nanosb.exe", "NANOSB_CLI=$env:NANOSB_DEPS_DIR\nanosb.exe",
             "NANOSB_AGENT_TEST_BIN=$env:RUNNER_TEMP\guest-tests\exec-agent-lib-tests") | Out-File $env:GITHUB_ENV -Append -Encoding utf8

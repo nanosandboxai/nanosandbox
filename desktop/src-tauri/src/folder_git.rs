@@ -233,6 +233,10 @@ impl FolderRepo {
         folder_first::doubts(&self.desktop, &self.start)
     }
 
+    pub(crate) fn desktop(&self) -> &Path {
+        &self.desktop
+    }
+
     /// They said yes.
     pub fn accept(&self) {
         folder_first::accept(&self.desktop, &self.start);
@@ -245,10 +249,8 @@ impl FolderRepo {
 
     /// The app's repository, made if it is not there.
     pub fn own(&self) -> Result<UserRepo, String> {
-        let origin = match &self.start.origin_at {
-            Some(at) => at.to_string_lossy(),
-            None => self.start.origin.as_deref().unwrap_or_default().into(),
-        };
+        let origin = self.start.origin.as_deref().unwrap_or_default();
+        let origin = crate::local_origin::for_another(origin, &self.start.place.tree);
         make_own(&self.own, &origin, &self.start.lfs, None)
     }
 
