@@ -2324,8 +2324,9 @@ mod cli {
                         nanosb_host::supervisor::save_progress::moving(client.sandbox_dir());
                     if let (Some(p), false) = (saving, said_saving) {
                         eprintln!(
-                            "Saving the sandbox's work to the project ({} MB so far)",
-                            p.moved_bytes / 1_000_000
+                            "Saving the sandbox's work to the project{}",
+                            nanosb_host::supervisor::save_progress::size(p.moved_bytes)
+                                .map_or_else(String::new, |size| format!(" ({size} so far)"))
                         );
                         said_saving = true;
                     }

@@ -176,9 +176,13 @@ pub fn save_detail(dir: &std::path::Path) -> Option<String> {
     nanosb_host::supervisor::save_progress::moving(dir).map(|p| saving_words(p.moved_bytes))
 }
 
-/// "Saving its work · 12 MB".
+/// "Saving its work · 12 MB". Below 1 MB no size: git at work counts a little too
+/// ([`nanosb_host::supervisor::save_progress`]).
 pub fn saving_words(bytes: u64) -> String {
-    format!("Saving its work · {} MB", bytes.div_ceil(1_000_000))
+    match bytes < 1_000_000 {
+        true => "Saving its work".to_string(),
+        false => format!("Saving its work · {} MB", bytes.div_ceil(1_000_000)),
+    }
 }
 
 /// Whether the VM process `pid` (`state.json` `pid`) is alive.
@@ -564,7 +568,9 @@ mod tests {
     /// Steps never move back: an id before the running one changes nothing.
     #[test]
     fn a_save_under_way_is_said_with_its_size() {
-        assert_eq!(saving_words(0), "Saving its work · 0 MB");
+        for little in [0, 1, 7200, 999_999] {
+            assert_eq!(saving_words(little), "Saving its work");
+        }
         assert_eq!(saving_words(12_300_000), "Saving its work · 13 MB");
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(save_detail(dir.path()), None);

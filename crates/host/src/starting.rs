@@ -200,8 +200,9 @@ const SAY_AGAIN: Duration = match cfg!(test) {
 fn what_ends(dir: &Path, name: &str) -> String {
     match crate::supervisor::save_progress::moving(dir) {
         Some(save) => format!(
-            "Waiting for the last run of '{name}', which saves its work to the project ({} MB so far)...",
-            save.moved_bytes / 1_000_000
+            "Waiting for the last run of '{name}', which saves its work to the project{}...",
+            crate::supervisor::save_progress::size(save.moved_bytes)
+                .map_or_else(String::new, |size| format!(" ({size} so far)"))
         ),
         None => format!("Waiting for the last run of '{name}' to end..."),
     }

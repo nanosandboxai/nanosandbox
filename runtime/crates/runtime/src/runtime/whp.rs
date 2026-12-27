@@ -781,7 +781,7 @@ impl WhpRuntime {
         let workspace = match (&config.project, config.workspace_mode) {
             (Some(p), WorkspaceMode::Isolated) => {
                 let mut ws = Workspace::new(p, id, &bundle)?;
-                ws.lfs_due = config.disk_dir.as_ref().map(|d| d.join("lfs-due.json"));
+                ws.sandbox_dir = config.disk_dir.clone();
                 if ws.auto_sync && config.vsock_socket.is_none() {
                     return Err(Error::InvalidConfig(
                         "workspace auto_sync needs the exec channel".into(),
