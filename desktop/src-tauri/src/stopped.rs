@@ -14,7 +14,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use nanosb_host::supervisor::client::SupervisorClient;
+use nanosb_host::supervisor::client::{SupervisorClient, ENDED_UNSEEN};
 use nanosb_host::supervisor::{SandboxState, SupervisorState};
 
 use crate::commands::workspace::Workspace;
@@ -226,6 +226,9 @@ pub fn status_if_stopped(
     }
     let state = client.settled_state();
     let requested = requested || was_requested(&dir, state.as_ref());
+    if let Some(unseen) = unseen(&client, state.as_ref(), start, requested) {
+        return Some(unseen);
+    }
     Some(status(
         state.as_ref(),
         None,
@@ -307,8 +310,12 @@ pub fn wait_stopped(
 pub fn stopped_status(sandboxes_root: &Path, sandbox: &str, code: Option<i32>) -> PaneStatus {
     let dir = nanosb_protocol::dir_of(sandboxes_root, sandbox);
     let start = startable(&dir);
-    let state = SupervisorClient::at(dir.clone()).settled_state();
+    let client = SupervisorClient::at(dir.clone());
+    let state = client.settled_state();
     let requested = was_requested(&dir, state.as_ref());
+    if let Some(unseen) = unseen(&client, state.as_ref(), start, requested) {
+        return unseen;
+    }
     status(
         state.as_ref(),
         code,
@@ -316,6 +323,24 @@ pub fn stopped_status(sandboxes_root: &Path, sandbox: &str, code: Option<i32>) -
         start,
         requested,
     )
+}
+
+/// The status of a run whose supervisor went without a word (the computer restarted,
+/// or it was killed), else `None`. Its 255 is no exit code and the log's last lines
+/// are no reason, so neither is shown; only a start that was cut off is a failure.
+fn unseen(
+    client: &SupervisorClient,
+    state: Option<&SupervisorState>,
+    startable: bool,
+    requested: bool,
+) -> Option<PaneStatus> {
+    let state = state.filter(|s| client.is_unseen(s))?;
+    Some(PaneStatus::Stopped {
+        code: None,
+        failed: !requested && state.state == SandboxState::Error,
+        reason: (!requested).then(|| ENDED_UNSEEN.to_string()),
+        startable,
+    })
 }
 
 /// What a stopped sandbox's `state` (and its VM's last `vm_lines`) say:
@@ -385,18 +410,16 @@ pub fn last_run(sandboxes_root: &Path, sandbox: &str) -> Result<Option<LastRun>,
         u64::try_from(since.as_millis()).ok()
     });
     let requested = was_requested(&dir, Some(&state));
+    let said = unseen(&client, Some(&state), false, requested).unwrap_or_else(|| {
+        let lines = vm_lines(sandboxes_root, sandbox);
+        status(Some(&state), None, &lines, false, requested)
+    });
     let PaneStatus::Stopped {
         code,
         failed,
         reason,
         ..
-    } = status(
-        Some(&state),
-        None,
-        &vm_lines(sandboxes_root, sandbox),
-        false,
-        requested,
-    )
+    } = said
     else {
         // `status` always reads as Stopped.
         return Ok(None);
@@ -540,13 +563,15 @@ mod tests {
 
     /// A `state.json` that still says running or starting (its supervisor
     /// died without writing a terminal state) is told as everywhere else: over,
-    /// with 255, at the last word in its files.
+    /// at the last word in its files; nobody knows how.
     #[test]
     fn last_run_of_a_dead_supervisor_ended_unseen() {
         let root = tempfile::tempdir().unwrap();
         for (name, st) in [("stale", "running"), ("boot", "starting")] {
             let dir = root.path().join(name);
             std::fs::create_dir_all(&dir).unwrap();
+            std::fs::create_dir_all(dir.join("logs")).unwrap();
+            std::fs::write(dir.join("logs/supervisor.log"), LOG).unwrap();
             // No supervisor_pid: nothing answers, so it is not running.
             std::fs::write(
                 dir.join("state.json"),
@@ -559,7 +584,29 @@ mod tests {
             let settled = SupervisorClient::at(dir).settled_state().unwrap();
             assert_eq!(run.stopped_ms, settled.exited_at_ms, "{name}");
             assert!(run.stopped_ms.is_some(), "{name}");
-            assert_eq!(run.exit_code, Some(255), "{name}");
+            // Not "the VM exited (code 255): <its last line>".
+            assert_eq!(run.exit_code, None, "{name}");
+            assert_eq!(run.failed, st == "starting", "{name}");
+            assert_eq!(run.reason.as_deref(), Some(ENDED_UNSEEN), "{name}");
+            let pane = PaneStatus::Stopped {
+                code: None,
+                failed: st == "starting",
+                reason: Some(ENDED_UNSEEN.into()),
+                startable: false,
+            };
+            assert_eq!(
+                status_if_stopped(root.path(), name, false).as_ref(),
+                Some(&pane)
+            );
+            assert_eq!(stopped_status(root.path(), name, Some(255)), pane);
+            // A Kill that the app asked for ends it so, too.
+            let killed = PaneStatus::Stopped {
+                code: None,
+                failed: false,
+                reason: None,
+                startable: false,
+            };
+            assert_eq!(status_if_stopped(root.path(), name, true), Some(killed));
             assert_eq!(run.started_ms, Some(1_797_411_600_000), "{name}");
         }
     }

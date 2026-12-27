@@ -1644,6 +1644,12 @@ mod cli {
             println!("State:     {:?}", state.state);
             println!("PID:       {:?}", state.pid);
             println!("Exit code: {:?}", state.exit_code);
+            if client.is_unseen(&state) {
+                println!(
+                    "Ended:     {}",
+                    nanosb_host::supervisor::client::ENDED_UNSEEN
+                );
+            }
             println!("Started:   {}", state.started_at);
             println!("Config:    {}", state.config_hash);
             for n in &state.notices {
@@ -1864,6 +1870,9 @@ mod cli {
                 captured.push_str(&new);
             }
             if let Some(state) = ended {
+                if client.is_unseen(&state) {
+                    eprintln!("{}", nanosb_host::supervisor::client::ENDED_UNSEEN);
+                }
                 break state.exit_code.unwrap_or(255);
             }
             tokio::time::sleep(std::time::Duration::from_millis(25)).await;

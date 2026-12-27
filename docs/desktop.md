@@ -4288,7 +4288,10 @@ of a terminal error line), and when a session's stream ends and the sandbox
 stops within 5 s. The reason comes from `state.json` (the supervisor's
 recorded start failure) or, for a sandbox an older supervisor stopped with a
 non-zero exit and no recorded failure, the VM's last two lines in its
-`supervisor.log`. The pane shows the same centred view as a failed start: a
+`supervisor.log`. When the supervisor went without a word, the reason is "It
+ended without a word: the computer restarted, or its process was killed.",
+with no exit code (the runtime's 255 means "not known") and no log lines; that
+is a plain stop, a failure only while the sandbox was starting. The pane shows the same centred view as a failed start: a
 headline (**Failed** with a red x, or **Stopped**), the reason in plain words
 (raw text in its tooltip) or "The sandbox is not running.", and **Start**,
 for an agent pane that can continue one, a menu beside Start with
@@ -4673,8 +4676,8 @@ It reads these from the core beyond the sandbox's table row:
   call — `started_ms` (`started_at`), `stopped_ms` (`exited_at_ms`; a
   terminal state written by an older supervisor has none, so the file's
   modification time, the moment that state was written, stands in; a state
-  that still reads starting or running, its supervisor gone, ended with 255
-  at the last word in its files, as `nanosb ps` and the helper say), `exit_code`, and
+  that still reads starting or running, its supervisor gone, ended at the last
+  word in its files, as the helper says), `exit_code`, and
   `failed` / `reason` read exactly as a [stopped pane](#a-pane-whose-sandbox-is-not-running)
   reads them (the recorded `failure`, else the VM's last log lines for an
   exit the app did not ask for; a plain stop has no reason). `null` while
