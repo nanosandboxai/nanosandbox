@@ -1152,7 +1152,15 @@ async fn handle_event_inner(
             app.starts.remove(&panel_id);
             if let Some(panel_idx) = app.panel_index_by_id(panel_id) {
                 if let Some(panel) = app.panels.get_mut(panel_idx) {
-                    panel.loading_error = Some(error);
+                    let mount = panel.project_mount.as_ref();
+                    let clone = mount.and_then(|m| m.worktree_base.as_ref());
+                    panel.loading_error = Some(match clone.filter(|c| c.exists()) {
+                        Some(clone) => format!(
+                            "{error}\nIts project work is in {}: /restart goes on in it, /kill saves it.",
+                            clone.display()
+                        ),
+                        None => error,
+                    });
                     // One that could not be stopped runs without them still.
                     panel.env_changed = panel.supervisor_name().is_some();
                 }
@@ -1827,13 +1835,20 @@ pub(crate) fn kill_and_wait(name: &str, within: std::time::Duration) -> Result<(
     Err(format!("'{name}' is still stopping{why}"))
 }
 
+/// How long a restart waits for the stop, when no save of its work moves on.
+const STOP_WAIT: std::time::Duration = if cfg!(test) {
+    std::time::Duration::from_secs(5)
+} else {
+    crate::supervisor::GRACEFUL_STOP_WAIT
+};
+
 /// Stop the supervised sandbox `name` as `nanosb stop` does and wait until it is
 /// down. `Err` says that it still runs.
 fn stop_and_wait(name: &str) -> Result<(), String> {
     use nanosb_host::supervisor::save_progress::StopWait;
     let client = crate::supervisor::client::SupervisorClient::new(name);
     let asked = client.stop(false);
-    let mut wait = StopWait::new(crate::supervisor::GRACEFUL_STOP_WAIT);
+    let mut wait = StopWait::new(STOP_WAIT);
     while !client.wait_down(std::time::Duration::from_millis(200)) {
         if wait.over(client.sandbox_dir()) {
             let why = asked.err().map(|e| format!(" ({e})")).unwrap_or_default();
@@ -2230,45 +2245,44 @@ fn start_panel(
     panel_id: u64,
     tx: &tokio::sync::mpsc::UnboundedSender<AppEvent>,
 ) {
-    start_panel_as(app, config, panel_id, None, tx);
+    start_panel_as(app, config, panel_id, false, tx);
 }
 
-/// A running sandbox to start anew with its panel's config, which an in-place
-/// restart does not read. It keeps the project clone it has.
-pub(crate) struct Rerun {
-    pub(crate) clone: Option<sandbox::ProjectMount>,
-}
-
-/// [`start_panel`]; with `rerun` the running sandbox is stopped first.
+/// [`start_panel`]; with `stop_first` the sandbox is stopped if it runs, and
+/// started anew with `config`, which an in-place restart does not read.
+///
+/// A panel that has a project clone goes on in it.
 fn start_panel_as(
     app: &mut App,
     config: sandbox::AgentSandboxConfig,
     panel_id: u64,
-    rerun: Option<Rerun>,
+    stop_first: bool,
     tx: &tokio::sync::mpsc::UnboundedSender<AppEvent>,
 ) {
+    let mut kept = None;
     if let Some(panel) = app.panels.iter_mut().find(|p| p.panel_id == panel_id) {
         panel.env_changed = false;
+        kept = kept_clone(panel, &config);
     }
     let sandbox = config.sandbox.name.clone();
     let (cancel, cancelled) = tokio::sync::watch::channel(false);
     let tx = tx.clone();
     let task = tokio::spawn(async move {
         let name = config.sandbox.name.clone();
-        if rerun.is_none() && try_attach_supervisor(&name, panel_id, &tx) {
+        if !stop_first && try_attach_supervisor(&name, panel_id, &tx) {
             return StartEnd::Ready;
         }
-        if rerun.is_some() {
+        if stop_first {
             let message = "Stopping the sandbox...".into();
             let _ = tx.send(AppEvent::SandboxCreating { panel_id, message });
             let stopped = tokio::task::spawn_blocking(move || stop_and_wait(&name)).await;
             if let Err(why) = stopped.unwrap_or_else(|e| Err(e.to_string())) {
-                let error = format!("{why}. Try /restart again in a moment.");
+                let error = format!("{why}. Try again in a moment.");
                 let _ = tx.send(AppEvent::SandboxFailed { panel_id, error });
                 return StartEnd::Left(why);
             }
         }
-        spawn_supervisor_panel(config, panel_id, &tx, cancelled, rerun).await
+        spawn_supervisor_panel(config, panel_id, &tx, cancelled, kept).await
     });
     let start = PanelStart {
         sandbox,
@@ -2317,6 +2331,52 @@ async fn undo_start(start: PanelStart) -> Result<(), String> {
     }
 }
 
+/// Before the start `starting` makes a new clone: save the work of the clones that
+/// only the sandbox's records name, which this start replaces, to the project and
+/// remove them. Not one the user keeps, nor one of a saved session. Returns what the
+/// user should be told; `Err`: a clone that could not be saved, and why.
+fn save_unnamed_clones(
+    config: &runtime::config::SandboxConfig,
+    starting: &nanosb_host::starting::StartClaim,
+) -> anyhow::Result<Vec<String>> {
+    use nanosb_host::agent::{end_clone, works_in_folder, CloneEnd, Own};
+    let Some(project) = config.project.as_ref().filter(|_| !works_in_folder(config)) else {
+        return Ok(Vec::new());
+    };
+    let dir = starting.dir();
+    let root = dir.parent().unwrap_or(dir);
+    let mut notes = Vec::new();
+    for clone in nanosb_host::clone_ops::clones_of(dir) {
+        let sessions = sandbox::session::Session::try_list(&project.path);
+        // One that can't be read may name it.
+        let resumed = sessions.map_or(true, |all| {
+            let mut panels = all.iter().flat_map(|s| &s.panels);
+            panels.any(|p| p.clone_path.as_ref() == Some(&clone))
+        });
+        if resumed || sandbox::project::is_kept_clone(&clone) {
+            continue;
+        }
+        let texts = nanosb_host::clone_ops::sandbox_config_texts(root);
+        let branch = nanosb_host::clone_ops::leftover_branch(&texts, &clone);
+        let end = end_clone(root, Own::Claimed(starting), &clone, || {
+            let source = sandbox::ProjectMount::detect(&project.path)?;
+            sandbox::project::save_leftover_clone(&source, &clone, branch.as_deref())
+        });
+        match end {
+            Ok(CloneEnd::Saved(more)) => {
+                notes.push("its earlier work was saved to the project (/branches)".to_string());
+                notes.extend(more);
+            }
+            Ok(CloneEnd::Shared(shared)) => notes.push(shared.message(&clone)),
+            Err(why) => anyhow::bail!(
+                "Its earlier work, in {}, could not be saved: {why}",
+                clone.display()
+            ),
+        }
+    }
+    Ok(notes)
+}
+
 /// Tear down the clone a start made that has no sandbox yet.
 fn undo_clone(
     starting: &nanosb_host::starting::StartClaim,
@@ -2341,13 +2401,14 @@ fn undo_clone(
 /// The plan / materialize / spawn / project-mount steps are the shared
 /// `nanosb_host::agent` implementation (also behind `create_agent`, the desktop
 /// entry point); this wrapper only adds the TUI's async waiting and events.
-/// With `rerun` no clone is made, nor removed if the start fails.
+/// It works in the project clone `kept`, which stays if the start fails, else in
+/// one made here.
 pub(crate) async fn spawn_supervisor_panel(
     config: sandbox::AgentSandboxConfig,
     panel_id: u64,
     tx: &tokio::sync::mpsc::UnboundedSender<AppEvent>,
     mut cancelled: tokio::sync::watch::Receiver<bool>,
-    rerun: Option<Rerun>,
+    kept: Option<sandbox::ProjectMount>,
 ) -> StartEnd {
     use crate::deploy;
     use nanosb_host::agent;
@@ -2408,17 +2469,19 @@ pub(crate) async fn spawn_supervisor_panel(
         )));
     }
 
-    let made = match &rerun {
-        None => agent::create_project_mount(&config.sandbox, false, &starting),
-        Some(rerun) => {
-            let clone = rerun.clone.as_ref().and_then(|c| c.worktree_base.as_ref());
-            if let Some(clone) = clone {
-                starting.works_in(clone);
-            }
+    let made = match kept.as_ref().and_then(|k| k.worktree_base.as_ref()) {
+        Some(clone) => {
+            starting.works_in(clone);
             Ok(None)
         }
+        None => save_unnamed_clones(&config.sandbox, &starting).and_then(|saved| {
+            for note in saved {
+                let _ = tx.send(AppEvent::Notice(format!("{name}: {note}")));
+            }
+            agent::create_project_mount(&config.sandbox, false, &starting)
+        }),
     };
-    // `project_mount`: only one that was made here.
+    // Only one that was made here.
     let project_mount = match made {
         Ok(pm) => pm,
         Err(e) => {
@@ -2430,8 +2493,7 @@ pub(crate) async fn spawn_supervisor_panel(
         }
     };
 
-    let clone = rerun.as_ref().and_then(|r| r.clone.as_ref());
-    let clone = clone.or(project_mount.as_ref());
+    let clone = kept.as_ref().or(project_mount.as_ref());
     let prepared = prepare_panel_spawn(&config, &name, &starting, clone);
     let prepared = match prepared {
         Ok(p) => p,
@@ -2633,42 +2695,57 @@ fn handle_lifecycle(app: &mut App, target: Option<&str>, op: LifecycleOp) {
     }
 }
 
-/// How to start the running sandbox of `panel` with its config. `None`: it has
-/// none, or it works in a clone the panel does not know (it had joined a sandbox
-/// that was running already).
-fn rerun_of(panel: &AgentPanel) -> Option<Rerun> {
-    panel.supervisor_name()?;
-    let config = &panel.original_config.as_ref()?.sandbox;
-    // Resumed in its clone: that is one of the config's mounts.
-    if config.project.is_none() || nanosb_host::agent::works_in_folder(config) {
-        return Some(Rerun { clone: None });
+/// The clone `panel` has, in which a start with `config` goes on. `None`: a start
+/// makes one, or needs none.
+fn kept_clone(
+    panel: &AgentPanel,
+    config: &sandbox::AgentSandboxConfig,
+) -> Option<sandbox::ProjectMount> {
+    // One that was resumed has its clone among the config's mounts.
+    config.sandbox.project.as_ref()?;
+    let there = |m: &&sandbox::ProjectMount| m.worktree_base.as_ref().is_some_and(|c| c.exists());
+    panel.project_mount.as_ref().filter(there).cloned()
+}
+
+/// Whether the running sandbox of `panel` can be started anew where it works. Not
+/// one with a clone that the panel does not know, as it joined a sandbox that ran.
+fn can_rerun(panel: &AgentPanel) -> bool {
+    let config = panel.original_config.as_ref();
+    panel.supervisor_name().is_some()
+        && config.is_some_and(|c| {
+            c.sandbox.project.is_none()
+                || nanosb_host::agent::works_in_folder(&c.sandbox)
+                || kept_clone(panel, c).is_some()
+        })
+}
+
+/// Why the sandbox of `panel` can't be started now.
+fn busy(app: &App, panel_id: u64) -> Option<&'static str> {
+    if app.starts.contains_key(&panel_id) {
+        return Some("Its sandbox is still being started.");
     }
-    let clone = panel.project_mount.clone()?;
-    Some(Rerun { clone: Some(clone) })
+    let saving = app.saving.contains_key(&panel_id);
+    saving.then_some("Its project work is being saved. Try again in a moment.")
 }
 
 /// Restart panel `idx`'s running sandbox with the variables `/env` set, which an
 /// in-place restart would not give it.
 fn rerun_panel(app: &mut App, idx: usize, tx: &mpsc::UnboundedSender<AppEvent>) {
-    let panel = &mut app.panels[idx];
-    let (Some(rerun), Some(config)) = (rerun_of(panel), panel.original_config.clone()) else {
+    let panel = &app.panels[idx];
+    let Some(config) = panel.original_config.clone() else {
         return;
     };
     let panel_id = panel.panel_id;
-    let refused = if app.starts.contains_key(&panel_id) {
-        Err("Its sandbox is still being started.".to_string())
-    } else if app.saving.contains_key(&panel_id) {
-        Err("Its project work is being saved. Try again in a moment.".to_string())
-    } else {
+    let refused = busy(app, panel_id).map(str::to_string).or_else(|| {
         let dir = nanosb_host::supervisor::sandbox_dir(&config.sandbox.name);
-        nanosb_host::agent::check_restart_mounts(&dir)
-    };
-    if let Err(why) = refused {
+        nanosb_host::agent::check_restart_mounts(&dir).err()
+    });
+    if let Some(why) = refused {
         app.set_status_message(why);
         return;
     }
-    show_reconnecting(panel);
-    start_panel_as(app, config, panel_id, Some(rerun), tx);
+    show_reconnecting(&mut app.panels[idx]);
+    start_panel_as(app, config, panel_id, true, tx);
 }
 
 /// `panel` waits for a new terminal.
@@ -3592,8 +3669,12 @@ async fn handle_command_inner(app: &mut App, cmd: Command, tx: &mpsc::UnboundedS
                 let has_sidebar = app.show_mcp_sidebar || app.show_sandbox_sidebar;
                 super::grid::estimate_panel_inner_size(term_size.0, term_size.1, has_sidebar)
             };
-            if (app.panels.get(panel_idx)).is_some_and(|p| app.starts.contains_key(&p.panel_id)) {
-                app.set_status_message("Its sandbox is still being started.");
+            let busy = app
+                .panels
+                .get(panel_idx)
+                .and_then(|p| busy(app, p.panel_id));
+            if let Some(why) = busy {
+                app.set_status_message(why);
                 return;
             }
             if let Some(panel) = app.panels.get_mut(panel_idx) {
@@ -4075,7 +4156,7 @@ async fn handle_command_inner(app: &mut App, cmd: Command, tx: &mpsc::UnboundedS
                 None => {
                     let idx = app.resolve_panel_target(target.as_deref());
                     match idx.filter(|&i| {
-                        app.panels[i].env_changed && rerun_of(&app.panels[i]).is_some()
+                        app.panels[i].env_changed && can_rerun(&app.panels[i])
                     }) {
                         Some(idx) => rerun_panel(app, idx, tx),
                         None => handle_lifecycle(app, target.as_deref(), LifecycleOp::Restart),
@@ -6927,10 +7008,11 @@ fn handle_env(app: &mut App, assignment: Option<(String, String)>) {
             "Set {key}, but this panel has no sandbox to restart. Start nanosb with \
              {key} set, or give /add an --env-file with it."
         )
-    } else if runs && rerun_of(panel).is_none() {
+    } else if runs && !can_rerun(panel) {
         format!(
             "Set {key}. This panel joined a sandbox that ran already: /stop it, then \
-             /restart starts it with {key}, in a new clone of the project."
+             /restart saves its work to the project and starts it with {key}, in a \
+             new clone."
         )
     } else {
         let question = format!(

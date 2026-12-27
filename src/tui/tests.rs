@@ -3784,7 +3784,8 @@ mod a_start_under_way {
     /// A panel on a git project, whose supervisor says that the sandbox is
     /// `state` and goes no further. As nobody can ask it to end, it does so by
     /// itself: after 3 s (also "runs", which is "running"), one that is "running"
-    /// at once. The start has not begun yet.
+    /// at once, and one that "hangs" (running too) after a minute. The start has
+    /// not begun yet.
     async fn case(tag: &str, state: &str) -> Case {
         let env = crate::deploy::SPAWN_ENV.lock().await;
         ensure_fake_running_supervisor();
@@ -3801,8 +3802,12 @@ mod a_start_under_way {
             tmp.path().join("env").display(),
             sandbox_dir(&name).display(),
             r#"{"sandbox_name":"b","state":"STATE","pid":null,"exit_code":null,"started_at":"'$$'","config_hash":"x","supervisor_pid":"#
-                .replace("STATE", if state == "runs" { "running" } else { state }),
-            if state == "running" { 0 } else { 3 }
+                .replace("STATE", if ["runs", "hangs"].contains(&state) { "running" } else { state }),
+            match state {
+                "running" => 0,
+                "hangs" => 60,
+                _ => 3,
+            }
         );
         std::fs::write(&stub, script).unwrap();
         std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -3941,6 +3946,146 @@ mod a_start_under_way {
         assert_eq!(panel.clone_path, None);
         assert!(panel.config.sandbox.project.is_some(), "it is cloned again");
         let _ = sandbox::session::Session::delete(&project, true);
+    }
+
+    impl Case {
+        /// Until `done`, for 30 s at most.
+        async fn until(&mut self, what: &str, done: impl Fn(&Case) -> bool) {
+            let until = Instant::now() + Duration::from_secs(30);
+            while !done(self) {
+                assert!(Instant::now() < until, "{what}");
+                self.pump(Duration::from_millis(20)).await;
+            }
+        }
+
+        fn error(&self) -> Option<&str> {
+            self.app.panels[0].loading_error.as_deref()
+        }
+
+        /// A sandbox that runs, with work that is only in its clone, and `/env`
+        /// just asked for a restart.
+        async fn with_work_and_env(tag: &str, state: &str) -> (Case, PathBuf) {
+            let mut c = case(tag, state).await;
+            c.until("it runs", |c| c.app.panels[0].supervisor_name().is_some())
+                .await;
+            let clone = c.clones().remove(0);
+            std::fs::write(clone.join("work"), "by the agent").unwrap();
+            set_env(&mut c.app, "TYPED", "v").await;
+            (c, clone)
+        }
+
+        async fn restart(&mut self) {
+            let restart = Command::Restart {
+                target: None,
+                discard_unsaved: false,
+            };
+            handle_command(&mut self.app, restart, &self.tx).await;
+        }
+
+        /// The work is in the one clone there is, which the panel has.
+        fn goes_on_in(&self, clone: &Path) {
+            assert_eq!(self.clones(), [clone]);
+            assert!(clone.join("work").exists());
+            let mount = self.app.panels[0].project_mount.as_ref().unwrap();
+            assert_eq!(mount.worktree_base.as_deref(), Some(clone));
+        }
+
+        /// What the project's refs of saved work have of it.
+        fn saved_work(&self) -> String {
+            let git = |args: &[&str]| {
+                let out = std::process::Command::new("git")
+                    .args(args)
+                    .current_dir(self.tmp.path().join("project"))
+                    .output()
+                    .unwrap();
+                String::from_utf8_lossy(&out.stdout).into_owned()
+            };
+            let refs = git(&["for-each-ref", "--format=%(refname)", "refs/nanosb/"]);
+            let shown = refs.lines().map(|r| git(&["show", &format!("{r}:work")]));
+            shown.collect()
+        }
+
+        fn env_has_it(&self) -> bool {
+            let env = std::fs::read_to_string(self.tmp.path().join("env"));
+            env.is_ok_and(|env| env.contains("TYPED"))
+        }
+    }
+
+    /// A restart whose stop takes too long, and one whose start fails, leave the
+    /// work in a clone that the panel has; the next one goes on in it.
+    #[tokio::test]
+    async fn a_failed_restart_keeps_the_clone() {
+        let (mut c, clone) = Case::with_work_and_env("env-hang", "hangs").await;
+        c.restart().await;
+        c.until("the stop is given up", |c| c.app.starts.is_empty())
+            .await;
+        let error = c.error().unwrap();
+        assert!(
+            error.contains("still stopping") && error.contains("/restart"),
+            "{error}"
+        );
+        c.goes_on_in(&clone);
+        let force = nanosb_platform::process::StopKind::Force;
+        nanosb_platform::process::terminate(c.supervisor().unwrap(), force).unwrap();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+
+        // Stopped by now; this start fails.
+        let stub = std::env::var_os("NANOSB_BINARY_PATH").unwrap();
+        std::env::set_var("NANOSB_BINARY_PATH", "/usr/bin/false");
+        c.restart().await;
+        c.until("the start fails", |c| c.app.starts.is_empty())
+            .await;
+        let error = c.error().unwrap();
+        assert!(error.contains("/kill saves it"), "{error}");
+        c.goes_on_in(&clone);
+
+        std::env::set_var("NANOSB_BINARY_PATH", stub);
+        c.restart().await;
+        c.until("it is started", |c| c.app.starts.is_empty()).await;
+        assert_eq!(c.error(), None);
+        assert!(c.env_has_it());
+        c.goes_on_in(&clone);
+    }
+
+    /// The same with a sandbox that runs until it is asked: the stop works, the
+    /// start does not.
+    #[tokio::test]
+    async fn a_start_that_fails_after_the_stop_keeps_the_clone() {
+        let (mut c, clone) = Case::with_work_and_env("env-fail", "runs").await;
+        std::env::set_var("NANOSB_BINARY_PATH", "/usr/bin/false");
+        c.restart().await;
+        c.until("the start fails", |c| c.app.starts.is_empty())
+            .await;
+        assert!(c.error().is_some());
+        c.goes_on_in(&clone);
+        // `/kill` saves it to the project.
+        let kill = Command::Kill {
+            panel: None,
+            keep_clone: false,
+        };
+        handle_command(&mut c.app, kill, &c.tx).await;
+        c.until("it is killed", |c| c.app.panels.is_empty()).await;
+        assert!(c.clones().is_empty());
+        assert_eq!(c.saved_work(), "by the agent");
+    }
+
+    /// A panel that joined a sandbox does not know its clone: the sandbox's
+    /// records do, and the work in it is saved before there is a new one.
+    #[tokio::test]
+    async fn a_clone_only_the_records_name_is_saved_before_a_new_one() {
+        let (mut c, clone) = Case::with_work_and_env("env-joined", "runs").await;
+        c.app.panels[0].project_mount = None;
+        c.app.offered_restart = None;
+        let name = c.name.clone();
+        let down = move |_: &Case| super::super::run::kill_and_wait(&name, Duration::ZERO).is_ok();
+        c.until("it ended", down).await;
+        c.app.saving.clear();
+        c.restart().await;
+        c.until("it is started", |c| c.app.starts.is_empty()).await;
+        assert_eq!(c.error(), None);
+        assert_eq!(c.clones().len(), 1);
+        assert!(!c.clones().contains(&clone));
+        assert_eq!(c.saved_work(), "by the agent");
     }
 
     /// `/env` offers a restart; the sandbox then starts with the value, in the
