@@ -1351,16 +1351,18 @@ fn proxy_with(
     let within = Instant::now() + ENDING_WAIT;
     let last = match &req {
         Request::Logs(spec) if begun => {
-            // What it had not told yet. (Gone, when the log is another run's by now.)
+            // What it had not told yet. (Gone, when the log is another run's by now,
+            // or its folder was removed. Asked once the log is read.)
             let of_asked = |now: &SupervisorState| match &asked {
                 Some(asked) => is_end_of(now, asked),
                 None => !now.state.is_active(),
             };
-            let again = client.over_since(asked.as_ref())
-                && client.read_state().is_some_and(|now| !of_asked(&now));
             let mut log = proto::read_logs(client.sandbox_dir(), spec.source);
+            let gone = client
+                .read_state()
+                .is_none_or(|now| client.over_since(asked.as_ref()) && !of_asked(&now));
             match line {
-                _ if again => return send(writer, &Response::Error(hung_up(&name, begun))),
+                _ if gone => return send(writer, &Response::Error(hung_up(&name, begun))),
                 Some(last) => log.retain(|l| l.cursor > last),
                 None => drop(log.drain(..proto::log_start(spec, log.len()))),
             }

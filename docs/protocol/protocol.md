@@ -705,7 +705,7 @@ program ends, it is stopped, killed or removed, or its supervisor dies.
 |---|---|
 | `wait` | `wait` with the exit code and the state. When the supervisor died without saying how the run ended: `stopped` (`error` while it was starting) with 255 |
 | `status` | the state; once it is over, the terminal one |
-| `logs` with `follow: true` | the rest of the log, then `done`; an `error` frame (`transport`) when the rest is gone, as the sandbox was started again |
+| `logs` with `follow: true` | the rest of the log, then `done`; an `error` frame (`transport`) when the rest is gone, as the sandbox was started again or its folder removed |
 | `metrics_stream` | `done` |
 | `attach` | `guest exit` with the exit code |
 | `exec_stream`, `fs_write_stream` | `guest error` for the command, or an `error` frame (`transport`) |

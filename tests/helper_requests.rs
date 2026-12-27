@@ -652,32 +652,40 @@ fn a_follow_ends_with_the_rest_of_the_log() {
     client.still_works();
 }
 
-/// The rest of a log that is gone, as the sandbox was started again, is not passed
-/// off as its end.
+/// The rest of a log that is gone, as the sandbox was started again or its folder
+/// removed, is not passed off as its end.
 #[test]
 fn a_follow_says_when_the_rest_of_the_log_is_gone() {
     let helper = Helper::start();
-    let sandbox = helper.sandbox("sb", "running", None);
-    let pid = Some(std::process::id());
-    let me = nanosb_platform::process::ProcessHandle::open(std::process::id() as i32).unwrap();
-    let mine = json!({"supervisor_created": me.creation_stamp().unwrap()});
-    sandbox.state_of("running", None, pid, mine);
-    let listener = sandbox.listen();
-    let mut client = helper.client();
-    client.send(&request(
-        json!({"type": "logs", "name": "sb", "follow": true}),
-    ));
-    let (mut asked, _) = accept(&listener);
-    asked.answer(&ok());
-    sandbox.state_of("stopped", Some(0), None, json!({"supervisor_created": 7}));
-    drop(asked);
-    drop(listener);
-    assert_eq!(client.next(), ok());
-    let last = client.next();
-    assert!(
-        matches!(&last, Response::Error(e) if e.code == ErrorCode::Transport),
-        "{last:?}"
-    );
+    for removed in [false, true] {
+        let sandbox = helper.sandbox("sb", "running", None);
+        let pid = Some(std::process::id());
+        let me = nanosb_platform::process::ProcessHandle::open(std::process::id() as i32).unwrap();
+        let mine = json!({"supervisor_created": me.creation_stamp().unwrap()});
+        sandbox.state_of("running", None, pid, mine);
+        let listener = sandbox.listen();
+        let mut client = helper.client();
+        client.send(&request(
+            json!({"type": "logs", "name": "sb", "follow": true}),
+        ));
+        let (mut asked, _) = accept(&listener);
+        asked.answer(&ok());
+        asked.answer(&log_event(0, "one"));
+        assert_eq!(client.next(), ok());
+        assert_eq!(client.next(), log_event(0, "one"));
+        match removed {
+            true => std::fs::remove_dir_all(&sandbox.dir).unwrap(),
+            false => sandbox.state_of("stopped", Some(0), None, json!({"supervisor_created": 7})),
+        }
+        drop(asked);
+        drop(listener);
+        let last = client.next();
+        assert!(
+            matches!(&last, Response::Error(e) if e.code == ErrorCode::Transport),
+            "removed: {removed}: {last:?}"
+        );
+        client.still_works();
+    }
 }
 
 /// An upload whose sandbox ends says so, and does not leave its client waiting
