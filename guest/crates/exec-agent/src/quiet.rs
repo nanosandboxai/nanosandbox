@@ -137,7 +137,8 @@ fn besides(mut all: Vec<Program>, me: i32, parent_works: bool) -> Vec<Program> {
 }
 
 /// The program in a `/proc/<pid>/stat`, if it runs: not one that ended and is only not
-/// reaped, nor a thread of the kernel's.
+/// reaped, nor a thread of the kernel's. A program whose first thread has ended says
+/// that it has ended too, while its other threads go on.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn runs(stat: &str) -> Option<Program> {
     const PF_KTHREAD: u64 = 0x0020_0000;
@@ -149,7 +150,11 @@ fn runs(stat: &str) -> Option<Program> {
     let parent = fields.next()?.parse().ok()?;
     // pgrp, session, tty, tpgid, flags
     let flags: u64 = fields.nth(4)?.parse().ok()?;
-    let lives = !matches!(state, "Z" | "X" | "x") && flags & PF_KTHREAD == 0;
+    // minflt, cminflt, majflt, cmajflt, utime, stime, cutime, cstime, priority, nice,
+    // num_threads
+    let threads: u64 = fields.nth(10)?.parse().ok()?;
+    let ended = matches!(state, "Z" | "X" | "x") && threads <= 1;
+    let lives = !ended && flags & PF_KTHREAD == 0;
     lives.then(|| Program {
         pid: pid.trim().parse().unwrap_or(0),
         parent,
@@ -165,12 +170,15 @@ mod tests {
     #[test]
     fn the_dead_and_the_kernels_own_do_not_run() {
         let stat = |name: &str, state: &str, flags: u64| {
-            format!("7 ({name}) {state} 1 7 7 0 -1 {flags} 0 0")
+            format!("7 ({name}) {state} 1 7 7 0 -1 {flags} 0 0 0 0 0 0 0 0 20 0 1 0 5")
         };
         let name = |stat: String| runs(&stat).map(|p| p.name);
         assert_eq!(name(stat("sh", "S", 0x40_0000)).unwrap(), "sh");
         assert_eq!(name(stat("a) R (b", "D", 0)).unwrap(), "a) R (b");
         assert_eq!(runs(&stat("sh", "Z", 0)), None);
+        // Its first thread ended, and another one goes on.
+        let goes_on = stat("sh", "Z", 0).replace(" 20 0 1 0 5", " 20 0 2 0 5");
+        assert_eq!(runs(&goes_on).map(|p| p.name).unwrap(), "sh");
         assert_eq!(runs(&stat("kworker/0", "I", 0x0420_8060)), None);
     }
 
@@ -236,8 +244,22 @@ mod tests {
                     return 10;
                 }
             }
+            // One whose first thread has ended, and whose second one goes on writing.
+            let grows = std::env::temp_dir().join(format!("nsb-grows-{}", std::process::id()));
+            let headless = unsafe { libc::fork() };
+            if headless == 0 {
+                let to = grows.clone();
+                std::thread::spawn(move || loop {
+                    use std::io::Write;
+                    let f = std::fs::File::options().create(true).append(true).open(&to);
+                    let _ = f.and_then(|mut f| f.write_all(b"x"));
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                });
+                unsafe { libc::syscall(libc::SYS_exit, 0) };
+            }
+            let size = || std::fs::metadata(&grows).map_or(0, |m| m.len());
             std::thread::sleep(std::time::Duration::from_millis(300));
-            if others().len() < 3 {
+            if others().len() < 4 || !others().iter().any(|p| p.pid == headless) || size() == 0 {
                 return 11;
             }
             let ask = Quiesce {
@@ -255,6 +277,13 @@ mod tests {
                 let line = format!("\nleft: {:?}\n", states.collect::<Vec<_>>());
                 unsafe { libc::write(2, line.as_ptr().cast(), line.len()) };
                 return 12;
+            }
+            let then = size();
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            let still = size() != then;
+            let _ = std::fs::remove_file(&grows);
+            if still {
+                return 20;
             }
             // An interactive shell alone does not take the whole time.
             let mut c = Command::new("setsid");
