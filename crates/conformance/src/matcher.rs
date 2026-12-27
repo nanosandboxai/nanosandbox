@@ -58,8 +58,8 @@ pub fn required_capability(ty: &str) -> Option<Capability> {
 pub fn names_no_sandbox(req: &Request) -> bool {
     match req {
         Request::Status { name }
-        | Request::Start { name }
-        | Request::Restart { name }
+        | Request::Start { name, .. }
+        | Request::Restart { name, .. }
         | Request::Stop { name, .. }
         | Request::Kill { name, .. }
         | Request::Wait { name, .. }

@@ -37,6 +37,7 @@ must check that a capability is present before calling the verbs it gates
 | `snapshots` | `snapshot/*` verbs |
 | `pause` | pause / resume |
 | `restart` | restart (in-process when running, helper-spawned when stopped) |
+| `start_env` | `env` of `start` / `restart` of a stopped sandbox (helper only) |
 | `networking` | publish TCP/UDP ports + policy passthrough |
 | `handles` | labels + handles |
 | `ephemeral` | ephemeral sandboxes |
@@ -289,6 +290,36 @@ not kill it to detach, nor expect a VM to survive their restart if the
 supervisor goes with them (a service manager that kills the whole control
 group takes the sandboxes along).
 
+**What a killed supervisor leaves.** The VM and gvproxy end when their
+supervisor is gone, however it ended (macOS and Linux: the VM looks for it, and
+a small helper process waits for gvproxy's; Windows: a job object). `nanosb gc`
+ends a gvproxy that was left all the same, if its command line proves that it is
+a sandbox's and nobody owns it. Cloud / shim impact: one more process
+(`nanosb-heir`, `/bin/sh`) beside each networked sandbox.
+
+**The guest's clock follows the host's**, over the exec channel
+([exec-channel.md](protocol/exec-channel.md#the-guests-clock-v2)). Cloud / shim
+impact: a workload that sets its sandbox's clock as root has it set back within a
+minute. After a resume the clock is right within about a second (about ten at most).
+
+**A published port works, or the start fails.** A port that another program has,
+or a `bind_address` other than loopback, was only a line in the log on macOS and
+Linux; it is the reason of a failed start now, on every system, and it is found before the
+VM boots: nothing of the workload has run. The same port asked for twice is
+published once. Cloud / shim
+impact: a taken `host_port` fails the pod's start instead of leaving it
+unreachable.
+
+**A start of a stopped sandbox needs its environment.** `origin.json` has the
+names of the variables and where each came from, never a value (but those that
+the agent's own plan sets, such as `TMPDIR`: `own_env`). `nanosb_host::boot_env`
+looks them up again for every front door; a name without a value refuses the
+start before anything is touched. A sandbox of an earlier version without names on
+record starts with a notice. Cloud / shim impact: none for `nanosb
+supervise`, which gets the whole spec at each start; a caller that starts a
+stopped sandbox through the helper gets `invalid_state` with the names instead of
+a sandbox without them, and sends `env` ([protocol](protocol/protocol.md#restart)).
+
 **A restart is a new run.** An in-place `restart` writes `starting` with a
 new `started_at` (the restart handler), and the supervisor keeps that
 `started_at` in every state it then writes for the run: `running`, the
@@ -325,12 +356,7 @@ another detail; `nanosb_host::deploy::StartWatch`), however long it takes in
 all, and the error names the phase and how far it got. Cloud / shim impact: a
 guest that needs longer than 90 s fails the start unless the node agent /
 shim sets `NANOSB_GUEST_WAIT_SECS` for `nanosb supervise`. A sandbox
-with no exec channel (no `vsock_socket`) has nothing to wait for: it is
-`running` at once, and when its VM ends before the workload's program ran (a
-boot that failed, a VM that crashed, a program that is not there), it ends
-`error` with the same `failure`, not `stopped`. With a disk image of the user's
-as its root nobody can tell whether the program ran: it ends `stopped` with the
-VM's exit code, unless the boot names a damaged disk.
+with no exec channel (no `vsock_socket`) has nothing to wait for.
 
 **The control socket while the sandbox starts.** The supervisor binds
 `control.sock` right after it writes `starting`, before the image pull and

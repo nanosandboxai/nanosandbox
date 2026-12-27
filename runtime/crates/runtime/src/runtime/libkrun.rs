@@ -56,7 +56,9 @@ pub struct BootVmRequest {
     /// Port mappings (host, guest, protocol)
     pub port_mappings: Vec<(u16, u16, String)>,
     /// virtiofs shares as `(tag, host_path, read_only)` (the guest mount point travels in
-    /// `NANOSB_MOUNTS`).
+    /// `NANOSB_MOUNTS`). A supervisor of v0.3.0 that restarts its sandbox after an
+    /// update starts this program with `(tag, host_path)`.
+    #[serde(deserialize_with = "shares")]
     pub mounts: Vec<(String, String, bool)>,
     /// DNS servers
     pub dns: Vec<String>,
@@ -765,6 +767,25 @@ fn bind_to_owner() -> std::result::Result<(), String> {
     // Held until this process ends.
     std::mem::forget(lock);
     Ok(())
+}
+
+/// [`BootVmRequest::mounts`]. (v0.3.0 made a share read-only in the guest alone.)
+fn shares<'de, D>(from: D) -> std::result::Result<Vec<(String, String, bool)>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(serde::Deserialize)]
+    #[serde(untagged)]
+    enum Share {
+        Now(String, String, bool),
+        V030(String, String),
+    }
+    let shares = <Vec<Share> as serde::Deserialize>::deserialize(from)?;
+    let share = |share| match share {
+        Share::Now(tag, path, read_only) => (tag, path, read_only),
+        Share::V030(tag, path) => (tag, path, false),
+    };
+    Ok(shares.into_iter().map(share).collect())
 }
 
 /// Entry point for the `internal-boot-vm` subprocess.
@@ -2196,12 +2217,11 @@ impl LibkrunRuntime {
         }
 
         // Collect port mappings (preserving protocol for gvproxy forwarding)
-        let port_mappings: Vec<(u16, u16, String)> = config
-            .network
-            .port_mappings
-            .iter()
-            .map(|pm| (pm.host_port, pm.container_port, pm.protocol.clone()))
-            .collect();
+        let port_mappings: Vec<(u16, u16, String)> =
+            super::ports_to_publish(&config.network.port_mappings)?
+                .into_iter()
+                .map(|(host, guest, proto)| (host, guest, proto.to_string()))
+                .collect();
 
         // DNS servers
         let dns = if !config.network.dns.is_empty() {
@@ -2403,6 +2423,11 @@ impl LibkrunRuntime {
         };
 
         info!("Starting VM for sandbox '{}'", id);
+        // Before the workload does anything.
+        if let Err(e) = self.publish_ports(id).await {
+            let _ = self.destroy(id).await;
+            return Err(e);
+        }
 
         // Clone state for the blocking task
         let (
@@ -2496,28 +2521,11 @@ impl LibkrunRuntime {
             ));
         }
 
-        // Expose user-configured port mappings and DNS zones via gvproxy
+        // Expose user-configured DNS zones via gvproxy
         {
             let sandboxes = self.lock_sandboxes();
             if let Some(state) = sandboxes.get(id) {
                 if let Some(ref gvproxy) = state.gvproxy {
-                    for (hp, gp, proto) in &state.port_mappings {
-                        match gvproxy.expose_port(*hp, *gp, proto) {
-                            Ok(()) => {
-                                info!(
-                                    "Exposed user port via gvproxy: host:{} -> guest:{} ({})",
-                                    hp, gp, proto
-                                );
-                            }
-                            Err(e) => {
-                                warn!(
-                                    "Failed to expose user port via gvproxy: host:{} -> guest:{} ({}): {}",
-                                    hp, gp, proto, e
-                                );
-                            }
-                        }
-                    }
-
                     for (name, ip) in &state.dns_zones {
                         match gvproxy.add_dns_zone(name, ip) {
                             Ok(()) => {
@@ -3036,6 +3044,11 @@ impl LibkrunRuntime {
         };
 
         info!("Starting VM (next mode) for sandbox '{}'", id);
+        // Before the workload does anything.
+        if let Err(e) = self.publish_ports(id).await {
+            let _ = self.destroy(id).await;
+            return Err(e);
+        }
 
         let (
             rootfs_path,
@@ -3145,28 +3158,11 @@ impl LibkrunRuntime {
             ));
         }
 
-        // Expose user-configured port mappings and DNS zones via gvproxy
+        // Expose user-configured DNS zones via gvproxy
         {
             let sandboxes = self.lock_sandboxes();
             if let Some(state) = sandboxes.get(id) {
                 if let Some(ref gvproxy) = state.gvproxy {
-                    for (hp, gp, proto) in &state.port_mappings {
-                        match gvproxy.expose_port(*hp, *gp, proto) {
-                            Ok(()) => {
-                                info!(
-                                    "Exposed user port via gvproxy: host:{} -> guest:{} ({})",
-                                    hp, gp, proto
-                                );
-                            }
-                            Err(e) => {
-                                warn!(
-                                    "Failed to expose user port via gvproxy: host:{} -> guest:{} ({}): {}",
-                                    hp, gp, proto, e
-                                );
-                            }
-                        }
-                    }
-
                     for (name, ip) in &state.dns_zones {
                         match gvproxy.add_dns_zone(name, ip) {
                             Ok(()) => {
@@ -3298,6 +3294,41 @@ impl LibkrunRuntime {
             warn!("staged files of sandbox '{id}': {e}");
         }
 
+        Ok(())
+    }
+
+    /// Publish the sandbox's ports through its gvproxy (without one libkrun does it).
+    /// A port that can't be published is an error: it would lead nowhere, or to the
+    /// program that has it. The gvproxy of a killed run may have it for a moment.
+    /// It stays published while the gvproxy lives, also over a restart in place.
+    async fn publish_ports(&self, id: &str) -> Result<()> {
+        let ports = match self.lock_sandboxes().get(id) {
+            Some(state) if state.gvproxy.as_ref().is_some_and(|g| !g.published) => {
+                state.port_mappings.clone()
+            }
+            _ => return Ok(()),
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        for (host, guest, proto) in ports {
+            loop {
+                let done = match self.lock_sandboxes().get(id).map(|s| &s.gvproxy) {
+                    Some(Some(gvproxy)) => gvproxy.expose_port(host, guest, &proto),
+                    _ => Err("the sandbox was stopped".to_string()),
+                };
+                match done {
+                    Ok(()) => break,
+                    Err(e) if std::time::Instant::now() >= deadline => {
+                        return Err(Error::SandboxCreationFailed(format!(
+                            "port {host} ({proto}) can't be published on 127.0.0.1: {e}"
+                        )));
+                    }
+                    Err(_) => tokio::time::sleep(std::time::Duration::from_millis(200)).await,
+                }
+            }
+        }
+        if let Some(state) = self.lock_sandboxes().get_mut(id) {
+            state.gvproxy.iter_mut().for_each(|g| g.published = true);
+        }
         Ok(())
     }
 
@@ -3613,6 +3644,29 @@ mod tests {
     const PASSWD: &str =
         "root:x:0:0:root:/root:/bin/sh\ndeveloper:x:1000:1000:Dev:/home/developer:/bin/bash\n";
     const GROUP: &str = "root:x:0:\ndeveloper:x:1000:\nwheel:x:10:\n";
+
+    /// What a supervisor of v0.3.0, which runs on after an update, gives the program
+    /// of this version when it restarts its sandbox.
+    #[test]
+    fn the_boot_request_of_v0_3_0_is_read() {
+        let request = |mounts: &str| {
+            format!(
+                r#"{{"sandbox_id":"i","rootfs_path":"/r","cpus":1,"memory_mb":512,"command":"sh",
+                "command_args":[],"network_scope":"any","port_mappings":[],"mounts":{mounts},
+                "dns":[],"gvproxy_socket":null,"runtime_mode":"next",
+                "console":{{"stdin_fd":3,"stdout_fd":4,"stderr_fd":5,"tty":false}},
+                "extra_mounts":[{{"tag":"agent","host_path":"/a","target":"/agent","readonly":false}}]}}"#
+            )
+        };
+        let read = |mounts: &str| serde_json::from_str::<BootVmRequest>(&request(mounts));
+        let old = read(r#"[["mount0","/data"]]"#).unwrap();
+        assert_eq!(old.mounts, [("mount0".into(), "/data".into(), false)]);
+        let now = read(r#"[["mount0","/data",true]]"#).unwrap();
+        assert_eq!(now.mounts, [("mount0".into(), "/data".into(), true)]);
+        let written = serde_json::to_string(&now).unwrap();
+        assert!(written.contains(r#"["mount0","/data",true]"#), "{written}");
+        assert!(read(r#"[["mount0"]]"#).is_err());
+    }
 
     #[test]
     fn resolve_by_name() {

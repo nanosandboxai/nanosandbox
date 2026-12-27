@@ -818,15 +818,6 @@ fn truncate_to_width(s: &str, width: usize) -> String {
     out
 }
 
-/// `s` in `width` columns: whole, or its beginning and `...`.
-fn shorten(s: &str, width: usize) -> String {
-    use unicode_width::UnicodeWidthStr;
-    match s.width() <= width {
-        true => s.to_string(),
-        false => format!("{}...", truncate_to_width(s, width.saturating_sub(3))),
-    }
-}
-
 /// Render the files section of the sidebar with Modified/Committed tabs.
 fn render_files_section(frame: &mut Frame, area: Rect, app: &App) {
     let theme = app.theme;
@@ -1252,7 +1243,12 @@ fn render_headless_panel(frame: &mut Frame, area: Rect, panel: &AgentPanel, them
         _ => theme.text_muted,
     };
 
-    let task_display = shorten(&state.task, (area.width as usize).saturating_sub(20));
+    let task_display = if state.task.len() > (area.width as usize).saturating_sub(20) {
+        let max = (area.width as usize).saturating_sub(23);
+        format!("{}...", &state.task[..max.min(state.task.len())])
+    } else {
+        state.task.clone()
+    };
 
     let header_lines = vec![
         Line::from(vec![
@@ -1620,7 +1616,11 @@ fn render_loading_animation(frame: &mut Frame, area: Rect, panel: &AgentPanel, t
     if let Some(ref msg) = panel.loading_message {
         if next_y < area.y + area.height {
             let max_width = area.width as usize;
-            let truncated = shorten(msg, max_width);
+            let truncated = if msg.len() > max_width {
+                format!("{}...", &msg[..max_width.saturating_sub(3)])
+            } else {
+                msg.clone()
+            };
             let msg_widget = Paragraph::new(truncated)
                 .style(Style::new().fg(theme.accent))
                 .alignment(Alignment::Center);
@@ -1633,7 +1633,11 @@ fn render_loading_animation(frame: &mut Frame, area: Rect, panel: &AgentPanel, t
     if let Some(ref error) = panel.loading_error {
         if next_y < area.y + area.height {
             let max_width = area.width as usize;
-            let truncated = shorten(error, max_width);
+            let truncated = if error.len() > max_width {
+                format!("{}...", &error[..max_width.saturating_sub(3)])
+            } else {
+                error.clone()
+            };
             let error_widget = Paragraph::new(truncated)
                 .style(Style::new().fg(theme.error))
                 .alignment(Alignment::Center);

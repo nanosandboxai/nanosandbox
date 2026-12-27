@@ -83,18 +83,6 @@ pub fn path_file_id(path: &Path) -> io::Result<FileId> {
     return crate::fs_windows::path_file_id(path);
 }
 
-/// Whether the open `lock` is the file at `path`, and not one that was removed: what
-/// a lock file that is deleted by its holder has to be asked once it is locked.
-/// Where the file system tells no ids, that there is a file is all to go by.
-pub fn is_at(lock: &File, path: &Path) -> bool {
-    match (file_id(lock), path_file_id(path)) {
-        (Ok(held), Ok(there)) => held == there,
-        // (Not looked for again: another one's may be there by now.)
-        (_, Err(e)) if e.kind() == io::ErrorKind::NotFound => false,
-        _ => path.exists(),
-    }
-}
-
 /// The error for a link refused by [`open_nofollow`] on Windows.
 #[cfg(windows)]
 pub(crate) fn refused_link(path: &Path) -> io::Error {

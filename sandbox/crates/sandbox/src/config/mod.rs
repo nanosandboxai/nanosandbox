@@ -256,9 +256,11 @@ fn builtin_agent_defaults() -> HashMap<AgentType, AgentComputeDefaults> {
     m
 }
 
-/// Returns the path to the user override file: `~/.nanosandbox/agent_defaults.yaml`.
+/// Returns the path to the user override file: `agent_defaults.yaml` in
+/// `$NANOSB_HOME` (default `~/.nanosandbox`); while there is none, the one that
+/// v0.3.0 read in `~/.nanosandbox` also with a `NANOSB_HOME`.
 pub fn agent_defaults_path() -> PathBuf {
-    nanosb_platform::sys::nanosb_home().join("agent_defaults.yaml")
+    crate::project::file_to_read("agent_defaults.yaml")
 }
 
 /// Load agent compute defaults, merging built-in values with any user overrides.
@@ -527,10 +529,6 @@ pub struct AgentSandboxConfig {
     /// always does on macOS and Linux.
     #[serde(default)]
     pub own_disk: bool,
-    /// The whole path of the folder of the file it comes from: what the relative
-    /// paths in that file start at.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub config_dir: Option<std::path::PathBuf>,
     /// MCP server definitions.
     pub mcp_servers: HashMap<String, McpServerConfig>,
     /// Agent definition name from registry.
@@ -569,7 +567,6 @@ impl Default for AgentSandboxConfig {
     fn default() -> Self {
         Self {
             own_disk: false,
-            config_dir: None,
             sandbox: runtime_config::SandboxConfig::default(),
             mcp_servers: HashMap::new(),
             agent: None,

@@ -317,8 +317,8 @@ fn parse_port(s: &str) -> Result<PortMapping, String> {
 
 /// Resolve a SandboxFile into a list of (sandbox_key, AgentSandboxConfig) pairs.
 ///
-/// `config_dir` is the directory containing the sandbox.yml file: relative
-/// `project.path` and `mounts` paths start there, and become whole paths.
+/// `config_dir` is the directory containing the sandbox.yml file,
+/// used to resolve relative `project.path` values.
 pub fn resolve_sandbox_configs(
     file: &SandboxFile,
     config_dir: &Path,
@@ -348,23 +348,68 @@ pub fn resolve_sandbox_configs_isolated(
     Ok((configs, vars))
 }
 
+/// The entry `name` of the config file at `path`, for a start of a sandbox that it
+/// made: variables of its `env` whose value can't be had any more (an unset
+/// `${VAR}`, an `env_file` that is gone) are left out, and why is returned. `host`
+/// looks up variables in place of the process environment.
+pub fn manifest_sandbox(
+    path: &Path,
+    name: &str,
+    host: &dyn Fn(&str) -> Option<String>,
+) -> Result<(AgentSandboxConfig, Vec<String>), String> {
+    let content = std::fs::read_to_string(path)
+        .map_err(|e| format!("Failed to read {}: {}", path.display(), e))?;
+    let mut file = parse_sandbox_file(&content)?;
+    file.sandboxes
+        .retain(|key, def| def.name.as_deref().unwrap_or(key) == name);
+    let mut scope = EnvFileScope::Restart {
+        vars: HashMap::new(),
+        host,
+        problems: Vec::new(),
+    };
+    let dir = path.parent().unwrap_or(Path::new("."));
+    let mut configs = resolve_with_scope(&file, dir, &mut scope)?;
+    let EnvFileScope::Restart { problems, .. } = scope else {
+        unreachable!("the scope stays what it is")
+    };
+    match (configs.pop(), configs.is_empty()) {
+        (Some((_, config)), true) => Ok((config, problems)),
+        (None, _) => Err(format!("{} has no sandbox '{name}'", path.display())),
+        _ => Err(format!(
+            "Sandbox name '{name}' is defined more than once in {}",
+            path.display()
+        )),
+    }
+}
+
 /// Where `env_file` values go so `${VAR}` in `env:` resolves.
-enum EnvFileScope {
+enum EnvFileScope<'a> {
     /// Exported into the process environment when unset (the CLI).
     Process,
     /// Kept in a local overlay (never exported).
     Local(EnvFileVars),
+    /// As `Local`, with another lookup than the process environment, and what
+    /// can't be had noted instead of refused ([`manifest_sandbox`]).
+    Restart {
+        vars: EnvFileVars,
+        host: &'a dyn Fn(&str) -> Option<String>,
+        problems: Vec<String>,
+    },
 }
 
-impl EnvFileScope {
+impl EnvFileScope<'_> {
     fn absorb(&mut self, vars: &HashMap<String, String>) {
         for (k, v) in vars {
-            if std::env::var(k).is_ok() {
+            let set = match self {
+                EnvFileScope::Restart { host, .. } => host(k).is_some(),
+                _ => std::env::var(k).is_ok(),
+            };
+            if set {
                 continue;
             }
             match self {
                 EnvFileScope::Process => std::env::set_var(k, v),
-                EnvFileScope::Local(local) => {
+                EnvFileScope::Local(local) | EnvFileScope::Restart { vars: local, .. } => {
                     local.entry(k.clone()).or_insert_with(|| v.clone());
                 }
             }
@@ -379,6 +424,48 @@ impl EnvFileScope {
                     .ok()
                     .or_else(|| local.get(name).cloned())
             }),
+            EnvFileScope::Restart { vars, host, .. } => expand_env_vars_with(input, &|name| {
+                host(name).or_else(|| vars.get(name).cloned())
+            }),
+        }
+    }
+
+    /// Add an `env_file`, then the `env` beside it, to `env`.
+    fn merge(
+        &mut self,
+        env: &mut HashMap<String, String>,
+        env_file: Option<&str>,
+        vars: Option<&HashMap<String, String>>,
+        config_dir: &Path,
+    ) -> Result<(), String> {
+        if let Some(path) = env_file {
+            match load_env_file(path, config_dir) {
+                Ok(file_vars) => {
+                    self.absorb(&file_vars);
+                    env.extend(file_vars);
+                }
+                Err(why) => self.lacks(why)?,
+            }
+        }
+        for (k, v) in vars.into_iter().flatten() {
+            match self.expand(v) {
+                Ok(v) => drop(env.insert(k.clone(), v)),
+                Err(why) => {
+                    self.lacks(why)?;
+                    env.remove(k);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn lacks(&mut self, why: String) -> Result<(), String> {
+        match self {
+            EnvFileScope::Restart { problems, .. } => {
+                problems.push(why);
+                Ok(())
+            }
+            _ => Err(why),
         }
     }
 }
@@ -386,11 +473,9 @@ impl EnvFileScope {
 fn resolve_with_scope(
     file: &SandboxFile,
     config_dir: &Path,
-    scope: &mut EnvFileScope,
+    scope: &mut EnvFileScope<'_>,
 ) -> Result<Vec<(String, AgentSandboxConfig)>, String> {
     let mut results = Vec::new();
-    // What is saved must mean the same folder wherever it is read.
-    let config_dir = &whole_dir(config_dir)?;
 
     for (key, def) in &file.sandboxes {
         let defaults = &file.defaults;
@@ -461,25 +546,11 @@ fn resolve_with_scope(
         // in env: sections resolve correctly without requiring the user to export them first.
         // (The isolated variant keeps them in a local overlay instead.)
         let mut env = HashMap::new();
-        if let Some(ref path) = defaults.env_file {
-            let file_vars = load_env_file(path, config_dir)?;
-            scope.absorb(&file_vars);
-            env.extend(file_vars);
-        }
-        if let Some(ref defaults_env) = defaults.env {
-            for (k, v) in defaults_env {
-                env.insert(k.clone(), scope.expand(v)?);
-            }
-        }
-        if let Some(ref path) = def.env_file {
-            let file_vars = load_env_file(path, config_dir)?;
-            scope.absorb(&file_vars);
-            env.extend(file_vars);
-        }
-        if let Some(ref def_env) = def.env {
-            for (k, v) in def_env {
-                env.insert(k.clone(), scope.expand(v)?);
-            }
+        for (file, vars) in [
+            (&defaults.env_file, &defaults.env),
+            (&def.env_file, &def.env),
+        ] {
+            scope.merge(&mut env, file.as_deref(), vars.as_ref(), config_dir)?;
         }
         config.env = env;
 
@@ -761,52 +832,10 @@ fn resolve_with_scope(
         }
 
         agent_config.sandbox = config;
-        agent_config.config_dir = Some(config_dir.clone());
         results.push((key.clone(), agent_config));
     }
 
     Ok(results)
-}
-
-/// The whole path of the folder `dir` (`""` is the current one), without `.` and
-/// `..`: one text for a folder however it was named from wherever.
-fn whole_dir(dir: &Path) -> Result<std::path::PathBuf, String> {
-    use nanosb_platform::fs::path_file_id;
-    use std::path::Component;
-    let named = if dir.as_os_str().is_empty() {
-        Path::new(".")
-    } else {
-        dir
-    };
-    let whole = std::path::absolute(named).map_err(|e| format!("{}: {e}", dir.display()))?;
-    if !whole.components().any(|c| c == Component::ParentDir) {
-        return Ok(whole);
-    }
-    let mut short = std::path::PathBuf::new();
-    for c in whole.components() {
-        match c {
-            Component::ParentDir => drop(short.pop()),
-            c => short.push(c),
-        }
-    }
-    // Not so where a link comes before the `..`.
-    match (path_file_id(&short), path_file_id(&whole)) {
-        (Ok(a), Ok(b)) if a == b => Ok(short),
-        _ => Ok(match whole.canonicalize() {
-            Ok(real) => nanosb_platform::path::simplify(&real),
-            Err(_) => whole,
-        }),
-    }
-}
-
-/// The whole path of the config file `file`, in the folder its relative paths
-/// start at.
-pub fn whole_config_file(file: &Path) -> Result<std::path::PathBuf, String> {
-    let dir = whole_dir(file.parent().unwrap_or(Path::new("")))?;
-    Ok(match file.file_name() {
-        Some(name) => dir.join(name),
-        None => dir,
-    })
 }
 
 /// A path from a config file: `~` expanded, absolute paths kept (`/x`, and on
@@ -2679,31 +2708,6 @@ sandboxes:
             c.sandbox.project.as_ref().unwrap().path,
             Path::new(r"E:\code\my repo")
         );
-    }
-
-    #[test]
-    fn a_folder_has_one_whole_path() {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = nanosb_platform::path::simplify(&tmp.path().canonicalize().unwrap());
-        let work = root.join("work");
-        std::fs::create_dir_all(work.join("app")).unwrap();
-        for named in ["work", "work/.", "work/app/..", "./work/../work"] {
-            let whole = whole_dir(&root.join(named)).unwrap();
-            assert_eq!(whole.as_os_str(), work.as_os_str(), "{named}");
-        }
-        assert_eq!(
-            whole_config_file(&root.join("work/../work/sandbox.yml")).unwrap(),
-            work.join("sandbox.yml")
-        );
-        let here = std::env::current_dir().unwrap();
-        assert_eq!(whole_dir(Path::new("")).unwrap(), here);
-        assert_eq!(whole_dir(Path::new("a")).unwrap(), here.join("a"));
-        // `..` after a link is above what the link leads to.
-        #[cfg(unix)]
-        {
-            std::os::unix::fs::symlink(work.join("app"), root.join("link")).unwrap();
-            assert_eq!(whole_dir(&root.join("link/..")).unwrap(), work);
-        }
     }
 
     /// `--config sandbox.yml` run from the directory that holds it names the

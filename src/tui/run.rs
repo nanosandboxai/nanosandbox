@@ -512,10 +512,6 @@ pub(crate) async fn shut_down(
     for clone in app.saving.values() {
         sandbox::clone_worker::stop_saving(clone);
     }
-    for (_, (clone, task)) in app.backups.drain() {
-        sandbox::clone_worker::stop_saving(&clone);
-        let _ = task.await;
-    }
 
     // The starts under way: nobody else would stop what they make.
     let mut undone: Vec<_> = app.undoing.take().into_iter().collect();
@@ -547,7 +543,6 @@ pub(crate) async fn shut_down(
                 panel_id,
                 name,
                 project_mount,
-                joined,
                 ..
             } = event
             else {
@@ -558,7 +553,6 @@ pub(crate) async fn shut_down(
                 panel.set_supervisor(name);
                 if project_mount.is_some() {
                     panel.project_mount = project_mount;
-                    panel.made_elsewhere = joined;
                 }
             }
         }
@@ -603,9 +597,7 @@ pub(crate) async fn shut_down(
         // Suspend session: auto-commit + sync but keep clones alive.
         eprintln!("Suspending session...");
         for panel in &mut app.panels {
-            if let Some(left) = left_elsewhere(panel) {
-                eprintln!("{left}");
-            } else if let Some(ref mut pm) = panel.project_mount {
+            if let Some(ref mut pm) = panel.project_mount {
                 let _ = pm.suspend();
             }
         }
@@ -640,11 +632,6 @@ pub(crate) async fn shut_down(
     } else {
         // Full teardown: auto-commit + sync + remove clones.
         for panel in &mut app.panels {
-            if let Some(left) = left_elsewhere(panel) {
-                eprintln!("{left}");
-                panel.project_mount = None;
-                continue;
-            }
             let name = panel.sandbox_name().map(str::to_string);
             let runs = name.as_ref().is_some_and(|n| still_running.contains(n));
             if let Some(mut pm) = panel.project_mount.take() {
@@ -984,12 +971,6 @@ async fn handle_event_inner(
             });
             app.system_message_ticks = None;
         }
-        AppEvent::KillLoses { panel_id, what } => {
-            if app.killing.as_ref().is_some_and(|k| k.panel_id == panel_id) {
-                app.set_status_message(what.clone());
-                app.kill_loses = Some(what);
-            }
-        }
         AppEvent::PanelText { panel_id, text } => match text {
             Ok(content) => {
                 let message = ChatMessage {
@@ -1012,9 +993,14 @@ async fn handle_event_inner(
             panel_id,
             mount,
             saved,
+            ended,
         } => {
             app.saving.remove(&panel_id);
-            saved_at_kill(app, panel_id, *mount, saved, tx);
+            if ended {
+                saved_after_end(app, panel_id, *mount, saved);
+            } else {
+                saved_at_kill(app, panel_id, *mount, saved, tx);
+            }
             next_kills(app, tx);
         }
         // While a kill saves, Esc keeps the clone as it is: in the killed
@@ -1134,7 +1120,6 @@ async fn handle_event_inner(
             name,
             short_id,
             project_mount,
-            joined,
             exec_pty,
         } => {
             app.starts.remove(&panel_id);
@@ -1167,7 +1152,6 @@ async fn handle_event_inner(
                 panel.sandbox_id_short = short_id;
                 if project_mount.is_some() {
                     panel.project_mount = project_mount;
-                    panel.made_elsewhere = joined;
                 }
                 panel.exec_pty = exec_pty.clone();
                 panel.loading_message = Some("Attaching to supervised sandbox...".into());
@@ -1392,8 +1376,70 @@ async fn handle_event_inner(
                     .unwrap_or(false);
 
                 if !alive {
-                    let reason = error.unwrap_or_else(|| "sandbox ended".to_string());
-                    sandbox_ended(app, panel_idx, reason, tx);
+                    // Keep the panel (and its frozen output) so the failure is
+                    // visible; still stop the dead supervisor / destroy the sandbox.
+                    let (name, supervisor_name, sandbox_arc, note) = match app
+                        .panels
+                        .get_mut(panel_idx)
+                    {
+                        Some(panel) => {
+                            // Its supervisor is gone; its VM may take a
+                            // moment more. A clone it still writes to
+                            // stays with the panel (/kill saves it), and so
+                            // does one that can't be saved. Off the event loop.
+                            let name = panel.sandbox_name().map(str::to_string);
+                            let mount = panel.project_mount.clone();
+                            let clone = mount.as_ref().and_then(|m| m.worktree_base.clone());
+                            if let (Some(mut mount), Some(clone)) = (mount, clone) {
+                                let id = panel.panel_id;
+                                app.saving.insert(id, clone);
+                                let tx = tx.clone();
+                                tokio::task::spawn_blocking(move || {
+                                    let name = name.as_deref();
+                                    let down =
+                                        name.is_none_or(|n| kill_and_wait(n, DOWN_WAIT).is_ok());
+                                    let saved = match down {
+                                        true => save_clone(name, &mut mount),
+                                        false => Err("its sandbox is still stopping".to_string()),
+                                    };
+                                    let _ = tx.send(AppEvent::PanelSaved {
+                                        panel_id: id,
+                                        mount: Box::new(mount),
+                                        saved,
+                                        ended: true,
+                                    });
+                                });
+                            }
+                            let note: Option<String> = None;
+                            let panel = &mut app.panels[panel_idx];
+                            let sname = panel.supervisor_name().map(str::to_string);
+                            let arc = panel.take_sandbox();
+                            (panel.agent_name.clone(), sname, arc, note)
+                        }
+                        None => (String::new(), None, None, None),
+                    };
+                    if let Some(sb) = sandbox_arc {
+                        spawn_sandbox_destroy(sb);
+                    }
+                    if let Some(sname) = supervisor_name {
+                        spawn_supervisor_stop(sname);
+                    }
+                    if let Some(panel) = app.panels.get_mut(panel_idx) {
+                        let reason = error.unwrap_or_else(|| "sandbox ended".to_string());
+                        panel.terminal_handle = None;
+                        panel.exited = Some(format!("{} \u{2014} sandbox ended", reason));
+                        if panel.terminal.is_some() {
+                            panel.mode = PanelMode::Terminal;
+                        } else {
+                            panel.mode = PanelMode::Loading;
+                            panel.loading_error = Some(reason);
+                        }
+                    }
+                    let msg = format!("'{}' sandbox ended; see panel output.", name);
+                    app.set_status_message(match note {
+                        Some(note) => format!("{} {}", msg, note.replace('\n', "; ")),
+                        None => msg,
+                    });
                 } else if let Some(panel) = app.panels.get_mut(panel_idx) {
                     let name = panel.agent_name.clone();
                     let reason = error.unwrap_or_else(|| "agent exited (no exit code)".to_string());
@@ -1450,13 +1496,16 @@ async fn handle_event_inner(
                     p.reconnecting && p.reconnect_attempts >= MAX_RECONNECT_ATTEMPTS
                 });
 
-                if !alive {
-                    sandbox_ended(app, panel_idx, error, tx);
-                } else if attempts_exhausted {
-                    let msg = format!(
-                        "'{}' dropped after {} reconnect attempts: {}",
-                        app.panels[panel_idx].agent_name, MAX_RECONNECT_ATTEMPTS, error
-                    );
+                if !alive || attempts_exhausted {
+                    let name = app.panels[panel_idx].agent_name.clone();
+                    let msg = if !alive {
+                        format!("'{}' disconnected: {}", name, error)
+                    } else {
+                        format!(
+                            "'{}' dropped after {} reconnect attempts: {}",
+                            name, MAX_RECONNECT_ATTEMPTS, error
+                        )
+                    };
                     let kill = Kill {
                         panel_id,
                         said: msg,
@@ -1759,47 +1808,6 @@ fn teardown_note(name: Option<&str>, pm: &mut sandbox::ProjectMount) -> Option<S
     }
 }
 
-fn made_elsewhere(clone: &std::path::Path) -> String {
-    format!(
-        "Its clone {} was made elsewhere, by the program that started the sandbox first",
-        clone.display()
-    )
-}
-
-/// What removing the clone of `mount`, which was made elsewhere, deletes for good.
-fn deletes_elsewhere(mount: &sandbox::ProjectMount) -> Option<String> {
-    const NAMED: usize = 5;
-    let mut names = nanosb_host::clone_ops::ignored_in(mount);
-    let more = names.len().saturating_sub(NAMED);
-    names.truncate(NAMED);
-    let more = match more {
-        0 => String::new(),
-        n => format!(" and {n} more"),
-    };
-    let clone = mount.worktree_base.as_ref()?;
-    (!names.is_empty()).then(|| {
-        format!(
-            "{}; what git ignores there is not saved, and goes with it: {}{more}",
-            made_elsewhere(clone),
-            names.join(", ")
-        )
-    })
-}
-
-/// What to say of the clone of `panel` when it is left as it is, as another program
-/// made it.
-pub(super) fn left_elsewhere(panel: &super::app::AgentPanel) -> Option<String> {
-    let clone = panel.project_mount.as_ref()?.worktree_base.as_ref()?;
-    panel.made_elsewhere.then(|| {
-        format!(
-            "{}: {}, and stays as it is. `{}` saves its work to the project and removes it.",
-            panel.agent_name,
-            made_elsewhere(clone),
-            nanosb_host::clone_ops::cleanup_command(&clone.to_string_lossy())
-        )
-    })
-}
-
 /// Kill the next panels that wait, as long as none is under way.
 fn next_kills(app: &mut App, tx: &tokio::sync::mpsc::UnboundedSender<AppEvent>) {
     // Those that ended meanwhile; one without a clone is done at once.
@@ -1826,80 +1834,29 @@ fn keep_while_saving(app: &mut App) {
     app.set_status_message("Stopping the save; the clone is kept as it is.");
 }
 
-/// The sandbox of panel `idx` ended by itself: the panel stays, with what it shows
-/// and `reason`, and so does its clone, as after `/stop`. So `/restart` goes on in it
-/// whether that comes before the end is heard of or after. Its work goes to the
-/// project too, in the background: the TUI may never come to a `/kill` or `/quit`.
-fn sandbox_ended(
+/// What a save that ran after the panel's sandbox ended by itself came to.
+fn saved_after_end(
     app: &mut App,
-    idx: usize,
-    reason: String,
-    tx: &tokio::sync::mpsc::UnboundedSender<AppEvent>,
+    panel_id: u64,
+    mount: sandbox::ProjectMount,
+    saved: Result<Vec<String>, String>,
 ) {
-    let panel = &mut app.panels[idx];
-    let id = panel.panel_id;
-    // Its supervisor is gone; its VM may take a moment more.
-    let supervisor = panel.supervisor_name().map(str::to_string);
-    let sandbox = panel.take_sandbox();
-    panel.terminal_handle = None;
-    panel.reconnecting = false;
-    panel.exited = Some(format!("{reason} \u{2014} sandbox ended"));
-    if panel.terminal.is_some() {
-        panel.mode = PanelMode::Terminal;
-    } else {
-        panel.mode = PanelMode::Loading;
-        panel.loading_error = Some(reason);
-    }
-    let clone = panel.project_mount.as_ref();
-    let clone = clone.and_then(|m| m.worktree_base.clone());
-    let there = clone.as_ref().is_some_and(|c| c.exists());
-    let work = match &clone {
-        Some(_) if there => {
-            " Its work is in its clone: /restart goes on there, /kill saves it.".to_string()
-        }
-        Some(clone) => format!(" Its clone {} is gone.", clone.display()),
-        None => String::new(),
+    let Some(panel) = app.panels.iter_mut().find(|p| p.panel_id == panel_id) else {
+        return;
     };
-    let name = panel.agent_name.clone();
-    if let Some(sandbox) = sandbox {
-        spawn_sandbox_destroy(sandbox);
-    }
-    // What another program made is left to it.
-    let mount = panel.project_mount.clone();
-    let mount = mount.filter(|_| there && !panel.made_elsewhere);
-    if let Some(supervisor) = supervisor {
-        let (tx, title) = (tx.clone(), name.clone());
-        let task = move || {
-            let dir = nanosb_host::supervisor::sandbox_dir(&supervisor);
-            // Never the VM of a run that `/restart` begins meanwhile.
-            if let Err(e) = nanosb_host::supervisor::vm::end_orphan(&dir) {
-                tracing::warn!(sandbox = %supervisor, error = %e, "ending its VM failed");
-                return;
-            }
-            let Some((mut mount, clone)) = mount.and_then(|m| Some((m.clone(), m.worktree_base?)))
-            else {
-                return;
-            };
-            // Somebody who works there may be in the middle of a commit.
-            let root = nanosb_host::supervisor::sandboxes_root();
-            if nanosb_host::clone_ops::running_user_of(&root, &clone).is_some() {
-                return;
-            }
-            if let Err(e) = mount.suspend() {
-                let _ = tx.send(AppEvent::Notice(format!(
-                    "The work of '{title}' is only in its clone {}: {e}",
-                    clone.display()
-                )));
-            }
-        };
-        // Heard of twice: the first save is enough.
-        let under_way = app.backups.get(&id).is_some_and(|(_, t)| !t.is_finished());
-        if !under_way {
-            let task = tokio::task::spawn_blocking(task);
-            app.backups.insert(id, (clone.unwrap_or_default(), task));
+    let note = match saved {
+        Ok(notes) => {
+            panel.project_mount = None;
+            (!notes.is_empty()).then(|| notes.join("; "))
         }
+        Err(e) => {
+            panel.project_mount = Some(mount);
+            Some(format!("Project work not saved: {e} /kill tries again."))
+        }
+    };
+    if let Some(note) = note {
+        app.set_status_message(note);
     }
-    app.set_status_message(format!("'{name}' sandbox ended; see panel output.{work}"));
 }
 
 /// Whether what is typed now is dropped: the user's `/kill` is under way, or
@@ -1990,10 +1947,7 @@ fn start_kill(
         app.undoing = Some(begin_undo(id, start, Some(tx.clone())));
         return Some(());
     }
-    app.kill_loses = None;
     let waits = panel.project_mount.is_some();
-    let elsewhere = panel.project_mount.clone();
-    let elsewhere = elsewhere.filter(|_| panel.made_elsewhere && kill.asked && !kill.keep_clone);
     match panel
         .supervisor_name()
         .map(str::to_string)
@@ -2016,10 +1970,6 @@ fn start_kill(
             app.set_status_message(what);
             let tx = tx.clone();
             std::thread::spawn(move || {
-                // While it can still be kept.
-                if let Some(what) = elsewhere.as_ref().and_then(deletes_elsewhere) {
-                    let _ = tx.send(AppEvent::KillLoses { panel_id: id, what });
-                }
                 let down = kill_and_wait(&name, DOWN_WAIT);
                 let _ = tx.send(AppEvent::PanelDown { panel_id: id, down });
             });
@@ -2043,17 +1993,6 @@ fn finish_kill(
     let Some(idx) = app.panel_index_by_id(panel_id) else {
         return;
     };
-    // One save at a time: that of a sandbox that ended by itself is waited for.
-    let backup = (!kill.keep_clone).then(|| app.backups.remove(&panel_id));
-    if let Some((_, save)) = backup.flatten().filter(|(_, save)| !save.is_finished()) {
-        app.killing = Some(kill);
-        let tx = tx.clone();
-        tokio::spawn(async move {
-            let _ = save.await;
-            let _ = tx.send(AppEvent::PanelDown { panel_id, down });
-        });
-        return;
-    }
     let panel = &mut app.panels[idx];
     let clone = panel
         .project_mount
@@ -2061,12 +2000,6 @@ fn finish_kill(
         .and_then(|pm| pm.worktree_base.clone());
     let saved = match (&down, kill.keep_clone) {
         (Err(_), _) => Ok(None),
-        // Nobody asked for the end of a clone that is another program's.
-        (Ok(()), false) if !kill.asked && panel.made_elsewhere => {
-            let left = left_elsewhere(panel);
-            panel.project_mount = None;
-            Ok(left)
-        }
         (Ok(()), false) => match panel.project_mount.clone() {
             None => Ok(None),
             // Off the event loop; Esc keeps the clone meanwhile.
@@ -2076,12 +2009,6 @@ fn finish_kill(
                     "Saving the project work of '{}' (Esc keeps the clone as it is)",
                     panel.agent_name
                 );
-                let loses = app.kill_loses.take();
-                let what = match &loses {
-                    Some(loses) => format!("{what}. {loses}"),
-                    None => what,
-                };
-                let elsewhere = panel.made_elsewhere;
                 if let Some(clone) = clone.clone() {
                     app.saving.insert(panel_id, clone);
                 }
@@ -2089,28 +2016,18 @@ fn finish_kill(
                 app.set_status_message(what);
                 let tx = tx.clone();
                 tokio::task::spawn_blocking(move || {
-                    let clone = mount.worktree_base.clone();
-                    let mut saved = save_clone(name.as_deref(), &mut mount);
-                    if let (Ok(notes), Some(clone), true) = (&mut saved, clone, elsewhere) {
-                        if !clone.exists() {
-                            notes.push(loses.unwrap_or_else(|| made_elsewhere(&clone)));
-                        }
-                    }
+                    let saved = save_clone(name.as_deref(), &mut mount);
                     let _ = tx.send(AppEvent::PanelSaved {
                         panel_id,
                         mount: Box::new(mount),
                         saved,
+                        ended: false,
                     });
                 });
                 return;
             }
         },
-        (Ok(()), true) => {
-            if let Some((clone, _)) = app.backups.remove(&panel_id) {
-                std::thread::spawn(move || sandbox::clone_worker::stop_saving(&clone));
-            }
-            keep_clone_note(panel, clone.as_deref())
-        }
+        (Ok(()), true) => keep_clone_note(panel, clone.as_deref()),
     };
     conclude(app, kill, idx, down, saved, clone, tx);
 }
@@ -2186,13 +2103,8 @@ fn conclude(
             panel
                 .exited
                 .get_or_insert_with(|| "sandbox stopped".to_string());
-            let dir = panel
-                .sandbox_name()
-                .map(nanosb_host::supervisor::sandbox_dir);
-            // Somebody may have started it again meanwhile: that is why, then.
-            let but = dir.map_or("is stopped, but", |d| nanosb_host::clone_ops::ended_but(&d));
             format!(
-                "'{}' {but} its project work could not be saved: {why}. The panel and its clone were kept. /kill tries again; /kill --keep-clone removes the panel and leaves the clone.",
+                "'{}' is stopped, but its project work could not be saved: {why}. The panel and its clone were kept. /kill tries again; /kill --keep-clone removes the panel and leaves the clone.",
                 panel.agent_name
             )
         }
@@ -2281,38 +2193,21 @@ fn remove_panel_at(app: &mut App, idx: usize) -> Option<KilledPanel> {
 /// Spawn a background task to destroy a sandbox.
 /// If a supervised sandbox with this name is already running, ask the panel to
 /// attach to its console instead of starting a duplicate VM.
-///
-/// It works in a project clone that the panel does not know (`kept` is `None`) if
-/// another program started it: its records say which.
-async fn try_attach_supervisor(
-    config: &sandbox::AgentSandboxConfig,
-    kept: Option<&sandbox::ProjectMount>,
+fn try_attach_supervisor(
+    sandbox_name: &str,
     panel_id: u64,
     tx: &tokio::sync::mpsc::UnboundedSender<AppEvent>,
 ) -> bool {
-    let sandbox_name = config.sandbox.name.as_str();
     if sandbox_name.is_empty() {
         return false;
     }
     if goes_on(sandbox_name) {
         let short_id = sandbox_name.chars().take(8).collect::<String>();
-        let project = config.sandbox.project.as_ref();
-        let cloned = project
-            .filter(|_| kept.is_none() && !nanosb_host::agent::works_in_folder(&config.sandbox));
-        let project_mount = match cloned.map(|p| p.path.clone()) {
-            Some(project) => {
-                let dir = nanosb_host::supervisor::sandbox_dir(sandbox_name);
-                let clone = move || nanosb_host::clone_ops::clone_in_use(&dir, &project);
-                tokio::task::spawn_blocking(clone).await.unwrap_or_default()
-            }
-            None => None,
-        };
         let _ = tx.send(AppEvent::SupervisorReady {
             panel_id,
             name: sandbox_name.to_string(),
             short_id,
-            joined: project_mount.is_some(),
-            project_mount,
+            project_mount: None,
             exec_pty: None,
         });
         true
@@ -2429,37 +2324,19 @@ fn start_panel_as(
     tx: &tokio::sync::mpsc::UnboundedSender<AppEvent>,
 ) {
     let mut kept = None;
-    // What to say if a sandbox that ran before gets another clone.
-    let mut new_clone = None;
-    let backup = app.backups.remove(&panel_id);
     if let Some(panel) = app.panels.iter_mut().find(|p| p.panel_id == panel_id) {
         panel.env_changed = false;
         panel.stop_asked = false;
         panel.start_failed = false;
         begin_task_again(panel);
         kept = kept_clone(panel, &config);
-        let clones = config.sandbox.project.is_some()
-            && !nanosb_host::agent::works_in_folder(&config.sandbox);
-        if kept.is_none() && clones && panel.supervisor_name().is_some() {
-            let gone = panel.project_mount.as_ref();
-            new_clone = Some(match gone.and_then(|m| m.worktree_base.as_ref()) {
-                Some(gone) => format!("The clone {} is gone", gone.display()),
-                None => "The clone of its last run is not known here, or is gone".to_string(),
-            });
-        }
     }
     let sandbox = config.sandbox.name.clone();
-    let sandbox_name = sandbox.clone();
     let (cancel, cancelled) = tokio::sync::watch::channel(false);
     let tx = tx.clone();
     let task = tokio::spawn(async move {
         let name = config.sandbox.name.clone();
-        if let Some((_, save)) = backup.filter(|(_, save)| !save.is_finished()) {
-            let message = "Saving the work of its last run...".into();
-            let _ = tx.send(AppEvent::SandboxCreating { panel_id, message });
-            let _ = save.await;
-        }
-        if !stop_first && try_attach_supervisor(&config, kept.as_ref(), panel_id, &tx).await {
+        if !stop_first && try_attach_supervisor(&name, panel_id, &tx) {
             return StartEnd::Ready;
         }
         if stop_first {
@@ -2472,13 +2349,7 @@ fn start_panel_as(
                 return StartEnd::Left(why);
             }
         }
-        let end = spawn_supervisor_panel(config, panel_id, &tx, cancelled, kept).await;
-        if let (Some(why), StartEnd::Ready) = (new_clone, &end) {
-            let _ = tx.send(AppEvent::StayingNotice(format!(
-                "{sandbox_name}: {why}, so it works in a new clone of the project."
-            )));
-        }
-        end
+        spawn_supervisor_panel(config, panel_id, &tx, cancelled, kept).await
     });
     let start = PanelStart {
         sandbox,
@@ -2541,11 +2412,6 @@ pub(crate) fn clones_left(name: &str, dir: &std::path::Path) -> Vec<String> {
         let of = of.map_or("its project".to_string(), |p| p.display().to_string());
         let sessions = sandbox::session::NamedIn::all(clone);
         let session = sessions.iter().find(|s| s.resumes(clone));
-        let saved = nanosb_host::clone_ops::saved_as(dir, clone);
-        let saved = match saved.is_empty() {
-            true => String::new(),
-            false => format!(" Its commits are in that project as {}.", saved.join(", ")),
-        };
         let clone = clone.display().to_string();
         let how = match session {
             Some(session) => format!("It is still wanted: {}.", session.how_to_resume()),
@@ -2556,7 +2422,7 @@ pub(crate) fn clones_left(name: &str, dir: &std::path::Path) -> Vec<String> {
         };
         format!(
             "{name}: an earlier sandbox of this name worked in the clone {clone} of {of}. \
-             It is not used now, and stays as it is.{saved} {how}"
+             It is not used now, and stays as it is. {how}"
         )
     };
     left.iter().map(say).collect()
@@ -2771,7 +2637,6 @@ pub(crate) async fn spawn_supervisor_panel(
         name,
         short_id,
         project_mount,
-        joined: false,
         exec_pty: prepared.exec_pty,
     });
     StartEnd::Ready
@@ -2835,6 +2700,39 @@ enum LifecycleOp {
     Resume,
 }
 
+/// What a restart gives the sandbox `name` in `dir`, when that has stopped meanwhile:
+/// the variables it had, from its panel, else from the shell this runs in. `None`: it
+/// runs, and keeps what it has.
+pub(crate) fn restart_env(
+    dir: &std::path::Path,
+    name: &str,
+    panel: &std::collections::HashMap<String, String>,
+) -> Result<Option<std::collections::HashMap<String, String>>, String> {
+    use crate::supervisor::client::{Life, SupervisorClient};
+    use nanosb_host::boot_env::{find, process_env, Host};
+    if SupervisorClient::at(dir.to_path_buf()).life() == Life::Up {
+        return Ok(None);
+    }
+    let origin = nanosb_host::boot_env::origin(dir);
+    let had = |k: &&String| origin.env_keys.contains(k);
+    let given = panel.iter().filter(|(k, _)| had(k));
+    let given: std::collections::HashMap<_, _> =
+        given.map(|(k, v)| (k.clone(), v.clone())).collect();
+    let found = find(
+        dir,
+        Some(&given).filter(|g| !g.is_empty()),
+        Host::of_user(&process_env),
+    );
+    match found.lacks() {
+        // (Nobody knows what it had: its notice says so.)
+        None if found.unnamed => Ok(None),
+        None => Ok(Some(found.env)),
+        Some(lacks) => Err(format!(
+            "'{name}' was not started, as its environment can't be found: {lacks}. In a shell: nanosb restart -e NAME=VALUE {name}"
+        )),
+    }
+}
+
 fn handle_lifecycle(app: &mut App, target: Option<&str>, op: LifecycleOp) {
     let Some(idx) = app.resolve_panel_target(target) else {
         app.set_status_message("No panel selected.");
@@ -2848,18 +2746,32 @@ fn handle_lifecycle(app: &mut App, target: Option<&str>, op: LifecycleOp) {
         app.set_status_message(format!("'{display}' has no supervised sandbox."));
         return;
     };
+    let mut env = None;
     if matches!(op, LifecycleOp::Restart) {
         // A restart re-uses the saved mounts: refuse when the clone is gone.
         let dir = nanosb_host::supervisor::sandbox_dir(&sname);
-        if let Err(why) = nanosb_host::agent::check_restart_mounts(&dir) {
-            app.set_status_message(why);
-            return;
+        let checked = nanosb_host::agent::check_restart_mounts(&dir)
+            .and_then(|()| restart_env(&dir, &sname, &app.panels[idx].env));
+        match checked {
+            Ok(found) => env = found,
+            Err(why) => {
+                app.set_status_message(why);
+                return;
+            }
         }
     }
-    let result = nanosb_client::SandboxClient::for_sandbox(&sname).and_then(|client| {
+    // (One that has stopped has no socket of its own.)
+    let client = match env {
+        Some(_) => nanosb_client::SandboxClient::local(),
+        None => nanosb_client::SandboxClient::for_sandbox(&sname),
+    };
+    let result = client.and_then(|client| {
         let sandbox = client.sandbox(&sname);
         match op {
-            LifecycleOp::Restart => sandbox.restart(),
+            LifecycleOp::Restart => match &env {
+                Some(env) => sandbox.restart_with_env(env),
+                None => sandbox.restart(),
+            },
             LifecycleOp::Pause => sandbox.pause(),
             LifecycleOp::Resume => sandbox.resume(),
         }
@@ -2903,8 +2815,7 @@ fn kept_clone(
 }
 
 /// Whether the running sandbox of `panel` can be started anew where it works. Not
-/// one with a clone that the panel does not know, as it joined a sandbox that ran and
-/// whose records did not say.
+/// one with a clone that the panel does not know, as it joined a sandbox that ran.
 fn can_rerun(panel: &AgentPanel) -> bool {
     let config = panel.original_config.as_ref();
     panel.supervisor_name().is_some()
@@ -6150,11 +6061,9 @@ fn strip_ansi_escapes(s: &str) -> String {
     out
 }
 
-/// `s`, or its first `max` bytes at most and `...`; never a part of a character.
 fn truncate_str(s: &str, max: usize) -> String {
     if s.len() > max {
-        let end = (0..=max).rev().find(|&i| s.is_char_boundary(i));
-        format!("{}...", &s[..end.unwrap_or(0)])
+        format!("{}...", &s[..max])
     } else {
         s.to_string()
     }
@@ -7006,6 +6915,18 @@ fn resumed_project(
     Ok((project, Some(mount)))
 }
 
+/// For the resumed panels `lines` ("  <title>: <project>") whose sandbox worked in
+/// the project's own folder ([`sandbox::session::SessionPanel::worked_in_the_folder`]).
+fn work_in_folder_message(lines: &[String]) -> String {
+    format!(
+        "Panels whose earlier work is in the project's own folder:\n{}\nnanosb v0.3.0 let the \
+         agent work there. Now it goes on in a clone, which does not have that work. Nothing \
+         was moved or lost. To go on with it: commit it in that folder, then /kill the panel \
+         and /add the agent again; its new clone starts at your last commit.",
+        lines.join("\n")
+    )
+}
+
 /// Resume panels from a saved session.
 ///
 /// For each panel in the session, this creates a fresh sandbox with the saved config
@@ -7024,6 +6945,7 @@ pub(crate) fn resume_session(
 ) -> std::result::Result<(), String> {
     let (mut not_set, mut no_servers) = (Vec::<String>::new(), Vec::<String>::new());
     let (mut elsewhere, mut refused) = (Vec::<String>::new(), Vec::<String>::new());
+    let mut in_folder = Vec::<String>::new();
     for sp in &session.panels {
         let mut config = sp.config.clone();
         // Values that an older nanosb saved.
@@ -7128,6 +7050,12 @@ pub(crate) fn resume_session(
             config.sandbox.mounts.retain(|m| m.host_path != *clone);
             match resumed_project(sp, clone) {
                 Ok((path, mount)) => {
+                    // Its start writes the mounts anew: asked before that.
+                    let dir = nanosb_host::supervisor::sandbox_dir(&config.sandbox.name);
+                    if mount.is_some() && sp.worked_in_the_folder(&path, &dir) {
+                        let title = panel.display_name.as_ref().unwrap_or(&agent_type);
+                        in_folder.push(format!("  {title}: {}", path.display()));
+                    }
                     let branch = sp.branches.first().map(|(_, b)| b.clone());
                     let saved = sp.config.sandbox.project.as_ref();
                     let home = sandbox::deploy::GUEST_HOME.to_string();
@@ -7137,7 +7065,6 @@ pub(crate) fn resume_session(
                         mount_point: saved.map_or(home, |p| p.mount_point.clone()),
                         auto_sync: app.settings.gitsync.auto_sync,
                     });
-                    panel.made_elsewhere = sp.made_elsewhere && mount.is_some();
                     panel.project_mount = mount;
                 }
                 Err(why) => {
@@ -7244,6 +7171,9 @@ pub(crate) fn resume_session(
             "Panels that were not resumed (the session keeps them):\n{}",
             refused.join("\n")
         ));
+    }
+    if !in_folder.is_empty() {
+        said.insert(0, work_in_folder_message(&in_folder));
     }
     if !said.is_empty() {
         app.set_system_message_persistent(ChatMessage {
@@ -7456,7 +7386,6 @@ fn build_session_from_app(
             config,
             clone_path,
             branches,
-            made_elsewhere: panel.made_elsewhere,
             auto_mode: panel.auto_mode,
             permissions: panel.permissions,
             agent_type: panel.agent_type,
@@ -7677,7 +7606,11 @@ fn handle_agent_info(app: &mut App, name: &str) {
                     lines.push(format!("MCPs: {}", mcp_names.join(", ")));
                 }
                 if !agent.prompt.is_empty() {
-                    let truncated = truncate_str(&agent.prompt, 300);
+                    let truncated = if agent.prompt.len() > 300 {
+                        format!("{}...", &agent.prompt[..300])
+                    } else {
+                        agent.prompt.clone()
+                    };
                     lines.push(format!("\nPrompt:\n{}", truncated));
                 }
                 lines.join("\n")

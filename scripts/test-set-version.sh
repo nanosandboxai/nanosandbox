@@ -26,7 +26,6 @@ cp "$REPO_ROOT/sdk/typescript/package.json"        "$TMP/sdk/typescript/package.
 cp "$REPO_ROOT/sdk/java/pom.xml"                   "$TMP/sdk/java/pom.xml"
 cp "$REPO_ROOT/sdk/rust/Cargo.toml"                "$TMP/sdk/rust/Cargo.toml"
 cp "$REPO_ROOT/guest/crates/exec-agent/Cargo.toml" "$TMP/guest/crates/exec-agent/Cargo.toml"
-cp "$REPO_ROOT/guest/crates/exec-agent/Cargo.lock" "$TMP/guest/crates/exec-agent/Cargo.lock"
 cp "$REPO_ROOT/crates/client/Cargo.toml"          "$TMP/crates/client/Cargo.toml"
 cp "$REPO_ROOT/desktop/package.json"               "$TMP/desktop/package.json"
 cp "$REPO_ROOT/desktop/package-lock.json"          "$TMP/desktop/package-lock.json"
@@ -96,13 +95,6 @@ check "sdk/rust path-dependency pin is 9.9.9" \
 
 check "guest/crates/exec-agent/Cargo.toml version is 9.9.9" \
   awk '/^\[package\]/{inp=1} inp && /^version = /{found=1; exit !($0 ~ /"9.9.9"/)} END{exit !found}' "$TMP/guest/crates/exec-agent/Cargo.toml"
-
-# Every package of ours in it: those that come from no registry.
-for name in $(awk 'BEGIN{RS=""} /name = / && !/\nsource = /' "$REPO_ROOT/guest/crates/exec-agent/Cargo.lock" \
-              | awk -F'"' '/^name = /{print $2}'); do
-  check "guest/crates/exec-agent/Cargo.lock $name is 9.9.9" \
-    test "$(lock_version "$TMP/guest/crates/exec-agent/Cargo.lock" "$name")" = 9.9.9
-done
 
 check "sdk/rust/Cargo.toml still uses version.workspace = true" \
   grep -q '^version\.workspace = true' "$TMP/sdk/rust/Cargo.toml"

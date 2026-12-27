@@ -160,6 +160,53 @@ fn a_detached_start_is_held_until_its_first_state() {
     assert!(first.wait_with_output().unwrap().status.success());
 }
 
+/// `nanosb run` under the name of an earlier run shows and returns the output of
+/// this one only.
+#[cfg(unix)]
+#[test]
+fn a_run_under_a_used_name_shows_its_own_output() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let stub = tmp.path().join("supervisor.sh");
+    // As the real one: it clears the last run's console (`begin_logs`), says `running`,
+    // appends to the console, and ends.
+    let text = r#"#!/bin/sh
+cd "$NANOSB_HOME/sandboxes/$2" || exit 1
+state() {
+  printf '{"sandbox_name":"s","state":"%s","pid":null,"exit_code":%s,"started_at":"%s","config_hash":"h"}' "$1" "$2" $$ > s.tmp
+  mv s.tmp state.json
+}
+sleep 0.2
+rm -f logs/console.log
+state running null
+sleep 0.3
+echo "output of $$" >> logs/console.log
+echo $$ > pid
+state stopped 0
+"#;
+    std::fs::write(&stub, text).unwrap();
+    std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+    for how in [
+        &["--format", "json", "run"][..],
+        &["run", "-f"],
+        &["run", "-f"],
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_nanosb"))
+            .args(how)
+            .args(["--name", NAME, "alpine", "true"])
+            .env("NANOSB_HOME", tmp.path())
+            .env("NANOSB_BINARY_PATH", &stub)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let said = String::from_utf8(out.stdout).unwrap();
+        let pid = std::fs::read_to_string(tmp.path().join("sandboxes").join(NAME).join("pid"));
+        let own = format!("output of {}", pid.unwrap().trim());
+        assert!(said.contains(&own), "{said}");
+        assert_eq!(said.matches("output of").count(), 1, "{said}");
+    }
+}
+
 /// Neither the folder nor its damaged disk is taken from under a start.
 #[test]
 fn a_sandbox_that_is_being_started_is_not_removed() {
@@ -296,7 +343,11 @@ fn a_start_whose_client_has_gone_is_given_up() {
     std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
     let deploy = r#"{"config_json":"{}","extra_mounts_json":"[]"}"#;
     std::fs::write(home.dir.join("deploy.json"), deploy).unwrap();
-    std::fs::write(home.dir.join("origin.json"), r#"{"source":"cli"}"#).unwrap();
+    std::fs::write(
+        home.dir.join("origin.json"),
+        r#"{"source":"cli","names_env":true}"#,
+    )
+    .unwrap();
     let state = |state: &str, pid: Option<u32>| {
         let state = serde_json::json!({
             "sandbox_name": NAME, "state": state, "ending": true, "pid": null,
@@ -328,76 +379,6 @@ fn a_start_whose_client_has_gone_is_given_up() {
         let log = std::fs::read_to_string(home.dir.join("logs/supervisor.log"));
         assert_eq!(log.is_ok_and(|log| log == "as it was"), !starts);
     }
-}
-
-/// Nor is a snapshot restored for a client that has hung up while the last run of
-/// the sandbox was ending.
-#[cfg(unix)]
-#[test]
-fn a_restore_whose_client_has_gone_is_given_up() {
-    use std::time::Duration;
-    let home = home("stopped");
-    let source = home.dir.with_file_name("source");
-    std::fs::create_dir(&source).unwrap();
-    std::fs::write(source.join("config.json"), r#"{"name":"source"}"#).unwrap();
-    let helper = helper(home.tmp.path(), Path::new("none"));
-    let client = nanosb_client::SandboxClient::connect(&helper.socket).unwrap();
-    let made = client.sandbox("source").snapshot_create(None).unwrap();
-    let state = |state: &str, pid: Option<u32>| {
-        let state = serde_json::json!({
-            "sandbox_name": NAME, "state": state, "ending": true, "pid": null,
-            "exit_code": null, "started_at": "t", "config_hash": "h", "supervisor_pid": pid,
-        });
-        std::fs::write(home.dir.join("state.tmp"), state.to_string()).unwrap();
-        std::fs::rename(home.dir.join("state.tmp"), home.dir.join("state.json")).unwrap();
-    };
-    for (waits, restored) in [
-        (Duration::from_millis(500), false),
-        (Duration::from_secs(20), true),
-    ] {
-        // This process stands for the supervisor.
-        state("running", Some(std::process::id()));
-        let client = nanosb_client::SandboxClient::connect(&helper.socket).unwrap();
-        std::thread::scope(|s| {
-            s.spawn(|| {
-                let client = client.with_timeout(waits);
-                let answer = client.sandbox("source").snapshot_restore(&made.id, NAME);
-                assert_eq!(answer.is_ok(), restored, "{answer:?}");
-            });
-            std::thread::sleep(Duration::from_secs(1));
-            state("stopped", None);
-        });
-        std::thread::sleep(Duration::from_secs(1));
-        let config = std::fs::read_to_string(home.dir.join("config.json")).unwrap();
-        assert_eq!(config != "as it was", restored, "{waits:?}: {config}");
-    }
-}
-
-/// The helper's own folder is not the one that a relative path in a record of
-/// `nanosb apply` started at: its start says so and starts nothing.
-#[cfg(unix)]
-#[test]
-fn a_start_of_a_record_with_a_relative_path_is_refused() {
-    use std::os::unix::fs::PermissionsExt;
-    let home = home("stopped");
-    let started = home.tmp.path().join("started");
-    let stub = home.tmp.path().join("supervisor.sh");
-    std::fs::write(&stub, format!("#!/bin/sh\n: > '{}'\n", started.display())).unwrap();
-    std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let mounts = r#"{"mounts":[{"host_path":"./src","container_path":"/src"}]}"#;
-    let deploy = serde_json::json!({ "config_json": mounts, "extra_mounts_json": "[]" });
-    std::fs::write(home.dir.join("deploy.json"), deploy.to_string()).unwrap();
-    let origin = r#"{"source":"manifest","manifest_path":"sandbox.yml"}"#;
-    std::fs::write(home.dir.join("origin.json"), origin).unwrap();
-    let helper = helper(home.tmp.path(), &stub);
-    let client = nanosb_client::SandboxClient::connect(&helper.socket).unwrap();
-    let why = client.sandbox(NAME).start().unwrap_err().to_string();
-    assert!(
-        why.contains("`./src`")
-            && why.contains("nanosb restart --from <folder> busy")
-            && !started.exists(),
-        "{why}"
-    );
 }
 
 /// The helper says that a sandbox is being started before it asks about its disk.

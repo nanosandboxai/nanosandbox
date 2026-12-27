@@ -177,6 +177,11 @@ For a sandbox with a `command` or Docker, add the optional
 When sending a large input to a session fails in the middle, a part of it was
 delivered: don't just send it again.
 
+`start` / `restart` of a stopped sandbox needs its environment again: the values
+of `env` and `secret_env` are saved nowhere. Without them the call fails with
+`invalid_state` and their names; pass them to the same call (`start(env)`; Go
+`StartWithEnv`, Rust `start_with_env`, and the same for `restart`).
+
 Each SDK exposes the code plus helpers (`is_not_found`/`isNotFound`, …). Full
 table, accessors, and per-language handlers:
 <https://nanosandbox.ai/docs/sdk/errors>.

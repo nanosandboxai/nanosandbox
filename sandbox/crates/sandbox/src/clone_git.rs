@@ -651,42 +651,6 @@ impl CloneGit {
         Ok(paths)
     }
 
-    /// What git ignores in the clone, so that a save does not have it: files, and
-    /// folders as one, with a `/`. Empty ones are left out: the places of a sandbox's
-    /// mounts are such.
-    pub fn ignored(&self) -> Result<Vec<String>, String> {
-        let repo = self.repo()?;
-        let statuses = repo
-            .statuses(Some(
-                git2::StatusOptions::new()
-                    .include_ignored(true)
-                    .recurse_ignored_dirs(false)
-                    .exclude_submodules(true),
-            ))
-            .map_err(|e| format!("its status: {e}"))?;
-        let ignored = statuses.iter().filter(|s| s.status().is_ignored());
-        let mut names: Vec<String> = ignored
-            .filter(|s| {
-                let path = s.path_bytes();
-                let Some(rel) = path_of(path.strip_suffix(b"/").unwrap_or(path)) else {
-                    return true;
-                };
-                // (Opened by handle: what is there is the agent's.)
-                match self.clone.join(&rel).symlink_metadata() {
-                    Ok(m) if m.is_dir() => {
-                        let all = self.tree.walk(&rel).and_then(|dir| dir.names_up_to(0));
-                        all.is_err()
-                    }
-                    Ok(m) => m.len() > 0,
-                    Err(_) => false,
-                }
-            })
-            .map(|s| String::from_utf8_lossy(s.path_bytes()).into_owned())
-            .collect();
-        names.sort();
-        Ok(names)
-    }
-
     /// A name for `paths` and what each of them holds now: another content, or
     /// another list, has another name.
     pub fn fingerprint(&self, paths: &[Vec<u8>]) -> Result<String, String> {

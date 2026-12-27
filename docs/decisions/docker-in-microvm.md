@@ -142,10 +142,10 @@ and how each is contained.
   run with `DOCKER_CONFIG=/run/nanosb/docker`. Remaining edges:
   `DOCKER_CONFIG` is exported to the workload even when the guest refused or
   failed to write `config.json` (the Docker CLI then finds no credentials), and
-  credentials are not re-resolved on a cold restart: a spec-origin sandbox
-  restarted through the helper (`start_or_restart` → `restart_sandbox`) boots
-  without registry auths, exactly like its sandbox secrets, because the helper
-  records no source to re-resolve them from.
+  credentials are not kept for a cold restart: a spec-origin sandbox restarted
+  through the helper (`start_or_restart` → `restart_sandbox`) is refused, with the
+  name `NANOSB_DOCKER_AUTH`, until they are given again, exactly like its sandbox
+  secrets.
 
 ## 4. Current state (Tier 1 daemon + Tier 2 bridge networking)
 

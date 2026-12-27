@@ -37,6 +37,8 @@ type FakeHelper struct {
 	Mu       sync.Mutex
 	// Protocol is the version hello_ok answers (default PROTOCOL_VERSION).
 	Protocol string
+	// Capabilities are more of them, next to the usual ones.
+	Capabilities []string
 }
 
 // NewFakeHelper starts a fake helper listening on a temp endpoint.
@@ -103,7 +105,7 @@ func (h *FakeHelper) handle(conn net.Conn) {
 			resp.Set("protocol", nanosandbox.JsonStringValue(proto))
 			resp.Set("helper_version", nanosandbox.JsonStringValue("test"))
 			caps := nanosandbox.JsonArrayValue()
-			for _, c := range []string{"lifecycle", "exec", "fs", "logs", "metrics"} {
+			for _, c := range append([]string{"lifecycle", "exec", "fs", "logs", "metrics"}, h.Capabilities...) {
 				caps.Append(nanosandbox.JsonStringValue(c))
 			}
 			resp.Set("capabilities", caps)
@@ -504,6 +506,36 @@ func TestKillWithSendsSignal(t *testing.T) {
 		}
 		if !strings.Contains(strings.Join(h.Requests, "\n"), `"signal":15`) {
 			t.Fatalf("kill frame missing signal: %v", h.Requests)
+		}
+	})
+}
+
+func TestStartSendsTheEnvironmentToAHelperThatTakesIt(t *testing.T) {
+	withHelper(t, func(h *FakeHelper) {
+		env := map[string]string{"K": "v"}
+		client, err := nanosandbox.Connect(h.Path)
+		if err != nil {
+			t.Fatalf("connect: %v", err)
+		}
+		if err := client.Sandbox("a").StartWithEnv(env); err == nil || !strings.Contains(err.Error(), "unsupported") {
+			t.Fatalf("an older helper: %v", err)
+		}
+		h.Capabilities = []string{"start_env"}
+		client, err = nanosandbox.Connect(h.Path)
+		if err != nil {
+			t.Fatalf("connect: %v", err)
+		}
+		for verb, start := range map[string]func(map[string]string) error{
+			"start": client.Sandbox("a").StartWithEnv, "restart": client.Sandbox("a").RestartWithEnv,
+		} {
+			h.Push(nanosandbox.JsonParseOr(`{"type":"ok","version":"1"}`))
+			if err := start(env); err != nil {
+				t.Fatalf("%s: %v", verb, err)
+			}
+			sent := h.Requests[len(h.Requests)-1]
+			if !strings.Contains(sent, `"type":"`+verb+`"`) || !strings.Contains(sent, `"env":{"K":"v"}`) {
+				t.Fatalf("%s sent %s", verb, sent)
+			}
 		}
 	})
 }

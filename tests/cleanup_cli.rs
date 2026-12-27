@@ -88,27 +88,6 @@ fn a_clone_over_a_limit_is_saved_without_limits() {
     assert_eq!(work, "w", "{said}");
 }
 
-/// A clone that a removal left aside a moment ago is not passed over without a
-/// word, and can be asked for by its name.
-#[test]
-fn a_clone_that_was_left_aside_is_told_and_found_by_its_name() {
-    let c = case("aside002");
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
-    let aside = format!(".aside-aside002-{}", now.unwrap().as_nanos());
-    std::fs::rename(&c.clone, c.clone.with_file_name(aside)).unwrap();
-    let nanosb = env!("CARGO_BIN_EXE_nanosb");
-    let clone = c.clone.display().to_string();
-    let said = c.run(nanosb, &["cleanup"]);
-    assert!(
-        said.contains(&format!("nanosb cleanup --clone {clone}")),
-        "{said}"
-    );
-    let said = c.run(nanosb, &["cleanup", "--clone", &clone]);
-    let work = git(&c.project, &["show", "refs/nanosb/aside002:work"]);
-    assert_eq!(work, "w", "{said}");
-    assert!(!c.clone.exists(), "{said}");
-}
-
 /// A clone that a fork works in too stays, also when both are stopped: the fork
 /// could not start any more. With the killed sandbox alone, whose folder a Kill
 /// leaves, it is saved and goes.

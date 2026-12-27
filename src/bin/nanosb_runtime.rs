@@ -7,7 +7,7 @@
 //! served by that sandbox's supervisor over its own control socket, which this
 //! daemon proxies verbatim.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -144,6 +144,7 @@ fn capabilities_with_driver(driver: bool) -> Vec<Capability> {
         Capability::Images,
         Capability::FsWriteRelay,
         Capability::HostVolumes,
+        Capability::StartEnv,
     ];
     all.extend(nanosb_cli::supervisor::proto::docker_capabilities(
         runtime::firmware::docker_netfilter_supported(),
@@ -252,6 +253,7 @@ fn serve(socket: &Path) -> anyhow::Result<()> {
         return Ok(());
     };
     eprintln!("nanosb-runtime: listening on {}", socket.display());
+    nanosb_host::forks::settle(&sandboxes_dir());
     runtime::image::warm_registry_roots();
     for conn in listener.incoming() {
         match conn {
@@ -468,7 +470,12 @@ fn map_host_state(s: nanosb_cli::supervisor::SandboxState) -> nanosb_protocol::S
     }
 }
 
-fn start_or_restart(writer: &mut LocalStream, name: String, restart: bool) -> anyhow::Result<()> {
+fn start_or_restart(
+    writer: &mut LocalStream,
+    name: String,
+    env: Option<HashMap<String, String>>,
+    restart: bool,
+) -> anyhow::Result<()> {
     let client = SupervisorClient::new(&name);
     // One who hung up (its read timed out) gets no sandbox later that it does not
     // know of.
@@ -495,10 +502,22 @@ fn start_or_restart(writer: &mut LocalStream, name: String, restart: bool) -> an
         let _ = std::fs::remove_file(client.control_socket_path());
     }
     if client.life() == Life::Up {
+        // It has the environment it was started with.
+        if env.is_some_and(|env| !env.is_empty()) {
+            let why =
+                format!("sandbox '{name}' is running: stop it to start it with another `env`");
+            return send(writer, &Response::Error(ProtocolError::invalid_state(why)));
+        }
         let req = if restart {
-            Request::Restart { name: None }
+            Request::Restart {
+                name: None,
+                env: None,
+            }
         } else {
-            Request::Start { name: None }
+            Request::Start {
+                name: None,
+                env: None,
+            }
         };
         return proxy(writer, name, req);
     }
@@ -506,7 +525,10 @@ fn start_or_restart(writer: &mut LocalStream, name: String, restart: bool) -> an
     keep_end(client.sandbox_dir());
     match nanosb_cli::deploy::restart_unless(
         &name,
-        false,
+        nanosb_cli::deploy::StartEnv {
+            given: env.as_ref(),
+            ..Default::default()
+        },
         nanosb_cli::deploy::SUPERVISOR_START_TIMEOUT_SECS,
         &gone,
     ) {
@@ -522,9 +544,13 @@ fn start_or_restart(writer: &mut LocalStream, name: String, restart: bool) -> an
             let failed = client
                 .read_state()
                 .is_some_and(|s| s.failure.is_some() && Some(s.started_at) != before);
+            let mut why = e.to_string();
+            if e.is::<nanosb_cli::deploy::EnvMissing>() {
+                why.push_str(": pass them as `env` to `start` or `restart`");
+            }
             let e = match failed {
-                true => ProtocolError::internal(e.to_string()),
-                false => ProtocolError::invalid_state(e.to_string()),
+                true => ProtocolError::internal(why),
+                false => ProtocolError::invalid_state(why),
             };
             send(writer, &Response::Error(e))
         }
@@ -569,8 +595,12 @@ fn dispatch(writer: &mut LocalStream, input: Input, req: Request) -> anyhow::Res
             }
         }
         Request::Create(spec) => create(writer, spec.spec),
-        Request::Start { name } => start_or_restart(writer, require_sandbox(name)?, false),
-        Request::Restart { name } => start_or_restart(writer, require_sandbox(name)?, true),
+        Request::Start { name, env } => {
+            start_or_restart(writer, require_sandbox(name)?, env, false)
+        }
+        Request::Restart { name, env } => {
+            start_or_restart(writer, require_sandbox(name)?, env, true)
+        }
         Request::Status { name } => status(writer, &require_sandbox(name)?),
         Request::Wait { name, timeout_secs } => wait(writer, &require_sandbox(name)?, timeout_secs),
         Request::Stop { name, force } => {
@@ -1047,14 +1077,8 @@ fn snapshot_materialize(
         ..spec
     };
     let new_dir = nanosb_host::supervisor::sandbox_dir(&spec.name);
-    // Never over a sandbox that runs or is being started; nor for one who hung up
-    // while the last run of it ended: they would not know of the sandbox.
-    let caller = writer.try_clone()?;
-    let waiter = nanosb_host::starting::Waiter {
-        say: &|what| eprintln!("{what}"),
-        gone: &|| peer_closed(&caller),
-    };
-    let _starting = match nanosb_host::starting::claim_for(&new_dir, &waiter) {
+    // Never over a sandbox that runs or is being started.
+    let _starting = match nanosb_host::starting::claim(&new_dir) {
         Ok(claim) => claim,
         Err(e) => {
             return send(
@@ -1184,31 +1208,12 @@ fn image_pull(writer: &mut LocalStream, reference: String) -> anyhow::Result<()>
 /// names it and points at its own directory (exec socket, state mounts)
 /// instead of the source's.
 fn rebind_restored(new_dir: &Path, old_dir: &Path, old_name: &str, new_name: &str) {
+    if let Err(e) = nanosb_host::boot_env::forked(new_dir, old_name) {
+        eprintln!("nanosb-runtime: restore: {}: {e}", new_dir.display());
+    }
     let _ = std::fs::remove_file(new_dir.join("state.json"));
-    let esc = |p: &Path| {
-        let s = serde_json::to_string(&p.to_string_lossy()).unwrap_or_default();
-        s.trim_matches('"').to_string()
-    };
-    let (from, to) = (esc(old_dir), esc(new_dir));
-    for file in ["deploy.json", "config.json"] {
-        let path = new_dir.join(file);
-        let Ok(text) = std::fs::read_to_string(&path) else {
-            continue;
-        };
-        // Paths inside the JSON (and inside the JSON strings it embeds).
-        let mut text = text.replace(&from, &to);
-        let (from2, to2) = (esc(Path::new(&from)), esc(Path::new(&to)));
-        // (The same text where nothing is escaped: once is enough, or a new
-        // name that begins with the old one would be named twice.)
-        if from2 != from {
-            text = text.replace(&from2, &to2);
-        }
-        let quoted = |n: &str| format!("\"name\":\"{n}\"");
-        let quoted2 = |n: &str| format!("\\\"name\\\":\\\"{n}\\\"");
-        text = text
-            .replace(&quoted(old_name), &quoted(new_name))
-            .replace(&quoted2(old_name), &quoted2(new_name));
-        let _ = std::fs::write(&path, text);
+    if let Err(e) = nanosb_host::forks::rebind(new_dir, old_dir, old_name, new_name) {
+        eprintln!("nanosb-runtime: restore: {}: {e}", new_dir.display());
     }
     // Snapshots leave out the per-boot staged agent; stage it again when the
     // spec boots through it.
@@ -1980,6 +1985,7 @@ mod tests {
         assert!(!caps.contains(&"images".to_string()), "{caps:?}");
         assert!(!caps.contains(&"fs_write_relay".to_string()), "{caps:?}");
         assert!(!caps.contains(&"host_volumes".to_string()), "{caps:?}");
+        assert!(!caps.contains(&"start_env".to_string()), "{caps:?}");
 
         let new = serde_json::to_value(nanosb_protocol::Request::Hello(
             nanosb_protocol::HelloRequest::new("nanosb-client", v),
@@ -1990,6 +1996,7 @@ mod tests {
             assert!(caps.contains(&"images".to_string()), "{caps:?}");
             assert!(caps.contains(&"fs_write_relay".to_string()), "{caps:?}");
             assert!(caps.contains(&"host_volumes".to_string()), "{caps:?}");
+            assert!(caps.contains(&"start_env".to_string()), "{caps:?}");
         } else {
             // A Windows host without WHP support files: only the verbs the
             // helper serves itself, to every client.

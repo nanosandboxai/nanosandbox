@@ -477,6 +477,11 @@ jobs:
         run: |
           python3 scripts/sdk/live.py --tools || true
           python3 scripts/sdk/live.py --jobs 2 --minutes 25 --helper "$NANOSB_RUNTIME_BIN" --home "$NANOSB_HOME"
+      - name: "runtime · crates/client/tests/upgrade_live.rs"
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (contains('crates/client/tests/upgrade_live.rs', inputs.only) || contains(inputs.only, 'crates/client/tests/upgrade_live.rs')) }}
+        timeout-minutes: 75
+        run: |
+          cargo test --release -p nanosb-client --test upgrade_live -- --ignored --nocapture --test-threads=1
       - name: "runtime · crates/client/tests/cli_state_live.rs"
         if: ${{ !cancelled() && steps.build.outcome == 'success' && (contains('crates/client/tests/cli_state_live.rs', inputs.only) || contains(inputs.only, 'crates/client/tests/cli_state_live.rs')) }}
         timeout-minutes: 45
@@ -660,6 +665,11 @@ jobs:
         run: |
           python3 scripts/sdk/live.py --tools || true
           python3 scripts/sdk/live.py --jobs 2 --minutes 25 --helper "$NANOSB_RUNTIME_BIN" --home "$NANOSB_HOME"
+      - name: "runtime · crates/client/tests/upgrade_live.rs"
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (contains('crates/client/tests/upgrade_live.rs', inputs.only) || contains(inputs.only, 'crates/client/tests/upgrade_live.rs')) }}
+        timeout-minutes: 75
+        run: |
+          cargo test --release -p nanosb-client --test upgrade_live -- --ignored --nocapture --test-threads=1
       - name: "runtime · crates/client/tests/cli_state_live.rs"
         if: ${{ !cancelled() && steps.build.outcome == 'success' && (contains('crates/client/tests/cli_state_live.rs', inputs.only) || contains(inputs.only, 'crates/client/tests/cli_state_live.rs')) }}
         timeout-minutes: 45
@@ -946,6 +956,13 @@ jobs:
           python scripts/sdk/live.py --jobs 2 --minutes 25 --helper $env:NANOSB_RUNTIME_BIN --home $env:NANOSB_HOME
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           exit $unit
+      - name: "runtime · crates/client/tests/upgrade_live.rs"
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (contains('crates/client/tests/upgrade_live.rs', inputs.only) || contains(inputs.only, 'crates/client/tests/upgrade_live.rs')) }}
+        timeout-minutes: 75
+        run: |
+          New-Item -ItemType Directory -Force C:\nsblog | Out-Null
+          $o = Get-CimInstance Win32_OperatingSystem; "free MB $([int]($o.FreePhysicalMemory/1024)) commit free MB $([int]($o.FreeVirtualMemory/1024)) boot $($o.LastBootUpTime)" | Tee-Object -Append C:\nsblog\machine.txt
+          cargo test --release -p nanosb-client --test upgrade_live -- --ignored --nocapture --test-threads=1 2>&1 | Tee-Object -Append C:\nsblog\upgrade_live.txt
       - name: "runtime · crates/client/tests/cli_state_live.rs"
         if: ${{ !cancelled() && steps.build.outcome == 'success' && (contains('crates/client/tests/cli_state_live.rs', inputs.only) || contains(inputs.only, 'crates/client/tests/cli_state_live.rs')) }}
         timeout-minutes: 45

@@ -1109,8 +1109,7 @@ impl Workspace {
             return Err(ApiError::new(
                 ApiErrorCode::SaveFailed,
                 format!(
-                    "{sandbox} {} its project work could not be saved: {error}. Its pane and its clone ({}) were kept. Kill it again to try once more, or close the pane and keep the clone.",
-                    nanosb_host::clone_ops::ended_but(&dir),
+                    "{sandbox} is stopped, but its project work could not be saved: {error}. Its pane and its clone ({}) were kept. Kill it again to try once more, or close the pane and keep the clone.",
                     self.clone_path(id)
                 ),
             ));
@@ -1205,8 +1204,7 @@ impl Workspace {
                 Err(ApiError::new(
                     ApiErrorCode::Conflict,
                     format!(
-                        "{sandbox} {} its project work could not be saved: {error}. Its clone was kept at {clone}, and the sandbox was not recreated.",
-                        nanosb_host::clone_ops::ended_but(&killer.sandbox_dir(&sandbox))
+                        "{sandbox} is stopped, but its project work could not be saved: {error}. Its clone was kept at {clone}, and the sandbox was not recreated."
                     ),
                 ))
             }
