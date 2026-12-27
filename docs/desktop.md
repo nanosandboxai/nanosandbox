@@ -3761,8 +3761,9 @@ commits to a bare repository of the app's own first
 when Create PR is first opened) and goes from there with your own git and
 credentials to the noted address, also when the folder's `origin` is another one
 by then. An `origin` that is a relative path (`../app.git`) is meant from the
-repository, and noted as the folder it names (`origin_at`), unless the sandbox has
-that folder too: then it can't be pushed to from here. On the default branch the pushed branch needs a name that GitHub does
+repository. For a clone as for a folder, an `origin` (or a server for files in Git
+LFS) in a folder that a sandbox has or had is refused, and the message names the
+folder (`local_origin.rs`). On the default branch the pushed branch needs a name that GitHub does
 not have yet; the folder stays on its branch. With *Commit … first* the commit is
 made in the folder too, unless it is in the middle of a merge or a rebase, git is
 at work there, or a file goes through a git filter. A shallow clone needs

@@ -99,6 +99,23 @@ impl UserRepo {
     }
 }
 
+/// The folders git uses of the repository at `path`, besides that one: its own
+/// files may be elsewhere. None where there is no repository.
+pub fn folders_of(path: &Path) -> Vec<PathBuf> {
+    let Ok(repo) = git2::Repository::open(path) else {
+        return Vec::new();
+    };
+    let common = repo.commondir();
+    let mut out = vec![
+        repo.path().to_path_buf(),
+        common.to_path_buf(),
+        common.join("hooks"),
+    ];
+    let set = repo.config().and_then(|c| c.get_path("core.hooksPath"));
+    out.extend(set.map(|h| repo.workdir().unwrap_or(repo.path()).join(h)));
+    out
+}
+
 /// Whether git takes `name` for a ref's.
 pub fn is_ref_name(name: &str) -> bool {
     git2::Reference::is_valid_name(name)
