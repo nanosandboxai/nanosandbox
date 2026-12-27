@@ -662,6 +662,35 @@ pub fn ignored_in(mount: &ProjectMount) -> Vec<String> {
     repos.into_iter().flat_map(of).collect()
 }
 
+/// Where the project has all the commits of `clone`, which the sandbox in
+/// `sandbox_dir` worked in: its `refs/nanosb/` names. Empty if a repository of it has
+/// commits that are only in the clone.
+pub fn saved_as(sandbox_dir: &Path, clone: &Path) -> Vec<String> {
+    let find = || -> Option<Vec<String>> {
+        let project = sandbox::project::leftover_clone_project(clone)?;
+        let mount = mount_on(clone, &project, label_in(sandbox_dir, clone))?;
+        let several = mount.created_branches.len() > 1;
+        let mut refs = Vec::new();
+        for (repo, branch) in &mount.created_branches {
+            let at = match several {
+                true => clone.join(repo.file_name()?),
+                false => clone.to_path_buf(),
+            };
+            let tip = CloneGit::open(&at).ok()?.branch_tip(branch)?;
+            let saved = sandbox::project::branch_to_nanosb_ref(branch);
+            let own = UserRepo::of(repo, Some(&at)).ok()?.open().ok()?;
+            if own.refname_to_id(&saved).ok()? != tip {
+                return None;
+            }
+            refs.push(saved);
+        }
+        refs.sort();
+        refs.dedup();
+        Some(refs)
+    };
+    find().unwrap_or_default()
+}
+
 /// `project` with its clone `clone`: on the branch `label`, or the one a clone of that
 /// name gets by itself. `None` when a repository of it has neither.
 fn mount_on(clone: &Path, project: &Path, label: Option<String>) -> Option<ProjectMount> {

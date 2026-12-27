@@ -4980,6 +4980,10 @@ mod a_start_under_way {
                 assert!(panel.exited.as_ref().unwrap().contains("sandbox ended"));
                 let said = &c.app.status_message.as_ref().unwrap().0;
                 assert!(said.contains("/restart goes on there"), "{said}");
+                // The project has the work already, should the TUI crash.
+                c.backed_up().await;
+                assert_eq!(c.saved_work(), "by the agent");
+                c.goes_on_in(&clone);
             }
             c.restart().await;
             assert_eq!(c.app.starts.len(), 1, "{:?}", c.app.status_message);
@@ -4990,6 +4994,24 @@ mod a_start_under_way {
     }
 
     impl Case {
+        async fn backed_up(&mut self) {
+            self.until("its work is saved", |c| {
+                c.app.backups.values().all(|(_, save)| save.is_finished())
+            })
+            .await;
+        }
+
+        /// The panel hears that its sandbox ended.
+        async fn ends(&mut self) {
+            self.down().await;
+            let panel_id = self.app.panels[0].panel_id;
+            let end = AppEvent::TerminalDisconnected {
+                panel_id,
+                error: None,
+            };
+            let _ = handle_event(&mut self.app, end, &self.tx).await;
+        }
+
         /// A TUI that joined a sandbox which another program started and that is down
         /// by now, with work in its clone, and files there that git ignores.
         async fn joined(tag: &str) -> (Case, PathBuf) {
@@ -5116,6 +5138,48 @@ mod a_start_under_way {
         c.untouched(&clone);
         let said = &c.app.system_messages.last().unwrap().content;
         assert!(said.contains("stays as it is"), "{said}");
+    }
+
+    /// A TUI that crashed after its sandbox ended left the clone: the next start of that
+    /// name says where the project has the work.
+    #[tokio::test]
+    async fn the_next_start_says_where_the_work_of_an_ended_sandbox_is() {
+        let (mut c, clone) = Case::with_work_and_env("end-next", "runs").await;
+        let project = c.app.project_path.clone().unwrap();
+        c.ends().await;
+        c.backed_up().await;
+        c.app = App::new();
+        c.again_on(&project).await;
+        c.kept_and_named(&clone, &project);
+        let id = clone.file_name().unwrap().to_string_lossy();
+        let said = c.app.system_messages.iter().map(|m| m.content.as_str());
+        let said: String = said.collect();
+        assert!(said.contains(&format!("as refs/nanosb/{id}.")), "{said}");
+    }
+
+    /// Nobody is told to go on in a clone that is gone, and a new one is named as new.
+    #[tokio::test]
+    async fn a_new_clone_for_one_that_is_gone_is_said() {
+        let (mut c, clone) = Case::with_work_and_env("end-gone", "runs").await;
+        c.app.offered_restart = None;
+        c.down().await;
+        std::fs::remove_dir_all(&clone).unwrap();
+        c.ends().await;
+        let said = c.app.status_message.as_ref().unwrap().0.clone();
+        assert!(
+            said.contains("is gone") && !said.contains("goes on"),
+            "{said}"
+        );
+        c.app.system_messages.clear();
+        handle_command(&mut c.app, Command::Reconnect, &c.tx).await;
+        c.until("it is started", |c| c.app.starts.is_empty()).await;
+        assert_eq!(c.error(), None);
+        c.until("it is told", |c| {
+            let mut said = c.app.system_messages.iter();
+            said.any(|m| m.content.contains("is gone, so it works in a new clone"))
+        })
+        .await;
+        assert_eq!(c.clones().len(), 1);
     }
 
     /// A panel that joins a sandbox which runs in a clone learns of it from the

@@ -632,6 +632,9 @@ pub struct App {
     pub killing: Option<Kill>,
     /// See [`Saving`].
     pub saving: Saving,
+    /// The work of sandboxes that ended by themselves, which goes to the project
+    /// while its clone stays: the panel, its clone, and the save.
+    pub backups: HashMap<u64, (std::path::PathBuf, tokio::task::JoinHandle<()>)>,
     /// What the kill under way deletes that is saved nowhere, if it was told.
     pub kill_loses: Option<String>,
     /// Panels whose sandbox ended while another was being killed: they are
@@ -810,6 +813,7 @@ impl App {
             should_quit: false,
             killing: None,
             saving: HashMap::new(),
+            backups: HashMap::new(),
             kill_loses: None,
             kill_next: Default::default(),
             show_mcp_sidebar: false,

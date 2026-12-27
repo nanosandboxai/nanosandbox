@@ -512,6 +512,10 @@ pub(crate) async fn shut_down(
     for clone in app.saving.values() {
         sandbox::clone_worker::stop_saving(clone);
     }
+    for (_, (clone, task)) in app.backups.drain() {
+        sandbox::clone_worker::stop_saving(&clone);
+        let _ = task.await;
+    }
 
     // The starts under way: nobody else would stop what they make.
     let mut undone: Vec<_> = app.undoing.take().into_iter().collect();
@@ -1389,7 +1393,7 @@ async fn handle_event_inner(
 
                 if !alive {
                     let reason = error.unwrap_or_else(|| "sandbox ended".to_string());
-                    sandbox_ended(app, panel_idx, reason);
+                    sandbox_ended(app, panel_idx, reason, tx);
                 } else if let Some(panel) = app.panels.get_mut(panel_idx) {
                     let name = panel.agent_name.clone();
                     let reason = error.unwrap_or_else(|| "agent exited (no exit code)".to_string());
@@ -1447,7 +1451,7 @@ async fn handle_event_inner(
                 });
 
                 if !alive {
-                    sandbox_ended(app, panel_idx, error);
+                    sandbox_ended(app, panel_idx, error, tx);
                 } else if attempts_exhausted {
                     let msg = format!(
                         "'{}' dropped after {} reconnect attempts: {}",
@@ -1824,14 +1828,19 @@ fn keep_while_saving(app: &mut App) {
 
 /// The sandbox of panel `idx` ended by itself: the panel stays, with what it shows
 /// and `reason`, and so does its clone, as after `/stop`. So `/restart` goes on in it
-/// whether that comes before the end is heard of or after.
-fn sandbox_ended(app: &mut App, idx: usize, reason: String) {
+/// whether that comes before the end is heard of or after. Its work goes to the
+/// project too, in the background: the TUI may never come to a `/kill` or `/quit`.
+fn sandbox_ended(
+    app: &mut App,
+    idx: usize,
+    reason: String,
+    tx: &tokio::sync::mpsc::UnboundedSender<AppEvent>,
+) {
     let panel = &mut app.panels[idx];
+    let id = panel.panel_id;
     // Its supervisor is gone; its VM may take a moment more.
     let supervisor = panel.supervisor_name().map(str::to_string);
     let sandbox = panel.take_sandbox();
-    let clone = panel.project_mount.as_ref();
-    let clone = clone.is_some_and(|m| m.worktree_base.is_some());
     panel.terminal_handle = None;
     panel.reconnecting = false;
     panel.exited = Some(format!("{reason} \u{2014} sandbox ended"));
@@ -1841,22 +1850,54 @@ fn sandbox_ended(app: &mut App, idx: usize, reason: String) {
         panel.mode = PanelMode::Loading;
         panel.loading_error = Some(reason);
     }
-    let work = match clone {
-        true => " Its work is in its clone: /restart goes on there, /kill saves it.",
-        false => "",
+    let clone = panel.project_mount.as_ref();
+    let clone = clone.and_then(|m| m.worktree_base.clone());
+    let there = clone.as_ref().is_some_and(|c| c.exists());
+    let work = match &clone {
+        Some(_) if there => {
+            " Its work is in its clone: /restart goes on there, /kill saves it.".to_string()
+        }
+        Some(clone) => format!(" Its clone {} is gone.", clone.display()),
+        None => String::new(),
     };
     let name = panel.agent_name.clone();
     if let Some(sandbox) = sandbox {
         spawn_sandbox_destroy(sandbox);
     }
+    // What another program made is left to it.
+    let mount = panel.project_mount.clone();
+    let mount = mount.filter(|_| there && !panel.made_elsewhere);
     if let Some(supervisor) = supervisor {
-        // Never the VM of a run that `/restart` begins meanwhile.
-        tokio::task::spawn_blocking(move || {
+        let (tx, title) = (tx.clone(), name.clone());
+        let task = move || {
             let dir = nanosb_host::supervisor::sandbox_dir(&supervisor);
+            // Never the VM of a run that `/restart` begins meanwhile.
             if let Err(e) = nanosb_host::supervisor::vm::end_orphan(&dir) {
                 tracing::warn!(sandbox = %supervisor, error = %e, "ending its VM failed");
+                return;
             }
-        });
+            let Some((mut mount, clone)) = mount.and_then(|m| Some((m.clone(), m.worktree_base?)))
+            else {
+                return;
+            };
+            // Somebody who works there may be in the middle of a commit.
+            let root = nanosb_host::supervisor::sandboxes_root();
+            if nanosb_host::clone_ops::running_user_of(&root, &clone).is_some() {
+                return;
+            }
+            if let Err(e) = mount.suspend() {
+                let _ = tx.send(AppEvent::Notice(format!(
+                    "The work of '{title}' is only in its clone {}: {e}",
+                    clone.display()
+                )));
+            }
+        };
+        // Heard of twice: the first save is enough.
+        let under_way = app.backups.get(&id).is_some_and(|(_, t)| !t.is_finished());
+        if !under_way {
+            let task = tokio::task::spawn_blocking(task);
+            app.backups.insert(id, (clone.unwrap_or_default(), task));
+        }
     }
     app.set_status_message(format!("'{name}' sandbox ended; see panel output.{work}"));
 }
@@ -2002,6 +2043,17 @@ fn finish_kill(
     let Some(idx) = app.panel_index_by_id(panel_id) else {
         return;
     };
+    // One save at a time: that of a sandbox that ended by itself is waited for.
+    let backup = (!kill.keep_clone).then(|| app.backups.remove(&panel_id));
+    if let Some((_, save)) = backup.flatten().filter(|(_, save)| !save.is_finished()) {
+        app.killing = Some(kill);
+        let tx = tx.clone();
+        tokio::spawn(async move {
+            let _ = save.await;
+            let _ = tx.send(AppEvent::PanelDown { panel_id, down });
+        });
+        return;
+    }
     let panel = &mut app.panels[idx];
     let clone = panel
         .project_mount
@@ -2053,7 +2105,12 @@ fn finish_kill(
                 return;
             }
         },
-        (Ok(()), true) => keep_clone_note(panel, clone.as_deref()),
+        (Ok(()), true) => {
+            if let Some((clone, _)) = app.backups.remove(&panel_id) {
+                std::thread::spawn(move || sandbox::clone_worker::stop_saving(&clone));
+            }
+            keep_clone_note(panel, clone.as_deref())
+        }
     };
     conclude(app, kill, idx, down, saved, clone, tx);
 }
@@ -2372,18 +2429,36 @@ fn start_panel_as(
     tx: &tokio::sync::mpsc::UnboundedSender<AppEvent>,
 ) {
     let mut kept = None;
+    // What to say if a sandbox that ran before gets another clone.
+    let mut new_clone = None;
+    let backup = app.backups.remove(&panel_id);
     if let Some(panel) = app.panels.iter_mut().find(|p| p.panel_id == panel_id) {
         panel.env_changed = false;
         panel.stop_asked = false;
         panel.start_failed = false;
         begin_task_again(panel);
         kept = kept_clone(panel, &config);
+        let clones = config.sandbox.project.is_some()
+            && !nanosb_host::agent::works_in_folder(&config.sandbox);
+        if kept.is_none() && clones && panel.supervisor_name().is_some() {
+            let gone = panel.project_mount.as_ref();
+            new_clone = Some(match gone.and_then(|m| m.worktree_base.as_ref()) {
+                Some(gone) => format!("The clone {} is gone", gone.display()),
+                None => "The clone of its last run is not known here, or is gone".to_string(),
+            });
+        }
     }
     let sandbox = config.sandbox.name.clone();
+    let sandbox_name = sandbox.clone();
     let (cancel, cancelled) = tokio::sync::watch::channel(false);
     let tx = tx.clone();
     let task = tokio::spawn(async move {
         let name = config.sandbox.name.clone();
+        if let Some((_, save)) = backup.filter(|(_, save)| !save.is_finished()) {
+            let message = "Saving the work of its last run...".into();
+            let _ = tx.send(AppEvent::SandboxCreating { panel_id, message });
+            let _ = save.await;
+        }
         if !stop_first && try_attach_supervisor(&config, kept.as_ref(), panel_id, &tx).await {
             return StartEnd::Ready;
         }
@@ -2397,7 +2472,13 @@ fn start_panel_as(
                 return StartEnd::Left(why);
             }
         }
-        spawn_supervisor_panel(config, panel_id, &tx, cancelled, kept).await
+        let end = spawn_supervisor_panel(config, panel_id, &tx, cancelled, kept).await;
+        if let (Some(why), StartEnd::Ready) = (new_clone, &end) {
+            let _ = tx.send(AppEvent::StayingNotice(format!(
+                "{sandbox_name}: {why}, so it works in a new clone of the project."
+            )));
+        }
+        end
     });
     let start = PanelStart {
         sandbox,
@@ -2460,6 +2541,11 @@ pub(crate) fn clones_left(name: &str, dir: &std::path::Path) -> Vec<String> {
         let of = of.map_or("its project".to_string(), |p| p.display().to_string());
         let sessions = sandbox::session::NamedIn::all(clone);
         let session = sessions.iter().find(|s| s.resumes(clone));
+        let saved = nanosb_host::clone_ops::saved_as(dir, clone);
+        let saved = match saved.is_empty() {
+            true => String::new(),
+            false => format!(" Its commits are in that project as {}.", saved.join(", ")),
+        };
         let clone = clone.display().to_string();
         let how = match session {
             Some(session) => format!("It is still wanted: {}.", session.how_to_resume()),
@@ -2470,7 +2556,7 @@ pub(crate) fn clones_left(name: &str, dir: &std::path::Path) -> Vec<String> {
         };
         format!(
             "{name}: an earlier sandbox of this name worked in the clone {clone} of {of}. \
-             It is not used now, and stays as it is. {how}"
+             It is not used now, and stays as it is.{saved} {how}"
         )
     };
     left.iter().map(say).collect()

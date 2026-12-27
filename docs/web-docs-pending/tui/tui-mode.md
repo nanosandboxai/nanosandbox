@@ -66,7 +66,11 @@ sandbox."
 `/stop` leaves the project clone with its panel: `/restart` (and `/reconnect`) goes on
 in it, `/kill` saves it. The same goes for a restart that failed; the panel says where
 the clone is. A sandbox that ends by itself keeps its panel and its clone too, so
-`/restart` goes on there. A start never saves or removes a clone it finds: if an
+`/restart` goes on there; its work is saved to the project as `refs/nanosb/<id>` meanwhile,
+and a later start of that name says so. A panel that joined a sandbox which another program
+started (the desktop app, another TUI) leaves that sandbox's clone as it is at `/quit` and
+`/destroy`, and names it; only `/kill` saves and removes it, and names the files git
+ignores there, which are not saved. A start never saves or removes a clone it finds: if an
 earlier sandbox of the same name worked in another clone, that
 one stays as it is, and the TUI names it and the command that saves it
 (`nanosb cleanup --clone <path>`). On Windows a sandbox made by
@@ -78,7 +82,7 @@ its clone.
 A project's symbolic links and executable files are the same in the sandbox and
 in the saved work on macOS, Linux and Windows.
 
-At teardown (`/kill`, `/destroy`, a sandbox that ended) each clone is
+At teardown (`/kill`, `/destroy`) each clone is
 auto-committed and its branch fetched back to `refs/nanosb/<id>`. If the agent
 left a clone on another branch or a detached HEAD with commits the branch
 lacks, that HEAD is saved too, under a new `refs/nanosb/<id>-moved-<n>` (never
