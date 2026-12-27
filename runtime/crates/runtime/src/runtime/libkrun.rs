@@ -2196,15 +2196,11 @@ impl LibkrunRuntime {
         }
 
         // Collect port mappings (preserving protocol for gvproxy forwarding)
-        let port_mappings: Vec<(u16, u16, String)> = config
-            .network
-            .port_mappings
-            .iter()
-            .map(|pm| {
-                let proto = super::publish_protocol(pm)?;
-                Ok((pm.host_port, pm.container_port, proto.to_string()))
-            })
-            .collect::<Result<_>>()?;
+        let port_mappings: Vec<(u16, u16, String)> =
+            super::ports_to_publish(&config.network.port_mappings)?
+                .into_iter()
+                .map(|(host, guest, proto)| (host, guest, proto.to_string()))
+                .collect();
 
         // DNS servers
         let dns = if !config.network.dns.is_empty() {

@@ -565,14 +565,6 @@ fn ran_file() -> String {
 /// The agent copy `exec-agent boot` keeps in the guest's tmpfs (`/.nanosb`).
 const GUEST_RELAY_AGENT: &str = "/.nanosb/exec-agent";
 
-/// The sidecar transport of a published port.
-fn publish_protocol(pm: &crate::config::PortMapping) -> Result<Protocol> {
-    Ok(match super::publish_protocol(pm)? {
-        "udp" => Protocol::Udp,
-        _ => Protocol::Tcp,
-    })
-}
-
 /// gvproxy DNS zones for the config's `dns_zones` (name -> IPv4 address).
 fn dns_zones(config: &SandboxConfig) -> Result<Vec<nanosb_win_net::DnsZone>> {
     let mut names = Vec::new();
@@ -742,9 +734,7 @@ impl WhpRuntime {
         // Fail at create, not at boot, on a mount or a network setting that
         // cannot be applied.
         mount_layout(&config.mounts, &[])?;
-        for pm in &config.network.port_mappings {
-            publish_protocol(pm)?;
-        }
+        super::ports_to_publish(&config.network.port_mappings)?;
         dns_zones(config)?;
         let workspace = match (&config.project, config.workspace_mode) {
             (Some(p), WorkspaceMode::Isolated) => {
@@ -987,15 +977,16 @@ impl WhpRuntime {
                 })?;
             }
             // Before the workload does anything. (The gvproxy is this start's own.)
-            for pm in &config.network.port_mappings {
-                let proto = publish_protocol(pm)?;
-                gv.expose(pm.host_port, pm.container_port, proto)
-                    .map_err(|e| {
-                        Error::SandboxCreationFailed(format!(
-                            "port {} ({}) can't be published on 127.0.0.1: {e}",
-                            pm.host_port, pm.protocol
-                        ))
-                    })?;
+            for (host, guest, proto) in super::ports_to_publish(&config.network.port_mappings)? {
+                let transport = match proto {
+                    "udp" => Protocol::Udp,
+                    _ => Protocol::Tcp,
+                };
+                gv.expose(host, guest, transport).map_err(|e| {
+                    Error::SandboxCreationFailed(format!(
+                        "port {host} ({proto}) can't be published on 127.0.0.1: {e}"
+                    ))
+                })?;
             }
             spec.net = Some(NetLink {
                 socket: gv.vm_link().to_path_buf(),

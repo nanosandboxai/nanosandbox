@@ -358,8 +358,37 @@ pub(crate) fn publish_protocol(pm: &crate::config::PortMapping) -> Result<&'stat
     }
 }
 
+/// The ports to publish: host, guest and transport ([`publish_protocol`]). The same
+/// one asked for twice is one.
+pub(crate) fn ports_to_publish(
+    asked: &[crate::config::PortMapping],
+) -> Result<Vec<(u16, u16, &'static str)>> {
+    let mut ports = Vec::new();
+    for pm in asked {
+        let port = (pm.host_port, pm.container_port, publish_protocol(pm)?);
+        if !ports.contains(&port) {
+            ports.push(port);
+        }
+    }
+    Ok(ports)
+}
+
 #[cfg(test)]
 mod publish_tests {
+    #[test]
+    fn a_port_asked_for_twice_is_published_once() {
+        let tcp = crate::config::PortMapping::tcp;
+        let mut udp = tcp(8080, 80);
+        udp.protocol = "udp".into();
+        let mut local = tcp(8080, 80);
+        local.bind_address = Some("127.0.0.1".into());
+        let asked = [tcp(8080, 80), udp, tcp(8080, 80), local, tcp(8080, 81)];
+        let ports = super::ports_to_publish(&asked).unwrap();
+        // (Two guest ports behind one of the host stay a mistake.)
+        let want = [(8080, 80, "tcp"), (8080, 80, "udp"), (8080, 81, "tcp")];
+        assert_eq!(ports, want);
+    }
+
     #[test]
     fn a_port_is_published_on_loopback_or_refused() {
         let mut pm = crate::config::PortMapping::tcp(8080, 80);
