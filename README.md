@@ -517,6 +517,7 @@ config and recreates it once.
 | `NANOSB_SKILLS_HTTP_TIMEOUT_SECS` | Timeout for each skills catalog / skill file request (seconds; default: 10) |
 | `NANOSB_GUEST_BIN_DIR` | Directory holding `exec-agent` (default: `$NANOSB_HOME/guest-bin`; on Windows the installed `bin\exec-agent` next to `nanosb.exe` is used when that is empty) |
 | `NANOSB_BINARY_PATH` | Path to the `nanosb` binary used to spawn the supervisor |
+| `DOCKER_CONFIG` | Folder of Docker's `config.json`, whose sign-ins (`docker login`, credential helpers) image pulls use (default: `~/.docker`). A credential helper that does not answer within 30 s is left out: the pull goes on without a sign-in and says so |
 | `NANOSB_MAX_VMS` | Admission budget: max concurrent sandboxes (default: `2 × CPU count`) |
 | `NANOSB_MEMORY_BUDGET_MB` | Admission budget: total memory (MiB; default: 80% of host RAM) |
 | `NANOSB_CPU_BUDGET` | Admission budget: total vCPU (default: `2 × CPU count`) |

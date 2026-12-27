@@ -420,10 +420,9 @@ impl Sandbox {
     /// What the last boot's host side wants the user to know: a mount left
     /// out, a copy shared instead of a file.
     pub fn boot_notices(&self) -> Vec<String> {
-        self.runtime
-            .as_ref()
-            .map(|rt| rt.boot_notices(&self.id))
-            .unwrap_or_default()
+        let boot = self.runtime.iter().flat_map(|rt| rt.boot_notices(&self.id));
+        let pull = self.image_manager.sign_in_notice();
+        pull.into_iter().chain(boot).collect()
     }
 
     /// Where what the last boot said is, when it is not in this process's log

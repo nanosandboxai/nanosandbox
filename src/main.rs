@@ -1073,6 +1073,9 @@ mod cli {
                     return Ok(());
                 }
             }
+        if let Some(n) = manager.sign_in_notice() {
+            pb.suspend(|| eprintln!("{} {n}", "notice:".yellow()));
+        }
         }
         Ok(())
     }

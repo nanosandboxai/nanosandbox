@@ -1087,8 +1087,18 @@ impl ImageManager {
     }
 
     /// Get authentication for a registry
-    fn get_auth(&self, registry: &str) -> RegistryAuth {
-        self.credentials.get_auth(registry)
+    async fn get_auth(&self, registry: &str) -> RegistryAuth {
+        // It may ask a program.
+        let (credentials, registry) = (self.credentials.clone(), registry.to_string());
+        tokio::task::spawn_blocking(move || credentials.get_auth(&registry))
+            .await
+            .unwrap_or(RegistryAuth::Anonymous)
+    }
+
+    /// What the user has to know of the sign-ins that the pulls used
+    /// ([`CredentialStore::notice`]).
+    pub fn sign_in_notice(&self) -> Option<String> {
+        self.credentials.notice()
     }
 
     /// Get the cache directory
@@ -1329,7 +1339,7 @@ impl ImageManager {
 
         // Get appropriate client and auth for this registry
         let client = self.get_client(&image_ref.registry);
-        let auth = self.get_auth(&image_ref.registry);
+        let auth = self.get_auth(&image_ref.registry).await;
 
         match &auth {
             RegistryAuth::Anonymous => debug!("Using anonymous auth for {}", image_ref.registry),
@@ -1371,7 +1381,10 @@ impl ImageManager {
             }
         }
         let Some((manifest, manifest_digest)) = manifest_result else {
-            let msg = last_err.unwrap_or_else(|| "unknown error".to_string());
+            let mut msg = last_err.unwrap_or_else(|| "unknown error".to_string());
+            if let Some(notice) = self.sign_in_notice() {
+                msg = format!("{msg}. {notice}");
+            }
             // Registry unreachable or the reference is gone: an image whose
             // manifest record and every layer are cached can still start.
             if let Some(cached) = self.cached_pull(&image_ref) {
