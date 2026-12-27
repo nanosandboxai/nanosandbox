@@ -1401,8 +1401,13 @@ mod cli {
                     results.push((name, action.to_string(), "dry-run".to_string()));
                     continue;
                 }
-                // Before it is stopped: it stays anyway.
-                if let Err(why) = nanosb_host::deploy::refuse_removal(&dir) {
+                // Before it is stopped: it stays anyway. (One that is being started
+                // is refused below, with that.)
+                let refused = match nanosb_host::starting::preparing(&dir) {
+                    true => Ok(()),
+                    false => nanosb_host::deploy::refuse_removal(&dir),
+                };
+                if let Err(why) = refused {
                     any_error = true;
                     results.push((name, "error".to_string(), why));
                     continue;
@@ -1492,13 +1497,14 @@ mod cli {
             if !nanosb_host::supervisor::disk_damaged(&dir) {
                 return Err(sound());
             }
+            // Held until it runs on the new disk, or has its old one back. That
+            // somebody else starts it is said before the disk is asked about.
+            let claim = nanosb_host::starting::claim(&dir)?;
             if let Some(why) = nanosb_host::deploy::kept_work(&dir).filter(|_| !discard_unsaved) {
                 anyhow::bail!(
                     "the damaged disk of '{sandbox_id}' was kept: {why} (`nanosb restart --new-disk --discard-unsaved {sandbox_id}`)"
                 );
             }
-            // Held until it runs on the new disk, or has its old one back.
-            let claim = nanosb_host::starting::claim(&dir)?;
             let swap = nanosb_host::supervisor::disk_swap::set_aside(&claim)?.ok_or_else(sound)?;
             match swap.kept_at() {
                 Some(kept) => println!(
