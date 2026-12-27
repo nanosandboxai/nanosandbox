@@ -528,7 +528,7 @@ export class NsbSandboxDrawer extends LitElement {
         // ••• shows the spinner while it runs, as the other menu actions.
         this.menuBusy = true;
         try {
-          await sandboxRecreate(name, !!keeps?.loses);
+          await sandboxRecreate(name, keeps?.loses ?? null);
           notify({ tone: "success", title: `Recreating ${name}`, source: SOURCE });
         } finally {
           if (this.row?.name === name) this.menuBusy = false;

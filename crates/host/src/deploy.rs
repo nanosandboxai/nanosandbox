@@ -940,22 +940,27 @@ pub fn kept_work(sandbox_dir: &Path) -> Option<String> {
 }
 
 pub(crate) fn kept_work_on(sandbox_dir: &Path, windows: bool) -> Option<String> {
-    asked_work_on(sandbox_dir, windows).or_else(|| {
-        // Until the new sandbox runs, a failed create must not lose the disk.
-        sandbox_dir.join(GIVEN_UP).exists().then(|| {
-            "it was being made again without what its own disk has, and has not run since: the disk still has that work. Make it again, or remove it anyway"
-                .to_string()
-        })
-    })
+    // Until the new sandbox runs, a failed create must not lose the disk.
+    work_now_on(sandbox_dir, windows).or_else(|| given_up_work(sandbox_dir))
 }
 
-/// [`kept_work`] without what the user gave up already ([`give_up_disk_work`]):
-/// what making the sandbox again has to ask about.
+/// [`kept_work`] without what the user gave up in this process
+/// ([`give_up_disk_work`]): what making the sandbox again has to ask about. The word
+/// was given for that one time: a `nanosb run` under the name asks again.
 pub fn asked_work(sandbox_dir: &Path) -> Option<String> {
     asked_work_on(sandbox_dir, cfg!(windows))
 }
 
 pub(crate) fn asked_work_on(sandbox_dir: &Path, windows: bool) -> Option<String> {
+    let given_up = || match given_up_record(sandbox_dir)?.get("by") {
+        Some(by) if *by == this_process() => None,
+        _ => given_up_work(sandbox_dir),
+    };
+    work_now_on(sandbox_dir, windows).or_else(given_up)
+}
+
+/// [`kept_work`] by the records of the sandbox as it is, whatever was given up.
+fn work_now_on(sandbox_dir: &Path, windows: bool) -> Option<String> {
     use crate::supervisor::client::{Life, SupervisorClient};
     if holds_work(sandbox_dir, windows) && !no_save_reaches_on(sandbox_dir, windows) {
         let client = SupervisorClient::at(sandbox_dir.to_path_buf());
@@ -1065,8 +1070,59 @@ fn stop_before_giving_up_on(sandbox_dir: &Path, windows: bool) -> Option<String>
     })
 }
 
-/// What [`give_up_disk_work`] took from the records, until the new sandbox runs.
+/// What [`give_up_disk_work`] took from the records, until the new sandbox runs: who
+/// gave it up (`by`), for which disk (`disk`), and the records themselves.
 const GIVEN_UP: &str = "given-up.json";
+
+fn given_up_record(sandbox_dir: &Path) -> Option<serde_json::Value> {
+    match std::fs::read(sandbox_dir.join(GIVEN_UP)) {
+        // One that can't be read is there all the same.
+        Ok(text) => Some(serde_json::from_slice(&text).unwrap_or_default()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(_) => Some(serde_json::Value::Null),
+    }
+}
+
+/// Whether what the sandbox's disk has was given up, and the disk is still there:
+/// nothing saves that any more, as its records are gone.
+pub fn is_given_up(sandbox_dir: &Path) -> bool {
+    work_now_on(sandbox_dir, cfg!(windows)).is_none() && given_up_work(sandbox_dir).is_some()
+}
+
+/// What to say of work that was given up while its disk is there. `None` once the disk
+/// was made anew: a create that failed after that has taken the work with it.
+fn given_up_work(sandbox_dir: &Path) -> Option<String> {
+    let record = given_up_record(sandbox_dir)?;
+    let gone = record
+        .get("disk")
+        .is_some_and(|disk| !disk.is_null() && *disk != disk_mark(sandbox_dir));
+    // One that is set aside meanwhile comes back (`disk_swap`).
+    let aside = crate::supervisor::disk_swap::is_set_aside(sandbox_dir);
+    (!gone || aside).then(|| {
+        "it was being made again without what its own disk has, and has not run since: the disk still has that work. Make it again, or remove it anyway"
+            .to_string()
+    })
+}
+
+/// Which file the writable disk is; null: there is none.
+fn disk_mark(sandbox_dir: &Path) -> serde_json::Value {
+    let disk = sandbox_dir.join("rw.ext4");
+    let Ok(id) = nanosb_platform::fs::path_file_id(&disk) else {
+        return serde_json::Value::Null;
+    };
+    // A new file may get the number of the one before.
+    let made = std::fs::metadata(&disk).and_then(|m| m.created()).ok();
+    let made = made.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
+    serde_json::json!([format!("{id:?}"), made.map(|d| d.as_nanos().to_string())])
+}
+
+fn this_process() -> serde_json::Value {
+    let pid = std::process::id();
+    let made = nanosb_platform::process::ProcessHandle::open(pid as i32)
+        .and_then(|h| h.creation_stamp())
+        .ok();
+    serde_json::json!([pid, made])
+}
 
 /// The sandbox in `sandbox_dir` runs: what was given up for it is no longer asked
 /// about.
@@ -1085,7 +1141,7 @@ pub fn give_up_disk_work(sandbox_dir: &Path) -> std::io::Result<()> {
 }
 
 fn give_up_disk_work_on(sandbox_dir: &Path, windows: bool) -> std::io::Result<()> {
-    if asked_work_on(sandbox_dir, windows).is_some() {
+    if work_now_on(sandbox_dir, windows).is_some() {
         let text = |file: &str| {
             let text = std::fs::read(sandbox_dir.join(file)).unwrap_or_default();
             String::from_utf8_lossy(&text).into_owned()
@@ -1094,8 +1150,17 @@ fn give_up_disk_work_on(sandbox_dir: &Path, windows: bool) -> std::io::Result<()
         for file in ["config.json", "deploy.json", WORK_RECORD, WORKSPACE_BRANCH] {
             taken.insert(file.to_string(), text(file).into());
         }
+        taken.insert("by".into(), this_process());
+        taken.insert("disk".into(), disk_mark(sandbox_dir));
         let taken = serde_json::Value::Object(taken).to_string();
         write_whole(&sandbox_dir.join(GIVEN_UP), taken.as_bytes())?;
+    } else if let Some(mut before) = given_up_record(sandbox_dir) {
+        // Given up before, by a create that failed: the word is this one's now.
+        if !before.is_object() {
+            before = serde_json::json!({});
+        }
+        before["by"] = this_process();
+        write_whole(&sandbox_dir.join(GIVEN_UP), before.to_string().as_bytes())?;
     }
     match std::fs::read(sandbox_dir.join("config.json")) {
         Ok(text) => {
@@ -1243,6 +1308,18 @@ fn same_place(a: &runtime_config::ProjectConfig, b: &runtime_config::ProjectConf
     a.path == b.path && at(a) == at(b)
 }
 
+/// [`refuse_disk_loss`] in the supervisor. Who started it was asked already, also about
+/// what was given up in that process.
+pub fn refuse_disk_loss_at_boot(
+    sandbox_dir: &Path,
+    config: &runtime_config::SandboxConfig,
+) -> Result<(), String> {
+    match work_now_on(sandbox_dir, cfg!(windows)) {
+        Some(_) => refuse_disk_loss(sandbox_dir, config),
+        None => Ok(()),
+    }
+}
+
 /// Why the sandbox in `sandbox_dir` can't be made again as `config`: it would
 /// no longer work on what its own disk has, or the disk would go
 /// ([`replaces_disk`]).
@@ -1272,6 +1349,9 @@ pub fn save_by_cli(sandbox_dir: &Path, name: &str) -> String {
 pub(crate) fn save_by_cli_on(sandbox_dir: &Path, name: &str, windows: bool) -> String {
     if no_save_reaches_on(sandbox_dir, windows) {
         return String::new();
+    }
+    if work_now_on(sandbox_dir, windows).is_none() {
+        return format!(" (`nanosb rm --discard-unsaved {name}`)");
     }
     match saved_work_on(sandbox_dir, windows) {
         Some(_) => format!(" (`nanosb rm --discard-unsaved {name}`)"),
@@ -2167,6 +2247,31 @@ mod tests {
             ..Default::default()
         };
         super::refuse_disk_loss_on(dir, &shared, true).unwrap();
+        // The word counts in the process it was given to: another one asks, where it
+        // would delete the disk.
+        let file = dir.join("given-up.json");
+        let mine = std::fs::read_to_string(&file).unwrap();
+        let mut theirs: serde_json::Value = serde_json::from_str(&mine).unwrap();
+        assert!(theirs["work.json"].as_str().unwrap().contains("saved"));
+        theirs["by"] = serde_json::json!([1, 2]);
+        std::fs::write(&file, theirs.to_string()).unwrap();
+        let why = super::refuse_disk_loss_on(dir, &shared, true).unwrap_err();
+        assert!(why.contains("would delete its disk"), "{why}");
+        assert!(
+            why.contains("rm --discard-unsaved") && !why.contains("saves it"),
+            "{why}"
+        );
+        super::refuse_disk_loss_at_boot(dir, &shared).unwrap();
+        assert!(super::asked_work_on(dir, true).is_some());
+        super::give_up_disk_work_on(dir, true).unwrap();
+        assert_eq!(super::asked_work_on(dir, true), None);
+        assert!(std::fs::read_to_string(&file).unwrap().contains("saved"));
+        // The create that failed made the disk anew: the work is gone, and nothing says
+        // that it is there.
+        std::fs::remove_file(dir.join("rw.ext4")).unwrap();
+        std::fs::write(dir.join("rw.ext4"), "new").unwrap();
+        assert_eq!(super::kept_work_on(dir, true), None);
+        std::fs::write(dir.join("rw.ext4"), "disk").unwrap();
         super::forget_given_up(dir);
         assert_eq!(super::kept_work_on(dir, true), None);
         assert!(dir.join("rw.ext4").exists() && !dir.join("work.json").exists());
