@@ -3766,7 +3766,9 @@ LFS) that a sandbox can write to is refused, and the message names the folder. I
 folder that a sandbox had, a push goes ahead when the repository there has no hook
 that a push runs and only settings that the app knows to run nothing: those that
 git and tools like git-lfs and GitHub's write, and common ones (`KNOWN`). Else the
-message names the hook, or the setting with its file, for you to look at. The same
+message names the hook, or the setting with its file, for you to look at. With
+`receive.denyCurrentBranch=updateInstead`, there or in your own settings, it is
+refused too. The same
 goes for the settings of a project of which a sandbox has one folder. When the folders of a sandbox can't be read, nothing is pushed to an
 `origin` on this computer (`local_origin.rs`). *Create PR* and *Push branch only*
 never push submodules. On the default branch the pushed branch needs a name that GitHub does

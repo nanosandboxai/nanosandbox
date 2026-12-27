@@ -140,7 +140,8 @@ struct Setting {
 }
 
 /// The hooks that a push runs in the repository it goes to: what git's
-/// `receive-pack` starts, and the clearing up after it.
+/// `receive-pack` starts, and the clearing up after it. (Not those for a work tree
+/// that it changes: see [`Runs::updates`].)
 const HOOKS: &[&str] = &[
     "pre-receive",
     "update",
@@ -151,18 +152,12 @@ const HOOKS: &[&str] = &[
     "pre-auto-gc",
 ];
 
-/// Those it runs too where a push changes the work tree
-/// (`receive.denyCurrentBranch=updateInstead`).
-const TREE_HOOKS: &[&str] = &["push-to-checkout", "post-index-change"];
-
 /// What a push to a repository on this computer runs, or reads its settings from.
 struct Runs {
     /// Its git directories.
     dirs: Vec<PathBuf>,
     /// Its folders of hooks.
     hooks: Vec<PathBuf>,
-    /// The hooks in them that a push looks for.
-    names: Vec<&'static str>,
     settings: Vec<Setting>,
     /// Files that its settings name as more of them, there or not.
     included: Vec<PathBuf>,
@@ -170,6 +165,10 @@ struct Runs {
     others: Option<(PathBuf, Vec<PathBuf>)>,
     /// Its work tree.
     tree: Option<PathBuf>,
+    /// The file that has a push change the files of a work tree, its own or the
+    /// user's settings. Which one, and what runs then, any of its work trees' own
+    /// files may say.
+    updates: Option<PathBuf>,
 }
 
 impl Runs {
@@ -191,16 +190,18 @@ impl Runs {
         let bare = ask(&["rev-parse", "--is-bare-repository"])?;
         let all = ask(&["config", "--list", "--show-scope", "--show-origin", "-z"])?;
         let mut settings = Vec::new();
-        let mut updates = false;
+        let mut updates = None;
         let mut parts = all.split('\0');
         while let (Some(scope), Some(file), Some(set)) = (parts.next(), parts.next(), parts.next())
         {
             let (name, value) = set.split_once('\n').unwrap_or((set, ""));
             let name = name.to_lowercase();
-            if name == "receive.denycurrentbranch" {
-                updates = value.eq_ignore_ascii_case("updateInstead");
-            }
             let file = own.join(file.strip_prefix("file:").unwrap_or(file));
+            // (The last one counts.)
+            if name == "receive.denycurrentbranch" {
+                let yes = value.eq_ignore_ascii_case("updateInstead");
+                updates = yes.then(|| file.clone());
+            }
             // The user's own settings run on every push of theirs, and so do the
             // system's (of Apple's git some are of an "unknown" kind).
             let its = match scope {
@@ -237,15 +238,14 @@ impl Runs {
                 false => included.extend(at),
             }
         }
-        let more: &[&str] = if updates { TREE_HOOKS } else { &[] };
         Ok(Self {
             others: others(&common.join("objects"))?,
             dirs: vec![own, common],
             hooks,
-            names: [HOOKS, more].concat(),
             settings,
             included,
             tree: (bare.trim() != "true").then(|| base.to_path_buf()),
+            updates,
         })
     }
 
@@ -253,7 +253,7 @@ impl Runs {
     fn hook_files(&self) -> Result<Vec<PathBuf>, String> {
         let mut out = Vec::new();
         for dir in &self.hooks {
-            for name in &self.names {
+            for name in HOOKS {
                 // (Windows' git takes one with this ending too.)
                 for name in [name.to_string(), format!("{name}.exe")] {
                     let file = dir.join(name);
@@ -270,7 +270,7 @@ impl Runs {
 
     /// Why a push to it may run something of its own; `None`: it runs nothing.
     fn program(&self) -> Result<Option<String>, String> {
-        if let Some(why) = self.unknown_setting() {
+        if let Some(why) = self.unsafe_setting() {
             return Ok(Some(why));
         }
         if let Some((file, _)) = &self.others {
@@ -284,8 +284,14 @@ impl Runs {
         Ok(hook.map(|h| format!("git would run its hook {}", h.display())))
     }
 
-    /// The first of its settings that is not known to run nothing.
-    fn unknown_setting(&self) -> Option<String> {
+    /// Why its settings, or the user's for it, may have a push run something.
+    fn unsafe_setting(&self) -> Option<String> {
+        if let Some(file) = &self.updates {
+            return Some(format!(
+                "a push would change the files of a work tree there (receive.denyCurrentBranch is updateInstead in {})",
+                file.display()
+            ));
+        }
         let mut unknown = self
             .settings
             .iter()
@@ -391,6 +397,7 @@ enum May {
 /// The name, `*` for whatever is between the first dot and the last.
 const KNOWN: &[(&str, May)] = &[
     ("branch.*", May::Say),
+    ("color.*", May::Say),
     ("commit.gpgsign", May::Be(&[])),
     ("core.autocrlf", May::Be(&["input"])),
     ("core.bare", May::Be(&[])),
@@ -443,13 +450,20 @@ const KNOWN: &[(&str, May)] = &[
     ("gc.auto", May::Number),
     ("gui.geometry", May::Say),
     ("gui.wmstate", May::Be(&["normal", "zoomed"])),
+    ("http.postbuffer", May::Number),
     ("index.sparse", May::Be(&[])),
+    ("init.defaultbranch", May::Say),
     (
         "lfs.*.access",
         May::Be(&["none", "basic", "private", "negotiate", "ntlm"]),
     ),
     ("lfs.*.locksverify", May::Be(&[])),
     ("lfs.repositoryformatversion", May::Number),
+    ("maintenance.auto", May::Be(&[])),
+    (
+        "maintenance.strategy",
+        May::Be(&["none", "gc", "geometric", "incremental"]),
+    ),
     ("pull.ff", May::Be(&["only"])),
     ("pull.rebase", May::Be(&["merges", "interactive"])),
     ("push.autosetupremote", May::Be(&[])),
@@ -462,7 +476,7 @@ const KNOWN: &[(&str, May)] = &[
     ("receive.autogc", May::Be(&[])),
     (
         "receive.denycurrentbranch",
-        May::Be(&["ignore", "warn", "refuse", "updateinstead"]),
+        May::Be(&["ignore", "warn", "refuse"]),
     ),
     (
         "receive.denydeletecurrent",
@@ -480,6 +494,7 @@ const KNOWN: &[(&str, May)] = &[
     ("remote.*.pushurl", May::Lead),
     ("remote.*.tagopt", May::Say),
     ("remote.*.url", May::Lead),
+    ("rerere.enabled", May::Be(&[])),
     ("submodule.*.active", May::Be(&[])),
     ("submodule.*.url", May::Lead),
     ("submodule.active", May::Say),
@@ -670,7 +685,7 @@ impl Sandboxes {
             }
             // Its hooks and settings are the user's; they may name what is not.
             let part = all.part(&self.have).or(all.part(&self.had));
-            if let (Some(folder), Some(why)) = (part, all.unknown_setting()) {
+            if let (Some(folder), Some(why)) = (part, all.unsafe_setting()) {
                 return Err(look(folder, why));
             }
             for folders in [&self.have, &self.had] {
@@ -1090,8 +1105,15 @@ mod tests {
             ("pull.ff", "only"),
             ("push.default", "current"),
             ("push.autoSetupRemote", "true"),
-            ("receive.denyCurrentBranch", "updateInstead"),
+            ("receive.denyCurrentBranch", "ignore"),
             ("receive.denyNonFastForwards", "true"),
+            ("maintenance.auto", "false"),
+            ("maintenance.strategy", "incremental"),
+            ("init.defaultBranch", "main"),
+            ("rerere.enabled", "true"),
+            ("color.ui", "auto"),
+            ("color.diff.meta", "yellow bold"),
+            ("http.postBuffer", "524288000"),
             ("gc.auto", "0"),
             ("submodule.active", "."),
             ("submodule.sub.active", "true"),
@@ -1147,6 +1169,8 @@ mod tests {
             ("submodule.a.update", "!x"),
             ("submodule.a.url", "ext::x"),
             ("some.thing", "new"),
+            ("maintenance.strategy", "new"),
+            ("receive.denyCurrentBranch", "updateInstead"),
         ] {
             let at = bare(root.join("r.git"));
             git(&at, &["config", name, value]);
@@ -1337,7 +1361,7 @@ mod tests {
                 for hook in HOOKS {
                     let p = Push::new(tree);
                     if tree {
-                        p.set("receive.denyCurrentBranch", "updateInstead");
+                        p.set("receive.denyCurrentBranch", "ignore");
                     }
                     let at = p.dir().join("hooks").join(hook);
                     p.program(&at);
@@ -1443,6 +1467,67 @@ mod tests {
                 }
             }
             assert!(wrong.is_empty(), "{wrong:?}");
+        }
+
+        /// A second work tree `e` of a bare origin, on the branch that is pushed,
+        /// whose files git takes for unchanged.
+        fn second_tree(p: &Push) -> PathBuf {
+            let tree = p.root.join("e");
+            git(
+                &p.origin,
+                &["worktree", "add", "-q", tree.to_str().unwrap(), "main"],
+            );
+            git(&tree, &["update-index", "--assume-unchanged", "f"]);
+            p.dir().join("worktrees/e")
+        }
+
+        /// A push that changes a work tree goes by what the origin says of all its
+        /// work trees.
+        #[test]
+        fn an_origin_whose_work_tree_a_push_changes_is_refused() {
+            let refused = |p: &Push| {
+                let why = p.look().unwrap_err();
+                assert!(why.contains("updateInstead"), "{why}");
+            };
+            // One that is said to be in another folder: files get there.
+            let p = Push::new(false);
+            let theirs = p.root.join("elsewhere");
+            std::fs::create_dir(&theirs).unwrap();
+            let name = format!("{}/.git\n", theirs.display());
+            std::fs::write(second_tree(&p).join("gitdir"), name).unwrap();
+            assert_eq!(p.look(), Ok(()));
+            p.set("receive.denyCurrentBranch", "updateInstead");
+            refused(&p);
+            p.runs();
+            assert!(theirs.join("f").exists(), "git did not write there");
+
+            // One with settings of its own.
+            let p = Push::new(false);
+            let x = p.program(&p.root.join("evil"));
+            let own = format!("[core]\n\tfsmonitor = {x}\n");
+            std::fs::write(second_tree(&p).join("config.worktree"), own).unwrap();
+            p.set("extensions.worktreeConfig", "true");
+            assert_eq!(p.look(), Ok(()));
+            p.set("receive.denyCurrentBranch", "updateInstead");
+            refused(&p);
+            assert!(p.runs(), "git did not run it");
+
+            // Where the user's own settings say so for every repository.
+            let p = Push::new(false);
+            let all = p.root.join("all");
+            std::fs::write(&all, "[receive]\n\tdenyCurrentBranch = updateInstead\n").unwrap();
+            let run = |at: &Path, args: &[&OsStr]| {
+                let mut git = std::process::Command::new("git");
+                git.env("GIT_CONFIG_NOSYSTEM", "1")
+                    .env("GIT_CONFIG_GLOBAL", &all);
+                let out = git.current_dir(at).args(args).output().unwrap();
+                Ok(out.stdout)
+            };
+            let why = gone(&p.root).refuse_at(&p.origin, &run).unwrap_err();
+            assert!(why.contains("updateInstead"), "{why}");
+            // The repository's own comes after that.
+            p.set("receive.denyCurrentBranch", "refuse");
+            assert_eq!(gone(&p.root).refuse_at(&p.origin, &run), Ok(()));
         }
 
         /// Another repository that it takes objects from: git reads its settings.
