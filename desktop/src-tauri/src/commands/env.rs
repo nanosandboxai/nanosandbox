@@ -142,7 +142,8 @@ pub fn start_env(
     }
     let Some(mut req) = saved.request else {
         let process = |k: &str| std::env::var(k).ok();
-        return crate::start_env::of_records(sandbox, &dir, &process, &host);
+        let say = |text| super::app::notify(app, text);
+        return crate::start_env::of_records(sandbox, &dir, &say, &process, &host);
     };
     store.refuse_unmoved(sandbox)?;
     req.env_file = saved.env_file;

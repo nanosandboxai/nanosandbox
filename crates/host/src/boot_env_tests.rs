@@ -389,3 +389,26 @@ fn only_what_the_plan_sets_itself_is_saved() {
     assert!(!own.contains_key("GOOSE_MODEL"), "{own:?}");
     assert!(!own.values().any(|v| v == "secret"));
 }
+
+/// A value that comes from where an app looks last is told, until it is the last run's.
+#[test]
+fn a_value_that_moved_is_told_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let yml = tmp.path().join("sandbox.yml");
+    let text = "sandboxes: { web: { image: alpine, env_file: .env, env: { KEY: '${K}' } } }";
+    std::fs::write(&yml, text).unwrap();
+    let file = tmp.path().join(".env");
+    let origin = Origin::manifest(Some(yml.to_str().unwrap().into()), flags(&["KEY"]));
+    let rest = |n: &str| (n == "K").then(|| "personal".to_string());
+    for (last, file_has, moved) in [
+        ("project", true, false),
+        ("project", false, true),
+        ("personal", false, false),
+    ] {
+        std::fs::write(&file, if file_has { "K=project\n" } else { "" }).unwrap();
+        let ran = ran(&origin, &map(&[("KEY", last)]));
+        let found = find(&ran.dir, None, Host::of_maker(&|_| None, &rest));
+        assert_eq!(found.lacks(), None);
+        assert_eq!(found.moved.contains("KEY"), moved, "{last} {file_has}");
+    }
+}

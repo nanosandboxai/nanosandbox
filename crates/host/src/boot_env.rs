@@ -79,6 +79,9 @@ pub struct Found {
     pub unnamed: bool,
     /// Why a file it came from can't be read.
     pub problems: Vec<String>,
+    /// Names of a sandbox.yml with another value than in the last run, which came from
+    /// where the app looks last ([`Host::of_maker`]).
+    pub moved: BTreeSet<String>,
     /// It was looked up for a user in their shell ([`Host::of_user`]).
     pub users: bool,
 }
@@ -92,6 +95,7 @@ impl std::fmt::Debug for Found {
             .field("unsure", &self.unsure)
             .field("unnamed", &self.unnamed)
             .field("problems", &self.problems)
+            .field("moved", &self.moved)
             .finish()
     }
 }
@@ -286,6 +290,9 @@ fn find_in(
     );
     // (The last run may have been one without them.)
     let whole = origin.env_keys.iter().all(|k| trial.contains_key(k));
+    if is_last_run(&trial) == Some(true) {
+        found.moved.clear();
+    }
     if lost.is_empty() || (whole && is_last_run(&trial) == Some(true)) {
         found.env = trial;
         return found;
@@ -359,8 +366,9 @@ fn from_manifest(
     }
     let folder = dir.file_name().unwrap_or_default().to_string_lossy();
     let name = origin.forked_from.as_deref().unwrap_or(&folder);
-    let read = |get: &dyn Fn(&str) -> Option<String>| {
-        let (config, problems) = sandbox::manifest_sandbox(Path::new(path), name, get, host.rest)?;
+    type Get<'a> = &'a dyn Fn(&str) -> Option<String>;
+    let read = |get: Get<'_>, rest: Get<'_>| {
+        let (config, problems) = sandbox::manifest_sandbox(Path::new(path), name, get, rest)?;
         // With what the agent's plan adds to it (no files are written).
         let plan = crate::agent::deploy_plan_for(&config, dir);
         let (_, rc) = plan.map_err(|e| e.to_string())?;
@@ -368,7 +376,7 @@ fn from_manifest(
         env.retain(|k, _| origin.env_keys.contains(k));
         Ok::<_, String>((env, problems))
     };
-    let env = match read(host.get) {
+    let env = match read(host.get, host.rest) {
         Ok((env, problems)) => {
             found.problems = problems;
             env
@@ -376,11 +384,20 @@ fn from_manifest(
         Err(e) => return found.problems.push(e),
     };
     if host.users {
+        if !host.shell {
+            // What only the last place looked in had.
+            let without = read(host.get, &|_| None).map(|(env, _)| env);
+            let without = without.unwrap_or_default();
+            let moved = env.iter().filter(|(k, v)| without.get(*k) != Some(v));
+            found.moved = moved.map(|(k, _)| k.clone()).collect();
+        }
         found.env = env;
         return;
     }
     // Which of them the host has a part in.
-    let without = read(&|_| None).map(|(env, _)| env).unwrap_or_default();
+    let without = read(&|_| None, &|_| None)
+        .map(|(env, _)| env)
+        .unwrap_or_default();
     for (name, value) in env {
         match without.get(&name) == Some(&value) {
             true => found.env.insert(name, value),
