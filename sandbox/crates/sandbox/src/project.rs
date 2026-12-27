@@ -1880,8 +1880,30 @@ impl Removing {
     /// `None`: another removal has it, or files can't be locked here.
     fn of(clone: &Path) -> Option<Self> {
         let marker = removing_marker(clone);
-        let lock = nanosb_platform::sys::try_lock_exclusive(&marker).ok()??;
-        Some(Self(marker, lock))
+        // A start that looks at it ([`removal_under_way`]) has it for a moment.
+        let until = std::time::Instant::now() + std::time::Duration::from_millis(500);
+        loop {
+            match Self::take(marker.clone()) {
+                Ok(None) if std::time::Instant::now() < until => {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                taken => return taken.ok()?,
+            }
+        }
+    }
+
+    /// `Ok(None)`: another one has it now.
+    fn take(marker: PathBuf) -> std::io::Result<Option<Self>> {
+        loop {
+            let Some(lock) = nanosb_platform::sys::try_lock_exclusive(&marker)? else {
+                return Ok(None);
+            };
+            // Else its holder removed it after it was opened here, and nobody sees
+            // this lock.
+            if nanosb_platform::fs::is_at(&lock, &marker) {
+                return Ok(Some(Self(marker, lock)));
+            }
+        }
     }
 }
 
@@ -6120,6 +6142,30 @@ pub(crate) mod tests {
         let dir = clones_dir(&pm.source_path);
         drop_empty_clones_dir(&dir);
         assert!(!dir.exists());
+    }
+
+    /// Whoever waited for a marker that its holder removed takes the one that is there:
+    /// a removal that has it is always seen.
+    #[test]
+    fn a_removal_that_is_under_way_is_always_seen() {
+        let tmp = TempDir::new().unwrap();
+        let clone = tmp.path().join("c1");
+        let taken = std::sync::atomic::AtomicUsize::new(0);
+        std::thread::scope(|s| {
+            for _ in 0..4 {
+                s.spawn(|| {
+                    for _ in 0..300 {
+                        let Ok(Some(held)) = Removing::take(removing_marker(&clone)) else {
+                            continue;
+                        };
+                        assert!(removal_under_way(&clone));
+                        taken.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        drop(held);
+                    }
+                });
+            }
+        });
+        assert!(taken.into_inner() > 0);
     }
 
     /// What is in the clones folder already may be the only copy of

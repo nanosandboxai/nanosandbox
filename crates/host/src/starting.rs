@@ -12,6 +12,8 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use nanosb_platform::fs::is_at;
+
 use crate::supervisor::client::{Life, SupervisorClient};
 use crate::supervisor::save_progress::StopWait;
 use crate::supervisor::{SandboxState, SupervisorState};
@@ -264,16 +266,6 @@ fn lock(
             anyhow::bail!(being_started(&name(dir)));
         }
         std::thread::sleep(Duration::from_millis(20));
-    }
-}
-
-/// Whether the open `lock` is the file at `path`, and not one that was removed.
-/// Where the file system tells no ids, that there is a file is all to go by.
-fn is_at(lock: &File, path: &Path) -> bool {
-    use nanosb_platform::fs::{file_id, path_file_id};
-    match (file_id(lock), path_file_id(path)) {
-        (Ok(held), Ok(there)) => held == there,
-        _ => path.exists(),
     }
 }
 
