@@ -411,7 +411,9 @@ fn apply_planned_runs_the_cli_sequence() {
     let sp = fake.spawned.borrow().clone().unwrap();
     let origin: Origin = serde_json::from_str(&sp.origin_json).unwrap();
     assert_eq!(origin.source, "manifest");
-    assert_eq!(origin.manifest_path.as_deref(), Some("/p/sandbox.yml"));
+    // (Whole, as this system says it: with the drive on Windows.)
+    let whole = std::path::absolute("/p/sandbox.yml").unwrap();
+    assert_eq!(origin.manifest_path.as_deref(), whole.to_str());
     assert_eq!(origin.env_keys, ["API_KEY"]);
     assert!(
         !sp.config_json.contains("sekret") && !sp.origin_json.contains("sekret"),
