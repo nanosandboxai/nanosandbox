@@ -33,7 +33,6 @@ pub mod clone_git;
 pub mod clone_worker;
 pub mod config;
 pub mod deploy;
-mod embedded;
 pub mod error;
 pub mod folder_repo;
 mod lfs;

@@ -55,10 +55,6 @@ tempfile = "3"
 ureq = { version = "3", default-features = true }
 url = "2"
 
-[build-dependencies]
-# Compresses the embedded catalogs (build.rs).
-flate2 = "1"
-
 [dev-dependencies]
 tokio-test = "0.4"
 

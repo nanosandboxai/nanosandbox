@@ -356,7 +356,8 @@ fn refusal(req: &Request, open: Option<OpenStream>) -> Option<ProtocolError> {
             .is_none()
             .then(|| ProtocolError::bad_request("spec.name is required"));
     }
-    names_no_sandbox(req).then(|| ProtocolError::internal("sandbox name is required for this verb"))
+    names_no_sandbox(req)
+        .then(|| ProtocolError::bad_request("sandbox name is required for this verb"))
 }
 
 /// Read one request line from the reader channel, also as the protocol's type.
@@ -916,7 +917,10 @@ mod tests {
             // The host's own volumes have no sandbox.
             serde_json::json!({"type": "volume_list"}),
         ]);
-        assert_eq!(codes(&got), ["internal", "internal", "bad_request", "ok"]);
+        assert_eq!(
+            codes(&got),
+            ["bad_request", "bad_request", "bad_request", "ok"]
+        );
     }
 
     /// Like the helper: `attach_input` and the other body frames only mean
