@@ -122,3 +122,22 @@ fn the_helper_knows_a_fork_too() {
     assert_eq!(state("web"), nanosb_protocol::SandboxState::Running);
     assert_eq!(state("web-fork"), nanosb_protocol::SandboxState::Stopped);
 }
+
+/// One that v0.3.0 started has its source's exec channel for as long as it runs, and
+/// its own supervisor would give it that again: it is not restarted in place.
+#[test]
+fn a_running_fork_is_not_restarted_with_its_sources_channel() {
+    let home = Home::new();
+    let state = home.dir("web-fork").join("state.json");
+    let mut own: serde_json::Value = serde_json::from_slice(&read(&state)).unwrap();
+    own["sandbox_name"] = "web-fork".into();
+    std::fs::write(&state, own.to_string()).unwrap();
+    let mut restart = home.command(env!("CARGO_BIN_EXE_nanosb"));
+    let out = restart.args(["restart", "web-fork"]).output().unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{out:?}");
+    assert!(said.contains("Nothing was stopped"), "{said}");
+    assert!(said.contains("nanosb stop web-fork"), "{said}");
+    let left: serde_json::Value = serde_json::from_slice(&read(&state)).unwrap();
+    assert_eq!(left, own);
+}

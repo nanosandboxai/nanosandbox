@@ -77,6 +77,9 @@ fn from_v0_3_0_with_a_home_of_its_own() {
     let _ = config();
     let m = Machine::with_home(Old::V030, true);
     m.old.install(&m.home);
+    // On Linux v0.3.0 looks for its libraries in `~/.nanosandbox/libs` only.
+    let user = m.clones.parent().unwrap().to_path_buf();
+    m.old.install(&user);
     let session = m.root.join("session");
     project(&session);
     let tui = open_tui(&m, "tui-quit", &session, &[]);
@@ -85,6 +88,10 @@ fn from_v0_3_0_with_a_home_of_its_own() {
     quit(&tui).unwrap();
     drop(tui);
     run_and_leave(&m, "run-on");
+    // Settings of the user's, and a second home, `~/.nanosandbox`, with a sandbox that
+    // works in the session's clone.
+    let defaults = "claude:\n  cpus: 1\n  memory_mb: 640\n";
+    std::fs::write(user.join("agent_defaults.yaml"), defaults).unwrap();
     // /quit of v0.3.0 is not waited for: its sandbox may still be going down.
     let down = within(30, || {
         let status = m.status("tui-quit")?;
@@ -92,9 +99,21 @@ fn from_v0_3_0_with_a_home_of_its_own() {
     });
     down.or_else(|_| m.stop("tui-quit")).unwrap();
     std::fs::write(clone.join("unsaved.txt"), WORD).unwrap();
+    let helper = m.helper_of(&user);
+    let mut theirs = spec("theirs");
+    theirs.mounts.push(share(&clone, "/work"));
+    let theirs = helper.client().create(theirs).unwrap();
+    let hash = clone.parent().unwrap().file_name().unwrap();
+    let kept = [&clone, &user.join("sessions").join(hash)].map(|dir| (dir.clone(), files_of(dir)));
+
+    // Its guest is up, and not only its VM's process.
+    m.sh("run-on", "cat /etc/passwd").unwrap();
 
     let mut cases = Cases::new("v0.3.0 with NANOSB_HOME");
     install_new(&m, &mut cases);
+    // The installer puts its own there, where the user has none.
+    let installed = include_str!("../../../config/agent_defaults.yaml");
+    std::fs::write(m.home.join("agent_defaults.yaml"), installed).unwrap();
     cases.case(
         "a prune without the NANOSB_HOME leaves what runs its root",
         || {
@@ -126,11 +145,127 @@ fn from_v0_3_0_with_a_home_of_its_own() {
             check(!named, || said)
         });
     }
-    cases.case("the work in the session's clone is kept by a gc", || {
-        let said = gc(&m)?;
-        safe(&session, &clone, "unsaved.txt").map_err(|e| format!("{e}\n{said}"))
+    let there = |file: &str, want: &str| {
+        let got = std::fs::read_to_string(clone.join(file)).map_err(|e| format!("{file}: {e}"))?;
+        check(got == want, || format!("{file}: {got}"))
+    };
+    // `run-on` was the last sandbox of this home, so these look at the clones.
+    for args in [&["gc"][..], &["cleanup", "--project", folder]] {
+        cases.case(
+            &format!("{} leaves the clone where the other home works", args[0]),
+            || {
+                let said = match args[0] {
+                    "gc" => gc(&m)?,
+                    _ => m.nanosb(args).ok()?,
+                };
+                there("unsaved.txt", WORD).map_err(|e| format!("{e}\n{said}"))?;
+                check(said.contains("env -u NANOSB_HOME nanosb"), || said)?;
+                shell(&theirs, "echo later > /work/later.txt && sync")?;
+                there("later.txt", "later\n")
+            },
+        );
+    }
+    let sessions_here = m.home.join("sessions");
+    cases.case(
+        "the session is not resumed while the other home works in it",
+        || {
+            let tui = resume(&m, &session);
+            let code = within(60, || tui.exit_code().ok_or_else(|| tui.screen()))?;
+            let text: String = tui.screen().split_whitespace().collect();
+            check(code != 0 && text.contains("'theirs'"), || {
+                format!("exit {code}:\n{}", tui.screen())
+            })?;
+            check(!sessions_here.exists(), || "a copy was left".into())
+        },
+    );
+    cases.case("the other home's sandbox went on all the time", || {
+        let said = shell(
+            &theirs,
+            "cat /work/unsaved.txt && rm /work/later.txt && sync",
+        )?;
+        check(said == WORD, || said)?;
+        told(theirs.stop(false))?;
+        told(theirs.wait_until_stopped(Duration::from_secs(60))).map(drop)
+    });
+    let mut tui = None;
+    let own = m.home.join("clones").join(hash).join(id);
+    cases.case("the session is resumed in a copy", || {
+        let tui = tui.insert(resume(&m, &session));
+        tui_up(&m, tui, "tui-quit")?;
+        let dir = in_guest(&m, "tui-quit")?;
+        let said = m.sh("tui-quit", &format!("cat '{dir}/unsaved.txt'"))?;
+        check(said == WORD, || said)?;
+        let write = format!("printf '%s' \"{WORD}\" > '{dir}/resumed.txt' && sync");
+        m.sh("tui-quit", &write)?;
+        check(own.join("resumed.txt").exists(), || {
+            format!("it does not work in {}", own.display())
+        })
+    });
+    cases.case("the resumed session is saved in this home", || {
+        quit(tui.as_ref().ok_or("it was not resumed")?)?;
+        check(sessions_here.join(hash).exists(), || {
+            "there is no session in it".into()
+        })?;
+        safe(&session, &own, "resumed.txt")
+    });
+    drop(tui);
+    cases.case("/destroy ends it here, and saves its work", || {
+        let tui = resume(&m, &session);
+        tui_up(&m, &tui, "tui-quit")?;
+        leave(&tui, "/destroy")?;
+        check(!own.exists(), || "its clone is left".into())?;
+        for file in ["unsaved.txt", "resumed.txt"] {
+            let got = saved(&session, file)?;
+            check(got == WORD, || format!("{file}: {got}"))?;
+        }
+        let args = ["--format", "json", "sessions", "--project", folder];
+        let said = m.nanosb(&args).ok()?;
+        let rows: Value = serde_json::from_str(&said).map_err(|e| e.to_string())?;
+        check(rows["sessions"] == json!([]), || said)
+    });
+    cases.case("nothing in the other home was changed", || {
+        for (dir, was) in &kept {
+            let is = files_of(dir);
+            check(is == *was, || format!("{}: {:?}", dir.display(), is.keys()))?;
+        }
+        Ok(())
+    });
+    cases.case("the user's settings are used", || {
+        let dir = m.root.join("set");
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let manifest = format!(
+            "sandboxes:\n  yml-set:\n    image: {}\n    type: claude\n    prompt: work\n",
+            config().image
+        );
+        std::fs::write(dir.join("sandbox.yml"), manifest).map_err(|e| e.to_string())?;
+        // (There is no `claude` in the image: what its start comes to is not asked.)
+        let said = m.nanosb_in(&dir, &["apply"]);
+        let made = std::fs::read(m.sandbox_dir("yml-set").join("config.json"));
+        let made = made.map_err(|e| format!("{e}: {}", said.all()))?;
+        let made: Value = serde_json::from_slice(&made).map_err(|e| e.to_string())?;
+        check(made["cpus"] == 1 && made["memory_mb"] == 640, || {
+            made.to_string()
+        })
     });
     cases.finish();
+}
+
+/// Every file below `dir`, with what is in it.
+#[cfg(not(windows))]
+fn files_of(dir: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    let mut found = std::collections::BTreeMap::new();
+    for entry in std::fs::read_dir(dir).unwrap().flatten() {
+        let path = entry.path();
+        match entry.file_type().unwrap() {
+            kind if kind.is_dir() => found.extend(files_of(&path)),
+            kind if kind.is_file() => {
+                let bytes = std::fs::read(&path).unwrap();
+                found.insert(path, bytes);
+            }
+            _ => {}
+        }
+    }
+    found
 }
 
 /// The user's machine.
@@ -264,16 +399,25 @@ impl Machine {
 
     /// Starts a helper of the installed version.
     fn helper(&self) -> Helper {
+        self.helper_of(&self.home)
+    }
+
+    /// The one that is installed in `home`, for the sandboxes there.
+    fn helper_of(&self, home: &Path) -> Helper {
         static N: AtomicUsize = AtomicUsize::new(0);
         let n = N.fetch_add(1, Ordering::SeqCst);
         let socket = self.root.join(format!("h{n}.sock"));
-        let bin = self.home.join("bin").join(format!("nanosb-runtime{EXE}"));
+        let bin = home.join("bin").join(format!("nanosb-runtime{EXE}"));
         let args = [
             OsStr::new("serve"),
             OsStr::new("--socket"),
             socket.as_os_str(),
         ];
-        let program = Recorded::start(command(&bin, &args).current_dir(&self.root));
+        let mut program = command(&bin, &args);
+        if home != self.home {
+            program.env("NANOSB_HOME", home);
+        }
+        let program = Recorded::start(program.current_dir(&self.root));
         let helper = Helper { program, socket };
         within(30, || {
             SandboxClient::connect(&helper.socket).map_err(|e| e.to_string())
@@ -614,9 +758,13 @@ fn tui_up(m: &Machine, tui: &Pty, name: &str) -> Result<(), String> {
     })
 }
 
-/// `/quit` in the TUI's command bar; again when the panel took the keys, as one
-/// does whose agent just starts.
 fn quit(tui: &Pty) -> Result<(), String> {
+    leave(tui, "/quit")
+}
+
+/// `command`, which ends it, in the TUI's command bar; again when the panel took the
+/// keys, as one does whose agent just starts.
+fn leave(tui: &Pty, command: &str) -> Result<(), String> {
     let ended = |secs| {
         within(secs, || match tui.exit_code() {
             Some(0) => Ok(()),
@@ -636,12 +784,12 @@ fn quit(tui: &Pty) -> Result<(), String> {
             let _ = bar(3);
         }
         tui.send(&[0x7f; 40]); // what is left in the bar
-        tui.type_line("/quit");
+        tui.type_line(command);
         if ended(10).is_ok() || !tui.alternate_screen() {
             break;
         }
     }
-    ended(90).map_err(|why| format!("/quit: {why}"))
+    ended(90).map_err(|why| format!("{command}: {why}"))
 }
 
 /// The project of the TUI's sandbox `name`, in the guest.
@@ -745,6 +893,15 @@ fn prepare(m: &Machine, cases: &mut Cases) -> Before {
     on.snapshot_fork("snap-on", "fork-on").unwrap();
     off.stop(false).unwrap();
     off.wait_until_stopped(Duration::from_secs(60)).unwrap();
+    // One that v0.3.0 has running, with the exec channel of its source.
+    if m.old == Old::V030 {
+        off.snapshot_fork("snap", "fork-run").unwrap();
+        client.sandbox("fork-run").start().unwrap();
+        within(60, || m.pid("fork-run").ok_or_else(|| "it is down".into())).unwrap();
+    }
+    let mut again = spec("sdk-again");
+    again.env.insert("SDK_WORD".into(), "from-the-sdk".into());
+    client.create(again).unwrap();
     if m.old == Old::V030 {
         cases.case(
             "this client names what the old helper can't do",
@@ -800,9 +957,22 @@ fn prepare(m: &Machine, cases: &mut Cases) -> Before {
     }
 }
 
-const ALL: [&str; 13] = [
-    "run-on", "run-off", "yml-on", "yml-off", "yml-old", "yml-rel", "sdk-on", "sdk-off", "forked",
-    "fork-on", "tui-quit", "tui-lost", "desk",
+const ALL: [&str; 15] = [
+    "run-on",
+    "run-off",
+    "yml-on",
+    "yml-off",
+    "yml-old",
+    "yml-rel",
+    "sdk-on",
+    "sdk-off",
+    "sdk-again",
+    "forked",
+    "fork-on",
+    "fork-run",
+    "tui-quit",
+    "tui-lost",
+    "desk",
 ];
 
 /// What the desktop app of rc5 leaves of a sandbox with a project: a clone under
@@ -1029,7 +1199,7 @@ fn apply_again(m: &Machine, before: &Before, cases: &mut Cases) {
     // The supervisor of the old version does it, with the new program for its VM: what
     // that version did not mount is still not there.
     cases.case("yml-on restarts, from another folder", || {
-        m.nanosb(&["restart", "yml-on"]).ok()?;
+        restart_running(m, "yml-on", &["YML_WORD=from-the-file"])?;
         let said = seen(m, "yml-on")?;
         if said == before.yml_on {
             return Ok(());
@@ -1040,6 +1210,47 @@ fn apply_again(m: &Machine, before: &Before, cases: &mut Cases) {
         m.nanosb(&["restart", "yml-rel"]).ok()?;
         in_apply(m, "yml-rel")
     });
+}
+
+/// Restart a sandbox that runs since the old version. Its supervisor does that in
+/// place, with the new program for the VM. On Linux it does not find that program,
+/// which is said before anything is stopped, with what to do; the user does that, with
+/// the values `env` of the old run.
+fn restart_running(m: &Machine, name: &str, env: &[&str]) -> Result<(), String> {
+    let was = m.pid(name).ok_or("it does not run")?;
+    let said = m.nanosb(&["restart", name]);
+    if cfg!(target_os = "linux") {
+        let text = said.all();
+        let refused = said.code != Some(0) && text.contains("Nothing was stopped");
+        check(refused, || format!("it was not refused: {said:?}"))?;
+        // It goes on: its log grows, or its agent answers.
+        std::thread::sleep(Duration::from_secs(2));
+        check(m.pid(name) == Some(was), || m.state(name).to_string())?;
+        match m.sandbox_dir(name).join("exec.sock").exists() {
+            true => m.sh(name, "true")?,
+            false => seen(m, name)?,
+        };
+        // The way out that it names, to its end.
+        let stop = format!("`nanosb stop {name}`");
+        check(text.contains(&stop), || text.clone())?;
+        let start = text.split('`').find(|part| part.starts_with("nanosb restart"));
+        let start = start.ok_or_else(|| format!("no way to start it: {text}"))?;
+        let words = start.split_whitespace().skip(1).map(|word| {
+            // `NAME=VALUE`, or `NAME` for one of the shell: the user puts in what they
+            // noted.
+            let name = format!("{}=", word.strip_suffix("=VALUE").unwrap_or(word));
+            let given = env.iter().find(|e| e.starts_with(&name));
+            given.copied().unwrap_or(word)
+        });
+        m.stop(name)?;
+        m.nanosb(&words.collect::<Vec<_>>()).ok()?;
+    } else {
+        said.ok()?;
+    }
+    let is = m.pid(name);
+    check(is.is_some() && is != Some(was), || {
+        format!("its VM was {was}: {}", m.state(name))
+    })
 }
 
 /// The sandbox `name` of the manifest has everything that it says.
@@ -1213,6 +1424,33 @@ fn stops_and_starts(m: &Machine, before: &Before, cases: &mut Cases) {
             m.sh("sdk-on", "true").map(drop)
         },
     );
+    cases.case("sdk-again, with an exec channel, restarts", || {
+        restart_running(m, "sdk-again", &["SDK_WORD=from-the-sdk"])?;
+        within(10, || {
+            let said = m.sh("sdk-again", "echo $SDK_WORD")?;
+            check(said == "from-the-sdk\n", || said)
+        })?;
+        m.stop("sdk-again")
+    });
+    if m.old == Old::V030 {
+        cases.case("a fork that ran gets an exec channel of its own", || {
+            let was = m.pid("fork-run").ok_or("it does not run")?;
+            let refused = told(client.sandbox("fork-run").restart());
+            let why = refused.err().unwrap_or_default();
+            check(why.contains("exec channel of 'sdk-off'"), || {
+                format!("a restart in place: {why:?}")
+            })?;
+            check(m.pid("fork-run") == Some(was), || {
+                m.state("fork-run").to_string()
+            })?;
+            m.stop("fork-run")?;
+            m.nanosb(&["restart", "--allow-no-env", "fork-run"]).ok()?;
+            m.sh("fork-run", "true")?;
+            let channel = m.sandbox_dir("fork-run").join("exec.sock");
+            check(channel.exists(), || format!("no {}", channel.display()))?;
+            m.stop("fork-run")
+        });
+    }
     cases.case("sdk-off starts with its volume and can write to it", || {
         let sandbox = client.sandbox("sdk-off");
         told(sandbox.start())?;
