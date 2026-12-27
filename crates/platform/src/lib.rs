@@ -1,6 +1,7 @@
 //! Platform seam for nanosandbox: OS-specific code behind a neutral API.
 
 pub mod beneath;
+pub mod browser;
 pub mod changes;
 pub mod fs;
 pub mod limited;

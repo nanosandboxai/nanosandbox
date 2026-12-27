@@ -202,7 +202,18 @@ nanosb --session <session-id>
 ```
 
 Notes:
-- In TUI mode, startup env is runtime-only (not persisted to sessions).
+- A saved session holds the names of the variables its sandboxes had, never their
+  values (nor an MCP server's `env`, `headers` and `url` values, or registry logins).
+  `--resume` / `--session` look them up again: in `sandbox.yml`, then the startup env
+  (`.env`, `--env-file`, `--env`). The host's environment is asked only for the agent's
+  API keys and for names whose value came from there before (a session saved by
+  0.4.0-rc5 or older does not say: for any name). The TUI says which names are not set,
+  and which have a value from another place than before.
+- Sessions are files in `$NANOSB_HOME/sessions/<project hash>/` (default
+  `~/.nanosandbox/sessions`), which only the user can read. Those that 0.4.0-rc5 or
+  older saved can hold values: they are removed when that session is resumed and saved
+  again (`/quit`). Delete the files of sessions you no longer resume (`/destroy`
+  deletes all of the project), and change a key that others could have read there.
 - `sandbox.yml` env values take precedence over startup env for matching keys.
 - Local `.env` is auto-loaded only when no `sandbox.yml` is active.
 - `/add` does not import startup env automatically; select keys explicitly with `--use-env`.
@@ -250,7 +261,10 @@ Notes:
   it first forwards that port to the guest's loopback via gvproxy so the
   browser redirect reaches the callback server inside the VM. Device-code flows
   remain the fallback for agents whose callback binds loopback and cannot be
-  forwarded.
+  forwarded. Only `http` and `https` addresses are opened, on macOS, Linux and
+  Windows alike, at most five for a panel in ten minutes (then the address is shown,
+  and `/reconnect` allows more); if the browser can't be
+  opened, or there is no desktop (over SSH), the TUI shows the address.
 
 ```bash
 # Add panel and import selected startup env keys
@@ -1025,7 +1039,10 @@ sandbox, keep the panel), `/restart [n|name] [--discard-unsaved]` (re-boot it in
 `/reconnect` (re-attach the panel's terminal to its running agent session,
 replaying the buffered screen; if the sandbox stopped, redeploy it from its
 saved config first), `/pause` and `/resume` (freeze/thaw a running
-sandbox), `/exec <cmd>` (run in an exec-channel sandbox),
+sandbox), `/env KEY=VALUE` (set a variable of the panel's sandbox: it gets it when it
+starts again, so the TUI offers to restart it, in the same project clone; `n` leaves
+that to a later `/restart`), `/env` (list the variables, never their values),
+`/exec <cmd>` (run in an exec-channel sandbox),
 `/mounts`, and `/apply` (fast-forward-merge `refs/nanosb/<id>` into your
 branch). Registered projects can be listed and switched with `/projects` and
 `/project <n|path>` — panels from different projects coexist in one TUI.

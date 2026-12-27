@@ -279,7 +279,7 @@ pub static HELP_ENTRIES: &[CommandHelpEntry] = &[
     },
     CommandHelpEntry {
         pattern: "/env [KEY=VALUE]",
-        description: "Set/list panel env vars",
+        description: "Set a variable of the sandbox, or list them",
     },
     CommandHelpEntry {
         pattern: "/reconnect",

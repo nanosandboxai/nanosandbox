@@ -2963,7 +2963,6 @@ mod cli {
                 .collect();
         let mut canonical_path = canonical_path;
         let mut project_path = project_path;
-        let mut former = None;
         let only = match only {
             Some(path) => {
                 let (dir, clone) = nanosb_host::clone_ops::one_clone(std::path::Path::new(path))
@@ -2972,7 +2971,7 @@ mod cli {
                 let given = project.is_some().then_some(canonical_path.as_path());
                 let of = nanosb_host::clone_ops::project_for(&clone, given, &canonical_path)
                     .map_err(anyhow::Error::msg)?;
-                (canonical_path, former) = (of.path, of.former);
+                canonical_path = of.path;
                 project_path = canonical_path.clone();
                 Some(clone)
             }
@@ -2982,19 +2981,6 @@ mod cli {
             println!("No nanosb clones found for {}", project_path.display());
             return Ok(());
         }
-
-        // Reference-aware: never remove a clone that a saved session still points
-        // at (that would break resume). Collect the clone paths sessions reference.
-        // Also those of the place the project was moved from.
-        let mut sessions = sandbox::session::Session::list(&canonical_path);
-        for old in former.iter() {
-            sessions.extend(sandbox::session::Session::list(old));
-        }
-        let referenced: std::collections::HashSet<std::path::PathBuf> = sessions
-            .iter()
-            .flat_map(|entry| entry.session.panels.iter())
-            .filter_map(|p| p.clone_path.clone())
-            .collect();
 
         let layout = sandbox::ProjectMount::detect(&canonical_path)
             .map_err(|e| anyhow::anyhow!("cannot read {}: {}", project_path.display(), e))?;
@@ -3037,8 +3023,16 @@ mod cli {
                         continue;
                     }
                 };
-                if referenced.contains(&clone_path) {
-                    println!("Skipping clone referenced by a session: {}", name);
+                // Never a clone that a saved session goes on in, of whatever project.
+                // One that no resume takes is saved when the user names it.
+                let sessions = sandbox::session::NamedIn::all(&clone_path);
+                let wanted =
+                    |s: &&sandbox::session::NamedIn| only.is_none() || s.resumes(&clone_path);
+                if let Some(session) = sessions.iter().find(wanted) {
+                    println!("Skipping clone referenced by a session: {name}");
+                    if only.is_some() {
+                        println!("  {}", session.how_to_resume());
+                    }
                     continue;
                 }
                 let stuck = own.as_deref().filter(|own| {
@@ -3081,6 +3075,11 @@ mod cli {
                         }
                         if let Some(stuck) = stuck {
                             println!("  Its work is saved, and {stuck}");
+                        }
+                        for session in sessions {
+                            if let Err(why) = session.forget(&clone_path) {
+                                println!("  A saved session still names it: {why}");
+                            }
                         }
                         cleaned += 1;
                     }
