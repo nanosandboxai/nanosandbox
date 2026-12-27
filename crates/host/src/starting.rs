@@ -237,10 +237,7 @@ fn lock(
         }
         waiter.stays(&name(dir))?;
         if std::time::Instant::now() >= until {
-            let name = name(dir);
-            anyhow::bail!(
-                "sandbox '{name}' is already being started. Wait for it, or stop it with `nanosb stop {name}`"
-            );
+            anyhow::bail!(being_started(&name(dir)));
         }
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -410,6 +407,30 @@ pub fn clone_named(dir: &Path) -> Option<String> {
 /// told.
 pub fn under_way(dir: &Path) -> bool {
     nanosb_platform::sys::is_locked(&dir.join(LOCK_FILE)).unwrap_or(true)
+}
+
+/// Whether somebody prepares a start in `dir` of which nothing runs yet. That is
+/// said first ([`hold`], [`claim`] do), before a user is asked what may become of
+/// the sandbox's disk. (One who only looks at the claim holds it for an instant.)
+pub fn preparing(dir: &Path) -> bool {
+    let until = Instant::now() + LOOKED_AT;
+    while under_way(dir) {
+        if SupervisorClient::at(dir.to_path_buf()).life() == Life::Up {
+            return false;
+        }
+        if Instant::now() >= until {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    false
+}
+
+/// What is said of a sandbox that somebody else starts.
+pub fn being_started(name: &str) -> String {
+    format!(
+        "sandbox '{name}' is already being started. Wait for it, or stop it with `nanosb stop {name}`"
+    )
 }
 
 impl Drop for StartClaim {

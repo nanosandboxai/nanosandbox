@@ -751,6 +751,10 @@ fn create(writer: &mut LocalStream, spec: nanosb_protocol::SandboxSpec) -> anyho
     };
     let dir = nanosb_host::supervisor::sandbox_dir(&name);
     let replaced = dir.join(nanosb_protocol::STATE_FILE).exists();
+    if nanosb_host::starting::preparing(&dir) {
+        let why = nanosb_host::starting::being_started(&name);
+        return send(writer, &Response::Error(ProtocolError::invalid_state(why)));
+    }
     // One without a state too (restored, or a fork that never ran). Before
     // anything is stopped: `replace` is no leave to lose work.
     if let Err(why) = nanosb_host::deploy::refuse_removal(&dir) {
@@ -1424,8 +1428,9 @@ fn remove_sandbox(
     discard_unsaved: bool,
 ) -> anyhow::Result<()> {
     let dir = nanosb_host::supervisor::sandbox_dir(name);
-    // Before it is stopped: `force` is no leave to lose work.
-    if !discard_unsaved {
+    // Before it is stopped: `force` is no leave to lose work. (One that is being
+    // started is refused below, with that.)
+    if !discard_unsaved && !nanosb_host::starting::preparing(&dir) {
         if let Err(why) = nanosb_host::deploy::refuse_removal(&dir) {
             return send(writer, &Response::Error(ProtocolError::invalid_state(why)));
         }
