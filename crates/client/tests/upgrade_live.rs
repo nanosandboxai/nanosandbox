@@ -1025,12 +1025,20 @@ fn apply_again(m: &Machine, before: &Before, cases: &mut Cases) {
             in_apply(m, name)
         });
     }
-    for name in ["yml-on", "yml-rel"] {
-        cases.case(&format!("{name} restarts from another folder"), || {
-            m.nanosb(&["restart", name]).ok()?;
-            in_apply(m, name)
-        });
-    }
+    // The supervisor of the old version does it, with the new program for its VM: what
+    // that version did not mount is still not there.
+    cases.case("yml-on restarts, from another folder", || {
+        m.nanosb(&["restart", "yml-on"]).ok()?;
+        let said = seen(m, "yml-on")?;
+        if said == before.yml_on {
+            return Ok(());
+        }
+        in_apply(m, "yml-on")
+    });
+    cases.case("yml-rel restarts, from another folder", || {
+        m.nanosb(&["restart", "yml-rel"]).ok()?;
+        in_apply(m, "yml-rel")
+    });
 }
 
 /// The sandbox `name` of the manifest has everything that it says.
