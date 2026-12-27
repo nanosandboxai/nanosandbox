@@ -1857,6 +1857,40 @@ fn move_dir(
     }
 }
 
+/// The file beside `clone` that a removal holds locked from before it first asks who
+/// works in the clone until that one is gone or stays.
+fn removing_marker(clone: &Path) -> PathBuf {
+    let name = clone.file_name().unwrap_or_default().to_string_lossy();
+    clone.with_file_name(format!(".removing-{name}"))
+}
+
+/// Whether a removal of the clone that `path` is, or is in, is under way. It may
+/// have asked who works there before a start could be seen, and move the clone
+/// aside a while later: a start that waits for its end finds the clone, or finds
+/// that it is gone. A removal that comes later sees the start first.
+pub fn removal_under_way(path: &Path) -> bool {
+    let mut clones = path.ancestors().take(3).map(removing_marker);
+    clones.any(|marker| nanosb_platform::sys::is_locked(&marker).unwrap_or(false))
+}
+
+/// A held [`removing_marker`].
+struct Removing(PathBuf, #[allow(dead_code)] std::fs::File);
+
+impl Removing {
+    /// `None`: another removal has it, or files can't be locked here.
+    fn of(clone: &Path) -> Option<Self> {
+        let marker = removing_marker(clone);
+        let lock = nanosb_platform::sys::try_lock_exclusive(&marker).ok()??;
+        Some(Self(marker, lock))
+    }
+}
+
+impl Drop for Removing {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 /// Delete `clone`, whose work is saved, unless somebody works in it
 /// ([`removing_unless`]). `Err`: it stays, and why.
 ///
@@ -1875,6 +1909,7 @@ fn remove_clone(clone: &Path) -> Result<(), String> {
     // A look of this program is waited for: it holds the clone open. (One that
     // takes longer is told of.)
     let _turn = crate::looks::Turn::to_remove(clone, LOOKED_AT);
+    let _removing = Removing::of(clone);
     let name = clone.file_name().unwrap_or_default().to_string_lossy();
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -6545,10 +6580,13 @@ pub(crate) mod tests {
         let there = clone.clone();
         let keep = move |at| {
             assert_eq!(there.exists(), at == Moment::Before);
+            // Who starts in it meanwhile can see that.
+            assert!(removal_under_way(&there) && removal_under_way(&there.join("a/b")));
             (at == Moment::Moved).then(|| "a fork".into())
         };
         let why = removing_unless(keep, || pm.teardown_with_notes()).unwrap_err();
         assert!(why.contains("because a fork"), "{why}");
+        assert!(!removal_under_way(&clone));
         assert!(clone.join("work.txt").exists() && pm.worktree_base.is_some());
         assert_eq!(moved_aside(&clone), None);
 

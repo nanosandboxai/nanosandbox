@@ -432,14 +432,18 @@ fn check_restart_mounts_on(sandbox_dir: &Path, windows: bool) -> Result<(), Stri
     Ok(())
 }
 
-/// Whether the clone that the saved mounts in `sandbox_dir` name is there. The
+/// Whether the clone that the saved mounts in `sandbox_dir` name is there, and stays
+/// there: a removal of it that is under way is waited for. The
 /// caller's start can be seen (its claim, its records): from then on nobody removes
 /// the clone. One that is being asked about gets its name back when that finds
 /// this start: that is waited for, up to `within`.
 fn clone_is_there(sandbox_dir: &Path, within: std::time::Duration) -> Result<(), String> {
     let until = std::time::Instant::now() + within;
     loop {
-        let missing = missing_mounts(sandbox_dir, cfg!(windows));
+        let waits = std::time::Instant::now() < until;
+        let stays =
+            |host: &Path| host.exists() && !(waits && sandbox::project::removal_under_way(host));
+        let missing = missing_mounts_but(sandbox_dir, cfg!(windows), &stays);
         let Some((host, _)) = missing.into_iter().find(|(_, in_clones)| *in_clones) else {
             return Ok(());
         };
@@ -450,7 +454,9 @@ fn clone_is_there(sandbox_dir: &Path, within: std::time::Duration) -> Result<(),
             Some((clone, _)) => sandbox::project::restore_clone(&clone)
                 .map_err(|why| format!("This sandbox's project clone is not there: {why}"))?,
             // It may have got its name back since the first look.
-            None if host.exists() => {}
+            None if host.exists() => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
             None => return Err(CLONE_REMOVED.to_string()),
         }
     }
@@ -815,6 +821,46 @@ mod admission_tests {
         assert!(needs_clone(&dir, &clone) && !needs_clone(&dir, &clone.with_file_name("5")));
         std::fs::create_dir_all(&clone).unwrap();
         assert_eq!(check_restart_mounts(&dir), Ok(()));
+    }
+
+    /// A removal that has asked who works in a clone may move it aside later: a start
+    /// looks once that is over.
+    #[test]
+    fn a_start_waits_for_a_removal_of_its_clone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("sb");
+        std::fs::create_dir_all(&dir).unwrap();
+        let clone = tmp.path().join(".nanosandbox/clones/abcd/1234");
+        std::fs::create_dir_all(&clone).unwrap();
+        let mounts = serde_json::json!([{"tag": "p", "host_path": clone, "target": "/p"}]);
+        let deploy = serde_json::json!({"extra_mounts_json": mounts.to_string()});
+        std::fs::write(dir.join("deploy.json"), deploy.to_string()).unwrap();
+        let long = std::time::Duration::from_secs(600);
+        for stays in [true, false] {
+            let marker = clone.with_file_name(".removing-1234");
+            let lock = nanosb_platform::sys::try_lock_exclusive(&marker)
+                .unwrap()
+                .unwrap();
+            let ended = std::sync::atomic::AtomicBool::new(false);
+            std::thread::scope(|s| {
+                let start = s.spawn(|| {
+                    let there = clone_is_there(&dir, long);
+                    assert!(ended.load(std::sync::atomic::Ordering::SeqCst));
+                    there
+                });
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                ended.store(true, std::sync::atomic::Ordering::SeqCst);
+                if !stays {
+                    std::fs::remove_dir(&clone).unwrap();
+                }
+                // As a removal ends: a process that another test forks has a copy of
+                // the lock for a moment.
+                std::fs::remove_file(&marker).unwrap();
+                drop(lock);
+                let there = start.join().unwrap();
+                assert_eq!(there.is_ok(), stays, "{there:?}");
+            });
+        }
     }
 
     /// A sandbox the app made on Windows before its clone was the workspace
