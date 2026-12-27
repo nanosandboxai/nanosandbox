@@ -1407,9 +1407,9 @@ fn sessions(m: &Machine, before: &Before, cases: &mut Cases) {
         // Its TUI had the sandbox work in the project's own folder, not in the clone.
         cases.case("the TUI says where the session's work is", || {
             let screen = tui.as_ref().map(Pty::screen).unwrap_or_default();
-            // (Lines are cut at the popup's width.)
-            let text: String = screen.chars().filter(|c| !c.is_whitespace()).collect();
-            let named = ["project'sownfolder", "Nothingwasmovedorlost", "commitit"];
+            // (The popup cuts the lines, with its border between them.)
+            let text: String = screen.chars().filter(char::is_ascii_alphanumeric).collect();
+            let named = ["projectsownfolder", "Nothingwasmovedorlost", "commitit"];
             check(named.iter().all(|part| text.contains(part)), || screen)
         });
     } else {
