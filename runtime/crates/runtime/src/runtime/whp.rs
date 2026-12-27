@@ -1152,17 +1152,30 @@ impl WhpRuntime {
             move |client| Ok(saving.save(client, kill)),
         );
         let state = match saved {
-            Ok(Ok((head, to, left))) if left.is_empty() && !head.is_empty() => {
-                super::WorkState::Saved { head, to }
+            Ok(Ok(s)) if !s.left.is_empty() => super::WorkState::Stuck(s.left.join("; ")),
+            Ok(Ok(s)) if s.head.is_empty() => {
+                super::WorkState::Unsaved("the sandbox has no branch".into())
             }
-            Ok(Ok((_, _, left))) if !left.is_empty() => super::WorkState::Stuck(left.join("; ")),
-            Ok(Ok(_)) => super::WorkState::Unsaved("the sandbox has no branch".into()),
+            Ok(Ok(s)) => super::WorkState::Saved {
+                head: s.head,
+                to: s.to,
+                ignored: s.ignored,
+            },
             Ok(Err(e)) => super::WorkState::Unsaved(e.to_string()),
             Err(e) => {
                 ws.give_up();
                 super::WorkState::Unsaved(e.to_string())
             }
         };
+        // Nothing runs there any more, so nothing is written after the save: the disks
+        // are held for the VM's end, whatever asks for it. (A kill's flush follows. One
+        // that failed is told by the stop's own, which comes too.)
+        if matches!(state, super::WorkState::Saved { .. }) && !kill {
+            let within = crate::exec::FLUSH_WITHIN;
+            if let Err(e) = crate::exec::flush_guest(Path::new(sock), true, within) {
+                warn!("the disks after the workspace's save: {e}");
+            }
+        }
         let mut map = lock(&self.sandboxes);
         let Some(sb) = map.get_mut(id) else { return };
         sb.saving = None;
