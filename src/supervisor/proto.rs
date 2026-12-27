@@ -6,7 +6,7 @@
 //! clients speak the versioned protocol.
 
 use std::io::{BufReader, Write};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -50,8 +50,8 @@ pub struct Ctx<'a> {
     pub secrets: &'a SecretStore,
     pub volumes: &'a VolumeRegistry,
     pub exec_session: &'a Mutex<Option<ExecHandle>>,
-    /// In-flight `wait` handlers; the supervisor drains them before exiting.
-    pub active_waiters: &'a AtomicUsize,
+    /// What this connection is still owed when the supervisor ends.
+    pub owed: &'a super::owed::Owed,
     /// Set by a restart handler; the lifecycle loop re-boots the VM.
     pub restart_requested: &'a AtomicBool,
     /// One-shot reply slot owned by the restart handler that set the flag.
@@ -141,6 +141,7 @@ pub fn serve(
     if send(&mut stream, &hello_ok).is_err() {
         return;
     }
+    ctx.owed.greeted();
 
     let mut scratch = String::new();
     loop {
@@ -168,7 +169,13 @@ pub fn serve(
                         continue;
                     }
                 };
-                if handle(&mut stream, &mut reader, ctx, req).is_err() {
+                match req.streams() {
+                    true => ctx.owed.nothing(),
+                    false => ctx.owed.asked(),
+                }
+                let done = handle(&mut stream, &mut reader, ctx, req);
+                ctx.owed.nothing();
+                if done.is_err() {
                     break;
                 }
             }
@@ -805,36 +812,30 @@ fn handle_wait(
     ctx: &Ctx,
     timeout_secs: Option<u64>,
 ) -> std::io::Result<()> {
-    ctx.active_waiters.fetch_add(1, Ordering::SeqCst);
+    send(stream, &wait_for_end(ctx.sandbox_dir, timeout_secs))
+}
+
+/// The answer to `wait`, once there is one.
+pub fn wait_for_end(sandbox_dir: &std::path::Path, timeout_secs: Option<u64>) -> Response {
     let deadline = timeout_secs.map(|s| Instant::now() + Duration::from_secs(s));
+    let error = |code, why: &str| Response::Error(nanosb_protocol::ProtocolError::new(code, why));
     loop {
-        let state = read_current_state(ctx.sandbox_dir);
-        if matches!(
-            state.state,
-            crate::supervisor::SandboxState::Stopped | crate::supervisor::SandboxState::Error
-        ) {
-            let exited_at_ms = state.exited_at_ms.unwrap_or_else(now_ms);
-            let exit_code = state.exit_code.unwrap_or(255);
-            ctx.active_waiters.fetch_sub(1, Ordering::SeqCst);
-            return send(
-                stream,
-                &Response::Wait {
-                    exit_code,
-                    exited_at_ms,
-                    state: map_state(state.state),
-                },
-            );
+        // (Asked first: what is over has its end written, if it can be.)
+        let over = super::owed::is_over();
+        let state = read_current_state(sandbox_dir);
+        if !state.state.is_active() {
+            return Response::Wait {
+                exit_code: state.exit_code.unwrap_or(255),
+                exited_at_ms: state.exited_at_ms.unwrap_or_else(now_ms),
+                state: map_state(state.state),
+            };
         }
-        if let Some(d) = deadline {
-            if Instant::now() >= d {
-                ctx.active_waiters.fetch_sub(1, Ordering::SeqCst);
-                send_error(
-                    stream,
-                    nanosb_protocol::ErrorCode::Timeout,
-                    "wait timed out",
-                );
-                return Ok(());
-            }
+        if over {
+            let why = "the sandbox is over, but how it ended is not in its folder";
+            return error(nanosb_protocol::ErrorCode::InvalidState, why);
+        }
+        if deadline.is_some_and(|d| Instant::now() >= d) {
+            return error(nanosb_protocol::ErrorCode::Timeout, "wait timed out");
         }
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -2177,7 +2178,7 @@ mod tests {
         stop_requested: AtomicBool,
         force_stop: AtomicBool,
         running: AtomicBool,
-        active_waiters: AtomicUsize,
+        owed: crate::supervisor::owed::Owed,
         scrollback: Arc<Mutex<ScrollbackRing>>,
         subscribers: Subscribers,
         stdin_writer: Arc<Mutex<std::io::PipeWriter>>,
@@ -2205,13 +2206,13 @@ mod tests {
             let secrets = SecretStore::new();
             let volumes = VolumeRegistry::with_root(dir.join("volumes"));
             let exec_session = Mutex::new(None::<ExecHandle>);
-            let active_waiters = AtomicUsize::new(0);
+            let owed = crate::supervisor::owed::Owed::accepted();
             Self {
                 dir,
                 stop_requested,
                 force_stop,
                 running,
-                active_waiters,
+                owed,
                 scrollback,
                 subscribers,
                 stdin_writer: Arc::new(Mutex::new(stdin_writer)),
@@ -2240,7 +2241,7 @@ mod tests {
                 secrets: &self.secrets,
                 volumes: &self.volumes,
                 exec_session: &self.exec_session,
-                active_waiters: &self.active_waiters,
+                owed: &self.owed,
                 restart_requested: &self.restart_requested,
                 restart_reply: &self.restart_reply,
             }
@@ -2784,7 +2785,6 @@ mod tests {
                 state: nanosb_protocol::SandboxState::Stopped
             }
         ));
-        assert_eq!(h.active_waiters.load(Ordering::SeqCst), 0);
     }
 
     #[test]
@@ -2799,7 +2799,6 @@ mod tests {
             resp,
             Response::Error(e) if e.code == nanosb_protocol::ErrorCode::Timeout
         ));
-        assert_eq!(h.active_waiters.load(Ordering::SeqCst), 0);
     }
 
     #[test]
@@ -2960,7 +2959,7 @@ mod tests {
         let secrets = SecretStore::new();
         let volumes = VolumeRegistry::with_root(dir.join("volumes"));
         let exec_session = Mutex::new(None::<ExecHandle>);
-        let active_waiters = AtomicUsize::new(0);
+        let owed = crate::supervisor::owed::Owed::accepted();
         let restart_requested = AtomicBool::new(false);
         let restart_reply: Mutex<Option<std::sync::mpsc::Sender<std::result::Result<(), String>>>> =
             Mutex::new(None);
@@ -2979,7 +2978,7 @@ mod tests {
             secrets: &secrets,
             volumes: &volumes,
             exec_session: &exec_session,
-            active_waiters: &active_waiters,
+            owed: &owed,
             restart_requested: &restart_requested,
             restart_reply: &restart_reply,
         };

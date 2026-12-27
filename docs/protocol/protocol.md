@@ -742,6 +742,12 @@ directory). Two paths, chosen by the caller:
   serves `restart` (and `start`) by spawning a fresh supervisor from the
   persisted `deploy.json`, then answering once the sandbox is `running`.
 
+While a sandbox stops, every request that reached it is answered before its
+supervisor ends: `status` with the state, `stop` and `kill` with `ok`, `wait` with
+the end once it is there. Any other is refused with `transport` ("the sandbox is
+stopping"). When a supervisor goes away without an answer, the helper answers
+`status` and `wait` from the state it left.
+
 A stopped sandbox needs its environment again. The values (the spec's `env`,
 `secret_env` and registry auths) are in none of its files; their names are. The
 helper looks for them where they came from (`nanosb run` files, the `sandbox.yml`).

@@ -39,6 +39,7 @@
 mod boot_control;
 mod clock;
 pub mod guest_text;
+pub mod owed;
 pub mod proto;
 pub mod secrets;
 pub mod snapshots;
@@ -65,7 +66,7 @@ use std::io::{BufReader, Read, Write};
 #[cfg(unix)]
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tracing::{debug, error, info, warn};
@@ -457,6 +458,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         if let Some(b) = &bound {
             b.remove_if_ours(&sandbox_dir);
         }
+        owed::answer_all();
         std::process::exit(code);
     };
 
@@ -590,7 +592,10 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     // that arrived meanwhile is still in the shared flags.
     boot_ctl.booting.store(false, Ordering::SeqCst);
     let control_conns = boot_server.map(|t| t.finish(&boot_ctl));
+    // For a start that ends here: nobody else takes the connections.
+    let answer_rest = |conns| boot_control::serve_rest(conns, boot_ctl.clone());
     if guest == GuestWait::Stopped || stop_asked() {
+        answer_rest(control_conns);
         info!(
             "Sandbox '{}' was stopped while it started",
             args.sandbox_name
@@ -612,10 +617,12 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
                 ..state.clone()
             },
         );
+        owed::answer_all();
         cleanup_after_stop(&sandboxes_root(), &sandbox_dir, ephemeral, &started_at);
         end_start(0);
     }
     if guest == GuestWait::TimedOut {
+        answer_rest(control_conns);
         // A VM that runs but whose agent never answers would be `running`
         // with nothing to talk to: fail the start with a plain reason.
         if let Some(said) = &booted.said {
@@ -650,6 +657,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         boot_lines(booted.said.as_ref())
     };
     if let Some((reason, exit_code)) = never_ran(guest, &sandbox, &config, &lines) {
+        answer_rest(control_conns);
         // Fail the start at once (not after the guest wait's cap): every
         // front door reads the reason from `state.json`.
         error!(
@@ -732,9 +740,6 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     let secrets = Arc::new(secrets::SecretStore::new());
     let volumes = Arc::new(volumes::VolumeRegistry::new());
     let exec_session: Arc<Mutex<Option<ExecHandle>>> = Arc::new(Mutex::new(None));
-    // In-flight `wait` handlers; the supervisor drains them before exiting so a
-    // blocking wait always receives its terminal response.
-    let active_waiters = Arc::new(AtomicUsize::new(0));
     let restart_requested = Arc::new(AtomicBool::new(false));
     type RestartReply = std::sync::mpsc::Sender<std::result::Result<(), String>>;
     let restart_reply: Arc<Mutex<Option<RestartReply>>> = Arc::new(Mutex::new(None));
@@ -774,7 +779,6 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         let secrets = secrets.clone();
         let volumes = volumes.clone();
         let exec_session = exec_session.clone();
-        let active_waiters = active_waiters.clone();
         let restart_requested = restart_requested.clone();
         let restart_reply = restart_reply.clone();
         let sandbox = sandbox.clone();
@@ -796,7 +800,6 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
                 secrets,
                 volumes,
                 exec_session,
-                active_waiters,
                 restart_requested,
                 restart_reply,
                 sandbox,
@@ -1075,7 +1078,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     let released = workload_saved.flatten().map(|t| t.elapsed());
 
     // Cleanup
-    // The accept loop keeps running so late clients get EOF and the
+    // The accept loop keeps running so late clients are answered and the
     // endpoint lives until teardown ends; see `serve_control_endpoint`.
     record_ending(&sandbox_dir);
     running.store(false, Ordering::SeqCst);
@@ -1268,12 +1271,9 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         }
     }
 
-    // Drain in-flight `wait` handlers so a blocking wait receives its terminal
-    // response before the process exits (bounded to avoid a wedged client).
-    let drain_deadline = Instant::now() + Duration::from_secs(5);
-    while active_waiters.load(Ordering::SeqCst) > 0 && Instant::now() < drain_deadline {
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    // Whoever waits for this end, or has just asked, is told before the folder goes
+    // and this process with it.
+    owed::answer_all();
 
     if owned {
         // One who still waits for this start reads the state a few times a
@@ -1284,6 +1284,8 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         cleanup_after_stop(&sandboxes_root(), &sandbox_dir, ephemeral, &run);
     }
 
+    // (A Windows pipe takes connections until the process ends.)
+    owed::answer_all();
     std::process::exit(exit_code);
 }
 
@@ -2669,7 +2671,7 @@ fn spawn_output_reader<R: Read + Send + 'static>(
 
 #[allow(clippy::too_many_arguments)]
 fn accept_connections(
-    conns: std::sync::mpsc::Receiver<LocalStream>,
+    conns: boot_control::Conns,
     running: Arc<AtomicBool>,
     stop_requested: Arc<AtomicBool>,
     force_stop: Arc<AtomicBool>,
@@ -2684,7 +2686,6 @@ fn accept_connections(
     secrets: Arc<secrets::SecretStore>,
     volumes: Arc<volumes::VolumeRegistry>,
     exec_session: Arc<Mutex<Option<ExecHandle>>>,
-    active_waiters: Arc<AtomicUsize>,
     restart_requested: Arc<AtomicBool>,
     restart_reply: RestartReply,
     sandbox: Arc<Mutex<Option<RuntimeSandbox>>>,
@@ -2696,7 +2697,7 @@ fn accept_connections(
     let force = force_stop.clone();
     let dir = sandbox_dir.clone();
 
-    let mut on_connection = |stream: LocalStream| {
+    let mut on_connection = |stream: LocalStream, owed: owed::Owed| {
         debug!("Control connection accepted");
         let scrollback = scrollback.clone();
         let running = running.clone();
@@ -2712,7 +2713,6 @@ fn accept_connections(
         let secrets = secrets.clone();
         let volumes = volumes.clone();
         let exec_session = exec_session.clone();
-        let active_waiters = active_waiters.clone();
         let restart_requested = restart_requested.clone();
         let restart_reply = restart_reply.clone();
         let sandbox = sandbox.clone();
@@ -2720,6 +2720,7 @@ fn accept_connections(
         std::thread::spawn(move || {
             handle_connection(
                 stream,
+                &owed,
                 &running,
                 &stop_requested,
                 &force_stop,
@@ -2734,7 +2735,6 @@ fn accept_connections(
                 secrets,
                 volumes,
                 exec_session,
-                active_waiters,
                 restart_requested,
                 restart_reply,
                 sandbox,
@@ -2746,25 +2746,27 @@ fn accept_connections(
 
 /// Serve control connections for the life of the process. They come from
 /// the endpoint's only accept loop (`boot_control::spawn`, after
-/// `BootServer::finish`); a connection that arrives once `running` is false
-/// (shutdown in progress) may only stop or kill the sandbox or ask its status
-/// ([`boot_control::serve_stopping`]); any other request, or none, is closed
-/// unanswered, so a late client gets EOF instead of hanging. The listener stays open (the accept loop holds it),
-/// and the endpoint stays on disk, until the supervisor removes it after
-/// teardown.
+/// `BootServer::finish`). One that arrives once `running` is false (shutdown in
+/// progress) may stop or kill the sandbox, ask for its status and wait for its end;
+/// any other request is refused with that reason ([`boot_control::serve_stopping`]).
+/// The listener stays open (the accept loop holds it), and the endpoint stays on
+/// disk, until the supervisor removes it after teardown; it ends only when every
+/// request it was asked is answered ([`owed`]).
 fn serve_control_endpoint(
-    conns: &std::sync::mpsc::Receiver<LocalStream>,
+    conns: &boot_control::Conns,
     running: &AtomicBool,
     sandbox_dir: &Path,
     force_stop: &Arc<AtomicBool>,
-    mut on_connection: impl FnMut(LocalStream),
+    mut on_connection: impl FnMut(LocalStream, owed::Owed),
 ) {
-    for stream in conns.iter() {
+    for (stream, owed) in conns.iter() {
         if running.load(Ordering::SeqCst) {
-            on_connection(stream);
+            on_connection(stream, owed);
         } else {
             let (dir, force_stop) = (sandbox_dir.to_path_buf(), force_stop.clone());
-            std::thread::spawn(move || boot_control::serve_stopping(stream, &dir, &force_stop));
+            std::thread::spawn(move || {
+                boot_control::serve_stopping(stream, &owed, &dir, &force_stop)
+            });
         }
     }
 }
@@ -2772,6 +2774,7 @@ fn serve_control_endpoint(
 #[allow(clippy::too_many_arguments)]
 fn handle_connection(
     mut stream: LocalStream,
+    owed: &owed::Owed,
     _running: &AtomicBool,
     stop_requested: &AtomicBool,
     force_stop: &AtomicBool,
@@ -2786,7 +2789,6 @@ fn handle_connection(
     secrets: Arc<secrets::SecretStore>,
     volumes: Arc<volumes::VolumeRegistry>,
     exec_session: Arc<Mutex<Option<ExecHandle>>>,
-    active_waiters: Arc<AtomicUsize>,
     restart_requested: Arc<AtomicBool>,
     restart_reply: RestartReply,
     sandbox: Arc<Mutex<Option<RuntimeSandbox>>>,
@@ -2854,7 +2856,7 @@ fn handle_connection(
                             secrets: secrets.as_ref(),
                             volumes: volumes.as_ref(),
                             exec_session: exec_session.as_ref(),
-                            active_waiters: active_waiters.as_ref(),
+                            owed,
                             restart_requested: restart_requested.as_ref(),
                             restart_reply: restart_reply.as_ref(),
                         };
@@ -2876,6 +2878,10 @@ fn handle_connection(
                     }
                 };
 
+                match request {
+                    ControlRequest::Attach {} | ControlRequest::LogsFollow { .. } => owed.nothing(),
+                    _ => owed.asked(),
+                }
                 match request {
                     ControlRequest::Ping {} => {
                         let resp = serde_json::to_string(&ControlResponse::Ok {
@@ -3096,6 +3102,7 @@ fn read_current_state(sandbox_dir: &Path) -> SupervisorState {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::AtomicUsize;
     /// No chunk is lost when the log begins anew, and a follower that is behind reads
     /// on in the one that was rotated.
     #[test]
@@ -3792,14 +3799,15 @@ exit 0
         });
         let conns = boot_control::spawn(listener.clone(), ctl.clone()).finish(&ctl);
         let s = served.clone();
+        let served_dir = dir.path().to_path_buf();
         // Never returns, as in production.
         std::thread::spawn(move || {
             serve_control_endpoint(
                 &conns,
                 &running,
-                Path::new("/"),
+                &served_dir,
                 &Arc::default(),
-                |_stream| {
+                |_stream, _owed| {
                     s.fetch_add(1, Ordering::SeqCst);
                 },
             )
@@ -3861,7 +3869,7 @@ exit 0
     }
 
     /// While the sandbox stops, a Kill still gets through, in either framing;
-    /// nothing else is answered.
+    /// anything else is refused with that reason.
     #[test]
     fn a_kill_is_taken_while_the_sandbox_stops() {
         let ask = |lines: &[&str]| {
@@ -3871,7 +3879,8 @@ exit 0
             let force = Arc::new(AtomicBool::new(false));
             let flag = force.clone();
             let t = std::thread::spawn(move || {
-                boot_control::serve_stopping(listener.accept().unwrap(), dir.path(), &flag)
+                let stream = listener.accept().unwrap();
+                boot_control::serve_stopping(stream, &owed::Owed::accepted(), dir.path(), &flag)
             });
             let mut c = LocalStream::connect(&path).unwrap();
             for l in lines {
@@ -3907,6 +3916,48 @@ exit 0
         assert!(ask(&[&stop]).0);
         let (forced, out) = ask(&[&hello, &req(nanosb_protocol::Request::Pause { name: None })]);
         assert!(!forced && !out.contains("\"ok\""), "{out}");
+        assert!(out.contains("transport") && out.contains("is stopping: `pause`"));
+        let (_, out) = ask(&[r#"{"type":"ping"}"#]);
+        assert!(
+            out.contains("error") && out.contains("is stopping"),
+            "{out}"
+        );
+    }
+
+    /// Who asks how a sandbox ended while it stops is told so once it has.
+    #[test]
+    fn a_wait_while_the_sandbox_stops_gets_its_end() {
+        use std::io::BufRead;
+        let (dir, _listener, path, _) = spawn_control_endpoint(false);
+        let state = |text: &str, code: &str| {
+            let text = format!(
+                r#"{{"sandbox_name":"box","state":"{text}","pid":null,"exit_code":{code},"started_at":"t","config_hash":"h","exited_at_ms":7}}"#
+            );
+            std::fs::write(dir.path().join("s"), text).unwrap();
+            std::fs::rename(dir.path().join("s"), dir.path().join("state.json")).unwrap();
+        };
+        state("starting", "null");
+        let mut c = LocalStream::connect(&path).unwrap();
+        c.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        let mut read = BufReader::new(c.try_clone().unwrap());
+        let mut line = String::new();
+        let mut ask = |req: &nanosb_protocol::Request| {
+            let text = serde_json::to_string(req).unwrap();
+            c.write_all(format!("{text}\n").as_bytes()).unwrap();
+        };
+        let hello = nanosb_protocol::HelloRequest::current("test");
+        ask(&nanosb_protocol::Request::Hello(hello));
+        read.read_line(&mut line).unwrap();
+        ask(&nanosb_protocol::Request::Wait {
+            name: None,
+            timeout_secs: None,
+        });
+        std::thread::sleep(Duration::from_millis(200));
+        state("stopped", "42");
+        line.clear();
+        read.read_line(&mut line).unwrap();
+        assert!(line.contains(r#""exit_code":42"#), "{line}");
+        assert!(line.contains(r#""exited_at_ms":7"#), "{line}");
     }
 
     /// A Kill during a graceful stop ends the VM at once; without one the

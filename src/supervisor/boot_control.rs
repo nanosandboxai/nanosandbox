@@ -33,6 +33,7 @@ use nanosb_platform::local::{LocalListener, LocalStream};
 
 use nanosb_protocol::{Capability, HelloResponse, ProtocolError, Request, Response};
 
+use super::owed::Owed;
 use super::{read_current_state, ControlRequest, ControlResponse, PROTOCOL_VERSION};
 
 const HELPER_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -210,9 +211,12 @@ fn bind_endpoint(path: &std::path::Path) -> std::io::Result<LocalListener> {
     }
 }
 
+/// Connections as they were accepted, each with what it is owed.
+pub type Conns = mpsc::Receiver<(LocalStream, Owed)>;
+
 /// The endpoint's only accept loop (see [`spawn`]).
 pub struct BootServer {
-    conns: mpsc::Receiver<LocalStream>,
+    conns: Conns,
 }
 
 impl BootServer {
@@ -223,9 +227,9 @@ impl BootServer {
     /// There is a single accept loop for the life of the process, so no
     /// connection is taken by a stale thread and dropped, and on Windows no
     /// second `accept` queues behind the first. A connection that arrives
-    /// once the receiver is dropped is closed unanswered (the client reads
-    /// EOF).
-    pub fn finish(self, ctl: &BootControl) -> mpsc::Receiver<LocalStream> {
+    /// once the receiver is dropped is served as one to a sandbox that stops
+    /// ([`serve_stopping`]).
+    pub fn finish(self, ctl: &BootControl) -> Conns {
         ctl.booting.store(false, Ordering::SeqCst);
         self.conns
     }
@@ -239,13 +243,16 @@ pub fn spawn(listener: Arc<LocalListener>, ctl: Arc<BootControl>) -> BootServer 
     std::thread::spawn(move || loop {
         match listener.accept() {
             Ok(stream) => {
+                let owed = Owed::accepted();
                 if ctl.booting.load(Ordering::SeqCst) {
                     let ctl = ctl.clone();
-                    std::thread::spawn(move || serve(stream, &ctl));
-                } else {
-                    // With no full server (the start ended) the send fails
-                    // and the stream is dropped: EOF for the client.
-                    let _ = tx.send(stream);
+                    std::thread::spawn(move || serve(stream, &owed, &ctl));
+                } else if let Err(mpsc::SendError((stream, owed))) = tx.send((stream, owed)) {
+                    // With no full server the start has ended.
+                    let ctl = ctl.clone();
+                    std::thread::spawn(move || {
+                        serve_stopping(stream, &owed, &ctl.sandbox_dir, &ctl.force_stop)
+                    });
                 }
             }
             Err(_) => std::thread::sleep(std::time::Duration::from_millis(20)),
@@ -262,7 +269,7 @@ fn write_line<T: serde::Serialize>(stream: &mut LocalStream, msg: &T) -> std::io
 }
 
 /// Serve one connection in boot mode.
-pub fn serve(stream: LocalStream, ctl: &BootControl) {
+pub fn serve(stream: LocalStream, owed: &Owed, ctl: &BootControl) {
     let Ok(mut out) = stream.try_clone() else {
         return;
     };
@@ -285,6 +292,8 @@ pub fn serve(stream: LocalStream, ctl: &BootControl) {
                 Ok(Request::Hello(_))
             )
         });
+        owed.asked();
+        let hello = matches!(serde_json::from_str(trimmed), Ok(Request::Hello(_)));
         let sent = if versioned {
             match serde_json::from_str::<Request>(trimmed) {
                 Ok(req) => write_line(&mut out, &answer(ctl, req)),
@@ -307,22 +316,40 @@ pub fn serve(stream: LocalStream, ctl: &BootControl) {
         if sent.is_err() {
             return;
         }
+        match hello {
+            true => owed.greeted(),
+            false => owed.nothing(),
+        }
     }
 }
 
-/// How long a client that connects while the sandbox stops may take to say
-/// what it wants.
-const STOPPING_READ: std::time::Duration = std::time::Duration::from_secs(1);
+/// Serve the connections of a start that ended before the full server took them.
+pub fn serve_rest(conns: Option<Conns>, ctl: Arc<BootControl>) {
+    let Some(conns) = conns else { return };
+    std::thread::spawn(move || {
+        for (stream, owed) in conns.iter() {
+            let ctl = ctl.clone();
+            std::thread::spawn(move || {
+                serve_stopping(stream, &owed, &ctl.sandbox_dir, &ctl.force_stop)
+            });
+        }
+    });
+}
 
-/// Serve one connection while the sandbox stops: a Kill (or a forced stop)
-/// sets `force_stop`, which cuts the graceful stop short, a Stop is
-/// acknowledged, as it is under way, and the status is told. Anything else
-/// ends the connection.
-pub fn serve_stopping(stream: LocalStream, sandbox_dir: &std::path::Path, force_stop: &AtomicBool) {
+/// Serve one connection while the sandbox stops. A Kill (or a forced stop) sets
+/// `force_stop`, which cuts the graceful stop short; a Stop is acknowledged, as it is
+/// under way; the status is told, and the end to who waits for it. Anything else is
+/// refused with that reason: no request is left without an answer.
+pub fn serve_stopping(
+    stream: LocalStream,
+    owed: &Owed,
+    sandbox_dir: &std::path::Path,
+    force_stop: &AtomicBool,
+) {
     if !stream.peer_is_same_user().unwrap_or(false) {
         return;
     }
-    let _ = stream.set_read_timeout(Some(STOPPING_READ));
+    let _ = stream.set_read_timeout(Some(super::owed::TO_ASK));
     let Ok(mut out) = stream.try_clone() else {
         return;
     };
@@ -336,69 +363,132 @@ pub fn serve_stopping(stream: LocalStream, sandbox_dir: &std::path::Path, force_
         {
             return;
         }
-        let force = match serde_json::from_str::<Request>(line.trim()) {
-            Ok(Request::Hello(hello)) if hello.accepts(nanosb_protocol::PROTOCOL_VERSION) => {
-                versioned = true;
-                if write_line(&mut out, &hello_ok()).is_err() {
-                    return;
-                }
-                continue;
-            }
-            Ok(Request::Status { .. }) if versioned => {
-                if write_line(&mut out, &status(sandbox_dir)).is_err() {
-                    return;
-                }
-                continue;
-            }
-            Ok(Request::Stop { force, .. }) => force,
-            Ok(Request::Kill { signal, .. }) => match signal {
-                None | Some(SIGKILL) => true,
-                Some(SIGTERM) => false,
-                Some(_) => return,
-            },
-            // The legacy framing's forced stop has an optional `force`.
-            _ => match serde_json::from_str::<ControlRequest>(line.trim()) {
-                Ok(ControlRequest::Stop { force }) => force.unwrap_or(false),
-                _ => return,
-            },
-        };
-        if force {
-            super::KILLS.fetch_add(1, Ordering::SeqCst);
-            force_stop.store(true, Ordering::SeqCst);
+        let asked = line.trim();
+        if asked.is_empty() {
+            continue;
         }
+        owed.asked();
+        let req = serde_json::from_str::<Request>(asked);
+        let hello = matches!(req, Ok(Request::Hello(_)));
+        versioned |= hello;
         let sent = if versioned {
-            write_line(&mut out, &ok())
+            let answer = match req {
+                Ok(req) => answer_stopping(req, sandbox_dir, force_stop),
+                Err(e) => {
+                    Response::Error(ProtocolError::bad_request(format!("invalid request: {e}")))
+                }
+            };
+            write_line(&mut out, &answer)
         } else {
-            write_line(
-                &mut out,
-                &ControlResponse::Ok {
-                    version: PROTOCOL_VERSION.to_string(),
+            let answer = match serde_json::from_str::<ControlRequest>(asked) {
+                Ok(req) => answer_stopping_legacy(req, sandbox_dir, force_stop),
+                Err(e) => ControlResponse::Error {
+                    message: format!("Invalid request: {e}"),
                 },
-            )
+            };
+            write_line(&mut out, &answer)
         };
         if sent.is_err() {
             return;
         }
+        match hello {
+            true => owed.greeted(),
+            false => owed.nothing(),
+        }
     }
+}
+
+const STOPPING: &str = "the sandbox is stopping";
+
+fn kill_now(force_stop: &AtomicBool) {
+    super::KILLS.fetch_add(1, Ordering::SeqCst);
+    force_stop.store(true, Ordering::SeqCst);
+}
+
+fn answer_stopping(
+    req: Request,
+    sandbox_dir: &std::path::Path,
+    force_stop: &AtomicBool,
+) -> Response {
+    let force = match req {
+        Request::Hello(hello) => {
+            return greet(&hello, vec![Capability::Lifecycle, Capability::Wait])
+        }
+        Request::Status { .. } => return status(sandbox_dir),
+        Request::Wait { timeout_secs, .. } => {
+            return super::proto::wait_for_end(sandbox_dir, timeout_secs)
+        }
+        Request::Stop { force, .. } => force,
+        Request::Kill { signal, .. } => match signal {
+            None | Some(SIGKILL) => true,
+            Some(SIGTERM) => false,
+            Some(other) => return no_such_kill(other),
+        },
+        // (As the helper says it when a sandbox went away under a request.)
+        other => {
+            return Response::Error(ProtocolError::new(
+                nanosb_protocol::ErrorCode::Transport,
+                format!("{STOPPING}: `{}` was not done", verb(&other)),
+            ))
+        }
+    };
+    if force {
+        kill_now(force_stop);
+    }
+    ok()
+}
+
+fn answer_stopping_legacy(
+    req: ControlRequest,
+    sandbox_dir: &std::path::Path,
+    force_stop: &AtomicBool,
+) -> ControlResponse {
+    match req {
+        ControlRequest::Status {} => status_legacy(sandbox_dir),
+        ControlRequest::Stop { force } => {
+            if force.unwrap_or(false) {
+                kill_now(force_stop);
+            }
+            ControlResponse::Ok {
+                version: PROTOCOL_VERSION.to_string(),
+            }
+        }
+        // A ping asks whether it goes on.
+        _ => ControlResponse::Error {
+            message: STOPPING.to_string(),
+        },
+    }
+}
+
+fn greet(hello: &nanosb_protocol::HelloRequest, capabilities: Vec<Capability>) -> Response {
+    if hello.accepts(nanosb_protocol::PROTOCOL_VERSION) {
+        return Response::HelloOk(HelloResponse {
+            protocol: nanosb_protocol::PROTOCOL_VERSION.to_string(),
+            helper_version: HELPER_VERSION.to_string(),
+            capabilities,
+        });
+    }
+    Response::Error(ProtocolError::new(
+        nanosb_protocol::ErrorCode::IncompatibleVersion,
+        format!(
+            "helper speaks {} but client range is {}..{}",
+            nanosb_protocol::PROTOCOL_VERSION,
+            hello.protocol_min,
+            hello.protocol_max
+        ),
+    ))
+}
+
+fn no_such_kill(signal: i32) -> Response {
+    Response::Error(ProtocolError::unsupported(format!(
+        "kill signal {signal} is not supported; use SIGTERM (15) or SIGKILL (9)"
+    )))
 }
 
 /// The versioned protocol's answer to `req` while the sandbox starts.
 pub fn answer(ctl: &BootControl, req: Request) -> Response {
     match req {
-        Request::Hello(hello) => {
-            if !hello.accepts(nanosb_protocol::PROTOCOL_VERSION) {
-                return Response::Error(ProtocolError::new(
-                    nanosb_protocol::ErrorCode::IncompatibleVersion,
-                    format!(
-                        "helper speaks {} but client range is {}..{}",
-                        nanosb_protocol::PROTOCOL_VERSION,
-                        hello.protocol_min,
-                        hello.protocol_max
-                    ),
-                ));
-            }
-            hello_ok()
-        }
+        Request::Hello(hello) => greet(&hello, vec![Capability::Lifecycle]),
         Request::Ping => Response::Pong {
             version: HELPER_VERSION.to_string(),
         },
@@ -420,9 +510,7 @@ pub fn answer(ctl: &BootControl, req: Request) -> Response {
                 ctl.request_stop(false);
                 ok()
             }
-            Some(other) => Response::Error(ProtocolError::unsupported(format!(
-                "kill signal {other} is not supported; use SIGTERM (15) or SIGKILL (9)"
-            ))),
+            Some(other) => no_such_kill(other),
         },
         other => Response::Error(ProtocolError::invalid_state(
             ctl.starting(&format!("`{}`", verb(&other))),
@@ -440,16 +528,7 @@ pub fn answer_legacy(ctl: &BootControl, req: ControlRequest) -> ControlResponse 
         ControlRequest::Ping {} => ControlResponse::Ok {
             version: PROTOCOL_VERSION.to_string(),
         },
-        ControlRequest::Status {} => {
-            let state = read_current_state(&ctl.sandbox_dir);
-            ControlResponse::Status {
-                state: state.state,
-                pid: state.pid,
-                exit_code: state.exit_code,
-                started_at: state.started_at,
-                config_hash: state.config_hash,
-            }
-        }
+        ControlRequest::Status {} => status_legacy(&ctl.sandbox_dir),
         ControlRequest::Stop { force } => {
             ctl.request_stop(force.unwrap_or(false));
             ControlResponse::Ok {
@@ -479,12 +558,15 @@ fn status(sandbox_dir: &std::path::Path) -> Response {
     }
 }
 
-fn hello_ok() -> Response {
-    Response::HelloOk(HelloResponse {
-        protocol: nanosb_protocol::PROTOCOL_VERSION.to_string(),
-        helper_version: HELPER_VERSION.to_string(),
-        capabilities: vec![Capability::Lifecycle],
-    })
+fn status_legacy(sandbox_dir: &std::path::Path) -> ControlResponse {
+    let state = read_current_state(sandbox_dir);
+    ControlResponse::Status {
+        state: state.state,
+        pid: state.pid,
+        exit_code: state.exit_code,
+        started_at: state.started_at,
+        config_hash: state.config_hash,
+    }
 }
 
 fn ok() -> Response {
@@ -723,28 +805,30 @@ mod tests {
         drop(bound);
     }
 
-    /// Once nobody takes connections (the start ended without a full
-    /// server), a client reads EOF instead of hanging.
+    /// A client of a start that ended without a full server is answered, whether
+    /// somebody still has the connections or not.
     #[test]
-    fn a_connection_with_no_full_server_reads_eof() {
-        use std::io::Read;
-        let dir = tempfile::tempdir().unwrap();
-        let c = ctl(dir.path());
-        let bound = bind(dir.path()).unwrap();
-        drop(spawn(Arc::clone(&bound.listener), c.clone()).finish(&c));
-        let mut s = LocalStream::connect(&dir.path().join("control.sock")).unwrap();
-        // The endpoint may close it before the timeout is set (macOS: EINVAL).
-        let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(5)));
-        match s.read(&mut [0u8; 1]) {
-            Ok(n) => assert_eq!(n, 0, "expected EOF"),
-            Err(e) => assert!(
-                matches!(
-                    e.kind(),
-                    std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::BrokenPipe
-                ),
-                "expected EOF, got {e}"
-            ),
+    fn a_start_that_ended_still_answers() {
+        for rest in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(
+                dir.path().join("state.json"),
+                r#"{"sandbox_name":"box","state":"error","pid":null,"exit_code":1,"started_at":"t","config_hash":"h","exited_at_ms":7}"#,
+            )
+            .unwrap();
+            let c = ctl(dir.path());
+            let bound = bind(dir.path()).unwrap();
+            let conns = spawn(Arc::clone(&bound.listener), c.clone()).finish(&c);
+            serve_rest(rest.then_some(conns), c.clone());
+            let hello = Request::Hello(nanosb_protocol::HelloRequest::current("test"));
+            let wait = Request::Wait {
+                name: None,
+                timeout_secs: Some(5),
+            };
+            let asks = [hello, wait].map(|r| serde_json::to_string(&r).unwrap());
+            let said = roundtrip(&dir.path().join("control.sock"), &asks);
+            assert!(said[0].contains("hello_ok"), "{said:?}");
+            assert!(said[1].contains(r#""exited_at_ms":7"#), "{said:?}");
         }
-        drop(bound);
     }
 }

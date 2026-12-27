@@ -235,6 +235,21 @@ pub enum Request {
     ImagePrune,
 }
 
+impl Request {
+    /// Whether it yields a multi-frame stream (an opening `ok` ack followed by events
+    /// until a terminal frame), as opposed to a single response frame.
+    pub fn streams(&self) -> bool {
+        matches!(
+            self,
+            Request::ExecStream(_)
+                | Request::Attach { .. }
+                | Request::MetricsStream { .. }
+                | Request::FsWriteStream(_)
+                | Request::Logs(LogsSpec { follow: true, .. })
+        )
+    }
+}
+
 /// Helper -> client response. Exactly one non-stream `Response` answers each
 /// request; streaming verbs then emit `Guest`/`Event` frames.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

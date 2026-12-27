@@ -236,7 +236,11 @@ pub fn restart_should_respawn(err: &nanosb_client::Error) -> bool {
     use nanosb_client::Error;
     match err {
         Error::Connect(_) | Error::Unsupported(_) => true,
-        Error::Protocol(p) => p.code == nanosb_protocol::ErrorCode::Unsupported,
+        // (Transport: the sandbox stops, and did not take it.)
+        Error::Protocol(p) => matches!(
+            p.code,
+            nanosb_protocol::ErrorCode::Unsupported | nanosb_protocol::ErrorCode::Transport
+        ),
         Error::Io(e) => !matches!(
             e.kind(),
             std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
@@ -436,9 +440,11 @@ mod tests {
         assert!(restart_should_respawn(&Error::Unsupported(
             "restart".into()
         )));
-        assert!(restart_should_respawn(&Error::Protocol(
-            ProtocolError::new(ErrorCode::Unsupported, "restart")
-        )));
+        for code in [ErrorCode::Unsupported, ErrorCode::Transport] {
+            assert!(restart_should_respawn(&Error::Protocol(
+                ProtocolError::new(code, "restart")
+            )));
+        }
         assert!(restart_should_respawn(&Error::Io(IoError::from(
             ErrorKind::BrokenPipe
         ))));

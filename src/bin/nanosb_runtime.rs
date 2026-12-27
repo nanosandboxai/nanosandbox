@@ -443,18 +443,7 @@ fn dispatch(writer: &mut LocalStream, req: Request) -> anyhow::Result<()> {
                 proxy(writer, name, Request::Status { name: None })
             } else {
                 match client.read_state() {
-                    Some(st) => send(
-                        writer,
-                        &Response::Status {
-                            state: map_host_state(st.state),
-                            pid: st.pid,
-                            exit_code: st.exit_code,
-                            started_at: Some(st.started_at),
-                            config_hash: Some(st.config_hash),
-                            // The VM is not running, so there is no guest daemon.
-                            docker: None,
-                        },
-                    ),
+                    Some(st) => send(writer, &status_of(st)),
                     None => send(writer, &Response::Error(not_found(&name))),
                 }
             }
@@ -473,14 +462,7 @@ fn dispatch(writer: &mut LocalStream, req: Request) -> anyhow::Result<()> {
                 )
             } else {
                 match client.read_state() {
-                    Some(st) => send(
-                        writer,
-                        &Response::Wait {
-                            exit_code: st.exit_code.unwrap_or(0),
-                            exited_at_ms: st.exited_at_ms.unwrap_or(0),
-                            state: map_host_state(st.state),
-                        },
-                    ),
+                    Some(st) => send(writer, &end_of(st)),
                     None => send(writer, &Response::Error(not_found(&name))),
                 }
             }
@@ -1127,7 +1109,8 @@ fn sandbox_facing_socket(name: &str) -> PathBuf {
 }
 
 /// Forward a sandbox-scoped request to the target sandbox's control socket and
-/// relay every response frame back verbatim.
+/// relay every response frame back verbatim. A supervisor that ends, or is ended,
+/// before it answers leaves its last word in the sandbox's folder.
 fn proxy(writer: &mut LocalStream, name: String, req: Request) -> anyhow::Result<()> {
     // A finished supervisor's endpoint can linger (Windows pipes accept
     // until the process exits) and would only drop the connection.
@@ -1139,28 +1122,85 @@ fn proxy(writer: &mut LocalStream, name: String, req: Request) -> anyhow::Result
             ))),
         );
     }
-    let socket = sandbox_facing_socket(&name);
-    let stream = match LocalStream::connect(&socket) {
-        Ok(s) => s,
-        Err(e) => {
-            return send(
-                writer,
-                &Response::Error(ProtocolError::invalid_state(format!(
-                    "sandbox '{name}' is not running ({e})"
-                ))),
-            )
-        }
+    let mut answered = false;
+    let gone = match LocalStream::connect(&sandbox_facing_socket(&name)) {
+        Ok(stream) => match relay(writer, stream, &req, &mut answered) {
+            Ok(()) if answered => return Ok(()),
+            // The client has a part of its answer, or is gone itself.
+            Err(e) if answered => return Err(e),
+            _ => ProtocolError::new(
+                ErrorCode::Transport,
+                format!("transport: sandbox '{name}' closed the connection without an answer"),
+            ),
+        },
+        Err(e) => ProtocolError::invalid_state(format!("sandbox '{name}' is not running ({e})")),
     };
-    let mut upstream_writer = stream.try_clone()?;
-    let mut upstream_reader = BufReader::new(stream);
+    let end = match req {
+        Request::Wait { timeout_secs, .. } => ended(&name, timeout_secs).map(end_of),
+        Request::Status { .. } => ended(&name, None).map(status_of),
+        _ => None,
+    };
+    send(writer, &end.unwrap_or(Response::Error(gone)))
+}
+
+/// The state a supervisor that went away left, once it is gone: its last act is to
+/// write it. `None` when it is not gone within `timeout_secs`, or some seconds.
+fn ended(
+    name: &str,
+    timeout_secs: Option<u64>,
+) -> Option<nanosb_host::supervisor::SupervisorState> {
+    let client = nanosb_cli::supervisor::client::SupervisorClient::new(name);
+    let within = std::time::Duration::from_secs(timeout_secs.unwrap_or(15).min(15));
+    let until = std::time::Instant::now() + within;
+    while client.is_running() {
+        if std::time::Instant::now() >= until {
+            return None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    client.read_state()
+}
+
+/// The answer to `wait` for a sandbox that is over.
+fn end_of(st: nanosb_host::supervisor::SupervisorState) -> Response {
+    Response::Wait {
+        exit_code: st.exit_code.unwrap_or(0),
+        exited_at_ms: st.exited_at_ms.unwrap_or(0),
+        state: map_host_state(st.state),
+    }
+}
+
+/// The answer to `status` for a sandbox that is over.
+fn status_of(st: nanosb_host::supervisor::SupervisorState) -> Response {
+    Response::Status {
+        state: map_host_state(st.state),
+        pid: st.pid,
+        exit_code: st.exit_code,
+        started_at: Some(st.started_at),
+        config_hash: Some(st.config_hash),
+        // The VM is not running, so there is no guest daemon.
+        docker: None,
+    }
+}
+
+/// Ask `upstream` for `req`, and pass on what it says; `answered` once it has said
+/// something.
+fn relay(
+    writer: &mut LocalStream,
+    upstream: LocalStream,
+    req: &Request,
+    answered: &mut bool,
+) -> anyhow::Result<()> {
+    let mut upstream_writer = upstream.try_clone()?;
+    let mut upstream_reader = BufReader::new(upstream);
     let mut scratch = String::new();
     write_message(
         &mut upstream_writer,
         &Request::Hello(nanosb_protocol::HelloRequest::current("nanosb-runtime")),
     )?;
     let _hello_ok = read_message::<_, Response>(&mut upstream_reader, &mut scratch)?;
-    write_message(&mut upstream_writer, &req)?;
-    let streaming = request_streams(&req);
+    write_message(&mut upstream_writer, req)?;
+    let streaming = req.streams();
     // Streams that take client frames after the opening request (attach
     // input/resize, exec stdin, fs_data chunks): relay those upstream too.
     if matches!(
@@ -1181,29 +1221,17 @@ fn proxy(writer: &mut LocalStream, name: String, req: Request) -> anyhow::Result
             }
         });
     }
-    let mut first = true;
     while let Some(resp) = read_message::<_, Response>(&mut upstream_reader, &mut scratch)? {
         let terminal = if streaming {
             is_stream_terminal(&resp)
         } else {
-            first
+            true
         };
-        first = false;
+        *answered = true;
         write_message(writer, &resp)?;
         if terminal {
             break;
         }
-    }
-    if first {
-        // It is stopping: say so, or the client would wait for an answer that
-        // never comes.
-        return send(
-            writer,
-            &Response::Error(ProtocolError::new(
-                ErrorCode::Transport,
-                format!("transport: sandbox '{name}' closed the connection without an answer"),
-            )),
-        );
     }
     Ok(())
 }
@@ -1257,19 +1285,6 @@ fn relay_fs_write(
             None => return Ok(()),
         };
     }
-}
-
-/// A request that yields a multi-frame stream (an opening `ok` ack followed by
-/// events until a terminal frame), as opposed to a single response frame.
-fn request_streams(req: &Request) -> bool {
-    matches!(
-        req,
-        Request::ExecStream(_)
-            | Request::Attach { .. }
-            | Request::MetricsStream { .. }
-            | Request::FsWriteStream(_)
-            | Request::Logs(nanosb_protocol::LogsSpec { follow: true, .. })
-    )
 }
 
 /// The frame that ends a streamed exchange. The opening `ok` ack is NOT
