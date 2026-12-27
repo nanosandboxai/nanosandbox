@@ -1198,18 +1198,29 @@ fn state_home() -> PathBuf {
     nanosb_platform::sys::nanosb_home()
 }
 
-/// `$HOME/.nanosandbox`, where clones lived before they followed
-/// `NANOSB_HOME`. Windows never had clones there, so it is the state root.
+/// `$HOME/.nanosandbox`, where clones, sessions, the projects list and the
+/// settings files lived before they followed `NANOSB_HOME` (up to v0.3.0). Windows
+/// never had them there, so it is the state root.
 #[cfg(unix)]
-fn legacy_state_home() -> PathBuf {
+pub(crate) fn legacy_state_home() -> PathBuf {
     PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string())).join(".nanosandbox")
 }
 
-/// `$HOME/.nanosandbox`, where clones lived before they followed
-/// `NANOSB_HOME`. Windows never had clones there, so it is the state root.
+/// See above.
 #[cfg(not(unix))]
-fn legacy_state_home() -> PathBuf {
+pub(crate) fn legacy_state_home() -> PathBuf {
     state_home()
+}
+
+/// The settings file `name` of the state root; where it is not there, the one of
+/// [`legacy_state_home`], if that has it. Written is always the first.
+pub(crate) fn file_to_read(name: &str) -> PathBuf {
+    let own = state_home().join(name);
+    let legacy = legacy_state_home().join(name);
+    if !own.exists() && legacy.exists() {
+        return legacy;
+    }
+    own
 }
 
 /// Where every project's clones live: `<state root>/clones` (what

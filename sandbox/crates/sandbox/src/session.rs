@@ -202,11 +202,12 @@ pub struct NamedIn {
 impl NamedIn {
     /// Every saved session that names `clone`, of whatever project.
     pub fn all(clone: &Path) -> Vec<NamedIn> {
-        let root = nanosb_platform::sys::nanosb_home().join("sessions");
         let entries = |dir: &Path| fs::read_dir(dir).into_iter().flatten().flatten();
         let written = serde_json::to_string(clone).unwrap_or_default();
         let mut found = Vec::new();
-        for file in entries(&root).flat_map(|dir| entries(&dir.path())) {
+        let projects = sessions_roots().into_iter();
+        let projects = projects.flat_map(|root| entries(&root).collect::<Vec<_>>());
+        for file in projects.flat_map(|dir| entries(&dir.path())) {
             let id = file
                 .file_name()
                 .to_str()
@@ -268,18 +269,60 @@ impl NamedIn {
 
 // ── Path helpers ─────────────────────────────────────────────────────
 
+/// Where sessions are saved, one folder for each project: `sessions` in
+/// `$NANOSB_HOME` (default `~/.nanosandbox`), then `~/.nanosandbox/sessions` when
+/// `NANOSB_HOME` points elsewhere: v0.3.0 saved them there all the same.
+pub fn sessions_roots() -> Vec<PathBuf> {
+    let mut homes = vec![nanosb_platform::sys::nanosb_home()];
+    let legacy = crate::project::legacy_state_home();
+    // (Also not by another path to the same folder.)
+    let same = |a: &Path, b: &Path| {
+        a == b
+            || a.canonicalize()
+                .is_ok_and(|a| b.canonicalize().is_ok_and(|b| a == b))
+    };
+    if !same(&homes[0], &legacy) {
+        homes.push(legacy);
+    }
+    homes.iter().map(|home| home.join("sessions")).collect()
+}
+
+/// `project_path`'s folder in each of [`sessions_roots`].
+fn session_dirs(project_path: &Path) -> Vec<PathBuf> {
+    let mut hasher = DefaultHasher::new();
+    project_path.to_string_lossy().as_ref().hash(&mut hasher);
+    let hash = format!("{:016x}", hasher.finish());
+    let roots = sessions_roots().into_iter();
+    roots.map(|root| root.join(&hash)).collect()
+}
+
 /// Compute the session directory for a given project path.
 ///
 /// Returns `~/.nanosandbox/sessions/<path-hash>/` where `<path-hash>` is a
 /// 16-character hex hash of the canonical project path.
 pub fn session_dir(project_path: &Path) -> PathBuf {
-    let mut hasher = DefaultHasher::new();
-    project_path.to_string_lossy().as_ref().hash(&mut hasher);
-    let hash = format!("{:016x}", hasher.finish());
+    session_dirs(project_path).swap_remove(0)
+}
 
-    nanosb_platform::sys::nanosb_home()
-        .join("sessions")
-        .join(hash)
+/// The folder that has the session `id` of the project, if there is one.
+fn dir_of_session(project_path: &Path, id: &str) -> Option<PathBuf> {
+    let mut dirs = session_dirs(project_path).into_iter();
+    dirs.find(|dir| session_file_from_id(dir, id).exists())
+}
+
+/// The clones that any saved session names, of whatever project.
+pub fn named_clones() -> std::collections::HashSet<PathBuf> {
+    let entries = |dir: PathBuf| fs::read_dir(dir).into_iter().flatten().flatten();
+    let projects = sessions_roots().into_iter().flat_map(entries);
+    let files = projects.flat_map(|dir| entries(dir.path()));
+    let clones = files.flat_map(|file| {
+        let text = fs::read_to_string(file.path()).unwrap_or_default();
+        let session: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+        let panels = session["panels"].as_array().cloned().unwrap_or_default();
+        let named = |p: &serde_json::Value| p["clone_path"].as_str().map(PathBuf::from);
+        panels.iter().filter_map(named).collect::<Vec<_>>()
+    });
+    clones.collect()
 }
 
 const LEGACY_SESSION_FILE: &str = "session.json";
@@ -461,13 +504,8 @@ impl Session {
     ///
     /// Returns `None` if the id does not exist or if the payload is invalid.
     pub fn load_by_id(project_path: &Path, session_id: &str) -> Option<Self> {
-        let dir = session_dir(project_path);
+        let dir = dir_of_session(project_path, session_id)?;
         let file = session_file_from_id(&dir, session_id);
-
-        if !file.exists() {
-            return None;
-        }
-
         let content = fs::read_to_string(&file).ok()?;
         let session: Session = serde_json::from_str(&content).ok()?;
 
@@ -512,18 +550,19 @@ impl Session {
         Ok(sessions)
     }
 
-    /// [`Session::try_list_in`] for the project's [`session_dir`].
+    /// [`Session::try_list_in`] for the project's folders in [`sessions_roots`].
     pub fn try_list(project_path: &Path) -> Result<Vec<Session>, String> {
-        Self::try_list_in(&session_dir(project_path))
+        let mut sessions = Vec::new();
+        for dir in session_dirs(project_path) {
+            sessions.extend(Self::try_list_in(&dir)?);
+        }
+        Ok(sessions)
     }
 
     /// List all persisted sessions for a project (latest first).
     pub fn list(project_path: &Path) -> Vec<SessionListEntry> {
-        let dir = session_dir(project_path);
-        let entries = match fs::read_dir(&dir) {
-            Ok(entries) => entries,
-            Err(_) => return Vec::new(),
-        };
+        let dirs = session_dirs(project_path).into_iter();
+        let entries = dirs.flat_map(|dir| fs::read_dir(dir).into_iter().flatten());
 
         let mut sessions = Vec::new();
         for entry in entries.flatten() {
@@ -567,22 +606,22 @@ impl Session {
 
     /// Save this session to disk, optionally reusing an existing session id.
     ///
-    /// When `session_id` is provided, the corresponding session file is overwritten.
+    /// When `session_id` is provided, the corresponding session file is overwritten,
+    /// in whichever of [`sessions_roots`] it is.
     /// When `None`, a new session id is generated.
     ///
     /// The file holds the names of variables, never their values, and only the
     /// user can read it.
     pub fn save_with_id(&self, session_id: Option<&str>) -> Result<String, String> {
-        let dir = session_dir(&self.project_path);
+        let known = session_id.map(str::trim).filter(|id| !id.is_empty());
+        let dir = known
+            .and_then(|id| dir_of_session(&self.project_path, id))
+            .unwrap_or_else(|| session_dir(&self.project_path));
         fs::create_dir_all(&dir).map_err(|e| format!("Failed to create session dir: {}", e))?;
         // Older nanosb left files in it that others could read.
         let _ = nanosb_platform::sys::restrict_to_user(&dir, true);
 
-        let session_id = session_id
-            .map(str::trim)
-            .filter(|id| !id.is_empty())
-            .map(std::string::ToString::to_string)
-            .unwrap_or_else(generate_session_id);
+        let session_id = known.map_or_else(generate_session_id, str::to_string);
         let file = session_file_from_id(&dir, &session_id);
         let content = serde_json::to_string_pretty(&self.without_values())
             .map_err(|e| format!("Failed to serialize session: {}", e))?;
@@ -606,20 +645,19 @@ impl Session {
 
     /// Delete the session file and optionally the entire session directory.
     pub fn delete(project_path: &Path, remove_all: bool) -> Result<(), String> {
-        let dir = session_dir(project_path);
-
         if remove_all {
             // Remove entire session directory
-            if dir.exists() {
-                fs::remove_dir_all(&dir)
-                    .map_err(|e| format!("Failed to remove session dir: {}", e))?;
+            for dir in session_dirs(project_path) {
+                if dir.exists() {
+                    fs::remove_dir_all(&dir)
+                        .map_err(|e| format!("Failed to remove session dir: {}", e))?;
+                }
             }
         } else {
             // Remove the latest session metadata file only.
             if let Some(latest) = Self::list(project_path).first() {
-                let file = session_file_from_id(&dir, &latest.id);
-                if file.exists() {
-                    fs::remove_file(&file)
+                if let Some(dir) = dir_of_session(project_path, &latest.id) {
+                    fs::remove_file(session_file_from_id(&dir, &latest.id))
                         .map_err(|e| format!("Failed to remove session file: {}", e))?;
                 }
             }
@@ -760,6 +798,64 @@ mod tests {
                 selected_agent_session_id: None,
             }],
         }
+    }
+
+    /// v0.3.0 had its sessions, projects and settings in `~/.nanosandbox` also with
+    /// a `NANOSB_HOME`.
+    #[cfg(unix)]
+    #[test]
+    fn what_v0_3_0_left_in_the_users_home_is_found_with_a_nanosb_home() {
+        let home = crate::project::tests::TestHome::new();
+        let project = tempfile::TempDir::new().unwrap();
+        let project = project.path().canonicalize().unwrap();
+        let old = make_test_session(&project);
+        let clone = old.panels[0].clone_path.clone().unwrap();
+        let id = old.save().unwrap();
+        crate::ProjectRegistry::load().register(&project);
+        let legacy = session_dir(&project);
+        std::fs::write(
+            crate::settings::UserSettings::config_path(),
+            "[gitsync]\nauto_sync = true\n",
+        )
+        .unwrap();
+
+        let custom = legacy.ancestors().nth(3).unwrap().join("custom");
+        std::env::set_var("NANOSB_HOME", &custom);
+        assert_eq!(session_dir(&project).ancestors().nth(2).unwrap(), custom);
+        assert_eq!(Session::list(&project)[0].id, id);
+        assert!(Session::load_by_id(&project, &id).is_some());
+        assert_eq!(Session::try_list(&project).unwrap().len(), 1);
+        assert!(named_clones().contains(&clone));
+        assert_eq!(NamedIn::all(&clone).len(), 1);
+        assert!(crate::settings::UserSettings::load().gitsync.auto_sync);
+        let mut projects = crate::ProjectRegistry::load();
+        assert_eq!(projects.list().len(), 1);
+        // One that is forgotten does not come back.
+        assert!(projects.forget(&project));
+        assert!(crate::ProjectRegistry::load().list().is_empty());
+
+        // A resumed session stays one session; a new one is in the custom home.
+        assert_eq!(old.save_with_id(Some(&id)).unwrap(), id);
+        assert!(!session_dir(&project).exists());
+        old.save().unwrap();
+        assert_eq!(Session::list(&project).len(), 2);
+        assert_eq!(std::fs::read_dir(&legacy).unwrap().count(), 1);
+        Session::delete(&project, true).unwrap();
+        assert!(Session::list(&project).is_empty());
+        drop(home);
+    }
+
+    /// The same folder by two paths is looked at once.
+    #[cfg(unix)]
+    #[test]
+    fn a_home_by_another_path_has_its_sessions_once() {
+        let _home = crate::project::tests::TestHome::new();
+        let state = nanosb_platform::sys::nanosb_home();
+        std::fs::create_dir_all(&state).unwrap();
+        let link = state.with_file_name("link");
+        std::os::unix::fs::symlink(&state, &link).unwrap();
+        std::env::set_var("NANOSB_HOME", &link);
+        assert_eq!(sessions_roots(), [link.join("sessions")]);
     }
 
     #[test]

@@ -3076,34 +3076,7 @@ mod cli {
         let root = crate::supervisor::nanosb_home();
 
         // Collect all clone paths referenced by any saved session.
-        let mut referenced: std::collections::HashSet<std::path::PathBuf> =
-            std::collections::HashSet::new();
-        let sessions_dir = root.join("sessions");
-        if let Ok(entries) = std::fs::read_dir(&sessions_dir) {
-            for e in entries.flatten() {
-                let dir = e.path();
-                if !dir.is_dir() {
-                    continue;
-                }
-                if let Ok(files) = std::fs::read_dir(&dir) {
-                    for f in files.flatten() {
-                        if let Ok(text) = std::fs::read_to_string(f.path()) {
-                            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
-                                if let Some(panels) = v.get("panels").and_then(|p| p.as_array()) {
-                                    for p in panels {
-                                        if let Some(cp) =
-                                            p.get("clone_path").and_then(|c| c.as_str())
-                                        {
-                                            referenced.insert(std::path::PathBuf::from(cp));
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        let mut referenced = sandbox::session::named_clones();
 
         // The sandboxes' saved configs, read before step 1 removes dead
         // ones: they name each clone's branch (`nanosb.branch`).

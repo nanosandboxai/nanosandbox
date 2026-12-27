@@ -1005,7 +1005,10 @@ Project clones live in `$NANOSB_HOME/clones/<hash>/<id>` (default
 made before they followed `NANOSB_HOME` stay in `~/.nanosandbox/clones`;
 with a custom `NANOSB_HOME`, `nanosb cleanup`, `nanosb gc` and the desktop's
 remove and launch reconcile look in both places, and new clones go to
-`$NANOSB_HOME/clones`.
+`$NANOSB_HOME/clones`. The same holds for the TUI's sessions: those that v0.3.0
+saved in `~/.nanosandbox/sessions` are listed and resumed, and `gc` and
+`cleanup` leave their clones. Its `projects.json`, `config.toml` and
+`agent_defaults.yaml` there are read as long as `$NANOSB_HOME` has none.
 
 Housekeeping: `/disk` shows state usage and `/gc` reclaims dead supervisor dirs,
 both under `$NANOSB_HOME` (default `~/.nanosandbox`); `/gc` checks each
