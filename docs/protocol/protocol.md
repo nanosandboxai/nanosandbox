@@ -715,8 +715,10 @@ program ends, it is stopped, killed or removed, or its supervisor dies.
 `wait` is about the run that is under way when it is asked. It does not end with a
 `restart` of the running sandbox, which is the same supervisor going on, but with
 that of the last boot. A sandbox that was stopped and then started again is
-another run: who waited is told the end of the first. `get`, `list` and `status`
-show a sandbox whose supervisor died as `stopped` with 255, too.
+another run: who waited is told the end of the first, or 255 when that is not known
+any more. `get`, `list` and `status` show a sandbox whose supervisor died as
+`stopped` with 255, too; the time of such an end is that of the last word in its
+state and logs.
 
 On a sandbox's own socket the supervisor answers in the same way, and exits only
 after the requests it took are answered (up to 5 s). One that dies closes the
@@ -767,7 +769,8 @@ pid is still this supervisor, different means the pid was reused. Clock
 changes do not affect it. A reader that cannot read a stamp (or finds none in
 the file) must not treat that as a mismatch. It is omitted when it could not
 be read, and files written before it existed read as absent; it is a file
-field only.
+field only. A terminal state keeps it without a `supervisor_pid`: it tells whose
+end that is, when the sandbox has been started again since.
 
 `fs_write_stream` is the inverse: the client sends the opening request, reads
 the ack, then sends one `fs_data` frame per chunk (each answered with an `ok`

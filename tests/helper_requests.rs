@@ -80,11 +80,25 @@ struct Sandbox {
 
 impl Sandbox {
     fn state(&self, state: &str, exit_code: Option<i32>, pid: Option<u32>) {
-        let state = json!({
+        self.state_of(state, exit_code, pid, json!({}));
+    }
+
+    /// [`Sandbox::state`] with `more` fields.
+    fn state_of(
+        &self,
+        state: &str,
+        exit_code: Option<i32>,
+        pid: Option<u32>,
+        more: serde_json::Value,
+    ) {
+        let mut state = json!({
             "sandbox_name": "sb", "state": state, "pid": null, "exit_code": exit_code,
             "started_at": chrono::Utc::now().to_rfc3339(), "config_hash": "h",
             "exited_at_ms": exit_code.map(|_| 1234), "supervisor_pid": pid,
         });
+        for (key, value) in more.as_object().unwrap() {
+            state[key] = value.clone();
+        }
         let tmp = self.dir.join("state.tmp");
         std::fs::write(&tmp, state.to_string()).unwrap();
         std::fs::rename(&tmp, self.dir.join("state.json")).unwrap();
@@ -463,6 +477,79 @@ fn a_wait_knows_the_end_of_a_removed_sandbox() {
             } => assert_eq!((exit_code, state), (5, SandboxState::Stopped)),
             other => panic!("{other:?}"),
         }
+    }
+}
+
+/// The end of a later run is not told to who waits for the one before: that one's
+/// is, when the helper itself has started the sandbox again, else that it is not
+/// known.
+#[test]
+fn a_wait_does_not_tell_the_end_of_another_run() {
+    let helper = Helper::start();
+    let exit_code = |answer: Response| match answer {
+        Response::Wait { exit_code, .. } => exit_code,
+        other => panic!("{other:?}"),
+    };
+    let me = nanosb_platform::process::ProcessHandle::open(std::process::id() as i32).unwrap();
+    let mine = json!({"supervisor_created": me.creation_stamp().unwrap()});
+    for through_helper in [false, has_driver(&helper)] {
+        let sandbox = helper.sandbox("sb", "running", None);
+        let pid = Some(std::process::id());
+        sandbox.state_of("running", None, pid, mine.clone());
+        let mut client = helper.client();
+        client.send(&wait());
+        std::thread::sleep(Duration::from_millis(100));
+        if through_helper {
+            // Its end is replaced by a start that fails at once.
+            std::fs::write(sandbox.dir.join("origin.json"), r#"{"source":"cli"}"#).unwrap();
+            let config = runtime::config::SandboxConfig::builder().name("sb").build();
+            let mut config = serde_json::to_value(config).unwrap();
+            config["rootfs"] = json!({"source": "local_dir", "path": sandbox.dir.join("none")});
+            let deploy = json!({"config_json": config.to_string()});
+            std::fs::write(sandbox.dir.join("deploy.json"), deploy.to_string()).unwrap();
+            sandbox.state_of("stopped", Some(5), None, mine.clone());
+            assert_eq!(helper.client().refusal(&start()).0, ErrorCode::Internal);
+            assert_eq!(exit_code(client.next()), 5);
+        } else {
+            sandbox.state_of("stopped", Some(9), None, json!({"supervisor_created": 7}));
+            assert_eq!(exit_code(client.next()), 255);
+        }
+    }
+}
+
+fn start() -> Request {
+    request(json!({"type": "start", "name": "sb"}))
+}
+
+/// Every look at a sandbox whose supervisor died says the same, also when.
+#[test]
+fn every_look_at_a_dead_sandbox_says_the_same() {
+    let helper = Helper::start();
+    let mut client = helper.client();
+    // Of an early version, whose state names no supervisor, and of a later one.
+    let mut dead = Supervisor::start();
+    let pid = dead.0.id();
+    dead.kill();
+    for pid in [None, Some(pid)] {
+        helper.sandbox("sb", "running", pid);
+        let Response::Status {
+            state, exit_code, ..
+        } = client.ask(&status())
+        else {
+            panic!("no status");
+        };
+        assert_eq!((state, exit_code), (SandboxState::Stopped, Some(255)));
+        for ask in ["get", "list"] {
+            let info = match client.ask(&request(json!({"type": ask, "name": "sb", "all": true}))) {
+                Response::Sandbox(info) => info,
+                Response::List(mut list) => list.sandboxes.remove(0),
+                other => panic!("{other:?}"),
+            };
+            assert_eq!((info.state, info.exit_code), (state, exit_code), "{ask}");
+        }
+        let first = client.ask(&wait());
+        std::thread::sleep(Duration::from_millis(20));
+        assert_eq!(client.ask(&wait()), first, "another end");
     }
 }
 

@@ -61,10 +61,16 @@ pub enum Life {
     Up,
 }
 
-/// `state` of a run whose supervisor is gone without having written the end (it
-/// was killed): that the run is over is known, how it ended is not (255).
-pub fn ended_unseen(state: SupervisorState) -> SupervisorState {
+/// `state` of a run in the sandbox folder `dir` whose supervisor is gone without
+/// having written the end (it was killed): that the run is over is known, how it
+/// ended is not (255). It lived at least until the last word in its files.
+pub fn ended_unseen(dir: &Path, state: SupervisorState) -> SupervisorState {
     use crate::supervisor::SandboxState;
+    let written = |file: &str| dir.join(file).metadata().and_then(|m| m.modified()).ok();
+    let files = ["state.json", "logs/supervisor.log", "logs/console.jsonl"];
+    let last = files.into_iter().filter_map(written).max();
+    let last = last.unwrap_or_else(std::time::SystemTime::now);
+    let last = chrono::DateTime::<chrono::Utc>::from(last);
     SupervisorState {
         state: match state.state {
             SandboxState::Running => SandboxState::Stopped,
@@ -72,9 +78,8 @@ pub fn ended_unseen(state: SupervisorState) -> SupervisorState {
         },
         pid: None,
         exit_code: Some(255),
-        exited_at_ms: Some(chrono::Utc::now().timestamp_millis() as u64),
+        exited_at_ms: Some(last.timestamp_millis() as u64),
         supervisor_pid: None,
-        supervisor_created: None,
         boot: None,
         exec_ready: false,
         ending: false,
@@ -82,12 +87,12 @@ pub fn ended_unseen(state: SupervisorState) -> SupervisorState {
     }
 }
 
-/// Whether `state` says that the sandbox runs, or starts, and names a supervisor
-/// that is gone. (One that names none, of an early version, can't be told.)
-pub fn is_abandoned(state: &SupervisorState) -> bool {
-    state.state.is_active()
-        && state.supervisor_pid.is_some_and(|pid| pid > 0)
-        && !supervisor_alive(state)
+/// Whether `end`, a terminal state, is the end of the run that `state` was of: the
+/// supervisor that wrote it says so by its creation stamp. Where one has none (an
+/// earlier version's) that can't be told, and counts as yes.
+pub fn is_end_of(end: &SupervisorState, state: &SupervisorState) -> bool {
+    let stamps = end.supervisor_created.zip(state.supervisor_created);
+    !end.state.is_active() && stamps.is_none_or(|(a, b)| a == b)
 }
 
 /// Whether the supervisor process `state` names still runs. Not one that
@@ -247,7 +252,8 @@ impl SupervisorClient {
     /// without having written the end is over too ([`ended_unseen`]).
     pub fn settled_state(&self) -> Option<SupervisorState> {
         let state = self.read_state()?;
-        if !state.state.is_active() || self.life() != Life::Down {
+        // (Asked of the process first: that takes no connection.)
+        if !state.state.is_active() || supervisor_alive(&state) || self.life() != Life::Down {
             return Some(state);
         }
         // It may have written the end since, or somebody has started it again.
@@ -255,7 +261,7 @@ impl SupervisorClient {
         let owner = |s: &SupervisorState| (s.supervisor_pid, s.supervisor_created);
         Some(
             match now.state.is_active() && owner(&now) == owner(&state) {
-                true => ended_unseen(now),
+                true => ended_unseen(&self.sandbox_dir, now),
                 false => now,
             },
         )
@@ -667,10 +673,10 @@ mod tests {
             ("starting", SandboxState::Error),
         ] {
             let (client, dir) = client_with_state(state, state, Some(reaped_pid()));
-            assert!(is_abandoned(&client.read_state().unwrap()));
             let settled = client.settled_state().unwrap();
             assert_eq!((settled.state, settled.exit_code), (over, Some(255)));
-            assert!(settled.exited_at_ms.is_some() && !is_abandoned(&settled));
+            assert!(settled.exited_at_ms.is_some());
+            assert_eq!(client.settled_state(), Some(settled), "the same each time");
             // One that runs, and one that has written its end, stay as they are.
             client_with_state(state, state, Some(std::process::id() as i32));
             assert_eq!(client.settled_state(), client.read_state());

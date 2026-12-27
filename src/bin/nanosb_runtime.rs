@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 
-use nanosb_cli::supervisor::client::{ended_unseen, is_abandoned, Life, SupervisorClient};
+use nanosb_cli::supervisor::client::{ended_unseen, is_end_of, Life, SupervisorClient};
 use nanosb_cli::supervisor::{proto, SupervisorState};
 use nanosb_platform::local::{LocalListener, LocalStream};
 use nanosb_platform::sys;
@@ -449,6 +449,7 @@ fn start_or_restart(writer: &mut LocalStream, name: String, restart: bool) -> an
         return proxy(writer, name, req);
     }
     let before = client.read_state().map(|s| s.started_at);
+    keep_end(client.sandbox_dir());
     match nanosb_cli::deploy::restart_unless(
         &name,
         false,
@@ -1316,8 +1317,12 @@ fn proxy_with(
     let last = match &req {
         Request::Logs(spec) if begun => {
             // What it had not told yet, unless that is another run's by now.
+            let of_asked = |now: &SupervisorState| match &asked {
+                Some(asked) => is_end_of(now, asked),
+                None => !now.state.is_active(),
+            };
             let again = client.over_since(asked.as_ref())
-                && client.read_state().is_some_and(|s| s.state.is_active());
+                && client.read_state().is_some_and(|now| !of_asked(&now));
             let mut log = proto::read_logs(client.sandbox_dir(), spec.source);
             match line {
                 _ if again => log.clear(),
@@ -1374,11 +1379,15 @@ fn how_it_ended(
 ) -> Option<(i32, u64, nanosb_protocol::SandboxState)> {
     loop {
         if client.over_since(asked) || client.life() == Life::Down {
-            let end = client
-                .settled_state()
-                .filter(|s| !s.state.is_active())
-                .or_else(|| end_of_removed(client.sandbox_dir(), since))
-                .or_else(|| asked.cloned().map(ended_unseen))?;
+            let ours = |end: &SupervisorState| match asked {
+                Some(asked) => is_end_of(end, asked),
+                None => !end.state.is_active(),
+            };
+            let known = asked.filter(|asked| !asked.state.is_active()).cloned();
+            let end = known
+                .or_else(|| client.settled_state().filter(ours))
+                .or_else(|| replaced_end(client.sandbox_dir(), since, ours))
+                .or_else(|| Some(ended_unseen(client.sandbox_dir(), asked?.clone())))?;
             let state = map_host_state(end.state);
             let at = end.exited_at_ms.unwrap_or_default();
             return Some((end.exit_code.unwrap_or(255), at, state));
@@ -1391,19 +1400,37 @@ fn how_it_ended(
     }
 }
 
-/// The last states of sandboxes this helper removed, and when: who still waits for
-/// one looks for its end when the folder may be gone.
-static REMOVED: Mutex<VecDeque<(Instant, PathBuf, SupervisorState)>> = Mutex::new(VecDeque::new());
+/// The last states of sandboxes that this helper removed or started again, and
+/// when: who still waits for the end looks for it when the file may be gone.
+static REPLACED: Mutex<VecDeque<(Instant, PathBuf, SupervisorState)>> = Mutex::new(VecDeque::new());
 
 /// How many of them are kept.
-const REMOVED_KEPT: usize = 64;
+const REPLACED_KEPT: usize = 64;
 
-/// The last state of the sandbox whose folder was `dir`, if this helper removed it
-/// after `since`.
-fn end_of_removed(dir: &Path, since: Instant) -> Option<SupervisorState> {
-    let removed = REMOVED.lock().unwrap_or_else(|e| e.into_inner());
-    let mut of_dir = removed.iter().filter(|(at, d, _)| *at >= since && d == dir);
-    of_dir.next().map(|(_, _, state)| state.clone())
+/// Keep the end that the state of the sandbox in `dir` tells, before that goes.
+fn keep_end(dir: &Path) {
+    let state = SupervisorClient::at(dir.to_path_buf()).settled_state();
+    if let Some(state) = state.filter(|s| !s.state.is_active()) {
+        let mut replaced = REPLACED.lock().unwrap_or_else(|e| e.into_inner());
+        replaced.push_back((Instant::now(), dir.to_path_buf(), state));
+        if replaced.len() > REPLACED_KEPT {
+            replaced.pop_front();
+        }
+    }
+}
+
+/// The first end that was kept of the sandbox in `dir` after `since` and is `ours`.
+fn replaced_end(
+    dir: &Path,
+    since: Instant,
+    ours: impl Fn(&SupervisorState) -> bool,
+) -> Option<SupervisorState> {
+    let replaced = REPLACED.lock().unwrap_or_else(|e| e.into_inner());
+    let mut ends = replaced
+        .iter()
+        .filter(|(at, d, _)| *at >= since && d == dir);
+    ends.find(|(_, _, end)| ours(end))
+        .map(|(_, _, end)| end.clone())
 }
 
 /// `wait`: by the sandbox's supervisor while it has one, else from its state.
@@ -1654,18 +1681,10 @@ fn sandbox_info_unpaused(dir: &Path, name: &str) -> Option<SandboxInfo> {
         serde_json::from_str(&raw).ok()
     };
     let mut state = read()?;
-    // A supervisor that was killed leaves `running` behind; one that ended as it
-    // should wrote the end just before.
-    let abandoned = |state: &serde_json::Value| {
-        SupervisorState::deserialize(state)
-            .ok()
-            .filter(is_abandoned)
-    };
-    if abandoned(&state).is_some() {
-        state = read()?;
-        if let Some(left) = abandoned(&state) {
-            state = serde_json::to_value(ended_unseen(left)).ok()?;
-        }
+    // A supervisor that was killed leaves `running` behind.
+    if SupervisorState::deserialize(&state).is_ok_and(|s| s.state.is_active()) {
+        let settled = SupervisorClient::at(dir.to_path_buf()).settled_state()?;
+        state = serde_json::to_value(settled).ok()?;
     }
     let config: serde_json::Value = std::fs::read_to_string(dir.join("config.json"))
         .ok()
@@ -1777,13 +1796,7 @@ fn remove_folder(dir: &Path, discard_unsaved: bool) -> Result<(), ProtocolError>
     if !discard_unsaved {
         nanosb_host::deploy::refuse_removal(dir).map_err(ProtocolError::invalid_state)?;
     }
-    if let Some(state) = SupervisorClient::at(dir.to_path_buf()).settled_state() {
-        let mut removed = REMOVED.lock().unwrap_or_else(|e| e.into_inner());
-        removed.push_back((Instant::now(), dir.to_path_buf(), state));
-        if removed.len() > REMOVED_KEPT {
-            removed.pop_front();
-        }
-    }
+    keep_end(dir);
     held.remove_anyway(&sandboxes_dir())
         .map_err(|e| ProtocolError::io(format!("cannot remove {}: {e}", dir.display())))
 }

@@ -1180,7 +1180,8 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
             exited_at_ms: Some(now_ms()),
             // The owner is exiting: drop it so a later PID reuse can't read as running.
             supervisor_pid: None,
-            supervisor_created: None,
+            // (Its stamp stays: it tells whose end this is.)
+            supervisor_created: crate::supervisor::own_creation_stamp(),
             boot: None,
             failure: None,
             workload_ended,
