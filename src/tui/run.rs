@@ -941,10 +941,20 @@ async fn handle_event_inner(
     match event {
         AppEvent::Notice(content) => {
             app.set_status_message(content.clone());
-            app.set_system_message(ChatMessage {
+            app.add_system_message(ChatMessage {
                 role: MessageRole::System,
                 content,
             });
+        }
+        AppEvent::SignInNotOpened { url, why } => {
+            app.add_system_message(ChatMessage {
+                role: MessageRole::System,
+                content: format!(
+                    "The browser was not opened: {why}. Open this page to sign in:\n{url}"
+                ),
+            });
+            // It is to be copied: it stays until Esc.
+            app.system_message_ticks = None;
         }
         AppEvent::PanelText { panel_id, text } => match text {
             Ok(content) => {
@@ -1097,7 +1107,7 @@ async fn handle_event_inner(
                 .as_ref()
                 .filter(|pm| !pm.skipped_loose_items().is_empty())
             {
-                app.set_system_message(ChatMessage {
+                app.add_system_message(ChatMessage {
                     role: MessageRole::System,
                     content: sandbox::project::skipped_loose_note(pm.skipped_loose_items()),
                 });
@@ -1105,7 +1115,7 @@ async fn handle_event_inner(
             // A mount that failed, an entry that was moved.
             let notices = crate::supervisor::client::SupervisorClient::new(&name).boot_notices();
             if !notices.is_empty() {
-                app.set_system_message(ChatMessage {
+                app.add_system_message(ChatMessage {
                     role: MessageRole::System,
                     content: format!("{name}: {}", notices.join("\n")),
                 });
@@ -2193,10 +2203,9 @@ fn open_sign_in_page(url: String, tx: &mpsc::UnboundedSender<AppEvent>) {
     let tx = tx.clone();
     std::thread::spawn(move || {
         if let Err(e) = nanosb_platform::browser::open_web_url(&url) {
-            tracing::warn!(error = %e, "the sign-in page could not be opened");
-            let _ = tx.send(AppEvent::Notice(format!(
-                "The browser could not be opened ({e}). Open this page to sign in:\n{url}"
-            )));
+            tracing::warn!(error = %e, "the sign-in page was not opened");
+            let why = e.to_string();
+            let _ = tx.send(AppEvent::SignInNotOpened { url, why });
         }
     });
 }
@@ -2878,10 +2887,15 @@ pub(crate) async fn handle_key_event(
     tx: &mpsc::UnboundedSender<AppEvent>,
 ) {
     // The restart `/env` offers, while its question is shown: y/n first.
-    let asked = app.offered_restart.take();
-    if let Some((panel_id, question)) =
-        asked.filter(|(_, q)| app.system_messages.iter().any(|m| m.content == *q))
-    {
+    // (With Ctrl or Alt a key is no answer, and does what it always does.)
+    let chord = KeyModifiers::CONTROL | KeyModifiers::ALT;
+    let messages = &app.system_messages;
+    app.offered_restart
+        .take_if(|(_, question)| !messages.iter().any(|m| m.content == *question));
+    let answer = app
+        .offered_restart
+        .take_if(|_| !key.modifiers.intersects(chord));
+    if let Some((panel_id, question)) = answer {
         match key.code {
             KeyCode::Char('y' | 'Y') => {
                 app.system_messages.clear();
@@ -3378,9 +3392,14 @@ pub(crate) async fn handle_key_event(
             let result = app.handle_submit();
             match result {
                 SubmitResult::Command(cmd) => {
-                    // Record in history (skip /clearhistory itself).
-                    if !matches!(cmd, Command::ClearHistory) {
-                        app.command_history.push(&raw_input);
+                    // Record in history (skip /clearhistory itself), a variable
+                    // without its value.
+                    match &cmd {
+                        Command::ClearHistory => {}
+                        Command::Env {
+                            assignment: Some((key, _)),
+                        } => app.command_history.push(&format!("/env {key}=")),
+                        _ => app.command_history.push(&raw_input),
                     }
                     handle_command(app, cmd, tx).await;
                 }
@@ -7052,7 +7071,13 @@ fn handle_env(app: &mut App, assignment: Option<(String, String)>) {
             lines.insert(0, "Environment variables:".into());
         }
         if panel.env_changed {
-            lines.push("Changed since the sandbox started: /restart gives them to it.".into());
+            let how = match can_rerun(panel) || !panel.supervisor_name().is_some_and(goes_on) {
+                true => "/restart",
+                false => "/stop, then /restart (in a new clone of the project)",
+            };
+            lines.push(format!(
+                "Changed since the sandbox started; it gets them by {how}."
+            ));
         }
         let content = lines.join("\n");
         panel.chat_history.push(ChatMessage { role, content });

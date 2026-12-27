@@ -37,6 +37,8 @@ pub enum AppEvent {
         /// `Err`: it still runs.
         down: Result<(), String>,
     },
+    /// A sign-in page could not be opened in the browser, and why.
+    SignInNotOpened { url: String, why: String },
     /// Sandbox creation started for a panel: index and status message.
     SandboxCreating {
         /// Stable panel id (never changes when other panels are removed).

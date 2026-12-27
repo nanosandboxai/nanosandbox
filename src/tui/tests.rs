@@ -2267,6 +2267,77 @@ async fn a_restart_for_env_can_wait() {
     assert_eq!(app.global_input.text(), "x");
 }
 
+/// While the question shows, only a plain `y` is a yes: with Ctrl or Alt a key is
+/// what it always is.
+#[tokio::test]
+async fn keys_with_ctrl_do_not_answer_the_question() {
+    use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    let mut app = env_app();
+    app.panels[0].set_supervisor("env-ctrl".into());
+    set_env(&mut app, "K", "V").await;
+    app.focus_global();
+    app.global_input.set_text("typed before".into());
+    let (tx, _rx) = mpsc::unbounded_channel();
+    for (key, with) in [('y', KeyModifiers::CONTROL), ('y', KeyModifiers::ALT)] {
+        let key = KeyEvent::new(KeyCode::Char(key), with);
+        super::run::handle_key_event(&mut app, key, &tx).await;
+        assert!(app.starts.is_empty() && app.offered_restart.is_some());
+    }
+    let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+    super::run::handle_key_event(&mut app, ctrl_c, &tx).await;
+    assert_eq!(app.global_input.text(), "", "Ctrl+C clears the bar");
+    assert!(app.offered_restart.is_some());
+}
+
+/// The history that Up brings back has the command without the value.
+#[tokio::test]
+async fn the_command_history_holds_no_value() {
+    use ratatui::crossterm::event::KeyCode;
+    let mut app = env_app();
+    app.focus_global();
+    app.global_input.set_text("/env KEY=a secret".into());
+    let (tx, _rx) = mpsc::unbounded_channel();
+    super::run::handle_key_event(&mut app, KeyCode::Enter.into(), &tx).await;
+    assert_eq!(app.panels[0].env.get("KEY").unwrap(), "a secret");
+    assert_eq!(app.command_history.navigate_up(""), Some("/env KEY="));
+    assert_eq!(app.command_history.navigate_up(""), None);
+}
+
+/// What must be read stays until Esc; what comes later is added to it.
+#[tokio::test]
+async fn a_later_notice_leaves_a_message_that_stays() {
+    let mut app = App::new();
+    let message = |content: &str| ChatMessage {
+        role: MessageRole::System,
+        content: content.into(),
+    };
+    app.set_system_message_persistent(message("not set: A"));
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let notice = AppEvent::Notice("a notice".into());
+    let _ = handle_event(&mut app, notice, &tx).await;
+    let shown: Vec<_> = app.system_messages.iter().map(|m| &m.content).collect();
+    assert_eq!(shown, ["not set: A", "a notice"]);
+    assert_eq!(app.system_message_ticks, None);
+
+    // One that goes by itself is replaced.
+    app.set_system_message(message("short"));
+    let notice = AppEvent::Notice("a notice".into());
+    let _ = handle_event(&mut app, notice, &tx).await;
+    assert_eq!(app.system_messages.len(), 1);
+
+    let failed = AppEvent::SignInNotOpened {
+        url: "https://claude.ai/login?x=1".into(),
+        why: "there is no desktop".into(),
+    };
+    let _ = handle_event(&mut app, failed, &tx).await;
+    let said = &app.system_messages.last().unwrap().content;
+    assert!(said.contains("https://claude.ai/login?x=1"), "{said}");
+    assert_eq!(
+        app.system_message_ticks, None,
+        "it stays: it is to be copied"
+    );
+}
+
 /// A headless agent would run its task again: the question says so, also when it
 /// is done, and a new run shows nothing of the one before.
 #[tokio::test]
@@ -2323,6 +2394,48 @@ async fn handler_env_list_shows_no_value() {
     handle_command(&mut app, Command::Env { assignment: None }, &tx).await;
     let list = &app.panels[0].chat_history[0].content;
     assert_eq!(list, "Environment variables:\n  KEY=****\n  WIDE=****");
+
+    // A panel that joined a sandbox, which runs in a clone it does not know.
+    ensure_fake_running_supervisor();
+    let name = format!("env-joined-{}", std::process::id());
+    let dir = nanosb_host::supervisor::sandbox_dir(&name);
+    std::fs::create_dir_all(&dir).unwrap();
+    let state = serde_json::json!({
+        "sandbox_name": name, "state": "running", "pid": null, "exit_code": null,
+        "started_at": "t", "config_hash": "h", "supervisor_pid": std::process::id(),
+    });
+    std::fs::write(dir.join("state.json"), state.to_string()).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    new_repository(tmp.path());
+    let panel = &mut app.panels[0];
+    let config = panel.original_config.as_mut().unwrap();
+    config.sandbox.project = Some(runtime::config::ProjectConfig {
+        path: tmp.path().to_path_buf(),
+        branch: None,
+        mount_point: "/home/developer".into(),
+        auto_sync: false,
+    });
+    panel.set_supervisor(name);
+    panel.env_changed = true;
+    handle_command(&mut app, Command::Env { assignment: None }, &tx).await;
+    let _ = std::fs::remove_dir_all(&dir);
+    let list = &app.panels[0].chat_history[1].content;
+    assert!(list.contains("/stop, then /restart"), "{list}");
+}
+
+/// A git repository with a commit (without one it is a plain folder).
+fn new_repository(dir: &std::path::Path) {
+    for args in [
+        &["init", "-q"][..],
+        &["commit", "-q", "--allow-empty", "-m", "init"],
+    ] {
+        let done = std::process::Command::new("git")
+            .args(["-c", "user.email=t@t", "-c", "user.name=t"])
+            .args(args)
+            .current_dir(dir)
+            .status();
+        assert!(done.unwrap().success());
+    }
 }
 
 #[tokio::test]

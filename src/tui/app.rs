@@ -859,6 +859,16 @@ impl App {
         self.system_message_ticks = None;
     }
 
+    /// Show a message nobody asked for: with one that stays until **Esc**, if there
+    /// is one, else in place of the last.
+    pub fn add_system_message(&mut self, msg: ChatMessage) {
+        if !self.system_messages.is_empty() && self.system_message_ticks.is_none() {
+            self.system_messages.push(msg);
+        } else {
+            self.set_system_message(msg);
+        }
+    }
+
     /// Show a system message popup that auto-dismisses after the given number of
     /// ticks (each tick ≈ 250 ms). ESC still dismisses immediately.
     pub fn set_system_message_timed(&mut self, msg: ChatMessage, ticks: u8) {

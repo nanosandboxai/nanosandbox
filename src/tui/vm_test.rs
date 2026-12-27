@@ -381,7 +381,8 @@ async fn test_interactive_tty_roundtrip() {
 }
 
 /// `/env` reaches the agent: the restart it offers starts the sandbox with the
-/// value, and what the agent left in the project's clone is still there.
+/// value, and what the agent left in the project's clone is still there, also
+/// after a restart that failed.
 ///
 /// Run: `NANOSB_BINARY_PATH="$PWD/target/debug/nanosb" \
 ///   cargo test -p nanosb-cli tui::vm_test::env_reaches_the_agent_by_the_restart_it_offers -- --ignored --nocapture`
@@ -451,8 +452,19 @@ async fn env_reaches_the_agent_by_the_restart_it_offers() {
     let assignment = Some(("TUI_TYPED".to_string(), "typed value".to_string()));
     handle_command(&mut app, Command::Env { assignment }, &tx).await;
     let offered = app.offered_restart.is_some();
+    // The stop works, the start does not.
+    let supervisor = std::env::var_os("NANOSB_BINARY_PATH").expect("NANOSB_BINARY_PATH");
+    std::env::set_var("NANOSB_BINARY_PATH", "/usr/bin/false");
     let y = AppEvent::Terminal(Event::Key(KeyCode::Char('y').into()));
     let _ = handle_event(&mut app, y, &tx).await;
+    let ran = shows(&mut app, &mut rx, &tx, "RUN:2").await;
+    let failed = app.panels[0].loading_error.clone().unwrap_or_default();
+    std::env::set_var("NANOSB_BINARY_PATH", supervisor);
+    let restart = Command::Restart {
+        target: None,
+        discard_unsaved: false,
+    };
+    handle_command(&mut app, restart, &tx).await;
     let second = shows(&mut app, &mut rx, &tx, "RUN:2 GOT:[typed value]").await;
 
     let client = crate::supervisor::client::SupervisorClient::new(&name);
@@ -463,6 +475,10 @@ async fn env_reaches_the_agent_by_the_restart_it_offers() {
     let _ = std::fs::remove_dir_all(client.sandbox_dir());
     assert!(first, "the first run did not show");
     assert!(offered, "/env offered no restart");
+    assert!(
+        !ran && failed.contains("/restart goes on in it"),
+        "{failed}"
+    );
     assert!(second, "the second run lacks the value or the clone's work");
     assert_eq!(down, Ok(()));
 }
