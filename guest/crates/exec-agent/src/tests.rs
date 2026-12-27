@@ -384,6 +384,24 @@ fn reap_idle_sessions() {
     assert!(reg.info(&info.id).is_none());
 }
 
+/// A time that comes long after the handshake waited while the guest was paused. (The
+/// time of this computer is told: nothing is set.)
+#[test]
+fn a_time_that_comes_late_is_said_to_be_late() {
+    let reg = leaked_registry();
+    for (waits, late) in [(0, false), (1200, true)] {
+        let mut a = Host::connect(reg);
+        a.upgrade();
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        let told = json!({ "unix_ms": now.unwrap().as_millis() as u64 });
+        std::thread::sleep(Duration::from_millis(waits));
+        a.v2_json(kind::CLOCK, &told);
+        let (f, _) = a.v2_until(kind::CLOCK_CHECKED);
+        let done: exec_v2::ClockChecked = serde_json::from_slice(&f.payload).unwrap();
+        assert_eq!((done.late, done.set), (late, false), "{done:?}");
+    }
+}
+
 #[test]
 fn session_list_and_close() {
     let reg = leaked_registry();

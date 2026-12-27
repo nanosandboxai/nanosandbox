@@ -479,7 +479,9 @@ mod tests {
     #[test]
     fn a_program_that_leaves_and_holds_the_output_holds_nothing_up() {
         // (`perl` is on macOS and on the CI's Linux; `setsid` is not on macOS.)
-        let leaves = "perl -e 'use POSIX; exit if fork; POSIX::setsid(); sleep 60' ; echo done";
+        // The first one waits until the other has left, or that ends with it.
+        let leaves = "perl -e 'use POSIX; pipe(R, W); if (fork) { close W; <R>; exit } \
+                      POSIX::setsid(); close W; sleep 60' ; echo done";
         let start = Instant::now();
         let done = sh(leaves, |_| {});
         assert!(matches!(done, Err(Stopped::Idle)), "{done:?}");

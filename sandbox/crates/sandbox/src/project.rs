@@ -1198,63 +1198,87 @@ fn state_home() -> PathBuf {
     nanosb_platform::sys::nanosb_home()
 }
 
-/// `$HOME/.nanosandbox`, where clones, sessions, the projects list and the
-/// settings files lived before they followed `NANOSB_HOME` (up to v0.3.0). Windows
-/// never had them there, so it is the state root.
+/// `$HOME/.nanosandbox`, where clones lived before they followed
+/// `NANOSB_HOME`. Windows never had clones there, so it is the state root.
 #[cfg(unix)]
-pub(crate) fn legacy_state_home() -> PathBuf {
+fn legacy_state_home() -> PathBuf {
     PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string())).join(".nanosandbox")
 }
 
-/// See above.
+/// `$HOME/.nanosandbox`, where clones lived before they followed
+/// `NANOSB_HOME`. Windows never had clones there, so it is the state root.
 #[cfg(not(unix))]
-pub(crate) fn legacy_state_home() -> PathBuf {
+fn legacy_state_home() -> PathBuf {
     state_home()
 }
 
-/// Whether `a` and `b` are the same place, also when it has two paths.
-pub fn same_place(a: &Path, b: &Path) -> bool {
-    a == b
-        || a.canonicalize()
-            .is_ok_and(|a| b.canonicalize().is_ok_and(|b| a == b))
-}
-
-/// `~/.nanosandbox` when `NANOSB_HOME` is another folder. v0.3.0 had clones,
-/// sessions and settings there all the same, so they are looked up there. It is
-/// only ever read: it is the home of a nanosb without `NANOSB_HOME`, whose
-/// sandboxes this one does not see. Nothing in it is written, removed or started
-/// from.
-pub fn other_home() -> Option<PathBuf> {
-    let other = legacy_state_home();
-    (!same_place(&state_home(), &other)).then_some(other)
-}
-
-/// Why `path` is left alone, and what to do: it is in a project clone of
-/// [`other_home`]. `None`: it is not.
-pub fn in_other_home(path: &Path) -> Option<String> {
-    let clones = other_home()?.join(nanosb_platform::sys::home_dirs::CLONES);
-    let inside = path.starts_with(&clones)
-        || (path.canonicalize())
-            .is_ok_and(|p| clones.canonicalize().is_ok_and(|c| p.starts_with(c)));
-    inside.then(|| {
-        format!(
-            "the clone {} belongs to {}, not to this NANOSB_HOME, which only reads it. `{}` saves its work and removes it",
-            path.display(),
-            clones.parent().unwrap_or(&clones).display(),
-            cleanup_command(&path.to_string_lossy())
-        )
-    })
-}
-
-/// The settings file `name` of the state root; where it is not there, the one of
-/// [`other_home`], if that has it. Written is always the first.
-pub(crate) fn file_to_read(name: &str) -> PathBuf {
-    let own = state_home().join(name);
-    let other = other_home().map(|home| home.join(name));
-    match other.filter(|other| !own.exists() && other.exists()) {
-        Some(other) => other,
-        None => own,
+/// Which of the commits `ids` no ref of the user's repository at `path` has: one that
+/// only lies there may be deleted by git at any time.
+pub fn missing_commits(path: &Path, ids: &[String]) -> Result<Vec<String>, String> {
+    let repo = crate::user_repo::UserRepo::of(path, None)?.open()?;
+    let said = |e: git2::Error| e.message().to_string();
+    // Most are where the save put them.
+    let mut tips = std::collections::HashSet::new();
+    for r in repo.references().map_err(said)? {
+        let commit = r.and_then(|r| r.peel_to_commit());
+        tips.extend(commit.ok().map(|c| c.id()));
     }
+    let mut missing = Vec::new();
+    for text in ids {
+        let found = match git2::Oid::from_str(text) {
+            Ok(id) => tips.contains(&id) || on_a_ref(&repo, id).map_err(said)?,
+            Err(_) => false,
+        };
+        if !found {
+            missing.push(text.clone());
+        }
+    }
+    Ok(missing)
+}
+
+/// The ref to show for the commit `id` in the user's repository at `path`: `first` if it
+/// has that, else one of nanosandbox's that does, else any. `None`: nobody knows.
+pub fn ref_that_holds(path: &Path, first: &str, id: &str) -> Option<String> {
+    let repo = crate::user_repo::UserRepo::of(path, None)
+        .ok()?
+        .open()
+        .ok()?;
+    let id = git2::Oid::from_str(id).ok()?;
+    let has = |r: &git2::Reference<'_>| {
+        let tip = r.peel_to_commit().map(|c| c.id());
+        tip.is_ok_and(|tip| tip == id || repo.graph_descendant_of(tip, id).unwrap_or(false))
+    };
+    if repo.find_reference(first).is_ok_and(|r| has(&r)) {
+        return Some(first.to_string());
+    }
+    let named = |glob: &str| {
+        let mut all = repo.references_glob(glob).ok()?.flatten();
+        let one = all.find(|r| !r.name_bytes().starts_with(b"refs/nanosb-incoming/") && has(r))?;
+        Some(String::from_utf8_lossy(one.name_bytes()).into_owned())
+    };
+    ["refs/nanosb/*", "refs/nanosb-more/*", "refs/*"]
+        .into_iter()
+        .find_map(named)
+}
+
+/// Whether a ref of `repo` has the commit `id` in its history.
+fn on_a_ref(repo: &git2::Repository, id: git2::Oid) -> Result<bool, git2::Error> {
+    let commit = match repo.find_commit(id) {
+        Err(e) if e.code() == git2::ErrorCode::NotFound => return Ok(false),
+        commit => commit?,
+    };
+    let mut walk = repo.revwalk()?;
+    walk.push_glob("refs/*")?;
+    // What is older is of no interest.
+    for parent in commit.parent_ids() {
+        walk.hide(parent)?;
+    }
+    for at in walk {
+        if at? == id {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Where every project's clones live: `<state root>/clones` (what
@@ -1263,10 +1287,10 @@ pub fn clones_root() -> PathBuf {
     state_home().join(nanosb_platform::sys::home_dirs::CLONES)
 }
 
-/// Every directory clones may be under, to know one by its path: [`clones_root`],
-/// then `~/.nanosandbox/clones` when `NANOSB_HOME` points elsewhere (clones made
-/// before they followed `NANOSB_HOME` stay there). What changes or removes clones
-/// takes only the first ([`other_home`]).
+/// Every directory clones may be under: [`clones_root`], then
+/// `~/.nanosandbox/clones` when `NANOSB_HOME` points elsewhere (clones made
+/// before they followed `NANOSB_HOME` stay there; cleanup, gc and the
+/// desktop's remove and reconcile look in both).
 pub fn clones_roots() -> Vec<PathBuf> {
     let mut roots = vec![clones_root()];
     let legacy = legacy_state_home().join(nanosb_platform::sys::home_dirs::CLONES);
@@ -1292,8 +1316,8 @@ pub fn clones_dir(source_path: &Path) -> PathBuf {
     clones_root().join(clones_hash(source_path))
 }
 
-/// `source_path`'s clone directories under every [`clones_roots`] entry, to look
-/// at. (What may be changed is in [`clones_dir`].)
+/// `source_path`'s clone directories under every [`clones_roots`] entry
+/// (where existing clones are looked up).
 pub fn clones_dirs(source_path: &Path) -> Vec<PathBuf> {
     let hash = clones_hash(source_path);
     clones_roots().into_iter().map(|r| r.join(&hash)).collect()
@@ -1615,60 +1639,12 @@ fn kept_marker(clone: &Path) -> PathBuf {
 /// saved. From then on nothing removes it (no `nanosb gc`, no desktop launch,
 /// no Remove) but `nanosb cleanup`, which saves it first.
 pub fn keep_clone(clone: &Path) -> std::io::Result<()> {
-    if in_other_home(clone).is_some() {
-        // Nothing here removes it.
-        return Ok(());
-    }
     std::fs::write(kept_marker(clone), b"")
 }
 
 /// Whether the user chose to keep `clone` ([`keep_clone`]).
 pub fn is_kept_clone(clone: &Path) -> bool {
     kept_marker(clone).exists()
-}
-
-/// A copy of `clone`, a project clone of [`other_home`], among this home's own.
-/// Made whole or not at all; `clone` is only read. The caller knows that no sandbox
-/// writes to it.
-pub(crate) fn import_clone(clone: &Path) -> Result<PathBuf, String> {
-    let other = other_home().map(|home| home.join(nanosb_platform::sys::home_dirs::CLONES));
-    let of_project = other
-        .and_then(|other| Some(clone.strip_prefix(other).ok()?.parent()?.to_path_buf()))
-        .filter(|dir| dir.components().count() == 1)
-        .ok_or_else(|| format!("{} is no project clone", clone.display()))?;
-    let failed = |e: std::io::Error| format!("{} can't be copied: {e}", clone.display());
-    let dir = clones_root().join(of_project);
-    std::fs::create_dir_all(&dir).map_err(failed)?;
-    let id = clone.file_name().unwrap_or_default().to_string_lossy();
-    // (What is cut short is removed as such a deletion is.)
-    let part = dir.join(format!("{REMOVED_PREFIX}{id}-{}", std::process::id()));
-    let copied = copy_whole(clone, &part)
-        .map(|()| free_dir(&dir, &id))
-        .and_then(|to| std::fs::rename(&part, &to).map(|()| to));
-    copied.map_err(|e| {
-        let _ = std::fs::remove_dir_all(&part);
-        failed(e)
-    })
-}
-
-/// Copy the folder `from` to `to`, which is not there: files, folders and links as
-/// links.
-fn copy_whole(from: &Path, to: &Path) -> std::io::Result<()> {
-    std::fs::create_dir(to)?;
-    for entry in std::fs::read_dir(from)? {
-        let (entry, kind) = entry.and_then(|e| e.file_type().map(|kind| (e, kind)))?;
-        let (from, to) = (entry.path(), to.join(entry.file_name()));
-        if kind.is_dir() {
-            copy_whole(&from, &to)?;
-        } else if kind.is_file() {
-            std::fs::copy(&from, &to)?;
-        } else if kind.is_symlink() {
-            #[cfg(unix)]
-            std::os::unix::fs::symlink(std::fs::read_link(&from)?, &to)?;
-        }
-    }
-    // Last: a folder may be read-only.
-    std::fs::set_permissions(to, std::fs::metadata(from)?.permissions())
 }
 
 /// Where the clone for `short_id` goes in `clones`: `<short_id>`, or the
@@ -1681,11 +1657,6 @@ fn free_clone_dir(clones: &Path, short_id: &str, source: &Path) -> PathBuf {
         clones.join(SOURCE_FILE),
         source.to_string_lossy().as_bytes(),
     );
-    free_dir(clones, short_id)
-}
-
-/// See [`free_clone_dir`].
-fn free_dir(clones: &Path, short_id: &str) -> PathBuf {
     let first = clones.join(short_id);
     let taken = |p: &PathBuf| std::fs::symlink_metadata(p).is_ok() || is_kept_clone(p);
     if !taken(&first) {
@@ -1703,6 +1674,7 @@ const SOURCE_FILE: &str = ".source";
 
 /// Remove `dir`, a project's clones folder, when no clone is in it any more.
 pub fn drop_empty_clones_dir(dir: &Path) {
+    drop_old_markers(dir);
     let only = std::fs::read_dir(dir)
         .is_ok_and(|mut all| all.all(|e| e.is_ok_and(|e| e.file_name() == SOURCE_FILE)));
     if only {
@@ -1805,9 +1777,6 @@ fn put_back(aside: &Path, clone: &Path) -> Result<(), String> {
 /// Give `clone` its name back if a removal that was cut short, or that could not,
 /// left it aside.
 pub fn restore_clone(clone: &Path) -> Result<(), String> {
-    if in_other_home(clone).is_some() {
-        return Ok(());
-    }
     aside_of(clone).map_or(Ok(()), |aside| put_back(&aside, clone))
 }
 
@@ -1823,13 +1792,17 @@ pub fn clones_in(clones: &Path) -> std::io::Result<Vec<PathBuf>> {
     Ok(out)
 }
 
-/// Longer than any removal keeps a clone aside.
+/// For how long a clone that is aside is left to the removal that moved it. That one
+/// looks at all of the clone once more there, which takes seconds for a large one. If
+/// it takes longer than this and the clone gets its name back meanwhile, the removal
+/// does not find it any more, and leaves it.
 const ASIDE_MAX: std::time::Duration = std::time::Duration::from_secs(120);
 
 /// Finish the deletions in `clones` that were cut short, and give the clones their
-/// name back whose removal was cut short before it was decided. Those that can't
-/// get it back stay, and what is returned says where.
+/// name back whose removal was cut short before it was decided. What is returned
+/// says where those are that can't get it back, or don't yet.
 pub fn sweep_removed(clones: &Path) -> Vec<String> {
+    drop_old_markers(clones);
     let mut stay = Vec::new();
     for entry in std::fs::read_dir(clones).into_iter().flatten().flatten() {
         let path = entry.path();
@@ -1837,6 +1810,12 @@ pub fn sweep_removed(clones: &Path) -> Vec<String> {
             // (One that is asked about right now is left to who asks. If the clock
             // was set, that finds it gone and leaves the clone.)
             if since.elapsed().is_ok_and(|age| age < ASIDE_MAX) {
+                stay.push(format!(
+                    "the clone {}: a removal moved it to {} less than two minutes ago and may still look at it. `{}` moves it back now",
+                    clone.display(),
+                    path.display(),
+                    cleanup_command(&clone.to_string_lossy())
+                ));
                 continue;
             }
             if let Err(why) = put_back(&path, &clone) {
@@ -1901,6 +1880,16 @@ fn in_use(e: &std::io::Error) -> bool {
     cfg!(windows) && matches!(e.raw_os_error(), Some(5 | 32 | 33))
 }
 
+/// Why a clone whose work is saved stays, as it could not be moved away.
+fn not_moved(e: &std::io::Error, in_use: bool) -> String {
+    match in_use {
+        true => format!(
+            "its work was saved, but another program has a file or folder in it open, so it could not be deleted ({e}): close that program (an editor, a terminal in that folder)"
+        ),
+        false => format!("its work was saved, but it could not be moved away to delete it: {e}"),
+    }
+}
+
 /// Move the folder `from` to `to`. On Windows a folder can't be moved while a file
 /// or folder in it is open: another program (a virus scanner, the app beside the
 /// TUI) is given some time. `keep` is asked before each try; `Err`: its reason.
@@ -1923,6 +1912,148 @@ fn move_dir(
     }
 }
 
+/// The file beside `clone` that a removal holds locked from before it first asks who
+/// works in the clone until that one is gone or stays.
+fn removing_marker(clone: &Path) -> PathBuf {
+    let name = clone.file_name().unwrap_or_default().to_string_lossy();
+    clone.with_file_name(format!("{REMOVING_PREFIX}{name}"))
+}
+
+const REMOVING_PREFIX: &str = ".removing-";
+const SAVING_PREFIX: &str = ".saving-";
+
+thread_local! {
+    /// The clones that this thread saves.
+    static ALONE: std::cell::RefCell<Vec<PathBuf>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Held by whoever saves a clone, until that is over and the clone is removed if it is
+/// to go: one at a time, in all programs. One who read a clone while another removed it
+/// would save what was left of it as deletions.
+struct Alone(PathBuf, #[allow(dead_code)] Option<Removing>);
+
+impl Alone {
+    /// `Err`: another one saves it all the time.
+    fn with(clone: &Path) -> Result<Self, String> {
+        let held = Self::unless(clone, &|| false)?;
+        held.ok_or_else(|| "it was given up".to_string())
+    }
+
+    /// `Ok(None)`: `stopped` said so before it was held.
+    fn unless(clone: &Path, stopped: &dyn Fn() -> bool) -> Result<Option<Self>, String> {
+        let mut marker = None;
+        if !ALONE.with_borrow(|all| all.iter().any(|c| c == clone)) {
+            let name = clone.file_name().unwrap_or_default().to_string_lossy();
+            let place = clone.with_file_name(format!("{SAVING_PREFIX}{name}"));
+            marker = match Removing::within(place, LOOKED_AT, stopped) {
+                Ok(Some(held)) => Some(held),
+                Ok(None) if stopped() => return Ok(None),
+                Ok(None) => {
+                    return Err(format!(
+                        "another program is saving the clone {}. Try again in a moment",
+                        clone.display()
+                    ))
+                }
+                // No locks here, or no folder: as it was without them.
+                Err(_) => None,
+            };
+        }
+        if stopped() {
+            return Ok(None);
+        }
+        ALONE.with_borrow_mut(|all| all.push(clone.to_path_buf()));
+        Ok(Some(Self(clone.to_path_buf(), marker)))
+    }
+}
+
+impl Drop for Alone {
+    fn drop(&mut self) {
+        ALONE.with_borrow_mut(|all| {
+            if let Some(at) = all.iter().rposition(|c| *c == self.0) {
+                all.remove(at);
+            }
+        });
+    }
+}
+
+/// Remove the [`removing_marker`]s and those of [`Alone`] in `clones` of
+/// programs that died.
+fn drop_old_markers(clones: &Path) {
+    for entry in std::fs::read_dir(clones).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if [REMOVING_PREFIX, SAVING_PREFIX]
+            .iter()
+            .any(|p| name.starts_with(p))
+        {
+            // One that is held stays; this one goes as a removal's own does.
+            drop(Removing::take(entry.path()));
+        }
+    }
+}
+
+/// Whether a removal of the clone that `path` is, or is in, is under way. It may
+/// have asked who works there before a start could be seen, and move the clone
+/// aside a while later: a start that waits for its end finds the clone, or finds
+/// that it is gone. A removal that comes later sees the start first.
+pub fn removal_under_way(path: &Path) -> bool {
+    let mut clones = path.ancestors().take(3).map(removing_marker);
+    clones.any(|marker| nanosb_platform::sys::is_locked(&marker).unwrap_or(false))
+}
+
+/// A held [`removing_marker`].
+struct Removing(PathBuf, #[allow(dead_code)] std::fs::File);
+
+impl Removing {
+    /// `None`: another removal has it, or files can't be locked here.
+    fn of(clone: &Path) -> Option<Self> {
+        // A start that looks at it ([`removal_under_way`]) has it for a moment.
+        let moment = std::time::Duration::from_millis(500);
+        Self::within(removing_marker(clone), moment, &|| false).ok()?
+    }
+
+    /// `Ok(None)`: another one has `marker` for longer than `wait`, or until `stopped`.
+    fn within(
+        marker: PathBuf,
+        wait: std::time::Duration,
+        stopped: &dyn Fn() -> bool,
+    ) -> std::io::Result<Option<Self>> {
+        let until = std::time::Instant::now() + wait;
+        loop {
+            let taken = Self::take(marker.clone());
+            // On Windows one that is just being deleted answers "access denied".
+            let again = match &taken {
+                Ok(held) => held.is_none(),
+                Err(e) => cfg!(windows) && e.kind() == std::io::ErrorKind::PermissionDenied,
+            };
+            if !again || stopped() || std::time::Instant::now() > until {
+                return taken;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    /// `Ok(None)`: another one has it now.
+    fn take(marker: PathBuf) -> std::io::Result<Option<Self>> {
+        loop {
+            let Some(lock) = nanosb_platform::sys::try_lock_exclusive(&marker)? else {
+                return Ok(None);
+            };
+            // Else its holder removed it after it was opened here, and nobody sees
+            // this lock.
+            if nanosb_platform::fs::is_at(&lock, &marker) {
+                return Ok(Some(Self(marker, lock)));
+            }
+        }
+    }
+}
+
+impl Drop for Removing {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 /// Delete `clone`, whose work is saved, unless somebody works in it
 /// ([`removing_unless`]). `Err`: it stays, and why.
 ///
@@ -1941,6 +2072,7 @@ fn remove_clone(clone: &Path) -> Result<(), String> {
     // A look of this program is waited for: it holds the clone open. (One that
     // takes longer is told of.)
     let _turn = crate::looks::Turn::to_remove(clone, LOOKED_AT);
+    let _removing = Removing::of(clone);
     let name = clone.file_name().unwrap_or_default().to_string_lossy();
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1952,11 +2084,7 @@ fn remove_clone(clone: &Path) -> Result<(), String> {
     match move_dir(clone, &aside, &|| keep(Moment::Before))? {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => {
-            return Err(format!(
-                "its work was saved, but it could not be moved away to delete it: {e}"
-            ))
-        }
+        Err(e) => return Err(not_moved(&e, in_use(&e))),
     }
     let stays = |why: String| match put_back(&aside, clone) {
         Ok(()) => why,
@@ -1966,9 +2094,7 @@ fn remove_clone(clone: &Path) -> Result<(), String> {
         return Err(stays(why));
     }
     if let Err(e) = move_dir(&aside, &removed, &|| None)? {
-        return Err(stays(format!(
-            "its work was saved, but it could not be moved away to delete it: {e}"
-        )));
+        return Err(stays(not_moved(&e, in_use(&e))));
     }
     if let Err(e) = std::fs::remove_dir_all(&removed) {
         warn!("could not delete all of {}: {e}", removed.display());
@@ -2705,13 +2831,16 @@ fn is_checked_out(source: &git2::Repository, name: &str) -> bool {
     on(source) || others.any(|o| on(&o))
 }
 
-/// Whether a ref of `source` other than `but` has commit `id` in its history.
+/// Whether a ref of `source` other than `but` has commit `id` in its history. One whose
+/// name differs from `but` only in letter case is taken for it: on macOS and Windows
+/// they are one file, and what `but` is set to next, that one has too.
 fn elsewhere(source: &git2::Repository, id: git2::Oid, but: &str) -> bool {
     let reached = || -> Result<bool, git2::Error> {
         let mut walk = source.revwalk()?;
         walk.push(id)?;
         for r in source.references()?.flatten() {
-            if r.name_bytes() != but.as_bytes() {
+            let name = String::from_utf8_lossy(r.name_bytes()).to_lowercase();
+            if name != but.to_lowercase() {
                 if let Ok(c) = r.peel_to_commit() {
                     walk.hide(c.id())?;
                 }
@@ -2738,8 +2867,12 @@ fn notes_of(git: &CloneGit, nanosb_ref: &str) -> Vec<String> {
             1 => String::new(),
             n => format!(" (and {} more refs of this save)", n - 1),
         };
+        let how = match nanosb_platform::shell::is_plain(first) {
+            true => format!(" (`git branch <name> {first}`{and})"),
+            false => and,
+        };
         out.push(format!(
-            "it has files in Git LFS. Merge this work, or give it a branch (`git branch <name> {first}`{and}), before you run `git lfs prune`, which removes their content otherwise"
+            "it has files in Git LFS. Merge this work, or give it a branch{how}, before you run `git lfs prune`, which removes their content otherwise"
         ));
     }
     if !missing.is_empty() {
@@ -2747,8 +2880,12 @@ fn notes_of(git: &CloneGit, nanosb_ref: &str) -> Vec<String> {
             n if n > 3 => format!(" and {} more", n - 3),
             _ => String::new(),
         };
+        let fetch = match nanosb_platform::shell::is_plain(nanosb_ref) {
+            true => format!("git lfs fetch origin {nanosb_ref}"),
+            false => "git lfs fetch --all origin".to_string(),
+        };
         out.push(format!(
-            "{}{more}: only the pointer (Git LFS) was saved, the content is neither in the clone nor in the project. If the project's remote has it, `git lfs fetch origin {nanosb_ref}` in the project gets it",
+            "{}{more}: only the pointer (Git LFS) was saved, the content is neither in the clone nor in the project. If the project's remote has it, `{fetch}` in the project gets it",
             missing[..missing.len().min(3)].join(", ")
         ));
     }
@@ -2839,20 +2976,8 @@ fn save_in_place(
 /// The command that saves and removes one clone that was kept, to paste into a
 /// shell.
 pub fn cleanup_command(clone: &str) -> String {
-    let home = match other_home().is_some_and(|h| Path::new(clone).starts_with(h.join("clones"))) {
-        true => "env -u NANOSB_HOME ",
-        false => "",
-    };
-    let plain =
-        |c: char| c.is_alphanumeric() || "/._-+=:,@%".contains(c) || (cfg!(windows) && c == '\\');
-    let path = if clone.chars().all(plain) {
-        clone.to_string()
-    } else if cfg!(windows) {
-        format!("\"{clone}\"")
-    } else {
-        format!("'{}'", clone.replace('\'', r"'\''"))
-    };
-    format!("{home}nanosb cleanup --clone {path}")
+    let path = nanosb_platform::shell::word_or(clone, "path");
+    format!("nanosb cleanup --clone {path}")
 }
 
 /// What to do about `problems`, for which `clone` was kept (`over_a_limit`: one
@@ -3067,6 +3192,7 @@ pub fn save_leftover_clone(
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .ok_or_else(|| format!("{} is not a clone directory", clone_dir.display()))?;
+    let _alone = Alone::with(clone_dir)?;
     let auto = format!("nanosb/{id}");
     // The clone's own branch and how to save it.
     let own = |clone: &Path| -> (String, BaseMode) {
@@ -3927,6 +4053,7 @@ impl ProjectMount {
             Some(base) => base.clone(),
             None => return Ok(Vec::new()),
         };
+        let _alone = Alone::with(&clone_base)?;
         let deferred = self.deferred_branch.as_ref().map(|(_, b)| b.clone());
         let mut results = Vec::new();
 
@@ -4038,9 +4165,18 @@ impl ProjectMount {
     /// The ProjectMount can later be used with `mount_config()` or serialized into
     /// a session file for resume.
     pub fn suspend(&mut self) -> Result<(), String> {
+        self.suspend_unless(&|| false)
+    }
+
+    /// [`ProjectMount::suspend`], unless `stopped` before it begins: it may wait for
+    /// another program that saves the clone.
+    pub fn suspend_unless(&mut self, stopped: &dyn Fn() -> bool) -> Result<(), String> {
         let clone_base = match &self.worktree_base {
             Some(base) => base.clone(),
             None => return Ok(()),
+        };
+        let Some(_alone) = Alone::unless(&clone_base, stopped)? else {
+            return Ok(());
         };
 
         match &self.layout {
@@ -4290,7 +4426,7 @@ pub(crate) mod tests {
     /// write into the real `~/.nanosandbox`. Restores both vars on drop.
     pub(crate) struct TestHome {
         _lock: std::sync::MutexGuard<'static, ()>,
-        pub(crate) dir: TempDir,
+        dir: TempDir,
         old_home: Option<std::ffi::OsString>,
         old_nanosb: Option<std::ffi::OsString>,
     }
@@ -4901,7 +5037,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn clones_follow_nanosb_home_and_the_old_place_is_only_read() {
+    fn clones_follow_nanosb_home_and_the_old_place_is_still_looked_in() {
         let home = TestHome::new();
         let src = home.dir.path().join("proj");
         // NANOSB_HOME is HOME/.nanosandbox here: one place.
@@ -4926,18 +5062,6 @@ pub(crate) mod tests {
             );
             assert_eq!(dirs[1].file_name(), clones_dir(&src).file_name());
             assert!(dirs[1].starts_with(home.dir.path().join(".nanosandbox/clones")));
-            // Nothing is changed there: it is named, with the way to do it there.
-            let theirs = dirs[1].join("a1");
-            std::fs::create_dir_all(&theirs).unwrap();
-            let why = in_other_home(&theirs).unwrap();
-            let how = format!(
-                "`env -u NANOSB_HOME nanosb cleanup --clone {}`",
-                theirs.display()
-            );
-            assert!(why.contains(&how), "{why}");
-            keep_clone(&theirs).unwrap();
-            assert!(!is_kept_clone(&theirs));
-            assert_eq!(in_other_home(&dirs[0].join("a1")), None);
         }
         // Windows never had clones under the user's home: one place.
         #[cfg(not(unix))]
@@ -5501,6 +5625,58 @@ pub(crate) mod tests {
         std::fs::write(dir.join(file), file).unwrap();
         git_in(dir, &["add", file]);
         git_in(dir, &["commit", "-q", "-m", file]);
+    }
+
+    /// Whether a ref of `repo` has the commit `id`.
+    fn held(repo: &Path, id: &str) -> bool {
+        let repo = git2::Repository::open(repo).unwrap();
+        on_a_ref(&repo, git2::Oid::from_str(id).unwrap()).unwrap()
+    }
+
+    /// Branches whose names differ only in letter case, as a guest on Linux can make
+    /// them: each keeps its commit, also where the project's disk takes the two names
+    /// for one (macOS, Windows).
+    #[test]
+    fn branches_that_differ_in_case_are_all_saved() {
+        let _home = TestHome::new();
+        let (_tmp, repo, mut pm, clone) = worked_clone("case0001");
+        let mut made = Vec::new();
+        for (branch, file) in [("Fix", "upper"), ("fix", "lower")] {
+            git_in(&clone, &["checkout", "-q", "-b", branch, "nanosb/case0001"]);
+            commit_in(&clone, file);
+            made.push(rev(&clone, "HEAD").unwrap());
+            // Both can be there on such a disk too.
+            git_in(&clone, &["pack-refs", "--all"]);
+        }
+        git_in(&clone, &["checkout", "-q", "nanosb/case0001"]);
+        pm.teardown_with_notes().unwrap();
+        assert!(!clone.exists());
+        for id in &made {
+            assert!(held(&repo, id), "{id} is on no ref");
+        }
+    }
+
+    /// Two sandboxes, one on `Fix` and one on `fix`: the save of the second leaves the
+    /// first one's work on a ref.
+    #[test]
+    fn a_save_never_takes_a_ref_that_differs_in_case() {
+        let _home = TestHome::new();
+        let tmp = TempDir::new().unwrap();
+        let repo = tmp.path().join("app");
+        std::fs::create_dir(&repo).unwrap();
+        git_init(&repo);
+        let mut made = Vec::new();
+        for (id, branch) in [("case0002", "nanosb/Fix"), ("case0003", "nanosb/fix")] {
+            let mut pm = ProjectMount::detect(&repo).unwrap();
+            let named = BranchStrategy::Named(branch.into());
+            let clone = pm.setup(id, &named).unwrap();
+            commit_in(&clone, id);
+            made.push(rev(&clone, "HEAD").unwrap());
+            pm.teardown_with_notes().unwrap();
+        }
+        for id in &made {
+            assert!(held(&repo, id), "{id} is on no ref");
+        }
     }
 
     /// The agent renamed its branch, deleted it and went on elsewhere, or
@@ -6169,6 +6345,155 @@ pub(crate) mod tests {
         assert!(!dir.exists());
     }
 
+    /// The marker of a removal that died is no reason to keep a folder; the one of a
+    /// removal that is under way stays.
+    #[test]
+    fn a_marker_of_a_dead_removal_goes() {
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path().join("abcd");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join(SOURCE_FILE), "/p").unwrap();
+        let (dead, clone) = (dir.join(".removing-dead"), dir.join("lives"));
+        std::fs::write(&dead, "").unwrap();
+        let lives = Removing::of(&clone).unwrap();
+        drop_empty_clones_dir(&dir);
+        assert!(!dead.exists() && removal_under_way(&clone));
+
+        std::fs::write(&dead, "").unwrap();
+        assert!(sweep_removed(&dir).is_empty() && !dead.exists());
+        assert!(removal_under_way(&clone));
+
+        drop(lives);
+        std::fs::write(&dead, "").unwrap();
+        drop_empty_clones_dir(&dir);
+        assert!(!dir.exists());
+    }
+
+    #[test]
+    fn a_clone_that_a_program_holds_open_is_said_to_be() {
+        let e = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        let (open, other) = (not_moved(&e, true), not_moved(&e, false));
+        assert!(open.contains("close that program") && open.contains(&e.to_string()));
+        assert!(!other.contains("program") && other.contains(&e.to_string()));
+    }
+
+    /// What is read of a clone that is moved away or deleted meanwhile is not committed
+    /// as deletions.
+    #[test]
+    fn a_clone_that_goes_while_it_is_read_is_not_committed() {
+        let _home = TestHome::new();
+        let (_tmp, src, mut pm, clone) = worked_clone("goes0001");
+        std::fs::write(clone.join("more.txt"), "m").unwrap();
+        let own = UserRepo::of(&src, Some(&clone)).unwrap();
+        let git = CloneGit::open_to_save(&clone, &own).unwrap();
+        let away = clone.with_file_name(".aside-goes0001-1");
+        let moved = std::fs::rename(&clone, &away);
+        if cfg!(windows) {
+            // It can't go there while it is read: the move is refused, and the save whole.
+            assert!(moved.is_err_and(|e| in_use(&e)));
+            auto_save(&git, &own.open().unwrap()).unwrap();
+            // A removal says what is in its way, and leaves the clone.
+            let why = pm.teardown_with_notes().unwrap_err();
+            assert!(
+                why.contains("another program has a file or folder in it open"),
+                "{why}"
+            );
+            assert!(clone.join("work.txt").exists() && clone.join("more.txt").exists());
+            drop(git);
+            pm.suspend().unwrap();
+            for file in ["work.txt", "more.txt"] {
+                assert!(rev(&src, &format!("refs/nanosb/goes0001:{file}")).is_some());
+            }
+            pm.teardown_with_notes().unwrap();
+            assert!(!clone.exists());
+            return;
+        }
+        moved.unwrap();
+        for part in [false, true] {
+            if part {
+                std::fs::create_dir(&clone).unwrap();
+                std::fs::write(clone.join("more.txt"), "m").unwrap();
+            }
+            let saved = auto_save(&git, &own.open().unwrap());
+            assert!(saved.is_err(), "{part}: {saved:?}");
+        }
+        std::fs::remove_dir_all(&clone).unwrap();
+        std::fs::rename(&away, &clone).unwrap();
+        pm.suspend().unwrap();
+        for file in ["work.txt", "more.txt"] {
+            assert!(rev(&src, &format!("refs/nanosb/goes0001:{file}")).is_some());
+        }
+    }
+
+    /// A clone is saved by one at a time, also in another program; whoever saves it may
+    /// remove it too.
+    #[test]
+    fn a_clone_is_saved_by_one_at_a_time() {
+        let _home = TestHome::new();
+        let (_tmp, src, mut pm, clone) = worked_clone("alone001");
+        let held = Alone::with(&clone).unwrap();
+        let within = Alone::with(&clone).unwrap();
+        drop(within);
+        // One that is stopped waits no longer, and saves nothing.
+        let (mut stopped, asked) = (pm.clone(), std::sync::atomic::AtomicBool::new(false));
+        std::thread::scope(|s| {
+            let asked = &asked;
+            let is = move || asked.load(std::sync::atomic::Ordering::SeqCst);
+            let save = s.spawn(move || stopped.suspend_unless(&is));
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            assert!(!save.is_finished());
+            asked.store(true, std::sync::atomic::Ordering::SeqCst);
+            save.join().unwrap().unwrap();
+        });
+        assert!(rev(&src, "refs/nanosb/alone001").is_none());
+
+        let ended = std::sync::atomic::AtomicBool::new(false);
+        let mut other = pm.clone();
+        std::thread::scope(|s| {
+            let save = s.spawn(|| {
+                let saved = other.suspend();
+                assert!(ended.load(std::sync::atomic::Ordering::SeqCst));
+                saved
+            });
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            assert!(rev(&src, "refs/nanosb/alone001").is_none());
+            ended.store(true, std::sync::atomic::Ordering::SeqCst);
+            drop(held);
+            save.join().unwrap().unwrap();
+        });
+        assert!(rev(&src, "refs/nanosb/alone001:work.txt").is_some());
+        pm.teardown_with_notes().unwrap();
+        assert!(!clone.exists());
+        let beside = std::fs::read_dir(clone.parent().unwrap()).unwrap();
+        let left = beside.flatten().map(|e| e.file_name());
+        let left: Vec<_> = left.filter(|n| *n != *SOURCE_FILE).collect();
+        assert!(left.is_empty(), "{left:?}");
+    }
+
+    /// Whoever waited for a marker that its holder removed takes the one that is there:
+    /// a removal that has it is always seen.
+    #[test]
+    fn a_removal_that_is_under_way_is_always_seen() {
+        let tmp = TempDir::new().unwrap();
+        let clone = tmp.path().join("c1");
+        let taken = std::sync::atomic::AtomicUsize::new(0);
+        std::thread::scope(|s| {
+            for _ in 0..4 {
+                s.spawn(|| {
+                    for _ in 0..300 {
+                        let Ok(Some(held)) = Removing::take(removing_marker(&clone)) else {
+                            continue;
+                        };
+                        assert!(removal_under_way(&clone));
+                        taken.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        drop(held);
+                    }
+                });
+            }
+        });
+        assert!(taken.into_inner() > 0);
+    }
+
     /// What is in the clones folder already may be the only copy of
     /// someone's work: a new clone takes another name. The mark that the
     /// user kept a clone goes with the clone.
@@ -6627,10 +6952,13 @@ pub(crate) mod tests {
         let there = clone.clone();
         let keep = move |at| {
             assert_eq!(there.exists(), at == Moment::Before);
+            // Who starts in it meanwhile can see that.
+            assert!(removal_under_way(&there) && removal_under_way(&there.join("a/b")));
             (at == Moment::Moved).then(|| "a fork".into())
         };
         let why = removing_unless(keep, || pm.teardown_with_notes()).unwrap_err();
         assert!(why.contains("because a fork"), "{why}");
+        assert!(!removal_under_way(&clone));
         assert!(clone.join("work.txt").exists() && pm.worktree_base.is_some());
         assert_eq!(moved_aside(&clone), None);
 
@@ -6649,7 +6977,12 @@ pub(crate) mod tests {
         assert_eq!(of, clone);
         assert!(why.contains(&aside.display().to_string()), "{why}");
         // It may still be asked about: left alone, and never deleted or listed.
-        assert!(sweep_removed(&clones).is_empty() && aside.join("work.txt").exists());
+        let stay = sweep_removed(&clones);
+        assert!(
+            stay.len() == 1 && stay[0].contains("nanosb cleanup --clone"),
+            "{stay:?}"
+        );
+        assert!(aside.join("work.txt").exists());
         assert!(clones_in(&clones).unwrap().is_empty());
         let old = clones.join(".aside-aside001-1");
         std::fs::rename(&aside, &old).unwrap();

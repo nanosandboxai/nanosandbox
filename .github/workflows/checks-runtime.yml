@@ -263,12 +263,11 @@ jobs:
           key: ${{ runner.os }}-exec-agent-${{ hashFiles('guest/crates/exec-agent/Cargo.lock') }}
           restore-keys: ${{ runner.os }}-exec-agent-
 
-      # Every target: lib, bin and the lib's doc tests. Not `--locked`: the
-      # crate's own Cargo.lock still records the pre-0.3.0 package versions
-      # (release builds regenerate it too).
+      # Every target: lib, bin and the lib's doc tests. `--locked`: the crate's own
+      # Cargo.lock has to go with a version bump (scripts/set-version.sh).
       - name: Tests (lib, bin, doc tests)
         working-directory: guest/crates/exec-agent
-        run: cargo test
+        run: cargo test --locked
 
       # What root does for the workload user (identity, mounts, patches): these
       # tests say SKIPPED above; here they run, or fail.

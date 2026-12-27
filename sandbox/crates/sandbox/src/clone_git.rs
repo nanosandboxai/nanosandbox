@@ -214,6 +214,8 @@ pub struct CloneGit {
     /// Where its HEAD and index are, to say so.
     own_path: PathBuf,
     clone: PathBuf,
+    /// The folder that was there when it was opened, where there are ids.
+    folder: Option<nanosb_platform::fs::FileId>,
     /// The clone's `HEAD`, as `ref: …` or an id.
     head: String,
     /// Its index when it was read.
@@ -525,6 +527,7 @@ impl CloneGit {
             (None, Some(_)) => find_worktrees(&tree, &git)?,
             _ => Vec::new(),
         };
+        let folder = nanosb_platform::fs::path_file_id(clone).ok();
         Ok(Self {
             dir,
             tree,
@@ -532,6 +535,7 @@ impl CloneGit {
             own: worktree,
             own_path: git_path.to_path_buf(),
             clone: clone.to_path_buf(),
+            folder,
             head,
             refs,
             odd_refs,
@@ -649,6 +653,42 @@ impl CloneGit {
             paths.retain(|p| path_of(p).is_none_or(|p| !p.starts_with(other)));
         }
         Ok(paths)
+    }
+
+    /// What git ignores in the clone, so that a save does not have it: files, and
+    /// folders as one, with a `/`. Empty ones are left out: the places of a sandbox's
+    /// mounts are such.
+    pub fn ignored(&self) -> Result<Vec<String>, String> {
+        let repo = self.repo()?;
+        let statuses = repo
+            .statuses(Some(
+                git2::StatusOptions::new()
+                    .include_ignored(true)
+                    .recurse_ignored_dirs(false)
+                    .exclude_submodules(true),
+            ))
+            .map_err(|e| format!("its status: {e}"))?;
+        let ignored = statuses.iter().filter(|s| s.status().is_ignored());
+        let mut names: Vec<String> = ignored
+            .filter(|s| {
+                let path = s.path_bytes();
+                let Some(rel) = path_of(path.strip_suffix(b"/").unwrap_or(path)) else {
+                    return true;
+                };
+                // (Opened by handle: what is there is the agent's.)
+                match self.clone.join(&rel).symlink_metadata() {
+                    Ok(m) if m.is_dir() => {
+                        let all = self.tree.walk(&rel).and_then(|dir| dir.names_up_to(0));
+                        all.is_err()
+                    }
+                    Ok(m) => m.len() > 0,
+                    Err(_) => false,
+                }
+            })
+            .map(|s| String::from_utf8_lossy(s.path_bytes()).into_owned())
+            .collect();
+        names.sort();
+        Ok(names)
     }
 
     /// A name for `paths` and what each of them holds now: another content, or
@@ -799,6 +839,17 @@ impl CloneGit {
                     .map_err(e("writing its tree"))?
             }
         };
+        // Files that went with their folder while they were read are no deletions.
+        let gone = match self.folder {
+            Some(id) => !nanosb_platform::fs::path_file_id(&self.clone).is_ok_and(|now| now == id),
+            None => !self.clone.exists(),
+        };
+        if gone {
+            return Err(format!(
+                "{} was moved or removed while it was read",
+                self.clone.display()
+            ));
+        }
         index.write().map_err(e("writing its index"))?;
         // (The index is written before the check below, as it always was. It
         // is the host's own copy, in the host's git directory: the clone is

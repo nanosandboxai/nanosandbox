@@ -567,8 +567,8 @@ depend on the runtime crate.
   disk_image?, options, uid?, gid? }`.
 - **`MountType`** — `bind` | `virtiofs` | `tmpfs`.
 - **`PortPublish`** — `{ host_port, container_port, protocol, bind_address? }`.
-  A port is published on `127.0.0.1`; a `bind_address` that is not a loopback
-  address is refused, and a port that can't be published fails the start.
+  A port is published on `127.0.0.1`; another `bind_address` (`localhost` is the
+  same) is refused, `::1` too, and a port that can't be published fails the start.
   `protocol` defaults to `"tcp"`.
 - **`NetworkSpec`** — `{ enabled, mode?, scope?, publish, dns, dns_zones,
   policy? }`. `enabled` defaults to `true` (sandbox egress on). This is the
@@ -728,7 +728,8 @@ program ends, it is stopped, killed or removed, or its supervisor dies.
 that of the last boot. A sandbox that was stopped and then started again is
 another run: who waited is told the end of the first, or 255 when that is not known
 any more. `get`, `list` and `status` show a sandbox whose supervisor died as
-`stopped` with 255, too; the time of such an end is that of the last word in its
+`stopped` (`error` while it was starting) with 255, too: "not known", not an exit
+code of its program; the time of such an end is that of the last word in its
 state and logs.
 
 On a sandbox's own socket the supervisor answers in the same way, and exits only

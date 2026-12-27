@@ -411,7 +411,9 @@ fn apply_planned_runs_the_cli_sequence() {
     let sp = fake.spawned.borrow().clone().unwrap();
     let origin: Origin = serde_json::from_str(&sp.origin_json).unwrap();
     assert_eq!(origin.source, "manifest");
-    assert_eq!(origin.manifest_path.as_deref(), Some("/p/sandbox.yml"));
+    // (Whole, as this system says it: with the drive on Windows.)
+    let whole = std::path::absolute("/p/sandbox.yml").unwrap();
+    assert_eq!(origin.manifest_path.as_deref(), whole.to_str());
     assert_eq!(origin.env_keys, ["API_KEY"]);
     assert!(
         !sp.config_json.contains("sekret") && !sp.origin_json.contains("sekret"),
@@ -649,13 +651,13 @@ fn apply_on_windows_keeps_the_disk_a_sandbox_has() {
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().join("sandboxes/web");
     let repo = root.path().join("repo");
-    std::fs::create_dir_all(repo.join(".git")).unwrap();
+    let head = crate::deploy::tests::saved_project(&repo);
     let c = project_config(&repo);
     let before = plan_apply_on(&c, &dir, false, false).unwrap();
     write_copy(&dir, &repo, &before.desired_hash);
     for (saved, says) in [(false, "each stop saves"), (true, "refs/nanosb/a1")] {
         if saved {
-            let saved = ("abc".to_string(), "refs/nanosb/a1".to_string());
+            let saved = (head.clone(), "refs/nanosb/a1".to_string());
             crate::deploy::record_work(&dir, "t", Ok(saved)).unwrap();
         }
         let p = plan_apply_on(&c, &dir, false, true).unwrap();
@@ -724,7 +726,7 @@ fn apply_on_windows_leaves_no_unsaved_work_behind() {
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().join("sandboxes/web");
     let repo = root.path().join("repo");
-    std::fs::create_dir_all(repo.join(".git")).unwrap();
+    let head = crate::deploy::tests::saved_project(&repo);
     write_copy(&dir, &repo, "h");
     let mut shared = project_config(&repo);
     // The same workspace goes on with what is on the disk.
@@ -738,7 +740,7 @@ fn apply_on_windows_leaves_no_unsaved_work_behind() {
         why.contains("not all in the project") && why.contains("nanosb stop web"),
         "{why}"
     );
-    let saved = ("abc".to_string(), "refs/nanosb/a1".to_string());
+    let saved = (head.clone(), "refs/nanosb/a1".to_string());
     crate::deploy::record_work(&dir, "t", Ok(saved)).unwrap();
     // Saved: still not everything (what git ignores), so the user decides.
     let err = apply_planned_on(&p, "f", &Fake::default(), false, true).unwrap_err();
@@ -765,4 +767,44 @@ fn apply_on_windows_leaves_no_unsaved_work_behind() {
     let same = plan_apply_on(&project_config(&repo), &dir, false, true).unwrap();
     assert!(!same.refused);
     apply_planned_on(&same, "f", &Fake::default(), false, true).unwrap();
+}
+
+/// An earlier version saved a relative project path as the file was named. A
+/// sandbox with that project on its own disk goes on with it, and what looks for
+/// its work finds the folder by its whole path from then on.
+#[test]
+fn apply_on_windows_knows_a_disk_by_the_old_name_of_its_project() {
+    use runtime_config::WorkspaceMode::Isolated;
+    let root = tempfile::tempdir().unwrap();
+    let work = std::path::absolute(root.path()).unwrap().join("work");
+    let dir = root.path().join("sandboxes/web");
+    std::fs::create_dir_all(work.join("app/.git")).unwrap();
+    std::fs::create_dir_all(work.join("other/app/.git")).unwrap();
+    let from_file = |project: &str| {
+        let mut c = project_config(&work.join(project));
+        c.config_dir = Some(work.clone());
+        c
+    };
+    let mut old = plan_apply_on(&from_file("app"), &dir, false, false)
+        .unwrap()
+        .rc;
+    old.project.as_mut().unwrap().path = Path::new("work").join("app");
+    let old = serde_json::to_string(&old).unwrap();
+    let record = || {
+        write_state(&dir, &config_hash(&old), SandboxState::Stopped);
+        std::fs::write(dir.join("config.json"), &old).unwrap();
+        let origin = Origin::manifest(Some("work/sandbox.yml".into()), Vec::new());
+        std::fs::write(dir.join("origin.json"), origin.to_json()).unwrap();
+    };
+    record();
+    let p = plan_apply_on(&from_file("app"), &dir, false, true).unwrap();
+    assert_eq!((p.action, p.refused), (ApplyAction::Started, false));
+    assert_eq!(p.rc.workspace_mode, Isolated);
+    apply_planned_on(&p, "f", &Fake::default(), false, true).unwrap();
+    crate::deploy::refuse_disk_loss_on(&dir, &p.rc, true).unwrap();
+
+    // Another folder with the same end is another project.
+    record();
+    let p = plan_apply_on(&from_file("other/app"), &dir, false, true).unwrap();
+    assert!(p.refused, "{:?}", p.action);
 }

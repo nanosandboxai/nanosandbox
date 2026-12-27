@@ -26,10 +26,11 @@ pub use project::{
     only_user, refuse_unsaved_disk, save_and_remove_clone, setup_project_mount,
     setup_project_mount_with, shared_with, undo_clone, works_in_folder, CloneEnd, Own, Shared,
 };
+pub(crate) use spawn::config_before_whole;
 pub use spawn::{
-    check_restart, check_restart_mounts, needs_clone, older_run_lacks, older_run_note,
-    prepare_agent_spawn, spawn_supervisor_foreground, spawn_supervisor_with_pid,
-    supervisor_exe_default, wire_interactive_exec, AgentSpawn, ExecPty, CLONE_REMOVED,
+    check_restart_mounts, needs_clone, prepare_agent_spawn, refuse_relative_paths,
+    spawn_supervisor_foreground, spawn_supervisor_with_pid, supervisor_exe_default, whole_paths,
+    wire_interactive_exec, AgentSpawn, ExecPty, CLONE_REMOVED,
 };
 
 use crate::deploy::{

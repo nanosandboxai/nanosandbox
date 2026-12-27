@@ -110,11 +110,10 @@ impl UserSettings {
         nanosb_platform::sys::nanosb_home().join("config.toml")
     }
 
-    /// Load settings from the default config path (up to v0.3.0 that was
-    /// `~/.nanosandbox/config.toml` also with a `NANOSB_HOME`: read when there is
-    /// none yet). Returns defaults if the file is missing or cannot be parsed.
+    /// Load settings from the default config path.
+    /// Returns defaults if the file is missing or cannot be parsed.
     pub fn load() -> Self {
-        Self::load_from(&crate::project::file_to_read("config.toml"))
+        Self::load_from(&Self::config_path())
     }
 
     /// Load settings from a specific path.

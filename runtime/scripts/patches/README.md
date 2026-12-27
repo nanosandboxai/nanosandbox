@@ -93,7 +93,7 @@ is kept only as a historical record of the original next-mode change.
 ## The Windows patches (`nanosanbox-win`, `deps/libkrun-patches`)
 
 Windows builds `krun.dll` from upstream libkrun 2.0 (`f6f5811a`) plus patches
-0001–0024, not from this fork. Checked on 2026-12-25 against the fork
+0001–0025, not from this fork. Checked on 2026-12-25 (0025: 2026-12-27) against the fork
 (`e506c631`), the fork's `main` (`be45d4cc`) and upstream `main` (`04d1f052`).
 The two never meet in one build. When one side changes, look at the other:
 
@@ -108,15 +108,16 @@ The two never meet in one build. When one side changes, look at the other:
 | Where owners are kept | `override_stat` xattr | `$LXUID` / `$LXGID` / `$LXMOD` attributes | different on purpose: the format WSL uses |
 | Create of a name that already exists | `e506c631`, Linux only | none | **OPEN**: `create` in `windows/passthrough.rs` and in the fork's `macos/passthrough.rs` still opens (and truncates) the existing file without the guest's permission check; macOS also gives it to the caller |
 | `stat` of a file the host replaced | `d1188046`, `f3f66ed4`, Linux only | not compared | `getattr` in `windows/passthrough.rs` was not looked at for this |
+| A host program that reads slowly | none: `send` waits, so nothing is lost, but one reader that stops holds up the VM's other connections (**OPEN**) | 0025 | 0025 is upstream `4c2a67c4`: what the host does not take yet waits |
 | The sign that the workload's program ran | `22e30922` | none | not needed: the guest agent writes it into a share (`NANOSB_WORKLOAD_RAN_FILE`) |
 
 0001–0006 are also in the fork's `main`, squashed into `be45d4cc`. No build
 uses that copy; the patch files are the source.
 
 What upstream has done since `f6f5811a`, for the next move of the Windows pin
-(21 of the 24 patches do not apply to `04d1f052` as they are):
+(21 of 0001–0024 do not apply to `04d1f052` as they are):
 
-- `6046d5c6` is 0008: drop the patch.
+- `6046d5c6` is 0008 and `4c2a67c4` is 0025: drop these patches.
 - `5f315080`, `04d1f052` (metadata through the inode's own file) and `37dd1669`
   (rename over an open file) solve what 0009, 0010 and 0018 solve another way:
   keep one of the two, not both.

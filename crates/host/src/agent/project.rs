@@ -133,7 +133,7 @@ impl Shared {
 
     /// Why `nanosb cleanup` and `gc` keep the clone, and what the user can do.
     pub fn kept(&self) -> String {
-        let name = &self.with.sandbox;
+        let name = nanosb_platform::shell::word_or(&self.with.sandbox, "name");
         format!(
             "{}; once it is removed (`nanosb rm {name}` leaves the clone) `nanosb cleanup` saves the clone's work",
             self.with.why().replace(" too", "")
@@ -191,20 +191,20 @@ pub enum Own<'a> {
 /// it is seen here, and the clone gets its name back, or it finds no clone and is
 /// refused.
 ///
+/// Who came and went during the save, a fork that was removed again, leaves no
+/// trace but in the clone: when something in it changed since the save began, it
+/// gets its name back and is saved again.
+///
 /// `Err`: the clone stays, and why; also when `own` runs again. It names the place
 /// of a clone that could not get its name back.
 pub fn end_clone(
     sandboxes_root: &std::path::Path,
     own: Own<'_>,
     clone: &std::path::Path,
-    save: impl FnOnce() -> Result<Vec<String>, String>,
+    mut save: impl FnMut() -> Result<Vec<String>, String>,
 ) -> Result<CloneEnd, String> {
     use crate::clone_ops::{other_user_within, Ended, RECORDS_WAIT};
     use sandbox::project::Moment;
-    // Whether its sandboxes run there can't be told from here.
-    if let Some(why) = sandbox::project::in_other_home(clone) {
-        return Err(why);
-    }
     let (me, ended) = match own {
         Own::Nobody => (None, None),
         Own::Sandbox(name) => {
@@ -225,39 +225,64 @@ pub fn end_clone(
     if let Some(shared) = shared_with(sandboxes_root, me.as_deref(), clone)? {
         return Ok(CloneEnd::Shared(shared));
     }
-    let late = std::rc::Rc::new(std::cell::RefCell::new(None));
-    let keep = {
-        let (root, whole) = (sandboxes_root.to_path_buf(), clone.to_path_buf());
-        let late = late.clone();
-        move |at| {
-            #[cfg(test)]
-            tests::at(at);
-            let within = match at {
-                Moment::Before => RECORDS_WAIT,
-                Moment::Moved => std::time::Duration::ZERO,
-            };
-            if let Some(why) = ended.as_ref().and_then(|own| own.in_use(within)) {
-                return Some(why);
-            }
-            match other_user_within(&root, &whole, me.as_deref(), within) {
-                Ok(None) => None,
-                Ok(Some(with)) => {
-                    let why = with.why();
-                    late.replace(Some(with));
-                    Some(why)
+    let ended = std::rc::Rc::new(ended);
+    // How often it is saved again: whoever still writes there does not hold up an
+    // end for ever.
+    let mut more = 2;
+    loop {
+        let late = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let changed = std::rc::Rc::new(std::cell::Cell::new(false));
+        let before = nanosb_platform::changes::stamp(clone, ASIDE_LONGER);
+        let keep = {
+            let (root, whole) = (sandboxes_root.to_path_buf(), clone.to_path_buf());
+            let (late, changed) = (late.clone(), changed.clone());
+            let (ended, me) = (ended.clone(), me.clone());
+            move |at| {
+                #[cfg(test)]
+                tests::at(at);
+                let within = match at {
+                    Moment::Before => RECORDS_WAIT,
+                    Moment::Moved => std::time::Duration::ZERO,
+                };
+                if let Some(why) = (*ended).as_ref().and_then(|own| own.in_use(within)) {
+                    return Some(why);
                 }
-                Err(why) => Some(why),
+                match other_user_within(&root, &whole, me.as_deref(), within) {
+                    Ok(None) if at == Moment::Moved => {
+                        let aside = sandbox::project::aside_of(&whole)?;
+                        let name = |p: &std::path::Path| p.as_os_str().len();
+                        let longer = ASIDE_LONGER.saturating_sub(name(&aside) - name(&whole));
+                        changed.set(nanosb_platform::changes::stamp(&aside, longer) != before);
+                        changed.get().then(|| {
+                            "something in it changed while it was saved, again and again"
+                                .to_string()
+                        })
+                    }
+                    Ok(None) => None,
+                    Ok(Some(with)) => {
+                        let why = with.why();
+                        late.replace(Some(with));
+                        Some(why)
+                    }
+                    Err(why) => Some(why),
+                }
             }
+        };
+        let saved = sandbox::project::removing_unless(keep, &mut save);
+        let is_back = sandbox::project::aside_of(clone).is_none();
+        if changed.get() && is_back && more > 0 {
+            more -= 1;
+            continue;
         }
-    };
-    let saved = sandbox::project::removing_unless(keep, save);
-    match late.take() {
-        Some(with) if sandbox::project::aside_of(clone).is_none() => {
-            Ok(CloneEnd::Shared(Shared { with }))
-        }
-        _ => saved.map(CloneEnd::Saved),
+        return match late.take() {
+            Some(with) if is_back => Ok(CloneEnd::Shared(Shared { with })),
+            _ => saved.map(CloneEnd::Saved),
+        };
     }
 }
+
+/// By how much the path of a clone can be longer while it is aside.
+const ASIDE_LONGER: usize = 64;
 
 /// A start that `starting` holds came to nothing, and nothing of it runs: save and
 /// remove the clone `pm` that was made for it. `Err`: the clone stays, and why.
@@ -308,7 +333,12 @@ fn save_and_remove_clone_on(
     }
     let own_disk = || {
         let at = crate::deploy::saved_work_on(sandbox_dir, windows);
-        at.map(|at| format!("the work on the sandbox's own disk was saved as {at}. That disk stays, with the files git ignores and anything written after the save, until `nanosb rm --discard-unsaved`"))
+        // (An earlier version ended no program before its save.)
+        let rest = match crate::deploy::ended_programs_first(sandbox_dir) {
+            true => "any files git ignores",
+            false => "the files git ignores and anything written after the save",
+        };
+        at.map(|at| format!("the work on the sandbox's own disk was saved as {at}. That disk stays, with {rest}, until `nanosb rm --discard-unsaved`"))
     };
     let (Some(clone), Some(root), Some(me)) = (
         pm.worktree_base.clone(),
@@ -394,8 +424,11 @@ mod tests {
         // Elsewhere the host has all of it.
         refuse_unsaved_disk_on(&dir, false).unwrap();
 
-        let saved = ("0123456789abcdef".into(), "refs/nanosb/a1b2c3d4".into());
-        crate::deploy::record_work(&dir, "t1", Ok(saved)).unwrap();
+        let head = crate::deploy::tests::saved_project(src.path());
+        let short = head[..12].to_string();
+        let saved = (head, "refs/nanosb/a1b2c3d4".into());
+        let (head, to): &(String, String) = &saved;
+        crate::deploy::record_saved(&dir, "t1", head, to, ".env", &[]).unwrap();
         // Saved, and still not made again over a disk nobody would ask about.
         let why = refuse_unsaved_disk_on(&dir, true).unwrap_err().to_string();
         assert!(
@@ -406,7 +439,7 @@ mod tests {
         assert_eq!(
             save_and_remove_clone_on(&dir, None, &mut pm, true).unwrap(),
             CloneEnd::Saved(vec![
-                "the work on the sandbox's own disk was saved as refs/nanosb/a1b2c3d4 (commit 0123456789ab). That disk stays, with the files git ignores and anything written after the save, until `nanosb rm --discard-unsaved`".into()
+                format!("the work on the sandbox's own disk was saved as refs/nanosb/a1b2c3d4 (commit {short}). That disk stays, with any files git ignores, until `nanosb rm --discard-unsaved`")
             ])
         );
         assert!(!clone.exists());
@@ -618,13 +651,17 @@ mod tests {
 
         let claim = std::cell::RefCell::new(None);
         type Starts<'a> = (&'a str, &'a dyn Fn());
-        let ways: [Starts; 3] = [
+        let ways: [Starts; 4] = [
             ("runs", &|| state(&one, "running", "t2")),
             ("is being started", &|| {
                 claim.replace(Some(crate::starting::claim(&one).unwrap()));
             }),
             // It ran, and wrote after the save.
             ("was started again", &|| state(&one, "stopped", "t2")),
+            // Whether it ran before it was removed nobody knows.
+            ("was removed", &|| {
+                std::fs::remove_file(one.join("state.json")).unwrap()
+            }),
         ];
         for (says, starts) in ways {
             let end = end_clone(&root, Own::Sandbox("one"), &clone, || {
@@ -651,6 +688,53 @@ mod tests {
         let end = save_and_remove_clone(&one, Some(&claim), &mut pm);
         assert_eq!(end, Ok(CloneEnd::Saved(Vec::new())));
         assert!(!clone.exists());
+    }
+
+    /// A fork that was made, ran and was removed while the clone was saved leaves
+    /// nothing but what it wrote: that is saved too. Nothing is saved twice for
+    /// nothing, and one who writes all the time does not hold up the end.
+    #[test]
+    fn work_that_was_written_during_the_save_is_saved_too() {
+        let src = tempfile::tempdir().unwrap();
+        repo(src.path());
+        let git = |args: &[&str]| {
+            let mut git = std::process::Command::new("git");
+            let out = git.current_dir(src.path()).args(args).output().unwrap();
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        for (id, writes, saves) in [("late0001", 0, 1), ("late0002", 1, 2), ("late0003", 9, 3)] {
+            let tmp = tempfile::tempdir().unwrap();
+            let mut pm = sandbox::ProjectMount::detect(src.path()).unwrap();
+            let clones = tmp.path().join("clones");
+            let auto = sandbox::BranchStrategy::Auto;
+            let clone = pm.setup_in(&clones, id, &auto).unwrap();
+            std::fs::write(clone.join("work"), "w").unwrap();
+            let (written, there) = (std::cell::Cell::new(0), clone.clone());
+            let does = move |at| {
+                if at == Moment::Before && written.get() < writes {
+                    written.set(written.get() + 1);
+                    std::fs::write(there.join(format!("late{}", written.get())), "x").unwrap();
+                }
+            };
+            let mut saved = 0;
+            let root = tmp.path().join("sandboxes");
+            let end = doing(does, || {
+                end_clone(&root, Own::Nobody, &clone, || {
+                    saved += 1;
+                    pm.teardown_with_notes()
+                })
+            });
+            assert_eq!(saved, saves, "{id}: {end:?}");
+            assert_eq!(end.is_ok(), writes < 9, "{end:?}");
+            assert_eq!(clone.exists(), end.is_err(), "{end:?}");
+            let name = format!("refs/nanosb/{id}");
+            let files = git(&["ls-tree", "--name-only", &name]);
+            assert!(files.contains("work"), "{files}");
+            assert_eq!(files.contains("late1"), writes > 0, "{files}");
+            if let Err(why) = end {
+                assert!(why.contains("changed while it was saved"), "{why}");
+            }
+        }
     }
 
     /// A project of two repositories, whose fork comes once the first one is

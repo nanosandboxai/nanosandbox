@@ -404,7 +404,7 @@ scripts/tui-smoke.sh
 ```bash
 nanosb pull <image>            # Pull an image (full registry path required)
 nanosb images                  # List cached images
-nanosb run <image> [cmd]       # Run a command in a new sandbox
+nanosb run <image> [cmd]       # Run a command in a new sandbox and end with its exit code (127: not found; it says why)
 nanosb exec <sandbox> <cmd>    # Execute a command in a running sandbox (its output is streamed, any size)
 nanosb ps [-a]                 # List sandboxes (running, or all with -a)
 nanosb logs <sandbox> [-f]     # Tail a sandbox console log
@@ -412,13 +412,12 @@ nanosb attach <sandbox>        # Attach to a running sandbox
 nanosb stop <sandbox>          # Stop a running sandbox
 nanosb pause <sandbox>         # Pause a running sandbox (freeze the guest)
 nanosb resume <sandbox>        # Resume a paused sandbox
-nanosb restart <sandbox>       # Restart a sandbox (in place when running;
-                               # refused, with what to do, when nanosb was
-                               # replaced on Linux since it was started);
+nanosb restart <sandbox>       # Restart a sandbox (in place when running);
                                #   a stopped one needs its environment again: -e KEY[=VALUE],
                                #   --env-file, or --allow-no-env to start without
                                #   --new-disk replaces a damaged disk, keeping its state
-                               #   (--discard-unsaved: also one with the project on it, Windows)
+                               #   (--discard-unsaved: also one with the project on it, Windows);
+                               #   --from <folder>: once, where an earlier version saved relative paths
 nanosb rm [-f] [--discard-unsaved] <sandbox>  # Remove a sandbox (--discard-unsaved: also one that works on its own disk, saved or not, Windows)
 nanosb describe <sandbox>      # Show a sandbox's resolved configuration (and `docker: <state>` when Docker is enabled)
 nanosb apply [-f sandbox.yml]  # Apply sandbox.yml (redeploy); supports --dry-run/--prune
@@ -462,6 +461,16 @@ environment.
 `nanosb apply` compares each entry with the config hash its running/stopped
 sandbox recorded: *created* (no state), *recreated* (config changed, or
 `--force`), *started* (stopped, unchanged) or *unchanged* (running, unchanged).
+A relative path in the file (`project.path`, `mounts`, `env_file`) starts at the
+folder of the file, wherever you run the command and however you name the file.
+What is saved and compared is the whole path. Earlier versions saved
+such paths as they were; that still counts as the same config. A stopped sandbox
+with such a record is not started by a restart, in the CLI, the TUI or the
+desktop app, as nobody knows the folder. Say which one it is, the folder
+`nanosb apply` was run in: `nanosb restart --from <folder> <sandbox>` saves the
+whole paths, prints them, and starts it as it is (so does the next `nanosb apply` of
+its file). If the `sandbox.yml` is not in that folder it asks first (without a
+terminal it needs `--yes`), and another `--from` corrects a wrong one.
 **Behaviour change:** the config hash no longer includes the env values (they
 travel in the boot env, never in the config) or the desktop app's `nanosb.*`
 labels, so a running sandbox whose entry sets `env:` / `env_file` is now
@@ -930,8 +939,13 @@ A sandbox that is still being started when its panel is killed or the TUI is lef
 (`/kill`, `/destroy`, `/quit`) is stopped too, also while it still waits for the
 sandbox's last run to end, and the clone made for that start is removed; what can't be undone is named.
 
-At teardown (`/kill`, `/destroy`, a sandbox that ended) each clone is
-auto-committed and its branch fetched back to `refs/nanosb/<id>`. If the agent
+At teardown (`/kill`, `/destroy`) each clone is
+auto-committed, its branch fetched back to `refs/nanosb/<id>`, and the clone removed.
+When a sandbox ends by itself its work is saved there too, but the clone stays: `/restart`
+goes on in it. A panel that joined a sandbox which another program started (the desktop
+app, another TUI) leaves that sandbox's clone as it is at `/quit` and `/destroy`, and names
+it; only `/kill` saves and removes it,
+and asks first if git ignores files there: those are not saved, and go with the clone. If the agent
 left a clone on another branch or a detached HEAD with commits the branch
 lacks, that HEAD is saved too, under a new `refs/nanosb/<id>-moved-<n>` (never
 an existing ref), and the kill message says so. So is the HEAD of a clone whose
@@ -1003,21 +1017,11 @@ A new sandbox never writes over a clone that is there: its own takes the next
 free name (`<id>-2`).
 
 Project clones live in `$NANOSB_HOME/clones/<hash>/<id>` (default
-`~/.nanosandbox/clones`), the folder `nanosb gc` and `/disk` read.
-
-With a custom `NANOSB_HOME`, `~/.nanosandbox` is another home, and is only ever
-read. v0.3.0 kept clones, TUI sessions and settings there in spite of a
-`NANOSB_HOME`, so:
-
-- `nanosb sessions` lists the sessions it left, and `nanosb -r` / `--session <id>`
-  go on in a copy of the session and its clones under `$NANOSB_HOME`. It is refused
-  while a sandbox of either home runs in such a clone. `/destroy` removes the copy.
-- `nanosb gc`, `nanosb cleanup` and the desktop app leave its clones, whose sandboxes
-  they can't see, and name the command that handles them there:
-  `env -u NANOSB_HOME nanosb gc` (or `cleanup`). A sandbox that works in one of them
-  is not started again; resume its session.
-- `projects.json`, `config.toml` and `agent_defaults.yaml` there are read as long as
-  `$NANOSB_HOME` has none (or the `agent_defaults.yaml` that the installer put there).
+`~/.nanosandbox/clones`), the folder `nanosb gc` and `/disk` read. Clones
+made before they followed `NANOSB_HOME` stay in `~/.nanosandbox/clones`;
+with a custom `NANOSB_HOME`, `nanosb cleanup`, `nanosb gc` and the desktop's
+remove and launch reconcile look in both places, and new clones go to
+`$NANOSB_HOME/clones`.
 
 Housekeeping: `/disk` shows state usage and `/gc` reclaims dead supervisor dirs,
 both under `$NANOSB_HOME` (default `~/.nanosandbox`); `/gc` checks each

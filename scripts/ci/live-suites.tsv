@@ -24,7 +24,6 @@ crates/client/tests/registry_auth_live.rs	runtime	macos,linux
 crates/client/tests/kill_durability_live.rs	runtime	macos,linux,windows	
 crates/client/tests/helper_requests_live.rs	runtime	macos,linux,windows	
 crates/client/tests/sandbox_end_live.rs	runtime	macos,linux,windows	
-crates/client/tests/upgrade_live.rs	runtime	macos,linux,windows	installs v0.3.0 and v0.4.0-rc5 (published files, cached in NANOSB_UPGRADE_CACHE) and this version over them; needs nanosb and nanosb-runtime
 crates/client/tests/docker_lifecycle_live.rs	runtime	macos,linux,windows	
 runtime/crates/runtime/tests/next_mode_test.rs	runtime	macos,linux	
 tests/clone_worker.rs	runtime	macos,linux	no VM; needs 6 GB of free disk
