@@ -207,6 +207,55 @@ state stopped 0
     }
 }
 
+/// A start that left no state does not end with the code of an earlier run.
+#[cfg(unix)]
+#[test]
+fn a_failed_start_is_not_told_as_the_run_before_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = home("stopped");
+    let state = serde_json::json!({
+        "sandbox_name": NAME, "state": "error", "pid": null, "exit_code": 127,
+        "started_at": "t", "config_hash": "h",
+        "failure": {"phase": nanosb_host::supervisor::boot::GUEST, "reason": "no such program"},
+    });
+    std::fs::write(home.dir.join("state.json"), state.to_string()).unwrap();
+    let stub = home.tmp.path().join("supervisor.sh");
+    std::fs::write(&stub, "#!/bin/sh\necho 'no room' >&2\n").unwrap();
+    std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_nanosb"))
+        .args(["run", "--name", NAME, "alpine", "true"])
+        .env("NANOSB_HOME", home.tmp.path())
+        .env("NANOSB_BINARY_PATH", &stub)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let said = String::from_utf8(out.stderr).unwrap();
+    assert!(said.contains("its supervisor exited at once"), "{said}");
+}
+
+/// `nanosb stop` while the claim is held for a save, not a start: it says that, and
+/// asks nobody to end the program that saves.
+#[test]
+fn a_stop_during_the_save_of_the_last_run_says_so() {
+    let home = home("stopped");
+    let claim = nanosb_host::starting::claim(&home.dir).unwrap();
+    claim.saves_last_run();
+    let out = Command::new(env!("CARGO_BIN_EXE_nanosb"))
+        .args(["stop", NAME])
+        .env("NANOSB_HOME", home.tmp.path())
+        .output()
+        .unwrap();
+    drop(claim);
+    assert!(!out.status.success(), "{out:?}");
+    let said = String::from_utf8(out.stderr).unwrap();
+    assert!(said.contains("the last run of 'busy' is saved"), "{said}");
+    assert!(said.contains("still being saved"), "{said}");
+    assert!(
+        !said.contains("start") && !said.contains("end the program"),
+        "{said}"
+    );
+}
+
 /// Neither the folder nor its damaged disk is taken from under a start.
 #[test]
 fn a_sandbox_that_is_being_started_is_not_removed() {

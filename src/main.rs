@@ -1941,7 +1941,9 @@ mod cli {
         if let Err(e) = started {
             // A program that is not there has the same exit code whether that was
             // found while its start was waited for or a moment later.
-            match client.read_state().and_then(|s| failed_run_code(&s)) {
+            // (Only as this run's state says it: an earlier one's may still be there.)
+            let state = spawned.state(&client).ok().flatten();
+            match state.and_then(|s| failed_run_code(&s)) {
                 Some(code) if json_mode => {
                     let said = std::fs::read(client.console_log_path()).unwrap_or_default();
                     let said = String::from_utf8_lossy(&said);
@@ -2463,11 +2465,22 @@ mod cli {
             let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
             let mut waited = false;
             while client.sandbox_dir().exists() && preparing() {
+                let saving = nanosb_host::starting::saving_last_run(client.sandbox_dir());
                 if !waited {
-                    eprintln!("Waiting for the start of '{sandbox_id}'...");
+                    match saving {
+                        true => eprintln!(
+                            "Waiting until the last run of '{sandbox_id}' is saved to its project..."
+                        ),
+                        false => eprintln!("Waiting for the start of '{sandbox_id}'..."),
+                    }
                 }
                 waited = true;
                 if std::time::Instant::now() >= until {
+                    if saving {
+                        anyhow::bail!(
+                            "sandbox '{sandbox_id}' does not run; its last run is still being saved to its project"
+                        );
+                    }
                     anyhow::bail!(
                         "sandbox '{sandbox_id}' is still being prepared (or cleared up after) and has no supervisor to stop. Try again in a moment, or end the program that starts it (nanosb, or the desktop app)"
                     );
