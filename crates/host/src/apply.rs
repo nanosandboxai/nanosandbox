@@ -369,7 +369,8 @@ fn as_recorded(
         if saved.iter().any(|s| s.as_os_str() == path.as_os_str()) {
             continue;
         }
-        if path.as_path() == config_dir {
+        // (As text: `path: .` was saved as `.`, or `work/.`.)
+        if path.as_os_str() == config_dir.as_os_str() {
             *path = named.to_path_buf();
             continue;
         }
@@ -386,14 +387,21 @@ fn as_recorded(
     Some(rc)
 }
 
-/// Whether `named` can be a name of the folder `dir`: a whole path is one or not; of
-/// a relative one only the end is known, not the folder it started at.
+/// Whether `named` can be a name of the folder `dir`: a whole path is one or not. The
+/// folder that a relative one started at is not known: it is one if it leads to
+/// `dir` from there or from a folder above, or has the same end.
 fn names_folder(named: &Path, dir: &Path) -> bool {
     use nanosb_platform::fs::path_file_id;
     use std::path::Component;
+    let is_dir = |path: &Path| {
+        let ids = (path_file_id(path), path_file_id(dir));
+        path == dir || matches!(ids, (Ok(a), Ok(b)) if a == b)
+    };
     if named.is_absolute() {
-        let ids = (path_file_id(named), path_file_id(dir));
-        return named == dir || matches!(ids, (Ok(a), Ok(b)) if a == b);
+        return is_dir(named);
+    }
+    if dir.ancestors().any(|above| is_dir(&above.join(named))) {
+        return true;
     }
     let mut end = PathBuf::new();
     for c in named.components() {
