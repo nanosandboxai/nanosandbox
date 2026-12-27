@@ -163,7 +163,6 @@ export class Conn {
       sdk_version: sdkVersion(),
       protocol_min: PROTOCOL_MIN,
       protocol_max: PROTOCOL_MAX,
-      accept_unknown_capabilities: true,
     });
     const resp = await this.recv();
     if (resp.type !== "hello_ok") {

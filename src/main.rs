@@ -255,16 +255,7 @@ mod cli {
             /// Sandbox name
             sandbox: SandboxName,
 
-            /// A variable of its environment, for a stopped sandbox: values are not
-            /// saved. KEY=VALUE, or KEY to take it from this shell
-            #[arg(short, long = "env", value_name = "KEY[=VALUE]")]
-            env: Vec<String>,
-
-            /// Load variables of its environment from a file, for a stopped sandbox
-            #[arg(long = "env-file")]
-            env_file: Option<String>,
-
-            /// Start without the variables whose values cannot be found again
+            /// Restart even if env/secrets cannot be re-resolved (boots keyless)
             #[arg(long)]
             allow_no_env: bool,
 
@@ -848,16 +839,12 @@ mod cli {
             }
             Some(Commands::Restart {
                 sandbox,
-                env,
-                env_file,
                 allow_no_env,
                 new_disk,
                 discard_unsaved,
             }) => {
                 cmd_restart(
                     &sandbox,
-                    &env,
-                    env_file.as_deref(),
                     allow_no_env,
                     new_disk,
                     discard_unsaved,
@@ -967,7 +954,7 @@ mod cli {
         tail: Option<usize>,
         verbose: bool,
     ) -> anyhow::Result<()> {
-        use std::io::Write;
+        use std::io::{Read, Seek, SeekFrom, Write};
 
         let client = SupervisorClient::new(sandbox_name);
         let log_path = client.console_log_path();
@@ -980,28 +967,44 @@ mod cli {
             );
         }
 
-        use nanosb_host::supervisor::log_tail::LogTail;
-        let mut log = match (follow, tail) {
-            (_, Some(n)) => LogTail::last(log_path.clone(), n as u64)?,
-            (true, None) => LogTail::last(log_path.clone(), 64 * 1024)?,
-            (false, None) => LogTail::new(log_path.clone()),
-        };
-        let show = |text: String| {
-            print!("{}", crate::strip_terminal_escapes(&text));
-            std::io::stdout().flush().ok();
-        };
-        show(log.read()?);
+        let initial = match (follow, tail) {
+            (_, Some(n)) => client.read_log_tail(n),
+            (true, None) => client.read_log_tail(64 * 1024),
+            (false, None) => client.read_log_file(),
+        }
+        .map_err(|e| anyhow::anyhow!("{}", e))?;
+        print!("{}", crate::strip_terminal_escapes(&initial));
+        std::io::stdout().flush().ok();
+
         if !follow {
             return Ok(());
         }
         if verbose {
             eprintln!("(following {} — Ctrl-C to stop)", log_path.display());
         }
+
+        let mut offset = std::fs::metadata(&log_path)?.len();
         loop {
             tokio::time::sleep(Duration::from_millis(250)).await;
-            // (It is not there for a moment when it is rotated.)
-            if let Ok(new) = log.read() {
-                show(new);
+            let len = match std::fs::metadata(&log_path) {
+                Ok(m) => m.len(),
+                Err(_) => continue,
+            };
+            if len < offset {
+                // Rotated or truncated: restart from the beginning of the new file.
+                offset = 0;
+            }
+            if len > offset {
+                let mut file = std::fs::File::open(&log_path)?;
+                file.seek(SeekFrom::Start(offset))?;
+                let mut buf = Vec::new();
+                file.read_to_end(&mut buf)?;
+                offset = len;
+                print!(
+                    "{}",
+                    crate::strip_terminal_escapes(&String::from_utf8_lossy(&buf))
+                );
+                std::io::stdout().flush().ok();
             }
         }
     }
@@ -1073,9 +1076,6 @@ mod cli {
         }
 
         let pulled = manager.pull(&image).await?;
-        if let Some(n) = manager.sign_in_notice() {
-            pb.suspend(|| eprintln!("{} {n}", "notice:".yellow()));
-        }
         // Disk mode boots an image from its ext4 base disk: build it now, so
         // the first sandbox of the image does not spend its create on it.
         if cfg!(windows) || std::env::var("NANOSB_OCI_ROOTFS").map_or(true, |v| v.trim() != "dir") {
@@ -1476,8 +1476,6 @@ mod cli {
 
     async fn cmd_restart(
         sandbox_id: &SandboxName,
-        env_args: &[String],
-        env_file: Option<&str>,
         allow_no_env: bool,
         new_disk: bool,
         discard_unsaved: bool,
@@ -1486,16 +1484,6 @@ mod cli {
         if verbose {
             eprintln!("Restarting sandbox '{}'", sandbox_id);
         }
-        let env_files: Vec<String> = env_file.iter().map(|s| s.to_string()).collect();
-        let env_files = whole_paths(&env_files);
-        let given = parse_env_vars(env_args, &env_files)?;
-        let given: std::collections::HashMap<String, String> = given.into_iter().collect();
-        let env = nanosb_cli::deploy::StartEnv {
-            given: Some(&given).filter(|g| !g.is_empty()),
-            allow_missing: allow_no_env,
-            users_shell: true,
-            flags: Some((env_args, &env_files)),
-        };
         // A restart re-uses the saved mounts: refuse when the clone is gone.
         nanosb_host::agent::check_restart_mounts(&nanosb_host::supervisor::sandbox_dir(sandbox_id))
             .map_err(|why| anyhow::anyhow!(why))?;
@@ -1517,7 +1505,6 @@ mod cli {
                     "the damaged disk of '{sandbox_id}' was kept: {why} (`nanosb restart --new-disk --discard-unsaved {sandbox_id}`)"
                 );
             }
-            nanosb_cli::deploy::check_env(&dir, sandbox_id, env).map_err(say_how)?;
             let swap = nanosb_host::supervisor::disk_swap::set_aside(&claim)?.ok_or_else(sound)?;
             match swap.kept_at() {
                 Some(kept) => println!(
@@ -1529,7 +1516,7 @@ mod cli {
             // Not through the helper: the claim is this process's.
             let started = nanosb_cli::deploy::restart_claimed(
                 sandbox_id,
-                env,
+                allow_no_env,
                 nanosb_cli::deploy::SUPERVISOR_START_TIMEOUT_SECS,
                 Some(&claim),
             )
@@ -1554,7 +1541,7 @@ mod cli {
                 },
             };
         }
-        restart_now(sandbox_id, env).map_err(say_how)?;
+        restart_now(sandbox_id, allow_no_env)?;
         println!("{} Restarted {}", "✓".green(), sandbox_id.bold());
         print_boot_notices(&crate::supervisor::client::SupervisorClient::new(
             sandbox_id,
@@ -1584,35 +1571,11 @@ mod cli {
         }
     }
 
-    /// What to do about an environment that can't be found.
-    fn say_how(e: anyhow::Error) -> anyhow::Error {
-        use nanosb_cli::deploy::EnvMissing;
-        let Some(EnvMissing(name, _)) = e.downcast_ref::<EnvMissing>() else {
-            return e;
-        };
-        let name = nanosb_host::boot_env::shell_word(name);
-        anyhow::anyhow!(
-            "{e}.\n  With values:    nanosb restart -e KEY=VALUE {name}   (-e KEY: this shell's value; --env-file FILE)\n  Without them:   nanosb restart --allow-no-env {name}"
-        )
-    }
-
-    /// Restart one that runs in place, which keeps its environment; else, and when
-    /// that request can't be delivered, by a new supervisor. That one is started
-    /// here, not by the helper: this shell's variables are the user's.
-    fn restart_now(sandbox_id: &str, env: nanosb_cli::deploy::StartEnv<'_>) -> anyhow::Result<()> {
-        use crate::supervisor::client::{Life, SupervisorClient};
-        if SupervisorClient::new(sandbox_id).life() == Life::Up {
-            if env.given.is_some() {
-                anyhow::bail!(
-                    "'{sandbox_id}' is running with the environment it was started with; `nanosb stop {sandbox_id}` first"
-                );
-            }
-            // Its own supervisor does it, whether a helper runs or not.
-            let in_place = nanosb_client::SandboxClient::for_sandbox(sandbox_id)
-                .and_then(|client| client.sandbox(sandbox_id).restart());
-            let Err(e) = in_place else {
-                return Ok(());
-            };
+    /// Restart through the helper, else by a new supervisor.
+    fn restart_now(sandbox_id: &str, allow_no_env: bool) -> anyhow::Result<()> {
+        let via_engine = nanosb_client::SandboxClient::local()
+            .and_then(|client| client.sandbox(sandbox_id).restart());
+        if let Err(e) = via_engine {
             // Respawning while a delivered in-place restart is still running
             // would race it, so fall back only when the request never landed.
             if !nanosb_cli::deploy::restart_should_respawn(&e) {
@@ -1622,12 +1585,13 @@ mod cli {
                 "note: restarting '{}' via supervisor respawn (state reset): {e}",
                 sandbox_id
             );
+            nanosb_cli::deploy::restart_sandbox(
+                sandbox_id,
+                allow_no_env,
+                nanosb_cli::deploy::SUPERVISOR_START_TIMEOUT_SECS,
+            )?;
         }
-        nanosb_cli::deploy::restart_sandbox(
-            sandbox_id,
-            env,
-            nanosb_cli::deploy::SUPERVISOR_START_TIMEOUT_SECS,
-        )
+        Ok(())
     }
 
     async fn cmd_describe(sandbox_id: &SandboxName) -> anyhow::Result<()> {
@@ -1640,16 +1604,10 @@ mod cli {
         }
 
         println!("Name:      {}", sandbox_id);
-        if let Some(state) = client.settled_state() {
+        if let Some(state) = client.read_state() {
             println!("State:     {:?}", state.state);
             println!("PID:       {:?}", state.pid);
             println!("Exit code: {:?}", state.exit_code);
-            if client.is_unseen(&state) {
-                println!(
-                    "Ended:     {}",
-                    nanosb_host::supervisor::client::ENDED_UNSEEN
-                );
-            }
             println!("Started:   {}", state.started_at);
             println!("Config:    {}", state.config_hash);
             for n in &state.notices {
@@ -1708,15 +1666,6 @@ mod cli {
         Ok(())
     }
 
-    /// `files` as they are named from any folder.
-    fn whole_paths(files: &[String]) -> Vec<String> {
-        let whole = |f: &String| match std::path::absolute(f) {
-            Ok(path) => path.to_string_lossy().into_owned(),
-            Err(_) => f.clone(),
-        };
-        files.iter().map(whole).collect()
-    }
-
     #[allow(clippy::too_many_arguments)]
     async fn cmd_run_next(
         sandbox_name: &SandboxName,
@@ -1724,7 +1673,6 @@ mod cli {
         cpus: u32,
         memory: u32,
         env_vars: &[(String, String)],
-        env_args: &[String],
         env_files: &[String],
         ports: &[(u16, u16)],
         timeout: u32,
@@ -1817,9 +1765,8 @@ mod cli {
 
         let origin = nanosb_cli::deploy::Origin::cli(
             env_vars.iter().map(|(k, _)| k.clone()).collect(),
-            whole_paths(env_files),
-        )
-        .with_flags(env_args);
+            env_files.to_vec(),
+        );
 
         let json_mode = matches!(format, OutputFormat::Json);
         if json_mode && follow {
@@ -1856,27 +1803,47 @@ mod cli {
             println!("{} Sandbox {} started", "✓".green(), sandbox_name.bold());
         }
 
-        let mut log = nanosb_host::supervisor::log_tail::LogTail::new(client.console_log_path());
+        let log_path = client.console_log_path();
+        let mut offset = 0u64;
         let mut captured = String::new();
-        let exit_code = loop {
-            // The state first: what its end leaves in the log is read then.
-            let ended = client.settled_state().filter(|s| !s.state.is_active());
-            let new = log.read().unwrap_or_default();
-            if follow && !json_mode {
-                use std::io::Write;
-                print!("{new}");
-                std::io::stdout().flush().ok();
-            } else {
-                captured.push_str(&new);
-            }
-            if let Some(state) = ended {
-                if client.is_unseen(&state) {
-                    eprintln!("{}", nanosb_host::supervisor::client::ENDED_UNSEEN);
+        let mut exit_code: i32 = 0;
+        loop {
+            if let Ok(meta) = std::fs::metadata(&log_path) {
+                let len = meta.len();
+                if len < offset {
+                    offset = 0;
                 }
-                break state.exit_code.unwrap_or(255);
+                if len > offset {
+                    use std::io::{Read, Seek, SeekFrom, Write};
+                    if let Ok(mut f) = std::fs::File::open(&log_path) {
+                        let _ = f.seek(SeekFrom::Start(offset));
+                        let mut buf = Vec::new();
+                        let _ = f.read_to_end(&mut buf);
+                        offset = len;
+                        let chunk = String::from_utf8_lossy(&buf).to_string();
+                        if follow && !json_mode {
+                            print!("{}", chunk);
+                            std::io::stdout().flush().ok();
+                        } else {
+                            captured.push_str(&chunk);
+                        }
+                    }
+                }
+            }
+            if let Some(state) = client.read_state() {
+                if matches!(
+                    state.state,
+                    crate::supervisor::SandboxState::Stopped
+                        | crate::supervisor::SandboxState::Error
+                ) {
+                    if let Some(code) = state.exit_code {
+                        exit_code = code;
+                    }
+                    break;
+                }
             }
             tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-        };
+        }
 
         if json_mode {
             let json = serde_json::json!({
@@ -1961,7 +1928,6 @@ mod cli {
             cpus,
             memory,
             &env_vars,
-            env_args,
             &env_files,
             ports,
             timeout,
@@ -2170,7 +2136,7 @@ mod cli {
                 continue;
             }
             let client = crate::supervisor::client::SupervisorClient::at(dir.clone());
-            let state = client.settled_state();
+            let state = client.read_state();
             let running = client.is_running();
             // `is_running` is authoritative: a persisted `running` state whose
             // supervisor is gone (dead/reused PID) must not display as Running.
@@ -2358,8 +2324,9 @@ mod cli {
                         nanosb_host::supervisor::save_progress::moving(client.sandbox_dir());
                     if let (Some(p), false) = (saving, said_saving) {
                         eprintln!(
-                            "Saving the sandbox's work to the project ({} MB so far)",
-                            p.moved_bytes / 1_000_000
+                            "Saving the sandbox's work to the project{}",
+                            nanosb_host::supervisor::save_progress::size(p.moved_bytes)
+                                .map_or_else(String::new, |size| format!(" ({size} so far)"))
                         );
                         said_saving = true;
                     }
@@ -2376,6 +2343,9 @@ mod cli {
                     );
                 }
                 println!("{} Stopped {}", "✓".green(), sandbox_id.bold());
+                if let Some(saved) = nanosb_host::deploy::saved_at_stop(client.sandbox_dir()) {
+                    println!("{saved}");
+                }
                 // What the stop left undone.
                 for n in client.boot_notices().iter().filter(|n| !told.contains(n)) {
                     eprintln!("{} {n}", "notice:".yellow());
@@ -2566,7 +2536,7 @@ mod cli {
                 })
                 .unwrap_or((0, 0));
             let client = crate::supervisor::client::SupervisorClient::new(&name);
-            let state = client.settled_state();
+            let state = client.read_state();
             let running = client.is_running();
             let status = if running {
                 match state.as_ref().map(|s| &s.state) {
@@ -3226,27 +3196,42 @@ mod cli {
             }
         }
 
-        // 3. gvproxy processes of sandboxes whose supervisor was killed.
+        // 3. Orphaned gvproxy processes left behind when a supervisor died
+        // without running its cleanup (PPID 1 = reparented to init).
         let mut killed_gvproxy = 0usize;
-        let ps = std::process::Command::new("ps")
-            .args(["-ww", "-eo", "pid=,ppid=,command="])
-            .output();
-        let list = ps.map(|ps| ps.stdout).unwrap_or_default();
-        for pid in nanosb_host::left_gvproxy::in_list(&String::from_utf8_lossy(&list)) {
-            if dry_run {
-                killed_gvproxy += 1;
-                println!("Would kill orphaned gvproxy (pid {})", pid);
-                continue;
-            }
-            match nanosb_platform::process::terminate(
-                pid,
-                nanosb_platform::process::StopKind::Graceful,
-            ) {
-                Ok(()) => {
-                    killed_gvproxy += 1;
-                    println!("Killed orphaned gvproxy (pid {})", pid);
+        if let Ok(output) = std::process::Command::new("ps")
+            .args(["-eo", "pid,ppid,command"])
+            .output()
+        {
+            for line in String::from_utf8_lossy(&output.stdout).lines() {
+                let mut fields = line.split_whitespace();
+                let Some(pid) = fields.next().and_then(|p| p.parse::<i32>().ok()) else {
+                    continue;
+                };
+                let Some(ppid) = fields.next().and_then(|p| p.parse::<i32>().ok()) else {
+                    continue;
+                };
+                let rest: String = fields.collect::<Vec<_>>().join(" ");
+                if ppid != 1 || !rest.contains("gvproxy") {
+                    continue;
                 }
-                Err(e) => eprintln!("Failed to kill orphaned gvproxy (pid {}): {}", pid, e),
+                if dry_run {
+                    killed_gvproxy += 1;
+                    println!("Would kill orphaned gvproxy (pid {})", pid);
+                } else {
+                    match nanosb_platform::process::terminate(
+                        pid,
+                        nanosb_platform::process::StopKind::Graceful,
+                    ) {
+                        Ok(()) => {
+                            killed_gvproxy += 1;
+                            println!("Killed orphaned gvproxy (pid {})", pid);
+                        }
+                        Err(e) => {
+                            eprintln!("Failed to kill orphaned gvproxy (pid {}): {}", pid, e)
+                        }
+                    }
+                }
             }
         }
 

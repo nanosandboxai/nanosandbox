@@ -151,7 +151,6 @@ fn admit_then_write(
 
 /// Write the files a supervisor reads at start; returns its log file.
 fn write_spawn_files(sp: &SupervisorSpawn) -> anyhow::Result<std::fs::File> {
-    // (The supervisor clears the last run's logs out of it, once it goes on.)
     std::fs::create_dir_all(sp.sandbox_dir.join("logs"))?;
     // Every front door gets an env salt, so the supervisor records an env
     // digest `nanosb apply` can compare.
@@ -384,7 +383,6 @@ pub fn prepare_agent_spawn(
         }
     }
 
-    let own_env = crate::boot_env::own_env(config, &rc.env);
     let config_json = serde_json::to_string(&rc)
         .map_err(|e| anyhow::anyhow!("Failed to serialize config: {}", e))?;
     let (config_json, boot_env_json) = extract_boot_env(&config_json)
@@ -406,12 +404,8 @@ pub fn prepare_agent_spawn(
             sandbox_dir: sandbox_dir.to_path_buf(),
             config_json,
             extra_mounts_json,
-            origin_json: {
-                let mut origin = Origin::given(&boot_env_json);
-                origin.own_env.extend(own_env);
-                origin.to_json()
-            },
             boot_env_json,
+            origin_json: Origin::cli(Vec::new(), Vec::new()).to_json(),
             timeout_secs: rc.timeout_secs,
         },
         exec_pty: interactive_exec

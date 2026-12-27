@@ -1704,20 +1704,6 @@ again when the move finishes. **Downgrading the app after the move is
 not supported**: an older app sees no app-wide variables and refuses the
 version 2 sandbox files.
 
-Starting a stopped sandbox (`start_env.rs`). Its values are in none of its files,
-so a Start or Restart looks them up as its create did: the picks and the env file
-saved for it, the provider keys, `--use-env`. It has the names it had, with the
-values of now; a changed set of picks waits for the recreate. A fork is looked up
-as the sandbox it was made from, and one made by the CLI, the TUI or a
-`sandbox.yml` where its records say (`nanosb_host::boot_env`). When a name is left
-without a value nothing is started, and the pane or the notification names it. A
-sandbox imported from a `sandbox.yml` (label `nanosb.imported`) gets what that file
-says with the values of now, looked up as at its import (the app's process, then the
-file's `env_file`); the login shell and the provider keys fill in what neither has. For a
-sandbox made outside the app a value may also have changed since its last run, and the
-app can't tell whose it is: it says so, with the `nanosb restart` command that takes
-the values of now.
-
 Changing a running sandbox's variables. The runtime's `restart` re-boots the
 sandbox's stored config, which cannot take a new environment, so a change is
 saved (pending: "Saved. Applies when you recreate the sandbox.") and applied
@@ -1881,11 +1867,15 @@ the clone (`nanosb_host::agent::save_and_remove_clone`, over
 `deploy::unsaved_work`). Nothing is created over such a disk, saved or not
 (`deploy::kept_work`, `refuse_unsaved_disk`). A Recreate's confirm says what the new
 sandbox won't have (`RecreateKeeps.loses`, sketch 2c⁗‴) and offers *Recreate anyway*
-(`sandbox_recreate` with `discard`; without it refused before anything stops). It has
+(`sandbox_recreate` with `discard`, the text the user was shown; without it, or when
+it is another one by now, refused before anything stops). It has
 to be stopped first (`deploy::stop_before_giving_up`, in `recreate_blocked`): only then
 is it known what its save brought. What was given up is kept in `given-up.json`
 (`deploy::give_up_disk_work`) until the new sandbox runs, so after a failed create a
-Remove, `nanosb gc` and `--prune` still ask; the disk and `state/` stay. Once a Stop, Kill or Remove saved it, the app names the
+Remove (with no offer to save: its records are gone), `nanosb gc` and `--prune` still
+ask, unless that create made the disk anew. It counts only in the process that was
+told so: a `nanosb run` under the name that would delete the disk is refused. The disk
+and `state/` stay. Once a Stop, Kill or Remove saved it, the app names the
 ref (`deploy::saved_work`, `ref` in `work.json`). One of rc1 to rc5 says at its start
 where it works (`deploy::older_workspace_notice`), and starts also when its unused
 clone is gone (`check_restart_mounts`). A Remove of one whose
@@ -4288,10 +4278,7 @@ of a terminal error line), and when a session's stream ends and the sandbox
 stops within 5 s. The reason comes from `state.json` (the supervisor's
 recorded start failure) or, for a sandbox an older supervisor stopped with a
 non-zero exit and no recorded failure, the VM's last two lines in its
-`supervisor.log`. When the supervisor went without a word, the reason is "It
-ended without a word: the computer restarted, or its process was killed.",
-with no exit code (the runtime's 255 means "not known") and no log lines; that
-is a plain stop, a failure only while the sandbox was starting. The pane shows the same centred view as a failed start: a
+`supervisor.log`. The pane shows the same centred view as a failed start: a
 headline (**Failed** with a red x, or **Stopped**), the reason in plain words
 (raw text in its tooltip) or "The sandbox is not running.", and **Start**,
 for an agent pane that can continue one, a menu beside Start with
@@ -4490,8 +4477,10 @@ row goes out at once, without waiting for a list:
   longest time and a margin) it stays `stopping` with
   `overdue` set, and Kill is offered again. Not while a save of its work moves
   on (Windows, `save-progress.json`): then the row carries `saving_bytes`, says
-  "Saving its work · N MB", and the pane's Stopping the VM step says so too;
+  "Saving its work · N MB" (no size below 1 MB, as while only git works), and the pane's Stopping the VM step says so too;
   only once the save stalls (20 s without progress) or after 2 h is it late.
+  What the end of a stop has to say (`state.json` `notices` that the run did not
+  have before) comes as a notification.
 - A refused or failed request is forgotten at once: the row shows the real
   state again and the error is a notification. A Remove whose stop was taken
   but timed out stays `stopping` (overdue), because it is.
@@ -4676,8 +4665,8 @@ It reads these from the core beyond the sandbox's table row:
   call — `started_ms` (`started_at`), `stopped_ms` (`exited_at_ms`; a
   terminal state written by an older supervisor has none, so the file's
   modification time, the moment that state was written, stands in; a state
-  that still reads starting or running, its supervisor gone, ended at the last
-  word in its files, as the helper says), `exit_code`, and
+  that still reads starting or running, its supervisor gone, has no stop
+  time), `exit_code`, and
   `failed` / `reason` read exactly as a [stopped pane](#a-pane-whose-sandbox-is-not-running)
   reads them (the recorded `failure`, else the VM's last log lines for an
   exit the app did not ask for; a plain stop has no reason). `null` while

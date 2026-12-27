@@ -8,7 +8,6 @@
 
 pub mod agent;
 pub mod apply;
-pub mod boot_env;
 pub mod capacity;
 pub mod clone_ops;
 pub mod deploy;
@@ -16,7 +15,6 @@ pub mod disk;
 pub mod doctor;
 pub mod gitcmd;
 pub mod installations;
-pub mod left_gvproxy;
 pub mod lock;
 pub mod mounts;
 pub mod spec;

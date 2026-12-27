@@ -217,7 +217,6 @@ fn label(c: &mut sandbox::AgentSandboxConfig) {
         .as_ref()
         .map(|p| p.path.display().to_string());
     let labels = &mut c.sandbox.labels;
-    labels.insert(label_keys::IMPORTED.into(), "true".into());
     if let Some(a) = agent {
         labels.insert(label_keys::AGENT.into(), a);
     }

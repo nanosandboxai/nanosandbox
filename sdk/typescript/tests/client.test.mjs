@@ -87,7 +87,7 @@ class FakeHelper {
               type: "hello_ok",
               protocol: this.protocol,
               helper_version: "test",
-              capabilities: this.capabilities ?? ["lifecycle", "exec", "fs", "logs", "metrics"],
+              capabilities: ["lifecycle", "exec", "fs", "logs", "metrics"],
             }) + "\n",
           );
           continue;
@@ -358,20 +358,6 @@ test("killWith sends signal 15", async () => {
     await client.sandbox("a").killWith(15);
     const req = helper.requests().find((r) => r.type === "kill");
     assert.equal(req.signal, 15);
-  });
-});
-
-test("start sends the environment to a helper that takes it", async () => {
-  await withHelper(async (helper) => {
-    let client = await SandboxClient.connect(helper.path);
-    await assert.rejects(client.sandbox("a").start({ K: "v" }), { code: "unsupported" });
-    helper.capabilities = ["lifecycle", "start_env"];
-    client = await SandboxClient.connect(helper.path);
-    for (const verb of ["start", "restart"]) {
-      helper.push({ type: "ok", version: "1" });
-      await client.sandbox("a")[verb]({ K: "v" });
-      assert.deepEqual(helper.requests().find((r) => r.type === verb).env, { K: "v" });
-    }
   });
 });
 

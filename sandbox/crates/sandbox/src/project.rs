@@ -1212,6 +1212,75 @@ fn legacy_state_home() -> PathBuf {
     state_home()
 }
 
+/// Which of the commits `ids` no ref of the user's repository at `path` has: one that
+/// only lies there may be deleted by git at any time.
+pub fn missing_commits(path: &Path, ids: &[String]) -> Result<Vec<String>, String> {
+    let repo = crate::user_repo::UserRepo::of(path, None)?.open()?;
+    let said = |e: git2::Error| e.message().to_string();
+    // Most are where the save put them.
+    let mut tips = std::collections::HashSet::new();
+    for r in repo.references().map_err(said)? {
+        let commit = r.and_then(|r| r.peel_to_commit());
+        tips.extend(commit.ok().map(|c| c.id()));
+    }
+    let mut missing = Vec::new();
+    for text in ids {
+        let found = match git2::Oid::from_str(text) {
+            Ok(id) => tips.contains(&id) || on_a_ref(&repo, id).map_err(said)?,
+            Err(_) => false,
+        };
+        if !found {
+            missing.push(text.clone());
+        }
+    }
+    Ok(missing)
+}
+
+/// The ref to show for the commit `id` in the user's repository at `path`: `first` if it
+/// has that, else one of nanosandbox's that does, else any. `None`: nobody knows.
+pub fn ref_that_holds(path: &Path, first: &str, id: &str) -> Option<String> {
+    let repo = crate::user_repo::UserRepo::of(path, None)
+        .ok()?
+        .open()
+        .ok()?;
+    let id = git2::Oid::from_str(id).ok()?;
+    let has = |r: &git2::Reference<'_>| {
+        let tip = r.peel_to_commit().map(|c| c.id());
+        tip.is_ok_and(|tip| tip == id || repo.graph_descendant_of(tip, id).unwrap_or(false))
+    };
+    if repo.find_reference(first).is_ok_and(|r| has(&r)) {
+        return Some(first.to_string());
+    }
+    let named = |glob: &str| {
+        let mut all = repo.references_glob(glob).ok()?.flatten();
+        let one = all.find(|r| !r.name_bytes().starts_with(b"refs/nanosb-incoming/") && has(r))?;
+        Some(String::from_utf8_lossy(one.name_bytes()).into_owned())
+    };
+    ["refs/nanosb/*", "refs/nanosb-more/*", "refs/*"]
+        .into_iter()
+        .find_map(named)
+}
+
+/// Whether a ref of `repo` has the commit `id` in its history.
+fn on_a_ref(repo: &git2::Repository, id: git2::Oid) -> Result<bool, git2::Error> {
+    let commit = match repo.find_commit(id) {
+        Err(e) if e.code() == git2::ErrorCode::NotFound => return Ok(false),
+        commit => commit?,
+    };
+    let mut walk = repo.revwalk()?;
+    walk.push_glob("refs/*")?;
+    // What is older is of no interest.
+    for parent in commit.parent_ids() {
+        walk.hide(parent)?;
+    }
+    for at in walk {
+        if at? == id {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Where every project's clones live: `<state root>/clones` (what
 /// `nanosb gc` scans).
 pub fn clones_root() -> PathBuf {
@@ -2604,13 +2673,16 @@ fn is_checked_out(source: &git2::Repository, name: &str) -> bool {
     on(source) || others.any(|o| on(&o))
 }
 
-/// Whether a ref of `source` other than `but` has commit `id` in its history.
+/// Whether a ref of `source` other than `but` has commit `id` in its history. One whose
+/// name differs from `but` only in letter case is taken for it: on macOS and Windows
+/// they are one file, and what `but` is set to next, that one has too.
 fn elsewhere(source: &git2::Repository, id: git2::Oid, but: &str) -> bool {
     let reached = || -> Result<bool, git2::Error> {
         let mut walk = source.revwalk()?;
         walk.push(id)?;
         for r in source.references()?.flatten() {
-            if r.name_bytes() != but.as_bytes() {
+            let name = String::from_utf8_lossy(r.name_bytes()).to_lowercase();
+            if name != but.to_lowercase() {
                 if let Ok(c) = r.peel_to_commit() {
                     walk.hide(c.id())?;
                 }
@@ -5384,6 +5456,58 @@ pub(crate) mod tests {
         std::fs::write(dir.join(file), file).unwrap();
         git_in(dir, &["add", file]);
         git_in(dir, &["commit", "-q", "-m", file]);
+    }
+
+    /// Whether a ref of `repo` has the commit `id`.
+    fn held(repo: &Path, id: &str) -> bool {
+        let repo = git2::Repository::open(repo).unwrap();
+        on_a_ref(&repo, git2::Oid::from_str(id).unwrap()).unwrap()
+    }
+
+    /// Branches whose names differ only in letter case, as a guest on Linux can make
+    /// them: each keeps its commit, also where the project's disk takes the two names
+    /// for one (macOS, Windows).
+    #[test]
+    fn branches_that_differ_in_case_are_all_saved() {
+        let _home = TestHome::new();
+        let (_tmp, repo, mut pm, clone) = worked_clone("case0001");
+        let mut made = Vec::new();
+        for (branch, file) in [("Fix", "upper"), ("fix", "lower")] {
+            git_in(&clone, &["checkout", "-q", "-b", branch, "nanosb/case0001"]);
+            commit_in(&clone, file);
+            made.push(rev(&clone, "HEAD").unwrap());
+            // Both can be there on such a disk too.
+            git_in(&clone, &["pack-refs", "--all"]);
+        }
+        git_in(&clone, &["checkout", "-q", "nanosb/case0001"]);
+        pm.teardown_with_notes().unwrap();
+        assert!(!clone.exists());
+        for id in &made {
+            assert!(held(&repo, id), "{id} is on no ref");
+        }
+    }
+
+    /// Two sandboxes, one on `Fix` and one on `fix`: the save of the second leaves the
+    /// first one's work on a ref.
+    #[test]
+    fn a_save_never_takes_a_ref_that_differs_in_case() {
+        let _home = TestHome::new();
+        let tmp = TempDir::new().unwrap();
+        let repo = tmp.path().join("app");
+        std::fs::create_dir(&repo).unwrap();
+        git_init(&repo);
+        let mut made = Vec::new();
+        for (id, branch) in [("case0002", "nanosb/Fix"), ("case0003", "nanosb/fix")] {
+            let mut pm = ProjectMount::detect(&repo).unwrap();
+            let named = BranchStrategy::Named(branch.into());
+            let clone = pm.setup(id, &named).unwrap();
+            commit_in(&clone, id);
+            made.push(rev(&clone, "HEAD").unwrap());
+            pm.teardown_with_notes().unwrap();
+        }
+        for id in &made {
+            assert!(held(&repo, id), "{id} is on no ref");
+        }
     }
 
     /// The agent renamed its branch, deleted it and went on elsewhere, or
