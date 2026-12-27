@@ -108,14 +108,39 @@ if [ "$os" = darwin ] && command -v codesign >/dev/null 2>&1; then
   fi
 fi
 
+# One call at a time puts its files in place; one that comes after another has done
+# so leaves them, as the helper may run by then. (A folder is the lock that every
+# system has. It is held for a moment only: one whose process is gone, or that is
+# minutes old, is left from a call that was killed, and taken over.)
+lock="$home/.ensure-runtime.lock"
+tries=0
+until mkdir "$lock" 2>/dev/null; do
+  holder="$(cat "$lock/pid" 2>/dev/null || true)"
+  tries=$((tries + 1))
+  if [ "$tries" -gt 900 ]; then
+    echo "ensure-runtime: cannot take the lock $lock (process ${holder:-unknown})" >&2
+    exit 1
+  fi
+  if { [ -n "$holder" ] && ! kill -0 "$holder" 2>/dev/null; } || [ -n "$(find "$lock" -maxdepth 0 -mmin +1 2>/dev/null)" ]; then
+    mv "$lock" "$stage/lock.$tries" 2>/dev/null || sleep 0.2
+  else
+    sleep 0.2
+  fi
+done
+trap 'rm -rf "$tmp" "$stage" "$lock"' EXIT
+echo "$$" > "$lock/pid"
+[ -x "$bin" ] && exit 0
+
 mkdir -p "$home/bin" "$home/libs" "$home/guest-bin"
 # A stale Docker-netfilter marker would keep bridge networking advertised for
-# firmware without the overlay; the bundle carries a fresh one when it applies.
-rm -f "$home/libs/libkrunfw.docker-netfilter"
-(cd "$stage" && find . ! -type d ! -path ./bin/nanosb-runtime) | while IFS= read -r file; do
+# firmware without the overlay; the bundle carries one when it applies.
+stale="$home/libs/libkrunfw.docker-netfilter"
+[ -f "$stage/libs/libkrunfw.docker-netfilter" ] && stale=""
+(cd "$stage" && find . ! -type d ! -path ./bin/nanosb-runtime ! -path './lock.*') | while IFS= read -r file; do
   mkdir -p "$home/$(dirname "$file")"
   mv -f "$stage/$file" "$home/$file"
 done
+[ -z "$stale" ] || rm -f "$stale"
 mv -f "$stage/bin/nanosb-runtime" "$bin"
 
 [ -x "$bin" ] || { echo "ensure-runtime: install failed ($bin not executable)" >&2; exit 1; }

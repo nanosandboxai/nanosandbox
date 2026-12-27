@@ -290,14 +290,39 @@ public sealed class ManagedRuntime : IDisposable {
           fi
         fi
         
+        # One call at a time puts its files in place; one that comes after another has done
+        # so leaves them, as the helper may run by then. (A folder is the lock that every
+        # system has. It is held for a moment only: one whose process is gone, or that is
+        # minutes old, is left from a call that was killed, and taken over.)
+        lock="$home/.ensure-runtime.lock"
+        tries=0
+        until mkdir "$lock" 2>/dev/null; do
+          holder="$(cat "$lock/pid" 2>/dev/null || true)"
+          tries=$((tries + 1))
+          if [ "$tries" -gt 900 ]; then
+            echo "ensure-runtime: cannot take the lock $lock (process ${holder:-unknown})" >&2
+            exit 1
+          fi
+          if { [ -n "$holder" ] && ! kill -0 "$holder" 2>/dev/null; } || [ -n "$(find "$lock" -maxdepth 0 -mmin +1 2>/dev/null)" ]; then
+            mv "$lock" "$stage/lock.$tries" 2>/dev/null || sleep 0.2
+          else
+            sleep 0.2
+          fi
+        done
+        trap 'rm -rf "$tmp" "$stage" "$lock"' EXIT
+        echo "$$" > "$lock/pid"
+        [ -x "$bin" ] && exit 0
+        
         mkdir -p "$home/bin" "$home/libs" "$home/guest-bin"
         # A stale Docker-netfilter marker would keep bridge networking advertised for
-        # firmware without the overlay; the bundle carries a fresh one when it applies.
-        rm -f "$home/libs/libkrunfw.docker-netfilter"
-        (cd "$stage" && find . ! -type d ! -path ./bin/nanosb-runtime) | while IFS= read -r file; do
+        # firmware without the overlay; the bundle carries one when it applies.
+        stale="$home/libs/libkrunfw.docker-netfilter"
+        [ -f "$stage/libs/libkrunfw.docker-netfilter" ] && stale=""
+        (cd "$stage" && find . ! -type d ! -path ./bin/nanosb-runtime ! -path './lock.*') | while IFS= read -r file; do
           mkdir -p "$home/$(dirname "$file")"
           mv -f "$stage/$file" "$home/$file"
         done
+        [ -z "$stale" ] || rm -f "$stale"
         mv -f "$stage/bin/nanosb-runtime" "$bin"
         
         [ -x "$bin" ] || { echo "ensure-runtime: install failed ($bin not executable)" >&2; exit 1; }
@@ -373,17 +398,31 @@ public sealed class ManagedRuntime : IDisposable {
           }
         }
 
-        # Rename what is in $from to its place in $into, over what is there; $last last.
-        function Move-Files([string]$from, [string]$into, [string]$last) {
-          $files = [Collections.ArrayList]@([IO.Directory]::GetFiles($from, '*', [IO.SearchOption]::AllDirectories))
-          $files.Remove($last)
-          [void]$files.Add($last)
-          foreach ($file in $files) {
-            $to = [IO.Path]::Combine($into, $file.Substring($from.Length + 1))
-            [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($to))
-            [IO.File]::Delete($to)
-            [IO.File]::Move($file, $to)
+        # Rename $file, which is in $from, to its place in $into, over what is there.
+        function Move-File([string]$file, [string]$from, [string]$into) {
+          $to = [IO.Path]::Combine($into, $file.Substring($from.Length + 1))
+          [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($to))
+          [IO.File]::Delete($to)
+          [IO.File]::Move($file, $to)
+        }
+
+        # The file $path as a lock: gone with whoever holds it.
+        function Enter-Lock([string]$path) {
+          foreach ($try in 1..300) {
+            try {
+              return [IO.FileStream]::new($path, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite,
+                [IO.FileShare]::None, 1, [IO.FileOptions]::DeleteOnClose)
+            } catch {
+              $e = $_.Exception.GetBaseException()
+              # 32, 33: somebody has it. 5: it is just being deleted, or can't be made.
+              $code = $e.HResult -band 0xFFFF
+              if (-not ($code -eq 32 -or $code -eq 33 -or ($code -eq 5 -and $try -le 10))) {
+                Fail "cannot make the lock $path ($($e.Message))"
+              }
+              [Threading.Thread]::Sleep(200)
+            }
           }
+          Fail "another call is installing the runtime and does not end ($path)"
         }
 
         $home_ = $env:NANOSB_HOME
@@ -418,6 +457,7 @@ public sealed class ManagedRuntime : IDisposable {
         $tmp = Join-Path ([IO.Path]::GetTempPath()) ("nanosb-ensure-" + [Guid]::NewGuid().ToString('N'))
         New-Item -ItemType Directory -Path $tmp | Out-Null
         $stage = $null
+        $lock = $null
         try {
           $zip = Join-Path $tmp $asset
           # TLS 1.2 for Windows PowerShell 5.1 on older .NET defaults.
@@ -463,14 +503,28 @@ public sealed class ManagedRuntime : IDisposable {
           Expand-Zip $zip $stage
           $helper = [IO.Path]::Combine($stage, 'bin', 'nanosb-runtime.exe')
           if (-not [IO.File]::Exists($helper)) { Fail "install failed (no bin\nanosb-runtime.exe in $asset)" }
+
+          # One call at a time puts its files in place; one that comes after another has
+          # done so leaves them: a helper that runs can't be replaced.
+          $lock = Enter-Lock ([IO.Path]::Combine($home_, '.ensure-runtime.lock'))
+          if (Test-Path -LiteralPath $bin -PathType Leaf) { exit 0 }
           # A stale Docker-netfilter marker would keep bridge networking advertised for
-          # firmware without the overlay; the bundle carries a fresh one when it applies.
-          Remove-Item -LiteralPath (Join-Path $binDir 'libkrunfw.docker-netfilter') -Force -ErrorAction SilentlyContinue
-          Move-Files $stage $home_ $helper
+          # firmware without the overlay; the bundle carries one when it applies.
+          $marker = [IO.Path]::Combine('bin', 'libkrunfw.docker-netfilter')
+          $stale = -not [IO.File]::Exists([IO.Path]::Combine($stage, $marker))
+          foreach ($file in [IO.Directory]::GetFiles($stage, '*', [IO.SearchOption]::AllDirectories)) {
+            if ($file -ne $helper) { Move-File $file $stage $home_ }
+          }
+          if ($stale) { [IO.File]::Delete([IO.Path]::Combine($home_, $marker)) }
+          Move-File $helper $stage $home_
         } catch {
-          Fail "install failed: $($_.Exception.Message)"
+          $why = $_.Exception.Message
+          # (An installer that knows no lock can have been faster.)
+          if (Test-Path -LiteralPath $bin -PathType Leaf) { exit 0 }
+          Fail "install failed: $why"
         } finally {
           Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
+          if ($lock) { $lock.Dispose() }
           if ($stage) { Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue }
         }
 

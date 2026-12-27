@@ -14,8 +14,10 @@ import tarfile
 import tempfile
 import textwrap
 import threading
+import time
 import unittest
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest import mock
 
@@ -297,7 +299,7 @@ class _Release(unittest.TestCase):
 
     def provision(self, sha256=None):
         sha256 = sha256 or hashlib.sha256(self.bundle.read_bytes()).hexdigest()
-        (self.served / f"{self.bundle.name}.sha256").write_text(f"{sha256}  {self.bundle.name}\n")
+        (self.served / f"{self.bundle.name}.sha256").write_bytes(f"{sha256}  {self.bundle.name}\n".encode())
         script = "ensure-runtime.ps1" if self.windows else "ensure-runtime.sh"
         command = runtime.provisioner_command(str(_SCRIPTS / script), self.windows, os.environ)
         return subprocess.run(command, env=self.env, capture_output=True, text=True, errors="replace")
@@ -336,6 +338,64 @@ class InstallTest(_Release):
         self.assertEqual(said.returncode, 1)
         self.assertIn("sha256 mismatch", said.stderr)
         self.assertFalse(self.home.exists())
+
+    def test_a_runtime_that_came_meanwhile_stays(self):
+        """Installed and running by the time this call has its own ready: Windows
+        does not let go of a program that runs. The bundle has no marker of the
+        firmware, and that of the other one stays with its files."""
+        marker = self.home / ("bin" if self.windows else "libs") / "libkrunfw.docker-netfilter"
+        opened = []
+
+        def other(path):
+            if path.endswith(self.bundle.name) and not opened:
+                for file, data in ((marker, b"6.12"), (self.helper, b"the other's")):
+                    file.parent.mkdir(parents=True, exist_ok=True)
+                    file.write_bytes(data)
+                    file.chmod(0o755)
+                opened.append(open(self.helper, "rb"))
+                self.addCleanup(opened[0].close)
+
+        with mock.patch.object(Quiet, "before", staticmethod(other)):
+            said = self.provision()
+        self.assertEqual(said.returncode, 0, said.stderr)
+        self.assertEqual(opened[0].read(), b"the other's")
+        found = {p.relative_to(self.home).as_posix(): p.read_bytes() for p in self.home.rglob("*") if p.is_file()}
+        self.assertEqual(found, {marker.relative_to(self.home).as_posix(): b"6.12",
+                                 self.helper.relative_to(self.home).as_posix(): b"the other's"})
+
+    def test_many_at_once_all_have_it(self):
+        with ThreadPoolExecutor(6) as pool:
+            (self.served / f"{self.bundle.name}.sha256").write_text(hashlib.sha256(self.bundle.read_bytes()).hexdigest())
+            for said in list(pool.map(lambda _: self.provision(), range(6))):
+                self.assert_installed(said)
+
+    @unittest.skipIf(os.name == "nt", "the lock goes with its process there")
+    def test_the_lock_of_a_killed_call_is_taken_over(self):
+        """Also when another process has its number by now: nobody holds it for long."""
+        gone = subprocess.Popen(["true"])
+        gone.wait()
+        for pid, age in ((gone.pid, 0), (os.getpid(), 600), ("", 600)):
+            with self.subTest(pid=pid, age=age):
+                shutil.rmtree(self.home, ignore_errors=True)
+                lock = self.home / ".ensure-runtime.lock"
+                lock.mkdir(parents=True)
+                (lock / "pid").write_text(str(pid))
+                os.utime(lock, (time.time() - age,) * 2)
+                began = time.monotonic()
+                self.assert_installed(self.provision())
+                self.assertLess(time.monotonic() - began, 10)
+                self.assertFalse(lock.exists())
+
+    @unittest.skipUnless(os.name == "nt", "a file is the lock there")
+    def test_a_lock_that_cannot_be_made_is_said_at_once(self):
+        lock = self.home / ".ensure-runtime.lock"
+        lock.mkdir(parents=True)
+        began = time.monotonic()
+        said = self.provision()
+        self.assertEqual(said.returncode, 1, said.stderr)
+        self.assertIn(str(lock), said.stderr)
+        self.assertNotIn("another call", said.stderr)
+        self.assertLess(time.monotonic() - began, 20)
 
 
 @unittest.skipUnless(os.name == "nt", "Windows PowerShell")
@@ -381,6 +441,14 @@ class ModulesOfPowerShell7(_Release):
 
 
 class Quiet(http.server.SimpleHTTPRequestHandler):
+    @staticmethod
+    def before(path):
+        pass
+
+    def do_GET(self):
+        self.before(self.path)
+        super().do_GET()
+
     def log_message(self, *args):
         pass
 
