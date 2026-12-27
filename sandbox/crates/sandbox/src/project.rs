@@ -1925,12 +1925,19 @@ struct Alone(PathBuf, #[allow(dead_code)] Option<Removing>);
 impl Alone {
     /// `Err`: another one saves it all the time.
     fn with(clone: &Path) -> Result<Self, String> {
+        let held = Self::unless(clone, &|| false)?;
+        held.ok_or_else(|| "it was given up".to_string())
+    }
+
+    /// `Ok(None)`: `stopped` said so before it was held.
+    fn unless(clone: &Path, stopped: &dyn Fn() -> bool) -> Result<Option<Self>, String> {
         let mut marker = None;
         if !ALONE.with_borrow(|all| all.iter().any(|c| c == clone)) {
             let name = clone.file_name().unwrap_or_default().to_string_lossy();
             let place = clone.with_file_name(format!("{SAVING_PREFIX}{name}"));
-            marker = match Removing::within(place, LOOKED_AT) {
+            marker = match Removing::within(place, LOOKED_AT, stopped) {
                 Ok(Some(held)) => Some(held),
+                Ok(None) if stopped() => return Ok(None),
                 Ok(None) => {
                     return Err(format!(
                         "another program is saving the clone {}. Try again in a moment",
@@ -1941,8 +1948,11 @@ impl Alone {
                 Err(_) => None,
             };
         }
+        if stopped() {
+            return Ok(None);
+        }
         ALONE.with_borrow_mut(|all| all.push(clone.to_path_buf()));
-        Ok(Self(clone.to_path_buf(), marker))
+        Ok(Some(Self(clone.to_path_buf(), marker)))
     }
 }
 
@@ -1989,11 +1999,15 @@ impl Removing {
     fn of(clone: &Path) -> Option<Self> {
         // A start that looks at it ([`removal_under_way`]) has it for a moment.
         let moment = std::time::Duration::from_millis(500);
-        Self::within(removing_marker(clone), moment).ok()?
+        Self::within(removing_marker(clone), moment, &|| false).ok()?
     }
 
-    /// `Ok(None)`: another one has `marker` for longer than `wait`.
-    fn within(marker: PathBuf, wait: std::time::Duration) -> std::io::Result<Option<Self>> {
+    /// `Ok(None)`: another one has `marker` for longer than `wait`, or until `stopped`.
+    fn within(
+        marker: PathBuf,
+        wait: std::time::Duration,
+        stopped: &dyn Fn() -> bool,
+    ) -> std::io::Result<Option<Self>> {
         let until = std::time::Instant::now() + wait;
         loop {
             let taken = Self::take(marker.clone());
@@ -2002,7 +2016,7 @@ impl Removing {
                 Ok(held) => held.is_none(),
                 Err(e) => cfg!(windows) && e.kind() == std::io::ErrorKind::PermissionDenied,
             };
-            if !again || std::time::Instant::now() > until {
+            if !again || stopped() || std::time::Instant::now() > until {
                 return taken;
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
@@ -4147,11 +4161,19 @@ impl ProjectMount {
     /// The ProjectMount can later be used with `mount_config()` or serialized into
     /// a session file for resume.
     pub fn suspend(&mut self) -> Result<(), String> {
+        self.suspend_unless(&|| false)
+    }
+
+    /// [`ProjectMount::suspend`], unless `stopped` before it begins: it may wait for
+    /// another program that saves the clone.
+    pub fn suspend_unless(&mut self, stopped: &dyn Fn() -> bool) -> Result<(), String> {
         let clone_base = match &self.worktree_base {
             Some(base) => base.clone(),
             None => return Ok(()),
         };
-        let _alone = Alone::with(&clone_base)?;
+        let Some(_alone) = Alone::unless(&clone_base, stopped)? else {
+            return Ok(());
+        };
 
         match &self.layout {
             ProjectLayout::SingleRepo { repo_path, .. } => {
@@ -6379,6 +6401,19 @@ pub(crate) mod tests {
         let held = Alone::with(&clone).unwrap();
         let within = Alone::with(&clone).unwrap();
         drop(within);
+        // One that is stopped waits no longer, and saves nothing.
+        let (mut stopped, asked) = (pm.clone(), std::sync::atomic::AtomicBool::new(false));
+        std::thread::scope(|s| {
+            let asked = &asked;
+            let is = move || asked.load(std::sync::atomic::Ordering::SeqCst);
+            let save = s.spawn(move || stopped.suspend_unless(&is));
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            assert!(!save.is_finished());
+            asked.store(true, std::sync::atomic::Ordering::SeqCst);
+            save.join().unwrap().unwrap();
+        });
+        assert!(rev(&src, "refs/nanosb/alone001").is_none());
+
         let ended = std::sync::atomic::AtomicBool::new(false);
         let mut other = pm.clone();
         std::thread::scope(|s| {

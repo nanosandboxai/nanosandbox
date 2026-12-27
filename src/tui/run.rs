@@ -1919,10 +1919,8 @@ fn sandbox_ended(
             let Ok(_held) = nanosb_host::starting::claim(&dir) else {
                 return;
             };
-            if asked.load(std::sync::atomic::Ordering::SeqCst) {
-                return;
-            }
-            if let Err(e) = mount.suspend() {
+            let stopped = || asked.load(std::sync::atomic::Ordering::SeqCst);
+            if let Err(e) = mount.suspend_unless(&stopped) {
                 let _ = tx.send(AppEvent::Notice(format!(
                     "The work of '{title}' is only in its clone {}: {e}",
                     clone.display()
