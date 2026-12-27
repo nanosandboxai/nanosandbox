@@ -345,6 +345,8 @@ pub struct AgentPanel {
     pub env: HashMap<String, String>,
     /// Where the values in `env` came from; none for a derived one.
     pub env_from: HashMap<String, sandbox::session::EnvFrom>,
+    /// What a resume did not get, to be saved again.
+    pub lacks: Option<Lacks>,
     /// `/stop` was asked for, and no start since.
     pub stop_asked: bool,
     /// The last start of its sandbox failed.
@@ -448,6 +450,7 @@ impl AgentPanel {
             sandbox_id_short: String::new(),
             env: HashMap::new(),
             env_from: HashMap::new(),
+            lacks: None,
             stop_asked: false,
             start_failed: false,
             env_changed: false,
@@ -556,6 +559,16 @@ impl AgentPanel {
             .map(|c| c.sandbox.cpus)
             .unwrap_or(0)
     }
+}
+
+/// What a panel's saved session names and a resume found no value for.
+pub struct Lacks {
+    /// Variables, and where their value came from, if that is known.
+    pub env: Vec<(String, Option<sandbox::session::EnvFrom>)>,
+    /// MCP servers, as in `config`.
+    pub servers: Vec<String>,
+    /// The config as it was saved.
+    pub config: Box<sandbox::AgentSandboxConfig>,
 }
 
 /// The start of a panel's sandbox, from its first step until the event that

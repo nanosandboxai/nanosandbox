@@ -310,6 +310,22 @@ pub fn give_back(config: &mut AgentSandboxConfig, now: Option<&AgentSandboxConfi
     lacking.into_iter().collect()
 }
 
+/// Put the MCP servers `names`, which [`give_back`] found lacking, into `config` as
+/// `saved` has them: so the next session has them too.
+pub fn keep_lacking(
+    config: &mut AgentSandboxConfig,
+    mut saved: AgentSandboxConfig,
+    names: &[String],
+) {
+    for (servers, saved) in servers_of(config).into_iter().zip(servers_of(&mut saved)) {
+        for name in names {
+            if let Some(server) = saved.remove(name) {
+                servers.insert(name.clone(), server);
+            }
+        }
+    }
+}
+
 // ── Session implementation ───────────────────────────────────────────
 
 impl Session {
@@ -716,6 +732,17 @@ mod tests {
             [(&"EMPTY".into(), &"".into())]
         );
         assert_eq!(config.mcp_servers["plain"].command, "p");
+        let mut again = config.clone();
+        keep_lacking(
+            &mut again,
+            saved.clone(),
+            &["local".into(), "remote".into()],
+        );
+        assert_eq!(json(&again)["mcp_servers"], json(saved)["mcp_servers"]);
+        assert_eq!(
+            json(&again)["resolved_agent"],
+            json(saved)["resolved_agent"]
+        );
         assert!(config.resolved_agent.unwrap().mcp_servers.is_empty());
 
         // An older nanosb saved the values.

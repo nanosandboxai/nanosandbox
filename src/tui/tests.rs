@@ -1398,6 +1398,57 @@ async fn a_resume_of_an_older_session_says_what_the_host_gave() {
     assert!(said.contains(host), "{said}");
 }
 
+/// The agent's key is the host's now, not the one an older nanosb saved, and it
+/// is said.
+#[tokio::test]
+async fn the_hosts_key_wins_over_one_in_an_older_session() {
+    ensure_test_agent_env();
+    let mut session = resumable(None, &[], &[]);
+    let panel = &mut session.panels[0];
+    panel.config.sandbox.image = "claude".into();
+    let old = ("ANTHROPIC_API_KEY".to_string(), "old".to_string());
+    panel.env_keys = vec![old.0.clone()];
+    panel.config.sandbox.env = [old].into();
+    let mut app = App::new();
+    let (tx, _rx) = mpsc::unbounded_channel();
+    super::run::resume_session(&mut app, &session, &[], &tx).unwrap();
+    drop_starts(&mut app);
+    assert_eq!(app.panels[0].env["ANTHROPIC_API_KEY"], "test-anthropic");
+    let said = &app.system_messages[0].content;
+    assert!(said.contains("ANTHROPIC_API_KEY from the host"), "{said}");
+}
+
+/// What a resume lacks is in the session that is saved next: a later one, with
+/// the value there again, gets it.
+#[tokio::test]
+async fn what_a_resume_lacks_is_saved_again() {
+    use sandbox::session::EnvFrom::Typed;
+    let _env = crate::deploy::SPAWN_ENV.lock().await;
+    ensure_fake_running_supervisor();
+    let mut session = resumable(Some(&[("GONE", Typed)]), &["GONE"], &[]);
+    let server: sandbox::McpServerConfig =
+        serde_json::from_value(serde_json::json!({"type": "http"})).unwrap();
+    let servers = &mut session.panels[0].config.mcp_servers;
+    servers.insert("remote".into(), server);
+    let tmp = tempfile::tempdir().unwrap();
+    let project = tmp.path().canonicalize().unwrap();
+    let mut app = App::new();
+    app.project_path = Some(project.clone());
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    super::run::resume_session(&mut app, &session, &[], &tx).unwrap();
+    drop_starts(&mut app);
+    let config = app.panels[0].original_config.as_ref().unwrap();
+    assert!(config.mcp_servers.is_empty(), "the agent does not get it");
+    shut_down(&mut app, &mut rx, None).await;
+    let saved = sandbox::session::Session::list(&project);
+    let _ = sandbox::session::Session::delete(&project, true);
+    let panel = &saved[0].session.panels[0];
+    assert_eq!(panel.env_keys, ["RESUME_T_GONE"]);
+    let from = panel.env_from.as_ref().unwrap();
+    assert_eq!(from.get("RESUME_T_GONE"), Some(&Typed));
+    assert!(panel.config.mcp_servers.contains_key("remote"));
+}
+
 #[tokio::test]
 async fn add_agent_does_not_show_validation_popup() {
     ensure_test_agent_env();

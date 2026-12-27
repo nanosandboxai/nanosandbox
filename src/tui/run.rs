@@ -6843,7 +6843,7 @@ pub(crate) fn resume_session(
     let mut elsewhere: Vec<String> = Vec::new();
     for sp in &session.panels {
         let mut config = sp.config.clone();
-        // Values that an older nanosb saved: used only if nothing else has them.
+        // Values that an older nanosb saved.
         let saved_values = std::mem::take(&mut config.sandbox.env);
         let name = &config.sandbox.name;
         let same = configs.iter().find(|(_, c)| c.sandbox.name == *name);
@@ -6888,18 +6888,19 @@ pub(crate) fn resume_session(
         let of_host =
             |key: &&String| sp.env_from.is_none() || came_from(key) == Some(EnvFrom::Host);
         let detected = required_api_keys(&agent_type);
-        let detected = detected.iter().map(|(key, _)| *key);
-        for key in (sp.env_keys.iter().filter(of_host).map(String::as_str)).chain(detected) {
-            // What an older nanosb saved is nearer than the host's.
-            if saved_values.contains_key(key) {
-                continue;
-            }
+        for (key, _) in &detected {
             if let Ok(value) = std::env::var(key) {
                 panel.default_env(key, &value, EnvFrom::Host);
             }
         }
+        // Another name's value of the host may mean something else.
         for (key, value) in saved_values {
             panel.env.entry(key).or_insert(value);
+        }
+        for key in sp.env_keys.iter().filter(of_host) {
+            if let Ok(value) = std::env::var(key) {
+                panel.default_env(key, &value, EnvFrom::Host);
+            }
         }
         if agent_type == "goose" {
             resolve_goose_env(&mut panel.env, config.model.as_deref());
@@ -6911,6 +6912,14 @@ pub(crate) fn resume_session(
         let missing: Vec<&str> = missing.map(String::as_str).collect();
         if !missing.is_empty() {
             not_set.push(format!("  {title}: {}", missing.join(", ")));
+        }
+        if !missing.is_empty() || !lacking.is_empty() {
+            let env = missing.iter().map(|k| (k.to_string(), came_from(k)));
+            panel.lacks = Some(super::app::Lacks {
+                env: env.collect(),
+                servers: lacking.clone(),
+                config: Box::new(sp.config.clone()),
+            });
         }
         if !lacking.is_empty() {
             no_servers.push(format!("  {title}: {}", lacking.join(", ")));
@@ -7200,7 +7209,7 @@ fn build_session_from_app(
 
     let mut panels: Vec<SessionPanel> = Vec::new();
     for panel in &app.panels {
-        let Some(config) = panel.original_config.clone() else {
+        let Some(mut config) = panel.original_config.clone() else {
             continue;
         };
 
@@ -7215,7 +7224,18 @@ fn build_session_from_app(
             .map(|pm| pm.created_branches.clone())
             .unwrap_or_default();
 
-        let env_keys: Vec<String> = panel.env.keys().cloned().collect();
+        let mut env_keys: Vec<String> = panel.env.keys().cloned().collect();
+        let mut env_from = panel.env_from.clone();
+        if let Some(lacks) = &panel.lacks {
+            for (key, from) in &lacks.env {
+                if !panel.env.contains_key(key) {
+                    env_keys.push(key.clone());
+                    env_from.extend(from.map(|from| (key.clone(), from)));
+                }
+            }
+            let saved = (*lacks.config).clone();
+            sandbox::session::keep_lacking(&mut config, saved, &lacks.servers);
+        }
 
         let selected_agent_session_id =
             if let Some(existing) = panel.selected_agent_session_id.clone() {
@@ -7247,7 +7267,7 @@ fn build_session_from_app(
             model: panel.model.clone(),
             prompt: panel.headless_state.as_ref().map(|h| h.task.clone()),
             env_keys,
-            env_from: Some(panel.env_from.clone()),
+            env_from: Some(env_from),
             visible: panel.visible,
             had_interaction: panel.had_interaction,
             selected_agent_session_id,
