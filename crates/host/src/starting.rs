@@ -159,6 +159,30 @@ fn take(
 ) -> anyhow::Result<std::io::Result<File>> {
     let since = Instant::now();
     let lock = lock(dir, within, create, waiter)?;
+    let down = wait_down(dir, &mut ending, since, waiter);
+    if down.is_err() && create && lock.is_ok() {
+        // Given up, or refused: nothing is left of a folder that was made for it.
+        remove_empty(dir);
+    }
+    down.map(|()| lock)
+}
+
+/// Remove the folder `dir` of a start that wrote nothing: there is only the lock,
+/// which the caller holds.
+fn remove_empty(dir: &Path) {
+    if std::fs::read_dir(dir).is_ok_and(|d| d.count() == 1) {
+        let _ = std::fs::remove_file(dir.join(LOCK_FILE));
+        let _ = std::fs::remove_dir(dir);
+    }
+}
+
+/// Wait until nothing runs in `dir` ([`take`]).
+fn wait_down(
+    dir: &Path,
+    ending: &mut Ending,
+    since: Instant,
+    waiter: &Waiter,
+) -> anyhow::Result<()> {
     let client = SupervisorClient::at(dir.to_path_buf());
     let name = name(dir);
     let mut said: Option<(Instant, String)> = None;
@@ -177,7 +201,7 @@ fn take(
         }
         waiter.stays(&name)?;
         match life {
-            Life::Down => return Ok(lock),
+            Life::Down => return Ok(()),
             Life::Up => {
                 anyhow::bail!("sandbox '{name}' is already running (`nanosb stop {name}` stops it)")
             }
@@ -438,11 +462,7 @@ impl Drop for StartClaim {
     /// does one that was cleared.
     fn drop(&mut self) {
         let _ = std::fs::remove_file(self.dir.join(CLONE_FILE));
-        let empty = || std::fs::read_dir(&self.dir).is_ok_and(|d| d.count() == 1);
-        if empty() {
-            let _ = std::fs::remove_file(self.dir.join(LOCK_FILE));
-            let _ = std::fs::remove_dir(&self.dir);
-        }
+        remove_empty(&self.dir);
     }
 }
 
@@ -474,6 +494,13 @@ pub(crate) mod tests {
         assert!(why.contains("already being started"), "{why}");
         drop(first);
         assert!(!dir.exists(), "nothing was written");
+        // Nor by one whose client is gone before it has the claim.
+        let left = Waiter {
+            say: &|_| {},
+            gone: &|| true,
+        };
+        claim_for(&dir, &left).unwrap_err();
+        assert!(!dir.exists(), "a folder was left");
 
         // One that got further keeps its folder.
         let second = claim(&dir).unwrap();
