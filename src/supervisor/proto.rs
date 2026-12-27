@@ -6,7 +6,7 @@
 //! clients speak the versioned protocol.
 
 use std::io::{BufReader, Write};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -50,8 +50,8 @@ pub struct Ctx<'a> {
     pub secrets: &'a SecretStore,
     pub volumes: &'a VolumeRegistry,
     pub exec_session: &'a Mutex<Option<ExecHandle>>,
-    /// In-flight `wait` handlers; the supervisor drains them before exiting.
-    pub active_waiters: &'a AtomicUsize,
+    /// The sandbox's end, for a `wait` and a followed log.
+    pub end: &'a super::End,
     /// Set by a restart handler; the lifecycle loop re-boots the VM.
     pub restart_requested: &'a AtomicBool,
     /// One-shot reply slot owned by the restart handler that set the flag.
@@ -143,16 +143,24 @@ pub fn serve(
     }
 
     let mut scratch = String::new();
+    // Read while a command ran, and none of its input: the next request.
+    let mut next = None;
+    let mut after_stream = false;
     loop {
         scratch.clear();
-        match super::transport::read_line_bounded(
-            &mut reader,
-            &mut scratch,
-            super::transport::MAX_CONTROL_LINE,
-        ) {
-            Ok(0) => break,
-            Ok(_) => {
-                let trimmed = scratch.trim();
+        let read = match next.take() {
+            Some(req) => Ok(Some(req)),
+            None => super::transport::read_request_line(
+                &mut reader,
+                &mut scratch,
+                super::transport::MAX_REQUEST_LINE,
+            )
+            .map(|n| (n > 0).then(|| std::mem::take(&mut scratch))),
+        };
+        match read {
+            Ok(None) => break,
+            Ok(Some(line)) => {
+                let trimmed = line.trim();
                 if trimmed.is_empty() {
                     continue;
                 }
@@ -168,7 +176,31 @@ pub fn serve(
                         continue;
                     }
                 };
-                if handle(&mut stream, &mut reader, ctx, req).is_err() {
+                // Input that was under way when its command ended: the client
+                // reads no answer to it any more.
+                if after_stream && is_exec_input(&req) {
+                    continue;
+                }
+                after_stream = matches!(req, Request::ExecStream(_));
+                // The supervisor stays until this is answered. Not for a stream
+                // that ends when its client says so: a console is told the exit,
+                // an upload has its client to wait for.
+                let _answering = (!matches!(
+                    req,
+                    Request::Attach { .. }
+                        | Request::AttachDefault { .. }
+                        | Request::FsWriteStream(_)
+                ))
+                .then(|| ctx.end.answering());
+                if handle(&mut stream, &mut reader, ctx, req, &mut next).is_err() {
+                    break;
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
+                if after_stream && was_input(&scratch) {
+                    continue;
+                }
+                if send(&mut stream, &too_long(&e)).is_err() {
                     break;
                 }
             }
@@ -177,21 +209,34 @@ pub fn serve(
     }
 }
 
+/// The answer to a line that can't be taken (`e`): it is too long, or no text.
+pub fn too_long(e: &std::io::Error) -> Response {
+    Response::Error(nanosb_protocol::ProtocolError::bad_request(format!(
+        "{e}; send a large file with `fs_write_stream` and the input of a running \
+         command in smaller frames"
+    )))
+}
+
+/// Whether a line that can't be taken was input of a stream, by its `ends`
+/// ([`super::transport::read_request_line`]): clients write a frame's type first, or
+/// last, as the data comes before it by the alphabet.
+pub fn was_input(ends: &str) -> bool {
+    let ends: String = ends.split_whitespace().collect();
+    [r#""type":"exec_input""#, r#""type":"attach_input""#]
+        .iter()
+        .any(|kind| ends.starts_with(&format!("{{{kind}")) || ends.ends_with(&format!("{kind}}}")))
+}
+
+/// A body frame of an `exec_stream`.
+fn is_exec_input(req: &Request) -> bool {
+    matches!(req, Request::ExecInput { .. } | Request::ExecResize { .. })
+}
+
 fn send(stream: &mut LocalStream, resp: &Response) -> std::io::Result<()> {
     let mut buf = serde_json::to_string(resp).unwrap_or_default().into_bytes();
     buf.push(b'\n');
     stream.write_all(&buf)?;
     stream.flush()
-}
-
-/// Write one frame while holding `out`'s lock, as a single `write_all`, so two
-/// threads sharing the client socket cannot splice frames on the wire.
-fn send_locked(out: &Mutex<LocalStream>, resp: &Response) -> std::io::Result<()> {
-    let mut buf = serde_json::to_string(resp).unwrap_or_default().into_bytes();
-    buf.push(b'\n');
-    let mut s = out.lock().unwrap_or_else(|e| e.into_inner());
-    s.write_all(&buf)?;
-    s.flush()
 }
 
 fn send_error(stream: &mut LocalStream, code: nanosb_protocol::ErrorCode, msg: impl Into<String>) {
@@ -278,14 +323,19 @@ pub fn process_is_stopped(pid: i32) -> bool {
 }
 
 fn exec_client(ctx: &Ctx) -> ExecClient {
-    ExecClient::new(ctx.sandbox_dir.join("exec.sock"))
+    let dir = ctx.sandbox_dir.to_path_buf();
+    // (Suspended by a pause, or for a snapshot's copy.)
+    let still = move || read_current_state(&dir).pid.is_some_and(process_is_stopped);
+    ExecClient::new(ctx.sandbox_dir.join("exec.sock")).with_standstill(still)
 }
 
+/// Answer `req`. `next`: a line that was read meanwhile and is the next request.
 fn handle(
     stream: &mut LocalStream,
     reader: &mut BufReader<LocalStream>,
     ctx: &Ctx,
     req: Request,
+    next: &mut Option<String>,
 ) -> std::io::Result<()> {
     use nanosb_protocol::ErrorCode;
     match req {
@@ -307,7 +357,7 @@ fn handle(
             },
         ),
         Request::Status { .. } => {
-            let state = read_current_state(ctx.sandbox_dir);
+            let state = ctx.end.state(ctx.sandbox_dir);
             let docker = docker_status_for(ctx.sandbox_dir, &state);
             send(
                 stream,
@@ -334,7 +384,9 @@ fn handle(
         ),
         Request::Stop { force, .. } => ack_stop(stream, ctx, force),
         Request::Kill { signal, .. } => handle_kill(stream, ctx, signal),
-        Request::Wait { timeout_secs, .. } => handle_wait(stream, ctx, timeout_secs),
+        Request::Wait { timeout_secs, .. } => {
+            send(stream, &ctx.end.wait(ctx.sandbox_dir, timeout_secs))
+        }
         Request::Remove { force, .. } => ack_stop(stream, ctx, force),
         Request::Drain { .. } => ack_stop(stream, ctx, false),
         Request::Touch { .. } => send(
@@ -361,6 +413,7 @@ fn handle(
                 spec.timeout_secs,
                 spec.rlimits,
                 identity,
+                spec.stdin,
             )
         }
         Request::Shell(spec) => exec_buffered(
@@ -374,6 +427,7 @@ fn handle(
             spec.timeout_secs,
             Vec::new(),
             ExecIdentity::Sandbox,
+            None,
         ),
         Request::ExecDefault(spec) => exec_default(stream, ctx, *spec),
         Request::ExecStream(spec) => {
@@ -402,7 +456,8 @@ fn handle(
             };
             let args: Vec<String> = spec.args.clone();
             let argrefs: Vec<&str> = args.iter().map(String::as_str).collect();
-            stream_exec_stream(stream, reader, ctx, &spec.command, &argrefs, opts)
+            *next = stream_exec_stream(stream, reader, ctx, &spec.command, &argrefs, opts)?;
+            Ok(())
         }
         Request::Attach { .. } | Request::AttachDefault { .. } => {
             stream_attach(stream, reader, ctx)
@@ -793,50 +848,6 @@ fn handle_kill(stream: &mut LocalStream, ctx: &Ctx, signal: Option<i32>) -> std:
             );
             Ok(())
         }
-    }
-}
-
-/// Block until the sandbox reaches a terminal state (`stopped`/`error`),
-/// polling the persisted state every ~50ms. Returns the terminal exit code and
-/// exit timestamp; an already-terminal sandbox returns immediately. A
-/// `timeout_secs` budget that elapses answers `timeout`.
-fn handle_wait(
-    stream: &mut LocalStream,
-    ctx: &Ctx,
-    timeout_secs: Option<u64>,
-) -> std::io::Result<()> {
-    ctx.active_waiters.fetch_add(1, Ordering::SeqCst);
-    let deadline = timeout_secs.map(|s| Instant::now() + Duration::from_secs(s));
-    loop {
-        let state = read_current_state(ctx.sandbox_dir);
-        if matches!(
-            state.state,
-            crate::supervisor::SandboxState::Stopped | crate::supervisor::SandboxState::Error
-        ) {
-            let exited_at_ms = state.exited_at_ms.unwrap_or_else(now_ms);
-            let exit_code = state.exit_code.unwrap_or(255);
-            ctx.active_waiters.fetch_sub(1, Ordering::SeqCst);
-            return send(
-                stream,
-                &Response::Wait {
-                    exit_code,
-                    exited_at_ms,
-                    state: map_state(state.state),
-                },
-            );
-        }
-        if let Some(d) = deadline {
-            if Instant::now() >= d {
-                ctx.active_waiters.fetch_sub(1, Ordering::SeqCst);
-                send_error(
-                    stream,
-                    nanosb_protocol::ErrorCode::Timeout,
-                    "wait timed out",
-                );
-                return Ok(());
-            }
-        }
-        std::thread::sleep(Duration::from_millis(50));
     }
 }
 
@@ -1309,6 +1320,7 @@ fn exec_buffered(
     timeout_secs: Option<u64>,
     rlimits: Vec<nanosb_protocol::Rlimit>,
     identity: ExecIdentity,
+    stdin: Option<String>,
 ) -> std::io::Result<()> {
     let c = exec_client(ctx);
     if !c.is_available() {
@@ -1340,7 +1352,11 @@ fn exec_buffered(
         ..ExecOptions::default()
     };
     let argrefs: Vec<&str> = args.iter().map(String::as_str).collect();
-    match c.exec_with(&command, &argrefs, opts) {
+    let ended = match stdin {
+        Some(input) => c.exec_with_input(&command, &argrefs, opts, &input),
+        None => c.exec_with(&command, &argrefs, opts),
+    };
+    match ended {
         Ok(r) => send(
             stream,
             &Response::ExecResult(ExecResult {
@@ -1396,9 +1412,12 @@ fn exec_default(
         spec.timeout_secs,
         spec.rlimits,
         ExecIdentity::Sandbox,
+        None,
     )
 }
 
+/// Run a command and stream it. Returns a line the client sent meanwhile that is
+/// no input of the command.
 fn stream_exec_stream(
     stream: &mut LocalStream,
     reader: &mut BufReader<LocalStream>,
@@ -1406,7 +1425,7 @@ fn stream_exec_stream(
     command: &str,
     args: &[&str],
     opts: ExecOptions,
-) -> std::io::Result<()> {
+) -> std::io::Result<Option<String>> {
     let c = exec_client(ctx);
     if !c.is_available() {
         send_error(
@@ -1414,7 +1433,7 @@ fn stream_exec_stream(
             nanosb_protocol::ErrorCode::InvalidState,
             "exec channel is not available",
         );
-        return Ok(());
+        return Ok(None);
     }
     ack_ok(stream)?;
     let mut handle = match c.start(command, args, opts) {
@@ -1425,17 +1444,20 @@ fn stream_exec_stream(
                 nanosb_protocol::ErrorCode::Io,
                 format!("cannot start exec: {e}"),
             );
-            return Ok(());
+            return Ok(None);
         }
     };
 
     // All client-bound frames (guest output, input acks, terminal) go through
     // one locked writer so the output loop and the tty input reader cannot
     // interleave frames on the wire.
-    let out = Arc::new(Mutex::new(stream.try_clone()?));
-    let done = Arc::new(AtomicBool::new(false));
+    let out = Mutex::new(stream.try_clone()?);
+    let done = AtomicBool::new(false);
 
-    let writer = match handle.try_clone_writer() {
+    let writers = handle
+        .try_clone_writer()
+        .and_then(|w| Ok((w, handle.try_clone_writer()?)));
+    let (writer, connection) = match writers {
         Ok(w) => w,
         Err(e) => {
             send_error(
@@ -1443,7 +1465,7 @@ fn stream_exec_stream(
                 nanosb_protocol::ErrorCode::Io,
                 format!("cannot clone exec writer: {e}"),
             );
-            return Ok(());
+            return Ok(None);
         }
     };
     // Share `serve`'s BufReader so frames pipelined behind the exec_stream
@@ -1451,23 +1473,71 @@ fn stream_exec_stream(
     let _ = reader
         .get_ref()
         .set_read_timeout(Some(Duration::from_millis(200)));
-    let out_for_input = out.clone();
-    let done_for_input = done.clone();
+    let id = handle.id().to_string();
+    let (over, taken) = (AtomicBool::new(false), AtomicU64::new(0));
+    let client = reader.get_ref().try_clone()?;
+    // The command may take nothing, so its connection takes no Kill either.
+    let end = || {
+        let _ = connection.shutdown();
+        if let Err(e) = c.end(&id) {
+            tracing::warn!("ending a command whose stream is over: {e}");
+        }
+    };
     let input_reader = &mut *reader;
-    std::thread::scope(|scope| -> std::io::Result<()> {
-        scope.spawn(move || {
-            exec_input_reader(input_reader, writer, &out_for_input, &done_for_input);
+    let next = std::thread::scope(|scope| -> std::io::Result<_> {
+        let input =
+            scope.spawn(|| exec_input_reader(input_reader, writer, &out, &done, &over, &taken));
+        let watch = scope.spawn(|| {
+            if client_left(&client, &taken, &over) {
+                end();
+            }
         });
-        let result = exec_output_loop(&mut handle, &out);
+        let result = exec_output_loop(&mut handle, &out, &done);
+        over.store(true, Ordering::SeqCst);
+        watch.thread().unpark();
+        // Nobody reads the output any more: libkrun waits for a reader of what still
+        // comes, which holds up the whole sandbox, and input may still be written.
+        match result {
+            Ok(true) => drop(connection.shutdown()),
+            // The client left, or the guest's error was the last frame: the command
+            // may go on.
+            _ => end(),
+        }
         done.store(true, Ordering::SeqCst);
-        result
+        let next = input.join().unwrap_or_default();
+        result.map(|_| next)
     })?;
     let _ = reader.get_ref().set_read_timeout(None);
-    Ok(())
+    Ok(next)
 }
 
-/// Stream guest output frames to the client until the exec terminates.
-fn exec_output_loop(handle: &mut ExecHandle, out: &Mutex<LocalStream>) -> std::io::Result<()> {
+/// Send `resp` unless the stream's last frame is out (`done`). With `out` locked,
+/// so two threads that share the client's socket cannot splice their frames.
+fn say(out: &Mutex<LocalStream>, done: &AtomicBool, resp: &Response) -> std::io::Result<()> {
+    let mut out = out.lock().unwrap_or_else(|e| e.into_inner());
+    match done.load(Ordering::SeqCst) {
+        true => Ok(()),
+        false => send(&mut out, resp),
+    }
+}
+
+/// [`say`] the stream's last frame.
+fn say_last(out: &Mutex<LocalStream>, done: &AtomicBool, resp: &Response) -> std::io::Result<()> {
+    let mut out = out.lock().unwrap_or_else(|e| e.into_inner());
+    match done.swap(true, Ordering::SeqCst) {
+        true => Ok(()),
+        false => send(&mut out, resp),
+    }
+}
+
+/// Stream guest output frames to the client until the exec terminates; `true` when
+/// that was the command's exit. `done` is set with the last frame: nothing is sent
+/// behind it.
+fn exec_output_loop(
+    handle: &mut ExecHandle,
+    out: &Mutex<LocalStream>,
+    done: &AtomicBool,
+) -> std::io::Result<bool> {
     let (code, err_msg) = loop {
         match handle.next_event(None) {
             Ok(Some(ExecEvent::Output(chunk))) => {
@@ -1475,7 +1545,7 @@ fn exec_output_loop(handle: &mut ExecHandle, out: &Mutex<LocalStream>) -> std::i
                     runtime::exec::Stream::Stdout => GuestEvent::Stdout { data: chunk.data },
                     runtime::exec::Stream::Stderr => GuestEvent::Stderr { data: chunk.data },
                 };
-                send_locked(out, &Response::Guest(ev))?;
+                say(out, done, &Response::Guest(ev))?;
             }
             Ok(Some(ExecEvent::Exit { code: c })) => break (Some(c), None),
             Ok(Some(ExecEvent::Error { message })) => break (None, Some(message)),
@@ -1491,7 +1561,31 @@ fn exec_output_loop(handle: &mut ExecHandle, out: &Mutex<LocalStream>) -> std::i
             message: "exec stream closed before exit".to_string(),
         },
     };
-    send_locked(out, &Response::Guest(exit))
+    say_last(out, done, &Response::Guest(exit)).map(|()| code.is_some())
+}
+
+/// How long input that a client left behind may lie without any of it being taken.
+const LEFT_BEHIND: Duration = Duration::from_millis(500);
+
+/// Waits until the stream is `over`, or its client has left: `true`. What the
+/// client sent before it left is still handed on while somebody takes it (`taken`
+/// counts the frames); who reads it notices the end behind it, unless he waits for
+/// one who takes nothing. Unparked, it looks at once.
+pub fn client_left(client: &LocalStream, taken: &AtomicU64, over: &AtomicBool) -> bool {
+    let mut left: Option<(Instant, u64)> = None;
+    while !over.load(Ordering::SeqCst) {
+        let now = taken.load(Ordering::SeqCst);
+        left = match left {
+            _ if !client.hung_up() => None,
+            Some((since, then)) if then == now => Some((since, then)),
+            _ => Some((Instant::now(), now)),
+        };
+        if left.is_some_and(|(since, _)| since.elapsed() >= LEFT_BEHIND) {
+            return true;
+        }
+        std::thread::park_timeout(Duration::from_millis(100));
+    }
+    false
 }
 
 /// How long a guest has to answer a Kill with its exit once the client is gone.
@@ -1513,8 +1607,8 @@ impl EndExec for runtime::exec::ExecWriter {
     }
 }
 
-/// The client is gone: Kill the guest's process, give it `grace` to say it
-/// exited (`done`: the output loop ended), else close the exec socket, so no
+/// The client is gone, or was told the end: Kill the guest's process, give it
+/// `grace` to say it exited (`done`: the output loop ended), else close the exec socket, so no
 /// thread or connection waits on a guest that stays silent.
 fn end_after_client_left(exec: &mut impl EndExec, done: &AtomicBool, grace: Duration) {
     exec.kill();
@@ -1529,60 +1623,50 @@ fn end_after_client_left(exec: &mut impl EndExec, done: &AtomicBool, grace: Dura
 }
 
 /// Forward `exec_input`/`exec_resize` frames from the shared control reader to
-/// the exec handle while [`exec_output_loop`] streams. Acks only a successful
-/// write; a failed write errors the client instead of a false `ok`.
+/// the exec handle while [`exec_output_loop`] streams (until it is `over`). Acks
+/// only a successful write. Input that can't be taken ends the stream with an
+/// error instead of a false `ok`, and the command with it. Returns a line that is
+/// no such frame: the next request.
 fn exec_input_reader(
     reader: &mut BufReader<LocalStream>,
     mut writer: runtime::exec::ExecWriter,
     out: &Mutex<LocalStream>,
     done: &AtomicBool,
-) {
+    over: &AtomicBool,
+    taken: &AtomicU64,
+) -> Option<String> {
     let mut line = String::new();
-    loop {
-        if done.load(Ordering::SeqCst) {
-            break;
-        }
-        match super::transport::read_line_bounded(
-            reader,
-            &mut line,
-            super::transport::MAX_CONTROL_LINE,
-        ) {
+    while !done.load(Ordering::SeqCst) {
+        let max = super::transport::MAX_REQUEST_LINE;
+        let refusal = match super::transport::read_request_line(reader, &mut line, max) {
             // Client gone (exec-scoped kill or timeout): stop the guest process
             // so the single-threaded agent can serve the next exec, and end
             // the stream even if the guest never says it exited.
             Ok(0) => {
-                end_after_client_left(&mut writer, done, EXIT_GRACE);
+                end_after_client_left(&mut writer, over, EXIT_GRACE);
                 break;
             }
             Ok(_) => {
-                let parsed = serde_json::from_str::<Request>(line.trim());
-                line.clear();
-                let Ok(req) = parsed else { continue };
-                let result = match req {
-                    Request::ExecInput { data } => writer.write_stdin(&data),
-                    Request::ExecResize { cols, rows } => writer.resize(cols, rows),
-                    _ => continue,
+                let line = std::mem::take(&mut line);
+                let result = match serde_json::from_str::<Request>(line.trim()) {
+                    Ok(Request::ExecInput { data }) => writer.write_stdin(&data),
+                    Ok(Request::ExecResize { cols, rows }) => writer.resize(cols, rows),
+                    _ if line.trim().is_empty() => continue,
+                    _ => return Some(line),
                 };
                 match result {
                     Ok(()) => {
-                        let _ = send_locked(
-                            out,
-                            &Response::Ok {
-                                version: HELPER_VERSION.to_string(),
-                            },
-                        );
+                        taken.fetch_add(1, Ordering::SeqCst);
+                        let version = HELPER_VERSION.to_string();
+                        let _ = say(out, done, &Response::Ok { version });
+                        continue;
                     }
-                    Err(e) => {
-                        let _ = send_locked(
-                            out,
-                            &Response::Error(nanosb_protocol::ProtocolError::io(format!(
-                                "exec input failed: {e}"
-                            ))),
-                        );
-                        break;
-                    }
+                    Err(e) => Response::Error(nanosb_protocol::ProtocolError::io(format!(
+                        "exec input failed: {e}"
+                    ))),
                 }
             }
+            Err(e) if e.kind() == std::io::ErrorKind::InvalidData => too_long(&e),
             Err(ref e)
                 if e.kind() == std::io::ErrorKind::WouldBlock
                     || e.kind() == std::io::ErrorKind::TimedOut =>
@@ -1590,8 +1674,12 @@ fn exec_input_reader(
                 continue
             }
             Err(_) => break,
-        }
+        };
+        let _ = say_last(out, done, &refusal);
+        end_after_client_left(&mut writer, over, EXIT_GRACE);
+        break;
     }
+    None
 }
 
 fn stream_attach(
@@ -1624,13 +1712,11 @@ fn stream_attach(
         }
     }
     let mut input = String::new();
+    let mut refusal = None;
     loop {
         input.clear();
-        match super::transport::read_line_bounded(
-            reader,
-            &mut input,
-            super::transport::MAX_CONTROL_LINE,
-        ) {
+        let max = super::transport::MAX_REQUEST_LINE;
+        match super::transport::read_request_line(reader, &mut input, max) {
             Ok(0) => break,
             Ok(_) => {
                 if let Ok(parsed) = serde_json::from_str::<nanosb_protocol::Request>(input.trim()) {
@@ -1649,6 +1735,10 @@ fn stream_attach(
                     }
                 }
             }
+            Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
+                refusal = Some(too_long(&e));
+                break;
+            }
             Err(_) => break,
         }
     }
@@ -1660,7 +1750,11 @@ fn stream_attach(
             p.remove(&subscriber_id);
         }
     }
-    Ok(())
+    // Behind the last output: the console ends for this client.
+    match refusal {
+        Some(refusal) => send(stream, &refusal),
+        None => Ok(()),
+    }
 }
 
 fn log_source_name(source: LogSource) -> &'static str {
@@ -1706,87 +1800,67 @@ fn read_jsonl_logs(path: &std::path::Path) -> Vec<LogLine> {
         .unwrap_or_default()
 }
 
-fn handle_logs(
-    stream: &mut LocalStream,
-    ctx: &Ctx,
-    spec: nanosb_protocol::LogsSpec,
-) -> std::io::Result<()> {
-    let logs_dir = ctx.sandbox_dir.join("logs");
-    let page = |all: Vec<LogLine>| -> (Vec<LogLine>, u64) {
-        let start = match spec.tail {
-            Some(n) if all.len() > n => all.len() - n,
-            _ => 0,
-        };
-        let start = spec
-            .cursor
-            .map(|c| (c as usize).min(all.len()))
-            .unwrap_or(start);
-        let next = all.len() as u64;
-        (all[start..].to_vec(), next)
-    };
-
-    let mut lines = match spec.source {
-        Some(src) => {
-            let path = logs_dir.join(format!("{}.log", log_source_name(src)));
-            std::fs::read_to_string(&path)
+/// The log of the sandbox in `dir` as it is now: of one stream, or of all.
+pub fn read_logs(dir: &std::path::Path, source: Option<LogSource>) -> Vec<LogLine> {
+    let logs = dir.join("logs");
+    match source {
+        Some(source) => {
+            std::fs::read_to_string(logs.join(format!("{}.log", log_source_name(source))))
                 .unwrap_or_default()
                 .lines()
                 .enumerate()
                 .map(|(i, l)| LogLine {
                     cursor: i as u64,
                     timestamp_ms: 0,
-                    source: src,
+                    source,
                     data: l.to_string(),
                 })
-                .collect::<Vec<_>>()
+                .collect()
         }
-        None => read_jsonl_logs(&logs_dir.join("console.jsonl")),
-    };
+        None => read_jsonl_logs(&logs.join("console.jsonl")),
+    }
+}
 
+/// Where in a log of `len` lines `spec` begins.
+pub fn log_start(spec: &nanosb_protocol::LogsSpec, len: usize) -> usize {
+    match (spec.cursor, spec.tail) {
+        (Some(cursor), _) => (cursor as usize).min(len),
+        (None, Some(tail)) => len.saturating_sub(tail),
+        (None, None) => 0,
+    }
+}
+
+fn handle_logs(
+    stream: &mut LocalStream,
+    ctx: &Ctx,
+    spec: nanosb_protocol::LogsSpec,
+) -> std::io::Result<()> {
+    // Asked before it is read, so what is read after the end is all of it.
+    let mut ended = ctx.end.log_ended();
+    let mut lines = read_logs(ctx.sandbox_dir, spec.source);
+    let mut seen = log_start(&spec, lines.len());
     if !spec.follow {
-        let (page_lines, next) = page(lines);
         return send(
             stream,
             &Response::Logs {
-                next_cursor: Some(next),
-                lines: page_lines,
+                next_cursor: Some(lines.len() as u64),
+                lines: lines.split_off(seen),
             },
         );
     }
-
-    let (page_lines, _) = page(lines.clone());
     ack_ok(stream)?;
-    for line in &page_lines {
-        send(stream, &Response::Event(StreamEvent::Log(line.clone())))?;
-    }
-    let mut seen = lines.len();
-    lines.clear();
-    while ctx.running.load(Ordering::SeqCst) {
-        std::thread::sleep(Duration::from_millis(200));
-        let fresh = match spec.source {
-            Some(src) => {
-                std::fs::read_to_string(logs_dir.join(format!("{}.log", log_source_name(src))))
-                    .unwrap_or_default()
-                    .lines()
-                    .enumerate()
-                    .map(|(i, l)| LogLine {
-                        cursor: i as u64,
-                        timestamp_ms: 0,
-                        source: src,
-                        data: l.to_string(),
-                    })
-                    .collect::<Vec<_>>()
-            }
-            None => read_jsonl_logs(&logs_dir.join("console.jsonl")),
-        };
-        if fresh.len() > seen {
-            for line in &fresh[seen..] {
-                send(stream, &Response::Event(StreamEvent::Log(line.clone())))?;
-            }
-            seen = fresh.len();
+    loop {
+        for line in lines.drain(seen.min(lines.len())..) {
+            send(stream, &Response::Event(StreamEvent::Log(line)))?;
+            seen += 1;
         }
+        if ended {
+            return send(stream, &Response::Event(StreamEvent::Done));
+        }
+        std::thread::sleep(Duration::from_millis(200));
+        ended = ctx.end.log_ended();
+        lines = read_logs(ctx.sandbox_dir, spec.source);
     }
-    send(stream, &Response::Event(StreamEvent::Done))
 }
 
 fn stream_metrics(
@@ -1801,7 +1875,11 @@ fn stream_metrics(
             stream,
             &Response::Event(StreamEvent::Metrics(sample_metrics(ctx))),
         )?;
-        std::thread::sleep(interval);
+        // In steps: the supervisor stays until this stream has its end.
+        let next = Instant::now() + interval;
+        while ctx.running.load(Ordering::SeqCst) && Instant::now() < next {
+            std::thread::sleep(interval.min(Duration::from_millis(100)));
+        }
     }
     send(stream, &Response::Event(StreamEvent::Done))
 }
@@ -1997,11 +2075,8 @@ fn fs_write_stream(
     let mut input = String::new();
     loop {
         input.clear();
-        match super::transport::read_line_bounded(
-            reader,
-            &mut input,
-            super::transport::MAX_CONTROL_LINE,
-        ) {
+        let max = super::transport::MAX_REQUEST_LINE;
+        match super::transport::read_request_line(reader, &mut input, max) {
             Ok(0) => break,
             Ok(_) => {
                 let trimmed = input.trim();
@@ -2055,6 +2130,9 @@ fn fs_write_stream(
                         break;
                     }
                 }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
+                return send(stream, &too_long(&e));
             }
             Err(_) => break,
         }
@@ -2177,7 +2255,7 @@ mod tests {
         stop_requested: AtomicBool,
         force_stop: AtomicBool,
         running: AtomicBool,
-        active_waiters: AtomicUsize,
+        end: crate::supervisor::End,
         scrollback: Arc<Mutex<ScrollbackRing>>,
         subscribers: Subscribers,
         stdin_writer: Arc<Mutex<std::io::PipeWriter>>,
@@ -2205,13 +2283,12 @@ mod tests {
             let secrets = SecretStore::new();
             let volumes = VolumeRegistry::with_root(dir.join("volumes"));
             let exec_session = Mutex::new(None::<ExecHandle>);
-            let active_waiters = AtomicUsize::new(0);
             Self {
                 dir,
                 stop_requested,
                 force_stop,
                 running,
-                active_waiters,
+                end: Default::default(),
                 scrollback,
                 subscribers,
                 stdin_writer: Arc::new(Mutex::new(stdin_writer)),
@@ -2240,7 +2317,7 @@ mod tests {
                 secrets: &self.secrets,
                 volumes: &self.volumes,
                 exec_session: &self.exec_session,
-                active_waiters: &self.active_waiters,
+                end: &self.end,
                 restart_requested: &self.restart_requested,
                 restart_reply: &self.restart_reply,
             }
@@ -2285,6 +2362,35 @@ mod tests {
         let client = LocalStream::connect(&path).unwrap();
         let server = listener.accept().unwrap();
         (server, client)
+    }
+
+    /// One frame a fake guest agent reads (v1), and one it writes.
+    fn guest_read(s: &mut LocalStream) -> serde_json::Value {
+        use std::io::Read;
+        let mut len = [0u8; 4];
+        s.read_exact(&mut len).unwrap();
+        let mut frame = vec![0u8; u32::from_le_bytes(len) as usize];
+        s.read_exact(&mut frame).unwrap();
+        serde_json::from_slice(&frame).unwrap()
+    }
+
+    fn guest_write(s: &mut LocalStream, event: serde_json::Value) {
+        let event = event.to_string();
+        s.write_all(&(event.len() as u32).to_le_bytes()).unwrap();
+        s.write_all(event.as_bytes()).unwrap();
+    }
+
+    /// The next command a fake guest agent is asked to run, and has started.
+    fn guest_starts(listener: &nanosb_platform::local::LocalListener) -> LocalStream {
+        let mut s = listener.accept().unwrap();
+        assert_eq!(guest_read(&mut s)["type"], "hello");
+        guest_write(
+            &mut s,
+            serde_json::json!({"type": "error", "message": "v1"}),
+        );
+        assert_eq!(guest_read(&mut s)["command"], "cat");
+        guest_write(&mut s, serde_json::json!({"type": "started", "pid": 1}));
+        s
     }
 
     fn recv_resp(stream: &mut LocalStream) -> Response {
@@ -2358,6 +2464,7 @@ mod tests {
             &mut reader,
             &ctx,
             Request::Status { name: None },
+            &mut None,
         )
         .unwrap();
         match recv_resp(&mut client) {
@@ -2463,7 +2570,7 @@ mod tests {
             let ctx = h.ctx();
             let (mut server, mut client) = pair();
             let mut reader = BufReader::new(server.try_clone().unwrap());
-            handle(&mut server, &mut reader, &ctx, req).unwrap();
+            handle(&mut server, &mut reader, &ctx, req, &mut None).unwrap();
             recv_resp(&mut client)
         };
         // What get and list say, once they agree. They can disagree for a
@@ -2774,7 +2881,7 @@ mod tests {
         h.write_state(crate::supervisor::SandboxState::Stopped, Some(137));
         let ctx = h.ctx();
         let (mut server, mut client) = pair();
-        handle_wait(&mut server, &ctx, Some(5)).unwrap();
+        send(&mut server, &ctx.end.wait(ctx.sandbox_dir, Some(5))).unwrap();
         let resp = recv_resp(&mut client);
         assert!(matches!(
             resp,
@@ -2784,7 +2891,401 @@ mod tests {
                 state: nanosb_protocol::SandboxState::Stopped
             }
         ));
-        assert_eq!(h.active_waiters.load(Ordering::SeqCst), 0);
+    }
+
+    /// A sandbox that was removed has no state any more, and one that was started
+    /// again has another run's: who waited still gets how this run ended.
+    #[test]
+    fn a_wait_does_not_depend_on_the_file() {
+        use crate::supervisor::SandboxState as S;
+        for again in [false, true] {
+            let h = TestHarness::new();
+            h.write_state(S::Running, None);
+            let answer = std::thread::scope(|scope| {
+                let wait = scope.spawn(|| h.end.wait(&h.dir, Some(10)));
+                std::fs::remove_file(h.dir.join("state.json")).unwrap();
+                if again {
+                    h.write_state(S::Running, None);
+                }
+                std::thread::sleep(Duration::from_millis(120));
+                assert!(!wait.is_finished(), "it still runs");
+                h.end.is(S::Stopped, 3);
+                wait.join().unwrap()
+            });
+            assert!(
+                matches!(answer, Response::Wait { exit_code: 3, .. }),
+                "{answer:?}"
+            );
+        }
+    }
+
+    /// A body frame that is too long is not left unanswered: the stream ends with
+    /// what is wrong, its command too, and the connection serves the next request.
+    #[test]
+    fn a_body_frame_that_is_too_long_ends_its_stream() {
+        use nanosb_platform::local::LocalListener;
+        use std::io::Read;
+        let long = "x".repeat(super::super::transport::MAX_REQUEST_LINE);
+        let data = |kind: &str, field: &str| format!(r#"{{"type":"{kind}","{field}":"{long}"}}"#);
+        for (open, frame) in [
+            (
+                r#"{"type":"exec_stream","command":"cat"}"#,
+                data("exec_input", "data"),
+            ),
+            (r#"{"type":"attach"}"#, data("attach_input", "data")),
+        ] {
+            // (Never given back: a stream that does not end keeps its thread.)
+            let h: &TestHarness = Box::leak(Box::new(TestHarness::new()));
+            let listener = LocalListener::bind(&h.dir.join("exec.sock")).unwrap();
+            // A guest that says nothing; its connection ends with the command.
+            let (gone, ended) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let mut all = Vec::new();
+                let _ = guest_starts(&listener).read_to_end(&mut all);
+                let _ = gone.send(());
+            });
+            let (server, client) = pair();
+            let limit = Some(Duration::from_secs(10));
+            client.set_read_timeout(limit).unwrap();
+            client.set_write_timeout(limit).unwrap();
+            std::thread::spawn(move || {
+                let reader = BufReader::new(server.try_clone().unwrap());
+                let hello = HelloRequest::new("test", PROTOCOL_VERSION);
+                serve(server, reader, &h.ctx(), hello);
+            });
+            {
+                let mut writer = client.try_clone().unwrap();
+                let mut reader = BufReader::new(client);
+                let mut next = || {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).expect("no answer in time");
+                    serde_json::from_str::<Response>(line.trim()).unwrap()
+                };
+                assert!(matches!(next(), Response::HelloOk(_)));
+                writer.write_all(format!("{open}\n").as_bytes()).unwrap();
+                assert!(matches!(next(), Response::Ok { .. }));
+                writer.write_all(format!("{frame}\n").as_bytes()).unwrap();
+                match next() {
+                    Response::Error(e) => {
+                        assert_eq!(e.code, nanosb_protocol::ErrorCode::BadRequest, "{e}");
+                        assert!(e.message.contains("smaller frames"), "{e}");
+                    }
+                    other => panic!("{other:?}"),
+                }
+                writer.write_all(b"{\"type\":\"ping\"}\n").unwrap();
+                assert!(matches!(next(), Response::Pong { .. }), "{open}");
+            }
+            if open.contains("exec") {
+                let within = Duration::from_secs(5);
+                ended.recv_timeout(within).expect("the command runs on");
+            }
+            let _ = std::fs::remove_dir_all(&h.dir);
+        }
+    }
+
+    /// Metrics that come once a minute do not keep the supervisor a minute.
+    #[test]
+    fn metrics_end_with_the_sandbox_whatever_their_interval() {
+        let h = TestHarness::new();
+        h.write_state(crate::supervisor::SandboxState::Running, None);
+        let (mut server, client) = pair();
+        std::thread::scope(|scope| {
+            let stream = scope.spawn(|| stream_metrics(&mut server, &h.ctx(), Some(3_000)));
+            std::thread::sleep(Duration::from_millis(700));
+            let since = Instant::now();
+            h.running.store(false, Ordering::SeqCst);
+            stream.join().unwrap().unwrap();
+            let took = since.elapsed();
+            assert!(took < Duration::from_secs(1), "{took:?}");
+        });
+        let last = BufReader::new(client).lines().map_while(Result::ok);
+        let last = last.take(3).last().unwrap();
+        assert!(last.contains("done"), "{last}");
+    }
+
+    /// Who follows the log gets what is written while the sandbox stops, then
+    /// the end.
+    #[test]
+    fn a_follow_ends_with_the_last_lines() {
+        let h = TestHarness::new();
+        std::fs::create_dir_all(h.dir.join("logs")).unwrap();
+        let write = |lines: &[&str]| {
+            let text: String = lines
+                .iter()
+                .enumerate()
+                .map(|(n, l)| {
+                    format!("{{\"cursor\":{n},\"source\":\"stdout\",\"data\":\"{l}\"}}\n")
+                })
+                .collect();
+            std::fs::write(h.dir.join("logs/console.jsonl"), text).unwrap();
+        };
+        write(&["one"]);
+        let (mut server, client) = pair();
+        client
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let mut reader = BufReader::new(client);
+        let mut next = || {
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            serde_json::from_str::<Response>(line.trim()).unwrap()
+        };
+        let data = |resp: Response| match resp {
+            Response::Event(StreamEvent::Log(line)) => line.data,
+            other => panic!("{other:?}"),
+        };
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let spec = serde_json::from_str(r#"{"follow":true}"#).unwrap();
+                handle_logs(&mut server, &h.ctx(), spec).unwrap()
+            });
+            assert!(matches!(next(), Response::Ok { .. }));
+            assert_eq!(data(next()), "one");
+            // It is told to stop, and says something before it does.
+            h.running.store(false, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(300));
+            write(&["one", "bye"]);
+            h.end.log.store(true, Ordering::SeqCst);
+            assert_eq!(data(next()), "bye");
+            assert_eq!(next(), Response::Event(StreamEvent::Done));
+        });
+    }
+
+    /// After a command's last frame the connection serves the next request,
+    /// however soon it comes, and drops input that was under way.
+    #[test]
+    fn a_command_that_ended_leaves_the_connection_usable() {
+        use nanosb_platform::local::LocalListener;
+        const ROUNDS: usize = 20;
+        let h = TestHarness::new();
+        let listener = LocalListener::bind(&h.dir.join("exec.sock")).unwrap();
+        let (server, client) = pair();
+        client
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        // A guest whose command ends with its first input. (Not waited for: a test
+        // that fails sends it nothing more.)
+        std::thread::spawn(move || {
+            for _ in 0..ROUNDS {
+                let mut s = guest_starts(&listener);
+                assert_eq!(guest_read(&mut s)["type"], "stdin");
+                guest_write(&mut s, serde_json::json!({"type": "exit", "code": 0}));
+            }
+        });
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let reader = BufReader::new(server.try_clone().unwrap());
+                let hello = HelloRequest::new("test", PROTOCOL_VERSION);
+                serve(server.try_clone().unwrap(), reader, &h.ctx(), hello);
+            });
+            let mut writer = client.try_clone().unwrap();
+            let mut reader = BufReader::new(client);
+            let mut next = || {
+                let mut line = String::new();
+                reader.read_line(&mut line).expect("no answer in time");
+                serde_json::from_str::<Response>(line.trim()).unwrap()
+            };
+            let mut say = |lines: &[&str]| {
+                let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+                writer.write_all(text.as_bytes()).unwrap();
+            };
+            assert!(matches!(next(), Response::HelloOk(_)));
+            let exec = r#"{"type":"exec_stream","command":"cat"}"#;
+            let input = r#"{"type":"exec_input","data":"x"}"#;
+            let ping = r#"{"type":"ping"}"#;
+            for round in 0..ROUNDS {
+                match round % 2 {
+                    0 => say(&[exec, input]),
+                    _ => say(&[exec, input, ping]),
+                }
+                // The ack of the input may be too late to be said.
+                while next() != Response::Guest(GuestEvent::Exit { code: 0 }) {}
+                if round % 2 == 0 {
+                    say(&[input, ping]);
+                }
+                let answer = next();
+                assert!(
+                    matches!(answer, Response::Pong { .. }),
+                    "{round}: {answer:?}"
+                );
+            }
+            drop((writer, reader));
+        });
+    }
+
+    /// Also input that is too long: the exit is the only last frame.
+    #[test]
+    fn input_that_is_too_long_and_too_late_is_not_answered() {
+        use nanosb_platform::local::LocalListener;
+        let h: &TestHarness = Box::leak(Box::new(TestHarness::new()));
+        let listener = LocalListener::bind(&h.dir.join("exec.sock")).unwrap();
+        std::thread::spawn(move || {
+            let mut s = guest_starts(&listener);
+            guest_write(&mut s, serde_json::json!({"type": "exit", "code": 0}));
+        });
+        let (server, client) = pair();
+        client
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        std::thread::spawn(move || {
+            let reader = BufReader::new(server.try_clone().unwrap());
+            let hello = HelloRequest::new("test", PROTOCOL_VERSION);
+            serve(server, reader, &h.ctx(), hello);
+        });
+        let mut writer = client.try_clone().unwrap();
+        let mut reader = BufReader::new(client);
+        let mut next = || {
+            let mut line = String::new();
+            reader.read_line(&mut line).expect("no answer in time");
+            serde_json::from_str::<Response>(line.trim()).unwrap()
+        };
+        assert!(matches!(next(), Response::HelloOk(_)));
+        writer
+            .write_all(b"{\"type\":\"exec_stream\",\"command\":\"cat\"}\n")
+            .unwrap();
+        while next() != Response::Guest(GuestEvent::Exit { code: 0 }) {}
+        let long = "x".repeat(super::super::transport::MAX_REQUEST_LINE);
+        let (kind, data) = (r#""type": "exec_input""#, format!(r#""data": "{long}""#));
+        writer
+            .write_all(
+                format!("{{{kind}, {data}}}\n{{{data}, {kind}}}\n{{\"type\":\"ping\"}}\n")
+                    .as_bytes(),
+            )
+            .unwrap();
+        let answer = next();
+        assert!(matches!(answer, Response::Pong { .. }), "{answer:?}");
+        let _ = std::fs::remove_dir_all(&h.dir);
+    }
+
+    /// A guest that says what went wrong while the command goes on (it closed its
+    /// input, say): the stream is over, so nobody reads the output any more. The
+    /// command ends with it, and the connection serves the next request.
+    #[test]
+    fn a_command_ends_with_the_error_that_ends_its_stream() {
+        use nanosb_platform::local::LocalListener;
+        let h: &TestHarness = Box::leak(Box::new(TestHarness::new()));
+        let listener = LocalListener::bind(&h.dir.join("exec.sock")).unwrap();
+        let (server, client) = pair();
+        let limit = Some(Duration::from_secs(5));
+        client.set_read_timeout(limit).unwrap();
+        std::thread::spawn(move || {
+            let reader = BufReader::new(server.try_clone().unwrap());
+            let hello = HelloRequest::new("test", PROTOCOL_VERSION);
+            serve(server, reader, &h.ctx(), hello);
+        });
+        let mut writer = client.try_clone().unwrap();
+        writer
+            .write_all(b"{\"type\":\"exec_stream\",\"command\":\"cat\"}\n")
+            .unwrap();
+        let mut guest = guest_starts(&listener);
+        // More than the connection holds: the supervisor is stuck with it.
+        let input = serde_json::json!({"type": "exec_input", "data": "x".repeat(4 << 20)});
+        writer.write_all(format!("{input}\n").as_bytes()).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        let (gone, ended) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let error = serde_json::json!({"type": "error", "message": "Broken pipe"});
+            guest_write(&mut guest, error);
+            let said = serde_json::json!({"type": "stdout", "data": "y"}).to_string();
+            let said = [&(said.len() as u32).to_le_bytes(), said.as_bytes()].concat();
+            while guest.write_all(&said).is_ok() {}
+            let _ = gone.send(());
+        });
+        let mut reader = BufReader::new(client);
+        let mut next = || {
+            let mut line = String::new();
+            reader.read_line(&mut line).expect("no answer in time");
+            serde_json::from_str::<Response>(line.trim()).unwrap()
+        };
+        assert!(matches!(next(), Response::HelloOk(_)));
+        assert!(matches!(next(), Response::Ok { .. }));
+        let last = next();
+        assert!(
+            matches!(last, Response::Guest(GuestEvent::Error { .. })),
+            "{last:?}"
+        );
+        writer.write_all(b"{\"type\":\"ping\"}\n").unwrap();
+        assert!(matches!(next(), Response::Pong { .. }));
+        let within = Duration::from_secs(5);
+        ended.recv_timeout(within).expect("the command goes on");
+        let _ = std::fs::remove_dir_all(&h.dir);
+    }
+
+    /// The same with output that the client did not read either (a terminal echoes):
+    /// the output ends first then. libkrun waits for who reads it, and with it the
+    /// whole sandbox.
+    #[test]
+    fn a_command_ends_when_its_client_leaves_behind_unread_output() {
+        use nanosb_platform::local::LocalListener;
+        let h: &TestHarness = Box::leak(Box::new(TestHarness::new()));
+        let listener = LocalListener::bind(&h.dir.join("exec.sock")).unwrap();
+        let (server, client) = pair();
+        let (over, served) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let reader = BufReader::new(server.try_clone().unwrap());
+            let hello = HelloRequest::new("test", PROTOCOL_VERSION);
+            serve(server, reader, &h.ctx(), hello);
+            let _ = over.send("the supervisor");
+        });
+        let mut writer = client.try_clone().unwrap();
+        writer
+            .write_all(b"{\"type\":\"exec_stream\",\"command\":\"cat\"}\n")
+            .unwrap();
+        // A guest that reads nothing, and writes until its connection ends once the
+        // supervisor is stuck with the input.
+        let (stuck, go) = std::sync::mpsc::channel::<()>();
+        let mut guest = guest_starts(&listener);
+        let said = serde_json::json!({"type": "stdout", "data": "x".repeat(1000)}).to_string();
+        let said = [&(said.len() as u32).to_le_bytes(), said.as_bytes()].concat();
+        std::thread::spawn(move || {
+            let _ = go.recv();
+            while guest.write_all(&said).is_ok() {}
+        });
+        let data = "x".repeat(1000);
+        let input = serde_json::json!({"type": "exec_input", "data": data}).to_string() + "\n";
+        let limit = Some(Duration::from_millis(500));
+        writer.set_write_timeout(limit).unwrap();
+        while writer.write_all(input.as_bytes()).is_ok() {}
+        stuck.send(()).unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+        drop((writer, client));
+        let within = Duration::from_secs(5);
+        served.recv_timeout(within).expect("the command goes on");
+        let _ = std::fs::remove_dir_all(&h.dir);
+    }
+
+    /// A client that leaves behind input that its command does not take, on the
+    /// sandbox's own socket: the command's connection ends, though the supervisor
+    /// still writes to it and the client's end is behind what was not read.
+    #[test]
+    fn a_command_ends_when_its_client_leaves_behind_unread_input() {
+        use nanosb_platform::local::LocalListener;
+        let h: &TestHarness = Box::leak(Box::new(TestHarness::new()));
+        let listener = LocalListener::bind(&h.dir.join("exec.sock")).unwrap();
+        let (server, client) = pair();
+        let (over, served) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let reader = BufReader::new(server.try_clone().unwrap());
+            let hello = HelloRequest::new("test", PROTOCOL_VERSION);
+            serve(server, reader, &h.ctx(), hello);
+            let _ = over.send(());
+        });
+        let mut writer = client.try_clone().unwrap();
+        writer
+            .write_all(b"{\"type\":\"exec_stream\",\"command\":\"cat\"}\n")
+            .unwrap();
+        // A guest that reads nothing.
+        let guest = guest_starts(&listener);
+        let data = "x".repeat(1000);
+        let input = serde_json::json!({"type": "exec_input", "data": data}).to_string() + "\n";
+        let limit = Some(Duration::from_millis(500));
+        writer.set_write_timeout(limit).unwrap();
+        while writer.write_all(input.as_bytes()).is_ok() {}
+        drop((writer, client));
+        let within = Duration::from_secs(5);
+        served.recv_timeout(within).expect("the command goes on");
+        drop(guest);
+        let _ = std::fs::remove_dir_all(&h.dir);
     }
 
     #[test]
@@ -2793,13 +3294,12 @@ mod tests {
         h.write_state(crate::supervisor::SandboxState::Running, None);
         let ctx = h.ctx();
         let (mut server, mut client) = pair();
-        handle_wait(&mut server, &ctx, Some(1)).unwrap();
+        send(&mut server, &ctx.end.wait(ctx.sandbox_dir, Some(1))).unwrap();
         let resp = recv_resp(&mut client);
         assert!(matches!(
             resp,
             Response::Error(e) if e.code == nanosb_protocol::ErrorCode::Timeout
         ));
-        assert_eq!(h.active_waiters.load(Ordering::SeqCst), 0);
     }
 
     #[test]
@@ -2960,7 +3460,7 @@ mod tests {
         let secrets = SecretStore::new();
         let volumes = VolumeRegistry::with_root(dir.join("volumes"));
         let exec_session = Mutex::new(None::<ExecHandle>);
-        let active_waiters = AtomicUsize::new(0);
+        let end = crate::supervisor::End::default();
         let restart_requested = AtomicBool::new(false);
         let restart_reply: Mutex<Option<std::sync::mpsc::Sender<std::result::Result<(), String>>>> =
             Mutex::new(None);
@@ -2979,7 +3479,7 @@ mod tests {
             secrets: &secrets,
             volumes: &volumes,
             exec_session: &exec_session,
-            active_waiters: &active_waiters,
+            end: &end,
             restart_requested: &restart_requested,
             restart_reply: &restart_reply,
         };
