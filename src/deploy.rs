@@ -347,8 +347,6 @@ fn start_for(
     };
     // The VM a killed supervisor left.
     nanosb_host::supervisor::vm::end_orphan(&dir).map_err(anyhow::Error::msg)?;
-    let _ = std::fs::remove_dir_all(dir.join("logs"));
-
     let spawned = spawn_supervisor(
         sandbox_id,
         &config_json,
