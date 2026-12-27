@@ -24,8 +24,27 @@ export class Sandbox {
     return this._client.get(this._name);
   }
 
-  async start() {
-    await this._client._call({ type: "start", name: this._name });
+  /**
+   * Start the stopped sandbox. The values of its environment are saved nowhere:
+   * what the helper can't find again is named in the `invalid_state` error, and
+   * has to be given in `env`.
+   */
+  async start(env = null) {
+    await this._start("start", env);
+  }
+
+  async _start(type, env) {
+    const req = { type, name: this._name };
+    if (env !== null && env !== undefined) {
+      if (!this._client.supports("start_env")) {
+        throw new NanosbError(
+          "unsupported",
+          "this helper would start the sandbox without the environment it is given; update the runtime",
+        );
+      }
+      req.env = env;
+    }
+    await this._client._call(req);
   }
 
   async stop(force = false) {
@@ -40,8 +59,9 @@ export class Sandbox {
     await this._client._call({ type: "kill", name: this._name, signal });
   }
 
-  async restart() {
-    await this._client._call({ type: "restart", name: this._name });
+  /** Restart the sandbox; `env` as for `start`, of a stopped one. */
+  async restart(env = null) {
+    await this._start("restart", env);
   }
 
   async wait(timeoutSecs = null) {

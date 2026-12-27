@@ -413,6 +413,8 @@ nanosb stop <sandbox>          # Stop a running sandbox
 nanosb pause <sandbox>         # Pause a running sandbox (freeze the guest)
 nanosb resume <sandbox>        # Resume a paused sandbox
 nanosb restart <sandbox>       # Restart a sandbox (in place when running);
+                               #   a stopped one needs its environment again: -e KEY[=VALUE],
+                               #   --env-file, or --allow-no-env to start without
                                #   --new-disk replaces a damaged disk, keeping its state
                                #   (--discard-unsaved: also one with the project on it, Windows)
 nanosb rm [-f] [--discard-unsaved] <sandbox>  # Remove a sandbox (--discard-unsaved: also one that works on its own disk, saved or not, Windows)
@@ -437,6 +439,20 @@ A sandbox that an earlier version gave such a name is still listed, and
 `nanosb stop` and `nanosb rm` take exactly that name. A
 sandbox declared in `sandbox.yml` has a stricter rule: `a-z`, `0-9` and `-`, at
 most 64.
+
+**A stopped sandbox starts with the environment it had, or not at all.** The
+values are in none of its files, only their names and where they came from. A
+start looks them up there again: `nanosb run -e KEY` in the environment,
+`--env-file` in the file, `nanosb apply` in the `sandbox.yml` (with its
+`env_file` and `${VAR}`s). What was typed as `-e KEY=VALUE`, or given by the TUI,
+the desktop app or an SDK, is taken from a variable of the same name only if the
+whole environment is then the one of the last run (by its keyed digest).
+Otherwise `nanosb restart` names what is missing and starts nothing: give it with
+`-e KEY=VALUE`, `-e KEY` or `--env-file`, or start without it with
+`--allow-no-env`. The desktop app looks in its own stores first. A sandbox that an
+earlier version started has no names on record; if it had an environment, or
+nothing says so, the first restart asks for it. A restart in place keeps the
+environment.
 
 `nanosb apply` compares each entry with the config hash its running/stopped
 sandbox recorded: *created* (no state), *recreated* (config changed, or

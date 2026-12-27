@@ -37,6 +37,7 @@ must check that a capability is present before calling the verbs it gates
 | `snapshots` | `snapshot/*` verbs |
 | `pause` | pause / resume |
 | `restart` | restart (in-process when running, helper-spawned when stopped) |
+| `start_env` | `env` of `start` / `restart` of a stopped sandbox (helper only) |
 | `networking` | publish TCP/UDP ports + policy passthrough |
 | `handles` | labels + handles |
 | `ephemeral` | ephemeral sandboxes |
@@ -288,6 +289,15 @@ supervise` must live as long as its sandbox. The node agent and the shim must
 not kill it to detach, nor expect a VM to survive their restart if the
 supervisor goes with them (a service manager that kills the whole control
 group takes the sandboxes along).
+
+**A start of a stopped sandbox needs its environment.** `origin.json` has the
+names of the variables and where each came from, never a value (but those that
+the agent's own plan sets, such as `TMPDIR`: `own_env`). `nanosb_host::boot_env`
+looks them up again for every front door; a name without a value refuses the
+start before anything is touched. Cloud / shim impact: none for `nanosb
+supervise`, which gets the whole spec at each start; a caller that starts a
+stopped sandbox through the helper gets `invalid_state` with the names instead of
+a sandbox without them, and sends `env` ([protocol](protocol/protocol.md#restart)).
 
 **A restart is a new run.** An in-place `restart` writes `starting` with a
 new `started_at` (the restart handler), and the supervisor keeps that

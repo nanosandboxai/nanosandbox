@@ -8,6 +8,7 @@
 
 pub mod agent;
 pub mod apply;
+pub mod boot_env;
 pub mod capacity;
 pub mod clone_ops;
 pub mod deploy;

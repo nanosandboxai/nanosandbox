@@ -83,7 +83,11 @@ that to the `nanosb gc` entry in `content/docs/cli/commands.md` and the `/gc`
 entry in `content/docs/cli/tui-mode.md` (wording: the "fail-safe liveness"
 paragraph in the root `README.md`). A new CLI **flag**: `nanosb restart
 --new-disk <sandbox>` (`content/docs/cli/commands.md`; wording: the "Disk mode"
-paragraph in the root `README.md`). `/kill`, `/destroy` and `/quit` in the TUI
+paragraph in the root `README.md`). `nanosb restart` of a stopped sandbox has the
+new flags `-e KEY[=VALUE]` and `--env-file`, and is refused when a value of its
+environment can't be found; `--allow-no-env` starts without those only (wording:
+"A stopped sandbox starts with the environment it had" in the root `README.md`).
+`/kill`, `/destroy` and `/quit` in the TUI
 wait for the sandbox to stop before its clone is saved
 (`content/docs/cli/tui-mode.md`). Source of truth for
 all of this: [`docs/desktop.md`](../../desktop.md) and

@@ -255,7 +255,16 @@ mod cli {
             /// Sandbox name
             sandbox: SandboxName,
 
-            /// Restart even if env/secrets cannot be re-resolved (boots keyless)
+            /// A variable of its environment, for a stopped sandbox: values are not
+            /// saved. KEY=VALUE, or KEY to take it from this shell
+            #[arg(short, long = "env", value_name = "KEY[=VALUE]")]
+            env: Vec<String>,
+
+            /// Load variables of its environment from a file, for a stopped sandbox
+            #[arg(long = "env-file")]
+            env_file: Option<String>,
+
+            /// Start without the variables whose values cannot be found again
             #[arg(long)]
             allow_no_env: bool,
 
@@ -839,12 +848,16 @@ mod cli {
             }
             Some(Commands::Restart {
                 sandbox,
+                env,
+                env_file,
                 allow_no_env,
                 new_disk,
                 discard_unsaved,
             }) => {
                 cmd_restart(
                     &sandbox,
+                    &env,
+                    env_file.as_deref(),
                     allow_no_env,
                     new_disk,
                     discard_unsaved,
@@ -1476,6 +1489,8 @@ mod cli {
 
     async fn cmd_restart(
         sandbox_id: &SandboxName,
+        env_args: &[String],
+        env_file: Option<&str>,
         allow_no_env: bool,
         new_disk: bool,
         discard_unsaved: bool,
@@ -1484,6 +1499,13 @@ mod cli {
         if verbose {
             eprintln!("Restarting sandbox '{}'", sandbox_id);
         }
+        let env_files: Vec<String> = env_file.iter().map(|s| s.to_string()).collect();
+        let given = parse_env_vars(env_args, &env_files)?;
+        let given: std::collections::HashMap<String, String> = given.into_iter().collect();
+        let env = nanosb_cli::deploy::StartEnv {
+            given: Some(&given).filter(|g| !g.is_empty()),
+            allow_missing: allow_no_env,
+        };
         // A restart re-uses the saved mounts: refuse when the clone is gone.
         nanosb_host::agent::check_restart_mounts(&nanosb_host::supervisor::sandbox_dir(sandbox_id))
             .map_err(|why| anyhow::anyhow!(why))?;
@@ -1505,6 +1527,7 @@ mod cli {
                     "the damaged disk of '{sandbox_id}' was kept: {why} (`nanosb restart --new-disk --discard-unsaved {sandbox_id}`)"
                 );
             }
+            nanosb_cli::deploy::check_env(&dir, sandbox_id, env).map_err(say_how)?;
             let swap = nanosb_host::supervisor::disk_swap::set_aside(&claim)?.ok_or_else(sound)?;
             match swap.kept_at() {
                 Some(kept) => println!(
@@ -1516,7 +1539,7 @@ mod cli {
             // Not through the helper: the claim is this process's.
             let started = nanosb_cli::deploy::restart_claimed(
                 sandbox_id,
-                allow_no_env,
+                env,
                 nanosb_cli::deploy::SUPERVISOR_START_TIMEOUT_SECS,
                 Some(&claim),
             )
@@ -1541,7 +1564,7 @@ mod cli {
                 },
             };
         }
-        restart_now(sandbox_id, allow_no_env)?;
+        restart_now(sandbox_id, env).map_err(say_how)?;
         println!("{} Restarted {}", "✓".green(), sandbox_id.bold());
         print_boot_notices(&crate::supervisor::client::SupervisorClient::new(
             sandbox_id,
@@ -1571,11 +1594,34 @@ mod cli {
         }
     }
 
-    /// Restart through the helper, else by a new supervisor.
-    fn restart_now(sandbox_id: &str, allow_no_env: bool) -> anyhow::Result<()> {
-        let via_engine = nanosb_client::SandboxClient::local()
-            .and_then(|client| client.sandbox(sandbox_id).restart());
-        if let Err(e) = via_engine {
+    /// What to do about an environment that can't be found.
+    fn say_how(e: anyhow::Error) -> anyhow::Error {
+        use nanosb_cli::deploy::EnvMissing;
+        let Some(EnvMissing(name, _)) = e.downcast_ref::<EnvMissing>() else {
+            return e;
+        };
+        anyhow::anyhow!(
+            "{e}.\n  With values:    nanosb restart -e KEY=VALUE {name}   (-e KEY: this shell's value; --env-file FILE)\n  Without them:   nanosb restart --allow-no-env {name}"
+        )
+    }
+
+    /// Restart one that runs in place, which keeps its environment; else, and when
+    /// that request can't be delivered, by a new supervisor. That one is started
+    /// here, not by the helper: this shell's variables are the user's.
+    fn restart_now(sandbox_id: &str, env: nanosb_cli::deploy::StartEnv<'_>) -> anyhow::Result<()> {
+        use crate::supervisor::client::{Life, SupervisorClient};
+        if SupervisorClient::new(sandbox_id).life() == Life::Up {
+            if env.given.is_some() {
+                anyhow::bail!(
+                    "'{sandbox_id}' is running with the environment it was started with; `nanosb stop {sandbox_id}` first"
+                );
+            }
+            // Its own supervisor does it, whether a helper runs or not.
+            let in_place = nanosb_client::SandboxClient::for_sandbox(sandbox_id)
+                .and_then(|client| client.sandbox(sandbox_id).restart());
+            let Err(e) = in_place else {
+                return Ok(());
+            };
             // Respawning while a delivered in-place restart is still running
             // would race it, so fall back only when the request never landed.
             if !nanosb_cli::deploy::restart_should_respawn(&e) {
@@ -1585,13 +1631,12 @@ mod cli {
                 "note: restarting '{}' via supervisor respawn (state reset): {e}",
                 sandbox_id
             );
-            nanosb_cli::deploy::restart_sandbox(
-                sandbox_id,
-                allow_no_env,
-                nanosb_cli::deploy::SUPERVISOR_START_TIMEOUT_SECS,
-            )?;
         }
-        Ok(())
+        nanosb_cli::deploy::restart_sandbox(
+            sandbox_id,
+            env,
+            nanosb_cli::deploy::SUPERVISOR_START_TIMEOUT_SECS,
+        )
     }
 
     async fn cmd_describe(sandbox_id: &SandboxName) -> anyhow::Result<()> {
@@ -1666,6 +1711,15 @@ mod cli {
         Ok(())
     }
 
+    /// `files` as they are named from any folder.
+    fn whole_paths(files: &[String]) -> Vec<String> {
+        let whole = |f: &String| match std::path::absolute(f) {
+            Ok(path) => path.to_string_lossy().into_owned(),
+            Err(_) => f.clone(),
+        };
+        files.iter().map(whole).collect()
+    }
+
     #[allow(clippy::too_many_arguments)]
     async fn cmd_run_next(
         sandbox_name: &SandboxName,
@@ -1673,6 +1727,7 @@ mod cli {
         cpus: u32,
         memory: u32,
         env_vars: &[(String, String)],
+        env_args: &[String],
         env_files: &[String],
         ports: &[(u16, u16)],
         timeout: u32,
@@ -1765,8 +1820,9 @@ mod cli {
 
         let origin = nanosb_cli::deploy::Origin::cli(
             env_vars.iter().map(|(k, _)| k.clone()).collect(),
-            env_files.to_vec(),
-        );
+            whole_paths(env_files),
+        )
+        .with_flags(env_args);
 
         let json_mode = matches!(format, OutputFormat::Json);
         if json_mode && follow {
@@ -1928,6 +1984,7 @@ mod cli {
             cpus,
             memory,
             &env_vars,
+            env_args,
             &env_files,
             ports,
             timeout,

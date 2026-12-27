@@ -1,0 +1,267 @@
+//! The environment of a sandbox that is started again. Its values are in none
+//! of its files, only their names and where they came from ([`Origin`]): each
+//! start looks them up there, and says which it can't find.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::Path;
+
+use crate::deploy::Origin;
+
+/// The value of a variable of the host, by its name.
+pub type Host<'a> = &'a dyn Fn(&str) -> Option<String>;
+
+/// The host variables of this process.
+pub fn process_env(name: &str) -> Option<String> {
+    std::env::var(name).ok()
+}
+
+/// What a start finds of the environment its sandbox had.
+#[derive(Clone, Default)]
+pub struct Found {
+    pub env: HashMap<String, String>,
+    /// Names without a value.
+    pub missing: BTreeSet<String>,
+    /// Names whose value was given by hand (or by a program). The host has a
+    /// variable of that name, but nothing says that it is the same value.
+    pub unsure: BTreeSet<String>,
+    /// It had an environment, or may have had one, whose names no record has: an
+    /// earlier version started it.
+    pub unnamed: bool,
+    /// Why a file it came from can't be read.
+    pub problems: Vec<String>,
+}
+
+// Names only: a value never gets into a log.
+impl std::fmt::Debug for Found {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Found")
+            .field("env", &self.env.keys().collect::<BTreeSet<_>>())
+            .field("missing", &self.missing)
+            .field("unsure", &self.unsure)
+            .field("unnamed", &self.unnamed)
+            .field("problems", &self.problems)
+            .finish()
+    }
+}
+
+impl Found {
+    /// What is not there, or `None` when the environment is whole.
+    pub fn lacks(&self) -> Option<String> {
+        let list = |names: &BTreeSet<String>| {
+            let names: Vec<&str> = names.iter().map(String::as_str).collect();
+            names.join(", ")
+        };
+        let mut said = Vec::new();
+        if self.unnamed {
+            said.push(
+                "an earlier version started it and did not save the names of its variables"
+                    .to_string(),
+            );
+        }
+        if !self.missing.is_empty() {
+            said.push(format!("no value for {}", list(&self.missing)));
+        }
+        if !self.unsure.is_empty() {
+            said.push(format!(
+                "{} is set here, but perhaps not to the value the sandbox had",
+                list(&self.unsure)
+            ));
+        }
+        if said.is_empty() {
+            return None;
+        }
+        said.extend(self.problems.iter().cloned());
+        Some(said.join("; "))
+    }
+}
+
+/// How the sandbox in `dir` was started last (none: nothing says).
+pub fn origin(dir: &Path) -> Origin {
+    std::fs::read(dir.join("origin.json"))
+        .ok()
+        .and_then(|raw| serde_json::from_slice(&raw).ok())
+        .unwrap_or_default()
+}
+
+/// The digest of the environment in a recorded config hash.
+fn digest_of(config_hash: &str) -> Option<&str> {
+    config_hash.split_once("+env:").map(|(_, env)| env)
+}
+
+/// Record in the folder `dir` of a new fork that it was made from the sandbox
+/// `source`, whose files it still has.
+pub fn forked(dir: &Path, source: &str) -> std::io::Result<()> {
+    let state = crate::supervisor::client::SupervisorClient::at(dir.to_path_buf()).read_state();
+    let mut origin = origin(dir);
+    if let Some(state) = state {
+        origin.env_digest = digest_of(&state.config_hash).map(str::to_string);
+    }
+    // (Of a fork of a fork: the first one, which its sandbox.yml names.)
+    origin.forked_from.get_or_insert_with(|| source.to_string());
+    std::fs::write(dir.join("origin.json"), origin.to_json())
+}
+
+/// Look up the environment the sandbox in `dir` had: `given` by whoever starts it
+/// now, else where it came from, with the variables of the `host`.
+///
+/// A value that was given by hand has no source. It is taken from the host only if
+/// the whole environment is then the last run's, by the keyed digest in
+/// `state.json`: another program's variable of the same name is not it.
+pub fn find(dir: &Path, given: Option<&HashMap<String, String>>, host: Host<'_>) -> Found {
+    let last_run = crate::supervisor::client::SupervisorClient::at(dir.to_path_buf()).read_state();
+    let salt = crate::apply::read_env_salt(dir);
+    let origin = origin(dir);
+    let recorded = match last_run {
+        Some(state) => digest_of(&state.config_hash).map(str::to_string),
+        None => origin.env_digest.clone(),
+    };
+    let is_last_run = |env: &HashMap<String, String>| -> Option<bool> {
+        Some(crate::apply::env_digest(salt.as_ref()?, env) == *recorded.as_ref()?)
+    };
+    let found = find_in(dir, &origin, given, host, &is_last_run);
+    if crate::deploy::save_only_asked(dir, std::time::SystemTime::now()) {
+        // No workload runs in this start.
+        return Found {
+            env: found.env,
+            ..Found::default()
+        };
+    }
+    found
+}
+
+fn find_in(
+    dir: &Path,
+    origin: &Origin,
+    given: Option<&HashMap<String, String>>,
+    host: Host<'_>,
+    is_last_run: &dyn Fn(&HashMap<String, String>) -> Option<bool>,
+) -> Found {
+    let mut found = Found::default();
+    match origin.source.as_str() {
+        "manifest" => from_manifest(dir, origin, host, &mut found),
+        _ => from_flags(origin, host, &mut found),
+    }
+    let own = origin.own_env.iter().map(|(k, v)| (k.clone(), v.clone()));
+    found.env.extend(own);
+    if let Some(given) = given {
+        found.env.extend(given.clone());
+    }
+    let named = !origin.env_keys.is_empty() || origin.names_env;
+    found.unnamed = !named && given.is_none() && is_last_run(&found.env) != Some(true);
+
+    let lost: Vec<&String> = origin
+        .env_keys
+        .iter()
+        .filter(|k| !found.env.contains_key(*k))
+        .collect();
+    // One the file or the host no longer has is gone, whatever else has its name.
+    let from_host = |k: &&String| match origin.source.as_str() {
+        "manifest" => None,
+        _ if origin.host_keys.contains(k) => None,
+        _ if of_file(origin, k) => None,
+        _ => host(k),
+    };
+    let mut trial = found.env.clone();
+    trial.extend(
+        lost.iter()
+            .filter_map(|k| Some(((*k).clone(), from_host(k)?))),
+    );
+    // (The last run may have been one without them.)
+    let whole = origin.env_keys.iter().all(|k| trial.contains_key(k));
+    if lost.is_empty() || (whole && is_last_run(&trial) == Some(true)) {
+        found.env = trial;
+        return found;
+    }
+    for k in lost {
+        match from_host(&k) {
+            Some(_) => found.unsure.insert(k.clone()),
+            None => found.missing.insert(k.clone()),
+        };
+    }
+    found
+}
+
+/// Whether `name` was in an env file, and nowhere else.
+fn of_file(origin: &Origin, name: &String) -> bool {
+    origin.names_env && !origin.env_files.is_empty() && !origin.given_keys.contains(name)
+}
+
+/// `nanosb run`: its files, then `-e NAME`. A `-e NAME=VALUE` is nowhere.
+fn from_flags(origin: &Origin, host: Host<'_>, found: &mut Found) {
+    for file in &origin.env_files {
+        match crate::deploy::read_env_file(file) {
+            Ok(vars) => found.env.extend(vars),
+            Err(e) => found.problems.push(e.to_string()),
+        }
+    }
+    for name in &origin.given_keys {
+        found.env.remove(name);
+    }
+    for name in &origin.host_keys {
+        match host(name) {
+            Some(value) => found.env.insert(name.clone(), value),
+            None => found.env.remove(name),
+        };
+    }
+}
+
+/// `nanosb apply`: what its sandbox.yml says now, for the names it had.
+fn from_manifest(dir: &Path, origin: &Origin, host: Host<'_>, found: &mut Found) {
+    let Some(path) = origin.manifest_path.as_deref() else {
+        return;
+    };
+    if Path::new(path).is_relative() {
+        // The current folder may have another file of that name.
+        return found.problems.push(format!(
+            "an earlier version saved its file as `{path}`, without the folder: run `nanosb apply -f` with it once"
+        ));
+    }
+    let folder = dir.file_name().unwrap_or_default().to_string_lossy();
+    let name = origin.forked_from.as_deref().unwrap_or(&folder);
+    let (config, problems) = match sandbox::manifest_sandbox(Path::new(path), name, host) {
+        Ok(read) => read,
+        Err(e) => return found.problems.push(e),
+    };
+    found.problems = problems;
+    // With what the agent's plan adds to it (no files are written).
+    match crate::agent::deploy_plan_for(&config, dir) {
+        Ok((_, rc)) => found.env = rc.env,
+        Err(e) => {
+            found.problems.push(e.to_string());
+            found.env = config.sandbox.env;
+        }
+    }
+    found.env.retain(|k, _| origin.env_keys.contains(k));
+}
+
+/// The variables of `env` that the plan of the agent in `config` set itself, such
+/// as `TMPDIR`: the same for everybody, so their values are saved.
+pub fn own_env(
+    config: &sandbox::AgentSandboxConfig,
+    env: &HashMap<String, String>,
+) -> BTreeMap<String, String> {
+    let user = &config.sandbox.env;
+    let mut own: BTreeMap<String, String> = env
+        .iter()
+        .filter(|(k, v)| user.get(*k) != Some(v))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    // Goose's provider and model are derived from the agent's model, unless the
+    // user named others.
+    if config.agent_type == Some(sandbox::AgentType::Goose) {
+        const GOOSE: [&str; 2] = ["GOOSE_PROVIDER", "GOOSE_MODEL"];
+        let mut derived = user.clone();
+        derived.retain(|k, _| !GOOSE.contains(&k.as_str()));
+        crate::agent::resolve_goose_env(&mut derived, config.model.as_deref());
+        for k in GOOSE {
+            if let Some(v) = derived.get(k).filter(|v| user.get(k) == Some(v)) {
+                own.insert(k.to_string(), v.clone());
+            }
+        }
+    }
+    own
+}
+
+#[cfg(test)]
+#[path = "boot_env_tests.rs"]
+mod tests;

@@ -1700,6 +1700,14 @@ again when the move finishes. **Downgrading the app after the move is
 not supported**: an older app sees no app-wide variables and refuses the
 version 2 sandbox files.
 
+Starting a stopped sandbox (`start_env.rs`). Its values are in none of its files,
+so a Start or Restart looks them up as its create did: the picks and the env file
+saved for it, the provider keys, `--use-env`. It has the names it had, with the
+values of now; a changed set of picks waits for the recreate. A fork is looked up
+as the sandbox it was made from, and one made by the CLI, the TUI or a
+`sandbox.yml` where its records say (`nanosb_host::boot_env`). When a name is left
+without a value nothing is started, and the pane or the notification names it.
+
 Changing a running sandbox's variables. The runtime's `restart` re-boots the
 sandbox's stored config, which cannot take a new environment, so a change is
 saved (pending: "Saved. Applies when you recreate the sandbox.") and applied

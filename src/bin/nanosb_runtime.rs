@@ -7,6 +7,7 @@
 //! served by that sandbox's supervisor over its own control socket, which this
 //! daemon proxies verbatim.
 
+use std::collections::HashMap;
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
 
@@ -136,6 +137,7 @@ fn capabilities_with_driver(driver: bool) -> Vec<Capability> {
         Capability::Images,
         Capability::FsWriteRelay,
         Capability::HostVolumes,
+        Capability::StartEnv,
     ];
     all.extend(nanosb_cli::supervisor::proto::docker_capabilities(
         runtime::firmware::docker_netfilter_supported(),
@@ -316,7 +318,12 @@ fn map_host_state(s: nanosb_cli::supervisor::SandboxState) -> nanosb_protocol::S
     }
 }
 
-fn start_or_restart(writer: &mut LocalStream, name: String, restart: bool) -> anyhow::Result<()> {
+fn start_or_restart(
+    writer: &mut LocalStream,
+    name: String,
+    env: Option<HashMap<String, String>>,
+    restart: bool,
+) -> anyhow::Result<()> {
     use nanosb_cli::supervisor::client::{Life, SupervisorClient};
     let client = SupervisorClient::new(&name);
     // One who hung up (its read timed out) gets no sandbox later that it does not
@@ -344,16 +351,31 @@ fn start_or_restart(writer: &mut LocalStream, name: String, restart: bool) -> an
         let _ = std::fs::remove_file(client.control_socket_path());
     }
     if client.life() == Life::Up {
+        // It has the environment it was started with.
+        if env.is_some_and(|env| !env.is_empty()) {
+            let why =
+                format!("sandbox '{name}' is running: stop it to start it with another `env`");
+            return send(writer, &Response::Error(ProtocolError::invalid_state(why)));
+        }
         let req = if restart {
-            Request::Restart { name: None }
+            Request::Restart {
+                name: None,
+                env: None,
+            }
         } else {
-            Request::Start { name: None }
+            Request::Start {
+                name: None,
+                env: None,
+            }
         };
         return proxy(writer, name, req);
     }
     match nanosb_cli::deploy::restart_unless(
         &name,
-        false,
+        nanosb_cli::deploy::StartEnv {
+            given: env.as_ref(),
+            allow_missing: false,
+        },
         nanosb_cli::deploy::SUPERVISOR_START_TIMEOUT_SECS,
         &gone,
     ) {
@@ -411,8 +433,8 @@ fn dispatch(writer: &mut LocalStream, req: Request) -> anyhow::Result<()> {
             }
         }
         Request::Create(spec) => create(writer, spec.spec),
-        Request::Start { name } => start_or_restart(writer, require_name(name)?, false),
-        Request::Restart { name } => start_or_restart(writer, require_name(name)?, true),
+        Request::Start { name, env } => start_or_restart(writer, require_name(name)?, env, false),
+        Request::Restart { name, env } => start_or_restart(writer, require_name(name)?, env, true),
         Request::Status { name } => {
             let name = require_name(name)?;
             let client = SupervisorClient::new(&name);
@@ -1060,6 +1082,9 @@ fn image_pull(writer: &mut LocalStream, reference: String) -> anyhow::Result<()>
 /// names it and points at its own directory (exec socket, state mounts)
 /// instead of the source's.
 fn rebind_restored(new_dir: &Path, old_dir: &Path, old_name: &str, new_name: &str) {
+    if let Err(e) = nanosb_host::boot_env::forked(new_dir, old_name) {
+        eprintln!("nanosb-runtime: restore: {}: {e}", new_dir.display());
+    }
     let _ = std::fs::remove_file(new_dir.join("state.json"));
     let esc = |p: &Path| {
         let s = serde_json::to_string(&p.to_string_lossy()).unwrap_or_default();
@@ -1602,6 +1627,7 @@ mod tests {
         assert!(!caps.contains(&"images".to_string()), "{caps:?}");
         assert!(!caps.contains(&"fs_write_relay".to_string()), "{caps:?}");
         assert!(!caps.contains(&"host_volumes".to_string()), "{caps:?}");
+        assert!(!caps.contains(&"start_env".to_string()), "{caps:?}");
 
         let new = serde_json::to_value(nanosb_protocol::Request::Hello(
             nanosb_protocol::HelloRequest::new("nanosb-client", v),
@@ -1612,6 +1638,7 @@ mod tests {
             assert!(caps.contains(&"images".to_string()), "{caps:?}");
             assert!(caps.contains(&"fs_write_relay".to_string()), "{caps:?}");
             assert!(caps.contains(&"host_volumes".to_string()), "{caps:?}");
+            assert!(caps.contains(&"start_env".to_string()), "{caps:?}");
         } else {
             // A Windows host without WHP support files: only the verbs the
             // helper serves itself, to every client.

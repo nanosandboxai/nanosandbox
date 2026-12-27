@@ -5,6 +5,9 @@
 //! and are re-exported here for compatibility. The `spawn_supervisor*` wrappers
 //! keep their signatures and spawn [`supervisor_exe_default`].
 
+use std::collections::HashMap;
+use std::path::Path;
+
 use crate::supervisor::client::{Life, SupervisorClient};
 use nanosb_host::starting::StartClaim;
 
@@ -143,29 +146,7 @@ pub fn parse_env_vars(
 ) -> anyhow::Result<Vec<(String, String)>> {
     let mut vars = Vec::new();
     for path in env_files {
-        const MAX_ENV_FILE: u64 = 1 << 20;
-        match std::fs::symlink_metadata(path) {
-            Ok(m) if m.file_type().is_symlink() => {
-                anyhow::bail!("env file '{}' is a symlink; refusing", path)
-            }
-            Ok(m) if !m.is_file() => anyhow::bail!("env file '{}' is not a regular file", path),
-            Ok(m) if m.len() > MAX_ENV_FILE => {
-                anyhow::bail!("env file '{}' is too large ({} bytes)", path, m.len())
-            }
-            Ok(_) => {}
-            Err(e) => anyhow::bail!("failed to access env file '{}': {}", path, e),
-        }
-        let content = std::fs::read_to_string(path)
-            .map_err(|e| anyhow::anyhow!("Failed to read env file '{}': {}", path, e))?;
-        for line in content.lines() {
-            let line = line.trim();
-            if line.is_empty() || line.starts_with('#') {
-                continue;
-            }
-            if let Some((key, value)) = line.split_once('=') {
-                vars.push((key.trim().to_string(), value.trim().to_string()));
-            }
-        }
+        vars.extend(nanosb_host::deploy::read_env_file(path)?);
     }
     for entry in env_args {
         if let Some((key, value)) = entry.split_once('=') {
@@ -182,43 +163,56 @@ pub fn parse_env_vars(
     Ok(vars)
 }
 
-/// Re-resolve a sandbox's boot env from its recorded origin.
-pub fn resolve_boot_env(origin: &Origin) -> anyhow::Result<Option<String>> {
-    if origin.source.is_empty() {
-        return Ok(None);
-    }
-    let mut env: Vec<(String, String)> = Vec::new();
-    if origin.source == "cli" {
-        for path in &origin.env_files {
-            env.extend(parse_env_vars(&[], std::slice::from_ref(path))?);
-        }
-        let mut missing: Vec<String> = Vec::new();
-        for key in &origin.env_keys {
-            match std::env::var(key) {
-                Ok(val) => {
-                    if !env.iter().any(|(k, _)| k == key) {
-                        env.push((key.clone(), val));
-                    }
-                }
-                Err(_) => {
-                    if !env.iter().any(|(k, _)| k == key) {
-                        missing.push(key.clone());
-                    }
-                }
-            }
-        }
-        if !missing.is_empty() {
-            anyhow::bail!(
-                "cannot re-resolve env for restart; not set on host: {}",
-                missing.join(", ")
-            );
-        }
-    }
-    let map: std::collections::HashMap<String, String> = env.into_iter().collect();
-    Ok(Some(
-        serde_json::to_string(&map).unwrap_or_else(|_| "{}".to_string()),
-    ))
+/// The environment of a sandbox that is started again
+/// ([`nanosb_host::boot_env`]).
+#[derive(Clone, Copy, Default)]
+pub struct StartEnv<'a> {
+    /// What whoever starts it gives. `Some` of a sandbox whose names no record has
+    /// says that this is all of it.
+    pub given: Option<&'a HashMap<String, String>>,
+    /// Start without what can't be found (`--allow-no-env`).
+    pub allow_missing: bool,
 }
+
+/// Whether the sandbox in `dir` can be started with `env`: refused as its start
+/// would be, before anything of it is touched.
+pub fn check_env(dir: &Path, name: &str, env: StartEnv<'_>) -> anyhow::Result<()> {
+    match env.allow_missing {
+        true => Ok(()),
+        false => boot_env(dir, name, env).map(drop),
+    }
+}
+
+/// Look up the environment of the sandbox in `dir`. Refused when not all of it can
+/// be found, unless `env` allows that: then what it lacks is said.
+fn boot_env(dir: &Path, name: &str, env: StartEnv<'_>) -> anyhow::Result<HashMap<String, String>> {
+    let host = &nanosb_host::boot_env::process_env;
+    let found = nanosb_host::boot_env::find(dir, env.given, host);
+    match found.lacks() {
+        None => {}
+        Some(lacks) if env.allow_missing => {
+            eprintln!("'{name}' starts without its whole environment: {lacks}");
+        }
+        Some(lacks) => return Err(EnvMissing(name.to_string(), lacks).into()),
+    }
+    Ok(found.env)
+}
+
+/// A stopped sandbox was not started: `.1` of its environment can't be found.
+#[derive(Debug)]
+pub struct EnvMissing(pub String, pub String);
+
+impl std::fmt::Display for EnvMissing {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self(name, lacks) = self;
+        write!(
+            f,
+            "'{name}' was not started, as its environment can't be found: {lacks}. No values are saved: they have to be given again"
+        )
+    }
+}
+
+impl std::error::Error for EnvMissing {}
 
 /// Whether `nanosb restart` should fall back to [`restart_sandbox`] (force-stop
 /// and respawn the supervisor) after the protocol `restart` failed with `err`.
@@ -248,39 +242,39 @@ pub fn restart_should_respawn(err: &nanosb_client::Error) -> bool {
 /// persisted spec and waits until it is running.
 pub fn restart_sandbox(
     sandbox_id: &str,
-    allow_no_env: bool,
+    env: StartEnv<'_>,
     timeout_secs: u64,
 ) -> anyhow::Result<()> {
     let stays = &|| false;
-    start_for(sandbox_id, allow_no_env, timeout_secs, None, stays)
+    start_for(sandbox_id, env, timeout_secs, None, stays)
 }
 
 /// [`restart_sandbox`] for somebody who may be `gone` before it is this start's
 /// turn: then nothing is started. One that it stopped is started in any case.
 pub fn restart_unless(
     sandbox_id: &str,
-    allow_no_env: bool,
+    env: StartEnv<'_>,
     timeout_secs: u64,
     gone: &dyn Fn() -> bool,
 ) -> anyhow::Result<()> {
-    start_for(sandbox_id, allow_no_env, timeout_secs, None, gone)
+    start_for(sandbox_id, env, timeout_secs, None, gone)
 }
 
 /// [`restart_sandbox`]; with `claim`, of a stopped sandbox whose start the
 /// caller has claimed.
 pub fn restart_claimed(
     sandbox_id: &str,
-    allow_no_env: bool,
+    env: StartEnv<'_>,
     timeout_secs: u64,
     claim: Option<&StartClaim>,
 ) -> anyhow::Result<()> {
     let stays = &|| false;
-    start_for(sandbox_id, allow_no_env, timeout_secs, claim, stays)
+    start_for(sandbox_id, env, timeout_secs, claim, stays)
 }
 
 fn start_for(
     sandbox_id: &str,
-    allow_no_env: bool,
+    env: StartEnv<'_>,
     timeout_secs: u64,
     claim: Option<&StartClaim>,
     gone: &dyn Fn() -> bool,
@@ -308,31 +302,17 @@ fn start_for(
     let boot_timeout = serde_json::from_str::<runtime::config::SandboxConfig>(&config_json)
         .map(|c| c.timeout_secs)
         .unwrap_or(600);
-    let origin = std::fs::read_to_string(dir.join("origin.json"))
-        .ok()
-        .and_then(|raw| serde_json::from_str::<Origin>(&raw).ok())
-        .unwrap_or_default();
-
-    let boot_env_json = if allow_no_env {
-        resolve_boot_env(&origin)
-            .ok()
-            .flatten()
-            .unwrap_or_else(|| "{}".into())
-    } else {
-        match resolve_boot_env(&origin)? {
-            Some(env) => env,
-            None => anyhow::bail!(
-                "cannot start '{}': its env/secrets cannot be re-resolved (source: {}). \
-                 Restart it with the CLI and --allow-no-env to boot without them.",
-                sandbox_id,
-                if origin.source.is_empty() {
-                    "unknown (pre-dates origin tracking)"
-                } else {
-                    origin.source.as_str()
-                }
-            ),
+    let mut origin = nanosb_host::boot_env::origin(&dir);
+    let boot_env = boot_env(&dir, sandbox_id, env)?;
+    // The next start has to ask for what was given now too.
+    let new = env.given.into_iter().flat_map(|g| g.keys());
+    for name in new.collect::<std::collections::BTreeSet<_>>() {
+        if !origin.env_keys.contains(name) {
+            origin.env_keys.push(name.clone());
+            origin.given_keys.push(name.clone());
         }
-    };
+    }
+    let boot_env_json = serde_json::to_string(&boot_env)?;
 
     // Held until it runs.
     use nanosb_host::starting::{claim_for, claim_within, claim_within_for, Waiter};
@@ -582,7 +562,11 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(1500));
             drop(claim);
         });
-        let restarted = restart_sandbox(&name, true, 10);
+        let without_env = StartEnv {
+            allow_missing: true,
+            ..StartEnv::default()
+        };
+        let restarted = restart_sandbox(&name, without_env, 10);
         std::env::remove_var("NANOSB_BINARY_PATH");
         starter.join().unwrap();
         restarted.unwrap();

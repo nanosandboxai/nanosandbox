@@ -383,6 +383,7 @@ pub fn prepare_agent_spawn(
         }
     }
 
+    let own_env = crate::boot_env::own_env(config, &rc.env);
     let config_json = serde_json::to_string(&rc)
         .map_err(|e| anyhow::anyhow!("Failed to serialize config: {}", e))?;
     let (config_json, boot_env_json) = extract_boot_env(&config_json)
@@ -404,8 +405,12 @@ pub fn prepare_agent_spawn(
             sandbox_dir: sandbox_dir.to_path_buf(),
             config_json,
             extra_mounts_json,
+            origin_json: Origin {
+                own_env,
+                ..Origin::given(&boot_env_json)
+            }
+            .to_json(),
             boot_env_json,
-            origin_json: Origin::cli(Vec::new(), Vec::new()).to_json(),
             timeout_secs: rc.timeout_secs,
         },
         exec_pty: interactive_exec

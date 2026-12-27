@@ -475,20 +475,25 @@ impl Sandbox {
 
     /// Start the sandbox. A running sandbox acks immediately; a stopped sandbox
     /// has no supervisor, so the request falls back to the helper, which starts
-    /// it from its persisted spec.
+    /// it from its persisted spec. Its environment is in no file: when the helper
+    /// can't find a part of it again, the start is refused with the names; give
+    /// it with [`Self::start_with_env`].
     pub fn start(&self) -> Result<()> {
         if self.is_helper_bound() {
             return self.ack(Start {
                 name: self.name_arg()?,
+                env: None,
             });
         }
         let req = Start {
             name: self.name_arg()?,
+            env: None,
         };
         match self.ack(req) {
             Err(e) if e.is_missing_endpoint() => {
                 self.on_helper()?.sandbox(self.name.clone()).ack(Start {
                     name: Some(self.name.clone()),
+                    env: None,
                 })
             }
             other => other,
@@ -508,10 +513,12 @@ impl Sandbox {
             self.client.require(Capability::Restart)?;
             return self.ack_unbounded(Restart {
                 name: self.name_arg()?,
+                env: None,
             });
         }
         let req = Restart {
             name: self.name_arg()?,
+            env: None,
         };
         match self.ack_unbounded(req) {
             Err(e) if e.is_missing_endpoint() => {
@@ -519,10 +526,37 @@ impl Sandbox {
                 helper.require(Capability::Restart)?;
                 helper.sandbox(self.name.clone()).ack_unbounded(Restart {
                     name: Some(self.name.clone()),
+                    env: None,
                 })
             }
             other => other,
         }
+    }
+
+    /// [`Self::start`] of a stopped sandbox with the environment it had at its
+    /// create, or the part of it that the helper can't find. Refused for one that
+    /// runs, and by a helper that would ignore it.
+    pub fn start_with_env(&self, env: &HashMap<String, String>) -> Result<()> {
+        self.stopped_with_env(env, |name, env| Start { name, env })
+    }
+
+    /// [`Self::start_with_env`], waiting as long as [`Self::restart`] does.
+    pub fn restart_with_env(&self, env: &HashMap<String, String>) -> Result<()> {
+        self.stopped_with_env(env, |name, env| Restart { name, env })
+    }
+
+    fn stopped_with_env(
+        &self,
+        env: &HashMap<String, String>,
+        req: fn(Option<String>, Option<HashMap<String, String>>) -> Request,
+    ) -> Result<()> {
+        let helper = match self.is_helper_bound() {
+            true => self.client.clone(),
+            false => self.on_helper()?,
+        };
+        helper.require(Capability::StartEnv)?;
+        let req = req(Some(self.name.clone()), Some(env.clone()));
+        helper.sandbox(self.name.clone()).ack_unbounded(req)
     }
 
     fn is_helper_bound(&self) -> bool {
@@ -1940,6 +1974,18 @@ mod tests {
         let c = SandboxClient::connect(h.path()).unwrap();
         assert!(c.supports(Capability::Lifecycle));
         assert_eq!(c.ping().unwrap(), "0.3.0-test");
+    }
+
+    #[test]
+    fn a_start_with_an_environment_goes_to_the_helper() {
+        let h = FakeHelper::start();
+        h.push_script(r#"{"type":"ok","version":"1"}"#);
+        let c = SandboxClient::connect(h.path()).unwrap();
+        let env = HashMap::from([("KEY".to_string(), "v".to_string())]);
+        c.sandbox("box").start_with_env(&env).unwrap();
+        let want = r#"{"type":"start","name":"box","env":{"KEY":"v"}}"#;
+        let reqs = h.requests();
+        assert!(reqs.iter().any(|r| r.trim() == want), "{reqs:?}");
     }
 
     #[test]
