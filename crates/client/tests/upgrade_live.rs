@@ -1470,6 +1470,31 @@ fn clean_up(m: &Machine, before: &Before, cases: &mut Cases) {
             None => Ok(()),
         }
     });
+    #[cfg(unix)]
+    cases.case(
+        "gc ends a sandbox's lost gvproxy, and no other program's",
+        || {
+            let id = "5e3ab8d0-6c51-4a0e-9a57-0d2f1c3b4a59";
+            let vfkit = format!("unixgram:///tmp/nanosb-{id}-vfkit.sock");
+            let control = format!("unix:///tmp/nanosb-{id}-control.sock");
+            let ours = [
+                "--listen-vfkit",
+                &vfkit,
+                "-listen",
+                &control,
+                "-ssh-port",
+                "-1",
+            ];
+            let ours = left_program(m, "ours", &ours)?;
+            let podmans = ["-mtu", "1500", "-ssh-port", "50123"];
+            let podmans = left_program(m, "podman", &podmans)?;
+            let said = gc(m)?;
+            within(10, || {
+                check(!runs(ours), || format!("ours still runs: {said}"))
+            })?;
+            check(runs(podmans), || format!("the other one was ended: {said}"))
+        },
+    );
     cases.case("gc deletes nothing of the user's folders", || {
         let app = app(m);
         for (file, want) in [
@@ -1488,8 +1513,28 @@ fn clean_up(m: &Machine, before: &Before, cases: &mut Cases) {
     });
 }
 
-/// `nanosb gc`. It ends every `gvproxy` of the machine that has lost its parent,
-/// also those of other programs: it gets a `ps` that lists only this test's.
+#[cfg(unix)]
+fn runs(pid: i32) -> bool {
+    nanosb_platform::process::is_alive(pid)
+}
+
+/// A program called `gvproxy` in the folder `of`, whose parent is gone. (It is this
+/// test's, and ends with it.)
+#[cfg(unix)]
+fn left_program(m: &Machine, of: &str, args: &[&str]) -> Result<i32, String> {
+    use std::os::unix::fs::PermissionsExt;
+    let program = m.root.join(of).join("gvproxy");
+    std::fs::create_dir_all(program.parent().unwrap()).unwrap();
+    std::fs::write(&program, "#!/bin/sh\nwhile :; do sleep 1; done\n").unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let start = "\"$0\" \"$@\" > /dev/null 2>&1 & echo $!";
+    let mut sh = command(Path::new("/bin/sh"), &["-c", start]);
+    let pid = run(sh.arg(&program).args(args), 10).ok()?;
+    pid.trim().parse().map_err(|e| format!("{e}: {pid}"))
+}
+
+/// `nanosb gc`. Whatever is wrong with it, no other program of this computer is
+/// ended: it gets a `ps` that lists only this test's.
 fn gc(m: &Machine) -> Result<String, String> {
     let mut gc = m.nanosb_command(&["gc"]);
     gc.current_dir(&m.root);
