@@ -5,7 +5,7 @@
 pub use nanosb_cli::supervisor;
 
 mod cli {
-    use clap::{CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
+    use clap::{Parser, Subcommand, ValueEnum};
     use colored::Colorize;
     use indicatif::{ProgressBar, ProgressStyle};
     use sandbox::{normalize_image, ImageManager};
@@ -268,17 +268,6 @@ mod cli {
             /// lacks (Windows): that work is lost
             #[arg(long, requires = "new_disk")]
             discard_unsaved: bool,
-
-            /// The folder `nanosb apply` was run in, for a sandbox of which an
-            /// earlier version saved relative paths: saves the whole paths.
-            /// Again with another folder, to correct it
-            #[arg(long, value_name = "FOLDER")]
-            from: Option<std::path::PathBuf>,
-
-            /// With --from: also when the sandbox.yml it was applied from is not
-            /// there
-            #[arg(long, requires = "from")]
-            yes: bool,
         },
 
         /// Show a sandbox's state, config, and mounts
@@ -601,40 +590,9 @@ mod cli {
         pb
     }
 
-    /// `--sandbox <name>` picks sandboxes of a file, for the TUI and `apply`. Any other
-    /// command would ignore it, and `rm box --sandbox other` remove `box`.
-    pub(super) fn sandbox_flag_is_used(
-        matches: &clap::ArgMatches,
-        mut args: impl Iterator<Item = String>,
-    ) -> Result<(), clap::Error> {
-        let Some((name, given)) = matches.subcommand().filter(|(name, _)| *name != "apply") else {
-            return Ok(());
-        };
-        let mut cli = Cli::command();
-        let command = cli.find_subcommand_mut(name);
-        // (That of a command's own sandbox has the same id.)
-        let own = command.as_ref().is_some_and(|c| {
-            let mut own = c.get_arguments();
-            own.any(|a| a.get_id() == "sandbox")
-        });
-        let after =
-            !own && given.value_source("sandbox") == Some(clap::parser::ValueSource::CommandLine);
-        let is_flag = |a: &String| a == "--sandbox" || a.starts_with("--sandbox=");
-        let before = args.by_ref().take_while(|a| a != name).any(|a| is_flag(&a));
-        if !after && !before {
-            return Ok(());
-        }
-        let why = format!("`nanosb {name}` takes no --sandbox: name the sandbox itself");
-        Err(cli.error(clap::error::ErrorKind::ArgumentConflict, why))
-    }
-
     /// Run the CLI
     pub async fn run() -> anyhow::Result<()> {
-        let matches = Cli::command().get_matches();
-        if let Err(why) = sandbox_flag_is_used(&matches, std::env::args()) {
-            why.exit();
-        }
-        let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
+        let cli = Cli::parse();
 
         // Initialize logging:
         // - File: always writes to ~/.nanosandbox/logs/nanosb.YYYY-MM-DD (daily rotation)
@@ -884,15 +842,12 @@ mod cli {
                 allow_no_env,
                 new_disk,
                 discard_unsaved,
-                from,
-                yes,
             }) => {
                 cmd_restart(
                     &sandbox,
                     allow_no_env,
                     new_disk,
                     discard_unsaved,
-                    from.as_deref().map(|folder| (folder, yes)),
                     cli.verbose,
                 )
                 .await
@@ -1346,8 +1301,6 @@ mod cli {
         if !path.exists() {
             anyhow::bail!("manifest not found: {}", path.display());
         }
-        // Saved with the sandbox: it must name this file from any folder.
-        let path = sandbox::whole_config_file(&path).map_err(anyhow::Error::msg)?;
 
         let configs = sandbox::load_sandbox_files(std::slice::from_ref(&path))
             .map_err(|e| anyhow::anyhow!("{}", e))?;
@@ -1521,61 +1474,15 @@ mod cli {
         }
     }
 
-    /// `nanosb restart --from`: save the whole paths of `sandbox_id` for the relative
-    /// ones that an earlier version saved, which start at `folder`.
-    fn save_paths_from(
-        sandbox_id: &SandboxName,
-        folder: &std::path::Path,
-        yes: bool,
-    ) -> anyhow::Result<()> {
-        use std::io::IsTerminal;
-        let dir = nanosb_host::supervisor::sandbox_dir(sandbox_id);
-        if !dir.exists() {
-            anyhow::bail!("sandbox not found: {}", sandbox_id);
-        }
-        anyhow::ensure!(folder.is_dir(), "{} is no folder", folder.display());
-        // Refused while it runs: its supervisor has the paths it needs.
-        let claim = nanosb_host::starting::claim(&dir)?;
-        let whole = nanosb_host::agent::whole_paths(&dir, folder).map_err(anyhow::Error::msg)?;
-        let Some(whole) = whole else {
-            eprintln!("note: '{sandbox_id}' has no relative paths; --from changes nothing");
-            return Ok(());
-        };
-        for (saved, path) in &whole.paths {
-            println!("{saved} is {}", path.display());
-        }
-        // `.` is in every folder: that alone doesn't show that this is the one.
-        if !whole.manifest.is_file() && !yes {
-            let warning = format!(
-                "'{sandbox_id}' was applied from {}, which is not there: this may be the wrong folder",
-                whole.manifest.display()
-            );
-            if !std::io::stdin().is_terminal() || !std::io::stderr().is_terminal() {
-                anyhow::bail!("{warning}. Nothing was changed; --yes takes it anyway");
-            }
-            eprint!("{} {warning}. Take it? [y/N] ", "warning:".yellow());
-            let mut answer = String::new();
-            std::io::stdin().read_line(&mut answer)?;
-            if !["y", "yes"].contains(&answer.trim().to_lowercase().as_str()) {
-                anyhow::bail!("nothing was changed");
-            }
-        }
-        whole.save(&claim).map_err(anyhow::Error::msg)
-    }
-
     async fn cmd_restart(
         sandbox_id: &SandboxName,
         allow_no_env: bool,
         new_disk: bool,
         discard_unsaved: bool,
-        from: Option<(&std::path::Path, bool)>,
         verbose: bool,
     ) -> anyhow::Result<()> {
         if verbose {
             eprintln!("Restarting sandbox '{}'", sandbox_id);
-        }
-        if let Some((folder, yes)) = from {
-            save_paths_from(sandbox_id, folder, yes)?;
         }
         // A restart re-uses the saved mounts: refuse when the clone is gone.
         nanosb_host::agent::check_restart_mounts(&nanosb_host::supervisor::sandbox_dir(sandbox_id))
@@ -3684,14 +3591,15 @@ fn main() -> anyhow::Result<()> {
 
 #[cfg(test)]
 mod cli_parse_tests {
-    use super::cli::{sandbox_flag_is_used, Cli, Commands};
-    use clap::{CommandFactory, Parser};
+    use super::cli::{Cli, Commands};
+    use clap::Parser;
 
     /// Every argument that names a sandbox is a [`SandboxName`], whatever it is
     /// called, and refuses text that is no name. A new one that is not is found by
     /// what its help says.
     #[test]
     fn every_sandbox_argument_takes_only_a_name() {
+        use clap::CommandFactory;
         let is_name = |arg: &clap::Arg| {
             use super::cli::{ExistingName, SandboxName};
             let id = arg.get_value_parser().type_id();
@@ -3734,35 +3642,6 @@ mod cli_parse_tests {
             }
         }
         assert_eq!(seen, 14);
-    }
-
-    /// `rm box --sandbox other` named two and removed the first.
-    #[test]
-    fn a_sandbox_flag_that_would_be_ignored_is_refused() {
-        let refused = |line: &str| {
-            let args = || line.split(' ').map(String::from);
-            let matches = Cli::command().try_get_matches_from(args()).unwrap();
-            sandbox_flag_is_used(&matches, args()).is_err()
-        };
-        for line in [
-            "nanosb rm box --sandbox other",
-            "nanosb stop box --sandbox=other",
-            "nanosb --sandbox other rm box",
-            "nanosb --sandbox other restart box",
-            "nanosb ps --sandbox other",
-        ] {
-            assert!(refused(line), "{line}");
-        }
-        for line in [
-            "nanosb rm box",
-            "nanosb restart box",
-            "nanosb --sandbox other",
-            "nanosb apply --sandbox other",
-            "nanosb --sandbox other apply",
-            "nanosb exec box prog --sandbox other",
-        ] {
-            assert!(!refused(line), "{line}");
-        }
     }
 
     #[test]

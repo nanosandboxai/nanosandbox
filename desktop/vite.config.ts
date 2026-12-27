@@ -21,9 +21,6 @@ export default defineConfig({
   },
   test: {
     environment: "happy-dom",
-    // No spec waits for that long: on a loaded machine any of them can take more than
-    // the default 5 s, another one each time.
-    testTimeout: 30_000,
     include: ["tests/**/*.test.ts"]
   }
 });

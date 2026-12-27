@@ -2,9 +2,12 @@
 # Columns (tab-separated): path, group, platforms, note.
 # group: runtime, tui, desktop, sdk, or none (not run; the note says why).
 # platforms: comma list of macos, linux, windows; "-" for group none.
-# scripts/ci/check-live-suites.py fails when a file with #[ignore] tests is
-# missing here, or a listed file is gone. A source file with ignored unit
-# tests is listed too; the note names the test.
+# A Rust file is run with `cargo test ... -- --ignored`, the files below sdk/
+# with scripts/sdk/live.py.
+# scripts/ci/check-live-suites.py fails when a file with live tests (#[ignore]
+# in Rust, NANOSB_E2E in the SDKs' languages) is missing here, or a listed
+# file is gone. A source file with ignored unit tests is listed too; the note
+# names the test.
 #
 # path	group	platforms	note
 crates/client/tests/live_conformance.rs	runtime	macos,linux	
@@ -18,6 +21,8 @@ crates/client/tests/epic7_docker_live.rs	runtime	macos,linux
 crates/client/tests/epic8_bridge_live.rs	runtime	macos,linux	
 crates/client/tests/registry_auth_live.rs	runtime	macos,linux	
 crates/client/tests/kill_durability_live.rs	runtime	macos,linux,windows	
+crates/client/tests/helper_requests_live.rs	runtime	macos,linux,windows	
+crates/client/tests/sandbox_end_live.rs	runtime	macos,linux,windows	
 crates/client/tests/docker_lifecycle_live.rs	runtime	macos,linux,windows	
 runtime/crates/runtime/tests/next_mode_test.rs	runtime	macos,linux	
 tests/clone_worker.rs	runtime	macos,linux	no VM; needs 6 GB of free disk
@@ -27,6 +32,25 @@ crates/client/tests/windows_network_live.rs	runtime	windows
 crates/client/tests/windows_workspace_live.rs	runtime	windows	
 crates/client/tests/windows_cli_live.rs	runtime	windows	
 crates/client/tests/conformance_live.rs	sdk	macos,linux,windows	one test over all 40 SDK scenarios against real sandboxes
+sdk/python/tests/test_e2e.py	sdk	macos,linux,windows	smoke test, through ManagedRuntime
+sdk/python/tests/test_live.py	sdk	macos,linux,windows	the shared live corpus (sdk/conformance/live)
+sdk/python/tests/test_first_use.py	sdk	macos,linux,windows	download, install and start from an empty home
+sdk/typescript/tests/e2e.test.mjs	sdk	macos,linux,windows	smoke test, through ManagedRuntime
+sdk/typescript/tests/live.test.mjs	sdk	macos,linux,windows	the shared live corpus (sdk/conformance/live)
+sdk/typescript/tests/first-use.test.mjs	sdk	macos,linux,windows	download, install and start from an empty home
+sdk/go/e2e/e2e_test.go	sdk	macos,linux,windows	smoke test, through ManagedRuntime
+sdk/go/e2e/live_test.go	sdk	macos,linux,windows	the shared live corpus (sdk/conformance/live)
+sdk/go/e2e/first_use_test.go	sdk	macos,linux,windows	download, install and start from an empty home
+sdk/ruby/test/test_e2e.rb	sdk	macos,linux,windows	smoke test, through ManagedRuntime
+sdk/ruby/test/test_live.rb	sdk	macos,linux,windows	the shared live corpus (sdk/conformance/live)
+sdk/ruby/test/test_first_use.rb	sdk	macos,linux,windows	download, install and start from an empty home
+sdk/java/src/test/java/nanosandbox/E2ETest.java	sdk	macos,linux,windows	smoke test, through ManagedRuntime
+sdk/java/src/test/java/nanosandbox/LiveCorpusTest.java	sdk	macos,linux,windows	the shared live corpus (sdk/conformance/live)
+sdk/java/src/test/java/nanosandbox/FirstUseTest.java	sdk	macos,linux,windows	download, install and start from an empty home
+sdk/dotnet/tests/E2ETest.cs	sdk	macos,linux,windows	smoke test, through ManagedRuntime
+sdk/dotnet/tests/LiveCorpusTest.cs	sdk	macos,linux,windows	the shared live corpus (sdk/conformance/live)
+sdk/dotnet/tests/FirstUseTest.cs	sdk	macos,linux,windows	download, install and start from an empty home
+sdk/kotlin/e2e/E2E.kt	sdk	macos,linux,windows	starts the smoke test, the shared live corpus (Live.kt) and the first use (FirstUse.kt)
 src/tui/vm_test.rs	tui	macos,linux	
 crates/client/tests/windows_tui_live.rs	tui	windows	
 crates/client/tests/windows_tui_screen.rs	tui	windows	

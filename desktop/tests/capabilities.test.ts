@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { join, relative } from "node:path";
+import { join, relative, sep } from "node:path";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
 
@@ -25,7 +25,8 @@ function uses(): Map<string, string> {
       throw new Error(ts.flattenDiagnosticMessageText(d.messageText, "\n"));
     }
   })!;
-  const src = join(root, "src") + "/";
+  // The compiler names files with `/` on every system.
+  const src = join(root, "src").split(sep).join("/") + "/";
   const files = config.fileNames.filter((f) => f.startsWith(src));
   const program = ts.createProgram(files, config.options);
   const checker = program.getTypeChecker();
@@ -57,5 +58,5 @@ describe("the Tauri API", () => {
     const unknown = [...found].filter(([name]) => !(name in api.uses));
     expect(unknown, "add it to tests/tauri-api.json with the commands it sends, and grant them").toEqual([]);
     expect(Object.keys(api.uses).filter((name) => !found.has(name)), "no longer used: take it out, and its grant").toEqual([]);
-  });
+  }, 60_000); // It type-checks the whole UI: about 5 s on a Mac.
 });

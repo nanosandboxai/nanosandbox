@@ -226,25 +226,13 @@ pub fn status_if_stopped(
     }
     let state = client.read_state();
     let requested = requested || was_requested(&dir, state.as_ref());
-    let status = status(
+    Some(status(
         state.as_ref(),
         None,
         &vm_lines(sandboxes_root, sandbox),
         start,
         requested,
-    );
-    Some(with_way_out(&dir, status))
-}
-
-/// `status` of the sandbox in `dir` with what the user has to do before it can be
-/// started, where that is known: nothing else says why there is no Start.
-fn with_way_out(dir: &Path, mut status: PaneStatus) -> PaneStatus {
-    if let PaneStatus::Stopped { reason, .. } = &mut status {
-        if let Err(why) = nanosb_host::agent::refuse_relative_paths(dir) {
-            *reason = Some(why);
-        }
-    }
-    status
+    ))
 }
 
 /// The file in a sandbox's folder recording a stop the app asked for:
@@ -321,14 +309,13 @@ pub fn stopped_status(sandboxes_root: &Path, sandbox: &str, code: Option<i32>) -
     let start = startable(&dir);
     let state = SupervisorClient::at(dir.clone()).read_state();
     let requested = was_requested(&dir, state.as_ref());
-    let status = status(
+    status(
         state.as_ref(),
         code,
         &vm_lines(sandboxes_root, sandbox),
         start,
         requested,
-    );
-    with_way_out(&dir, status)
+    )
 }
 
 /// What a stopped sandbox's `state` (and its VM's last `vm_lines`) say:
@@ -1308,37 +1295,5 @@ mod tests {
         assert!(startable(&dir));
         std::fs::remove_dir_all(&mount).unwrap();
         assert!(!startable(&dir), "its mount is gone");
-    }
-
-    /// The pane of a sandbox that can't be started as its folder isn't known says
-    /// the same as the command line does.
-    #[test]
-    fn a_pane_says_how_a_sandbox_with_relative_paths_is_started() {
-        let root = tempfile::tempdir().unwrap();
-        let dir = root.path().join("box");
-        std::fs::create_dir_all(&dir).unwrap();
-        let deploy = r#"{"config_json":"{\"project\":{\"path\":\"./app\"}}"}"#;
-        std::fs::write(dir.join("deploy.json"), deploy).unwrap();
-        let origin = r#"{"source":"manifest","manifest_path":"sandbox.yml"}"#;
-        std::fs::write(dir.join("origin.json"), origin).unwrap();
-        let says = nanosb_host::agent::refuse_relative_paths(&dir).unwrap_err();
-        for status in [
-            stopped_status(root.path(), "box", None),
-            status_if_stopped(root.path(), "box", false).unwrap(),
-        ] {
-            let PaneStatus::Stopped {
-                reason,
-                startable,
-                failed,
-                ..
-            } = status
-            else {
-                panic!("{status:?}")
-            };
-            assert_eq!(
-                (reason.as_ref(), startable, failed),
-                (Some(&says), false, false)
-            );
-        }
     }
 }

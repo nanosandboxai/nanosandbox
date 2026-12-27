@@ -105,7 +105,7 @@ pub use config::{
 pub use config::file::{
     apply_cli_overrides, find_sandbox_file, load_sandbox_file, load_sandbox_files,
     load_sandbox_files_isolated, resolve_sandbox_configs, resolve_sandbox_configs_isolated,
-    sandbox_file_listed, whole_config_file, EnvFileVars, SandboxFile,
+    sandbox_file_listed, EnvFileVars, SandboxFile,
 };
 pub use config::AgentSandboxConfig as SandboxConfig;
 pub use error::{Error, Result};

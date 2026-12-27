@@ -79,6 +79,10 @@ pinned to the SDK's release version), `NANOSB_RUNTIME_URL` (release base URL),
 `NANOSB_RUNTIME_SHA256` (expected sha256), `NANOSB_OFFLINE=1` (never
 download), and `NANOSB_PROVISIONER` (explicit provisioner path).
 
+`NANOSB_HELPER_LOG=<file>` makes the helper that an SDK starts append its log to
+that file, readable by your user alone. The file grows without a limit: set it to
+look for a fault, not for good. Without it most SDKs discard the log.
+
 The bundle is checked against the sha256 published beside it
 (`<bundle>.sha256`), or against `NANOSB_RUNTIME_SHA256` when that is set.
 A mismatch installs nothing, and neither does a mirror (`NANOSB_RUNTIME_URL`)
@@ -170,6 +174,9 @@ For a sandbox with a `command` or Docker, add the optional
 `"workload_user": true` to the request passed to `exec_with` / `exec_stream`
 (Rust: `ExecRequest::workload_user`) to run as the `user` there as well.
 
+When sending a large input to a session fails in the middle, a part of it was
+delivered: don't just send it again.
+
 Each SDK exposes the code plus helpers (`is_not_found`/`isNotFound`, …). Full
 table, accessors, and per-language handlers:
 <https://nanosandbox.ai/docs/sdk/errors>.
@@ -198,9 +205,17 @@ Expected: `42 passed, 0 failed` (the 40 scenarios,
 
 ## Real microVM end-to-end
 
-Beyond the scripted harness, each SDK has an **opt-in live test** that boots a
-real microVM through the nanosandbox runtime and drives the same operations as
-the Rust reference (`NANOSB_E2E=1`). See
+Beyond the scripted harness, the seven other SDKs have **opt-in live tests**
+(`NANOSB_E2E=1`) on real sandboxes: a smoke test, the
+[live corpus](conformance/README.md#the-live-corpus) (cases as data, run through
+each SDK's own methods) and the first use from an empty `NANOSB_HOME`. The Rust
+client has its own (`crates/client/tests/conformance_live.rs` and others).
+
+```bash
+python3 scripts/sdk/live.py            # all seven; or name some: python go
+```
+
+What it needs: [`docs/ci.md`](../docs/ci.md#the-sdks-live-tests). See also
 [`docs/live-verification.md`](../docs/live-verification.md) and
 [`docs/plans/2026-10-11-sdk-live-e2e-plan.md`](../docs/plans/2026-10-11-sdk-live-e2e-plan.md).
 
@@ -216,7 +231,7 @@ the Rust reference (`NANOSB_E2E=1`). See
 
 ```
 sdk/
-├── conformance/     # harness contract (SPEC.md) + 40 shared scenarios
+├── conformance/     # harness contract (SPEC.md) + 40 shared scenarios + the live corpus
 ├── rust/            # Rust client (re-exports nanosb-client) + ManagedRuntime
 ├── python/          # Python client + ManagedRuntime
 ├── typescript/      # TypeScript/Node client + ManagedRuntime

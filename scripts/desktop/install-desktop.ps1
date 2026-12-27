@@ -213,7 +213,18 @@ function Invoke-Program([string]$file, [string]$arguments) {
   return $proc.ExitCode
 }
 
-function Get-Sha256([string]$path) { (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() }
+# With .NET: Windows PowerShell 5.1 has Get-FileHash in a module, which it can't
+# load when a program that runs in PowerShell 7 started it (PSModulePath).
+function Get-Sha256([string]$path) {
+  $sha = [Security.Cryptography.SHA256]::Create()
+  $file = [IO.File]::OpenRead($path)
+  try {
+    return [BitConverter]::ToString($sha.ComputeHash($file)).Replace('-', '').ToLowerInvariant()
+  } finally {
+    $file.Dispose()
+    $sha.Dispose()
+  }
+}
 
 function Enable-Tls12 {
   # Windows PowerShell 5.1 may default to TLS 1.0; GitHub needs TLS 1.2.

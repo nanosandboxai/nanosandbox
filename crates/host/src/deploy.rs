@@ -228,19 +228,6 @@ pub struct Origin {
     /// Path to the declaring `sandbox.yml`, when `source == "manifest"`.
     #[serde(default)]
     pub manifest_path: Option<String>,
-    /// The relative paths that `nanosb restart --from` made whole, until the
-    /// next `nanosb apply`: another `--from` can take another folder.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub relative: Option<RelativePaths>,
-}
-
-/// Paths as `nanosb apply` of an earlier version saved them.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, Default, PartialEq, Eq)]
-pub struct RelativePaths {
-    /// The `sandbox.yml`, as it was named.
-    pub manifest_path: String,
-    /// Each path by its place in the sandbox's records.
-    pub paths: std::collections::BTreeMap<String, String>,
 }
 
 impl Origin {
@@ -250,7 +237,6 @@ impl Origin {
             env_keys,
             env_files,
             manifest_path: None,
-            relative: None,
         }
     }
 
@@ -260,7 +246,6 @@ impl Origin {
             env_keys,
             env_files: Vec::new(),
             manifest_path,
-            relative: None,
         }
     }
 
@@ -610,18 +595,27 @@ pub fn record_work(
 }
 
 /// [`record_work`] of a complete save. `ignored` names what git ignores in the
-/// sandbox, which stayed there (empty: nothing).
+/// sandbox, which stayed there (empty: nothing); `more` are the refs its other work is
+/// in, and their commits.
 pub fn record_saved(
     sandbox_dir: &Path,
     run: &str,
     head: &str,
     to: &str,
     ignored: &str,
+    more: &[(String, String)],
 ) -> std::io::Result<()> {
     let text = serde_json::json!({
         "run": run, "state": "saved", "head": head, "ref": plain(to), "ignored": plain(ignored),
+        "more": more.iter().map(|(name, id)| [plain(name), plain(id)]).collect::<Vec<_>>(),
     });
     write_whole(&sandbox_dir.join(WORK_RECORD), text.to_string().as_bytes())
+}
+
+/// Whether the last save ended every program in the sandbox before its last part
+/// ([`record_saved`]), so that nothing was written after it.
+pub(crate) fn ended_programs_first(sandbox_dir: &Path) -> bool {
+    record_of(sandbox_dir, WORK_RECORD).is_ok_and(|r| r.get("ignored").is_some())
 }
 
 /// The workload of the run `run` ran, whether its guest answered or not:
@@ -966,14 +960,24 @@ pub(crate) fn unsaved_work_on(sandbox_dir: &Path, windows: bool) -> Option<Strin
             p.path.display()
         ))),
         // The user may have deleted the ref, or made the project anew.
-        Ok(Some((p, _))) => match sandbox::project::has_commit(&p.path, &head) {
-            Ok(true) => None,
-            Ok(false) => Some(told(&format!(
-                "no branch, tag or other ref of the project has the commit {} any more that its last save brought",
-                head.chars().take(12).collect::<String>()
-            ))),
-            Err(e) => Some(told(&format!("the project could not be looked at: {e}"))),
-        },
+        Ok(Some((p, _))) => {
+            let more = record.as_ref().and_then(|r| r.get("more")?.as_array());
+            let more = more.into_iter().flatten();
+            let mut ids = vec![head];
+            ids.extend(more.filter_map(|m| m.get(1)?.as_str().map(str::to_string)));
+            match sandbox::project::missing_commits(&p.path, &ids).as_deref() {
+                Ok([]) => None,
+                Ok([id, more @ ..]) => Some(told(&format!(
+                    "no branch, tag or other ref of the project has the commit {}{} any more that its last save brought",
+                    id.chars().take(12).collect::<String>(),
+                    match more.len() {
+                        0 => String::new(),
+                        n => format!(" and {n} more"),
+                    }
+                ))),
+                Err(e) => Some(told(&format!("the project could not be looked at: {e}"))),
+            }
+        }
         Ok(None) => None,
     }
 }
@@ -981,8 +985,7 @@ pub(crate) fn unsaved_work_on(sandbox_dir: &Path, windows: bool) -> Option<Strin
 /// Why the sandbox in `sandbox_dir` is not deleted unless the user says so
 /// (`--discard-unsaved`, *Remove anyway*): its workspace is on its own disk
 /// (Windows). A record that everything was saved is no leave to delete it: a
-/// save never brings what git ignores, nor what was written after it. `None`:
-/// the host has its work.
+/// save never brings what git ignores. `None`: the host has its work.
 pub fn kept_work(sandbox_dir: &Path) -> Option<String> {
     kept_work_on(sandbox_dir, cfg!(windows))
 }
@@ -2166,7 +2169,7 @@ pub(crate) mod tests {
         assert!(refused.contains("nanosb rm --discard-unsaved"), "{refused}");
         // A save that ended every program first says what git ignored, if anything.
         let to = "refs/nanosb/a1";
-        super::record_saved(dir, "t1", &head, to, ".env, node_modules/ and 7 more").unwrap();
+        super::record_saved(dir, "t1", &head, to, ".env, node_modules/ and 7 more", &[]).unwrap();
         let kept = super::kept_work_on(dir, true).unwrap();
         assert!(kept.contains(".env, node_modules/ and 7 more"), "{kept}");
         assert!(!kept.contains("after the save"), "{kept}");
@@ -2175,11 +2178,22 @@ pub(crate) mod tests {
             said.contains("7 more") && said.ends_with("what you need."),
             "{said}"
         );
-        super::record_saved(dir, "t1", &head, to, "").unwrap();
+        super::record_saved(dir, "t1", &head, to, "", &[]).unwrap();
         let kept = super::kept_work_on(dir, true).unwrap();
         assert!(kept.contains("git ignores no file there"), "{kept}");
+        // Its other work too, each on some ref.
+        let side = |id: &str| vec![("refs/nanosb-more/a1/stash-0".to_string(), id.to_string())];
+        super::record_saved(dir, "t1", &head, to, "", &side(&head)).unwrap();
+        assert_eq!(super::unsaved_work_on(dir, true), None);
+        let gone = side(&"0123abcd".repeat(5));
+        super::record_saved(dir, "t1", &head, to, "", &gone).unwrap();
+        assert!(
+            why(true).contains("the commit 0123abcd0123 any more"),
+            "{}",
+            why(true)
+        );
         // The project has to have that commit still, on a ref.
-        super::record_saved(dir, "t1", &"0123abcd".repeat(5), to, "").unwrap();
+        super::record_saved(dir, "t1", &"0123abcd".repeat(5), to, "", &[]).unwrap();
         assert!(
             why(true).contains("no branch, tag or other ref"),
             "{}",

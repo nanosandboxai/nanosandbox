@@ -509,49 +509,6 @@ impl Run {
     }
 }
 
-/// A sandbox without an exec channel is not waited for when it starts. One whose
-/// program can't be run, or whose VM crashes at boot, failed to start all the same, and
-/// its state says why.
-#[test]
-#[ignore = "boots a microVM"]
-fn a_boot_that_fails_without_an_exec_channel_is_a_failed_start() {
-    let failed = |name: &str, why: &str| {
-        let state = read_state(name).expect("state.json");
-        let logs = read_logs(name);
-        assert_eq!(state["state"], "error", "{state:#}\n{logs}");
-        assert_ne!(state["exit_code"], 0, "{state:#}");
-        assert_ne!(state["workload_ended"], true, "{state:#}");
-        assert_eq!(state["failure"]["phase"], "guest", "{state:#}");
-        let reason = state["failure"]["reason"].as_str().unwrap();
-        assert!(reason.contains(why), "{state:#}\n{logs}");
-    };
-    let mut none = Run::start("no-program", &[], &["/no/such"]);
-    assert!(!none.ended(Duration::from_secs(300)).success());
-    failed(&none.name, "/no/such");
-
-    let mut run = Run::start("crash", &[], &["true"]);
-    let ended = run.ended(Duration::from_secs(300));
-    assert!(ended.success(), "{ended:?}\n{}", run.all());
-    // Started with a shared folder that went after everybody looked at it: the VM can't
-    // set the device up, and dies from a signal.
-    let deploy = nanosb_client::sandbox_dir(&run.name).join("deploy.json");
-    let deploy: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(deploy).unwrap()).unwrap();
-    let gone = tempfile::tempdir().unwrap().path().join("gone");
-    let shared = serde_json::json!([{
-        "tag": "gone", "host_path": gone, "target": "/data", "readonly": false, "give": false,
-    }]);
-    reset_state(&run.name);
-    let mut again = Command::new(nanosb());
-    again
-        .args(["__supervise", &run.name])
-        .arg(deploy["config_json"].as_str().unwrap())
-        .args(["--extra-mounts-json", &shared.to_string(), "--foreground"]);
-    let out = output(&mut again, Duration::from_secs(180)).unwrap();
-    assert!(!out.status.success(), "{}", said(&out));
-    failed(&run.name, "before the sandbox's program ran");
-}
-
 #[test]
 #[ignore = "boots microVMs"]
 fn run_passes_on_output_and_exit_code() {

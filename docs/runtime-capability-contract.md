@@ -325,10 +325,7 @@ another detail; `nanosb_host::deploy::StartWatch`), however long it takes in
 all, and the error names the phase and how far it got. Cloud / shim impact: a
 guest that needs longer than 90 s fails the start unless the node agent /
 shim sets `NANOSB_GUEST_WAIT_SECS` for `nanosb supervise`. A sandbox
-with no exec channel (no `vsock_socket`) has nothing to wait for: it is
-`running` at once, and when its VM ends before the workload's program ran (a
-boot that failed, a VM that crashed, a program that is not there), it ends
-`error` with the same `failure`, not `stopped`.
+with no exec channel (no `vsock_socket`) has nothing to wait for.
 
 **The control socket while the sandbox starts.** The supervisor binds
 `control.sock` right after it writes `starting`, before the image pull and
@@ -354,6 +351,17 @@ never `running`; a start that ends removes the socket. Both framings (legacy
 none to the `SandboxSpec` or the protocol; a consumer that connects during
 `starting` now gets an answer instead of a refused or missing socket, and can
 stop a sandbox that is still starting.
+
+**The control socket while the sandbox stops.** From the stop on, or from the end
+of its program, the supervisor serves `ping`, `status`, `stop` / `kill` /
+`remove` / `drain` (a kill cuts the stop short) and `wait`, which is answered once
+the end is written to `state.json`; every other verb answers `invalid_state` "the
+sandbox is stopping; …". Before, it closed the connection. The supervisor exits
+after the requests it took are answered (up to 5 s), so a `wait`, a followed log
+and the metrics all get their last word. What the helper tells a client whose
+supervisor dies: `docs/protocol/protocol.md`, "When the sandbox ends". Cloud /
+shim impact: none to the `SandboxSpec`; a consumer that asked during the stop now
+reads an answer where it read the end of the connection.
 
 ### 3.2 Non-OCI rootfs (containerd snapshotter mounts)
 
