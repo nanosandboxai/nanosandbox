@@ -18,6 +18,9 @@ pub const MAX_CONTROL_LINE: usize = 1024 * 1024;
 /// `fs_write` (base64), or as much input for an `exec`.
 pub const MAX_REQUEST_LINE: usize = 16 * 1024 * 1024;
 
+/// How much of either end of a line that can't be taken is kept.
+pub const KEPT: usize = 64;
+
 /// How long a line that has begun is waited for when the stream's read
 /// timeout fires before its newline; past it the timeout is returned (and
 /// the part read is lost).
@@ -35,7 +38,8 @@ pub fn read_line_bounded<R: BufRead>(r: &mut R, buf: &mut String, max: usize) ->
 /// [`read_line_bounded`] for a client that is told what is wrong: a line longer
 /// than `max` is read to its end, and not kept, before the `InvalidData`, so the
 /// next one can be read. (Hung up on while it still writes, the client would only
-/// see a broken connection.)
+/// see a broken connection.) `buf` then has its first and its last [`KEPT`] bytes,
+/// which tell what it was.
 pub fn read_request_line<R: BufRead>(r: &mut R, buf: &mut String, max: usize) -> io::Result<usize> {
     read_line_waiting(r, buf, max, MID_LINE_WAIT, true)
 }
@@ -48,7 +52,8 @@ fn read_line_waiting<R: BufRead>(
     to_its_end: bool,
 ) -> io::Result<usize> {
     let mut bytes = Vec::new();
-    let mut too_long = false;
+    // The first bytes of one that is too long; `bytes` then has its last ones.
+    let mut head: Option<Vec<u8>> = None;
     let mut begun: Option<Instant> = None;
     loop {
         let (done, used) = {
@@ -70,9 +75,7 @@ fn read_line_waiting<R: BufRead>(
             } else {
                 let end = avail.iter().position(|&b| b == b'\n');
                 let used = end.map_or(avail.len(), |i| i + 1);
-                if !too_long {
-                    bytes.extend_from_slice(&avail[..used]);
-                }
+                bytes.extend_from_slice(&avail[..used]);
                 (end.is_some(), used)
             }
         };
@@ -80,11 +83,18 @@ fn read_line_waiting<R: BufRead>(
         if used > 0 && begun.is_none() {
             begun = Some(Instant::now());
         }
-        if bytes.len() > max {
-            too_long = true;
-            bytes = Vec::new();
+        if head.is_none() && bytes.len() > max {
+            head = Some(bytes[..bytes.len().min(KEPT)].to_vec());
         }
-        if too_long && (done || !to_its_end) {
+        if let Some(head) = head.as_ref() {
+            // (A new one: the memory of the line goes.)
+            bytes = bytes[bytes.len().saturating_sub(KEPT)..].to_vec();
+            if !done && to_its_end {
+                continue;
+            }
+            if to_its_end {
+                keep(buf, head, &bytes);
+            }
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!("control line longer than {max} bytes"),
@@ -95,10 +105,25 @@ fn read_line_waiting<R: BufRead>(
         }
     }
     let n = bytes.len();
-    let text = String::from_utf8(bytes)
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "control line is not UTF-8"))?;
-    buf.push_str(&text);
+    match String::from_utf8(bytes) {
+        Ok(text) => buf.push_str(&text),
+        Err(e) => {
+            if to_its_end {
+                let line = e.as_bytes();
+                keep(buf, line, &line[n.saturating_sub(KEPT)..]);
+            }
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "control line is not UTF-8",
+            ));
+        }
+    }
     Ok(n)
+}
+
+fn keep(buf: &mut String, head: &[u8], tail: &[u8]) {
+    buf.push_str(&String::from_utf8_lossy(&head[..head.len().min(KEPT)]));
+    buf.push_str(&String::from_utf8_lossy(tail));
 }
 
 #[cfg(test)]
@@ -141,6 +166,8 @@ mod tests {
             let mut line = String::new();
             let err = read_request_line(&mut r, &mut line, 64).unwrap_err();
             assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+            assert_eq!(line, "a".repeat(2 * KEPT - 1) + "\n");
+            line.clear();
             assert_eq!(read_request_line(&mut r, &mut line, 64).unwrap(), 5);
             assert_eq!(line, "next\n");
         }

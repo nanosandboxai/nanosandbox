@@ -666,7 +666,8 @@ The contract:
    stream has terminated. Then the connection serves the next one, as after any
    other answer. (Helpers up to 0.3.0 did not after `exec_stream` and `attach`: a
    client that has to work with them opens a new connection.) Input frames that
-   were still under way when the stream ended are dropped without an answer.
+   were still under way when the stream ended are dropped without an answer, also one
+   that is too long: a stream has one last frame.
 5. A client ends a stream early by closing the connection. The helper notices it
    at once for `exec_stream` and `attach`, also when they say nothing (closing only
    the sending side counts, too): the command of an `exec_stream` is killed, a

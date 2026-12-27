@@ -867,6 +867,50 @@ fn a_line_that_is_too_long_is_refused() {
     assert!(!matches!(end, Ok(Some(_))), "the command goes on: {end:?}");
 }
 
+/// Input that is too long and still under way when its command exits is dropped
+/// like any other late input: the client has its one last frame, and the next
+/// request its own answer. What is too long and no input is still refused.
+#[test]
+fn input_that_is_too_long_and_too_late_is_not_answered() {
+    let helper = Helper::start();
+    if !has_driver(&helper) {
+        return;
+    }
+    let sandbox = helper.sandbox("sb", "running", Some(std::process::id()));
+    let listener = sandbox.listen();
+    let long = "x".repeat(17 << 20);
+    let (kind, data) = (r#""type": "exec_input""#, format!(r#""data": "{long}""#));
+    let inputs = [
+        format!("{{{kind}, {data}}}\n"),
+        format!("{{{data}, {kind}}}\n"),
+    ];
+    // How much of the line the helper has when the command exits: a part, nothing.
+    for (before, input) in [1 << 20, 0]
+        .iter()
+        .flat_map(|before| inputs.iter().map(move |input| (*before, input)))
+    {
+        let mut client = helper.client();
+        client.send(&request(
+            json!({"type": "exec_stream", "name": "sb", "command": "cat"}),
+        ));
+        let (mut asked, _) = accept(&listener);
+        asked.answer(&ok());
+        assert_eq!(client.next(), ok());
+        let (first, rest) = input.as_bytes().split_at(before);
+        std::io::Write::write_all(&mut client.writer, first).unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        let exit = Response::Guest(GuestEvent::Exit { code: 3 });
+        asked.answer(&exit);
+        assert_eq!(client.next(), exit);
+        std::io::Write::write_all(&mut client.writer, rest).unwrap();
+        client.still_works();
+        let mut secret = json!({"type": "secret_set", "name": "sb", "key": "K", "value": ""});
+        secret["value"] = long.as_str().into();
+        assert_eq!(client.refusal(&request(secret)).0, ErrorCode::BadRequest);
+        client.still_works();
+    }
+}
+
 /// The same for one whose input nobody takes: the helper is still handing it on.
 #[test]
 fn a_stream_ends_when_a_client_leaves_its_input_behind() {

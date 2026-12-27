@@ -197,6 +197,9 @@ pub fn serve(
                 }
             }
             Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
+                if after_stream && was_input(&scratch) {
+                    continue;
+                }
                 if send(&mut stream, &too_long(&e)).is_err() {
                     break;
                 }
@@ -212,6 +215,16 @@ pub fn too_long(e: &std::io::Error) -> Response {
         "{e}; send a large file with `fs_write_stream` and the input of a running \
          command in smaller frames"
     )))
+}
+
+/// Whether a line that can't be taken was input of a stream, by its `ends`
+/// ([`super::transport::read_request_line`]): clients write a frame's type first, or
+/// last, as the data comes before it by the alphabet.
+pub fn was_input(ends: &str) -> bool {
+    let ends: String = ends.split_whitespace().collect();
+    [r#""type":"exec_input""#, r#""type":"attach_input""#]
+        .iter()
+        .any(|kind| ends.starts_with(&format!("{{{kind}")) || ends.ends_with(&format!("{kind}}}")))
 }
 
 /// A body frame of an `exec_stream`.
@@ -3041,6 +3054,50 @@ mod tests {
             }
             drop((writer, reader));
         });
+    }
+
+    /// Also input that is too long: the exit is the only last frame.
+    #[test]
+    fn input_that_is_too_long_and_too_late_is_not_answered() {
+        use nanosb_platform::local::LocalListener;
+        let h: &TestHarness = Box::leak(Box::new(TestHarness::new()));
+        let listener = LocalListener::bind(&h.dir.join("exec.sock")).unwrap();
+        std::thread::spawn(move || {
+            let mut s = guest_starts(&listener);
+            guest_write(&mut s, serde_json::json!({"type": "exit", "code": 0}));
+        });
+        let (server, client) = pair();
+        client
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        std::thread::spawn(move || {
+            let reader = BufReader::new(server.try_clone().unwrap());
+            let hello = HelloRequest::new("test", PROTOCOL_VERSION);
+            serve(server, reader, &h.ctx(), hello);
+        });
+        let mut writer = client.try_clone().unwrap();
+        let mut reader = BufReader::new(client);
+        let mut next = || {
+            let mut line = String::new();
+            reader.read_line(&mut line).expect("no answer in time");
+            serde_json::from_str::<Response>(line.trim()).unwrap()
+        };
+        assert!(matches!(next(), Response::HelloOk(_)));
+        writer
+            .write_all(b"{\"type\":\"exec_stream\",\"command\":\"cat\"}\n")
+            .unwrap();
+        while next() != Response::Guest(GuestEvent::Exit { code: 0 }) {}
+        let long = "x".repeat(super::super::transport::MAX_REQUEST_LINE);
+        let (kind, data) = (r#""type": "exec_input""#, format!(r#""data": "{long}""#));
+        writer
+            .write_all(
+                format!("{{{kind}, {data}}}\n{{{data}, {kind}}}\n{{\"type\":\"ping\"}}\n")
+                    .as_bytes(),
+            )
+            .unwrap();
+        let answer = next();
+        assert!(matches!(answer, Response::Pong { .. }), "{answer:?}");
+        let _ = std::fs::remove_dir_all(&h.dir);
     }
 
     #[test]

@@ -279,8 +279,12 @@ enum Sent {
     Nothing,
     /// No request: the answer, after which the connection ends.
     Malformed(ProtocolError),
-    /// A line that was read over, as it is too long: the answer.
-    TooLong(Response),
+    /// A line that was read over, as it is too long: the answer, and whether it was
+    /// `input` of a stream.
+    TooLong {
+        refusal: Response,
+        input: bool,
+    },
 }
 
 /// The client's next line. No more of it is held than a request may have.
@@ -300,7 +304,10 @@ fn read_request(client: &mut BufReader<LocalStream>) -> Sent {
                 }
             }
             Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
-                return Sent::TooLong(proto::too_long(&e))
+                return Sent::TooLong {
+                    refusal: proto::too_long(&e),
+                    input: proto::was_input(&line),
+                }
             }
             Err(_) => return Sent::Nothing,
         }
@@ -315,7 +322,15 @@ fn handle(stream: LocalStream) -> anyhow::Result<()> {
     let mut after_stream = false;
 
     loop {
-        let sent = next.take().unwrap_or_else(|| read_request(&mut reader));
+        // Input that was under way when its stream ended is dropped: the client
+        // reads no answer to it any more.
+        let sent = match next.take() {
+            Some(sent) => sent,
+            None => match read_request(&mut reader) {
+                Sent::TooLong { input: true, .. } if after_stream => continue,
+                sent => sent,
+            },
+        };
         let req = match sent {
             Sent::Request(req) => req,
             Sent::Nothing => return Ok(()),
@@ -323,13 +338,11 @@ fn handle(stream: LocalStream) -> anyhow::Result<()> {
                 let _ = write_message(&mut writer, &Response::Error(e));
                 return Ok(());
             }
-            Sent::TooLong(refusal) => {
+            Sent::TooLong { refusal, .. } => {
                 write_message(&mut writer, &refusal)?;
                 continue;
             }
         };
-        // Input that was under way when its stream ended: the client reads no
-        // answer to it any more.
         if after_stream && is_input(&req) {
             continue;
         }
@@ -407,8 +420,9 @@ struct Input<'a> {
 }
 
 impl Input<'_> {
-    /// Hand the stream's frames on to `sandbox` until the stream is `over`. `false`:
-    /// the client has left, or sent what is no request. `turn` is held for a look at
+    /// Hand the stream's frames on to `sandbox` until the stream is `over`. `true`:
+    /// it is by the client, who has left, or sent what is no request. (The first to
+    /// set `over` has the stream's last word.) `turn` is held for a look at
     /// the client's side, and not while a frame is handed on.
     fn relay(self, sandbox: &mut LocalStream, over: &AtomicBool, turn: &Mutex<()>) -> bool {
         let mut takes = true;
@@ -427,14 +441,20 @@ impl Input<'_> {
                 Sent::Request(frame) if is_input(&frame) => {
                     takes = takes && write_message(sandbox, &frame).is_ok();
                 }
-                other => {
-                    let stays = matches!(other, Sent::Request(_));
-                    *self.next = Some(other);
-                    return stays;
+                sent @ Sent::Request(_) => {
+                    *self.next = Some(sent);
+                    return false;
+                }
+                sent => {
+                    let last_word = !over.swap(true, Ordering::SeqCst);
+                    if last_word || !matches!(sent, Sent::TooLong { input: true, .. }) {
+                        *self.next = Some(sent);
+                    }
+                    return last_word;
                 }
             }
         }
-        true
+        false
     }
 }
 
@@ -1263,6 +1283,7 @@ fn pass_on(
     if next()?.is_some() {
         let _ = write_message(&mut upstream_writer, req);
     }
+    let over = AtomicBool::new(false);
     let mut answers = || {
         let streaming = request_streams(req);
         let (mut begun, mut line) = (false, None);
@@ -1270,8 +1291,12 @@ fn pass_on(
             if let Response::Event(StreamEvent::Log(l)) = &resp {
                 line = Some(l.cursor);
             }
+            let last = !streaming || is_stream_terminal(&resp);
+            if last && over.swap(true, Ordering::SeqCst) {
+                return Ok(Passed::Left);
+            }
             write_message(writer, &resp)?;
-            if !streaming || is_stream_terminal(&resp) {
+            if last {
                 return Ok(Passed::Answered);
             }
             begun = true;
@@ -1281,7 +1306,7 @@ fn pass_on(
     let Some(input) = input else {
         return answers();
     };
-    let (over, left) = (AtomicBool::new(false), AtomicBool::new(false));
+    let left = AtomicBool::new(false);
     let turn = Mutex::new(());
     let (sandbox, client) = (
         upstream_writer.try_clone()?,
@@ -1292,19 +1317,21 @@ fn pass_on(
     // A stream that says nothing would not notice that its client is gone, and the
     // command would go on: the sandbox's side is ended then.
     let leave = || {
-        left.store(!over.load(Ordering::SeqCst), Ordering::SeqCst);
+        left.store(true, Ordering::SeqCst);
         end();
     };
     let passed = std::thread::scope(|scope| {
         scope.spawn(|| {
-            if !input.relay(&mut upstream_writer, &over, &turn) {
+            if input.relay(&mut upstream_writer, &over, &turn) {
                 leave();
             }
         });
         // While the relay hands a frame on, and once it has the next request.
         let watch = scope.spawn(|| {
             while !over.load(Ordering::SeqCst) {
-                if turn.try_lock().is_ok_and(|_turn| peer_closed(&client)) {
+                if turn.try_lock().is_ok_and(|_turn| peer_closed(&client))
+                    && !over.swap(true, Ordering::SeqCst)
+                {
                     return leave();
                 }
                 std::thread::park_timeout(Duration::from_millis(100));
@@ -1588,7 +1615,7 @@ fn relay_fs_write(
             Sent::Request(frame) => frame,
             Sent::Nothing => return Ok(()),
             Sent::Malformed(e) => return send(writer, &Response::Error(e)),
-            Sent::TooLong(refusal) => return send(writer, &refusal),
+            Sent::TooLong { refusal, .. } => return send(writer, &refusal),
         };
     }
 }
