@@ -135,6 +135,18 @@ class Runner(unittest.TestCase):
             for file in files:
                 self.assertIn(Path(file).stem, said)
 
+    def test_an_installed_package_named_tests_is_not_taken_for_ours(self):
+        files = live.listed_files(ROOT, "python", "linux")
+        self.assertTrue(files)
+        with tempfile.TemporaryDirectory() as other:
+            (Path(other) / "tests").mkdir()
+            (Path(other) / "tests/__init__.py").touch()
+            env = {**os.environ, "PYTHONPATH": other, "PYTHONDONTWRITEBYTECODE": "1"}
+            said = subprocess.run([*live.command("python", files), "-k", "no_such_test"], cwd=ROOT / "sdk/python",
+                                  env=env, capture_output=True, text=True)
+        self.assertIn("Ran 0 tests", said.stderr)
+        self.assertNotIn("No module named", said.stderr)
+
     def test_a_missing_toolchain_fails_and_is_named(self):
         self.assertEqual(live.missing_tools("java", which=lambda tool: None),
                          ["java is not on the PATH", "mvn is not on the PATH"])
