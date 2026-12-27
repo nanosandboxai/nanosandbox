@@ -1420,7 +1420,7 @@ pub(crate) fn save_by_cli_on(sandbox_dir: &Path, name: &str, windows: bool) -> S
 pub fn own_clone_files(sandbox_dir: &Path, done: &dyn Fn(usize)) -> Result<usize, String> {
     let mut files = 0;
     for clone in crate::clone_ops::clones_of(sandbox_dir) {
-        if sandbox::project::is_owned(&clone) {
+        if sandbox::project::is_owned(&clone) || sandbox::project::in_other_home(&clone).is_some() {
             continue;
         }
         sandbox::clone_worker::met_a_limit();

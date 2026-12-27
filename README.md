@@ -412,7 +412,9 @@ nanosb attach <sandbox>        # Attach to a running sandbox
 nanosb stop <sandbox>          # Stop a running sandbox
 nanosb pause <sandbox>         # Pause a running sandbox (freeze the guest)
 nanosb resume <sandbox>        # Resume a paused sandbox
-nanosb restart <sandbox>       # Restart a sandbox (in place when running);
+nanosb restart <sandbox>       # Restart a sandbox (in place when running;
+                               # refused, with what to do, when nanosb was
+                               # replaced on Linux since it was started);
                                #   a stopped one needs its environment again: -e KEY[=VALUE],
                                #   --env-file, or --allow-no-env to start without
                                #   --new-disk replaces a damaged disk, keeping its state
@@ -1001,14 +1003,21 @@ A new sandbox never writes over a clone that is there: its own takes the next
 free name (`<id>-2`).
 
 Project clones live in `$NANOSB_HOME/clones/<hash>/<id>` (default
-`~/.nanosandbox/clones`), the folder `nanosb gc` and `/disk` read. Clones
-made before they followed `NANOSB_HOME` stay in `~/.nanosandbox/clones`;
-with a custom `NANOSB_HOME`, `nanosb cleanup`, `nanosb gc` and the desktop's
-remove and launch reconcile look in both places, and new clones go to
-`$NANOSB_HOME/clones`. The same holds for the TUI's sessions: those that v0.3.0
-saved in `~/.nanosandbox/sessions` are listed and resumed, and `gc` and
-`cleanup` leave their clones. Its `projects.json`, `config.toml` and
-`agent_defaults.yaml` there are read as long as `$NANOSB_HOME` has none.
+`~/.nanosandbox/clones`), the folder `nanosb gc` and `/disk` read.
+
+With a custom `NANOSB_HOME`, `~/.nanosandbox` is another home, and is only ever
+read. v0.3.0 kept clones, TUI sessions and settings there in spite of a
+`NANOSB_HOME`, so:
+
+- `nanosb sessions` lists the sessions it left, and `nanosb -r` / `--session <id>`
+  go on in a copy of the session and its clones under `$NANOSB_HOME`. It is refused
+  while a sandbox of either home runs in such a clone. `/destroy` removes the copy.
+- `nanosb gc`, `nanosb cleanup` and the desktop app leave its clones, whose sandboxes
+  they can't see, and name the command that handles them there:
+  `env -u NANOSB_HOME nanosb gc` (or `cleanup`). A sandbox that works in one of them
+  is not started again; resume its session.
+- `projects.json`, `config.toml` and `agent_defaults.yaml` there are read as long as
+  `$NANOSB_HOME` has none (or the `agent_defaults.yaml` that the installer put there).
 
 Housekeeping: `/disk` shows state usage and `/gc` reclaims dead supervisor dirs,
 both under `$NANOSB_HOME` (default `~/.nanosandbox`); `/gc` checks each

@@ -195,6 +195,7 @@ pub fn check_restart_mounts(sandbox_dir: &Path) -> Result<(), String> {
 }
 
 fn check_restart_mounts_on(sandbox_dir: &Path, windows: bool) -> Result<(), String> {
+    not_in_other_home(sandbox_dir)?;
     for (host, in_clones) in missing_mounts(sandbox_dir, windows) {
         // One that is only aside is back in a moment, or refused by the start.
         if in_clones && sandbox::project::moved_aside(&host).is_some() {
@@ -212,11 +213,29 @@ fn check_restart_mounts_on(sandbox_dir: &Path, windows: bool) -> Result<(), Stri
     Ok(())
 }
 
+/// `Err` when the sandbox in `sandbox_dir` works in a project clone of the home that
+/// is only read: a session that v0.3.0 resumed with a `NANOSB_HOME`.
+fn not_in_other_home(sandbox_dir: &Path) -> Result<(), String> {
+    if sandbox::project::other_home().is_none() {
+        return Ok(());
+    }
+    let theirs = |(host, _): (PathBuf, bool)| sandbox::project::in_other_home(&host).map(|_| host);
+    let mut mounts = missing_mounts_but(sandbox_dir, false, &|_| false).into_iter();
+    match mounts.find_map(theirs) {
+        None => Ok(()),
+        Some(clone) => Err(format!(
+            "This sandbox's project clone {} is in another nanosandbox home, which this NANOSB_HOME only reads. `nanosb -r`, run in the project's folder, goes on in a copy of it.",
+            clone.display()
+        )),
+    }
+}
+
 /// Whether the clone that the saved mounts in `sandbox_dir` name is there. The
 /// caller's start can be seen (its claim, its records): from then on nobody removes
 /// the clone. One that is being asked about gets its name back when that finds
 /// this start: that is waited for, up to `within`.
 fn clone_is_there(sandbox_dir: &Path, within: std::time::Duration) -> Result<(), String> {
+    not_in_other_home(sandbox_dir)?;
     let until = std::time::Instant::now() + within;
     loop {
         let missing = missing_mounts(sandbox_dir, cfg!(windows));

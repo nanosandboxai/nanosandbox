@@ -402,10 +402,13 @@ pub fn gc_clone_candidates(
             if sandbox::project::is_kept_clone(&clone) {
                 continue;
             }
-            if !referenced
-                .iter()
-                .any(|r| r.starts_with(&clone) || clone.starts_with(r))
-            {
+            // (The home may have been written another way when it was saved.)
+            let real = clone.canonicalize().unwrap_or_else(|_| clone.clone());
+            let names = |r: &PathBuf| {
+                let at = r.canonicalize().unwrap_or_else(|_| r.clone());
+                r.starts_with(&clone) || clone.starts_with(r) || at.starts_with(&real)
+            };
+            if !referenced.iter().any(names) {
                 out.push(clone);
             }
         }
@@ -489,19 +492,9 @@ pub fn gc_scan_with(root: &Path, is_running: impl Fn(&Path) -> bool) -> GcScan {
     }
     dead_dirs.sort();
     kept.sort();
-    // `<root>/clones`, and the older `~/.nanosandbox/clones` when it differs.
-    let first = root.join("clones");
-    let mut roots: Vec<PathBuf> = sandbox::project::clones_roots()
-        .into_iter()
-        .skip(1)
-        .filter(|r| *r != first)
-        .collect();
-    roots.insert(0, first);
-    let clone_trees = roots
-        .iter()
-        .filter_map(|r| std::fs::read_dir(r).ok())
-        .map(|entries| entries.flatten().filter(|e| e.path().is_dir()).count())
-        .sum();
+    let clone_trees = std::fs::read_dir(root.join("clones")).map_or(0, |entries| {
+        entries.flatten().filter(|e| e.path().is_dir()).count()
+    });
     GcScan {
         dead_dirs,
         kept,

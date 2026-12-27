@@ -2887,12 +2887,15 @@ mod cli {
         let canonical_path = project_path
             .canonicalize()
             .unwrap_or_else(|_| project_path.clone());
-        // `$NANOSB_HOME/clones/<hash>`, and the older `~/.nanosandbox/clones/<hash>`.
-        let mut clone_dirs: Vec<std::path::PathBuf> =
-            sandbox::project::clones_dirs(&canonical_path)
-                .into_iter()
-                .filter(|d| d.exists())
-                .collect();
+        // (Only of this home: whether a sandbox works in one of another can't be told
+        // here.)
+        let mut clone_dirs = vec![sandbox::project::clones_dir(&canonical_path)];
+        clone_dirs.retain(|d| d.exists());
+        if only.is_none() {
+            if let Some(line) = nanosb_host::clone_ops::clones_elsewhere(Some(&canonical_path)) {
+                println!("{line}");
+            }
+        }
         let mut canonical_path = canonical_path;
         let mut project_path = project_path;
         let only = match only {
@@ -3144,9 +3147,8 @@ mod cli {
             // project's `refs/nanosb/*`, as a teardown does) and removed only
             // when everything in it was saved.
             if !dry_run {
-                for project in sandbox::project::clones_roots()
-                    .iter()
-                    .filter_map(|root| std::fs::read_dir(root).ok())
+                for project in std::fs::read_dir(sandbox::project::clones_root())
+                    .into_iter()
                     .flat_map(|projects| projects.flatten())
                 {
                     for stays in sandbox::project::sweep_removed(&project.path()) {
@@ -3154,18 +3156,16 @@ mod cli {
                     }
                 }
             }
-            // `$NANOSB_HOME/clones`, and the older `~/.nanosandbox/clones`.
             for clone in nanosb_host::clone_ops::kept_clones() {
                 println!(
                     "Left the clone you chose to keep: {} (`nanosb cleanup` in its project saves and removes it)",
                     clone.display()
                 );
             }
-            let candidates: Vec<std::path::PathBuf> = sandbox::project::clones_roots()
-                .iter()
-                .flat_map(|clones| nanosb_host::disk::gc_clone_candidates(clones, &referenced))
-                .collect();
-            for dir in candidates {
+            // Only of this home: whether a sandbox works in one of another can't be
+            // told here.
+            let clones = sandbox::project::clones_root();
+            for dir in nanosb_host::disk::gc_clone_candidates(&clones, &referenced) {
                 if dry_run {
                     removed_clones += 1;
                     println!(
@@ -3188,6 +3188,10 @@ mod cli {
                     }
                 }
             }
+        }
+
+        if let Some(line) = nanosb_host::clone_ops::clones_elsewhere(None) {
+            println!("{line}");
         }
 
         // 3. gvproxy processes of sandboxes whose supervisor was killed.
@@ -3288,6 +3292,15 @@ mod cli {
                 println!("{}", Table::new(rows));
                 println!("\nResume latest: nanosb -r");
                 println!("Resume specific: nanosb --session <id>");
+                let theirs = sessions.iter().filter(|entry| entry.elsewhere);
+                let theirs: Vec<&str> = theirs.map(|entry| &*entry.id).collect();
+                if let Some(home) = sandbox::project::other_home().filter(|_| !theirs.is_empty()) {
+                    println!(
+                        "In {}, where nanosb v0.3.0 left them (a resume goes on in a copy of the session and its clones): {}",
+                        home.display(),
+                        theirs.join(", ")
+                    );
+                }
             }
             OutputFormat::Json => {
                 let json_sessions: Vec<_> = sessions

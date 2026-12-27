@@ -573,7 +573,11 @@ fn works_in(dir: &Path, sought: &Sought) -> WorksIn {
 
 /// Every clone of every project, in both clones roots.
 fn all_clones() -> Vec<PathBuf> {
-    sandbox::project::clones_roots()
+    clones_under(&sandbox::project::clones_roots())
+}
+
+fn clones_under(roots: &[PathBuf]) -> Vec<PathBuf> {
+    roots
         .iter()
         .filter_map(|root| std::fs::read_dir(root).ok())
         .flat_map(|projects| projects.flatten())
@@ -582,9 +586,62 @@ fn all_clones() -> Vec<PathBuf> {
         .collect()
 }
 
+/// Why nothing can be copied out of `clone` of another home now: a sandbox of this
+/// home or of that one may be writing to it.
+pub fn written_to(clone: &Path) -> Option<String> {
+    let homes = [
+        Some(nanosb_platform::sys::nanosb_home()),
+        sandbox::project::other_home(),
+    ];
+    homes.into_iter().flatten().find_map(|home| {
+        let user = running_user_of(&home.join("sandboxes"), clone)?;
+        Some(format!(
+            "the sandbox '{user}' of {} runs in its clone {}. Stop it first",
+            home.display(),
+            clone.display()
+        ))
+    })
+}
+
+/// The project clones that v0.3.0 left in the home that is only read
+/// ([`sandbox::project::other_home`]), of `project` or of all, and how they are
+/// handled there; one line for the user, `None` when there are none.
+pub fn clones_elsewhere(project: Option<&Path>) -> Option<String> {
+    let home = sandbox::project::other_home()?;
+    let roots = match project {
+        Some(project) => sandbox::project::clones_dirs(project)
+            .split_off(1)
+            .iter()
+            .filter_map(|dir| sandbox::project::clones_in(dir).ok())
+            .flatten()
+            .collect(),
+        None => clones_under(&[home.join("clones")]),
+    };
+    let how = match project {
+        Some(_) => "cleanup",
+        None => "gc",
+    };
+    let used = |clone: &PathBuf| {
+        let sandboxes = nanosb_platform::sys::nanosb_home().join("sandboxes");
+        let user = other_user_of(&sandboxes, clone, None).ok()??.sandbox;
+        Some(format!(
+            " Not before the sandbox '{user}' of this NANOSB_HOME is removed: it works in {}.",
+            clone.display()
+        ))
+    };
+    let users: String = roots.iter().filter_map(used).collect();
+    (!roots.is_empty()).then(|| {
+        format!(
+            "Left {} project clone(s) in {}, which this NANOSB_HOME only reads: `env -u NANOSB_HOME nanosb {how}` handles them.{users}",
+            roots.len(),
+            home.display()
+        )
+    })
+}
+
 /// The clones the user chose to keep ([`sandbox::project::keep_clone`]).
 pub fn kept_clones() -> Vec<PathBuf> {
-    let mut all = all_clones();
+    let mut all = clones_under(&[sandbox::project::clones_root()]);
     all.retain(|c| sandbox::project::is_kept_clone(c));
     all
 }
@@ -618,6 +675,9 @@ pub fn how_to_save(clone: &str) -> String {
 pub fn one_clone(path: &Path) -> Result<(PathBuf, PathBuf), String> {
     let real = |p: &Path| p.canonicalize().ok();
     let given = real(path).ok_or_else(|| format!("{} does not exist", path.display()))?;
+    if let Some(why) = sandbox::project::in_other_home(&given) {
+        return Err(why);
+    }
     all_clones()
         .into_iter()
         .find(|c| real(c).as_ref() == Some(&given))

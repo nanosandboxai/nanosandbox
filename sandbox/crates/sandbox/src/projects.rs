@@ -51,16 +51,18 @@ impl ProjectRegistry {
     /// If the file does not exist or is corrupt, an empty registry is returned.
     /// The file is NOT created until [`save`](ProjectRegistry::save) is called.
     pub fn load() -> Self {
-        Self {
-            file_path: Self::default_path(),
-            ..Self::load_at(crate::project::file_to_read("projects.json"))
-        }
+        Self::load_at(Self::default_path())
     }
 
     /// Load the registry from `file_path` (missing or corrupt → empty; the
-    /// file is not created until [`save`](ProjectRegistry::save)).
+    /// file is not created until [`save`](ProjectRegistry::save)). For the default
+    /// location see [`load`](ProjectRegistry::load).
     pub fn load_at(file_path: PathBuf) -> Self {
-        let entries = match fs::read_to_string(&file_path) {
+        let read = match file_path == Self::default_path() {
+            true => crate::project::file_to_read("projects.json"),
+            false => file_path.clone(),
+        };
+        let entries = match fs::read_to_string(read) {
             Ok(content) => match serde_json::from_str::<RegistryFile>(&content) {
                 Ok(reg) => reg
                     .projects

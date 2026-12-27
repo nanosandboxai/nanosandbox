@@ -864,24 +864,25 @@ pub(crate) fn remove_sandbox(
         let home = nanosb_host::supervisor::nanosb_home();
         let projects = scan_projects(&ws, label_project.as_deref());
         let referenced = ws.referenced_clones();
-        // Under every clones root (`$NANOSB_HOME/clones`, and the older
-        // `~/.nanosandbox/clones`).
-        for i in 0..sandbox::project::clones_roots().len() {
-            let clones_dir =
-                |source: &std::path::Path| sandbox::project::clones_dirs(source)[i].clone();
-            let scan = CloneScan {
-                sandboxes_root: &home.join("sandboxes"),
-                projects: &projects,
-                referenced: &referenced,
-                clones_dir: &clones_dir,
-                sessions: &crate::reconcile::tui_session_clones,
-            };
-            if keep_clones {
-                keep(keep_config_clones(&scan, name)?, &mut notes);
-            } else {
-                save_config_clones(&scan, name, &mut notes)?;
-            }
+        let scan = CloneScan {
+            sandboxes_root: &home.join("sandboxes"),
+            projects: &projects,
+            referenced: &referenced,
+            clones_dir: &sandbox::project::clones_dir,
+            sessions: &crate::reconcile::tui_session_clones,
+        };
+        if keep_clones {
+            keep(keep_config_clones(&scan, name)?, &mut notes);
+        } else {
+            save_config_clones(&scan, name, &mut notes)?;
         }
+        // One of another home stays, and the user knows where.
+        let dir = nanosb_host::supervisor::sandbox_dir(name);
+        let clones = nanosb_host::clone_ops::clones_of(&dir);
+        let theirs = clones
+            .iter()
+            .filter_map(|c| sandbox::project::in_other_home(c));
+        notes.extend(theirs);
         Ok(())
     };
     let ops = ProtocolOps {
@@ -974,16 +975,14 @@ fn has_project_work(
         .find(|r| r.name == name)
         .and_then(|r| r.project.clone());
     let projects = scan_projects(ws, label.as_deref());
-    (0..sandbox::project::clones_roots().len()).any(|i| {
-        crate::remove::clones_of_sandbox(
-            &root,
-            name,
-            &projects,
-            &referenced,
-            &|source: &std::path::Path| sandbox::project::clones_dirs(source)[i].clone(),
-        )
-        .map_or(true, |c| !c.is_empty())
-    })
+    crate::remove::clones_of_sandbox(
+        &root,
+        name,
+        &projects,
+        &referenced,
+        &sandbox::project::clones_dir,
+    )
+    .map_or(true, |c| !c.is_empty())
 }
 
 /// Remove one sandbox the safe way (bulk delete): see [`remove_sandbox`].

@@ -111,6 +111,14 @@ pub enum SessionStartMode {
     ResumeById(String),
 }
 
+/// The saved session `id` of `project`, as this home's: one that v0.3.0 left in
+/// another is copied ([`sandbox::session::Session::import`]).
+fn taken_over(project: &std::path::Path, id: &str) -> anyhow::Result<sandbox::session::Session> {
+    let in_use = &nanosb_host::clone_ops::written_to;
+    sandbox::session::Session::import(project, id, in_use)
+        .map_err(|why| anyhow::anyhow!("The session {id} was not resumed: {why}."))
+}
+
 /// Result of processing a single [`AppEvent`] in the headless event core.
 pub enum EventOutcome {
     /// Keep looping.
@@ -197,7 +205,7 @@ pub async fn run_tui(
                         } else {
                             eprintln!("Resuming latest session.");
                         }
-                        (Some(entry.session), Some(entry.id))
+                        (Some(taken_over(pp, &entry.id)?), Some(entry.id))
                     }
                 } else {
                     eprintln!("No previous session found. Starting fresh.");
@@ -225,7 +233,7 @@ pub async fn run_tui(
                         } else {
                             eprintln!("Resuming session '{}'.", session_id);
                         }
-                        (Some(session), Some(session_id.clone()))
+                        (Some(taken_over(pp, session_id)?), Some(session_id.clone()))
                     }
                 } else {
                     eprintln!(
@@ -656,6 +664,13 @@ pub(crate) async fn shut_down(
             if let Some(ref project_path) = app.project_path {
                 let _ = sandbox::session::Session::delete(project_path, true);
                 eprintln!("Session destroyed.");
+                let left = sandbox::session::Session::list(project_path).len();
+                if let Some(home) = sandbox::project::other_home().filter(|_| left > 0) {
+                    eprintln!(
+                        "{left} session(s) of this project that nanosb v0.3.0 left in {} stay there: /destroy without NANOSB_HOME removes them.",
+                        home.display()
+                    );
+                }
             }
         }
     }
