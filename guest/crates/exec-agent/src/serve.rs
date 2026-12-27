@@ -26,7 +26,7 @@ pub fn serve<C: Conn>(conn: C, registry: &SessionRegistry) -> Result<(), String>
         writer.v1_json(&HelloAck::v2())?;
         return serve_v2(reader, writer.with_mode(Mode::V2), registry);
     }
-    serve_v1(reader, writer, first)
+    serve_v1(reader, writer, registry, first)
 }
 
 fn is_v2_hello(frame: &[u8]) -> bool {
@@ -35,14 +35,28 @@ fn is_v2_hello(frame: &[u8]) -> bool {
 }
 
 /// Start `req` as a plain (connection-bound) command.
-fn start_plain(req: ExecRequest, writer: &Writer) -> Result<Arc<Proc>, String> {
+fn start_plain(
+    mut req: ExecRequest,
+    writer: &Writer,
+    registry: &SessionRegistry,
+) -> Result<Arc<Proc>, String> {
     let sink = Arc::new(Mutex::new(Sink::direct(writer.clone())));
     let w = writer.clone();
-    Proc::spawn(req, sink, move || w.started(0))
+    let id = req.id.take();
+    let p = Proc::spawn(req, sink, move || w.started(0))?;
+    if let Some(id) = id {
+        registry.add_plain(id, &p);
+    }
+    Ok(p)
 }
 
 /// v1: one JSON request, then controls for it; fs requests at any time.
-fn serve_v1<R: std::io::Read>(mut reader: R, writer: Writer, first: Vec<u8>) -> Result<(), String> {
+fn serve_v1<R: std::io::Read>(
+    mut reader: R,
+    writer: Writer,
+    registry: &SessionRegistry,
+    first: Vec<u8>,
+) -> Result<(), String> {
     let mut active: Option<Arc<Proc>> = None;
     let mut fs_stream: Option<FsStreamState> = None;
     let mut next = Some(first);
@@ -87,7 +101,7 @@ fn serve_v1<R: std::io::Read>(mut reader: R, writer: Writer, first: Vec<u8>) -> 
             continue;
         }
         active = None;
-        match start_plain(req, &writer) {
+        match start_plain(req, &writer, registry) {
             Ok(p) => active = Some(p),
             Err(e) => {
                 writer.error(e)?;
@@ -201,7 +215,7 @@ fn serve_v2<R: std::io::Read>(
                     match json::<ExecRequest>(&frame.payload) {
                         Ok(req) => {
                             target.release(registry, &writer);
-                            match start_plain(req, &writer) {
+                            match start_plain(req, &writer, registry) {
                                 Ok(p) => {
                                     target = Target::Plain(p);
                                     Ok(())
@@ -222,7 +236,11 @@ fn serve_v2<R: std::io::Read>(
                 Ok(())
             }
             kind::KILL => {
-                target.proc().inspect(|p| p.kill());
+                // With an id: another connection's, which can't read a frame now.
+                match json::<IdMsg>(&frame.payload) {
+                    Ok(m) => registry.kill_plain(&m.id),
+                    Err(_) => drop(target.proc().inspect(|p| p.kill())),
+                }
                 Ok(())
             }
             kind::RESIZE => json::<ResizeMsg>(&frame.payload).map(|m| {

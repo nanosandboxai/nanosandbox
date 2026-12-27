@@ -227,6 +227,7 @@ enum Wire {
 /// [`ExecHandle::kill`]; drain output with [`ExecHandle::next_event`] (text) or
 /// [`ExecHandle::next_raw_event`] (exact bytes).
 pub struct ExecHandle {
+    id: String,
     stream: LocalStream,
     wire: Wire,
     /// Buffered, restartable v1 frame decoder: a read that stops part-way
@@ -409,6 +410,8 @@ pub enum RawExecEvent {
 
 #[derive(Serialize)]
 struct ExecRequestWire<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    id: Option<&'a str>,
     command: &'a str,
     args: &'a [String],
     shell: bool,
@@ -644,6 +647,7 @@ impl ExecClient {
 
     fn request_json(
         &self,
+        id: Option<&str>,
         command: &str,
         args: &[&str],
         options: &ExecOptions,
@@ -651,6 +655,7 @@ impl ExecClient {
         let word = self.quiet.lock().unwrap_or_else(|p| p.into_inner()).clone();
         let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
         let req = ExecRequestWire {
+            id,
             command,
             args: &args,
             shell: options.shell,
@@ -676,8 +681,23 @@ impl ExecClient {
         args: &[&str],
         options: ExecOptions,
     ) -> ExecResultT<ExecHandle> {
-        let wire = self.request_json(command, args, &options)?;
-        self.open_with_retry(&Open::Plain(&wire))
+        let id = uuid::Uuid::new_v4().to_string();
+        let wire = self.request_json(Some(&id), command, args, &options)?;
+        let mut handle = self.open_with_retry(&Open::Plain(&wire))?;
+        handle.id = id;
+        Ok(handle)
+    }
+
+    /// Kill the command with this [`ExecHandle::id`], over a connection of its own.
+    /// For one that reads no input while more is written to it: its own connection
+    /// takes no Kill then, and the guest may not learn that it was closed. (An agent
+    /// of an earlier version ignores it.)
+    pub fn end(&self, id: &str) -> ExecResultT<()> {
+        let mut h = self.connect_v2()?;
+        let id = serde_json::json!({ "id": id });
+        h.send_raw(&exec_v2::encode_json(kind::KILL, &id))?;
+        // It has no answer of its own: once the next frame is answered it was read.
+        h.sessions().map(drop)
     }
 
     /// Start a persistent session (exec channel v2): the command keeps running
@@ -691,7 +711,7 @@ impl ExecClient {
         options: ExecOptions,
         policy: DetachPolicy,
     ) -> ExecResultT<(ExecHandle, SessionInfo)> {
-        let body = self.request_json(command, args, &options)?;
+        let body = self.request_json(None, command, args, &options)?;
         let request: serde_json::Value = serde_json::from_slice(&body)
             .map_err(|e| ExecError::Protocol(format!("serialize request: {}", e)))?;
         let mut handle = self.open_with_retry(&Open::Session(&request, policy))?;
@@ -709,16 +729,7 @@ impl ExecClient {
 
     /// List the guest's persistent sessions.
     pub fn session_list(&self) -> ExecResultT<Vec<SessionInfo>> {
-        let mut h = self.connect_v2()?;
-        h.send_raw(&exec_v2::encode(kind::SESSION_LIST, &[]))?;
-        loop {
-            match h.next_raw_event(Some(EXEC_SESSION_REPLY_TIMEOUT))? {
-                Some(RawExecEvent::SessionList(list)) => return Ok(list),
-                Some(RawExecEvent::Error { message }) => return Err(ExecError::Agent(message)),
-                Some(_) => {}
-                None => return Err(ExecError::Protocol("connection closed".into())),
-            }
-        }
+        self.connect_v2()?.sessions()
     }
 
     /// See [`flush_guest`].
@@ -1082,6 +1093,7 @@ pub fn retry_backoff(attempt: u32) -> Duration {
 impl ExecHandle {
     fn new(stream: LocalStream) -> Self {
         Self {
+            id: String::new(),
             stream,
             wire: Wire::V1,
             reader: FrameReader::new(),
@@ -1089,6 +1101,24 @@ impl ExecHandle {
             pending: VecDeque::new(),
             carry_out: Utf8Carry::new(),
             carry_err: Utf8Carry::new(),
+        }
+    }
+
+    /// What names the command in the guest, for [`ExecClient::end`] (empty for a
+    /// session, which has its own).
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    fn sessions(&mut self) -> ExecResultT<Vec<SessionInfo>> {
+        self.send_raw(&exec_v2::encode(kind::SESSION_LIST, &[]))?;
+        loop {
+            match self.next_raw_event(Some(EXEC_SESSION_REPLY_TIMEOUT))? {
+                Some(RawExecEvent::SessionList(list)) => return Ok(list),
+                Some(RawExecEvent::Error { message }) => return Err(ExecError::Agent(message)),
+                Some(_) => {}
+                None => return Err(ExecError::Protocol("connection closed".into())),
+            }
         }
     }
 
@@ -1975,7 +2005,9 @@ mod tests {
                 None => got.unwrap(),
                 Some(why) => assert!(got.unwrap_err().to_string().contains(why)),
             }
-            let sent = client.request_json("id", &[], &ExecOptions::new()).unwrap();
+            let sent = client
+                .request_json(None, "id", &[], &ExecOptions::new())
+                .unwrap();
             let sent: serde_json::Value = serde_json::from_slice(&sent).unwrap();
             assert_eq!(sent["quiet_word"], asked.word.as_str());
             let _ = std::fs::remove_file(&path);
@@ -2243,7 +2275,7 @@ mod tests {
         let json = |o: ExecOptions| {
             String::from_utf8(
                 ExecClient::new("/none")
-                    .request_json("id", &[], &o)
+                    .request_json(None, "id", &[], &o)
                     .unwrap(),
             )
             .unwrap()
@@ -2627,6 +2659,35 @@ mod tests {
 
     fn v2_json(s: &mut LocalStream, k: u8, v: serde_json::Value) {
         v2_write(s, k, &serde_json::to_vec(&v).unwrap());
+    }
+
+    /// A command is killed by its id over another connection, while its own takes
+    /// nothing.
+    #[test]
+    fn end_names_the_command_on_a_connection_of_its_own() {
+        let (say, ids) = std::sync::mpsc::channel();
+        let (path, h) = fake_v2_agent(2, move |i, s| {
+            let id = |f: &exec_v2::Frame| {
+                let json: serde_json::Value = serde_json::from_slice(&f.payload).unwrap();
+                json["id"].as_str().expect("an id").to_string()
+            };
+            let f = v2_read(s);
+            assert_eq!(f.kind, [kind::REQ, kind::KILL][i]);
+            say.send(id(&f)).unwrap();
+            if i == 0 {
+                return v2_json(s, kind::STARTED, serde_json::json!({"pid": 1}));
+            }
+            assert_eq!(v2_read(s).kind, kind::SESSION_LIST);
+            let none = serde_json::json!({"sessions": []});
+            v2_json(s, kind::SESSION_LIST_RESP, none);
+        });
+        let client = ExecClient::new(&path);
+        let handle = client.start("cat", &[], ExecOptions::new()).unwrap();
+        client.end(handle.id()).unwrap();
+        h.join().unwrap();
+        let ids: Vec<String> = ids.iter().collect();
+        assert_eq!(ids, [handle.id(), handle.id()]);
+        assert!(!handle.id().is_empty());
     }
 
     #[test]
