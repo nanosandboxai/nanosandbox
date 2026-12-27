@@ -171,4 +171,6 @@ had. `/env` alone lists the variables as `KEY=****`; no part of a value is shown
 
 If the browser can't be opened for a sign-in page, or there is no desktop (over SSH),
 the TUI shows its address. Only `http`
-and `https` addresses are opened, on macOS, Linux and Windows alike.
+and `https` addresses are opened, on macOS, Linux and Windows alike. At most five are
+opened for a panel in ten minutes. After that the TUI shows the address of the last one:
+open it yourself, or `/reconnect`, which allows more.

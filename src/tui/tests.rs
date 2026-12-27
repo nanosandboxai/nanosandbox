@@ -1147,22 +1147,28 @@ async fn resume_restores_model_onto_config() {
 // ── Sign-in pages ────────────────────────────────────────────────────────────
 
 /// What the terminal shows opens a page once for each host, and only so many.
-#[test]
-fn sign_in_pages_are_opened_once_and_not_without_end() {
+#[tokio::test]
+async fn sign_in_pages_are_opened_once_and_not_without_end() {
     use super::run::{due_sign_ins, scan_dirty_panel_urls, MAX_SIGN_INS, SIGN_IN_WINDOW};
     use std::time::{Duration, Instant};
     let start = Instant::now();
     let mut app = App::new();
     app.push_panel(AgentPanel::new("claude"));
-    let mut show = |url: &str, at: Instant| {
+    let show_in = |app: &mut App, url: &str, at: Instant| {
         let mut terminal = PanelTerminal::new(200, 5);
         terminal.process_bytes(format!("{url}\r\n\r\nPrompt >").as_bytes());
         app.panels[0].terminal = Some(terminal);
         app.panels[0].url_scan_dirty = true;
-        scan_dirty_panel_urls(&mut app, at);
+        scan_dirty_panel_urls(app, at);
         let early = due_sign_ins(&mut app.panels[0], at + Duration::from_secs(1));
-        assert!(early.is_empty(), "it may still grow");
+        assert!(early.0.is_empty(), "it may still grow");
         due_sign_ins(&mut app.panels[0], at + Duration::from_secs(2))
+    };
+    let mut refused = Vec::new();
+    let mut show = |url: &str, at: Instant| {
+        let (open, not) = show_in(&mut app, url, at);
+        refused.extend(not);
+        open
     };
     let port = |p| format!("https://claude.ai/a?redirect_uri=http://localhost:{p}/");
     assert_eq!(show(&port(2001), start), [port(2001)]);
@@ -1182,8 +1188,38 @@ fn sign_in_pages_are_opened_once_and_not_without_end() {
     assert_eq!(1 + shown.iter().sum::<usize>(), MAX_SIGN_INS);
     let later = start + SIGN_IN_WINDOW + Duration::from_secs(5);
     assert_eq!(show("https://opencode.ai/a?x=1", later).len(), 1);
-    let (said, ..) = app.panels[0].notification.clone().unwrap();
-    assert!(said.contains("https://cursor.sh"), "{said}");
+    assert_eq!(refused.last().unwrap(), "https://cursor.sh/a?x=1");
+    assert_eq!(1 + hosts.len() - MAX_SIGN_INS, refused.len());
+}
+
+/// The address of a page that was not opened is shown, and `/reconnect` allows it.
+#[tokio::test]
+async fn a_sign_in_page_past_the_limit_can_be_opened() {
+    use super::run::{MAX_SIGN_INS, SIGN_IN_WINDOW};
+    use std::time::{Duration, Instant};
+    let mut app = App::new();
+    let mut panel = AgentPanel::new("claude");
+    panel.set_supervisor("sign-in-limit".into());
+    app.push_panel(panel);
+    let now = Instant::now();
+    let (tx, _rx) = mpsc::unbounded_channel();
+    for host in ["claude.ai", "cursor.com"] {
+        app.panels[0].sign_ins = vec![now; MAX_SIGN_INS];
+        let url = format!("https://{host}/a?x=1");
+        let seen = now - Duration::from_secs(3);
+        let pending = &mut app.panels[0].pending_urls;
+        pending.insert(format!("https://{host}"), (url, seen));
+        let _ = handle_event(&mut app, AppEvent::Tick, &tx).await;
+    }
+    let said: Vec<_> = app.system_messages.iter().map(|m| &m.content).collect();
+    assert_eq!(said.len(), 1, "only the last: {said:?}");
+    assert!(said[0].ends_with("\nhttps://cursor.com/a?x=1"), "{said:?}");
+    assert!(said[0].contains("/reconnect"), "{said:?}");
+    assert!(now.elapsed() < SIGN_IN_WINDOW);
+
+    handle_command(&mut app, Command::Reconnect, &tx).await;
+    let panel = &app.panels[0];
+    assert!(panel.sign_ins.is_empty() && panel.opened_urls.is_empty());
 }
 
 // ── Saved sessions ───────────────────────────────────────────────────────────

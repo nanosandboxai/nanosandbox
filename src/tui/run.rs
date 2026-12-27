@@ -849,8 +849,11 @@ pub(crate) const MAX_SIGN_INS: usize = 5;
 pub(crate) const SIGN_IN_WINDOW: Duration = Duration::from_secs(600);
 
 /// The sign-in pages of `panel` to open now, each once for a run of its
-/// terminal. Those past [`MAX_SIGN_INS`] are named instead.
-pub(crate) fn due_sign_ins(panel: &mut AgentPanel, now: std::time::Instant) -> Vec<String> {
+/// terminal, and the last of those past [`MAX_SIGN_INS`], which the user is told.
+pub(crate) fn due_sign_ins(
+    panel: &mut AgentPanel,
+    now: std::time::Instant,
+) -> (Vec<String>, Option<String>) {
     let mut due = Vec::new();
     panel.pending_urls.retain(|key, (url, seen)| {
         let ready = now.duration_since(*seen) >= SIGN_IN_DEBOUNCE;
@@ -862,18 +865,33 @@ pub(crate) fn due_sign_ins(panel: &mut AgentPanel, now: std::time::Instant) -> V
     panel
         .sign_ins
         .retain(|at| now.duration_since(*at) < SIGN_IN_WINDOW);
-    let mut open = Vec::new();
+    let (mut open, mut refused) = (Vec::new(), None);
     for (key, url) in due {
         if panel.sign_ins.len() < MAX_SIGN_INS {
             panel.sign_ins.push(now);
             open.push(url);
         } else {
-            let said = format!("Not opened, too many sign-in pages: {key}");
-            panel.notification = Some((said, true, 40));
+            refused = Some(url);
         }
         panel.opened_urls.insert(key);
     }
-    open
+    (open, refused)
+}
+
+/// Tell of a sign-in page that was not opened as `panel` showed too many: only of
+/// the last, with its address.
+fn say_not_opened(app: &mut App, panel: &str, url: &str) {
+    let what = format!("{panel} shows many sign-in pages, so this one was not opened.");
+    app.system_messages
+        .retain(|m| !m.content.starts_with(&what));
+    app.add_system_message(ChatMessage {
+        role: MessageRole::System,
+        content: format!(
+            "{what} If you are signing in, open it yourself, or /reconnect: pages are \
+             opened again then.\n{url}"
+        ),
+    });
+    app.system_message_ticks = None;
 }
 
 /// Process a single [`AppEvent`], mutating `app` and possibly spawning work
@@ -1576,12 +1594,19 @@ async fn handle_event_inner(
             // 2s debounce window has elapsed.
             let now = std::time::Instant::now();
             scan_dirty_panel_urls(app, now);
+            let mut not_opened = Vec::new();
             for panel in app.panels.iter_mut() {
-                for url in due_sign_ins(panel, now) {
+                let (open, refused) = due_sign_ins(panel, now);
+                let title = panel.display_name.as_ref().unwrap_or(&panel.agent_name);
+                not_opened.extend(refused.map(|url| (title.clone(), url)));
+                for url in open {
                     tracing::debug!(panel = %panel.agent_name, url = %url, "Opening auth URL");
                     forward_oauth_callback_port(panel, &url).await;
                     open_sign_in_page(url, tx);
                 }
+            }
+            for (title, url) in not_opened {
+                say_not_opened(app, &title, &url);
             }
 
             // Tick down temporary status message.
@@ -2785,6 +2810,8 @@ fn show_reconnecting(panel: &mut AgentPanel) {
     panel.terminal_handle = None;
     panel.opened_urls.clear();
     panel.pending_urls.clear();
+    // The user asked for it, and may want to sign in.
+    panel.sign_ins.clear();
     panel.forwarded_ports.clear();
     panel.reconnecting = true;
     panel.reconnect_attempts = 0;
