@@ -205,7 +205,7 @@ fn serve_v2<R: std::io::Read>(
     greeted: std::time::Instant,
 ) -> Result<(), String> {
     let mut target = Target::None;
-    let ended = frames_v2(reader, &writer, registry, &mut target);
+    let ended = frames_v2(reader, &writer, registry, &mut target, greeted);
     // However it ended, also as nothing could be written any more.
     target.release(registry, &writer);
     ended
@@ -216,6 +216,7 @@ fn frames_v2<R: std::io::Read>(
     writer: &Writer,
     registry: &SessionRegistry,
     target: &mut Target,
+    greeted: std::time::Instant,
 ) -> Result<(), String> {
     let mut fs_stream: Option<FsStreamState> = None;
 
