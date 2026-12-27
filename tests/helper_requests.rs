@@ -1036,8 +1036,6 @@ fn a_connection_serves_the_next_request_after_a_stream() {
     }
 }
 
-/// A start that was tried and failed is `internal`, as protocol.md says; what
-/// can't be started at all is in the wrong state.
 /// A client that has sent all its requests and ended its writing, as a script that
 /// pipes them in does, still reads the answers: it has not left.
 #[cfg(unix)]
@@ -1066,6 +1064,8 @@ fn a_client_that_only_ended_its_writing_gets_its_answers() {
     assert!(matches!(answer, Response::Pong { .. }), "{answer:?}");
 }
 
+/// A start that was tried and failed is `internal`, as protocol.md says; what
+/// can't be started at all is in the wrong state.
 #[test]
 fn a_start_that_fails_is_told_from_one_that_cannot_be() {
     let helper = Helper::start();
