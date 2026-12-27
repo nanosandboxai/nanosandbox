@@ -186,7 +186,7 @@ fn from_v0_3_0_with_a_home_of_its_own() {
         )?;
         check(said == WORD, || said)?;
         told(theirs.stop(false))?;
-        told(theirs.wait_until_stopped(Duration::from_secs(60))).map(drop)
+        is_down(&user.join("sandboxes").join("theirs"))
     });
     let mut tui = None;
     let own = m.home.join("clones").join(hash).join(id);
@@ -504,6 +504,16 @@ fn told<T>(result: nanosb_client::Result<T>) -> Result<T, String> {
     result.map_err(|e| e.to_string())
 }
 
+/// Waits until the state of the sandbox in `dir` says that it is over. (The answers of
+/// v0.3.0 say so earlier.)
+fn is_down(dir: &Path) -> Result<(), String> {
+    within(60, || {
+        let state = std::fs::read(dir.join("state.json")).map_err(|e| e.to_string())?;
+        let state: Value = serde_json::from_slice(&state).map_err(|e| e.to_string())?;
+        check(state["state"] == "stopped", || state.to_string())
+    })
+}
+
 /// `sh -c script` through the protocol.
 fn shell(sandbox: &Sandbox, script: &str) -> Result<String, String> {
     let said = told(sandbox.shell(script))?;
@@ -752,14 +762,20 @@ fn open_tui(m: &Machine, name: &str, project: &Path, more: &[&str]) -> Pty {
 }
 
 fn tui_up(m: &Machine, tui: &Pty, name: &str) -> Result<(), String> {
-    within(240, || match m.pid(name) {
-        Some(_) => Ok(()),
-        None => Err(format!(
-            "'{name}' does not run (exit {:?}); the screen:\n{}",
-            tui.exit_code(),
-            tui.screen()
-        )),
-    })
+    let up = within(240, || {
+        let ended = tui.exit_code();
+        let why = || {
+            let screen = tui.screen();
+            format!("'{name}' does not run (exit {ended:?}); the screen:\n{screen}")
+        };
+        match m.pid(name) {
+            Some(_) => Ok(Ok(())),
+            // Nothing comes any more.
+            None if ended.is_some() => Ok(Err(why())),
+            None => Err(why()),
+        }
+    });
+    up.and_then(|up| up)
 }
 
 fn quit(tui: &Pty) -> Result<(), String> {
@@ -1022,16 +1038,24 @@ fn with_an_sdk(m: &Machine, client: &SandboxClient) {
     on.snapshot_create(Some("snap-on")).unwrap();
     on.snapshot_fork("snap-on", "fork-on").unwrap();
     off.stop(false).unwrap();
-    off.wait_until_stopped(Duration::from_secs(60)).unwrap();
+    is_down(&m.sandbox_dir("sdk-off")).unwrap();
     // One that v0.3.0 has running, with the exec channel of its source.
     if m.old == Old::V030 {
-        off.snapshot_fork("snap", "fork-run").unwrap();
+        // (Of a stopped source: a copied state that says `running` is believed for as
+        // long as the source's process is listed.)
+        let mut source = spec("sdk-src");
+        source.env.insert("SDK_WORD".into(), "from-the-sdk".into());
+        let source = client.create(source).unwrap();
+        source.stop(false).unwrap();
+        is_down(&m.sandbox_dir("sdk-src")).unwrap();
+        source.snapshot_create(Some("snap-down")).unwrap();
+        source.snapshot_fork("snap-down", "fork-run").unwrap();
         client.sandbox("fork-run").start().unwrap();
         within(60, || m.pid("fork-run").ok_or_else(|| "it is down".into())).unwrap();
     }
 }
 
-const ALL: [&str; 15] = [
+const ALL: [&str; 16] = [
     "run-on",
     "run-off",
     "yml-on",
@@ -1041,6 +1065,7 @@ const ALL: [&str; 15] = [
     "sdk-on",
     "sdk-off",
     "sdk-again",
+    "sdk-src",
     "forked",
     "fork-on",
     "fork-run",
@@ -1273,15 +1298,23 @@ fn apply_again(m: &Machine, before: &Before, cases: &mut Cases) {
     // The supervisor of the old version does it, with the new program for its VM: what
     // that version did not mount is still not there.
     cases.case("yml-on restarts, from another folder", || {
-        restart_running(m, "yml-on", &["YML_WORD=from-the-file"])?;
-        let said = seen(m, "yml-on")?;
-        if said == before.yml_on {
+        let told = restart_running(m, "yml-on", &["YML_WORD=from-the-file"])?;
+        let Err(lacks) = in_apply(m, "yml-on") else {
             return Ok(());
-        }
-        in_apply(m, "yml-on")
+        };
+        let said = seen(m, "yml-on")?;
+        check(said == before.yml_on, || lacks)?;
+        check(told.contains("`mounts:` are not in it"), || {
+            format!("what is still missing is not said: {told}")
+        })
     });
     cases.case("yml-rel restarts, from another folder", || {
+        let was = m.pid("yml-rel");
         m.nanosb(&["restart", "yml-rel"]).ok()?;
+        let is = m.pid("yml-rel");
+        check(is.is_some() && is != was, || {
+            format!("its VM was {was:?}: {}", m.state("yml-rel"))
+        })?;
         in_apply(m, "yml-rel")
     });
 }
@@ -1289,8 +1322,8 @@ fn apply_again(m: &Machine, before: &Before, cases: &mut Cases) {
 /// Restart a sandbox that runs since the old version. Its supervisor does that in
 /// place, with the new program for the VM. On Linux it does not find that program,
 /// which is said before anything is stopped, with what to do; the user does that, with
-/// the values `env` of the old run.
-fn restart_running(m: &Machine, name: &str, env: &[&str]) -> Result<(), String> {
+/// the values `env` of the old run. What was said.
+fn restart_running(m: &Machine, name: &str, env: &[&str]) -> Result<String, String> {
     let was = m.pid(name).ok_or("it does not run")?;
     let said = m.nanosb(&["restart", name]);
     if cfg!(target_os = "linux") {
@@ -1304,29 +1337,39 @@ fn restart_running(m: &Machine, name: &str, env: &[&str]) -> Result<(), String> 
             true => m.sh(name, "true")?,
             false => seen(m, name)?,
         };
-        // The way out that it names, to its end.
-        let stop = format!("`nanosb stop {name}`");
-        check(text.contains(&stop), || text.clone())?;
-        let start = text
-            .split('`')
-            .find(|part| part.starts_with("nanosb restart"));
-        let start = start.ok_or_else(|| format!("no way to start it: {text}"))?;
-        let words = start.split_whitespace().skip(1).map(|word| {
-            // `NAME=VALUE`, or `NAME` for one of the shell: the user puts in what they
-            // noted.
-            let name = format!("{}=", word.strip_suffix("=VALUE").unwrap_or(word));
-            let given = env.iter().find(|e| e.starts_with(&name));
-            given.copied().unwrap_or(word)
-        });
-        m.stop(name)?;
-        m.nanosb(&words.collect::<Vec<_>>()).ok()?;
-    } else {
+        way_out(m, name, &text, env)?;
+    }
+    let text = said.all();
+    if !cfg!(target_os = "linux") {
         said.ok()?;
     }
     let is = m.pid(name);
     check(is.is_some() && is != Some(was), || {
         format!("its VM was {was}: {}", m.state(name))
-    })
+    })?;
+    Ok(text)
+}
+
+/// What the refusal `text` of a restart in place tells the user to do, to its end, with
+/// the values `env` that they noted.
+fn way_out(m: &Machine, name: &str, text: &str, env: &[&str]) -> Result<(), String> {
+    let stop = format!("`nanosb stop {name}`");
+    check(text.contains(&stop), || text.to_string())?;
+    let start = text
+        .split('`')
+        .find(|part| part.starts_with("nanosb restart"));
+    let start = start.ok_or_else(|| format!("no way to start it: {text}"))?;
+    // One of which no names are on record: the user gives each that they noted.
+    let all: Vec<_> = env.iter().map(|e| format!("-e {e}")).collect();
+    let start = start.replace("-e NAME=VALUE", &all.join(" "));
+    let words = start.split_whitespace().skip(1).map(|word| {
+        // `<name>=VALUE`, or `<name>` for one of the shell.
+        let name = format!("{}=", word.strip_suffix("=VALUE").unwrap_or(word));
+        let given = env.iter().find(|e| e.starts_with(&name));
+        given.copied().unwrap_or(word)
+    });
+    m.stop(name)?;
+    m.nanosb(&words.collect::<Vec<_>>()).ok().map(drop)
 }
 
 /// The sandbox `name` of the manifest has everything that it says.
@@ -1513,15 +1556,18 @@ fn stops_and_starts(m: &Machine, before: &Before, cases: &mut Cases) {
             let was = m.pid("fork-run").ok_or("it does not run")?;
             let refused = told(client.sandbox("fork-run").restart());
             let why = refused.err().unwrap_or_default();
-            check(why.contains("exec channel of 'sdk-off'"), || {
+            check(why.contains("exec channel of 'sdk-src'"), || {
                 format!("a restart in place: {why:?}")
             })?;
             check(m.pid("fork-run") == Some(was), || {
                 m.state("fork-run").to_string()
             })?;
-            m.stop("fork-run")?;
-            m.nanosb(&["restart", "--allow-no-env", "fork-run"]).ok()?;
-            m.sh("fork-run", "true")?;
+            // (v0.3.0 started it without its source's variables. The user gives them.)
+            way_out(m, "fork-run", &why, &["SDK_WORD=from-the-sdk"])?;
+            let said = m.sh("fork-run", "echo $SDK_WORD")?;
+            check(said == "from-the-sdk\n", || {
+                format!("{said:?} after: {why}")
+            })?;
             let channel = m.sandbox_dir("fork-run").join("exec.sock");
             check(channel.exists(), || format!("no {}", channel.display()))?;
             m.stop("fork-run")
@@ -1674,7 +1720,10 @@ fn snapshots(m: &Machine, cases: &mut Cases) {
         shell(&source, "true").map(drop)
     });
     cases.case("the snapshot is removed", || {
-        for snapshot in ["snap", "snap-on"] {
+        for snapshot in ["snap", "snap-on", "snap-down"] {
+            if snapshot == "snap-down" && m.old != Old::V030 {
+                continue;
+            }
             told(client.sandbox("sdk-off").snapshot_remove(snapshot))?;
         }
         let all = told(client.snapshots())?;

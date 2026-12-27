@@ -234,6 +234,9 @@ own, makes there what a user of that release has with its programs (sandboxes of
 stopped, a volume, a snapshot, a fork, a saved session), puts the new programs
 over the old ones as the installer does, and runs a table of cases with them.
 Each case prints `PASS` or `FAIL`; the test fails at the end with the list.
+What can't be made with the old release is a failed case too (`prepared: …`), and the
+rest goes on. On Linux a restart in place of what runs since the old release is
+expected to be refused, and the way out that the refusal names is followed to its end.
 
 ```bash
 NANOSB_HOME=<home> NANOSB_CLI=<nanosb> NANOSB_RUNTIME_BIN=<nanosb-runtime> \
