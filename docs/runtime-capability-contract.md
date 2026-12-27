@@ -297,6 +297,12 @@ ends a gvproxy that was left all the same, if its command line proves that it is
 a sandbox's and nobody owns it. Cloud / shim impact: one more process
 (`nanosb-heir`, `/bin/sh`) beside each networked sandbox.
 
+**A published port works, or the start fails.** A port that another program has,
+or a `bind_address` other than loopback, was only a line in the log on macOS and
+Linux; it is the reason of a failed start now, as on Windows. Cloud / shim
+impact: a taken `host_port` fails the pod's start instead of leaving it
+unreachable.
+
 **A start of a stopped sandbox needs its environment.** `origin.json` has the
 names of the variables and where each came from, never a value (but those that
 the agent's own plan sets, such as `TMPDIR`: `own_env`). `nanosb_host::boot_env`

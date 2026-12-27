@@ -547,6 +547,8 @@ depend on the runtime crate.
   disk_image?, options, uid?, gid? }`.
 - **`MountType`** — `bind` | `virtiofs` | `tmpfs`.
 - **`PortPublish`** — `{ host_port, container_port, protocol, bind_address? }`.
+  A port is published on `127.0.0.1`; a `bind_address` that is not a loopback
+  address is refused, and a port that can't be published fails the start.
   `protocol` defaults to `"tcp"`.
 - **`NetworkSpec`** — `{ enabled, mode?, scope?, publish, dns, dns_zones,
   policy? }`. `enabled` defaults to `true` (sandbox egress on). This is the
