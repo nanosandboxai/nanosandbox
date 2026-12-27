@@ -33,8 +33,9 @@ pub mod home_dirs {
     pub const BUNDLES: &str = "bundles";
 }
 
-/// `path` with `\` for each `/` on Windows, where both separate folders.
-fn with_one_separator(path: PathBuf, windows: bool) -> PathBuf {
+/// `path` with `\` for each `/` on Windows, where both separate folders: one text
+/// for it, that Explorer takes too (git says `C:/x`).
+pub fn with_one_separator(path: PathBuf, windows: bool) -> PathBuf {
     match path.to_str() {
         Some(p) if windows && p.contains('/') => PathBuf::from(p.replace('/', "\\")),
         _ => path,

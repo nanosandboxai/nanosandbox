@@ -271,7 +271,7 @@ fn docker_status_in(sandbox_dir: &std::path::Path) -> Option<DockerStatus> {
 }
 
 /// True when `pid` is stopped (a `pause`d VM: SIGSTOP on Unix,
-/// `NtSuspendProcess` on Windows). If the state cannot be read, the VM counts
+/// every thread suspended on Windows). If the state cannot be read, the VM counts
 /// as not stopped and the guest read relies on [`DOCKER_STATUS_TIMEOUT`].
 pub fn process_is_stopped(pid: i32) -> bool {
     nanosb_platform::process::is_suspended(pid).unwrap_or(false)
@@ -840,8 +840,7 @@ fn handle_wait(
     }
 }
 
-/// Pausing a paused VM changes nothing: Windows counts suspends, so a second
-/// one would need a second resume.
+/// Pausing a paused VM changes nothing.
 fn pause_vm(stream: &mut LocalStream, ctx: &Ctx) -> std::io::Result<()> {
     // Not while a snapshot has the VM suspended: it resumes it afterwards.
     let Some(_hold) = snapshot_hold(stream, ctx) else {
@@ -876,8 +875,7 @@ fn snapshot_hold(stream: &mut LocalStream, ctx: &Ctx) -> Option<super::snapshots
     }
 }
 
-/// Apply `op` to the VM pid from the persisted state. Like the previous raw
-/// `kill`, a delivery failure (e.g. the VM just exited) is not reported.
+/// Apply `op` to the VM pid from the persisted state, and say so if it failed.
 fn control_vm(
     stream: &mut LocalStream,
     ctx: &Ctx,
@@ -885,10 +883,14 @@ fn control_vm(
 ) -> std::io::Result<()> {
     let state = read_current_state(ctx.sandbox_dir);
     match state.pid {
-        Some(pid) if pid > 0 => {
-            let _ = op(pid);
-            ack_ok(stream)
-        }
+        Some(pid) if process::is_alive(pid) => match op(pid) {
+            Ok(()) => ack_ok(stream),
+            Err(e) => {
+                let why = format!("the VM could not be paused or resumed: {e}");
+                send_error(stream, nanosb_protocol::ErrorCode::Io, why);
+                Ok(())
+            }
+        },
         _ => {
             send_error(
                 stream,
@@ -2506,7 +2508,7 @@ mod tests {
                 Response::Ok { .. }
             ));
             let paused = wait_for(true);
-            // Twice: one resume is still enough (Windows counts suspends).
+            // Twice: one resume is still enough.
             assert!(matches!(
                 ask(Request::Pause { name: None }),
                 Response::Ok { .. }
@@ -2528,6 +2530,32 @@ mod tests {
             "pid {pid} stopped now: {}",
             process_is_stopped(pid)
         );
+    }
+
+    /// A pause or resume that did not work is not told as done.
+    #[test]
+    fn a_failed_pause_is_said() {
+        use nanosb_protocol::ErrorCode;
+        let h = TestHarness::new();
+        let answer = |pid: i32, op: fn(i32) -> std::io::Result<()>| {
+            let mut s = crate::supervisor::read_current_state(&h.dir);
+            s.state = crate::supervisor::SandboxState::Running;
+            s.pid = Some(pid);
+            crate::supervisor::write_state(&h.dir, &s);
+            let (mut server, mut client) = pair();
+            control_vm(&mut server, &h.ctx(), op).unwrap();
+            recv_resp(&mut client)
+        };
+        let me = std::process::id() as i32;
+        assert!(matches!(answer(me, |_| Ok(())), Response::Ok { .. }));
+        for (pid, code) in [(me, ErrorCode::Io), (i32::MAX - 7, ErrorCode::InvalidState)] {
+            let refused = answer(pid, |_| Err(std::io::Error::other("not now")));
+            let Response::Error(e) = refused else {
+                panic!("{refused:?}")
+            };
+            assert_eq!(e.code, code, "{e}");
+            assert_eq!(e.message.contains("not now"), pid == me, "{e}");
+        }
     }
 
     /// `Capability` exactly as `nanosb-protocol` 1.0.0 shipped it (before the

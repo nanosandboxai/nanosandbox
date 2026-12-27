@@ -97,6 +97,18 @@ mod tests {
         };
         match mode.as_str() {
             "sleep" => std::thread::sleep(Duration::from_secs(60)),
+            // Threads that start threads, all the time.
+            "threads" => {
+                fn next(until: Instant) {
+                    if Instant::now() < until {
+                        std::thread::spawn(move || next(until));
+                    }
+                }
+                let until = Instant::now() + Duration::from_secs(60);
+                (0..4).for_each(|_| next(until));
+                println!("ready");
+                std::thread::sleep(Duration::from_secs(60));
+            }
             "wait_stop" => {
                 install_stop_handler(&STOP);
                 println!("ready");
@@ -259,6 +271,41 @@ mod tests {
             Vec::<i32>::new()
         );
         assert!(!is_suspended(i32::MAX - 7).unwrap(), "no such process");
+    }
+
+    /// No thread is missed, also not one that is created while the others are
+    /// suspended, and one resume lets it go on however often it was suspended.
+    #[test]
+    fn a_process_that_starts_threads_is_suspended_whole() {
+        let stands = |pid: i32, want: bool| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while is_suspended(pid).unwrap() != want {
+                assert!(Instant::now() < deadline, "suspended: {}", !want);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
+        let mut busy = spawn_helper("threads");
+        wait_ready(&mut busy);
+        let pid = busy.0.id() as i32;
+        for round in 0..300 {
+            for _ in 0..1 + round % 2 {
+                suspend(pid).unwrap();
+            }
+            stands(pid, true);
+            if round % 50 == 0 {
+                std::thread::sleep(Duration::from_millis(50));
+                assert!(is_suspended(pid).unwrap(), "round {round}: it goes on");
+            }
+            resume(pid).unwrap();
+            stands(pid, false);
+        }
+        // Ones that are only starting, at any point of that.
+        for round in 0..40 {
+            let child = spawn_helper("sleep");
+            std::thread::sleep(Duration::from_micros(500 * round));
+            suspend(child.0.id() as i32).unwrap();
+            stands(child.0.id() as i32, true);
+        }
     }
 
     #[test]
