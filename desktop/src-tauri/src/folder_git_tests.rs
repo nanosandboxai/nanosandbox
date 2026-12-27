@@ -968,6 +968,12 @@ fn an_origin_in_a_sandboxs_folder_is_refused() {
         std::fs::remove_dir(sandboxes.join(has)).unwrap();
         std::fs::create_dir_all(remote.join("hooks")).unwrap();
         std::fs::write(remote.join("hooks/post-update"), "x").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::Permissions::from_mode(0o755);
+            std::fs::set_permissions(remote.join("hooks/post-update"), mode).unwrap();
+        }
         let why = push().unwrap_err().message;
         assert!(why.contains("post-update"), "{why}");
         assert_eq!(git(&remote, &["for-each-ref"]), "");
