@@ -1473,22 +1473,30 @@ fn stream_exec_stream(
     let id = handle.id().to_string();
     let (over, taken) = (AtomicBool::new(false), AtomicU64::new(0));
     let client = reader.get_ref().try_clone()?;
+    // The command may take nothing, so its connection takes no Kill either.
+    let end = || {
+        let _ = connection.shutdown();
+        if let Err(e) = c.end(&id) {
+            tracing::warn!("ending a command whose client left: {e}");
+        }
+    };
     let input_reader = &mut *reader;
     let next = std::thread::scope(|scope| -> std::io::Result<_> {
         let input =
             scope.spawn(|| exec_input_reader(input_reader, writer, &out, &done, &over, &taken));
-        // The command takes nothing, so its connection takes no Kill either.
         let watch = scope.spawn(|| {
             if client_left(&client, &taken, &over) {
-                let _ = connection.shutdown();
-                if let Err(e) = c.end(&id) {
-                    tracing::warn!("ending a command whose client left: {e}");
-                }
+                end();
             }
         });
         let result = exec_output_loop(&mut handle, &out, &done);
         over.store(true, Ordering::SeqCst);
         watch.thread().unpark();
+        // Nobody reads the output any more: the client left. Input may still be
+        // written, and libkrun waits for a reader, which holds up the whole sandbox.
+        if result.is_err() {
+            end();
+        }
         done.store(true, Ordering::SeqCst);
         let next = input.join().unwrap_or_default();
         result.map(|()| next)
@@ -3139,6 +3147,49 @@ mod tests {
             .unwrap();
         let answer = next();
         assert!(matches!(answer, Response::Pong { .. }), "{answer:?}");
+        let _ = std::fs::remove_dir_all(&h.dir);
+    }
+
+    /// The same with output that the client did not read either (a terminal echoes):
+    /// the output ends first then. libkrun waits for who reads it, and with it the
+    /// whole sandbox.
+    #[test]
+    fn a_command_ends_when_its_client_leaves_behind_unread_output() {
+        use nanosb_platform::local::LocalListener;
+        let h: &TestHarness = Box::leak(Box::new(TestHarness::new()));
+        let listener = LocalListener::bind(&h.dir.join("exec.sock")).unwrap();
+        let (server, client) = pair();
+        let (over, served) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let reader = BufReader::new(server.try_clone().unwrap());
+            let hello = HelloRequest::new("test", PROTOCOL_VERSION);
+            serve(server, reader, &h.ctx(), hello);
+            let _ = over.send("the supervisor");
+        });
+        let mut writer = client.try_clone().unwrap();
+        writer
+            .write_all(b"{\"type\":\"exec_stream\",\"command\":\"cat\"}\n")
+            .unwrap();
+        // A guest that reads nothing, and writes until its connection ends once the
+        // supervisor is stuck with the input.
+        let (stuck, go) = std::sync::mpsc::channel::<()>();
+        let mut guest = guest_starts(&listener);
+        let said = serde_json::json!({"type": "stdout", "data": "x".repeat(1000)}).to_string();
+        let said = [&(said.len() as u32).to_le_bytes(), said.as_bytes()].concat();
+        std::thread::spawn(move || {
+            let _ = go.recv();
+            while guest.write_all(&said).is_ok() {}
+        });
+        let data = "x".repeat(1000);
+        let input = serde_json::json!({"type": "exec_input", "data": data}).to_string() + "\n";
+        let limit = Some(Duration::from_millis(500));
+        writer.set_write_timeout(limit).unwrap();
+        while writer.write_all(input.as_bytes()).is_ok() {}
+        stuck.send(()).unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+        drop((writer, client));
+        let within = Duration::from_secs(5);
+        served.recv_timeout(within).expect("the command goes on");
         let _ = std::fs::remove_dir_all(&h.dir);
     }
 
