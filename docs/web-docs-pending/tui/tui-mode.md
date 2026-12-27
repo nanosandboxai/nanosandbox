@@ -162,7 +162,8 @@ and change a key that others could have read there.
 `/env KEY=VALUE` sets a variable of the focused panel's sandbox. A sandbox gets its
 variables when it starts, so the TUI asks "Restart it now? (y/n)": `y` stops the sandbox
 and starts it with the value, in the same project clone; `n` leaves that to a later
-`/restart`. The value is kept for this run of the TUI only (a saved session holds its
+`/restart`. A headless panel's agent then runs its task again from the start, also one
+that had ended; the question says so. The value is kept for this run of the TUI only (a saved session holds its
 name). A panel that joined a sandbox which was running already, in a project clone, needs
 `/stop` and then `/restart`, which saves the clone's work to the project and makes a new
 one. `/env` alone lists the variables as `KEY=****`; no part of a value is shown.

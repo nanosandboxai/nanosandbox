@@ -2277,6 +2277,7 @@ fn start_panel_as(
     let mut kept = None;
     if let Some(panel) = app.panels.iter_mut().find(|p| p.panel_id == panel_id) {
         panel.env_changed = false;
+        begin_task_again(panel);
         kept = kept_clone(panel, &config);
     }
     let sandbox = config.sandbox.name.clone();
@@ -2701,12 +2702,22 @@ fn handle_lifecycle(app: &mut App, target: Option<&str>, op: LifecycleOp) {
     match result {
         Ok(()) => {
             app.set_status_message(format!("{verb} '{display}'."));
+            if matches!(op, LifecycleOp::Restart) {
+                begin_task_again(&mut app.panels[idx]);
+            }
             if !matches!(op, LifecycleOp::Resume) {
                 app.panels[idx].mode = PanelMode::Loading;
                 app.panels[idx].loading_message = Some(format!("{verb}."));
             }
         }
         Err(e) => app.set_status_message(format!("error: {e}")),
+    }
+}
+
+/// A new run of a headless agent begins its task anew: what the panel shows too.
+fn begin_task_again(panel: &mut AgentPanel) {
+    if let Some(state) = panel.headless_state.as_mut() {
+        *state = super::app::HeadlessState::new(&std::mem::take(&mut state.task));
     }
 }
 
@@ -7069,9 +7080,14 @@ fn handle_env(app: &mut App, assignment: Option<(String, String)>) {
              new clone."
         )
     } else {
+        let what = match &panel.headless_state {
+            None => "ends what it is doing",
+            Some(h) if h.completed_at.is_none() => "runs its task again from the start",
+            Some(_) => "runs its task, which has ended, again from the start",
+        };
         let question = format!(
-            "Set {key}. The agent gets it when its sandbox starts again, which ends what \
-             it is doing. Restart it now? (y/n)\nLater: /restart."
+            "Set {key}. The agent gets it when its sandbox starts again, which {what}. \
+             Restart it now? (y/n)\nLater: /restart."
         );
         app.offered_restart = Some((panel_id, question.clone()));
         question

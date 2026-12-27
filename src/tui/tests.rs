@@ -2267,6 +2267,48 @@ async fn a_restart_for_env_can_wait() {
     assert_eq!(app.global_input.text(), "x");
 }
 
+/// A headless agent would run its task again: the question says so, also when it
+/// is done, and a new run shows nothing of the one before.
+#[tokio::test]
+async fn a_restart_of_a_headless_panel_runs_its_task_again() {
+    use super::app::HeadlessState;
+    for (status, says) in [
+        ("running", "runs its task again from the start"),
+        (
+            "completed",
+            "runs its task, which has ended, again from the start",
+        ),
+    ] {
+        let mut app = env_app();
+        let panel = &mut app.panels[0];
+        panel.auto_mode = true;
+        panel.set_supervisor("env-headless".into());
+        let mut state = HeadlessState::new("the task");
+        state.status = status.into();
+        state.agent_text = "earlier".into();
+        if status == "completed" {
+            state.finish(status);
+        }
+        panel.headless_state = Some(state);
+        set_env(&mut app, "K", "V").await;
+        let said = &app.system_messages[0].content;
+        assert!(said.contains(says), "{said}");
+
+        // Down by now, as nothing runs it: the start is a new one.
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let y = ratatui::crossterm::event::KeyCode::Char('y').into();
+        super::run::handle_key_event(&mut app, y, &tx).await;
+        assert_eq!(app.starts.len(), 1);
+        drop_starts(&mut app);
+        let state = app.panels[0].headless_state.as_ref().unwrap();
+        assert_eq!(
+            (state.task.as_str(), state.status.as_str()),
+            ("the task", "starting")
+        );
+        assert!(state.agent_text.is_empty() && state.completed_at.is_none());
+    }
+}
+
 /// No part of a value is shown, in whatever script it is.
 #[tokio::test]
 async fn handler_env_list_shows_no_value() {
