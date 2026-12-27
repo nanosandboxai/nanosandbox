@@ -1,6 +1,8 @@
 //! Shared volumes with real microVMs, on macOS (HVF) and Linux (KVM), through
 //! the helper: what one sandbox writes is in the next one, one writer at a
-//! time, versions, copies, and the first contents of a home.
+//! time, versions, copies, and the first contents of a home. How a disk is saved
+//! depends on the file system under `/tmp`: run it on one that clones (APFS,
+//! Btrfs, XFS) and on one that does not (ext4).
 //!
 //!   (build and codesign `nanosb-runtime` as for `unix_disk_live`)
 //!   NANOSB_RUNTIME_BIN=target/release/nanosb-runtime \
@@ -110,10 +112,85 @@ fn refused(r: Result<Sandbox, Error>) -> String {
     }
 }
 
+/// Whether the file system of `d` makes a copy that shares its blocks (APFS,
+/// Btrfs, XFS), so that a disk can be saved while it is written to.
+fn clones(d: &Daemon) -> bool {
+    let (from, to) = (d.dir.join("probe"), d.dir.join("probe-copy"));
+    std::fs::write(&from, vec![1u8; 1 << 16]).unwrap();
+    let how = if cfg!(target_os = "macos") {
+        "-c"
+    } else {
+        "--reflink=always"
+    };
+    let done = Command::new("cp").arg(how).arg(&from).arg(&to).output();
+    done.expect("cp").status.success()
+}
+
+#[test]
+#[ignore = "boots microVMs"]
+fn without_clones_a_volume_is_saved_when_nobody_writes() {
+    let d = Daemon::start("w");
+    if clones(&d) {
+        eprintln!(
+            "not run: this file system clones; NANOSB_HOME must lie on one that does not (ext4)"
+        );
+        return;
+    }
+    let c = &d.client;
+    c.volume_create(VolumeBuilder::shared("home", 128 * MIB).build())
+        .unwrap();
+    let home = |readonly| MountSpec::volume("home", HOME, readonly);
+    let busy = |r: Result<(), Error>| match r {
+        Err(Error::Protocol(e)) if e.code == ErrorCode::InvalidState => {
+            assert!(
+                e.message.contains("stop the sandbox first"),
+                "{}",
+                e.message
+            )
+        }
+        other => panic!("{other:?}"),
+    };
+
+    let one = d.sandbox("one", &[home(false)]).expect("create");
+    sh(&one, "echo first > ~/a");
+    busy(c.volume_checkpoint("home").map(|_| ()));
+    busy(c.volume_copy("home", "copy").map(|_| ()));
+    let left = c.volume_list().unwrap();
+    assert_eq!(left.len(), 1, "a refused copy left a volume: {left:?}");
+    end(&one);
+    let saved = c.volume_checkpoints("home").unwrap();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].reason, CheckpointReason::Stop);
+
+    // One that is asked for stays; of those made at a stop, the newest.
+    let first = c.volume_checkpoint("home").unwrap();
+    for (name, text) in [("two", "second"), ("three", "third")] {
+        let sb = d.sandbox(name, &[home(false)]).expect("create");
+        sh(&sb, &format!("echo {text} > ~/a"));
+        end(&sb);
+    }
+    let saved = c.volume_checkpoints("home").unwrap();
+    let reasons: Vec<_> = saved.iter().map(|v| v.reason).collect();
+    assert_eq!(reasons, [CheckpointReason::Stop, CheckpointReason::Manual]);
+
+    c.volume_copy("home", "copy").unwrap();
+    c.volume_restore("home", &first.id).unwrap();
+    let mounts = [home(false), MountSpec::volume("copy", "/copy", true)];
+    let four = d.sandbox("four", &mounts).expect("after the restore");
+    assert_eq!(sh(&four, "cat ~/a /copy/a"), "first\nthird");
+    end(&four);
+    c.volume_remove("home").unwrap();
+    c.volume_remove("copy").unwrap();
+}
+
 #[test]
 #[ignore = "boots microVMs"]
 fn a_home_volume_goes_from_sandbox_to_sandbox() {
     let d = Daemon::start("h");
+    if !clones(&d) {
+        eprintln!("not run: this file system does not clone; see without_clones_a_volume_is_saved_when_nobody_writes");
+        return;
+    }
     let c = &d.client;
     c.volume_create(VolumeBuilder::shared("home", 256 * MIB).build())
         .unwrap();
