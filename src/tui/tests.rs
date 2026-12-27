@@ -4472,6 +4472,14 @@ mod a_start_under_way {
         let (mut c, clone) = Case::with_work_and_env("same-name", "runs").await;
         c.down().await;
         let first = c.app.project_path.clone().unwrap();
+        // Moved meanwhile: it is named where it was.
+        let was = first.canonicalize().unwrap().display().to_string();
+        let away = first.with_file_name("away");
+        std::fs::rename(&first, &away).unwrap();
+        let left = super::super::run::clones_left(&c.name, &sandbox_dir(&c.name));
+        assert!(left[0].contains(&format!(" of {was}.")), "{left:?}");
+        std::fs::rename(&away, &first).unwrap();
+
         let other = c.tmp.path().join("other");
         std::fs::create_dir(&other).unwrap();
         new_repository(&other);

@@ -2402,16 +2402,15 @@ async fn undo_start(start: PanelStart) -> Result<(), String> {
 /// What to say of the clones that only the records of the sandbox in `dir` name,
 /// before a start writes them anew: such a clone stays as it is. It may be another
 /// project's, whose sandbox had the same name, or a saved session's.
-fn clones_left(name: &str, dir: &std::path::Path) -> Vec<String> {
-    use nanosb_host::clone_ops::{cleanup_command, clones_of, project_for};
+pub(crate) fn clones_left(name: &str, dir: &std::path::Path) -> Vec<String> {
+    use nanosb_host::clone_ops::{cleanup_command, clones_of};
     let mut left = clones_of(dir);
     // The user was told of those when they chose to keep them.
     left.retain(|clone| !sandbox::project::is_kept_clone(clone));
     let say = |clone: &std::path::PathBuf| {
-        let of = match project_for(clone, None, clone) {
-            Ok(project) => project.path.display().to_string(),
-            Err(_) => "its project".to_string(),
-        };
+        // Where it was when the clone was made, if it was moved since.
+        let of = sandbox::project::leftover_clone_project(clone);
+        let of = of.map_or("its project".to_string(), |p| p.display().to_string());
         let clone = clone.display().to_string();
         format!(
             "{name}: an earlier sandbox of this name worked in the clone {clone} of {of}. \

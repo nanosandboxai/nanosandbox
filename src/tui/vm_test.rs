@@ -382,7 +382,7 @@ async fn test_interactive_tty_roundtrip() {
 
 /// `/env` reaches the agent: the restart it offers starts the sandbox with the
 /// value, and what the agent left in the project's clone is still there, also
-/// after a restart that failed.
+/// after a restart that failed, and after `/stop` and `/restart`.
 ///
 /// Run: `NANOSB_BINARY_PATH="$PWD/target/debug/nanosb" \
 ///   cargo test -p nanosb-cli tui::vm_test::env_reaches_the_agent_by_the_restart_it_offers -- --ignored --nocapture`
@@ -466,6 +466,13 @@ async fn env_reaches_the_agent_by_the_restart_it_offers() {
     };
     handle_command(&mut app, restart, &tx).await;
     let second = shows(&mut app, &mut rx, &tx, "RUN:2 GOT:[typed value]").await;
+    handle_command(&mut app, Command::Stop { target: None }, &tx).await;
+    let restart = Command::Restart {
+        target: None,
+        discard_unsaved: false,
+    };
+    handle_command(&mut app, restart, &tx).await;
+    let third = shows(&mut app, &mut rx, &tx, "RUN:3 GOT:[typed value]").await;
 
     let client = crate::supervisor::client::SupervisorClient::new(&name);
     let down = super::run::kill_and_wait(&name, Duration::from_secs(30));
@@ -480,6 +487,7 @@ async fn env_reaches_the_agent_by_the_restart_it_offers() {
         "{failed}"
     );
     assert!(second, "the second run lacks the value or the clone's work");
+    assert!(third, "/stop and /restart did not go on in the clone");
     assert_eq!(down, Ok(()));
 }
 
