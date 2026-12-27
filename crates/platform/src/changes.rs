@@ -11,8 +11,9 @@ const PATH_MAX: usize = if cfg!(target_os = "macos") {
 };
 
 /// What `dir` with all that is in it looks like now: another number once a file
-/// in it was written, made, removed or renamed. By names, sizes and times: nothing
-/// is opened, no link is followed, and what `dir` itself is called does not count.
+/// in it was written, made, removed or renamed. By names, sizes and times: no
+/// content is read, no link is followed, and what `dir` itself is called does not
+/// count.
 ///
 /// What can't be looked at counts as that. Folders so deep that `longer` more
 /// characters in the path of `dir` could hide them are left out.
@@ -45,8 +46,13 @@ pub fn stamp(dir: &Path, longer: usize) -> u64 {
                 }
             };
             let name = entry.file_name();
-            // Of the entry itself, not of what it leads to.
-            match entry.metadata() {
+            // Of the entry itself, not of what it leads to. On Windows the file is
+            // asked: a listing has the size and times of when it was last closed.
+            let meta = match cfg!(windows) {
+                true => std::fs::symlink_metadata(entry.path()),
+                false => entry.metadata(),
+            };
+            match meta {
                 Err(e) => count(Path::new(&name), &|h| e.kind().hash(h)),
                 Ok(meta) => {
                     count(Path::new(&name), &|h| {
@@ -120,6 +126,13 @@ mod tests {
             assert_ne!(now, last, "{what}");
             last = now;
         }
+        // Written by a program that has it open for longer, as a log or a database.
+        let mut open = std::fs::File::options().write(true).open(&file).unwrap();
+        last = stamp(&dir, 32);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::io::Write::write_all(&mut open, b"2 a").unwrap();
+        assert_ne!(stamp(&dir, 32), last, "written while it is open");
+        drop(open);
         dir.push("none");
         assert_eq!(stamp(&dir, 32), stamp(&dir, 32));
     }
