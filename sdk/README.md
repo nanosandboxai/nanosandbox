@@ -80,7 +80,8 @@ pinned to the SDK's release version), `NANOSB_RUNTIME_URL` (release base URL),
 download), and `NANOSB_PROVISIONER` (explicit provisioner path).
 
 `NANOSB_HELPER_LOG=<file>` makes the helper that an SDK starts append its log to
-that file, readable by your user alone. Without it most SDKs discard the log.
+that file, readable by your user alone. The file grows without a limit: set it to
+look for a fault, not for good. Without it most SDKs discard the log.
 
 The bundle is checked against the sha256 published beside it
 (`<bundle>.sha256`), or against `NANOSB_RUNTIME_SHA256` when that is set.

@@ -12,7 +12,7 @@ release.
 | Variable                | Description                                                                 |
 | ----------------------- | --------------------------------------------------------------------------- |
 | `NANOSB_RUNTIME_SHA256` | Expected sha256 of the bundle, used instead of the published `<bundle>.sha256` |
-| `NANOSB_HELPER_LOG`     | File the helper appends its log to (for your user alone); without it most SDKs discard the log |
+| `NANOSB_HELPER_LOG`     | File the helper appends its log to (for your user alone). It grows without a limit: set it to look for a fault. Without it most SDKs discard the log |
 
 ## Offline / air-gapped usage
 
