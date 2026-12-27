@@ -167,8 +167,24 @@ fn a_stopped_sandbox_starts_with_its_environment_or_not_at_all() {
     assert!(why.contains("no value for NSB_GIVEN, NSB_HOSTED"), "{why}");
     let env = [("NSB_GIVEN", "g3"), ("NSB_HOSTED", "h3")];
     let env = env.map(|(k, v)| (k.to_string(), v.to_string()));
-    sandbox.start_with_env(&env.into()).unwrap();
+    let env = env.into();
+    sandbox.start_with_env(&env).unwrap();
     assert_eq!(sh_ok(&sandbox, SHOW).trim(), "f,h3,g3");
+
+    // A copy of it needs the same.
+    let (fork, restored) = (Named::new("env-fork"), Named::new("env-back"));
+    sb.stop();
+    let snapshot = sandbox.snapshot_create(None).unwrap();
+    sandbox.snapshot_fork(&snapshot.id, &fork.0).unwrap();
+    sandbox.snapshot_restore(&snapshot.id, &restored.0).unwrap();
+    for copy in [&fork, &restored] {
+        let copy = client.sandbox(copy.0.clone());
+        let why = copy.start().unwrap_err().to_string();
+        assert!(why.contains("no value for NSB_GIVEN, NSB_HOSTED"), "{why}");
+        copy.start_with_env(&env).unwrap();
+        assert_eq!(sh_ok(&copy, SHOW).trim(), "f,h3,g3");
+    }
+    let _ = sandbox.snapshot_remove(&snapshot.id);
 }
 
 /// Nothing says whether a sandbox of an earlier version had an environment: it
@@ -278,6 +294,10 @@ fn a_killed_supervisor_leaves_no_network_process() {
     ok(&mut nanosb(&["restart", &sb.0]));
     assert!(answers(port));
     assert_eq!(sb.sh("echo works").trim(), "works");
+    // In place, where the port is still its own.
+    ok(&mut nanosb(&["restart", &sb.0]));
+    assert!(answers(port));
+    assert_eq!(sb.sh("echo works").trim(), "works");
 }
 
 /// A port that leads to another program is no published port.
@@ -291,25 +311,45 @@ fn a_taken_port_fails_the_start() {
     let why = fails(&mut sb.run(&["-p", &format!("{port}:80")]));
     assert!(why.contains(&port.to_string()), "{why}");
     assert_eq!(sb.state()["state"], "error");
-    drop(other);
-    ok(&mut nanosb(&["restart", &sb.0]));
-    assert!(answers(port));
 
-    // Nor is one that is asked for on another address.
+    // Nothing of its workload runs: it could be half of a migration.
     let daemon = start_daemon("state-port");
     let client = nanosb_client::SandboxClient::connect(&daemon.socket).unwrap();
-    let lan = Named::new("lan");
-    let mut spec = nanosb_protocol::SandboxSpec::new(image());
-    spec.name = Some(lan.0.clone());
-    spec.cpus = Some(1);
-    spec.network.publish = vec![nanosb_protocol::PortPublish {
-        host_port: free_port(),
-        container_port: 80,
-        protocol: "tcp".into(),
-        bind_address: Some("0.0.0.0".into()),
-    }];
-    let why = client.create(spec).expect_err("refused").to_string();
+    let shared = tempfile::tempdir().unwrap();
+    let create = |name: &Named, host_port: u16, bind: Option<&str>| {
+        let mut spec = nanosb_protocol::SandboxSpec::new(image());
+        spec.name = Some(name.0.clone());
+        spec.cpus = Some(1);
+        spec.command = Some("/bin/sh".into());
+        spec.command_args = vec!["-c".into(), "echo ran > /shared/ran; sleep 600".into()];
+        spec.mounts = vec![nanosb_protocol::MountSpec::bind(
+            shared.path().to_str().unwrap(),
+            "/shared",
+        )];
+        spec.network.publish = vec![nanosb_protocol::PortPublish {
+            host_port,
+            container_port: 80,
+            protocol: "tcp".into(),
+            bind_address: bind.map(str::to_string),
+        }];
+        client.create(spec).map(drop).map_err(|e| e.to_string())
+    };
+    let ran = shared.path().join("ran");
+    let (taken, lan) = (Named::new("taken"), Named::new("lan"));
+    let why = create(&taken, port, None).unwrap_err();
+    assert!(why.contains(&port.to_string()), "{why}");
+    // Nor is one published that is asked for on another address.
+    let why = create(&lan, free_port(), Some("0.0.0.0")).unwrap_err();
     assert!(why.contains("0.0.0.0"), "{why}");
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(!ran.exists(), "its workload ran");
+    drop(other);
+    let _ = nanosb(&["rm", "-f", &taken.0]).output();
+    create(&taken, port, None).unwrap();
+    until("its workload runs", || ran.exists());
+    ok(&mut nanosb(&["rm", "-f", &taken.0]));
+    ok(&mut nanosb(&["restart", &sb.0]));
+    assert!(answers(port));
 }
 
 #[test]
