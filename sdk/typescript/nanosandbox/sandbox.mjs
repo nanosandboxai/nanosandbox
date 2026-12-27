@@ -24,27 +24,8 @@ export class Sandbox {
     return this._client.get(this._name);
   }
 
-  /**
-   * Start the stopped sandbox. The values of its environment are saved nowhere:
-   * what the helper can't find again is named in the `invalid_state` error, and
-   * has to be given in `env`.
-   */
-  async start(env = null) {
-    await this._start("start", env);
-  }
-
-  async _start(type, env) {
-    const req = { type, name: this._name };
-    if (env !== null && env !== undefined) {
-      if (!this._client.supports("start_env")) {
-        throw new NanosbError(
-          "unsupported",
-          "this helper would start the sandbox without the environment it is given; update the runtime",
-        );
-      }
-      req.env = env;
-    }
-    await this._client._call(req);
+  async start() {
+    await this._client._call({ type: "start", name: this._name });
   }
 
   async stop(force = false) {
@@ -59,9 +40,8 @@ export class Sandbox {
     await this._client._call({ type: "kill", name: this._name, signal });
   }
 
-  /** Restart the sandbox; `env` as for `start`, of a stopped one. */
-  async restart(env = null) {
-    await this._start("restart", env);
+  async restart() {
+    await this._client._call({ type: "restart", name: this._name });
   }
 
   async wait(timeoutSecs = null) {
@@ -259,6 +239,10 @@ export class Sandbox {
   }
 }
 
+/** The most of a text in one `attach_input` frame, 64 KiB at most: the helper
+ * refuses a frame that is too long. */
+const INPUT_CHUNK = 16 * 1024;
+
 /** A live attach session: drive console input/resize and read guest events
  * on the same connection. `readEvents` returns `null` once the stream ends.
  * A pending `readEvents` and a `sendInput` or `resize` may overlap. */
@@ -274,20 +258,31 @@ export class AttachSession {
 
   async sendInput(data) {
     const text = Buffer.from(data).toString("utf8");
-    await this._control({ type: "attach_input", data: text });
+    const frames = [];
+    for (let at = 0; at < text.length || at === 0; ) {
+      let end = at + INPUT_CHUNK;
+      // Not between the halves of a character.
+      if (end < text.length && (text.charCodeAt(end) & 0xfc00) === 0xdc00) end -= 1;
+      frames.push({ type: "attach_input", data: text.slice(at, end) });
+      at = end;
+    }
+    await this._control(...frames);
   }
 
   async resize(cols, rows) {
     await this._control({ type: "attach_resize", cols, rows });
   }
 
-  /** Send a control request and wait for its ack. The helper sends console
+  /** Send control requests in a row and wait for their acks. The helper sends console
    * output whenever there is some, so also before the ack: it is kept for
    * `readEvents`. */
-  async _control(message) {
+  async _control(...messages) {
     if (!this._ended) {
-      this._conn.send(message);
-      const request = ++this._sent;
+      for (const message of messages) {
+        this._conn.send(message);
+        this._sent += 1;
+      }
+      const request = this._sent;
       while (this._acked < request && !this._ended) await this._readFrame();
       if (this._acked >= request) return;
     }

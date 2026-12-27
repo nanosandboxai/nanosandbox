@@ -296,11 +296,7 @@ fn a_start_whose_client_has_gone_is_given_up() {
     std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
     let deploy = r#"{"config_json":"{}","extra_mounts_json":"[]"}"#;
     std::fs::write(home.dir.join("deploy.json"), deploy).unwrap();
-    std::fs::write(
-        home.dir.join("origin.json"),
-        r#"{"source":"cli","names_env":true}"#,
-    )
-    .unwrap();
+    std::fs::write(home.dir.join("origin.json"), r#"{"source":"cli"}"#).unwrap();
     let state = |state: &str, pid: Option<u32>| {
         let state = serde_json::json!({
             "sandbox_name": NAME, "state": state, "ending": true, "pid": null,

@@ -38,7 +38,11 @@ sdk/dotnet/
 │   └── ManagedRuntime.cs            # locate + spawn nanosb-runtime serve
 ├── tests/
 │   ├── JsonTest.cs                  # unit tests (JSON round-trip)
-│   └── E2ETest.cs                   # opt-in live microVM smoke
+│   ├── E2ETest.cs                   # opt-in: live smoke test (NANOSB_E2E=1)
+│   ├── LiveCorpusTest.cs            # opt-in: the live corpus, one test per case
+│   ├── FirstUseTest.cs              # opt-in: download, install, start from an empty home
+│   ├── Live.cs                      # support of the live tests + the steps of the live corpus
+│   └── LiveSupportTest.cs           # unit tests of Live.cs
 ├── conformance/
 │   ├── conformance.csproj           # exe
 │   ├── Run.cs                       # conformance driver
@@ -325,10 +329,14 @@ dotnet run --project sdk/dotnet/conformance
 # NANOSB_CONFORMANCE_BIN=/path/to/nanosb-conformance dotnet run --project sdk/dotnet/conformance
 ```
 
-Live microVM E2E (opt-in; needs the helper + libkrun/gvproxy + a cached image):
+Live tests (opt-in: `NANOSB_E2E=1`; without it they are skipped, with it a
+missing helper or image is a failure): a smoke test through `ManagedRuntime`,
+the [live corpus](../conformance/README.md#the-live-corpus) and the first use
+from an empty `NANOSB_HOME`. All of them, with the runtime in `NANOSB_HOME`:
 
 ```bash
-NANOSB_E2E=1 dotnet test sdk/dotnet --filter E2ETest
+python3 scripts/sdk/live.py dotnet   # needs NANOSB_RUNTIME_BIN and NANOSB_HOME (docs/ci.md)
+NANOSB_E2E=1 dotnet test sdk/dotnet --filter LiveCorpusTest   # the corpus only
 ```
 
 Expected conformance output: `42 passed, 0 failed` (the 40 scenarios,

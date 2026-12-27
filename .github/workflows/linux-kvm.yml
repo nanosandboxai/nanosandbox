@@ -33,6 +33,12 @@ jobs:
     runs-on: [self-hosted, macOS, ARM64, nanosb-mac]
     timeout-minutes: 10
     steps:
+      - name: SDK tools on this Mac
+        run: |
+          echo "PATH=$PATH"
+          ls -d /opt/homebrew/opt/{node*,openjdk*,maven*,dotnet*,go,ruby*} 2>/dev/null || true
+          ls /Library/Java/JavaVirtualMachines /usr/local/share/dotnet /usr/local/bin 2>/dev/null || true
+          for t in node java mvn dotnet go ruby python3; do for d in /opt/homebrew/opt/*/bin /opt/homebrew/bin /usr/local/bin /usr/local/share/dotnet; do [ -x "$d/$t" ] && echo "$t: $d/$t"; done; done; true
       - name: What this runner is
         run: |
           echo "runner=$RUNNER_NAME user=$(id -un) groups=$(id -Gn)"

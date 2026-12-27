@@ -22,12 +22,13 @@ require "nanosandbox"
 require_relative "test_winpipe"
 require_relative "test_runtime"
 require_relative "test_windows_helper"
+require_relative "test_live_support"
 
 include Nanosandbox
 
 class FakeHelper
   attr_reader :path, :requests
-  attr_accessor :protocol, :capabilities
+  attr_accessor :protocol
 
   def initialize
     @dir = Dir.mktmpdir("nanosb-rb-")
@@ -97,7 +98,7 @@ class FakeHelper
         conn.write(JSON.generate(
                      "type" => "hello_ok", "protocol" => @protocol,
                      "helper_version" => "test",
-                     "capabilities" => @capabilities || %w[lifecycle exec fs logs metrics]
+                     "capabilities" => %w[lifecycle exec fs logs metrics]
                    ) + "\n")
         next
       end
@@ -304,6 +305,20 @@ class AttachConcurrentTest < Minitest::Test
     assert_equal [], result(r), "the error was given out twice"
   end
 
+  # Also with another writer: no frame of it comes between them.
+  def test_a_large_input_goes_in_frames
+    text = (0...40_000).map { |i| "#{i}\u20ac" }.join
+    r = reader
+    writers = [background { @session.send_input(text) }, background { 20.times { @session.send_input("other") } }]
+    writers.each { |w| refute_kind_of StandardError, result(w) }
+    @session.send_input("exit")
+    frames = result(r).reject { |d| d == "other" }
+    frames = frames.each_with_index.reject { |d, i| i.positive? && d == frames[i - 1] }.map(&:first)
+    assert_operator frames.size, :>, 3
+    assert_operator frames.map(&:bytesize).max, :<=, 64 * 1024
+    assert frames.join == text, "the input is damaged"
+  end
+
   def test_two_writers
     r = reader
     writers = %w[a b].map { |name| background { 500.times { |i| @session.send_input("#{name}#{i}") } } }
@@ -507,19 +522,6 @@ class ClientTest < Minitest::Test
     client.sandbox("a").restart
     req = @helper.requests.find { |r| r["type"] == "restart" }
     assert_equal "a", req["name"]
-  end
-
-  def test_start_sends_the_environment_to_a_helper_that_takes_it
-    e = assert_raises(NanosbError) { SandboxClient.connect(@helper.path).sandbox("a").start("K" => "v") }
-    assert_equal "unsupported", e.code
-    @helper.capabilities = %w[lifecycle start_env]
-    sandbox = SandboxClient.connect(@helper.path).sandbox("a")
-    %w[start restart].each do |verb|
-      @helper.push("type" => "ok", "version" => "1")
-      sandbox.public_send(verb, "K" => "v")
-      req = @helper.requests.find { |r| r["type"] == verb }
-      assert_equal({ "K" => "v" }, req["env"])
-    end
   end
 
   # The helper reads `timeout_secs` as an unsigned integer and refuses 30.0.

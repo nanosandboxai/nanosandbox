@@ -6,6 +6,7 @@ package nanosandbox
 import (
 	"math"
 	"sync"
+	"unicode/utf8"
 )
 
 // Sandbox is a handle bound to one sandbox.
@@ -42,29 +43,6 @@ func (b *Sandbox) Start() error {
 	req := JsonObjectValue()
 	req.Set("type", JsonStringValue("start"))
 	req.Set("name", JsonStringValue(b.Name))
-	_, err := b.Client.Call(req)
-	return err
-}
-
-// StartWithEnv starts the stopped sandbox with env. The values of its
-// environment are saved nowhere: what the helper can't find again is named in
-// the invalid_state error of Start, and has to be given here.
-func (b *Sandbox) StartWithEnv(env map[string]string) error {
-	return b.startWithEnv("start", env)
-}
-
-func (b *Sandbox) startWithEnv(verb string, env map[string]string) error {
-	if !b.Client.Supports("start_env") {
-		return &NanosbError{Code: "unsupported", Message: "this helper would start the sandbox without the environment it is given; update the runtime"}
-	}
-	vars := JsonObjectValue()
-	for k, v := range env {
-		vars.Set(k, JsonStringValue(v))
-	}
-	req := JsonObjectValue()
-	req.Set("type", JsonStringValue(verb))
-	req.Set("name", JsonStringValue(b.Name))
-	req.Set("env", vars)
 	_, err := b.Client.Call(req)
 	return err
 }
@@ -190,11 +168,6 @@ func (b *Sandbox) Restart() error {
 	req.Set("name", JsonStringValue(b.Name))
 	_, err := b.Client.Call(req)
 	return err
-}
-
-// RestartWithEnv is Restart of a stopped sandbox, with env as in StartWithEnv.
-func (b *Sandbox) RestartWithEnv(env map[string]string) error {
-	return b.startWithEnv("restart", env)
 }
 
 // WaitUntilStopped polls the sandbox state until it is stopped.
@@ -493,6 +466,7 @@ func (b *Sandbox) streamEvents(req JsonValue, eventName string, onEvent func(Jso
 type AttachSession struct {
 	Conn *Conn
 
+	typing  sync.Mutex // held for a whole input: no other comes between its frames
 	sending sync.Mutex // requests go out in the order they are counted
 	mu      sync.Mutex // guards everything below
 	changed *sync.Cond // a frame has come, or the connection can be read
@@ -509,10 +483,38 @@ type AttachSession struct {
 
 // SendInput writes bytes to the guest console.
 func (s *AttachSession) SendInput(data []byte) error {
-	req := JsonObjectValue()
-	req.Set("type", JsonStringValue("attach_input"))
-	req.Set("data", JsonStringValue(string(data)))
-	return s.control(req)
+	s.typing.Lock()
+	defer s.typing.Unlock()
+	for {
+		n := inputFrame(data)
+		req := JsonObjectValue()
+		req.Set("type", JsonStringValue("attach_input"))
+		req.Set("data", JsonStringValue(string(data[:n])))
+		if err := s.control(req); err != nil {
+			return err
+		}
+		if data = data[n:]; len(data) == 0 {
+			return nil
+		}
+	}
+}
+
+// inputChunk is the most text of one attach_input frame: the helper refuses a
+// frame that is too long.
+const inputChunk = 64 * 1024
+
+// inputFrame returns how much of data goes in the next frame. No character is
+// cut.
+func inputFrame(data []byte) int {
+	if len(data) <= inputChunk {
+		return len(data)
+	}
+	for n := inputChunk; n > inputChunk-utf8.UTFMax; n-- {
+		if utf8.RuneStart(data[n]) {
+			return n
+		}
+	}
+	return inputChunk // no text
 }
 
 // Resize resizes the guest console.

@@ -1008,7 +1008,7 @@ mod tests {
     #[test]
     fn an_origin_that_a_sandbox_had_is_looked_at() {
         let (_tmp, root, theirs) = places();
-        let at = bare(theirs.join("in").join("r.git"));
+        let at = bare(theirs.join("in/r.git"));
         let gone = Sandboxes {
             have: folder(&root.join("elsewhere")),
             had: folder(&theirs),

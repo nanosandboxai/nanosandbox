@@ -48,7 +48,7 @@ length from the header alone, without allocating.
 
 | Direction | Frame |
 |---|---|
-| host → guest | `ExecRequest` `{command, args, shell, cwd?, env, timeout_secs, rlimits, tty, cols, rows, workload_user?, agent_identity?}` starts a command, with the identity described in [Identity](#identity) |
+| host → guest | `ExecRequest` `{id?, command, args, shell, cwd?, env, timeout_secs, rlimits, tty, cols, rows, workload_user?, agent_identity?}` starts a command, with the identity described in [Identity](#identity) |
 | host → guest | control: `{"type":"stdin","data":…,"data_b64"?:…}`, `stdin_close`, `signal {signal}`, `resize {cols,rows}`, `kill` |
 | host → guest | `FsRequest` (see [`protocol.md` §8](protocol.md#8-guest-filesystem-frames)) |
 | guest → host | `started {pid}`, `stdout {data}`, `stderr {data}`, `exit {code}`, `error {message}`, `FsResponse` |
@@ -110,7 +110,7 @@ reserved and set to 0. The header and payload are always written with a single
 | `ERROR` | `0x08` | g→h | JSON `{message}` |
 | `STARTED` | `0x09` | g→h | JSON `{pid}` |
 | `STDIN_CLOSE` | `0x0A` | h→g | — |
-| `KILL` | `0x0B` | h→g | — |
+| `KILL` | `0x0B` | h→g | —, or JSON `{id}` for the command of another connection |
 | `FS_REQ` / `FS_RESP` | `0x10` / `0x11` | h→g / g→h | JSON `FsRequest` / `FsResponse` |
 | `FS_DATA` / `FS_END` | `0x12` / `0x13` | — | reserved (not used yet) |
 | `SESSION_OPEN` | `0x20` | h→g | JSON `{request: ExecRequest, policy: DetachPolicy}` |
@@ -124,8 +124,6 @@ reserved and set to 0. The header and payload are always written with a single
 | `FLUSHED` | `0x31` | g→h | JSON `{errors: [string], held}` |
 | `QUIESCE` | `0x32` | h→g | JSON `{word, grace_secs}` (reply `QUIESCED`) |
 | `QUIESCED` | `0x33` | g→h | JSON `{left: [string]}` |
-| `CLOCK` | `0x34` | h→g | JSON `{unix_ms}` (reply `CLOCK_CHECKED`) |
-| `CLOCK_CHECKED` | `0x35` | g→h | JSON `{off_ms, set, error?}` |
 
 There are three payload limits:
 
@@ -178,26 +176,18 @@ the agent's own program. `QUIESCED` names what still runs after 3 s more. It is 
 undone: the VM ends next. An agent without `QUIESCE` answers with an `ERROR`, and the
 save counts as incomplete.
 
-## The guest's clock (v2)
-
-A guest does not notice that its host slept, and would go on hours late. The
-supervisor sends the host's time in `CLOCK` when its sandbox runs, every minute, and
-within a second after the host woke up or its clock was set. The agent sets the
-guest's clock when that is off by more than a second, forward or back, and says in
-`off_ms` how far it was ahead (behind: negative). A guest that did not answer within
-half a second (it was paused, or the host slept in between) is told again after 5 s,
-since what it got may have been old by then.
-
-Only the host can ask for it: the agent takes connections from no program of the
-guest. An agent without `CLOCK` answers with an `ERROR`, and is not asked again. A
-sandbox without an exec channel (`nanosb run` without `--exec`, an entry of
-`nanosb apply` without Docker) has no agent that could set its clock, and an agent
-that is not root (a folder as root, with a `user` and no `command`) may not.
-
 ## Persistent sessions (v2)
 
 A plain `REQ` command is bound to its connection: it is SIGKILLed when the
-connection closes. A **session** (`SESSION_OPEN`) outlives its connection:
+connection closes. One that reads no input while more is on its way keeps the agent
+from reading on, so it takes no `KILL` either, and libkrun on macOS does not tell
+the guest that the host has closed a connection which has no credit left. The host
+then ends it over another v2 connection: `KILL` with the `id` that its request
+carried (`ExecClient::end`; additive, an older agent ignores both). With
+`NANOSB_EXEC_PROTOCOL=1` there is no v2 connection, and such a command goes on until
+it ends by itself or the sandbox stops.
+
+A **session** (`SESSION_OPEN`) outlives its connection:
 
 - **Replay ring.** Output also goes into a 1 MiB ring buffer. `offset` counts
   every output byte the session has produced, and `ring_start` is the offset of

@@ -28,26 +28,6 @@ public class Sandbox {
         client.call(verb("start"));
     }
 
-    /// Start the stopped sandbox with `env`. The values of its environment are
-    /// saved nowhere: what the helper can't find again is named in the
-    /// `invalid_state` error of `start()`, and has to be given here.
-    public void start(IDictionary<String, String> env) {
-        startWith("start", env);
-    }
-
-    private void startWith(String type, IDictionary<String, String> env) {
-        if (!client.supports("start_env")) {
-            throw new NanosbError("unsupported", "this helper would start the sandbox without the environment it is given; update the runtime");
-        }
-        JsonValue vars = JsonValue.makeObject();
-        foreach (KeyValuePair<String, String> v in env) {
-            vars.put(v.Key, JsonValue.of(v.Value));
-        }
-        JsonValue req = verb(type);
-        req.put("env", vars);
-        client.call(req);
-    }
-
     public void stop(bool force) {
         JsonValue req = verb("stop");
         req.put("force", JsonValue.of(force));
@@ -98,11 +78,6 @@ public class Sandbox {
 
     public void restart() {
         client.call(verb("restart"));
-    }
-
-    /// `restart()` of a stopped sandbox, `env` as for `start`.
-    public void restart(IDictionary<String, String> env) {
-        startWith("restart", env);
     }
 
     /// Block until the sandbox reaches a terminal state, returning the exit
@@ -450,11 +425,14 @@ public class Sandbox {
 
     // Volumes / secrets / snapshots -------------------------------------
 
+    /// Create a volume; without `dir` (null) the runtime chooses its folder.
     public JsonValue volumeCreate(String volumeName, String dir) {
         JsonValue req = verb("volume_create");
         JsonValue vol = JsonValue.makeObject();
         vol.put("name", JsonValue.of(volumeName));
-        vol.put("dir", JsonValue.of(dir));
+        if (dir != null) {
+            vol.put("dir", JsonValue.of(dir));
+        }
         req.put("volume", vol);
         return client.call(req);
     }
@@ -586,6 +564,12 @@ public class AttachSession {
     private NanosbError failure;
     private bool answersRequest;
 
+    /// Held for a whole input: no other comes between its frames.
+    private readonly object typing = new object();
+    /// The most of a text in one `attach_input` frame, 64 KiB at most: the
+    /// helper refuses a frame that is too long.
+    private const int InputChunk = 16 * 1024;
+
     public AttachSession(Conn conn) {
         this.conn = conn;
         this.pending = new Queue<JsonValue>();
@@ -593,10 +577,21 @@ public class AttachSession {
 
     public void sendInput(byte[] data) {
         String text = new String(conn.utf8Codec().GetChars(data));
-        JsonValue req = JsonValue.makeObject();
-        req.put("type", JsonValue.of("attach_input"));
-        req.put("data", JsonValue.of(text));
-        control(req);
+        lock (typing) {
+            int at = 0;
+            do {
+                int end = Math.Min(at + InputChunk, text.Length);
+                // Not between the halves of a character.
+                if (end < text.Length && Char.IsLowSurrogate(text[end])) {
+                    end--;
+                }
+                JsonValue req = JsonValue.makeObject();
+                req.put("type", JsonValue.of("attach_input"));
+                req.put("data", JsonValue.of(text.Substring(at, end - at)));
+                control(req);
+                at = end;
+            } while (at < text.Length);
+        }
     }
 
     public void resize(int cols, int rows) {

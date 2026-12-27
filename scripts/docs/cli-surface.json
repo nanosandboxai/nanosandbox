@@ -324,7 +324,7 @@
         "pattern": "/theme [name]"
       },
       {
-        "description": "Set a variable of the sandbox, or list them",
+        "description": "Set/list panel env vars",
         "pattern": "/env [KEY=VALUE]"
       },
       {

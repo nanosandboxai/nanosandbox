@@ -63,13 +63,11 @@ big.bin (over 50 MB), link.txt (a symlink)"). `/restart` of a sandbox whose
 clone was removed says "This sandbox's project clone was removed; recreate the
 sandbox." 
 
-`/stop` leaves the project clone with its panel: `/restart` (and `/reconnect`) goes on
-in it, `/kill` saves it. The same goes for a restart that failed; the panel says where
-the clone is. When a sandbox ends by itself, its clone is saved to the project and
-removed, and `/restart` says so. A start never saves or removes a clone it finds: if an
-earlier sandbox of the same name, or the one a panel joined, worked in another clone, that
-one stays as it is, and the TUI names it and the command that saves it
-(`nanosb cleanup --clone <path>`). On Windows a sandbox made by
+`/restart` (and `/reconnect`) of a sandbox that has stopped starts it anew, with
+a new clone of the project as it is then. The clone it had stays under
+`$NANOSB_HOME/clones` with the agent's work in it: `nanosb cleanup`, run in the
+project folder, saves that to `refs/nanosb/<id>` and removes it. To go on in the
+same clone, use `nanosb restart <name>`. On Windows a sandbox made by
 0.4.0-rc1 to rc5 works on its own disk: `/restart` of a stopped one says what is only
 there, and `/restart --discard-unsaved` makes it again without that, keeping the
 agent's conversations and sign-ins. `/restart` of a running sandbox keeps
@@ -139,45 +137,3 @@ is kept; one of these two follows the keys when they change. A headless start al
 An interactive `goose` panel with no provider set (`GOOSE_PROVIDER`) or saved
 in the sandbox's goose config opens `goose configure` first, then the session;
 headless Goose never runs `goose configure`.
-
-<!-- target: content/docs/cli/tui-mode.md (add as a section) -->
-## Saved sessions and variables
-
-A session that `/quit` saves holds the names of the variables its sandboxes had, never
-their values (nor an MCP server's `env`, `headers` and `url` values). `nanosb --resume`
-and `--session <id>` look the values up again: in `sandbox.yml`, then the startup env
-(`.env`, `--env-file`, `--env`). The host's environment is asked only for the agent's
-API keys and for names whose value came from there before (a session saved by
-0.4.0-rc5 or older does not say: for any name). The TUI says which names are not set,
-and which have a value from another place than before.
-
-A resumed panel goes on in its project clone, and its work goes to the project the clone
-was made of, also if that is not the session's. If that project is not known or not
-there, the panel is not resumed: the TUI names the clone, which stays, as does its entry
-in the session. `nanosb cleanup --clone <path> --project <the project's folder>` saves the
-work, removes the clone and takes the panel out of the session. A clone that a session
-can go on in is never cleaned up: `nanosb cleanup --clone <path>` names the session.
-
-Sessions are files in `$NANOSB_HOME/sessions/<project hash>/` (default
-`~/.nanosandbox/sessions`), which only you can read. Files that 0.4.0-rc5 or older saved
-can hold values. They are removed when that session is resumed and saved again. Delete
-the files of sessions you no longer resume (`/destroy` deletes all of the project's),
-and change a key that others could have read there.
-
-<!-- target: content/docs/cli/tui-mode.md (add as a section) -->
-## Variables of a running sandbox
-
-`/env KEY=VALUE` sets a variable of the focused panel's sandbox. A sandbox gets its
-variables when it starts, so the TUI asks "Restart it now? (y/n)": `y` stops the sandbox
-and starts it with the value, in the same project clone; `n` leaves that to a later
-`/restart`. A headless panel's agent then runs its task again from the start, also one
-that had ended; the question says so. The value is kept for this run of the TUI only (a saved session holds its
-name). A panel that joined a sandbox which was running already, in a project clone, needs
-`/stop` and then `/restart`, which makes a new clone; the TUI says how to save the one it
-had. `/env` alone lists the variables as `KEY=****`; no part of a value is shown.
-
-If the browser can't be opened for a sign-in page, or there is no desktop (over SSH),
-the TUI shows its address. Only `http`
-and `https` addresses are opened, on macOS, Linux and Windows alike. At most five are
-opened for a panel in ten minutes. After that the TUI shows the address of the last one:
-open it yourself, or `/reconnect`, which allows more.

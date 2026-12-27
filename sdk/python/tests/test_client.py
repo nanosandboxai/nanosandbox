@@ -368,19 +368,6 @@ class ClientTest(unittest.TestCase):
         self.assertEqual(req["type"], "restart")
         self.assertEqual(req["name"], "a")
 
-    def test_start_sends_the_environment_to_a_helper_that_takes_it(self) -> None:
-        sandbox = SandboxClient.connect(self.helper.path).sandbox("a")
-        with self.assertRaises(NanosbError) as ctx:
-            sandbox.start({"K": "v"})
-        self.assertEqual(ctx.exception.code, "unsupported")
-        self.helper.capabilities = ["lifecycle", "start_env"]
-        sandbox = SandboxClient.connect(self.helper.path).sandbox("a")
-        for verb, call in (("start", sandbox.start), ("restart", sandbox.restart)):
-            self.helper.push({"type": "ok", "version": "1"})
-            call({"K": "v"})
-            req = self.helper.last_request()
-            self.assertEqual((req["type"], req["env"]), (verb, {"K": "v"}))
-
     def test_wait_error_raises(self) -> None:
         self.helper.push({"type": "error", "code": "not_found", "message": "nope"})
         client = SandboxClient.connect(self.helper.path)
@@ -728,6 +715,23 @@ class AttachConcurrentTest(unittest.TestCase):
         got = self._background(lambda: self.session.send_input(b"x" * (16 << 20)))()
         self.assertEqual(getattr(got, "code", got), "io")
         self.assertEqual(reader(), [], "the error was given out twice")
+
+    def test_a_large_input_goes_in_frames(self) -> None:
+        """Also with another writer: no frame of it comes between them."""
+        text = "".join(f"{i}\u20ac" for i in range(40_000))
+        reader = self._reader()
+        writers = [
+            self._background(lambda: self.session.send_input(text.encode())),
+            self._background(lambda: [self.session.send_input(b"other") for _ in range(20)]),
+        ]
+        for writer in writers:
+            self.assertNotIsInstance(writer(), Exception)
+        self.session.send_input(b"exit")
+        frames = [data for data in reader() if data != "other"]
+        frames = [data for i, data in enumerate(frames) if i == 0 or data != frames[i - 1]]
+        self.assertGreater(len(frames), 3)
+        self.assertLessEqual(max(len(data.encode()) for data in frames), 64 * 1024)
+        self.assertTrue("".join(frames) == text, "the input is damaged")
 
     def test_two_writers(self) -> None:
         reader = self._reader()

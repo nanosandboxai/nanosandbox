@@ -415,11 +415,6 @@ pub(crate) fn run_action(
             // A sandbox that was not running has no stop to show: its list starts at the boot.
             // (Nor has one that is ending already.)
             let from_stopped = state_of.life() != Life::Up;
-            // (One that runs keeps the environment it has.)
-            let env = match from_stopped {
-                true => super::env::start_env(app, name)?,
-                false => None,
-            };
             let steps = || crate::stopping::for_restart(super::agents::now_ms(), from_stopped);
             let hooks = crate::restart::RestartHooks {
                 changed: &|| super::workspace::emit(app),
@@ -440,11 +435,7 @@ pub(crate) fn run_action(
                     || {
                         // The panes' steps follow the restart while it runs.
                         watch_restart_steps(app, name, before.clone());
-                        match &env {
-                            Some(env) => restarter.restart_with_env(env)?,
-                            None => restarter.restart()?,
-                        }
-                        Ok(())
+                        Ok(restarter.restart()?)
                     },
                 )
             })?;

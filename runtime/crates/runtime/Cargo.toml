@@ -43,6 +43,7 @@ oci-spec = "0.10"           # OCI spec types (ImageIndexEntry, Platform, etc.)
 tar = "0.4"                 # For layer extraction
 flate2 = "1"                # For gzip decompression
 sha2 = "0.11"               # For blob integrity verification
+docker_credential = "1.4"   # For Docker config.json parsing
 # Explicit TLS trust for registry pulls (see src/tls_roots.rs): the OS trust
 # store, with the Mozilla roots as fallback, instead of reqwest's platform
 # verifier (which panics on macOS when SecPolicyCreateSSL returns NULL).

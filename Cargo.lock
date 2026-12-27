@@ -1486,6 +1486,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "docker_credential"
+version = "1.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "29547a1dc60885a552306986316bc9701ba120c1a8db6769fa68691529ad373d"
+dependencies = [
+ "base64 0.22.1",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "document-features"
 version = "0.2.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3771,7 +3782,6 @@ dependencies = [
  "libc",
  "sha2 0.11.0",
  "tempfile",
- "url",
  "windows-sys 0.61.2",
 ]
 
@@ -5311,6 +5321,7 @@ dependencies = [
  "async-trait",
  "chrono",
  "dirs 6.0.0",
+ "docker_credential",
  "env_logger",
  "filetime",
  "flate2",

@@ -120,21 +120,6 @@ public class JsonTest {
     }
 
     [TestMethod]
-    public void Test_Start_sends_the_environment_to_a_helper_that_takes_it() {
-        var env = new Dictionary<String, String> { ["K"] = "v" };
-        using (FakeHelper h = new FakeHelper()) {
-            Sandbox box = SandboxClient.connect(h.Path()).sandbox("box");
-            NanosbError e = Assert.ThrowsException<NanosbError>(() => box.start(env));
-            Assert.AreEqual("unsupported", e.errorCode);
-        }
-        using (FakeHelper h = new FakeHelper("{\"type\":\"hello_ok\",\"protocol\":\"1.0.0\",\"capabilities\":[\"lifecycle\",\"start_env\"]}")) {
-            h.pushScript("{\"type\":\"ok\",\"version\":\"1\"}");
-            SandboxClient.connect(h.Path()).sandbox("box").start(env);
-            StringAssert.Contains(h.requests()[0], "\"env\":{\"K\":\"v\"}");
-        }
-    }
-
-    [TestMethod]
     public void Test_Wait_error_throws() {
         using (FakeHelper h = new FakeHelper()) {
             h.pushScript("{\"type\":\"error\",\"code\":\"not_found\",\"message\":\"no such sandbox\"}");
@@ -145,6 +130,17 @@ public class JsonTest {
             } catch (NanosbError e) {
                 Assert.AreEqual("not_found", e.errorCode);
             }
+        }
+    }
+
+    [TestMethod]
+    public void Test_A_volume_can_be_created_without_a_folder() {
+        using (FakeHelper h = new FakeHelper()) {
+            h.pushScript("{\"type\":\"volume\",\"name\":\"data\",\"used_bytes\":0}");
+            SandboxClient client = SandboxClient.connect(h.Path());
+            client.sandbox("box").volumeCreate("data", null);
+            JsonValue volume = JsonValue.parse(h.requests()[0]).get("volume");
+            Assert.AreEqual("{\"name\":\"data\"}", volume.stringify());
         }
     }
 }

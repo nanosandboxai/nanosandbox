@@ -58,10 +58,6 @@ pub enum Capability {
     /// registry (older helpers answer "sandbox name is required").
     /// Advertised by the helper only.
     HostVolumes,
-    /// `start` and `restart` of a stopped sandbox take its `env`, and are refused
-    /// with the names when a part of it can't be found (older helpers ignore the
-    /// field and start without). Advertised by the helper only.
-    StartEnv,
     /// docker-in-VM configuration surface (Epic 7 D5).
     Docker,
     /// docker-in-VM bridge networking support (Epic 8 Tier 2).
@@ -102,7 +98,6 @@ impl Capability {
             Capability::Images,
             Capability::FsWriteRelay,
             Capability::HostVolumes,
-            Capability::StartEnv,
             Capability::Docker,
             Capability::DockerBridge,
         ]
@@ -116,10 +111,7 @@ impl Capability {
     pub fn requires_opt_in(self) -> bool {
         matches!(
             self,
-            Capability::Images
-                | Capability::FsWriteRelay
-                | Capability::HostVolumes
-                | Capability::StartEnv
+            Capability::Images | Capability::FsWriteRelay | Capability::HostVolumes
         )
     }
 
@@ -145,7 +137,6 @@ impl Capability {
             Capability::Images => "images",
             Capability::FsWriteRelay => "fs_write_relay",
             Capability::HostVolumes => "host_volumes",
-            Capability::StartEnv => "start_env",
             Capability::Docker => "docker",
             Capability::DockerBridge => "docker_bridge",
             Capability::Unknown => "unknown",
@@ -441,16 +432,12 @@ mod tests {
             // negotiated protocol version instead ([`capabilities_for`]).
             let opt_in = matches!(
                 c,
-                Capability::Images
-                    | Capability::FsWriteRelay
-                    | Capability::HostVolumes
-                    | Capability::StartEnv
+                Capability::Images | Capability::FsWriteRelay | Capability::HostVolumes
             );
             assert_eq!(c.requires_opt_in(), opt_in, "{c:?}");
         }
         assert_eq!(Capability::FsWriteRelay.as_str(), "fs_write_relay");
         assert_eq!(Capability::HostVolumes.as_str(), "host_volumes");
-        assert_eq!(Capability::StartEnv.as_str(), "start_env");
 
         // Unknown strings are tolerated (forward compatibility), never errors.
         assert_eq!(
