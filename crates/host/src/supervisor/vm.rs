@@ -185,7 +185,7 @@ pub fn end_vm(dir: &Path) -> Result<Orphan, String> {
     let mut signalled = None;
     let run = || {
         let state = SupervisorClient::at(dir.to_path_buf()).read_state();
-        state.map(|s| (s.started_at, s.supervisor_pid, s.supervisor_created))
+        state.map(run_of)
     };
     let first = run();
     loop {
@@ -197,11 +197,13 @@ pub fn end_vm(dir: &Path) -> Result<Orphan, String> {
         }
         match found {
             Vm::Gone => {
-                return Ok(match (record_stopped(dir), ended) {
+                let recorded = record_stopped(dir, first.as_ref())
+                    .ok_or_else(|| format!("'{name}' was started again meanwhile"))?;
+                return Ok(match (recorded, ended) {
                     (_, true) => Orphan::Ended,
                     (true, false) => Orphan::Recorded,
                     (false, false) => Orphan::None,
-                })
+                });
             }
             Vm::Runs { pid, stamp } if signalled != Some((pid, stamp)) => {
                 match ProcessHandle::open(pid) {
@@ -245,14 +247,30 @@ fn still_there(dir: &Path, name: &str, found: Vm) -> String {
     }
 }
 
-/// A dead supervisor's `state.json` says that the sandbox runs: write down that it is
-/// over, and that nobody saw how, as every look at it says. `false` when it does not say so.
-fn record_stopped(dir: &Path) -> bool {
+/// What tells one run's `state.json` from another's.
+type Run = (String, Option<i32>, Option<u64>);
+
+fn run_of(state: SupervisorState) -> Run {
+    (
+        state.started_at,
+        state.supervisor_pid,
+        state.supervisor_created,
+    )
+}
+
+/// The `state.json` of the dead supervisor's run `first` says that the sandbox runs:
+/// write down that it is over, and that nobody saw how, as every look at it says.
+/// `Some(false)` when it does not say so. `None`, and nothing is written, when
+/// another supervisor's run is there by now.
+fn record_stopped(dir: &Path, first: Option<&Run>) -> Option<bool> {
     let client = SupervisorClient::at(dir.to_path_buf());
     let Some(state) = client.read_state().filter(|s| s.state.is_active()) else {
-        return false;
+        return Some(false);
     };
-    let run = (state.started_at.clone(), state.supervisor_pid);
+    let run = run_of(state.clone());
+    if first != Some(&run) {
+        return None;
+    }
     let state = super::client::ended_unseen(dir, state);
     let tmp = dir.join("state.json.orphan.tmp");
     let written = serde_json::to_string_pretty(&state)
@@ -261,9 +279,7 @@ fn record_stopped(dir: &Path) -> bool {
         .and_then(|()| nanosb_platform::sys::restrict_to_user(&tmp, false))
         .and_then(|()| {
             // A new supervisor may have written meanwhile: its state stands.
-            let now = client
-                .read_state()
-                .map(|s| (s.started_at, s.supervisor_pid));
+            let now = client.read_state().map(run_of);
             if now.as_ref() != Some(&run) {
                 return std::fs::remove_file(&tmp);
             }
@@ -277,7 +293,7 @@ fn record_stopped(dir: &Path) -> bool {
     if !super::client::is_served(&sock) {
         let _ = std::fs::remove_file(&sock);
     }
-    true
+    Some(true)
 }
 
 #[cfg(all(test, unix))]
@@ -361,6 +377,36 @@ pub(crate) mod tests {
         assert!(crate::disk::gc_may_be_live(vm.dir.path(), much_later));
         end_orphan(vm.dir.path()).unwrap();
         assert!(!crate::disk::gc_may_be_live(vm.dir.path(), much_later));
+    }
+
+    /// One that died while starting is `error`, as every look at it says; and the
+    /// state of a supervisor that was started meanwhile stands.
+    #[test]
+    fn a_dead_start_is_recorded_and_a_new_run_is_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("state.json");
+        let write = |started: &str| {
+            let state = serde_json::json!({
+                "sandbox_name": "sb", "state": "starting", "pid": null, "exit_code": null,
+                "started_at": started, "config_hash": "h", "supervisor_pid": 999_999_999,
+            });
+            std::fs::write(&file, state.to_string()).unwrap();
+        };
+        let client = SupervisorClient::at(dir.path().to_path_buf());
+        write("first");
+        let first = client.read_state().map(run_of);
+        write("second");
+        let kept = std::fs::read(&file).unwrap();
+        assert_eq!(record_stopped(dir.path(), first.as_ref()), None);
+        assert_eq!(record_stopped(dir.path(), None), None);
+        assert_eq!(std::fs::read(&file).unwrap(), kept);
+
+        write("first");
+        assert_eq!(record_stopped(dir.path(), first.as_ref()), Some(true));
+        let end = client.read_state().unwrap();
+        assert!(end.ended_unseen, "{end:?}");
+        assert_eq!((end.state, end.exit_code), (SandboxState::Error, Some(255)));
+        assert_eq!(record_stopped(dir.path(), first.as_ref()), Some(false));
     }
 
     /// A pid that names another process now is no VM, and is left alone.
