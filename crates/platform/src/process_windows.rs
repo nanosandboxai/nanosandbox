@@ -1,5 +1,5 @@
 //! Windows process control: named stop events, `TerminateProcess`,
-//! `NtSuspendProcess`/`NtResumeProcess` and kill-on-close Job Objects, plus
+//! `SuspendThread`/`NtResumeProcess` and kill-on-close Job Objects, plus
 //! the process table (Toolhelp32) and the boot time (`GetTickCount64`).
 
 use crate::process::{ProcInfo, StopKind, EXIT_KILLED};
@@ -16,8 +16,8 @@ use std::sync::OnceLock;
 use windows_sys::core::BOOL;
 use windows_sys::Win32::Foundation::{
     GetLastError, SetHandleInformation, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS,
-    ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_FILES, HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE,
-    WAIT_TIMEOUT,
+    ERROR_FILE_NOT_FOUND, ERROR_INVALID_PARAMETER, ERROR_NO_MORE_FILES, HANDLE,
+    HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Foundation::{FILETIME, WAIT_OBJECT_0};
 use windows_sys::Win32::System::Console::{
@@ -37,17 +37,17 @@ use windows_sys::Win32::System::JobObjects::{
 use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
 use windows_sys::Win32::System::SystemInformation::GetTickCount64;
 use windows_sys::Win32::System::Threading::{
-    CreateEventW, GetCurrentProcess, GetCurrentProcessId, GetProcessTimes, OpenEventW, OpenProcess,
-    QueryFullProcessImageNameW, SetEvent, TerminateProcess, WaitForSingleObject,
-    CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, DETACHED_PROCESS,
-    EVENT_MODIFY_STATE, INFINITE, PROCESS_ACCESS_RIGHTS, PROCESS_NAME_WIN32,
-    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SUSPEND_RESUME, PROCESS_SYNCHRONIZE,
-    PROCESS_TERMINATE, SYNCHRONIZATION_SYNCHRONIZE,
+    CreateEventW, GetCurrentProcess, GetCurrentProcessId, GetProcessIdOfThread, GetProcessTimes,
+    OpenEventW, OpenProcess, OpenThread, QueryFullProcessImageNameW, ResumeThread, SetEvent,
+    SuspendThread, TerminateProcess, WaitForSingleObject, CREATE_BREAKAWAY_FROM_JOB,
+    CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, DETACHED_PROCESS, EVENT_MODIFY_STATE, INFINITE,
+    PROCESS_ACCESS_RIGHTS, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    PROCESS_SUSPEND_RESUME, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, SYNCHRONIZATION_SYNCHRONIZE,
+    THREAD_QUERY_LIMITED_INFORMATION, THREAD_SUSPEND_RESUME,
 };
 
 #[link(name = "ntdll")]
 extern "system" {
-    fn NtSuspendProcess(process: HANDLE) -> i32;
     fn NtResumeProcess(process: HANDLE) -> i32;
 }
 
@@ -365,17 +365,99 @@ fn nt_call(pid: i32, f: unsafe extern "system" fn(HANDLE) -> i32, what: &str) ->
     Ok(())
 }
 
+/// How long [`suspend`] waits for the threads to stand still.
+const SUSPEND_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Suspend every thread of `pid`, each once: one [`resume`] is enough, however
+/// often this was called.
+///
+/// Not `NtSuspendProcess`: it goes through the threads once, and one that a
+/// thread is just creating (a process that starts, a thread pool that grows) can
+/// come after that and runs on. So the threads are looked at until all stand
+/// still. One that is in the kernel only does so on its way out of there; if that
+/// takes longer than [`SUSPEND_WAIT`], that it will is enough.
+///
+/// `Err`: the process goes on as before, a pause that was there before included.
 pub fn suspend(pid: i32) -> io::Result<()> {
-    nt_call(pid, NtSuspendProcess, "NtSuspendProcess")
+    // Held, so the pid stays this process's.
+    let _process = open_process(pid, PROCESS_SUSPEND_RESUME)?;
+    let until = std::time::Instant::now() + SUSPEND_WAIT;
+    // The threads that were suspended here.
+    let mut ours: Vec<OwnedHandle> = Vec::new();
+    let undone = |ours: &[OwnedHandle], e: io::Error| {
+        for thread in ours {
+            // SAFETY: a valid thread handle.
+            unsafe { ResumeThread(raw(thread)) };
+        }
+        e
+    };
+    loop {
+        let threads = threads_of(&[pid]).map_err(|e| undone(&ours, e))?;
+        let threads = threads.into_iter().next().map(|(_, threads)| threads);
+        let Some(threads) = threads.filter(|t| !t.is_empty()) else {
+            let gone = format!("process {pid} has ended");
+            return Err(io::Error::new(io::ErrorKind::NotFound, gone));
+        };
+        let before = ours.len();
+        let (mut still, mut failed) = (true, None);
+        for (tid, _) in threads.iter().filter(|(_, suspended)| !suspended) {
+            still = false;
+            match suspend_thread(pid, *tid) {
+                Ok(thread) => ours.extend(thread),
+                // One that is ending can't be suspended, and is gone in a moment.
+                Err(e) => failed = Some(e),
+            }
+        }
+        if still {
+            return Ok(());
+        }
+        if std::time::Instant::now() >= until {
+            let why = match failed {
+                Some(e) => e,
+                None if ours.len() == before => return Ok(()),
+                None => io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    format!("process {pid} starts threads faster than they can be suspended"),
+                ),
+            };
+            return Err(undone(&ours, why));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
+/// Suspend the thread `tid` of `pid`, which is returned; `None` when it was
+/// suspended already, or has ended.
+fn suspend_thread(pid: i32, tid: u32) -> io::Result<Option<OwnedHandle>> {
+    let access = THREAD_SUSPEND_RESUME | THREAD_QUERY_LIMITED_INFORMATION;
+    // SAFETY: no pointers; the handle is owned below.
+    let thread = match own(unsafe { OpenThread(access, 0, tid) }) {
+        Ok(thread) => thread,
+        Err(e) if e.raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32) => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    // SAFETY: a valid thread handle, here and below.
+    if unsafe { GetProcessIdOfThread(raw(&thread)) } != pid as u32 {
+        return Ok(None);
+    }
+    match unsafe { SuspendThread(raw(&thread)) } {
+        u32::MAX => Err(io::Error::last_os_error()),
+        0 => Ok(Some(thread)),
+        _ => {
+            // It was, and has not come to stand still yet: once is enough.
+            unsafe { ResumeThread(raw(&thread)) };
+            Ok(None)
+        }
+    }
 }
 
 pub fn resume(pid: i32) -> io::Result<()> {
     nt_call(pid, NtResumeProcess, "NtResumeProcess")
 }
 
-/// Whether `pid` is suspended (e.g. after [`suspend`], `NtSuspendProcess`):
-/// it has threads and every one of them is waiting with the `Suspended` wait
-/// reason, read from `NtQuerySystemInformation(SystemProcessInformation)`.
+/// Whether `pid` is suspended (e.g. after [`suspend`]): it has threads and every
+/// one of them is waiting with the `Suspended` wait reason, read from
+/// `NtQuerySystemInformation(SystemProcessInformation)`.
 /// A pid with no such process is not suspended.
 pub fn is_suspended(pid: i32) -> io::Result<bool> {
     Ok(suspended_among(&[pid])?.contains(&pid))
@@ -384,10 +466,22 @@ pub fn is_suspended(pid: i32) -> io::Result<bool> {
 /// Which of `pids` are suspended ([`is_suspended`]), from one snapshot of
 /// the process table.
 pub fn suspended_among(pids: &[i32]) -> io::Result<Vec<i32>> {
+    let all = |threads: &[(u32, bool)]| !threads.is_empty() && threads.iter().all(|(_, s)| *s);
+    let mut found = threads_of(pids)?;
+    found.retain(|(_, threads)| all(threads));
+    Ok(found.into_iter().map(|(pid, _)| pid).collect())
+}
+
+/// The ids of a process's threads, and whether each stands still suspended.
+type Threads = Vec<(u32, bool)>;
+
+/// The threads of those of `pids` that are there, from one snapshot of the process
+/// table. Threads that have ended are left out.
+fn threads_of(pids: &[i32]) -> io::Result<Vec<(i32, Threads)>> {
     if !pids.iter().any(|p| *p > 0) {
         return Ok(Vec::new());
     }
-    let mut suspended = Vec::new();
+    let mut found = Vec::new();
     let buf = system_process_information()?;
     let bytes = buf.len() * 8;
     let base = buf.as_ptr() as *const u8;
@@ -408,19 +502,21 @@ pub fn suspended_among(pids: &[i32]) -> io::Result<Vec<i32>> {
         let next = read_u32(off + SPI_NEXT_ENTRY_OFFSET)? as usize;
         let pid = read_usize(off + SPI_UNIQUE_PROCESS_ID)? as i32;
         if pid > 0 && pids.contains(&pid) {
-            let threads = read_u32(off + SPI_NUMBER_OF_THREADS)? as usize;
-            let mut all = threads > 0;
-            for i in 0..threads {
+            let mut threads = Vec::new();
+            for i in 0..read_u32(off + SPI_NUMBER_OF_THREADS)? as usize {
                 let t = off + SPI_SIZE + i * STI_SIZE;
-                all &= read_u32(t + STI_THREAD_STATE)? == THREAD_STATE_WAITING
+                let state = read_u32(t + STI_THREAD_STATE)?;
+                if state == THREAD_STATE_TERMINATED {
+                    continue;
+                }
+                let suspended = state == THREAD_STATE_WAITING
                     && read_u32(t + STI_WAIT_REASON)? == WAIT_REASON_SUSPENDED;
+                threads.push((read_usize(t + STI_UNIQUE_THREAD_ID)? as u32, suspended));
             }
-            if all {
-                suspended.push(pid);
-            }
+            found.push((pid, threads));
         }
         if next == 0 {
-            return Ok(suspended);
+            return Ok(found);
         }
         off += next;
     }
@@ -433,9 +529,12 @@ const SPI_NEXT_ENTRY_OFFSET: usize = 0x00;
 const SPI_NUMBER_OF_THREADS: usize = 0x04;
 const SPI_UNIQUE_PROCESS_ID: usize = 0x50;
 const SPI_SIZE: usize = 0x100;
+const STI_UNIQUE_THREAD_ID: usize = 0x30;
 const STI_THREAD_STATE: usize = 0x44;
 const STI_WAIT_REASON: usize = 0x48;
 const STI_SIZE: usize = 0x50;
+/// `KTHREAD_STATE::Terminated`.
+const THREAD_STATE_TERMINATED: u32 = 4;
 /// `KTHREAD_STATE::Waiting`.
 const THREAD_STATE_WAITING: u32 = 5;
 /// `KWAIT_REASON::Suspended`.
