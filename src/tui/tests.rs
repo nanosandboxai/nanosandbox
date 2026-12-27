@@ -4517,14 +4517,20 @@ mod a_start_under_way {
         c.app.should_quit = true;
         shut_down(&mut c.app, &mut c.rx, None).await;
         let saved = sandbox::session::Session::list(&elsewhere);
-        let _ = sandbox::session::Session::delete(&elsewhere, true);
         let of = saved[0].session.panels[0].clone_path.as_deref();
         assert_eq!(of, Some(clone.as_path()));
 
         c.down().await;
         c.app = App::new();
         c.again_on(&project).await;
-        c.kept_and_named(&clone, &project);
+        let _ = sandbox::session::Session::delete(&elsewhere, true);
+        assert!(clone.join("work").exists());
+        assert_eq!(c.names(&clone), 1);
+        let said = &c.app.system_messages.last().unwrap().content;
+        assert!(
+            said.contains(&format!("--session {}", saved[0].id)),
+            "{said}"
+        );
     }
 
     impl Case {
@@ -4661,10 +4667,83 @@ mod a_start_under_way {
         c.resume(&session).await;
         assert!(c.error().unwrap().contains("project is not known"));
         assert_eq!(c.names(&stray), 1);
+        let said = c.app.system_messages.last().unwrap().content.clone();
+        assert!(said.contains("stays as it is") && said.contains("--project"));
         let again = c.quit(&of_session).await;
         assert_eq!(again.panels[0].clone_path.as_ref(), Some(&stray));
         assert!(stray.join("work").exists());
         assert_eq!(saved_refs(&of_session), "");
+    }
+
+    /// The older form of a session, with the clone and its folder's record gone: it is
+    /// cloned again from the project that the branches are of, also when one of
+    /// several repositories has another name now. While the clone is there it is
+    /// not resumed then, as it is not sure where its work would go.
+    #[tokio::test]
+    async fn a_clone_that_is_gone_is_made_again() {
+        for (several, there) in [(false, false), (true, false), (true, true)] {
+            let mut c = case("gone", "runs").await;
+            let mut project = c.app.project_path.clone().unwrap();
+            if several {
+                drop_starts(&mut c.app);
+                c.app = App::new();
+                let all = c.tmp.path().join("all");
+                for repo in ["a", "b"] {
+                    std::fs::create_dir_all(all.join(repo)).unwrap();
+                    new_repository(&all.join(repo));
+                }
+                project = all;
+                c.again_on(&project).await;
+            } else {
+                c.until("it runs", |c| c.app.panels[0].supervisor_name().is_some())
+                    .await;
+            }
+            let mount = c.app.panels[0].project_mount.as_ref().unwrap();
+            let clone = mount.worktree_base.clone().unwrap();
+            let mut session = c.quit(&project).await;
+            as_saved_before(&mut session, &clone);
+            session.project_path = c.tmp.path().to_path_buf();
+            let _ = std::fs::remove_file(clone.with_file_name(".source"));
+            if !there {
+                std::fs::remove_dir_all(&clone).unwrap();
+            }
+            if several {
+                std::fs::rename(project.join("b"), project.join("renamed")).unwrap();
+            }
+            c.resume(&session).await;
+            let said = c.names(&clone);
+            if there {
+                assert!(c.error().unwrap().contains("not all of its project"));
+                assert_eq!(said, 1);
+                assert!(clone.join("a/.git").exists() && clone.join("b/.git").exists());
+                continue;
+            }
+            assert_eq!((c.error(), said), (None, 0), "{several}");
+            let panel = &c.app.panels[0];
+            let new = panel.project_mount.as_ref().unwrap();
+            assert!(new.worktree_base.as_ref().unwrap().exists());
+            let config = panel.original_config.as_ref().unwrap();
+            let real = |p: &Path| p.canonicalize().unwrap();
+            let of = &config.sandbox.project.as_ref().unwrap().path;
+            assert_eq!(real(of), real(&project));
+        }
+    }
+
+    /// A clone that is gone is not said to stay.
+    #[tokio::test]
+    async fn a_missing_clone_is_said_to_be_gone() {
+        let (mut c, clone) = Case::with_work_and_env("gone-all", "runs").await;
+        let project = c.app.project_path.clone().unwrap();
+        let session = c.quit(&project).await;
+        std::fs::remove_dir_all(&clone).unwrap();
+        std::fs::rename(&project, project.with_file_name("away")).unwrap();
+        c.resume(&session).await;
+        assert!(c.error().is_some());
+        let said = &c.app.system_messages.last().unwrap().content;
+        assert!(
+            said.contains("is gone") && !said.contains("stays"),
+            "{said}"
+        );
     }
 
     /// A clone that a fork works in too stays, also when the panel's sandbox was

@@ -148,6 +148,124 @@ impl std::fmt::Display for SessionIssue {
     }
 }
 
+impl SessionPanel {
+    /// The project the panel works on in its clone, as a resume takes it: what the
+    /// clone's own record says, else what was saved for the panel, else the one its
+    /// recorded branches are in; never the session's, which may be another. `Err`: why
+    /// it can't be resumed, as it is not sure where its work belongs.
+    pub fn project(&self) -> Result<PathBuf, String> {
+        let saved = self.config.sandbox.project.as_ref().map(|p| p.path.clone());
+        let Some(clone) = &self.clone_path else {
+            return saved.ok_or("it has no project".to_string());
+        };
+        let there = clone.exists();
+        let project = crate::project::leftover_clone_project(clone)
+            .or(saved)
+            .or_else(|| self.project_of_branches(clone, there))
+            .ok_or("its project is not known")?;
+        let real = project
+            .canonicalize()
+            .map_err(|e| format!("its project {}: {e}", project.display()))?;
+        crate::ProjectMount::detect(&project)?;
+        // They say where its work is saved. (Of a clone that is gone, only from
+        // which branch the next one is made.)
+        let inside = |repo: &Path| repo.canonicalize().is_ok_and(|r| r.starts_with(&real));
+        if there && !self.branches.iter().all(|(repo, _)| inside(repo)) {
+            let project = project.display();
+            return Err(format!("its branches are not all of its project {project}"));
+        }
+        Ok(project)
+    }
+
+    /// The folder above the recorded repositories whose clones are where `clone`
+    /// is; of a clone that is gone also the one repository there is.
+    fn project_of_branches(&self, clone: &Path, there: bool) -> Option<PathBuf> {
+        let dir = clone.parent()?.file_name()?;
+        let whose = |p: &&Path| crate::project::clones_dir(p).file_name() == Some(dir);
+        let mut above = self.branches.iter().flat_map(|(repo, _)| repo.ancestors());
+        let found = above.find(whose).map(Path::to_path_buf);
+        found.or_else(|| match &self.branches[..] {
+            [(repo, _)] if !there => Some(repo.clone()),
+            _ => None,
+        })
+    }
+}
+
+/// A saved session that names a clone.
+pub struct NamedIn {
+    file: PathBuf,
+    id: String,
+    /// `None`: it can't be read, or a newer nanosb wrote it.
+    session: Option<Session>,
+}
+
+impl NamedIn {
+    /// Every saved session that names `clone`, of whatever project.
+    pub fn all(clone: &Path) -> Vec<NamedIn> {
+        let root = nanosb_platform::sys::nanosb_home().join("sessions");
+        let entries = |dir: &Path| fs::read_dir(dir).into_iter().flatten().flatten();
+        let written = serde_json::to_string(clone).unwrap_or_default();
+        let mut found = Vec::new();
+        for file in entries(&root).flat_map(|dir| entries(&dir.path())) {
+            let id = file
+                .file_name()
+                .to_str()
+                .and_then(parse_session_id_from_filename);
+            let (Some(id), Ok(text)) = (id, fs::read_to_string(file.path())) else {
+                continue;
+            };
+            let session = serde_json::from_str::<Session>(&text).ok();
+            let session = session.filter(|s| s.version <= SESSION_VERSION);
+            let names = match &session {
+                Some(s) => s
+                    .panels
+                    .iter()
+                    .any(|p| p.clone_path.as_deref() == Some(clone)),
+                None => text.contains(&written),
+            };
+            if names {
+                let file = file.path();
+                found.push(NamedIn { file, id, session });
+            }
+        }
+        found
+    }
+
+    /// Whether a resume may go on in `clone`: not if every panel that names it is
+    /// refused ([`SessionPanel::project`]).
+    pub fn resumes(&self, clone: &Path) -> bool {
+        self.session.as_ref().is_none_or(|s| {
+            let mut panels = s.panels.iter();
+            panels.any(|p| p.clone_path.as_deref() == Some(clone) && p.project().is_ok())
+        })
+    }
+
+    /// How the user goes on in it, for a message.
+    pub fn how_to_resume(&self) -> String {
+        let id = &self.id;
+        let of = self.session.as_ref().map(|s| s.project_path.display());
+        let of = of.map_or("its project's folder".to_string(), |p| p.to_string());
+        format!("the saved session {id} goes on in it (`nanosb --session {id}` in {of})")
+    }
+
+    /// The clone is saved and removed: take the panels that name it out of the
+    /// session, and the session away with the last of them.
+    pub fn forget(self, clone: &Path) -> Result<(), String> {
+        let Some(mut session) = self.session else {
+            return Ok(());
+        };
+        let of = |p: &SessionPanel| p.clone_path.as_deref() == Some(clone);
+        session.panels.retain(|p| !of(p));
+        let done = match (session.is_empty(), self.file.parent()) {
+            (false, Some(dir)) => serde_json::to_vec_pretty(&session.without_values())
+                .map_err(std::io::Error::from)
+                .and_then(|text| write_private(dir, &self.file, &text)),
+            _ => fs::remove_file(&self.file),
+        };
+        done.map_err(|e| format!("{}: {e}", self.file.display()))
+    }
+}
+
 // ── Path helpers ─────────────────────────────────────────────────────
 
 /// Compute the session directory for a given project path.

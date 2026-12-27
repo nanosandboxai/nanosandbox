@@ -154,7 +154,9 @@ and which have a value from another place than before.
 A resumed panel goes on in its project clone, and its work goes to the project the clone
 was made of, also if that is not the session's. If that project is not known or not
 there, the panel is not resumed: the TUI names the clone, which stays, as does its entry
-in the session.
+in the session. `nanosb cleanup --clone <path> --project <the project's folder>` saves the
+work, removes the clone and takes the panel out of the session. A clone that a session
+can go on in is never cleaned up: `nanosb cleanup --clone <path>` names the session.
 
 Sessions are files in `$NANOSB_HOME/sessions/<project hash>/` (default
 `~/.nanosandbox/sessions`), which only you can read. Files that 0.4.0-rc5 or older saved

@@ -2410,12 +2410,19 @@ pub(crate) fn clones_left(name: &str, dir: &std::path::Path) -> Vec<String> {
         // Where it was when the clone was made, if it was moved since.
         let of = sandbox::project::leftover_clone_project(clone);
         let of = of.map_or("its project".to_string(), |p| p.display().to_string());
+        let sessions = sandbox::session::NamedIn::all(clone);
+        let session = sessions.iter().find(|s| s.resumes(clone));
         let clone = clone.display().to_string();
+        let how = match session {
+            Some(session) => format!("It is still wanted: {}.", session.how_to_resume()),
+            None => format!(
+                "`{}` saves its work to that project and removes the clone.",
+                cleanup_command(&clone)
+            ),
+        };
         format!(
             "{name}: an earlier sandbox of this name worked in the clone {clone} of {of}. \
-             It is not used now, and stays as it is. `{}` saves its work to that project \
-             and removes the clone.",
-            cleanup_command(&clone)
+             It is not used now, and stays as it is. {how}"
         )
     };
     left.iter().map(say).collect()
@@ -6847,26 +6854,12 @@ fn should_resume_panel(had_interaction: bool, selected_agent_session_id: Option<
     had_interaction && selected_agent_session_id.is_some()
 }
 
-/// The project that the saved panel `sp` works on in `clone`, and its mount if the
-/// clone is there. The clone's own record of its project decides, else the panel's;
-/// the session's project may be another. `Err`: not sure, as its work would be
-/// saved there.
+/// The project of the saved panel `sp`, and its mount if its `clone` is there.
 fn resumed_project(
     sp: &sandbox::session::SessionPanel,
     clone: &std::path::Path,
 ) -> Result<(std::path::PathBuf, Option<sandbox::ProjectMount>), String> {
-    let of_panel = sp.config.sandbox.project.as_ref().map(|p| p.path.clone());
-    let project = sandbox::project::leftover_clone_project(clone)
-        .or(of_panel)
-        .ok_or("its project is not known")?;
-    let real = project
-        .canonicalize()
-        .map_err(|e| format!("its project {}: {e}", project.display()))?;
-    let inside = |repo: &std::path::Path| repo.canonicalize().is_ok_and(|r| r.starts_with(&real));
-    if !sp.branches.iter().all(|(repo, _)| inside(repo)) {
-        let project = project.display();
-        return Err(format!("its branches are not all of its project {project}"));
-    }
+    let project = sp.project()?;
     if !clone.exists() {
         return Ok((project, None));
     }
@@ -7010,8 +7003,18 @@ pub(crate) fn resume_session(
                 }
                 Err(why) => {
                     let title = panel.display_name.as_ref().unwrap_or(&agent_type);
-                    let clone = clone.display();
-                    refused.push(format!("  {title}: {why}. Its clone: {clone}"));
+                    let at = clone.display();
+                    refused.push(match clone.exists() {
+                        true => format!(
+                            "  {title}: {why}. Its clone stays as it is. To save its work and \
+                             remove it: `{} --project <the project's folder>`",
+                            nanosb_host::clone_ops::cleanup_command(&at.to_string())
+                        ),
+                        false => format!(
+                            "  {title}: {why}. Its clone {at} is gone; what was saved of it is \
+                             in the project, under refs/nanosb"
+                        ),
+                    });
                     panel.loading_error = Some(format!("Not resumed: {why}."));
                     panel.not_resumed = Some(Box::new(sp.clone()));
                     app.push_panel(panel);
@@ -7099,9 +7102,7 @@ pub(crate) fn resume_session(
     }
     if !refused.is_empty() {
         said.push(format!(
-            "Panels that were not resumed:\n{}\nTheir clones stay as they are, and the \
-             session keeps them. `nanosb cleanup --clone <path>`, run in the project's \
-             folder, saves the work in one and removes it.",
+            "Panels that were not resumed (the session keeps them):\n{}",
             refused.join("\n")
         ));
     }
