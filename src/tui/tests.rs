@@ -2063,6 +2063,45 @@ async fn a_kill_that_cannot_save_offers_to_keep_the_clone() {
     assert!(said.contains(&command), "{said}");
 }
 
+/// Its sandbox was started again while the kill saved: that is what the user is told,
+/// not that it is stopped.
+#[tokio::test]
+async fn a_kill_says_when_the_sandbox_was_started_again() {
+    for again in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let name = format!("tuiagain{}", u8::from(again));
+        let (clone, panel) = worked_project(tmp.path(), &name);
+        std::fs::rename(tmp.path().join("project"), tmp.path().join("away")).unwrap();
+        let mut app = App::new();
+        app.panels.push(panel);
+        app.focused_panel = 0;
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let kill = Command::Kill {
+            panel: None,
+            keep_clone: false,
+        };
+        handle_command(&mut app, kill, &tx).await;
+        let dir = nanosb_host::supervisor::sandbox_dir(&name);
+        if again {
+            std::fs::create_dir_all(&dir).unwrap();
+            let state = serde_json::json!({
+                "sandbox_name": name, "state": "running", "pid": null, "exit_code": null,
+                "started_at": "t", "config_hash": "h", "supervisor_pid": std::process::id(),
+            });
+            std::fs::write(dir.join("state.json"), state.to_string()).unwrap();
+        }
+        saved(&mut app, &tx, &mut rx).await;
+        let _ = std::fs::remove_dir_all(&dir);
+        let said = &app.system_messages.last().unwrap().content;
+        let but = match again {
+            true => "was started again, so its project work could not be saved",
+            false => "is stopped, but its project work could not be saved",
+        };
+        assert!(said.contains(but), "{said}");
+        assert!(clone.join("work").exists());
+    }
+}
+
 /// `/restart` of a stopped sandbox whose own disk has work its project lacks: made
 /// again only with `--discard-unsaved`, which keeps the disk and the agent's state.
 #[tokio::test]

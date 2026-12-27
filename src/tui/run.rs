@@ -2103,8 +2103,13 @@ fn conclude(
             panel
                 .exited
                 .get_or_insert_with(|| "sandbox stopped".to_string());
+            let dir = panel
+                .sandbox_name()
+                .map(nanosb_host::supervisor::sandbox_dir);
+            // Somebody may have started it again meanwhile: that is why, then.
+            let but = dir.map_or("is stopped, but", |d| nanosb_host::clone_ops::ended_but(&d));
             format!(
-                "'{}' is stopped, but its project work could not be saved: {why}. The panel and its clone were kept. /kill tries again; /kill --keep-clone removes the panel and leaves the clone.",
+                "'{}' {but} its project work could not be saved: {why}. The panel and its clone were kept. /kill tries again; /kill --keep-clone removes the panel and leaves the clone.",
                 panel.agent_name
             )
         }
