@@ -202,7 +202,16 @@ nanosb --session <session-id>
 ```
 
 Notes:
-- In TUI mode, startup env is runtime-only (not persisted to sessions).
+- A saved session holds the names of the variables its sandboxes had, never their
+  values (nor an MCP server's `env`, `headers` and `url` values, or registry logins).
+  `--resume` / `--session` look them up again: in `sandbox.yml`, then the startup env
+  (`.env`, `--env-file`, `--env`), then the host's environment. The TUI names what is
+  not set.
+- Sessions are files in `$NANOSB_HOME/sessions/<project hash>/` (default
+  `~/.nanosandbox/sessions`), which only the user can read. Those that 0.4.0-rc5 or
+  older saved can hold values: they are removed when that session is resumed and saved
+  again (`/quit`). Delete the files of sessions you no longer resume (`/destroy`
+  deletes all of the project), and change a key that others could have read there.
 - `sandbox.yml` env values take precedence over startup env for matching keys.
 - Local `.env` is auto-loaded only when no `sandbox.yml` is active.
 - `/add` does not import startup env automatically; select keys explicitly with `--use-env`.

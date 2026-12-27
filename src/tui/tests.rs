@@ -1128,7 +1128,7 @@ async fn resume_restores_model_onto_config() {
         }],
     };
 
-    super::run::resume_session(&mut app, &session, &tx)
+    super::run::resume_session(&mut app, &session, &[], &tx)
         .expect("resume_session must accept a saved panel");
 
     assert_eq!(app.panels.len(), 1, "should resume 1 panel");
@@ -1141,6 +1141,147 @@ async fn resume_restores_model_onto_config() {
         Some("claude-sonnet-4-5-20250929"),
         "resume must restore the saved model onto the config"
     );
+}
+
+// ── Saved sessions ───────────────────────────────────────────────────────────
+
+/// Forget the starts under way before they do anything (nothing has awaited).
+fn drop_starts(app: &mut App) {
+    for (_, start) in app.starts.drain() {
+        start.task.abort();
+    }
+}
+
+fn add_claude(env_file: Option<String>) -> Command {
+    Command::AddAgent {
+        agent: "claude".into(),
+        image: None,
+        tag: None,
+        project: None,
+        branch: None,
+        name: None,
+        auto_mode: false,
+        interactive: true,
+        prompt: None,
+        model: None,
+        use_env: vec![],
+        env_file,
+        run_as_root: false,
+        timeout: None,
+        permissions: None,
+    }
+}
+
+/// `/quit` saves the session without the value of any variable, whatever it
+/// came from, and says which ones a resume needs.
+#[tokio::test]
+async fn a_saved_session_holds_no_values_of_variables() {
+    let _env = crate::deploy::SPAWN_ENV.lock().await;
+    ensure_fake_running_supervisor();
+    ensure_test_agent_env();
+    let tmp = tempfile::tempdir().unwrap();
+    let project = tmp.path().canonicalize().unwrap();
+    let env_file = project.join("panel.env");
+    std::fs::write(&env_file, "FROM_FILE=marker-file\n").unwrap();
+    let mut app = App::new();
+    app.project_path = Some(project.clone());
+    app.runtime_env_pool
+        .insert("FROM_START".into(), "marker-start".into());
+    let (tx, mut rx) = mpsc::unbounded_channel();
+
+    let add = add_claude(Some(env_file.display().to_string()));
+    handle_command(&mut app, add, &tx).await;
+    let mut config = sandbox::AgentSandboxConfig::builder()
+        .name("from-yml")
+        .image("alpine:latest")
+        .env("FROM_YML", "marker-yml")
+        .build();
+    let server = sandbox::McpServerConfig {
+        env: [("TOKEN".to_string(), "marker-mcp".to_string())].into(),
+        command: "server".into(),
+        ..Default::default()
+    };
+    config.mcp_servers.insert("tools".into(), server);
+    super::run::add_agent_from_config(&mut app, "from-yml", config, &tx);
+    app.focused_panel = 0;
+    let set = Some(("TYPED".to_string(), "marker-typed".to_string()));
+    handle_command(&mut app, Command::Env { assignment: set }, &tx).await;
+    drop_starts(&mut app);
+    shut_down(&mut app, &mut rx, None).await;
+
+    let dir = sandbox::session::session_dir(&project);
+    let files: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    let saved = sandbox::session::Session::list(&project);
+    let text = std::fs::read_to_string(&files[0]).unwrap();
+    let _ = sandbox::session::Session::delete(&project, true);
+    assert_eq!(files.len(), 1, "{files:?}");
+    assert!(!text.contains("marker-"), "a value was saved");
+    assert!(!text.contains("test-anthropic"), "a detected key was saved");
+    let panels = &saved[0].session.panels;
+    for key in ["FROM_FILE", "FROM_START", "TYPED", "ANTHROPIC_API_KEY"] {
+        assert!(panels[0].env_keys.iter().any(|k| k == key), "{key}");
+    }
+    assert!(panels[1].env_keys.iter().any(|k| k == "FROM_YML"));
+}
+
+/// A resume looks the values up again, as a first start does, and names the
+/// variables it can't find.
+#[tokio::test]
+async fn a_resume_gets_the_values_again_or_names_them() {
+    let config = |env: &[(&str, &str)]| {
+        let mut c = sandbox::AgentSandboxConfig::builder()
+            .name("resume-values")
+            .image("alpine:latest")
+            .build();
+        for (k, v) in env {
+            c.sandbox.env.insert(k.to_string(), v.to_string());
+        }
+        c
+    };
+    std::env::set_var("RESUME_T_HOST", "host");
+    std::env::set_var("RESUME_T_YML", "host too");
+    let keys = ["YML", "START", "HOST", "OLD", "GONE"].map(|k| format!("RESUME_T_{k}"));
+    let session = sandbox::session::Session {
+        version: sandbox::session::SESSION_VERSION,
+        created_at: chrono::Utc::now(),
+        updated_at: chrono::Utc::now(),
+        project_path: std::env::temp_dir(),
+        config_hash: "test".to_string(),
+        panels: vec![sandbox::session::SessionPanel {
+            agent_name: "shell".to_string(),
+            display_name: None,
+            sandbox_short_id: "abcd1234".to_string(),
+            // As an older nanosb saved it.
+            config: config(&[("RESUME_T_OLD", "old"), ("RESUME_T_YML", "old")]),
+            clone_path: None,
+            branches: vec![],
+            auto_mode: false,
+            permissions: sandbox::Permissions::Default,
+            agent_type: None,
+            model: None,
+            prompt: None,
+            env_keys: keys.to_vec(),
+            visible: true,
+            had_interaction: false,
+            selected_agent_session_id: None,
+        }],
+    };
+    let mut app = App::new();
+    let start = ("RESUME_T_START".to_string(), "start".to_string());
+    app.runtime_env_pool.extend([start]);
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let yml = vec![("s".to_string(), config(&[("RESUME_T_YML", "yml")]))];
+    super::run::resume_session(&mut app, &session, &yml, &tx).unwrap();
+    drop_starts(&mut app);
+
+    let env = &app.panels[0].original_config.as_ref().unwrap().sandbox.env;
+    let got = keys.map(|k| env.get(&k).cloned().unwrap_or_default());
+    assert_eq!(got, ["yml", "start", "host", "old", ""]);
+    let said = &app.system_messages[0].content;
+    assert!(said.contains("shell: RESUME_T_GONE\n"), "{said}");
 }
 
 #[tokio::test]

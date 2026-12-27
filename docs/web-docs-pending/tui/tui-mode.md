@@ -137,3 +137,18 @@ is kept; one of these two follows the keys when they change. A headless start al
 An interactive `goose` panel with no provider set (`GOOSE_PROVIDER`) or saved
 in the sandbox's goose config opens `goose configure` first, then the session;
 headless Goose never runs `goose configure`.
+
+<!-- target: content/docs/cli/tui-mode.md (add as a section) -->
+## Saved sessions and variables
+
+A session that `/quit` saves holds the names of the variables its sandboxes had, never
+their values (nor an MCP server's `env`, `headers` and `url` values). `nanosb --resume`
+and `--session <id>` look the values up again: in `sandbox.yml`, then the startup env
+(`.env`, `--env-file`, `--env`), then the host's environment. The TUI names the ones
+that are not set.
+
+Sessions are files in `$NANOSB_HOME/sessions/<project hash>/` (default
+`~/.nanosandbox/sessions`), which only you can read. Files that 0.4.0-rc5 or older saved
+can hold values. They are removed when that session is resumed and saved again. Delete
+the files of sessions you no longer resume (`/destroy` deletes all of the project's),
+and change a key that others could have read there.

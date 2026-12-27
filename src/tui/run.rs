@@ -329,7 +329,7 @@ pub async fn run_tui(
 
     // Either resume a previous session or start fresh sandboxes.
     if let Some(ref session) = resume_session_data {
-        if let Err(e) = resume_session(&mut app, session, &tx) {
+        if let Err(e) = resume_session(&mut app, session, &resolved_configs, &tx) {
             eprintln!("Warning: failed to resume session: {}", e);
         }
     } else {
@@ -5937,7 +5937,6 @@ fn add_agent(
     // Import startup runtime env pool by default (lowest precedence).
     for (key, value) in &app.runtime_env_pool {
         panel.env.insert(key.clone(), value.clone());
-        panel.runtime_env_keys.insert(key.clone());
     }
 
     // Merge per-panel --env-file values over runtime defaults.
@@ -5945,7 +5944,6 @@ fn add_agent(
         match parse_runtime_env_file(env_file_path) {
             Ok(file_vars) => {
                 for (key, value) in file_vars {
-                    panel.runtime_env_keys.insert(key.clone());
                     panel.env.insert(key, value);
                 }
             }
@@ -5976,7 +5974,6 @@ fn add_agent(
         for key in use_env_keys {
             if let Some(value) = app.runtime_env_pool.get(key) {
                 panel.env.insert(key.clone(), value.clone());
-                panel.runtime_env_keys.insert(key.clone());
             } else {
                 missing.push(key.clone());
             }
@@ -6168,7 +6165,6 @@ pub(crate) fn add_agent_from_config(
     for (key, value) in &app.runtime_env_pool {
         if !panel.env.contains_key(key) {
             panel.env.insert(key.clone(), value.clone());
-            panel.runtime_env_keys.insert(key.clone());
         }
     }
 
@@ -6572,14 +6568,26 @@ fn should_resume_panel(had_interaction: bool, selected_agent_session_id: Option<
 /// For each panel in the session, this creates a fresh sandbox with the saved config
 /// but reuses the existing project clone (if still present). The agent is launched
 /// with an explicit native session id when available.
+///
+/// A session holds no values of variables: they come from `configs` (the
+/// sandbox.yml loaded this time), the startup env and the host's, as at a first
+/// start, and what is not set is named.
 // Visibility: pub(crate) so the #[cfg(test)] TUI tests can call it.
 pub(crate) fn resume_session(
     app: &mut App,
     session: &sandbox::session::Session,
+    configs: &[(String, sandbox::AgentSandboxConfig)],
     tx: &mpsc::UnboundedSender<AppEvent>,
 ) -> std::result::Result<(), String> {
+    use std::collections::hash_map::Entry;
+    let mut not_set: Vec<String> = Vec::new();
     for sp in &session.panels {
         let mut config = sp.config.clone();
+        // Values that an older nanosb saved: used only if nothing else has them.
+        let saved_values = std::mem::take(&mut config.sandbox.env);
+        let name = &config.sandbox.name;
+        let same = configs.iter().find(|(_, c)| c.sandbox.name == *name);
+        let lacking = sandbox::session::give_back(&mut config, same.map(|(_, c)| c));
 
         // Normalize the image in case the session was saved with a bare name.
         config.sandbox.image = sandbox::normalize_image(&config.sandbox.image);
@@ -6606,31 +6614,35 @@ pub(crate) fn resume_session(
         if let Some(m) = &sp.model {
             config.model = Some(m.clone());
         }
-        panel.original_config = Some(config.clone());
 
-        // Copy env vars from config to panel.
-        for (k, v) in &config.sandbox.env {
-            panel.env.insert(k.clone(), v.clone());
+        // In the order of a first start: the config file, the startup env, the host.
+        panel.env = config.sandbox.env.clone();
+        for (key, value) in &app.runtime_env_pool {
+            let env = panel.env.entry(key.clone());
+            env.or_insert_with(|| value.clone());
         }
-
-        // Re-populate saved env keys from host env first, then startup runtime pool.
-        // Values are runtime-only and are not copied back into persisted config.
-        for key in &sp.env_keys {
-            if let Ok(val) = std::env::var(key) {
-                panel.env.insert(key.clone(), val);
-            } else if let Some(val) = app.runtime_env_pool.get(key) {
-                panel.env.insert(key.clone(), val.clone());
-                panel.runtime_env_keys.insert(key.clone());
+        let detected = required_api_keys(&agent_type);
+        let detected = detected.iter().map(|(key, _)| key.to_string());
+        for key in sp.env_keys.iter().cloned().chain(detected) {
+            let host = std::env::var(&key);
+            if let (Entry::Vacant(unset), Ok(value)) = (panel.env.entry(key), host) {
+                unset.insert(value);
             }
         }
+        for (key, value) in saved_values {
+            panel.env.entry(key).or_insert(value);
+        }
+        if agent_type == "goose" {
+            resolve_goose_env(&mut panel.env, config.model.as_deref());
+        }
+        config.sandbox.env = panel.env.clone();
 
-        // Auto-detect API keys from host environment.
-        for (api_key, _) in &required_api_keys(&agent_type) {
-            if !panel.env.contains_key(*api_key) {
-                if let Ok(val) = std::env::var(api_key) {
-                    panel.env.insert(api_key.to_string(), val);
-                }
-            }
+        let keys = sp.env_keys.iter().filter(|k| !panel.env.contains_key(*k));
+        let servers = lacking.iter().map(|name| format!("MCP server {name}"));
+        let names: Vec<String> = keys.cloned().chain(servers).collect();
+        if !names.is_empty() {
+            let panel = panel.display_name.as_ref().unwrap_or(&agent_type);
+            not_set.push(format!("  {panel}: {}", names.join(", ")));
         }
 
         // If the project clone still exists, mount it directly instead of
@@ -6725,6 +6737,17 @@ pub(crate) fn resume_session(
         start_panel(app, config, panel_id, tx);
     }
 
+    if !not_set.is_empty() {
+        app.set_system_message_persistent(ChatMessage {
+            role: MessageRole::System,
+            content: format!(
+                "A saved session holds no values of variables. Not set this time:\n{}\n\
+                 Quit and resume with the same sandbox.yml, .env, --env-file or --env, \
+                 or set them in the shell that starts nanosb.",
+                not_set.join("\n")
+            ),
+        });
+    }
     Ok(())
 }
 
@@ -6764,8 +6787,6 @@ fn handle_env(app: &mut App, assignment: Option<(String, String)>) {
         }
         Some((key, value)) => {
             if let Some(panel) = app.focused_panel_mut() {
-                // Do not un-mark a runtime key: doing so would let a runtime-only
-                // key name leak into the persisted session file.
                 panel.env.insert(key.clone(), value);
                 panel.chat_history.push(ChatMessage {
                     role: MessageRole::System,
@@ -6867,12 +6888,7 @@ fn build_session_from_app(
             .map(|pm| pm.created_branches.clone())
             .unwrap_or_default();
 
-        let env_keys: Vec<String> = panel
-            .env
-            .keys()
-            .filter(|k| !panel.runtime_env_keys.contains(*k))
-            .cloned()
-            .collect();
+        let env_keys: Vec<String> = panel.env.keys().cloned().collect();
 
         let selected_agent_session_id =
             if let Some(existing) = panel.selected_agent_session_id.clone() {
