@@ -44,29 +44,70 @@ pub fn web_url(url: &str) -> io::Result<url::Url> {
     }
 }
 
-/// Open `url` in the user's browser, once it passed [`web_url`]. Waits for
-/// the opener, which can take as long as the browser runs: not for an event loop.
+/// Whether a browser on `os` would open where the user sits; `set`: whether an
+/// environment variable is. Linux names its display. Elsewhere the page would open
+/// on the computer that somebody is connected to with SSH.
+pub fn has_desktop(os: &str, set: impl Fn(&str) -> bool) -> bool {
+    match os {
+        "macos" | "windows" => !set("SSH_CONNECTION"),
+        _ => set("DISPLAY") || set("WAYLAND_DISPLAY"),
+    }
+}
+
+/// How long an opener may take to fail. One that still runs then may be the
+/// browser itself.
+const FAILS_WITHIN: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Open `url` in the user's browser, once it passed [`web_url`]. Nothing is opened
+/// without a desktop ([`has_desktop`]). Can take seconds: not for an event loop.
 pub fn open_web_url(url: &str) -> io::Result<()> {
     web_url(url)?;
+    let set = |name: &str| std::env::var_os(name).is_some_and(|v| !v.is_empty());
+    if !has_desktop(std::env::consts::OS, set) {
+        let why = "there is no desktop here";
+        return Err(io::Error::new(io::ErrorKind::Unsupported, why));
+    }
     match opener_on(std::env::consts::OS) {
-        Opener::Program(program) => run(program.as_ref(), url),
+        Opener::Program(program) => run(program.as_ref(), url, FAILS_WITHIN),
         Opener::ShellExecute => shell_execute(url),
     }
 }
 
-fn run(program: &std::ffi::OsStr, url: &str) -> io::Result<()> {
+fn run(program: &std::ffi::OsStr, url: &str, within: std::time::Duration) -> io::Result<()> {
     use std::process::Stdio;
-    let status = std::process::Command::new(program)
+    let mut command = std::process::Command::new(program);
+    command
         .arg(url)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", program.display())))?;
-    match status.success() {
-        true => Ok(()),
-        false => Err(io::Error::other(format!("{}: {status}", program.display()))),
+        .stderr(Stdio::null());
+    // A session of its own: a browser for text has no terminal to take.
+    #[cfg(unix)]
+    // SAFETY: `setsid` may be called between fork and exec.
+    unsafe {
+        use std::os::unix::process::CommandExt;
+        command.pre_exec(|| match libc::setsid() {
+            -1 => Err(io::Error::last_os_error()),
+            _ => Ok(()),
+        });
     }
+    let mut child = command
+        .spawn()
+        .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", program.display())))?;
+    let until = std::time::Instant::now() + within;
+    while std::time::Instant::now() < until {
+        match child.try_wait()? {
+            Some(status) if status.success() => return Ok(()),
+            Some(status) => {
+                let why = format!("{}: {status}", program.display());
+                return Err(io::Error::other(why));
+            }
+            None => std::thread::sleep(std::time::Duration::from_millis(50)),
+        }
+    }
+    // Its end is waited for, so that none is left as a zombie.
+    std::thread::spawn(move || child.wait());
+    Ok(())
 }
 
 #[cfg(windows)]
@@ -153,6 +194,43 @@ mod tests {
         }
     }
 
+    #[test]
+    fn without_a_desktop_nothing_is_opened() {
+        let with = |vars: &'static [&str]| move |name: &str| vars.contains(&name);
+        assert!(has_desktop("macos", with(&[])));
+        assert!(!has_desktop("macos", with(&["SSH_CONNECTION"])));
+        assert!(has_desktop("windows", with(&[])));
+        assert!(!has_desktop("windows", with(&["SSH_CONNECTION"])));
+        assert!(!has_desktop("linux", with(&[])));
+        assert!(has_desktop("linux", with(&["DISPLAY", "SSH_CONNECTION"])));
+        assert!(has_desktop("linux", with(&["WAYLAND_DISPLAY"])));
+    }
+
+    /// An opener that goes on is not waited for, and its later end is no error.
+    /// It has no terminal.
+    #[cfg(unix)]
+    #[test]
+    fn an_opener_that_goes_on_is_left_to_itself() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let (program, got) = (tmp.path().join("opener"), tmp.path().join("got"));
+        let script = format!(
+            "#!/bin/sh\n(: < /dev/tty) 2>/dev/null && echo tty > '{0}' || echo none > '{0}'\nexit 3\n",
+            got.display()
+        );
+        std::fs::write(&program, script).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // It may take long to begin.
+        let within = std::time::Duration::ZERO;
+        run(program.as_os_str(), "https://example.com/", within).unwrap();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while !std::fs::read_to_string(&got).is_ok_and(|s| s.ends_with('\n')) {
+            assert!(std::time::Instant::now() < until, "it never ran");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(std::fs::read_to_string(&got).unwrap(), "none\n");
+    }
+
     /// `&`, `$()` and `;` reach the opener as they are.
     #[cfg(unix)]
     #[test]
@@ -167,11 +245,11 @@ mod tests {
         std::fs::write(&program, script).unwrap();
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
         let url = "https://example.com/?a=1&b=$(id);c='x'";
-        run(program.as_os_str(), url).unwrap();
+        run(program.as_os_str(), url, FAILS_WITHIN).unwrap();
         assert_eq!(std::fs::read_to_string(&got).unwrap(), format!("1|{url}|"));
 
         std::fs::write(&program, "#!/bin/sh\nexit 3\n").unwrap();
-        assert!(run(program.as_os_str(), url).is_err());
-        assert!(run(tmp.path().join("gone").as_os_str(), url).is_err());
+        assert!(run(program.as_os_str(), url, FAILS_WITHIN).is_err());
+        assert!(run(tmp.path().join("gone").as_os_str(), url, FAILS_WITHIN).is_err());
     }
 }

@@ -168,5 +168,6 @@ name). A panel that joined a sandbox which was running already, in a project clo
 `/stop` and then `/restart`, which saves the clone's work to the project and makes a new
 one. `/env` alone lists the variables as `KEY=****`; no part of a value is shown.
 
-If the browser can't be opened for a sign-in page, the TUI shows its address. Only `http`
+If the browser can't be opened for a sign-in page, or there is no desktop (over SSH),
+the TUI shows its address. Only `http`
 and `https` addresses are opened, on macOS, Linux and Windows alike.

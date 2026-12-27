@@ -263,7 +263,7 @@ Notes:
   remain the fallback for agents whose callback binds loopback and cannot be
   forwarded. Only `http` and `https` addresses are opened, on macOS, Linux and
   Windows alike, at most five for a panel in ten minutes; if the browser can't be
-  opened, the TUI shows the address.
+  opened, or there is no desktop (over SSH), the TUI shows the address.
 
 ```bash
 # Add panel and import selected startup env keys
