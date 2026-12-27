@@ -432,6 +432,39 @@ fn plain_exec_dies_with_its_connection() {
     assert!(wait_until(Duration::from_secs(3), || !alive(pid)));
 }
 
+/// Also when the agent finds out as it tells what went wrong: here that the command
+/// closed its input.
+#[test]
+fn plain_exec_dies_with_its_connection_on_an_error() {
+    for v2 in [false, true] {
+        let mut h = Host::connect(leaked_registry());
+        let req = sh("exec <&-; echo pid=$$; exec sleep 300");
+        let mut said = Vec::new();
+        if v2 {
+            h.upgrade();
+            h.v2_json(kind::REQ, &req);
+            said = h.v2_until_output(b"\n");
+        } else {
+            h.v1_send(&req);
+            while !said.contains(&b'\n') {
+                let ev = h.v1_recv().expect("event");
+                said.extend_from_slice(ev["data"].as_str().unwrap_or("").as_bytes());
+            }
+        }
+        let said = String::from_utf8(said).unwrap();
+        let pid = said.trim().strip_prefix("pid=").unwrap().parse().unwrap();
+        for _ in 0..100 {
+            match v2 {
+                true => h.v2_send(kind::STDIN, b"x"),
+                false => h.v1_send(&json!({"type": "stdin", "data": "x"})),
+            }
+        }
+        drop(h);
+        let ended = wait_until(Duration::from_secs(5), || !alive(pid));
+        assert!(ended, "v2: {v2}: the command goes on");
+    }
+}
+
 /// A command that takes no input keeps its connection from reading on, a `KILL` too,
 /// and the host's end may not even reach the guest then: another connection ends
 /// it by its id.

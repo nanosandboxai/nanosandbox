@@ -183,7 +183,9 @@ connection closes. One that reads no input while more is on its way keeps the ag
 from reading on, so it takes no `KILL` either, and libkrun on macOS does not tell
 the guest that the host has closed a connection which has no credit left. The host
 then ends it over another v2 connection: `KILL` with the `id` that its request
-carried (`ExecClient::end`; additive, an older agent ignores both).
+carried (`ExecClient::end`; additive, an older agent ignores both). With
+`NANOSB_EXEC_PROTOCOL=1` there is no v2 connection, and such a command goes on until
+it ends by itself or the sandbox stops.
 
 A **session** (`SESSION_OPEN`) outlives its connection:
 

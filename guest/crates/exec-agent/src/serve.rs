@@ -52,12 +52,27 @@ fn start_plain(
 
 /// v1: one JSON request, then controls for it; fs requests at any time.
 fn serve_v1<R: std::io::Read>(
-    mut reader: R,
+    reader: R,
     writer: Writer,
     registry: &SessionRegistry,
     first: Vec<u8>,
 ) -> Result<(), String> {
-    let mut active: Option<Arc<Proc>> = None;
+    let mut active = None;
+    let ended = frames_v1(reader, writer, registry, first, &mut active);
+    // However it ended, also as nothing could be written any more.
+    if let Some(p) = active {
+        p.kill();
+    }
+    ended
+}
+
+fn frames_v1<R: std::io::Read>(
+    mut reader: R,
+    writer: Writer,
+    registry: &SessionRegistry,
+    first: Vec<u8>,
+    active: &mut Option<Arc<Proc>>,
+) -> Result<(), String> {
     let mut fs_stream: Option<FsStreamState> = None;
     let mut next = Some(first);
 
@@ -66,12 +81,7 @@ fn serve_v1<R: std::io::Read>(
             Some(b) => b,
             None => match read_v1(&mut reader)? {
                 Some(b) => b,
-                None => {
-                    if let Some(p) = active.take() {
-                        p.kill();
-                    }
-                    return Ok(());
-                }
+                None => return Ok(()),
             },
         };
 
@@ -100,9 +110,9 @@ fn serve_v1<R: std::io::Read>(
             writer.error("a command is already running")?;
             continue;
         }
-        active = None;
+        *active = None;
         match start_plain(req, &writer, registry) {
-            Ok(p) => active = Some(p),
+            Ok(p) => *active = Some(p),
             Err(e) => {
                 writer.error(e)?;
                 writer.exit(127)?;
@@ -187,24 +197,30 @@ fn json<T: serde::de::DeserializeOwned>(payload: &[u8]) -> Result<T, String> {
 
 /// v2: binary frames; plain commands, fs requests and persistent sessions.
 fn serve_v2<R: std::io::Read>(
-    mut reader: R,
+    reader: R,
     writer: Writer,
     registry: &SessionRegistry,
 ) -> Result<(), String> {
     let mut target = Target::None;
+    let ended = frames_v2(reader, &writer, registry, &mut target);
+    // However it ended, also as nothing could be written any more.
+    target.release(registry, &writer);
+    ended
+}
+
+fn frames_v2<R: std::io::Read>(
+    mut reader: R,
+    writer: &Writer,
+    registry: &SessionRegistry,
+    target: &mut Target,
+) -> Result<(), String> {
     let mut fs_stream: Option<FsStreamState> = None;
 
     loop {
         let frame = match read_v2(&mut reader) {
             Ok(Some(f)) => f,
-            Ok(None) => {
-                target.release(registry, &writer);
-                return Ok(());
-            }
-            Err(e) => {
-                target.release(registry, &writer);
-                return Err(e);
-            }
+            Ok(None) => return Ok(()),
+            Err(e) => return Err(e),
         };
         let busy = || target.proc().is_some_and(|p| !p.is_finished());
         let result: Result<(), String> = match frame.kind {
@@ -214,10 +230,10 @@ fn serve_v2<R: std::io::Read>(
                 } else {
                     match json::<ExecRequest>(&frame.payload) {
                         Ok(req) => {
-                            target.release(registry, &writer);
-                            match start_plain(req, &writer, registry) {
+                            target.release(registry, writer);
+                            match start_plain(req, writer, registry) {
                                 Ok(p) => {
-                                    target = Target::Plain(p);
+                                    *target = Target::Plain(p);
                                     Ok(())
                                 }
                                 Err(e) => writer.error(e).and_then(|_| writer.exit(127)),
@@ -250,7 +266,7 @@ fn serve_v2<R: std::io::Read>(
                 target.proc().inspect(|p| p.signal(m.signal));
             }),
             kind::FS_REQ => match json::<FsRequest>(&frame.payload) {
-                Ok(fs) => handle_fs(fs, &mut fs_stream, &writer)
+                Ok(fs) => handle_fs(fs, &mut fs_stream, writer)
                     .or_else(|e| writer.fs(&nanosb_protocol::FsResponse::error(e))),
                 Err(e) => writer.fs(&nanosb_protocol::FsResponse::error(e)),
             },
@@ -265,12 +281,12 @@ fn serve_v2<R: std::io::Read>(
                     });
                     match parsed {
                         Ok((req, policy)) => {
-                            target.release(registry, &writer);
+                            target.release(registry, writer);
                             let w = writer.clone();
                             match registry.open(req, policy, writer.clone(), move || w.started(0)) {
                                 Ok((id, p)) => {
                                     let info = registry.info(&id);
-                                    target = Target::Session(id, p);
+                                    *target = Target::Session(id, p);
                                     match info {
                                         Some(i) => writer.v2_json(kind::SESSION_INFO, &i),
                                         None => Ok(()),
@@ -285,20 +301,20 @@ fn serve_v2<R: std::io::Read>(
             }
             kind::SESSION_ATTACH => match json::<SessionAttach>(&frame.payload) {
                 Ok(a) => {
-                    target.release(registry, &writer);
+                    target.release(registry, writer);
                     let w = writer.clone();
                     registry
                         .attach(&a.id, a.since, writer.clone(), move |info| {
                             w.v2_json(kind::SESSION_INFO, info)
                         })
-                        .map(|p| target = Target::Session(a.id, p))
+                        .map(|p| *target = Target::Session(a.id, p))
                 }
                 Err(e) => Err(e),
             },
             kind::SESSION_DETACH => {
-                if let Target::Session(id, _) = &target {
-                    registry.detach(id, &writer);
-                    target = Target::None;
+                if let Target::Session(id, _) = &*target {
+                    registry.detach(id, writer);
+                    *target = Target::None;
                 }
                 Ok(())
             }
@@ -323,7 +339,6 @@ fn serve_v2<R: std::io::Read>(
             // A write failure means the connection is gone; anything else is
             // reported to the host and the connection keeps serving.
             if e.starts_with("write:") {
-                target.release(registry, &writer);
                 return Err(e);
             }
             writer.error(e)?;

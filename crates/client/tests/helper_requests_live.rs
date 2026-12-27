@@ -12,7 +12,9 @@ use live_common::{start_daemon, Daemon, SandboxGuard};
 use nanosb_client::connection::Connection;
 use nanosb_client::{SandboxBuilder, SandboxClient};
 use nanosb_platform::local::LocalStream;
-use nanosb_protocol::{write_message, ExecRequest, GuestEvent, HelloRequest, Request, Response};
+use nanosb_protocol::{
+    read_message, write_message, ExecRequest, GuestEvent, HelloRequest, Request, Response,
+};
 
 fn sandbox(d: &Daemon, name: &str) -> SandboxGuard {
     let client = SandboxClient::connect(&d.socket).unwrap();
@@ -275,5 +277,61 @@ fn a_command_that_reads_nothing_ends_with_its_client() {
             assert!(std::time::Instant::now() < until, "{secs}: goes on");
             std::thread::sleep(Duration::from_millis(100));
         }
+    }
+}
+
+/// A command that closes its input and writes on without end, while more input is
+/// under way: the guest's error ends the stream and the command with it, and the
+/// sandbox answers others.
+#[test]
+#[ignore = "boots a microVM"]
+fn a_command_that_closes_its_input_and_writes_on_ends_with_its_stream() {
+    let d = start_daemon("closed");
+    let sb = sandbox(&d, "closed");
+    let on = sb.client.sandbox(sb.name.clone());
+    let own = nanosb_client::sandbox_control_socket(&sb.name);
+    for round in 0..6 {
+        let socket = [&d.socket, &own][round % 2];
+        let mut writer = LocalStream::connect(socket).unwrap();
+        let limit = Some(Duration::from_secs(20));
+        writer.set_read_timeout(limit).unwrap();
+        writer.set_write_timeout(limit).unwrap();
+        let mut reader = std::io::BufReader::new(writer.try_clone().unwrap());
+        let mut next = || {
+            read_message::<_, Response>(&mut reader, &mut String::new())
+                .expect("no answer in time")
+                .expect("hung up")
+        };
+        let mut req = command(&sb, "head -c 3; exec <&-; exec yes");
+        if socket == &own {
+            req.name = None;
+        }
+        let hello = Request::Hello(HelloRequest::current("test"));
+        for ask in [hello, Request::ExecStream(Box::new(req))] {
+            write_message(&mut writer, &ask).unwrap();
+        }
+        let input = std::thread::spawn(move || {
+            let data = "x".repeat(32 << 10);
+            for _ in 0..64 {
+                let data = data.clone();
+                if write_message(&mut writer, &Request::ExecInput { data }).is_err() {
+                    break;
+                }
+            }
+            writer
+        });
+        loop {
+            match next() {
+                Response::Guest(GuestEvent::Error { .. }) => break,
+                Response::Guest(GuestEvent::Exit { code }) => panic!("{round}: exit {code}"),
+                Response::Error(e) => panic!("{round}: {e}"),
+                _ => {}
+            }
+        }
+        let mut writer = input.join().unwrap();
+        write_message(&mut writer, &Request::Ping).unwrap();
+        assert!(matches!(next(), Response::Pong { .. }), "{round}");
+        let count = "sleep 1; ps | grep -c '[y]es$'; true";
+        assert_eq!(on.shell(count).unwrap().stdout.trim(), "0", "{round}");
     }
 }

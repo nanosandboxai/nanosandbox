@@ -1477,7 +1477,7 @@ fn stream_exec_stream(
     let end = || {
         let _ = connection.shutdown();
         if let Err(e) = c.end(&id) {
-            tracing::warn!("ending a command whose client left: {e}");
+            tracing::warn!("ending a command whose stream is over: {e}");
         }
     };
     let input_reader = &mut *reader;
@@ -1492,14 +1492,17 @@ fn stream_exec_stream(
         let result = exec_output_loop(&mut handle, &out, &done);
         over.store(true, Ordering::SeqCst);
         watch.thread().unpark();
-        // Nobody reads the output any more: the client left. Input may still be
-        // written, and libkrun waits for a reader, which holds up the whole sandbox.
-        if result.is_err() {
-            end();
+        // Nobody reads the output any more: libkrun waits for a reader of what still
+        // comes, which holds up the whole sandbox, and input may still be written.
+        match result {
+            Ok(true) => drop(connection.shutdown()),
+            // The client left, or the guest's error was the last frame: the command
+            // may go on.
+            _ => end(),
         }
         done.store(true, Ordering::SeqCst);
         let next = input.join().unwrap_or_default();
-        result.map(|()| next)
+        result.map(|_| next)
     })?;
     let _ = reader.get_ref().set_read_timeout(None);
     Ok(next)
@@ -1524,13 +1527,14 @@ fn say_last(out: &Mutex<LocalStream>, done: &AtomicBool, resp: &Response) -> std
     }
 }
 
-/// Stream guest output frames to the client until the exec terminates. `done` is
-/// set with the last frame: nothing is sent behind it.
+/// Stream guest output frames to the client until the exec terminates; `true` when
+/// that was the command's exit. `done` is set with the last frame: nothing is sent
+/// behind it.
 fn exec_output_loop(
     handle: &mut ExecHandle,
     out: &Mutex<LocalStream>,
     done: &AtomicBool,
-) -> std::io::Result<()> {
+) -> std::io::Result<bool> {
     let (code, err_msg) = loop {
         match handle.next_event(None) {
             Ok(Some(ExecEvent::Output(chunk))) => {
@@ -1554,7 +1558,7 @@ fn exec_output_loop(
             message: "exec stream closed before exit".to_string(),
         },
     };
-    say_last(out, done, &Response::Guest(exit))
+    say_last(out, done, &Response::Guest(exit)).map(|()| code.is_some())
 }
 
 /// How long input that a client left behind may lie without any of it being taken.
@@ -3147,6 +3151,60 @@ mod tests {
             .unwrap();
         let answer = next();
         assert!(matches!(answer, Response::Pong { .. }), "{answer:?}");
+        let _ = std::fs::remove_dir_all(&h.dir);
+    }
+
+    /// A guest that says what went wrong while the command goes on (it closed its
+    /// input, say): the stream is over, so nobody reads the output any more. The
+    /// command ends with it, and the connection serves the next request.
+    #[test]
+    fn a_command_ends_with_the_error_that_ends_its_stream() {
+        use nanosb_platform::local::LocalListener;
+        let h: &TestHarness = Box::leak(Box::new(TestHarness::new()));
+        let listener = LocalListener::bind(&h.dir.join("exec.sock")).unwrap();
+        let (server, client) = pair();
+        let limit = Some(Duration::from_secs(5));
+        client.set_read_timeout(limit).unwrap();
+        std::thread::spawn(move || {
+            let reader = BufReader::new(server.try_clone().unwrap());
+            let hello = HelloRequest::new("test", PROTOCOL_VERSION);
+            serve(server, reader, &h.ctx(), hello);
+        });
+        let mut writer = client.try_clone().unwrap();
+        writer
+            .write_all(b"{\"type\":\"exec_stream\",\"command\":\"cat\"}\n")
+            .unwrap();
+        let mut guest = guest_starts(&listener);
+        // More than the connection holds: the supervisor is stuck with it.
+        let input = serde_json::json!({"type": "exec_input", "data": "x".repeat(4 << 20)});
+        writer.write_all(format!("{input}\n").as_bytes()).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        let (gone, ended) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let error = serde_json::json!({"type": "error", "message": "Broken pipe"});
+            guest_write(&mut guest, error);
+            let said = serde_json::json!({"type": "stdout", "data": "y"}).to_string();
+            let said = [&(said.len() as u32).to_le_bytes(), said.as_bytes()].concat();
+            while guest.write_all(&said).is_ok() {}
+            let _ = gone.send(());
+        });
+        let mut reader = BufReader::new(client);
+        let mut next = || {
+            let mut line = String::new();
+            reader.read_line(&mut line).expect("no answer in time");
+            serde_json::from_str::<Response>(line.trim()).unwrap()
+        };
+        assert!(matches!(next(), Response::HelloOk(_)));
+        assert!(matches!(next(), Response::Ok { .. }));
+        let last = next();
+        assert!(
+            matches!(last, Response::Guest(GuestEvent::Error { .. })),
+            "{last:?}"
+        );
+        writer.write_all(b"{\"type\":\"ping\"}\n").unwrap();
+        assert!(matches!(next(), Response::Pong { .. }));
+        let within = Duration::from_secs(5);
+        ended.recv_timeout(within).expect("the command goes on");
         let _ = std::fs::remove_dir_all(&h.dir);
     }
 
