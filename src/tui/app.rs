@@ -590,9 +590,33 @@ pub struct Lacks {
 /// says how it ended is handled. Nobody else knows of what it made meanwhile.
 pub struct PanelStart {
     pub sandbox: String,
+    /// The save of the last run's work that it waits for.
+    pub backup: Option<StopBackup>,
     /// Set to `true`, it is given up and undone.
     pub cancel: tokio::sync::watch::Sender<bool>,
     pub task: tokio::task::JoinHandle<StartEnd>,
+}
+
+/// The save in the background of the work of a sandbox that ended by itself.
+pub struct Backup {
+    pub stop: StopBackup,
+    pub task: tokio::task::JoinHandle<()>,
+}
+
+/// Ends a [`Backup`].
+#[derive(Clone)]
+pub struct StopBackup {
+    pub clone: std::path::PathBuf,
+    /// Asked for before the save itself began.
+    pub asked: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl StopBackup {
+    /// What was saved stays saved, and the clone is as it was. Its task ends then.
+    pub fn stop(&self) {
+        self.asked.store(true, std::sync::atomic::Ordering::SeqCst);
+        sandbox::clone_worker::stop_saving(&self.clone);
+    }
 }
 
 /// A [`PanelStart`] that is being undone.
@@ -633,8 +657,8 @@ pub struct App {
     /// See [`Saving`].
     pub saving: Saving,
     /// The work of sandboxes that ended by themselves, which goes to the project
-    /// while its clone stays: the panel, its clone, and the save.
-    pub backups: HashMap<u64, (std::path::PathBuf, tokio::task::JoinHandle<()>)>,
+    /// while its clone stays, by panel.
+    pub backups: HashMap<u64, Backup>,
     /// What the kill under way deletes that is saved nowhere, if it was told.
     pub kill_loses: Option<String>,
     /// Panels whose sandbox ended while another was being killed: they are

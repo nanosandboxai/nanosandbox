@@ -4996,7 +4996,7 @@ mod a_start_under_way {
     impl Case {
         async fn backed_up(&mut self) {
             self.until("its work is saved", |c| {
-                c.app.backups.values().all(|(_, save)| save.is_finished())
+                c.app.backups.values().all(|b| b.task.is_finished())
             })
             .await;
         }
@@ -5155,6 +5155,49 @@ mod a_start_under_way {
         let said = c.app.system_messages.iter().map(|m| m.content.as_str());
         let said: String = said.collect();
         assert!(said.contains(&format!("as refs/nanosb/{id}.")), "{said}");
+    }
+
+    /// Nobody starts a sandbox while the work of its last run is saved, and `/quit` during
+    /// a `/restart` that waits for that save makes no second one beside it.
+    #[tokio::test]
+    async fn a_start_waits_for_the_save_of_the_last_run() {
+        for quits in [false, true] {
+            let (mut c, clone) = Case::with_work_and_env("end-save", "runs").await;
+            c.app.offered_restart = None;
+            // Another program saves the clone just now, so this save takes a while.
+            let id = clone.file_name().unwrap().to_string_lossy().into_owned();
+            let marker = clone.with_file_name(format!(".saving-{id}"));
+            let other = nanosb_platform::sys::try_lock_exclusive(&marker).unwrap();
+            assert!(other.is_some());
+            c.ends().await;
+            let dir = sandbox_dir(&c.name);
+            c.until("the save began", |_| nanosb_host::starting::under_way(&dir))
+                .await;
+            assert_eq!(c.saved_work(), "");
+            c.restart().await;
+            let start = c.app.starts.values().next().unwrap();
+            let backup = start.backup.clone().unwrap();
+            assert_eq!(backup.clone, clone);
+            let release = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(500));
+                let _ = std::fs::remove_file(&marker);
+                drop(other);
+            });
+            if quits {
+                c.app.should_quit = true;
+                shut_down(&mut c.app, &mut c.rx, None).await;
+                assert!(backup.asked.load(std::sync::atomic::Ordering::SeqCst));
+                let project = c.app.project_path.clone().unwrap();
+                let _ = sandbox::session::Session::delete(&project, true);
+            } else {
+                c.until("it is started", |c| c.app.starts.is_empty()).await;
+                assert_eq!(c.error(), None);
+            }
+            release.join().unwrap();
+            // Once: a second save beside it would have put the first one's aside.
+            assert_eq!(c.saved_work(), "by the agent");
+            c.goes_on_in(&clone);
+        }
     }
 
     /// Nobody is told to go on in a clone that is gone, and a new one is named as new.

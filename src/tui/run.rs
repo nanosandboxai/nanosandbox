@@ -512,9 +512,15 @@ pub(crate) async fn shut_down(
     for clone in app.saving.values() {
         sandbox::clone_worker::stop_saving(clone);
     }
-    for (_, (clone, task)) in app.backups.drain() {
-        sandbox::clone_worker::stop_saving(&clone);
-        let _ = task.await;
+    for (_, backup) in app.backups.drain() {
+        backup.stop.stop();
+        let _ = backup.task.await;
+    }
+    // A start that waits for such a save ends with it.
+    for start in app.starts.values() {
+        if let Some(backup) = &start.backup {
+            backup.stop();
+        }
     }
 
     // The starts under way: nobody else would stop what they make.
@@ -1869,6 +1875,11 @@ fn sandbox_ended(
     let mount = mount.filter(|_| there && !panel.made_elsewhere);
     if let Some(supervisor) = supervisor {
         let (tx, title) = (tx.clone(), name.clone());
+        let stop = super::app::StopBackup {
+            clone: clone.unwrap_or_default(),
+            asked: Default::default(),
+        };
+        let asked = stop.asked.clone();
         let task = move || {
             let dir = nanosb_host::supervisor::sandbox_dir(&supervisor);
             // Never the VM of a run that `/restart` begins meanwhile.
@@ -1880,9 +1891,16 @@ fn sandbox_ended(
             else {
                 return;
             };
-            // Somebody who works there may be in the middle of a commit.
+            // Somebody who works there may be in the middle of a commit. A start of this
+            // one waits, or is refused, until the save is over.
             let root = nanosb_host::supervisor::sandboxes_root();
             if nanosb_host::clone_ops::running_user_of(&root, &clone).is_some() {
+                return;
+            }
+            let Ok(_held) = nanosb_host::starting::claim(&dir) else {
+                return;
+            };
+            if asked.load(std::sync::atomic::Ordering::SeqCst) {
                 return;
             }
             if let Err(e) = mount.suspend() {
@@ -1893,10 +1911,11 @@ fn sandbox_ended(
             }
         };
         // Heard of twice: the first save is enough.
-        let under_way = app.backups.get(&id).is_some_and(|(_, t)| !t.is_finished());
+        let under_way = app.backups.get(&id);
+        let under_way = under_way.is_some_and(|b| !b.task.is_finished());
         if !under_way {
             let task = tokio::task::spawn_blocking(task);
-            app.backups.insert(id, (clone.unwrap_or_default(), task));
+            app.backups.insert(id, super::app::Backup { stop, task });
         }
     }
     app.set_status_message(format!("'{name}' sandbox ended; see panel output.{work}"));
@@ -2045,11 +2064,11 @@ fn finish_kill(
     };
     // One save at a time: that of a sandbox that ended by itself is waited for.
     let backup = (!kill.keep_clone).then(|| app.backups.remove(&panel_id));
-    if let Some((_, save)) = backup.flatten().filter(|(_, save)| !save.is_finished()) {
+    if let Some(save) = backup.flatten().filter(|b| !b.task.is_finished()) {
         app.killing = Some(kill);
         let tx = tx.clone();
         tokio::spawn(async move {
-            let _ = save.await;
+            let _ = save.task.await;
             let _ = tx.send(AppEvent::PanelDown { panel_id, down });
         });
         return;
@@ -2106,8 +2125,8 @@ fn finish_kill(
             }
         },
         (Ok(()), true) => {
-            if let Some((clone, _)) = app.backups.remove(&panel_id) {
-                std::thread::spawn(move || sandbox::clone_worker::stop_saving(&clone));
+            if let Some(backup) = app.backups.remove(&panel_id) {
+                std::thread::spawn(move || backup.stop.stop());
             }
             keep_clone_note(panel, clone.as_deref())
         }
@@ -2432,6 +2451,8 @@ fn start_panel_as(
     // What to say if a sandbox that ran before gets another clone.
     let mut new_clone = None;
     let backup = app.backups.remove(&panel_id);
+    let backup = backup.filter(|b| !b.task.is_finished());
+    let stop = backup.as_ref().map(|b| b.stop.clone());
     if let Some(panel) = app.panels.iter_mut().find(|p| p.panel_id == panel_id) {
         panel.env_changed = false;
         panel.stop_asked = false;
@@ -2454,10 +2475,10 @@ fn start_panel_as(
     let tx = tx.clone();
     let task = tokio::spawn(async move {
         let name = config.sandbox.name.clone();
-        if let Some((_, save)) = backup.filter(|(_, save)| !save.is_finished()) {
+        if let Some(save) = backup {
             let message = "Saving the work of its last run...".into();
             let _ = tx.send(AppEvent::SandboxCreating { panel_id, message });
-            let _ = save.await;
+            let _ = save.task.await;
         }
         if !stop_first && try_attach_supervisor(&config, kept.as_ref(), panel_id, &tx).await {
             return StartEnd::Ready;
@@ -2482,6 +2503,7 @@ fn start_panel_as(
     });
     let start = PanelStart {
         sandbox,
+        backup: stop,
         cancel,
         task,
     };
