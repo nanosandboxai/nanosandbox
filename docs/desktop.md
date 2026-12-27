@@ -4617,7 +4617,10 @@ image only, which cuts its value with "…", never below 72 px (`fitName`).
   3 min ago" (Failed in red), "Starting · Starting microVM · 12 s" (the boot
   phase from `state.json` `boot`, `sandbox_boot_phase`, read every second
   while it starts), "Paused" (`state.json` has no paused time); the exact time is
-  the tooltip. No agent · project subtitle: the agent is in the table, the
+  the tooltip. Once the last run is read, **Failed** is what its card says too
+  (a stop the app asked for is no failure, whatever the list's state is). An
+  exit code 255 means "not known": neither this line nor the table's State
+  cell shows it ("stopped", "error"). No agent · project subtitle: the agent is in the table, the
   project in the details.
 - **••• menu** (⌘., or Ctrl+Shift+. on Linux, from anywhere in the drawer;
   Esc closes the menu first, the drawer on a second Esc): Snapshot, Fork
