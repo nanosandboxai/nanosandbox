@@ -1752,7 +1752,10 @@ pub fn clones_in(clones: &Path) -> std::io::Result<Vec<PathBuf>> {
     Ok(out)
 }
 
-/// Longer than any removal keeps a clone aside.
+/// For how long a clone that is aside is left to the removal that moved it. That one
+/// looks at all of the clone once more there, which takes seconds for a large one. If
+/// it takes longer than this and the clone gets its name back meanwhile, the removal
+/// does not find it any more, and leaves it.
 const ASIDE_MAX: std::time::Duration = std::time::Duration::from_secs(120);
 
 /// Finish the deletions in `clones` that were cut short, and give the clones their
