@@ -2401,17 +2401,17 @@ mod cli {
                     }
                     let asked = client.read_state();
                     let _ = client.stop(true);
-                    // A stop brings the sandbox's work to the project first
-                    // (Windows), for as long as that moves on.
-                    let deadline =
-                        std::time::Instant::now() + std::time::Duration::from_secs(2 * 60 * 60);
+                    // And as long as a save of its work moves on (Windows).
+                    let mut wait = nanosb_host::supervisor::save_progress::StopWait::new(
+                        crate::supervisor::GRACEFUL_STOP_WAIT,
+                    );
                     let mut reached = false;
                     loop {
                         if client.over_since(asked.as_ref()) {
                             reached = true;
                             break;
                         }
-                        if std::time::Instant::now() > deadline || !client.is_running() {
+                        if wait.over(client.sandbox_dir()) || !client.is_running() {
                             reached |= client.read_state().is_some_and(|s| {
                                 matches!(
                                     s.state,
