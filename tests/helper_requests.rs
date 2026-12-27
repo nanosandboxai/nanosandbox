@@ -703,6 +703,19 @@ fn an_upload_ends_when_the_supervisor_is_gone() {
     client.still_works();
 }
 
+/// Say that a part of this test was not run. On GitHub as a warning of the run,
+/// which is there for a green one, too: not through `println!`, whose output the
+/// test harness keeps for a failure.
+fn skipped(why: &str) {
+    let current = std::thread::current();
+    let test = current.name().unwrap_or("a test");
+    let line = match std::env::var_os("GITHUB_ACTIONS") {
+        Some(_) => format!("\n::warning title=Not run::helper_requests, {test}: {why}\n"),
+        None => format!("\nSKIPPED {test}: {why}\n"),
+    };
+    let _ = std::io::Write::write_all(&mut std::io::stdout(), line.as_bytes());
+}
+
 /// The verbs below need a VM driver.
 fn has_driver(helper: &Helper) -> bool {
     let mut client =
@@ -710,7 +723,7 @@ fn has_driver(helper: &Helper) -> bool {
     match client.ask(&Request::Hello(HelloRequest::current("test"))) {
         Response::HelloOk(h) if h.supports(Capability::Exec) => true,
         _ => {
-            eprintln!("SKIPPED: this helper has no VM driver");
+            skipped("this helper has no VM driver (Windows without the hypervisor's files)");
             false
         }
     }
