@@ -27,8 +27,8 @@ const PLACES: &[(&str, usize, &str)] = &[
     ),
     (
         "runtime/crates/runtime/src/runtime/whp/workspace.rs",
-        2,
-        "Windows: the user's project (also one setting of it, for the guest's git), a bundle's branch",
+        3,
+        "Windows: the user's project (also one setting of it, for the guest's git), a bundle's branch, which version git is",
     ),
     (
         "sandbox/crates/sandbox/src/bring.rs",

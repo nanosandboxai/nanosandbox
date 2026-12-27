@@ -1055,6 +1055,12 @@ impl WhpRuntime {
         info!("Started WHP VM for sandbox '{}' (pid {})", id, pid);
         // Files of a shared folder that an earlier, interrupted start moved aside.
         sb.boot_notices.extend(handle.notices());
+        if let Some(ws) = &sb.workspace {
+            // Not first at its stop, when the work is there.
+            let saves = matches!(ws.repo, workspace::HostRepo::WorkTree(_));
+            let old = saves.then(workspace::old_git).flatten();
+            sb.boot_notices.extend(old.map(|why| format!("{why}.")));
+        }
         // The next start of this size takes a spare instead of building one.
         if let Some(dir) = spare_dir {
             std::thread::spawn(move || {
@@ -1750,19 +1756,34 @@ mod tests {
         assert_eq!(guest_env(&c, true)["NANOSB_PIDS_MAX"], "64");
     }
 
-    /// The user's own settings for git by environment, and ours beside them.
+    /// The user's own settings for git by environment, and ours beside them. What the
+    /// folder's git says of line ends is the repository's own here, not this machine's.
     #[test]
     fn the_boot_has_both_the_users_git_settings_and_ours() {
-        let tmp = tempfile::tempdir().unwrap();
         let mut c = cfg();
         let name = "GIT_CONFIG_PARAMETERS";
         c.env.insert(name.into(), "'user.name=me'".into());
-        let env = boot_env(&c, true, Some(tmp.path()));
-        assert_eq!(
-            env[name],
-            "'gc.auto=0' 'maintenance.auto=false' 'user.name=me'"
-        );
         assert_eq!(boot_env(&c, true, None)[name], "'user.name=me'");
+        let ends = "'core.autocrlf=input' 'core.safecrlf=false' ";
+        for (crlf, ours) in [("false", ""), ("true", ends)] {
+            let tmp = tempfile::tempdir().unwrap();
+            for args in [&["init", "-q"][..], &["config", "core.autocrlf", crlf]] {
+                let mut git = std::process::Command::new("git");
+                assert!(git
+                    .arg("-C")
+                    .arg(tmp.path())
+                    .args(args)
+                    .status()
+                    .unwrap()
+                    .success());
+            }
+            let env = boot_env(&c, true, Some(tmp.path()));
+            assert_eq!(
+                env[name],
+                format!("'gc.auto=0' 'maintenance.auto=false' {ours}'user.name=me'"),
+                "core.autocrlf={crlf}"
+            );
+        }
     }
 
     #[test]

@@ -135,6 +135,31 @@ fn run(mut c: Command, what: &str) -> Result<String> {
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
+/// The oldest git on this computer that a save works with: `git fetch --stdin` came with
+/// 2.29, `git rev-parse --path-format` (for the contents in Git LFS) with 2.31.
+const GIT_MIN: (u32, u32) = (2, 31);
+
+/// Why this computer's git can't save a sandbox's own disk, if it is too old for it.
+/// Said when such a sandbox starts, and when a save fails.
+pub(super) fn old_git() -> Option<String> {
+    let mut ask = Command::new("git");
+    ask.arg("version");
+    too_old(&run(ask, "git version").ok()?)
+}
+
+fn too_old(said: &str) -> Option<String> {
+    // `git version 2.45.1.windows.1`
+    let version = said.trim().strip_prefix("git version ")?;
+    let mut parts = version.split('.').map(|p| p.parse::<u32>().ok());
+    let known = (parts.next()??, parts.next()??);
+    (known < GIT_MIN).then(|| {
+        format!(
+            "git on this computer is {version}: saving this sandbox's work to the project needs {}.{} or newer. Update git, then stop the sandbox; until then its work stays on its own disk",
+            GIT_MIN.0, GIT_MIN.1
+        )
+    })
+}
+
 fn ws_error(msg: String) -> Error {
     Error::SandboxCreationFailed(format!("workspace: {msg}"))
 }
@@ -662,7 +687,12 @@ impl Workspace {
         let since = (!had.is_empty()).then_some(&since);
         let name = new.then_some(OUT);
         let done = fetch_bundle(&git, &self.dir, name, &private, &branch, due, since);
-        let mut done = done.map_err(ws_error)?;
+        let mut done = done.map_err(|e| {
+            ws_error(match old_git() {
+                Some(old) => format!("{old} ({e})"),
+                None => e,
+            })
+        })?;
         let _ = std::fs::remove_file(self.dir.join(OUT));
         let refused = done.unsaved();
         let mut over = None;
@@ -811,7 +841,7 @@ impl Workspace {
             return Err(ws_error("stopped".to_string()));
         }
         self.progress.stop.store(false, Ordering::SeqCst);
-        let _stopping = crate::runtime::workspace_fetch::Stopping::on(&self.progress.stop);
+        let _stopping = crate::runtime::workspace_fetch::Stopping::on(&self.progress);
         let first = self.commit_guest(client, kill, false);
         self.step()?;
         let first = first.and_then(|_| self.pull_guest(client));
@@ -972,19 +1002,27 @@ pub(super) fn watch(
 ) {
     std::thread::spawn(move || {
         let client = ExecClient::new(&sock).with_io_timeout(Duration::from_secs(30));
+        // One that fails is tried less and less often, up to about once a minute.
+        let mut failed = 0u32;
+        let mut wait = 1u32;
         loop {
             std::thread::sleep(POLL);
+            wait = wait.saturating_sub(1);
             if stop.load(Ordering::SeqCst)
                 || exited.lock().unwrap_or_else(|p| p.into_inner()).is_some()
             {
                 break;
             }
-            if !client.is_available() {
+            if wait > 0 || !client.is_available() {
                 continue;
             }
             match ws.sync_changes(&client) {
-                Ok(()) => {}
-                Err(e) => debug!("workspace auto-sync: {e}"),
+                Ok(()) => failed = 0,
+                Err(e) => {
+                    failed += 1;
+                    wait = 1 << failed.min(5);
+                    debug!("workspace auto-sync: {e}");
+                }
             }
         }
         if !stop.load(Ordering::SeqCst) {
@@ -1681,6 +1719,25 @@ mod tests {
         assert!(left[0].contains("no git repository"), "{left:?}");
         let said = ws.unsaved_notice(&left[0]);
         assert!(said.contains("copy out what you need"), "{said}");
+    }
+
+    #[test]
+    fn a_git_that_is_too_old_is_named() {
+        for new in [
+            "git version 2.31.0",
+            "git version 2.45.1.windows.1\n",
+            "git version 3.0.0",
+            "git version 2.50.1 (Apple Git-155)",
+            "nonsense",
+        ] {
+            assert_eq!(too_old(new), None, "{new}");
+        }
+        let why = too_old("git version 2.28.0.windows.1").unwrap();
+        assert!(
+            why.contains("2.28.0.windows.1") && why.contains("2.31"),
+            "{why}"
+        );
+        assert!(too_old("git version 1.9.5").is_some());
     }
 
     /// A save that fails says why, also where git said nothing.

@@ -261,7 +261,9 @@ repositories inside the folder are worked on where they are. `branch:` and
   the sandbox's own disk. For many small files and for file watchers inside the
   project that is faster and closer to Linux, but the work is not in your folder
   until it is saved, and a save does not bring everything (below). It needs a git
-  repository with a commit; any other folder is shared anyway, and `apply` says so.
+  repository with a commit, and git 2.31 or newer on your computer (an older one is named
+  when the sandbox starts: its saves can fail until you update it); any other folder is
+  shared anyway, and `apply` says so.
 
 **Changed after 0.4.0-rc5:** up to it `isolated` was the default on Windows. A
 sandbox made then keeps its own disk, also after an update: nothing is switched
@@ -280,7 +282,8 @@ In detail:
   your repository's `refs/nanosb/<id>`. No branch of yours is written; merge
   that ref (`/apply`, or `git merge refs/nanosb/<id>`) as on macOS and Linux. None of the share limits below apply. Every stop first commits what is not committed yet (in each
   worktree, as the sandbox's user, without hooks) and brings the sandbox's
-  branch to `refs/nanosb/<id>`, its other branches, its tags, a detached HEAD, stashes
+  branch to `refs/nanosb/<id>` (`refs/nanosb/as-…` where another ref is in the way of
+  that name: `a` of `a/b`, `Fix` of `fix`), its other branches, its tags, a detached HEAD, stashes
   and other worktrees with work of their own to `refs/nanosb-more/<id>/…`, and
   its contents in Git LFS to your LFS store, each checked (up to 64 GB at
   once; one that the sandbox has and that can't be brought counts as left there until your
