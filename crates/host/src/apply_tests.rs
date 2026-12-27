@@ -758,10 +758,11 @@ fn apply_on_windows_leaves_no_unsaved_work_behind() {
         let why = err.error.to_string();
         assert!(why.contains("would delete its disk"), "{why}");
         // The dry run and the preview say so too.
-        assert_eq!(p.notice.as_deref(), Some(why.as_str()));
+        assert_eq!((p.refused, p.notice.as_deref()), (true, Some(why.as_str())));
         assert!(fake.calls.borrow().is_empty());
     }
     std::fs::remove_file(dir.join("rw.ext4")).unwrap();
     let same = plan_apply_on(&project_config(&repo), &dir, false, true).unwrap();
+    assert!(!same.refused);
     apply_planned_on(&same, "f", &Fake::default(), false, true).unwrap();
 }

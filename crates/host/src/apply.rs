@@ -333,6 +333,8 @@ pub struct ApplyPlan {
     /// What the user has to know of where the sandbox works
     /// ([`crate::deploy::place_workspace`]).
     pub notice: Option<String>,
+    /// The apply will do nothing but say `notice`: it would lose work.
+    pub refused: bool,
 }
 
 /// Plan one entry against the sandbox state in `sandbox_dir` (its state
@@ -356,7 +358,10 @@ fn plan_apply_on(
     let notice = crate::deploy::place_workspace(sandbox_dir, &mut rc, config.own_disk, windows);
     // Said by the dry run and the desktop's preview; the apply itself refuses.
     let refused = crate::deploy::refuse_disk_loss_on(sandbox_dir, &rc, windows);
-    let notice = refused.err().or(notice);
+    let (refused, notice) = match refused {
+        Err(why) => (true, Some(why)),
+        Ok(()) => (false, notice),
+    };
     let mut extra_mounts = crate::agent::extra_mounts_from_plan(&plan);
     // Pure: Docker wiring is planned (and hashed) here, so `--dry-run`
     // reports the same action as a real apply.
@@ -411,6 +416,7 @@ fn plan_apply_on(
         running,
         desired_hash,
         notice,
+        refused,
     })
 }
 
