@@ -929,15 +929,14 @@ fn a_push_reaches_an_origin_that_is_a_local_folder() {
     }
 }
 
-/// Whichever way it is written, and whichever sandbox has the folder.
+/// Whichever sandbox has the folder; once none has it, by what is there.
 #[test]
 fn an_origin_in_a_sandboxs_folder_is_refused() {
     let bare = |at: &Path| {
         std::fs::create_dir_all(at).unwrap();
         git(at, &["init", "-q", "--bare", "-b", "main"]);
     };
-    // Its own folder, and that of another sandbox.
-    for origin in ["../remote.git", "../../other/remote.git"] {
+    for (origin, has) in [("../remote.git", "sb"), ("../../other/remote.git", "sb2")] {
         let c = Case::new("work", |at| {
             repository(&at.join("work/app"));
             bare(&at.join("work/remote.git"));
@@ -948,19 +947,32 @@ fn an_origin_in_a_sandboxs_folder_is_refused() {
         let sandboxes = c.tmp.path().join("sandboxes");
         let other = c.tmp.path().join("other");
         note(&c.desktop(), &sandboxes, "sb2", &other, false);
-        write(&c.folder.join("app"), "a.txt", "work\n");
-        let info = c.info("app", None);
-        let what = pr::Push {
-            shown: &info.branch,
-            head: &info.review.head,
-            new_branch: Some("work"),
-            commit: Some(("Work", &info.review.uncommitted_state)),
-            confirmed: &info.confirm,
-        };
-        let e = pr::push(&c.target("app"), what, &pr::Tools::default(), None).unwrap_err();
-        assert!(e.message.contains("a sandbox has or had"), "{}", e.message);
-        for at in ["work/remote.git", "other/remote.git"] {
-            assert_eq!(git(&c.tmp.path().join(at), &["for-each-ref"]), "");
+        for name in ["sb", "sb2"] {
+            std::fs::create_dir_all(sandboxes.join(name)).unwrap();
         }
+        write(&c.folder.join("app"), "a.txt", "work\n");
+        let remote = c.folder.join("app").join(origin);
+        let push = || {
+            let info = c.info("app", None);
+            let what = pr::Push {
+                shown: &info.branch,
+                head: &info.review.head,
+                new_branch: Some("work"),
+                commit: Some(("Work", &info.review.uncommitted_state)),
+                confirmed: &info.confirm,
+            };
+            pr::push(&c.target("app"), what, &pr::Tools::default(), None)
+        };
+        let why = push().unwrap_err().message;
+        assert!(why.contains(&format!("the sandbox {has} has")), "{why}");
+        std::fs::remove_dir(sandboxes.join(has)).unwrap();
+        std::fs::create_dir_all(remote.join("hooks")).unwrap();
+        std::fs::write(remote.join("hooks/post-update"), "x").unwrap();
+        let why = push().unwrap_err().message;
+        assert!(why.contains("post-update"), "{why}");
+        assert_eq!(git(&remote, &["for-each-ref"]), "");
+        std::fs::remove_file(remote.join("hooks/post-update")).unwrap();
+        push().unwrap_or_else(|e| panic!("{}", e.message));
+        assert_eq!(git(&remote, &["show", "work:a.txt"]), "work");
     }
 }

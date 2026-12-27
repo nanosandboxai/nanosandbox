@@ -589,15 +589,10 @@ fn ask_remote(
     name: &str,
     tools: &Tools,
 ) -> Result<Remote, ApiError> {
-    let mut cmd = tools.run_in("git", repo);
-    cmd.args(["remote", "get-url", "--push", "--all", "origin"]);
-    let urls = run(cmd, "git remote")?;
-    let urls: Vec<String> = urls.lines().map(str::to_string).collect();
-    refuse_folders(t, repo, &urls)?;
-    let url = urls.first().map(String::as_str).unwrap_or_default();
+    let url = push_address(t, repo, tools)?;
     let branch = format!("refs/heads/{name}");
     let mut cmd = tools.run_in("git", repo);
-    cmd.args(["ls-remote", "--symref", "--", url, "HEAD", &branch]);
+    cmd.args(["ls-remote", "--symref", "--", &url, "HEAD", &branch]);
     // (It mostly waits for the network.)
     let time = Duration::from_secs(45);
     let limits = Limits {
@@ -627,9 +622,15 @@ fn ask_remote(
     Ok(out)
 }
 
-/// `Err` when one of `urls`, or where the contents of files in Git LFS go, is in a
-/// folder that a sandbox has or had.
-fn refuse_folders(t: &BranchTarget, repo: &UserRepo, urls: &[String]) -> Result<(), ApiError> {
+/// The address a push of `t` from `repo` goes to. `Err` when it, or where the
+/// contents of files in Git LFS go, is a repository that a sandbox can change
+/// ([`crate::local_origin`]). Asked anew before each thing that goes there.
+fn push_address(t: &BranchTarget, repo: &UserRepo, tools: &Tools) -> Result<String, ApiError> {
+    let mut cmd = tools.run_in("git", repo);
+    cmd.args(["remote", "get-url", "--push", "--all", "origin"]);
+    let urls = run(cmd, "git remote")?;
+    let mut all: Vec<String> = urls.lines().map(str::to_string).collect();
+    let url = all.first().cloned().unwrap_or_default();
     let (desktop, base, lfs) = match &t.of {
         Of::Clone {
             source, desktop, ..
@@ -639,11 +640,45 @@ fn refuse_folders(t: &BranchTarget, repo: &UserRepo, urls: &[String]) -> Result<
         }
         Of::Folder(f) => (f.desktop(), &*f.start.place.tree, f.start.lfs.clone()),
     };
-    let mut all = urls.to_vec();
-    all.extend(lfs.into_iter().map(|(_, url)| url));
-    let folders = crate::local_origin::folders_of_sandboxes(desktop)
-        .map_err(|e| conflict(format!("The folders of sandboxes can't be read: {e}")))?;
-    crate::local_origin::refuse(&all, base, &folders).map_err(conflict)
+    if !lfs.is_empty() {
+        let mut cmd = tools.run_in("git", repo);
+        cmd.args(["config", "--list", "-z"]);
+        let set = run(cmd, "git config")?;
+        for (_, address) in lfs {
+            all.extend(instead_of(&set, &address));
+            all.push(address);
+        }
+    }
+    let git = |at: &Path, args: &[&OsStr]| {
+        let origin = UserRepo::of(at, None)?;
+        let out = tools.run_in("git", &origin).args(args).output();
+        let out = out.map_err(|e| e.to_string())?;
+        match out.status.success() {
+            true => Ok(out.stdout),
+            false => Err(String::from_utf8_lossy(&out.stderr).trim().to_string()),
+        }
+    };
+    crate::local_origin::refuse(&all, base, desktop, &git).map_err(conflict)?;
+    Ok(url)
+}
+
+/// What the settings `set` (`git config --list -z`) have stand for `address`, for a
+/// push and else: git-lfs does as git here.
+fn instead_of(set: &str, address: &str) -> Vec<String> {
+    let of = |kind: &str| {
+        let rules = set.split('\0').filter_map(|s| {
+            let (name, short) = s.split_once('\n')?;
+            let base = name.strip_prefix("url.")?.strip_suffix(kind)?;
+            Some((base, address.strip_prefix(short)?))
+        });
+        // The longest one counts: what is left of the address is the shortest.
+        let best = rules.min_by_key(|(_, rest)| rest.len());
+        best.map(|(base, rest)| format!("{base}{rest}"))
+    };
+    [of(".insteadof"), of(".pushinsteadof")]
+        .into_iter()
+        .flatten()
+        .collect()
 }
 
 /// Why a push from the app's repository may lack settings the user's git has.
@@ -754,7 +789,7 @@ pub fn push(
             let tree = &t.place.tree;
             let tip = sandbox::project::publish_branch(source, tree, &name, commit, Some(&agreed))
                 .map_err(failed)?;
-            options.push("--set-upstream");
+            options.extend(["--set-upstream", "--recurse-submodules=no"]);
             (base.clone(), tip)
         }
         (_, Some((f, at))) => {
@@ -765,12 +800,15 @@ pub fn push(
         }
         (Of::Folder(_), None) => return Err(ApiError::internal("no folder")),
     };
+    push_address(t, &from, tools)?;
     push_lfs(&from, &format!("refs/heads/{name}"), &base, tools)?;
     // Nobody but the user writes there; if they did, it is not what was shown.
     let to = format!("refs/heads/{name}");
     if hgit(&from, &["rev-parse", &to]).as_deref() != Some(&*tip) {
         return Err(failed(sandbox::folder_repo::NEW_COMMITS.to_string()));
     }
+    // What was before may have taken long.
+    push_address(t, &from, tools)?;
     let spec = format!("{to}:{to}");
     let mut cmd = tools.run_in("git", &from);
     cmd.args(options).args(&lease).args(["origin", &spec]);

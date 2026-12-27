@@ -22,8 +22,8 @@ const PLACES: &[(&str, usize, &str)] = &[
     ),
     (
         "desktop/src-tauri/src/pull_request.rs",
-        5,
-        "as_the_user in a UserRepo: identity; Tools::run_in: the remote's address, its branches, push, and whether the user's settings go by folder",
+        7,
+        "as_the_user in a UserRepo: identity; Tools::run_in: the remote's address, the settings for it, an origin on this computer (only what its settings are), its branches, push, and whether the user's settings go by folder",
     ),
     (
         "runtime/crates/runtime/src/runtime/whp/workspace.rs",
@@ -47,8 +47,8 @@ const PLACES: &[(&str, usize, &str)] = &[
     ),
     (
         "sandbox/crates/sandbox/src/user_repo.rs",
-        3,
-        "UserRepo::open, and one of the app's own to push a folder's commits from; an origin on this computer, only to ask where its files are, once it is known to be in no sandbox's folder",
+        2,
+        "UserRepo::open, and one of the app's own to push a folder's commits from",
     ),
 ];
 

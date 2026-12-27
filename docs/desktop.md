@@ -3762,8 +3762,12 @@ when Create PR is first opened) and goes from there with your own git and
 credentials to the noted address, also when the folder's `origin` is another one
 by then. An `origin` that is a relative path (`../app.git`) is meant from the
 repository. For a clone as for a folder, an `origin` (or a server for files in Git
-LFS) in a folder that a sandbox has or had is refused, and the message names the
-folder (`local_origin.rs`). On the default branch the pushed branch needs a name that GitHub does
+LFS) that a sandbox can write to is refused, and the message names the folder. In a
+folder that a sandbox had, a push goes ahead unless the repository there has hooks
+or settings that run a program: then the message names the file, for you to look at
+and remove. When the folders of a sandbox can't be read, nothing is pushed to an
+`origin` on this computer (`local_origin.rs`). *Create PR* and *Push branch only*
+never push submodules. On the default branch the pushed branch needs a name that GitHub does
 not have yet; the folder stays on its branch. With *Commit … first* the commit is
 made in the folder too, unless it is in the middle of a merge or a rebase, git is
 at work there, or a file goes through a git filter. A shallow clone needs
