@@ -382,7 +382,7 @@ async fn test_interactive_tty_roundtrip() {
 
 /// `/env` reaches the agent: the restart it offers starts the sandbox with the
 /// value, and what the agent left in the project's clone is still there, also
-/// after a restart that failed, and after `/stop` and `/restart`.
+/// after a restart that failed, `/stop` and `/restart`, and `/quit` and a resume.
 ///
 /// Run: `NANOSB_BINARY_PATH="$PWD/target/debug/nanosb" \
 ///   cargo test -p nanosb-cli tui::vm_test::env_reaches_the_agent_by_the_restart_it_offers -- --ignored --nocapture`
@@ -473,6 +473,15 @@ async fn env_reaches_the_agent_by_the_restart_it_offers() {
     };
     handle_command(&mut app, restart, &tx).await;
     let third = shows(&mut app, &mut rx, &tx, "RUN:3 GOT:[typed value]").await;
+    // `/quit`, and a resume.
+    app.project_path = Some(project.clone());
+    app.should_quit = true;
+    super::run::shut_down(&mut app, &mut rx, None).await;
+    let saved = sandbox::session::Session::list(&project).remove(0).session;
+    let _ = sandbox::session::Session::delete(&project, true);
+    app = App::new();
+    super::run::resume_session(&mut app, &saved, &[], &tx).unwrap();
+    let resumed = shows(&mut app, &mut rx, &tx, "RUN:4 GOT:[]").await;
 
     let client = crate::supervisor::client::SupervisorClient::new(&name);
     let down = super::run::kill_and_wait(&name, Duration::from_secs(30));
@@ -488,6 +497,7 @@ async fn env_reaches_the_agent_by_the_restart_it_offers() {
     );
     assert!(second, "the second run lacks the value or the clone's work");
     assert!(third, "/stop and /restart did not go on in the clone");
+    assert!(resumed, "a resume did not go on in the clone");
     assert_eq!(down, Ok(()));
 }
 

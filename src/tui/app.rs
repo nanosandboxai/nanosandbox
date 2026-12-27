@@ -347,6 +347,8 @@ pub struct AgentPanel {
     pub env_from: HashMap<String, sandbox::session::EnvFrom>,
     /// What a resume did not get, to be saved again.
     pub lacks: Option<Lacks>,
+    /// The saved panel this is, if it was not resumed: it is saved again as it was.
+    pub not_resumed: Option<Box<sandbox::session::SessionPanel>>,
     /// `/stop` was asked for, and no start since.
     pub stop_asked: bool,
     /// The last start of its sandbox failed.
@@ -451,6 +453,7 @@ impl AgentPanel {
             env: HashMap::new(),
             env_from: HashMap::new(),
             lacks: None,
+            not_resumed: None,
             stop_asked: false,
             start_failed: false,
             env_changed: false,

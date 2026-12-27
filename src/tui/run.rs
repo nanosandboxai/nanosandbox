@@ -2756,7 +2756,6 @@ fn kept_clone(
     panel: &AgentPanel,
     config: &sandbox::AgentSandboxConfig,
 ) -> Option<sandbox::ProjectMount> {
-    // One that was resumed has its clone among the config's mounts.
     config.sandbox.project.as_ref()?;
     let there = |m: &&sandbox::ProjectMount| m.worktree_base.as_ref().is_some_and(|c| c.exists());
     panel.project_mount.as_ref().filter(there).cloned()
@@ -6849,6 +6848,34 @@ fn should_resume_panel(had_interaction: bool, selected_agent_session_id: Option<
     had_interaction && selected_agent_session_id.is_some()
 }
 
+/// The project that the saved panel `sp` works on in `clone`, and its mount if the
+/// clone is there. The clone's own record of its project decides, else the panel's;
+/// the session's project may be another. `Err`: not sure, as its work would be
+/// saved there.
+fn resumed_project(
+    sp: &sandbox::session::SessionPanel,
+    clone: &std::path::Path,
+) -> Result<(std::path::PathBuf, Option<sandbox::ProjectMount>), String> {
+    let of_panel = sp.config.sandbox.project.as_ref().map(|p| p.path.clone());
+    let project = sandbox::project::leftover_clone_project(clone)
+        .or(of_panel)
+        .ok_or("its project is not known")?;
+    let real = project
+        .canonicalize()
+        .map_err(|e| format!("its project {}: {e}", project.display()))?;
+    let inside = |repo: &std::path::Path| repo.canonicalize().is_ok_and(|r| r.starts_with(&real));
+    if !sp.branches.iter().all(|(repo, _)| inside(repo)) {
+        let project = project.display();
+        return Err(format!("its branches are not all of its project {project}"));
+    }
+    if !clone.exists() {
+        return Ok((project, None));
+    }
+    let mut mount = sandbox::ProjectMount::detect(&project)?;
+    mount.resume(clone, sp.branches.clone())?;
+    Ok((project, Some(mount)))
+}
+
 /// Resume panels from a saved session.
 ///
 /// For each panel in the session, this creates a fresh sandbox with the saved config
@@ -6866,7 +6893,7 @@ pub(crate) fn resume_session(
     tx: &mpsc::UnboundedSender<AppEvent>,
 ) -> std::result::Result<(), String> {
     let (mut not_set, mut no_servers) = (Vec::<String>::new(), Vec::<String>::new());
-    let mut elsewhere: Vec<String> = Vec::new();
+    let (mut elsewhere, mut refused) = (Vec::<String>::new(), Vec::<String>::new());
     for sp in &session.panels {
         let mut config = sp.config.clone();
         // Values that an older nanosb saved.
@@ -6964,45 +6991,34 @@ pub(crate) fn resume_session(
             }
         }
 
-        // If the project clone still exists, mount it directly instead of
-        // creating a new one. We set config.sandbox.project = None so that
-        // setup_project_mount() inside Sandbox::create() is skipped, and add
-        // the VirtioFS mount for the existing clone ourselves.
-        //
-        // Use the per-panel project path from the saved config (which may
-        // differ from the global session.project_path when `/add --project`
-        // pointed to a different directory).
-        let panel_project_path = sp
-            .config
-            .sandbox
-            .project
-            .as_ref()
-            .map(|p| p.path.clone())
-            .unwrap_or_else(|| session.project_path.clone());
-
-        if let Some(ref clone_path) = sp.clone_path {
-            if clone_path.exists() {
-                // Add VirtioFS mount for existing clone directly.
-                config.sandbox.mounts.push(sandbox::Mount::virtiofs(
-                    clone_path,
-                    sandbox::deploy::GUEST_HOME,
-                ));
-                // Do NOT set config.sandbox.project — this skips setup_project_mount().
-                config.sandbox.project = None;
-
-                // Create a ProjectMount on the panel to handle suspend/teardown.
-                if let Ok(mut pm) = sandbox::ProjectMount::detect(&panel_project_path) {
-                    let _ = pm.resume(clone_path, sp.branches.clone());
-                    panel.project_mount = Some(pm);
+        // The panel goes on in its clone, as one that has it already (see
+        // `kept_clone`). A clone that is gone is made again from the branch.
+        if let Some(clone) = &sp.clone_path {
+            // An older nanosb saved it among the mounts, without the project.
+            config.sandbox.mounts.retain(|m| m.host_path != *clone);
+            match resumed_project(sp, clone) {
+                Ok((path, mount)) => {
+                    let branch = sp.branches.first().map(|(_, b)| b.clone());
+                    let saved = sp.config.sandbox.project.as_ref();
+                    let home = sandbox::deploy::GUEST_HOME.to_string();
+                    config.sandbox.project = Some(sandbox::ProjectConfig {
+                        path,
+                        branch,
+                        mount_point: saved.map_or(home, |p| p.mount_point.clone()),
+                        auto_sync: app.settings.gitsync.auto_sync,
+                    });
+                    panel.project_mount = mount;
                 }
-            } else {
-                // Clone dir is gone — create a fresh clone from the branch.
-                config.sandbox.project = Some(sandbox::ProjectConfig {
-                    path: panel_project_path,
-                    branch: sp.branches.first().map(|(_, b)| b.clone()),
-                    mount_point: sandbox::deploy::GUEST_HOME.to_string(),
-                    auto_sync: app.settings.gitsync.auto_sync,
-                });
+                Err(why) => {
+                    let title = panel.display_name.as_ref().unwrap_or(&agent_type);
+                    let clone = clone.display();
+                    refused.push(format!("  {title}: {why}. Its clone: {clone}"));
+                    panel.loading_error = Some(format!("Not resumed: {why}."));
+                    panel.not_resumed = Some(Box::new(sp.clone()));
+                    app.push_panel(panel);
+                    app.show_welcome = false;
+                    continue;
+                }
             }
         }
 
@@ -7081,6 +7097,16 @@ pub(crate) fn resume_session(
     }
     if !said.is_empty() {
         said.insert(0, "A saved session holds no values.".to_string());
+    }
+    if !refused.is_empty() {
+        said.push(format!(
+            "Panels that were not resumed:\n{}\nTheir clones stay as they are, and the \
+             session keeps them. `nanosb cleanup --clone <path>`, run in the project's \
+             folder, saves the work in one and removes it.",
+            refused.join("\n")
+        ));
+    }
+    if !said.is_empty() {
         app.set_system_message_persistent(ChatMessage {
             role: MessageRole::System,
             content: said.join("\n\n"),
@@ -7235,6 +7261,10 @@ fn build_session_from_app(
 
     let mut panels: Vec<SessionPanel> = Vec::new();
     for panel in &app.panels {
+        if let Some(saved) = &panel.not_resumed {
+            panels.push((**saved).clone());
+            continue;
+        }
         let Some(mut config) = panel.original_config.clone() else {
             continue;
         };

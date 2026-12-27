@@ -4518,6 +4518,146 @@ mod a_start_under_way {
         c.kept_and_named(&clone, &project);
     }
 
+    impl Case {
+        /// `/quit`, for a session of the project `of`, which is returned.
+        async fn quit(&mut self, of: &Path) -> sandbox::session::Session {
+            self.app.project_path = Some(of.to_path_buf());
+            self.app.should_quit = true;
+            shut_down(&mut self.app, &mut self.rx, None).await;
+            self.down().await;
+            self.app = App::new();
+            let saved = sandbox::session::Session::list(of);
+            let _ = sandbox::session::Session::delete(of, true);
+            saved[0].session.clone()
+        }
+
+        async fn resume(&mut self, session: &sandbox::session::Session) {
+            super::super::run::resume_session(&mut self.app, session, &[], &self.tx).unwrap();
+            self.until("its start is over", |c| c.app.starts.is_empty())
+                .await;
+        }
+
+        fn names(&self, clone: &Path) -> usize {
+            let clone = clone.display().to_string();
+            let said = self.app.system_messages.iter();
+            said.filter(|m| m.content.contains(&clone)).count()
+        }
+
+        /// Another git project, in which nobody works.
+        fn other_project(&self) -> PathBuf {
+            let other = self.tmp.path().join("other");
+            std::fs::create_dir(&other).unwrap();
+            new_repository(&other);
+            other
+        }
+    }
+
+    /// The form in which a session was saved after a first resume.
+    fn as_saved_before(session: &mut sandbox::session::Session, clone: &Path) {
+        let config = &mut session.panels[0].config.sandbox;
+        config.project = None;
+        let home = sandbox::deploy::GUEST_HOME;
+        config.mounts.push(sandbox::Mount::virtiofs(clone, home));
+    }
+
+    fn saved_refs(project: &Path) -> String {
+        let refs = std::process::Command::new("git")
+            .args(["for-each-ref", "refs/nanosb/"])
+            .current_dir(project)
+            .output();
+        String::from_utf8(refs.unwrap().stdout).unwrap()
+    }
+
+    /// The clone a panel was resumed in is in use: nobody is told to clean it up,
+    /// and `/restart` goes on in it.
+    #[tokio::test]
+    async fn a_resumed_panel_works_in_its_clone() {
+        for before in [false, true] {
+            let (mut c, clone) = Case::with_work_and_env("resumed", "runs").await;
+            let project = c.app.project_path.clone().unwrap();
+            let mut session = c.quit(&project).await;
+            if before {
+                as_saved_before(&mut session, &clone);
+            }
+            c.resume(&session).await;
+            assert_eq!((c.error(), c.names(&clone)), (None, 0));
+            c.goes_on_in(&clone);
+            c.down().await;
+            c.restart().await;
+            c.until("it is started", |c| c.app.starts.is_empty()).await;
+            assert_eq!((c.error(), c.names(&clone)), (None, 0));
+            c.goes_on_in(&clone);
+            // The clone is mounted once.
+            let deploy = sandbox_dir(&c.name).join("deploy.json");
+            let deploy = std::fs::read_to_string(deploy).unwrap();
+            let deploy: serde_json::Value = serde_json::from_str(&deploy).unwrap();
+            let all = format!("{}{}", deploy["config_json"], deploy["extra_mounts_json"]);
+            assert_eq!(
+                all.matches(&clone.display().to_string()).count(),
+                1,
+                "{all}"
+            );
+        }
+    }
+
+    /// A panel on another project than its session's: its work goes to its own,
+    /// however often it was resumed.
+    #[tokio::test]
+    async fn a_panel_resumed_twice_keeps_its_own_project() {
+        for before in [false, true] {
+            let (mut c, clone) = Case::with_work_and_env("two-projects", "runs").await;
+            let own = c.app.project_path.clone().unwrap();
+            let of_session = c.other_project();
+            let mut session = c.quit(&of_session).await;
+            if before {
+                as_saved_before(&mut session, &clone);
+            }
+            for time in ["one", "two"] {
+                c.resume(&session).await;
+                assert_eq!(c.error(), None);
+                std::fs::write(clone.join("work"), time).unwrap();
+                session = c.quit(&of_session).await;
+                assert_eq!(c.saved_work(), time, "saved by /quit");
+                assert_eq!(saved_refs(&of_session), "");
+                let saved = session.panels[0].config.sandbox.project.as_ref();
+                let real = |p: &Path| p.canonicalize().unwrap();
+                assert_eq!(saved.map(|p| real(&p.path)), Some(real(&own)));
+            }
+            c.resume(&session).await;
+            std::fs::write(clone.join("work"), "last").unwrap();
+            c.down().await;
+            let kill = Command::Kill {
+                panel: None,
+                keep_clone: false,
+            };
+            handle_command(&mut c.app, kill, &c.tx).await;
+            c.until("it is killed", |c| c.app.panels.is_empty()).await;
+            assert!(!clone.exists());
+            assert_eq!(c.saved_work(), "last", "saved by /kill");
+            assert_eq!(saved_refs(&of_session), "");
+        }
+    }
+
+    /// A clone whose project is not known is not resumed, nor touched, and the
+    /// session goes on naming it.
+    #[tokio::test]
+    async fn a_clone_of_an_unknown_project_is_left_alone() {
+        let (mut c, clone) = Case::with_work_and_env("unknown", "runs").await;
+        let of_session = c.other_project();
+        let mut session = c.quit(&of_session).await;
+        let stray = c.tmp.path().join("stray");
+        std::fs::rename(&clone, &stray).unwrap();
+        as_saved_before(&mut session, &stray);
+        session.panels[0].clone_path = Some(stray.clone());
+        c.resume(&session).await;
+        assert!(c.error().unwrap().contains("project is not known"));
+        assert_eq!(c.names(&stray), 1);
+        let again = c.quit(&of_session).await;
+        assert_eq!(again.panels[0].clone_path.as_ref(), Some(&stray));
+        assert!(stray.join("work").exists());
+        assert_eq!(saved_refs(&of_session), "");
+    }
+
     /// A panel that joined a sandbox does not know its clone. A start that failed
     /// can be tried again, and the clone stays.
     #[tokio::test]
