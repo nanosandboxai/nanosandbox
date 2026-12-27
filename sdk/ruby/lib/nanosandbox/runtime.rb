@@ -123,66 +123,27 @@ module Nanosandbox
       fi
     fi
     
-    # Unpacked beside its place and renamed into it, the helper last: a full disk or a
-    # kill in the middle leaves no half of a runtime that the next call takes for
-    # installed.
-    mkdir -p "$home"
-    find "$home" -maxdepth 1 -name '.ensure-runtime.*' -mmin +60 -exec rm -rf {} + 2>/dev/null || true
-    stage="$(mktemp -d "$home/.ensure-runtime.XXXXXX")"
-    trap 'rm -rf "$tmp" "$stage"' EXIT
-    tar xzf "$tmp/$asset" -C "$stage"
-    [ -f "$stage/bin/nanosb-runtime" ] || { echo "ensure-runtime: install failed (no bin/nanosb-runtime in $asset)" >&2; exit 1; }
-    chmod +x "$stage/bin/nanosb-runtime"
-    [ -f "$stage/bin/gvproxy" ] && chmod +x "$stage/bin/gvproxy" || true
-    [ -f "$stage/guest-bin/exec-agent" ] && chmod +x "$stage/guest-bin/exec-agent" || true
+    mkdir -p "$home/bin" "$home/libs" "$home/guest-bin"
+    # A stale Docker-netfilter marker would keep bridge networking advertised for
+    # firmware without the overlay; the bundle carries a fresh one when it applies.
+    rm -f "$home/libs/libkrunfw.docker-netfilter"
+    tar xzf "$tmp/$asset" -C "$home"
+    chmod +x "$home/bin/nanosb-runtime" 2>/dev/null || true
+    [ -f "$home/bin/gvproxy" ] && chmod +x "$home/bin/gvproxy" || true
+    [ -f "$home/guest-bin/exec-agent" ] && chmod +x "$home/guest-bin/exec-agent" || true
     
     if [ "$os" = darwin ] && command -v codesign >/dev/null 2>&1; then
       # Re-sign ad-hoc. macOS requires the com.apple.security.hypervisor entitlement
       # for Hypervisor.framework; pass it when the bundle (or repo) ships a plist so
       # the re-sign does not strip it.
-      ent="$stage/entitlements.plist"
+      ent="$home/entitlements.plist"
       [ -f "$ent" ] || ent="$(cd "$(dirname "$0")/.." && pwd)/../entitlements.plist"
       if [ -f "$ent" ]; then
-        codesign --force --sign - --entitlements "$ent" "$stage/bin/nanosb-runtime" 2>/dev/null || true
+        codesign --force --sign - --entitlements "$ent" "$home/bin/nanosb-runtime" 2>/dev/null || true
       else
-        codesign --force --sign - "$stage/bin/nanosb-runtime" 2>/dev/null || true
+        codesign --force --sign - "$home/bin/nanosb-runtime" 2>/dev/null || true
       fi
     fi
-    
-    # One call at a time puts its files in place; one that comes after another has done
-    # so leaves them, as the helper may run by then. (A folder is the lock that every
-    # system has. It is held for a moment only: one whose process is gone, or that is
-    # minutes old, is left from a call that was killed, and taken over.)
-    lock="$home/.ensure-runtime.lock"
-    tries=0
-    until mkdir "$lock" 2>/dev/null; do
-      holder="$(cat "$lock/pid" 2>/dev/null || true)"
-      tries=$((tries + 1))
-      if [ "$tries" -gt 900 ]; then
-        echo "ensure-runtime: cannot take the lock $lock (process ${holder:-unknown})" >&2
-        exit 1
-      fi
-      if { [ -n "$holder" ] && ! kill -0 "$holder" 2>/dev/null; } || [ -n "$(find "$lock" -maxdepth 0 -mmin +1 2>/dev/null)" ]; then
-        mv "$lock" "$stage/lock.$tries" 2>/dev/null || sleep 0.2
-      else
-        sleep 0.2
-      fi
-    done
-    trap 'rm -rf "$tmp" "$stage" "$lock"' EXIT
-    echo "$$" > "$lock/pid"
-    [ -x "$bin" ] && exit 0
-    
-    mkdir -p "$home/bin" "$home/libs" "$home/guest-bin"
-    # A stale Docker-netfilter marker would keep bridge networking advertised for
-    # firmware without the overlay; the bundle carries one when it applies.
-    stale="$home/libs/libkrunfw.docker-netfilter"
-    [ -f "$stage/libs/libkrunfw.docker-netfilter" ] && stale=""
-    (cd "$stage" && find . ! -type d ! -path ./bin/nanosb-runtime ! -path './lock.*') | while IFS= read -r file; do
-      mkdir -p "$home/$(dirname "$file")"
-      mv -f "$stage/$file" "$home/$file"
-    done
-    [ -z "$stale" ] || rm -f "$stale"
-    mv -f "$stage/bin/nanosb-runtime" "$bin"
     
     [ -x "$bin" ] || { echo "ensure-runtime: install failed ($bin not executable)" >&2; exit 1; }
     echo "ensure-runtime: installed $ver into $home" >&2
@@ -212,78 +173,13 @@ module Nanosandbox
     #                            published beside it, <bundle>.sha256)
     #   NANOSB_OFFLINE=1         never download (fail if missing)
     #
-    # Needs no administrator rights; works on Windows PowerShell 5.1 and 7. No
-    # commands of modules that load on demand (Get-FileHash, Expand-Archive): started
-    # by a program that runs in PowerShell 7, 5.1 inherits its PSModulePath, finds the
-    # modules of 7 first and can't load them.
+    # Needs no administrator rights; works on Windows PowerShell 5.1 and 7.
     $ErrorActionPreference = 'Stop'
     $ProgressPreference = 'SilentlyContinue'
 
     function Fail([string]$msg) {
       [Console]::Error.WriteLine("ensure-runtime: $msg")
       exit 1
-    }
-
-    function Get-Sha256([string]$path) {
-      $sha = [Security.Cryptography.SHA256]::Create()
-      $file = [IO.File]::OpenRead($path)
-      try {
-        return [BitConverter]::ToString($sha.ComputeHash($file)).Replace('-', '').ToLowerInvariant()
-      } finally {
-        $file.Dispose()
-        $sha.Dispose()
-      }
-    }
-
-    # Unpack; nothing outside $into.
-    function Expand-Zip([string]$path, [string]$into) {
-      [void][Reflection.Assembly]::Load('System.IO.Compression.FileSystem, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089')
-      $sep = [string][IO.Path]::DirectorySeparatorChar
-      $root = [IO.Path]::GetFullPath($into).TrimEnd($sep) + $sep
-      $archive = [IO.Compression.ZipFile]::OpenRead($path)
-      try {
-        $files = [Collections.ArrayList]::new()
-        foreach ($entry in $archive.Entries) {
-          $to = [IO.Path]::GetFullPath([IO.Path]::Combine($root, $entry.FullName.Replace([char]92, [char]47)))
-          if (-not $to.StartsWith($root, [StringComparison]::OrdinalIgnoreCase)) {
-            Fail "the bundle has a file outside its folder: $($entry.FullName)"
-          }
-          if (-not $to.EndsWith($sep)) { [void]$files.Add(@($entry, $to)) }
-        }
-        foreach ($file in $files) {
-          [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($file[1]))
-          [IO.Compression.ZipFileExtensions]::ExtractToFile($file[0], $file[1], $true)
-        }
-      } finally {
-        $archive.Dispose()
-      }
-    }
-
-    # Rename $file, which is in $from, to its place in $into, over what is there.
-    function Move-File([string]$file, [string]$from, [string]$into) {
-      $to = [IO.Path]::Combine($into, $file.Substring($from.Length + 1))
-      [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($to))
-      [IO.File]::Delete($to)
-      [IO.File]::Move($file, $to)
-    }
-
-    # The file $path as a lock: gone with whoever holds it.
-    function Enter-Lock([string]$path) {
-      foreach ($try in 1..300) {
-        try {
-          return [IO.FileStream]::new($path, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite,
-            [IO.FileShare]::None, 1, [IO.FileOptions]::DeleteOnClose)
-        } catch {
-          $e = $_.Exception.GetBaseException()
-          # 32, 33: somebody has it. 5: it is just being deleted, or can't be made.
-          $code = $e.HResult -band 0xFFFF
-          if (-not ($code -eq 32 -or $code -eq 33 -or ($code -eq 5 -and $try -le 10))) {
-            Fail "cannot make the lock $path ($($e.Message))"
-          }
-          [Threading.Thread]::Sleep(200)
-        }
-      }
-      Fail "another call is installing the runtime and does not end ($path)"
     }
 
     $home_ = $env:NANOSB_HOME
@@ -317,8 +213,6 @@ module Nanosandbox
 
     $tmp = Join-Path ([IO.Path]::GetTempPath()) ("nanosb-ensure-" + [Guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $tmp | Out-Null
-    $stage = $null
-    $lock = $null
     try {
       $zip = Join-Path $tmp $asset
       # TLS 1.2 for Windows PowerShell 5.1 on older .NET defaults.
@@ -346,47 +240,18 @@ module Nanosandbox
         Fail "download failed: $($_.Exception.Message)"
       }
 
-      $got = Get-Sha256 $zip
+      $got = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash.ToLowerInvariant()
       if ($got -ne $want.ToLowerInvariant()) {
         Fail "sha256 mismatch for $url (expected $want, got $got)"
       }
 
-      # Unpacked beside its place and renamed into it, the helper last: a full disk or
-      # a kill in the middle leaves no half of a runtime that the next call takes for
-      # installed.
       New-Item -ItemType Directory -Force -Path $binDir | Out-Null
-      foreach ($left in [IO.Directory]::GetDirectories($home_, '.ensure-runtime-*')) {
-        if ([IO.Directory]::GetCreationTimeUtc($left) -lt [DateTime]::UtcNow.AddHours(-1)) {
-          Remove-Item -LiteralPath $left -Recurse -Force -ErrorAction SilentlyContinue
-        }
-      }
-      $stage = [IO.Path]::GetFullPath([IO.Path]::Combine($home_, '.ensure-runtime-' + [Guid]::NewGuid().ToString('N')))
-      Expand-Zip $zip $stage
-      $helper = [IO.Path]::Combine($stage, 'bin', 'nanosb-runtime.exe')
-      if (-not [IO.File]::Exists($helper)) { Fail "install failed (no bin\nanosb-runtime.exe in $asset)" }
-
-      # One call at a time puts its files in place; one that comes after another has
-      # done so leaves them: a helper that runs can't be replaced.
-      $lock = Enter-Lock ([IO.Path]::Combine($home_, '.ensure-runtime.lock'))
-      if (Test-Path -LiteralPath $bin -PathType Leaf) { exit 0 }
       # A stale Docker-netfilter marker would keep bridge networking advertised for
-      # firmware without the overlay; the bundle carries one when it applies.
-      $marker = [IO.Path]::Combine('bin', 'libkrunfw.docker-netfilter')
-      $stale = -not [IO.File]::Exists([IO.Path]::Combine($stage, $marker))
-      foreach ($file in [IO.Directory]::GetFiles($stage, '*', [IO.SearchOption]::AllDirectories)) {
-        if ($file -ne $helper) { Move-File $file $stage $home_ }
-      }
-      if ($stale) { [IO.File]::Delete([IO.Path]::Combine($home_, $marker)) }
-      Move-File $helper $stage $home_
-    } catch {
-      $why = $_.Exception.Message
-      # (An installer that knows no lock can have been faster.)
-      if (Test-Path -LiteralPath $bin -PathType Leaf) { exit 0 }
-      Fail "install failed: $why"
+      # firmware without the overlay; the bundle carries a fresh one when it applies.
+      Remove-Item -LiteralPath (Join-Path $binDir 'libkrunfw.docker-netfilter') -Force -ErrorAction SilentlyContinue
+      Expand-Archive -LiteralPath $zip -DestinationPath $home_ -Force
     } finally {
       Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
-      if ($lock) { $lock.Dispose() }
-      if ($stage) { Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue }
     }
 
     if (-not (Test-Path -LiteralPath $bin -PathType Leaf)) { Fail "install failed ($bin missing)" }

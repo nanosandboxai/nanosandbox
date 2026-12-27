@@ -335,14 +335,10 @@ node sdk/typescript/conformance/run.mjs
 Expected output: `42 passed, 0 failed` (the 40 scenarios,
 `builders.json` and `late_error.json`), exit code 0.
 
-Live tests (opt-in: `NANOSB_E2E=1`; without it they are skipped, with it a
-missing helper or image is a failure): a smoke test through `ManagedRuntime`,
-the [live corpus](../conformance/README.md#the-live-corpus) and the first use
-from an empty `NANOSB_HOME`. All of them, with the runtime in `NANOSB_HOME`:
+Live microVM E2E (opt-in; needs the helper + libkrun/gvproxy + a cached image):
 
 ```bash
-python3 scripts/sdk/live.py typescript   # needs NANOSB_RUNTIME_BIN and NANOSB_HOME (docs/ci.md)
-NANOSB_E2E=1 node --test --test-name-pattern=attach sdk/typescript/tests/live.test.mjs   # one case
+NANOSB_E2E=1 node --test sdk/typescript/tests/e2e.test.mjs
 ```
 
 ## Layout
@@ -368,11 +364,7 @@ sdk/typescript/
 │   ├── winpipe.test.mjs    # pipe-name vectors, checker, pins, Windows dial
 │   ├── runtime.test.mjs    # ManagedRuntime OS decisions, embedded-script sync
 │   ├── windows-helper.test.mjs # opt-in: real helper (NANOSB_HELPER_SOCKET)
-│   ├── e2e.test.mjs        # opt-in: live smoke test (NANOSB_E2E=1)
-│   ├── live.test.mjs       # opt-in: the live corpus, one test per case
-│   ├── first-use.test.mjs  # opt-in: download, install, start from an empty home
-│   ├── live.mjs            # support of the live tests + the steps of the live corpus
-│   ├── live-support.test.mjs # unit tests of live.mjs
+│   ├── e2e.test.mjs        # opt-in: live microVM (NANOSB_E2E=1)
 │   ├── endpoint.mjs        # test support: serve an endpoint on every OS
 │   └── fake-checker.mjs    # test stand-in for pipe-identity.ps1
 ├── examples/

@@ -1,9 +1,0 @@
-{
-  "why": "only the sandboxes with a label",
-  "steps": [
-    {"op": "create", "box": "${run}-a", "spec": {"labels": {"case": "${run}-label"}}},
-    {"op": "create", "box": "${run}-b"},
-    {"op": "list", "expect": {"${run}-a": "running", "${run}-b": "running"}},
-    {"op": "list_label", "label": "case=${run}-label", "expect": {"${run}-a": "running"}}
-  ]
-}

@@ -36,12 +36,6 @@ sdk/go/
 ├── tests/
 │   ├── client_test.go     # unit tests + fake NDJSON helper
 │   └── hello_test.go      # handshake, dial, live-helper check
-├── e2e/                   # opt-in (NANOSB_E2E=1), real microVMs
-│   ├── e2e_test.go        # smoke test
-│   ├── live_test.go       # the live corpus, one subtest per case
-│   ├── first_use_test.go  # download, install, start from an empty home
-│   ├── corpus_test.go     # their support + the steps of the live corpus
-│   └── support_test.go    # unit tests of that support
 ├── examples/
 │   ├── quickstart/main.go # runnable: create, exec, fs, logs, stop, remove
 │   └── docker/main.go     # runnable: Docker-in-VM hello-world
@@ -403,12 +397,8 @@ conformance harness answers `1.0.0`), the `lifecycle` capability, and a working
 NANOSB_HELPER_SOCKET=$HOME/.nanosandbox/helper.sock go test ./sdk/go/tests -run TestLiveHelper -v
 ```
 
-Live tests (opt-in: `NANOSB_E2E=1`; without it they are skipped, with it a
-missing helper or image is a failure): a smoke test through `StartRuntime`,
-the [live corpus](../conformance/README.md#the-live-corpus) and the first use
-from an empty `NANOSB_HOME`. All of them, with the runtime in `NANOSB_HOME`:
+Live microVM E2E (opt-in; needs the helper + libkrun/gvproxy + a cached image):
 
 ```bash
-python3 scripts/sdk/live.py go   # needs NANOSB_RUNTIME_BIN and NANOSB_HOME (docs/ci.md)
-NANOSB_E2E=1 go test ./sdk/go/e2e -count=1 -run TestLiveCorpus/attach -v   # one case
+NANOSB_E2E=1 go test ./sdk/go/e2e -run TestLiveMicroVMSmoke
 ```

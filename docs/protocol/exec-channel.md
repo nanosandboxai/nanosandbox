@@ -48,7 +48,7 @@ length from the header alone, without allocating.
 
 | Direction | Frame |
 |---|---|
-| host → guest | `ExecRequest` `{id?, command, args, shell, cwd?, env, timeout_secs, rlimits, tty, cols, rows, workload_user?, agent_identity?}` starts a command, with the identity described in [Identity](#identity) |
+| host → guest | `ExecRequest` `{command, args, shell, cwd?, env, timeout_secs, rlimits, tty, cols, rows, workload_user?, agent_identity?}` starts a command, with the identity described in [Identity](#identity) |
 | host → guest | control: `{"type":"stdin","data":…,"data_b64"?:…}`, `stdin_close`, `signal {signal}`, `resize {cols,rows}`, `kill` |
 | host → guest | `FsRequest` (see [`protocol.md` §8](protocol.md#8-guest-filesystem-frames)) |
 | guest → host | `started {pid}`, `stdout {data}`, `stderr {data}`, `exit {code}`, `error {message}`, `FsResponse` |
@@ -110,7 +110,7 @@ reserved and set to 0. The header and payload are always written with a single
 | `ERROR` | `0x08` | g→h | JSON `{message}` |
 | `STARTED` | `0x09` | g→h | JSON `{pid}` |
 | `STDIN_CLOSE` | `0x0A` | h→g | — |
-| `KILL` | `0x0B` | h→g | —, or JSON `{id}` for the command of another connection |
+| `KILL` | `0x0B` | h→g | — |
 | `FS_REQ` / `FS_RESP` | `0x10` / `0x11` | h→g / g→h | JSON `FsRequest` / `FsResponse` |
 | `FS_DATA` / `FS_END` | `0x12` / `0x13` | — | reserved (not used yet) |
 | `SESSION_OPEN` | `0x20` | h→g | JSON `{request: ExecRequest, policy: DetachPolicy}` |
@@ -170,24 +170,17 @@ On Windows, a sandbox with its workspace on its own disk is saved when it ends.
 What a program writes after that save would stay in the sandbox alone, so before the
 last part of it the host sends `QUIESCE`. The agent refuses every new command,
 session and file request from then on (a command of the host's own names `word` in
-`quiet_word`), sends SIGTERM to every program, waits `grace_secs`, then sends
-SIGKILL until none is left. It spares itself and the VM's first process where that is
-the agent's own program. `QUIESCED` names what still runs after 3 s more. It is never
+`quiet_word`), sends SIGTERM and SIGHUP to every program, waits `grace_secs`, then sends
+SIGKILL until none is left. It spares itself and what it was started
+by: the VM's `init` and the boot, with which the VM would end. A boot that became the
+workload itself is not ended, but named. `QUIESCED` names what still runs after 3 s more. It is never
 undone: the VM ends next. An agent without `QUIESCE` answers with an `ERROR`, and the
 save counts as incomplete.
 
 ## Persistent sessions (v2)
 
 A plain `REQ` command is bound to its connection: it is SIGKILLed when the
-connection closes. One that reads no input while more is on its way keeps the agent
-from reading on, so it takes no `KILL` either, and libkrun on macOS does not tell
-the guest that the host has closed a connection which has no credit left. The host
-then ends it over another v2 connection: `KILL` with the `id` that its request
-carried (`ExecClient::end`; additive, an older agent ignores both). With
-`NANOSB_EXEC_PROTOCOL=1` there is no v2 connection, and such a command goes on until
-it ends by itself or the sandbox stops.
-
-A **session** (`SESSION_OPEN`) outlives its connection:
+connection closes. A **session** (`SESSION_OPEN`) outlives its connection:
 
 - **Replay ring.** Output also goes into a 1 MiB ring buffer. `offset` counts
   every output byte the session has produced, and `ring_start` is the offset of

@@ -75,58 +75,6 @@ class CheckLiveSuites(unittest.TestCase):
         self.write("src/tui/vm_test.rs", IGNORED)
         self.assertEqual(find_suites(self.root), {"src/tui/vm_test.rs"})
 
-    def test_unlisted_sdk_test_is_named_in_every_language(self):
-        files = {
-            "python": ['@unittest.skipUnless(live.ENABLED, "")', "tests/test_x.py", "tests/x_test.py", "tests/more/x.py"],
-            "typescript": ['import { SKIP } from "./live.mjs";', "tests/x.test.mjs", "tests/test-x.mjs", "tests/x.ts"],
-            "go": ["func TestX(t *testing.T) { live(t) }", "e2e/x_test.go", "tests/live/x_test.go"],
-            "ruby": ["skip Live::WHY_NOT", "test/test_x.rb", "test/x_test.rb", "spec/x_spec.rb"],
-            "java": ["LiveSupport.helperBin();", "src/test/java/a/XTest.java", "src/test/java/a/TestX.java",
-                     "src/test/java/a/XTests.java", "src/test/java/a/XTestCase.java", "src/test/java/a/XIT.java"],
-            "kotlin": ["LiveSupport.cleanUp(s, RUN)", "e2e/X.kt", "src/test/nanosandbox/XTest.kt"],
-            "dotnet": ["[TestClass] class X { void T() { Live.CleanUp(s, r); } }", "tests/XTest.cs", "tests/Consoles.cs"],
-        }
-        self.assertEqual(set(files), set(mod.SDK_SOURCES))
-        for language, (text, *names) in files.items():
-            for name in names:
-                self.write(f"sdk/{language}/{name}", text)
-        self.manifest()
-        found = problems(self.root)
-        for language, (_, *names) in files.items():
-            for name in names:
-                with self.subTest(language=language, name=name):
-                    self.assertIn(
-                        f"sdk/{language}/{name}: has live tests but is not in scripts/ci/live-suites.tsv", found)
-
-    def test_other_sdk_files_are_no_suites(self):
-        self.write("sdk/python/tests/test_unit.py", "def test(): pass")
-        self.write("sdk/python/tests/live.py", 'os.environ["NANOSB_E2E"]')
-        self.write("sdk/go/e2e/support_test.go", "func TestLoad(t *testing.T) {} // NANOSB_E2E")
-        self.write("sdk/kotlin/README.md", "NANOSB_E2E=1")
-        self.write("sdk/java/target/XTest.java", "NANOSB_E2E")
-        self.assertEqual(find_suites(self.root), set())
-
-    def test_build_folders_are_left_out_below_sdk_only(self):
-        self.write("sdk/dotnet/obj/XTest.cs", "NANOSB_E2E")
-        self.write("src/bin/tool.rs", IGNORED)
-        self.assertEqual(find_suites(self.root), {"src/bin/tool.rs"})
-
-    def test_a_support_file_that_is_gone(self):
-        self.write("sdk/conformance/live/x.json", "{}")
-        self.manifest()
-        self.assertIn("sdk/python/tests/live.py: in SDK_SUPPORT of check-live-suites.py but does not exist",
-                      problems(self.root))
-
-    def test_every_sdk_needs_a_live_test(self):
-        self.write("sdk/python/tests/test_live.py", "NANOSB_E2E")
-        self.write("sdk/swift/live.swift", "")
-        self.write("sdk/rust/src/lib.rs", "")
-        self.write("sdk/conformance/README.md", "")
-        self.manifest(("sdk/python/tests/test_live.py", "sdk", "linux", ""))
-        self.assertEqual(problems(self.root), [
-            "sdk/swift: no live test in scripts/ci/live-suites.tsv",
-            "sdk/swift: SDK_SOURCES in check-live-suites.py does not know its files"])
-
 
 if __name__ == "__main__":
     unittest.main()

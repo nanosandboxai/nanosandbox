@@ -22,7 +22,6 @@ require "nanosandbox"
 require_relative "test_winpipe"
 require_relative "test_runtime"
 require_relative "test_windows_helper"
-require_relative "test_live_support"
 
 include Nanosandbox
 
@@ -303,20 +302,6 @@ class AttachConcurrentTest < Minitest::Test
     assert_kind_of NanosbError, got
     assert_equal "io", got.code
     assert_equal [], result(r), "the error was given out twice"
-  end
-
-  # Also with another writer: no frame of it comes between them.
-  def test_a_large_input_goes_in_frames
-    text = (0...40_000).map { |i| "#{i}\u20ac" }.join
-    r = reader
-    writers = [background { @session.send_input(text) }, background { 20.times { @session.send_input("other") } }]
-    writers.each { |w| refute_kind_of StandardError, result(w) }
-    @session.send_input("exit")
-    frames = result(r).reject { |d| d == "other" }
-    frames = frames.each_with_index.reject { |d, i| i.positive? && d == frames[i - 1] }.map(&:first)
-    assert_operator frames.size, :>, 3
-    assert_operator frames.map(&:bytesize).max, :<=, 64 * 1024
-    assert frames.join == text, "the input is damaged"
   end
 
   def test_two_writers

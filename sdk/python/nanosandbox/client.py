@@ -726,11 +726,6 @@ class Sandbox:
         self._client._call({"type": "snapshot_remove", "snapshot": snapshot})
 
 
-# The most characters of one ``attach_input`` frame, 64 KiB at most: the helper
-# refuses a frame that is too long.
-_INPUT_CHUNK = 16 * 1024
-
-
 class AttachSession:
     """A live attach session: drive console input/resize and read guest events
     on the same connection. `read_events` returns `None` once the stream ends.
@@ -740,8 +735,6 @@ class AttachSession:
 
     def __init__(self, conn: _Conn) -> None:
         self._conn = conn
-        # Held for a whole input: no other comes between its frames.
-        self._typing = threading.Lock()
         # Requests go out in the order they are counted.
         self._sending = threading.Lock()
         # Guards everything below; notified when a frame has come or the
@@ -760,10 +753,7 @@ class AttachSession:
 
     def send_input(self, data: bytes) -> None:
         text = data.decode("utf-8", errors="replace")
-        with self._typing:
-            # An empty input is a frame, too.
-            for at in range(0, max(len(text), 1), _INPUT_CHUNK):
-                self._control({"type": "attach_input", "data": text[at : at + _INPUT_CHUNK]})
+        self._control({"type": "attach_input", "data": text})
 
     def resize(self, cols: int, rows: int) -> None:
         self._control({"type": "attach_resize", "cols": cols, "rows": rows})
