@@ -136,6 +136,43 @@ pub(super) fn branch_name(project: &ProjectConfig, id: &str) -> String {
     })
 }
 
+/// Settings for git in a guest that works in the user's own folder `project`, as
+/// environment variables: what the user's git on Windows goes by there and the
+/// guest's can't know.
+///
+/// - Git for Windows checks files out with CRLF (`core.autocrlf` in its own
+///   settings, not the repository's). To the guest's git each would be changed,
+///   and a commit of all would turn every line end in the project. `input` takes
+///   CRLF for what it is, and writes LF.
+/// - The objects Git for Windows wrote are read-only files, which the guest can't
+///   delete: it leaves packing them to the user's git.
+///
+/// None where the user sets git's settings by environment themselves.
+pub(super) fn folder_git_env(
+    project: &Path,
+    env: &std::collections::HashMap<String, String>,
+) -> Vec<(String, String)> {
+    if env.contains_key("GIT_CONFIG_COUNT") {
+        return Vec::new();
+    }
+    let mut ask = HostRepo::WorkTree(project.to_path_buf()).git();
+    ask.args(["config", "--type=bool", "--get", "core.autocrlf"]);
+    // (Not set, `input`, or no git here: the files are as they are in git.)
+    let crlf = run(ask, "").is_ok_and(|v| v.trim() == "true");
+    let mut set = vec![("gc.auto", "0"), ("maintenance.auto", "false")];
+    if crlf {
+        set.extend([("core.autocrlf", "input"), ("core.safecrlf", "false")]);
+    }
+    let count = ("GIT_CONFIG_COUNT".to_string(), set.len().to_string());
+    let each = set.iter().enumerate().flat_map(|(n, (key, value))| {
+        [
+            (format!("GIT_CONFIG_KEY_{n}"), key.to_string()),
+            (format!("GIT_CONFIG_VALUE_{n}"), value.to_string()),
+        ]
+    });
+    std::iter::once(count).chain(each).collect()
+}
+
 /// The guest command line of a git call in the clone.
 fn guest_git<'a>(target: &'a str, args: &[&'a str]) -> Vec<&'a str> {
     let mut v = vec!["-c", "safe.directory=*", "-C", target];
@@ -752,6 +789,67 @@ mod tests {
         git(&clone, &["config", "user.email", "g@g"]);
         git(&clone, &["checkout", "-q", "-b", branch]);
         (src, clone)
+    }
+
+    /// The guest works in a folder that Git for Windows checked out with CRLF:
+    /// nothing in it is changed to its git, and what it commits is only what it
+    /// changed, with the line ends git has.
+    #[test]
+    fn a_checkout_with_crlf_is_unchanged_to_the_guest() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path();
+        git(src, &["init", "-q"]);
+        git(src, &["config", "core.autocrlf", "false"]);
+        let none = std::collections::HashMap::new();
+        let keys = |env: &[(String, String)]| env.iter().filter(|(k, _)| k.contains("KEY")).count();
+        // Files as they are in git: only what the guest can't do is off.
+        assert_eq!(keys(&folder_git_env(src, &none)), 2);
+        for f in ["a", "b"] {
+            std::fs::write(src.join(f), "1\n2\n").unwrap();
+        }
+        git(src, &["add", "-A"]);
+        git(src, &["commit", "-q", "-m", "one"]);
+        // As Git for Windows checks them out.
+        git(src, &["config", "core.autocrlf", "true"]);
+        for f in ["a", "b"] {
+            std::fs::remove_file(src.join(f)).unwrap();
+        }
+        git(src, &["checkout", "-q", "--", "."]);
+        assert_eq!(std::fs::read(src.join("a")).unwrap(), b"1\r\n2\r\n");
+        // Their times and the like are others to the guest, so it looks inside.
+        for f in ["a", "b"] {
+            let file = std::fs::File::options()
+                .write(true)
+                .open(src.join(f))
+                .unwrap();
+            let before = std::time::SystemTime::now() - Duration::from_secs(60);
+            file.set_modified(before).unwrap();
+        }
+        let env = folder_git_env(src, &none);
+        // The guest does not see the user's own settings.
+        git(src, &["config", "--unset", "core.autocrlf"]);
+        let guest = |args: &[&str], env: &[(String, String)]| {
+            let mut c = HostRepo::WorkTree(src.to_path_buf()).git();
+            c.args(["-c", "user.name=g", "-c", "user.email=g@g"]);
+            c.args(args).envs(env.iter().cloned());
+            c.env("GIT_CONFIG_GLOBAL", tmp.path().join("none"));
+            c.env("GIT_CONFIG_NOSYSTEM", "1");
+            run(c, "guest git").unwrap()
+        };
+        assert_eq!(guest(&["status", "--porcelain"], &[]), " M a\n M b\n");
+        assert_eq!(guest(&["status", "--porcelain"], &env), "");
+        std::fs::write(src.join("a"), "1\r\n2\r\n3\r\n").unwrap();
+        std::fs::write(src.join("c"), "new\n").unwrap();
+        guest(&["add", "-A"], &env);
+        guest(&["commit", "-q", "-m", "guest"], &env);
+        assert_eq!(
+            guest(&["show", "--name-only", "--format=", "HEAD"], &env),
+            "a\nc\n"
+        );
+        assert_eq!(guest(&["show", "HEAD:a"], &env), "1\n2\n3\n");
+        // The user's own settings by environment stay the user's.
+        let own = [("GIT_CONFIG_COUNT".to_string(), "0".to_string())];
+        assert!(folder_git_env(src, &own.into()).is_empty());
     }
 
     /// The agent commits while the sandbox is saved: after the guest was asked

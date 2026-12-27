@@ -419,7 +419,7 @@ pub fn info(
         let asked = t
             .pushing()
             .map_err(conflict)
-            .and_then(|repo| ask_remote(t, &repo, name, tools));
+            .and_then(|repo| ask_remote(&repo, name, tools));
         match asked {
             Ok(r) => remote = r,
             Err(e) => {
@@ -581,20 +581,13 @@ struct Remote {
     has: bool,
 }
 
-/// Ask the remote `origin` of `repo`, where `t` is pushed to, for its default
-/// branch and for `name`. Not when that is no place to push to.
-fn ask_remote(
-    t: &BranchTarget,
-    repo: &UserRepo,
-    name: &str,
-    tools: &Tools,
-) -> Result<Remote, ApiError> {
+/// Ask the remote `origin` of `repo`, where it is pushed to, for its default
+/// branch and for `name`.
+fn ask_remote(repo: &UserRepo, name: &str, tools: &Tools) -> Result<Remote, ApiError> {
     let mut cmd = tools.run_in("git", repo);
-    cmd.args(["remote", "get-url", "--push", "--all", "origin"]);
-    let urls = run(cmd, "git remote")?;
-    let urls: Vec<String> = urls.lines().map(str::to_string).collect();
-    refuse_folders(t, repo, &urls)?;
-    let url = urls.first().map(String::as_str).unwrap_or_default();
+    cmd.args(["remote", "get-url", "--push", "origin"]);
+    let url = run(cmd, "git remote")?;
+    let url = url.lines().next().unwrap_or_default();
     let branch = format!("refs/heads/{name}");
     let mut cmd = tools.run_in("git", repo);
     cmd.args(["ls-remote", "--symref", "--", url, "HEAD", &branch]);
@@ -625,25 +618,6 @@ fn ask_remote(
         }
     }
     Ok(out)
-}
-
-/// `Err` when one of `urls`, or where the contents of files in Git LFS go, is in a
-/// folder that a sandbox has or had.
-fn refuse_folders(t: &BranchTarget, repo: &UserRepo, urls: &[String]) -> Result<(), ApiError> {
-    let (desktop, base, lfs) = match &t.of {
-        Of::Clone {
-            source, desktop, ..
-        } => {
-            let lfs = sandbox::folder_repo::lfs_servers_of(source);
-            (desktop.as_path(), repo.path(), lfs)
-        }
-        Of::Folder(f) => (f.desktop(), &*f.start.place.tree, f.start.lfs.clone()),
-    };
-    let mut all = urls.to_vec();
-    all.extend(lfs.into_iter().map(|(_, url)| url));
-    let folders = crate::local_origin::folders_of_sandboxes(desktop)
-        .map_err(|e| conflict(format!("The folders of sandboxes can't be read: {e}")))?;
-    crate::local_origin::refuse(&all, base, &folders).map_err(conflict)
 }
 
 /// Why a push from the app's repository may lack settings the user's git has.
@@ -703,7 +677,7 @@ pub fn push(
             if !is_branch_name(branch) {
                 return Err(conflict("Not a valid branch name"));
             }
-            let remote = ask_remote(t, &from, branch, tools)?;
+            let remote = ask_remote(&from, branch, tools)?;
             if remote.default_branch.as_ref() == Some(branch) {
                 return Err(conflict(format!(
                     "Not pushed: {branch} is the default branch on origin."
@@ -717,10 +691,10 @@ pub fn push(
                 return Err(moved(&at.shown));
             }
             // (Which name is asked for depends on the default branch.)
-            let asked = ask_remote(t, &from, "HEAD", tools)?;
+            let asked = ask_remote(&from, "HEAD", tools)?;
             let remotes = asked.default_branch.as_deref();
             let name = f.name_for(&at, what.new_branch, known, remotes)?;
-            let remote = ask_remote(t, &from, &name, tools)?;
+            let remote = ask_remote(&from, &name, tools)?;
             if remote.has && f.needs_a_name(&at, remotes) && known != Some(&*name) {
                 return Err(conflict(format!(
                     "{name} is on origin already. Choose another branch name"

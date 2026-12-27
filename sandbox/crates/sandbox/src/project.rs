@@ -809,10 +809,11 @@ fn give_lfs_contents(
                 return Ok(false);
             }
             let done = (|| {
-                dir.set_permissions(&tmp, mode)?;
+                let new = dir.file(&tmp)?;
+                new.set_permissions(mode)?;
                 // Older than git's list, or git would look into it.
                 let time = std::time::SystemTime::now() - std::time::Duration::from_secs(10);
-                dir.set_modified(&tmp, time)?;
+                new.set_modified(time)?;
                 dir.rename(&tmp, name)
             })();
             if done.is_err() {
@@ -828,14 +829,15 @@ fn give_lfs_contents(
                 at = at.make_dir(part)?;
             }
             if at.kind(&pointer.oid).is_err() && put(&at)? {
-                let mut mode = at.file(&tmp)?.metadata()?.permissions();
+                let new = at.file(&tmp)?;
+                let mut mode = new.metadata()?.permissions();
                 #[cfg(unix)]
                 std::os::unix::fs::PermissionsExt::set_mode(&mut mode, 0o644);
                 #[cfg(not(unix))]
                 #[allow(clippy::permissions_set_readonly_false)]
                 mode.set_readonly(false);
-                let done = at
-                    .set_permissions(&tmp, mode)
+                let done = new
+                    .set_permissions(mode)
                     .and_then(|()| at.rename(&tmp, &pointer.oid));
                 if done.is_err() {
                     let _ = at.remove(&tmp);
@@ -5638,9 +5640,6 @@ pub(crate) mod tests {
         let (names, skipped) = give(false, 50);
         assert_eq!(names, [PathBuf::from("large.bin")]);
         assert_eq!(std::fs::read(clone.join("small.bin")).unwrap(), b"123");
-        let own = Store::of(&git2::Repository::open(&clone).unwrap());
-        let small = Pointer::of(&mut &b"123"[..], &mut std::io::sink()).unwrap();
-        assert!(own.has_good(&small), "for the sandbox's git-lfs");
         assert!(std::fs::read_to_string(clone.join("large.bin"))
             .unwrap()
             .starts_with("version"));

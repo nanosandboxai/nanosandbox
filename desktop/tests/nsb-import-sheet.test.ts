@@ -139,8 +139,8 @@ describe("nsb-import-sheet", () => {
       preview([entry("web", { notice }), entry("same", { notice, existing: "running", action: "unchanged" }), entry("db")])
     );
     const warnings = [...(el.shadowRoot?.querySelectorAll(".entry") ?? [])].map((e) => e.querySelector(".warn")?.textContent ?? null);
-    // Nothing is done to one that is skipped.
-    expect(warnings).toEqual([notice, null, null]);
+    // Also of one that is skipped: it stays where it is.
+    expect(warnings).toEqual([notice, notice, null]);
     el.remove();
   });
 

@@ -903,6 +903,28 @@ jobs:
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         uses: actions/upload-artifact@v4
         with: { name: "winlog-ws-a_folder_that_is_no_repository_is_shared", path: 'C:\nsblog', retention-days: 7 }
+      - name: "runtime · crates/client/tests/windows_workspace_live.rs a_git_project_is_worked_on_in_its_own_folder"
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (contains('crates/client/tests/windows_workspace_live.rs', inputs.only) || contains(inputs.only, 'crates/client/tests/windows_workspace_live.rs')) }}
+        timeout-minutes: 45
+        run: |
+          New-Item -ItemType Directory -Force C:\nsblog | Out-Null
+          $o = Get-CimInstance Win32_OperatingSystem; "free MB $([int]($o.FreePhysicalMemory/1024)) commit free MB $([int]($o.FreeVirtualMemory/1024)) boot $($o.LastBootUpTime)" | Tee-Object -Append C:\nsblog\machine.txt
+          cargo test --release -p nanosb-client --test windows_workspace_live a_git_project_is_worked_on_in_its_own_folder -- --ignored --nocapture --test-threads=1 2>&1 | Tee-Object -Append C:\nsblog\ws-a_git_project_is_worked_on_in_its_own_folder.txt
+      - name: "Save logs ws-a_git_project_is_worked_on_in_its_own_folder"
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with: { name: "winlog-ws-a_git_project_is_worked_on_in_its_own_folder", path: 'C:\nsblog', retention-days: 7 }
+      - name: "runtime · crates/client/tests/windows_workspace_live.rs a_sandbox_that_has_its_own_disk_keeps_it"
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (contains('crates/client/tests/windows_workspace_live.rs', inputs.only) || contains(inputs.only, 'crates/client/tests/windows_workspace_live.rs')) }}
+        timeout-minutes: 45
+        run: |
+          New-Item -ItemType Directory -Force C:\nsblog | Out-Null
+          $o = Get-CimInstance Win32_OperatingSystem; "free MB $([int]($o.FreePhysicalMemory/1024)) commit free MB $([int]($o.FreeVirtualMemory/1024)) boot $($o.LastBootUpTime)" | Tee-Object -Append C:\nsblog\machine.txt
+          cargo test --release -p nanosb-client --test windows_workspace_live a_sandbox_that_has_its_own_disk_keeps_it -- --ignored --nocapture --test-threads=1 2>&1 | Tee-Object -Append C:\nsblog\ws-a_sandbox_that_has_its_own_disk_keeps_it.txt
+      - name: "Save logs ws-a_sandbox_that_has_its_own_disk_keeps_it"
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with: { name: "winlog-ws-a_sandbox_that_has_its_own_disk_keeps_it", path: 'C:\nsblog', retention-days: 7 }
       - name: "runtime · crates/client/tests/windows_workspace_live.rs a_copy_of_a_plain_folder_stays_until_told_to_go"
         if: ${{ !cancelled() && steps.build.outcome == 'success' && (contains('crates/client/tests/windows_workspace_live.rs', inputs.only) || contains(inputs.only, 'crates/client/tests/windows_workspace_live.rs')) }}
         timeout-minutes: 45

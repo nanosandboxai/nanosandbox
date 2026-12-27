@@ -9,4 +9,10 @@ export type RecreateKeeps = { work: RecreateWork, disk: RecreateDisk,
 /**
  * It runs its saved prompt again.
  */
-headless: boolean, };
+headless: boolean, 
+/**
+ * It works on its own disk (Windows, made by 0.4.0-rc1 to rc5): what was
+ * saved of that and what the new sandbox won't have. The confirm offers
+ * Recreate anyway, which gives that up.
+ */
+loses: string | null, };

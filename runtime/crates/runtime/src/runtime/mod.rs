@@ -41,7 +41,7 @@ pub use self::libkrun::{handle_boot_vm_subprocess, BootVmRequest, LibkrunRuntime
 #[cfg(unix)]
 pub use self::gvproxy::GvproxyManager;
 
-pub use self::driver::{detect_driver, BootOutput, HoldSignal, VmDriver, WorkState};
+pub use self::driver::{detect_driver, HoldSignal, VmDriver, WorkState};
 
 #[cfg(windows)]
 mod whp;
@@ -202,11 +202,6 @@ impl Runtime {
     /// What the last boot's host side wants the user to know.
     pub fn boot_notices(&self, id: &str) -> Vec<String> {
         self.backend.boot_notices(id)
-    }
-
-    /// See [`VmDriver::boot_output`].
-    pub fn boot_output(&self, id: &str) -> Option<BootOutput> {
-        self.backend.boot_output(id)
     }
 
     /// Get the VM exit code (if the VM has exited).

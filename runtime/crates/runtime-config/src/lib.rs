@@ -90,19 +90,6 @@ pub const AGENT_KNOWS_GIVE: &str = "exec-agent verb give";
 /// (Windows): a guest path in a share. Never in the workload's environment.
 pub const WORKLOAD_RAN_ENV: &str = "NANOSB_WORKLOAD_RAN_FILE";
 
-/// The line `exec-agent boot` writes to its stderr when the boot is over, before
-/// anything but itself can write there. A host that asks for it (Windows, where
-/// the workload has the same stream next) knows by it what the boot said, and
-/// takes it out. Never in the workload's environment. Every agent that writes it
-/// has this name in its file ([`agent_marks_boot_end`]).
-pub const BOOT_END_ENV: &str = "NANOSB_BOOT_END_MARK";
-
-/// Whether the guest agent in `file` knows [`BOOT_END_ENV`].
-pub fn agent_marks_boot_end(file: &[u8]) -> bool {
-    let name = BOOT_END_ENV.as_bytes();
-    file.windows(name.len()).any(|w| w == name)
-}
-
 /// Seconds the guest keeps the VM up after its workload ended, for the host to
 /// save the work that only the guest's disk holds (Windows' isolated
 /// workspace). The guest then writes the workload's exit code to

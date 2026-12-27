@@ -1860,9 +1860,12 @@ the clone as the mount; the TUI plans there as well). Only imported sandboxes
 their work on their own disk ([`windows.md`](windows.md), Project workspaces). A
 Kill of one whose work is not all in its project says why and keeps
 the clone (`nanosb_host::agent::save_and_remove_clone`, over
-`deploy::unsaved_work`). A Recreate is refused before anything stops, and nothing
-is created over such a disk, saved or not (`deploy::kept_work`,
-`refuse_unsaved_disk`). Once a Stop, Kill or Remove saved it, the app names the
+`deploy::unsaved_work`). Nothing is created over such a disk, saved or not
+(`deploy::kept_work`, `refuse_unsaved_disk`). A Recreate's confirm says what the new
+sandbox won't have (`RecreateKeeps.loses`, sketch 2c⁗‴) and offers *Recreate anyway*
+(`sandbox_recreate` with `discard`; without it refused before anything stops): once the
+old one is down its record goes (`deploy::give_up_disk_work`), while the disk and
+`state/` stay. Once a Stop, Kill or Remove saved it, the app names the
 ref (`deploy::saved_work`, `ref` in `work.json`). One of rc1 to rc5 says at its start
 where it works (`deploy::older_workspace_notice`), and starts also when its unused
 clone is gone (`check_restart_mounts`). A Remove of one whose
@@ -3757,10 +3760,7 @@ commits to a bare repository of the app's own first
 (`desktop/folder-git-repos/<sandbox>/<n>.git`, a copy of the branch's history, made
 when Create PR is first opened) and goes from there with your own git and
 credentials to the noted address, also when the folder's `origin` is another one
-by then. An `origin` that is a relative path (`../app.git`) is meant from the
-repository. For a clone as for a folder, an `origin` (or a server for files in Git
-LFS) in a folder that a sandbox has or had is refused, and the message names the
-folder (`local_origin.rs`). On the default branch the pushed branch needs a name that GitHub does
+by then. On the default branch the pushed branch needs a name that GitHub does
 not have yet; the folder stays on its branch. With *Commit … first* the commit is
 made in the folder too, unless it is in the middle of a merge or a rebase, git is
 at work there, or a file goes through a git filter. A shallow clone needs
@@ -4683,10 +4683,11 @@ entry's `project:` folder is **mounted directly**, unlike *New sandbox*'s Git
 repo mode and `/add --project` (like Folder mode: `nanosb apply` sets up no
 clone and no branch, whatever `workspace.mode` says; decision L3 keeps it so),
 so its agent edits that folder and `/sync`, `/apply` and `/discard` don't
-apply. On Windows a Git project of an `isolated` entry (the default) is on the sandbox's own
-disk instead, and a folder that is no Git repository is mounted directly, which its
-row in the preview says (`ImportEntry.notice`; [`windows.md`](windows.md), Project
-workspaces):
+apply. The same on every system; only on Windows an entry with `workspace.mode:
+isolated` written in the file has a Git project on the sandbox's own disk, and a
+sandbox that has one keeps it. Its row in the preview says where it works when that
+is not what the file says (`ImportEntry.notice`; [`windows.md`](windows.md),
+Project workspaces):
 
 - **Preview first.** The sheet lists every entry (sorted by name): agent and
   model or image, interactive / auto mode, project, vCPUs and memory, MCP and
@@ -4918,13 +4919,6 @@ sandbox is gone. Like `src/tui/vm_test.rs`, it needs a codesigned runtime:
 NANOSB_BINARY_PATH="$PWD/target/release/nanosb-runtime" \
   cargo test -p nanosb-desktop --test e2e_vm -- --ignored --nocapture --test-threads=1
 ```
-
-The tests end the helper they started (never one that was running before).
-`a_recreate_replaces_a_damaged_disk_and_keeps_the_rest` needs `NANOSB_E2FSCK`, the
-path of `e2fsck` with `debugfs` beside it (macOS: `brew install e2fsprogs`; Windows:
-Cygwin's `e2fsprogs`), and `a_shallow_lfs_project_is_saved_whole` needs `git-lfs`.
-On Windows most tests give the app its projects by their `\\?\` paths, as
-`canonicalize` returns them; git's own arguments are plain paths.
 
 Two more tests in the file use sandboxes of their own:
 `a_pane_runs_as_the_workload_user_and_starts_bring_the_agent` (the pane is

@@ -67,7 +67,10 @@ sandbox."
 a new clone of the project as it is then. The clone it had stays under
 `$NANOSB_HOME/clones` with the agent's work in it: `nanosb cleanup`, run in the
 project folder, saves that to `refs/nanosb/<id>` and removes it. To go on in the
-same clone, use `nanosb restart <name>`. `/restart` of a running sandbox keeps
+same clone, use `nanosb restart <name>`. On Windows a sandbox made by
+0.4.0-rc1 to rc5 works on its own disk: `/restart` of a stopped one says what is only
+there, and `/restart --discard-unsaved` makes it again without that, keeping the
+agent's conversations and sign-ins. `/restart` of a running sandbox keeps
 its clone.
 
 A project's symbolic links and executable files are the same in the sandbox and

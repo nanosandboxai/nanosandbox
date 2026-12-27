@@ -9,7 +9,7 @@ import { sandboxBootPhase, sandboxFork, sandboxLastRun, sandboxRevealProject, sn
 import { modHeld } from "../keymap";
 import { blocked, busyReason, snapshotLost, snapshotted } from "../sandboxes";
 import { sandboxEnvGet, sandboxRecreate } from "../ipc/env";
-import { recreateBody } from "../env-vars";
+import { recreateBody, recreateLabel } from "../env-vars";
 import type { RecreateKeeps } from "../ipc/bindings/RecreateKeeps";
 import { sandboxMcpGet } from "../ipc/mcp";
 import { sandboxSkillsGet } from "../ipc/skills";
@@ -522,13 +522,13 @@ export class NsbSandboxDrawer extends LitElement {
     requestConfirm(this, {
       title: `Recreate ${name}?`,
       body: `${recreateBody(keeps)}${snapshotLost(this.row)}`,
-      label: "Recreate",
+      label: recreateLabel(keeps),
       stay: true,
       run: async () => {
         // ••• shows the spinner while it runs, as the other menu actions.
         this.menuBusy = true;
         try {
-          await sandboxRecreate(name);
+          await sandboxRecreate(name, !!keeps?.loses);
           notify({ tone: "success", title: `Recreating ${name}`, source: SOURCE });
         } finally {
           if (this.row?.name === name) this.menuBusy = false;

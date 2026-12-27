@@ -139,18 +139,13 @@ pub struct StartFailure {
     pub phase: String,
     /// Why, in the runtime's words (one or more lines).
     pub reason: String,
-    /// The sandbox's own disk is damaged. `None`: written by a version that said
-    /// so only at the beginning of `reason` ([`DISK_DAMAGED`]), or not a failure
-    /// of the guest's boot.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub disk_damaged: Option<bool>,
 }
 
 impl StartFailure {
-    /// Whether the start failed on the sandbox's own damaged disk.
+    /// Whether the start failed on the sandbox's own damaged disk
+    /// ([`DISK_DAMAGED`]).
     pub fn disk_damaged(&self) -> bool {
-        self.disk_damaged
-            .unwrap_or_else(|| self.reason.starts_with(DISK_DAMAGED))
+        self.reason.contains(DISK_DAMAGED)
     }
 }
 
@@ -363,7 +358,8 @@ mod tests {
         failed.state = SandboxState::Error;
         failed.failure = Some(StartFailure {
             phase: boot::GUEST.into(),
-            reason: "the VM exited before its guest agent answered: Couldn't find or load libkrunfw.5.dylib".into(), disk_damaged: None });
+            reason: "the VM exited before its guest agent answered: Couldn't find or load libkrunfw.5.dylib".into(),
+        });
         let json = serde_json::to_string(&failed).unwrap();
         assert!(json.contains(r#""failure":{"phase":"guest""#), "{json}");
         assert_eq!(

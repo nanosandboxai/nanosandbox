@@ -911,28 +911,8 @@ mod linux {
         Ok(Setup { user, docker, ran })
     }
 
-    /// Write `line` whole to `fd`. (`std`'s stderr takes a closed one for written.)
-    pub(super) fn write_line(fd: libc::c_int, line: &str) -> io::Result<()> {
-        let line = format!("{line}\n");
-        let mut rest = line.as_bytes();
-        while !rest.is_empty() {
-            // SAFETY: `rest` is readable for the length given.
-            match unsafe { libc::write(fd, rest.as_ptr().cast(), rest.len()) } {
-                0 => return Err(io::ErrorKind::WriteZero.into()),
-                n if n > 0 => rest = &rest[n as usize..],
-                _ => match io::Error::last_os_error() {
-                    e if e.kind() == io::ErrorKind::Interrupted => {}
-                    e => return Err(e),
-                },
-            }
-        }
-        Ok(())
-    }
-
     /// Entry point of `exec-agent boot`. Never returns.
     pub fn main(args: &[String]) -> ! {
-        let end_mark = std::env::var(runtime_config::BOOT_END_ENV).ok();
-        std::env::remove_var(runtime_config::BOOT_END_ENV);
         let env_command = std::env::var(super::COMMAND_ENV).ok();
         std::env::remove_var(super::COMMAND_ENV);
         let a = match super::parse_with(args, env_command.as_deref()) {
@@ -949,14 +929,6 @@ mod linux {
                 std::process::exit(EXIT_SETUP_FAILED);
             }
         };
-        // Nothing else has run yet. Without the mark the host would take what the
-        // workload says for the boot's, so then there is no workload.
-        if let Some(mark) = end_mark {
-            if let Err(e) = write_line(2, &mark) {
-                diag(&format!("exec-agent boot: say that the boot is over: {e}"));
-                std::process::exit(EXIT_SETUP_FAILED);
-            }
-        }
         let docker_on = docker.as_ref().is_some_and(|d| d.enabled);
         crate::identity::configure(
             user.as_ref().map(|u| (u.uid, u.gid)),
@@ -1017,18 +989,6 @@ mod linux {
     mod tests {
         use super::*;
         use std::time::{Duration, Instant};
-
-        #[test]
-        fn a_line_is_written_whole_or_not_at_all() {
-            use std::os::fd::AsRawFd;
-            let (mut read, write) = io::pipe().unwrap();
-            write_line(write.as_raw_fd(), "over").unwrap();
-            drop(write);
-            let mut said = String::new();
-            read.read_to_string(&mut said).unwrap();
-            assert_eq!(said, "over\n");
-            assert!(write_line(-1, "over").is_err());
-        }
 
         /// The host is told the code, and the guest waits for its release,
         /// or the time.

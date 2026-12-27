@@ -285,9 +285,7 @@ fn a_clone_of_a_folder_that_had_a_sandbox_is_asked_about() {
     let (t, source, clone, base) = project();
     let url = "https://github.com/acme/app.git";
     git(&source, &["remote", "add", "origin", url]);
-    // Not in that folder: a push to it would be refused.
-    let far = tempfile::tempdir().unwrap();
-    pushes_to(&source, &far.path().join("bare.git"), url);
+    pushes_to(&source, &t.path().join("bare.git"), url);
     let target = target(&source, &clone, &base);
     assert_eq!(ask(&target).confirm, []);
     let Of::Clone { desktop, .. } = &target.of else {

@@ -231,14 +231,6 @@ fn folders_of_records(desktop: &Path, sandbox: &str) -> Vec<PathBuf> {
     out
 }
 
-/// Every folder a sandbox of the app's works or worked in directly. `Err`: it is
-/// not known.
-pub(crate) fn folders_of_all(desktop: &Path) -> Result<Vec<PathBuf>, String> {
-    let mut out = load(desktop)?.folders;
-    out.extend(folders_of_records(desktop, ""));
-    Ok(out)
-}
-
 /// `sandbox` gets `folder`, with the repositories `starts` in it.
 pub fn note(desktop: &Path, sandbox: &str, folder: &Path, starts: &[&Start]) {
     let folder = real(folder);

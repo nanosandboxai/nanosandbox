@@ -751,6 +751,12 @@ fn create(writer: &mut LocalStream, spec: nanosb_protocol::SandboxSpec) -> anyho
     };
     let dir = nanosb_host::supervisor::sandbox_dir(&name);
     let replaced = dir.join(nanosb_protocol::STATE_FILE).exists();
+    // One without a state too (restored, or a fork that never ran). Before
+    // anything is stopped: `replace` is no leave to lose work.
+    if let Err(why) = nanosb_host::deploy::refuse_removal(&dir) {
+        let why = format!("{why}; or remove it with `discard_unsaved` first");
+        return send(writer, &Response::Error(ProtocolError::invalid_state(why)));
+    }
     if replaced {
         if !spec.replace {
             return send(
@@ -759,10 +765,6 @@ fn create(writer: &mut LocalStream, spec: nanosb_protocol::SandboxSpec) -> anyho
                     "sandbox '{name}' already exists (set replace=true)"
                 ))),
             );
-        }
-        // Before it is stopped: `replace` is no leave to lose work.
-        if let Err(why) = nanosb_host::deploy::refuse_removal(&dir) {
-            return send(writer, &Response::Error(ProtocolError::invalid_state(why)));
         }
         stop_sandbox(&name);
         if let Some(refused @ Response::Error(_)) = end_orphan(&name) {
@@ -914,6 +916,9 @@ fn snapshot_materialize(
             )
         }
     };
+    if let Err(why) = nanosb_host::deploy::refuse_removal(&new_dir) {
+        return send(writer, &Response::Error(ProtocolError::invalid_state(why)));
+    }
     match store.materialize(&spec.snapshot, &spec.name, &new_dir) {
         Ok(info) => {
             rebind_restored(

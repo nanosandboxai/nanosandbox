@@ -343,7 +343,6 @@ mod tests {
             failure: failure.map(|r| StartFailure {
                 phase: "guest".into(),
                 reason: r.into(),
-                disk_damaged: None,
             }),
             workload_ended: false,
             notices: Vec::new(),

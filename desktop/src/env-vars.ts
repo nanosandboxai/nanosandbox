@@ -27,6 +27,12 @@ export const RECREATE_TITLE = "Apply and recreate?";
  */
 export function recreateBody(keeps: RecreateKeeps | null, variables = false): string {
   const parts = [`The sandbox stops and is created again ${variables ? "with these variables" : "from its saved settings"}.`];
+  if (keeps?.loses) {
+    // It works on its own disk (Windows, made by an earlier version).
+    parts.push(keeps.loses, "The new sandbox works in a clone of the project and does not have this. The agent's conversations and sign-ins stay.");
+    if (keeps.headless) parts.push("It runs its saved prompt again.");
+    return parts.join(" ");
+  }
   if (keeps?.work === "Clone") parts.push("Its project work is committed to its branch first. Files git ignores, such as .env and node_modules, are not kept.");
   if (keeps?.work === "Clones")
     parts.push("Its project work is committed to its branches first. Files git ignores, such as .env and node_modules, and loose files outside the repositories are not kept.");
@@ -37,6 +43,11 @@ export function recreateBody(keeps: RecreateKeeps | null, variables = false): st
     parts.push("Its damaged disk is replaced: installed packages and files outside the project and the agent's own data are lost. The agent's conversations and sign-ins stay.");
   if (keeps?.headless) parts.push("It runs its saved prompt again.");
   return parts.join(" ");
+}
+
+/** The confirm button of a recreate, usually `label`: what only the sandbox's own disk has is given up with it. */
+export function recreateLabel(keeps: RecreateKeeps | null, label = "Recreate"): string {
+  return keeps?.loses ? `${label} anyway` : label;
 }
 
 /** How a stored secret is shown: never the value. */

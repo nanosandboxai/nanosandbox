@@ -519,7 +519,8 @@ overridable via the `NANOSB_*` environment variables above.
   `No space left on device`. The disk is sparse (it uses host space only for
   what was written), lives in the sandbox dir (stop/start keeps it,
   `fresh_rootfs` resets it) and is what snapshots copy. Changing a sandbox's
-  `disk` quota recreates its writable disk. It has an ext4 journal (up to
+  `disk` quota recreates its writable disk (refused, like `fresh_rootfs`, for one
+  that works on its own disk: `workspace.mode: isolated` on Windows). It has an ext4 journal (up to
   64 MiB of the disk), so a sandbox that is killed, or whose VM process
   crashes, starts again with a sound disk; what the guest wrote in the last
   seconds and had not synced may be missing, as after a power cut. A VM never
@@ -562,7 +563,9 @@ defaults:
   permissions: default
   workdir: /home/developer  # guest working directory (default: the guest home)
   workspace:
-    mode: isolated        # isolated (default) | shared
+    mode: shared          # isolated | shared: where the TUI's panels and, on
+                          # Windows, `nanosb apply` work; see "nanosb apply works
+                          # in the folder itself" below. Leave it out for the default
     fresh_rootfs: false
 
 sandboxes:
@@ -847,12 +850,13 @@ fixed mounted the source folder itself; recreate them to get a clone.
 *Import sandbox.yml*) is mounted directly at the project's `mount_point`: no
 clone and no `nanosb/<id>` branch are set up, whatever `workspace.mode` says,
 so the agent edits your folder and there is nothing to `/sync` or `/apply`.
-(The TUI's own panels from a `sandbox.yml` follow `workspace.mode`:
-`isolated` clones like `/add --project`, `shared` mounts the folder.)
+That holds on macOS, Linux and Windows. The one exception: on Windows a git project
+with `workspace.mode: isolated` **written in the file** is cloned to the sandbox's own
+disk. (The TUI's own panels from a `sandbox.yml` follow `workspace.mode` on every
+system: `isolated`, their default, clones like `/add --project`, `shared` mounts the
+folder.)
 
-On Windows the clone is shared into the sandbox the same way (`nanosb apply` there
-keeps an `isolated` git project on the sandbox's own disk; a folder that is no git
-repository is shared, with a notice). Files on NTFS are slower
+On Windows the clone or folder is shared into the sandbox the same way. Files on NTFS are slower
 with many small files, and watchers in the sandbox do not see changes made on
 Windows; see [`docs/windows.md`](docs/windows.md#project-workspaces).
 
@@ -1006,7 +1010,7 @@ explicitly with `nanosb rm <name>` (it refuses while the control socket
 answers or the owner PID is alive; `-f` stops it first).
 
 Other TUI commands: `/logs [n]` (console tail), `/stop [n|name]` (stop a
-sandbox, keep the panel), `/restart [n|name]` (re-boot it in place),
+sandbox, keep the panel), `/restart [n|name] [--discard-unsaved]` (re-boot it in place; the flag: make a stopped one again although its own disk has unsaved work, Windows),
 `/reconnect` (re-attach the panel's terminal to its running agent session,
 replaying the buffered screen; if the sandbox stopped, redeploy it from its
 saved config first), `/pause` and `/resume` (freeze/thaw a running

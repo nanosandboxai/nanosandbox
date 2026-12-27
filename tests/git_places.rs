@@ -28,7 +28,7 @@ const PLACES: &[(&str, usize, &str)] = &[
     (
         "runtime/crates/runtime/src/runtime/whp/workspace.rs",
         2,
-        "Windows: the user's project, a bundle's branch",
+        "Windows: the user's project (also one setting of it, for the guest's git), a bundle's branch",
     ),
     (
         "sandbox/crates/sandbox/src/bring.rs",
@@ -47,8 +47,8 @@ const PLACES: &[(&str, usize, &str)] = &[
     ),
     (
         "sandbox/crates/sandbox/src/user_repo.rs",
-        3,
-        "UserRepo::open, and one of the app's own to push a folder's commits from; an origin on this computer, only to ask where its files are, once it is known to be in no sandbox's folder",
+        2,
+        "UserRepo::open, and one of the app's own to push a folder's commits from",
     ),
 ];
 

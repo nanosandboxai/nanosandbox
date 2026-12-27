@@ -12,7 +12,7 @@ import type { SandboxRow } from "../ipc/bindings/SandboxRow";
 import { paneBootLog, paneNewConversation, paneResumeSession, paneRetry, paneStart, sandboxAction } from "../ipc/client";
 import { blocked, busyReason, snapshotLost } from "../sandboxes";
 import { sandboxEnvGet, sandboxRecreate } from "../ipc/env";
-import { recreateBody } from "../env-vars";
+import { recreateBody, recreateLabel } from "../env-vars";
 import type { RecreateKeeps } from "../ipc/bindings/RecreateKeeps";
 import {
   canFollowLogs,
@@ -719,7 +719,7 @@ export class NsbPane extends LitElement {
     if (!pane || this.busy || this.ending() !== null) return;
     this.busy = true;
     try {
-      await sandboxRecreate(pane.sandbox);
+      await sandboxRecreate(pane.sandbox, !!this.recreateKeeps?.loses);
     } catch (err) {
       notifyError(`Could not recreate ${pane.sandbox}`, err, { source: "pane" });
     } finally {
@@ -753,7 +753,7 @@ export class NsbPane extends LitElement {
     this.confirm = {
       title: `Recreate ${name}?`,
       body: `${recreateBody(this.recreateKeeps)}${snapshotLost(this.row)}`,
-      label: "Recreate",
+      label: recreateLabel(this.recreateKeeps),
       run: () => this.recreate()
     };
   }

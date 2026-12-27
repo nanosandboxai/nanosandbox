@@ -164,7 +164,8 @@ async fn an_early_vm_exit_fails_the_loading_panel_at_once_with_its_reason() {
         boot: None,
         failure: Some(StartFailure {
             phase: "guest".into(),
-            reason: "the VM exited (code 1) before its guest agent answered: Couldn't find or load libkrunfw.5.dylib".into(), disk_damaged: None }),
+            reason: "the VM exited (code 1) before its guest agent answered: Couldn't find or load libkrunfw.5.dylib".into(),
+        }),
         workload_ended: false,
         notices: Vec::new(),
         exec_ready: false,
@@ -1712,6 +1713,57 @@ async fn a_kill_that_cannot_save_offers_to_keep_the_clone() {
     assert!(said.contains(&command), "{said}");
 }
 
+/// `/restart` of a stopped sandbox whose own disk has work its project lacks: made
+/// again only with `--discard-unsaved`, which keeps the disk and the agent's state.
+#[tokio::test]
+async fn restart_gives_up_work_on_a_disk_only_when_told_to() {
+    let _env = crate::deploy::SPAWN_ENV.lock().await;
+    ensure_fake_running_supervisor();
+    let name = "tui-restart-disk";
+    let dir = nanosb_host::supervisor::sandboxes_root().join(name);
+    std::fs::create_dir_all(dir.join("state")).unwrap();
+    for file in ["rw.ext4", "state/talk"] {
+        std::fs::write(dir.join(file), "kept").unwrap();
+    }
+    let state = serde_json::json!({
+        "sandbox_name": name, "state": "stopped", "pid": null, "exit_code": 0,
+        "started_at": "t1", "config_hash": "",
+    });
+    std::fs::write(dir.join("state.json"), state.to_string()).unwrap();
+    let why = Err(("the disk was full".to_string(), false));
+    nanosb_host::deploy::record_work(&dir, "t1", why).unwrap();
+    let mut config = sandbox::AgentSandboxConfig::default();
+    config.sandbox.name = name.into();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let (_give_up, cancelled) = tokio::sync::watch::channel(false);
+    super::run::spawn_supervisor_panel(config, 1, &tx, cancelled).await;
+    let failed = loop {
+        match rx.recv().await.unwrap() {
+            AppEvent::SandboxFailed { error, .. } => break error,
+            _ => continue,
+        }
+    };
+    assert!(failed.contains("the disk was full"), "{failed}");
+    assert!(failed.contains("/restart --discard-unsaved"), "{failed}");
+    assert!(dir.join("work.json").exists());
+
+    let mut app = App::new();
+    let mut panel = AgentPanel::new("claude");
+    // (With no config to start from it goes no further than that.)
+    panel.set_supervisor(name.into());
+    app.panels.push(panel);
+    app.focused_panel = 0;
+    let restart = Command::Restart {
+        target: None,
+        discard_unsaved: true,
+    };
+    handle_command(&mut app, restart, &tx).await;
+    assert!(nanosb_host::deploy::kept_work(&dir).is_none());
+    for file in ["rw.ext4", "state/talk"] {
+        assert_eq!(std::fs::read(dir.join(file)).unwrap(), b"kept");
+    }
+}
+
 /// Work that is on the sandbox's own disk alone (Windows): `/kill` does not say
 /// that it was saved, and the panel and its clone stay; leaving the TUI with
 /// `/destroy` keeps the clone too.
@@ -2384,7 +2436,15 @@ async fn restart_with_a_removed_clone_says_to_recreate() {
     app.panels.push(panel);
     app.focused_panel = 0;
     let (tx, _rx) = mpsc::unbounded_channel();
-    handle_command(&mut app, Command::Restart { target: None }, &tx).await;
+    handle_command(
+        &mut app,
+        Command::Restart {
+            target: None,
+            discard_unsaved: false,
+        },
+        &tx,
+    )
+    .await;
     let shown = app
         .status_message
         .as_ref()
@@ -2400,7 +2460,10 @@ async fn restart_with_a_removed_clone_says_to_recreate() {
 #[tokio::test]
 async fn handler_restart_pause_resume_report_without_supervisor() {
     for command in [
-        Command::Restart { target: None },
+        Command::Restart {
+            target: None,
+            discard_unsaved: false,
+        },
         Command::Pause { target: None },
         Command::Resume { target: None },
     ] {
@@ -2419,7 +2482,10 @@ async fn handler_restart_pause_resume_report_without_supervisor() {
 #[tokio::test]
 async fn handler_restart_pause_resume_without_panel_reports() {
     for command in [
-        Command::Restart { target: None },
+        Command::Restart {
+            target: None,
+            discard_unsaved: false,
+        },
         Command::Pause { target: None },
         Command::Resume { target: None },
     ] {
@@ -3491,7 +3557,15 @@ async fn a_restart_after_a_stop_does_not_fail_on_the_last_runs_state() {
     app.panels.push(panel);
     app.focused_panel = 0;
     let (tx, mut rx) = mpsc::unbounded_channel();
-    handle_command(&mut app, Command::Restart { target: None }, &tx).await;
+    handle_command(
+        &mut app,
+        Command::Restart {
+            target: None,
+            discard_unsaved: false,
+        },
+        &tx,
+    )
+    .await;
     let outcome = loop {
         match tokio::time::timeout(std::time::Duration::from_secs(20), rx.recv()).await {
             Ok(Some(AppEvent::SupervisorReady { name, .. })) => break Ok(name),

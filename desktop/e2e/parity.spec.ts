@@ -472,6 +472,8 @@ test.describe("parity", () => {
     ["pal", "pal-sketch.png"],
     ["save-failed", "save-failed-sketch.png"],
     ["unsaved-work", "unsaved-work-sketch.png"],
+    ["saved-work", "saved-work-sketch.png"],
+    ["recreate-own-disk", "recreate-own-disk-sketch.png"],
     ["first", "first-sketch.png"]
   ];
   for (const [id, file] of SKETCHES) {
@@ -509,6 +511,31 @@ test.describe("parity", () => {
     // Cancel keeps it.
     await view.locator("nsb-dialog.confirm").getByRole("button", { name: "Cancel" }).click();
     await view.getByRole("row", { name: /opencode-91aa4e/ }).waitFor();
+  });
+
+  // The same sandbox when its last save was complete: Remove still asks (2c⁗″),
+  // and Recreate says what the new one won't have (2c⁗‴).
+  test("parity_saved_work_app", async ({ page }) => {
+    await openScreen(page, "sb");
+    const name = "opencode-91aa4e";
+    await page.evaluate((n) => (window.__NSB_DISK_SAVED__ = n), name);
+    const view = page.locator("nsb-sandboxes");
+    await view.getByRole("row", { name: /opencode-91aa4e/ }).click();
+    await page.getByRole("button", { name: /^More actions/ }).click();
+    await page.getByRole("menuitem", { name: "Recreate" }).click();
+    await page.getByRole("alertdialog", { name: `Recreate ${name}?` }).waitFor();
+    const recreate = view.locator("nsb-dialog.confirm");
+    await expect(recreate).toContainText("refs/nanosb/a1b2c3d4 (commit 0123456789ab)");
+    await expect(recreate).toContainText("conversations and sign-ins stay");
+    await page.waitForTimeout(800);
+    await page.screenshot({ path: "design/parity/recreate-own-disk-app.png" });
+    await page.getByRole("button", { name: "Cancel" }).click();
+    await view.evaluate((el: HTMLElementTagNameMap["nsb-sandboxes"], n) => el.requestAction(n, "remove"), name);
+    await page.getByRole("alertdialog", { name: `Remove ${name}?` }).waitFor();
+    await view.locator("nsb-dialog.confirm").getByRole("button", { name: "Remove", exact: true }).click();
+    await page.getByRole("alertdialog", { name: `Remove ${name} and its disk?` }).waitFor();
+    await page.waitForTimeout(800);
+    await page.screenshot({ path: "design/parity/saved-work-app.png" });
   });
 
   // New sandbox with the Model suggestions open (the kit combobox; the

@@ -277,6 +277,7 @@ mod tests {
         );
 
         let config = AgentSandboxConfig {
+            own_disk: false,
             sandbox: runtime_config::SandboxConfig {
                 name: "test-sandbox".to_string(),
                 image: "test:latest".to_string(),

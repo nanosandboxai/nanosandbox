@@ -581,7 +581,8 @@ mod tests {
             Some(1),
             Some(StartFailure {
                 phase: "guest".into(),
-                reason: "the VM exited (code 1) before its guest agent answered: Couldn't find or load libkrunfw.5.dylib".into(), disk_damaged: None }),
+                reason: "the VM exited (code 1) before its guest agent answered: Couldn't find or load libkrunfw.5.dylib".into(),
+            }),
         );
         assert_eq!(
             status(Some(&s), None, &[], true, false),
@@ -707,7 +708,6 @@ mod tests {
             Some(StartFailure {
                 phase: "guest".into(),
                 reason: "the guest agent never answered".into(),
-                disk_damaged: None,
             }),
         );
         assert!(matches!(
@@ -1216,7 +1216,6 @@ mod tests {
             let failure = StartFailure {
                 phase: "guest".into(),
                 reason,
-                disk_damaged: None,
             };
             let s = state(SandboxState::Error, Some(125), Some(failure));
             let json = serde_json::to_string(&s).unwrap();

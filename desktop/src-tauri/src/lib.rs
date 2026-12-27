@@ -31,7 +31,6 @@ pub mod import;
 pub mod keys;
 pub mod launch;
 pub mod line_diff;
-pub mod local_origin;
 pub mod looks;
 pub mod mcp_broker;
 pub mod mcp_catalog;

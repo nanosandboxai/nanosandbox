@@ -240,31 +240,45 @@ until you remove them, and say so when they start:
 - A stopped one starts also when the app's own clone of it is gone. If its work
   was not saved, start it and stop it again.
 - A Kill refuses while its work is not all in the project, and keeps its clone;
-  its disk stays in any case. Recreate and `/restart` in the TUI always refuse,
-  and Remove asks (see *What a save does not bring* below). To work in the shared
-  clone, copy out what you need, remove the sandbox and create it again; merge the
-  ref the app named to go on with the earlier work.
+  its disk stays in any case. Remove and Recreate ask, with what was saved and what
+  is only on its disk (see *What a save does not bring* below).
+- To work in the shared clone, stop it, copy out what you need, and choose Recreate
+  and *Recreate anyway* (in the TUI `/restart --discard-unsaved`). The agent's
+  conversations and sign-ins and the installed packages stay. Merge the ref the app
+  named to go on with the earlier work.
 - For a folder with several repositories those versions could not save: start the
   sandbox and copy out what you need.
 
-**`nanosb apply`** and the desktop's *Import sandbox.yml*: `workspace.mode` in `sandbox.yml` picks how a `project:` reaches the sandbox:
+**`nanosb apply`** and the desktop's *Import sandbox.yml* work in the project
+folder itself, as on macOS and Linux: what the sandbox changes or deletes there is
+changed at once, in a git repository on the branch you have checked out, and
+repositories inside the folder are worked on where they are. `branch:` and
+`auto_sync:` have no effect then. What differs on Windows is under `shared` below.
+`workspace.mode` in `sandbox.yml`:
 
-- **A folder that is no git repository itself** is shared into the sandbox
-  whatever the mode says, as on macOS and Linux, repositories inside it included:
-  the sandbox works in the folder, and what it changes or deletes there is
-  changed at once. `nanosb apply` says so in a notice, the app in the import's
-  preview. The limits of `shared` below hold. (0.4.0-rc1 to rc5 gave the sandbox a copy on
-  its own disk, in which repositories were empty folders, and no save could bring
-  anything back from it. Such a sandbox keeps its copy: it starts as before with a
-  notice, and always counts as unsaved, so a remove asks. Start it, copy out what
-  you need, remove it with `nanosb rm --discard-unsaved`, and apply the file
-  again.)
-- **`isolated` (default)**: the sandbox works on its own git clone on the
+- **Not written (default), or `shared`**: the project folder itself.
+- **`isolated`**: only Windows does something else then: the project is cloned to
+  the sandbox's own disk. For many small files and for file watchers inside the
+  project that is faster and closer to Linux, but the work is not in your folder
+  until it is saved, and a save does not bring everything (below). It needs a git
+  repository with a commit; any other folder is shared anyway, and `apply` says so.
+
+**Changed after 0.4.0-rc5:** up to it `isolated` was the default on Windows. A
+sandbox made then keeps its own disk, also after an update: nothing is switched
+while work may be there alone. `nanosb apply` starts it as before and says how to
+change over: stop it (that saves its commits), copy out what git ignores, `nanosb rm
+--discard-unsaved`, and apply again. To keep it that way, write `mode: isolated`.
+(For a folder that is no git repository 0.4.0-rc1 to rc5 made a copy that no save can
+bring back, with repositories in it as empty folders. Such a sandbox starts as
+before with a notice, and always counts as unsaved: copy out what you need.)
+
+In detail:
+
+- **`isolated`**: the sandbox works on its own git clone on the
   guest's disk. Changes move by git, every 2 s with `auto_sync: true`: your
   branches into the guest (`refs/remotes/host/*`), the sandbox's branch into
   your repository's `refs/nanosb/<id>`. No branch of yours is written; merge
-  that ref (`/apply`, or `git merge refs/nanosb/<id>`) as on macOS and Linux. None of the share limits below apply. Recommended on
-  Windows. Every stop first commits what is not committed yet (in each
+  that ref (`/apply`, or `git merge refs/nanosb/<id>`) as on macOS and Linux. None of the share limits below apply. Every stop first commits what is not committed yet (in each
   worktree, as the sandbox's user, without hooks) and brings the sandbox's
   branch to `refs/nanosb/<id>`, its other branches, a detached HEAD, stashes
   and other worktrees with work of their own to `refs/nanosb-more/<id>/…`, and
@@ -311,17 +325,48 @@ until you remove them, and say so when they start:
   save was. `nanosb rm`, `nanosb gc`, `nanosb apply --prune` (its `--dry-run` says
   "kept"), `/gc`, an SDK's or the helper's remove, also with force, and a create
   that replaces the sandbox keep it and name the ref and commit that hold its work;
-  the desktop's Remove asks with the same words. `nanosb restart --new-disk`,
-  Recreate, `/restart` in the TUI and an `apply` with another project refuse too.
+  the desktop's Remove asks with the same words. The desktop's Recreate
+  asks (*Recreate anyway*), and `/restart` of a stopped sandbox in the TUI needs
+  `--discard-unsaved`; both keep the agent's conversations and sign-ins. `nanosb
+  restart --new-disk` and an `apply` with another project refuse too,
+  and so does every start that would make the disk anew (another `disk:` size,
+  `fresh_rootfs: true`), a `nanosb run` or an SDK's create under its name, and a
+  snapshot restored over it. Nothing is stopped before such a refusal.
   Copy out what you need, then remove it with `nanosb rm --discard-unsaved` or the
   desktop's *Remove anyway*; a damaged disk is replaced with `nanosb restart
   --new-disk --discard-unsaved`.
 - **`shared` (best effort)**: the project directory itself is mounted over
   virtio-fs from NTFS. Guest writes land at once, but: names differing only by
   case become distinct files (the share is made case-sensitive), POSIX modes
-  and symlinks are emulated (see the symbolic links note below), CRLF checkouts look modified to git in the guest, guest
+  and symlinks are emulated (see the symbolic links note below), guest
   inotify watchers do not see host edits (use polling), and trees with many
   small files are slow.
+
+**What differs from macOS and Linux when a sandbox works in your own folder:**
+
+- **Line ends.** Git for Windows checks files out with CRLF by default. git in the
+  sandbox is told so (`core.autocrlf=input`, by environment, git 2.31 or newer): it
+  sees no change in them and commits LF. New files, and files that git in the sandbox
+  checks out, have LF; git on Windows takes them as unchanged. A script that was
+  checked out with CRLF does not run in the sandbox: give it `eol=lf` in
+  `.gitattributes`.
+- **Upper and lower case.** The first start makes every folder of the project
+  case-sensitive (Linux needs it) and leaves it so. Programs on Windows that spell a
+  name with other case than the file has then no longer find it. `fsutil file
+  setCaseSensitiveInfo <folder> disable` undoes it, folder by folder. On some
+  Windows 11 systems this needs every folder to be movable: a program that holds a file
+  or folder open in it (an editor, a terminal in it) stops the start, which names the path.
+- **Executable files and links.** Git for Windows records neither in its
+  repositories (`core.fileMode` and `core.symlinks` are false), and git in the sandbox
+  goes by that: `chmod +x` works there but is not in its commits (`git add --chmod=+x`
+  records it), links of the project are small text files, and a link the sandbox makes
+  can show as changed or unreadable to git on Windows.
+- **Packing.** git in the sandbox does not pack the repository by itself (`gc.auto=0`):
+  objects that Git for Windows wrote are read-only and can't be deleted from there. Your git does it.
+- **Speed and watchers**, as above.
+
+A clone (the desktop's *Git repo*, the TUI's `/add --project`) has none of the first
+three.
 
 Windows stores no Linux owner for its files. In a writable shared folder they
 belong to the sandbox's user (or to the `uid` / `gid` set for the mount), also
