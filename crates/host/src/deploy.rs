@@ -294,12 +294,18 @@ impl Origin {
 
     /// `given` was given to a start. With `flags` (`-e` as typed, and env files) it is
     /// looked for there from now on. What a program gave has no source: a name that
-    /// has one on record keeps it.
+    /// has one on record keeps it, and one that it took from an env file on record
+    /// (the desktop does) stays that file's.
     pub fn now_from(
         &mut self,
         given: &std::collections::HashMap<String, String>,
         flags: Option<(&[String], &[String])>,
     ) {
+        let mut of_files = std::collections::HashMap::new();
+        if flags.is_none() {
+            let files = self.env_files.iter().filter(|f| Path::new(f).is_absolute());
+            of_files.extend(files.filter_map(|f| read_env_file(f).ok()).flatten());
+        }
         for (name, value) in given {
             if flags.is_some() {
                 self.host_keys.retain(|k| k != name);
@@ -307,6 +313,9 @@ impl Origin {
                 self.own_env.remove(name);
             }
             if self.env_keys.contains(name) || self.own_env.get(name) == Some(value) {
+                continue;
+            }
+            if of_files.get(name) == Some(value) {
                 continue;
             }
             self.env_keys.push(name.clone());

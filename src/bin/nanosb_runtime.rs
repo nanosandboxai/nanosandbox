@@ -385,12 +385,13 @@ fn start_or_restart(
                 version: HELPER_VERSION.to_string(),
             },
         ),
-        Err(e) => send(
-            writer,
-            &Response::Error(nanosb_protocol::ProtocolError::invalid_state(format!(
-                "{e}"
-            ))),
-        ),
+        Err(e) => {
+            let mut why = e.to_string();
+            if e.is::<nanosb_cli::deploy::EnvMissing>() {
+                why.push_str(": pass them as `env` to `start` or `restart`");
+            }
+            send(writer, &Response::Error(ProtocolError::invalid_state(why)))
+        }
     }
 }
 

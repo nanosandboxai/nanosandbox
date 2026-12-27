@@ -47,6 +47,8 @@ pub struct Found {
     pub unnamed: bool,
     /// Why a file it came from can't be read.
     pub problems: Vec<String>,
+    /// It was looked up for a user in their shell ([`Host::of_user`]).
+    pub users: bool,
 }
 
 // Names only: a value never gets into a log.
@@ -77,16 +79,37 @@ impl Found {
             said.push(format!("no value for {}", list(&self.missing)));
         }
         if !self.unsure.is_empty() {
-            said.push(format!(
-                "{} is set here, but perhaps not to the value the sandbox had",
-                list(&self.unsure)
-            ));
+            let names = list(&self.unsure);
+            said.push(match self.users {
+                true => {
+                    format!("{names} is set here, but perhaps not to the value the sandbox had")
+                }
+                // (Whoever reads this does not see that process's variables.)
+                false => format!("the value of {names} may have changed since its last run"),
+            });
         }
         if said.is_empty() {
             return None;
         }
         said.extend(self.problems.iter().cloned());
         Some(said.join("; "))
+    }
+
+    /// What starts the sandbox `name` of `origin` in a terminal with the values its
+    /// variables have there. A name with a source on record is looked up there.
+    pub fn restart_command(&self, name: &str, origin: &Origin) -> String {
+        let has_source = |k: &String| {
+            !origin.given_keys.contains(k)
+                && (origin.host_keys.contains(k) || origin.source == "manifest")
+        };
+        let mut said = "nanosb restart".to_string();
+        for k in self.unsure.iter().filter(|k| !has_source(k)) {
+            said.push_str(&format!(" -e {k}"));
+        }
+        for k in &self.missing {
+            said.push_str(&format!(" -e {k}=VALUE"));
+        }
+        format!("{said} {name}")
     }
 }
 
@@ -167,7 +190,10 @@ fn find_in(
     host: Host<'_>,
     is_last_run: &dyn Fn(&HashMap<String, String>) -> Option<bool>,
 ) -> Found {
-    let mut found = Found::default();
+    let mut found = Found {
+        users: host.users,
+        ..Found::default()
+    };
     // Values of a host that may not be the user's: used only if they are the last
     // run's.
     let mut doubtful = HashMap::new();

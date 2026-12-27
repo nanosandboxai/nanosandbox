@@ -199,6 +199,14 @@ fn a_value_of_another_process_is_used_only_if_it_is_the_last_runs() {
             assert_eq!(found.lacks().is_none(), used, "{origin:?} {value}");
             assert_eq!(found.unsure.contains("KEY"), !used);
             assert_eq!(found.env.contains_key("KEY"), used);
+            if !used {
+                assert_eq!(
+                    found.lacks().unwrap(),
+                    "the value of KEY may have changed since its last run"
+                );
+                // The shell's own value is used.
+                assert_eq!(found.restart_command("web", &origin), "nanosb restart web");
+            }
             assert_eq!(found.env["PLAIN"], "p");
             // The user's own shell is asked for what it has now.
             let found = find(&ran.dir, None, shell(&get));
@@ -250,6 +258,38 @@ fn a_restart_changes_where_a_value_comes_from() {
     origin.now_from(&given, None);
     assert_eq!(origin.host_keys, first.host_keys);
     assert_eq!(origin.given_keys, ["B", "D"]);
+}
+
+/// The desktop starts a sandbox with what it finds in the env file on record, a new
+/// variable of it too. That one stays the file's: the next start finds it there.
+#[test]
+fn what_a_program_took_from_the_env_file_stays_the_files() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("env");
+    std::fs::write(&file, "OLD=o\n").unwrap();
+    let origin = Origin::cli(flags(&["OLD"]), flags(&[file.to_str().unwrap()]));
+    let ran = ran(&origin, &map(&[("OLD", "o")]));
+    std::fs::write(&file, "OLD=o\nNEW=n\n").unwrap();
+    let found = find(&ran.dir, None, Host::of_other(&|_| None));
+    assert_eq!(found.env, map(&[("OLD", "o"), ("NEW", "n")]));
+
+    let mut now = origin.clone();
+    let mut given = found.env;
+    given.insert("BYHAND".into(), "b".into());
+    now.now_from(&given, None);
+    assert_eq!(now.given_keys, ["BYHAND"]);
+    assert_eq!(now.env_keys, ["BYHAND", "OLD"]);
+    // Another value than the file's was given by hand.
+    let mut other = origin.clone();
+    other.now_from(&map(&[("OLD", "o"), ("NEW", "another")]), None);
+    assert_eq!(other.given_keys, ["NEW"]);
+
+    let mut now = origin;
+    now.now_from(&map(&[("OLD", "o"), ("NEW", "n")]), None);
+    std::fs::write(ran.dir.join("origin.json"), now.to_json()).unwrap();
+    let found = find(&ran.dir, None, shell(&|_| None));
+    assert_eq!(found.lacks(), None);
+    assert_eq!(found.env, map(&[("OLD", "o"), ("NEW", "n")]));
 }
 
 #[test]

@@ -749,7 +749,8 @@ A value of its own environment (for `-e NAME`, for a `${VAR}` of the `sandbox.ym
 or for what a client gave with `create`, which has no other place) is used only when
 the whole environment is then that of the last run: the helper may have been started
 in another shell. When a name is left without a value,
-nothing is started and the answer is `invalid_state` with the names. The client
+nothing is started and the answer is `invalid_state` with the names: those without a
+value, and those whose value may have changed since the last run. The client
 then sends them in `env` (`start_env` capability); values in `env` win over those
 the helper finds. A sandbox whose names are not on record (an earlier
 version made it) starts, and its notices say that nobody knows whether it had an

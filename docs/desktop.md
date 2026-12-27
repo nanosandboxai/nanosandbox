@@ -1706,7 +1706,10 @@ saved for it, the provider keys, `--use-env`. It has the names it had, with the
 values of now; a changed set of picks waits for the recreate. A fork is looked up
 as the sandbox it was made from, and one made by the CLI, the TUI or a
 `sandbox.yml` where its records say (`nanosb_host::boot_env`). When a name is left
-without a value nothing is started, and the pane or the notification names it.
+without a value nothing is started, and the pane or the notification names it. For a
+sandbox made outside the app a value may also have changed since its last run, and the
+app can't tell whose it is: it says so, with the `nanosb restart` command that takes
+the values of now.
 
 Changing a running sandbox's variables. The runtime's `restart` re-boots the
 sandbox's stored config, which cannot take a new environment, so a change is

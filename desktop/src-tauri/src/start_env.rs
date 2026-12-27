@@ -43,7 +43,11 @@ pub fn of_request(
     if had.names_env {
         env.retain(|k, _| had.env_keys.contains(k));
     }
-    whole(name, find(dir, Some(&env), Host::of_other(&|_| None)))
+    whole(
+        name,
+        find(dir, Some(&env), Host::of_other(&|_| None)),
+        |_| "Set it again where it was, or recreate the sandbox.".to_string(),
+    )
 }
 
 /// For the sandbox `name` in `dir`, which was made elsewhere.
@@ -52,17 +56,25 @@ pub fn of_records(
     dir: &Path,
     host: Lookup<'_>,
 ) -> Result<Option<HashMap<String, String>>, ApiError> {
-    whole(name, find(dir, None, Host::of_other(host)))
+    whole(name, find(dir, None, Host::of_other(host)), |found| {
+        format!(
+            "To start it with the values of now, run `{}` in a terminal.",
+            found.restart_command(name, &origin(dir))
+        )
+    })
 }
 
-fn whole(name: &str, found: Found) -> Result<Option<HashMap<String, String>>, ApiError> {
+/// All of it, or an error that ends with what the user can do.
+fn whole(
+    name: &str,
+    found: Found,
+    way: impl FnOnce(&Found) -> String,
+) -> Result<Option<HashMap<String, String>>, ApiError> {
     match found.lacks() {
         None => Ok((!found.unnamed).then_some(found.env)),
         Some(lacks) => Err(ApiError::new(
             ApiErrorCode::Conflict,
-            format!(
-                "{name} was not started: its environment can't be found ({lacks}). Set it where it was, recreate the sandbox, or run `nanosb restart -e NAME=VALUE {name}` in a terminal."
-            ),
+            format!("{name} was not started: {lacks}. {}", way(&found)),
         )),
     }
 }
@@ -115,12 +127,12 @@ mod tests {
 
         // Made by the TUI: the host's variable of that name may be another one.
         let e = of_records("box", &dir, &key).unwrap_err();
-        assert!(
-            e.message.contains("ANTHROPIC_API_KEY is set here, but"),
-            "{}",
-            e.message
+        assert_eq!(
+            e.message,
+            "box was not started: no value for TOKEN; the value of ANTHROPIC_API_KEY may have \
+             changed since its last run. To start it with the values of now, run `nanosb restart \
+             -e ANTHROPIC_API_KEY -e TOKEN=VALUE box` in a terminal."
         );
-        assert!(!e.message.contains("key\""), "{}", e.message);
         // What the plan sets is not of the request.
         had.own_env.clear();
         std::fs::write(dir.join("origin.json"), had.to_json()).unwrap();

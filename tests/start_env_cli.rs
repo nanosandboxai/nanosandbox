@@ -56,6 +56,26 @@ impl Home {
             .unwrap()
     }
 
+    /// A helper with the variables `host`, for as long as it is held.
+    fn helper(&self, host: &[(&str, &str)]) -> (Helper, nanosb_client::SandboxClient) {
+        let socket = self.path("h.sock");
+        let helper = self
+            .command(env!("CARGO_BIN_EXE_nanosb-runtime"))
+            .args(["serve", "--socket", socket.to_str().unwrap()])
+            .envs(host.iter().copied())
+            .spawn()
+            .unwrap();
+        let helper = Helper(helper);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        loop {
+            match nanosb_client::SandboxClient::connect(&socket) {
+                Ok(client) => return (helper, client),
+                Err(e) => assert!(std::time::Instant::now() < until, "{e}"),
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+
     /// The environment of the last start, taken away. (An agent's `TMPDIR` is not
     /// looked at.)
     fn given(&self, name: &str) -> BTreeMap<String, String> {
@@ -86,6 +106,15 @@ impl Home {
             }
         }
         look(&self.path("sandboxes"), values);
+    }
+}
+
+struct Helper(std::process::Child);
+
+impl Drop for Helper {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
     }
 }
 
@@ -223,22 +252,8 @@ fn the_helper_starts_nothing_without_its_environment() {
     assert!(out.status.success(), "{out:?}");
     assert_eq!(home.given("web"), map(&[("HOSTED", "val-h")]));
 
-    let socket = home.path("h.sock");
-    let mut helper = home
-        .command(env!("CARGO_BIN_EXE_nanosb-runtime"))
-        .args(["serve", "--socket", socket.to_str().unwrap()])
-        .env("TOKEN", "of the helper")
-        .env("HOSTED", "of the helper")
-        .spawn()
-        .unwrap();
-    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    let client = loop {
-        match nanosb_client::SandboxClient::connect(&socket) {
-            Ok(client) => break client,
-            Err(e) => assert!(std::time::Instant::now() < until, "{e}"),
-        }
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    };
+    let host = [("TOKEN", "of the helper"), ("HOSTED", "of the helper")];
+    let (_helper, client) = home.helper(&host);
     let sandbox = client.sandbox("sdk");
     let refused = [sandbox.start(), sandbox.restart()].map(|r| r.unwrap_err().to_string());
     let hosted = client.sandbox("web").start().unwrap_err().to_string();
@@ -246,14 +261,56 @@ fn the_helper_starts_nothing_without_its_environment() {
         .iter()
         .any(|name| home.path("sandboxes").join(name).join("given").exists());
     let given = sandbox.start_with_env(&all.clone().into_iter().collect());
-    let _ = helper.kill();
-    let _ = helper.wait();
     for why in refused {
         assert!(why.contains("no value for PLAIN"), "{why}");
-        assert!(why.contains("TOKEN is set here, but"), "{why}");
+        // Its caller doesn't see the helper's variables.
+        assert!(why.contains("the value of TOKEN may have changed"), "{why}");
+        assert!(why.contains("pass them as `env` to `start`"), "{why}");
     }
-    assert!(hosted.contains("HOSTED is set here, but"), "{hosted}");
+    assert!(
+        hosted.contains("the value of HOSTED may have changed"),
+        "{hosted}"
+    );
     assert!(!started_wrongly);
     given.unwrap();
     assert_eq!(home.given("sdk"), all);
+}
+
+/// The desktop starts a sandbox of `nanosb run` with what its env file has now, a new
+/// variable too. After that a restart in a terminal finds that one in the file.
+#[test]
+fn a_restart_after_the_desktops_start_reads_the_env_file() {
+    let home = Home::new();
+    let file = home.path("my.env");
+    std::fs::write(&file, "OLD=val-o\n").unwrap();
+    let run = [
+        "run",
+        "-d",
+        "--name",
+        "web",
+        "--env-file",
+        "my.env",
+        "alpine",
+    ];
+    let out = home.nanosb(&run, &[], ".");
+    assert!(out.status.success(), "{out:?}");
+    home.given("web");
+
+    std::fs::write(&file, "OLD=val-o\nNEW=val-n\n").unwrap();
+    let both = map(&[("OLD", "val-o"), ("NEW", "val-n")]);
+    let (_helper, client) = home.helper(&[]);
+    let sandbox = client.sandbox("web");
+    sandbox
+        .start_with_env(&both.clone().into_iter().collect())
+        .unwrap();
+    assert_eq!(home.given("web"), both);
+    let out = home.nanosb(&["restart", "web"], &[], "elsewhere");
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(home.given("web"), both);
+
+    // Taken out of the file, it is gone.
+    std::fs::write(&file, "OLD=val-o\n").unwrap();
+    let out = home.nanosb(&["restart", "web"], &[], "elsewhere");
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(home.given("web"), map(&[("OLD", "val-o")]));
 }
