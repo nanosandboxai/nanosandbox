@@ -529,12 +529,16 @@ pub fn firmware_load_check(
     if !cfg!(target_os = "macos") || exe.parent() != Some(dir.join("bin").as_path()) {
         return None;
     }
-    let out = std::process::Command::new(exe)
-        .arg("internal-check-firmware")
+    let mut cmd = std::process::Command::new(exe);
+    cmd.arg("internal-check-firmware")
         .env("NANOSB_HOME", nanosb_home)
         .env("NANOSB_RUNTIME_DIR", dir)
         .stdin(std::process::Stdio::null())
-        .output();
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped());
+    // (It may have been installed a moment ago.)
+    let out = nanosb_platform::process::spawn_within(&mut cmd, crate::runtime_mgr::VERSION_TIMEOUT)
+        .and_then(|child| child.wait_with_output());
     let problem = match out {
         Ok(o) if o.status.success() => None,
         Ok(o) => Some(String::from_utf8_lossy(&o.stderr).trim().to_string()),
