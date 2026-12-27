@@ -15,6 +15,7 @@
 //! blocks uploads, fs calls or a second terminal.
 
 mod boot;
+mod clock;
 mod conn_limit;
 mod docker;
 mod flush;

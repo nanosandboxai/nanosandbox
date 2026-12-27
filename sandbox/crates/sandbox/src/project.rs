@@ -1212,50 +1212,6 @@ fn legacy_state_home() -> PathBuf {
     state_home()
 }
 
-/// Which of the commits `ids` no ref of the user's repository at `path` has: one that
-/// only lies there may be deleted by git at any time.
-pub fn missing_commits(path: &Path, ids: &[String]) -> Result<Vec<String>, String> {
-    let repo = crate::user_repo::UserRepo::of(path, None)?.open()?;
-    let said = |e: git2::Error| e.message().to_string();
-    // Most are where the save put them.
-    let mut tips = std::collections::HashSet::new();
-    for r in repo.references().map_err(said)? {
-        let commit = r.and_then(|r| r.peel_to_commit());
-        tips.extend(commit.ok().map(|c| c.id()));
-    }
-    let mut missing = Vec::new();
-    for text in ids {
-        let found = match git2::Oid::from_str(text) {
-            Ok(id) => tips.contains(&id) || on_a_ref(&repo, id).map_err(said)?,
-            Err(_) => false,
-        };
-        if !found {
-            missing.push(text.clone());
-        }
-    }
-    Ok(missing)
-}
-
-/// Whether a ref of `repo` has the commit `id` in its history.
-fn on_a_ref(repo: &git2::Repository, id: git2::Oid) -> Result<bool, git2::Error> {
-    let commit = match repo.find_commit(id) {
-        Err(e) if e.code() == git2::ErrorCode::NotFound => return Ok(false),
-        commit => commit?,
-    };
-    let mut walk = repo.revwalk()?;
-    walk.push_glob("refs/*")?;
-    // What is older is of no interest.
-    for parent in commit.parent_ids() {
-        walk.hide(parent)?;
-    }
-    for at in walk {
-        if at? == id {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
 /// Where every project's clones live: `<state root>/clones` (what
 /// `nanosb gc` scans).
 pub fn clones_root() -> PathBuf {

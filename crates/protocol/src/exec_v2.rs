@@ -82,6 +82,10 @@ pub mod kind {
     pub const QUIESCE: u8 = 0x32;
     /// guest -> host: JSON [`super::Quiesced`].
     pub const QUIESCED: u8 = 0x33;
+    /// host -> guest: JSON [`super::Clock`]; the host's time.
+    pub const CLOCK: u8 = 0x34;
+    /// guest -> host: JSON [`super::ClockChecked`].
+    pub const CLOCK_CHECKED: u8 = 0x35;
 
     /// True for kinds whose payload is raw bytes rather than JSON.
     pub fn is_data(k: u8) -> bool {
@@ -205,6 +209,31 @@ pub struct Quiesced {
     /// What still runs, after SIGKILL too.
     #[serde(default)]
     pub left: Vec<String>,
+}
+
+/// The host's time, read right after the handshake of this connection. The guest sets
+/// its clock to it when that is off by more than a second, forward or back.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Clock {
+    /// Milliseconds since 1970, UTC.
+    pub unix_ms: u64,
+}
+
+/// The answer to [`Clock`].
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ClockChecked {
+    /// How far the guest's clock was ahead of the host's (behind: negative).
+    pub off_ms: i64,
+    /// It was set.
+    #[serde(default)]
+    pub set: bool,
+    /// Why it could not be set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// More than a second went by in the guest since the handshake (it was paused):
+    /// the time is an old one, and nothing was set.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub late: bool,
 }
 
 /// What happens to a persistent session when its connection goes away.
@@ -475,6 +504,8 @@ mod tests {
             (kind::FLUSHED, 0x31),
             (kind::QUIESCE, 0x32),
             (kind::QUIESCED, 0x33),
+            (kind::CLOCK, 0x34),
+            (kind::CLOCK_CHECKED, 0x35),
         ];
         for (k, v) in pinned {
             assert_eq!(k, v);

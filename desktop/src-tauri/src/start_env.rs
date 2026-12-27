@@ -1,0 +1,150 @@
+//! The environment a stopped sandbox is started again with. Its values are in no
+//! file of the sandbox: for one that was created here they are looked up as at
+//! its create (stores, provider keys, env file), for any other where its records
+//! say. The names stay those it had, a change of its picks waits for its recreate;
+//! a name without a value refuses the start. `None`: an earlier version did not
+//! record whether it had one; it starts, and its notice says so.
+
+use std::collections::HashMap;
+use std::path::Path;
+
+use nanosb_host::boot_env::{find, origin, Found, Host};
+
+use crate::error::{ApiError, ApiErrorCode};
+use crate::new_agent::{agent_env, EnvLayers, NewAgentReq};
+use crate::settings_store::CustomKey;
+
+/// A variable the app finds: its own environment, the login shell, its stores.
+type Lookup<'a> = &'a dyn Fn(&str) -> Option<String>;
+
+/// For the sandbox `name` in `dir`, created here with `req` (its env file and its
+/// picks, in `layers`, as they are now).
+pub fn of_request(
+    name: &str,
+    dir: &Path,
+    req: &NewAgentReq,
+    host: Lookup<'_>,
+    custom: &[CustomKey],
+    layers: &EnvLayers,
+) -> Result<Option<HashMap<String, String>>, ApiError> {
+    let mut env = agent_env(req, host, custom, layers)?;
+    // With what the agent's plan sets, which an earlier version did not record.
+    if let Ok(agent) = req.agent.trim().parse::<sandbox::AgentType>() {
+        let permissions = req.permissions.as_deref().and_then(|p| p.parse().ok());
+        env = sandbox::deploy::AgentCommandBuilder::build_env(
+            &agent,
+            req.headless_prompt.is_some(),
+            permissions.unwrap_or_default(),
+            &env,
+        );
+    }
+    let had = origin(dir);
+    env.retain(|k, _| !had.own_env.contains_key(k));
+    if had.names_env {
+        env.retain(|k, _| had.env_keys.contains(k));
+    }
+    whole(
+        name,
+        find(dir, Some(&env), Host::of_other(&|_| None)),
+        |_| "Set it again where it was, or recreate the sandbox.".to_string(),
+    )
+}
+
+/// For the sandbox `name` in `dir`, which was made elsewhere.
+pub fn of_records(
+    name: &str,
+    dir: &Path,
+    host: Lookup<'_>,
+) -> Result<Option<HashMap<String, String>>, ApiError> {
+    whole(name, find(dir, None, Host::of_other(host)), |found| {
+        format!(
+            "To start it with the values of now, run `{}` in a terminal.",
+            found.restart_command(name, &origin(dir))
+        )
+    })
+}
+
+/// All of it, or an error that ends with what the user can do.
+fn whole(
+    name: &str,
+    found: Found,
+    way: impl FnOnce(&Found) -> String,
+) -> Result<Option<HashMap<String, String>>, ApiError> {
+    match found.lacks() {
+        None => Ok((!found.unnamed).then_some(found.env)),
+        Some(lacks) => Err(ApiError::new(
+            ApiErrorCode::Conflict,
+            format!("{name} was not started: {lacks}. {}", way(&found)),
+        )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nanosb_host::deploy::Origin;
+
+    fn vars(vars: &[(&str, &str)]) -> Vec<(String, String)> {
+        vars.iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    }
+
+    /// A Start has what the sandbox had, with the values of now, and nothing that
+    /// waits for its recreate.
+    #[test]
+    fn a_start_looks_up_what_the_sandbox_had() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("box");
+        std::fs::create_dir(&dir).unwrap();
+        let mut had = Origin::given(r#"{"ANTHROPIC_API_KEY":"","TOKEN":"","TMPDIR":"/its/own"}"#);
+        had.own_env.insert("TMPDIR".into(), "/its/own".into());
+        std::fs::write(dir.join("origin.json"), had.to_json()).unwrap();
+        let req = NewAgentReq {
+            agent: "claude".into(),
+            ..NewAgentReq::default()
+        };
+        let key = |k: &str| (k == "ANTHROPIC_API_KEY").then(|| "key".to_string());
+        let layers = EnvLayers {
+            app: vars(&[("ADDED_LATER", "x")]),
+            sandbox: vars(&[("TOKEN", "new value")]),
+        };
+        let env = of_request("box", &dir, &req, &key, &[], &layers).unwrap();
+        let want = [
+            ("ANTHROPIC_API_KEY", "key"),
+            ("TOKEN", "new value"),
+            ("TMPDIR", "/its/own"),
+        ];
+        assert_eq!(env, Some(vars(&want).into_iter().collect()));
+
+        // A key that is gone, and a pick that was removed.
+        let e = of_request("box", &dir, &req, &|_| None, &[], &EnvLayers::default()).unwrap_err();
+        assert!(
+            e.message.contains("no value for ANTHROPIC_API_KEY, TOKEN"),
+            "{}",
+            e.message
+        );
+
+        // Made by the TUI: the host's variable of that name may be another one.
+        let e = of_records("box", &dir, &key).unwrap_err();
+        assert_eq!(
+            e.message,
+            "box was not started: no value for TOKEN; the value of ANTHROPIC_API_KEY may have \
+             changed since its last run. To start it with the values of now, run `nanosb restart \
+             -e ANTHROPIC_API_KEY -e TOKEN=VALUE box` in a terminal."
+        );
+        // What the plan sets is not of the request.
+        had.own_env.clear();
+        std::fs::write(dir.join("origin.json"), had.to_json()).unwrap();
+        let env = of_request("box", &dir, &req, &key, &[], &layers).unwrap();
+        assert_eq!(env.unwrap()["TMPDIR"], "/home/developer/.nanosandbox");
+
+        // An earlier version recorded no names.
+        std::fs::write(dir.join("origin.json"), r#"{"source":"cli"}"#).unwrap();
+        assert_eq!(of_records("box", &dir, &key).unwrap(), None);
+        let env = of_request("box", &dir, &req, &key, &[], &layers).unwrap();
+        let env = env.expect("the app knows it");
+        assert_eq!(env["TOKEN"], "new value");
+        assert_eq!(env["CLAUDE_CONFIG_DIR"], "/home/developer/.claude");
+    }
+}

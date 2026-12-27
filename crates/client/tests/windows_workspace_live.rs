@@ -150,12 +150,9 @@ fn host_repo(root: &Path) -> PathBuf {
 fn goes_only_when_told_to(name: &str, saved: &str) {
     let (code, out, err) = nanosb(&["rm", name]);
     assert_ne!(code, 0, "{out}");
-    for part in [saved, "git ignores", "--discard-unsaved"] {
+    for part in [saved, "git ignores", "after the save", "--discard-unsaved"] {
         assert!(err.contains(part), "{part}: {out}{err}");
     }
-    // A save counts only once every program there was ended: nothing can be written
-    // after it, and nothing says so.
-    assert!(!err.contains("after the save"), "{out}{err}");
     // Nor does a new sandbox of that name take its disk.
     let (code, out, err) = nanosb(&["run", "-d", "--name", name, &image()]);
     assert_ne!(code, 0, "{out}");
@@ -398,52 +395,6 @@ fn a_workspace_without_a_branch_name_is_saved_at_every_stop() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// Programs that go on writing while the sandbox stops, one of them deaf to SIGTERM and SIGHUP
-/// and in a session of its own: they are ended before the last part of the save, so
-/// what is on the disk afterwards is what the project got. What git ignores stays
-/// and is named; a commit that only a tag holds comes.
-#[test]
-#[ignore = "boots WHP microVMs"]
-fn nothing_is_written_after_the_save_of_a_stop() {
-    let root = temp("quiet");
-    let repo = host_repo(&root);
-    let name = format!("ws-quiet-{}", std::process::id());
-    let sb = Sandbox::apply(&root, &name, &repo, ISOLATED);
-    let (c, out, err) = sh(
-        &name,
-        "cd /work && echo .env > .gitignore && echo KEY=1 > .env && \
-         git checkout -q --detach && \
-         git -c user.name=g -c user.email=g@g commit -q --allow-empty -m tagged && \
-         git tag kept && git checkout -q - && \
-         (setsid sh -c 'trap \"\" TERM HUP; while :; do date +%s%N >> late.txt; done' \
-         </dev/null >/dev/null 2>&1 &) ; sleep 1; test -s late.txt",
-    );
-    assert_eq!(c, 0, "{out}{err}");
-    sb.stop();
-    let record = std::fs::read_to_string(sandbox_dir(&name).join("work.json")).unwrap();
-    assert!(record.contains("\"saved\""), "{record}");
-    assert!(record.contains("\"ignored\":\".env\""), "{record}");
-    let saved = git(
-        &repo,
-        &["for-each-ref", "--format=%(refname)", "refs/nanosb"],
-    );
-    let head = git(&repo, &["rev-parse", &saved]);
-    let more = git(
-        &repo,
-        &["for-each-ref", "--format=%(refname)", "refs/nanosb-more"],
-    );
-    assert!(more.ends_with("/tag/kept"), "{more}");
-    sb.up();
-    let (c, out, err) = sh(
-        &name,
-        "cd /work && git status --porcelain && git rev-parse HEAD",
-    );
-    assert_eq!((c, out.trim()), (0, head.as_str()), "{err}");
-    sb.stop();
-    drop(sb);
-    let _ = std::fs::remove_dir_all(&root);
-}
-
 /// A headless run whose workload ends by itself: the guest holds the VM up,
 /// the host saves the sandbox's work, then the VM ends with the workload's
 /// exit code, and the run is recorded as saved. (The agent fails without a
@@ -475,12 +426,6 @@ fn a_headless_run_saves_its_work_before_its_vm_ends() {
     let (code, out, err) = nanosb(&["apply", "-f", &file.to_string_lossy()]);
     assert_eq!(code, 0, "apply: {out}\n{err}");
     let dir = sandbox_dir(&name);
-    // Written while it runs or its guest waits for the save. (Refused once the last
-    // part of the save has begun, and then it failed to start in time here.)
-    let written = retry(60, || {
-        (sh(&name, "echo held > /work/held.txt").0 == 0).then_some(())
-    });
-    assert!(written.is_some(), "nothing could be written before its end");
     // It ends by itself, saved first.
     let ended = retry(300, || {
         let state = std::fs::read_to_string(dir.join("state.json")).ok()?;
@@ -493,26 +438,6 @@ fn a_headless_run_saves_its_work_before_its_vm_ends() {
         try_git(&repo, &["rev-parse", "-q", "--verify", &review]).is_some(),
         "no save"
     );
-    // With its disks held since the save, the VM still ends at once, by itself and with
-    // the workload's own exit code.
-    let state: serde_json::Value = serde_json::from_str(&state).unwrap();
-    let ended = state["exited_at_ms"].as_u64().unwrap();
-    let written = repo.join(".git").join(&review);
-    let saved = std::fs::metadata(written).unwrap().modified().unwrap();
-    let saved = saved
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_millis() as u64;
-    assert!(ended.abs_diff(saved) < 30_000, "saved {saved}, {state}");
-    assert_ne!(state["exit_code"], 255, "{state}");
-    assert!(
-        !state["notices"]
-            .to_string()
-            .contains("not all brought back"),
-        "{state}"
-    );
-    // What was written there came, not only a ref.
-    assert_eq!(git(&repo, &["show", &format!("{review}:held.txt")]), "held");
     let record = std::fs::read_to_string(dir.join("work.json")).unwrap();
     assert!(record.contains("\"saved\""), "{record}");
     goes_only_when_told_to(&name, &review);

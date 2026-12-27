@@ -37,6 +37,7 @@ must check that a capability is present before calling the verbs it gates
 | `snapshots` | `snapshot/*` verbs |
 | `pause` | pause / resume |
 | `restart` | restart (in-process when running, helper-spawned when stopped) |
+| `start_env` | `env` of `start` / `restart` of a stopped sandbox (helper only) |
 | `networking` | publish TCP/UDP ports + policy passthrough |
 | `handles` | labels + handles |
 | `ephemeral` | ephemeral sandboxes |
@@ -288,6 +289,36 @@ supervise` must live as long as its sandbox. The node agent and the shim must
 not kill it to detach, nor expect a VM to survive their restart if the
 supervisor goes with them (a service manager that kills the whole control
 group takes the sandboxes along).
+
+**What a killed supervisor leaves.** The VM and gvproxy end when their
+supervisor is gone, however it ended (macOS and Linux: the VM looks for it, and
+a small helper process waits for gvproxy's; Windows: a job object). `nanosb gc`
+ends a gvproxy that was left all the same, if its command line proves that it is
+a sandbox's and nobody owns it. Cloud / shim impact: one more process
+(`nanosb-heir`, `/bin/sh`) beside each networked sandbox.
+
+**The guest's clock follows the host's**, over the exec channel
+([exec-channel.md](protocol/exec-channel.md#the-guests-clock-v2)). Cloud / shim
+impact: a workload that sets its sandbox's clock as root has it set back within a
+minute. After a resume the clock is right within about a second (about ten at most).
+
+**A published port works, or the start fails.** A port that another program has,
+or a `bind_address` other than loopback, was only a line in the log on macOS and
+Linux; it is the reason of a failed start now, on every system, and it is found before the
+VM boots: nothing of the workload has run. The same port asked for twice is
+published once. Cloud / shim
+impact: a taken `host_port` fails the pod's start instead of leaving it
+unreachable.
+
+**A start of a stopped sandbox needs its environment.** `origin.json` has the
+names of the variables and where each came from, never a value (but those that
+the agent's own plan sets, such as `TMPDIR`: `own_env`). `nanosb_host::boot_env`
+looks them up again for every front door; a name without a value refuses the
+start before anything is touched. A sandbox of an earlier version without names on
+record starts with a notice. Cloud / shim impact: none for `nanosb
+supervise`, which gets the whole spec at each start; a caller that starts a
+stopped sandbox through the helper gets `invalid_state` with the names instead of
+a sandbox without them, and sends `env` ([protocol](protocol/protocol.md#restart)).
 
 **A restart is a new run.** An in-place `restart` writes `starting` with a
 new `started_at` (the restart handler), and the supervisor keeps that

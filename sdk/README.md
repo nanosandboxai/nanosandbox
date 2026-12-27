@@ -170,6 +170,11 @@ For a sandbox with a `command` or Docker, add the optional
 `"workload_user": true` to the request passed to `exec_with` / `exec_stream`
 (Rust: `ExecRequest::workload_user`) to run as the `user` there as well.
 
+`start` / `restart` of a stopped sandbox needs its environment again: the values
+of `env` and `secret_env` are saved nowhere. Without them the call fails with
+`invalid_state` and their names; pass them to the same call (`start(env)`; Go
+`StartWithEnv`, Rust `start_with_env`, and the same for `restart`).
+
 Each SDK exposes the code plus helpers (`is_not_found`/`isNotFound`, …). Full
 table, accessors, and per-language handlers:
 <https://nanosandbox.ai/docs/sdk/errors>.

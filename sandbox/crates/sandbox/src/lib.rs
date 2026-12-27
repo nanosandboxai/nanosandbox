@@ -33,7 +33,6 @@ pub mod clone_git;
 pub mod clone_worker;
 pub mod config;
 pub mod deploy;
-mod embedded;
 pub mod error;
 pub mod folder_repo;
 mod lfs;
@@ -104,8 +103,8 @@ pub use config::{
 // SandboxConfig at the nanosandbox level = the agent-aware config (includes agent, skills, mcp etc.)
 pub use config::file::{
     apply_cli_overrides, find_sandbox_file, load_sandbox_file, load_sandbox_files,
-    load_sandbox_files_isolated, resolve_sandbox_configs, resolve_sandbox_configs_isolated,
-    sandbox_file_listed, EnvFileVars, SandboxFile,
+    load_sandbox_files_isolated, manifest_sandbox, resolve_sandbox_configs,
+    resolve_sandbox_configs_isolated, sandbox_file_listed, EnvFileVars, SandboxFile,
 };
 pub use config::AgentSandboxConfig as SandboxConfig;
 pub use error::{Error, Result};

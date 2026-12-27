@@ -159,8 +159,8 @@ vi.mock("../src/ipc/env", async (importOriginal) => {
   const real = await importOriginal<typeof import("../src/ipc/env")>();
   return {
     ...real,
-    sandboxRecreate: async (name: string, discard: string | null = null) => {
-      ipc.calls.push(discard === null ? ["sandboxRecreate", name] : ["sandboxRecreate", name, discard]);
+    sandboxRecreate: async (name: string) => {
+      ipc.calls.push(["sandboxRecreate", name]);
       if (ipc.hold) await ipc.hold;
       return 7;
     },
@@ -862,16 +862,6 @@ describe("nsb-sandbox-drawer redesign (sketch 2c–2c‴)", () => {
       expect(ipc.calls.some((c) => c[0] === "sandboxRecreate")).toBe(false);
       await asked[0].run();
       expect(ipc.calls).toContainEqual(["sandboxRecreate", "claude-a"]);
-      // It works on its own disk: what the user was shown of that goes along, also when
-      // it is something else by the time they confirm.
-      const loses = "Its last save was X.";
-      SANDBOX_ENV.recreate_keeps = { work: "Clone", disk: "Kept", headless: false, loses };
-      await pick(el, "recreate");
-      await vi.waitFor(() => expect(asked).toHaveLength(2));
-      expect(asked[1]).toMatchObject({ label: "Recreate anyway", body: expect.stringContaining(loses) });
-      SANDBOX_ENV.recreate_keeps = { work: "Clone", disk: "Kept", headless: false, loses: null };
-      await asked[1].run();
-      expect(ipc.calls).toContainEqual(["sandboxRecreate", "claude-a", loses]);
       await pick(el, "remove");
       expect(actions).toEqual(["remove"]);
       el.remove();

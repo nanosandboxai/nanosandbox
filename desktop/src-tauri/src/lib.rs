@@ -61,6 +61,7 @@ pub mod sessions;
 pub mod sessions_watch;
 pub mod settings_store;
 pub mod skill_store;
+pub mod start_env;
 pub mod startup;
 pub mod stopped;
 pub mod stopping;

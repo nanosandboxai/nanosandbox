@@ -719,7 +719,7 @@ export class NsbPane extends LitElement {
     if (!pane || this.busy || this.ending() !== null) return;
     this.busy = true;
     try {
-      await sandboxRecreate(pane.sandbox, this.recreateKeeps?.loses ?? null);
+      await sandboxRecreate(pane.sandbox, !!this.recreateKeeps?.loses);
     } catch (err) {
       notifyError(`Could not recreate ${pane.sandbox}`, err, { source: "pane" });
     } finally {
