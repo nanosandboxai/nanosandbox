@@ -87,6 +87,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.100.1
+        with:
+          components: rustfmt  # libkrun-via-libc's build script
       - uses: actions/cache/restore@v6
         with:
           path: |
