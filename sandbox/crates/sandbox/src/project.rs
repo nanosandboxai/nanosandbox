@@ -1755,8 +1755,8 @@ pub fn clones_in(clones: &Path) -> std::io::Result<Vec<PathBuf>> {
 const ASIDE_MAX: std::time::Duration = std::time::Duration::from_secs(120);
 
 /// Finish the deletions in `clones` that were cut short, and give the clones their
-/// name back whose removal was cut short before it was decided. Those that can't
-/// get it back stay, and what is returned says where.
+/// name back whose removal was cut short before it was decided. What is returned
+/// says where those are that can't get it back, or don't yet.
 pub fn sweep_removed(clones: &Path) -> Vec<String> {
     let mut stay = Vec::new();
     for entry in std::fs::read_dir(clones).into_iter().flatten().flatten() {
@@ -1765,6 +1765,12 @@ pub fn sweep_removed(clones: &Path) -> Vec<String> {
             // (One that is asked about right now is left to who asks. If the clock
             // was set, that finds it gone and leaves the clone.)
             if since.elapsed().is_ok_and(|age| age < ASIDE_MAX) {
+                stay.push(format!(
+                    "the clone {}: a removal moved it to {} less than two minutes ago and may still look at it. `{}` moves it back now",
+                    clone.display(),
+                    path.display(),
+                    cleanup_command(&clone.to_string_lossy())
+                ));
                 continue;
             }
             if let Err(why) = put_back(&path, &clone) {
@@ -6561,7 +6567,12 @@ pub(crate) mod tests {
         assert_eq!(of, clone);
         assert!(why.contains(&aside.display().to_string()), "{why}");
         // It may still be asked about: left alone, and never deleted or listed.
-        assert!(sweep_removed(&clones).is_empty() && aside.join("work.txt").exists());
+        let stay = sweep_removed(&clones);
+        assert!(
+            stay.len() == 1 && stay[0].contains("nanosb cleanup --clone"),
+            "{stay:?}"
+        );
+        assert!(aside.join("work.txt").exists());
         assert!(clones_in(&clones).unwrap().is_empty());
         let old = clones.join(".aside-aside001-1");
         std::fs::rename(&aside, &old).unwrap();

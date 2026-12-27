@@ -620,6 +620,17 @@ pub fn how_to_save(clone: &str) -> String {
 /// `Err` when it is none: anything else must never be saved and deleted.
 pub fn one_clone(path: &Path) -> Result<(PathBuf, PathBuf), String> {
     let real = |p: &Path| p.canonicalize().ok();
+    // Asked for by name: one that a removal left aside gets its name back. (One
+    // that still looks at it finds that, and leaves the clone.)
+    let roots = sandbox::project::clones_roots();
+    let above = path.parent().and_then(&real);
+    let in_clones = above.is_some_and(|above| {
+        let mut roots = roots.iter().filter_map(|r| real(r));
+        roots.any(|root| above.parent() == Some(&root))
+    });
+    if in_clones && !path.exists() {
+        sandbox::project::restore_clone(path)?;
+    }
     let given = real(path).ok_or_else(|| format!("{} does not exist", path.display()))?;
     all_clones()
         .into_iter()
