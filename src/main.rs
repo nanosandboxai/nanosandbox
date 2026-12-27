@@ -1608,7 +1608,8 @@ mod cli {
             let claim = nanosb_host::starting::claim(&dir)?;
             if let Some(why) = nanosb_host::deploy::kept_work(&dir).filter(|_| !discard_unsaved) {
                 anyhow::bail!(
-                    "the damaged disk of '{sandbox_id}' was kept: {why} (`nanosb restart --new-disk --discard-unsaved {sandbox_id}`)"
+                    "the damaged disk of '{sandbox_id}' was kept: {why} (`nanosb restart --new-disk --discard-unsaved {}`)",
+                    nanosb_platform::shell::word_or(&sandbox_id.to_string(), "name")
                 );
             }
             nanosb_cli::deploy::check_env(&dir, sandbox_id, env).map_err(say_how)?;
@@ -3130,7 +3131,8 @@ mod cli {
                     nanosb_host::agent::needs_clone(&dir, &clone_path)
                 });
                 let stuck = stuck.map(|own| {
-                    format!("the sandbox '{own}' can't be started without it (`nanosb rm {own}` removes what is left of it)")
+                    let name = nanosb_platform::shell::word_or(own, "name");
+                    format!("the sandbox '{own}' can't be started without it (`nanosb rm {name}` removes what is left of it)")
                 });
                 if dry_run {
                     println!("Would clean clone: {}", name);

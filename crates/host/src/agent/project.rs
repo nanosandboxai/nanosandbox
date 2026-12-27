@@ -133,7 +133,7 @@ impl Shared {
 
     /// Why `nanosb cleanup` and `gc` keep the clone, and what the user can do.
     pub fn kept(&self) -> String {
-        let name = &self.with.sandbox;
+        let name = nanosb_platform::shell::word_or(&self.with.sandbox, "name");
         format!(
             "{}; once it is removed (`nanosb rm {name}` leaves the clone) `nanosb cleanup` saves the clone's work",
             self.with.why().replace(" too", "")

@@ -869,6 +869,10 @@ pub(crate) fn recreate_saved_notice(sandbox: &str, notes: &[String]) -> Option<S
             .flatten()
     });
     let then = match elsewhere {
+        Some(r) if !nanosb_platform::shell::is_plain(r) => format!(
+            " The newest work is in {}: the new sandbox opens without it, from its own branch.",
+            nanosb_platform::shell::cleaned(r)
+        ),
         Some(r) => format!(
             " The newest work is in {r}: the new sandbox opens without it, from its own branch (`git merge {r}` there brings it in)."
         ),

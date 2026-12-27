@@ -211,7 +211,10 @@ fn wait_down(
         match life {
             Life::Down => return Ok(()),
             Life::Up => {
-                anyhow::bail!("sandbox '{name}' is already running (`nanosb stop {name}` stops it)")
+                anyhow::bail!(
+                    "sandbox '{name}' is already running (`nanosb stop {}` stops it)",
+                    nanosb_platform::shell::word_or(&name, "name")
+                )
             }
             Life::Ending if ending.over(dir) => {
                 anyhow::bail!("sandbox '{name}' is still stopping. Try again in a moment")
@@ -468,7 +471,8 @@ pub fn being_started(dir: &Path) -> String {
         );
     }
     format!(
-        "sandbox '{name}' is already being started. Wait for it, or stop it with `nanosb stop {name}`"
+        "sandbox '{name}' is already being started. Wait for it, or stop it with `nanosb stop {}`",
+        nanosb_platform::shell::word_or(&name, "name")
     )
 }
 

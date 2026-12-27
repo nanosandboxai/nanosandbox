@@ -2867,8 +2867,12 @@ fn notes_of(git: &CloneGit, nanosb_ref: &str) -> Vec<String> {
             1 => String::new(),
             n => format!(" (and {} more refs of this save)", n - 1),
         };
+        let how = match nanosb_platform::shell::is_plain(first) {
+            true => format!(" (`git branch <name> {first}`{and})"),
+            false => and,
+        };
         out.push(format!(
-            "it has files in Git LFS. Merge this work, or give it a branch (`git branch <name> {first}`{and}), before you run `git lfs prune`, which removes their content otherwise"
+            "it has files in Git LFS. Merge this work, or give it a branch{how}, before you run `git lfs prune`, which removes their content otherwise"
         ));
     }
     if !missing.is_empty() {
@@ -2876,8 +2880,12 @@ fn notes_of(git: &CloneGit, nanosb_ref: &str) -> Vec<String> {
             n if n > 3 => format!(" and {} more", n - 3),
             _ => String::new(),
         };
+        let fetch = match nanosb_platform::shell::is_plain(nanosb_ref) {
+            true => format!("git lfs fetch origin {nanosb_ref}"),
+            false => "git lfs fetch --all origin".to_string(),
+        };
         out.push(format!(
-            "{}{more}: only the pointer (Git LFS) was saved, the content is neither in the clone nor in the project. If the project's remote has it, `git lfs fetch origin {nanosb_ref}` in the project gets it",
+            "{}{more}: only the pointer (Git LFS) was saved, the content is neither in the clone nor in the project. If the project's remote has it, `{fetch}` in the project gets it",
             missing[..missing.len().min(3)].join(", ")
         ));
     }
@@ -2968,15 +2976,7 @@ fn save_in_place(
 /// The command that saves and removes one clone that was kept, to paste into a
 /// shell.
 pub fn cleanup_command(clone: &str) -> String {
-    let plain =
-        |c: char| c.is_alphanumeric() || "/._-+=:@%".contains(c) || (cfg!(windows) && c == '\\');
-    let path = if clone.chars().all(plain) {
-        clone.to_string()
-    } else if cfg!(windows) {
-        format!("\"{clone}\"")
-    } else {
-        format!("'{}'", clone.replace('\'', r"'\''"))
-    };
+    let path = nanosb_platform::shell::word_or(clone, "path");
     format!("nanosb cleanup --clone {path}")
 }
 

@@ -10,6 +10,7 @@ pub mod open_files;
 pub mod path;
 pub mod pipe;
 pub mod process;
+pub mod shell;
 pub mod sparse;
 pub mod stdio;
 pub mod sys;

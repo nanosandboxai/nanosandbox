@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use nanosb_platform::beneath::Dir;
 use nanosb_platform::limited::{self, Limits};
+use nanosb_platform::shell;
 
 /// The largest bundle taken.
 const BUNDLE_MAX: u64 = 16 << 30;
@@ -129,13 +130,20 @@ impl Place {
     }
 
     /// Where the last save put the branch of the sandbox in the folder `sandbox`, if that
-    /// is not where its name says ([`elsewhere`]).
-    pub fn told(sandbox: &Path, branch: &str) -> Option<String> {
+    /// is not where its name says ([`elsewhere`]). Nothing once that ref is gone, or a
+    /// branch of the user's has it.
+    pub fn told(git: &dyn Fn() -> Command, sandbox: &Path, branch: &str) -> Option<String> {
         let text = std::fs::read(sandbox.join(Self::FILE)).ok()?;
         let known: Self = serde_json::from_slice(&text).ok()?;
         let (main, _) = known.main.as_ref()?;
         let own = known.of == Self::name_of(sandbox) && known.is_sound();
-        (own && *main == known.own_main()).then(|| elsewhere(main, branch))
+        if !own || *main != known.own_main() {
+            return None;
+        }
+        let mut new = git();
+        new.args(["rev-list", "-1", main, "--not", "--branches"]);
+        let new = run(new, "").is_ok_and(|new| !new.is_empty());
+        new.then(|| elsewhere(main, branch))
     }
 
     /// That of the sandbox in the folder `sandbox`, made at its first save. Without such
@@ -218,11 +226,12 @@ impl Place {
     }
 }
 
-/// Said of a sandbox whose `branch` is saved to `dest`, a ref of its own.
+/// Said of a sandbox whose `branch` is saved to `dest`, a ref of its own, which is plain
+/// ([`shell::is_plain`]).
 fn elsewhere(dest: &str, branch: &str) -> String {
     format!(
-        "The sandbox's branch is saved as {dest} (`git merge {dest}`), not as {}: that is another sandbox's, or can't be there beside another ref.",
-        review_ref(branch)
+        "The sandbox's branch is saved as {dest} (`git merge {dest}`), not as {}: that is another sandbox's, or can't be there beside another ref, or is no plain name.",
+        shell::cleaned(&review_ref(branch))
     )
 }
 
@@ -736,6 +745,9 @@ impl Taken {
 /// [`review_ref`] where that is free, else one that no other sandbox can have
 /// ([`Place::own_main`]); then the same at every save.
 ///
+/// Only a name that means itself in a shell is taken ([`shell::is_plain`]): the agent can
+/// choose the branch, and the user is told to `git merge` the ref.
+///
 /// It never writes over what another sandbox saved:
 /// - the same branch name (also a fork's, which has the name of the sandbox it was made
 ///   of): the ref is this sandbox's only where it still is at the commit this one wrote
@@ -776,8 +788,12 @@ fn write_main(
     }
     names.push(own.clone());
     let mut why = "no ref of its own is free".to_string();
+    let plain = |dest: &str| {
+        let name = dest.strip_prefix("refs/nanosb/");
+        name.is_some_and(shell::is_plain)
+    };
     for dest in names {
-        if !taken.allows(&dest) || !is_ours(&dest) {
+        if !plain(&dest) || !taken.allows(&dest) || !is_ours(&dest) {
             continue;
         }
         match write_ref(g, &dest, tip) {
@@ -947,7 +963,8 @@ fn others(g: &dyn Fn(&[&str]) -> Command, came: &[Came], main: &str, more: &str)
             }
         }
         let mut name = format!("{more}/{what}");
-        if !taken.allows(&name) {
+        // (Plain too: a user may copy it out of a message.)
+        if !taken.allows(&name) || !shell::is_plain(&what) {
             name = plain(&what);
         }
         let tx = point(&mut taken, &name, id);
