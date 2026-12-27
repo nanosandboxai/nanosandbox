@@ -967,7 +967,7 @@ mod cli {
         tail: Option<usize>,
         verbose: bool,
     ) -> anyhow::Result<()> {
-        use std::io::{Read, Seek, SeekFrom, Write};
+        use std::io::Write;
 
         let client = SupervisorClient::new(sandbox_name);
         let log_path = client.console_log_path();
@@ -980,44 +980,28 @@ mod cli {
             );
         }
 
-        let initial = match (follow, tail) {
-            (_, Some(n)) => client.read_log_tail(n),
-            (true, None) => client.read_log_tail(64 * 1024),
-            (false, None) => client.read_log_file(),
-        }
-        .map_err(|e| anyhow::anyhow!("{}", e))?;
-        print!("{}", crate::strip_terminal_escapes(&initial));
-        std::io::stdout().flush().ok();
-
+        use nanosb_host::supervisor::log_tail::LogTail;
+        let mut log = match (follow, tail) {
+            (_, Some(n)) => LogTail::last(log_path.clone(), n as u64)?,
+            (true, None) => LogTail::last(log_path.clone(), 64 * 1024)?,
+            (false, None) => LogTail::new(log_path.clone()),
+        };
+        let show = |text: String| {
+            print!("{}", crate::strip_terminal_escapes(&text));
+            std::io::stdout().flush().ok();
+        };
+        show(log.read()?);
         if !follow {
             return Ok(());
         }
         if verbose {
             eprintln!("(following {} — Ctrl-C to stop)", log_path.display());
         }
-
-        let mut offset = std::fs::metadata(&log_path)?.len();
         loop {
             tokio::time::sleep(Duration::from_millis(250)).await;
-            let len = match std::fs::metadata(&log_path) {
-                Ok(m) => m.len(),
-                Err(_) => continue,
-            };
-            if len < offset {
-                // Rotated or truncated: restart from the beginning of the new file.
-                offset = 0;
-            }
-            if len > offset {
-                let mut file = std::fs::File::open(&log_path)?;
-                file.seek(SeekFrom::Start(offset))?;
-                let mut buf = Vec::new();
-                file.read_to_end(&mut buf)?;
-                offset = len;
-                print!(
-                    "{}",
-                    crate::strip_terminal_escapes(&String::from_utf8_lossy(&buf))
-                );
-                std::io::stdout().flush().ok();
+            // (It is not there for a moment when it is rotated.)
+            if let Ok(new) = log.read() {
+                show(new);
             }
         }
     }
@@ -1073,9 +1057,6 @@ mod cli {
                     return Ok(());
                 }
             }
-        if let Some(n) = manager.sign_in_notice() {
-            pb.suspend(|| eprintln!("{} {n}", "notice:".yellow()));
-        }
         }
         Ok(())
     }
@@ -1092,6 +1073,9 @@ mod cli {
         }
 
         let pulled = manager.pull(&image).await?;
+        if let Some(n) = manager.sign_in_notice() {
+            pb.suspend(|| eprintln!("{} {n}", "notice:".yellow()));
+        }
         // Disk mode boots an image from its ext4 base disk: build it now, so
         // the first sandbox of the image does not spend its create on it.
         if cfg!(windows) || std::env::var("NANOSB_OCI_ROOTFS").map_or(true, |v| v.trim() != "dir") {
@@ -1862,47 +1846,24 @@ mod cli {
             println!("{} Sandbox {} started", "✓".green(), sandbox_name.bold());
         }
 
-        let log_path = client.console_log_path();
-        let mut offset = 0u64;
+        let mut log = nanosb_host::supervisor::log_tail::LogTail::new(client.console_log_path());
         let mut captured = String::new();
-        let mut exit_code: i32 = 0;
-        loop {
-            if let Ok(meta) = std::fs::metadata(&log_path) {
-                let len = meta.len();
-                if len < offset {
-                    offset = 0;
-                }
-                if len > offset {
-                    use std::io::{Read, Seek, SeekFrom, Write};
-                    if let Ok(mut f) = std::fs::File::open(&log_path) {
-                        let _ = f.seek(SeekFrom::Start(offset));
-                        let mut buf = Vec::new();
-                        let _ = f.read_to_end(&mut buf);
-                        offset = len;
-                        let chunk = String::from_utf8_lossy(&buf).to_string();
-                        if follow && !json_mode {
-                            print!("{}", chunk);
-                            std::io::stdout().flush().ok();
-                        } else {
-                            captured.push_str(&chunk);
-                        }
-                    }
-                }
+        let exit_code = loop {
+            // The state first: what its end leaves in the log is read then.
+            let ended = client.read_state().filter(|s| !s.state.is_active());
+            let new = log.read().unwrap_or_default();
+            if follow && !json_mode {
+                use std::io::Write;
+                print!("{new}");
+                std::io::stdout().flush().ok();
+            } else {
+                captured.push_str(&new);
             }
-            if let Some(state) = client.read_state() {
-                if matches!(
-                    state.state,
-                    crate::supervisor::SandboxState::Stopped
-                        | crate::supervisor::SandboxState::Error
-                ) {
-                    if let Some(code) = state.exit_code {
-                        exit_code = code;
-                    }
-                    break;
-                }
+            if let Some(state) = ended {
+                break state.exit_code.unwrap_or(0);
             }
             tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-        }
+        };
 
         if json_mode {
             let json = serde_json::json!({
@@ -3235,7 +3196,6 @@ mod cli {
                         dir.display()
                     );
                     continue;
-                Err(e) => eprintln!("Failed to kill orphaned gvproxy (pid {}): {}", pid, e),
                 }
                 match nanosb_host::disk::gc_save_clone(&root, &dir, &configs) {
                     Ok(notes) => {
@@ -3273,6 +3233,7 @@ mod cli {
                     killed_gvproxy += 1;
                     println!("Killed orphaned gvproxy (pid {})", pid);
                 }
+                Err(e) => eprintln!("Failed to kill orphaned gvproxy (pid {}): {}", pid, e),
             }
         }
 
