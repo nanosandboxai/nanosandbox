@@ -3782,6 +3782,7 @@ dependencies = [
  "libc",
  "sha2 0.11.0",
  "tempfile",
+ "url",
  "windows-sys 0.61.2",
 ]
 

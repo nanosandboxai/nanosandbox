@@ -22,26 +22,32 @@ pub fn opener_on(os: &str) -> Opener {
     }
 }
 
-/// Refuse what is not an `http(s)` address of a host, spelled as RFC 3986
-/// says: another scheme starts any program that registered it, and a quote or a
-/// space could end the argument in a browser's command line.
-pub fn check_web_url(url: &str) -> io::Result<()> {
+/// Parse an address that may be opened: `http(s)`, of a host, spelled as RFC 3986
+/// says. Another scheme starts any program that registered it, a quote or a space
+/// could end the argument in a browser's command line, and a name before the host
+/// (`https://known.example@other.example`) is there to mislead.
+pub fn web_url(url: &str) -> io::Result<url::Url> {
+    let refused = |why: &str| io::Error::new(io::ErrorKind::InvalidInput, why.to_string());
+    let spelled = |b: u8| b.is_ascii_graphic() && !b"\"<>\\^`{|}".contains(&b);
     let rest = url
         .strip_prefix("https://")
         .or_else(|| url.strip_prefix("http://"));
-    let host = rest.is_some_and(|r| r.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '['));
-    let spelled = |b: u8| b.is_ascii_graphic() && !b"\"<>\\^`{|}".contains(&b);
-    if host && url.bytes().all(spelled) {
-        return Ok(());
+    let authority = rest.map(|r| r.split(['/', '?', '#']).next().unwrap_or_default());
+    match authority {
+        Some(authority) if !authority.is_empty() && url.bytes().all(spelled) => {
+            if authority.contains('@') {
+                return Err(refused("it has a user name before the host"));
+            }
+            url::Url::parse(url).map_err(|e| refused(&e.to_string()))
+        }
+        _ => Err(refused("not a web address (http or https)")),
     }
-    let why = "not a web address (http or https)";
-    Err(io::Error::new(io::ErrorKind::InvalidInput, why))
 }
 
-/// Open `url` in the user's browser, once it passed [`check_web_url`]. Waits for
+/// Open `url` in the user's browser, once it passed [`web_url`]. Waits for
 /// the opener, which can take as long as the browser runs: not for an event loop.
 pub fn open_web_url(url: &str) -> io::Result<()> {
-    check_web_url(url)?;
+    web_url(url)?;
     match opener_on(std::env::consts::OS) {
         Opener::Program(program) => run(program.as_ref(), url),
         Opener::ShellExecute => shell_execute(url),
@@ -122,7 +128,7 @@ mod tests {
             "http://localhost:1455/cb",
             "http://[::1]:80/",
         ] {
-            assert!(check_web_url(good).is_ok(), "{good}");
+            assert!(web_url(good).is_ok(), "{good}");
         }
         for bad in [
             "",
@@ -138,8 +144,11 @@ mod tests {
             "https://example.com/\nx",
             "https://example.com\\@evil.test",
             "https://exämple.com/",
+            "https://example.com@evil.test/",
+            "https://example.com:x@evil.test/",
+            "https://example.com:99999/",
         ] {
-            assert!(check_web_url(bad).is_err(), "{bad}");
+            assert!(web_url(bad).is_err(), "{bad}");
             assert!(open_web_url(bad).is_err(), "{bad}");
         }
     }
