@@ -207,6 +207,34 @@ state stopped 0
     }
 }
 
+/// `nanosb run` ends when its supervisor goes without a word, and says so: it is no
+/// success, and 255 is no exit code of the program.
+#[cfg(unix)]
+#[test]
+fn a_run_whose_supervisor_was_killed_ends_and_says_so() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let stub = tmp.path().join("supervisor.sh");
+    let text = r#"#!/bin/sh
+cd "$NANOSB_HOME/sandboxes/$2" || exit 1
+printf '{"sandbox_name":"s","state":"running","pid":null,"exit_code":null,"started_at":"%s","config_hash":"h","supervisor_pid":%s}' $$ $$ > s.tmp
+mv s.tmp state.json
+sleep 0.5
+kill -9 $$
+"#;
+    std::fs::write(&stub, text).unwrap();
+    std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_nanosb"))
+        .args(["run", "-f", "--name", NAME, "alpine", "true"])
+        .env("NANOSB_HOME", tmp.path())
+        .env("NANOSB_BINARY_PATH", &stub)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(255), "{out:?}");
+    let said = String::from_utf8(out.stderr).unwrap();
+    assert!(said.contains("It ended without a word"), "{said}");
+}
+
 /// Neither the folder nor its damaged disk is taken from under a start.
 #[test]
 fn a_sandbox_that_is_being_started_is_not_removed() {
