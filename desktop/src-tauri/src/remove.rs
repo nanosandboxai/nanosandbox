@@ -236,10 +236,15 @@ pub fn stop_and_remove(
         Err(e) => return Err(e),
     };
     save().map_err(|why| {
+        // Somebody may have started it again meanwhile: that is why, then.
+        let but = match ops.state(name) {
+            Ok(s) if !is_stopped(s) => "was started again, so",
+            _ => "is stopped, but",
+        };
         ApiError::new(
             ApiErrorCode::SaveFailed,
             format!(
-                "{name} is stopped, but its project work could not be saved: {why}. The sandbox and its clone were kept. Remove it again to try once more, or remove it and keep the clone."
+                "{name} {but} its project work could not be saved: {why}. The sandbox and its clone were kept. Remove it again to try once more, or remove it and keep the clone."
             ),
         )
     })?;

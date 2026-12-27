@@ -368,6 +368,15 @@ fn busy(dir: &Path) -> bool {
             .wait_down(std::time::Duration::ZERO)
 }
 
+/// How a message about the sandbox in `dir` begins whose end was asked for and did not
+/// come to its end, after its name: somebody may have started it again meanwhile.
+pub fn ended_but(dir: &Path) -> &'static str {
+    match busy(dir) {
+        true => "was started again, so",
+        false => "is stopped, but",
+    }
+}
+
 /// The sandbox under `sandboxes_root` that still runs in `clone`, or is being
 /// started, if any (its saved config names it): its agent is writing there. One that runs and
 /// whose config can't be read counts: nobody knows what it works in.
