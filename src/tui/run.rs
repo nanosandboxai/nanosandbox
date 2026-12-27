@@ -1916,9 +1916,10 @@ fn sandbox_ended(
             if nanosb_host::clone_ops::running_user_of(&root, &clone).is_some() {
                 return;
             }
-            let Ok(_held) = nanosb_host::starting::claim(&dir) else {
+            let Ok(held) = nanosb_host::starting::claim(&dir) else {
                 return;
             };
+            held.saves_last_run();
             let stopped = || asked.load(std::sync::atomic::Ordering::SeqCst);
             if let Err(e) = mount.suspend_unless(&stopped) {
                 let _ = tx.send(AppEvent::Notice(format!(

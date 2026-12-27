@@ -465,10 +465,13 @@ pub(crate) fn not_being_started(dir: &std::path::Path) -> Result<(), ApiError> {
         return Ok(());
     }
     let name = dir.file_name().unwrap_or_default().to_string_lossy();
-    Err(ApiError::new(
-        ApiErrorCode::Conflict,
-        format!("{name} is being started. Wait until it runs, or stop it, then try again."),
-    ))
+    let why = match nanosb_host::starting::saving_last_run(dir) {
+        true => format!("The last run of {name} is being saved. Try again in a moment."),
+        false => {
+            format!("{name} is being started. Wait until it runs, or stop it, then try again.")
+        }
+    };
+    Err(ApiError::new(ApiErrorCode::Conflict, why))
 }
 
 /// What comes before the question whether to give up the disk of the sandbox in `dir`

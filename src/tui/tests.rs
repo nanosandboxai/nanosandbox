@@ -5205,6 +5205,11 @@ mod a_start_under_way {
             c.until("the save began", |_| nanosb_host::starting::under_way(&dir))
                 .await;
             assert_eq!(c.saved_work(), "");
+            c.until("it says what for", |_| {
+                let why = nanosb_host::starting::claim(&dir).unwrap_err().to_string();
+                why.contains("is being saved")
+            })
+            .await;
             c.restart().await;
             let start = c.app.starts.values().next().unwrap();
             let backup = start.backup.clone().unwrap();

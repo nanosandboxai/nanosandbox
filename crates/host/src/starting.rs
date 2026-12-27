@@ -25,6 +25,10 @@ pub const LOCK_FILE: &str = "start.lock";
 /// makes it ([`StartClaim::works_in`]).
 pub const CLONE_FILE: &str = "start-clone.json";
 
+/// Beside it while nobody starts the sandbox: the claim is held so that the work of its
+/// last run can be saved ([`StartClaim::saves_last_run`]).
+pub const SAVES_FILE: &str = "last-run-saved";
+
 /// The right to start one sandbox, given up when dropped.
 #[derive(Debug)]
 pub struct StartClaim {
@@ -138,8 +142,10 @@ fn claim_as(
 ) -> anyhow::Result<StartClaim> {
     let lock = take(dir, within, Ending::start(ending), true, waiter)?
         .map_err(|e| anyhow::anyhow!(nanosb_platform::sys::no_lock(&dir.join(LOCK_FILE), &e)))?;
-    // One that a start left which was killed.
-    let _ = std::fs::remove_file(dir.join(CLONE_FILE));
+    // Those that a start left which was killed.
+    for file in [CLONE_FILE, SAVES_FILE] {
+        let _ = std::fs::remove_file(dir.join(file));
+    }
     let last = SupervisorClient::at(dir.to_path_buf()).read_state();
     Ok(StartClaim {
         dir: dir.to_path_buf(),
@@ -263,7 +269,7 @@ fn lock(
         }
         waiter.stays(&name(dir))?;
         if std::time::Instant::now() >= until {
-            anyhow::bail!(being_started(&name(dir)));
+            anyhow::bail!(being_started(dir));
         }
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -360,6 +366,16 @@ impl StartClaim {
         }
     }
 
+    /// Say to whoever wants to start the sandbox meanwhile what it is claimed for.
+    pub fn saves_last_run(&self) {
+        if let Err(e) = std::fs::write(self.dir.join(SAVES_FILE), "") {
+            eprintln!(
+                "nanosb-host: the save of '{}' was not noted: {e}",
+                name(&self.dir)
+            );
+        }
+    }
+
     /// `Err` when this is the claim on another sandbox than the one in `dir`.
     pub fn check(&self, dir: &Path) -> anyhow::Result<()> {
         anyhow::ensure!(
@@ -442,18 +458,31 @@ pub fn preparing(dir: &Path) -> bool {
     false
 }
 
-/// What is said of a sandbox that somebody else starts.
-pub fn being_started(name: &str) -> String {
+/// What is said of the sandbox in `dir` that somebody else starts, or holds.
+pub fn being_started(dir: &Path) -> String {
+    let name = name(dir);
+    if saving_last_run(dir) {
+        return format!(
+            "the last run of sandbox '{name}' is being saved to its project. Try again in a moment"
+        );
+    }
     format!(
         "sandbox '{name}' is already being started. Wait for it, or stop it with `nanosb stop {name}`"
     )
+}
+
+/// Whether the claim on the sandbox in `dir` is held for a save, and not for a start.
+pub fn saving_last_run(dir: &Path) -> bool {
+    dir.join(SAVES_FILE).exists()
 }
 
 impl Drop for StartClaim {
     /// A start that was given up before it wrote anything leaves no folder, nor
     /// does one that was cleared.
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(self.dir.join(CLONE_FILE));
+        for file in [CLONE_FILE, SAVES_FILE] {
+            let _ = std::fs::remove_file(self.dir.join(file));
+        }
         remove_empty(&self.dir);
     }
 }
@@ -484,6 +513,10 @@ pub(crate) mod tests {
         assert!(under_way(&dir));
         let why = claim(&dir).unwrap_err().to_string();
         assert!(why.contains("already being started"), "{why}");
+        // Or held for a save.
+        first.saves_last_run();
+        let why = claim(&dir).unwrap_err().to_string();
+        assert!(why.contains("is being saved"), "{why}");
         drop(first);
         assert!(!dir.exists(), "nothing was written");
         // Nor by one whose client is gone before it has the claim.

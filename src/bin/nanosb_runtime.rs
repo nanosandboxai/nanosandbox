@@ -877,7 +877,7 @@ fn create(writer: &mut LocalStream, spec: nanosb_protocol::SandboxSpec) -> anyho
     let dir = nanosb_host::supervisor::sandbox_dir(&name);
     let replaced = dir.join(nanosb_protocol::STATE_FILE).exists();
     if nanosb_host::starting::preparing(&dir) {
-        let why = nanosb_host::starting::being_started(&name);
+        let why = nanosb_host::starting::being_started(&dir);
         return send(writer, &Response::Error(ProtocolError::invalid_state(why)));
     }
     // One without a state too (restored, or a fork that never ran). Before
