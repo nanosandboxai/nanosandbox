@@ -482,22 +482,39 @@ fn missing_mounts_but(
     let Ok(raw) = std::fs::read_to_string(sandbox_dir.join("deploy.json")) else {
         return Vec::new();
     };
-    let Some(mounts) = serde_json::from_str::<serde_json::Value>(&raw)
-        .ok()
-        .and_then(|v| v.get("extra_mounts_json")?.as_str().map(str::to_string))
-        .and_then(|m| serde_json::from_str::<Vec<runtime_config::ExtraMount>>(&m).ok())
-    else {
-        return Vec::new();
+    let deploy: serde_json::Value = serde_json::from_str(&raw).unwrap_or_default();
+    let inner = |field: &str| -> serde_json::Value {
+        let text = deploy.get(field).and_then(|v| v.as_str());
+        text.and_then(|t| serde_json::from_str(t).ok())
+            .unwrap_or_default()
     };
+    // The project of `nanosb -r` is one of the config's own mounts. (Of those only a
+    // clone is looked for: Docker's disk is made by the start.)
+    let extra = inner("extra_mounts_json");
+    let config = inner("config_json");
+    let saved =
+        |mounts: &serde_json::Value, target: &str, all: bool| -> Vec<(String, String, bool)> {
+            let list = mounts.as_array().cloned().unwrap_or_default();
+            let text = |m: &serde_json::Value, k: &str| m[k].as_str().map(str::to_string);
+            let mounts = list.iter();
+            mounts
+                .filter_map(|m| Some((text(m, "host_path")?, text(m, target)?, all)))
+                .collect()
+        };
+    let mounts = [
+        saved(&extra, "target", true),
+        saved(&config["mounts"], "container_path", false),
+    ]
+    .concat();
     let own_disk = crate::deploy::workspace_on_its_disk(sandbox_dir, windows)
         .ok()
         .flatten();
     let mut missing = Vec::new();
-    for m in mounts {
-        let host = Path::new(&m.host_path);
+    for (host, target, all) in &mounts {
+        let host = Path::new(host);
         let unused = own_disk
             .as_ref()
-            .is_some_and(|p| p.mount_point.trim_end_matches('/') == m.target.trim_end_matches('/'));
+            .is_some_and(|p| p.mount_point.trim_end_matches('/') == target.trim_end_matches('/'));
         if unused || there(host) {
             continue;
         }
@@ -509,7 +526,9 @@ fn missing_mounts_but(
                 .collect::<Vec<_>>()
                 .windows(2)
                 .any(|w| w[0].as_os_str() == ".nanosandbox" && w[1].as_os_str() == "clones");
-        missing.push((host.to_path_buf(), in_clones));
+        if *all || in_clones {
+            missing.push((host.to_path_buf(), in_clones));
+        }
     }
     missing
 }
@@ -779,6 +798,23 @@ mod admission_tests {
         assert!(check_restart_mounts(&dir)
             .unwrap_err()
             .contains("no longer exists"));
+
+        // The project of `nanosb -r` is one of the config's own mounts. Of those
+        // nothing else is looked for: Docker's disk is made by the start.
+        let config = serde_json::json!({"mounts": [
+            {"host_path": dir.join("docker-data.img"), "container_path": "/var/lib/docker"},
+            {"host_path": clone, "container_path": "/home/developer"},
+        ]});
+        let deploy = serde_json::json!({
+            "config_json": config.to_string(), "extra_mounts_json": "[]",
+        });
+        std::fs::write(dir.join("deploy.json"), deploy.to_string()).unwrap();
+        let removed = Err(CLONE_REMOVED.to_string());
+        assert_eq!(check_restart_mounts(&dir), removed);
+        assert_eq!(clone_is_there(&dir, std::time::Duration::ZERO), removed);
+        assert!(needs_clone(&dir, &clone) && !needs_clone(&dir, &clone.with_file_name("5")));
+        std::fs::create_dir_all(&clone).unwrap();
+        assert_eq!(check_restart_mounts(&dir), Ok(()));
     }
 
     /// A sandbox the app made on Windows before its clone was the workspace
