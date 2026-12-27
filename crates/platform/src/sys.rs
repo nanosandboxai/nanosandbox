@@ -252,6 +252,25 @@ pub fn restrict_to_user(path: &Path, is_dir: bool) -> io::Result<()> {
     win_acl::set_user_only_dacl(path, is_dir)
 }
 
+/// Restrict the log that was opened at `path`: one that was there may be open to
+/// others. Only a regular file: `path` may be, or lead to, a device that belongs
+/// to everyone, as `/dev/null`.
+fn restrict_opened(file: &std::fs::File, path: &Path) -> io::Result<()> {
+    if !file.metadata().is_ok_and(|m| m.is_file()) {
+        return Ok(());
+    }
+    // Through the handle, not `path`, which may be another file by now.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = path;
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))
+    }
+    // (A handle that only appends may not change its file's DACL.)
+    #[cfg(not(unix))]
+    restrict_to_user(path, false)
+}
+
 /// Send what this process writes to its standard error, and what the programs do
 /// that it starts and that inherit it, to the end of the file `path`, which is
 /// made for the current user alone.
@@ -261,8 +280,7 @@ pub fn stderr_to_file(path: &Path) -> io::Result<()> {
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     let file = options.open(path)?;
-    // One that was there may be open to others.
-    restrict_to_user(path, false)?;
+    restrict_opened(&file, path)?;
     #[cfg(unix)]
     {
         use std::os::fd::AsRawFd;
@@ -669,6 +687,34 @@ fn meminfo_kb(prefix: &str) -> Option<u64> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// Only a regular file is restricted, and only the one that was opened: not a
+    /// device (`/dev/null` belongs to everyone), nor what took the path since.
+    #[cfg(unix)]
+    #[test]
+    fn only_the_opened_file_is_restricted() {
+        use std::os::unix::fs::PermissionsExt;
+        let append = |p: &Path| std::fs::File::options().append(true).open(p).unwrap();
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let null = Path::new("/dev/null");
+        let before = mode(null);
+        restrict_opened(&append(null), null).unwrap();
+        assert_eq!(mode(null), before);
+
+        let dir = tempfile::tempdir().unwrap();
+        let (log, moved) = (dir.path().join("log"), dir.path().join("moved"));
+        let make = |p: &Path| {
+            std::fs::write(p, "x").unwrap();
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o644)).unwrap();
+        };
+        make(&log);
+        let file = append(&log);
+        std::fs::rename(&log, &moved).unwrap();
+        make(&log);
+        restrict_opened(&file, &log).unwrap();
+        assert_eq!((mode(&moved), mode(&log)), (0o600, 0o644));
+    }
+
     use std::sync::Mutex;
 
     static ENV_LOCK: Mutex<()> = Mutex::new(());
