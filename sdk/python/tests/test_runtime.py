@@ -2,13 +2,18 @@
 POSIX and the Windows branch (the OS decisions take a ``windows`` flag, so
 both branches run on every OS)."""
 
+import functools
+import hashlib
+import http.server
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
 import textwrap
+import threading
 import unittest
+import zipfile
 from pathlib import Path
 from unittest import mock
 
@@ -243,6 +248,84 @@ class ManagedRuntimeTest(_Env):
         ):
             with self.assertRaises(RuntimeError):
                 runtime.ManagedRuntime(binary="x", wait_secs=30)
+
+
+@unittest.skipUnless(os.name == "nt", "Windows PowerShell")
+class ModulesOfPowerShell7(unittest.TestCase):
+    """The provisioner as a program starts it that runs in PowerShell 7: Windows
+    PowerShell 5.1 inherits its PSModulePath and finds modules there that it
+    can't load."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.tmp = Path(folder.name)
+        modules = self.tmp / "7" / "Modules"
+        for name, commands in (("Utility", "Get-FileHash"), ("Archive", "Expand-Archive")):
+            module = modules / f"Microsoft.PowerShell.{name}"
+            module.mkdir(parents=True)
+            (module / f"Microsoft.PowerShell.{name}.psd1").write_text(
+                "@{ ModuleVersion = '7.0.0.0'; CompatiblePSEditions = @('Core'); PowerShellVersion = '7.0'\n"
+                f"  GUID = '1DA87E53-152B-403E-98DC-74D7B4D63D59'; CmdletsToExport = @('{commands}')\n"
+                f"  FunctionsToExport = @(); NestedModules = 'No.Such.{name}.dll' }}\n")
+        self.env = {**os.environ, "PSModulePath": f"{modules};{os.environ.get('PSModulePath', '')}"}
+        self.served = self.tmp / "release" / "v1.2.3"
+        self.served.mkdir(parents=True)
+        self.bundle = self.served / "nanosandbox-runtime-windows-amd64.zip"
+        with zipfile.ZipFile(self.bundle, "w", zipfile.ZIP_DEFLATED) as bundle:
+            bundle.writestr("bin/", "")
+            bundle.writestr("bin/nanosb-runtime.exe", b"new" * 1000)
+            bundle.writestr("bin/krun-init", b"\0\1\2")
+        handler = functools.partial(Quiet, directory=str(self.tmp / "release"))
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.env.update(NANOSB_HOME=str(self.tmp / "home"), NANOSB_VERSION="1.2.3",
+                        NANOSB_RUNTIME_URL=f"http://127.0.0.1:{server.server_port}")
+        for name in ("NANOSB_OFFLINE", "NANOSB_RUNTIME_SHA256"):
+            self.env.pop(name, None)
+
+    def provision(self, sha256):
+        (self.served / f"{self.bundle.name}.sha256").write_text(f"{sha256}  {self.bundle.name}\n")
+        command = runtime.provisioner_command(str(_SCRIPTS / "ensure-runtime.ps1"), True, os.environ)
+        return subprocess.run(command, env=self.env, capture_output=True, text=True, errors="replace")
+
+    def test_the_module_path_is_that_of_another_powershell(self):
+        """Else the tests below show nothing."""
+        shell = runtime.provisioner_command("x", True, os.environ)[0]
+        said = subprocess.run([shell, "-NoProfile", "-Command", "Get-FileHash $env:COMSPEC"], env=self.env,
+                              capture_output=True, text=True, errors="replace")
+        self.assertIn("Get-FileHash", said.stderr)
+
+    def test_it_installs_over_what_is_there(self):
+        old = self.tmp / "home" / "bin" / "krun-init"
+        old.parent.mkdir(parents=True)
+        old.write_bytes(b"old and longer")
+        said = self.provision(hashlib.sha256(self.bundle.read_bytes()).hexdigest().upper())
+        self.assertEqual(said.returncode, 0, said.stderr)
+        self.assertEqual((old.parent / "nanosb-runtime.exe").read_bytes(), b"new" * 1000)
+        self.assertEqual(old.read_bytes(), b"\0\1\2")
+
+    def test_it_refuses_another_sha256(self):
+        said = self.provision("0" * 64)
+        self.assertEqual(said.returncode, 1)
+        self.assertIn("sha256 mismatch", said.stderr)
+        self.assertFalse((self.tmp / "home").exists())
+
+    def test_it_writes_nothing_outside_its_folder(self):
+        with zipfile.ZipFile(self.bundle, "a") as bundle:
+            bundle.writestr("../outside.txt", "x")
+        said = self.provision(hashlib.sha256(self.bundle.read_bytes()).hexdigest())
+        self.assertEqual(said.returncode, 1, said.stderr)
+        self.assertIn("outside its folder", said.stderr)
+        self.assertFalse((self.tmp / "outside.txt").exists())
+        self.assertFalse((self.tmp / "home" / "bin" / "nanosb-runtime.exe").exists())
+
+
+class Quiet(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
 
 
 if __name__ == "__main__":

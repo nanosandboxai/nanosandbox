@@ -22,13 +22,51 @@ export const ENSURE_RUNTIME_PS1 = String.raw`# ensure-runtime.ps1 - provision th
 #                            published beside it, <bundle>.sha256)
 #   NANOSB_OFFLINE=1         never download (fail if missing)
 #
-# Needs no administrator rights; works on Windows PowerShell 5.1 and 7.
+# Needs no administrator rights; works on Windows PowerShell 5.1 and 7. No
+# commands of modules that load on demand (Get-FileHash, Expand-Archive): started
+# by a program that runs in PowerShell 7, 5.1 inherits its PSModulePath, finds the
+# modules of 7 first and can't load them.
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
 function Fail([string]$msg) {
   [Console]::Error.WriteLine("ensure-runtime: $msg")
   exit 1
+}
+
+function Get-Sha256([string]$path) {
+  $sha = [Security.Cryptography.SHA256]::Create()
+  $file = [IO.File]::OpenRead($path)
+  try {
+    return [BitConverter]::ToString($sha.ComputeHash($file)).Replace('-', '').ToLowerInvariant()
+  } finally {
+    $file.Dispose()
+    $sha.Dispose()
+  }
+}
+
+# Unpack over what is there; nothing outside $into.
+function Expand-Zip([string]$path, [string]$into) {
+  [void][Reflection.Assembly]::Load('System.IO.Compression.FileSystem, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089')
+  $sep = [string][IO.Path]::DirectorySeparatorChar
+  $root = [IO.Path]::GetFullPath($into).TrimEnd($sep) + $sep
+  $archive = [IO.Compression.ZipFile]::OpenRead($path)
+  try {
+    $files = [Collections.ArrayList]::new()
+    foreach ($entry in $archive.Entries) {
+      $to = [IO.Path]::GetFullPath([IO.Path]::Combine($root, $entry.FullName.Replace([char]92, [char]47)))
+      if (-not $to.StartsWith($root, [StringComparison]::OrdinalIgnoreCase)) {
+        Fail "the bundle has a file outside its folder: $($entry.FullName)"
+      }
+      if (-not $to.EndsWith($sep)) { [void]$files.Add(@($entry, $to)) }
+    }
+    foreach ($file in $files) {
+      [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($file[1]))
+      [IO.Compression.ZipFileExtensions]::ExtractToFile($file[0], $file[1], $true)
+    }
+  } finally {
+    $archive.Dispose()
+  }
 }
 
 $home_ = $env:NANOSB_HOME
@@ -89,7 +127,7 @@ try {
     Fail "download failed: $($_.Exception.Message)"
   }
 
-  $got = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash.ToLowerInvariant()
+  $got = Get-Sha256 $zip
   if ($got -ne $want.ToLowerInvariant()) {
     Fail "sha256 mismatch for $url (expected $want, got $got)"
   }
@@ -98,7 +136,7 @@ try {
   # A stale Docker-netfilter marker would keep bridge networking advertised for
   # firmware without the overlay; the bundle carries a fresh one when it applies.
   Remove-Item -LiteralPath (Join-Path $binDir 'libkrunfw.docker-netfilter') -Force -ErrorAction SilentlyContinue
-  Expand-Archive -LiteralPath $zip -DestinationPath $home_ -Force
+  Expand-Zip $zip $home_
 } finally {
   Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
 }
