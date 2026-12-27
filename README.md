@@ -427,6 +427,12 @@ most 64.
 `nanosb apply` compares each entry with the config hash its running/stopped
 sandbox recorded: *created* (no state), *recreated* (config changed, or
 `--force`), *started* (stopped, unchanged) or *unchanged* (running, unchanged).
+A relative path in the file (`project.path`, `mounts`, `env_file`) starts at the
+folder of the file, wherever you run the command and however you name the file.
+What is saved and compared is the whole path. Earlier versions saved
+such paths as they were; that still counts as the same config. A stopped sandbox
+with such a record is not started by `nanosb restart`, which can't know the
+folder: run `nanosb apply -f <its sandbox.yml>` once.
 **Behaviour change:** the config hash no longer includes the env values (they
 travel in the boot env, never in the config) or the desktop app's `nanosb.*`
 labels, so a running sandbox whose entry sets `env:` / `env_file` is now

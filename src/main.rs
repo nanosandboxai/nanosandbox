@@ -1301,6 +1301,8 @@ mod cli {
         if !path.exists() {
             anyhow::bail!("manifest not found: {}", path.display());
         }
+        // Saved with the sandbox: it must name this file from any folder.
+        let path = sandbox::whole_config_file(&path).map_err(anyhow::Error::msg)?;
 
         let configs = sandbox::load_sandbox_files(std::slice::from_ref(&path))
             .map_err(|e| anyhow::anyhow!("{}", e))?;

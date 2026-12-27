@@ -209,3 +209,130 @@ fn prune_keeps_a_sandbox_with_unsaved_work() {
     assert!(sandboxes.join("held/work.json").exists());
     assert!(!sandboxes.join("gone").exists(), "{out}");
 }
+
+/// `nanosb <args>` in the folder `cwd`: whether it went well, and all it said.
+fn nanosb_in(home: &Path, cwd: &Path, args: &[&str]) -> (bool, String) {
+    let stub = home.join("supervisor.sh");
+    let out = Command::new(env!("CARGO_BIN_EXE_nanosb"))
+        .args(args)
+        .current_dir(cwd)
+        .env("HOME", home)
+        .env("USERPROFILE", home)
+        .env("NANOSB_HOME", home.join(".nanosandbox"))
+        .env("NANOSB_REGISTRY_PATH", home.join("no-registry"))
+        .env("NANOSB_BINARY_PATH", stub)
+        .output()
+        .unwrap();
+    let said = [out.stdout, out.stderr].concat();
+    (
+        out.status.success(),
+        String::from_utf8_lossy(&said).into_owned(),
+    )
+}
+
+const RELATIVE: &str = "sandboxes:\n  web:\n    image: alpine\n    project:\n      path: ./app\n    mounts:\n      - host: ./data\n        container: /data\n";
+
+/// `work/sandbox.yml` ([`RELATIVE`]) with its folders, the folder of its sandbox,
+/// and the config an apply of it saves.
+fn relative(home: &Path) -> (PathBuf, PathBuf, String) {
+    let work = home.join("work");
+    for dir in ["app", "data", "other/app"] {
+        std::fs::create_dir_all(work.join(dir)).unwrap();
+    }
+    let file = work.join("sandbox.yml");
+    std::fs::write(&file, RELATIVE).unwrap();
+    let configs = sandbox::load_sandbox_files(std::slice::from_ref(&file)).unwrap();
+    let dir = web(home);
+    let plan = nanosb_host::apply::plan_apply(&configs[0].1, &dir, false).unwrap();
+    std::fs::create_dir_all(&dir).unwrap();
+    (work, dir, plan.config_json)
+}
+
+fn record(dir: &Path, config: &str, manifest: &str) {
+    let deploy = serde_json::json!({ "config_json": config, "extra_mounts_json": "[]" });
+    std::fs::write(dir.join("deploy.json"), deploy.to_string()).unwrap();
+    std::fs::write(dir.join("config.json"), config).unwrap();
+    let origin = serde_json::json!({ "source": "manifest", "manifest_path": manifest });
+    std::fs::write(dir.join("origin.json"), origin.to_string()).unwrap();
+}
+
+/// `config` as versions before saved it when the file was named `manifest`.
+fn before(config: &str, work: &Path, manifest: &str) -> String {
+    let named = Path::new(manifest).parent().unwrap();
+    let text = |dir: &Path| dir.join("").to_str().unwrap().replace('\\', "\\\\");
+    let old = config.replace(&text(work), &text(named));
+    assert_ne!(old, config);
+    old
+}
+
+/// Every way to name `work/sandbox.yml`: from which folder, and how.
+fn ways(home: &Path, work: &Path) -> Vec<(PathBuf, String)> {
+    let mut ways: Vec<(PathBuf, String)> = Vec::new();
+    for named in ["sandbox.yml", "./sandbox.yml", "../work/sandbox.yml", "."] {
+        ways.push((work.to_path_buf(), named.into()));
+    }
+    for named in ["work/sandbox.yml", "work", "./work/app/../sandbox.yml"] {
+        ways.push((home.to_path_buf(), named.into()));
+    }
+    let whole = work.join("sandbox.yml").to_str().unwrap().to_string();
+    ways.push((home.to_path_buf(), whole));
+    ways
+}
+
+/// The same file with relative paths in it is the same however it is named.
+#[test]
+fn apply_keeps_a_running_sandbox_however_its_file_is_named() {
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path();
+    let (work, dir, config) = relative(home);
+    record(&dir, &config, work.join("sandbox.yml").to_str().unwrap());
+    write_state(&dir, &nanosb_host::apply::config_hash(&config));
+    serve(&dir.join("control.sock"));
+    for (cwd, file) in ways(home, &work) {
+        let (ok, out) = nanosb_in(home, &cwd, &["apply", "--dry-run", "-f", &file]);
+        assert!(ok && out.contains("unchanged"), "{file}: {out}");
+    }
+}
+
+/// Earlier versions saved a relative path with the folder as the file was named.
+/// That is the same config: an update makes no sandbox again.
+#[test]
+fn apply_after_upgrade_keeps_a_sandbox_with_relative_paths() {
+    use nanosb_host::apply::{config_hash, sha256_hex};
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path();
+    let (work, dir, config) = relative(home);
+    serve(&dir.join("control.sock"));
+    for manifest in [
+        "sandbox.yml",
+        "./sandbox.yml",
+        "work/sandbox.yml",
+        "../work/sandbox.yml",
+    ] {
+        std::fs::write(work.join("sandbox.yml"), RELATIVE).unwrap();
+        let old = before(&config, &work, manifest);
+        record(&dir, &old, manifest);
+        for hash in [config_hash(&old), sha256_hex(&old)] {
+            write_state(&dir, &hash);
+            for (cwd, file) in ways(home, &work) {
+                let (ok, out) = nanosb_in(home, &cwd, &["apply", "--dry-run", "-f", &file]);
+                assert!(ok && out.contains("unchanged"), "{manifest}, {file}: {out}");
+            }
+        }
+        // Another folder that ends the same is a change.
+        let other = RELATIVE.replace("./app", "./other/app");
+        std::fs::write(work.join("sandbox.yml"), other).unwrap();
+        let (_, out) = nanosb_in(home, &work, &["apply", "--dry-run"]);
+        assert!(out.contains("recreated"), "{manifest}: {out}");
+    }
+    // Nor is it the file of the same name in another folder.
+    std::fs::rename(&work, home.join("elsewhere")).unwrap();
+    let manifest = "work/sandbox.yml";
+    record(&dir, &before(&config, &work, manifest), manifest);
+    let (_, out) = nanosb_in(
+        home,
+        home,
+        &["apply", "--dry-run", "-f", "elsewhere/sandbox.yml"],
+    );
+    assert!(out.contains("recreated"), "{out}");
+}

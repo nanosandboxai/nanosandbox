@@ -4707,7 +4707,7 @@ Project workspaces):
   skill counts, env key **names** (from `env:` and `env_file` — values never
   reach the page), and mounts. Relative `project`, `env_file` and mount paths
   resolve against the file's directory, as in the CLI (the sheet says which
-  directory). Each entry shows its own validation error; like `nanosb apply`,
+  directory), and are saved as whole paths. Each entry shows its own validation error; like `nanosb apply`,
   one invalid entry blocks Apply for the whole file.
   `env_file` values feed `${VAR}` expansion as in the CLI, but the app reads
   them with `sandbox::load_sandbox_files_isolated`: unlike the CLI loader it
