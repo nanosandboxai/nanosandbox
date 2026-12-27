@@ -3,7 +3,7 @@
 //! The provider catalog (`registries/models/provider-catalog.json`) is the
 //! source of truth for how each coding agent maps a model id to a provider and
 //! which environment keys that provider needs. It is compiled into the binary
-//! via [`include_str!`] (same pattern as [`crate::config::models`]) and parsed
+//! compressed ([`crate::embedded`]) (same pattern as [`crate::config::models`]) and parsed
 //! once on first use behind a [`OnceLock`].
 
 use serde::Deserialize;
@@ -39,10 +39,8 @@ static CATALOG: OnceLock<ProviderCatalog> = OnceLock::new();
 
 fn catalog() -> &'static ProviderCatalog {
     CATALOG.get_or_init(|| {
-        serde_json::from_str(include_str!(
-            "../../../../registries/models/provider-catalog.json"
-        ))
-        .expect("embedded provider catalog must parse")
+        serde_json::from_str(&crate::embedded::provider_catalog())
+            .expect("embedded provider catalog must parse")
     })
 }
 
