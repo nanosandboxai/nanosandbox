@@ -181,6 +181,70 @@ fn rotate_logs(log_dir: &Path) {
     }
 }
 
+/// This run's console begins with nothing in it: who follows it would take the last
+/// run's for its output. Done when this start is sure to go on.
+fn begin_logs(dir: &Path) {
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let (path, name) = (entry.path(), entry.file_name());
+        // The host has just made it for this start.
+        if name == "supervisor.log" || !path.is_file() {
+            continue;
+        }
+        let gone = std::fs::remove_file(&path).or_else(|_| {
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(&path)?
+                .set_len(0)
+        });
+        if let Err(e) = gone {
+            warn!("the last run's {} stays: {e}", path.display());
+        }
+    }
+}
+
+/// `console.log`, which begins anew when it is [`LOG_MAX_BYTES`] long.
+struct ConsoleLog {
+    dir: PathBuf,
+    file: std::fs::File,
+    size: u64,
+    max: u64,
+}
+
+impl ConsoleLog {
+    fn open(dir: &Path) -> std::io::Result<Self> {
+        let path = dir.join("console.log");
+        let mut options = std::fs::OpenOptions::new();
+        let file = options.create(true).append(true).open(&path)?;
+        let _ = sys::restrict_to_user(&path, false);
+        Ok(Self {
+            size: file.metadata()?.len(),
+            dir: dir.to_path_buf(),
+            file,
+            max: LOG_MAX_BYTES,
+        })
+    }
+
+    fn write(&mut self, data: &[u8]) {
+        if self.size > 0 && self.size + data.len() as u64 > self.max {
+            rotate_logs(&self.dir);
+            match Self::open(&self.dir) {
+                Ok(new) => {
+                    *self = Self {
+                        max: self.max,
+                        ..new
+                    }
+                }
+                // On in the file that was rotated.
+                Err(e) => warn!("console log: {e}"),
+            }
+        }
+        if let Err(e) = self.file.write_all(data) {
+            debug!("console log: {e}");
+        }
+        self.size += data.len() as u64;
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Supervisor entry point
 // ---------------------------------------------------------------------------
@@ -409,6 +473,8 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         write_error_state(&sandbox_dir, &args.sandbox_name, &started_at, &config_hash);
         end_start(1);
     }
+
+    begin_logs(&sandbox_dir.join("logs"));
 
     // Every boot regrows the Docker data disk: a respawn from deploy.json
     // (`nanosb restart` of a stopped sandbox) never runs the host-side create path.
@@ -643,16 +709,10 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     let mut deadline = deadline_for(args.timeout_secs);
 
     // Set up console log file
-    let log_path = logs_dir.join("console.log");
-    let log_file = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&log_path)
-        .unwrap_or_else(|e| {
-            error!("Failed to open console log: {}", e);
-            std::process::exit(1);
-        });
-    let _ = sys::restrict_to_user(&log_path, false);
+    let log = ConsoleLog::open(&logs_dir).unwrap_or_else(|e| {
+        error!("Failed to open console log: {}", e);
+        std::process::exit(1);
+    });
 
     // Shared state between threads
     let scrollback = Arc::new(Mutex::new(ScrollbackRing::new(SCROLLBACK_CAPACITY)));
@@ -660,8 +720,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     if exec_ready {
         clock::follow(sandbox_dir.join("exec.sock"), running.clone());
     }
-    let log_file = Arc::new(Mutex::new(log_file));
-    let current_log_size = Arc::new(Mutex::new(0u64));
+    let log = Arc::new(Mutex::new(log));
     let stdin_writer = Arc::new(Mutex::new(booted.stdin_writer));
     let subscribers: Subscribers = Arc::new(Mutex::new(Vec::new()));
     let next_subscriber_id = Arc::new(AtomicU64::new(1));
@@ -679,20 +738,16 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     let mut vm_threads = vec![
         spawn_output_reader(
             booted.stdout_read,
-            running.clone(),
             scrollback.clone(),
-            log_file.clone(),
-            current_log_size.clone(),
+            log.clone(),
             logs_dir.clone(),
             subscribers.clone(),
             nanosb_protocol::LogSource::Stdout,
         ),
         spawn_output_reader(
             console_stderr(booted.stderr_read, said.as_ref()),
-            running.clone(),
             scrollback.clone(),
-            log_file.clone(),
-            current_log_size.clone(),
+            log.clone(),
             logs_dir.clone(),
             subscribers.clone(),
             nanosb_protocol::LogSource::Stderr,
@@ -835,20 +890,16 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
                     vm_threads = vec![
                         spawn_output_reader(
                             booted.stdout_read,
-                            running.clone(),
                             scrollback.clone(),
-                            log_file.clone(),
-                            current_log_size.clone(),
+                            log.clone(),
                             logs_dir.clone(),
                             subscribers.clone(),
                             nanosb_protocol::LogSource::Stdout,
                         ),
                         spawn_output_reader(
                             console_stderr(booted.stderr_read, said.as_ref()),
-                            running.clone(),
                             scrollback.clone(),
-                            log_file.clone(),
-                            current_log_size.clone(),
+                            log.clone(),
                             logs_dir.clone(),
                             subscribers.clone(),
                             nanosb_protocol::LogSource::Stderr,
@@ -1068,8 +1119,10 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         }
     }
     drop(report);
-    for t in vm_threads {
-        let _ = t.join();
+    // Both have what the VM said, unless something else holds their pipes.
+    let until = Instant::now() + BOOT_REST.max(Duration::from_secs(5));
+    while !vm_threads.iter().all(|t| t.is_finished()) && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(5));
     }
     drop(cut);
     // The stop's own save is over, and the VM gone.
@@ -2539,10 +2592,8 @@ fn jsonl_cursor() -> &'static Mutex<u64> {
 #[allow(clippy::too_many_arguments)]
 fn spawn_output_reader<R: Read + Send + 'static>(
     mut reader: R,
-    running: Arc<AtomicBool>,
     scrollback: Arc<Mutex<ScrollbackRing>>,
-    log_file: Arc<Mutex<std::fs::File>>,
-    current_log_size: Arc<Mutex<u64>>,
+    log: Arc<Mutex<ConsoleLog>>,
     logs_dir: PathBuf,
     subscribers: Subscribers,
     source: nanosb_protocol::LogSource,
@@ -2564,11 +2615,7 @@ fn spawn_output_reader<R: Read + Send + 'static>(
         let mut carry = nanosb_protocol::Utf8Carry::new();
         let mut buf = [0u8; 4096];
         loop {
-            if !running.load(Ordering::SeqCst) {
-                let _ = reader.read(&mut buf);
-                break;
-            }
-
+            // To its end, which the VM's end is: what it says while it stops counts.
             match reader.read(&mut buf) {
                 Ok(0) => break,
                 Ok(n) => {
@@ -2604,36 +2651,7 @@ fn spawn_output_reader<R: Read + Send + 'static>(
                         }
                     }
 
-                    if let Ok(lf) = log_file.lock() {
-                        if let Ok(mut size) = current_log_size.lock() {
-                            *size += n as u64;
-                            if *size >= LOG_MAX_BYTES {
-                                drop(lf);
-                                drop(size);
-                                rotate_logs(&logs_dir);
-                                let log_path = logs_dir.join("console.log");
-                                if let Ok(new_file) = std::fs::OpenOptions::new()
-                                    .create(true)
-                                    .append(true)
-                                    .open(&log_path)
-                                {
-                                    if let Ok(mut lf2) = log_file.lock() {
-                                        *lf2 = new_file;
-                                    }
-                                }
-                                if let Ok(mut size) = current_log_size.lock() {
-                                    *size = 0;
-                                }
-                            } else {
-                                drop(size);
-                                drop(lf);
-                                if let Ok(mut lf2) = log_file.lock() {
-                                    let _ = lf2.write_all(data);
-                                    let _ = lf2.flush();
-                                }
-                            }
-                        }
-                    }
+                    log.lock().unwrap_or_else(|e| e.into_inner()).write(data);
 
                     broadcast_output(&subscribers, &text);
                 }
@@ -3073,6 +3091,62 @@ fn read_current_state(sandbox_dir: &Path) -> SupervisorState {
 
 #[cfg(test)]
 mod tests {
+    /// No chunk is lost when the log begins anew, and a follower that is behind reads
+    /// on in the one that was rotated.
+    #[test]
+    fn a_log_that_begins_anew_loses_nothing() {
+        use nanosb_host::supervisor::log_tail::LogTail;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("console.log"), "the last run's").unwrap();
+        std::fs::write(dir.path().join("supervisor.log"), "this one's").unwrap();
+        super::begin_logs(dir.path());
+        assert!(!dir.path().join("console.log").exists());
+        assert!(dir.path().join("supervisor.log").exists());
+
+        let mut log = super::ConsoleLog::open(dir.path()).unwrap();
+        log.max = 100;
+        let mut tail = LogTail::new(dir.path().join("console.log"));
+        let (mut all, mut read) = (String::new(), String::new());
+        for i in 0..40 {
+            let line = format!("line {i}\n");
+            log.write(line.as_bytes());
+            all.push_str(&line);
+            // Behind by up to seven lines, over a rotation too.
+            if i % 7 == 0 {
+                read.push_str(&tail.read().unwrap());
+            }
+        }
+        read.push_str(&tail.read().unwrap());
+        assert_eq!(read, all);
+        assert!(dir.path().join("console.log.3").exists());
+    }
+
+    /// What a VM says while it stops is in the log.
+    #[test]
+    fn a_console_is_read_to_its_end() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let log = super::ConsoleLog::open(dir.path()).unwrap();
+        let (from, mut to) = std::io::pipe().unwrap();
+        let reader = super::spawn_output_reader(
+            from,
+            std::sync::Arc::new(std::sync::Mutex::new(super::ScrollbackRing::new(100))),
+            std::sync::Arc::new(std::sync::Mutex::new(log)),
+            dir.path().to_path_buf(),
+            std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+            nanosb_protocol::LogSource::Stdout,
+        );
+        for _ in 0..50 {
+            to.write_all(b"goes on ").unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        to.write_all(b"the end").unwrap();
+        drop(to);
+        reader.join().unwrap();
+        let said = std::fs::read_to_string(dir.path().join("console.log")).unwrap();
+        assert!(said.ends_with("goes on the end"), "{said}");
+    }
+
     /// The stamp written as `supervisor_created` is this process's own,
     /// read the same way a client reads a live process's
     /// (`ProcessHandle::creation_stamp`).

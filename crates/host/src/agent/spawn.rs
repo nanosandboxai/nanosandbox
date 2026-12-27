@@ -151,15 +151,8 @@ fn admit_then_write(
 
 /// Write the files a supervisor reads at start; returns its log file.
 fn write_spawn_files(sp: &SupervisorSpawn) -> anyhow::Result<std::fs::File> {
-    // The last run's logs are not this one's: whoever follows them would take them
-    // for its output.
-    let logs = sp.sandbox_dir.join("logs");
-    if let Err(e) = std::fs::remove_dir_all(&logs) {
-        if e.kind() != std::io::ErrorKind::NotFound {
-            anyhow::bail!("{}: {e}", logs.display());
-        }
-    }
-    std::fs::create_dir_all(&logs)?;
+    // (The supervisor clears the last run's logs out of it, once it goes on.)
+    std::fs::create_dir_all(sp.sandbox_dir.join("logs"))?;
     // Every front door gets an env salt, so the supervisor records an env
     // digest `nanosb apply` can compare.
     crate::apply::ensure_env_salt(&sp.sandbox_dir)?;

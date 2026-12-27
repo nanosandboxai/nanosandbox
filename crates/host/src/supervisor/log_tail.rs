@@ -1,11 +1,17 @@
 //! Reading a console log while its supervisor writes it.
 
+use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::PathBuf;
+
+use nanosb_platform::fs::file_id;
 
 /// What a log file has beyond what was read of it, each byte once.
 pub struct LogTail {
     path: PathBuf,
+    /// The file that is read, and how far. It keeps the name it had only until it is
+    /// rotated.
+    file: Option<File>,
     offset: u64,
     /// The beginning of a character whose rest is not written yet.
     partial: Vec<u8>,
@@ -16,6 +22,7 @@ impl LogTail {
     pub fn new(path: PathBuf) -> Self {
         Self {
             path,
+            file: None,
             offset: 0,
             partial: Vec::new(),
         }
@@ -23,34 +30,59 @@ impl LogTail {
 
     /// From its last `n` bytes.
     pub fn last(path: PathBuf, n: u64) -> io::Result<Self> {
-        let len = std::fs::metadata(&path)?.len();
+        let file = File::open(&path)?;
         Ok(Self {
-            offset: len.saturating_sub(n),
+            offset: file.metadata()?.len().saturating_sub(n),
+            file: Some(file),
             ..Self::new(path)
         })
     }
 
-    /// What was written since the last call. A file that is shorter by now was
-    /// rotated: it is read from its beginning.
+    /// What was written since the last call. When the log was rotated meanwhile, this
+    /// is the rest of the old file and then the new one's beginning.
     pub fn read(&mut self) -> io::Result<String> {
-        let mut file = std::fs::File::open(&self.path)?;
-        if file.metadata()?.len() < self.offset {
-            self.offset = 0;
-            self.partial.clear();
+        // Looked at first: nothing is written to the old one after that.
+        let now = File::open(&self.path);
+        let mut whole = Vec::new();
+        if let Some(mut old) = self.file.take() {
+            self.offset = read_on(&mut old, self.offset, &mut whole)?;
+            let other = |now: &File| match (file_id(now), file_id(&old)) {
+                (Ok(now), Ok(old)) => now != old,
+                _ => false,
+            };
+            if !now.as_ref().is_ok_and(other) {
+                self.file = Some(old);
+            }
         }
-        file.seek(SeekFrom::Start(self.offset))?;
-        // It may grow meanwhile: what was read counts, not how long it was.
-        let read = file.read_to_end(&mut self.partial)?;
-        self.offset += read as u64;
-        let whole = match std::str::from_utf8(&self.partial) {
+        if self.file.is_none() {
+            // (There is none yet, or not for a moment.)
+            if let Ok(mut new) = now {
+                self.offset = read_on(&mut new, 0, &mut whole)?;
+                self.file = Some(new);
+            }
+        }
+        self.partial.append(&mut whole);
+        let end = match std::str::from_utf8(&self.partial) {
             Err(e) if e.error_len().is_none() => e.valid_up_to(),
             // (No text at all: a wrong byte stands for itself.)
             _ => self.partial.len(),
         };
-        let rest = self.partial.split_off(whole);
+        let rest = self.partial.split_off(end);
         let new = std::mem::replace(&mut self.partial, rest);
         Ok(String::from_utf8_lossy(&new).into_owned())
     }
+}
+
+/// Add what `file` has from `offset` on to `out`, and return where it ended. A file
+/// that is shorter by now begins anew.
+fn read_on(file: &mut File, offset: u64, out: &mut Vec<u8>) -> io::Result<u64> {
+    let from = match file.metadata()?.len() < offset {
+        true => 0,
+        false => offset,
+    };
+    file.seek(SeekFrom::Start(from))?;
+    // It may grow meanwhile: what was read counts, not how long it was.
+    Ok(from + file.read_to_end(out)? as u64)
 }
 
 #[cfg(test)]
