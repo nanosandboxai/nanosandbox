@@ -773,6 +773,8 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
             started_at = restart_run_started_at(&read_current_state(&sandbox_dir), || {
                 chrono::Utc::now().to_rfc3339()
             });
+            // The save ends the workload, and its guest holds the VM up then.
+            let alive = keep_alive.take().or_else(|| keeps_alive(&sandbox));
             // The stop saves the work first (Windows): clients see how far.
             let report = SaveReport::start(&sandbox, &sandbox_dir);
             // The stop below takes a held workload's save for its own.
@@ -795,7 +797,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
             drop(cut);
             let undone = left_undone(&sandbox, &notices);
             // Its own save is over and its VM gone: no more keep-alive.
-            keep_alive = None;
+            drop(alive);
             record_work_of(&sandbox, &sandbox_dir, &ended_run, false);
             if stop_requested.load(Ordering::SeqCst) {
                 // Stopped or killed instead: nothing boots again.
@@ -951,12 +953,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
                     "Workload of '{}' ended ({code}); saving its work",
                     args.sandbox_name
                 );
-                keep_alive = sandbox
-                    .lock()
-                    .unwrap()
-                    .as_ref()
-                    .and_then(|sb| sb.saver())
-                    .map(KeepAlive::start);
+                keep_alive = keeps_alive(&sandbox);
                 let released = save_held_work(
                     &sandbox,
                     &sandbox_dir,
@@ -1035,6 +1032,10 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     let report = SaveReport::start(&sandbox, &sandbox_dir);
     if !restart_failed && saves_now(&sandbox, released, vm_exited_on_its_own) {
         let saver = sandbox.lock().unwrap().as_ref().and_then(|sb| sb.saver());
+        // The save ends the workload, and its guest holds the VM up then.
+        if keep_alive.is_none() {
+            keep_alive = keeps_alive(&sandbox);
+        }
         if let Some(saver) = saver {
             let kills = KILLS.load(Ordering::SeqCst);
             match force {
@@ -1067,19 +1068,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     // The stop's own save is over, and the VM gone.
     drop(keep_alive);
     // Whether its work is all in the project: a remove asks first otherwise.
-    // Released after the save, the guest ends the VM at once; one that runs on
-    // for long was told the workload ended before it had.
-    let late = vm_exited_on_its_own && released.is_some_and(|ago| ago > LATE_END);
-    if late {
-        let why = "its workload went on after its work was saved".to_string();
-        if let Err(e) =
-            nanosb_host::deploy::record_work(&sandbox_dir, &started_at, Err((why, false)))
-        {
-            warn!("recording whether the sandbox's work was saved: {e}");
-        }
-    } else {
-        record_work_of(&sandbox, &sandbox_dir, &started_at, vm_exited_on_its_own);
-    }
+    record_work_of(&sandbox, &sandbox_dir, &started_at, vm_exited_on_its_own);
     // What the stop itself left undone: the disks' last writes, the
     // workspace's last save.
     for n in guest_text::clean_all(
@@ -1447,10 +1436,6 @@ impl Drop for KillWatch {
     }
 }
 
-/// How long after its release a held guest may take to end its VM before the
-/// save counts as one from before the workload's end.
-const LATE_END: Duration = Duration::from_secs(20);
-
 /// Whether a held guest is released after its save: not after a save that a
 /// Stop or Restart ended, whose own save is still to come; after a Kill, which
 /// ends the VM anyway.
@@ -1463,13 +1448,13 @@ fn releases(cancelled: bool, killed: bool) -> bool {
 /// that one, `saved`: it brought everything, `ended`: the VM ended by itself.
 ///
 /// A released guest is on its way out: a second save would find it gone and
-/// record a failure over the complete one. One that runs on for longer than
-/// [`LATE_END`] may have worked since.
+/// record a failure over the complete one. However long it takes: a complete save
+/// ended every program there before its last part, and held the disks.
 fn saves_at_end(released: Option<Duration>, saved: bool, ended: bool) -> bool {
     match released {
         None => true,
         Some(_) if ended => false,
-        Some(ago) => !saved || ago > LATE_END,
+        Some(_) => !saved,
     }
 }
 
@@ -1492,6 +1477,12 @@ fn saves_now(
 struct KeepAlive {
     stop: Arc<std::sync::atomic::AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
+}
+
+/// A [`KeepAlive`] for `sandbox`.
+fn keeps_alive(sandbox: &Arc<Mutex<Option<RuntimeSandbox>>>) -> Option<KeepAlive> {
+    let saver = sandbox.lock().unwrap().as_ref().and_then(|sb| sb.saver());
+    saver.map(KeepAlive::start)
 }
 
 impl KeepAlive {
@@ -1671,7 +1662,7 @@ fn record_work_of(
         .as_ref()
         .and_then(|sb| sb.work_state())
         .map(|w| match w {
-            runtime::runtime::WorkState::Saved { head, to } => Ok((head, to)),
+            runtime::runtime::WorkState::Saved { head, to, ignored } => Ok((head, to, ignored)),
             runtime::runtime::WorkState::Unsaved(why) => Err((why, false)),
             runtime::runtime::WorkState::Stuck(why) => Err((why, true)),
         });
@@ -1687,7 +1678,10 @@ fn record_work_of(
         }
     }
     let done = match work {
-        Some(work) => nanosb_host::deploy::record_work(sandbox_dir, run, work),
+        Some(Ok((head, to, ignored))) => {
+            nanosb_host::deploy::record_saved(sandbox_dir, run, &head, &to, &ignored)
+        }
+        Some(Err(why)) => nanosb_host::deploy::record_work(sandbox_dir, run, Err(why)),
         None if ended => nanosb_host::deploy::record_work_ended(sandbox_dir, run),
         None => Ok(()),
     };
@@ -4339,7 +4333,7 @@ exit 0
     #[test]
     fn a_complete_save_is_not_followed_by_another() {
         let soon = Some(Duration::from_secs(1));
-        let late = Some(LATE_END + Duration::from_secs(1));
+        let late = Some(Duration::from_secs(300));
         // (released, saved, ended by itself) -> saves
         for (released, saved, ended, saves) in [
             // Released, and the VM ended by itself, whatever the save came to.
@@ -4348,8 +4342,8 @@ exit 0
             (late, true, true, false),
             // A Stop, a Kill or a Restart in the moment after the release.
             (soon, true, false, false),
-            // It runs on: it may have worked since.
-            (late, true, false, true),
+            // However long its end takes: nothing worked there since.
+            (late, true, false, false),
             // The save failed, or a Kill cut it: once more, while there is time.
             (soon, false, false, true),
             // Not released (a Stop cut the save), or no workload that ended.
