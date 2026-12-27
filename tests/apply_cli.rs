@@ -2,7 +2,8 @@
 //! env values (boot env) and front-end labels are not part of the hash, so a
 //! running sandbox with the same config is `unchanged`, not recreated.
 
-use std::path::Path;
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn write_state(dir: &Path, hash: &str) {
@@ -28,13 +29,27 @@ fn serve(path: &Path) {
     });
 }
 
+/// The folder of the sandbox `web`, spelled as the program does: its config names
+/// files in it (the exec channel, Docker's disk), so the hash depends on that.
+fn web(home: &Path) -> PathBuf {
+    let folders = [".nanosandbox", "sandboxes", "web"];
+    folders
+        .iter()
+        .fold(home.to_path_buf(), |dir, f| dir.join(f))
+}
+
 fn dry_run(home: &Path, file: &Path) -> String {
+    dry_run_in(home, home.join(".nanosandbox").as_os_str(), file)
+}
+
+/// [`dry_run`] with `NANOSB_HOME` as `nanosb_home`.
+fn dry_run_in(home: &Path, nanosb_home: &OsStr, file: &Path) -> String {
     let out = Command::new(env!("CARGO_BIN_EXE_nanosb"))
         .args(["apply", "--dry-run", "-f"])
         .arg(file)
         .env("HOME", home)
         .env("USERPROFILE", home)
-        .env("NANOSB_HOME", home.join(".nanosandbox"))
+        .env("NANOSB_HOME", nanosb_home)
         .env("NANOSB_REGISTRY_PATH", home.join("no-registry"))
         .output()
         .unwrap();
@@ -52,7 +67,7 @@ fn apply_keeps_a_running_sandbox_with_env_unchanged() {
     )
     .unwrap();
     let configs = sandbox::load_sandbox_files(std::slice::from_ref(&file)).unwrap();
-    let dir = home.path().join(".nanosandbox/sandboxes/web");
+    let dir = web(home.path());
     let plan = nanosb_host::apply::plan_apply(&configs[0].1, &dir, false).unwrap();
     assert!(plan.boot_env_json.contains("sekret"));
 
@@ -78,13 +93,39 @@ fn apply_after_upgrade_keeps_a_running_sandbox_with_a_legacy_hash() {
     let file = home.path().join("sandbox.yml");
     std::fs::write(&file, "sandboxes:\n  web:\n    image: alpine\n").unwrap();
     let configs = sandbox::load_sandbox_files(std::slice::from_ref(&file)).unwrap();
-    let dir = home.path().join(".nanosandbox/sandboxes/web");
+    let dir = web(home.path());
     let plan = nanosb_host::apply::plan_apply(&configs[0].1, &dir, false).unwrap();
     // A supervisor from before the upgrade hashed the raw config_json.
     write_state(&dir, &nanosb_host::apply::sha256_hex(&plan.config_json));
     serve(&dir.join("control.sock"));
     let out = dry_run(home.path(), &file);
     assert!(out.contains("unchanged"), "{out}");
+}
+
+/// A home that is spelled with other separators (Git Bash gives a program `C:/x`,
+/// PowerShell `C:\x`) is the same one: its running sandboxes stay as they are, also
+/// one whose config names more files of its folder.
+#[test]
+fn apply_keeps_a_running_sandbox_however_its_home_is_spelled() {
+    let home = tempfile::tempdir().unwrap();
+    let file = home.path().join("sandbox.yml");
+    let text = "sandboxes:\n  web:\n    image: alpine\n    docker:\n      enabled: true\n";
+    std::fs::write(&file, text).unwrap();
+    let configs = sandbox::load_sandbox_files(std::slice::from_ref(&file)).unwrap();
+    let dir = web(home.path());
+    let plan = nanosb_host::apply::plan_apply(&configs[0].1, &dir, false).unwrap();
+    assert!(plan.config_json.contains("exec.sock") && plan.config_json.contains("docker-data.img"));
+    write_state(&dir, &plan.desired_hash);
+    serve(&dir.join("control.sock"));
+    let nanosb_home = home.path().join(".nanosandbox");
+    let mut spelled = vec![nanosb_home.clone().into_os_string()];
+    if cfg!(windows) {
+        spelled.push(nanosb_home.to_str().unwrap().replace('\\', "/").into());
+    }
+    for nanosb_home in spelled {
+        let out = dry_run_in(home.path(), &nanosb_home, &file);
+        assert!(out.contains("unchanged"), "{nanosb_home:?}: {out}");
+    }
 }
 
 /// Where the file system ignores case, `Web` is the sandbox that a file calls
