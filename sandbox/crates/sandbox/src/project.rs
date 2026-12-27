@@ -2739,7 +2739,7 @@ fn save_in_place(
 /// shell.
 pub fn cleanup_command(clone: &str) -> String {
     let plain =
-        |c: char| c.is_alphanumeric() || "/._-+=:,@%".contains(c) || (cfg!(windows) && c == '\\');
+        |c: char| c.is_alphanumeric() || "/._-+=:@%".contains(c) || (cfg!(windows) && c == '\\');
     let path = if clone.chars().all(plain) {
         clone.to_string()
     } else if cfg!(windows) {

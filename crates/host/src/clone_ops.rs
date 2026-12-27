@@ -1231,6 +1231,8 @@ mod tests {
         for (path, shown) in [
             ("/a/b-1", "/a/b-1"),
             ("/My Files/b", "'/My Files/b'"),
+            // PowerShell makes two of it.
+            ("/a,b", "'/a,b'"),
             ("/it's/$b", r"'/it'\''s/$b'"),
         ] {
             let command = format!("nanosb cleanup --clone {shown}");
