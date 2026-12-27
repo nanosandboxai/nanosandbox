@@ -1038,6 +1038,34 @@ fn a_connection_serves_the_next_request_after_a_stream() {
 
 /// A start that was tried and failed is `internal`, as protocol.md says; what
 /// can't be started at all is in the wrong state.
+/// A client that has sent all its requests and ended its writing, as a script that
+/// pipes them in does, still reads the answers: it has not left.
+#[cfg(unix)]
+#[test]
+fn a_client_that_only_ended_its_writing_gets_its_answers() {
+    let helper = Helper::start();
+    if !has_driver(&helper) {
+        return;
+    }
+    let sandbox = helper.sandbox("sb", "running", None);
+    let ending = json!({"ending": true});
+    sandbox.state_of("running", None, Some(std::process::id()), ending);
+    let listener = sandbox.listen();
+    let mut client = helper.client();
+    client.send(&start());
+    client.send(&Request::Ping);
+    client.writer.shutdown(std::net::Shutdown::Write).unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    sandbox.state("stopped", Some(0), None);
+    drop(listener);
+    match client.next() {
+        Response::Error(e) => assert!(!e.message.contains("given up"), "{e}"),
+        other => panic!("{other:?}"),
+    }
+    let answer = client.next();
+    assert!(matches!(answer, Response::Pong { .. }), "{answer:?}");
+}
+
 #[test]
 fn a_start_that_fails_is_told_from_one_that_cannot_be() {
     let helper = Helper::start();

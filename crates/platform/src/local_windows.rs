@@ -826,6 +826,11 @@ impl LocalStream {
         unsafe { PeekNamedPipe(h, null_mut(), 0, null_mut(), null_mut(), null_mut()) == 0 }
     }
 
+    /// Whether the peer is gone for good. A pipe has no half that ends alone.
+    pub fn peer_gone(&self) -> bool {
+        self.hung_up()
+    }
+
     /// Whether the peer runs as the current token user.
     ///
     /// Server side (an accepted stream): the client's token user, read by

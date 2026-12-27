@@ -545,7 +545,7 @@ mod tests {
                 true => (server, client),
                 false => (client, server),
             };
-            assert!(!stays.hung_up());
+            assert!(!stays.hung_up() && !stays.peer_gone());
             leaves.write_all(b"line one\nline two\n").unwrap();
             assert!(!stays.hung_up(), "it only wrote");
             stays.read_exact(&mut [0u8; 9]).unwrap();
@@ -556,6 +556,7 @@ mod tests {
                 assert!(t.elapsed() < Duration::from_secs(5), "{server_leaves}");
                 std::thread::sleep(Duration::from_millis(10));
             }
+            assert!(stays.peer_gone(), "{server_leaves}");
             let mut rest = [0u8; 9];
             stays.read_exact(&mut rest).unwrap();
             assert_eq!(&rest, b"line two\n");
@@ -572,6 +573,7 @@ mod tests {
         assert!(!server.hung_up());
         client.shutdown(std::net::Shutdown::Write).unwrap();
         assert!(server.hung_up());
+        assert!(!server.peer_gone(), "it still reads");
         assert!(!client.hung_up(), "the server is there");
     }
 

@@ -473,7 +473,7 @@ fn start_or_restart(writer: &mut LocalStream, name: String, restart: bool) -> an
     // One who hung up (its read timed out) gets no sandbox later that it does not
     // know of.
     let caller = writer.try_clone()?;
-    let gone = || caller.hung_up();
+    let gone = || caller.peer_gone();
     // A supervisor that is on its way out is waited for, and the sandbox booted
     // afresh instead of proxying into it. One of an earlier version does not
     // record that, but it answers no ping (its accept thread outlives the VM).
@@ -905,7 +905,7 @@ fn create(writer: &mut LocalStream, spec: nanosb_protocol::SandboxSpec) -> anyho
     }
     // (One it was to replace is gone: that is not left half done.)
     let caller = writer.try_clone()?;
-    let gone = || !replaced && caller.hung_up();
+    let gone = || !replaced && caller.peer_gone();
     nanosb_cli::helper::create_sandbox(&spec, &gone)?;
     send(
         writer,
@@ -1157,7 +1157,7 @@ fn image_pull(writer: &mut LocalStream, reference: String) -> anyhow::Result<()>
             let mut w = sink_stream.lock().unwrap_or_else(|e| e.into_inner());
             write_message(&mut *w, &Response::Event(StreamEvent::ImagePull(p))).is_ok()
         },
-        move || probe.hung_up(),
+        move || probe.peer_gone(),
         std::time::Duration::from_millis(200),
     );
     match outcome {
