@@ -182,19 +182,66 @@ fn write_spawn_files(sp: &SupervisorSpawn) -> anyhow::Result<std::fs::File> {
     Ok(supervisor_log)
 }
 
+/// Why the sandbox in `sandbox_dir` can't be started from its records: `nanosb
+/// apply` of an earlier version saved a path of its sandbox.yml that is relative
+/// to a folder they don't name. Taken from the current one, it could be another
+/// folder with the same name.
+pub fn refuse_relative_paths(sandbox_dir: &Path) -> Result<(), String> {
+    let read = |file: &str| std::fs::read(sandbox_dir.join(file)).ok();
+    let from_file = read("origin.json")
+        .and_then(|t| serde_json::from_slice::<Origin>(&t).ok())
+        .is_some_and(|o| o.source == "manifest");
+    let Some(deploy) = read("deploy.json")
+        .filter(|_| from_file)
+        .and_then(|t| serde_json::from_slice::<serde_json::Value>(&t).ok())
+    else {
+        return Ok(());
+    };
+    let inner = |field: &str| {
+        let text = deploy.get(field).and_then(|v| v.as_str());
+        text.and_then(|t| serde_json::from_str::<serde_json::Value>(t).ok())
+            .unwrap_or_default()
+    };
+    let (config, extra) = (inner("config_json"), inner("extra_mounts_json"));
+    let mounts = [&config["mounts"], &extra].map(|m| m.as_array().cloned().unwrap_or_default());
+    let hosts = mounts.iter().flatten().map(|m| &m["host_path"]);
+    let relative = std::iter::once(&config["project"]["path"])
+        .chain(hosts)
+        .filter_map(|p| p.as_str())
+        // (`~name/x` was never a path from the file's folder.)
+        .find(|p| Path::new(p).is_relative() && !p.starts_with('~'));
+    let Some(path) = relative else {
+        return Ok(());
+    };
+    let path = if path.is_empty() { "." } else { path };
+    Err(format!(
+        "An earlier version saved the path `{path}` of this sandbox without the folder it starts at, and a restart could take another one. Stop the sandbox if it runs, then run `nanosb apply -f <its sandbox.yml>` once: that starts it as it is and saves the whole path."
+    ))
+}
+
 /// Why a stopped sandbox's restart would fail on its saved mounts: the
 /// `deploy.json` extra mounts a restart re-uses point at host paths that are
 /// gone. A missing project clone (under `.nanosandbox/clones`) gets
 /// [`CLONE_REMOVED`]. `Ok` when every path exists, or there is no readable
 /// `deploy.json` (nothing to check; the runtime reports its own error). The
 /// place of an isolated workspace on Windows is not checked: the sandbox works
-/// on its own disk there, and its work must stay reachable.
+/// on its own disk there, and its work must stay reachable. A relative path is
+/// refused ([`refuse_relative_paths`]), but for a sandbox that runs: its own
+/// supervisor, which restarts it, is in the right folder.
 pub fn check_restart_mounts(sandbox_dir: &Path) -> Result<(), String> {
     check_restart_mounts_on(sandbox_dir, cfg!(windows))
 }
 
 fn check_restart_mounts_on(sandbox_dir: &Path, windows: bool) -> Result<(), String> {
+    use crate::supervisor::client::{Life, SupervisorClient};
+    let relative = refuse_relative_paths(sandbox_dir);
+    if relative.is_err() && SupervisorClient::at(sandbox_dir.to_path_buf()).life() != Life::Up {
+        return relative;
+    }
     for (host, in_clones) in missing_mounts(sandbox_dir, windows) {
+        if relative.is_err() && host.is_relative() {
+            continue;
+        }
         // One that is only aside is back in a moment, or refused by the start.
         if in_clones && sandbox::project::moved_aside(&host).is_some() {
             continue;
@@ -493,6 +540,44 @@ mod admission_tests {
         // `None`: read between the two.
         assert!(read.is_none() || read.as_deref() == Some("old"));
         assert_eq!(last_run(tmp.path()).unwrap().as_deref(), Some("old"));
+    }
+
+    /// A sandbox that runs is restarted by its own supervisor, which knows the
+    /// folder. One that a client gave a relative path is that client's affair.
+    #[test]
+    fn a_relative_path_is_refused_when_nobody_knows_its_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("sb");
+        std::fs::create_dir_all(&dir).unwrap();
+        let config = |path: &str| {
+            let config = serde_json::json!({"mounts": [], "project": {"path": path}});
+            let deploy = serde_json::json!({
+                "config_json": config.to_string(), "extra_mounts_json": "[]",
+            });
+            std::fs::write(dir.join("deploy.json"), deploy.to_string()).unwrap();
+        };
+        let origin = |origin: Origin| {
+            std::fs::write(dir.join("origin.json"), origin.to_json()).unwrap();
+        };
+        origin(Origin::manifest(Some("sandbox.yml".into()), Vec::new()));
+        config(tmp.path().to_str().unwrap());
+        assert_eq!(check_restart_mounts(&dir), Ok(()));
+        for (path, said) in [("./app", "`./app`"), ("", "`.`")] {
+            config(path);
+            let why = check_restart_mounts(&dir).unwrap_err();
+            assert!(
+                why.contains(said) && why.contains("nanosb apply -f"),
+                "{why}"
+            );
+        }
+        origin(Origin::cli(Vec::new(), Vec::new()));
+        assert_eq!(check_restart_mounts(&dir), Ok(()));
+        origin(Origin::manifest(Some("sandbox.yml".into()), Vec::new()));
+        let state = r#"{"sandbox_name":"sb","state":"running","pid":null,"exit_code":null,"started_at":"t","config_hash":"h"}"#;
+        std::fs::write(dir.join("state.json"), state).unwrap();
+        let _sock = crate::test_endpoint::serve(&dir.join("control.sock"));
+        assert_eq!(check_restart_mounts(&dir), Ok(()));
+        refuse_relative_paths(&dir).unwrap_err();
     }
 
     #[test]

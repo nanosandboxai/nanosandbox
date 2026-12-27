@@ -336,3 +336,42 @@ fn apply_after_upgrade_keeps_a_sandbox_with_relative_paths() {
     );
     assert!(out.contains("recreated"), "{out}");
 }
+
+/// A record with a relative path does not say which folder that is: a restart in
+/// another folder never takes what has the same name there.
+#[test]
+fn a_restart_never_takes_a_relative_path_for_another_folder() {
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path();
+    let (work, dir, config) = relative(home);
+    let old = before(&config, &work, "sandbox.yml");
+    let mounts = serde_json::json!([{
+        "tag": "p", "host_path": "./app", "target": "/home/developer", "readonly": false,
+    }]);
+    let deploy = serde_json::json!({ "config_json": old, "extra_mounts_json": mounts.to_string() });
+    let started = home.join("started");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let stub = home.join("supervisor.sh");
+        let script = format!("#!/bin/sh\npwd > '{}'\n", started.display());
+        std::fs::write(&stub, script).unwrap();
+        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let another = home.join("another");
+    std::fs::create_dir_all(another.join("app")).unwrap();
+    std::fs::create_dir_all(another.join("data")).unwrap();
+    for cwd in [&another, &work, &home.to_path_buf()] {
+        record(&dir, &old, "sandbox.yml");
+        std::fs::write(dir.join("deploy.json"), deploy.to_string()).unwrap();
+        let state = r#"{"sandbox_name":"web","state":"stopped","pid":null,"exit_code":0,"started_at":"t","config_hash":"h"}"#;
+        std::fs::write(dir.join("state.json"), state).unwrap();
+        let (ok, out) = nanosb_in(home, cwd, &["restart", "web"]);
+        let took = std::fs::read_to_string(&started);
+        assert!(took.is_err(), "it was started in {took:?}: {out}");
+        assert!(
+            !ok && out.contains("./app") && out.contains("nanosb apply -f"),
+            "{out}"
+        );
+    }
+}

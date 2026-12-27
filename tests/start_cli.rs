@@ -302,6 +302,31 @@ fn a_start_whose_client_has_gone_is_given_up() {
     }
 }
 
+/// The helper's own folder is not the one that a relative path in a record of
+/// `nanosb apply` started at: its start says so and starts nothing.
+#[cfg(unix)]
+#[test]
+fn a_start_of_a_record_with_a_relative_path_is_refused() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = home("stopped");
+    let started = home.tmp.path().join("started");
+    let stub = home.tmp.path().join("supervisor.sh");
+    std::fs::write(&stub, format!("#!/bin/sh\n: > '{}'\n", started.display())).unwrap();
+    std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mounts = r#"{"mounts":[{"host_path":"./src","container_path":"/src"}]}"#;
+    let deploy = serde_json::json!({ "config_json": mounts, "extra_mounts_json": "[]" });
+    std::fs::write(home.dir.join("deploy.json"), deploy.to_string()).unwrap();
+    let origin = r#"{"source":"manifest","manifest_path":"sandbox.yml"}"#;
+    std::fs::write(home.dir.join("origin.json"), origin).unwrap();
+    let helper = helper(home.tmp.path(), &stub);
+    let client = nanosb_client::SandboxClient::connect(&helper.socket).unwrap();
+    let why = client.sandbox(NAME).start().unwrap_err().to_string();
+    assert!(
+        why.contains("nanosb apply -f") && !started.exists(),
+        "{why}"
+    );
+}
+
 /// A snapshot is not restored over a sandbox that runs.
 #[cfg(unix)]
 #[test]

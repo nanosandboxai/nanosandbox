@@ -27,9 +27,9 @@ pub use project::{
     setup_project_mount_with, shared_with, undo_clone, works_in_folder, CloneEnd, Own, Shared,
 };
 pub use spawn::{
-    check_restart_mounts, needs_clone, prepare_agent_spawn, spawn_supervisor_foreground,
-    spawn_supervisor_with_pid, supervisor_exe_default, wire_interactive_exec, AgentSpawn, ExecPty,
-    CLONE_REMOVED,
+    check_restart_mounts, needs_clone, prepare_agent_spawn, refuse_relative_paths,
+    spawn_supervisor_foreground, spawn_supervisor_with_pid, supervisor_exe_default,
+    wire_interactive_exec, AgentSpawn, ExecPty, CLONE_REMOVED,
 };
 
 use crate::deploy::{
