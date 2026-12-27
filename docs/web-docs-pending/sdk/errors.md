@@ -14,5 +14,6 @@ they have started. The callback gets everything that came before, then the call
 raises the protocol error.
 
 In an attach session, `send_input` and `resize` fail with `transport` when the
-console has ended. `read_events` still gives out the remaining output, and then
+console has ended. When sending a large input fails in the middle, a part of it was
+delivered. `read_events` still gives out the remaining output, and then
 the end.
