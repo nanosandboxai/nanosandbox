@@ -401,6 +401,16 @@ impl Cases {
         }
     }
 
+    /// Something that the cases need: a case of its own, and `None` when it failed.
+    pub fn prepared<T>(&mut self, what: &str, f: impl FnOnce() -> T) -> Option<T> {
+        let mut made = None;
+        self.case(&format!("prepared: {what}"), || {
+            made = Some(f());
+            Ok(())
+        });
+        made
+    }
+
     pub fn case(&mut self, name: &str, f: impl FnOnce() -> Result<(), String>) {
         let started = Instant::now();
         let result =

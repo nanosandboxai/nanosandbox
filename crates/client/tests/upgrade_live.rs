@@ -80,6 +80,7 @@ fn from_v0_3_0_with_a_home_of_its_own() {
     // On Linux v0.3.0 looks for its libraries in `~/.nanosandbox/libs` only.
     let user = m.clones.parent().unwrap().to_path_buf();
     m.old.install(&user);
+    pull(&m);
     let session = m.root.join("session");
     project(&session);
     let tui = open_tui(&m, "tui-quit", &session, &[]);
@@ -717,11 +718,14 @@ fn run_and_leave(m: &Machine, name: &str) {
         "while :; do echo tick; sleep 2; done",
     ];
     let mut cli = Recorded::start(m.nanosb_command(&args).current_dir(&m.root));
-    let up = within(300, || match m.pid(name) {
-        Some(_) => Ok(()),
-        None => Err(format!("{:?} {}", cli.said(None), m.state(name))),
+    let up = within(300, || match (m.pid(name), cli.child.try_wait().unwrap()) {
+        (Some(_), _) => Ok(Ok(())),
+        // It has given up.
+        (None, Some(status)) => Ok(Err(format!("{:?}", cli.said(status.code())))),
+        (None, None) => Err(format!("{:?} {}", cli.said(None), m.state(name))),
     });
-    up.unwrap_or_else(|why| panic!("{name}: {why}"));
+    up.and_then(|up| up)
+        .unwrap_or_else(|why| panic!("{name}: {why}"));
     let _ = cli.child.kill();
     let _ = cli.child.wait();
 }
@@ -824,17 +828,23 @@ fn clone_of(m: &Machine, project: &Path) -> PathBuf {
     found.unwrap_or_else(|| panic!("no clone of {} in {clones}", project.display()))
 }
 
+/// What of it can't be made is a failed case, and so are the cases that need it; the
+/// others go on.
 fn prepare(m: &Machine, cases: &mut Cases) -> Before {
+    pull(m);
+
     // `nanosb run`.
     for name in ["run-on", "run-off"] {
-        run_and_leave(m, name);
-        m.sh(
-            name,
-            &format!("cd /root && echo '{WORD}' > kept.txt && touch {name} && sync"),
-        )
-        .unwrap();
+        cases.prepared(name, || {
+            run_and_leave(m, name);
+            m.sh(
+                name,
+                &format!("cd /root && echo '{WORD}' > kept.txt && touch {name} && sync"),
+            )
+            .unwrap();
+        });
     }
-    m.stop("run-off").unwrap();
+    cases.prepared("run-off is stopped", || m.stop("run-off").unwrap());
 
     // `nanosb apply`.
     write_app(m);
@@ -842,26 +852,143 @@ fn prepare(m: &Machine, cases: &mut Cases) -> Before {
     let said = m.nanosb_in(&app.dir, &["apply"]);
     eprintln!("apply: {}", said.all()); // what `yml-rel` came to is not asked
     for name in ["yml-on", "yml-off", "yml-old"] {
-        let said = seen(m, name).unwrap_or_else(|why| panic!("{name}: {why}"));
-        assert!(
-            said.starts_with("the user's\n") && said.contains("from-the-file"),
-            "{said}"
-        );
-    }
-    if cfg!(windows) {
-        // rc5: on the sandbox's own disk, not in the project's folder.
-        for name in ["yml-on", "yml-off", "yml-old"] {
-            let write = format!("cd {AT} && printf '%s' \"{WORD}\" > {name}.txt && sync");
-            m.sh(name, &write).unwrap();
-        }
-    }
-    for name in ["yml-off", "yml-old"] {
-        m.stop(name).unwrap();
+        cases.prepared(name, || {
+            let said = seen(m, name).unwrap();
+            assert!(
+                said.starts_with("the user's\n") && said.contains("from-the-file"),
+                "{said}"
+            );
+            if cfg!(windows) {
+                // rc5: on the sandbox's own disk, not in the project's folder.
+                let write = format!("cd {AT} && printf '%s' \"{WORD}\" > {name}.txt && sync");
+                m.sh(name, &write).unwrap();
+            }
+            if name != "yml-on" {
+                m.stop(name).unwrap();
+            }
+        });
     }
 
     // An SDK: the client of this version with the old helper.
     let helper = m.helper();
     let client = helper.client();
+    cases.prepared("the sandboxes of an SDK", || with_an_sdk(m, &client));
+    if m.old == Old::V030 {
+        cases.case(
+            "this client names what the old helper can't do",
+            || match client.image_list() {
+                Err(e) if e.to_string().contains("images") => Ok(()),
+                other => Err(format!("{other:?}")),
+            },
+        );
+    }
+
+    // The TUI: a session that was left with /quit, and a TUI that was cut off
+    // while its sandbox had work that no commit has.
+    let (session, lost) = (m.root.join("session"), m.root.join("lost"));
+    project(&session);
+    project(&lost);
+    let session_clone = cases.prepared("a session of the TUI", || {
+        let tui = open_tui(m, "tui-quit", &session, &[]);
+        tui_up(m, &tui, "tui-quit").unwrap();
+        let clone = clone_of(m, &session);
+        work(m, "tui-quit", "before-quit.txt");
+        quit(&tui).unwrap();
+        clone
+    });
+    let lost_clone = cases.prepared("a TUI that is cut off", || {
+        let tui = open_tui(m, "tui-lost", &lost, &[]);
+        tui_up(m, &tui, "tui-lost").unwrap();
+        drop(tui); // its terminal is closed: it ends at once
+        let clone = clone_of(m, &lost);
+        work(m, "tui-lost", "unsaved.txt");
+        clone
+    });
+    if m.pid("tui-quit").is_some() {
+        // /quit of v0.3.0 left the sandbox running, and its agent goes on.
+        cases.prepared("work after /quit", || work(m, "tui-quit", "after-quit.txt"));
+    }
+
+    // On Windows rc5's app worked on the sandbox's own disk, as the TUI above.
+    let desktop_clone = (m.old == Old::V040Rc5 && !cfg!(windows))
+        .then(|| cases.prepared("a sandbox of the desktop app", || desktop(m, &client)))
+        .flatten();
+
+    let there = ALL.iter().filter(|name| m.sandbox_dir(name).exists());
+    let listed: Vec<_> = there
+        .filter_map(|name| Some((*name, m.status(name).ok()?)))
+        .collect();
+    let running: Vec<_> = ALL
+        .iter()
+        .filter_map(|name| Some((*name, m.pid(name)?)))
+        .collect();
+    eprintln!("the old version left {listed:?}");
+    cases.prepared("sandboxes that run", || {
+        for name in ["run-on", "yml-on", "sdk-on", "sdk-again", "tui-lost"] {
+            assert!(running.iter().any(|(n, _)| *n == name), "{name}");
+        }
+    });
+    // (A path that is not there, for the cases that need one.)
+    let missing = || m.root.join("not-prepared");
+    Before {
+        running,
+        yml_on: seen(m, "yml-on").unwrap_or_default(),
+        blue: blue(&client).unwrap_or_default(),
+        listed,
+        session_clone: session_clone.unwrap_or_else(missing),
+        lost_clone: lost_clone.unwrap_or_else(missing),
+        desktop_clone,
+    }
+}
+
+/// The image, with the old program: everything needs it.
+fn pull(m: &Machine) {
+    if cfg!(windows) {
+        // Windows gets a root certificate when its own TLS first needs it, and rc5
+        // knows only those that are there: without this it pulls nothing from
+        // Docker Hub on a new machine (fixed since, ad118644).
+        let windows = PathBuf::from(std::env::var_os("SystemRoot").expect("SystemRoot"));
+        let curl = windows.join("System32").join("curl.exe");
+        for host in [
+            "index.docker.io",
+            "auth.docker.io",
+            "registry-1.docker.io",
+            "production.cloudflare.docker.com",
+        ] {
+            let url = format!("https://{host}/v2/");
+            let args = ["-sS", "-m", "30", "-o", "NUL", "-w", "%{http_code}", &url];
+            eprintln!("{host}: {:?}", run(&mut command(&curl, &args), 40));
+        }
+    }
+    let mut said = Vec::new();
+    for wait in [5, 20, 0] {
+        let mut pull = m.nanosb_command(&["pull", &config().image]);
+        // Why, and not only that it could not.
+        pull.env("NANOSB_LOG", "debug").env("RUST_BACKTRACE", "0");
+        let last = run(&mut pull, 300);
+        if last.code == Some(0) {
+            return;
+        }
+        eprintln!("the old version does not pull: {last:?}");
+        said.push(last.all());
+        std::thread::sleep(Duration::from_secs(wait));
+    }
+    let names: Vec<_> = std::env::vars_os().map(|(name, _)| name).collect();
+    let newest = |dir: PathBuf| {
+        let files = std::fs::read_dir(dir).into_iter().flatten().flatten();
+        let last = files.map(|f| f.path()).max();
+        last.and_then(|f| std::fs::read_to_string(f).ok())
+    };
+    let log = newest(m.home.join("logs")).unwrap_or_default();
+    panic!(
+        "{} pulls no image: {}\nits log, the newest line first: {}\nset for it: {names:?}",
+        m.old.tag(),
+        said.join("\n"),
+        log.lines().rev().take(60).collect::<Vec<_>>().join("\n")
+    );
+}
+
+fn with_an_sdk(m: &Machine, client: &SandboxClient) {
     let mut on = spec("sdk-on");
     on.env.insert("SDK_WORD".into(), "from-the-sdk".into());
     on.labels.insert("team".into(), "blue".into());
@@ -885,6 +1012,9 @@ fn prepare(m: &Machine, cases: &mut Cases) -> Before {
     )
     .unwrap();
     shell(&on, &format!("echo '{WORD}' > /root/kept.txt && sync")).unwrap();
+    let mut again = spec("sdk-again");
+    again.env.insert("SDK_WORD".into(), "from-the-sdk".into());
+    client.create(again).unwrap();
     off.snapshot_create(Some("snap")).unwrap();
     // Neither is started. v0.3.0 copies `state.json`, so the fork of a sandbox that
     // runs has its source's state and process ids.
@@ -898,62 +1028,6 @@ fn prepare(m: &Machine, cases: &mut Cases) -> Before {
         off.snapshot_fork("snap", "fork-run").unwrap();
         client.sandbox("fork-run").start().unwrap();
         within(60, || m.pid("fork-run").ok_or_else(|| "it is down".into())).unwrap();
-    }
-    let mut again = spec("sdk-again");
-    again.env.insert("SDK_WORD".into(), "from-the-sdk".into());
-    client.create(again).unwrap();
-    if m.old == Old::V030 {
-        cases.case(
-            "this client names what the old helper can't do",
-            || match client.image_list() {
-                Err(e) if e.to_string().contains("images") => Ok(()),
-                other => Err(format!("{other:?}")),
-            },
-        );
-    }
-
-    // The TUI: a session that was left with /quit, and a TUI that was cut off
-    // while its sandbox had work that no commit has.
-    let (session, lost) = (m.root.join("session"), m.root.join("lost"));
-    project(&session);
-    project(&lost);
-    let tui = open_tui(m, "tui-quit", &session, &[]);
-    tui_up(m, &tui, "tui-quit").unwrap();
-    let session_clone = clone_of(m, &session);
-    work(m, "tui-quit", "before-quit.txt");
-    quit(&tui).unwrap();
-    drop(tui);
-    let tui = open_tui(m, "tui-lost", &lost, &[]);
-    tui_up(m, &tui, "tui-lost").unwrap();
-    drop(tui); // its terminal is closed: it ends at once
-    let lost_clone = clone_of(m, &lost);
-    work(m, "tui-lost", "unsaved.txt");
-    if m.pid("tui-quit").is_some() {
-        // /quit of v0.3.0 left the sandbox running, and its agent goes on.
-        work(m, "tui-quit", "after-quit.txt");
-    }
-
-    // On Windows rc5's app worked on the sandbox's own disk, as the TUI above.
-    let desktop_clone = (m.old == Old::V040Rc5 && !cfg!(windows)).then(|| desktop(m, &client));
-
-    let there = ALL.iter().filter(|name| m.sandbox_dir(name).exists());
-    let listed: Vec<_> = there.map(|name| (*name, m.status(name).unwrap())).collect();
-    let running: Vec<_> = ALL
-        .iter()
-        .filter_map(|name| Some((*name, m.pid(name)?)))
-        .collect();
-    eprintln!("the old version left {listed:?}");
-    for name in ["run-on", "yml-on", "sdk-on", "tui-lost"] {
-        assert!(running.iter().any(|(n, _)| *n == name), "{name}");
-    }
-    Before {
-        running,
-        yml_on: seen(m, "yml-on").unwrap(),
-        blue: blue(&client).unwrap(),
-        listed,
-        session_clone,
-        lost_clone,
-        desktop_clone,
     }
 }
 
@@ -1233,7 +1307,9 @@ fn restart_running(m: &Machine, name: &str, env: &[&str]) -> Result<(), String> 
         // The way out that it names, to its end.
         let stop = format!("`nanosb stop {name}`");
         check(text.contains(&stop), || text.clone())?;
-        let start = text.split('`').find(|part| part.starts_with("nanosb restart"));
+        let start = text
+            .split('`')
+            .find(|part| part.starts_with("nanosb restart"));
         let start = start.ok_or_else(|| format!("no way to start it: {text}"))?;
         let words = start.split_whitespace().skip(1).map(|word| {
             // `NAME=VALUE`, or `NAME` for one of the shell: the user puts in what they
