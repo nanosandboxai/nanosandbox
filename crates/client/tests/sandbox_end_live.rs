@@ -260,3 +260,54 @@ fn a_restart_in_place_ends_no_wait() {
     let (code, _, state) = ended.expect("wait");
     assert_eq!((code, state), (3, SandboxState::Stopped));
 }
+
+/// One who reads slowly keeps no supervisor from ending, and gets all of the log
+/// and its end nevertheless.
+#[test]
+#[ignore = "boots a microVM"]
+fn a_slow_reader_gets_the_whole_log() {
+    const LINES: usize = 40_000;
+    let d = start_daemon("slow");
+    let name = format!("slow{}", std::process::id());
+    let fill = "x".repeat(100);
+    let script = format!(
+        "echo 'log one'; while [ ! -e /tmp/go ]; do sleep 0.05; done; \
+         i=0; while [ $i -lt {LINES} ]; do echo \"$i {fill}\"; i=$((i+1)); done"
+    );
+    let sb = sandbox(&d, &name, &script);
+    let on = sb.client.sandbox(name.clone());
+    let follower = on.clone();
+    let (tx, rx) = mpsc::channel();
+    let (begin, begun) = mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        let mut lines = Vec::new();
+        let end = follower.logs_follow(None, |line| {
+            if line.data == "log one" {
+                // Nothing is read until the sandbox is over.
+                let _ = begun.recv_timeout(4 * LIMIT);
+            }
+            lines.push(line.data);
+        });
+        let _ = tx.send((lines, end));
+    });
+    let supervisor = read_state(&name).unwrap()["supervisor_pid"]
+        .as_i64()
+        .unwrap() as i32;
+    std::thread::sleep(Duration::from_millis(500));
+    on.fs_write("/tmp/go", b"").unwrap();
+    let (code, ..) = on.wait(Some(LIMIT)).expect("wait");
+    assert_eq!(code, 0);
+    let since = Instant::now();
+    let ended = |p: nanosb_platform::process::ProcessHandle| p.wait_exit(Duration::ZERO);
+    while nanosb_platform::process::ProcessHandle::open(supervisor)
+        .is_ok_and(|p| !ended(p).unwrap_or(false))
+    {
+        assert!(since.elapsed() < LIMIT / 2, "the supervisor stays");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    begin.send(()).unwrap();
+    let (lines, end) = rx.recv_timeout(LIMIT).expect("the follow did not end");
+    end.expect("follow");
+    let numbered = lines.iter().filter(|l| l.ends_with(&fill)).count();
+    assert_eq!(numbered, LINES);
+}
