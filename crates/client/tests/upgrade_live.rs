@@ -430,9 +430,6 @@ struct Before {
     yml_on: String,
     /// What its helper said of a label.
     blue: Vec<String>,
-    /// The words that `run-on` and `sdk-on` had in their env. (A sandbox of v0.3.0
-    /// now and then boots without its env, whoever looks: then it is empty.)
-    words: [String; 2],
     /// What its `nanosb ps -a` said of each.
     listed: Vec<(&'static str, String)>,
     /// The clone the TUI's session names, and the one of a TUI that was cut off.
@@ -796,8 +793,6 @@ fn prepare(m: &Machine, cases: &mut Cases) -> Before {
         running,
         yml_on: seen(m, "yml-on").unwrap(),
         blue: blue(&client).unwrap(),
-        words: [("run-on", "$RUN_WORD"), ("sdk-on", "$SDK_WORD")]
-            .map(|(name, word)| m.sh(name, &format!("echo {word}")).unwrap()),
         listed,
         session_clone,
         lost_clone,
@@ -929,10 +924,16 @@ fn what_runs_goes_on(m: &Machine, before: &Before, cases: &mut Cases) {
             &format!("{name} goes on: exec sees its files and env"),
             || {
                 same(name)?;
-                let said = m.sh(name, &format!("cat /root/kept.txt; echo {word}"))?;
-                let [run, sdk] = &before.words;
-                let want = if name == "run-on" { run } else { sdk };
-                check(said == format!("{WORD}\n{want}"), || said)
+                let want = match name {
+                    "run-on" => "from-the-flag",
+                    _ => "from-the-sdk",
+                };
+                // The guest agent of v0.3.0, which runs on, loses the end of the output
+                // of about one short command in fifty, for that version too.
+                within(10, || {
+                    let said = m.sh(name, &format!("cat /root/kept.txt; echo {word}"))?;
+                    check(said == format!("{WORD}\n{want}\n"), || said)
+                })
             },
         );
     }
