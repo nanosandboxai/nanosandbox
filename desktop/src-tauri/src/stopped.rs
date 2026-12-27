@@ -330,6 +330,8 @@ pub fn stopped_status(sandboxes_root: &Path, sandbox: &str, code: Option<i32>) -
 /// are no reason, so neither is shown; only a start that was cut off is a failure.
 fn unseen(state: Option<&SupervisorState>, startable: bool, requested: bool) -> Option<PaneStatus> {
     let state = state.filter(|s| s.ended_unseen)?;
+    // One that had said it was on its way out was stopped: a plain stop.
+    let requested = requested || state.ending;
     Some(PaneStatus::Stopped {
         code: None,
         failed: !requested && state.state == SandboxState::Error,
@@ -604,6 +606,30 @@ mod tests {
             };
             assert_eq!(status_if_stopped(root.path(), name, true), Some(killed));
             assert_eq!(run.started_ms, Some(1_797_411_600_000), "{name}");
+        }
+    }
+
+    /// A supervisor that died during a stop that was asked for, from anywhere:
+    /// a plain stop, also of a sandbox that was starting.
+    #[test]
+    fn a_dead_supervisor_that_was_stopping_is_a_plain_stop() {
+        let root = tempfile::tempdir().unwrap();
+        for (name, st) in [("stop", "running"), ("boot", "starting")] {
+            let dir = root.path().join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(
+                dir.join("state.json"),
+                format!(
+                    r#"{{"sandbox_name":"{name}","state":"{st}","pid":null,"exit_code":null,"started_at":"2026-12-16T09:00:00Z","config_hash":"h","supervisor_pid":null,"ending":true}}"#
+                ),
+            )
+            .unwrap();
+            let run = last_run(root.path(), name).unwrap().unwrap();
+            assert_eq!(
+                (run.exit_code, run.failed, run.reason),
+                (None, false, None),
+                "{name}"
+            );
         }
     }
 
