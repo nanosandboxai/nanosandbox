@@ -17,7 +17,7 @@ use std::time::Duration;
 use nanosb_platform::process::{ProcessHandle, StopKind};
 
 use super::client::SupervisorClient;
-use super::{SandboxState, SupervisorState};
+use super::SupervisorState;
 
 /// The lock file in the sandbox's folder. Its path reaches the VM process as
 /// [`LOCK_ENV`].
@@ -245,24 +245,15 @@ fn still_there(dir: &Path, name: &str, found: Vm) -> String {
     }
 }
 
-/// A dead supervisor's `state.json` says that the sandbox runs: it was killed.
-/// `false` when it does not say so.
+/// A dead supervisor's `state.json` says that the sandbox runs: write down that it is
+/// over, and that nobody saw how, as every look at it says. `false` when it does not say so.
 fn record_stopped(dir: &Path) -> bool {
     let client = SupervisorClient::at(dir.to_path_buf());
-    let Some(mut state) = client.read_state().filter(|s| s.state.is_active()) else {
+    let Some(state) = client.read_state().filter(|s| s.state.is_active()) else {
         return false;
     };
     let run = (state.started_at.clone(), state.supervisor_pid);
-    state.state = SandboxState::Stopped;
-    state.pid = None;
-    state.supervisor_pid = None;
-    state.boot = None;
-    state.exec_ready = false;
-    state.exit_code = Some(137);
-    state.exited_at_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()
-        .map(|d| d.as_millis() as u64);
+    let state = super::client::ended_unseen(dir, state);
     let tmp = dir.join("state.json.orphan.tmp");
     let written = serde_json::to_string_pretty(&state)
         .map_err(std::io::Error::other)
@@ -292,6 +283,7 @@ fn record_stopped(dir: &Path) -> bool {
 #[cfg(all(test, unix))]
 pub(crate) mod tests {
     use super::*;
+    use crate::supervisor::SandboxState;
 
     /// A process standing in for a VM: it holds `vm.lock` as the runtime's
     /// boot process does when `lock`.
@@ -377,6 +369,14 @@ pub(crate) mod tests {
         let mut vm = FakeVm::new(false, &["something else"]);
         assert_eq!(vm_of(vm.dir.path()), Vm::Gone);
         assert_eq!(end_orphan(vm.dir.path()), Ok(Orphan::Recorded));
+        // Nobody saw how it ended: not a kill (137) of its program.
+        let end = SupervisorClient::at(vm.dir.path().to_path_buf());
+        let end = end.read_state().unwrap();
+        assert!(end.ended_unseen, "{end:?}");
+        assert_eq!(
+            (end.state, end.exit_code),
+            (SandboxState::Stopped, Some(255))
+        );
         assert!(vm.alive());
     }
 

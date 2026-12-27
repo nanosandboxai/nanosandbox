@@ -729,7 +729,7 @@ that of the last boot. A sandbox that was stopped and then started again is
 another run: who waited is told the end of the first, or 255 when that is not known
 any more. `get`, `list` and `status` show a sandbox whose supervisor died as
 `stopped` (`error` while it was starting) with 255, too: "not known", not an exit
-code of its program; the time of such an end is that of the last word in its
+code of its program (`state.json` then has `ended_unseen`, additive); the time of such an end is that of the last word in its
 state and logs.
 
 On a sandbox's own socket the supervisor answers in the same way, and exits only

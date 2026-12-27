@@ -226,7 +226,7 @@ pub fn status_if_stopped(
     }
     let state = client.settled_state();
     let requested = requested || was_requested(&dir, state.as_ref());
-    if let Some(unseen) = unseen(&client, state.as_ref(), start, requested) {
+    if let Some(unseen) = unseen(state.as_ref(), start, requested) {
         return Some(unseen);
     }
     Some(status(
@@ -313,7 +313,7 @@ pub fn stopped_status(sandboxes_root: &Path, sandbox: &str, code: Option<i32>) -
     let client = SupervisorClient::at(dir.clone());
     let state = client.settled_state();
     let requested = was_requested(&dir, state.as_ref());
-    if let Some(unseen) = unseen(&client, state.as_ref(), start, requested) {
+    if let Some(unseen) = unseen(state.as_ref(), start, requested) {
         return unseen;
     }
     status(
@@ -328,13 +328,8 @@ pub fn stopped_status(sandboxes_root: &Path, sandbox: &str, code: Option<i32>) -
 /// The status of a run whose supervisor went without a word (the computer restarted,
 /// or it was killed), else `None`. Its 255 is no exit code and the log's last lines
 /// are no reason, so neither is shown; only a start that was cut off is a failure.
-fn unseen(
-    client: &SupervisorClient,
-    state: Option<&SupervisorState>,
-    startable: bool,
-    requested: bool,
-) -> Option<PaneStatus> {
-    let state = state.filter(|s| client.is_unseen(s))?;
+fn unseen(state: Option<&SupervisorState>, startable: bool, requested: bool) -> Option<PaneStatus> {
+    let state = state.filter(|s| s.ended_unseen)?;
     Some(PaneStatus::Stopped {
         code: None,
         failed: !requested && state.state == SandboxState::Error,
@@ -410,7 +405,7 @@ pub fn last_run(sandboxes_root: &Path, sandbox: &str) -> Result<Option<LastRun>,
         u64::try_from(since.as_millis()).ok()
     });
     let requested = was_requested(&dir, Some(&state));
-    let said = unseen(&client, Some(&state), false, requested).unwrap_or_else(|| {
+    let said = unseen(Some(&state), false, requested).unwrap_or_else(|| {
         let lines = vm_lines(sandboxes_root, sandbox);
         status(Some(&state), None, &lines, false, requested)
     });
@@ -486,6 +481,7 @@ mod tests {
             notices: Vec::new(),
             exec_ready: false,
             ending: false,
+            ended_unseen: false,
         }
     }
 

@@ -998,6 +998,7 @@ fn handle_restart(stream: &mut LocalStream, ctx: &Ctx) -> std::io::Result<()> {
             notices: Vec::new(),
             exec_ready: false,
             ending: false,
+            ended_unseen: false,
         },
     );
     ctx.restart_requested.store(true, Ordering::SeqCst);
@@ -2352,6 +2353,7 @@ mod tests {
                 notices: Vec::new(),
                 exec_ready: false,
                 ending: false,
+                ended_unseen: false,
             };
             crate::supervisor::write_state(&self.dir, &s);
         }

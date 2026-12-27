@@ -1644,7 +1644,7 @@ mod cli {
             println!("State:     {:?}", state.state);
             println!("PID:       {:?}", state.pid);
             println!("Exit code: {:?}", state.exit_code);
-            if client.is_unseen(&state) {
+            if state.ended_unseen {
                 println!(
                     "Ended:     {}",
                     nanosb_host::supervisor::client::ENDED_UNSEEN
@@ -1870,7 +1870,7 @@ mod cli {
                 captured.push_str(&new);
             }
             if let Some(state) = ended {
-                if client.is_unseen(&state) {
+                if state.ended_unseen {
                     eprintln!("{}", nanosb_host::supervisor::client::ENDED_UNSEEN);
                 }
                 break state.exit_code.unwrap_or(255);

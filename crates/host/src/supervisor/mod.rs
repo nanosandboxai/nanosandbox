@@ -117,6 +117,11 @@ pub struct SupervisorState {
     /// false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub ending: bool,
+    /// Nobody saw how the run ended, as its supervisor went without a word (the
+    /// computer restarted, or it was killed): the `exit_code` 255 is none of its
+    /// program ([`client::ended_unseen`]). Omitted from the file when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ended_unseen: bool,
 }
 
 /// What a [`StartFailure::reason`] says when the guest kernel found the
@@ -294,6 +299,7 @@ mod tests {
             notices: Vec::new(),
             exec_ready: false,
             ending: false,
+            ended_unseen: false,
         }
     }
 

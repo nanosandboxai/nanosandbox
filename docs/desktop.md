@@ -821,7 +821,10 @@ pid with the same command line; the supervisor still `__supervise
 <sandbox>`) gets `SIGKILL`. A state that still says the sandbox runs (same
 supervisor, same start, checked again right before the write) is then
 recorded `stopped` (exit code 137), and the socket removed if nothing
-answers on it. (Windows has no command lines: the supervisor must be proven
+answers on it. Where the supervisor was gone already, nothing is signalled
+and nobody saw how the run ended: exit code 255 ("not known"), and the pane
+says so (see [A pane whose sandbox is not running](#a-pane-whose-sandbox-is-not-running)).
+(Windows has no command lines: the supervisor must be proven
 by a held connection to its own control pipe instead; see
 [Windows](#windows).) A helper that can't be reached never leads to this. The request then goes on as usual (Recreate saves
 the project work and creates the sandbox again; Remove saves and removes),

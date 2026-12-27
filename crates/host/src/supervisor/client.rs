@@ -87,6 +87,7 @@ pub fn ended_unseen(dir: &Path, state: SupervisorState) -> SupervisorState {
         boot: None,
         exec_ready: false,
         ending: false,
+        ended_unseen: true,
         ..state
     }
 }
@@ -269,12 +270,6 @@ impl SupervisorClient {
                 false => now,
             },
         )
-    }
-
-    /// Whether nothing says how the run of `settled` ended, which
-    /// [`Self::settled_state`] gave: the 255 in it is no exit code of anything.
-    pub fn is_unseen(&self, settled: &SupervisorState) -> bool {
-        !settled.state.is_active() && self.read_state().is_some_and(|s| s.state.is_active())
     }
 
     /// What the sandbox's last boot wants the user to know
@@ -686,7 +681,7 @@ mod tests {
             let settled = client.settled_state().unwrap();
             assert_eq!((settled.state, settled.exit_code), (over, Some(255)));
             assert!(settled.exited_at_ms.is_some());
-            assert!(client.is_unseen(&settled));
+            assert!(settled.ended_unseen);
             assert_eq!(client.settled_state(), Some(settled), "the same each time");
             // One that runs, and one that has written its end, stay as they are.
             client_with_state(state, state, Some(std::process::id() as i32));
