@@ -1105,6 +1105,15 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
             .unwrap()
             .as_ref()
             .is_some_and(|sb| sb.workload_ran());
+    // A sandbox without an exec channel is not waited for when it starts, or
+    // restarts: a boot that failed, or crashed, is told here.
+    let unrun = (vm_exited_on_its_own && config.vsock_socket.is_none() && !save_only)
+        .then(|| {
+            never_ran(GuestWait::VmExited, &sandbox, &config, &|| {
+                last_lines.clone()
+            })
+        })
+        .flatten();
     if let Some(sb) = sandbox.lock().unwrap().take() {
         let _ = rt.block_on(sb.destroy());
     }
@@ -1112,8 +1121,8 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     // A VM that ended on its own reports its status; a requested stop
     // (graceful or kill, on every OS) records 0. See `final_exit_code`.
     let exit_code = final_exit_code(vm_exited_on_its_own, vm_exit_code);
-    // A restart that failed is no clean end, whatever the VM says.
-    let exit_code = match (restart_failed, exit_code) {
+    // A start or restart that failed is no clean end, whatever the VM says.
+    let exit_code = match (restart_failed || unrun.is_some(), exit_code) {
         (true, 0) => 1,
         (_, code) => code,
     };
@@ -1173,13 +1182,8 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
             exec_ready: false,
             ending: false,
         };
-        // A sandbox without an exec channel is not waited for when it starts, or
-        // restarts: a boot that ended on a damaged disk is told here.
-        let damaged = (vm_exited_on_its_own && !workload_ended && exit_code == GUEST_BOOT_FAILED)
-            .then(|| vm_log::damage(&last_lines, exit_code))
-            .flatten();
-        match damaged {
-            Some(reason) => {
+        match unrun {
+            Some((reason, _)) => {
                 error!(
                     "Sandbox '{}' failed to start: {}",
                     args.sandbox_name, reason.text
@@ -1817,7 +1821,10 @@ fn never_ran(
     // ran, and 127 may be its own exit code.
     let disk_root = sb.is_some_and(|sb| sb.has_disk_root());
     let command = config.command.as_deref().filter(|_| disk_root);
-    let reason = vm_log::exit_reason(&lines(), exit_code, command);
+    let reason = match config.vsock_socket {
+        Some(_) => vm_log::exit_reason(&lines(), exit_code, command),
+        None => vm_log::no_run_reason(&lines(), exit_code, command),
+    };
     // A VM that ended with 0 without its workload is no success.
     Some((reason, exit_code.filter(|c| *c != 0)))
 }
@@ -2309,9 +2316,6 @@ fn write_failed_start(
     };
     write_state(sandbox_dir, &state);
 }
-
-/// The guest's exit code when its boot failed before the workload.
-const GUEST_BOOT_FAILED: i32 = 125;
 
 /// Unix epoch milliseconds.
 fn now_ms() -> u64 {
