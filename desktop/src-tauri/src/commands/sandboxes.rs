@@ -720,10 +720,7 @@ fn own_disk_saved(at: &str) -> String {
 pub(crate) fn unsaved_work(name: &str, why: &str) -> ApiError {
     let dir = nanosb_host::supervisor::client::SupervisorClient::new(name);
     let stuck = nanosb_host::deploy::work_stuck(dir.sandbox_dir());
-    let why = why.strip_prefix("its ").unwrap_or(why);
-    let why = why.split(". Start it").next().unwrap_or(why);
-    let why = why.split(", or remove it anyway").next().unwrap_or(why);
-    let why = format!("Its {why}.");
+    let why = nanosb_host::deploy::kept_work_sentence(why);
     if nanosb_host::deploy::saved_work(dir.sandbox_dir()).is_some() {
         return ApiError::new(ApiErrorCode::SavedWork, why);
     }

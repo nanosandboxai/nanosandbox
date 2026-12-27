@@ -122,6 +122,8 @@ pub enum Command {
     Restart {
         /// Target: panel index or name, or None for focused panel.
         target: Option<String>,
+        /// Make it again without what only its own disk has (Windows).
+        discard_unsaved: bool,
     },
     /// Pause a running sandbox.
     Pause {
@@ -360,8 +362,8 @@ pub static HELP_ENTRIES: &[CommandHelpEntry] = &[
         description: "Stop a sandbox (keeps the panel)",
     },
     CommandHelpEntry {
-        pattern: "/restart [n|name]",
-        description: "Restart a sandbox (in place when running)",
+        pattern: "/restart [n|name] [--discard-unsaved]",
+        description: "Restart a sandbox (in place when running; --discard-unsaved: also one whose own disk has unsaved work)",
     },
     CommandHelpEntry {
         pattern: "/pause [n|name]",
@@ -535,7 +537,7 @@ pub fn parse_command_verbose(input: &str) -> ParseResult {
         "/exec" => parse_exec(&parts),
         "/logs" => parse_logs(&parts),
         "/stop" => parse_stop(&parts),
-        "/restart" => parse_target_command(&parts, |target| Command::Restart { target }),
+        "/restart" => parse_restart(&parts),
         "/pause" => parse_target_command(&parts, |target| Command::Pause { target }),
         "/resume" => parse_target_command(&parts, |target| Command::Resume { target }),
         "/open" => {
@@ -952,6 +954,18 @@ fn parse_kill(parts: &[&str]) -> ParseResult {
         keep_clone: args.contains(&KEEP_CLONE),
     })
 }
+
+fn parse_restart(parts: &[&str]) -> ParseResult {
+    let args = &parts[1..];
+    let target = args.iter().find(|a| **a != DISCARD_UNSAVED);
+    ParseResult::Ok(Command::Restart {
+        target: target.map(|n| n.to_string()),
+        discard_unsaved: args.contains(&DISCARD_UNSAVED),
+    })
+}
+
+/// `/restart`'s flag that gives up what only the sandbox's own disk has (Windows).
+const DISCARD_UNSAVED: &str = "--discard-unsaved";
 
 /// `/kill`'s flag that closes the panel without saving its clone, which stays.
 const KEEP_CLONE: &str = "--keep-clone";
@@ -2131,12 +2145,29 @@ mod tests {
     fn parse_restart_pause_resume() {
         assert_eq!(
             parse_command("/restart"),
-            Some(Command::Restart { target: None })
+            Some(Command::Restart {
+                target: None,
+                discard_unsaved: false
+            })
         );
+        for line in [
+            "/restart web --discard-unsaved",
+            "/restart --discard-unsaved web",
+        ] {
+            let target = Some("web".to_string());
+            assert_eq!(
+                parse_command(line),
+                Some(Command::Restart {
+                    target,
+                    discard_unsaved: true
+                })
+            );
+        }
         assert_eq!(
             parse_command("/restart web"),
             Some(Command::Restart {
-                target: Some("web".into())
+                target: Some("web".into()),
+                discard_unsaved: false,
             })
         );
         assert_eq!(

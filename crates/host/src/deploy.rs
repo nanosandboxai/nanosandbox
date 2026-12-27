@@ -796,7 +796,7 @@ fn older_workspace_notice_on(sandbox_dir: &Path, windows: bool) -> Option<String
     }
     let own = own_disk_workspace(sandbox_dir, windows).ok().flatten();
     own.filter(|(_, older)| *older).map(|_| {
-        "An earlier version made this sandbox: it works on a copy of the project on its own disk, which Changes, Sync, Discard and Create PR do not show. Stop it to save its work to the project (under refs/nanosb/). To work in the clone the app shows, copy out what git ignores there, remove the sandbox (`nanosb rm --discard-unsaved`) and create it again."
+        "An earlier version made this sandbox: it works on a copy of the project on its own disk, which Changes, Sync, Discard and Create PR do not show. Stop it to save its work to the project (under refs/nanosb/). To work in the clone the app shows, copy out what git ignores there, stop it and choose Recreate, then Recreate anyway (TUI: `/restart --discard-unsaved`): the agent's conversations and sign-ins stay."
             .to_string()
     })
 }
@@ -1031,6 +1031,47 @@ pub(crate) fn refuse_disk_loss_on(
     };
     let how = save_by_cli_on(sandbox_dir, &name, windows);
     Err(format!("'{name}' was not started: {what}, and {why}{how}"))
+}
+
+/// The user said to make the sandbox in `sandbox_dir` again without what its own
+/// disk has of its project ([`kept_work`]): from now on nothing asks about that.
+/// Only once nothing of it runs. The disk itself (installed packages) and
+/// `state/` (conversations, sign-ins) stay; a start as before
+/// (`nanosb restart`) still finds the work on it.
+pub fn give_up_disk_work(sandbox_dir: &Path) -> std::io::Result<()> {
+    match std::fs::read(sandbox_dir.join("config.json")) {
+        Ok(text) => {
+            // One that can't be read says nothing, and the new start writes its own.
+            let config = serde_json::from_slice::<serde_json::Value>(&text).ok();
+            let mut config = config.filter(|c| c.is_object()).unwrap_or_default();
+            config["workspace_mode"] = "shared".into();
+            write_whole(
+                &sandbox_dir.join("config.json"),
+                config.to_string().as_bytes(),
+            )?;
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    for file in [WORKSPACE_BRANCH, WORK_RECORD] {
+        match std::fs::remove_file(sandbox_dir.join(file)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// [`kept_work`] as a sentence for the app: "Its … ."
+pub fn kept_work_sentence(why: &str) -> String {
+    let (first, rest) = match (why.strip_prefix("its "), why.strip_prefix("it ")) {
+        (Some(rest), _) => ("Its", rest),
+        (_, Some(rest)) => ("It", rest),
+        _ => ("Its disk:", why),
+    };
+    let rest = rest.split(". Start it").next().unwrap_or(rest);
+    let rest = rest.split(", or remove it anyway").next().unwrap_or(rest);
+    format!("{first} {rest}.")
 }
 
 /// [`kept_work`] as the refusal to delete the sandbox, with the way through.
@@ -1787,6 +1828,23 @@ mod tests {
         assert_eq!(start(&fresh), Ok(()));
     }
 
+    #[test]
+    fn what_a_disk_has_is_said_in_a_sentence() {
+        let say = super::kept_work_sentence;
+        assert_eq!(
+            say("its last save was x. Copy out what you need, or remove it anyway"),
+            "Its last save was x. Copy out what you need."
+        );
+        assert_eq!(
+            say("its work is not all in the project (full). Start it, then stop it, to save its work, or remove it anyway"),
+            "Its work is not all in the project (full)."
+        );
+        assert_eq!(
+            say("it runs, and so on. Stop it to save its work, or remove it anyway"),
+            "It runs, and so on. Stop it to save its work."
+        );
+    }
+
     /// The branch of an isolated workspace on Windows is the same at every start
     /// of a sandbox, and another one for another sandbox.
     #[test]
@@ -2036,6 +2094,16 @@ mod tests {
         assert_eq!(super::saved_work_on(dir, true), None);
         let why = super::unsaved_work_on(dir, true).unwrap();
         assert!(why.contains("copy out what you need"), "{why}");
+        // The user gives it up: nothing asks any more, and its disk stays.
+        let config = std::fs::read(dir.join("config.json")).unwrap();
+        std::fs::write(dir.join("rw.ext4"), "disk").unwrap();
+        super::give_up_disk_work(dir).unwrap();
+        assert_eq!(super::kept_work_on(dir, true), None);
+        assert!(dir.join("rw.ext4").exists() && !dir.join("work.json").exists());
+        super::give_up_disk_work(dir).unwrap();
+        std::fs::remove_file(dir.join("rw.ext4")).unwrap();
+        std::fs::write(dir.join("config.json"), config).unwrap();
+        std::fs::write(dir.join("work.json"), old).unwrap();
         // Nor is a start and a stop named as the way, which can't work there.
         assert!(super::no_save_reaches_on(dir, true) && super::work_stuck_on(dir, true));
         assert_eq!(super::save_by_cli_on(dir, "a", true), "");

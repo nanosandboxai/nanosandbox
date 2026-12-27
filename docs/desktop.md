@@ -1860,9 +1860,12 @@ the clone as the mount; the TUI plans there as well). Only imported sandboxes
 their work on their own disk ([`windows.md`](windows.md), Project workspaces). A
 Kill of one whose work is not all in its project says why and keeps
 the clone (`nanosb_host::agent::save_and_remove_clone`, over
-`deploy::unsaved_work`). A Recreate is refused before anything stops, and nothing
-is created over such a disk, saved or not (`deploy::kept_work`,
-`refuse_unsaved_disk`). Once a Stop, Kill or Remove saved it, the app names the
+`deploy::unsaved_work`). Nothing is created over such a disk, saved or not
+(`deploy::kept_work`, `refuse_unsaved_disk`). A Recreate's confirm says what the new
+sandbox won't have (`RecreateKeeps.loses`, sketch 2c⁗‴) and offers *Recreate anyway*
+(`sandbox_recreate` with `discard`; without it refused before anything stops): once the
+old one is down its record goes (`deploy::give_up_disk_work`), while the disk and
+`state/` stay. Once a Stop, Kill or Remove saved it, the app names the
 ref (`deploy::saved_work`, `ref` in `work.json`). One of rc1 to rc5 says at its start
 where it works (`deploy::older_workspace_notice`), and starts also when its unused
 clone is gone (`check_restart_mounts`). A Remove of one whose

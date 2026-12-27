@@ -202,7 +202,15 @@ async fn test_tui_vm_end_to_end() {
             let _ = handle_event(&mut app, ev, &tx).await;
         }
     }
-    handle_command(&mut app, Command::Restart { target: None }, &tx).await;
+    handle_command(
+        &mut app,
+        Command::Restart {
+            target: None,
+            discard_unsaved: false,
+        },
+        &tx,
+    )
+    .await;
     let restart_deadline = tokio::time::Instant::now() + Duration::from_secs(60);
     while app.panels[0].mode != PanelMode::Terminal {
         assert_eq!(app.panels[0].loading_error, None, "/restart failed");

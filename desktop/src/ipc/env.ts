@@ -54,7 +54,10 @@ export function sandboxEnvFileSet(name: string, path: string | null): Promise<Sa
   return call<SandboxEnv>("sandbox_env_file_set", { name, path });
 }
 
-/** Recreate a sandbox so its saved variables apply; returns its pane id. */
-export function sandboxRecreate(name: string): Promise<number> {
-  return call<number>("sandbox_recreate", { name });
+/**
+ * Recreate a sandbox so its saved variables apply; returns its pane id.
+ * `discard`: the user gave up what only its own disk has (`RecreateKeeps.loses`).
+ */
+export function sandboxRecreate(name: string, discard = false): Promise<number> {
+  return call<number>("sandbox_recreate", discard ? { name, discard } : { name });
 }

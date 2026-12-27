@@ -2328,7 +2328,9 @@ pub(crate) async fn spawn_supervisor_panel(
     if let Err(e) = agent::refuse_unsaved_disk(&sandbox_dir) {
         let _ = tx.send(AppEvent::SandboxFailed {
             panel_id,
-            error: e.to_string(),
+            error: format!(
+                "{e}. Or `/restart --discard-unsaved`: it is made again without that, in a clone of the project; the agent's conversations and sign-ins stay."
+            ),
         });
         return StartEnd::Undone;
     }
@@ -3912,7 +3914,10 @@ async fn handle_command_inner(app: &mut App, cmd: Command, tx: &mpsc::UnboundedS
                 app.set_status_message(format!("'{}' has no supervised sandbox to stop.", name));
             }
         }
-        Command::Restart { target } => {
+        Command::Restart {
+            target,
+            discard_unsaved,
+        } => {
             // A stopped sandbox has no supervisor to ask: start it again from
             // the panel's config, as /reconnect does.
             let stopped = app
@@ -3928,10 +3933,24 @@ async fn handle_command_inner(app: &mut App, cmd: Command, tx: &mpsc::UnboundedS
                             app.set_status_message(why);
                             return;
                         }
+                        // What only its own disk has is given up on the user's
+                        // word: the start below refuses otherwise.
+                        if discard_unsaved {
+                            let given_up = nanosb_host::starting::claim(&dir).and_then(|claim| {
+                                Ok(nanosb_host::deploy::give_up_disk_work(claim.dir())?)
+                            });
+                            if let Err(e) = given_up {
+                                app.set_status_message(format!("error: {e}"));
+                                return;
+                            }
+                        }
                     }
                     app.focused_panel = idx;
                     Box::pin(handle_command_inner(app, Command::Reconnect, tx)).await;
                 }
+                None if discard_unsaved => app.set_status_message(
+                    "Stop it first (/stop): that saves its work. --discard-unsaved is for one that is stopped.",
+                ),
                 None => handle_lifecycle(app, target.as_deref(), LifecycleOp::Restart),
             }
         }

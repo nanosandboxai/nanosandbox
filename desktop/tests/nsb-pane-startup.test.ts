@@ -70,7 +70,7 @@ vi.mock("../src/ipc/client", async (importOriginal) => {
   };
 });
 
-const { recreateBody } = await import("../src/env-vars");
+const { recreateBody, recreateLabel } = await import("../src/env-vars");
 const { NsbPane } = await import("../src/components/nsb-pane");
 const { formatElapsed, pullPercent, showsStartup, stepTime, visibleSteps } = await import("../src/panes");
 const { noticeStore } = await import("../src/notices");
@@ -616,6 +616,11 @@ describe("a stopped sandbox", () => {
     for (const work of ["Folder", "None"]) expect(say(work, "Kept")).not.toMatch(/branch|\.env/);
     expect(say("None", "New")).toMatch(/packages and other files outside the project are lost/);
     expect(say("Clone", "Replaced")).toMatch(/damaged disk is replaced.*are lost\. The agent's conversations and sign-ins stay/);
+    // It works on its own disk: what the new one won't have, and a button that says so.
+    const loses = { work: "Clone", disk: "Kept", headless: true, loses: "Its last save was X." } as RecreateKeeps;
+    expect(recreateBody(loses)).toMatch(/Its last save was X\. The new sandbox works in a clone.*conversations and sign-ins stay\. It runs its saved prompt again/);
+    expect(recreateBody(loses)).not.toContain("committed to its branch first");
+    expect([recreateLabel(loses), recreateLabel(loses, "Apply and recreate"), recreateLabel(null)]).toEqual(["Recreate anyway", "Apply and recreate anyway", "Recreate"]);
     expect(recreateBody(null)).toBe("The sandbox stops and is created again from its saved settings.");
   });
 });

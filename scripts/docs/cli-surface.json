@@ -408,8 +408,8 @@
         "pattern": "/stop [n|name]"
       },
       {
-        "description": "Restart a sandbox (in place when running)",
-        "pattern": "/restart [n|name]"
+        "description": "Restart a sandbox (in place when running; --discard-unsaved: also one whose own disk has unsaved work)",
+        "pattern": "/restart [n|name] [--discard-unsaved]"
       },
       {
         "description": "Pause a running sandbox",

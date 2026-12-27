@@ -90,6 +90,8 @@ fn recreate_keeps(
         },
         disk: recreate_disk(&dir, dir_root),
         headless: req.headless_prompt.is_some(),
+        loses: nanosb_host::deploy::kept_work(&dir)
+            .map(|why| nanosb_host::deploy::kept_work_sentence(&why)),
     }
 }
 
@@ -393,10 +395,13 @@ pub fn wait_until_stopped(running: &dyn Fn() -> bool, timeout: Duration, step: D
 /// it). One recreate per sandbox at a time ([`Recreating`]). Kill, teardown
 /// and wait failures are returned (the pane and the saved variables stay);
 /// the create's progress and failure show on the pane.
-pub fn start_recreate(app: &AppHandle, sandbox: &str) -> Result<u32, ApiError> {
+///
+/// Refused for a sandbox that works on its own disk (Windows), unless the user
+/// gave that up (`discard`, [`disk_given_up`]).
+pub fn start_recreate(app: &AppHandle, sandbox: &str, discard: bool) -> Result<u32, ApiError> {
     let recreating = app.state::<Recreating>();
     recreating.begin(sandbox)?;
-    let result = recreate(app, sandbox);
+    let result = recreate(app, sandbox, discard);
     if result.is_err() {
         recreating.end(sandbox);
         // Refused: routes it made for the new set go; the saved set stays.
@@ -439,7 +444,49 @@ pub fn recheck_after_stop(req: &NewAgentReq, prepared: &Prepared) -> Result<(), 
     check_resume_branch(project, branch, repos)
 }
 
-fn recreate(app: &AppHandle, sandbox: &str) -> Result<u32, ApiError> {
+/// Whether a recreate of the sandbox in `dir` may leave what its own disk has of
+/// its project (Windows): the new one works in the host's clone, and nothing would
+/// ask about the disk any more. `discard`: the user said so.
+fn disk_given_up(dir: &std::path::Path, discard: bool) -> Result<(), ApiError> {
+    let Some(why) = nanosb_host::deploy::kept_work(dir).filter(|_| !discard) else {
+        return Ok(());
+    };
+    let name = dir.file_name().unwrap_or_default().to_string_lossy();
+    Err(ApiError::new(
+        ApiErrorCode::Conflict,
+        format!(
+            "{name} was not recreated. {} Recreate in its ••• menu on the Sandboxes page says what would be lost and goes on if you want.",
+            nanosb_host::deploy::kept_work_sentence(&why)
+        ),
+    ))
+}
+
+/// Ends a sandbox whose own disk the user gives up: once nothing of it runs, no
+/// record of that is left to ask about.
+struct GivesUpDisk<'a>(&'a dyn SandboxKiller);
+
+impl SandboxKiller for GivesUpDisk<'_> {
+    fn kill(&self, sandbox: &str) -> Result<(), ApiError> {
+        self.0.kill(sandbox)
+    }
+
+    fn wait_down(&self, sandbox: &str, within: Duration) -> bool {
+        let down = self.0.wait_down(sandbox, within);
+        if down {
+            if let Err(e) = nanosb_host::deploy::give_up_disk_work(&self.sandbox_dir(sandbox)) {
+                // The clone's teardown refuses then, and says why.
+                eprintln!("nanosb-desktop: {sandbox}: {e}");
+            }
+        }
+        down
+    }
+
+    fn sandbox_dir(&self, sandbox: &str) -> std::path::PathBuf {
+        self.0.sandbox_dir(sandbox)
+    }
+}
+
+fn recreate(app: &AppHandle, sandbox: &str, discard: bool) -> Result<u32, ApiError> {
     // The saved picks are read now; a change saved after this stays pending.
     let started_ms = super::agents::now_ms();
     let ws = app.state::<Workspace>();
@@ -475,16 +522,8 @@ fn recreate(app: &AppHandle, sandbox: &str) -> Result<u32, ApiError> {
         clone,
         repos: repos.clone(),
     };
-    // Before anything is stopped: the new sandbox would work in the host's clone,
-    // and nothing would ask about this one's disk any more (Windows).
-    if let Err(why) =
-        nanosb_host::deploy::refuse_removal(&nanosb_host::supervisor::sandbox_dir(sandbox))
-    {
-        return Err(ApiError::new(
-            ApiErrorCode::Conflict,
-            format!("{why}. Remove it yourself, then create it again."),
-        ));
-    }
+    // Before anything is stopped.
+    disk_given_up(&nanosb_host::supervisor::sandbox_dir(sandbox), discard)?;
     let layers = env_layers(app, &saved.picks)?;
     let home = nanosb_host::supervisor::nanosb_home();
     // Its skills (a sandbox created in the app has a file) come back with
@@ -568,7 +607,12 @@ fn recreate(app: &AppHandle, sandbox: &str) -> Result<u32, ApiError> {
                 sandbox,
                 ws.has_clone(p.id),
                 stop,
-                |taken| ws.stop_for_recreate(p.id, &taken.killer(&killer)),
+                |taken| {
+                    let taken = taken.killer(&killer);
+                    let gives_up = GivesUpDisk(&taken);
+                    let killer: &dyn SandboxKiller = if discard { &gives_up } else { &taken };
+                    ws.stop_for_recreate(p.id, killer)
+                },
             )?;
             if let Some(notice) = recreate_saved_notice(sandbox, &notes) {
                 super::app::notify(app, notice);
@@ -625,6 +669,14 @@ fn recreate(app: &AppHandle, sandbox: &str) -> Result<u32, ApiError> {
             return Err(ApiError::new(ApiErrorCode::Conflict, msg));
         }
     };
+    if discard {
+        // (A pane without a clone waited for nothing above.)
+        if let Err(e) = nanosb_host::deploy::give_up_disk_work(&sandbox_dir) {
+            let msg = format!("{sandbox}'s records could not be changed: {e}");
+            recreate_failed(app, pane.as_ref(), &prepared, &msg);
+            return Err(ApiError::new(ApiErrorCode::Conflict, msg));
+        }
+    }
     prepared.starting = Some(starting.clone());
     // Only a damaged disk is replaced, and it is kept until the sandbox runs
     // on the new one; `state/` stays in any case.
@@ -737,14 +789,93 @@ pub(crate) fn recreate_saved_notice(sandbox: &str, notes: &[String]) -> Option<S
 }
 
 /// Recreate a sandbox so its saved variables apply (see [`start_recreate`]).
-/// Returns the pane it is created in.
+/// Returns the pane it is created in. `discard`: with what only its own disk has
+/// (`RecreateKeeps::loses`) given up.
 #[tauri::command]
-pub async fn sandbox_recreate(app: AppHandle, name: String) -> Result<u32, ApiError> {
-    blocking(move || start_recreate(&app, &name)).await
+pub async fn sandbox_recreate(
+    app: AppHandle,
+    name: String,
+    discard: Option<bool>,
+) -> Result<u32, ApiError> {
+    blocking(move || start_recreate(&app, &name, discard.unwrap_or(false))).await
 }
 
 #[cfg(test)]
 mod tests {
+
+    /// A sandbox that works on its own disk (Windows; here its record says so) is
+    /// not recreated without the user's word. With it the old one's clone goes and
+    /// nothing is left that asks about the disk, which stays, as `state/` does.
+    #[test]
+    fn a_recreate_leaves_work_on_a_disk_only_on_the_users_word() {
+        struct Gone(std::path::PathBuf);
+        impl crate::agents::SandboxKiller for Gone {
+            fn kill(&self, _: &str) -> Result<(), crate::error::ApiError> {
+                Ok(())
+            }
+            fn wait_down(&self, _: &str, _: std::time::Duration) -> bool {
+                true
+            }
+            fn sandbox_dir(&self, _: &str) -> std::path::PathBuf {
+                self.0.clone()
+            }
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("web");
+        std::fs::create_dir_all(dir.join("state")).unwrap();
+        for file in ["state/talk", "rw.ext4"] {
+            std::fs::write(dir.join(file), "kept").unwrap();
+        }
+        super::disk_given_up(&dir, false).unwrap();
+        let record = Err(("the disk was full".to_string(), false));
+        nanosb_host::deploy::record_work(&dir, "t", record).unwrap();
+        let why = super::disk_given_up(&dir, false).unwrap_err().message;
+        assert!(
+            why.contains("the disk was full") && why.contains("Recreate"),
+            "{why}"
+        );
+        super::disk_given_up(&dir, true).unwrap();
+
+        // The app's own clone of it, unused.
+        let project = tmp.path().join("app");
+        std::fs::create_dir(&project).unwrap();
+        for args in [
+            &["init", "-q"][..],
+            &["commit", "-q", "--allow-empty", "-m", "i"],
+        ] {
+            let git = std::process::Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(args)
+                .current_dir(&project)
+                .status();
+            assert!(git.unwrap().success());
+        }
+        let mut mount = sandbox::ProjectMount::detect(&project).unwrap();
+        let clone = mount
+            .setup_in(
+                &tmp.path().join("clones"),
+                "one",
+                &sandbox::BranchStrategy::Auto,
+            )
+            .unwrap();
+        let gone = Gone(dir.clone());
+        let end = crate::agents::kill_and_teardown(&gone, "web", Some(&mut mount)).unwrap();
+        assert!(
+            matches!(end, crate::agents::Teardown::Failed { .. }),
+            "{end:?}"
+        );
+        assert!(clone.exists());
+        let gives_up = super::GivesUpDisk(&gone);
+        let end = crate::agents::kill_and_teardown(&gives_up, "web", Some(&mut mount)).unwrap();
+        assert!(
+            matches!(end, crate::agents::Teardown::Done { .. }),
+            "{end:?}"
+        );
+        assert!(!clone.exists() && nanosb_host::deploy::kept_work(&dir).is_none());
+        for file in ["state/talk", "rw.ext4"] {
+            assert_eq!(std::fs::read(dir.join(file)).unwrap(), b"kept", "{file}");
+        }
+    }
 
     /// A recreate waits out a kill, or a stop already under way, on this OS.
     #[test]

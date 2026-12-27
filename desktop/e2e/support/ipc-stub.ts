@@ -45,7 +45,7 @@ import { stubCommand, stubConfirm } from "./stub-commands";
 import type { ConfirmAction } from "../../src/ipc/bindings/ConfirmAction";
 import { PagesStub } from "./stub-pages";
 import { RuntimeStub } from "./stub-runtime";
-import { SettingsStub } from "./stub-settings";
+import { DISK_SAVED, SettingsStub } from "./stub-settings";
 import { McpStub } from "./stub-mcp";
 import { SkillsStub } from "./stub-skills";
 import { STUB_MANIFEST, importHandle } from "./stub-import";
@@ -113,6 +113,10 @@ declare global {
     __NSB_UNSAVED__?: string;
     /** Remove of this sandbox answers UnsavedWork (Windows, sketch 2c⁗′) unless asked to remove it anyway. */
     __NSB_DISK_ONLY__?: string;
+    /** This sandbox works on its own disk and is all saved: Remove answers SavedWork, Recreate says what it loses (2c⁗″, 2c⁗‴). */
+    __NSB_DISK_SAVED__?: string;
+    /** The arguments of each recreate asked for. */
+    __NSB_RECREATED__?: unknown[];
     /** A stop asked for outlives its grace: the core marks it `overdue` after this many ms. */
     __NSB_OVERDUE__?: number;
     /** The app was relaunched while claude-a3f9c1 stops: the core goes on showing it (activity.rs `seed`); it stops after this many ms. */
@@ -1559,6 +1563,7 @@ class StubBackend {
         // The stub's sandboxes with a project have a clone to save.
         return (Array.isArray(args.names) ? args.names : []).filter((n) => this.rows.some((r) => r.name === n && r.project !== null));
       case "sandbox_stop_and_remove":
+        if (window.__NSB_DISK_SAVED__ === args.name && !args.keepClones) throw { code: "SavedWork", message: DISK_SAVED } satisfies ApiError;
         if (window.__NSB_DISK_ONLY__ === args.name && !args.keepClones) {
           throw { code: "UnsavedWork", message: "Its work is not all in the project (the changes in /work/tools could not be committed; no progress for 20 s)." } satisfies ApiError;
         }

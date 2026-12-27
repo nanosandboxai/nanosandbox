@@ -1010,7 +1010,7 @@ explicitly with `nanosb rm <name>` (it refuses while the control socket
 answers or the owner PID is alive; `-f` stops it first).
 
 Other TUI commands: `/logs [n]` (console tail), `/stop [n|name]` (stop a
-sandbox, keep the panel), `/restart [n|name]` (re-boot it in place),
+sandbox, keep the panel), `/restart [n|name] [--discard-unsaved]` (re-boot it in place; the flag: make a stopped one again although its own disk has unsaved work, Windows),
 `/reconnect` (re-attach the panel's terminal to its running agent session,
 replaying the buffered screen; if the sandbox stopped, redeploy it from its
 saved config first), `/pause` and `/resume` (freeze/thaw a running

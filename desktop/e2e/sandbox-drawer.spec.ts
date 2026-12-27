@@ -179,3 +179,36 @@ test("width_drag_is_saved_and_restored", async ({ page }) => {
   await expect(page.locator("nsb-sandbox-drawer").getByRole("heading", { name: "claude-a3f9c1" })).toBeVisible();
   await expect.poll(() => page.locator("nsb-sandbox-drawer").evaluate((el) => Math.round(el.getBoundingClientRect().width))).toBe(540);
 });
+
+// A sandbox that works on its own disk (Windows, 2c⁗″ / 2c⁗‴), all saved: neither
+// Recreate nor Remove goes on before the user has read what no save brings.
+test("own_disk_recreate_and_remove_ask_first", async ({ page }) => {
+  await openScreen(page, "sb");
+  const name = "opencode-91aa4e";
+  await page.evaluate((n) => (window.__NSB_DISK_SAVED__ = n), name);
+  const view = page.locator("nsb-sandboxes");
+  const recreate = async () => {
+    await page.getByRole("button", { name: /^More actions/ }).click();
+    await page.getByRole("menuitem", { name: "Recreate" }).click();
+  };
+  await view.getByRole("row", { name: /opencode-91aa4e/ }).click();
+  await recreate();
+  const dialog = page.getByRole("alertdialog", { name: `Recreate ${name}?` });
+  const confirm = view.locator("nsb-dialog.confirm");
+  await expect(dialog).toBeVisible();
+  await expect(confirm).toContainText("git ignores");
+  await page.getByRole("button", { name: "Cancel" }).click();
+  await expect(dialog).toBeHidden();
+  expect(await page.evaluate(() => window.__NSB_RECREATED__ ?? [])).toEqual([]);
+  await recreate();
+  await page.getByRole("button", { name: "Recreate anyway" }).click();
+  await expect.poll(() => page.evaluate(() => window.__NSB_RECREATED__)).toEqual([{ name, discard: true }]);
+
+  await view.evaluate((el: HTMLElementTagNameMap["nsb-sandboxes"], n) => el.requestAction(n, "remove"), name);
+  await view.locator("nsb-dialog.confirm").getByRole("button", { name: "Remove", exact: true }).click();
+  await expect(page.getByRole("alertdialog", { name: `Remove ${name} and its disk?` })).toBeVisible();
+  await expect(confirm).toContainText("refs/nanosb/a1b2c3d4");
+  await expect(view.getByRole("row", { name: /opencode-91aa4e/ })).toBeVisible();
+  await page.getByRole("button", { name: "Remove anyway" }).click();
+  await expect(view.getByRole("row", { name: /opencode-91aa4e/ })).toHaveCount(0);
+});

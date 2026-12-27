@@ -240,10 +240,12 @@ until you remove them, and say so when they start:
 - A stopped one starts also when the app's own clone of it is gone. If its work
   was not saved, start it and stop it again.
 - A Kill refuses while its work is not all in the project, and keeps its clone;
-  its disk stays in any case. Recreate and `/restart` in the TUI always refuse,
-  and Remove asks (see *What a save does not bring* below). To work in the shared
-  clone, copy out what you need, remove the sandbox and create it again; merge the
-  ref the app named to go on with the earlier work.
+  its disk stays in any case. Remove and Recreate ask, with what was saved and what
+  is only on its disk (see *What a save does not bring* below).
+- To work in the shared clone, stop it, copy out what you need, and choose Recreate
+  and *Recreate anyway* (in the TUI `/restart --discard-unsaved`). The agent's
+  conversations and sign-ins and the installed packages stay. Merge the ref the app
+  named to go on with the earlier work.
 - For a folder with several repositories those versions could not save: start the
   sandbox and copy out what you need.
 
@@ -323,8 +325,10 @@ In detail:
   save was. `nanosb rm`, `nanosb gc`, `nanosb apply --prune` (its `--dry-run` says
   "kept"), `/gc`, an SDK's or the helper's remove, also with force, and a create
   that replaces the sandbox keep it and name the ref and commit that hold its work;
-  the desktop's Remove asks with the same words. `nanosb restart --new-disk`,
-  Recreate, `/restart` in the TUI and an `apply` with another project refuse too,
+  the desktop's Remove asks with the same words. The desktop's Recreate
+  asks (*Recreate anyway*), and `/restart` of a stopped sandbox in the TUI needs
+  `--discard-unsaved`; both keep the agent's conversations and sign-ins. `nanosb
+  restart --new-disk` and an `apply` with another project refuse too,
   and so does every start that would make the disk anew (another `disk:` size,
   `fresh_rootfs: true`), a `nanosb run` or an SDK's create under its name, and a
   snapshot restored over it. Nothing is stopped before such a refusal.

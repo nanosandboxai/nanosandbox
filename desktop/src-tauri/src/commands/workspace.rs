@@ -1610,7 +1610,11 @@ pub fn plan(cmd: Command) -> Plan {
         }
         Command::Logs { count } => Plan::Logs(count),
         Command::Stop { target } => Plan::Lifecycle(SandboxAction::Stop, target),
-        Command::Restart { target } => Plan::Lifecycle(SandboxAction::Restart, target),
+        Command::Restart {
+            discard_unsaved: true,
+            ..
+        } => unsupported("use Recreate in the sandbox's ••• menu, which says what would be lost"),
+        Command::Restart { target, .. } => Plan::Lifecycle(SandboxAction::Restart, target),
         Command::Pause { target } => Plan::Lifecycle(SandboxAction::Pause, target),
         Command::Resume { target } => Plan::Lifecycle(SandboxAction::Resume, target),
         Command::Disk => Plan::Disk,
