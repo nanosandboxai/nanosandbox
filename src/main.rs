@@ -1402,6 +1402,12 @@ mod cli {
                     results.push((name, action.to_string(), "dry-run".to_string()));
                     continue;
                 }
+                // Before it is stopped: it stays anyway.
+                if let Err(why) = nanosb_host::deploy::refuse_removal(&dir) {
+                    any_error = true;
+                    results.push((name, "error".to_string(), why));
+                    continue;
+                }
                 if client.is_running() {
                     let _ = client.stop(true);
                     if !wait_supervisor_stopped(&client).await {
@@ -1683,6 +1689,7 @@ mod cli {
         // Before anything of the sandbox is touched, and until it runs.
         let starting =
             nanosb_host::starting::claim(SupervisorClient::new(sandbox_name).sandbox_dir())?;
+        nanosb_host::agent::refuse_unsaved_disk(starting.dir())?;
         let image = normalize_image(image);
         let mut builder = runtime::config::SandboxConfig::builder()
             .name(sandbox_name)
@@ -2356,6 +2363,11 @@ mod cli {
                             "Sandbox {} is running. Use -f to force removal.",
                             sandbox_id
                         );
+                    }
+                    // Before it is stopped: it stays anyway.
+                    if !discard_unsaved {
+                        nanosb_host::deploy::refuse_removal(client.sandbox_dir())
+                            .map_err(anyhow::Error::msg)?;
                     }
                     let asked = client.read_state();
                     let _ = client.stop(true);

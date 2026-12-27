@@ -519,7 +519,8 @@ overridable via the `NANOSB_*` environment variables above.
   `No space left on device`. The disk is sparse (it uses host space only for
   what was written), lives in the sandbox dir (stop/start keeps it,
   `fresh_rootfs` resets it) and is what snapshots copy. Changing a sandbox's
-  `disk` quota recreates its writable disk. It has an ext4 journal (up to
+  `disk` quota recreates its writable disk (refused, like `fresh_rootfs`, for one
+  that works on its own disk: `workspace.mode: isolated` on Windows). It has an ext4 journal (up to
   64 MiB of the disk), so a sandbox that is killed, or whose VM process
   crashes, starts again with a sound disk; what the guest wrote in the last
   seconds and had not synced may be missing, as after a power cut. A VM never

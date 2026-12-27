@@ -690,6 +690,21 @@ fn apply_on_windows_leaves_no_unsaved_work_behind() {
         why.contains("refs/nanosb/a1") && why.contains("rm --discard-unsaved web"),
         "{why}"
     );
+    // Another disk size, or a new disk at every start, would delete it.
+    std::fs::write(dir.join("rw.ext4"), "disk of another size").unwrap();
+    for fresh in [false, true] {
+        let mut other = project_config(&repo);
+        other.sandbox.fresh_rootfs = fresh;
+        let p = plan_apply_on(&other, &dir, false, true).unwrap();
+        let fake = Fake::default();
+        let err = apply_planned_on(&p, "f", &fake, false, true).unwrap_err();
+        let why = err.error.to_string();
+        assert!(why.contains("would delete its disk"), "{why}");
+        // The dry run and the preview say so too.
+        assert_eq!(p.notice.as_deref(), Some(why.as_str()));
+        assert!(fake.calls.borrow().is_empty());
+    }
+    std::fs::remove_file(dir.join("rw.ext4")).unwrap();
     let same = plan_apply_on(&project_config(&repo), &dir, false, true).unwrap();
     apply_planned_on(&same, "f", &Fake::default(), false, true).unwrap();
 }

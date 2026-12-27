@@ -799,6 +799,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
                 &sandbox,
                 &sandbox_dir,
                 &agent,
+                &config,
                 extra_mounts.clone(),
                 &report,
             ) {
@@ -2055,6 +2056,7 @@ fn first_boot(
     extra_mounts: Vec<ExtraMount>,
     on_boot: runtime::BootProgressFn,
 ) -> std::result::Result<BootedVm, String> {
+    let its_config = config.clone();
     let sb = rt
         .block_on(RuntimeSandbox::create_with_boot_progress(
             config,
@@ -2063,7 +2065,15 @@ fn first_boot(
         .map_err(|e| e.to_string())?;
     *sandbox.lock().unwrap() = Some(sb);
     let report = |ev| on_boot(ev);
-    boot_existing(rt, sandbox, sandbox_dir, agent, extra_mounts, &report)
+    boot_existing(
+        rt,
+        sandbox,
+        sandbox_dir,
+        agent,
+        &its_config,
+        extra_mounts,
+        &report,
+    )
 }
 
 fn boot_existing(
@@ -2071,10 +2081,13 @@ fn boot_existing(
     sandbox: &Arc<Mutex<Option<RuntimeSandbox>>>,
     sandbox_dir: &Path,
     agent: &RuntimeAgent,
+    config: &SandboxConfig,
     mut extra_mounts: Vec<ExtraMount>,
     report: &dyn Fn(runtime::BootEvent),
 ) -> std::result::Result<BootedVm, String> {
-    // Every boot goes through here, whatever started it.
+    // Every boot goes through here, whatever started it. The runtime makes the
+    // disk anew below, where its size changed: never one with work on it.
+    nanosb_host::deploy::refuse_disk_loss(sandbox_dir, config)?;
     match nanosb_host::deploy::refresh_exec_agent(
         sandbox_dir,
         &mut extra_mounts,
@@ -4254,6 +4267,19 @@ exit 0
         assert!(releases(false, false));
         assert!(!releases(true, false));
         assert!(releases(true, true));
+    }
+
+    /// The host tells which start makes a disk anew by the size the runtime
+    /// gives it.
+    #[test]
+    fn the_host_knows_the_size_of_a_disk() {
+        for mb in [1, 64, 100, 20_480] {
+            let runtime = runtime::disk_image::writable_disk_bytes(mb);
+            assert_eq!(nanosb_host::deploy::disk_bytes(mb), runtime);
+        }
+        let limit = nanosb_host::capacity::sandbox_disk_quota_mb().unwrap_or(0);
+        let runtime = runtime::disk_image::writable_disk_bytes(limit);
+        assert_eq!(nanosb_host::deploy::disk_bytes(0), runtime);
     }
 
     /// A complete save of a held workload stands: no second one is tried on a

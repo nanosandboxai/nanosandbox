@@ -313,7 +313,23 @@ fn a_sandbox_with_work_on_its_disk_goes_only_when_told_to() {
         "type": "create", "spec": {"name": "held", "image": "alpine", "replace": true},
     });
     let replace: Request = serde_json::from_value(replace).unwrap();
-    for req in [remove(false, false), remove(true, false), replace] {
+    let restore = r#"{"type":"snapshot_restore","snapshot":"s","name":"held"}"#;
+    let restore: Request = serde_json::from_str(restore).unwrap();
+    let mut stateless = None;
+    for (n, req) in [
+        remove(false, false),
+        remove(true, false),
+        replace.clone(),
+        restore,
+        // A restored sandbox has no state yet.
+        replace,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if n == 4 {
+            stateless = Some(std::fs::remove_file(dir.join("state.json")));
+        }
         let answer = home.helper().call(&req);
         let Err(nanosb_client::Error::Protocol(e)) = answer else {
             panic!("{req:?}: {answer:?}");
@@ -324,8 +340,9 @@ fn a_sandbox_with_work_on_its_disk_goes_only_when_told_to() {
             e.message.contains("nanosb rm --discard-unsaved held"),
             "{e}"
         );
-        assert!(dir.join("work.json").exists());
+        assert!(dir.join("work.json").exists() && !dir.join("rw.ext4").exists());
     }
+    stateless.unwrap().unwrap();
     home.helper().call(&remove(false, true)).unwrap();
     assert!(!dir.exists());
 
@@ -338,6 +355,15 @@ fn a_sandbox_with_work_on_its_disk_goes_only_when_told_to() {
     assert!(!out.status.success());
     let said = String::from_utf8_lossy(&out.stderr).into_owned();
     assert!(said.contains("--discard-unsaved held"), "{said}");
+    // Nor is a new sandbox made in its place.
+    let out = nanosb(&["run", "-d", "--name", "held", "alpine"]);
+    let said = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(
+        !out.status.success() && said.contains("--discard-unsaved held")
+            || said.contains("nanosb stop held"),
+        "{said}"
+    );
+    assert!(!dir.join("config.json").exists());
     // A damaged disk is replaced only on the user's word too.
     let mut damaged: serde_json::Value = serde_json::from_slice(&state).unwrap();
     damaged["state"] = "error".into();

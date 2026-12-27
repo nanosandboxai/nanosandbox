@@ -354,6 +354,9 @@ fn plan_apply_on(
 ) -> anyhow::Result<ApplyPlan> {
     let (plan, mut rc) = crate::agent::deploy_plan_for(config, sandbox_dir)?;
     let notice = crate::deploy::share_plain_folder(sandbox_dir, &mut rc, windows);
+    // Said by the dry run and the desktop's preview; the apply itself refuses.
+    let refused = crate::deploy::refuse_disk_loss_on(sandbox_dir, &rc, windows);
+    let notice = refused.err().or(notice);
     let mut extra_mounts = crate::agent::extra_mounts_from_plan(&plan);
     // Pure: Docker wiring is planned (and hashed) here, so `--dry-run`
     // reports the same action as a real apply.
@@ -556,19 +559,14 @@ fn apply_planned_on(
     if p.action == ApplyAction::Unchanged {
         return Ok(None);
     }
+    // Before anything is stopped or written.
+    crate::deploy::refuse_disk_loss_on(&p.sandbox_dir, &p.rc, windows)
+        .map_err(|why| fail(anyhow::Error::msg(why)))?;
     if p.running {
         backend.stop(&p.name, &p.sandbox_dir).map_err(fail)?;
     }
     // Held until it runs. Nothing is staged under one that runs again by now.
     let starting = backend.claim(&p.sandbox_dir, p.running).map_err(fail)?;
-    // The stop above saved what it could.
-    if let Some(why) = crate::deploy::work_left_behind(&p.sandbox_dir, &p.rc, windows) {
-        let how = crate::deploy::save_by_cli_on(&p.sandbox_dir, &p.name, windows);
-        return Err(fail(anyhow::anyhow!(
-            "'{}' was not made again: {why}{how}",
-            p.name
-        )));
-    }
     if p.action != ApplyAction::Started {
         backend.materialize(&starting, &p.plan).map_err(fail)?;
     }

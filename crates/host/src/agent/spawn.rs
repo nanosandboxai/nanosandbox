@@ -52,6 +52,13 @@ fn spawn_supervisor_child(
     foreground: bool,
 ) -> anyhow::Result<(std::process::Child, Spawned)> {
     starting.check(&sp.sandbox_dir)?;
+    // While the last start's files still say what is on the disk.
+    match serde_json::from_str::<runtime_config::SandboxConfig>(&sp.config_json) {
+        Ok(config) => crate::deploy::refuse_disk_loss(&sp.sandbox_dir, &config),
+        // The supervisor says what is wrong with it.
+        Err(_) => crate::deploy::refuse_removal(&sp.sandbox_dir),
+    }
+    .map_err(anyhow::Error::msg)?;
     // The last run's state stays until this one writes its own: a start that is
     // refused or fails before that changes nothing about it.
     let last_run = last_run(&sp.sandbox_dir)?;

@@ -312,7 +312,10 @@ until you remove them, and say so when they start:
   "kept"), `/gc`, an SDK's or the helper's remove, also with force, and a create
   that replaces the sandbox keep it and name the ref and commit that hold its work;
   the desktop's Remove asks with the same words. `nanosb restart --new-disk`,
-  Recreate, `/restart` in the TUI and an `apply` with another project refuse too.
+  Recreate, `/restart` in the TUI and an `apply` with another project refuse too,
+  and so does every start that would make the disk anew (another `disk:` size,
+  `fresh_rootfs: true`), a `nanosb run` or an SDK's create under its name, and a
+  snapshot restored over it. Nothing is stopped before such a refusal.
   Copy out what you need, then remove it with `nanosb rm --discard-unsaved` or the
   desktop's *Remove anyway*; a damaged disk is replaced with `nanosb restart
   --new-disk --discard-unsaved`.

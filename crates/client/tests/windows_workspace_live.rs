@@ -153,6 +153,10 @@ fn goes_only_when_told_to(name: &str, saved: &str) {
     for part in [saved, "git ignores", "after the save", "--discard-unsaved"] {
         assert!(err.contains(part), "{part}: {out}{err}");
     }
+    // Nor does a new sandbox of that name take its disk.
+    let (code, out, err) = nanosb(&["run", "-d", "--name", name, &image()]);
+    assert_ne!(code, 0, "{out}");
+    assert!(err.contains(saved), "{out}{err}");
     let (_, out, err) = nanosb(&["gc", "--dry-run"]);
     let kept = out.lines().find(|l| l.starts_with("Kept "));
     assert!(kept.is_some_and(|l| l.contains(name)), "{out}{err}");
@@ -313,6 +317,25 @@ fn isolated_workspace_without_auto_sync_leaves_the_project_alone() {
     let refs = git(&repo, &["for-each-ref", "--format=%(refname)"]);
     let review = format!("refs/nanosb/{}", branch.trim_start_matches("nanosb/"));
     assert_eq!(refs, format!("refs/heads/main\n{review}"));
+    // Another disk size, or `fresh_rootfs`, would delete its disk: refused.
+    let yml = std::fs::read_to_string(&sb.file).unwrap();
+    for more in [
+        "    disk: 4096\n",
+        "    workspace:\n      fresh_rootfs: true\n",
+    ] {
+        std::fs::write(&sb.file, format!("{yml}{more}")).unwrap();
+        let (code, out, err) = nanosb(&["apply", "-f", &sb.file.to_string_lossy()]);
+        assert_ne!(code, 0, "{more}: {out}{err}");
+        assert!(
+            format!("{out}{err}").contains("would delete its disk"),
+            "{out}{err}"
+        );
+    }
+    std::fs::write(&sb.file, yml).unwrap();
+    sb.up();
+    let (c, out, err) = sh(&name, "cat /work/g.txt");
+    assert_eq!((c, out.as_str()), (0, "guest\n"), "{err}");
+    sb.stop();
     // And it is recorded as saved.
     let record = std::fs::read_to_string(sandbox_dir(&name).join("work.json")).unwrap();
     assert!(record.contains("\"saved\""), "{record}");
