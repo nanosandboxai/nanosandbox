@@ -763,7 +763,7 @@ describe("nsb-sandbox-drawer redesign (sketch 2c–2c‴)", () => {
       await settle(el);
       const overview = sub<Lit>(el, "nsb-sandbox-overview");
       await settle(overview);
-      expect(overview.shadowRoot?.querySelector(".why")?.textContent).toContain(reason);
+      expect(overview.shadowRoot?.querySelector(".why.plain")?.textContent).toContain(reason);
       expect(header(el).status).toBe("Stopped · 2 min ago");
       el.remove();
     } finally {
