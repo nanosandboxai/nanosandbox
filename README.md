@@ -404,7 +404,7 @@ scripts/tui-smoke.sh
 ```bash
 nanosb pull <image>            # Pull an image (full registry path required)
 nanosb images                  # List cached images
-nanosb run <image> [cmd]       # Run a command in a new sandbox
+nanosb run <image> [cmd]       # Run a command in a new sandbox and end with its exit code (127: not found; it says why)
 nanosb exec <sandbox> <cmd>    # Execute a command in a running sandbox (its output is streamed, any size)
 nanosb ps [-a]                 # List sandboxes (running, or all with -a)
 nanosb logs <sandbox> [-f]     # Tail a sandbox console log

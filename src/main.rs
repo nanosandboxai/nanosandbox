@@ -1875,13 +1875,24 @@ mod cli {
             &starting,
         )?;
         let client = SupervisorClient::new(sandbox_name);
-        wait_supervisor_running(
+        let started = wait_supervisor_running(
             &client,
             &spawned,
             nanosb_cli::deploy::SUPERVISOR_START_TIMEOUT_SECS,
         )
-        .await?;
+        .await;
         drop(starting);
+        if let Err(e) = started {
+            // A program that is not there has the same exit code whether that was
+            // found while its start was waited for or a moment later.
+            match client.read_state().and_then(|s| failed_run_code(&s)) {
+                Some(code) => {
+                    eprintln!("Error: {e}");
+                    std::process::exit(code);
+                }
+                _ => return Err(e),
+            }
+        }
         print_boot_notices(&client);
         if detach {
             if json_mode {
@@ -1900,7 +1911,8 @@ mod cli {
         let mut offset = 0u64;
         let mut captured = String::new();
         let mut exit_code: i32 = 0;
-        loop {
+        // Why it never ran, if it did not.
+        let failed = loop {
             if let Ok(meta) = std::fs::metadata(&log_path) {
                 let len = meta.len();
                 if len < offset {
@@ -1932,20 +1944,28 @@ mod cli {
                     if let Some(code) = state.exit_code {
                         exit_code = code;
                     }
-                    break;
+                    break state
+                        .failure
+                        .is_some()
+                        .then(|| state.start_failure_message());
                 }
             }
             tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-        }
+        };
 
         if json_mode {
-            let json = serde_json::json!({
+            let mut json = serde_json::json!({
                 "sandbox": sandbox_name,
                 "image": image,
                 "exit_code": exit_code,
                 "output": captured,
             });
+            if let Some(why) = failed {
+                json["error"] = why.into();
+            }
             println!("{}", serde_json::to_string_pretty(&json)?);
+        } else if let Some(why) = failed {
+            eprintln!("Error: {why}");
         }
         if verbose {
             eprintln!("sandbox '{}' finished", sandbox_name);
@@ -1954,6 +1974,13 @@ mod cli {
             std::process::exit(exit_code);
         }
         Ok(())
+    }
+
+    /// The exit code of `nanosb run` for a sandbox whose VM ended before its program
+    /// ran. `None`: `state` is of no such start.
+    pub(super) fn failed_run_code(state: &crate::supervisor::SupervisorState) -> Option<i32> {
+        let in_guest = state.failure.as_ref()?.phase == nanosb_host::supervisor::boot::GUEST;
+        state.exit_code.filter(|c| in_guest && (1..256).contains(c))
     }
 
     /// Parse `--port` specs into (host, guest) pairs. Format: "HOST:GUEST" or "PORT" (same).
@@ -3763,6 +3790,20 @@ mod cli_parse_tests {
         ] {
             assert!(!refused(line), "{line}");
         }
+    }
+
+    #[test]
+    fn a_run_that_failed_in_the_guest_has_the_exit_code_of_that() {
+        let state = |phase: &str, code: i32| {
+            let state = serde_json::json!({
+                "sandbox_name": "b", "state": "error", "pid": null, "exit_code": code,
+                "started_at": "t", "config_hash": "h",
+                "failure": {"phase": phase, "reason": "why"},
+            });
+            super::cli::failed_run_code(&serde_json::from_value(state).unwrap())
+        };
+        assert_eq!(state("guest", 127), Some(127));
+        assert_eq!((state("image", -1), state("guest", -1)), (None, None));
     }
 
     #[test]

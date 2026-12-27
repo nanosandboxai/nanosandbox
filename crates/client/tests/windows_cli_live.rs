@@ -152,8 +152,10 @@ fn c_run_foreground_output_exit_codes_and_json() {
     // One that never ran is a failed start, with the reason in its state.
     let n0 = uniq("fg0");
     let _c0 = Cleanup(vec![n0.clone()]);
-    nanosb(&["run", "--name", &n0, &image(), "/no/such"]).fails();
-    let state = nanosb_client::sandbox_dir(&n0).join("state.json");
+    nanosb(&["run", "--name", &n0, &image(), "/no/such"])
+        .code(127)
+        .has("\"/no/such\" was not found in the sandbox");
+    let state = home().join("sandboxes").join(&n0).join("state.json");
     let state: serde_json::Value = serde_json::from_slice(&std::fs::read(state).unwrap()).unwrap();
     assert_eq!(state["state"], "error", "{state:#}");
     assert_eq!(state["failure"]["phase"], "guest", "{state:#}");
