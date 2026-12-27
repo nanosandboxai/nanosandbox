@@ -541,7 +541,16 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         // A dead supervisor's socket: the file exists, nobody listens.
         drop(UnixListener::bind(dir.path().join("control.sock")).unwrap());
-        assert!(UnixStream::connect(dir.path().join("control.sock")).is_err());
+        // (A process that another test starts has a copy of the listener until it
+        // runs its program.)
+        let nobody = (0..1000).any(|_| {
+            let gone = UnixStream::connect(dir.path().join("control.sock")).is_err();
+            if !gone {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            gone
+        });
+        assert!(nobody, "somebody listens");
         let b = bind(dir.path()).unwrap();
         assert!(LocalStream::connect(&dir.path().join("control.sock")).is_ok());
         // A second supervisor never steals a live socket.

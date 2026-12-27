@@ -157,10 +157,10 @@ fn take(
     create: bool,
     waiter: &Waiter,
 ) -> anyhow::Result<std::io::Result<File>> {
+    let since = Instant::now();
     let lock = lock(dir, within, create, waiter)?;
     let client = SupervisorClient::at(dir.to_path_buf());
     let name = name(dir);
-    let since = std::time::Instant::now();
     let mut said: Option<(Instant, String)> = None;
     loop {
         let life = client.life();
@@ -473,68 +473,77 @@ pub(crate) mod tests {
         assert!(given_up(&dir));
     }
 
+    /// Longer than any of these tests takes: what ends a wait before is what the
+    /// test did.
+    const LONG: Duration = Duration::from_secs(600);
+
+    /// Have the state of the sandbox in `dir` say so; `pid`: its supervisor's.
+    fn say_state(dir: &Path, state: &str, ending: bool, pid: Option<u32>) {
+        let state = serde_json::json!({
+            "sandbox_name": "sb", "state": state, "ending": ending, "pid": null,
+            "exit_code": null, "started_at": "t", "config_hash": "h", "supervisor_pid": pid,
+        });
+        std::fs::write(dir.join("s.tmp"), state.to_string()).unwrap();
+        std::fs::rename(dir.join("s.tmp"), dir.join("state.json")).unwrap();
+    }
+
     /// A supervisor whose restart failed, or that was told to stop, answers for a
     /// moment longer: it is waited for. One that runs is refused at once.
     #[test]
     fn a_start_waits_for_a_supervisor_that_is_ending() {
         let root = tempfile::tempdir().unwrap();
-        let state = |dir: &Path, state: &str, ending: bool, pid: Option<u32>| {
-            let state = serde_json::json!({
-                "sandbox_name": "sb", "state": state, "ending": ending, "pid": null,
-                "exit_code": null, "started_at": "t", "config_hash": "h", "supervisor_pid": pid,
-            });
-            let tmp = dir.join("s.tmp");
-            std::fs::write(&tmp, state.to_string()).unwrap();
-            std::fs::rename(&tmp, dir.join("state.json")).unwrap();
-        };
         // This process stands for the supervisor.
         let me = Some(std::process::id());
-        for (n, (at, ending)) in [("error", false), ("running", true), ("starting", true)]
-            .into_iter()
-            .enumerate()
-        {
-            let dir = root.path().join(n.to_string());
+        let silent = |what: &str| panic!("it is not waited for: {what}");
+        for (at, ending) in [("error", false), ("running", true), ("starting", true)] {
+            let dir = root.path().join(at);
             std::fs::create_dir(&dir).unwrap();
             let socket = LocalListener::bind(&dir.join("control.sock")).unwrap();
-            state(&dir, at, ending, me);
-            let began = std::time::Instant::now();
-            let supervisor = std::thread::spawn({
-                let dir = dir.clone();
-                move || {
-                    std::thread::sleep(Duration::from_secs(1));
-                    drop(socket);
+            let socket = std::cell::Cell::new(Some(socket));
+            say_state(&dir, at, ending, me);
+            // Asked at each look: it ends once the start has looked twice.
+            let looks = std::cell::Cell::new(0);
+            let gone = || {
+                looks.set(looks.get() + 1);
+                if looks.get() == 2 {
+                    drop(socket.take());
                     let _ = std::fs::remove_file(dir.join("control.sock"));
                     if ending {
-                        state(&dir, "stopped", false, None);
+                        say_state(&dir, "stopped", false, None);
                     }
                 }
-            });
-            let claimed = claim(&dir);
-            let took = began.elapsed();
-            supervisor.join().unwrap();
+                false
+            };
+            let waiter = Waiter {
+                say: &|_| {},
+                gone: &gone,
+            };
+            let claimed = claim_as(&dir, LONG, LONG, &waiter);
             claimed.unwrap_or_else(|e| panic!("{at}: {e}"));
-            assert!(took >= Duration::from_secs(1), "{at}: {took:?}");
+            assert!(looks.get() >= 2, "{at}: {}", looks.get());
         }
 
         let dir = root.path().join("runs");
         std::fs::create_dir(&dir).unwrap();
         let _socket = LocalListener::bind(&dir.join("control.sock")).unwrap();
-        state(&dir, "running", false, me);
-        let began = std::time::Instant::now();
-        let why = claim(&dir).unwrap_err().to_string();
+        say_state(&dir, "running", false, me);
+        let waiter = Waiter {
+            say: &silent,
+            ..PATIENT
+        };
+        let why = claim_as(&dir, LONG, LONG, &waiter).unwrap_err().to_string();
         assert!(why.contains("already running"), "{why}");
-        assert!(began.elapsed() < Duration::from_secs(1));
 
         // One that takes too long is not started over, and is told as it is.
-        state(&dir, "running", true, me);
+        say_state(&dir, "running", true, me);
         let said = std::cell::RefCell::new(Vec::new());
         let say = |what: &str| said.borrow_mut().push(what.to_string());
         let waiter = Waiter {
             say: &say,
             ..PATIENT
         };
-        let ending = Ending::start(Duration::from_millis(1200));
-        let why = take(&dir, Duration::ZERO, ending, true, &waiter).unwrap_err();
+        let ending = Ending::start(Duration::from_secs(2));
+        let why = take(&dir, LONG, ending, true, &waiter).unwrap_err();
         assert!(why.to_string().contains("still stopping"), "{why}");
         assert_eq!(
             said.take(),
@@ -544,86 +553,74 @@ pub(crate) mod tests {
         // Nobody waits for it any more: it is not claimed, also once it could be.
         let asked = std::cell::Cell::new(0);
         let waiter = Waiter {
+            say: &|_| {},
             gone: &|| asked.replace(asked.get() + 1) >= 3,
-            ..PATIENT
         };
-        let began = std::time::Instant::now();
-        let why = claim_for(&dir, &waiter).unwrap_err().to_string();
+        let why = claim_as(&dir, LONG, LONG, &waiter).unwrap_err().to_string();
         assert!(why.contains("was given up"), "{why}");
-        assert!(began.elapsed() < Duration::from_secs(1) && given_up(&dir));
-        state(&dir, "stopped", false, None);
-        assert!(claim_for(&dir, &waiter).is_err());
+        assert!(given_up(&dir));
+        say_state(&dir, "stopped", false, None);
+        let why = claim_as(&dir, LONG, LONG, &waiter).unwrap_err().to_string();
+        assert!(why.contains("was given up"), "{why}");
     }
 
     /// A stop that saves the sandbox's work takes as long as that needs: a start is
-    /// not refused while the save moves on.
+    /// not refused while the save moves on. It is told how far that is, again and
+    /// again, nothing twice, and that the rest of the stop is waited for then.
     #[test]
     fn a_start_waits_for_a_save_that_moves_on() {
         use crate::supervisor::save_progress::{self, SaveProgress};
         let root = tempfile::tempdir().unwrap();
         let dir = root.path().join("saves");
         std::fs::create_dir(&dir).unwrap();
-        let state = |state: &str, pid: Option<u32>| {
-            let state = serde_json::json!({
-                "sandbox_name": "saves", "state": state, "ending": true, "pid": null,
-                "exit_code": null, "started_at": "t", "config_hash": "h", "supervisor_pid": pid,
-            });
-            std::fs::write(dir.join("s.tmp"), state.to_string()).unwrap();
-            std::fs::rename(dir.join("s.tmp"), dir.join("state.json")).unwrap();
+        let moved = |mb: u64| {
+            let now_ms = save_progress::now_ms();
+            let moves = SaveProgress {
+                started_ms: now_ms,
+                moved_bytes: mb * 1_000_000,
+                moved_ms: now_ms,
+            };
+            save_progress::write(&dir, &moves).unwrap();
         };
-        // This process stands for the supervisor.
-        state("running", Some(std::process::id()));
-        let now_ms = save_progress::now_ms();
-        let moves = SaveProgress {
-            started_ms: now_ms,
-            moved_bytes: 1,
-            moved_ms: now_ms,
-        };
-        save_progress::write(&dir, &moves).unwrap();
-        let short = Duration::from_millis(300);
+        // This process stands for the supervisor. It goes on whenever the one who
+        // waits was told something.
+        say_state(&dir, "running", true, Some(std::process::id()));
+        moved(1);
         let said = std::cell::RefCell::new(Vec::new());
+        let say = |what: &str| {
+            let mut said = said.borrow_mut();
+            said.push(what.to_string());
+            match said.len() {
+                n @ (1 | 2) => moved(n as u64 + 1),
+                3 => save_progress::clear(&dir),
+                _ => say_state(&dir, "stopped", true, None),
+            }
+        };
         let waiter = Waiter {
-            say: &|what| said.borrow_mut().push(what.to_string()),
+            say: &say,
             ..PATIENT
         };
-        std::thread::scope(|s| {
-            s.spawn(|| {
-                for mb in 1..=3 {
-                    let moves = SaveProgress {
-                        moved_bytes: mb * 1_000_000,
-                        ..moves
-                    };
-                    save_progress::write(&dir, &moves).unwrap();
-                    std::thread::sleep(short * 4);
-                }
-                save_progress::clear(&dir);
-                state("stopped", None);
-            });
-            let taken = take(&dir, Duration::ZERO, Ending::start(short), true, &waiter);
-            assert!(taken.is_ok(), "{taken:?}");
-        });
-        // How far it is, again and again, and nothing twice.
-        let said = said.take();
-        assert!(said.len() >= 2, "{said:?}");
-        assert!(
-            said.iter().all(|s| s.contains("saves its work")),
-            "{said:?}"
-        );
-        assert!(said.last().unwrap().contains("3 MB so far"), "{said:?}");
-        assert!(said.windows(2).all(|two| two[0] != two[1]), "{said:?}");
+        // (Nothing is said in the first second: it waits longer than this.)
+        let short = Duration::from_millis(300);
+        let taken = take(&dir, LONG, Ending::start(short), true, &waiter);
+        assert!(taken.is_ok(), "{taken:?}");
+        drop(taken);
+        let saves = |mb| {
+            format!("Waiting for the last run of 'saves', which saves its work to the project ({mb} MB so far)...")
+        };
+        let ends = "Waiting for the last run of 'saves' to end...".to_string();
+        assert_eq!(said.take(), [saves(1), saves(2), saves(3), ends]);
+
         // One who waits for less than a whole stop, with nothing that moves.
-        state("running", Some(std::process::id()));
-        assert!(take(&dir, Duration::ZERO, Ending::start(short), true, &PATIENT).is_err());
+        let refused = |ending| {
+            let why = take(&dir, LONG, ending, true, &PATIENT).unwrap_err();
+            assert!(why.to_string().contains("still stopping"), "{why}");
+        };
+        say_state(&dir, "running", true, Some(std::process::id()));
+        refused(Ending::start(short));
         // And a removal does not wait for a save.
-        save_progress::write(&dir, &moves).unwrap();
-        assert!(take(
-            &dir,
-            Duration::ZERO,
-            Ending::removal(short),
-            false,
-            &PATIENT
-        )
-        .is_err());
+        moved(1);
+        refused(Ending::removal(short));
     }
 
     /// Whoever has just stopped the sandbox waits as long as any stop takes.
