@@ -368,6 +368,19 @@ class ClientTest(unittest.TestCase):
         self.assertEqual(req["type"], "restart")
         self.assertEqual(req["name"], "a")
 
+    def test_start_sends_the_environment_to_a_helper_that_takes_it(self) -> None:
+        sandbox = SandboxClient.connect(self.helper.path).sandbox("a")
+        with self.assertRaises(NanosbError) as ctx:
+            sandbox.start({"K": "v"})
+        self.assertEqual(ctx.exception.code, "unsupported")
+        self.helper.capabilities = ["lifecycle", "start_env"]
+        sandbox = SandboxClient.connect(self.helper.path).sandbox("a")
+        for verb, call in (("start", sandbox.start), ("restart", sandbox.restart)):
+            self.helper.push({"type": "ok", "version": "1"})
+            call({"K": "v"})
+            req = self.helper.last_request()
+            self.assertEqual((req["type"], req["env"]), (verb, {"K": "v"}))
+
     def test_wait_error_raises(self) -> None:
         self.helper.push({"type": "error", "code": "not_found", "message": "nope"})
         client = SandboxClient.connect(self.helper.path)

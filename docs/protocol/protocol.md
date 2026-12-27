@@ -221,7 +221,7 @@ check capabilities before calling an optional verb.
   either answer.
 - `accept_unknown_capabilities` — optional, default `false`. `true` says the
   client ignores capability strings it does not know, so the helper may
-  advertise capabilities added after 0.3.0 (today: `images`, `fs_write_relay`, `host_volumes`). A hello without
+  advertise capabilities added after 0.3.0 (today: `images`, `fs_write_relay`, `host_volumes`, `start_env`). A hello without
   it gets only the capabilities a 0.3.0 client knows. Additive: it never
   changes the protocol version.
 
@@ -232,7 +232,7 @@ check capabilities before calling an optional verb.
   "type": "hello_ok",
   "protocol": "1.1.0",
   "helper_version": "0.3.0",
-  "capabilities": ["lifecycle", "exec", "fs", "logs", "metrics", "volumes", "secrets", "snapshots", "pause", "restart", "networking", "handles", "ephemeral", "signal", "wait", "exec_pty", "images", "fs_write_relay", "host_volumes", "docker", "docker_bridge"]
+  "capabilities": ["lifecycle", "exec", "fs", "logs", "metrics", "volumes", "secrets", "snapshots", "pause", "restart", "networking", "handles", "ephemeral", "signal", "wait", "exec_pty", "images", "fs_write_relay", "host_volumes", "start_env", "docker", "docker_bridge"]
 }
 ```
 
@@ -261,6 +261,7 @@ Clients gate optional verbs on these. The full set (`Capability::all()`):
 | `images` | `image_list` / `image_pull` / `image_remove` / `image_prune` — advertised by the `nanosb-runtime` helper only, never by a sandbox supervisor |
 | `fs_write_relay` | `fs_write_stream` through the `nanosb-runtime` helper relays the client's `fs_data` frames (a 0.3.0 helper does not, so an upload through it hangs) — advertised by the helper only; clients gate uploads through the helper on it |
 | `host_volumes` | `volume_create` / `volume_list` / `volume_get` / `volume_remove` **without** a sandbox `name`, served by the `nanosb-runtime` helper from the host registry (an older helper answers "sandbox name is required") — advertised by the helper only; clients gate the name-less form on it |
+| `start_env` | `start` / `restart` of a stopped sandbox take its `env`, and are refused with the names when a part of it can't be found (an older helper ignores the field and starts without) — advertised by the helper only; clients gate `env` on it |
 | `docker` | helper advertises Docker-in-VM config support; clients gate on it. Container operations use `exec`; bridge networking needs `docker_bridge`. Advertised only on a `1.1.0` hello (see below). |
 | `docker_bridge` | helper advertises Docker-in-VM bridge networking (Epic 8 Tier 2). Clients gate `docker.network: bridge` on it; without it use `host`. Advertised only when the installed libkrunfw carries the `libkrunfw.docker-netfilter` marker. `docker.runtime` must be `dockerd`, `storage_driver` `overlay2`/`vfs`, `network` `host`/`bridge`, `data_size_bytes` >= 1 GiB, `socket` under `/run` or `/var/run`; other values are rejected. Like `docker`, it also needs a `1.1.0` hello (see below). |
 
@@ -268,7 +269,7 @@ Clients must **ignore capability strings they do not know**: new
 capabilities are additive and never change the protocol version. Rust clients
 up to and including 0.3.0 (`nanosb-protocol` ≤ 0.3.0 — the `nanosb` CLI/TUI,
 the Rust SDK) reject an unknown capability in `hello_ok`, so the helper
-withholds every capability added after 0.3.0 (today: `images`, `fs_write_relay`, `host_volumes`) unless the
+withholds every capability added after 0.3.0 (today: `images`, `fs_write_relay`, `host_volumes`, `start_env`) unless the
 `hello` sent `accept_unknown_capabilities: true`. Clients built from this
 release on (`HelloRequest::new` in `nanosb-protocol`, and so `nanosb-client`,
 the Rust SDK, the desktop app and the CLI) opt in. The other language SDKs
@@ -327,8 +328,8 @@ The complete inventory, matching `crates/protocol/src/verbs.rs` 1:1.
 | `ping` | — | lifecycle |
 | `status` | `{ name? }` | lifecycle |
 | `create` | `CreateRequest { spec: SandboxSpec }` | lifecycle |
-| `start` | `{ name? }` | lifecycle |
-| `restart` | `{ name? }` | restart |
+| `start` | `{ name?, env? }` — `env` see [restart](#restart) | lifecycle (`env`: start_env) |
+| `restart` | `{ name?, env? }` | restart (`env`: start_env) |
 | `stop` | `{ name?, force }` | lifecycle |
 | `kill` | `{ name?, signal? }` — `signal` is a selector: `SIGTERM` graceful, `SIGKILL`/none force; anything else is `unsupported` | lifecycle |
 | `wait` | `{ name?, timeout_secs? }` | wait |
@@ -566,6 +567,8 @@ depend on the runtime crate.
   disk_image?, options, uid?, gid? }`.
 - **`MountType`** — `bind` | `virtiofs` | `tmpfs`.
 - **`PortPublish`** — `{ host_port, container_port, protocol, bind_address? }`.
+  A port is published on `127.0.0.1`; a `bind_address` that is not a loopback
+  address is refused, and a port that can't be published fails the start.
   `protocol` defaults to `"tcp"`.
 - **`NetworkSpec`** — `{ enabled, mode?, scope?, publish, dns, dns_zones,
   policy? }`. `enabled` defaults to `true` (sandbox egress on). This is the
@@ -630,9 +633,11 @@ depend on the runtime crate.
     kernel command line.
   - A spec-origin sandbox cold-restarted through the helper (`start` /
     `restart` of a stopped sandbox: `start_or_restart` → `restart_sandbox`)
-    boots without registry auths, exactly like its sandbox secrets: the helper
-    records no source to re-resolve them from. Recreate the sandbox with the
-    spec to restore them.
+    is refused unless its registry auths are given again, exactly like its
+    sandbox secrets: the error asks for "the registry login
+    (`NANOSB_DOCKER_AUTH`)". Give it in `env`, as the JSON array of the spec's
+    `registry` (`[{"host": …, "username": …, "password": …}]`), or recreate the
+    sandbox with the spec.
 - **`DockerState`** — `starting` | `ready` | `restarting` | `failed` | `stopped`.
 - **`DockerStatus`** — `{ state, error?, restarts, updated_ms }`. The guest
   writes it atomically to `/run/nanosb/docker-status.json` (`updated_ms` is
@@ -798,6 +803,22 @@ directory). Two paths, chosen by the caller:
   and removed its control socket. The long-lived helper (`nanosb-runtime`)
   serves `restart` (and `start`) by spawning a fresh supervisor from the
   persisted `deploy.json`, then answering once the sandbox is `running`.
+
+A stopped sandbox needs its environment again. The values (the spec's `env`,
+`secret_env` and registry auths) are in none of its files; their names are. The
+helper looks for them where they came from (`nanosb run` files, the `sandbox.yml`).
+A value of its own environment (for `-e NAME`, for a `${VAR}` of the `sandbox.yml`,
+or for what a client gave with `create`, which has no other place) is used only when
+the whole environment is then that of the last run: the helper may have been started
+in another shell. When a name is left without a value,
+nothing is started and the answer is `invalid_state` with the names: those without a
+value, and those whose value may have changed since the last run. The client
+then sends them in `env` (`start_env` capability); values in `env` win over those
+the helper finds. A sandbox whose names are not on record (an earlier
+version made it) starts, and its notices say that nobody knows whether it had an
+environment; an `env` is taken as all it had, and `{}` says that it had none. For a
+running sandbox a non-empty `env` is `invalid_state`: a restart in place keeps
+the environment.
 
 In both cases `running → starting → running` is observable; a boot failure
 leaves the sandbox in `error` and the request returns an `internal` error. One

@@ -36,6 +36,15 @@ class KotlinSandbox {
         delegate.start()
     }
 
+    /**
+     * Starts the stopped sandbox with [env]. The values of its environment are
+     * saved nowhere: what the helper can't find again is named in the
+     * `invalid_state` error of [start], and has to be given here.
+     */
+    fun start(env: Map<String, String>) {
+        delegate.start(env)
+    }
+
     /** Stops the sandbox. */
     fun stop(force: Boolean) {
         delegate.stop(force)
@@ -49,6 +58,11 @@ class KotlinSandbox {
     /** Kills the sandbox with a signal selector (SIGTERM=15, SIGKILL=9). */
     fun killWith(signal: Int) {
         delegate.killWith(signal)
+    }
+
+    /** [restart] of a stopped sandbox, [env] as for [start]. */
+    fun restart(env: Map<String, String>) {
+        delegate.restart(env)
     }
 
     /** Re-boots the sandbox in place. */
