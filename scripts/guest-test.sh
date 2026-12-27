@@ -77,8 +77,9 @@ for bin in $bins; do
   if [ "$(uname -s)" = "Linux" ] && [ "$(uname -m)" = "aarch64" ]; then
     "$bin" "$@"
   else
-    # As root, with the right to mount (in namespaces of the tests' own).
-    docker run --rm --platform linux/arm64 --cap-add SYS_ADMIN \
+    # As root, with the right to mount (in namespaces of the tests' own) and to see
+    # what the processes of others wait for, as root in the guest can.
+    docker run --rm --platform linux/arm64 --cap-add SYS_ADMIN --cap-add SYS_PTRACE \
       --security-opt apparmor=unconfined --security-opt seccomp=unconfined \
       -e NANOSB_REQUIRE_ROOT_TESTS=1 -v "$(dirname "$bin")":/t:ro \
       --entrypoint "/t/$(basename "$bin")" "$IMAGE" "$@"
