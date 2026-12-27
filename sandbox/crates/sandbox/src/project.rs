@@ -1634,6 +1634,7 @@ const SOURCE_FILE: &str = ".source";
 
 /// Remove `dir`, a project's clones folder, when no clone is in it any more.
 pub fn drop_empty_clones_dir(dir: &Path) {
+    drop_old_markers(dir);
     let only = std::fs::read_dir(dir)
         .is_ok_and(|mut all| all.all(|e| e.is_ok_and(|e| e.file_name() == SOURCE_FILE)));
     if only {
@@ -1758,6 +1759,7 @@ const ASIDE_MAX: std::time::Duration = std::time::Duration::from_secs(120);
 /// name back whose removal was cut short before it was decided. What is returned
 /// says where those are that can't get it back, or don't yet.
 pub fn sweep_removed(clones: &Path) -> Vec<String> {
+    drop_old_markers(clones);
     let mut stay = Vec::new();
     for entry in std::fs::read_dir(clones).into_iter().flatten().flatten() {
         let path = entry.path();
@@ -1861,7 +1863,20 @@ fn move_dir(
 /// works in the clone until that one is gone or stays.
 fn removing_marker(clone: &Path) -> PathBuf {
     let name = clone.file_name().unwrap_or_default().to_string_lossy();
-    clone.with_file_name(format!(".removing-{name}"))
+    clone.with_file_name(format!("{REMOVING_PREFIX}{name}"))
+}
+
+const REMOVING_PREFIX: &str = ".removing-";
+
+/// Remove the [`removing_marker`]s in `clones` of removals that died.
+fn drop_old_markers(clones: &Path) {
+    for entry in std::fs::read_dir(clones).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        if name.to_string_lossy().starts_with(REMOVING_PREFIX) {
+            // One that is held stays; this one goes as a removal's own does.
+            drop(Removing::take(entry.path()));
+        }
+    }
 }
 
 /// Whether a removal of the clone that `path` is, or is in, is under way. It may
@@ -6140,6 +6155,30 @@ pub(crate) mod tests {
         }
         pm.teardown().unwrap();
         let dir = clones_dir(&pm.source_path);
+        drop_empty_clones_dir(&dir);
+        assert!(!dir.exists());
+    }
+
+    /// The marker of a removal that died is no reason to keep a folder; the one of a
+    /// removal that is under way stays.
+    #[test]
+    fn a_marker_of_a_dead_removal_goes() {
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path().join("abcd");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join(SOURCE_FILE), "/p").unwrap();
+        let (dead, clone) = (dir.join(".removing-dead"), dir.join("lives"));
+        std::fs::write(&dead, "").unwrap();
+        let lives = Removing::of(&clone).unwrap();
+        drop_empty_clones_dir(&dir);
+        assert!(!dead.exists() && removal_under_way(&clone));
+
+        std::fs::write(&dead, "").unwrap();
+        assert!(sweep_removed(&dir).is_empty() && !dead.exists());
+        assert!(removal_under_way(&clone));
+
+        drop(lives);
+        std::fs::write(&dead, "").unwrap();
         drop_empty_clones_dir(&dir);
         assert!(!dir.exists());
     }
