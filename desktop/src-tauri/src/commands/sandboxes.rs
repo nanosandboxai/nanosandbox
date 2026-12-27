@@ -718,13 +718,18 @@ fn own_disk_saved(at: &str) -> String {
 /// Remove refused: `name`'s disk may have what its project lacks (`why`,
 /// [`nanosb_host::deploy::kept_work`]).
 pub(crate) fn unsaved_work(name: &str, why: &str) -> ApiError {
-    let dir = nanosb_host::supervisor::client::SupervisorClient::new(name);
-    let stuck = nanosb_host::deploy::work_stuck(dir.sandbox_dir());
+    unsaved_work_in(&nanosb_host::supervisor::sandbox_dir(name), why)
+}
+
+fn unsaved_work_in(dir: &std::path::Path, why: &str) -> ApiError {
+    let stuck = nanosb_host::deploy::work_stuck(dir);
     let why = nanosb_host::deploy::kept_work_sentence(why);
-    if nanosb_host::deploy::saved_work(dir.sandbox_dir()).is_some() {
+    if nanosb_host::deploy::saved_work(dir).is_some() {
         return ApiError::new(ApiErrorCode::SavedWork, why);
     }
-    if nanosb_host::deploy::no_save_reaches(dir.sandbox_dir()) {
+    // Nothing to save: no way to it, or its records were given up by a Recreate that
+    // failed.
+    if nanosb_host::deploy::no_save_reaches(dir) || nanosb_host::deploy::is_given_up(dir) {
         return ApiError::new(ApiErrorCode::UnsavedWorkStuck, why);
     }
     match stuck {
@@ -1041,6 +1046,24 @@ mod tests {
     use std::collections::BTreeMap;
 
     use super::*;
+
+    /// After a Recreate that gave the work up and failed there is nothing to save
+    /// any more: a remove does not offer it.
+    #[test]
+    fn a_remove_after_a_failed_recreate_offers_no_save() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        std::fs::write(dir.join("rw.ext4"), "disk").unwrap();
+        let why = Err(("the disk was full".to_string(), false));
+        nanosb_host::deploy::record_work(dir, "t", why).unwrap();
+        let code = || {
+            let why = nanosb_host::deploy::kept_work(dir).unwrap();
+            super::unsaved_work_in(dir, &why).code
+        };
+        assert_eq!(code(), ApiErrorCode::UnsavedWork);
+        nanosb_host::deploy::give_up_disk_work(dir).unwrap();
+        assert_eq!(code(), ApiErrorCode::UnsavedWorkStuck);
+    }
 
     /// The drawer's details come from `config.json`: limits, workdir and
     /// ports, never the environment; no file → nothing but `home`.

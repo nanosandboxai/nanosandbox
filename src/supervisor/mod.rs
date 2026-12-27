@@ -2141,7 +2141,7 @@ fn boot_existing(
 ) -> std::result::Result<BootedVm, String> {
     // Every boot goes through here, whatever started it. The runtime makes the
     // disk anew below, where its size changed: never one with work on it.
-    nanosb_host::deploy::refuse_disk_loss(sandbox_dir, config)?;
+    nanosb_host::deploy::refuse_disk_loss_at_boot(sandbox_dir, config)?;
     match nanosb_host::deploy::refresh_exec_agent(
         sandbox_dir,
         &mut extra_mounts,
