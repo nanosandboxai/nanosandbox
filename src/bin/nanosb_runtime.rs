@@ -1052,7 +1052,7 @@ fn snapshot_materialize(
     let caller = writer.try_clone()?;
     let waiter = nanosb_host::starting::Waiter {
         say: &|what| eprintln!("{what}"),
-        gone: &|| peer_closed(&caller),
+        gone: &|| caller.peer_gone(),
     };
     let _starting = match nanosb_host::starting::claim_for(&new_dir, &waiter) {
         Ok(claim) => claim,
