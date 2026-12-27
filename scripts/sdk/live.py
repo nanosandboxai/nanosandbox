@@ -32,6 +32,7 @@ Exit status: 0 when every language passed. A language whose toolchain is
 missing has failed.
 """
 import argparse
+import contextlib
 import functools
 import http.server
 import json
@@ -54,7 +55,7 @@ LANGUAGES = ("python", "typescript", "go", "ruby", "java", "kotlin", "dotnet")
 # What each language needs on the PATH, and how to ask for its version. The
 # versions the machines need: docs/ci.md.
 TOOLS = {
-    "python": [],  # the Python that runs this
+    "python": [],  # the Python that runs this, see this_python()
     "typescript": [("node", "--version")],
     "go": [("go", "version")],
     "ruby": [("ruby", "--version")],
@@ -103,10 +104,34 @@ def ask_tool(tool, question, which=shutil.which):
     return line, None
 
 
+def this_python(version=sys.version_info):
+    """As ask_tool(), of the Python that runs this and the SDK's tests. macOS'
+    own is 3.9: nothing newer may be used here."""
+    said = "Python " + ".".join(map(str, version[:3]))
+    if tuple(version[:2]) < (3, 9):
+        return None, f"{said} ({sys.executable}) is too old: 3.9 or newer is needed"
+    return said, None
+
+
+def ask_tools(language, which=shutil.which):
+    if language == "python":
+        return [this_python()]
+    return [ask_tool(tool, question, which) for tool, question in TOOLS[language]]
+
+
 def missing_tools(language, which=shutil.which):
     """What keeps this language from running here; empty when nothing does."""
-    answers = [ask_tool(tool, question, which) for tool, question in TOOLS[language]]
-    return [problem for _, problem in answers if problem]
+    return [problem for _, problem in ask_tools(language, which) if problem]
+
+
+@contextlib.contextmanager
+def work_folder():
+    """A temporary folder. What of it can't be removed is no failure of the run."""
+    folder = tempfile.mkdtemp(prefix="nsb-sdk-")
+    try:
+        yield folder
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
 
 
 def command(language, files, own_temp=Path("/tmp/nsb"), windows=WINDOWS, which=shutil.which):
@@ -396,8 +421,7 @@ def main():
     if args.tools:
         found = []
         for language in languages:
-            for tool, question in TOOLS[language]:
-                version, problem = ask_tool(tool, question)
+            for version, problem in ask_tools(language):
                 found.append(problem is None)
                 print(f"{language}: {version if problem is None else 'MISSING: ' + problem}")
         return 0 if all(found) else 1
@@ -413,7 +437,7 @@ def main():
     print(f"run {run_id}", flush=True)
 
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
-    with tempfile.TemporaryDirectory(prefix="nsb-sdk-", ignore_cleanup_errors=True) as tmp:
+    with work_folder() as tmp:
         work = Path(tmp).resolve()
         sdk, served = work / "sdk", work / "release"
         shutil.copytree(ROOT / "sdk", sdk, ignore=shutil.ignore_patterns(*BUILD_FOLDERS))

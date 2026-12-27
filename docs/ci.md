@@ -209,7 +209,7 @@ administrator rights):
 
 | Language | Needs | A setup action can bring it |
 |---|---|---|
-| all, Python | Python 3.9 or newer (3.12 in the checks); the script itself needs 3.10 | put it in the image: `setup-python`'s builds are made for GitHub's own machines |
+| all, Python | Python 3.9 or newer (3.12 in the checks), as macOS has it; `--tools` says when it is older | put it in the image: `setup-python`'s builds are made for GitHub's own machines |
 | TypeScript | Node.js 24 or newer | `actions/setup-node` |
 | Go | Go 1.27 | `actions/setup-go` |
 | Ruby | Ruby 2.6 or newer (3.3 in the checks) with minitest 5; on Windows with Fiddle (RubyInstaller) | put it in the image, as with Python |

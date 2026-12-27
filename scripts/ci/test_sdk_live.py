@@ -151,6 +151,17 @@ class Runner(unittest.TestCase):
         version, problem = live.ask_tool("java", "--version", which=lambda tool: sys.executable)
         self.assertEqual((version.split()[0], problem), ("Python", None))
 
+    def test_a_python_that_is_too_old_is_named(self):
+        self.assertEqual(live.this_python((3, 9, 6, "final", 0)), ("Python 3.9.6", None))
+        old = f"Python 3.8.20 ({sys.executable}) is too old: 3.9 or newer is needed"
+        self.assertEqual(live.this_python((3, 8, 20, "final", 0)), (None, old))
+        with mock.patch.object(live, "this_python", lambda: (None, old)):
+            self.assertEqual(live.missing_tools("python"), [old])
+        said = subprocess.run([sys.executable, str(ROOT / "scripts/sdk/live.py"), "--tools", "python"],
+                              capture_output=True, text=True)
+        self.assertEqual((said.returncode, said.stderr), (0, ""))
+        self.assertEqual(said.stdout, "python: Python %d.%d.%d\n" % sys.version_info[:3])
+
     def test_the_arguments_after_the_files_are_minitests(self):
         ruby = shutil.which("ruby")
         if not ruby:
