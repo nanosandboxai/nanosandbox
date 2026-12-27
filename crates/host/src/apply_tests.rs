@@ -581,47 +581,104 @@ fn write_copy(dir: &Path, project: &Path, hash: &str) {
     std::fs::write(dir.join("deploy.json"), r#"{"extra_mounts_json":"[]"}"#).unwrap();
 }
 
-/// A folder that is no git repository, with or without repositories in it, is
-/// shared into the sandbox on Windows, as it is on macOS and Linux. A copy on
-/// the sandbox's disk could not be saved.
+/// What a new sandbox of `c` works on, planned for Windows or not: the host
+/// folder mounted read-write at the project's place, unless `c`'s config has the
+/// runtime clone it to the sandbox's disk.
+fn works_in(c: &sandbox::AgentSandboxConfig, dir: &Path, windows: bool) -> (PathBuf, ApplyPlan) {
+    let p = plan_apply_on(c, dir, false, windows).unwrap();
+    let mounts: Vec<runtime_config::ExtraMount> =
+        serde_json::from_str(&p.extra_mounts_json).unwrap();
+    let at = mounts.iter().find(|m| m.target == "/work").unwrap();
+    assert!(!at.readonly);
+    (PathBuf::from(&at.host_path), p)
+}
+
+/// One rule on every system: `nanosb apply` works in the project folder itself,
+/// whatever is in it and whatever the file says of a branch or a mode. The one
+/// exception is Windows with `mode: isolated` written for a git repository.
 #[test]
-fn apply_on_windows_shares_a_folder_that_is_no_repository() {
+fn apply_works_in_the_project_folder_on_every_system() {
     use runtime_config::WorkspaceMode::{Isolated, Shared};
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().join("sandboxes/web");
-    let folder = root.path().join("folder");
-    std::fs::create_dir_all(&folder).unwrap();
-    let c = project_config(&folder);
-    let shared_there = |p: &ApplyPlan| {
-        let mounts: Vec<runtime_config::ExtraMount> =
-            serde_json::from_str(&p.extra_mounts_json).unwrap();
-        mounts
-            .iter()
-            .any(|m| m.target == "/work" && Path::new(&m.host_path) == folder && !m.readonly)
-    };
-    for repositories in [false, true] {
-        if repositories {
-            std::fs::create_dir_all(folder.join("a/.git")).unwrap();
+    let (repo, several, plain) = (
+        root.path().join("repo"),
+        root.path().join("several"),
+        root.path().join("plain"),
+    );
+    for d in [repo.join(".git"), several.join("a/.git"), plain.clone()] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    for folder in [&repo, &several, &plain] {
+        let unsaid = project_config(folder);
+        let mut branch = unsaid.clone();
+        branch.sandbox.project.as_mut().unwrap().branch = Some("sb/x".into());
+        let mut shared = unsaid.clone();
+        shared.sandbox.workspace_mode = Shared;
+        for c in [&unsaid, &branch, &shared] {
+            for windows in [false, true] {
+                let (at, p) = works_in(c, &dir, windows);
+                assert_eq!((&at, &p.notice), (folder, &None), "windows: {windows}");
+                // The Windows runtime mounts what is planned only when told so.
+                assert!(!windows || p.config_json.contains(r#""workspace_mode":"shared""#));
+            }
+        }
+        let mut isolated = unsaid.clone();
+        isolated.own_disk = true;
+        let (at, p) = works_in(&isolated, &dir, false);
+        assert_eq!((&at, p.notice), (folder, None));
+        let (_, p) = works_in(&isolated, &dir, true);
+        if *folder == repo {
+            assert_eq!((p.rc.workspace_mode, p.notice), (Isolated, None));
+        } else {
+            assert_eq!(p.rc.workspace_mode, Shared);
+            let notice = p.notice.unwrap();
+            assert!(notice.contains("works in the folder itself"), "{notice}");
+        }
+    }
+    // Elsewhere nothing changed: an update makes no sandbox again.
+    let (_, p) = works_in(&project_config(&repo), &dir, false);
+    assert!(p.config_json.contains(r#""workspace_mode":"isolated""#));
+}
+
+/// A sandbox made while its own disk was the default keeps it: the same file
+/// starts it unchanged, and `apply` says how to change over.
+#[test]
+fn apply_on_windows_keeps_the_disk_a_sandbox_has() {
+    use runtime_config::WorkspaceMode::Isolated;
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("sandboxes/web");
+    let repo = root.path().join("repo");
+    std::fs::create_dir_all(repo.join(".git")).unwrap();
+    let c = project_config(&repo);
+    let before = plan_apply_on(&c, &dir, false, false).unwrap();
+    write_copy(&dir, &repo, &before.desired_hash);
+    for (saved, says) in [(false, "each stop saves"), (true, "refs/nanosb/a1")] {
+        if saved {
+            let saved = ("abc".to_string(), "refs/nanosb/a1".to_string());
+            crate::deploy::record_work(&dir, "t", Ok(saved)).unwrap();
         }
         let p = plan_apply_on(&c, &dir, false, true).unwrap();
-        assert_eq!(p.rc.workspace_mode, Shared);
-        assert!(p.config_json.contains(r#""workspace_mode":"shared""#));
-        assert!(shared_there(&p));
-        let notice = p.notice.unwrap();
-        assert!(notice.contains("works in the folder itself"), "{notice}");
-        // The same share there; nothing new to say.
-        let mac = plan_apply_on(&c, &dir, false, false).unwrap();
-        assert!(shared_there(&mac));
-        assert_eq!(mac.notice, None);
+        assert_eq!(
+            (p.action, p.rc.workspace_mode),
+            (ApplyAction::Started, Isolated)
+        );
+        let notice = p.notice.clone().unwrap();
+        for part in [
+            says,
+            "keeps it",
+            "rm --discard-unsaved web",
+            "`mode: isolated`",
+        ] {
+            assert!(notice.contains(part), "{part}: {notice}");
+        }
+        apply_planned_on(&p, "f", &Fake::default(), false, true).unwrap();
     }
-    // The user's own choice needs no notice.
-    let mut own = c.clone();
-    own.sandbox.workspace_mode = Shared;
-    assert_eq!(plan_apply_on(&own, &dir, false, true).unwrap().notice, None);
-    // A repository is worked on in a clone.
-    std::fs::create_dir(folder.join(".git")).unwrap();
-    let p = plan_apply_on(&c, &dir, false, true).unwrap();
-    assert_eq!((p.rc.workspace_mode, p.notice), (Isolated, None));
+    // Written in the file: as it says, and nothing to tell.
+    let mut said = c.clone();
+    said.own_disk = true;
+    let p = plan_apply_on(&said, &dir, false, true).unwrap();
+    assert_eq!((p.action, p.notice), (ApplyAction::Started, None));
 }
 
 /// A sandbox an earlier version made with a copy of such a folder keeps working

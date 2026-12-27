@@ -440,6 +440,7 @@ fn resolve_with_scope(
             .or_else(|| defaults.workspace.as_ref().and_then(|w| w.mode))
         {
             config.workspace_mode = mode;
+            agent_config.own_disk = mode == WorkspaceMode::Isolated;
         }
         if let Some(fr) = def
             .workspace
@@ -1089,6 +1090,7 @@ sandboxes:
             .unwrap();
         assert_eq!(a.sandbox.workspace_mode, WorkspaceMode::Shared);
         assert_eq!(b.sandbox.workspace_mode, WorkspaceMode::Isolated);
+        assert!(!a.own_disk && b.own_disk);
         assert!(!a.sandbox.fresh_rootfs);
         assert!(b.sandbox.fresh_rootfs);
     }

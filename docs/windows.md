@@ -247,24 +247,36 @@ until you remove them, and say so when they start:
 - For a folder with several repositories those versions could not save: start the
   sandbox and copy out what you need.
 
-**`nanosb apply`** and the desktop's *Import sandbox.yml*: `workspace.mode` in `sandbox.yml` picks how a `project:` reaches the sandbox:
+**`nanosb apply`** and the desktop's *Import sandbox.yml* work in the project
+folder itself, as on macOS and Linux: what the sandbox changes or deletes there is
+changed at once, in a git repository on the branch you have checked out, and
+repositories inside the folder are worked on where they are. `branch:` and
+`auto_sync:` have no effect then. What differs on Windows is under `shared` below.
+`workspace.mode` in `sandbox.yml`:
 
-- **A folder that is no git repository itself** is shared into the sandbox
-  whatever the mode says, as on macOS and Linux, repositories inside it included:
-  the sandbox works in the folder, and what it changes or deletes there is
-  changed at once. `nanosb apply` says so in a notice, the app in the import's
-  preview. The limits of `shared` below hold. (0.4.0-rc1 to rc5 gave the sandbox a copy on
-  its own disk, in which repositories were empty folders, and no save could bring
-  anything back from it. Such a sandbox keeps its copy: it starts as before with a
-  notice, and always counts as unsaved, so a remove asks. Start it, copy out what
-  you need, remove it with `nanosb rm --discard-unsaved`, and apply the file
-  again.)
-- **`isolated` (default)**: the sandbox works on its own git clone on the
+- **Not written (default), or `shared`**: the project folder itself.
+- **`isolated`**: only Windows does something else then: the project is cloned to
+  the sandbox's own disk. For many small files and for file watchers inside the
+  project that is faster and closer to Linux, but the work is not in your folder
+  until it is saved, and a save does not bring everything (below). It needs a git
+  repository with a commit; any other folder is shared anyway, and `apply` says so.
+
+**Changed after 0.4.0-rc5:** up to it `isolated` was the default on Windows. A
+sandbox made then keeps its own disk, also after an update: nothing is switched
+while work may be there alone. `nanosb apply` starts it as before and says how to
+change over: stop it (that saves its commits), copy out what git ignores, `nanosb rm
+--discard-unsaved`, and apply again. To keep it that way, write `mode: isolated`.
+(For a folder that is no git repository 0.4.0-rc1 to rc5 made a copy that no save can
+bring back, with repositories in it as empty folders. Such a sandbox starts as
+before with a notice, and always counts as unsaved: copy out what you need.)
+
+In detail:
+
+- **`isolated`**: the sandbox works on its own git clone on the
   guest's disk. Changes move by git, every 2 s with `auto_sync: true`: your
   branches into the guest (`refs/remotes/host/*`), the sandbox's branch into
   your repository's `refs/nanosb/<id>`. No branch of yours is written; merge
-  that ref (`/apply`, or `git merge refs/nanosb/<id>`) as on macOS and Linux. None of the share limits below apply. Recommended on
-  Windows. Every stop first commits what is not committed yet (in each
+  that ref (`/apply`, or `git merge refs/nanosb/<id>`) as on macOS and Linux. None of the share limits below apply. Every stop first commits what is not committed yet (in each
   worktree, as the sandbox's user, without hooks) and brings the sandbox's
   branch to `refs/nanosb/<id>`, its other branches, a detached HEAD, stashes
   and other worktrees with work of their own to `refs/nanosb-more/<id>/…`, and

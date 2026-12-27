@@ -32,9 +32,10 @@ error past 64 MB of output (`exec_stream` has no limit).
 Surface that changed with this release, to copy into the CLI pages:
 
 - **Windows: the desktop app and the TUI share the host's clone of the project
-  into the sandbox**, as on macOS and Linux; `nanosb apply` keeps an `isolated`
-  git project on the sandbox's own disk and shares a folder that is no git
-  repository, with a notice; a sandbox with a project on its
+  into the sandbox**, as on macOS and Linux; `nanosb apply`
+  works in the project folder itself on Windows too (up to 0.4.0-rc5 the default was a
+  clone on the sandbox's own disk; now only with `workspace.mode: isolated` written in
+  the file, and for sandboxes that have one, which keep it); a sandbox with a project on its
   own disk is never deleted unasked, also when its last save was complete:
   `nanosb rm`, `gc` and `apply --prune` keep it until `nanosb rm
   --discard-unsaved`, `nanosb restart --new-disk` needs `--discard-unsaved` too, and

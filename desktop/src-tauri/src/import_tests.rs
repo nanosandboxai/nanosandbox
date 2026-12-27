@@ -1263,14 +1263,14 @@ fn imported_agents_apply_to_their_own_files_without_a_pane() {
     }
 }
 
-/// On Windows an entry whose project is no git repository says before Apply
-/// that the sandbox works in the folder itself; elsewhere every project does.
+/// Every project is worked on in its own folder. On Windows an entry that asks
+/// for the sandbox's own disk says before Apply when that can't be.
 #[test]
 fn the_preview_says_where_a_plain_folder_is_worked_on() {
     let tmp = tempfile::tempdir().unwrap();
     std::fs::create_dir(tmp.path().join("folder")).unwrap();
     let file = tmp.path().join("sandbox.yml");
-    let yml = "sandboxes:\n  one:\n    image: alpine\n    project:\n      path: ./folder\n  two:\n    image: alpine\n";
+    let yml = "sandboxes:\n  one:\n    image: alpine\n    project:\n      path: ./folder\n    workspace:\n      mode: isolated\n  two:\n    image: alpine\n    project:\n      path: ./folder\n";
     std::fs::write(&file, yml).unwrap();
     let p = preview(&file, false, None, &tmp.path().join("sandboxes")).unwrap();
     let notice = entry(&p, "one").notice.clone();

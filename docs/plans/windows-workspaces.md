@@ -7,6 +7,9 @@
 > Linux. What follows holds for `nanosb apply` and the desktop's *Import
 > sandbox.yml*.
 >
+> **Superseded: the default** (2026-12-27): without a `mode` in the file the project
+> folder itself is shared, as on macOS and Linux. `isolated` is optional.
+>
 > **Superseded for a folder that is no git repository** (2026-12-26): it is shared,
 > as on macOS and Linux, never snapshotted. The guest's branch comes to
 > `refs/nanosb/<id>` at every stop, whatever `auto_sync` says. `docs/windows.md`

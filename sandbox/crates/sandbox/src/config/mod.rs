@@ -521,6 +521,12 @@ pub struct ResolvedAgentConfig {
 pub struct AgentSandboxConfig {
     /// VM-level sandbox configuration.
     pub sandbox: runtime_config::SandboxConfig,
+    /// The file says `workspace.mode: isolated` itself: on Windows `nanosb apply`
+    /// then keeps the project on the sandbox's own disk. Not said (the runtime
+    /// config's default reads the same), it works in the project folder, as it
+    /// always does on macOS and Linux.
+    #[serde(default)]
+    pub own_disk: bool,
     /// MCP server definitions.
     pub mcp_servers: HashMap<String, McpServerConfig>,
     /// Agent definition name from registry.
@@ -558,6 +564,7 @@ pub struct AgentSandboxConfig {
 impl Default for AgentSandboxConfig {
     fn default() -> Self {
         Self {
+            own_disk: false,
             sandbox: runtime_config::SandboxConfig::default(),
             mcp_servers: HashMap::new(),
             agent: None,

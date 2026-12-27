@@ -1079,14 +1079,21 @@ fn folder_copy_notice(project: &runtime_config::ProjectConfig) -> String {
     )
 }
 
-/// `nanosb apply` on Windows with a project folder that is no git repository
-/// itself: `config`, planned for the sandbox in `sandbox_dir`, shares the folder
-/// into the sandbox, as on macOS and Linux, repositories inside it included. A
-/// copy on the sandbox's own disk could never be saved back. A sandbox that has
-/// such a copy keeps it. Returns what to tell the user.
-pub(crate) fn share_plain_folder(
+/// Where `nanosb apply` has the sandbox in `sandbox_dir` work: in the project
+/// folder itself, on every system, whatever is in it (macOS and Linux never do
+/// anything else: the folder is mounted). Only Windows can also keep a clone on
+/// the sandbox's own disk, and does so in two cases:
+///
+/// - the file says so (`own_disk`: `workspace.mode: isolated`) and the project is
+///   a git repository; into any other folder nothing could be saved back,
+/// - the sandbox has one already: work may be there alone, so it stays.
+///
+/// Sets `config`'s mode accordingly. Returns what to tell the user, where it is
+/// not what the file says or the sandbox differs from a new one.
+pub(crate) fn place_workspace(
     sandbox_dir: &Path,
     config: &mut runtime_config::SandboxConfig,
+    own_disk: bool,
     windows: bool,
 ) -> Option<String> {
     use runtime_config::WorkspaceMode;
@@ -1094,18 +1101,41 @@ pub(crate) fn share_plain_folder(
         return None;
     }
     let project = config.project.as_ref()?;
-    if !is_no_repository(&project.path) {
+    let there = workspace_on_its_disk(sandbox_dir, windows).ok().flatten();
+    if let Some(there) = there.filter(|p| same_place(p, project)) {
+        if is_no_repository(&there.path) {
+            return Some(folder_copy_notice(&there));
+        }
+        return (!own_disk).then(|| own_disk_notice(sandbox_dir, &there, windows));
+    }
+    if own_disk && !is_no_repository(&project.path) {
         return None;
     }
-    if let Some(copy) = folder_copy(sandbox_dir, windows).filter(|p| same_place(p, project)) {
-        return Some(folder_copy_notice(&copy));
-    }
-    let notice = format!(
-        "{} is no git repository, so the sandbox works in the folder itself: what it changes or deletes there, repositories inside it included, is changed at once.",
-        project.path.display()
-    );
+    let notice = own_disk.then(|| {
+        format!(
+            "{} is no git repository, so the sandbox can't keep it on its own disk (`mode: isolated`): it works in the folder itself, and what it changes or deletes there is changed at once.",
+            project.path.display()
+        )
+    });
     config.workspace_mode = WorkspaceMode::Shared;
-    Some(notice)
+    notice
+}
+
+fn own_disk_notice(
+    sandbox_dir: &Path,
+    project: &runtime_config::ProjectConfig,
+    windows: bool,
+) -> String {
+    let saved = match saved_work_on(sandbox_dir, windows) {
+        Some(at) => format!("its last stop saved its commits as {at}"),
+        None => "each stop saves its commits to the project, under refs/nanosb/".to_string(),
+    };
+    let name = sandbox_dir.file_name().unwrap_or_default();
+    let name = name.to_string_lossy();
+    format!(
+        "this sandbox was made with a clone of {} on its own disk and keeps it; {saved}. A new one works in the folder itself, as on macOS and Linux. To change over: stop it, copy out what git ignores, `nanosb rm --discard-unsaved {name}`, and apply again. To keep it this way, write `mode: isolated` under `workspace:`.",
+        project.path.display()
+    )
 }
 
 /// The same project at the same place in the guest.

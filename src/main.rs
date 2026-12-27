@@ -1338,10 +1338,8 @@ mod cli {
                 eprintln!("apply: {} -> {}", name, action);
             }
 
-            if planned.action != nanosb_host::apply::ApplyAction::Unchanged {
-                if let Some(n) = &planned.notice {
-                    eprintln!("{} {name}: {n}", "notice:".yellow());
-                }
+            if let Some(n) = &planned.notice {
+                eprintln!("{} {name}: {n}", "notice:".yellow());
             }
 
             if dry_run {

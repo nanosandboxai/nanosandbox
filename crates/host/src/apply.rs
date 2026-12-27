@@ -331,7 +331,7 @@ pub struct ApplyPlan {
     /// current salt (what its supervisor records once the salt exists).
     pub desired_hash: String,
     /// What the user has to know of where the sandbox works
-    /// ([`crate::deploy::share_plain_folder`]).
+    /// ([`crate::deploy::place_workspace`]).
     pub notice: Option<String>,
 }
 
@@ -353,7 +353,7 @@ fn plan_apply_on(
     windows: bool,
 ) -> anyhow::Result<ApplyPlan> {
     let (plan, mut rc) = crate::agent::deploy_plan_for(config, sandbox_dir)?;
-    let notice = crate::deploy::share_plain_folder(sandbox_dir, &mut rc, windows);
+    let notice = crate::deploy::place_workspace(sandbox_dir, &mut rc, config.own_disk, windows);
     // Said by the dry run and the desktop's preview; the apply itself refuses.
     let refused = crate::deploy::refuse_disk_loss_on(sandbox_dir, &rc, windows);
     let notice = refused.err().or(notice);
