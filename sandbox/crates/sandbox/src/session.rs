@@ -251,13 +251,18 @@ fn servers_of(config: &mut AgentSandboxConfig) -> Vec<&mut HashMap<String, McpSe
         .collect()
 }
 
+/// Stands for a value that is not saved, as an empty one can be meant.
+const NOT_SAVED: &str = "(not saved)";
+
 /// Take the values of variables out of `config`: its `env`, registry logins,
 /// and what an MCP server is given (`env`, `headers`, `url`; the names in the
 /// first two stay). Returns the names in `env`.
 fn take_values(config: &mut AgentSandboxConfig) -> Vec<String> {
     for server in servers_of(config).into_iter().flat_map(|s| s.values_mut()) {
         let values = server.env.values_mut().chain(server.headers.values_mut());
-        values.for_each(String::clear);
+        values
+            .filter(|v| !v.is_empty())
+            .for_each(|v| *v = NOT_SAVED.into());
         server.url = None;
     }
     if let Some(docker) = config.sandbox.docker.as_mut() {
@@ -294,8 +299,8 @@ pub fn give_back(config: &mut AgentSandboxConfig, now: Option<&AgentSandboxConfi
             }
             let no_address = server.transport.is_remote() && server.url.is_none();
             let given = server.env.len() + server.headers.len();
-            server.env.retain(|_, v| !v.is_empty());
-            server.headers.retain(|_, v| !v.is_empty());
+            server.env.retain(|_, v| v != NOT_SAVED);
+            server.headers.retain(|_, v| v != NOT_SAVED);
             if no_address || server.env.len() + server.headers.len() < given {
                 lacking.insert(name.clone());
             }
@@ -658,7 +663,7 @@ mod tests {
         let mut s = make_test_session(project);
         let config = &mut s.panels[0].config;
         config.sandbox.env = [("A".to_string(), "marker-env".to_string())].into();
-        let local = serde_json::json!({"command": "c", "env": {"T": "marker-local"}});
+        let local = serde_json::json!({"command": "c", "env": {"T": "marker-local", "EMPTY": ""}});
         let remote = serde_json::json!({
             "type": "http", "url": "https://h/marker-url", "headers": {"X": "marker-header"}
         });
@@ -705,7 +710,11 @@ mod tests {
         // No sandbox.yml this time.
         let mut config = saved.clone();
         assert_eq!(give_back(&mut config, None), ["local", "remote"]);
-        assert!(config.mcp_servers["local"].env.is_empty());
+        let env = &config.mcp_servers["local"].env;
+        assert_eq!(
+            env.iter().collect::<Vec<_>>(),
+            [(&"EMPTY".into(), &"".into())]
+        );
         assert_eq!(config.mcp_servers["plain"].command, "p");
         assert!(config.resolved_agent.unwrap().mcp_servers.is_empty());
 
