@@ -345,7 +345,8 @@ In detail:
 **What differs from macOS and Linux when a sandbox works in your own folder:**
 
 - **Line ends.** Git for Windows checks files out with CRLF by default. git in the
-  sandbox is told so (`core.autocrlf=input`, by environment, git 2.31 or newer): it
+  sandbox is told so (`core.autocrlf=input` in `GIT_CONFIG_PARAMETERS`; a setting of your own in the
+  sandbox's `env:` counts instead): it
   sees no change in them and commits LF. New files, and files that git in the sandbox
   checks out, have LF; git on Windows takes them as unchanged. A script that was
   checked out with CRLF does not run in the sandbox: give it `eol=lf` in
