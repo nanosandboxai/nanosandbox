@@ -603,6 +603,21 @@ fn dns_zones(config: &SandboxConfig) -> Result<Vec<nanosb_win_net::DnsZone>> {
     Ok(nanosb_win_net::dns_zones_for(names))
 }
 
+/// The environment of the guest's boot. `own_folder`: the user's own folder it works
+/// in, for whose git it gets settings; they hold the user's own of that name too, and
+/// so go over them.
+fn boot_env(
+    config: &SandboxConfig,
+    tty: bool,
+    own_folder: Option<&Path>,
+) -> HashMap<String, String> {
+    let mut env: HashMap<String, String> = guest_env(config, tty).into_iter().collect();
+    if let Some(folder) = own_folder {
+        env.extend(workspace::folder_git_env(folder, &config.env));
+    }
+    env
+}
+
 /// Guest environment: the config's variables plus what the libkrun driver
 /// adds in next mode and the agent's startup config.
 fn guest_env(config: &SandboxConfig, tty: bool) -> BTreeMap<String, String> {
@@ -956,11 +971,8 @@ impl WhpRuntime {
                     .find(at)
                     .is_some_and(|m| Path::new(&m.host_path) == p.path)
         });
-        if let Some(p) = own_folder {
-            spec.env
-                .extend(workspace::folder_git_env(&p.path, &config.env));
-        }
-        spec.env.extend(guest_env(&config, tty));
+        let own_folder = own_folder.map(|p| p.path.as_path());
+        spec.env.extend(boot_env(&config, tty, own_folder));
         spec.env.extend(docker_env(&config));
         // (After the sandbox's own variables: it is ours to say.)
         spec.env.remove(runtime_config::BOOT_END_ENV);
@@ -1716,6 +1728,21 @@ mod tests {
         assert!(!e.contains_key("NANOSB_PIDS_MAX"), "no limit unless asked");
         c.max_pids = 64;
         assert_eq!(guest_env(&c, true)["NANOSB_PIDS_MAX"], "64");
+    }
+
+    /// The user's own settings for git by environment, and ours beside them.
+    #[test]
+    fn the_boot_has_both_the_users_git_settings_and_ours() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut c = cfg();
+        let name = "GIT_CONFIG_PARAMETERS";
+        c.env.insert(name.into(), "'user.name=me'".into());
+        let env = boot_env(&c, true, Some(tmp.path()));
+        assert_eq!(
+            env[name],
+            "'gc.auto=0' 'maintenance.auto=false' 'user.name=me'"
+        );
+        assert_eq!(boot_env(&c, true, None)[name], "'user.name=me'");
     }
 
     #[test]
