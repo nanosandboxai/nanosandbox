@@ -632,7 +632,7 @@ pub(crate) async fn shut_down(
     } else {
         // Full teardown: auto-commit + sync + remove clones.
         for panel in &mut app.panels {
-            let name = panel.supervisor_name().map(str::to_string);
+            let name = panel.sandbox_name().map(str::to_string);
             let runs = name.as_ref().is_some_and(|n| still_running.contains(n));
             if let Some(mut pm) = panel.project_mount.take() {
                 if runs {
@@ -1387,7 +1387,7 @@ async fn handle_event_inner(
                             // moment more. A clone it still writes to
                             // stays with the panel (/kill saves it), and so
                             // does one that can't be saved. Off the event loop.
-                            let name = panel.supervisor_name().map(str::to_string);
+                            let name = panel.sandbox_name().map(str::to_string);
                             let mount = panel.project_mount.clone();
                             let clone = mount.as_ref().and_then(|m| m.worktree_base.clone());
                             if let (Some(mut mount), Some(clone)) = (mount, clone) {
@@ -1761,14 +1761,13 @@ pub(crate) fn prelaunch_report(checks: &[nanosb_host::doctor::Check]) -> (Vec<St
 }
 
 /// Save the project work of the stopped sandbox `name` and remove its clone
-/// ([`nanosb_host::agent::save_and_remove_clone`]).
+/// ([`nanosb_host::agent::save_and_remove_clone`]), unless another works in it.
 fn save_clone(
     name: Option<&str>,
     mount: &mut sandbox::ProjectMount,
 ) -> Result<Vec<String>, String> {
-    let Some(name) = name else {
-        return mount.teardown_with_notes();
-    };
+    // Every panel with a clone has one ([`AgentPanel::sandbox_name`]).
+    let name = name.ok_or("its sandbox is not known")?;
     let dir = supervisor_sandbox_dir(name);
     let clone = mount.worktree_base.clone().unwrap_or_default();
     let end = nanosb_host::agent::save_and_remove_clone(&dir, None, mount).map_err(|e| {
@@ -2005,7 +2004,7 @@ fn finish_kill(
             None => Ok(None),
             // Off the event loop; Esc keeps the clone meanwhile.
             Some(mut mount) => {
-                let name = panel.supervisor_name().map(str::to_string);
+                let name = panel.sandbox_name().map(str::to_string);
                 let what = format!(
                     "Saving the project work of '{}' (Esc keeps the clone as it is)",
                     panel.agent_name

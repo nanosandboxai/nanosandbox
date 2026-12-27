@@ -1929,6 +1929,7 @@ async fn kill_says_where_a_moved_clone_was_saved() {
         }
         let mut app = App::new();
         let mut panel = AgentPanel::new("claude");
+        panel.original_config = config_of("moved-clone");
         panel.project_mount = Some(pm);
         app.panels.push(panel);
         app.focused_panel = 0;
@@ -1983,6 +1984,13 @@ async fn saved(
     }
 }
 
+/// A config of the sandbox `name`: every panel with a clone has one.
+fn config_of(name: &str) -> Option<sandbox::AgentSandboxConfig> {
+    ensure_fake_running_supervisor();
+    let config = sandbox::AgentSandboxConfig::builder().name(name).build();
+    Some(config)
+}
+
 /// A project `project` in `tmp` with a clone `id` that has work in it.
 fn worked_project(tmp: &std::path::Path, id: &str) -> (std::path::PathBuf, AgentPanel) {
     let src = tmp.join("project");
@@ -2005,6 +2013,7 @@ fn worked_project(tmp: &std::path::Path, id: &str) -> (std::path::PathBuf, Agent
     let clone = pm.setup_in(&tmp.join("clones"), id, &auto).unwrap();
     std::fs::write(clone.join("work"), "w").unwrap();
     let mut panel = AgentPanel::new("claude");
+    panel.original_config = config_of(id);
     panel.project_mount = Some(pm);
     (clone, panel)
 }
@@ -4656,6 +4665,49 @@ mod a_start_under_way {
         assert_eq!(again.panels[0].clone_path.as_ref(), Some(&stray));
         assert!(stray.join("work").exists());
         assert_eq!(saved_refs(&of_session), "");
+    }
+
+    /// A clone that a fork works in too stays, also when the panel's sandbox was
+    /// never started.
+    #[tokio::test]
+    async fn the_clone_of_a_fork_stays_when_the_start_failed() {
+        for destroy in [false, true] {
+            let (mut c, clone) = Case::with_work_and_env("forked", "runs").await;
+            let project = c.app.project_path.clone().unwrap();
+            let session = c.quit(&project).await;
+            let fork = format!("{}-fork", c.name);
+            let records = sandbox_dir(&fork);
+            std::fs::create_dir_all(&records).unwrap();
+            for file in ["config.json", "deploy.json"] {
+                let copy = std::fs::read(sandbox_dir(&c.name).join(file)).unwrap();
+                std::fs::write(records.join(file), copy).unwrap();
+            }
+            let state = serde_json::json!({
+                "sandbox_name": fork, "state": "stopped", "pid": null, "exit_code": 0,
+                "started_at": "t", "config_hash": "h",
+            });
+            std::fs::write(records.join("state.json"), state.to_string()).unwrap();
+
+            std::env::set_var("NANOSB_BINARY_PATH", "/usr/bin/false");
+            c.resume(&session).await;
+            assert!(c.error().is_some());
+            assert_eq!(c.app.panels[0].supervisor_name(), None);
+            if destroy {
+                c.app.project_path = Some(project);
+                handle_command(&mut c.app, Command::Destroy, &c.tx).await;
+                shut_down(&mut c.app, &mut c.rx, None).await;
+            } else {
+                let kill = Command::Kill {
+                    panel: None,
+                    keep_clone: false,
+                };
+                handle_command(&mut c.app, kill, &c.tx).await;
+                c.until("it is killed", |c| c.app.panels.is_empty()).await;
+            }
+            let there = clone.join("work").exists();
+            let _ = std::fs::remove_dir_all(&records);
+            assert!(there, "the fork's clone is gone (destroy: {destroy})");
+        }
     }
 
     /// A panel that joined a sandbox does not know its clone. A start that failed

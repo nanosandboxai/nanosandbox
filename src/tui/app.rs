@@ -543,6 +543,14 @@ impl AgentPanel {
         }
     }
 
+    /// The name of the panel's sandbox, also of one that never ran.
+    pub fn sandbox_name(&self) -> Option<&str> {
+        let config = self.original_config.as_ref();
+        self.supervisor_name()
+            .or(config.map(|c| c.sandbox.name.as_str()))
+            .filter(|name| !name.is_empty())
+    }
+
     pub fn set_supervisor(&mut self, name: String) {
         self.backend = Some(PanelBackend::Supervisor { name });
     }
