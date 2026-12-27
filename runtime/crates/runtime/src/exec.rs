@@ -1534,15 +1534,18 @@ impl Stops {
     /// Wait for more of the answer; `false` once the limit has passed while the VM
     /// ran.
     fn more(&self, stream: &LocalStream) -> ExecResultT<bool> {
-        let mut waited = Duration::ZERO;
-        while waited < self.after {
-            let look = (self.after - waited).min(Duration::from_secs(1));
-            if wait_readable(stream, Instant::now() + look)? {
+        // In small steps: one in which the VM went on would count as a whole.
+        let step = (self.after / 20).clamp(Duration::from_millis(1), Duration::from_millis(500));
+        let mut silent = Duration::ZERO;
+        while silent < self.after {
+            if wait_readable(stream, Instant::now() + step)? {
                 return Ok(true);
             }
-            if !self.still.as_ref().is_some_and(|still| still()) {
-                waited += look;
-            }
+            silent = match self.still.as_ref().is_some_and(|still| still()) {
+                // It has the whole time again once it goes on.
+                true => Duration::ZERO,
+                false => silent + step,
+            };
         }
         Ok(false)
     }
@@ -2693,13 +2696,14 @@ mod tests {
             s.write_all(&(answer.len() as u32).to_le_bytes()).unwrap();
             s.write_all(&answer.as_bytes()[..5]).unwrap();
             paused.store(true, Ordering::SeqCst);
-            std::thread::sleep(Duration::from_secs(2));
+            std::thread::sleep(Duration::from_millis(2900));
             paused.store(false, Ordering::SeqCst);
-            std::thread::sleep(Duration::from_millis(100));
+            // Less than the limit, though not with a part of the time before.
+            std::thread::sleep(Duration::from_millis(1400));
             s.write_all(&answer.as_bytes()[5..]).unwrap();
         });
         let client = ExecClient::new(&path)
-            .with_io_timeout(Duration::from_millis(500))
+            .with_io_timeout(Duration::from_secs(2))
             .with_standstill(move || still.load(Ordering::SeqCst));
         client.simple_call(&FsRequest::FsWriteClose).unwrap();
         h.join().unwrap();
