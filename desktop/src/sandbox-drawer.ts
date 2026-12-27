@@ -152,9 +152,8 @@ export function headerPlan(row: SandboxRow, caps: readonly string[]): HeaderPlan
 /** Said of a stop or restart past its grace. */
 export const SLOW = "taking longer than usual";
 
-/** A stop's save of its work that moves on (`saving_bytes`): "Saving its work · 12 MB", below 1 MB (git at work counts a little too) without a size (the Rust `stopping::saving_words`). */
+/** A stop's save of its work that moves on (`saving_bytes`): "Saving its work · 12 MB" (the Rust `stopping::saving_words`). */
 export function savingWords(bytes: number): string {
-  if (bytes < 1_000_000) return "Saving its work";
   return `Saving its work · ${Math.ceil(bytes / 1_000_000)} MB`;
 }
 

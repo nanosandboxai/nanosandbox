@@ -313,6 +313,8 @@ fn start_for(
         .and_then(|raw| serde_json::from_str::<Origin>(&raw).ok())
         .unwrap_or_default();
 
+    nanosb_host::agent::refuse_relative_paths(&dir).map_err(anyhow::Error::msg)?;
+
     let boot_env_json = if allow_no_env {
         resolve_boot_env(&origin)
             .ok()

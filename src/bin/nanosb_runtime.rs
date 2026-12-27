@@ -1047,8 +1047,14 @@ fn snapshot_materialize(
         ..spec
     };
     let new_dir = nanosb_host::supervisor::sandbox_dir(&spec.name);
-    // Never over a sandbox that runs or is being started.
-    let _starting = match nanosb_host::starting::claim(&new_dir) {
+    // Never over a sandbox that runs or is being started; nor for one who hung up
+    // while the last run of it ended: they would not know of the sandbox.
+    let caller = writer.try_clone()?;
+    let waiter = nanosb_host::starting::Waiter {
+        say: &|what| eprintln!("{what}"),
+        gone: &|| caller.peer_gone(),
+    };
+    let _starting = match nanosb_host::starting::claim_for(&new_dir, &waiter) {
         Ok(claim) => claim,
         Err(e) => {
             return send(

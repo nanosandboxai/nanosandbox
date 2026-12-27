@@ -3737,7 +3737,10 @@ back.
 Restarting a stopped sandbox re-uses its saved mounts (`deploy.json`): when
 its project clone is gone, Restart is refused with "This sandbox's project
 clone was removed; recreate the sandbox." (`check_restart_mounts`, also in
-the TUI's `/restart` and `nanosb restart`).
+the TUI's `/restart` and `nanosb restart`). A sandbox of which `nanosb apply` of an
+earlier version saved relative paths can't be started before the user says which
+folder they start at: its pane has no Start, and says the command that does it,
+`nanosb restart --from <folder> <name>` (`refuse_relative_paths`).
 
 `/add` has no flag to choose Folder mode for a git repository (a git
 repository always gets a clone; a non-git folder is always used in place),
@@ -4477,7 +4480,7 @@ row goes out at once, without waiting for a list:
   longest time and a margin) it stays `stopping` with
   `overdue` set, and Kill is offered again. Not while a save of its work moves
   on (Windows, `save-progress.json`): then the row carries `saving_bytes`, says
-  "Saving its work · N MB" (no size below 1 MB, as while only git works), and the pane's Stopping the VM step says so too;
+  "Saving its work · N MB", and the pane's Stopping the VM step says so too;
   only once the save stalls (20 s without progress) or after 2 h is it late.
 - A refused or failed request is forgotten at once: the row shows the real
   state again and the error is a notification. A Remove whose stop was taken
@@ -4715,7 +4718,7 @@ Project workspaces):
   skill counts, env key **names** (from `env:` and `env_file` — values never
   reach the page), and mounts. Relative `project`, `env_file` and mount paths
   resolve against the file's directory, as in the CLI (the sheet says which
-  directory). Each entry shows its own validation error; like `nanosb apply`,
+  directory), and are saved as whole paths. Each entry shows its own validation error; like `nanosb apply`,
   one invalid entry blocks Apply for the whole file.
   `env_file` values feed `${VAR}` expansion as in the CLI, but the app reads
   them with `sandbox::load_sandbox_files_isolated`: unlike the CLI loader it
