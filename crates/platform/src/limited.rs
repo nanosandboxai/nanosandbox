@@ -473,7 +473,6 @@ mod tests {
         assert!(t.elapsed() < Duration::from_secs(15), "{:?}", t.elapsed());
     }
 
-    /// It waits for what it started, which works: it is not idle.
     /// Its answer is not whole while something holds its output open, and that is not
     /// waited for either.
     #[cfg(unix)]
@@ -487,6 +486,7 @@ mod tests {
         assert!(start.elapsed() < Duration::from_secs(30));
     }
 
+    /// It waits for what it started, which works: it is not idle.
     #[test]
     fn what_it_started_counts() {
         let ms = Duration::from_millis;
