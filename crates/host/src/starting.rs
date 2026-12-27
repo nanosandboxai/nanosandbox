@@ -35,7 +35,19 @@ pub struct StartClaim {
     dir: PathBuf,
     /// The run whose state was there before, by its `started_at`.
     last_run: Option<String>,
-    lock: File,
+    _lock: Lock,
+}
+
+/// The lock of a sandbox's folder. Not only closed at its end: a process that is being
+/// spawned meanwhile has a copy until it runs its program, which can take a while on a
+/// busy computer.
+#[derive(Debug)]
+struct Lock(File);
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
 }
 
 /// How long a removal waits for a sandbox that was stopped a moment ago to end,
@@ -150,7 +162,7 @@ fn claim_as(
     Ok(StartClaim {
         dir: dir.to_path_buf(),
         last_run: last.map(|s| s.started_at),
-        lock,
+        _lock: lock,
     })
 }
 
@@ -164,7 +176,7 @@ fn take(
     mut ending: Ending,
     create: bool,
     waiter: &Waiter,
-) -> anyhow::Result<std::io::Result<File>> {
+) -> anyhow::Result<std::io::Result<Lock>> {
     let since = Instant::now();
     let lock = lock(dir, within, create, waiter)?;
     let down = wait_down(dir, &mut ending, since, waiter);
@@ -254,7 +266,7 @@ fn lock(
     within: Duration,
     create: bool,
     waiter: &Waiter,
-) -> anyhow::Result<std::io::Result<File>> {
+) -> anyhow::Result<std::io::Result<Lock>> {
     let path = dir.join(LOCK_FILE);
     let until = std::time::Instant::now() + within;
     loop {
@@ -262,7 +274,7 @@ fn lock(
             std::fs::create_dir_all(dir)?;
         }
         match nanosb_platform::sys::try_lock_exclusive(&path) {
-            Ok(Some(lock)) if is_at(&lock, &path) => return Ok(Ok(lock)),
+            Ok(Some(lock)) if is_at(&lock, &path) => return Ok(Ok(Lock(lock))),
             // Its folder was removed before the lock was got.
             Ok(Some(_)) if create => {}
             Ok(Some(_)) => return Ok(Err(std::io::ErrorKind::NotFound.into())),
@@ -283,7 +295,7 @@ fn lock(
 #[derive(Debug)]
 pub struct Held {
     dir: PathBuf,
-    lock: Option<File>,
+    lock: Option<Lock>,
 }
 
 /// Hold the sandbox in `dir` for its removal, waiting up to `within` for a start
@@ -489,9 +501,6 @@ impl Drop for StartClaim {
             let _ = std::fs::remove_file(self.dir.join(file));
         }
         remove_empty(&self.dir);
-        // Not only closed: a process that is being spawned meanwhile has a copy until
-        // it runs its program, which can take a while on a busy computer.
-        let _ = self.lock.unlock();
     }
 }
 
@@ -812,10 +821,14 @@ pub(crate) mod tests {
     fn a_claim_is_given_up_although_a_copy_of_its_lock_is_open() {
         let root = tempfile::tempdir().unwrap();
         let claimed = claim(root.path()).unwrap();
-        let _copy = claimed.lock.try_clone().unwrap();
+        let _copy = claimed._lock.0.try_clone().unwrap();
         assert!(under_way(root.path()));
         std::fs::write(root.path().join("config.json"), "{}").unwrap();
         drop(claimed);
+        // Nor does what a removal held.
+        let held = hold(root.path(), Duration::ZERO).unwrap();
+        let _copy = held.lock.as_ref().unwrap().0.try_clone().unwrap();
+        drop(held);
         claim(root.path()).unwrap();
     }
 
