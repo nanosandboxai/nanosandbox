@@ -1880,6 +1880,16 @@ fn in_use(e: &std::io::Error) -> bool {
     cfg!(windows) && matches!(e.raw_os_error(), Some(5 | 32 | 33))
 }
 
+/// Why a clone whose work is saved stays, as it could not be moved away.
+fn not_moved(e: &std::io::Error, in_use: bool) -> String {
+    match in_use {
+        true => format!(
+            "its work was saved, but another program has a file or folder in it open, so it could not be deleted ({e}): close that program (an editor, a terminal in that folder)"
+        ),
+        false => format!("its work was saved, but it could not be moved away to delete it: {e}"),
+    }
+}
+
 /// Move the folder `from` to `to`. On Windows a folder can't be moved while a file
 /// or folder in it is open: another program (a virus scanner, the app beside the
 /// TUI) is given some time. `keep` is asked before each try; `Err`: its reason.
@@ -2074,11 +2084,7 @@ fn remove_clone(clone: &Path) -> Result<(), String> {
     match move_dir(clone, &aside, &|| keep(Moment::Before))? {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => {
-            return Err(format!(
-                "its work was saved, but it could not be moved away to delete it: {e}"
-            ))
-        }
+        Err(e) => return Err(not_moved(&e, in_use(&e))),
     }
     let stays = |why: String| match put_back(&aside, clone) {
         Ok(()) => why,
@@ -2088,9 +2094,7 @@ fn remove_clone(clone: &Path) -> Result<(), String> {
         return Err(stays(why));
     }
     if let Err(e) = move_dir(&aside, &removed, &|| None)? {
-        return Err(stays(format!(
-            "its work was saved, but it could not be moved away to delete it: {e}"
-        )));
+        return Err(stays(not_moved(&e, in_use(&e))));
     }
     if let Err(e) = std::fs::remove_dir_all(&removed) {
         warn!("could not delete all of {}: {e}", removed.display());
@@ -6365,6 +6369,14 @@ pub(crate) mod tests {
         assert!(!dir.exists());
     }
 
+    #[test]
+    fn a_clone_that_a_program_holds_open_is_said_to_be() {
+        let e = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        let (open, other) = (not_moved(&e, true), not_moved(&e, false));
+        assert!(open.contains("close that program") && open.contains(&e.to_string()));
+        assert!(!other.contains("program") && other.contains(&e.to_string()));
+    }
+
     /// What is read of a clone that is moved away or deleted meanwhile is not committed
     /// as deletions.
     #[test]
@@ -6375,7 +6387,28 @@ pub(crate) mod tests {
         let own = UserRepo::of(&src, Some(&clone)).unwrap();
         let git = CloneGit::open_to_save(&clone, &own).unwrap();
         let away = clone.with_file_name(".aside-goes0001-1");
-        std::fs::rename(&clone, &away).unwrap();
+        let moved = std::fs::rename(&clone, &away);
+        if cfg!(windows) {
+            // It can't go there while it is read: the move is refused, and the save whole.
+            assert!(moved.is_err_and(|e| in_use(&e)));
+            auto_save(&git, &own.open().unwrap()).unwrap();
+            // A removal says what is in its way, and leaves the clone.
+            let why = pm.teardown_with_notes().unwrap_err();
+            assert!(
+                why.contains("another program has a file or folder in it open"),
+                "{why}"
+            );
+            assert!(clone.join("work.txt").exists() && clone.join("more.txt").exists());
+            drop(git);
+            pm.suspend().unwrap();
+            for file in ["work.txt", "more.txt"] {
+                assert!(rev(&src, &format!("refs/nanosb/goes0001:{file}")).is_some());
+            }
+            pm.teardown_with_notes().unwrap();
+            assert!(!clone.exists());
+            return;
+        }
+        moved.unwrap();
         for part in [false, true] {
             if part {
                 std::fs::create_dir(&clone).unwrap();
