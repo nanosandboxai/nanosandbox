@@ -360,7 +360,8 @@ Rules:
    Also run `scripts/set-sdk-version.sh <X.Y.Z>` for the Ruby/Dotnet/Kotlin SDK manifests
    and confirm `scripts/set-sdk-version.sh --check` reports no drift (the `version-drift` gate in `ci.yml`).
 2. Commit `VERSION` + all manifests together (`chore(release): vX.Y.Z`).
-   Before tagging, dry-run the pipeline from the branch:
+   Before tagging, the upgrade suite (`crates/client/tests/upgrade_live.rs`,
+   `docs/ci.md`) has passed on all three systems. Then dry-run the pipeline from the branch:
    `gh workflow run release.yml --ref <branch> -f dry_run=true -f version=X.Y.Z`
    runs every build job, the desktop ones included, and publishes nothing
    (`docs/release-verification.md` §7).
