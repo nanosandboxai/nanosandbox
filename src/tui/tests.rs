@@ -1757,7 +1757,9 @@ async fn restart_gives_up_work_on_a_disk_only_when_told_to() {
         discard_unsaved: true,
     };
     handle_command(&mut app, restart, &tx).await;
-    assert!(nanosb_host::deploy::kept_work(&dir).is_none());
+    assert!(nanosb_host::deploy::asked_work(&dir).is_none());
+    // Until it runs again a remove still asks.
+    assert!(nanosb_host::deploy::kept_work(&dir).is_some());
     for file in ["rw.ext4", "state/talk"] {
         assert_eq!(std::fs::read(dir.join(file)).unwrap(), b"kept");
     }
