@@ -463,8 +463,8 @@ pub struct ExecClient {
     /// Set by [`Self::within`]: its connections are cut when time is up.
     cut: Option<std::sync::Arc<Cut>>,
     /// The word its commands name once it made the guest quiet
-    /// ([`Self::quiesce`]); its clones know it too.
-    quiet: std::sync::Arc<std::sync::Mutex<String>>,
+    /// ([`Self::quiesce`]).
+    quiet: std::sync::Mutex<String>,
 }
 
 impl ExecClient {
@@ -694,7 +694,7 @@ impl ExecClient {
     }
 
     /// End everything in the guest but its agent; programs have `grace` to end by
-    /// themselves. Only this client and its clones run commands there after that,
+    /// themselves. Only this client runs commands there after that,
     /// until the VM ends. `Err` also when something still runs, or the agent is of
     /// a version that can't do this.
     pub fn quiesce(&self, grace: Duration) -> ExecResultT<()> {
@@ -1917,7 +1917,7 @@ mod tests {
                 serde_json::from_slice::<exec_v2::Quiesce>(&body).unwrap()
             });
             let client = ExecClient::new(&path);
-            let got = client.clone().quiesce(Duration::from_secs(2));
+            let got = client.quiesce(Duration::from_secs(2));
             let asked = agent.join().unwrap();
             assert_eq!(asked.grace_secs, 2);
             match why {
