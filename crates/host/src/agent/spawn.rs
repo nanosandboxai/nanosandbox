@@ -222,9 +222,41 @@ fn start_anew(sandbox_dir: &Path) -> String {
         .to_string_lossy();
     let found = find(sandbox_dir, None, Host::of_other(&process_env));
     let restart = found.restart_command(&name, &origin(sandbox_dir));
+    if found.lacks().is_none() && !found.unnamed {
+        return format!(
+            "`nanosb stop {name}`, then `{restart}` starts it with this version and its variables."
+        );
+    }
+    let shown = shows_env(sandbox_dir, &name)
+        .map(|command| format!(" (`{command}` shows them)"))
+        .unwrap_or_default();
+    // Which it had is not on record either.
+    let (restart, each) = match found.unnamed {
+        true => (
+            format!("nanosb restart -e NAME=VALUE {name}"),
+            " (`-e` for each variable, or none if it had none)",
+        ),
+        false => (restart, ""),
+    };
     format!(
-        "Values of variables that were given when it was made are not saved, and end with the run: note them first (`nanosb exec {name} -- env` shows them where it has an exec channel). Then `nanosb stop {name}`, and `{restart}` starts it with this version."
+        "Values of variables that were given when it was made are not saved, and end with the run: note them first{shown}. Then `nanosb stop {name}`, and `{restart}`{each} starts it with this version."
     )
+}
+
+/// What shows the user the variables of the sandbox in `sandbox_dir`, which runs: its
+/// guest, or on Linux what its supervisor was started with.
+fn shows_env(sandbox_dir: &Path, name: &str) -> Option<String> {
+    let config = std::fs::read(sandbox_dir.join("config.json")).unwrap_or_default();
+    let config: serde_json::Value = serde_json::from_slice(&config).unwrap_or_default();
+    if !config["vsock_socket"].is_null() {
+        return Some(format!("nanosb exec {name} -- env"));
+    }
+    let client = crate::supervisor::client::SupervisorClient::at(sandbox_dir.to_path_buf());
+    let environ = format!("/proc/{}/environ", client.read_state()?.supervisor_pid?);
+    let env = std::fs::read(&environ).ok()?;
+    env.split(|b| *b == 0)
+        .any(|v| v.starts_with(b"NANOSB_BOOT_ENV="))
+        .then(|| format!("tr '\\0' '\\n' < {environ} | grep ^NANOSB_BOOT_ENV="))
 }
 
 /// What the sandbox in `sandbox_dir` goes without after a restart in place, as an
@@ -391,7 +423,9 @@ fn missing_mounts_but(
         let unused = own_disk
             .as_ref()
             .is_some_and(|p| p.mount_point.trim_end_matches('/') == m.target.trim_end_matches('/'));
-        if unused || there(host) {
+        // Each start puts its guest agent there ([`crate::deploy::refresh_exec_agent`]):
+        // a fork and a restored sandbox have none before their first.
+        if unused || m.tag == "agent" || there(host) {
             continue;
         }
         let in_clones = sandbox::project::clones_roots()
@@ -669,6 +703,40 @@ mod admission_tests {
             assert!(note.contains(part), "{part}: {note}");
         }
         assert_eq!(older_run_note(&dir, &[]), None);
+
+        // An SDK of v0.3.0 recorded no names.
+        let made = |origin: &str| {
+            std::fs::write(dir.join("origin.json"), origin).unwrap();
+            older_run_note(&dir, &["a reason"]).unwrap()
+        };
+        config(Some("/s"));
+        let note = made(r#"{"source":"cli","env_keys":[],"env_files":[],"manifest_path":null}"#);
+        for part in [
+            "`nanosb exec web -- env` shows them",
+            "`nanosb restart -e NAME=VALUE web`",
+        ] {
+            assert!(note.contains(part), "{part}: {note}");
+        }
+        // It had none: there is nothing to note.
+        let note = made(
+            r#"{"source":"cli","env_keys":[],"env_files":[],"manifest_path":null,"names_env":true}"#,
+        );
+        assert!(!note.contains("are not saved"), "{note}");
+        assert!(note.contains("`nanosb restart web`"), "{note}");
+    }
+
+    /// A fork of v0.3.0 has no `agent` folder until it is started.
+    #[test]
+    fn a_restart_does_not_ask_for_the_guest_agent_that_it_brings() {
+        let tmp = tempfile::tempdir().unwrap();
+        let share = |tag: &str| {
+            let mounts = serde_json::json!([{ "tag": tag, "host_path": tmp.path().join("agent"), "target": "/agent" }]);
+            let deploy = serde_json::json!({ "extra_mounts_json": mounts.to_string() });
+            std::fs::write(tmp.path().join("deploy.json"), deploy.to_string()).unwrap();
+            check_restart_mounts(tmp.path())
+        };
+        assert_eq!(share("agent"), Ok(()));
+        assert!(share("nanosb-0").unwrap_err().contains("no longer exists"));
     }
 
     #[test]
