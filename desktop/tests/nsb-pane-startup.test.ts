@@ -620,6 +620,10 @@ describe("a stopped sandbox", () => {
     const loses = { work: "Clone", disk: "Kept", headless: true, loses: "Its last save was X." } as RecreateKeeps;
     expect(recreateBody(loses)).toMatch(/Its last save was X\. The new sandbox works in a clone.*conversations and sign-ins stay\. It runs its saved prompt again/);
     expect(recreateBody(loses)).not.toContain("committed to its branch first");
+    expect(recreateBody(loses)).not.toContain("packages");
+    // Its disk goes as well: said too.
+    expect(recreateBody({ ...loses, disk: "New" })).toMatch(/does not have this\. Installed packages.*are lost too\. The agent's conversations and sign-ins stay/);
+    expect(recreateBody({ ...loses, disk: "Replaced" })).toMatch(/does not have this\. Its damaged disk is replaced: installed packages.*are lost too\./);
     expect([recreateLabel(loses), recreateLabel(loses, "Apply and recreate"), recreateLabel(null)]).toEqual(["Recreate anyway", "Apply and recreate anyway", "Recreate"]);
     expect(recreateBody(null)).toBe("The sandbox stops and is created again from its saved settings.");
   });

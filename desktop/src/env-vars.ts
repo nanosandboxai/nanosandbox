@@ -29,7 +29,10 @@ export function recreateBody(keeps: RecreateKeeps | null, variables = false): st
   const parts = [`The sandbox stops and is created again ${variables ? "with these variables" : "from its saved settings"}.`];
   if (keeps?.loses) {
     // It works on its own disk (Windows, made by an earlier version).
-    parts.push(keeps.loses, "The new sandbox works in a clone of the project and does not have this. The agent's conversations and sign-ins stay.");
+    parts.push(keeps.loses, "The new sandbox works in a clone of the project and does not have this.");
+    if (keeps.disk === "New") parts.push("Installed packages and other files outside the project are lost too.");
+    if (keeps.disk === "Replaced") parts.push("Its damaged disk is replaced: installed packages and files outside the project are lost too.");
+    parts.push("The agent's conversations and sign-ins stay.");
     if (keeps.headless) parts.push("It runs its saved prompt again.");
     return parts.join(" ");
   }
