@@ -602,6 +602,7 @@ mod cli {
     /// Run the CLI
     pub async fn run() -> anyhow::Result<()> {
         let cli = Cli::parse();
+        nanosb_host::forks::settle(&crate::supervisor::sandboxes_root());
 
         // Initialize logging:
         // - File: always writes to ~/.nanosandbox/logs/nanosb.YYYY-MM-DD (daily rotation)
