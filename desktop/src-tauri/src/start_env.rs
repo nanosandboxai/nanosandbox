@@ -67,16 +67,32 @@ fn imported(dir: &Path) -> bool {
 }
 
 /// For the sandbox `name` in `dir`, which the app did not create. One that it imported
-/// gets what its sandbox.yml says with the app's values of now, as at its import.
+/// gets what its sandbox.yml says with the values of now, looked up as at its import:
+/// in the app's `process`, then in the file's `env_file`; in the whole `host` (login
+/// shell, stores) only what neither has.
 pub fn of_records(
     name: &str,
     dir: &Path,
+    process: Lookup<'_>,
     host: Lookup<'_>,
 ) -> Result<Option<HashMap<String, String>>, ApiError> {
     if imported(dir) {
-        return whole(name, find(dir, None, Host::of_user(host)), |_| {
-            "Set it under Settings, Provider keys, or in the env file of its sandbox.yml, then start it again.".to_string()
-        });
+        let origin = origin(dir);
+        return whole(
+            name,
+            find(dir, None, Host::of_maker(process, host)),
+            |found| {
+                let lost = found.missing.iter().chain(&found.unsure);
+                match lost.into_iter().any(|k| origin.given_keys.contains(k)) {
+                    // Its sandbox.yml doesn't have that one.
+                    true => format!(
+                        "It was given in a terminal, and is given again there: `{}`.",
+                        found.restart_command(name, &origin)
+                    ),
+                    false => "Set it under Settings, Provider keys, or in the env file of its sandbox.yml, then start it again.".to_string(),
+                }
+            },
+        );
     }
     whole(name, find(dir, None, Host::of_other(host)), |found| {
         format!(
@@ -148,7 +164,7 @@ mod tests {
         );
 
         // Made by the TUI: the host's variable of that name may be another one.
-        let e = of_records("box", &dir, &key).unwrap_err();
+        let e = of_records("box", &dir, &|_| None, &key).unwrap_err();
         assert_eq!(
             e.message,
             "box was not started: no value for TOKEN; the value of ANTHROPIC_API_KEY may have \
@@ -173,18 +189,46 @@ mod tests {
             std::fs::write(dir.join("config.json"), config).unwrap();
         };
         labels(r#"{"nanosb.imported":"true"}"#);
-        let env = of_records("box", &dir, &key).unwrap().unwrap();
+        let env = of_records("box", &dir, &|_| None, &key).unwrap().unwrap();
         assert_eq!(env["KEY"], "key");
-        let e = of_records("box", &dir, &|_| None).unwrap_err().message;
+        let e = of_records("box", &dir, &|_| None, &|_| None)
+            .unwrap_err()
+            .message;
         assert!(e.contains("no value for KEY"), "{e}");
         assert!(e.contains("Settings") && !e.contains("terminal"), "{e}");
+        // A name that a terminal gave is not in the file.
+        let with = |keys: &[&str]| {
+            let mut now = of_yml.clone();
+            now.env_keys.extend(keys.iter().map(|k| k.to_string()));
+            now.given_keys = keys.iter().map(|k| k.to_string()).collect();
+            std::fs::write(dir.join("origin.json"), now.to_json()).unwrap();
+        };
+        with(&["EXTRA"]);
+        let e = of_records("box", &dir, &|_| None, &key)
+            .unwrap_err()
+            .message;
+        assert!(e.contains("`nanosb restart -e EXTRA=VALUE box`"), "{e}");
+        with(&[]);
+        // The project's own key in the env file, and a personal one in Settings: the
+        // import takes the project's, and so does each start.
+        let text = "sandboxes: { box: { image: alpine, env_file: .env, env: { KEY: '${ANTHROPIC_API_KEY}' } } }";
+        std::fs::write(&yml, text).unwrap();
+        std::fs::write(tmp.path().join(".env"), "ANTHROPIC_API_KEY=project\n").unwrap();
+        let env = of_records("box", &dir, &|_| None, &key).unwrap().unwrap();
+        assert_eq!(env["KEY"], "project");
+        let process = |k: &str| (k == "ANTHROPIC_API_KEY").then(|| "process".to_string());
+        let env = of_records("box", &dir, &process, &key).unwrap().unwrap();
+        assert_eq!(env["KEY"], "process");
+        std::fs::write(tmp.path().join(".env"), "").unwrap();
         labels(r#"{"mine":"x"}"#);
-        let e = of_records("box", &dir, &key).unwrap_err().message;
+        let e = of_records("box", &dir, &|_| None, &key)
+            .unwrap_err()
+            .message;
         assert!(e.contains("`nanosb restart box` in a terminal"), "{e}");
 
         // An earlier version recorded no names.
         std::fs::write(dir.join("origin.json"), r#"{"source":"cli"}"#).unwrap();
-        assert_eq!(of_records("box", &dir, &key).unwrap(), None);
+        assert_eq!(of_records("box", &dir, &|_| None, &key).unwrap(), None);
         let env = of_request("box", &dir, &req, &key, &[], &layers).unwrap();
         let env = env.expect("the app knows it");
         assert_eq!(env["TOKEN"], "new value");

@@ -1640,7 +1640,7 @@ mod cli {
         }
 
         println!("Name:      {}", sandbox_id);
-        if let Some(state) = client.read_state() {
+        if let Some(state) = client.settled_state() {
             println!("State:     {:?}", state.state);
             println!("PID:       {:?}", state.pid);
             println!("Exit code: {:?}", state.exit_code);
@@ -1854,7 +1854,7 @@ mod cli {
         let mut captured = String::new();
         let exit_code = loop {
             // The state first: what its end leaves in the log is read then.
-            let ended = client.read_state().filter(|s| !s.state.is_active());
+            let ended = client.settled_state().filter(|s| !s.state.is_active());
             let new = log.read().unwrap_or_default();
             if follow && !json_mode {
                 use std::io::Write;
@@ -1864,7 +1864,7 @@ mod cli {
                 captured.push_str(&new);
             }
             if let Some(state) = ended {
-                break state.exit_code.unwrap_or(0);
+                break state.exit_code.unwrap_or(255);
             }
             tokio::time::sleep(std::time::Duration::from_millis(25)).await;
         };
@@ -2161,7 +2161,7 @@ mod cli {
                 continue;
             }
             let client = crate::supervisor::client::SupervisorClient::at(dir.clone());
-            let state = client.read_state();
+            let state = client.settled_state();
             let running = client.is_running();
             // `is_running` is authoritative: a persisted `running` state whose
             // supervisor is gone (dead/reused PID) must not display as Running.
@@ -2557,7 +2557,7 @@ mod cli {
                 })
                 .unwrap_or((0, 0));
             let client = crate::supervisor::client::SupervisorClient::new(&name);
-            let state = client.read_state();
+            let state = client.settled_state();
             let running = client.is_running();
             let status = if running {
                 match state.as_ref().map(|s| &s.state) {

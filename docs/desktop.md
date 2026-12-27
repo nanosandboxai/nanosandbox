@@ -1712,7 +1712,8 @@ as the sandbox it was made from, and one made by the CLI, the TUI or a
 `sandbox.yml` where its records say (`nanosb_host::boot_env`). When a name is left
 without a value nothing is started, and the pane or the notification names it. A
 sandbox imported from a `sandbox.yml` (label `nanosb.imported`) gets what that file
-says with the app's values of now, provider keys included. For a
+says with the values of now, looked up as at its import (the app's process, then the
+file's `env_file`); the login shell and the provider keys fill in what neither has. For a
 sandbox made outside the app a value may also have changed since its last run, and the
 app can't tell whose it is: it says so, with the `nanosb restart` command that takes
 the values of now.
@@ -4672,8 +4673,8 @@ It reads these from the core beyond the sandbox's table row:
   call — `started_ms` (`started_at`), `stopped_ms` (`exited_at_ms`; a
   terminal state written by an older supervisor has none, so the file's
   modification time, the moment that state was written, stands in; a state
-  that still reads starting or running, its supervisor gone, has no stop
-  time), `exit_code`, and
+  that still reads starting or running, its supervisor gone, ended with 255
+  at the last word in its files, as `nanosb ps` and the helper say), `exit_code`, and
   `failed` / `reason` read exactly as a [stopped pane](#a-pane-whose-sandbox-is-not-running)
   reads them (the recorded `failure`, else the VM's last log lines for an
   exit the app did not ask for; a plain stop has no reason). `null` while

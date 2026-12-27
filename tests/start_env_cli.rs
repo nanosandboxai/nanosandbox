@@ -308,10 +308,16 @@ fn a_restart_after_the_desktops_start_reads_the_env_file() {
     assert!(out.status.success(), "{out:?}");
     assert_eq!(home.given("web"), both);
 
-    // Taken out of the file, it is missed.
+    // So is one that is in the file at such a restart only.
+    std::fs::write(&file, "OLD=val-o\nNEW=val-n\nLAST=val-l\n").unwrap();
+    let out = home.nanosb(&["restart", "web"], &[], "elsewhere");
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(home.given("web")["LAST"], "val-l");
+
+    // Taken out of the file, they are missed.
     std::fs::write(&file, "OLD=val-o\n").unwrap();
     let out = home.nanosb(&["restart", "web"], &[], "elsewhere");
     assert_eq!(out.status.code(), Some(1), "{out:?}");
-    assert!(said(&out).contains("no value for NEW"), "{out:?}");
+    assert!(said(&out).contains("no value for LAST, NEW"), "{out:?}");
     home.not_started("web");
 }

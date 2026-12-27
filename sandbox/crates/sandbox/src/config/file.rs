@@ -351,11 +351,13 @@ pub fn resolve_sandbox_configs_isolated(
 /// The entry `name` of the config file at `path`, for a start of a sandbox that it
 /// made: variables of its `env` whose value can't be had any more (an unset
 /// `${VAR}`, an `env_file` that is gone) are left out, and why is returned. `host`
-/// looks up variables in place of the process environment.
+/// looks up variables in place of the process environment, and `rest` those that
+/// neither it nor an `env_file` has.
 pub fn manifest_sandbox(
     path: &Path,
     name: &str,
     host: &dyn Fn(&str) -> Option<String>,
+    rest: &dyn Fn(&str) -> Option<String>,
 ) -> Result<(AgentSandboxConfig, Vec<String>), String> {
     let content = std::fs::read_to_string(path)
         .map_err(|e| format!("Failed to read {}: {}", path.display(), e))?;
@@ -365,6 +367,7 @@ pub fn manifest_sandbox(
     let mut scope = EnvFileScope::Restart {
         vars: HashMap::new(),
         host,
+        rest,
         problems: Vec::new(),
     };
     let dir = path.parent().unwrap_or(Path::new("."));
@@ -393,6 +396,7 @@ enum EnvFileScope<'a> {
     Restart {
         vars: EnvFileVars,
         host: &'a dyn Fn(&str) -> Option<String>,
+        rest: &'a dyn Fn(&str) -> Option<String>,
         problems: Vec<String>,
     },
 }
@@ -424,8 +428,11 @@ impl EnvFileScope<'_> {
                     .ok()
                     .or_else(|| local.get(name).cloned())
             }),
-            EnvFileScope::Restart { vars, host, .. } => expand_env_vars_with(input, &|name| {
-                host(name).or_else(|| vars.get(name).cloned())
+            EnvFileScope::Restart {
+                vars, host, rest, ..
+            } => expand_env_vars_with(input, &|name| {
+                let of_file = || vars.get(name).cloned();
+                host(name).or_else(of_file).or_else(|| rest(name))
             }),
         }
     }
