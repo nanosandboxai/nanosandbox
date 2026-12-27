@@ -2275,7 +2275,8 @@ fn lists_a_vm(commands: &[u8]) -> bool {
     // (A supervisor that is starting its VM anew has none for a moment.)
     lines.any(|line| {
         line.trim_end().ends_with(" internal-boot-vm")
-            || line.split_whitespace().nth(1) == Some("__supervise")
+            || line.contains("/nanosb __supervise ")
+            || line.contains("/nanosb-runtime __supervise ")
     })
 }
 
@@ -3829,7 +3830,8 @@ mod tests {
         let vm = b"/sbin/launchd\n/My Home/bin/nanosb internal-boot-vm\nps -ax\n";
         assert!(lists_a_vm(vm));
         assert!(lists_a_vm(b"/h/bin/nanosb-runtime internal-boot-vm  \n"));
-        assert!(lists_a_vm(b"/h/bin/nanosb __supervise web {}\n"));
+        assert!(lists_a_vm(b"/My Home/bin/nanosb __supervise web {}\n"));
+        assert!(lists_a_vm(b"/h/bin/nanosb-runtime __supervise web {}\n"));
         assert!(!lists_a_vm(b"/sbin/launchd\ngrep internal-boot-vm x\n"));
     }
 
