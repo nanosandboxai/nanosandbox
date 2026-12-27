@@ -151,6 +151,11 @@ API keys and for names whose value came from there before (a session saved by
 0.4.0-rc5 or older does not say: for any name). The TUI says which names are not set,
 and which have a value from another place than before.
 
+A resumed panel goes on in its project clone, and its work goes to the project the clone
+was made of, also if that is not the session's. If that project is not known or not
+there, the panel is not resumed: the TUI names the clone, which stays, as does its entry
+in the session.
+
 Sessions are files in `$NANOSB_HOME/sessions/<project hash>/` (default
 `~/.nanosandbox/sessions`), which only you can read. Files that 0.4.0-rc5 or older saved
 can hold values. They are removed when that session is resumed and saved again. Delete
