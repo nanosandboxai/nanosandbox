@@ -9,9 +9,13 @@ use std::path::{Path, PathBuf};
 /// `NANOSB_HOME` if set and non-empty; else `<user home>/.nanosandbox`
 /// (user home = `HOME` on Unix, falling back to `/tmp` when unset;
 /// `USERPROFILE` on Windows, falling back to the temp directory).
+///
+/// On Windows always with `\`: Git Bash gives programs `C:/x` for what is `C:\x`
+/// elsewhere, and paths below it are saved, hashed and compared as text
+/// (`nanosb apply` would make a running sandbox again, for nothing).
 pub fn nanosb_home() -> PathBuf {
     if let Some(dir) = std::env::var_os("NANOSB_HOME").filter(|d| !d.is_empty()) {
-        return PathBuf::from(dir);
+        return with_one_separator(PathBuf::from(dir), cfg!(windows));
     }
     user_home().join(".nanosandbox")
 }
@@ -27,6 +31,14 @@ pub mod home_dirs {
     pub const VOLUMES: &str = "volumes";
     /// `bundles/<uuid>/`: what one run of a sandbox needs.
     pub const BUNDLES: &str = "bundles";
+}
+
+/// `path` with `\` for each `/` on Windows, where both separate folders.
+fn with_one_separator(path: PathBuf, windows: bool) -> PathBuf {
+    match path.to_str() {
+        Some(p) if windows && p.contains('/') => PathBuf::from(p.replace('/', "\\")),
+        _ => path,
+    }
 }
 
 /// The user's home directory: `HOME` on Unix (`/tmp` when unset),
@@ -725,6 +737,18 @@ pub(crate) mod tests {
         let dir = tempfile::tempdir().unwrap();
         env.set("NANOSB_HOME", Some(dir.path().as_os_str()));
         assert_eq!(nanosb_home(), dir.path());
+    }
+
+    #[test]
+    fn a_home_has_one_spelling_whatever_its_separators() {
+        let home = |path: &str, windows| with_one_separator(PathBuf::from(path), windows);
+        let plain = Path::new(r"C:\Users\me\nsb");
+        for path in ["C:/Users/me/nsb", r"C:\Users/me\nsb", r"C:\Users\me\nsb"] {
+            // (As text: on Windows the two are equal as paths.)
+            assert_eq!(home(path, true).as_os_str(), plain.as_os_str());
+        }
+        // Elsewhere `\` is a character of a name.
+        assert_eq!(home(r"/a\b/c", false).as_os_str(), r"/a\b/c");
     }
 
     #[test]

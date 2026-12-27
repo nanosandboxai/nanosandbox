@@ -193,7 +193,7 @@ and unpacks it into the nanosandbox home. Settings:
 | `NANOSB_RUNTIME_SHA256` | expected SHA-256 of the bundle (default: the `.sha256` file published beside it); a mismatch installs nothing |
 | `NANOSB_RUNTIME_URL` | base URL instead of the GitHub release (a mirror); without the `.sha256` file there, set `NANOSB_RUNTIME_SHA256` |
 | `NANOSB_OFFLINE=1` | never download; fail if the runtime is missing |
-| `NANOSB_HOME` | install root |
+| `NANOSB_HOME` | install root; `C:/x` and `C:\x` name the same one |
 
 The SDKs talk to the helper over a named pipe (`\\.\pipe\nanosb-<hash>`) and
 check that the pipe's server is the same user before sending anything; see
@@ -326,12 +326,13 @@ In detail:
   "kept"), `/gc`, an SDK's or the helper's remove, also with force, and a create
   that replaces the sandbox keep it and name the ref and commit that hold its work;
   the desktop's Remove asks with the same words. The desktop's Recreate
-  asks (*Recreate anyway*), and `/restart` of a stopped sandbox in the TUI needs
-  `--discard-unsaved`; both keep the agent's conversations and sign-ins. `nanosb
+  asks (*Recreate anyway*), and `/restart` in the TUI needs `--discard-unsaved`; both
+  want the sandbox stopped first and keep the agent's conversations and sign-ins. `nanosb
   restart --new-disk` and an `apply` with another project refuse too,
   and so does every start that would make the disk anew (another `disk:` size,
   `fresh_rootfs: true`), a `nanosb run` or an SDK's create under its name, and a
-  snapshot restored over it. Nothing is stopped before such a refusal.
+  snapshot restored over it. Nothing is stopped before such a refusal, and `nanosb
+  apply --dry-run` says "refused".
   Copy out what you need, then remove it with `nanosb rm --discard-unsaved` or the
   desktop's *Remove anyway*; a damaged disk is replaced with `nanosb restart
   --new-disk --discard-unsaved`.
@@ -345,7 +346,8 @@ In detail:
 **What differs from macOS and Linux when a sandbox works in your own folder:**
 
 - **Line ends.** Git for Windows checks files out with CRLF by default. git in the
-  sandbox is told so (`core.autocrlf=input`, by environment, git 2.31 or newer): it
+  sandbox is told so (`core.autocrlf=input` in `GIT_CONFIG_PARAMETERS`; a setting of your own in the
+  sandbox's `env:` counts instead): it
   sees no change in them and commits LF. New files, and files that git in the sandbox
   checks out, have LF; git on Windows takes them as unchanged. A script that was
   checked out with CRLF does not run in the sandbox: give it `eol=lf` in
@@ -354,7 +356,12 @@ In detail:
   `Readme.md` and `README.md` are one file in the sandbox too. (0.4.0-rc1 to rc5 made
   every folder that a sandbox could write to case-sensitive, and it stays so. Programs on
   Windows then find a file only by its exact name. `fsutil file setCaseSensitiveInfo
-  <folder> disable` undoes it, folder by folder.)
+  <folder> disable` undoes it, folder by folder.) If such a start was cut off, some
+  files of a folder can be left beside it, in a folder named
+  `.nanosb-cs-<folder's name>-0` (or another number up to 7). The next start that
+  shares the same folder moves them back. It does not find them once you undid the
+  setting or share another folder: then move what is in it back yourself, all but the
+  empty file `.nanosb-cs-staging`, and delete the `.nanosb-cs-…` folder.
 - **Executable files and links.** Git for Windows records neither in its
   repositories (`core.fileMode` and `core.symlinks` are false), and git in the sandbox
   goes by that: `chmod +x` works there but is not in its commits (`git add --chmod=+x`

@@ -940,6 +940,22 @@ pub fn kept_work(sandbox_dir: &Path) -> Option<String> {
 }
 
 pub(crate) fn kept_work_on(sandbox_dir: &Path, windows: bool) -> Option<String> {
+    asked_work_on(sandbox_dir, windows).or_else(|| {
+        // Until the new sandbox runs, a failed create must not lose the disk.
+        sandbox_dir.join(GIVEN_UP).exists().then(|| {
+            "it was being made again without what its own disk has, and has not run since: the disk still has that work. Make it again, or remove it anyway"
+                .to_string()
+        })
+    })
+}
+
+/// [`kept_work`] without what the user gave up already ([`give_up_disk_work`]):
+/// what making the sandbox again has to ask about.
+pub fn asked_work(sandbox_dir: &Path) -> Option<String> {
+    asked_work_on(sandbox_dir, cfg!(windows))
+}
+
+pub(crate) fn asked_work_on(sandbox_dir: &Path, windows: bool) -> Option<String> {
     use crate::supervisor::client::{Life, SupervisorClient};
     if holds_work(sandbox_dir, windows) && !no_save_reaches_on(sandbox_dir, windows) {
         let client = SupervisorClient::at(sandbox_dir.to_path_buf());
@@ -1033,12 +1049,54 @@ pub(crate) fn refuse_disk_loss_on(
     Err(format!("'{name}' was not started: {what}, and {why}{how}"))
 }
 
+/// Why what the disk of the sandbox in `sandbox_dir` has of its project can't be
+/// given up now ([`give_up_disk_work`]): something of it runs. Its stop saves that
+/// work or says why it can't, and the user has not seen which.
+pub fn stop_before_giving_up(sandbox_dir: &Path) -> Option<String> {
+    stop_before_giving_up_on(sandbox_dir, cfg!(windows))
+}
+
+fn stop_before_giving_up_on(sandbox_dir: &Path, windows: bool) -> Option<String> {
+    use crate::supervisor::client::{Life, SupervisorClient};
+    let runs = || SupervisorClient::at(sandbox_dir.to_path_buf()).life() != Life::Down;
+    (holds_work(sandbox_dir, windows) && runs()).then(|| {
+        "It works on its own disk. Stop it first: that saves its work. Recreate then says what the new sandbox would not have."
+            .to_string()
+    })
+}
+
+/// What [`give_up_disk_work`] took from the records, until the new sandbox runs.
+const GIVEN_UP: &str = "given-up.json";
+
+/// The sandbox in `sandbox_dir` runs: what was given up for it is no longer asked
+/// about.
+pub fn forget_given_up(sandbox_dir: &Path) {
+    let _ = std::fs::remove_file(sandbox_dir.join(GIVEN_UP));
+}
+
 /// The user said to make the sandbox in `sandbox_dir` again without what its own
-/// disk has of its project ([`kept_work`]): from now on nothing asks about that.
+/// disk has of its project ([`kept_work`]): making it again no longer asks about
+/// that. A remove still does, until the new sandbox runs ([`forget_given_up`]).
 /// Only once nothing of it runs. The disk itself (installed packages) and
 /// `state/` (conversations, sign-ins) stay; a start as before
 /// (`nanosb restart`) still finds the work on it.
 pub fn give_up_disk_work(sandbox_dir: &Path) -> std::io::Result<()> {
+    give_up_disk_work_on(sandbox_dir, cfg!(windows))
+}
+
+fn give_up_disk_work_on(sandbox_dir: &Path, windows: bool) -> std::io::Result<()> {
+    if asked_work_on(sandbox_dir, windows).is_some() {
+        let text = |file: &str| {
+            let text = std::fs::read(sandbox_dir.join(file)).unwrap_or_default();
+            String::from_utf8_lossy(&text).into_owned()
+        };
+        let mut taken = serde_json::Map::new();
+        for file in ["config.json", "deploy.json", WORK_RECORD, WORKSPACE_BRANCH] {
+            taken.insert(file.to_string(), text(file).into());
+        }
+        let taken = serde_json::Value::Object(taken).to_string();
+        write_whole(&sandbox_dir.join(GIVEN_UP), taken.as_bytes())?;
+    }
     match std::fs::read(sandbox_dir.join("config.json")) {
         Ok(text) => {
             // One that can't be read says nothing, and the new start writes its own.
@@ -1201,7 +1259,7 @@ pub(crate) fn work_left_behind(
     };
     match goes_on && !replaces_disk(sandbox_dir, config) {
         true => None,
-        false => kept_work_on(sandbox_dir, windows),
+        false => asked_work_on(sandbox_dir, windows),
     }
 }
 
@@ -2097,13 +2155,40 @@ mod tests {
         // The user gives it up: nothing asks any more, and its disk stays.
         let config = std::fs::read(dir.join("config.json")).unwrap();
         std::fs::write(dir.join("rw.ext4"), "disk").unwrap();
-        super::give_up_disk_work(dir).unwrap();
+        super::give_up_disk_work_on(dir, true).unwrap();
+        assert_eq!(super::asked_work_on(dir, true), None);
+        // Until the new one runs: a remove, gc and prune still ask.
+        let why = super::kept_work_on(dir, true).unwrap();
+        assert!(why.contains("has not run since"), "{why}");
+        super::refuse_removal_on(dir, true).unwrap_err();
+        let shared = runtime_config::SandboxConfig {
+            workspace_mode: runtime_config::WorkspaceMode::Shared,
+            disk_quota_mb: 64,
+            ..Default::default()
+        };
+        super::refuse_disk_loss_on(dir, &shared, true).unwrap();
+        super::forget_given_up(dir);
         assert_eq!(super::kept_work_on(dir, true), None);
         assert!(dir.join("rw.ext4").exists() && !dir.join("work.json").exists());
         super::give_up_disk_work(dir).unwrap();
         std::fs::remove_file(dir.join("rw.ext4")).unwrap();
         std::fs::write(dir.join("config.json"), config).unwrap();
         std::fs::write(dir.join("work.json"), old).unwrap();
+        // While it runs nobody knows yet what its stop saves.
+        assert_eq!(super::stop_before_giving_up_on(dir, true), None);
+        let me = std::process::id();
+        let stamp = nanosb_platform::process::ProcessHandle::open(me as i32)
+            .and_then(|h| h.creation_stamp())
+            .unwrap();
+        let mut runs: serde_json::Value = serde_json::from_str(state).unwrap();
+        runs["state"] = "running".into();
+        runs["supervisor_pid"] = me.into();
+        runs["supervisor_created"] = stamp.into();
+        std::fs::write(dir.join("state.json"), runs.to_string()).unwrap();
+        let why = super::stop_before_giving_up_on(dir, true).unwrap();
+        assert!(why.contains("Stop it first"), "{why}");
+        assert_eq!(super::stop_before_giving_up_on(dir, false), None);
+        std::fs::write(dir.join("state.json"), state).unwrap();
         // Nor is a start and a stop named as the way, which can't work there.
         assert!(super::no_save_reaches_on(dir, true) && super::work_stuck_on(dir, true));
         assert_eq!(super::save_by_cli_on(dir, "a", true), "");

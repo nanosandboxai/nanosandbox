@@ -215,15 +215,19 @@ jobs:
       # Includes nanosb-client's windows_helper_hello (helper answers hello on
       # a named pipe), so it is not run as a separate step.
       - name: Test host-side crates
-        run: cargo test -p nanosb-platform -p nanosb-protocol -p nanosb-client -p nanosb-conformance -p nanosb-host -p sandbox -p nanosb-ext4
+        run: cargo test --no-fail-fast -p nanosb-platform -p nanosb-protocol -p nanosb-client -p nanosb-conformance -p nanosb-host -p sandbox -p nanosb-ext4
 
       # Hosted runners have no WHP, so the live microVM tests run on the
       # Windows test VM; the driver's unit tests run here, and all of the CLI's:
       # those of tests/ run the real programs, none of them a VM.
-      - name: Test the WHP driver (unit) and the CLI
-        run: |
-          cargo test -p runtime --lib
-          cargo test -p nanosb-cli --no-default-features --features runtime-host --tests
+      # Each also after a red one, so one run shows all that is red.
+      - name: Test the WHP driver (unit)
+        if: ${{ !cancelled() }}
+        run: cargo test --no-fail-fast -p runtime --lib
+
+      - name: Test the CLI
+        if: ${{ !cancelled() }}
+        run: cargo test --no-fail-fast -p nanosb-cli --no-default-features --features runtime-host --tests
 
       - name: Clippy (Windows)
         run: |

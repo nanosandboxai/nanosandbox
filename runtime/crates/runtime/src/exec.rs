@@ -403,6 +403,8 @@ pub enum RawExecEvent {
     SessionList(Vec<SessionInfo>),
     /// The disks are written (v2 only).
     Flushed(exec_v2::Flushed),
+    /// Nothing but the agent runs, or what still does (v2 only).
+    Quiesced(exec_v2::Quiesced),
 }
 
 #[derive(Serialize)]
@@ -423,6 +425,8 @@ struct ExecRequestWire<'a> {
     workload_user: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     agent_identity: bool,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    quiet_word: &'a str,
 }
 
 #[derive(Deserialize)]
@@ -458,6 +462,9 @@ pub struct ExecClient {
     files_as_user: bool,
     /// Set by [`Self::within`]: its connections are cut when time is up.
     cut: Option<std::sync::Arc<Cut>>,
+    /// The word its commands name once it made the guest quiet
+    /// ([`Self::quiesce`]).
+    quiet: std::sync::Mutex<String>,
 }
 
 impl ExecClient {
@@ -474,6 +481,7 @@ impl ExecClient {
             io_timeout: None,
             files_as_user: false,
             cut: None,
+            quiet: Default::default(),
         }
     }
 
@@ -583,7 +591,13 @@ impl ExecClient {
         }
     }
 
-    fn request_json(command: &str, args: &[&str], options: &ExecOptions) -> ExecResultT<Vec<u8>> {
+    fn request_json(
+        &self,
+        command: &str,
+        args: &[&str],
+        options: &ExecOptions,
+    ) -> ExecResultT<Vec<u8>> {
+        let word = self.quiet.lock().unwrap_or_else(|p| p.into_inner()).clone();
         let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
         let req = ExecRequestWire {
             command,
@@ -598,6 +612,7 @@ impl ExecClient {
             rows: options.rows,
             workload_user: options.workload_user,
             agent_identity: options.agent_identity,
+            quiet_word: &word,
         };
         serde_json::to_vec(&req)
             .map_err(|e| ExecError::Protocol(format!("serialize request: {}", e)))
@@ -610,7 +625,7 @@ impl ExecClient {
         args: &[&str],
         options: ExecOptions,
     ) -> ExecResultT<ExecHandle> {
-        let wire = Self::request_json(command, args, &options)?;
+        let wire = self.request_json(command, args, &options)?;
         self.open_with_retry(&Open::Plain(&wire))
     }
 
@@ -625,7 +640,7 @@ impl ExecClient {
         options: ExecOptions,
         policy: DetachPolicy,
     ) -> ExecResultT<(ExecHandle, SessionInfo)> {
-        let body = Self::request_json(command, args, &options)?;
+        let body = self.request_json(command, args, &options)?;
         let request: serde_json::Value = serde_json::from_slice(&body)
             .map_err(|e| ExecError::Protocol(format!("serialize request: {}", e)))?;
         let mut handle = self.open_with_retry(&Open::Session(&request, policy))?;
@@ -670,6 +685,33 @@ impl ExecClient {
                         [] => Ok(()),
                         errors => Err(ExecError::Io(std::io::Error::other(errors.join("; ")))),
                     };
+                }
+                Some(RawExecEvent::Error { message }) => return Err(ExecError::Agent(message)),
+                Some(_) => {}
+                None => return Err(ExecError::NotAvailable("connection closed".into())),
+            }
+        }
+    }
+
+    /// End everything in the guest but its agent; programs have `grace` to end by
+    /// themselves. Only this client runs commands there after that,
+    /// until the VM ends. `Err` also when something still runs, or the agent is of
+    /// a version that can't do this.
+    pub fn quiesce(&self, grace: Duration) -> ExecResultT<()> {
+        let word = uuid::Uuid::new_v4().to_string();
+        let mut h = self.connect_v2()?;
+        *self.quiet.lock().unwrap_or_else(|p| p.into_inner()) = word.clone();
+        let ask = exec_v2::Quiesce {
+            word,
+            grace_secs: grace.as_secs(),
+        };
+        h.send_raw(&exec_v2::encode_json(kind::QUIESCE, &ask))?;
+        loop {
+            match h.next_raw_event(None)? {
+                Some(RawExecEvent::Quiesced(done)) if done.left.is_empty() => return Ok(()),
+                Some(RawExecEvent::Quiesced(done)) => {
+                    let left = done.left.join(", ");
+                    return Err(ExecError::Agent(format!("still running: {left}")));
                 }
                 Some(RawExecEvent::Error { message }) => return Err(ExecError::Agent(message)),
                 Some(_) => {}
@@ -1186,6 +1228,10 @@ impl ExecHandle {
                         serde_json::from_slice(&f.payload)
                             .map_err(|e| ExecError::Protocol(format!("decode flushed: {e}")))?,
                     ),
+                    kind::QUIESCED => RawExecEvent::Quiesced(
+                        serde_json::from_slice(&f.payload)
+                            .map_err(|e| ExecError::Protocol(format!("decode quiesced: {e}")))?,
+                    ),
                     // Unknown kinds from a newer agent are skipped.
                     _ => continue,
                 }));
@@ -1297,7 +1343,8 @@ impl ExecHandle {
                 RawExecEvent::Error { message } => ExecEvent::Error { message },
                 RawExecEvent::SessionInfo(_)
                 | RawExecEvent::SessionList(_)
-                | RawExecEvent::Flushed(_) => continue,
+                | RawExecEvent::Flushed(_)
+                | RawExecEvent::Quiesced(_) => continue,
             }));
         }
     }
@@ -1832,6 +1879,58 @@ mod tests {
         }
     }
 
+    /// Only a guest in which nothing is left is quiet; an agent that doesn't know the
+    /// request says so. The client's own commands name the word from then on.
+    #[test]
+    fn a_guest_is_quiet_only_when_its_agent_says_so() {
+        use std::io::{Read, Write};
+        let quiesced = |left: &[&str]| {
+            let left = left.iter().map(|l| l.to_string()).collect();
+            exec_v2::encode_json(kind::QUIESCED, &exec_v2::Quiesced { left })
+        };
+        let older = serde_json::json!({ "message": "unknown frame kind 0x32" });
+        for (n, answer, why) in [
+            (0, quiesced(&[]), None),
+            (1, quiesced(&["node (7)"]), Some("still running: node (7)")),
+            (
+                2,
+                exec_v2::encode_json(kind::ERROR, &older),
+                Some("unknown frame"),
+            ),
+        ] {
+            let path = std::env::temp_dir().join(format!("nsb-q{}-{n}.sock", std::process::id()));
+            let _ = std::fs::remove_file(&path);
+            let listener = LocalListener::bind(&path).unwrap();
+            let agent = std::thread::spawn(move || {
+                let mut s = listener.accept().unwrap();
+                let _hello = read_frame(&mut s);
+                write_frame(
+                    &mut s,
+                    &serde_json::to_value(exec_v2::HelloAck::v2()).unwrap(),
+                );
+                let mut head = [0u8; exec_v2::HEADER_LEN];
+                s.read_exact(&mut head).unwrap();
+                let mut body = vec![0; u32::from_le_bytes(head[2..6].try_into().unwrap()) as usize];
+                s.read_exact(&mut body).unwrap();
+                assert_eq!(head[0], kind::QUIESCE);
+                s.write_all(&answer).unwrap();
+                serde_json::from_slice::<exec_v2::Quiesce>(&body).unwrap()
+            });
+            let client = ExecClient::new(&path);
+            let got = client.quiesce(Duration::from_secs(2));
+            let asked = agent.join().unwrap();
+            assert_eq!(asked.grace_secs, 2);
+            match why {
+                None => got.unwrap(),
+                Some(why) => assert!(got.unwrap_err().to_string().contains(why)),
+            }
+            let sent = client.request_json("id", &[], &ExecOptions::new()).unwrap();
+            let sent: serde_json::Value = serde_json::from_slice(&sent).unwrap();
+            assert_eq!(sent["quiet_word"], asked.word.as_str());
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+
     /// If the next frame is the v2 hello, consume it and answer exactly like a
     /// pre-v2 guest agent does (it cannot parse the frame and reports an
     /// error). Every legacy test therefore also covers the v1 fallback.
@@ -2011,7 +2110,12 @@ mod tests {
     #[test]
     fn exec_request_carries_an_identity_only_when_asked() {
         let json = |o: ExecOptions| {
-            String::from_utf8(ExecClient::request_json("id", &[], &o).unwrap()).unwrap()
+            String::from_utf8(
+                ExecClient::new("/none")
+                    .request_json("id", &[], &o)
+                    .unwrap(),
+            )
+            .unwrap()
         };
         let plain = json(ExecOptions::new());
         assert!(!plain.contains("workload_user") && !plain.contains("agent_identity"));

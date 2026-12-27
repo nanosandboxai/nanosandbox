@@ -47,6 +47,10 @@ pub struct ExecRequest {
     /// administration (mounts, port relays). See `identity`.
     #[serde(default)]
     pub agent_identity: bool,
+    /// What lets a command of the host's own run once the guest is quiet
+    /// (`quiet::may`).
+    #[serde(default)]
+    pub quiet_word: String,
 }
 
 /// Host -> guest: control an in-flight session (sent as a subsequent frame).

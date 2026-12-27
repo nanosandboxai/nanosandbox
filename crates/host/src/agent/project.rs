@@ -334,7 +334,7 @@ pub fn refuse_unsaved_disk(sandbox_dir: &std::path::Path) -> anyhow::Result<()> 
 }
 
 fn refuse_unsaved_disk_on(sandbox_dir: &std::path::Path, windows: bool) -> anyhow::Result<()> {
-    let Some(why) = crate::deploy::kept_work_on(sandbox_dir, windows) else {
+    let Some(why) = crate::deploy::asked_work_on(sandbox_dir, windows) else {
         return Ok(());
     };
     let name = sandbox_dir.file_name().unwrap_or_default();

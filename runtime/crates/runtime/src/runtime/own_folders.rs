@@ -43,7 +43,12 @@ pub fn is_ours(path: &Path, homes: &[PathBuf]) -> bool {
         let hex = |s: &str| s.bytes().all(|b| b.is_ascii_hexdigit());
         match &*kind {
             // One of its folders, never all of it.
-            home_dirs::SANDBOXES => names.next().is_some() && its.join("config.json").is_file(),
+            // (Both records are there before the first start; many projects have a
+            // `config.json`.)
+            home_dirs::SANDBOXES => {
+                let recorded = |file: &str| its.join(file).is_file();
+                names.next().is_some() && recorded("config.json") && recorded("deploy.json")
+            }
             home_dirs::CLONES => names.next().is_some() && name.len() == 16 && hex(&name),
             home_dirs::VOLUMES => its.join("volume.json").is_file(),
             home_dirs::BUNDLES => {
@@ -77,16 +82,21 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let (home, old) = (tmp.path().join("home"), tmp.path().join("old"));
         let homes = [home.clone(), old.clone(), tmp.path().join("missing")];
-        for (dir, record) in [
-            ("sandboxes/web/state/.claude", "sandboxes/web/config.json"),
-            ("sandboxes/web/hot", "sandboxes/web/config.json"),
-            ("volumes/v/data", "volumes/v/volume.json"),
+        let sandbox = ["sandboxes/web/config.json", "sandboxes/web/deploy.json"];
+        for (dir, records) in [
+            ("sandboxes/web/state/.claude", &sandbox[..]),
+            ("sandboxes/web/hot", &sandbox[..]),
+            ("volumes/v/data", &["volumes/v/volume.json"][..]),
         ] {
             let dir = made(home.join(dir));
-            assert!(!is_ours(&dir, &homes), "{} without a record", dir.display());
-            std::fs::write(home.join(record), "{}").unwrap();
+            for record in records {
+                assert!(!is_ours(&dir, &homes), "{} without {record}", dir.display());
+                std::fs::write(home.join(record), "{}").unwrap();
+            }
             assert!(is_ours(&dir, &homes), "{}", dir.display());
-            std::fs::remove_file(home.join(record)).unwrap();
+            for record in records {
+                std::fs::remove_file(home.join(record)).unwrap();
+            }
         }
         for home in [&home, &old] {
             let clone = made(home.join("clones/00112233aabbccdd/1b2c3d4e"));

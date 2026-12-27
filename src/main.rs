@@ -1343,6 +1343,7 @@ mod cli {
             }
 
             if dry_run {
+                let action = if planned.refused { "refused" } else { action };
                 results.push((name, action.to_string(), "dry-run".to_string()));
                 continue;
             }

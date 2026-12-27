@@ -2,8 +2,10 @@
 //!
 //! Git takes a path or a `file://` address for one, and a push to it runs what
 //! that repository's hooks and settings say. So none goes to one that a sandbox
-//! can write to, nor to one in a folder that a sandbox had when there is something
-//! that git would run ([`Sandboxes::refuse`]).
+//! can write to. One in a folder that a sandbox had is looked at first: it may
+//! have no hook that a push runs, and only settings that are known to run nothing
+//! ([`runs_nothing`]). A setting that nobody here knows is refused, so a new one
+//! of git's is too.
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Component, Path, PathBuf};
@@ -112,6 +114,7 @@ fn real(path: &Path) -> PathBuf {
         let next = names.next().map(|n| there.join(n));
         match next.and_then(|n| std::fs::read_link(n).ok()) {
             Some(to) => path = there.join(to).join(names.as_path()),
+            None if rest.as_os_str().is_empty() => return nanosb_platform::path::simplify(&there),
             None => return nanosb_platform::path::simplify(&there.join(rest)),
         }
     }
@@ -121,7 +124,7 @@ fn real(path: &Path) -> PathBuf {
 /// Whether `inner` is `outer` or in it, whatever they are called.
 fn within(inner: &Path, outer: &Path) -> bool {
     let id = path_file_id(outer).ok();
-    inner.starts_with(outer)
+    nanosb_platform::path::is_in(inner, outer)
         || (id.is_some() && inner.ancestors().any(|p| path_file_id(p).ok() == id))
 }
 
@@ -136,6 +139,19 @@ struct Setting {
     value: String,
 }
 
+/// The hooks that a push runs in the repository it goes to: what git's
+/// `receive-pack` starts, and the clearing up after it. (Not those for a work tree
+/// that it changes: see [`Runs::updates`].)
+const HOOKS: &[&str] = &[
+    "pre-receive",
+    "update",
+    "proc-receive",
+    "post-receive",
+    "post-update",
+    "reference-transaction",
+    "pre-auto-gc",
+];
+
 /// What a push to a repository on this computer runs, or reads its settings from.
 struct Runs {
     /// Its git directories.
@@ -145,6 +161,14 @@ struct Runs {
     settings: Vec<Setting>,
     /// Files that its settings name as more of them, there or not.
     included: Vec<PathBuf>,
+    /// The file that names repositories it takes objects from, and those.
+    others: Option<(PathBuf, Vec<PathBuf>)>,
+    /// Its work tree.
+    tree: Option<PathBuf>,
+    /// The file that has a push change the files of a work tree, its own or the
+    /// user's settings. Which one, and what runs then, any of its work trees' own
+    /// files may say.
+    updates: Option<PathBuf>,
 }
 
 impl Runs {
@@ -163,17 +187,32 @@ impl Runs {
         let own = line(&["rev-parse", "--absolute-git-dir"])?;
         // (Relative to where it is asked.)
         let common = base.join(line(&["rev-parse", "--git-common-dir"])?);
+        let bare = ask(&["rev-parse", "--is-bare-repository"])?;
         let all = ask(&["config", "--list", "--show-scope", "--show-origin", "-z"])?;
         let mut settings = Vec::new();
+        let mut updates = None;
         let mut parts = all.split('\0');
-        // The user's own settings run on every push of theirs.
         while let (Some(scope), Some(file), Some(set)) = (parts.next(), parts.next(), parts.next())
         {
-            if matches!(scope, "local" | "worktree") {
-                let (name, value) = set.split_once('\n').unwrap_or((set, ""));
+            let (name, value) = set.split_once('\n').unwrap_or((set, ""));
+            let name = name.to_lowercase();
+            let file = own.join(file.strip_prefix("file:").unwrap_or(file));
+            // (The last one counts.)
+            if name == "receive.denycurrentbranch" {
+                let yes = value.eq_ignore_ascii_case("updateInstead");
+                updates = yes.then(|| file.clone());
+            }
+            // The user's own settings run on every push of theirs, and so do the
+            // system's (of Apple's git some are of an "unknown" kind).
+            let its = match scope {
+                "local" | "worktree" => true,
+                "system" | "global" | "command" => false,
+                _ => within(&file, &own) || within(&file, &common),
+            };
+            if its {
                 settings.push(Setting {
-                    file: own.join(file.strip_prefix("file:").unwrap_or(file)),
-                    name: name.to_lowercase(),
+                    file,
+                    name,
                     value: value.to_string(),
                 });
             }
@@ -200,41 +239,86 @@ impl Runs {
             }
         }
         Ok(Self {
+            others: others(&common.join("objects"))?,
             dirs: vec![own, common],
             hooks,
             settings,
             included,
+            tree: (bare.trim() != "true").then(|| base.to_path_buf()),
+            updates,
         })
     }
 
-    /// The hooks in its folders, but git's samples.
+    /// Its hooks that a push would look for, whether git may run them or not.
     fn hook_files(&self) -> Result<Vec<PathBuf>, String> {
         let mut out = Vec::new();
         for dir in &self.hooks {
-            let failed = |e: std::io::Error| format!("{} can't be read: {e}", dir.display());
-            let entries = match std::fs::read_dir(dir) {
-                Ok(entries) => entries,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(e) => return Err(failed(e)),
-            };
-            for entry in entries {
-                let path = entry.map_err(failed)?.path();
-                if path.extension().is_none_or(|e| e != "sample") {
-                    out.push(path);
+            for name in HOOKS {
+                // (Windows' git takes one with this ending too.)
+                for name in [name.to_string(), format!("{name}.exe")] {
+                    let file = dir.join(name);
+                    match file.symlink_metadata() {
+                        Ok(_) => out.push(file),
+                        Err(e) if missing(&e) => {}
+                        Err(e) => return Err(format!("{} can't be read: {e}", file.display())),
+                    }
                 }
             }
         }
         Ok(out)
     }
 
-    /// The first file of its own that has git run something on a push.
+    /// Why a push to it may run something of its own; `None`: it runs nothing.
     fn program(&self) -> Result<Option<String>, String> {
-        let set = self.settings.iter().find(|s| runs(&s.name, &s.value));
-        if let Some(set) = set {
-            return Ok(Some(format!("{} ({})", set.file.display(), set.name)));
+        if let Some(why) = self.unsafe_setting() {
+            return Ok(Some(why));
         }
-        let hook = self.hook_files()?.into_iter().next();
-        Ok(hook.map(|h| h.display().to_string()))
+        if let Some((file, _)) = &self.others {
+            return Ok(Some(format!(
+                "{} names another repository, whose settings git would read too",
+                file.display()
+            )));
+        }
+        let hooks = self.hook_files()?;
+        let hook = hooks.iter().find(|h| may_run(h));
+        Ok(hook.map(|h| format!("git would run its hook {}", h.display())))
+    }
+
+    /// Why its settings, or the user's for it, may have a push run something.
+    fn unsafe_setting(&self) -> Option<String> {
+        if let Some(file) = &self.updates {
+            return Some(format!(
+                "a push would change the files of a work tree there (receive.denyCurrentBranch is updateInstead in {})",
+                file.display()
+            ));
+        }
+        let mut unknown = self
+            .settings
+            .iter()
+            .filter(|s| !runs_nothing(&s.name, &s.value));
+        unknown.next().map(Setting::may_run)
+    }
+
+    /// A setting that names something in one of `folders`: by a word of its value
+    /// that is a path.
+    fn leads_to(&self, folders: &[Folder]) -> Option<String> {
+        let from = self.tree.as_ref().unwrap_or(&self.dirs[0]);
+        let leads = |s: &&Setting| {
+            let words = s
+                .value
+                .split(|c: char| c.is_whitespace() || "'\"=;|&()".contains(c));
+            let paths = words.filter(|w| w.contains(['/', '\\']));
+            paths.into_iter().any(|w| {
+                let at = folders_of(w, from, &homes(), cfg!(windows)).unwrap_or_default();
+                at.iter()
+                    .any(|p| folders.iter().any(|f| within(&real(p), &f.at)))
+            })
+        };
+        let mut unknown = self
+            .settings
+            .iter()
+            .filter(|s| !runs_nothing(&s.name, &s.value));
+        unknown.find(leads).map(Setting::may_run)
     }
 
     /// Which of `folders` something of it is in.
@@ -243,52 +327,231 @@ impl Runs {
         let files = self.settings.iter().map(|s| &s.file);
         let files = files.chain(&self.included).chain(&hooks);
         let files: Vec<PathBuf> = files.map(|f| real(f)).collect();
-        let dirs = self.dirs.iter().chain(&self.hooks);
+        let others = self.others.iter().flat_map(|(_, at)| at);
+        let dirs = self.dirs.iter().chain(&self.hooks).chain(others);
         let dirs: Vec<PathBuf> = dirs.map(|d| real(d)).collect();
         Ok(folders.iter().find(|f| {
             files.iter().any(|p| within(p, &f.at))
                 || dirs.iter().any(|p| within(p, &f.at) || within(&f.at, p))
         }))
     }
+
+    /// One of `folders` that is a part of its work tree.
+    fn part<'a>(&self, folders: &'a [Folder]) -> Option<&'a Folder> {
+        let tree = real(self.tree.as_ref()?);
+        folders.iter().find(|f| within(&f.at, &tree))
+    }
 }
 
-/// Whether git runs `value` as a program where the setting `name` (lower case) has
-/// it.
-fn runs(name: &str, value: &str) -> bool {
-    const LAST: &[&str] = &[
-        "askpass",
-        "clean",
-        "cmd",
-        "driver",
-        "editor",
-        "external",
-        "gitproxy",
-        "helper",
-        "hookspath",
-        "pager",
-        "process",
-        "program",
-        "receivepack",
-        "smudge",
-        "textconv",
-        "uploadpack",
-        "vcs",
-    ];
-    let section = name.split('.').next().unwrap_or_default();
-    let last = name.rsplit('.').next().unwrap_or_default();
-    let switch = matches!(
-        value.to_lowercase().as_str(),
-        "" | "true" | "false" | "yes" | "no" | "on" | "off" | "0" | "1"
-    );
-    match last {
-        "fsmonitor" => !switch,
-        _ => {
-            matches!(section, "alias" | "hook" | "pager")
-                || LAST.contains(&last)
-                || last.ends_with("command")
-                || last.ends_with("hook")
-                || value.starts_with('!')
+impl Setting {
+    fn may_run(&self) -> String {
+        format!(
+            "the app does not know that the setting {} in {} runs no program",
+            self.name,
+            self.file.display()
+        )
+    }
+}
+
+/// The file in the folder `objects` that names others to take objects from, with
+/// what it names.
+fn others(objects: &Path) -> Result<Option<(PathBuf, Vec<PathBuf>)>, String> {
+    let file = objects.join("info/alternates");
+    let text = match std::fs::read(&file) {
+        Ok(text) => String::from_utf8_lossy(&text).into_owned(),
+        Err(e) if missing(&e) => return Ok(None),
+        Err(e) => return Err(format!("{} can't be read: {e}", file.display())),
+    };
+    let lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
+    let named: Vec<PathBuf> = lines.map(|l| objects.join(l.trim_matches('"'))).collect();
+    Ok((!named.is_empty()).then_some((file, named)))
+}
+
+/// Whether git may run the hook at `path`: on Unix it has to be executable.
+fn may_run(path: &Path) -> bool {
+    let Ok(file) = path.metadata() else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        file.is_file() && file.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    file.is_file()
+}
+
+/// What a setting's value may be.
+enum May {
+    /// Yes or no, or one of these words.
+    Be(&'static [&'static str]),
+    Number,
+    /// Text that git shows or writes, and runs nothing for.
+    Say,
+    /// Where a repository is, not an address that is given to a program (`x::y`).
+    Lead,
+}
+
+/// Settings that run nothing on a push to the repository that has them: what git
+/// and the tools beside it write there, and what people set for one repository.
+/// The name, `*` for whatever is between the first dot and the last.
+const KNOWN: &[(&str, May)] = &[
+    ("branch.*", May::Say),
+    ("color.*", May::Say),
+    ("commit.gpgsign", May::Be(&[])),
+    ("core.autocrlf", May::Be(&["input"])),
+    ("core.bare", May::Be(&[])),
+    ("core.checkstat", May::Be(&["default", "minimal"])),
+    ("core.commitgraph", May::Be(&[])),
+    ("core.compression", May::Number),
+    ("core.eol", May::Be(&["lf", "crlf", "native"])),
+    ("core.filemode", May::Be(&[])),
+    ("core.fscache", May::Be(&[])),
+    // (Yes: git's own.)
+    ("core.fsmonitor", May::Be(&[])),
+    ("core.hidedotfiles", May::Be(&["dotgitonly"])),
+    ("core.ignorecase", May::Be(&[])),
+    ("core.logallrefupdates", May::Be(&["always"])),
+    ("core.longpaths", May::Be(&[])),
+    ("core.multipackindex", May::Be(&[])),
+    ("core.precomposeunicode", May::Be(&[])),
+    ("core.preloadindex", May::Be(&[])),
+    ("core.protecthfs", May::Be(&[])),
+    ("core.protectntfs", May::Be(&[])),
+    ("core.quotepath", May::Be(&[])),
+    ("core.repositoryformatversion", May::Number),
+    ("core.safecrlf", May::Be(&["warn"])),
+    (
+        "core.sharedrepository",
+        May::Be(&[
+            "group",
+            "all",
+            "world",
+            "everybody",
+            "umask",
+            "2",
+            "0660",
+            "0664",
+            "0666",
+        ]),
+    ),
+    ("core.sparsecheckout", May::Be(&[])),
+    ("core.sparsecheckoutcone", May::Be(&[])),
+    ("core.splitindex", May::Be(&[])),
+    ("core.symlinks", May::Be(&[])),
+    ("core.trustctime", May::Be(&[])),
+    ("core.untrackedcache", May::Be(&["keep"])),
+    ("extensions.objectformat", May::Be(&["sha1", "sha256"])),
+    ("extensions.refstorage", May::Be(&["files", "reftable"])),
+    ("extensions.relativeworktrees", May::Be(&[])),
+    ("extensions.worktreeconfig", May::Be(&[])),
+    ("fetch.prune", May::Be(&[])),
+    ("filter.lfs.required", May::Be(&[])),
+    ("gc.auto", May::Number),
+    ("gui.geometry", May::Say),
+    ("gui.wmstate", May::Be(&["normal", "zoomed"])),
+    ("http.postbuffer", May::Number),
+    ("index.sparse", May::Be(&[])),
+    ("init.defaultbranch", May::Say),
+    (
+        "lfs.*.access",
+        May::Be(&["none", "basic", "private", "negotiate", "ntlm"]),
+    ),
+    ("lfs.*.locksverify", May::Be(&[])),
+    ("lfs.repositoryformatversion", May::Number),
+    ("maintenance.auto", May::Be(&[])),
+    (
+        "maintenance.strategy",
+        May::Be(&["none", "gc", "geometric", "incremental"]),
+    ),
+    ("pull.ff", May::Be(&["only"])),
+    ("pull.rebase", May::Be(&["merges", "interactive"])),
+    ("push.autosetupremote", May::Be(&[])),
+    (
+        "push.default",
+        May::Be(&["nothing", "current", "upstream", "simple", "matching"]),
+    ),
+    ("push.followtags", May::Be(&[])),
+    ("receive.advertiseatomic", May::Be(&[])),
+    ("receive.autogc", May::Be(&[])),
+    (
+        "receive.denycurrentbranch",
+        May::Be(&["ignore", "warn", "refuse"]),
+    ),
+    (
+        "receive.denydeletecurrent",
+        May::Be(&["ignore", "warn", "refuse"]),
+    ),
+    ("receive.denydeletes", May::Be(&[])),
+    ("receive.denynonfastforwards", May::Be(&[])),
+    ("receive.fsckobjects", May::Be(&[])),
+    ("receive.unpacklimit", May::Number),
+    ("remote.*.fetch", May::Say),
+    ("remote.*.gh-resolved", May::Say),
+    ("remote.*.mirror", May::Be(&[])),
+    ("remote.*.prune", May::Be(&[])),
+    ("remote.*.push", May::Say),
+    ("remote.*.pushurl", May::Lead),
+    ("remote.*.tagopt", May::Say),
+    ("remote.*.url", May::Lead),
+    ("rerere.enabled", May::Be(&[])),
+    ("submodule.*.active", May::Be(&[])),
+    ("submodule.*.url", May::Lead),
+    ("submodule.active", May::Say),
+    ("user.email", May::Say),
+    ("user.name", May::Say),
+    ("user.signingkey", May::Say),
+    ("user.useconfigonly", May::Be(&[])),
+];
+
+/// git-lfs' own, as it sets them: the user's git-lfs, not one of the repository's.
+const LFS: &[(&str, &[&str])] = &[
+    ("filter.lfs.clean", &["git-lfs clean -- %f"]),
+    (
+        "filter.lfs.smudge",
+        &["git-lfs smudge -- %f", "git-lfs smudge --skip -- %f"],
+    ),
+    (
+        "filter.lfs.process",
+        &["git-lfs filter-process", "git-lfs filter-process --skip"],
+    ),
+];
+
+/// Whether the setting `name` (lower case) with this value is known to run nothing
+/// on a push to the repository that has it.
+fn runs_nothing(name: &str, value: &str) -> bool {
+    if let Some((_, values)) = LFS.iter().find(|(n, _)| *n == name) {
+        return values.contains(&value);
+    }
+    if name == "lfs.url" {
+        return ["https://", "http://"].iter().any(|s| value.starts_with(s));
+    }
+    let same = |known: &str| match known.split_once('*') {
+        None => known == name,
+        Some((first, last)) => {
+            let rest = name.strip_prefix(first);
+            let between = rest.and_then(|r| r.strip_suffix(last));
+            between.is_some_and(|b| !b.is_empty())
         }
+    };
+    let Some((_, may)) = KNOWN.iter().find(|(known, _)| same(known)) else {
+        return false;
+    };
+    match may {
+        May::Be(words) => {
+            const SWITCH: &[&str] = &["", "true", "false", "yes", "no", "on", "off", "1", "0"];
+            let value = value.to_lowercase();
+            SWITCH.iter().chain(*words).any(|w| *w == value)
+        }
+        May::Number => {
+            let digits = value.strip_prefix('-').unwrap_or(value);
+            let digits = digits
+                .strip_suffix(['k', 'm', 'g', 'K', 'M', 'G'])
+                .unwrap_or(digits);
+            !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+        }
+        May::Say => true,
+        May::Lead => !value.contains("::"),
     }
 }
 
@@ -376,8 +639,8 @@ impl Sandboxes {
                 f.at.display()
             )
         };
-        let mut was = None;
-        // In the order git looks.
+        // Git takes no slash at the end, and the first of these that is one.
+        let path: PathBuf = path.components().collect();
         for more in ["/.git", "", ".git/.git", ".git"] {
             let mut at = path.as_os_str().to_owned();
             at.push(more);
@@ -407,18 +670,34 @@ impl Sandboxes {
             if let Some(folder) = all.folder(&self.have)? {
                 return Err(not(folder));
             }
-            let had = found(&self.had).or(all.folder(&self.had)?.cloned());
-            if let (Some(folder), None) = (had, &was) {
-                was = all.program()?.map(|what| (folder, what));
+            let look = |folder: &Folder, why: String| {
+                format!(
+                    "{} {}, and {why}. Look at it: remove it if it is not yours, or push from the project's folder yourself",
+                    folder.of,
+                    folder.at.display()
+                )
+            };
+            if let Some(folder) = found(&self.had).or(all.folder(&self.had)?.cloned()) {
+                return match all.program()? {
+                    Some(why) => Err(look(&folder, why)),
+                    None => Ok(()),
+                };
             }
+            // Its hooks and settings are the user's; they may name what is not.
+            let part = all.part(&self.have).or(all.part(&self.had));
+            if let (Some(folder), Some(why)) = (part, all.unsafe_setting()) {
+                return Err(look(folder, why));
+            }
+            for folders in [&self.have, &self.had] {
+                if let Some(why) = all.leads_to(folders) {
+                    return Err(format!(
+                        "it leads to a folder of a sandbox, and {why}. Look at it, or push from the project's folder yourself"
+                    ));
+                }
+            }
+            return Ok(());
         }
-        match was {
-            Some((folder, what)) => Err(format!(
-                "a sandbox worked in {}, and git would run what {what} says. Look at that file, and remove it if it is not yours",
-                folder.at.display()
-            )),
-            None => Ok(()),
-        }
+        Ok(())
     }
 }
 
@@ -592,7 +871,10 @@ mod tests {
     fn run(at: &Path, args: &[&OsStr]) -> Result<Vec<u8>, String> {
         let out = std::process::Command::new("git")
             .current_dir(at)
+            .args(["-c", "user.name=T", "-c", "user.email=t@e"])
             .args(args)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
             .output()
             .map_err(|e| e.to_string())?;
         match out.status.success() {
@@ -734,6 +1016,11 @@ mod tests {
         assert_eq!(says(), Ok(()));
         let hook = at.join("hooks/pre-receive");
         std::fs::write(&hook, "x").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
         let why = says().unwrap_err();
         assert!(why.contains(hook.to_str().unwrap()), "{why}");
         // Once it is removed the push goes ahead.
@@ -743,35 +1030,521 @@ mod tests {
         assert_eq!(says(), Ok(()));
         git(&at, &["config", "filter.x.clean", "prog"]);
         let why = says().unwrap_err();
-        assert!(why.contains("(filter.x.clean)"), "{why}");
+        assert!(why.contains("filter.x.clean"), "{why}");
         assert!(why.contains("config"), "{why}");
     }
 
-    #[test]
-    fn a_setting_that_runs_a_program_is_known() {
-        for (name, value) in [
-            ("core.hookspath", "/x"),
-            ("core.fsmonitor", "/x"),
-            ("core.sshcommand", "x"),
-            ("core.alternaterefscommand", "x"),
-            ("filter.a.b.process", "x"),
-            ("gc.recentobjectshook", "x"),
-            ("uploadpack.packobjectshook", "x"),
-            ("hook.x.command", "x"),
-            ("alias.push", "status"),
-            ("credential.helper", "x"),
-            ("submodule.x.update", "!x"),
-        ] {
-            assert!(runs(name, value), "{name}");
+    /// A sandbox had the folder; none has it any more.
+    fn gone(at: &Path) -> Sandboxes {
+        Sandboxes {
+            have: Vec::new(),
+            had: folder(at),
         }
-        for (name, value) in [
-            ("core.fsmonitor", "true"),
-            ("core.bare", "true"),
-            ("remote.origin.url", "x"),
-            ("receive.denycurrentbranch", "updateInstead"),
-            ("filter.lfs.required", "true"),
+    }
+
+    /// What git and the tools beside it write passes.
+    #[test]
+    fn a_repository_as_tools_make_it_is_pushed_to() {
+        let (_tmp, root, _) = places();
+        let there = gone(&root);
+        let ok = |at: &Path| assert_eq!(there.refuse_at(at, &run), Ok(()), "{}", at.display());
+        let src = root.join("src");
+        std::fs::create_dir(&src).unwrap();
+        git(&src, &["init", "-q", "-b", "main"]);
+        std::fs::write(src.join("f"), "x").unwrap();
+        git(&src, &["add", "f"]);
+        git(&src, &["commit", "-qm", "f"]);
+        ok(&src);
+        let to = |name: &str| root.join(name).to_str().unwrap().to_string();
+        let from = src.to_str().unwrap();
+        ok(&bare(root.join("bare.git")));
+        for (name, how) in [
+            ("shared.git", &["init", "-q", "--bare", "--shared"][..]),
+            ("all.git", &["init", "-q", "--bare", "--shared=all"]),
+            ("clone", &["clone", "-q", from]),
+            ("mirror.git", &["clone", "-q", "--mirror", from]),
         ] {
-            assert!(!runs(name, value), "{name}");
+            let at = to(name);
+            git(&root, &[how, &[&at]].concat());
+            ok(Path::new(&at));
+        }
+        let clone = root.join("clone");
+        git(
+            &clone,
+            &["checkout", "-q", "-b", "b", "--track", "origin/main"],
+        );
+        git(
+            &clone,
+            &["remote", "add", "up", "git@github.com:acme/app.git"],
+        );
+        git(&clone, &["worktree", "add", "-q", &to("tree")]);
+        git(&clone, &["sparse-checkout", "init"]);
+        ok(&clone);
+        ok(&root.join("tree"));
+        // GitHub's programs, git-lfs, git gui, and what people set for one repository.
+        for (name, value) in [
+            ("remote.up.gh-resolved", "base"),
+            ("branch.b.gh-merge-base", "main"),
+            ("branch.b.vscode-merge-base", "origin/main"),
+            ("branch.b.description", "a\nb = c"),
+            ("branch.b.rebase", "true"),
+            ("user.name", "a"),
+            ("user.email", "a@b"),
+            ("user.signingkey", "ABC"),
+            ("commit.gpgsign", "true"),
+            ("core.autocrlf", "input"),
+            ("core.eol", "lf"),
+            ("core.safecrlf", "warn"),
+            ("core.symlinks", "false"),
+            ("core.longpaths", "true"),
+            ("core.fscache", "true"),
+            ("core.hidedotfiles", "dotGitOnly"),
+            ("core.fsmonitor", "true"),
+            ("core.untrackedCache", "keep"),
+            ("pull.rebase", "false"),
+            ("pull.ff", "only"),
+            ("push.default", "current"),
+            ("push.autoSetupRemote", "true"),
+            ("receive.denyCurrentBranch", "ignore"),
+            ("receive.denyNonFastForwards", "true"),
+            ("maintenance.auto", "false"),
+            ("maintenance.strategy", "incremental"),
+            ("init.defaultBranch", "main"),
+            ("rerere.enabled", "true"),
+            ("color.ui", "auto"),
+            ("color.diff.meta", "yellow bold"),
+            ("http.postBuffer", "524288000"),
+            ("gc.auto", "0"),
+            ("submodule.active", "."),
+            ("submodule.sub.active", "true"),
+            ("submodule.sub.url", "https://h/sub"),
+            ("gui.geometry", "887x427+190+31 171 192"),
+            ("filter.lfs.clean", "git-lfs clean -- %f"),
+            ("filter.lfs.smudge", "git-lfs smudge -- %f"),
+            ("filter.lfs.process", "git-lfs filter-process"),
+            ("filter.lfs.required", "true"),
+            ("lfs.repositoryformatversion", "0"),
+            ("lfs.https://h/a.git/info/lfs.access", "basic"),
+            ("lfs.https://h/a.git/info/lfs.locksverify", "false"),
+            ("lfs.url", "https://h/lfs"),
+        ] {
+            git(&clone, &["config", name, value]);
+            let why = there.refuse_at(&clone, &run);
+            assert_eq!(why, Ok(()), "{name}");
+        }
+        // As git-lfs itself does it, where it is installed.
+        let lfs = std::process::Command::new("git-lfs")
+            .arg("version")
+            .output();
+        if lfs.is_ok() {
+            git(&src, &["lfs", "install", "--local", "--force"]);
+            assert!(src.join(".git/hooks/post-checkout").exists());
+            ok(&src);
+        }
+    }
+
+    /// Any other setting is refused by its name and file.
+    #[test]
+    fn a_setting_nobody_knows_is_refused() {
+        let (_tmp, root, _) = places();
+        let there = gone(&root);
+        for (name, value) in [
+            ("core.hooksPath", "/x"),
+            ("core.fsmonitor", "/x"),
+            ("core.worktree", "/x"),
+            ("core.alternateRefsCommand", "x"),
+            ("remote.a.promisor", "true"),
+            ("remote.a.url", "ext::x"),
+            ("remote.a.pushurl", "x::y"),
+            ("protocol.ext.allow", "always"),
+            ("filter.lfs.clean", "x"),
+            ("filter.x.clean", "git-lfs clean -- %f"),
+            ("lfs.url", "ssh://h/x"),
+            ("lfs.customtransfer.a.path", "x"),
+            ("gc.recentObjectsHook", "x"),
+            ("hook.a.command", "x"),
+            ("alias.a", "!x"),
+            ("include.path", "more"),
+            ("includeIf.onbranch:a.path", "more"),
+            ("submodule.a.update", "!x"),
+            ("submodule.a.url", "ext::x"),
+            ("some.thing", "new"),
+            ("maintenance.strategy", "new"),
+            ("receive.denyCurrentBranch", "updateInstead"),
+        ] {
+            let at = bare(root.join("r.git"));
+            git(&at, &["config", name, value]);
+            let why = there.refuse_at(&at, &run).unwrap_err();
+            assert!(why.to_lowercase().contains(&name.to_lowercase()), "{why}");
+            assert!(why.contains(at.join("config").to_str().unwrap()), "{why}");
+            std::fs::remove_dir_all(at).unwrap();
+        }
+        // Of a known one a value that is not its own.
+        for (name, value) in [
+            ("core.autocrlf", "/x"),
+            ("gc.auto", "1;x"),
+            ("remote.url", "x"),
+            ("remote..url", "x"),
+            ("filter.lfs.process", "git-lfs filter-process; x"),
+        ] {
+            assert!(!runs_nothing(name, value), "{name}");
+        }
+    }
+
+    /// Git takes the first place that is one, without the slashes at the end.
+    #[test]
+    fn an_origin_is_found_as_git_finds_it() {
+        let (_tmp, root, theirs) = places();
+        let there = Sandboxes {
+            have: folder(&theirs),
+            had: Vec::new(),
+        };
+        let says = |path: String| there.refuse_at(Path::new(&path), &run);
+        let app = root.join("app").to_str().unwrap().to_string();
+        let more = bare(root.join("app.git"));
+        git(
+            &more,
+            &["config", "core.hooksPath", theirs.to_str().unwrap()],
+        );
+        for end in ["", "/", "///"] {
+            says(format!("{app}{end}")).unwrap_err();
+        }
+        // A folder that is no repository is passed over, one that is one counts.
+        std::fs::create_dir(&app).unwrap();
+        says(format!("{app}/")).unwrap_err();
+        bare(root.join("app"));
+        assert_eq!(says(format!("{app}/")), Ok(()));
+        says(format!("{app}.git/")).unwrap_err();
+    }
+
+    /// A project of which a sandbox has one folder: a setting may name a program
+    /// that is in there.
+    #[test]
+    fn a_setting_that_leads_to_a_sandboxs_folder_is_refused() {
+        let (_tmp, root, _) = places();
+        let mono = root.join("mono");
+        std::fs::create_dir_all(mono.join("pkg")).unwrap();
+        git(&mono, &["init", "-q"]);
+        let elsewhere = bare(root.join("else.git"));
+        let there = Sandboxes {
+            have: folder(&mono.join("pkg")),
+            had: Vec::new(),
+        };
+        let says = |at: &Path| there.refuse_at(at, &run);
+        assert_eq!((says(&mono), says(&elsewhere)), (Ok(()), Ok(())));
+        git(&mono, &["config", "core.fsmonitor", "pkg/watch"]);
+        let why = says(&mono).unwrap_err();
+        assert!(why.contains("core.fsmonitor"), "{why}");
+        // Of one that has nothing to do with it, only what leads there.
+        git(&elsewhere, &["config", "some.thing", "sh /usr/bin/x"]);
+        assert_eq!(says(&elsewhere), Ok(()));
+        let program = format!("sh '{}/pkg/x' %f", mono.display());
+        git(&elsewhere, &["config", "some.thing", &program]);
+        let why = says(&elsewhere).unwrap_err();
+        assert!(why.contains("some.thing"), "{why}");
+    }
+
+    /// Pushes by git itself: a file says whether a program of the origin ran.
+    #[cfg(unix)]
+    mod pushes {
+        use super::*;
+        use std::os::unix::fs::PermissionsExt;
+
+        /// A project, and an origin that no sandbox has any more.
+        struct Push {
+            _tmp: tempfile::TempDir,
+            root: PathBuf,
+            src: PathBuf,
+            origin: PathBuf,
+        }
+
+        impl Push {
+            /// `tree`: the origin has a work tree, on the branch that is pushed.
+            fn new(tree: bool) -> Self {
+                let (tmp, root, _) = places();
+                let (src, origin) = (root.join("src"), root.join("origin"));
+                std::fs::create_dir(&src).unwrap();
+                git(&src, &["init", "-q", "-b", "main"]);
+                // So large that a change of it is sent as one.
+                let mut text = String::new();
+                for n in 0..4000u32 {
+                    text.push_str(&format!("{}\n", n.wrapping_mul(2_654_435_761)));
+                }
+                std::fs::write(src.join("f"), &text).unwrap();
+                git(&src, &["add", "f"]);
+                git(&src, &["commit", "-qm", "one"]);
+                let kind = if tree { "--no-local" } else { "--bare" };
+                let (from, to) = (src.to_str().unwrap(), origin.to_str().unwrap());
+                git(&root, &["clone", "-q", kind, from, to]);
+                std::fs::write(src.join("f"), text + "more\n").unwrap();
+                git(&src, &["commit", "-qam", "two"]);
+                Self {
+                    _tmp: tmp,
+                    root,
+                    src,
+                    origin,
+                }
+            }
+
+            fn dir(&self) -> PathBuf {
+                let tree = self.origin.join(".git");
+                match tree.exists() {
+                    true => tree,
+                    false => self.origin.clone(),
+                }
+            }
+
+            /// A program at `at` that leaves a file behind.
+            fn program(&self, at: &Path) -> String {
+                std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+                let mark = self.root.join("ran");
+                let text = format!("#!/bin/sh\necho x > '{}'\n", mark.display());
+                std::fs::write(at, text).unwrap();
+                let mode = std::fs::Permissions::from_mode(0o755);
+                std::fs::set_permissions(at, mode).unwrap();
+                at.to_str().unwrap().to_string()
+            }
+
+            fn set(&self, name: &str, value: &str) {
+                git(&self.origin, &["config", name, value]);
+            }
+
+            fn look(&self) -> Result<(), String> {
+                gone(&self.root).refuse_at(&self.origin, &run)
+            }
+
+            /// Whether a program ran in a push, which may fail.
+            fn runs(&self) -> bool {
+                let args = ["push", "-q", self.origin.to_str().unwrap(), "main"];
+                let _ = run(&self.src, &args.map(OsStr::new));
+                let mark = self.root.join("ran");
+                // Git clears up in a process of its own.
+                for _ in 0..10 {
+                    if mark.exists() {
+                        return true;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+                false
+            }
+        }
+
+        const HOOKS: &[&str] = &[
+            "applypatch-msg",
+            "commit-msg",
+            "fsmonitor-watchman",
+            "post-applypatch",
+            "post-checkout",
+            "post-commit",
+            "post-index-change",
+            "post-merge",
+            "post-receive",
+            "post-rewrite",
+            "post-update",
+            "pre-applypatch",
+            "pre-commit",
+            "pre-merge-commit",
+            "pre-push",
+            "pre-rebase",
+            "pre-receive",
+            "prepare-commit-msg",
+            "push-to-checkout",
+            "reference-transaction",
+            "sendemail-validate",
+            "update",
+        ];
+
+        /// A hook is refused when a push runs it, and only then.
+        #[test]
+        fn a_hook_counts_when_a_push_runs_it() {
+            for tree in [false, true] {
+                for hook in HOOKS {
+                    let p = Push::new(tree);
+                    if tree {
+                        p.set("receive.denyCurrentBranch", "ignore");
+                    }
+                    let at = p.dir().join("hooks").join(hook);
+                    p.program(&at);
+                    let said = p.look();
+                    assert_eq!(said.is_err(), p.runs(), "{hook}, {tree}: {said:?}");
+                    if let Err(why) = said {
+                        assert!(why.contains(at.to_str().unwrap()), "{why}");
+                    }
+                }
+            }
+            // One that git may not execute, and a sample.
+            let p = Push::new(false);
+            let at = p.dir().join("hooks/post-update");
+            p.program(&at);
+            std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o644)).unwrap();
+            p.program(&at.with_extension("sample"));
+            assert_eq!((p.look(), p.runs()), (Ok(()), false));
+        }
+
+        #[test]
+        fn a_hook_that_runs_now_and_then_counts_too() {
+            let p = Push::new(false);
+            p.set("receive.procReceiveRefs", "refs/heads/main");
+            p.program(&p.dir().join("hooks/proc-receive"));
+            p.look().unwrap_err();
+            assert!(p.runs());
+            for hook in ["proc-receive", "pre-auto-gc"] {
+                let p = Push::new(false);
+                p.program(&p.dir().join("hooks").join(hook));
+                assert!(p.look().unwrap_err().contains(hook));
+            }
+        }
+
+        /// Whatever git runs of these was refused before.
+        #[test]
+        fn nothing_that_a_push_runs_passes() {
+            type Make = fn(&Push, &str);
+            // Name, with a work tree, whether git is known to run it.
+            let cases: &[(&str, bool, bool, Make)] = &[
+                ("a list of other refs", false, true, |p, x| {
+                    let other = bare(p.root.join("other.git"));
+                    let to = other.join("objects").display().to_string();
+                    std::fs::write(p.dir().join("objects/info/alternates"), to).unwrap();
+                    p.set("core.alternateRefsCommand", x);
+                }),
+                ("another folder of hooks", false, true, |p, _| {
+                    p.program(&p.root.join("h/update"));
+                    p.set("core.hooksPath", p.root.join("h").to_str().unwrap());
+                }),
+                ("the same in another file", false, true, |p, _| {
+                    p.program(&p.root.join("h/update"));
+                    let more = p.root.join("more");
+                    let text = format!("[core]\n\thooksPath = {}/h\n", p.root.display());
+                    std::fs::write(&more, text).unwrap();
+                    p.set("include.path", more.to_str().unwrap());
+                }),
+                ("a filter", true, true, |p, x| {
+                    p.set("receive.denyCurrentBranch", "updateInstead");
+                    p.set("filter.a.smudge", x);
+                    std::fs::write(p.dir().join("info/attributes"), "f filter=a\n").unwrap();
+                }),
+                ("a watcher", true, true, |p, x| {
+                    p.set("receive.denyCurrentBranch", "updateInstead");
+                    p.set("core.fsmonitor", x);
+                }),
+                ("what is missing is asked for", false, true, |p, x| {
+                    // Its objects one by one, without the file's content.
+                    let blob = git(&p.src, &["rev-parse", "main~1:f"]);
+                    let packs = p.dir().join("objects/pack");
+                    let aside = p.root.join("packs");
+                    std::fs::rename(&packs, &aside).unwrap();
+                    std::fs::create_dir(&packs).unwrap();
+                    for pack in std::fs::read_dir(&aside).unwrap().flatten() {
+                        if pack.path().extension().is_some_and(|e| e == "pack") {
+                            let done = std::process::Command::new("git")
+                                .args(["unpack-objects", "-q"])
+                                .current_dir(&p.origin)
+                                .stdin(std::fs::File::open(pack.path()).unwrap())
+                                .status();
+                            assert!(done.unwrap().success());
+                        }
+                    }
+                    let one = p.dir().join("objects").join(&blob[..2]).join(&blob[2..]);
+                    std::fs::remove_file(one).unwrap();
+                    p.set("remote.a.url", &format!("ext::{x}"));
+                    p.set("remote.a.promisor", "true");
+                    p.set("protocol.ext.allow", "always");
+                    p.set("receive.unpackLimit", "1");
+                    p.set("core.repositoryformatversion", "1");
+                    p.set("extensions.partialClone", "a");
+                }),
+            ];
+            let mut wrong = Vec::new();
+            for (what, tree, known, make) in cases {
+                let p = Push::new(*tree);
+                let x = p.program(&p.root.join("evil"));
+                make(&p, &x);
+                let said = p.look();
+                let ran = p.runs();
+                eprintln!("{what}: ran {ran}, {said:?}");
+                if said.is_ok() || (*known && !ran) {
+                    wrong.push((what, ran, said));
+                }
+            }
+            assert!(wrong.is_empty(), "{wrong:?}");
+        }
+
+        /// A second work tree `e` of a bare origin, on the branch that is pushed,
+        /// whose files git takes for unchanged.
+        fn second_tree(p: &Push) -> PathBuf {
+            let tree = p.root.join("e");
+            git(
+                &p.origin,
+                &["worktree", "add", "-q", tree.to_str().unwrap(), "main"],
+            );
+            git(&tree, &["update-index", "--assume-unchanged", "f"]);
+            p.dir().join("worktrees/e")
+        }
+
+        /// A push that changes a work tree goes by what the origin says of all its
+        /// work trees.
+        #[test]
+        fn an_origin_whose_work_tree_a_push_changes_is_refused() {
+            let refused = |p: &Push| {
+                let why = p.look().unwrap_err();
+                assert!(why.contains("updateInstead"), "{why}");
+            };
+            // One that is said to be in another folder: files get there.
+            let p = Push::new(false);
+            let theirs = p.root.join("elsewhere");
+            std::fs::create_dir(&theirs).unwrap();
+            let name = format!("{}/.git\n", theirs.display());
+            std::fs::write(second_tree(&p).join("gitdir"), name).unwrap();
+            assert_eq!(p.look(), Ok(()));
+            p.set("receive.denyCurrentBranch", "updateInstead");
+            refused(&p);
+            p.runs();
+            assert!(theirs.join("f").exists(), "git did not write there");
+
+            // One with settings of its own.
+            let p = Push::new(false);
+            let x = p.program(&p.root.join("evil"));
+            let own = format!("[core]\n\tfsmonitor = {x}\n");
+            std::fs::write(second_tree(&p).join("config.worktree"), own).unwrap();
+            p.set("extensions.worktreeConfig", "true");
+            assert_eq!(p.look(), Ok(()));
+            p.set("receive.denyCurrentBranch", "updateInstead");
+            refused(&p);
+            assert!(p.runs(), "git did not run it");
+
+            // Where the user's own settings say so for every repository.
+            let p = Push::new(false);
+            let all = p.root.join("all");
+            std::fs::write(&all, "[receive]\n\tdenyCurrentBranch = updateInstead\n").unwrap();
+            let run = |at: &Path, args: &[&OsStr]| {
+                let mut git = std::process::Command::new("git");
+                git.env("GIT_CONFIG_NOSYSTEM", "1")
+                    .env("GIT_CONFIG_GLOBAL", &all);
+                let out = git.current_dir(at).args(args).output().unwrap();
+                Ok(out.stdout)
+            };
+            let why = gone(&p.root).refuse_at(&p.origin, &run).unwrap_err();
+            assert!(why.contains("updateInstead"), "{why}");
+            // The repository's own comes after that.
+            p.set("receive.denyCurrentBranch", "refuse");
+            assert_eq!(gone(&p.root).refuse_at(&p.origin, &run), Ok(()));
+        }
+
+        /// Another repository that it takes objects from: git reads its settings.
+        #[test]
+        fn an_origin_that_names_another_repository_is_refused() {
+            let p = Push::new(false);
+            let other = bare(p.root.join("other.git"));
+            let file = p.dir().join("objects/info/alternates");
+            std::fs::write(&file, other.join("objects").to_str().unwrap()).unwrap();
+            let why = p.look().unwrap_err();
+            assert!(why.contains(file.to_str().unwrap()), "{why}");
+            // Also by a sandbox that has only that one.
+            let there = Sandboxes {
+                have: folder(&other),
+                had: Vec::new(),
+            };
+            there.refuse_at(&p.origin, &run).unwrap_err();
         }
     }
 

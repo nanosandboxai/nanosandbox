@@ -937,6 +937,15 @@ fn handle_restart(stream: &mut LocalStream, ctx: &Ctx) -> std::io::Result<()> {
         return Ok(());
     }
 
+    // Before anything of it is stopped: the boot refuses too, but then it is down.
+    let config = std::fs::read(ctx.sandbox_dir.join("config.json")).unwrap_or_default();
+    if let Ok(config) = serde_json::from_slice(&config) {
+        if let Err(why) = nanosb_host::deploy::refuse_disk_loss(ctx.sandbox_dir, &config) {
+            send_error(stream, nanosb_protocol::ErrorCode::InvalidState, why);
+            return Ok(());
+        }
+    }
+
     let (tx, rx) = std::sync::mpsc::channel();
     {
         let mut slot = ctx.restart_reply.lock().unwrap();
@@ -2648,6 +2657,37 @@ mod tests {
             other => panic!("{other:?}"),
         }
         assert!(!h.restart_requested.load(Ordering::SeqCst));
+    }
+
+    /// A restart that would delete the disk with a project's work (`fresh_rootfs`,
+    /// Windows) is refused while the sandbox still runs, and it goes on.
+    #[test]
+    fn a_restart_that_would_lose_work_stops_nothing() {
+        let h = TestHarness::new();
+        h.write_state(crate::supervisor::SandboxState::Running, None);
+        let ctx = h.ctx();
+        let config = runtime::SandboxConfig {
+            fresh_rootfs: true,
+            ..Default::default()
+        };
+        let config = serde_json::to_string(&config).unwrap();
+        std::fs::write(ctx.sandbox_dir.join("config.json"), config).unwrap();
+        std::fs::write(ctx.sandbox_dir.join("rw.ext4"), "disk").unwrap();
+        let why = Err(("the disk was full".to_string(), false));
+        nanosb_host::deploy::record_work(ctx.sandbox_dir, "t", why).unwrap();
+        let (mut server, mut client) = pair();
+        // (Without the check it waits 15 minutes for a restart.)
+        handle_restart(&mut server, &ctx).unwrap();
+        match recv_resp(&mut client) {
+            Response::Error(e) => {
+                assert_eq!(e.code, nanosb_protocol::ErrorCode::InvalidState);
+                assert!(e.message.contains("fresh_rootfs"), "{e:?}");
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(!h.restart_requested.load(Ordering::SeqCst));
+        let state = read_current_state(ctx.sandbox_dir).state;
+        assert_eq!(state, crate::supervisor::SandboxState::Running);
     }
 
     #[test]

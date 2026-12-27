@@ -25,6 +25,7 @@ mod identity;
 mod peer;
 mod process;
 mod proto;
+mod quiet;
 mod relay;
 mod serve;
 mod session;

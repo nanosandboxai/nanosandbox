@@ -601,6 +601,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     if exec_ready {
         work_running(&sandbox_dir, &started_at);
     }
+    nanosb_host::deploy::forget_given_up(&sandbox_dir);
     let mut notices = boot_notices(&sandbox, &sandbox_dir, exec_ready);
     if save_only {
         notices.push(

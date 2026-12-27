@@ -1863,9 +1863,11 @@ the clone (`nanosb_host::agent::save_and_remove_clone`, over
 `deploy::unsaved_work`). Nothing is created over such a disk, saved or not
 (`deploy::kept_work`, `refuse_unsaved_disk`). A Recreate's confirm says what the new
 sandbox won't have (`RecreateKeeps.loses`, sketch 2c⁗‴) and offers *Recreate anyway*
-(`sandbox_recreate` with `discard`; without it refused before anything stops): once the
-old one is down its record goes (`deploy::give_up_disk_work`), while the disk and
-`state/` stay. Once a Stop, Kill or Remove saved it, the app names the
+(`sandbox_recreate` with `discard`; without it refused before anything stops). It has
+to be stopped first (`deploy::stop_before_giving_up`, in `recreate_blocked`): only then
+is it known what its save brought. What was given up is kept in `given-up.json`
+(`deploy::give_up_disk_work`) until the new sandbox runs, so after a failed create a
+Remove, `nanosb gc` and `--prune` still ask; the disk and `state/` stay. Once a Stop, Kill or Remove saved it, the app names the
 ref (`deploy::saved_work`, `ref` in `work.json`). One of rc1 to rc5 says at its start
 where it works (`deploy::older_workspace_notice`), and starts also when its unused
 clone is gone (`check_restart_mounts`). A Remove of one whose
@@ -3763,9 +3765,13 @@ credentials to the noted address, also when the folder's `origin` is another one
 by then. An `origin` that is a relative path (`../app.git`) is meant from the
 repository. For a clone as for a folder, an `origin` (or a server for files in Git
 LFS) that a sandbox can write to is refused, and the message names the folder. In a
-folder that a sandbox had, a push goes ahead unless the repository there has hooks
-or settings that run a program: then the message names the file, for you to look at
-and remove. When the folders of a sandbox can't be read, nothing is pushed to an
+folder that a sandbox had, a push goes ahead when the repository there has no hook
+that a push runs and only settings that the app knows to run nothing: those that
+git and tools like git-lfs and GitHub's write, and common ones (`KNOWN`). Else the
+message names the hook, or the setting with its file, for you to look at. With
+`receive.denyCurrentBranch=updateInstead`, there or in your own settings, it is
+refused too. The same
+goes for the settings of a project of which a sandbox has one folder. When the folders of a sandbox can't be read, nothing is pushed to an
 `origin` on this computer (`local_origin.rs`). *Create PR* and *Push branch only*
 never push submodules. On the default branch the pushed branch needs a name that GitHub does
 not have yet; the folder stays on its branch. With *Commit … first* the commit is
