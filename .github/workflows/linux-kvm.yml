@@ -89,6 +89,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.100.1
         with:
           components: rustfmt  # libkrun-via-libc's build script
+          targets: x86_64-unknown-linux-musl
+      - name: LLVM on PATH
+        shell: pwsh
+        run: |
+          "C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
       - uses: actions/cache/restore@v6
         with:
           path: |
@@ -117,8 +122,10 @@ jobs:
           export HOME="$test_home" USERPROFILE NANOSB_HOME
           git config --global user.name t; git config --global user.email t@localhost
           bad=0
-          cargo test --no-fail-fast -p nanosb-platform -p nanosb-host -p sandbox || bad=1
-          cargo test --no-fail-fast -p nanosb-cli --features runtime-host || bad=1
+          cargo build -p nanosb-cli --no-default-features --features runtime-host --bin nanosb-runtime
+          cargo test --no-fail-fast -p nanosb-platform -p nanosb-protocol -p nanosb-client -p nanosb-host -p sandbox || bad=1
+          cargo test --no-fail-fast -p runtime --lib || bad=1
+          cargo test --no-fail-fast -p nanosb-cli --no-default-features --features runtime-host --tests || bad=1
           exit $bad
       - name: The tests
         if: inputs.only != 'size' && inputs.only != 'crates'
