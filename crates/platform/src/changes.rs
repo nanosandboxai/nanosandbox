@@ -15,6 +15,11 @@ const PATH_MAX: usize = if cfg!(target_os = "macos") {
 /// content is read, no link is followed, and what `dir` itself is called does not
 /// count.
 ///
+/// Windows may tell the time of a write only once the file is closed: what a program
+/// that still has a file open overwrote there, without a new size, can be missed. (A
+/// folder with an open file in it can't be moved there, so such a clone is not
+/// removed.)
+///
 /// What can't be looked at counts as that. Folders so deep that `longer` more
 /// characters in the path of `dir` could hide them are left out.
 pub fn stamp(dir: &Path, longer: usize) -> u64 {
@@ -126,13 +131,16 @@ mod tests {
             assert_ne!(now, last, "{what}");
             last = now;
         }
-        // Written by a program that has it open for longer, as a log or a database.
+        // Written by a program that had it open before, as a log or a database. (On
+        // Windows its time is only certain once it is closed.)
         let mut open = std::fs::File::options().write(true).open(&file).unwrap();
         last = stamp(&dir, 32);
         std::thread::sleep(std::time::Duration::from_millis(20));
         std::io::Write::write_all(&mut open, b"2 a").unwrap();
-        assert_ne!(stamp(&dir, 32), last, "written while it is open");
-        drop(open);
+        if cfg!(windows) {
+            drop(open);
+        }
+        assert_ne!(stamp(&dir, 32), last, "written by one that had it open");
         dir.push("none");
         assert_eq!(stamp(&dir, 32), stamp(&dir, 32));
     }
