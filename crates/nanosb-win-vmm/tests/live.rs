@@ -350,6 +350,10 @@ fn agent_exec(
 ) -> Option<(i64, String)> {
     let mut s = connect_endpoint(endpoint, pid);
     frame(&mut s, &serde_json::json!({"command": cmd, "args": args}));
+    agent_answer(s)
+}
+
+fn agent_answer(mut s: impl Read) -> Option<(i64, String)> {
     let mut out = String::new();
     loop {
         let mut len = [0u8; 4];
@@ -409,6 +413,25 @@ fn vsock_bridge_round_trip_with_the_exec_agent() {
         assert_eq!(code, 0, "round {i}");
         assert_eq!(out.trim_end(), args.join(" "), "round {i}");
     }
+    // More output than all the buffers on the way hold, for a client that reads
+    // only after a while: the guest waits, and nothing of it is lost.
+    let numbers = "i=0; while [ $i -lt 300000 ]; do echo $i; i=$((i+1)); done";
+    let mut s = connect_endpoint(&endpoint, pid);
+    frame(
+        &mut s,
+        &serde_json::json!({"command": "/bin/sh", "args": ["-c", numbers]}),
+    );
+    std::thread::sleep(Duration::from_secs(2));
+    // (Others are answered meanwhile.)
+    let (code, _) = agent_exec(&endpoint, pid, "/bin/true", &[]).expect("agent round trip");
+    assert_eq!(code, 0);
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || drop(tx.send(agent_answer(s))));
+    let answer = rx.recv_timeout(Duration::from_secs(120));
+    let (code, out) = answer.expect("the output has no end").expect("whole");
+    assert_eq!(code, 0);
+    let whole: String = (0..300_000).map(|i| format!("{i}\n")).collect();
+    assert!(out == whole, "{} of {} bytes", out.len(), whole.len());
     let (code, _) = agent_exec(&endpoint, pid, "/bin/sh", &["-c", "exit 3"]).unwrap();
     assert_eq!(code, 3);
     assert_eq!(vm.stop(false, Duration::ZERO).unwrap(), EXIT_KILLED);

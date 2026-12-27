@@ -9,7 +9,7 @@ Run on Windows 11 x64 as a normal user (no admin). Outputs go to `deps/out/`
 | Input | Value |
 |---|---|
 | Source | `https://github.com/containers/libkrun` (default) or the fork `https://github.com/nanosandboxai/libkrun`, commit `f6f5811a91bb44015a4c46b02e529f06e55dc166` (fetched by SHA) |
-| Patches | `libkrun-patches/0001…0024` (applied in order; their SHA-256 is written to `BUILDINFO.txt`) |
+| Patches | `libkrun-patches/0001…0025` (applied in order; their SHA-256 is written to `BUILDINFO.txt`) |
 | Features | `blk,net,ffi` (krun.dll); `timesync` (krun-init) |
 | Outputs | `krun.dll`, `krun.dll.lib`, `libkrun.h`; `krun-init`: the patched guest init (static x86_64 musl ELF, no extension), shipped as `bin\krun-init` next to `krun.dll`. `nanosb-win-vmm` boots every guest with it instead of the init embedded by `krun-init-blob`, because patches 0004 (guest exit code with a block-device root) and 0005 (console reopened on the final /dev, so `tty`/ttyname() work) live in it; a missing `krun-init` is a typed spec error, never a silent fallback. |
 | Toolchain | Rust 1.100.1 + `x86_64-unknown-linux-musl` target, LLVM 23.1.7 (`C:\llvm`), VS 2022 Build Tools |
@@ -30,7 +30,7 @@ different MSVC toolset and so gives a different, equally reproducible hash; the 
 hashes of the files actually shipped.
 
 The `krun.dll` hash below is of a build with patches 0001–0006. Patches 0007
-to 0024 change it: OPEN until a build with the pinned LLVM gives the new one.
+to 0025 change it: OPEN until a build with the pinned LLVM gives the new one.
 They do not touch `krun-init`.
 
 ```
@@ -149,6 +149,13 @@ second guard behind the rename's own state. Also run: a git repository moved
 out of a live mount and committed to as the user; NTFS, FAT32, exFAT and a ReFS
 Dev Drive with `git` and `cp -p`; a live mount on FAT32 and on a second NTFS
 volume, with `mv` of files and folders out of it.
+
+**Output for a slow reader (patch 0025).** Upstream's `4c2a67c4`: what the guest
+writes to a vsock connection is kept while the host socket is full, and the guest
+waits for its credit. Before, those bytes were thrown away, so any large output
+could lose a part of it, or never end. The other direction never lost any: the
+host side reads only what the guest has credit for. OPEN: not run on Windows yet
+(`vsock_bridge_round_trip_with_the_exec_agent` has the case).
 
 **What the server accepts (patches 0010–0020).**
 
