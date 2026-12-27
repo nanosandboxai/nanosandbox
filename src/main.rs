@@ -2343,6 +2343,9 @@ mod cli {
                     );
                 }
                 println!("{} Stopped {}", "✓".green(), sandbox_id.bold());
+                if let Some(saved) = nanosb_host::deploy::saved_at_stop(client.sandbox_dir()) {
+                    println!("{saved}");
+                }
                 // What the stop left undone.
                 for n in client.boot_notices().iter().filter(|n| !told.contains(n)) {
                     eprintln!("{} {n}", "notice:".yellow());

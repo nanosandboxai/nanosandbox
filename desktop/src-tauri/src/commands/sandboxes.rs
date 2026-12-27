@@ -373,10 +373,12 @@ pub(crate) fn run_action(
         // The panes show Stopping, then Stopped once it has (not the
         // session's end as a failure).
         SandboxAction::Stop => {
+            let told = SupervisorClient::new(name).read_state();
             let ((), panes) = requested_stop(app, name, false, Activity::Stop, |_| {
                 stop_or_force(sb.stop(false))
             })?;
             settle_in_background(app, name, panes);
+            tell_of_stop_in_background(app, name, told);
         }
         SandboxAction::Kill => {
             let ((), panes) = requested_stop(app, name, false, Activity::Stop, |_| {
@@ -510,6 +512,29 @@ pub(crate) fn requested_stop<T>(
             crate::stopped::status_if_stopped(&root, name, true)
         })
     })
+}
+
+/// Tell the user what a stop of `name` left to know, once it is over
+/// ([`crate::stopped::stop_notices`]); `told`: its state before.
+fn tell_of_stop_in_background(
+    app: &AppHandle,
+    name: &str,
+    told: Option<nanosb_host::supervisor::SupervisorState>,
+) {
+    let app = app.clone();
+    let name = name.to_string();
+    let spawned = std::thread::Builder::new()
+        .name("stop-notices".into())
+        .spawn(move || {
+            let root = nanosb_host::supervisor::sandboxes_root();
+            let grace = crate::stopped::REQUESTED_STOP_GRACE;
+            for note in crate::stopped::stop_notices(&root, &name, told, grace) {
+                super::app::notify(&app, format!("{name}: {note}"));
+            }
+        });
+    if let Err(e) = spawned {
+        eprintln!("nanosb-desktop: cannot tell of a stop: {e}");
+    }
 }
 
 /// How long the steps of a stop or restart are followed at most.

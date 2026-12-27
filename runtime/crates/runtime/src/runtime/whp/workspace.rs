@@ -573,7 +573,7 @@ impl Workspace {
             "refs/heads",
             "refs/tags",
         ]);
-        let refs = run(c, "list refs")?;
+        let refs = crate::runtime::workspace_fetch::run_refs(c, "list refs").map_err(ws_error)?;
         let mut h = self.repo.git();
         h.args(["rev-parse", "HEAD"]);
         Ok(format!("{}{}", run(h, "HEAD")?, refs))
@@ -662,8 +662,8 @@ impl Workspace {
     }
 
     /// Guest -> host: fetch the sandbox branch into the project repository's
-    /// `refs/nanosb/<id>` (or a ref of the sandbox's own, where that is another's), never a branch of the user's (they merge it, with
-    /// `/apply` or git). Returns the ref written.
+    /// `refs/nanosb/<id>` (or a ref of the sandbox's own, where that is another's), never
+    /// a branch of the user's (they merge it). Returns the ref written.
     pub fn pull_guest(&self, client: &dyn Guest) -> Result<String> {
         self.pull_since(client, &[])
     }
@@ -746,6 +746,13 @@ impl Workspace {
     /// sandbox has then.
     pub fn left_behind(&self) -> Option<String> {
         self.left.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    /// What a start says of where the last save put the sandbox's branch, if not where its
+    /// name says.
+    pub fn saved_elsewhere(&self) -> Option<String> {
+        let sandbox = self.sandbox_dir.as_deref()?;
+        crate::runtime::workspace_fetch::Place::told(sandbox, &self.branch)
     }
 
     /// What the user has to know of the last fetch.
@@ -1875,13 +1882,45 @@ mod tests {
         fork.target = first.target.clone();
         fork.sandbox_dir = Some(dir);
         std::fs::create_dir_all(&fork.dir).unwrap();
+        assert!(!first.note().unwrap_or_default().contains("not as"));
         let own = save(&fork);
+        // It is told that its branch is not where its name says.
+        let (note, at) = (fork.note().unwrap(), &own[1].0);
+        let start = |ws: &Workspace| ws.saved_elsewhere();
+        assert_eq!(start(&first), None);
+        assert!(note.starts_with(&start(&fork).unwrap()), "{note}");
+        assert!(note.contains(&format!("`git merge {at}`")), "{note}");
+        assert!(note.contains("not as refs/nanosb/0a0a0a0a"), "{note}");
         assert_eq!((theirs.len(), own.len()), (2, 2), "{own:?}");
         for (name, _) in &theirs {
             git(&src, &["update-ref", "-d", name]);
         }
         for (name, id) in &own {
             assert_eq!(git(&src, &["rev-parse", name]).trim(), id, "{name}");
+        }
+    }
+
+    /// A project with 20,000 tags is kept in step too: the list of its refs is long.
+    #[test]
+    fn auto_sync_goes_on_with_many_tags() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (src, clone, ws) = saved_case(tmp.path());
+        for repo in [&src, &clone] {
+            crate::runtime::workspace_fetch::many_tags(&|| Command::new("git"), repo, tmp.path());
+        }
+        let guest = Here {
+            shared: ws.dir.clone(),
+            after: &|_| {},
+            quiet: &|| Ok(()),
+        };
+        for text in ["one", "two"] {
+            for repo in [&src, &clone] {
+                git(repo, &["commit", "-q", "--allow-empty", "-m", text]);
+            }
+            ws.sync_changes(&guest).unwrap();
+            let id = |repo: &Path, name: &str| git(repo, &["rev-parse", name]);
+            assert_eq!(id(&clone, "refs/remotes/host/main"), id(&src, "main"));
+            assert_eq!(id(&src, "refs/nanosb/0a0a0a0a"), id(&clone, "HEAD"));
         }
     }
 

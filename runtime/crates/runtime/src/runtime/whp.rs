@@ -1060,6 +1060,7 @@ impl WhpRuntime {
             let saves = matches!(ws.repo, workspace::HostRepo::WorkTree(_));
             let old = saves.then(workspace::old_git).flatten();
             sb.boot_notices.extend(old.map(|why| format!("{why}.")));
+            sb.boot_notices.extend(ws.saved_elsewhere());
         }
         // The next start of this size takes a spare instead of building one.
         if let Some(dir) = spare_dir {
@@ -1485,7 +1486,13 @@ impl super::VmDriver for WhpRuntime {
             .get(id)
             .map(|sb| {
                 let mut all = sb.boot_notices.clone();
-                all.extend(sb.workspace.as_ref().and_then(|ws| ws.note()));
+                let note = sb.workspace.as_ref().and_then(|ws| ws.note());
+                // Without what the start said already.
+                let note = note.map(|note| {
+                    let new = all.iter().fold(note, |note, told| note.replace(told, ""));
+                    new.trim().to_string()
+                });
+                all.extend(note.filter(|note| !note.is_empty()));
                 all
             })
             .unwrap_or_default()

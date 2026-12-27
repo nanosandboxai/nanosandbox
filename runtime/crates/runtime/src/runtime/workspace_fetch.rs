@@ -122,12 +122,26 @@ pub(super) struct Place {
 impl Place {
     pub const FILE: &'static str = "saved-refs.json";
 
+    /// The folder `dir` as [`Place::of`] names it.
+    fn name_of(dir: &Path) -> String {
+        let dir = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+        dir.display().to_string()
+    }
+
+    /// Where the last save put the branch of the sandbox in the folder `sandbox`, if that
+    /// is not where its name says ([`elsewhere`]).
+    pub fn told(sandbox: &Path, branch: &str) -> Option<String> {
+        let text = std::fs::read(sandbox.join(Self::FILE)).ok()?;
+        let known: Self = serde_json::from_slice(&text).ok()?;
+        let (main, _) = known.main.as_ref()?;
+        let own = known.of == Self::name_of(sandbox) && known.is_sound();
+        (own && *main == known.own_main()).then(|| elsewhere(main, branch))
+    }
+
     /// That of the sandbox in the folder `sandbox`, made at its first save. Without such
     /// a folder: the one of `dir`, which is this run's.
     pub fn of(sandbox: Option<&Path>, dir: &Path, branch: &str) -> Result<Self, String> {
-        let at = sandbox.unwrap_or(dir);
-        let at = std::fs::canonicalize(at).unwrap_or_else(|_| at.to_path_buf());
-        let of = at.display().to_string();
+        let of = Self::name_of(sandbox.unwrap_or(dir));
         let file = sandbox.map(|d| d.join(Self::FILE));
         let mut copied = false;
         if let Some(file) = &file {
@@ -202,6 +216,14 @@ impl Place {
     fn own_main(&self) -> String {
         format!("refs/nanosb/{}", self.folder)
     }
+}
+
+/// Said of a sandbox whose `branch` is saved to `dest`, a ref of its own.
+fn elsewhere(dest: &str, branch: &str) -> String {
+    format!(
+        "The sandbox's branch is saved as {dest} (`git merge {dest}`), not as {}: that is another sandbox's, or can't be there beside another ref.",
+        review_ref(branch)
+    )
 }
 
 /// Write `file` whole or not at all.
@@ -315,6 +337,12 @@ pub(super) fn stopped() -> bool {
 
 pub(super) fn run(c: Command, what: &str) -> Result<String, String> {
     run_with(c, what, Vec::new())
+}
+
+/// [`run`] for a list of refs, of which a project can have very many.
+pub(super) fn run_refs(c: Command, what: &str) -> Result<String, String> {
+    let out = run_bytes_up_to(c, what, Vec::new(), REFS_MAX)?;
+    Ok(String::from_utf8_lossy(&out).trim().to_string())
 }
 
 /// [`run`] with `input` on its standard input.
@@ -601,6 +629,7 @@ fn fetch_file(
     clear(&g, &incoming);
     let (dest, head, side, due) = written?;
     Ok(Fetched {
+        elsewhere: (dest != review_ref(branch)).then(|| elsewhere(&dest, branch)),
         dest,
         head,
         pointers: names(&due.files),
@@ -987,6 +1016,8 @@ fn ref_name_ok(name: &str) -> bool {
 pub(super) struct Fetched {
     /// The ref written.
     pub dest: String,
+    /// What to say where `dest` is not the ref that the branch's name suggests.
+    pub elsewhere: Option<String>,
     /// The commit it is at: the sandbox's branch as the bundle had it.
     pub head: String,
     /// The files in Git LFS that the branch changed: a bundle has only their
@@ -1008,7 +1039,7 @@ pub(super) struct Fetched {
 }
 
 impl Fetched {
-    /// What the user has to know of [`Fetched::pointers`].
+    /// What the user has to know of it.
     pub fn note(&self) -> Option<String> {
         let few = |all: &[String]| {
             let more = match all.len() {
@@ -1018,6 +1049,7 @@ impl Fetched {
             format!("{}{more}", all[..all.len().min(3)].join(", "))
         };
         let mut notes = Vec::new();
+        notes.extend(self.elsewhere.clone());
         if !self.others.is_empty() {
             let all = match self.others.len() {
                 n if n > 3 => {
@@ -1469,6 +1501,41 @@ const OBJECTS_MAX: usize = 1_000_000;
 /// The most of their list read at once.
 const CHANGED_MAX: u64 = 256 << 20;
 
+/// Give `repo` 20,000 tags, each at a commit of its own on its HEAD, as releases are: the
+/// same in every clone of it. In the packed form: a file for each would take longer than
+/// all the rest. `git`: the program; `scratch`: a folder for a file.
+#[cfg(test)]
+pub(super) fn many_tags(git: &dyn Fn() -> Command, repo: &Path, scratch: &Path) {
+    let git = |args: &[&str]| {
+        let mut c = git();
+        c.arg("-C").arg(repo).args(args);
+        c
+    };
+    let head = run(git(&["rev-parse", "main"]), "").unwrap();
+    let commits: String = (0..20_000)
+        .map(|i| {
+            format!(
+                "commit refs/tags/last\nmark :{}\ncommitter t <t@t> {} +0000\ndata 1\nx\nfrom {head}\n\n",
+                i + 1,
+                1_700_000_000 + i
+            )
+        })
+        .collect();
+    let marks = scratch.join("marks");
+    let mut import = git(&["fast-import", "--quiet", "--force"]);
+    import.arg(format!("--export-marks={}", marks.display()));
+    run_with(import, "", commits.into_bytes()).unwrap();
+    let list = git(&["for-each-ref", "--format=%(objectname) %(refname)"]);
+    let mut refs = run(list, "").unwrap();
+    for line in std::fs::read_to_string(&marks).unwrap().lines() {
+        let (mark, id) = line[1..].split_once(' ').unwrap();
+        refs.push_str(&format!("\n{id} refs/tags/release-{mark}"));
+    }
+    std::fs::write(repo.join(".git/packed-refs"), refs + "\n").unwrap();
+    let list = run_refs(git(&["for-each-ref", "refs/tags"]), "").unwrap();
+    assert!(list.lines().count() > 20_000);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1811,6 +1878,7 @@ mod tests {
         let mut done = Fetched {
             head: String::new(),
             dest: "refs/nanosb/x".into(),
+            elsewhere: None,
             pointers: Vec::new(),
             lfs: Vec::new(),
             lfs_unread: None,
@@ -1975,34 +2043,9 @@ mod tests {
     #[test]
     fn a_project_with_many_tags_is_saved_in_time() {
         let (_tmp, src, guest, shared) = case();
-        // Each at a commit of its own, as releases are, in the packed form: a file for
-        // each would take longer than all the rest.
-        let main = git_in(&src, &["rev-parse", "HEAD"]);
-        let commits: String = (0..20_000)
-            .map(|i| {
-                format!(
-                    "commit refs/tags/last\nmark :{}\ncommitter t <t@t> {} +0000\ndata 1\nx\nfrom {main}\n\n",
-                    i + 1,
-                    1_700_000_000 + i
-                )
-            })
-            .collect();
         for repo in [&src, &guest] {
-            let marks = shared.join("marks");
-            let mut c = Command::new("git");
-            c.arg("-C")
-                .arg(repo)
-                .args(["fast-import", "--quiet", "--force"]);
-            c.arg(format!("--export-marks={}", marks.display()));
-            run_with(c, "", commits.clone().into_bytes()).unwrap();
-            let mut refs = git_in(repo, &["for-each-ref", "--format=%(objectname) %(refname)"]);
-            for line in std::fs::read_to_string(&marks).unwrap().lines() {
-                let (mark, id) = line[1..].split_once(' ').unwrap();
-                refs.push_str(&format!("\n{id} refs/tags/v{mark}"));
-            }
-            std::fs::write(repo.join(".git/packed-refs"), refs + "\n").unwrap();
+            many_tags(&|| Command::new("git"), repo, &shared);
         }
-        assert!(git_in(&src, &["tag"]).lines().count() > 20_000);
         // And work of its own, with ten tags on it.
         std::fs::write(guest.join("own"), "own").unwrap();
         git_in(&guest, &["add", "own"]);

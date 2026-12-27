@@ -208,9 +208,11 @@ impl Sandbox {
         err
     }
 
-    fn stop(&self) {
+    /// Returns what it said.
+    fn stop(&self) -> String {
         let (code, out, err) = nanosb(&["stop", &self.name]);
         assert_eq!(code, 0, "stop: {out}\n{err}");
+        out
     }
 }
 
@@ -379,9 +381,10 @@ fn a_workspace_without_a_branch_name_is_saved_at_every_stop() {
     let record = || std::fs::read_to_string(sandbox_dir(&name).join("work.json")).unwrap();
 
     let first = commit("one");
-    sb.stop();
+    let said = sb.stop();
     let saved = refs();
     assert!(saved.starts_with("refs/nanosb/"), "{saved}");
+    assert!(said.contains(&format!("`git merge {saved}`")), "{said}");
     assert_eq!(git(&repo, &["rev-parse", &saved]), first);
     assert!(record().contains("\"saved\""), "{}", record());
 

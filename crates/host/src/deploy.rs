@@ -861,6 +861,20 @@ pub fn saved_work(sandbox_dir: &Path) -> Option<String> {
     saved_work_on(sandbox_dir, cfg!(windows))
 }
 
+/// What a stop says of a complete save: where the work is, and how the user gets it.
+pub fn saved_at_stop(sandbox_dir: &Path) -> Option<String> {
+    saved_at_stop_on(sandbox_dir, cfg!(windows))
+}
+
+fn saved_at_stop_on(sandbox_dir: &Path, windows: bool) -> Option<String> {
+    let at = saved_work_on(sandbox_dir, windows)?;
+    let merge = match at.split_once(" (commit ") {
+        Some((to, _)) if to.starts_with("refs/nanosb") => format!(" (`git merge {to}`)"),
+        _ => String::new(),
+    };
+    Some(format!("Its work was saved to the project as {at}{merge}."))
+}
+
 pub(crate) fn saved_work_on(sandbox_dir: &Path, windows: bool) -> Option<String> {
     if !holds_work(sandbox_dir, windows) || unsaved_work_on(sandbox_dir, windows).is_some() {
         return None;
@@ -2226,6 +2240,13 @@ pub(crate) mod tests {
         assert!(
             said.starts_with("refs/nanosb/a1-moved-1 (commit "),
             "{said}"
+        );
+        // A stop says the same, and what to merge.
+        let stop = super::saved_at_stop_on(dir, true).unwrap();
+        assert!(stop.contains(&said), "{stop}");
+        assert!(
+            stop.contains("`git merge refs/nanosb/a1-moved-1`"),
+            "{stop}"
         );
         // One that went on from it has it.
         let on = git(&["commit-tree", "-m", "on", "-p", &head, &tree]);
