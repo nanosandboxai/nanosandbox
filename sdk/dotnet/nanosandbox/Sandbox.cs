@@ -28,26 +28,6 @@ public class Sandbox {
         client.call(verb("start"));
     }
 
-    /// Start the stopped sandbox with `env`. The values of its environment are
-    /// saved nowhere: what the helper can't find again is named in the
-    /// `invalid_state` error of `start()`, and has to be given here.
-    public void start(IDictionary<String, String> env) {
-        startWith("start", env);
-    }
-
-    private void startWith(String type, IDictionary<String, String> env) {
-        if (!client.supports("start_env")) {
-            throw new NanosbError("unsupported", "this helper would start the sandbox without the environment it is given; update the runtime");
-        }
-        JsonValue vars = JsonValue.makeObject();
-        foreach (KeyValuePair<String, String> v in env) {
-            vars.put(v.Key, JsonValue.of(v.Value));
-        }
-        JsonValue req = verb(type);
-        req.put("env", vars);
-        client.call(req);
-    }
-
     public void stop(bool force) {
         JsonValue req = verb("stop");
         req.put("force", JsonValue.of(force));
@@ -98,11 +78,6 @@ public class Sandbox {
 
     public void restart() {
         client.call(verb("restart"));
-    }
-
-    /// `restart()` of a stopped sandbox, `env` as for `start`.
-    public void restart(IDictionary<String, String> env) {
-        startWith("restart", env);
     }
 
     /// Block until the sandbox reaches a terminal state, returning the exit

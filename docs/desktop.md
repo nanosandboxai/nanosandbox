@@ -297,7 +297,11 @@ Installer builds use the Cargo profile `desktop-release` (root
 `Cargo.toml`: `release` plus fat LTO and `opt-level = "z"`), passed to cargo
 after `--`; the app binary is then under `target/desktop-release/` (or
 `target/<triple>/desktop-release/`). nanosb-desktop links no libkrun, so it can
-take LTO, which `release` cannot (the CLI links `libkrun.a`). Plain
+take LTO, which `release` cannot (the CLI links `libkrun.a`). `tauri build`
+also leaves out the Tauri commands the window may not call (`removeUnusedCommands`,
+from `capabilities/default.json`). What the UI may use of the Tauri API, and the
+commands that sends, is listed in `desktop/tests/tauri-api.json`: a Vitest test holds
+it against the UI's sources, a Rust test against the grants. Plain
 `release` builds it about 70 % larger (the 25 MB macOS / Linux limit holds
 either way; it was raised from 15 MB). The same
 profile serves all three platforms, panics unwind everywhere. The Windows
@@ -1279,7 +1283,7 @@ lightens the button (`rgba(255,255,255,.08)`) and its glyph; Close hovers
 dims the glyphs. While the window is maximised Maximize is **Restore down**
 (its glyph and title): the state is read with `isMaximized` and kept current
 by `onResized` (`watchMaximized` in `window.ts`; both are covered by
-`core:default`, no extra permission). Maximize / Restore is `window_zoom`
+`core:window:default`, no extra permission). Maximize / Restore is `window_zoom`
 (toggle maximised), Minimize and Close are the window API's. Empty bar space
 drags the window and a double-click there maximises / restores. There is no
 Snap Layouts flyout over Maximize (that needs the system's own caption);
@@ -1700,17 +1704,6 @@ again when the move finishes. **Downgrading the app after the move is
 not supported**: an older app sees no app-wide variables and refuses the
 version 2 sandbox files.
 
-Starting a stopped sandbox (`start_env.rs`). Its values are in none of its files,
-so a Start or Restart looks them up as its create did: the picks and the env file
-saved for it, the provider keys, `--use-env`. It has the names it had, with the
-values of now; a changed set of picks waits for the recreate. A fork is looked up
-as the sandbox it was made from, and one made by the CLI, the TUI or a
-`sandbox.yml` where its records say (`nanosb_host::boot_env`). When a name is left
-without a value nothing is started, and the pane or the notification names it. For a
-sandbox made outside the app a value may also have changed since its last run, and the
-app can't tell whose it is: it says so, with the `nanosb restart` command that takes
-the values of now.
-
 Changing a running sandbox's variables. The runtime's `restart` re-boots the
 sandbox's stored config, which cannot take a new environment, so a change is
 saved (pending: "Saved. Applies when you recreate the sandbox.") and applied
@@ -1874,11 +1867,15 @@ the clone (`nanosb_host::agent::save_and_remove_clone`, over
 `deploy::unsaved_work`). Nothing is created over such a disk, saved or not
 (`deploy::kept_work`, `refuse_unsaved_disk`). A Recreate's confirm says what the new
 sandbox won't have (`RecreateKeeps.loses`, sketch 2c⁗‴) and offers *Recreate anyway*
-(`sandbox_recreate` with `discard`; without it refused before anything stops). It has
+(`sandbox_recreate` with `discard`, the text the user was shown; without it, or when
+it is another one by now, refused before anything stops). It has
 to be stopped first (`deploy::stop_before_giving_up`, in `recreate_blocked`): only then
 is it known what its save brought. What was given up is kept in `given-up.json`
 (`deploy::give_up_disk_work`) until the new sandbox runs, so after a failed create a
-Remove, `nanosb gc` and `--prune` still ask; the disk and `state/` stay. Once a Stop, Kill or Remove saved it, the app names the
+Remove (with no offer to save: its records are gone), `nanosb gc` and `--prune` still
+ask, unless that create made the disk anew. It counts only in the process that was
+told so: a `nanosb run` under the name that would delete the disk is refused. The disk
+and `state/` stay. Once a Stop, Kill or Remove saved it, the app names the
 ref (`deploy::saved_work`, `ref` in `work.json`). One of rc1 to rc5 says at its start
 where it works (`deploy::older_workspace_notice`), and starts also when its unused
 clone is gone (`check_restart_mounts`). A Remove of one whose
@@ -3740,7 +3737,10 @@ back.
 Restarting a stopped sandbox re-uses its saved mounts (`deploy.json`): when
 its project clone is gone, Restart is refused with "This sandbox's project
 clone was removed; recreate the sandbox." (`check_restart_mounts`, also in
-the TUI's `/restart` and `nanosb restart`).
+the TUI's `/restart` and `nanosb restart`). A sandbox of which `nanosb apply` of an
+earlier version saved relative paths can't be started before the user says which
+folder they start at: its pane has no Start, and says the command that does it,
+`nanosb restart --from <folder> <name>` (`refuse_relative_paths`).
 
 `/add` has no flag to choose Folder mode for a git repository (a git
 repository always gets a clone; a non-git folder is always used in place),
@@ -4718,7 +4718,7 @@ Project workspaces):
   skill counts, env key **names** (from `env:` and `env_file` — values never
   reach the page), and mounts. Relative `project`, `env_file` and mount paths
   resolve against the file's directory, as in the CLI (the sheet says which
-  directory). Each entry shows its own validation error; like `nanosb apply`,
+  directory), and are saved as whole paths. Each entry shows its own validation error; like `nanosb apply`,
   one invalid entry blocks Apply for the whole file.
   `env_file` values feed `${VAR}` expansion as in the CLI, but the app reads
   them with `sandbox::load_sandbox_files_isolated`: unlike the CLI loader it
@@ -4918,12 +4918,12 @@ A budget is only marked met when it was measured.
 
 | Metric | Budget | Measured | Status |
 |---|---|---|---|
-| App binary `nanosb-desktop` (profile `desktop-release`, frontend embedded, stripped) | ≤ 25 MB | macOS arm64, 2026-12-17: **13,857,552 B (13.2 MiB)** with `desktop-release` (`cargo build --profile desktop-release -p nanosb-desktop --features tauri/custom-protocol`, as `tauri build` builds it); the plain `release` profile gives 23,648,016 B (22.6 MiB); the 0.4.0 release dry run (2026-12-16, `release` profile, before `desktop-release`) gave 20,423,440 B (19.5 MiB). (2026-12-08: 12,887,520 B with `release`, before the app grew) | **Met** (macOS). Raised from 15 MB: the app grew with the stores, MCP and the startup screen |
+| App binary `nanosb-desktop` (profile `desktop-release`, frontend embedded, stripped) | ≤ 25 MB | macOS arm64, 2026-12-27: **14,340,112 B (13.7 MiB)** as `tauri build` builds it (15,552,864 B before the catalogs were compressed and SQLite and the Tauri commands trimmed). 2026-12-17: 13,857,552 B (13.2 MiB) with `desktop-release` (`cargo build --profile desktop-release -p nanosb-desktop --features tauri/custom-protocol`, as `tauri build` builds it); the plain `release` profile gives 23,648,016 B (22.6 MiB); the 0.4.0 release dry run (2026-12-16, `release` profile, before `desktop-release`) gave 20,423,440 B (19.5 MiB). (2026-12-08: 12,887,520 B with `release`, before the app grew) | **Met** (macOS). Raised from 15 MB: the app grew with the stores, MCP and the startup screen |
 | App binary `nanosb-desktop`, Linux x86_64 (stripped) | ≤ 25 MB | 22,813,808 B (21.8 MiB) with the `release` profile, release dry run 2026-12-16; `desktop-release` not measured on Linux yet | **Met**. Raised from 15 MB after the first Linux build; reducing it (dependencies such as SQLite, the HTTP/TLS stack, the vault crypto) is open |
 | Installer, macOS arm64 `.dmg` incl. runtime sidecars | ≤ 40 MB | 27,318,752 B (26.1 MiB); the `.app` is 58.0 MiB unpacked | **Met** — sidecars taken from a locally installed 0.3.0 runtime (`scripts/desktop/bundle-sidecars.sh ~/.nanosandbox`), ad-hoc signed |
 | Linux `.deb` / `.AppImage` | — | not built locally | Not measured |
-| App binary `nanosb-desktop.exe`, Windows x64 (profile `desktop-release`, frontend embedded) | ≤ 22 MB (Windows budget: MSVC unwind code) | **20,492,288 B (19.5 MiB)**, 2026-12-17 on the Windows 11 test VM (`tauri build --bundles nsis -- --profile desktop-release`); `release`: 25,669,632 B | **Met** |
-| Installer, Windows x64 NSIS `-setup.exe` incl. runtime | ≤ 40 MB | 22,709,518 B (21.7 MiB), runtime from a 0.3.0 Windows install zip | **Met** |
+| App binary `nanosb-desktop.exe`, Windows x64 (profile `desktop-release`, frontend embedded) | ≤ 22 MB (Windows budget: MSVC unwind code) | **20,933,632 B (20.0 MiB)**, 2026-12-27 on `windows-latest` (23,260,160 B before the same savings). 20,492,288 B (19.5 MiB), 2026-12-17 on the Windows 11 test VM (`tauri build --bundles nsis -- --profile desktop-release`); `release`: 25,669,632 B | **Met** |
+| Installer, Windows x64 NSIS `-setup.exe` incl. runtime | ≤ 40 MB | 22,709,518 B (21.7 MiB), 2026-12-17, runtime from a 0.3.0 Windows install zip; 6.74 MiB with the CI job's stub runtime, 2026-12-27 | **Met** |
 | Idle RSS, 4 panes (excl. VMs) | ≤ 150 MB | 4 live panes on 4 `alpine:latest` sandboxes, 30 s idle, release binary with the frontend embedded: app process **96.3 MB** RSS. WebKit's helper processes for the window add WebContent 77.9 MB, GPU 30.6 MB, Networking 9.5 MB (214 MB in all) | **Met for the app process**; not met if the WebKit processes are counted |
 | Cold start to interactive shell (runtime up) | ≤ 400 ms | launch → first output of a restored pane: **557–714 ms** warm (5 runs; all 4 panes 593–739 ms), 2151 ms on the very first launch of a fresh binary. Launch → first `app_bootstrap` IPC alone: 414–497 ms warm. Release binary, helper already running, 4 panes restored from `workspace.json` (`NANOSB_DESKTOP_TIMING=1`) | **Not met** |
 | Keystroke echo p95 | ≤ 5 ms | live, keystroke → its echo at the end of the app's Rust path (`exec_pty` → `PtyReader` → `Bridge`), 200 keys: p50 0.70 ms, **p95 1.28 ms**, p99 3.63 ms (p95 was 11.0 ms before the bridge flushed quiet output at once). The WebView's render is not included | **Met** for the core path; WebView half not measured |

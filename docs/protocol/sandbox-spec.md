@@ -112,7 +112,7 @@ carries the configuration.
 | `host_port` | `u16` | `host_port` | — | **yes** | |
 | `container_port` | `u16` | `container_port` | — | **yes** | Cloud `ports[].container_port`. |
 | `protocol` | `String` | `protocol` | `"tcp"` | no | Cloud `ports[].protocol`. |
-| `bind_address` | `Option<String>` | `bind_address` | `None` (skip) | no | Loopback, the only one there is: another address is refused. |
+| `bind_address` | `Option<String>` | `bind_address` | `None` (skip) | no | Loopback by default. |
 
 ## `Rlimit`
 

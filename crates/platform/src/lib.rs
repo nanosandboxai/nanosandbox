@@ -2,6 +2,7 @@
 
 pub mod beneath;
 pub mod browser;
+pub mod changes;
 pub mod fs;
 pub mod limited;
 pub mod local;

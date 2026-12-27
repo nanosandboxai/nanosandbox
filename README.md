@@ -413,10 +413,9 @@ nanosb stop <sandbox>          # Stop a running sandbox
 nanosb pause <sandbox>         # Pause a running sandbox (freeze the guest)
 nanosb resume <sandbox>        # Resume a paused sandbox
 nanosb restart <sandbox>       # Restart a sandbox (in place when running);
-                               #   a stopped one needs its environment again: -e KEY[=VALUE],
-                               #   --env-file, or --allow-no-env to start without
                                #   --new-disk replaces a damaged disk, keeping its state
-                               #   (--discard-unsaved: also one with the project on it, Windows)
+                               #   (--discard-unsaved: also one with the project on it, Windows);
+                               #   --from <folder>: once, where an earlier version saved relative paths
 nanosb rm [-f] [--discard-unsaved] <sandbox>  # Remove a sandbox (--discard-unsaved: also one that works on its own disk, saved or not, Windows)
 nanosb describe <sandbox>      # Show a sandbox's resolved configuration (and `docker: <state>` when Docker is enabled)
 nanosb apply [-f sandbox.yml]  # Apply sandbox.yml (redeploy); supports --dry-run/--prune
@@ -428,7 +427,7 @@ nanosb sessions [--project P]  # List saved sessions
 nanosb projects                # List registered projects
 nanosb projects-forget <path>  # Forget a registered project
 nanosb gc [--dry-run]          # Reclaim dead supervisor state
-nanosb cache prune [--all]     # Reclaim disk space from image cache (never a running sandbox's files)
+nanosb cache prune [--all]     # Reclaim disk space from image cache
 nanosb supervise [--foreground] --name <n> --spec <spec.json>  # Spawn a supervisor (host/shim entrypoint)
 ```
 
@@ -440,26 +439,19 @@ A sandbox that an earlier version gave such a name is still listed, and
 sandbox declared in `sandbox.yml` has a stricter rule: `a-z`, `0-9` and `-`, at
 most 64.
 
-**A stopped sandbox starts with the environment it had, or not at all.** The
-values are in none of its files, only their names and where they came from. A
-start looks them up there again: `nanosb run -e KEY` in the environment,
-`--env-file` in the file, `nanosb apply` in the `sandbox.yml` (with its
-`env_file` and `${VAR}`s). What was typed as `-e KEY=VALUE`, or given by the TUI,
-the desktop app or an SDK, is taken from a variable of the same name only if the
-whole environment is then the one of the last run (by its keyed digest).
-The helper, which starts sandboxes for the SDKs and the desktop app, uses any
-variable of its own only under that condition: it may have been started in another
-shell. Otherwise `nanosb restart` names what is missing and starts nothing: give it with
-`-e KEY=VALUE`, `-e KEY` or `--env-file`, or start without it with
-`--allow-no-env`. The desktop app looks in its own stores first. A sandbox that an
-earlier version made may have no names on record. It starts, and a notice says that
-nobody knows whether it had variables, until you give them, or say that there are
-none with `--allow-no-env`. A restart in place keeps the
-environment.
-
 `nanosb apply` compares each entry with the config hash its running/stopped
 sandbox recorded: *created* (no state), *recreated* (config changed, or
 `--force`), *started* (stopped, unchanged) or *unchanged* (running, unchanged).
+A relative path in the file (`project.path`, `mounts`, `env_file`) starts at the
+folder of the file, wherever you run the command and however you name the file.
+What is saved and compared is the whole path. Earlier versions saved
+such paths as they were; that still counts as the same config. A stopped sandbox
+with such a record is not started by a restart, in the CLI, the TUI or the
+desktop app, as nobody knows the folder. Say which one it is, the folder
+`nanosb apply` was run in: `nanosb restart --from <folder> <sandbox>` saves the
+whole paths, prints them, and starts it as it is (so does the next `nanosb apply` of
+its file). If the `sandbox.yml` is not in that folder it asks first (without a
+terminal it needs `--yes`), and another `--from` corrects a wrong one.
 **Behaviour change:** the config hash no longer includes the env values (they
 travel in the boot env, never in the config) or the desktop app's `nanosb.*`
 labels, so a running sandbox whose entry sets `env:` / `env_file` is now
@@ -520,7 +512,6 @@ config and recreates it once.
 | `NANOSB_SKILLS_HTTP_TIMEOUT_SECS` | Timeout for each skills catalog / skill file request (seconds; default: 10) |
 | `NANOSB_GUEST_BIN_DIR` | Directory holding `exec-agent` (default: `$NANOSB_HOME/guest-bin`; on Windows the installed `bin\exec-agent` next to `nanosb.exe` is used when that is empty) |
 | `NANOSB_BINARY_PATH` | Path to the `nanosb` binary used to spawn the supervisor |
-| `DOCKER_CONFIG` | Folder of Docker's `config.json`, whose sign-ins (`docker login`, credential helpers) image pulls use (default: `~/.docker`). A credential helper that does not answer within 30 s is left out: the pull goes on without a sign-in and says so |
 | `NANOSB_MAX_VMS` | Admission budget: max concurrent sandboxes (default: `2 × CPU count`) |
 | `NANOSB_MEMORY_BUDGET_MB` | Admission budget: total memory (MiB; default: 80% of host RAM) |
 | `NANOSB_CPU_BUDGET` | Admission budget: total vCPU (default: `2 × CPU count`) |

@@ -124,8 +124,6 @@ reserved and set to 0. The header and payload are always written with a single
 | `FLUSHED` | `0x31` | g→h | JSON `{errors: [string], held}` |
 | `QUIESCE` | `0x32` | h→g | JSON `{word, grace_secs}` (reply `QUIESCED`) |
 | `QUIESCED` | `0x33` | g→h | JSON `{left: [string]}` |
-| `CLOCK` | `0x34` | h→g | JSON `{unix_ms}` (reply `CLOCK_CHECKED`) |
-| `CLOCK_CHECKED` | `0x35` | g→h | JSON `{off_ms, set, error?, late?}` |
 
 There are three payload limits:
 
@@ -172,34 +170,12 @@ On Windows, a sandbox with its workspace on its own disk is saved when it ends.
 What a program writes after that save would stay in the sandbox alone, so before the
 last part of it the host sends `QUIESCE`. The agent refuses every new command,
 session and file request from then on (a command of the host's own names `word` in
-`quiet_word`), sends SIGTERM to every program, waits `grace_secs`, then sends
-SIGKILL until none is left. It spares itself and the VM's first process where that is
-the agent's own program. `QUIESCED` names what still runs after 3 s more. It is never
+`quiet_word`), sends SIGTERM and SIGHUP to every program, waits `grace_secs`, then sends
+SIGKILL until none is left. It spares itself and what it was started
+by: the VM's `init` and the boot, with which the VM would end. A boot that became the
+workload itself is not ended, but named. `QUIESCED` names what still runs after 3 s more. It is never
 undone: the VM ends next. An agent without `QUIESCE` answers with an `ERROR`, and the
 save counts as incomplete.
-
-## The guest's clock (v2)
-
-A guest does not notice that its host slept, and would go on hours late. The
-supervisor sends the host's time in `CLOCK`, on a connection of its own right after
-the handshake, when its sandbox runs, every minute, and within a second after the host
-woke up, its clock was set, or a paused sandbox was resumed. The agent sets the
-guest's clock when that is off by more than a second, forward or back, and says in
-`off_ms` how far it was ahead (behind: negative). A time that comes more than a second
-after the handshake, by the guest's own count, waited while the VM was paused: it is
-not used, and the answer has `late`. A guest that did not answer within half a second
-is told again after 5 s.
-
-A paused sandbox is not asked, and no second attempt is begun while one hangs. So the
-clock of a resumed guest is right within about a second; when the pause began just
-while the guest was being told, within about ten.
-
-Only the host can ask for it: the agent takes connections from no program of the
-guest. An agent without `CLOCK` answers `unknown frame kind`, and is not asked again;
-after any other error (too many connections) it is. A
-sandbox without an exec channel (`nanosb run` without `--exec`, an entry of
-`nanosb apply` without Docker) has no agent that could set its clock, and an agent
-that is not root (a folder as root, with a `user` and no `command`) may not.
 
 ## Persistent sessions (v2)
 

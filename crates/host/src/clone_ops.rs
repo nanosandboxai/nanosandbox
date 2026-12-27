@@ -368,6 +368,15 @@ fn busy(dir: &Path) -> bool {
             .wait_down(std::time::Duration::ZERO)
 }
 
+/// How a message about the sandbox in `dir` begins whose end was asked for and did not
+/// come to its end, after its name: somebody may have started it again meanwhile.
+pub fn ended_but(dir: &Path) -> &'static str {
+    match busy(dir) {
+        true => "was started again, so",
+        false => "is stopped, but",
+    }
+}
+
 /// The sandbox under `sandboxes_root` that still runs in `clone`, or is being
 /// started, if any (its saved config names it): its agent is writing there. One that runs and
 /// whose config can't be read counts: nobody knows what it works in.
@@ -412,7 +421,7 @@ impl Ended {
     }
 
     /// Why its clone has to stay: it runs, somebody else starts it, or it ran
-    /// since, and what it wrote then may not be saved. One that is on its way out
+    /// since or was removed, and what it wrote then may not be saved. One that is on its way out
     /// is waited for up to `within`.
     pub(crate) fn in_use(&self, within: std::time::Duration) -> Option<String> {
         use crate::supervisor::client::{Life, SupervisorClient};
@@ -424,8 +433,11 @@ impl Ended {
             if !starts && client.wait_down(std::time::Duration::ZERO) {
                 // Read last: a run that ended before the looks above counts too.
                 let run = Self::run(&self.dir);
-                return (run.is_some() && run != self.last_run)
-                    .then(|| format!("the sandbox '{name}' was started again meanwhile"));
+                return (run != self.last_run).then(|| match run {
+                    Some(_) => format!("the sandbox '{name}' was started again meanwhile"),
+                    // Nobody knows whether it ran before that.
+                    None => format!("the sandbox '{name}' was removed meanwhile"),
+                });
             }
             if client.life() == Life::Up || std::time::Instant::now() >= until {
                 return Some(format!(
@@ -603,6 +615,51 @@ pub fn clones_of(sandbox_dir: &Path) -> Vec<PathBuf> {
     all
 }
 
+/// The clone of `project` that the sandbox in `sandbox_dir` works in, by its records,
+/// for a program that did not make it: with the branches they name, or the clone's
+/// own. `None` when there is no such one, or not all of that is certain.
+pub fn clone_in_use(sandbox_dir: &Path, project: &Path) -> Option<ProjectMount> {
+    let clones = clones_of(sandbox_dir);
+    let [clone] = clones.as_slice() else {
+        return None;
+    };
+    let real = |p: &Path| p.canonicalize().ok();
+    let of = sandbox::project::leftover_clone_project(clone)?;
+    if real(&of)? != real(project)? {
+        return None;
+    }
+    let read = |file: &str| std::fs::read_to_string(sandbox_dir.join(file)).ok();
+    let label = read("config.json").and_then(|config| leftover_branch(&[config], clone));
+    mount_on(clone, project, label)
+}
+
+/// `project` with its clone `clone`: on the branch `label`, or the one a clone of that
+/// name gets by itself. `None` when a repository of it has neither.
+fn mount_on(clone: &Path, project: &Path, label: Option<String>) -> Option<ProjectMount> {
+    use sandbox::project::ProjectLayout;
+    let auto = format!("nanosb/{}", clone.file_name()?.to_string_lossy());
+    let mut mount = ProjectMount::detect(project).ok()?;
+    let repos: Vec<(PathBuf, PathBuf)> = match &mount.layout {
+        ProjectLayout::SingleRepo { repo_path, .. } => {
+            vec![(repo_path.clone(), clone.to_path_buf())]
+        }
+        ProjectLayout::MultiRepo { repos, .. } => repos
+            .iter()
+            .map(|r| (r.absolute_path.clone(), clone.join(&r.relative_path)))
+            .collect(),
+        ProjectLayout::NoGit => return None,
+    };
+    let mut branches = Vec::new();
+    for (repo, clone) in repos {
+        let git = crate::gitcmd::CloneGit::open(&clone).ok()?;
+        let mut names = label.iter().chain([&auto]);
+        let branch = names.find(|b| git.branch_tip(b).is_some())?;
+        branches.push((repo, branch.clone()));
+    }
+    mount.resume(clone, branches).ok()?;
+    Some(mount)
+}
+
 pub use sandbox::project::cleanup_command;
 
 /// What a clone that stays needs, for a message: how its work gets saved.
@@ -617,6 +674,17 @@ pub fn how_to_save(clone: &str) -> String {
 /// `Err` when it is none: anything else must never be saved and deleted.
 pub fn one_clone(path: &Path) -> Result<(PathBuf, PathBuf), String> {
     let real = |p: &Path| p.canonicalize().ok();
+    // Asked for by name: one that a removal left aside gets its name back. (One
+    // that still looks at it finds that, and leaves the clone.)
+    let roots = sandbox::project::clones_roots();
+    let above = path.parent().and_then(&real);
+    let in_clones = above.is_some_and(|above| {
+        let mut roots = roots.iter().filter_map(|r| real(r));
+        roots.any(|root| above.parent() == Some(&root))
+    });
+    if in_clones && !path.exists() {
+        sandbox::project::restore_clone(path)?;
+    }
     let given = real(path).ok_or_else(|| format!("{} does not exist", path.display()))?;
     all_clones()
         .into_iter()
@@ -1231,6 +1299,8 @@ mod tests {
         for (path, shown) in [
             ("/a/b-1", "/a/b-1"),
             ("/My Files/b", "'/My Files/b'"),
+            // PowerShell makes two of it.
+            ("/a,b", "'/a,b'"),
             ("/it's/$b", r"'/it'\''s/$b'"),
         ] {
             let command = format!("nanosb cleanup --clone {shown}");
@@ -1467,6 +1537,45 @@ mod tests {
             err.ends_with("then /apply --force or rebase manually."),
             "{err}"
         );
+    }
+
+    /// Who joins a sandbox gets the clone as who made it has it: each repository with
+    /// its branch, or nothing.
+    #[test]
+    fn a_clone_is_known_with_the_branches_it_has() {
+        let tmp = tempfile::tempdir().unwrap();
+        for (several, label) in [(false, None), (false, Some("own")), (true, None)] {
+            let tag = format!("{several}{}", label.is_some());
+            let project = tmp.path().join(&tag);
+            let repos = match several {
+                true => vec![project.join("a"), project.join("b")],
+                false => vec![project.clone()],
+            };
+            for repo in &repos {
+                std::fs::create_dir_all(repo).unwrap();
+                git(repo, &["init", "-q", "-b", "main"]);
+                commit(repo, "f");
+            }
+            let branch = match label {
+                Some(name) => sandbox::BranchStrategy::Named(name.into()),
+                None => sandbox::BranchStrategy::Auto,
+            };
+            let mut made = ProjectMount::detect(&project).unwrap();
+            let clones = tmp.path().join("clones").join(&tag);
+            let clone = made.setup_in(&clones, "known001", &branch).unwrap();
+            let known = mount_on(&clone, &project, label.map(String::from)).unwrap();
+            assert_eq!(known.worktree_base, made.worktree_base);
+            assert_eq!(known.created_branches, made.created_branches);
+            assert_eq!(known.created_branches.len(), repos.len());
+
+            let last = known.created_branches.last().unwrap();
+            let repo = match several {
+                true => clone.join(last.0.file_name().unwrap()),
+                false => clone.clone(),
+            };
+            git(&repo, &["branch", "-m", &last.1, "other"]);
+            assert!(mount_on(&clone, &project, label.map(String::from)).is_none());
+        }
     }
 
     /// The copy of a folder without git is the sandbox's: no command takes it

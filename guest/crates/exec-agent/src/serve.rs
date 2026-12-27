@@ -4,7 +4,7 @@
 use std::sync::{Arc, Mutex};
 
 use nanosb_protocol::exec_v2::{
-    self, kind, Clock, Flush, Hello, HelloAck, Quiesce, SessionAttach, SessionOpen,
+    self, kind, Flush, Hello, HelloAck, Quiesce, SessionAttach, SessionOpen,
 };
 use nanosb_protocol::FsRequest;
 
@@ -23,9 +23,8 @@ pub fn serve<C: Conn>(conn: C, registry: &SessionRegistry) -> Result<(), String>
         return Ok(());
     };
     if is_v2_hello(&first) {
-        let greeted = std::time::Instant::now();
         writer.v1_json(&HelloAck::v2())?;
-        return serve_v2(reader, writer.with_mode(Mode::V2), registry, greeted);
+        return serve_v2(reader, writer.with_mode(Mode::V2), registry);
     }
     serve_v1(reader, writer, first)
 }
@@ -172,13 +171,11 @@ fn json<T: serde::de::DeserializeOwned>(payload: &[u8]) -> Result<T, String> {
     serde_json::from_slice(payload).map_err(|e| format!("bad payload: {e}"))
 }
 
-/// v2: binary frames; plain commands, fs requests and persistent sessions. `greeted`:
-/// just before the handshake was answered.
+/// v2: binary frames; plain commands, fs requests and persistent sessions.
 fn serve_v2<R: std::io::Read>(
     mut reader: R,
     writer: Writer,
     registry: &SessionRegistry,
-    greeted: std::time::Instant,
 ) -> Result<(), String> {
     let mut target = Target::None;
     let mut fs_stream: Option<FsStreamState> = None;
@@ -293,10 +290,6 @@ fn serve_v2<R: std::io::Read>(
             },
             kind::QUIESCE => match json::<Quiesce>(&frame.payload) {
                 Ok(q) => writer.v2_json(kind::QUIESCED, &crate::quiet::run(&q)),
-                Err(e) => Err(e),
-            },
-            kind::CLOCK => match json::<Clock>(&frame.payload) {
-                Ok(c) => writer.v2_json(kind::CLOCK_CHECKED, &crate::clock::run(&c, greeted)),
                 Err(e) => Err(e),
             },
             kind::SESSION_LIST => writer.v2_json(

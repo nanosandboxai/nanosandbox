@@ -119,9 +119,10 @@ jobs:
 
       # Budget: the app binary (excluding the bundled runtime) is <= 25 MB on
       # macOS and Linux (22 MB for the Windows exe; docs/desktop.md, AGENTS.md).
-      # Built like `tauri build` builds it (custom-protocol: the frontend in
-      # desktop/dist is embedded). CI has no macOS job, so this gates the Linux
-      # x86_64 build; the macOS arm64 binary is gated in release.yml.
+      # Built by `tauri build`, as it is released: the frontend is embedded, and
+      # the commands the window may not call are left out. CI has no macOS job, so
+      # this gates the Linux x86_64 build; the macOS arm64 binary is gated in
+      # release.yml.
       - name: Install Tauri system dependencies
         run: |
           sudo apt-get update
@@ -144,7 +145,7 @@ jobs:
       - name: Desktop release binary size (<= 25 MB, Linux x86_64)
         run: |
           set -euo pipefail
-          cargo build --profile desktop-release -p nanosb-desktop --features tauri/custom-protocol
+          npm --prefix desktop run tauri -- build --no-bundle -- --profile desktop-release
           size=$(stat -c %s target/desktop-release/nanosb-desktop)
           echo "nanosb-desktop (release, Linux x86_64): $size bytes"
           if [ "$size" -gt $((25 * 1024 * 1024)) ]; then

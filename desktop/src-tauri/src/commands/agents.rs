@@ -450,7 +450,7 @@ pub fn retry_create(app: &AppHandle, id: u32) -> Result<(), ApiError> {
     let ws = app.state::<Workspace>();
     let (sandbox, record) = ws.retry_request(id)?;
     if record.recreate.is_some() {
-        return super::env::start_recreate(app, &sandbox, false).map(|_| ());
+        return super::env::start_recreate(app, &sandbox, None).map(|_| ());
     }
     let branch = ws
         .snapshot()
