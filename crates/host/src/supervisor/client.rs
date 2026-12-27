@@ -68,8 +68,8 @@ pub const ENDED_UNSEEN: &str =
 /// `state` of a run in the sandbox folder `dir` whose supervisor is gone without
 /// having written the end (it was killed): that the run is over is known, how it
 /// ended is not (255). It lived at least until the last word in its files. One that
-/// had said it was [`SupervisorState::ending`] was stopped, also while starting, and
-/// keeps that word.
+/// had been asked to stop ([`SupervisorState::stop_asked`]) was stopped, also while
+/// starting, and keeps that word.
 pub fn ended_unseen(dir: &Path, state: SupervisorState) -> SupervisorState {
     use crate::supervisor::SandboxState;
     let written = |file: &str| dir.join(file).metadata().and_then(|m| m.modified()).ok();
@@ -80,7 +80,7 @@ pub fn ended_unseen(dir: &Path, state: SupervisorState) -> SupervisorState {
     SupervisorState {
         state: match state.state {
             SandboxState::Running => SandboxState::Stopped,
-            _ if state.ending => SandboxState::Stopped,
+            _ if state.stop_asked => SandboxState::Stopped,
             _ => SandboxState::Error,
         },
         pid: None,
@@ -694,8 +694,9 @@ mod tests {
         }
     }
 
-    /// One that had said that it was on its way out was stopped, as somebody asked:
-    /// no error, and nothing to say of a supervisor that went without a word.
+    /// One that was asked to stop was stopped: no error, and nothing to say of a
+    /// supervisor that went without a word. One that was only tearing down, as its
+    /// program ended, took how that ended with it.
     #[test]
     fn a_supervisor_that_died_while_stopping_was_stopped() {
         use crate::supervisor::SandboxState;
@@ -703,7 +704,7 @@ mod tests {
             let (client, dir) = client_with_state(state, state, Some(reaped_pid()));
             let mut said = client.read_state().unwrap();
             assert!(!said.gone_without_a_word());
-            said.ending = true;
+            (said.ending, said.stop_asked) = (true, true);
             std::fs::write(
                 dir.join("state.json"),
                 serde_json::to_string(&said).unwrap(),
@@ -715,6 +716,14 @@ mod tests {
                 (SandboxState::Stopped, Some(255))
             );
             assert!(end.ended_unseen && !end.gone_without_a_word(), "{end:?}");
+            said.stop_asked = false;
+            std::fs::write(
+                dir.join("state.json"),
+                serde_json::to_string(&said).unwrap(),
+            )
+            .unwrap();
+            let end = client.settled_state().unwrap();
+            assert!(end.gone_without_a_word(), "{end:?}");
             let _ = std::fs::remove_dir_all(&dir);
         }
     }

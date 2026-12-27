@@ -330,8 +330,8 @@ pub fn stopped_status(sandboxes_root: &Path, sandbox: &str, code: Option<i32>) -
 /// are no reason, so neither is shown; only a start that was cut off is a failure.
 fn unseen(state: Option<&SupervisorState>, startable: bool, requested: bool) -> Option<PaneStatus> {
     let state = state.filter(|s| s.ended_unseen)?;
-    // One that had said it was on its way out was stopped: a plain stop.
-    let requested = requested || state.ending;
+    // One that was asked to stop was stopped: a plain stop.
+    let requested = requested || state.stop_asked;
     Some(PaneStatus::Stopped {
         code: None,
         failed: !requested && state.state == SandboxState::Error,
@@ -484,6 +484,7 @@ mod tests {
             exec_ready: false,
             ending: false,
             ended_unseen: false,
+            stop_asked: false,
         }
     }
 
@@ -620,7 +621,7 @@ mod tests {
             std::fs::write(
                 dir.join("state.json"),
                 format!(
-                    r#"{{"sandbox_name":"{name}","state":"{st}","pid":null,"exit_code":null,"started_at":"2026-12-16T09:00:00Z","config_hash":"h","supervisor_pid":null,"ending":true}}"#
+                    r#"{{"sandbox_name":"{name}","state":"{st}","pid":null,"exit_code":null,"started_at":"2026-12-16T09:00:00Z","config_hash":"h","supervisor_pid":null,"ending":true,"stop_asked":true}}"#
                 ),
             )
             .unwrap();

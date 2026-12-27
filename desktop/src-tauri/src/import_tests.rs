@@ -83,6 +83,7 @@ fn write_state(root: &Path, name: &str, hash: &str) {
         exec_ready: false,
         ending: false,
         ended_unseen: false,
+        stop_asked: false,
     };
     std::fs::write(dir.join("state.json"), serde_json::to_string(&s).unwrap()).unwrap();
 }
