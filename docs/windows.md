@@ -355,7 +355,12 @@ In detail:
   `Readme.md` and `README.md` are one file in the sandbox too. (0.4.0-rc1 to rc5 made
   every folder that a sandbox could write to case-sensitive, and it stays so. Programs on
   Windows then find a file only by its exact name. `fsutil file setCaseSensitiveInfo
-  <folder> disable` undoes it, folder by folder.)
+  <folder> disable` undoes it, folder by folder.) If such a start was cut off, some
+  files of a folder can be left beside it, in a folder named
+  `.nanosb-cs-<folder's name>-0` (or another number up to 7). The next start that
+  shares the same folder moves them back. It does not find them once you undid the
+  setting or share another folder: then move what is in it back yourself, all but the
+  empty file `.nanosb-cs-staging`, and delete the `.nanosb-cs-…` folder.
 - **Executable files and links.** Git for Windows records neither in its
   repositories (`core.fileMode` and `core.symlinks` are false), and git in the sandbox
   goes by that: `chmod +x` works there but is not in its commits (`git add --chmod=+x`
