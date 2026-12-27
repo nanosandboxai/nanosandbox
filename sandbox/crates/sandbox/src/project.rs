@@ -1901,12 +1901,16 @@ impl Removing {
         // A start that looks at it ([`removal_under_way`]) has it for a moment.
         let until = std::time::Instant::now() + std::time::Duration::from_millis(500);
         loop {
-            match Self::take(marker.clone()) {
-                Ok(None) if std::time::Instant::now() < until => {
-                    std::thread::sleep(std::time::Duration::from_millis(5));
-                }
-                taken => return taken.ok()?,
+            let taken = Self::take(marker.clone());
+            // On Windows one that is just being deleted answers "access denied".
+            let again = match &taken {
+                Ok(held) => held.is_none(),
+                Err(e) => cfg!(windows) && e.kind() == std::io::ErrorKind::PermissionDenied,
+            };
+            if !again || std::time::Instant::now() > until {
+                return taken.ok()?;
             }
+            std::thread::sleep(std::time::Duration::from_millis(5));
         }
     }
 
