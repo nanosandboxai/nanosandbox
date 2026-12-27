@@ -64,7 +64,15 @@ impl Drop for Helper {
         }
         let ours = users.started.take();
         // (Another one may serve there by now: not ours to end.)
-        if ours.is_some() && SignalStopper.serving_pid(&self.0.helper_socket) == ours {
+        let serving = SignalStopper.serving_pid(&self.0.helper_socket);
+        if let Some(pid) = ours.filter(|_| serving == ours) {
+            // A desktop app that was opened meanwhile goes on with it. (Where that
+            // can't be told, on Linux and Windows, nobody else is taken to be there.)
+            let others = SignalStopper.other_clients(&self.0.helper_socket, pid);
+            if let Some(n @ 1..) = others {
+                eprintln!("the helper was left running for {n} others");
+                return;
+            }
             if let Err(e) = SignalStopper.stop(&self.0.helper_socket) {
                 eprintln!("the helper was left running: {e:?}");
             }

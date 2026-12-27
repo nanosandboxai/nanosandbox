@@ -246,7 +246,10 @@ on where the supervisor log goes. On Windows nothing is forwarded: the lines are
 the guest kernel's, from the VM process's own log, and the guest agent's, from the
 console. They count only when the console ended without the line by which the
 agent says that its boot is over (`NANOSB_BOOT_END_MARK`, taken out of the log; an
-agent from before gives no lines), so a workload's own are never among them. On
+agent from before gives no lines), so a workload's own are never among them.
+Damage that shows only when the workload's program is read (exit code 126 or 127)
+comes after that line: on Windows such a start fails with that program as the
+reason, and the disk is not called damaged. On
 macOS and Linux they count only when the workload is not known to have run.
 A start that failed because the guest found the sandbox's own disk damaged also
 has `"disk_damaged": true`; `false` or no key otherwise. A block that could not be
