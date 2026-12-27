@@ -409,6 +409,12 @@ jobs:
         timeout-minutes: 45
         run: |
           cargo test --release -p nanosb-desktop --lib a_full_disk_stops_a_save_and_leaves_nothing -- --ignored --nocapture --test-threads=1
+      - name: "sdk · scripts/sdk/live.py (seven languages)"
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (inputs.only == '' || contains(inputs.only, 'sdk-live')) }}
+        timeout-minutes: 90
+        run: |
+          python3 scripts/sdk/live.py --tools || true
+          python3 scripts/sdk/live.py --jobs 2 --minutes 25 --helper "$NANOSB_RUNTIME_BIN" --home "$NANOSB_HOME"
       - name: "sdk · crates/client/tests/conformance_live.rs"
         if: ${{ !cancelled() && steps.build.outcome == 'success' && (contains('crates/client/tests/conformance_live.rs', inputs.only) || contains(inputs.only, 'crates/client/tests/conformance_live.rs')) }}
         timeout-minutes: 45
@@ -581,6 +587,12 @@ jobs:
         run: |
           pkg-config --exists webkit2gtk-4.1 || { echo "::error::OPEN: the azure-kvm image has no WebKitGTK (libwebkit2gtk-4.1-dev), so nanosb-desktop cannot build here"; exit 1; }
           cargo test --release -p nanosb-desktop --test e2e_vm -- --ignored --nocapture --test-threads=1
+      - name: "sdk · scripts/sdk/live.py (seven languages)"
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (inputs.only == '' || contains(inputs.only, 'sdk-live')) }}
+        timeout-minutes: 90
+        run: |
+          python3 scripts/sdk/live.py --tools || true
+          python3 scripts/sdk/live.py --jobs 2 --minutes 25 --helper "$NANOSB_RUNTIME_BIN" --home "$NANOSB_HOME"
       - name: "sdk · crates/client/tests/conformance_live.rs"
         if: ${{ !cancelled() && steps.build.outcome == 'success' && (contains('crates/client/tests/conformance_live.rs', inputs.only) || contains(inputs.only, 'crates/client/tests/conformance_live.rs')) }}
         timeout-minutes: 45
@@ -849,6 +861,13 @@ jobs:
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         uses: actions/upload-artifact@v4
         with: { name: "winlog-e2e_vm", path: 'C:\nsblog', retention-days: 7 }
+      - name: "sdk · scripts/sdk/live.py (seven languages)"
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (inputs.only == '' || contains(inputs.only, 'sdk-live')) }}
+        timeout-minutes: 90
+        run: |
+          python scripts/sdk/live.py --tools
+          python scripts/sdk/live.py --jobs 2 --minutes 25 --helper $env:NANOSB_RUNTIME_BIN --home $env:NANOSB_HOME
+          exit $LASTEXITCODE
       - name: "sdk · crates/client/tests/conformance_live.rs"
         if: ${{ !cancelled() && steps.build.outcome == 'success' && (contains('crates/client/tests/conformance_live.rs', inputs.only) || contains(inputs.only, 'crates/client/tests/conformance_live.rs')) }}
         timeout-minutes: 45

@@ -139,20 +139,86 @@ do not use the action.
 
 [`scripts/ci/live-suites.tsv`](../scripts/ci/live-suites.tsv) is the one list
 of live suites: every Rust file with `#[ignore]` tests, an integration test
-file or a source file with ignored unit tests (its note names the test). Each row has the file, its group
+file or a source file with ignored unit tests (its note names the test), and
+the live tests of the other language SDKs (`NANOSB_E2E=1`). Each row has the file, its group
 (`runtime`, `tui`, `desktop`, `sdk`) and the platforms it runs on
 (`macos`, `linux`, `windows`), tab-separated. A file that is not run has group
 `none`, platforms `-`, and a note saying why (an issue number when it is
 work to do).
 
 `scripts/ci/check-live-suites.py` (in the runtime group) fails when a file
-with `#[ignore]` tests is missing from the list, or a listed file is gone:
+with live tests, in any of the languages, is missing from the list, when an SDK
+has none, or when a listed file is gone. In the SDKs it looks at every source
+file, whatever its name; the few that only support the live tests are named in
+its `SDK_SUPPORT`:
 
 ```bash
 python3 -m unittest discover -s scripts/ci -p 'test_*.py'
 python3 scripts/ci/check-live-suites.py
 ```
 
-**Adding a live suite:** write it in Rust (scripts only start things: `AGENTS.md`,
-"Tests are written in the language of the code they test") and add its row in the same change, in the group of the
+**Adding a live suite:** write it in Rust, or in the SDK's language for an SDK
+(scripts only start things: `AGENTS.md`,
+"Tests are written in the language of the code they test"), and add its row in the same change, in the group of the
 part it tests, with every platform it supports.
+
+### The SDKs' live tests
+
+Seven SDKs (Python, TypeScript, Go, Ruby, Java, Kotlin, .NET) have three live
+suites each: a smoke test, the
+[live corpus](../sdk/conformance/README.md#the-live-corpus) and the first use
+from an empty `NANOSB_HOME` (download, checksum, install, start, one command).
+One command starts them, for all languages or for the ones named:
+
+```bash
+export NANOSB_RUNTIME_BIN=$PWD/target/release/nanosb-runtime   # macOS: signed with the hypervisor entitlement
+export NANOSB_HOME=/tmp/nsb-live      # bin/gvproxy, libs/libkrunfw*, guest-bin/exec-agent
+export NANOSB_TEST_IMAGE=public.ecr.aws/docker/library/alpine:3.22
+python3 scripts/sdk/live.py           # all; one: python3 scripts/sdk/live.py go
+python3 scripts/sdk/live.py --tools   # only look for the toolchains
+```
+
+- On Windows the runtime's files are in `NANOSB_DEPS_DIR` or `%NANOSB_HOME%\bin`,
+  and the guest agent in `NANOSB_GUEST_BIN_DIR`, `guest-bin` or `bin`.
+- It runs what `live-suites.tsv` lists for the language on this system, from a
+  copy of `sdk/` in the temporary folder, and packs the runtime bundle for the
+  first use itself.
+- A missing helper, image or toolchain is a failure that names it, never a skip.
+  Without `NANOSB_E2E=1`, which the script sets, the tests stay out of the unit
+  run and say so.
+- After a language that did not pass, the log of the helpers it started is
+  printed too (`NANOSB_HELPER_LOG`).
+- Every run has a random id (printed first), which is part of the name of every
+  sandbox, volume and snapshot. After a language that did not pass, however it
+  ended (a failure, a crash, the time limit, a cancelled run), what is left with
+  exactly that id is removed, in `NANOSB_HOME` and in the home of the first use.
+- It refuses your own `~/.nanosandbox` as `NANOSB_HOME`, unless you say
+  `--real-home`.
+- Three languages run at a time (`--jobs`), each with a helper of its own. A
+  language has at most three sandboxes at once, of 1 vCPU and 256 MB each. It
+  takes about a minute, plus the first build of Java, Kotlin, Go and .NET.
+- The first use pulls the image into an empty home, once per language and run:
+  use an image from a registry without a pull limit, not Docker Hub.
+- Keep the path of `NANOSB_HOME` short (at most about 60 characters on macOS and
+  Linux): the sockets of a sandbox are below it.
+
+Toolchains, on the `PATH` of the user who runs the job (no sudo, no
+administrator rights):
+
+(Which action can bring one is not tried on our machines yet.)
+
+| Language | Needs | A setup action can bring it |
+|---|---|---|
+| all, Python | Python 3.9 or newer (3.12 in the checks); the script itself needs 3.10 | put it in the image: `setup-python`'s builds are made for GitHub's own machines |
+| TypeScript | Node.js 24 or newer | `actions/setup-node` |
+| Go | Go 1.27 | `actions/setup-go` |
+| Ruby | Ruby 2.6 or newer (3.3 in the checks) with minitest 5; on Windows with Fiddle (RubyInstaller) | put it in the image, as with Python |
+| Java | JDK 21 or newer, Maven 3.9 | the JDK: `actions/setup-java`; Maven: in the image |
+| Kotlin | JDK 21; `gradlew` fetches Gradle 9 | `actions/setup-java` |
+| .NET | .NET SDK 8; on Linux ICU, or `DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1` | `actions/setup-dotnet` |
+
+Also: `bash`, `curl`, `tar`, `ps` (procps; slim Linux images lack it, and the
+clean-up after a failure then misses what left its process group) and `sha256sum`
+or `shasum` (Linux, macOS), and `codesign` (macOS); Windows PowerShell 5.1 is part of Windows. Maven, Gradle,
+NuGet and Ruby's minitest come from the internet on a first run unless their
+caches are in the image.

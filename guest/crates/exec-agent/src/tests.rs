@@ -432,6 +432,63 @@ fn plain_exec_dies_with_its_connection() {
     assert!(wait_until(Duration::from_secs(3), || !alive(pid)));
 }
 
+/// A command that takes no input keeps its connection from reading on, a `KILL` too,
+/// and the host's end may not even reach the guest then: another connection ends
+/// it by its id.
+#[test]
+fn a_command_that_reads_nothing_is_killed_by_its_id() {
+    for v2 in [false, true] {
+        for tty in [false, true] {
+            let reg = leaked_registry();
+            let mut h = Host::connect(reg);
+            let cmd = "stty raw 2>/dev/null; echo pid=$$; exec sleep 300";
+            let mut req = sh(cmd);
+            req["tty"] = tty.into();
+            req["id"] = "mine".into();
+            let mut said = Vec::new();
+            if v2 {
+                h.upgrade();
+                h.v2_json(kind::REQ, &req);
+                said = h.v2_until_output(b"\n");
+            } else {
+                h.v1_send(&req);
+                while !said.contains(&b'\n') {
+                    let ev = h.v1_recv().expect("event");
+                    said.extend_from_slice(ev["data"].as_str().unwrap_or("").as_bytes());
+                }
+            }
+            let said = String::from_utf8(said).unwrap();
+            let pid = said.trim().strip_prefix("pid=").unwrap().parse().unwrap();
+            let limit = Some(Duration::from_millis(500));
+            h.s.set_write_timeout(limit).unwrap();
+            let input = vec![b'x'; 16 << 10];
+            let frame = match v2 {
+                true => exec_v2::encode(kind::STDIN, &input),
+                false => {
+                    let data = String::from_utf8(input).unwrap();
+                    let body = json!({"type": "stdin", "data": data}).to_string();
+                    let mut frame = (body.len() as u32).to_le_bytes().to_vec();
+                    frame.extend_from_slice(body.as_bytes());
+                    frame
+                }
+            };
+            while h.s.write_all(&frame).is_ok() {}
+            assert!(alive(pid), "v2: {v2}, tty: {tty}");
+            let mut other = Host::connect(reg);
+            other.upgrade();
+            for id in ["another", "mine"] {
+                other.v2_json(kind::KILL, &json!({ "id": id }));
+                other.v2_send(kind::SESSION_LIST, &[]);
+                other.v2_until(kind::SESSION_LIST_RESP);
+                let ended = wait_until(Duration::from_secs(5), || !alive(pid) || id != "mine");
+                assert!(ended, "v2: {v2}, tty: {tty}: the command goes on");
+                assert_eq!(alive(pid), id != "mine");
+            }
+            drop(h);
+        }
+    }
+}
+
 /// A word this agent does not know is not a start on the default port.
 #[test]
 fn an_unknown_command_is_no_port() {

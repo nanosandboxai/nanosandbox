@@ -1,4 +1,4 @@
-<!-- target: content/docs/sdk/runtime.md (replaces the last sentence of "Bundled and auto-installed", the NANOSB_RUNTIME_SHA256 row of "Configuration" and the last sentence of "Offline / air-gapped usage"; the rest of the page is unchanged) -->
+<!-- target: content/docs/sdk/runtime.md (replaces the last sentence of "Bundled and auto-installed", the NANOSB_RUNTIME_SHA256 row of "Configuration", where the NANOSB_HELPER_LOG row is new, and the last sentence of "Offline / air-gapped usage"; the rest of the page is unchanged) -->
 ## Bundled and auto-installed
 
 The bundle is installed only if its sha256 matches the one published beside it
@@ -12,6 +12,7 @@ release.
 | Variable                | Description                                                                 |
 | ----------------------- | --------------------------------------------------------------------------- |
 | `NANOSB_RUNTIME_SHA256` | Expected sha256 of the bundle, used instead of the published `<bundle>.sha256` |
+| `NANOSB_HELPER_LOG`     | File the helper appends its log to (for your user alone). It grows without a limit: set it to look for a fault. Without it most SDKs discard the log |
 
 ## Offline / air-gapped usage
 
