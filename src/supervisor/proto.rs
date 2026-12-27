@@ -207,7 +207,7 @@ pub fn serve(
 }
 
 /// The answer to a line that can't be taken (`e`): it is too long, or no text.
-pub(super) fn too_long(e: &std::io::Error) -> Response {
+pub fn too_long(e: &std::io::Error) -> Response {
     Response::Error(nanosb_protocol::ProtocolError::bad_request(format!(
         "{e}; send a large file with `fs_write_stream` and the input of a running \
          command in smaller frames"

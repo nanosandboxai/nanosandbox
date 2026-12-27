@@ -68,16 +68,12 @@ fn read_line_waiting<R: BufRead>(
             if avail.is_empty() {
                 (true, 0)
             } else {
-                match avail.iter().position(|&b| b == b'\n') {
-                    Some(i) => {
-                        bytes.extend_from_slice(&avail[..=i]);
-                        (true, i + 1)
-                    }
-                    None => {
-                        bytes.extend_from_slice(avail);
-                        (false, avail.len())
-                    }
+                let end = avail.iter().position(|&b| b == b'\n');
+                let used = end.map_or(avail.len(), |i| i + 1);
+                if !too_long {
+                    bytes.extend_from_slice(&avail[..used]);
                 }
+                (end.is_some(), used)
             }
         };
         r.consume(used);

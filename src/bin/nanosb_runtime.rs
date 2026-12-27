@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use serde::Deserialize;
 
 use nanosb_cli::supervisor::client::{ended_unseen, is_end_of, Life, SupervisorClient};
-use nanosb_cli::supervisor::{proto, SupervisorState};
+use nanosb_cli::supervisor::{proto, transport, SupervisorState};
 use nanosb_platform::local::{LocalListener, LocalStream};
 use nanosb_platform::sys;
 
@@ -272,24 +272,60 @@ fn serve(socket: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// What a client sent.
+enum Sent {
+    Request(Request),
+    /// It has left.
+    Nothing,
+    /// No request: the answer, after which the connection ends.
+    Malformed(ProtocolError),
+    /// A line that was read over, as it is too long: the answer.
+    TooLong(Response),
+}
+
+/// The client's next line. No more of it is held than a request may have.
+fn read_request(client: &mut BufReader<LocalStream>) -> Sent {
+    loop {
+        let mut line = String::new();
+        match transport::read_request_line(client, &mut line, transport::MAX_REQUEST_LINE) {
+            Ok(0) => return Sent::Nothing,
+            // (A blank line only keeps the connection alive.)
+            Ok(_) if line.trim().is_empty() => {}
+            Ok(_) => {
+                return match serde_json::from_str(line.trim()) {
+                    Ok(req) => Sent::Request(req),
+                    Err(e) => {
+                        Sent::Malformed(ProtocolError::bad_request(format!("decode frame: {e}")))
+                    }
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
+                return Sent::TooLong(proto::too_long(&e))
+            }
+            Err(_) => return Sent::Nothing,
+        }
+    }
+}
+
 fn handle(stream: LocalStream) -> anyhow::Result<()> {
     let mut writer = stream.try_clone()?;
     let mut reader = BufReader::new(stream);
-    let mut scratch = String::new();
 
     let mut next = None;
     let mut after_stream = false;
 
     loop {
-        let read = next
-            .take()
-            .unwrap_or_else(|| read_message(&mut reader, &mut scratch));
-        let req: Request = match read {
-            Ok(Some(r)) => r,
-            Ok(None) => return Ok(()),
-            Err(e) => {
+        let sent = next.take().unwrap_or_else(|| read_request(&mut reader));
+        let req = match sent {
+            Sent::Request(req) => req,
+            Sent::Nothing => return Ok(()),
+            Sent::Malformed(e) => {
                 let _ = write_message(&mut writer, &Response::Error(e));
                 return Ok(());
+            }
+            Sent::TooLong(refusal) => {
+                write_message(&mut writer, &refusal)?;
+                continue;
             }
         };
         // Input that was under way when its stream ended: the client reads no
@@ -367,7 +403,7 @@ struct Input<'a> {
     from: &'a mut BufReader<LocalStream>,
     /// What was read that is none of the stream's frames: the next request, the
     /// end of the connection, or an error.
-    next: &'a mut Option<Result<Option<Request>, ProtocolError>>,
+    next: &'a mut Option<Sent>,
 }
 
 impl Input<'_> {
@@ -375,25 +411,24 @@ impl Input<'_> {
     /// the client has left, or sent what is no request. `turn` is held for a look at
     /// the client's side, and not while a frame is handed on.
     fn relay(self, sandbox: &mut LocalStream, over: &AtomicBool, turn: &Mutex<()>) -> bool {
-        let mut line = String::new();
         let mut takes = true;
         while !over.load(Ordering::SeqCst) {
             let reading = turn.lock();
             let look = Instant::now() + Duration::from_millis(50);
-            // (An error of the connection is what the read reports.)
+            // (An error of the connection shows when it is read.)
             if self.from.buffer().is_empty()
                 && !self.from.get_ref().wait_readable(look).unwrap_or(true)
             {
                 continue;
             }
-            let read = read_message(self.from, &mut line);
+            let sent = read_request(self.from);
             drop(reading);
-            match read {
-                Ok(Some(frame)) if is_input(&frame) => {
+            match sent {
+                Sent::Request(frame) if is_input(&frame) => {
                     takes = takes && write_message(sandbox, &frame).is_ok();
                 }
                 other => {
-                    let stays = matches!(other, Ok(Some(_)));
+                    let stays = matches!(other, Sent::Request(_));
                     *self.next = Some(other);
                     return stays;
                 }
@@ -1533,7 +1568,6 @@ fn relay_fs_write(
         other => other,
     };
     let _hello_ok = next()?;
-    let mut line = String::new();
     let mut frame = req;
     let mut begun = false;
     loop {
@@ -1548,9 +1582,11 @@ fn relay_fs_write(
         if failed || last {
             return Ok(());
         }
-        frame = match read_message::<_, Request>(client, &mut line)? {
-            Some(f) => f,
-            None => return Ok(()),
+        frame = match read_request(client) {
+            Sent::Request(frame) => frame,
+            Sent::Nothing => return Ok(()),
+            Sent::Malformed(e) => return send(writer, &Response::Error(e)),
+            Sent::TooLong(refusal) => return send(writer, &refusal),
         };
     }
 }

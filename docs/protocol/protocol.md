@@ -454,7 +454,7 @@ bundle / exec-agent release.
 **`FsWriteSpec`** — `{ name?, path, data_base64, append, mode? }`. The whole
 request, as one line, is at most 16 MiB: a file of about 12 MB. A longer one is
 answered `bad_request`; write such a file with `fs_write_stream`. The same holds for
-every request to a sandbox, so for the `stdin` of an `exec` too. (Helpers up to
+every request, so for the `stdin` of an `exec` too, and the connection goes on. (Helpers up to
 0.3.0 took 1 MiB, about 768 KB of a file, and closed the connection on more.)
 
 A body frame of a stream (`fs_data`, `exec_input`, `attach_input`) has the same

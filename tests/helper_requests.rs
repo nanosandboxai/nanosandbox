@@ -760,6 +760,64 @@ fn a_stream_ends_when_its_client_leaves() {
     }
 }
 
+/// A request that is too long is refused by the helper itself, before it holds all
+/// of it, and the connection goes on. As a stream's input it ends the stream.
+#[test]
+fn a_line_that_is_too_long_is_refused() {
+    const MIB: usize = 1 << 20;
+    let helper = Helper::start();
+    let sandbox = helper.sandbox("sb", "running", Some(std::process::id()));
+    let mut client = helper.client();
+    let mut write = |len: usize| {
+        let head = br#"{"type":"secret_set","name":"sb","key":"K","value":""#;
+        std::io::Write::write_all(&mut client.writer, head).unwrap();
+        for _ in 0..len / MIB {
+            std::io::Write::write_all(&mut client.writer, &[b'x'; MIB]).unwrap();
+        }
+        std::io::Write::write_all(&mut client.writer, b"\"}\n").unwrap();
+        match client.next() {
+            Response::Error(e) => (e.code, e.message),
+            other => panic!("{other:?}"),
+        }
+    };
+    // (Nobody serves this sandbox: what gets through is in the wrong state.)
+    assert_eq!(write(12 * MIB).0, ErrorCode::InvalidState);
+    let (code, message) = write(200 * MIB);
+    assert_eq!(code, ErrorCode::BadRequest, "{message}");
+    assert!(message.contains("longer than"), "{message}");
+    client.still_works();
+    #[cfg(unix)]
+    {
+        let ps = Command::new("ps")
+            .args(["-o", "rss=", "-p", &helper.child.id().to_string()])
+            .output()
+            .unwrap();
+        let rss: usize = String::from_utf8_lossy(&ps.stdout).trim().parse().unwrap();
+        assert!(rss < 180 << 10, "the helper holds {rss} KiB");
+    }
+
+    if !has_driver(&helper) {
+        return;
+    }
+    let listener = sandbox.listen();
+    client.send(&request(
+        json!({"type": "exec_stream", "name": "sb", "command": "cat"}),
+    ));
+    let (mut asked, _) = accept(&listener);
+    asked.answer(&ok());
+    assert_eq!(client.next(), ok());
+    client.send(&Request::ExecInput {
+        data: "x".repeat(17 * MIB),
+    });
+    match client.next() {
+        Response::Error(e) => assert_eq!(e.code, ErrorCode::BadRequest, "{e}"),
+        other => panic!("{other:?}"),
+    }
+    client.still_works();
+    let end = read_message::<_, Request>(&mut asked.reader, &mut String::new());
+    assert!(!matches!(end, Ok(Some(_))), "the command goes on: {end:?}");
+}
+
 /// The same for one whose input nobody takes: the helper is still handing it on.
 #[test]
 fn a_stream_ends_when_a_client_leaves_its_input_behind() {
