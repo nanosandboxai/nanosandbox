@@ -11,20 +11,52 @@ use crate::deploy::Origin;
 #[derive(Clone, Copy)]
 pub struct Host<'a> {
     get: &'a dyn Fn(&str) -> Option<String>,
-    /// They are the ones of the user who starts the sandbox, in this shell. Those of
-    /// a helper or an app may be older ones, or another project's.
+    /// Asked for what `get` does not have, and no env file either.
+    rest: &'a dyn Fn(&str) -> Option<String>,
+    /// What it has now counts: it is whoever made the sandbox, and starts it. The
+    /// variables of a helper may be older ones, or another project's.
     users: bool,
+    /// It is the user's shell, whose variables they see.
+    shell: bool,
 }
 
 impl<'a> Host<'a> {
     /// The shell in which the user starts the sandbox: what it has now counts.
     pub fn of_user(get: &'a dyn Fn(&str) -> Option<String>) -> Self {
-        Self { get, users: true }
+        Self {
+            get,
+            rest: &|_| None,
+            users: true,
+            shell: true,
+        }
+    }
+
+    /// An app that starts a sandbox which it made of a sandbox.yml: its process, as
+    /// then, and its own stores for what is still missing.
+    pub fn of_maker(
+        get: &'a dyn Fn(&str) -> Option<String>,
+        rest: &'a dyn Fn(&str) -> Option<String>,
+    ) -> Self {
+        Self {
+            get,
+            rest,
+            users: true,
+            shell: false,
+        }
+    }
+
+    fn value(&self, name: &str) -> Option<String> {
+        (self.get)(name).or_else(|| (self.rest)(name))
     }
 
     /// Any other process: a value counts only if it is the one of the last run.
     pub fn of_other(get: &'a dyn Fn(&str) -> Option<String>) -> Self {
-        Self { get, users: false }
+        Self {
+            get,
+            rest: &|_| None,
+            users: false,
+            shell: false,
+        }
     }
 }
 
@@ -109,8 +141,19 @@ impl Found {
         for k in &self.missing {
             said.push_str(&format!(" -e {k}=VALUE"));
         }
-        format!("{said} {name}")
+        format!("{said} {}", shell_word(name))
     }
+}
+
+/// `name` as one word of a command to type.
+pub fn shell_word(name: &str) -> String {
+    let plain = |c: char| c.is_alphanumeric() || "-_.".contains(c);
+    if !name.is_empty() && name.chars().all(plain) {
+        return name.to_string();
+    }
+    // (PowerShell has another way to say a quote.)
+    let quote = if cfg!(windows) { "''" } else { r"'\''" };
+    format!("'{}'", name.replace('\'', quote))
 }
 
 /// The runtime's variable for the `registry` of a spec, which the user never set by
@@ -128,7 +171,7 @@ pub fn origin(dir: &Path) -> Origin {
 /// What the user has to know of a sandbox that runs, but whose environment nobody
 /// knows ([`Origin::env_unknown`]).
 pub fn unknown_notice(dir: &Path) -> Option<String> {
-    let name = dir.file_name().unwrap_or_default().to_string_lossy();
+    let name = shell_word(&dir.file_name().unwrap_or_default().to_string_lossy());
     origin(dir).env_unknown.then(|| {
         format!(
             "An earlier version made this sandbox and did not record which environment variables it had, if any: they are not set now. If it needs some, stop it, then give them with `nanosb restart -e NAME=VALUE {name}` or `nanosb restart --env-file FILE {name}`."
@@ -191,7 +234,7 @@ fn find_in(
     is_last_run: &dyn Fn(&HashMap<String, String>) -> Option<bool>,
 ) -> Found {
     let mut found = Found {
-        users: host.users,
+        users: host.shell,
         ..Found::default()
     };
     // Values of a host that may not be the user's: used only if they are the last
@@ -231,10 +274,10 @@ fn find_in(
     // One the file or the host no longer has is gone, whatever else has its name.
     let from_host = |k: &String| match doubtful.get(k) {
         Some(value) => Some(value.clone()),
-        None if origin.given_keys.contains(k) => (host.get)(k),
+        None if origin.given_keys.contains(k) => host.value(k),
         None if origin.source == "manifest" || origin.host_keys.contains(k) => None,
         None if of_file(origin, k) => None,
-        None => (host.get)(k),
+        None => host.value(k),
     };
     let mut trial = found.env.clone();
     trial.extend(
@@ -287,7 +330,7 @@ fn from_flags(
         doubtful.remove(name);
     }
     for name in &origin.host_keys {
-        if let Some(value) = (host.get)(name) {
+        if let Some(value) = host.value(name) {
             let to = match host.users {
                 true => &mut found.env,
                 false => &mut *doubtful,
@@ -316,8 +359,8 @@ fn from_manifest(
     }
     let folder = dir.file_name().unwrap_or_default().to_string_lossy();
     let name = origin.forked_from.as_deref().unwrap_or(&folder);
-    let read = |host: &dyn Fn(&str) -> Option<String>| {
-        let (config, problems) = sandbox::manifest_sandbox(Path::new(path), name, host)?;
+    let read = |get: &dyn Fn(&str) -> Option<String>| {
+        let (config, problems) = sandbox::manifest_sandbox(Path::new(path), name, get, host.rest)?;
         // With what the agent's plan adds to it (no files are written).
         let plan = crate::agent::deploy_plan_for(&config, dir);
         let (_, rc) = plan.map_err(|e| e.to_string())?;

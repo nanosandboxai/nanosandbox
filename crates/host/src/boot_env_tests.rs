@@ -278,7 +278,7 @@ fn what_a_program_took_from_the_env_file_stays_the_files() {
     given.insert("BYHAND".into(), "b".into());
     now.now_from(&given, None);
     assert_eq!(now.given_keys, ["BYHAND"]);
-    assert_eq!(now.env_keys, ["BYHAND", "OLD"]);
+    assert_eq!(now.env_keys, ["BYHAND", "NEW", "OLD"]);
     // Another value than the file's was given by hand.
     let mut other = origin.clone();
     other.now_from(&map(&[("OLD", "o"), ("NEW", "another")]), None);
@@ -290,6 +290,20 @@ fn what_a_program_took_from_the_env_file_stays_the_files() {
     let found = find(&ran.dir, None, shell(&|_| None));
     assert_eq!(found.lacks(), None);
     assert_eq!(found.env, map(&[("OLD", "o"), ("NEW", "n")]));
+    // Gone from the file, it is missed.
+    std::fs::write(&file, "OLD=o\n").unwrap();
+    let found = find(&ran.dir, None, shell(&|_| None));
+    assert_eq!(found.missing, names(&["NEW"]));
+}
+
+#[test]
+fn a_command_names_a_sandbox_as_one_word() {
+    let found = Found::default();
+    let command = |name| found.restart_command(name, &Origin::default());
+    assert_eq!(command("web-1.a_b"), "nanosb restart web-1.a_b");
+    assert_eq!(command("my box"), "nanosb restart 'my box'");
+    #[cfg(unix)]
+    assert_eq!(command("a'b"), r"nanosb restart 'a'\''b'");
 }
 
 #[test]

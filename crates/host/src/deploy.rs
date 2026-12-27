@@ -315,11 +315,8 @@ impl Origin {
             if self.env_keys.contains(name) || self.own_env.get(name) == Some(value) {
                 continue;
             }
-            if of_files.get(name) == Some(value) {
-                continue;
-            }
             self.env_keys.push(name.clone());
-            if flags.is_none() {
+            if flags.is_none() && of_files.get(name) != Some(value) {
                 self.given_keys.push(name.clone());
             }
         }
@@ -329,6 +326,22 @@ impl Origin {
             self.env_files.extend(files.iter().cloned());
             *self = std::mem::take(self).with_flags(args);
         }
+    }
+
+    /// The names that its env files have now are on record from now on: one that goes
+    /// later is missed.
+    pub fn record_files(&mut self) {
+        if !self.names_env {
+            return;
+        }
+        let files = self.env_files.iter().filter(|f| Path::new(f).is_absolute());
+        let vars = files.filter_map(|f| read_env_file(f).ok()).flatten();
+        for (name, _) in vars {
+            if !self.env_keys.contains(&name) && !self.own_env.contains_key(&name) {
+                self.env_keys.push(name);
+            }
+        }
+        self.env_keys.sort();
     }
 
     /// Those of `-e` ([`Self::host_keys`], [`Self::given_keys`]) as they were

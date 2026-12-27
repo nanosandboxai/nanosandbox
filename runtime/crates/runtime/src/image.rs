@@ -2069,8 +2069,7 @@ impl ImageManager {
             .cache_dir
             .join(nanosb_platform::sys::home_dirs::BUNDLES);
         let hour = std::time::Duration::from_secs(3600);
-        let sandboxes = self.cache_dir.join("sandboxes");
-        for bundle in orphaned_bundles(&bundles, &sandboxes, hour, &a_vm_runs) {
+        for bundle in orphaned_bundles(&bundles, &self.cache_dir.join("sandboxes"), hour) {
             let size = dir_size(&bundle);
             if let Err(e) = fs::remove_dir_all(&bundle) {
                 warn!("Failed to remove {}: {}", bundle.display(), e);
@@ -2188,15 +2187,8 @@ impl ImageManager {
 /// The bundles in `bundles` that no sandbox has any more, older than `age` (a new one
 /// is marked a moment after it is made). The sandbox's process keeps its bundle
 /// locked. One without a lock file is of an earlier version, or its file system has
-/// no locks: it is an orphan only when no sandbox in `sandboxes` may be running, and
-/// `a_vm_runs` says no. (With v0.3.0 it was the root of a running sandbox, whose
-/// folder is in another place when the user has a `NANOSB_HOME`.)
-fn orphaned_bundles(
-    bundles: &Path,
-    sandboxes: &Path,
-    age: std::time::Duration,
-    a_vm_runs: &dyn Fn() -> bool,
-) -> Vec<PathBuf> {
+/// no locks: it is an orphan only when no sandbox in `sandboxes` may be running.
+fn orphaned_bundles(bundles: &Path, sandboxes: &Path, age: std::time::Duration) -> Vec<PathBuf> {
     let old = |e: &fs::DirEntry| {
         let made = e.metadata().and_then(|m| m.modified()).ok();
         made.and_then(|t| t.elapsed().ok()).is_some_and(|t| t > age)
@@ -2206,7 +2198,7 @@ fn orphaned_bundles(
         let lock = bundle.join(crate::oci::IN_USE_FILE);
         match lock.try_exists() {
             Ok(true) => nanosb_platform::sys::is_locked(&lock).is_ok_and(|held| !held),
-            Ok(false) => !*any_runs.get_or_insert_with(|| may_run(sandboxes) || a_vm_runs()),
+            Ok(false) => !*any_runs.get_or_insert_with(|| may_run(sandboxes)),
             Err(_) => false,
         }
     };
@@ -2248,30 +2240,6 @@ fn may_run(sandboxes: &Path) -> bool {
         }),
         Err(e) => e.kind() != std::io::ErrorKind::NotFound,
     }
-}
-
-/// Whether the process of any sandbox's VM is there, wherever the sandbox's files
-/// are. Yes where that can't be asked.
-#[cfg(unix)]
-fn a_vm_runs() -> bool {
-    let ps = std::process::Command::new("ps")
-        .args(["-ax", "-ww", "-o", "command="])
-        .output();
-    ps.map_or(true, |out| !out.status.success() || lists_a_vm(&out.stdout))
-}
-
-/// Every version had its bundles beside its sandboxes there.
-#[cfg(not(unix))]
-fn a_vm_runs() -> bool {
-    false
-}
-
-/// `<path>/nanosb internal-boot-vm`, or the helper's, in a list of commands.
-#[cfg(unix)]
-fn lists_a_vm(commands: &[u8]) -> bool {
-    let commands = String::from_utf8_lossy(commands);
-    let mut lines = commands.lines();
-    lines.any(|line| line.trim_end().ends_with(" internal-boot-vm"))
 }
 
 /// Result of a cache prune operation
@@ -3818,15 +3786,6 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn a_vm_is_known_in_a_list_of_commands() {
-        let vm = b"/sbin/launchd\n/My Home/bin/nanosb internal-boot-vm\nps -ax\n";
-        assert!(lists_a_vm(vm));
-        assert!(lists_a_vm(b"/h/bin/nanosb-runtime internal-boot-vm  \n"));
-        assert!(!lists_a_vm(b"/sbin/launchd\ngrep internal-boot-vm x\n"));
-    }
-
     /// `prune` keeps the bundle of a sandbox that runs, however old it is, and one
     /// it can't tell about.
     #[test]
@@ -3840,15 +3799,12 @@ mod tests {
             let state = format!(r#"{{"state":"{state}","supervisor_pid":{supervisor}}}"#);
             std::fs::write(sandbox.join("state.json"), state).unwrap();
         };
-        let elsewhere = std::cell::Cell::new(false);
         let orphans = || {
             let now = std::time::Duration::ZERO;
-            let sandboxes = sandbox.parent().unwrap();
-            let mut names: Vec<String> =
-                orphaned_bundles(&bundles, sandboxes, now, &|| elsewhere.get())
-                    .iter()
-                    .map(|b| b.file_name().unwrap().to_string_lossy().into_owned())
-                    .collect();
+            let mut names: Vec<String> = orphaned_bundles(&bundles, sandbox.parent().unwrap(), now)
+                .iter()
+                .map(|b| b.file_name().unwrap().to_string_lossy().into_owned())
+                .collect();
             names.sort();
             names
         };
@@ -3871,10 +3827,6 @@ mod tests {
         assert_eq!(orphans(), ["over"]);
         drop(vm);
         assert_eq!(orphans(), ["earlier", "over"]);
-        // A sandbox runs whose folder is not here.
-        elsewhere.set(true);
-        assert_eq!(orphans(), ["over"]);
-        elsewhere.set(false);
         // They are young.
         manager.prune(true).unwrap();
         assert!(bundles.join("over").exists());
@@ -3885,9 +3837,8 @@ mod tests {
                 let dir = std::fs::File::open(bundles.join(name)).unwrap();
                 dir.set_modified(old).unwrap();
             }
-            // (Another VM of this computer keeps the earlier one.)
             let pruned = manager.prune(false).unwrap();
-            assert!([1, 2].contains(&pruned.orphaned_bundles));
+            assert_eq!(pruned.orphaned_bundles, 2);
             assert_eq!(pruned.orphaned_bundles_bytes, 5);
             assert!(!bundles.join("over").exists() && runs.path.exists());
         }

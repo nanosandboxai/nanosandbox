@@ -253,7 +253,6 @@ fn serve(socket: &Path) -> anyhow::Result<()> {
         return Ok(());
     };
     eprintln!("nanosb-runtime: listening on {}", socket.display());
-    nanosb_host::forks::settle(&sandboxes_dir());
     runtime::image::warm_registry_roots();
     for conn in listener.incoming() {
         match conn {
@@ -1212,8 +1211,30 @@ fn rebind_restored(new_dir: &Path, old_dir: &Path, old_name: &str, new_name: &st
         eprintln!("nanosb-runtime: restore: {}: {e}", new_dir.display());
     }
     let _ = std::fs::remove_file(new_dir.join("state.json"));
-    if let Err(e) = nanosb_host::forks::rebind(new_dir, old_dir, old_name, new_name) {
-        eprintln!("nanosb-runtime: restore: {}: {e}", new_dir.display());
+    let esc = |p: &Path| {
+        let s = serde_json::to_string(&p.to_string_lossy()).unwrap_or_default();
+        s.trim_matches('"').to_string()
+    };
+    let (from, to) = (esc(old_dir), esc(new_dir));
+    for file in ["deploy.json", "config.json"] {
+        let path = new_dir.join(file);
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        // Paths inside the JSON (and inside the JSON strings it embeds).
+        let mut text = text.replace(&from, &to);
+        let (from2, to2) = (esc(Path::new(&from)), esc(Path::new(&to)));
+        // (The same text where nothing is escaped: once is enough, or a new
+        // name that begins with the old one would be named twice.)
+        if from2 != from {
+            text = text.replace(&from2, &to2);
+        }
+        let quoted = |n: &str| format!("\"name\":\"{n}\"");
+        let quoted2 = |n: &str| format!("\\\"name\\\":\\\"{n}\\\"");
+        text = text
+            .replace(&quoted(old_name), &quoted(new_name))
+            .replace(&quoted2(old_name), &quoted2(new_name));
+        let _ = std::fs::write(&path, text);
     }
     // Snapshots leave out the per-boot staged agent; stage it again when the
     // spec boots through it.

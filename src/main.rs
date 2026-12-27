@@ -602,7 +602,6 @@ mod cli {
     /// Run the CLI
     pub async fn run() -> anyhow::Result<()> {
         let cli = Cli::parse();
-        nanosb_host::forks::settle(&crate::supervisor::sandboxes_root());
 
         // Initialize logging:
         // - File: always writes to ~/.nanosandbox/logs/nanosb.YYYY-MM-DD (daily rotation)
@@ -1591,6 +1590,7 @@ mod cli {
         let Some(EnvMissing(name, _)) = e.downcast_ref::<EnvMissing>() else {
             return e;
         };
+        let name = nanosb_host::boot_env::shell_word(name);
         anyhow::anyhow!(
             "{e}.\n  With values:    nanosb restart -e KEY=VALUE {name}   (-e KEY: this shell's value; --env-file FILE)\n  Without them:   nanosb restart --allow-no-env {name}"
         )
@@ -1640,7 +1640,7 @@ mod cli {
         }
 
         println!("Name:      {}", sandbox_id);
-        if let Some(state) = client.read_state() {
+        if let Some(state) = client.settled_state() {
             println!("State:     {:?}", state.state);
             println!("PID:       {:?}", state.pid);
             println!("Exit code: {:?}", state.exit_code);
@@ -1854,7 +1854,7 @@ mod cli {
         let mut captured = String::new();
         let exit_code = loop {
             // The state first: what its end leaves in the log is read then.
-            let ended = client.read_state().filter(|s| !s.state.is_active());
+            let ended = client.settled_state().filter(|s| !s.state.is_active());
             let new = log.read().unwrap_or_default();
             if follow && !json_mode {
                 use std::io::Write;
@@ -1864,7 +1864,7 @@ mod cli {
                 captured.push_str(&new);
             }
             if let Some(state) = ended {
-                break state.exit_code.unwrap_or(0);
+                break state.exit_code.unwrap_or(255);
             }
             tokio::time::sleep(std::time::Duration::from_millis(25)).await;
         };
@@ -2161,7 +2161,7 @@ mod cli {
                 continue;
             }
             let client = crate::supervisor::client::SupervisorClient::at(dir.clone());
-            let state = client.read_state();
+            let state = client.settled_state();
             let running = client.is_running();
             // `is_running` is authoritative: a persisted `running` state whose
             // supervisor is gone (dead/reused PID) must not display as Running.
@@ -2401,17 +2401,17 @@ mod cli {
                     }
                     let asked = client.read_state();
                     let _ = client.stop(true);
-                    // And as long as a save of its work moves on (Windows).
-                    let mut wait = nanosb_host::supervisor::save_progress::StopWait::new(
-                        crate::supervisor::GRACEFUL_STOP_WAIT,
-                    );
+                    // A stop brings the sandbox's work to the project first
+                    // (Windows), for as long as that moves on.
+                    let deadline =
+                        std::time::Instant::now() + std::time::Duration::from_secs(2 * 60 * 60);
                     let mut reached = false;
                     loop {
                         if client.over_since(asked.as_ref()) {
                             reached = true;
                             break;
                         }
-                        if wait.over(client.sandbox_dir()) || !client.is_running() {
+                        if std::time::Instant::now() > deadline || !client.is_running() {
                             reached |= client.read_state().is_some_and(|s| {
                                 matches!(
                                     s.state,
@@ -2557,7 +2557,7 @@ mod cli {
                 })
                 .unwrap_or((0, 0));
             let client = crate::supervisor::client::SupervisorClient::new(&name);
-            let state = client.read_state();
+            let state = client.settled_state();
             let running = client.is_running();
             let status = if running {
                 match state.as_ref().map(|s| &s.state) {
@@ -3076,7 +3076,34 @@ mod cli {
         let root = crate::supervisor::nanosb_home();
 
         // Collect all clone paths referenced by any saved session.
-        let mut referenced = sandbox::session::named_clones();
+        let mut referenced: std::collections::HashSet<std::path::PathBuf> =
+            std::collections::HashSet::new();
+        let sessions_dir = root.join("sessions");
+        if let Ok(entries) = std::fs::read_dir(&sessions_dir) {
+            for e in entries.flatten() {
+                let dir = e.path();
+                if !dir.is_dir() {
+                    continue;
+                }
+                if let Ok(files) = std::fs::read_dir(&dir) {
+                    for f in files.flatten() {
+                        if let Ok(text) = std::fs::read_to_string(f.path()) {
+                            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
+                                if let Some(panels) = v.get("panels").and_then(|p| p.as_array()) {
+                                    for p in panels {
+                                        if let Some(cp) =
+                                            p.get("clone_path").and_then(|c| c.as_str())
+                                        {
+                                            referenced.insert(std::path::PathBuf::from(cp));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
 
         // The sandboxes' saved configs, read before step 1 removes dead
         // ones: they name each clone's branch (`nanosb.branch`).

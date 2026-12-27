@@ -158,10 +158,6 @@ in the session. `nanosb cleanup --clone <path> --project <the project's folder>`
 work, removes the clone and takes the panel out of the session. A clone that a session
 can go on in is never cleaned up: `nanosb cleanup --clone <path>` names the session.
 
-A session that nanosb v0.3.0 saved has a clone too, but its agent worked in the project's own
-folder. The panel goes on in the clone, and the TUI names the folder with the earlier work:
-commit it there, then `/kill` the panel and `/add` the agent again.
-
 Sessions are files in `$NANOSB_HOME/sessions/<project hash>/` (default
 `~/.nanosandbox/sessions`), which only you can read. Files that 0.4.0-rc5 or older saved
 can hold values. They are removed when that session is resumed and saved again. Delete
