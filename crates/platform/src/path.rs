@@ -26,6 +26,26 @@ pub fn simplify(path: &Path) -> PathBuf {
     path.to_path_buf()
 }
 
+/// Whether `inner` is `outer` or below it, by their names: with a `\\\\?\\` prefix
+/// (Windows) or without, which of two paths that belong together only one may have
+/// ([`simplify`]).
+pub fn is_in(inner: &Path, outer: &Path) -> bool {
+    let short = |p: &Path| match p.to_str().filter(|_| cfg!(windows)) {
+        Some(s) => PathBuf::from(without_prefix(s)),
+        None => p.to_path_buf(),
+    };
+    short(inner).starts_with(short(outer))
+}
+
+/// `path` without the prefix, whether the short form can be used or not.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn without_prefix(path: &str) -> String {
+    match path.strip_prefix(r"\\?\UNC\") {
+        Some(share) => format!(r"\\{share}"),
+        None => path.strip_prefix(r"\\?\").unwrap_or(path).to_string(),
+    }
+}
+
 /// Expands a leading `~` in `s` to `home`: `~`, `~/x` and, on Windows,
 /// `~\x`. Anything else (`~user`, `x/~`, an absolute path) is returned as
 /// a path unchanged.
@@ -183,6 +203,23 @@ mod tests {
         for path in [r"\\?\C:\x\\", r"\\?\C:\\", r"\\?\C:\x.\", r"\\?\C:\nul\"] {
             assert_eq!(strip_verbatim(path), None, "{path}");
         }
+    }
+
+    #[test]
+    fn two_paths_are_compared_without_the_prefix() {
+        let long = format!(r"C:\{}", long_tail(r"\"));
+        assert_eq!(without_prefix(&format!(r"\\?\{long}")), long);
+        assert_eq!(without_prefix(r"\\?\UNC\s\x\y"), r"\\s\x\y");
+        assert_eq!(without_prefix(r"C:\x"), r"C:\x");
+        #[cfg(windows)]
+        {
+            let deep = PathBuf::from(format!(r"\\?\{long}"));
+            assert!(is_in(&deep, Path::new(r"C:\a b")));
+            assert!(!is_in(&deep, Path::new(r"C:\a")));
+        }
+        assert!(is_in(Path::new("/a/b"), Path::new("/a")));
+        assert!(is_in(Path::new("/a"), Path::new("/a")));
+        assert!(!is_in(Path::new("/ab"), Path::new("/a")));
     }
 
     #[test]

@@ -193,7 +193,7 @@ and unpacks it into the nanosandbox home. Settings:
 | `NANOSB_RUNTIME_SHA256` | expected SHA-256 of the bundle (default: the `.sha256` file published beside it); a mismatch installs nothing |
 | `NANOSB_RUNTIME_URL` | base URL instead of the GitHub release (a mirror); without the `.sha256` file there, set `NANOSB_RUNTIME_SHA256` |
 | `NANOSB_OFFLINE=1` | never download; fail if the runtime is missing |
-| `NANOSB_HOME` | install root |
+| `NANOSB_HOME` | install root; `C:/x` and `C:\x` name the same one |
 
 The SDKs talk to the helper over a named pipe (`\\.\pipe\nanosb-<hash>`) and
 check that the pipe's server is the same user before sending anything; see

@@ -10,6 +10,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use nanosb_platform::path::is_in;
 use sandbox::folder_repo::Start;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -254,7 +255,7 @@ pub fn note(desktop: &Path, sandbox: &str, folder: &Path, starts: &[&Start]) {
         for start in starts {
             let sure = [start.place.tree.clone(), git_dir(start)]
                 .iter()
-                .all(|p| !had.iter().any(|f| p.starts_with(f) || f.starts_with(p)));
+                .all(|p| !had.iter().any(|f| is_in(p, f) || is_in(f, p)));
             kept.repos
                 .entry(key(start))
                 .or_insert_with(|| First::of(start, sure));
@@ -317,7 +318,7 @@ pub fn clone_doubts(desktop: &Path, source: &Path) -> Vec<Doubt> {
     };
     let had = folders
         .iter()
-        .find(|f| source.starts_with(f) || f.starts_with(&source));
+        .find(|f| is_in(&source, f) || is_in(f, &source));
     had.map(|f| Doubt {
         kind: DoubtKind::FolderHadSandbox,
         before: None,
