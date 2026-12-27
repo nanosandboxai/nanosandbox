@@ -371,11 +371,14 @@ struct Input<'a> {
 }
 
 impl Input<'_> {
-    /// Hand the stream's frames on to `sandbox` until the stream is `over`.
-    fn relay(self, sandbox: &mut LocalStream, over: &AtomicBool) {
+    /// Hand the stream's frames on to `sandbox` until the stream is `over`. `false`:
+    /// the client has left, or sent what is no request. `turn` is held for a look at
+    /// the client's side, and not while a frame is handed on.
+    fn relay(self, sandbox: &mut LocalStream, over: &AtomicBool, turn: &Mutex<()>) -> bool {
         let mut line = String::new();
         let mut takes = true;
         while !over.load(Ordering::SeqCst) {
+            let reading = turn.lock();
             let look = Instant::now() + Duration::from_millis(50);
             // (An error of the connection is what the read reports.)
             if self.from.buffer().is_empty()
@@ -383,16 +386,20 @@ impl Input<'_> {
             {
                 continue;
             }
-            match read_message(self.from, &mut line) {
+            let read = read_message(self.from, &mut line);
+            drop(reading);
+            match read {
                 Ok(Some(frame)) if is_input(&frame) => {
                     takes = takes && write_message(sandbox, &frame).is_ok();
                 }
                 other => {
+                    let stays = matches!(other, Ok(Some(_)));
                     *self.next = Some(other);
-                    return;
+                    return stays;
                 }
             }
         }
+        true
     }
 }
 
@@ -1184,6 +1191,8 @@ enum Passed {
     /// The supervisor went without the last word. `begun`: the client has a part
     /// of the answer; `line`: the last one of the log it got.
     Gone { begun: bool, line: Option<u64> },
+    /// The client went first, or its stream was ended for what it sent.
+    Left,
 }
 
 /// Forward a sandbox-scoped request to the target sandbox's control socket and
@@ -1236,16 +1245,45 @@ fn pass_on(
     let Some(input) = input else {
         return answers();
     };
-    let over = AtomicBool::new(false);
-    let sandbox = upstream_writer.try_clone()?;
-    std::thread::scope(|scope| {
-        scope.spawn(|| input.relay(&mut upstream_writer, &over));
+    let (over, left) = (AtomicBool::new(false), AtomicBool::new(false));
+    let turn = Mutex::new(());
+    let (sandbox, client) = (
+        upstream_writer.try_clone()?,
+        input.from.get_ref().try_clone()?,
+    );
+    // Also ends one who still writes to a command that reads no input.
+    let end = || drop(sandbox.shutdown(std::net::Shutdown::Both));
+    // A stream that says nothing would not notice that its client is gone, and the
+    // command would go on: the sandbox's side is ended then.
+    let leave = || {
+        left.store(!over.load(Ordering::SeqCst), Ordering::SeqCst);
+        end();
+    };
+    let passed = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            if !input.relay(&mut upstream_writer, &over, &turn) {
+                leave();
+            }
+        });
+        // While the relay hands a frame on, and once it has the next request.
+        let watch = scope.spawn(|| {
+            while !over.load(Ordering::SeqCst) {
+                if turn.try_lock().is_ok_and(|_turn| peer_closed(&client)) {
+                    return leave();
+                }
+                std::thread::park_timeout(Duration::from_millis(100));
+            }
+        });
         let passed = answers();
         over.store(true, Ordering::SeqCst);
-        // Also one who still writes to a command that reads no input.
-        let _ = sandbox.shutdown(std::net::Shutdown::Both);
+        watch.thread().unpark();
+        end();
         passed
-    })
+    });
+    match left.load(Ordering::SeqCst) {
+        true => Ok(Passed::Left),
+        false => passed,
+    }
 }
 
 /// [`proxy_with`] for a request whose client only listens.
@@ -1263,7 +1301,7 @@ fn proxy_with(
     let client = SupervisorClient::new(&name);
     let (asked, since) = (client.read_state(), Instant::now());
     let (begun, line) = match pass_on(writer, input, &name, &req)? {
-        Passed::Answered => return Ok(()),
+        Passed::Answered | Passed::Left => return Ok(()),
         Passed::Gone { begun, line } => (begun, line),
         Passed::NotRunning(why) => {
             let why = why.map(|e| format!(" ({e})")).unwrap_or_default();

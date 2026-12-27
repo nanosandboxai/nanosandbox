@@ -638,6 +638,70 @@ fn every_stream_ends_when_the_supervisor_is_gone() {
     }
 }
 
+/// A client that leaves a command or a console that says nothing is noticed: the
+/// sandbox's side ends, and with it the command. Also one that had sent its next
+/// request already.
+#[test]
+fn a_stream_ends_when_its_client_leaves() {
+    let helper = Helper::start();
+    if !has_driver(&helper) {
+        return;
+    }
+    let sandbox = helper.sandbox("sb", "running", Some(std::process::id()));
+    let listener = sandbox.listen();
+    for verb in ["exec_stream", "attach", "attach_default"] {
+        for sent_more in [false, true] {
+            let mut open = json!({"type": verb, "name": "sb"});
+            if verb == "exec_stream" {
+                open["command"] = "cat".into();
+            }
+            let mut client = helper.client();
+            client.send(&request(open));
+            let (mut asked, _) = accept(&listener);
+            asked.answer(&ok());
+            assert_eq!(client.next(), ok());
+            if sent_more {
+                client.send(&Request::Ping);
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            let since = Instant::now();
+            drop(client);
+            let end = read_message::<_, Request>(&mut asked.reader, &mut String::new());
+            let gone = !matches!(&end, Ok(Some(_))) && since.elapsed() < LIMIT / 2;
+            assert!(gone, "{verb}, {sent_more}: {end:?}");
+        }
+    }
+}
+
+/// The same for one whose input nobody takes: the helper is still handing it on.
+#[test]
+fn a_stream_ends_when_a_client_leaves_its_input_behind() {
+    let helper = Helper::start();
+    if !has_driver(&helper) {
+        return;
+    }
+    let sandbox = helper.sandbox("sb", "running", Some(std::process::id()));
+    let listener = sandbox.listen();
+    let mut client = helper.client();
+    client.send(&request(
+        json!({"type": "exec_stream", "name": "sb", "command": "cat"}),
+    ));
+    let (mut asked, _) = accept(&listener);
+    asked.answer(&ok());
+    assert_eq!(client.next(), ok());
+    client.send(&Request::ExecInput {
+        data: "x".repeat(8 << 20),
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    drop(client);
+    std::thread::sleep(Duration::from_secs(1));
+    let since = Instant::now();
+    let mut got = Vec::new();
+    let _ = std::io::Read::read_to_end(&mut asked.reader, &mut got);
+    assert!(since.elapsed() < LIMIT / 2, "the helper goes on");
+    assert!(got.len() < 8 << 20, "all of it was handed on");
+}
+
 /// After a stream has ended the connection serves the next request, however
 /// soon it comes; input that was under way when the command ended is dropped.
 #[test]

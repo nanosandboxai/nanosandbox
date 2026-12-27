@@ -198,3 +198,30 @@ fn input_that_is_too_long_ends_its_command() {
     }
     assert!(said.contains("3000000"), "{said:?}");
 }
+
+/// A client that leaves a command which says nothing takes the command with it.
+#[test]
+#[ignore = "boots a microVM"]
+fn a_command_ends_with_its_client() {
+    let d = start_daemon("leave");
+    let sb = sandbox(&d, "leave");
+    let on = sb.client.sandbox(sb.name.clone());
+    let running = || {
+        let count = "ps | grep -c '[s]leep 5432'; true";
+        let out = on.shell(count).unwrap().stdout;
+        out.trim().parse::<u32>().unwrap()
+    };
+    let mut conn = Connection::dial_with_timeout(&d.socket, Duration::from_secs(20)).unwrap();
+    let req = command(&sb, "exec sleep 5432");
+    conn.call_stream(&Request::ExecStream(Box::new(req)))
+        .unwrap();
+    let until = std::time::Instant::now() + Duration::from_secs(10);
+    while running() == 0 {
+        assert!(std::time::Instant::now() < until, "it did not start");
+    }
+    drop(conn);
+    while running() > 0 {
+        assert!(std::time::Instant::now() < until, "the command goes on");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
