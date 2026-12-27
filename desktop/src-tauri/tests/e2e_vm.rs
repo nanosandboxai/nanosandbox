@@ -862,7 +862,7 @@ fn a_shallow_lfs_project_is_saved_whole() {
     // clone's store.
     let work = format!(
         "git config user.name a; git config user.email a@a; \
-         test \"$(cat old.bin)\" = 'old content' && echo had-old; \
+         test \"$(cat old.bin)\" = 'old content' && echo had-$((6*7)); \
          d=.git/lfs/objects/{a}/{b}; mkdir -p $d; printf '{content_esc}' > $d/{oid}; \
          printf 'version https://git-lfs.github.com/spec/v1\\noid sha256:{oid}\\nsize {size}\\n' > new.bin; \
          git add new.bin; git commit -qm lfs; echo did-$((6*7))",
@@ -871,9 +871,10 @@ fn a_shallow_lfs_project_is_saved_whole() {
         content_esc = "made in the sandbox\\n",
         size = content.len(),
     );
-    run_and_expect(&name, shell_command(), Some(&work), "lfs work", |s| {
+    let shown = run_and_expect(&name, shell_command(), Some(&work), "lfs work", |s| {
         s.contains("did-42")
     });
+    assert!(shown.contains("had-42"), "old.bin is a pointer: {shown}");
     let shown = ws.snapshot();
     let branch = shown
         .panes
