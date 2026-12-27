@@ -3948,6 +3948,15 @@ exit 0
         let (forced, out) = ask(&[&hello, &wait, &req(nanosb_protocol::Request::Ping)]);
         assert!(!forced && out.contains("\"exit_code\":3"), "{out}");
         assert!(out.contains("\"pong\""), "{out}");
+        // Also a large request is told so, and one that is too long why.
+        let write = |len: usize| {
+            let data = "A".repeat(len);
+            format!(r#"{{"type":"fs_write","path":"/f","append":false,"data_base64":"{data}"}}"#)
+        };
+        let (_, out) = ask(&[&hello, &write(2 << 20)]);
+        assert!(out.contains("is stopping; `fs_write` works"), "{out}");
+        let (_, out) = ask(&[&hello, &write(17 << 20)]);
+        assert!(out.contains("\"bad_request\""), "{out}");
         // The legacy framing knows no refusal for it.
         assert_eq!(ask(&[&wait]).1, "");
     }

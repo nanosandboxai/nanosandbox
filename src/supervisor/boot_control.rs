@@ -337,10 +337,16 @@ pub fn serve_stopping(
     let mut versioned = false;
     loop {
         line.clear();
-        let max = super::transport::MAX_CONTROL_LINE;
-        if !matches!(super::transport::read_line_bounded(&mut reader, &mut line, max), Ok(n) if n > 0)
-        {
-            return;
+        let max = super::transport::MAX_REQUEST_LINE;
+        match super::transport::read_request_line(&mut reader, &mut line, max) {
+            Ok(n) if n > 0 => {}
+            Err(e) if versioned && e.kind() == std::io::ErrorKind::InvalidData => {
+                if write_line(&mut out, &super::proto::too_long(&e)).is_err() {
+                    return;
+                }
+                continue;
+            }
+            _ => return,
         }
         let _answering = end.answering();
         // The legacy framing's Stop reads as this protocol's, too.
