@@ -171,6 +171,12 @@ fn a_sandbox_that_is_being_started_is_not_removed() {
     });
     std::fs::write(home.dir.join("state.json"), state.to_string()).unwrap();
     std::fs::write(home.dir.join("rw.ext4"), "damaged").unwrap();
+    // Nor is asked meanwhile whether work on its disk may go.
+    let work = r#"{"run":"t","state":"unsaved","why":"the disk was full"}"#;
+    std::fs::write(home.dir.join("work.json"), work).unwrap();
+    // (On Windows a config that can't be read counts as one with work.)
+    std::fs::write(home.dir.join("config.json"), "{}").unwrap();
+    let file = home.tmp.path().join("sandbox.yml");
     let first = nanosb_host::starting::claim(&home.dir).unwrap();
     home.unchanged(
         "nanosb stop busy",
@@ -178,9 +184,31 @@ fn a_sandbox_that_is_being_started_is_not_removed() {
             &["rm", NAME],
             &["rm", "-f", NAME],
             &["restart", "--new-disk", "--allow-no-env", NAME],
+            &["run", "--name", NAME, "-d", "alpine"],
         ],
     );
+    for (text, args) in [
+        ("sandboxes:\n  busy:\n    image: alpine\n", &["apply"][..]),
+        ("sandboxes: {}\n", &["apply", "--prune"]),
+    ] {
+        std::fs::write(&file, text).unwrap();
+        let before = files(&home.dir);
+        let out = Command::new(env!("CARGO_BIN_EXE_nanosb"))
+            .args(args)
+            .arg("-f")
+            .arg(&file)
+            .env("NANOSB_HOME", home.tmp.path())
+            .env("NANOSB_REGISTRY_PATH", home.tmp.path().join("none"))
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert!(!out.status.success(), "{args:?}: {said}");
+        assert!(said.contains("already being started"), "{args:?}: {said}");
+        assert!(!said.contains("--discard-unsaved"), "{args:?}: {said}");
+        assert_eq!(files(&home.dir), before, "{args:?}");
+    }
     drop(first);
+    std::fs::remove_file(home.dir.join("work.json")).unwrap();
     let rm = Command::new(env!("CARGO_BIN_EXE_nanosb"))
         .args(["rm", NAME])
         .env("NANOSB_HOME", home.tmp.path())
@@ -299,6 +327,39 @@ fn a_start_whose_client_has_gone_is_given_up() {
         // Nothing of the last run was touched.
         let log = std::fs::read_to_string(home.dir.join("logs/supervisor.log"));
         assert_eq!(log.is_ok_and(|log| log == "as it was"), !starts);
+    }
+}
+
+/// The helper says that a sandbox is being started before it asks about its disk.
+#[cfg(unix)]
+#[test]
+fn the_helper_says_first_that_a_sandbox_is_being_started() {
+    use nanosb_protocol::Request;
+    let home = home("stopped");
+    let work = r#"{"run":"t","state":"unsaved","why":"the disk was full"}"#;
+    std::fs::write(home.dir.join("work.json"), work).unwrap();
+    let helper = helper(home.tmp.path(), Path::new("none"));
+    let first = nanosb_host::starting::claim(&home.dir).unwrap();
+    let before = files(&home.dir);
+    let answer = |req: &str| {
+        let req: Request = serde_json::from_str(req).unwrap();
+        let mut connection = nanosb_client::connection::Connection::dial(&helper.socket).unwrap();
+        connection.call(&req).unwrap_err().to_string()
+    };
+    let asks = [
+        r#"{"type":"remove","name":"busy"}"#,
+        r#"{"type":"remove","name":"busy","force":true}"#,
+        r#"{"type":"create","spec":{"name":"busy","image":"alpine","replace":true}}"#,
+    ];
+    for req in asks {
+        let why = answer(req);
+        assert!(why.contains("already being started"), "{req}: {why}");
+        assert_eq!(files(&home.dir), before, "{req}");
+    }
+    drop(first);
+    for req in asks {
+        let why = answer(req);
+        assert!(why.contains("--discard-unsaved busy"), "{req}: {why}");
     }
 }
 

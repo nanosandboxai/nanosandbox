@@ -560,13 +560,20 @@ fn apply_planned_on(
         return Ok(None);
     }
     // Before anything is stopped or written.
-    crate::deploy::refuse_disk_loss_on(&p.sandbox_dir, &p.rc, windows)
-        .map_err(|why| fail(anyhow::Error::msg(why)))?;
+    let refuse_disk_loss = || {
+        crate::deploy::refuse_disk_loss_on(&p.sandbox_dir, &p.rc, windows)
+            .map_err(|why| fail(anyhow::Error::msg(why)))
+    };
     if p.running {
+        refuse_disk_loss()?;
         backend.stop(&p.name, &p.sandbox_dir).map_err(fail)?;
     }
     // Held until it runs. Nothing is staged under one that runs again by now.
     let starting = backend.claim(&p.sandbox_dir, p.running).map_err(fail)?;
+    if !p.running {
+        // After the claim: that somebody else starts it is said first.
+        refuse_disk_loss()?;
+    }
     if p.action != ApplyAction::Started {
         backend.materialize(&starting, &p.plan).map_err(fail)?;
     }
