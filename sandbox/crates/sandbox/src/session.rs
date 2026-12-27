@@ -177,6 +177,30 @@ impl SessionPanel {
         Ok(project)
     }
 
+    /// Whether the panel's sandbox worked in the folder of its `project` itself, not
+    /// in the clone that the session names: the TUI of v0.3.0 made the clone and did
+    /// not use it. Its sandbox's saved mounts say so, in `sandbox_dir`; where that is
+    /// gone, what a session of that version looks like.
+    pub fn worked_in_the_folder(&self, project: &Path, sandbox_dir: &Path) -> bool {
+        let Some(clone) = &self.clone_path else {
+            return false;
+        };
+        let same = |a: &Path, b: &Path| {
+            a == b
+                || a.canonicalize()
+                    .is_ok_and(|a| b.canonicalize().is_ok_and(|b| a == b))
+        };
+        if let Some(mounts) = saved_mounts(sandbox_dir) {
+            let any = |dir: &Path| mounts.iter().any(|m| same(m, dir));
+            return any(project) && !any(clone);
+        }
+        let in_clone = |m: &runtime_config::Mount| same(&m.host_path, clone);
+        self.env_from.is_none()
+            && self.config.sandbox.project.is_some()
+            && !self.config.sandbox.mounts.iter().any(in_clone)
+            && crate::project::project_of(clone).is_none()
+    }
+
     /// The folder above the recorded repositories whose clones are where `clone`
     /// is; of a clone that is gone also the one repository there is.
     fn project_of_branches(&self, clone: &Path, there: bool) -> Option<PathBuf> {
@@ -189,6 +213,16 @@ impl SessionPanel {
             _ => None,
         })
     }
+}
+
+/// The host folders that the last start of the sandbox in `dir` shared with it.
+fn saved_mounts(dir: &Path) -> Option<Vec<PathBuf>> {
+    let deploy = fs::read(dir.join("deploy.json")).ok()?;
+    let deploy: serde_json::Value = serde_json::from_slice(&deploy).ok()?;
+    let mounts = deploy["extra_mounts_json"].as_str()?;
+    let mounts: Vec<serde_json::Value> = serde_json::from_str(mounts).ok()?;
+    let host = |m: &serde_json::Value| m["host_path"].as_str().map(PathBuf::from);
+    Some(mounts.iter().filter_map(host).collect())
 }
 
 /// A saved session that names a clone.
@@ -843,6 +877,47 @@ mod tests {
         Session::delete(&project, true).unwrap();
         assert!(Session::list(&project).is_empty());
         drop(home);
+    }
+
+    /// The TUI of v0.3.0 mounted the project's folder, not the clone it made; one
+    /// that it resumed worked in the clone.
+    #[test]
+    fn a_panel_of_v0_3_0_worked_in_the_projects_folder() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let (project, dir) = (tmp.path().join("app"), tmp.path().join("sandbox"));
+        let clone = tmp.path().join("clones/0123456789abcdef/a1");
+        for folder in [&project, &dir, &clone] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        let mut panel = make_test_session(&project).panels.remove(0);
+        panel.clone_path = Some(clone.clone());
+        panel.env_from = None;
+        panel.config.sandbox.mounts.clear();
+        panel.config.sandbox.project = Some(crate::ProjectConfig {
+            path: project.clone(),
+            branch: None,
+            mount_point: "/home/developer".into(),
+            auto_sync: false,
+        });
+        let mounted = |folder: &Path| {
+            let mounts = serde_json::json!([{ "tag": "nanosb-0", "host_path": folder }]);
+            let deploy = serde_json::json!({ "extra_mounts_json": mounts.to_string() });
+            std::fs::write(dir.join("deploy.json"), deploy.to_string()).unwrap();
+        };
+        mounted(&project);
+        assert!(panel.worked_in_the_folder(&project, &dir));
+        mounted(&clone);
+        assert!(!panel.worked_in_the_folder(&project, &dir));
+        // Its sandbox was removed.
+        std::fs::remove_file(dir.join("deploy.json")).unwrap();
+        assert!(panel.worked_in_the_folder(&project, &dir));
+        let mount = crate::Mount::virtiofs(&clone, "/home/developer");
+        panel.config.sandbox.mounts.push(mount);
+        assert!(!panel.worked_in_the_folder(&project, &dir));
+        // A session of a later version.
+        panel.config.sandbox.mounts.clear();
+        panel.env_from = Some(Default::default());
+        assert!(!panel.worked_in_the_folder(&project, &dir));
     }
 
     /// The same folder by two paths is looked at once.

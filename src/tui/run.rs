@@ -6915,6 +6915,18 @@ fn resumed_project(
     Ok((project, Some(mount)))
 }
 
+/// For the resumed panels `lines` ("  <title>: <project>") whose sandbox worked in
+/// the project's own folder ([`sandbox::session::SessionPanel::worked_in_the_folder`]).
+fn work_in_folder_message(lines: &[String]) -> String {
+    format!(
+        "Panels whose earlier work is in the project's own folder:\n{}\nnanosb v0.3.0 let the \
+         agent work there. Now it goes on in a clone, which does not have that work. Nothing \
+         was moved or lost. To go on with it: commit it in that folder, then /kill the panel \
+         and /add the agent again; its new clone starts at your last commit.",
+        lines.join("\n")
+    )
+}
+
 /// Resume panels from a saved session.
 ///
 /// For each panel in the session, this creates a fresh sandbox with the saved config
@@ -6933,6 +6945,7 @@ pub(crate) fn resume_session(
 ) -> std::result::Result<(), String> {
     let (mut not_set, mut no_servers) = (Vec::<String>::new(), Vec::<String>::new());
     let (mut elsewhere, mut refused) = (Vec::<String>::new(), Vec::<String>::new());
+    let mut in_folder = Vec::<String>::new();
     for sp in &session.panels {
         let mut config = sp.config.clone();
         // Values that an older nanosb saved.
@@ -7037,6 +7050,12 @@ pub(crate) fn resume_session(
             config.sandbox.mounts.retain(|m| m.host_path != *clone);
             match resumed_project(sp, clone) {
                 Ok((path, mount)) => {
+                    // Its start writes the mounts anew: asked before that.
+                    let dir = nanosb_host::supervisor::sandbox_dir(&config.sandbox.name);
+                    if mount.is_some() && sp.worked_in_the_folder(&path, &dir) {
+                        let title = panel.display_name.as_ref().unwrap_or(&agent_type);
+                        in_folder.push(format!("  {title}: {}", path.display()));
+                    }
                     let branch = sp.branches.first().map(|(_, b)| b.clone());
                     let saved = sp.config.sandbox.project.as_ref();
                     let home = sandbox::deploy::GUEST_HOME.to_string();
@@ -7152,6 +7171,9 @@ pub(crate) fn resume_session(
             "Panels that were not resumed (the session keeps them):\n{}",
             refused.join("\n")
         ));
+    }
+    if !in_folder.is_empty() {
+        said.insert(0, work_in_folder_message(&in_folder));
     }
     if !said.is_empty() {
         app.set_system_message_persistent(ChatMessage {

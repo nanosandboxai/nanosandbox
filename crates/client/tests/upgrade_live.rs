@@ -1368,14 +1368,25 @@ fn sessions(m: &Machine, before: &Before, cases: &mut Cases) {
             || screen,
         )
     });
-    cases.case(
-        "the resumed sandbox goes on with the session's work",
-        || {
-            let dir = in_guest(m, "tui-quit")?;
-            let said = m.sh("tui-quit", &format!("cat '{dir}/before-quit.txt'"))?;
-            check(said == WORD, || said)
-        },
-    );
+    if m.old == Old::V030 {
+        // Its TUI had the sandbox work in the project's own folder, not in the clone.
+        cases.case("the TUI says where the session's work is", || {
+            let screen = tui.as_ref().map(Pty::screen).unwrap_or_default();
+            // (Lines are cut at the popup's width.)
+            let text: String = screen.chars().filter(|c| !c.is_whitespace()).collect();
+            let named = ["project'sownfolder", "Nothingwasmovedorlost", "commitit"];
+            check(named.iter().all(|part| text.contains(part)), || screen)
+        });
+    } else {
+        cases.case(
+            "the resumed sandbox goes on with the session's work",
+            || {
+                let dir = in_guest(m, "tui-quit")?;
+                let said = m.sh("tui-quit", &format!("cat '{dir}/before-quit.txt'"))?;
+                check(said == WORD, || said)
+            },
+        );
+    }
     cases.case("the resumed sandbox can work on the project", || {
         let dir = in_guest(m, "tui-quit")?;
         let write = format!("printf '%s' \"{WORD}\" > '{dir}/resumed.txt'");
