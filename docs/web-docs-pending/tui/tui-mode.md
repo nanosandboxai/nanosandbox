@@ -63,12 +63,13 @@ big.bin (over 50 MB), link.txt (a symlink)"). `/restart` of a sandbox whose
 clone was removed says "This sandbox's project clone was removed; recreate the
 sandbox." 
 
-`/restart` (and `/reconnect`) of a sandbox that has stopped starts it anew, in the
-project clone its panel has. If the clone was already saved to the project and removed,
-it says so. If the panel does not know the clone (it joined a sandbox that was already
-running), the work in it is saved to `refs/nanosb/<id>` first and the sandbox gets a new
-clone. A restart that fails keeps the clone, and the panel says where it is: `/restart`
-goes on in it, `/kill` saves it. On Windows a sandbox made by
+`/stop` leaves the project clone with its panel: `/restart` (and `/reconnect`) goes on
+in it, `/kill` saves it. The same goes for a restart that failed; the panel says where
+the clone is. When a sandbox ends by itself, its clone is saved to the project and
+removed, and `/restart` says so. A start never saves or removes a clone it finds: if an
+earlier sandbox of the same name, or the one a panel joined, worked in another clone, that
+one stays as it is, and the TUI names it and the command that saves it
+(`nanosb cleanup --clone <path>`). On Windows a sandbox made by
 0.4.0-rc1 to rc5 works on its own disk: `/restart` of a stopped one says what is only
 there, and `/restart --discard-unsaved` makes it again without that, keeping the
 agent's conversations and sign-ins. `/restart` of a running sandbox keeps
@@ -165,8 +166,8 @@ and starts it with the value, in the same project clone; `n` leaves that to a la
 `/restart`. A headless panel's agent then runs its task again from the start, also one
 that had ended; the question says so. The value is kept for this run of the TUI only (a saved session holds its
 name). A panel that joined a sandbox which was running already, in a project clone, needs
-`/stop` and then `/restart`, which saves the clone's work to the project and makes a new
-one. `/env` alone lists the variables as `KEY=****`; no part of a value is shown.
+`/stop` and then `/restart`, which makes a new clone; the TUI says how to save the one it
+had. `/env` alone lists the variables as `KEY=****`; no part of a value is shown.
 
 If the browser can't be opened for a sign-in page, or there is no desktop (over SSH),
 the TUI shows its address. Only `http`

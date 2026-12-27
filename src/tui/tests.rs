@@ -1277,29 +1277,28 @@ async fn a_saved_session_holds_no_values_of_variables() {
     assert_eq!(from(1, "FROM_YML"), Some(EnvFrom::SandboxYml));
 }
 
-/// Resume a panel whose variables `RESUME_T_*` came `from` those places; `None`:
-/// an older nanosb saved it, with the values `old`. Every one of them has a value on
-/// the host, `yml` and `start` say what else has one now.
-async fn resumed(
+fn resume_t(key: &str) -> String {
+    format!("RESUME_T_{key}")
+}
+
+fn resume_config(keys: &[&str], value: &str) -> sandbox::AgentSandboxConfig {
+    let mut c = sandbox::AgentSandboxConfig::builder()
+        .name("resume-values")
+        .image("alpine:latest")
+        .build();
+    let env = keys.iter().map(|k| (resume_t(k), value.to_string()));
+    c.sandbox.env = env.collect();
+    c
+}
+
+/// A session with a panel whose variables `RESUME_T_*` came `from` those places;
+/// `None`: an older nanosb saved it, with the values `old`.
+fn resumable(
     from: Option<&[(&str, sandbox::session::EnvFrom)]>,
     keys: &[&str],
     old: &[&str],
-    yml: &[&str],
-    start: &[&str],
-) -> App {
-    let var = |k: &&str| format!("RESUME_T_{k}");
-    let config = |keys: &[&str], value: &str| {
-        let mut c = sandbox::AgentSandboxConfig::builder()
-            .name("resume-values")
-            .image("alpine:latest")
-            .build();
-        c.sandbox.env = keys.iter().map(|k| (var(k), value.to_string())).collect();
-        c
-    };
-    for key in keys.iter().filter(|k| **k != "GONE") {
-        std::env::set_var(var(key), "host");
-    }
-    let session = sandbox::session::Session {
+) -> sandbox::session::Session {
+    sandbox::session::Session {
         version: sandbox::session::SESSION_VERSION,
         created_at: chrono::Utc::now(),
         updated_at: chrono::Utc::now(),
@@ -1309,7 +1308,7 @@ async fn resumed(
             agent_name: "shell".to_string(),
             display_name: None,
             sandbox_short_id: "abcd1234".to_string(),
-            config: config(old, "old"),
+            config: resume_config(old, "old"),
             clone_path: None,
             branches: vec![],
             auto_mode: false,
@@ -1317,18 +1316,33 @@ async fn resumed(
             agent_type: None,
             model: None,
             prompt: None,
-            env_keys: keys.iter().map(var).collect(),
-            env_from: from.map(|f| f.iter().map(|(k, from)| (var(k), *from)).collect()),
+            env_keys: keys.iter().map(|k| resume_t(k)).collect(),
+            env_from: from.map(|f| f.iter().map(|(k, from)| (resume_t(k), *from)).collect()),
             visible: true,
             had_interaction: false,
             selected_agent_session_id: None,
         }],
-    };
+    }
+}
+
+/// Resume [`resumable`]. Every name but `GONE` has a value on the host; `yml` and
+/// `start` say what else has one now.
+async fn resumed(
+    from: Option<&[(&str, sandbox::session::EnvFrom)]>,
+    keys: &[&str],
+    old: &[&str],
+    yml: &[&str],
+    start: &[&str],
+) -> App {
+    for key in keys.iter().filter(|k| **k != "GONE") {
+        std::env::set_var(resume_t(key), "host");
+    }
+    let session = resumable(from, keys, old);
     let mut app = App::new();
-    let start = start.iter().map(|k| (var(k), "start".to_string()));
+    let start = start.iter().map(|k| (resume_t(k), "start".to_string()));
     app.runtime_env_pool.extend(start);
     let (tx, _rx) = mpsc::unbounded_channel();
-    let yml = vec![("s".to_string(), config(yml, "yml"))];
+    let yml = vec![("s".to_string(), resume_config(yml, "yml"))];
     super::run::resume_session(&mut app, &session, &yml, &tx).unwrap();
     drop_starts(&mut app);
     app
@@ -2325,10 +2339,7 @@ async fn a_later_notice_leaves_a_message_that_stays() {
     let _ = handle_event(&mut app, notice, &tx).await;
     assert_eq!(app.system_messages.len(), 1);
 
-    let failed = AppEvent::SignInNotOpened {
-        url: "https://claude.ai/login?x=1".into(),
-        why: "there is no desktop".into(),
-    };
+    let failed = AppEvent::StayingNotice("https://claude.ai/login?x=1".into());
     let _ = handle_event(&mut app, failed, &tx).await;
     let said = &app.system_messages.last().unwrap().content;
     assert!(said.contains("https://claude.ai/login?x=1"), "{said}");
@@ -4324,23 +4335,156 @@ mod a_start_under_way {
         assert_eq!(c.saved_work(), "by the agent");
     }
 
-    /// A panel that joined a sandbox does not know its clone: the sandbox's
-    /// records do, and the work in it is saved before there is a new one.
+    impl Case {
+        async fn down(&mut self) {
+            let name = self.name.clone();
+            let down =
+                move |_: &Case| super::super::run::kill_and_wait(&name, Duration::ZERO).is_ok();
+            self.until("it ended", down).await;
+        }
+
+        /// Start another sandbox of this name, on `project`.
+        async fn again_on(&mut self, project: &Path) {
+            let mut config = sandbox::AgentSandboxConfig::builder()
+                .name(&self.name)
+                .image("alpine:latest")
+                .cpus(1)
+                .memory_mb(64)
+                .project(project, None)
+                .build();
+            config.sandbox.command = Some("/bin/sh".into());
+            add_agent_from_config(&mut self.app, &self.name, config, &self.tx);
+            self.until("it is started", |c| c.app.starts.is_empty())
+                .await;
+            assert_eq!(self.error(), None);
+        }
+
+        /// The clone and its work are there, and the user is told once how to
+        /// save it to `project`.
+        fn kept_and_named(&self, clone: &Path, project: &Path) {
+            assert_eq!(
+                std::fs::read_to_string(clone.join("work")).unwrap(),
+                "by the agent"
+            );
+            let clone = clone.display().to_string();
+            let said = self.app.system_messages.iter().map(|m| &m.content);
+            let said: Vec<_> = said.filter(|m| m.contains(&clone)).collect();
+            assert_eq!(said.len(), 1, "{said:?}");
+            let how = format!("nanosb cleanup --clone {clone}");
+            assert!(said[0].contains(&how), "{said:?}");
+            let project = project.canonicalize().unwrap().display().to_string();
+            assert!(said[0].contains(&project), "{said:?}");
+            assert_eq!(self.app.system_message_ticks, None, "it stays");
+        }
+    }
+
+    /// Two projects have a sandbox of one name: the start of the second leaves the
+    /// clone of the first alone.
     #[tokio::test]
-    async fn a_clone_only_the_records_name_is_saved_before_a_new_one() {
+    async fn a_start_keeps_the_clone_of_another_project() {
+        let (mut c, clone) = Case::with_work_and_env("same-name", "runs").await;
+        c.down().await;
+        let first = c.app.project_path.clone().unwrap();
+        let other = c.tmp.path().join("other");
+        std::fs::create_dir(&other).unwrap();
+        new_repository(&other);
+        c.app = App::new();
+        c.again_on(&other).await;
+        c.kept_and_named(&clone, &first);
+        let refs = std::process::Command::new("git")
+            .args(["for-each-ref", "refs/nanosb/"])
+            .current_dir(&other)
+            .output();
+        assert!(
+            refs.unwrap().stdout.is_empty(),
+            "nothing of it is saved here"
+        );
+    }
+
+    /// A saved session's clone stays, also one of another project than the
+    /// session's.
+    #[tokio::test]
+    async fn a_start_keeps_the_clone_of_a_saved_session() {
+        let (mut c, clone) = Case::with_work_and_env("in-session", "runs").await;
+        let project = c.app.project_path.clone().unwrap();
+        let elsewhere = c.tmp.path().join("elsewhere");
+        std::fs::create_dir(&elsewhere).unwrap();
+        c.app.project_path = Some(elsewhere.clone());
+        c.app.should_quit = true;
+        shut_down(&mut c.app, &mut c.rx, None).await;
+        let saved = sandbox::session::Session::list(&elsewhere);
+        let _ = sandbox::session::Session::delete(&elsewhere, true);
+        let of = saved[0].session.panels[0].clone_path.as_deref();
+        assert_eq!(of, Some(clone.as_path()));
+
+        c.down().await;
+        c.app = App::new();
+        c.again_on(&project).await;
+        c.kept_and_named(&clone, &project);
+    }
+
+    /// A panel that joined a sandbox does not know its clone. A start that failed
+    /// can be tried again, and the clone stays.
+    #[tokio::test]
+    async fn a_joined_panel_can_try_a_failed_start_again() {
         let (mut c, clone) = Case::with_work_and_env("env-joined", "runs").await;
         c.app.panels[0].project_mount = None;
         c.app.offered_restart = None;
-        let name = c.name.clone();
-        let down = move |_: &Case| super::super::run::kill_and_wait(&name, Duration::ZERO).is_ok();
-        c.until("it ended", down).await;
-        c.app.saving.clear();
+        c.app.system_messages.clear();
+        let project = c.app.project_path.clone().unwrap();
+        c.down().await;
+        let stub = std::env::var_os("NANOSB_BINARY_PATH").unwrap();
+        std::env::set_var("NANOSB_BINARY_PATH", "/usr/bin/false");
         c.restart().await;
+        c.until("the start fails", |c| c.app.starts.is_empty())
+            .await;
+        assert!(c.error().is_some());
+        c.kept_and_named(&clone, &project);
+
+        std::env::set_var("NANOSB_BINARY_PATH", stub);
+        c.restart().await;
+        assert_eq!(c.app.starts.len(), 1, "{:?}", c.app.status_message);
         c.until("it is started", |c| c.app.starts.is_empty()).await;
         assert_eq!(c.error(), None);
-        assert_eq!(c.clones().len(), 1);
-        assert!(!c.clones().contains(&clone));
-        assert_eq!(c.saved_work(), "by the agent");
+        assert!(c.env_has_it());
+        assert_eq!(c.clones().len(), 2);
+        c.kept_and_named(&clone, &project);
+    }
+
+    /// `/restart` after `/stop` goes on in the same clone, whenever the end of the
+    /// terminal is heard of.
+    #[tokio::test]
+    async fn a_restart_after_a_stop_goes_on_in_the_clone() {
+        for (at_once, read_error) in [(true, false), (false, false), (false, true)] {
+            let (mut c, clone) = Case::with_work_and_env("stop-order", "runs").await;
+            c.app.offered_restart = None;
+            handle_command(&mut c.app, Command::Stop { target: None }, &c.tx).await;
+            if !at_once {
+                c.down().await;
+            }
+            let panel_id = c.app.panels[0].panel_id;
+            let end = match read_error {
+                true => AppEvent::ConsoleReadError {
+                    panel_id,
+                    error: "gone".into(),
+                },
+                false => AppEvent::TerminalDisconnected {
+                    panel_id,
+                    error: None,
+                },
+            };
+            let _ = handle_event(&mut c.app, end, &c.tx).await;
+            // Whatever that began.
+            for _ in 0..20 {
+                c.pump(Duration::from_millis(10)).await;
+            }
+            assert_eq!(c.app.panels.len(), 1, "{at_once} {read_error}");
+            c.restart().await;
+            assert_eq!(c.app.starts.len(), 1, "{:?}", c.app.status_message);
+            c.until("it is started", |c| c.app.starts.is_empty()).await;
+            assert_eq!(c.error(), None);
+            c.goes_on_in(&clone);
+        }
     }
 
     /// `/env` offers a restart; the sandbox then starts with the value, in the

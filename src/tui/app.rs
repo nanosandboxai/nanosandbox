@@ -345,6 +345,10 @@ pub struct AgentPanel {
     pub env: HashMap<String, String>,
     /// Where the values in `env` came from; none for a derived one.
     pub env_from: HashMap<String, sandbox::session::EnvFrom>,
+    /// `/stop` was asked for, and no start since.
+    pub stop_asked: bool,
+    /// The last start of its sandbox failed.
+    pub start_failed: bool,
     /// `/env` changed `env` since the sandbox was last started.
     pub env_changed: bool,
     /// Current operating mode of the panel.
@@ -444,6 +448,8 @@ impl AgentPanel {
             sandbox_id_short: String::new(),
             env: HashMap::new(),
             env_from: HashMap::new(),
+            stop_asked: false,
+            start_failed: false,
             env_changed: false,
             mode: PanelMode::Loading,
             last_input_width: 40,
