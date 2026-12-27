@@ -377,12 +377,15 @@ pub fn serve_stopping(
         owed.asked();
         let mut greeted = false;
         // The legacy framing's Stop reads as this protocol's, too.
-        let answer = match serde_json::from_str::<Request>(line.trim()) {
+        let asked = serde_json::from_str::<Request>(line.trim());
+        // (A `wait` is told how this run ended, which this process knows.)
+        let past = end.is_past(sandbox_dir) && !matches!(asked, Ok(Request::Wait { .. }));
+        let answer = match asked {
             Ok(Request::Hello(hello)) => {
                 (versioned, greeted) = (true, true);
                 greet(&hello, vec![Capability::Lifecycle, Capability::Wait])
             }
-            _ if end.is_past(sandbox_dir) => Response::Error(ProtocolError::invalid_state(
+            _ if past => Response::Error(ProtocolError::invalid_state(
                 "the sandbox was started again, and its last run is only ending; try again",
             )),
             Ok(Request::Stop { force, .. }) => stop_faster(force, force_stop),

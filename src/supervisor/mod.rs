@@ -4099,10 +4099,13 @@ exit 0
         // It was started again meanwhile: a kill is meant for that run.
         again.store(true, Ordering::SeqCst);
         let kill = kill(None);
-        for asked in [&[&*hello, &*kill][..], &[&*hello, &*wait], &[&*stop]] {
+        for asked in [&[&*hello, &*kill][..], &[&*hello, &*status], &[&*stop]] {
             let (forced, out) = ask(asked);
             assert!(!forced && out.contains("started again"), "{out}");
         }
+        // Who waits is told the end that this process knows.
+        let (_, out) = ask(&[&hello, &wait]);
+        assert!(out.contains("\"exit_code\":3"), "{out}");
     }
 
     /// Who asks how a sandbox ended while it stops is told so once it has.
@@ -4115,7 +4118,13 @@ exit 0
                 r#"{{"sandbox_name":"box","state":"{text}","pid":null,"exit_code":{code},"started_at":"t","config_hash":"h","exited_at_ms":7}}"#
             );
             std::fs::write(dir.path().join("s"), text).unwrap();
-            std::fs::rename(dir.path().join("s"), dir.path().join("state.json")).unwrap();
+            // (Windows refuses it at a moment when the file is being read.)
+            let until = Instant::now() + Duration::from_secs(5);
+            while let Err(e) = std::fs::rename(dir.path().join("s"), dir.path().join("state.json"))
+            {
+                assert!(Instant::now() < until, "{e}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
         };
         state("starting", "null");
         let mut c = LocalStream::connect(&path).unwrap();
