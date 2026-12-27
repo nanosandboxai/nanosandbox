@@ -428,6 +428,26 @@ impl Reason {
 /// `command` is the workload's program where the guest itself ends with a shell's
 /// codes when that cannot be executed (a disk root), else `None`.
 pub fn exit_reason(lines: &[String], exit_code: Option<i32>, command: Option<&str>) -> Reason {
+    exit_reason_before("its guest agent answered", lines, exit_code, command)
+}
+
+/// [`exit_reason`] for a sandbox without an exec channel, whose agent nobody asked.
+pub fn no_run_reason(lines: &[String], exit_code: Option<i32>, command: Option<&str>) -> Reason {
+    exit_reason_before("the sandbox's program ran", lines, exit_code, command)
+}
+
+/// [`no_run_reason`] when the lines name a damaged disk, else `None`.
+pub fn damage(lines: &[String], exit_code: Option<i32>) -> Option<Reason> {
+    let named = !damaged_disks(lines).is_empty();
+    named.then(|| no_run_reason(lines, exit_code, None))
+}
+
+fn exit_reason_before(
+    what: &str,
+    lines: &[String],
+    exit_code: Option<i32>,
+    command: Option<&str>,
+) -> Reason {
     let program = match (exit_code, command) {
         (Some(127), Some(c)) => Some(format!(
             "{c:?} was not found in the sandbox, or its interpreter was not (code 127)"
@@ -440,20 +460,14 @@ pub fn exit_reason(lines: &[String], exit_code: Option<i32>, command: Option<&st
         None => &lines[lines.len().saturating_sub(QUOTED)..],
     };
     let mut reason = program.unwrap_or_else(|| match exit_code {
-        Some(code) => format!("the VM exited (code {code}) before its guest agent answered"),
-        None => "the VM exited before its guest agent answered".to_string(),
+        Some(code) => format!("the VM exited (code {code}) before {what}"),
+        None => format!("the VM exited before {what}"),
     });
     if !quoted.is_empty() {
         reason.push_str(": ");
         reason.push_str(&quoted.join("; "));
     }
     say_damaged(reason, lines)
-}
-
-/// [`exit_reason`] when the lines name a damaged disk, else `None`.
-pub fn damage(lines: &[String], exit_code: i32) -> Option<Reason> {
-    let named = !damaged_disks(lines).is_empty();
-    named.then(|| exit_reason(lines, Some(exit_code), None))
 }
 
 /// Name a damaged disk first, with the way out: the sandbox's own before any
@@ -766,6 +780,11 @@ mod tests {
         assert_eq!(
             exit_reason(&[], None, None).text,
             "the VM exited before its guest agent answered"
+        );
+        // Of a sandbox without an exec channel nobody asked an agent.
+        assert_eq!(
+            no_run_reason(&lines[1..2], Some(134), None).text,
+            "the VM exited (code 134) before the sandbox's program ran: Couldn't find or load libkrunfw.5.dylib"
         );
         // The program itself is the reason, not what the VM logged last.
         assert_eq!(

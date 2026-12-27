@@ -766,3 +766,43 @@ fn apply_on_windows_leaves_no_unsaved_work_behind() {
     assert!(!same.refused);
     apply_planned_on(&same, "f", &Fake::default(), false, true).unwrap();
 }
+
+/// An earlier version saved a relative project path as the file was named. A
+/// sandbox with that project on its own disk goes on with it, and what looks for
+/// its work finds the folder by its whole path from then on.
+#[test]
+fn apply_on_windows_knows_a_disk_by_the_old_name_of_its_project() {
+    use runtime_config::WorkspaceMode::Isolated;
+    let root = tempfile::tempdir().unwrap();
+    let work = std::path::absolute(root.path()).unwrap().join("work");
+    let dir = root.path().join("sandboxes/web");
+    std::fs::create_dir_all(work.join("app/.git")).unwrap();
+    std::fs::create_dir_all(work.join("other/app/.git")).unwrap();
+    let from_file = |project: &str| {
+        let mut c = project_config(&work.join(project));
+        c.config_dir = Some(work.clone());
+        c
+    };
+    let mut old = plan_apply_on(&from_file("app"), &dir, false, false)
+        .unwrap()
+        .rc;
+    old.project.as_mut().unwrap().path = Path::new("work").join("app");
+    let old = serde_json::to_string(&old).unwrap();
+    let record = || {
+        write_state(&dir, &config_hash(&old), SandboxState::Stopped);
+        std::fs::write(dir.join("config.json"), &old).unwrap();
+        let origin = Origin::manifest(Some("work/sandbox.yml".into()), Vec::new());
+        std::fs::write(dir.join("origin.json"), origin.to_json()).unwrap();
+    };
+    record();
+    let p = plan_apply_on(&from_file("app"), &dir, false, true).unwrap();
+    assert_eq!((p.action, p.refused), (ApplyAction::Started, false));
+    assert_eq!(p.rc.workspace_mode, Isolated);
+    apply_planned_on(&p, "f", &Fake::default(), false, true).unwrap();
+    crate::deploy::refuse_disk_loss_on(&dir, &p.rc, true).unwrap();
+
+    // Another folder with the same end is another project.
+    record();
+    let p = plan_apply_on(&from_file("other/app"), &dir, false, true).unwrap();
+    assert!(p.refused, "{:?}", p.action);
+}

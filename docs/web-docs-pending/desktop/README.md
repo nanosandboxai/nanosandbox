@@ -83,7 +83,10 @@ that to the `nanosb gc` entry in `content/docs/cli/commands.md` and the `/gc`
 entry in `content/docs/cli/tui-mode.md` (wording: the "fail-safe liveness"
 paragraph in the root `README.md`). A new CLI **flag**: `nanosb restart
 --new-disk <sandbox>` (`content/docs/cli/commands.md`; wording: the "Disk mode"
-paragraph in the root `README.md`). `/kill`, `/destroy` and `/quit` in the TUI
+paragraph in the root `README.md`), and `nanosb restart --from <folder> <sandbox>`
+(same page, and in `content/docs/cli/configuration.md` where relative paths of a
+`sandbox.yml` start; wording: "`nanosb apply` compares each entry" in the root
+`README.md`). `/kill`, `/destroy` and `/quit` in the TUI
 wait for the sandbox to stop before its clone is saved
 (`content/docs/cli/tui-mode.md`). Source of truth for
 all of this: [`docs/desktop.md`](../../desktop.md) and

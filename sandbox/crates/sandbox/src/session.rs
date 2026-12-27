@@ -55,6 +55,9 @@ pub struct SessionPanel {
     pub clone_path: Option<PathBuf>,
     /// Branches created in source repos, as `(source_repo_path, branch_name)` pairs.
     pub branches: Vec<(PathBuf, String)>,
+    /// The clone was made by another program, whose sandbox the panel joined.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub made_elsewhere: bool,
     /// Whether auto/headless mode was enabled.
     pub auto_mode: bool,
     /// Agent permission level.
@@ -747,6 +750,7 @@ mod tests {
                     ..Default::default()
                 },
                 clone_path: Some(PathBuf::from("/tmp/nanosb-test-clone")),
+                made_elsewhere: false,
                 branches: vec![(PathBuf::from("/tmp/repo"), "nanosb/abcd1234".to_string())],
                 auto_mode: false,
                 permissions: crate::config::Permissions::Default,
