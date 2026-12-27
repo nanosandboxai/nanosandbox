@@ -43,6 +43,8 @@ pub struct GvproxyInstance {
     control_socket_path: PathBuf,
     /// Path to the notification socket (for VM readiness events).
     notification_socket_path: PathBuf,
+    /// The sandbox's ports are published.
+    pub(super) published: bool,
 }
 
 impl GvproxyInstance {
@@ -464,6 +466,7 @@ impl GvproxyManager {
                     socket_path,
                     control_socket_path,
                     notification_socket_path,
+                    published: false,
                 });
             }
             std::thread::sleep(poll_interval);
@@ -476,6 +479,7 @@ impl GvproxyManager {
             socket_path: socket_path.clone(),
             control_socket_path,
             notification_socket_path,
+            published: false,
         };
 
         // Check if the process is still running

@@ -2406,6 +2406,11 @@ impl LibkrunRuntime {
         };
 
         info!("Starting VM for sandbox '{}'", id);
+        // Before the workload does anything.
+        if let Err(e) = self.publish_ports(id).await {
+            let _ = self.destroy(id).await;
+            return Err(e);
+        }
 
         // Clone state for the blocking task
         let (
@@ -2497,11 +2502,6 @@ impl LibkrunRuntime {
             return Err(Error::SandboxCreationFailed(
                 "gvproxy died during VM boot".to_string(),
             ));
-        }
-
-        if let Err(e) = self.publish_ports(id).await {
-            let _ = self.destroy(id).await;
-            return Err(e);
         }
 
         // Expose user-configured DNS zones via gvproxy
@@ -3027,6 +3027,11 @@ impl LibkrunRuntime {
         };
 
         info!("Starting VM (next mode) for sandbox '{}'", id);
+        // Before the workload does anything.
+        if let Err(e) = self.publish_ports(id).await {
+            let _ = self.destroy(id).await;
+            return Err(e);
+        }
 
         let (
             rootfs_path,
@@ -3134,11 +3139,6 @@ impl LibkrunRuntime {
             return Err(Error::SandboxCreationFailed(
                 "gvproxy died during VM boot".to_string(),
             ));
-        }
-
-        if let Err(e) = self.publish_ports(id).await {
-            let _ = self.destroy(id).await;
-            return Err(e);
         }
 
         // Expose user-configured DNS zones via gvproxy
@@ -3283,9 +3283,12 @@ impl LibkrunRuntime {
     /// Publish the sandbox's ports through its gvproxy (without one libkrun does it).
     /// A port that can't be published is an error: it would lead nowhere, or to the
     /// program that has it. The gvproxy of a killed run may have it for a moment.
+    /// It stays published while the gvproxy lives, also over a restart in place.
     async fn publish_ports(&self, id: &str) -> Result<()> {
         let ports = match self.lock_sandboxes().get(id) {
-            Some(state) if state.gvproxy.is_some() => state.port_mappings.clone(),
+            Some(state) if state.gvproxy.as_ref().is_some_and(|g| !g.published) => {
+                state.port_mappings.clone()
+            }
             _ => return Ok(()),
         };
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
@@ -3305,6 +3308,9 @@ impl LibkrunRuntime {
                     Err(_) => tokio::time::sleep(std::time::Duration::from_millis(200)).await,
                 }
             }
+        }
+        if let Some(state) = self.lock_sandboxes().get_mut(id) {
+            state.gvproxy.iter_mut().for_each(|g| g.published = true);
         }
         Ok(())
     }

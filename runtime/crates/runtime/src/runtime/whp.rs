@@ -986,6 +986,17 @@ impl WhpRuntime {
                     Error::SandboxCreationFailed(format!("DNS zone {}: {e}", zone.name))
                 })?;
             }
+            // Before the workload does anything. (The gvproxy is this start's own.)
+            for pm in &config.network.port_mappings {
+                let proto = publish_protocol(pm)?;
+                gv.expose(pm.host_port, pm.container_port, proto)
+                    .map_err(|e| {
+                        Error::SandboxCreationFailed(format!(
+                            "port {} ({}) can't be published on 127.0.0.1: {e}",
+                            pm.host_port, pm.protocol
+                        ))
+                    })?;
+            }
             spec.net = Some(NetLink {
                 socket: gv.vm_link().to_path_buf(),
                 mac: nanosb_win_net::GUEST_MAC,
@@ -1041,19 +1052,6 @@ impl WhpRuntime {
             t_net.as_millis(),
             t_start.elapsed().as_millis()
         );
-
-        if let Some(Network { gvproxy: gv, .. }) = &network {
-            for pm in &config.network.port_mappings {
-                let proto = publish_protocol(pm)?;
-                gv.expose(pm.host_port, pm.container_port, proto)
-                    .map_err(|e| {
-                        Error::SandboxCreationFailed(format!(
-                            "forward 127.0.0.1:{} -> {} ({}): {e}",
-                            pm.host_port, pm.container_port, pm.protocol
-                        ))
-                    })?;
-            }
-        }
 
         sb.vm = Some(Arc::new(Mutex::new(handle)));
         sb.pid = Some(pid);

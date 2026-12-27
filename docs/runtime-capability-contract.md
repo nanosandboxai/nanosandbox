@@ -304,7 +304,8 @@ minute.
 
 **A published port works, or the start fails.** A port that another program has,
 or a `bind_address` other than loopback, was only a line in the log on macOS and
-Linux; it is the reason of a failed start now, as on Windows. Cloud / shim
+Linux; it is the reason of a failed start now, on every system, and it is found before the
+VM boots: nothing of the workload has run. Cloud / shim
 impact: a taken `host_port` fails the pod's start instead of leaving it
 unreachable.
 
