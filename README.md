@@ -924,8 +924,8 @@ auto-committed, its branch fetched back to `refs/nanosb/<id>`, and the clone rem
 When a sandbox ends by itself its work is saved there too, but the clone stays: `/restart`
 goes on in it. A panel that joined a sandbox which another program started (the desktop
 app, another TUI) leaves that sandbox's clone as it is at `/quit` and `/destroy`, and names
-it; only `/kill` saves and removes it, and names the files git ignores there, which are not
-saved. If the agent
+it; only `/kill` saves and removes it,
+and asks first if git ignores files there: those are not saved, and go with the clone. If the agent
 left a clone on another branch or a detached HEAD with commits the branch
 lacks, that HEAD is saved too, under a new `refs/nanosb/<id>-moved-<n>` (never
 an existing ref), and the kill message says so. So is the HEAD of a clone whose

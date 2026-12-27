@@ -609,10 +609,13 @@ pub(crate) async fn shut_down(
         // Suspend session: auto-commit + sync but keep clones alive.
         eprintln!("Suspending session...");
         for panel in &mut app.panels {
-            if let Some(left) = left_elsewhere(panel) {
-                eprintln!("{left}");
-            } else if let Some(ref mut pm) = panel.project_mount {
-                let _ = pm.suspend();
+            if panel.made_elsewhere {
+                continue;
+            }
+            if let Some(ref mut pm) = panel.project_mount {
+                if let Err(e) = pm.suspend() {
+                    eprintln!("{}: its work is only in its clone: {e}", panel.agent_name);
+                }
             }
         }
 
@@ -621,6 +624,7 @@ pub(crate) async fn shut_down(
         }
 
         // Save session state for later resume.
+        let mut saved = None;
         if let Some(ref project_path) = app.project_path {
             let sandbox_yml_content = sandbox::find_sandbox_file(project_path)
                 .and_then(|p| std::fs::read_to_string(p).ok())
@@ -633,6 +637,7 @@ pub(crate) async fn shut_down(
                             "Session saved (id: {}). Use `nanosb -r` to resume latest or `nanosb --session {}`.",
                             session_id, session_id
                         );
+                        saved = Some(session_id);
                     }
                     Err(e) => {
                         eprintln!("Warning: failed to save session: {}", e);
@@ -643,10 +648,15 @@ pub(crate) async fn shut_down(
                 }
             }
         }
+        for panel in &app.panels {
+            if let Some(left) = left_elsewhere(panel, saved.as_deref()) {
+                eprintln!("{left}");
+            }
+        }
     } else {
         // Full teardown: auto-commit + sync + remove clones.
         for panel in &mut app.panels {
-            if let Some(left) = left_elsewhere(panel) {
+            if let Some(left) = left_elsewhere(panel, None) {
                 eprintln!("{left}");
                 panel.project_mount = None;
                 continue;
@@ -991,10 +1001,7 @@ async fn handle_event_inner(
             app.system_message_ticks = None;
         }
         AppEvent::KillLoses { panel_id, what } => {
-            if app.killing.as_ref().is_some_and(|k| k.panel_id == panel_id) {
-                app.set_status_message(what.clone());
-                app.kill_loses = Some(what);
-            }
+            told_at_kill(app, panel_id, what, tx);
         }
         AppEvent::PanelText { panel_id, text } => match text {
             Ok(content) => {
@@ -1793,15 +1800,27 @@ fn deletes_elsewhere(mount: &sandbox::ProjectMount) -> Option<String> {
 }
 
 /// What to say of the clone of `panel` when it is left as it is, as another program
-/// made it.
-pub(super) fn left_elsewhere(panel: &super::app::AgentPanel) -> Option<String> {
+/// made it. A saved `session` goes on in it, and nothing else may remove it then.
+pub(super) fn left_elsewhere(
+    panel: &super::app::AgentPanel,
+    session: Option<&str>,
+) -> Option<String> {
     let clone = panel.project_mount.as_ref()?.worktree_base.as_ref()?;
+    let how = match session {
+        Some(id) => format!(
+            "The saved session goes on in it: to save the work and remove the clone, resume \
+             that (`nanosb --session {id}`) and `/kill` the panel"
+        ),
+        None => format!(
+            "`{}` saves its work to the project and removes it",
+            nanosb_host::clone_ops::cleanup_command(&clone.to_string_lossy())
+        ),
+    };
     panel.made_elsewhere.then(|| {
         format!(
-            "{}: {}, and stays as it is. `{}` saves its work to the project and removes it.",
+            "{}: {}, and stays as it is. Its work was not saved to the project. {how}.",
             panel.agent_name,
             made_elsewhere(clone),
-            nanosb_host::clone_ops::cleanup_command(&clone.to_string_lossy())
         )
     })
 }
@@ -2009,10 +2028,7 @@ fn start_kill(
         app.undoing = Some(begin_undo(id, start, Some(tx.clone())));
         return Some(());
     }
-    app.kill_loses = None;
     let waits = panel.project_mount.is_some();
-    let elsewhere = panel.project_mount.clone();
-    let elsewhere = elsewhere.filter(|_| panel.made_elsewhere && kill.asked && !kill.keep_clone);
     match panel
         .supervisor_name()
         .map(str::to_string)
@@ -2035,10 +2051,6 @@ fn start_kill(
             app.set_status_message(what);
             let tx = tx.clone();
             std::thread::spawn(move || {
-                // While it can still be kept.
-                if let Some(what) = elsewhere.as_ref().and_then(deletes_elsewhere) {
-                    let _ = tx.send(AppEvent::KillLoses { panel_id: id, what });
-                }
                 let down = kill_and_wait(&name, DOWN_WAIT);
                 let _ = tx.send(AppEvent::PanelDown { panel_id: id, down });
             });
@@ -2082,12 +2094,27 @@ fn finish_kill(
         (Err(_), _) => Ok(None),
         // Nobody asked for the end of a clone that is another program's.
         (Ok(()), false) if !kill.asked && panel.made_elsewhere => {
-            let left = left_elsewhere(panel);
+            let left = left_elsewhere(panel, None);
             panel.project_mount = None;
             Ok(left)
         }
         (Ok(()), false) => match panel.project_mount.clone() {
             None => Ok(None),
+            // Nothing goes before the user could read what is lost with it.
+            Some(mount) if panel.made_elsewhere && panel.told_lost.is_none() => {
+                let what = format!(
+                    "Looking for what git ignores in the clone of '{}'",
+                    panel.agent_name
+                );
+                app.killing = Some(kill);
+                app.set_status_message(what);
+                let tx = tx.clone();
+                tokio::task::spawn_blocking(move || {
+                    let what = deletes_elsewhere(&mount);
+                    let _ = tx.send(AppEvent::KillLoses { panel_id, what });
+                });
+                return;
+            }
             // Off the event loop; Esc keeps the clone meanwhile.
             Some(mut mount) => {
                 let name = panel.sandbox_name().map(str::to_string);
@@ -2095,11 +2122,7 @@ fn finish_kill(
                     "Saving the project work of '{}' (Esc keeps the clone as it is)",
                     panel.agent_name
                 );
-                let loses = app.kill_loses.take();
-                let what = match &loses {
-                    Some(loses) => format!("{what}. {loses}"),
-                    None => what,
-                };
+                let loses = panel.told_lost.clone().filter(|what| !what.is_empty());
                 let elsewhere = panel.made_elsewhere;
                 if let Some(clone) = clone.clone() {
                     app.saving.insert(panel_id, clone);
@@ -2132,6 +2155,44 @@ fn finish_kill(
         }
     };
     conclude(app, kill, idx, down, saved, clone, tx);
+}
+
+/// What the kill under way would delete for good is known. If there is any of it, the
+/// user is asked first: the sandbox is down, and the panel and the clone stay.
+fn told_at_kill(
+    app: &mut App,
+    panel_id: u64,
+    what: Option<String>,
+    tx: &tokio::sync::mpsc::UnboundedSender<AppEvent>,
+) {
+    let panel = app.panels.iter_mut().find(|p| p.panel_id == panel_id);
+    let killed = app.killing.as_ref().is_some_and(|k| k.panel_id == panel_id);
+    let Some(panel) = panel.filter(|_| killed) else {
+        return;
+    };
+    panel.told_lost = Some(what.clone().unwrap_or_default());
+    let Some(what) = what else {
+        finish_kill(app, panel_id, Ok(()), tx);
+        return;
+    };
+    app.killing = None;
+    panel.terminal_handle = None;
+    panel.reconnecting = false;
+    panel
+        .exited
+        .get_or_insert_with(|| "sandbox stopped".to_string());
+    let question = format!(
+        "'{}' is stopped. {what}. Save its work to the project and remove the clone? (y/n)\n\
+         Later: /kill. /kill --keep-clone removes only the panel, /restart goes on in the clone.",
+        panel.agent_name
+    );
+    app.set_status_message(question.lines().next().unwrap_or_default().to_string());
+    app.offered_kill = Some((panel_id, question.clone()));
+    app.set_system_message_persistent(ChatMessage {
+        role: MessageRole::System,
+        content: question,
+    });
+    next_kills(app, tx);
 }
 
 /// The background save of the panel being killed is over.
@@ -2457,6 +2518,7 @@ fn start_panel_as(
         panel.env_changed = false;
         panel.stop_asked = false;
         panel.start_failed = false;
+        panel.told_lost = None;
         begin_task_again(panel);
         kept = kept_clone(panel, &config);
         let clones = config.sandbox.project.is_some()
@@ -3071,31 +3133,45 @@ pub(crate) async fn handle_key_event(
     key: KeyEvent,
     tx: &mpsc::UnboundedSender<AppEvent>,
 ) {
-    // The restart `/env` offers, while its question is shown: y/n first.
+    // The restart `/env` offers, or what a `/kill` would delete, while the question is
+    // shown: y/n first.
     // (With Ctrl or Alt a key is no answer, and does what it always does.)
     let chord = KeyModifiers::CONTROL | KeyModifiers::ALT;
     let messages = &app.system_messages;
-    app.offered_restart
-        .take_if(|(_, question)| !messages.iter().any(|m| m.content == *question));
-    let answer = app
-        .offered_restart
-        .take_if(|_| !key.modifiers.intersects(chord));
-    if let Some((panel_id, question)) = answer {
-        match key.code {
-            KeyCode::Char('y' | 'Y') => {
-                app.system_messages.clear();
-                if let Some(idx) = app.panel_index_by_id(panel_id) {
-                    app.focused_panel = idx;
-                    let restart = Command::Restart {
-                        target: None,
-                        discard_unsaved: false,
-                    };
-                    Box::pin(handle_command(app, restart, tx)).await;
-                }
+    let restart = Command::Restart {
+        target: None,
+        discard_unsaved: false,
+    };
+    let kill = Command::Kill {
+        panel: None,
+        keep_clone: false,
+    };
+    let offers = [
+        (&mut app.offered_restart, restart),
+        (&mut app.offered_kill, kill),
+    ];
+    let mut answered = None;
+    for (offered, command) in offers {
+        offered.take_if(|(_, question)| !messages.iter().any(|m| m.content == *question));
+        // Any other key is dropped, and it is still asked.
+        let answers = matches!(
+            key.code,
+            KeyCode::Char('y' | 'Y' | 'n' | 'N') | KeyCode::Esc
+        );
+        if offered.is_none() || key.modifiers.intersects(chord) || answered.is_some() {
+            continue;
+        }
+        let answer = offered.take_if(|_| answers);
+        answered = Some(answer.map(|(panel_id, _)| (panel_id, command)));
+    }
+    if let Some(answer) = answered {
+        if let Some((panel_id, command)) = answer {
+            app.system_messages.clear();
+            let yes = matches!(key.code, KeyCode::Char('y' | 'Y'));
+            if let Some(idx) = app.panel_index_by_id(panel_id).filter(|_| yes) {
+                app.focused_panel = idx;
+                Box::pin(handle_command(app, command, tx)).await;
             }
-            KeyCode::Char('n' | 'N') | KeyCode::Esc => app.system_messages.clear(),
-            // Any other key is dropped, and it is still asked.
-            _ => app.offered_restart = Some((panel_id, question)),
         }
         return;
     }

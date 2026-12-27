@@ -5055,7 +5055,20 @@ mod a_start_under_way {
         for (destroy, project) in [(false, true), (false, false), (true, true)] {
             let (mut c, clone) = Case::joined("joined-leave").await;
             let of = c.app.project_path.clone().unwrap();
-            let said = super::super::run::left_elsewhere(&c.app.panels[0]).unwrap();
+            let left = |session| {
+                let said = super::super::run::left_elsewhere(&c.app.panels[0], session);
+                let said = said.unwrap();
+                assert!(said.contains("was not saved to the project"), "{said}");
+                said
+            };
+            // Cleanup skips a clone that a saved session goes on in.
+            let said = left(Some("id-1"));
+            assert!(
+                said.contains("nanosb --session id-1") && said.contains("/kill"),
+                "{said}"
+            );
+            assert!(!said.contains("nanosb cleanup"), "{said}");
+            let said = left(None);
             let how = format!("nanosb cleanup --clone {}", clone.display());
             assert!(
                 said.contains("made elsewhere") && said.contains(&how),
@@ -5096,21 +5109,39 @@ mod a_start_under_way {
             panel: None,
             keep_clone,
         };
-        let (mut c, clone) = Case::joined("joined-kill").await;
-        handle_command(&mut c.app, kill(false), &c.tx).await;
-        c.until("it is told before", |c| {
-            let said = c.app.status_message.as_ref();
-            said.is_some_and(|(m, ..)| m.contains(".env, node_modules/")) && clone.exists()
-        })
-        .await;
-        c.until("it is killed", |c| c.app.panels.is_empty()).await;
-        assert!(!clone.exists());
-        assert_eq!(c.saved_work(), "by the agent");
-        let said = &c.app.system_messages.last().unwrap().content;
-        for part in ["made elsewhere", ".env, node_modules/"] {
-            assert!(said.contains(part), "{said}");
+        let key = |code: KeyCode| AppEvent::Terminal(Event::Key(code.into()));
+        for (asked, again) in [(true, false), (true, true), (false, false)] {
+            let (mut c, clone) = Case::joined("joined-kill").await;
+            if !asked {
+                std::fs::remove_file(clone.join(".env")).unwrap();
+                std::fs::remove_dir_all(clone.join("node_modules")).unwrap();
+            }
+            handle_command(&mut c.app, kill(false), &c.tx).await;
+            if asked {
+                c.until("it is asked", |c| c.app.offered_kill.is_some())
+                    .await;
+                assert!(c.app.killing.is_none());
+                c.untouched(&clone);
+                let said = c.app.system_messages.last().unwrap().content.clone();
+                for part in ["made elsewhere", ".env, node_modules/", "(y/n)"] {
+                    assert!(said.contains(part), "{said}");
+                }
+                let code = KeyCode::Char(if again { 'n' } else { 'y' });
+                let _ = handle_event(&mut c.app, key(code), &c.tx).await;
+                assert!(c.app.offered_kill.is_none());
+            }
+            if again {
+                c.untouched(&clone);
+                assert_eq!(c.app.panels.len(), 1);
+                handle_command(&mut c.app, kill(false), &c.tx).await;
+            }
+            c.until("it is killed", |c| c.app.panels.is_empty()).await;
+            assert!(!clone.exists());
+            assert_eq!(c.saved_work(), "by the agent");
+            let said = &c.app.system_messages.last().unwrap().content;
+            assert!(said.contains("made elsewhere"), "{said}");
+            assert_eq!(said.contains(".env, node_modules/"), asked, "{said}");
         }
-        drop(c);
 
         let (mut c, clone) = Case::joined("joined-keep").await;
         handle_command(&mut c.app, kill(true), &c.tx).await;

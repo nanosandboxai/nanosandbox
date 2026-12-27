@@ -35,8 +35,9 @@ pub enum AppEvent {
         /// `Err`: it still runs.
         down: Result<(), String>,
     },
-    /// What the clone of the panel being killed has that a save does not save.
-    KillLoses { panel_id: u64, what: String },
+    /// What the clone of the panel being killed has that a save does not save, if
+    /// anything.
+    KillLoses { panel_id: u64, what: Option<String> },
     /// Like [`AppEvent::Notice`], in the popup until Esc.
     StayingNotice(String),
     /// Sandbox creation started for a panel: index and status message.
