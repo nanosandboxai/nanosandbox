@@ -273,15 +273,24 @@ kill -9 $$
 "#;
     std::fs::write(&stub, text).unwrap();
     std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_nanosb"))
-        .args(["run", "-f", "--name", NAME, "alpine", "true"])
-        .env("NANOSB_HOME", tmp.path())
-        .env("NANOSB_BINARY_PATH", &stub)
-        .output()
-        .unwrap();
-    assert_eq!(out.status.code(), Some(255), "{out:?}");
-    let said = String::from_utf8(out.stderr).unwrap();
-    assert!(said.contains("It ended without a word"), "{said}");
+    let run = |how: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_nanosb"))
+            .args(how)
+            .args(["--name", NAME, "alpine", "true"])
+            .env("NANOSB_HOME", tmp.path())
+            .env("NANOSB_BINARY_PATH", &stub)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(255), "{out:?}");
+        out
+    };
+    let said = String::from_utf8(run(&["run", "-f"]).stderr).unwrap();
+    assert_eq!(said.matches("It ended without a word").count(), 1, "{said}");
+    let json = run(&["--format", "json", "run"]).stdout;
+    let json: serde_json::Value = serde_json::from_slice(&json).unwrap();
+    let error = json["error"].as_str().unwrap();
+    assert!(error.starts_with("It ended without a word"), "{json}");
+    assert_eq!(json["exit_code"], 255);
 }
 
 /// Neither the folder nor its damaged disk is taken from under a start.

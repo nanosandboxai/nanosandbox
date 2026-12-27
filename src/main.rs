@@ -1973,7 +1973,7 @@ mod cli {
 
         let mut log = nanosb_host::supervisor::log_tail::LogTail::new(client.console_log_path());
         let mut captured = String::new();
-        // Why it never ran, if it did not.
+        // Why it never ran, or that nobody saw its end.
         let (exit_code, failed) = loop {
             // The state first: what its end leaves in the log is read then.
             let ended = client.settled_state().filter(|s| !s.state.is_active());
@@ -1986,12 +1986,10 @@ mod cli {
                 captured.push_str(&new);
             }
             if let Some(state) = ended {
-                let unseen = state.gone_without_a_word();
-                if unseen {
-                    eprintln!("{}", nanosb_host::supervisor::client::ENDED_UNSEEN);
-                }
-                let failed = state.failure.is_some() && !state.ended_unseen;
-                let why = failed.then(|| state.start_failure_message());
+                let why = match state.gone_without_a_word() {
+                    true => Some(nanosb_host::supervisor::client::ENDED_UNSEEN.to_string()),
+                    false => (state.failure.as_ref()).map(|_| state.start_failure_message()),
+                };
                 break (state.exit_code.unwrap_or(255), why);
             }
             tokio::time::sleep(std::time::Duration::from_millis(25)).await;
@@ -2017,7 +2015,8 @@ mod cli {
         Ok(())
     }
 
-    /// What `nanosb run --format json` prints at the end. `failed`: why it never ran.
+    /// What `nanosb run --format json` prints at the end. `failed`: why it never ran, or
+    /// that nobody saw its end.
     fn print_run(
         sandbox: &str,
         image: &str,
