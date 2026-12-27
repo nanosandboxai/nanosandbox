@@ -368,6 +368,14 @@ fn user_images(mounts: &[Mount]) -> Vec<super::disk_locks::Image> {
 /// agent, which lives on the boot disk) to devices and a guest plan.
 fn mount_layout(mounts: &[Mount], extra: &[ExtraMount]) -> Result<MountLayout> {
     let mut l = MountLayout::default();
+    let homes = super::own_folders::homes();
+    // A folder of the user's is left as it is.
+    let share = |tag: String, host_path: PathBuf, read_only: bool| Share {
+        case_sensitive: super::own_folders::is_ours(&host_path, &homes),
+        tag,
+        host_path,
+        read_only,
+    };
     for m in mounts {
         let target = m.container_path.as_str();
         if !target.starts_with('/') {
@@ -447,11 +455,7 @@ fn mount_layout(mounts: &[Mount], extra: &[ExtraMount]) -> Result<MountLayout> {
                 Some(m),
                 m.readonly,
             ));
-            l.shares.push(Share {
-                tag,
-                host_path: dir,
-                read_only: m.readonly,
-            });
+            l.shares.push(share(tag, dir, m.readonly));
         } else {
             l.plans.push(plan(
                 target,
@@ -461,11 +465,7 @@ fn mount_layout(mounts: &[Mount], extra: &[ExtraMount]) -> Result<MountLayout> {
                 Some(m),
                 m.readonly,
             ));
-            l.shares.push(Share {
-                tag,
-                host_path: host,
-                read_only: m.readonly,
-            });
+            l.shares.push(share(tag, host, m.readonly));
         }
     }
     for em in extra.iter().filter(|e| e.tag != "agent") {
@@ -483,11 +483,11 @@ fn mount_layout(mounts: &[Mount], extra: &[ExtraMount]) -> Result<MountLayout> {
             None,
             em.readonly,
         ));
-        l.shares.push(Share {
-            tag: em.tag.clone(),
-            host_path: host_path(Path::new(&em.host_path))?,
-            read_only: em.readonly,
-        });
+        l.shares.push(share(
+            em.tag.clone(),
+            host_path(Path::new(&em.host_path))?,
+            em.readonly,
+        ));
     }
     Ok(l)
 }
@@ -1762,6 +1762,8 @@ mod tests {
         let tags: Vec<&str> = l.shares.iter().map(|s| s.tag.as_str()).collect();
         assert_eq!(tags, ["mount0", "mount1", "workspace"]);
         assert!(!l.shares[0].host_path.to_string_lossy().starts_with(r"\\?\"));
+        // None of them is nanosandbox's: left as they are.
+        assert!(l.shares.iter().all(|s| !s.case_sensitive));
         assert_eq!(l.shares[1].host_path, host_path(tmp.path()).unwrap());
         assert_eq!(l.disks.len(), 1);
         assert_eq!(l.disks[0].format, DiskFormat::Raw);
