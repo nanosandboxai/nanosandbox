@@ -458,7 +458,9 @@ fn a_git_project_is_worked_on_in_its_own_folder() {
     git(&repo, &["add", "-A"]);
     git(&repo, &["commit", "-q", "-m", "many"]);
     let host_git = |args: &[&str]| {
+        // (The machine may have no identity of the user's.)
         let mut all = vec!["-c", "core.autocrlf=true"];
+        all.extend(["-c", "user.name=h", "-c", "user.email=h@h"]);
         all.extend(args);
         let out = Command::new("git")
             .arg("-C")
@@ -480,6 +482,7 @@ fn a_git_project_is_worked_on_in_its_own_folder() {
     assert!(std::fs::read_to_string(repo.join("many.txt"))
         .unwrap()
         .contains("\r\n"));
+    let config = std::fs::read(repo.join(".git").join("config")).unwrap();
     // An editor: nobody can move the file while it is open.
     let held = {
         use std::os::windows::fs::OpenOptionsExt;
@@ -504,6 +507,8 @@ fn a_git_project_is_worked_on_in_its_own_folder() {
         out, "virtiofs\nmain\nstatus-was-clean\na.txt\nmade.sh\nsub/f\n",
         "{err}"
     );
+    let after = std::fs::read(repo.join(".git").join("config")).unwrap();
+    assert_eq!(after, config, "the repository's settings were changed");
     // The folder is as it was to programs on Windows: any spelling finds a file,
     // and one that has a file open stopped nothing.
     for file in ["A.TXT", "MADE.sh", "Sub/F"] {

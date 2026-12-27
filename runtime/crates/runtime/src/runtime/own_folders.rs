@@ -9,6 +9,8 @@
 
 use std::path::{Path, PathBuf};
 
+use nanosb_platform::sys::home_dirs;
+
 /// The folders that hold everything of nanosandbox's: `$NANOSB_HOME`, and the
 /// `~/.nanosandbox` that earlier versions kept clones in.
 pub fn homes() -> Vec<PathBuf> {
@@ -19,51 +21,118 @@ pub fn homes() -> Vec<PathBuf> {
     ]
 }
 
-/// Whether the shared folder `path` is in one of `homes`. One that can't be
-/// looked at counts as the user's.
+/// Whether nanosandbox made the shared folder `path`, in one of `homes`. The place
+/// alone does not say so: `$NANOSB_HOME` may be a folder with the user's projects
+/// in it, and a project may lie in `~/.nanosandbox`. So only what looks like the
+/// folder it makes under that name counts ([`home_dirs`]); anything else, or what
+/// can't be looked at, is the user's.
 pub fn is_ours(path: &Path, homes: &[PathBuf]) -> bool {
     let real = |p: &Path| p.canonicalize().ok();
     let Some(path) = real(path) else {
         return false;
     };
-    let homes = homes.iter().filter_map(|h| real(h));
-    // Below it: the home itself is shared only when the user asks for it.
-    homes.into_iter().any(|h| path != h && path.starts_with(h))
+    homes.iter().filter_map(|h| real(h)).any(|home| {
+        let Ok(below) = path.strip_prefix(&home) else {
+            return false;
+        };
+        let mut names = below.iter().map(|n| n.to_string_lossy());
+        let (Some(kind), Some(name)) = (names.next(), names.next()) else {
+            return false;
+        };
+        let its = home.join(&*kind).join(&*name);
+        let hex = |s: &str| s.bytes().all(|b| b.is_ascii_hexdigit());
+        match &*kind {
+            // One of its folders, never all of it.
+            home_dirs::SANDBOXES => names.next().is_some() && its.join("config.json").is_file(),
+            home_dirs::CLONES => names.next().is_some() && name.len() == 16 && hex(&name),
+            home_dirs::VOLUMES => its.join("volume.json").is_file(),
+            home_dirs::BUNDLES => {
+                names.next().is_some() && name.len() == 36 && hex(&name.replace('-', ""))
+            }
+            _ => false,
+        }
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    const UUID: &str = "9da2be34-0acb-473a-b515-aad579ed1f8e";
+
+    fn made(dir: PathBuf) -> PathBuf {
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
     #[test]
-    fn only_folders_in_a_home_of_nanosandbox_are_ours() {
+    fn clones_of_earlier_versions_are_looked_for_too() {
+        let homes = homes();
+        assert_eq!(homes[0], nanosb_platform::sys::nanosb_home());
+        assert!(homes[1].ends_with(".nanosandbox"));
+    }
+
+    #[test]
+    fn what_nanosandbox_makes_in_its_home_is_ours() {
         let tmp = tempfile::tempdir().unwrap();
         let (home, old) = (tmp.path().join("home"), tmp.path().join("old"));
         let homes = [home.clone(), old.clone(), tmp.path().join("missing")];
-        let ours = [
-            "sandboxes/web/state/.claude",
-            "clones/0a/1b",
-            "volumes/v/data",
-        ];
-        for dir in ours {
-            std::fs::create_dir_all(home.join(dir)).unwrap();
-            assert!(is_ours(&home.join(dir), &homes), "{dir}");
+        for (dir, record) in [
+            ("sandboxes/web/state/.claude", "sandboxes/web/config.json"),
+            ("sandboxes/web/hot", "sandboxes/web/config.json"),
+            ("volumes/v/data", "volumes/v/volume.json"),
+        ] {
+            let dir = made(home.join(dir));
+            assert!(!is_ours(&dir, &homes), "{} without a record", dir.display());
+            std::fs::write(home.join(record), "{}").unwrap();
+            assert!(is_ours(&dir, &homes), "{}", dir.display());
+            std::fs::remove_file(home.join(record)).unwrap();
         }
-        std::fs::create_dir_all(old.join("clones/x")).unwrap();
-        assert!(is_ours(&old.join("clones/x"), &homes));
-        for dir in ["app", "home-of-mine/clones"] {
-            let dir = tmp.path().join(dir);
-            std::fs::create_dir_all(&dir).unwrap();
-            assert!(!is_ours(&dir, &homes), "{}", dir.display());
+        for home in [&home, &old] {
+            let clone = made(home.join("clones/00112233aabbccdd/1b2c3d4e"));
+            assert!(is_ours(&clone, &homes));
+        }
+        assert!(is_ours(
+            &made(home.join("bundles").join(UUID).join("ws")),
+            &homes
+        ));
+        // One of a clone's repositories, or a folder in a volume.
+        assert!(is_ours(
+            &made(home.join("clones/00112233aabbccdd/1b2c/api")),
+            &homes
+        ));
+    }
+
+    /// `NANOSB_HOME` set to the folder where the user has the projects, or a
+    /// project kept in `~/.nanosandbox`: still the user's.
+    #[test]
+    fn a_project_in_the_home_is_the_users() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("dev");
+        let homes = [home.clone()];
+        for dir in [
+            "app",
+            "app/sandboxes/web/state",
+            "sandboxes",
+            "sandboxes/my-app/src",
+            "clones/my-app",
+            "clones/my-app/src",
+            "clones/00112233aabbccdd",
+            "volumes/my-app",
+            "bundles/my-app/src",
+            "projects/clones/00112233aabbccdd/1b2c",
+        ] {
+            assert!(!is_ours(&made(home.join(dir)), &homes), "{dir}");
         }
         for dir in [home.clone(), tmp.path().to_path_buf(), home.join("gone")] {
             assert!(!is_ours(&dir, &homes), "{}", dir.display());
         }
-        // The user's folder by a way through ours.
+        // By a way through ours.
         #[cfg(unix)]
         {
-            std::os::unix::fs::symlink(tmp.path().join("app"), home.join("link")).unwrap();
-            assert!(!is_ours(&home.join("link"), &homes));
+            let link = made(home.join("clones/00112233aabbccdd")).join("1b2c");
+            std::os::unix::fs::symlink(home.join("app"), &link).unwrap();
+            assert!(!is_ours(&link, &homes));
         }
     }
 }

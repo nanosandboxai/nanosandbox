@@ -2052,7 +2052,9 @@ impl ImageManager {
         let mut result = PruneResult::default();
 
         // 1. Remove orphaned bundles (bundles with no registry entry, older than 1 hour)
-        let bundles_dir = self.cache_dir.join("bundles");
+        let bundles_dir = self
+            .cache_dir
+            .join(nanosb_platform::sys::home_dirs::BUNDLES);
         if bundles_dir.exists() {
             if let Ok(registry) = crate::registry::SandboxRegistry::new() {
                 match registry.cleanup_orphaned_bundles(&bundles_dir) {

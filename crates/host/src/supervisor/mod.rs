@@ -21,7 +21,7 @@ pub fn nanosb_home() -> PathBuf {
 
 /// Base directory for sandbox state: `<NANOSB_HOME>/sandboxes`.
 pub fn sandboxes_root() -> PathBuf {
-    nanosb_home().join("sandboxes")
+    nanosb_home().join(nanosb_platform::sys::home_dirs::SANDBOXES)
 }
 
 /// The folder of the sandbox called `name`, always one below

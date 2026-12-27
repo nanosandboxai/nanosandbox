@@ -1215,7 +1215,7 @@ fn legacy_state_home() -> PathBuf {
 /// Where every project's clones live: `<state root>/clones` (what
 /// `nanosb gc` scans).
 pub fn clones_root() -> PathBuf {
-    state_home().join("clones")
+    state_home().join(nanosb_platform::sys::home_dirs::CLONES)
 }
 
 /// Every directory clones may be under: [`clones_root`], then
@@ -1224,7 +1224,7 @@ pub fn clones_root() -> PathBuf {
 /// desktop's remove and reconcile look in both).
 pub fn clones_roots() -> Vec<PathBuf> {
     let mut roots = vec![clones_root()];
-    let legacy = legacy_state_home().join("clones");
+    let legacy = legacy_state_home().join(nanosb_platform::sys::home_dirs::CLONES);
     if !roots.contains(&legacy) {
         roots.push(legacy);
     }

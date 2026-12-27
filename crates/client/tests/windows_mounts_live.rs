@@ -124,13 +124,17 @@ fn bind_ro_file_and_tmpfs_mounts() {
             .trim(),
         "guest-data"
     );
-    // Case-distinct names (NTFS share made case-sensitive).
-    let (code, out, err) = sh(
-        &sb,
-        "echo a > /data/Case && echo b > /data/case && cat /data/Case /data/case",
-    );
+    // The user's folder stays as it is: two spellings of a name are one file, in the
+    // sandbox and to programs on Windows, as on macOS. (In nanosandbox's own folders
+    // they are two: `dir_and_disk_image_volumes_persist_across_sandboxes`.)
+    let both = "echo a > /data/Case && echo b > /data/case && cat /data/Case /data/case && ls /data | grep -i case";
+    let (code, out, err) = sh(&sb, both);
     assert_eq!(code, 0, "{err}");
-    assert_eq!(out.split_whitespace().collect::<Vec<_>>(), ["a", "b"]);
+    assert_eq!(
+        out.split_whitespace().collect::<Vec<_>>(),
+        ["b", "b", "Case"]
+    );
+    assert_eq!(std::fs::read_to_string(rw.join("CASE")).unwrap(), "b\n");
 
     // Read-only bind: readable, not writable, and mounted ro.
     let (code, out, _) = sh(&sb, "cat /ro/readme.txt");
@@ -322,6 +326,12 @@ fn dir_and_disk_image_volumes_persist_across_sandboxes() {
         out.split_whitespace().collect::<Vec<_>>(),
         ["dir-vol", "disk-vol"]
     );
+    // A volume is nanosandbox's own folder: names that differ only in case are two
+    // files there, as on Linux.
+    let both = "echo a > /vol/Case && echo b > /vol/case && cat /vol/Case /vol/case";
+    let (code, out, err) = sh(&sb, both);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(out.split_whitespace().collect::<Vec<_>>(), ["a", "b"]);
     for v in [&dir_vol.name, &disk_vol.name] {
         sb.volume_remove(v).expect("volume remove");
     }

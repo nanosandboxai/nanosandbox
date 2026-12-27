@@ -1040,6 +1040,8 @@ impl WhpRuntime {
             .map_err(|e| Error::SandboxCreationFailed(format!("start VM: {e}")))?;
         let pid = handle.pid() as i32;
         info!("Started WHP VM for sandbox '{}' (pid {})", id, pid);
+        // Files of a shared folder that an earlier, interrupted start moved aside.
+        sb.boot_notices.extend(handle.notices());
         // The next start of this size takes a spare instead of building one.
         if let Some(dir) = spare_dir {
             std::thread::spawn(move || {
