@@ -128,6 +128,18 @@ pub fn claim_within_for(
     claim_as(dir, within, STOPPED_ENDING_WAIT, waiter)
 }
 
+/// [`claim`] of a folder that is still a copy of another sandbox's: its state says
+/// what that one does, so it is not asked whether this one runs ([`crate::forks`]).
+pub(crate) fn claim_copy(dir: &Path) -> anyhow::Result<StartClaim> {
+    let lock = lock(dir, LOOKED_AT, false, &PATIENT)?
+        .map_err(|e| anyhow::anyhow!(nanosb_platform::sys::no_lock(&dir.join(LOCK_FILE), &e)))?;
+    Ok(StartClaim {
+        dir: dir.to_path_buf(),
+        last_run: None,
+        _lock: lock,
+    })
+}
+
 fn claim_as(
     dir: &Path,
     within: Duration,

@@ -294,6 +294,8 @@ fn start_for(
     if !dir.exists() {
         anyhow::bail!("sandbox not found: {}", sandbox_id);
     }
+    // A fork of v0.3.0 has its source's exec channel until it is made its own.
+    nanosb_host::forks::settle_for(&dir, claim).map_err(anyhow::Error::msg)?;
     let deploy_raw = std::fs::read_to_string(dir.join("deploy.json")).map_err(|_| {
         anyhow::anyhow!(
             "sandbox '{}' has no persisted spec (deploy.json); cannot start",
@@ -359,6 +361,11 @@ fn start_for(
     };
     // The VM a killed supervisor left.
     nanosb_host::supervisor::vm::end_orphan(&dir).map_err(anyhow::Error::msg)?;
+    // One that ran until now, or was forked by an older helper meanwhile: what was
+    // read above is its source's.
+    if nanosb_host::forks::settle_claimed(starting).map_err(anyhow::Error::msg)? {
+        return start_for(sandbox_id, env, timeout_secs, Some(starting), gone);
+    }
     let spawned = spawn_supervisor(
         sandbox_id,
         &config_json,

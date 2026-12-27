@@ -7,15 +7,16 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::starting::StartClaim;
 use crate::supervisor::client::{is_served, SupervisorClient};
 use crate::supervisor::{SandboxState, SupervisorState};
 
 /// Let the saved configs in the folder `new_dir`, a copy of the sandbox `old_name`
-/// with its folder at `old_dir`, name `new_name` and its own folder (exec socket,
-/// state mounts).
+/// with its folder at `old_dirs` (one folder, by each path it may be written with),
+/// name `new_name` and its own folder (exec socket, state mounts).
 pub fn rebind(
     new_dir: &Path,
-    old_dir: &Path,
+    old_dirs: &[PathBuf],
     old_name: &str,
     new_name: &str,
 ) -> std::io::Result<()> {
@@ -36,7 +37,7 @@ pub fn rebind(
         }
         out + rest
     };
-    let (from, to) = (esc(old_dir), esc(new_dir));
+    let to = esc(new_dir);
     for file in ["deploy.json", "config.json"] {
         let path = new_dir.join(file);
         let text = match std::fs::read_to_string(&path) {
@@ -45,12 +46,19 @@ pub fn rebind(
             Err(e) => return Err(e),
         };
         // Paths inside the JSON (and inside the JSON strings it embeds).
-        let mut text = moved(&text, &from, &to);
-        let (from2, to2) = (esc(Path::new(&from)), esc(Path::new(&to)));
-        // (The same text where nothing is escaped: once is enough, or a new
-        // name that begins with the old one would be named twice.)
-        if from2 != from {
-            text = moved(&text, &from2, &to2);
+        let mut text = text;
+        for (i, old_dir) in old_dirs.iter().enumerate() {
+            if old_dirs[..i].contains(old_dir) {
+                continue;
+            }
+            let from = esc(old_dir);
+            text = moved(&text, &from, &to);
+            let (from2, to2) = (esc(Path::new(&from)), esc(Path::new(&to)));
+            // (The same text where nothing is escaped: once is enough, or a new
+            // name that begins with the old one would be named twice.)
+            if from2 != from {
+                text = moved(&text, &from2, &to2);
+            }
         }
         let quoted = |n: &str| format!("\"name\":\"{n}\"");
         let quoted2 = |n: &str| format!("\\\"name\\\":\\\"{n}\\\"");
@@ -62,36 +70,86 @@ pub fn rebind(
     Ok(())
 }
 
-fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+/// Write `path` as a whole or not at all, for the same readers as before.
+pub(crate) fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
-    std::fs::write(&tmp, bytes)?;
-    nanosb_platform::fs::replace_file(&tmp, path).inspect_err(|_| {
+    let write = || {
+        std::fs::File::create(&tmp)?;
+        if let Ok(old) = std::fs::metadata(path) {
+            std::fs::set_permissions(&tmp, old.permissions())?;
+        }
+        std::fs::write(&tmp, bytes)?;
+        nanosb_platform::fs::replace_file(&tmp, path)
+    };
+    write().inspect_err(|_| {
         let _ = std::fs::remove_file(&tmp);
     })
 }
 
 /// Make every folder in `root` that v0.3.0 forked a sandbox of its own, one that is
-/// stopped. Every program that lists or starts sandboxes does it first. A folder
-/// where that fails is left as it is, with a line on stderr.
+/// stopped. Every program that lists sandboxes does it first, and a start does it for
+/// its own ([`settle_one`]). A folder where that fails is left as it is, with a line
+/// on stderr.
 pub fn settle(root: &Path) {
     for dir in std::fs::read_dir(root).into_iter().flatten().flatten() {
-        let dir = dir.path();
-        let Some(source) = copy_of(root, &dir) else {
-            continue;
-        };
-        if let Err(e) = settle_one(root, &dir, &source) {
-            eprintln!(
-                "warning: {} is a copy of the sandbox '{source}' and could not be made one of its own: {e}",
-                dir.display()
-            );
+        // (One that is being started is left to its start.)
+        match settle_one(&dir.path()) {
+            Err(why) if !crate::starting::under_way(&dir.path()) => eprintln!("warning: {why}"),
+            _ => {}
         }
     }
 }
 
-/// The sandbox that the folder `dir` in `root` is still a copy of: its config names
-/// it, and so does its state, or the path of its exec socket when the copy was
-/// started since.
-fn copy_of(root: &Path, dir: &Path) -> Option<String> {
+/// [`settle`] for the sandbox in `dir`, before it is started. `Err`: it is a copy
+/// still, and would take its source's exec channel and state.
+pub fn settle_one(dir: &Path) -> Result<(), String> {
+    let Some((source, false)) = copy_of(dir) else {
+        return Ok(());
+    };
+    let claim = crate::starting::claim_copy(dir).map_err(|e| not_settled(dir, &source, &e))?;
+    settle_claimed(&claim).map(drop)
+}
+
+/// [`settle_one`], also for who has claimed the start.
+pub fn settle_for(dir: &Path, claim: Option<&StartClaim>) -> Result<(), String> {
+    match claim {
+        Some(claim) => settle_claimed(claim).map(drop),
+        None => settle_one(dir),
+    }
+}
+
+/// [`settle_one`] for who has claimed the start; whether there was something to do.
+pub fn settle_claimed(claim: &StartClaim) -> Result<bool, String> {
+    // Looked at under the claim: somebody else may have done it, or started it.
+    let dir = claim.dir();
+    let Some((source, runs)) = copy_of(dir) else {
+        return Ok(false);
+    };
+    if runs {
+        return Err(not_settled(dir, &source, &"it runs"));
+    }
+    make_own(dir, &source).map_err(|e| not_settled(dir, &source, &e))?;
+    Ok(true)
+}
+
+fn not_settled(dir: &Path, source: &str, why: &dyn std::fmt::Display) -> String {
+    format!(
+        "{} is a copy of the sandbox '{source}' and could not be made one of its own: {why}",
+        dir.display()
+    )
+}
+
+/// The sandbox whose exec channel the one in `dir` has, a fork that v0.3.0 started
+/// and that runs.
+pub fn runs_as(dir: &Path) -> Option<String> {
+    copy_of(dir).and_then(|(source, runs)| runs.then_some(source))
+}
+
+/// The sandbox that the folder `dir` is still a copy of, and whether the copy runs:
+/// its config names the other, and so does its state, or the path of its exec socket
+/// when the copy was started since.
+fn copy_of(dir: &Path) -> Option<(String, bool)> {
+    let root = dir.parent()?;
     let name = dir.file_name()?.to_str()?;
     let config = std::fs::read(dir.join("config.json")).ok()?;
     let config: serde_json::Value = serde_json::from_slice(&config).ok()?;
@@ -112,10 +170,12 @@ fn copy_of(root: &Path, dir: &Path) -> Option<String> {
         true => is_served(&client.control_socket_path()),
         false => client.is_running(),
     };
-    (!runs).then(|| source.to_string())
+    Some((source.to_string(), runs))
 }
 
-fn settle_one(root: &Path, dir: &Path, source: &str) -> std::io::Result<()> {
+/// The caller has the claim on it.
+fn make_own(dir: &Path, source: &str) -> std::io::Result<()> {
+    let root = dir.parent().unwrap_or(dir);
     let name = dir.file_name().unwrap_or_default().to_string_lossy();
     let copied = SupervisorClient::at(dir.to_path_buf())
         .read_state()
@@ -147,10 +207,8 @@ fn settle_one(root: &Path, dir: &Path, source: &str) -> std::io::Result<()> {
     }
     // The name goes last: until then the folder is found again. (`config.json` is
     // the last file that is written.)
-    for old in folders.into_iter().flatten() {
-        rebind(dir, &old, source, &name)?;
-    }
-    Ok(())
+    let folders: Vec<PathBuf> = folders.into_iter().flatten().collect();
+    rebind(dir, &folders, source, &name)
 }
 
 /// The folder of the sandbox `source` in the saved path of its exec socket.
@@ -246,7 +304,8 @@ mod tests {
         let settled = std::fs::read(fork.join("deploy.json")).unwrap();
         settle(&root);
         assert_eq!(std::fs::read(fork.join("deploy.json")).unwrap(), settled);
-        assert_eq!(std::fs::read_dir(&fork).unwrap().count(), 4);
+        // (The lock of its start is the fifth.)
+        assert_eq!(std::fs::read_dir(&fork).unwrap().count(), 5);
     }
 
     /// Its source may be gone, and the home may be spelled another way now.
@@ -264,6 +323,8 @@ mod tests {
         settle(&link);
         let config = json_of(&fork.join("config.json"));
         assert_eq!(config["vsock_socket"], json!(link.join("copy/exec.sock")));
+        let deploy = std::fs::read_to_string(fork.join("deploy.json")).unwrap();
+        assert!(!deploy.contains("/web/"), "{deploy}");
         assert!(!SupervisorClient::at(fork).is_running());
     }
 
@@ -281,11 +342,31 @@ mod tests {
         settle(&root);
         let config = || json_of(&fork.join("config.json"));
         assert_eq!(config()["name"], "web", "it runs: nothing is changed");
+        assert_eq!(runs_as(&fork).as_deref(), Some("web"));
+        assert_eq!(runs_as(&web), None);
         state["state"] = json!("error");
         std::fs::write(fork.join("state.json"), state.to_string()).unwrap();
         settle(&root);
         assert_eq!(config()["vsock_socket"], json!(fork.join("exec.sock")));
         assert_eq!(json_of(&fork.join("state.json")), state);
+    }
+
+    /// Whoever starts it settles it; a second one waits, and none does half of it.
+    #[test]
+    fn a_fork_is_settled_under_the_claim_of_its_start() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let fork = root.join("web-fork");
+        copy(&source(&root), &fork);
+        let claim = crate::starting::claim_copy(&fork).unwrap();
+        settle(&root);
+        let why = settle_one(&fork).unwrap_err();
+        assert!(why.contains("copy of the sandbox 'web'"), "{why}");
+        assert_eq!(json_of(&fork.join("config.json"))["name"], "web");
+        assert_eq!(settle_claimed(&claim), Ok(true));
+        assert_eq!(settle_claimed(&claim), Ok(false));
+        assert_eq!(json_of(&fork.join("config.json"))["name"], "web-fork");
+        assert_eq!(json_of(&fork.join("origin.json"))["forked_from"], "web");
     }
 
     #[test]

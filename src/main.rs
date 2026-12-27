@@ -1497,8 +1497,8 @@ mod cli {
             users_shell: true,
             flags: Some((env_args, &env_files)),
         };
-        // A restart re-uses the saved mounts: refuse when the clone is gone.
-        nanosb_host::agent::check_restart_mounts(&nanosb_host::supervisor::sandbox_dir(sandbox_id))
+        // Refused before anything is stopped.
+        nanosb_host::agent::check_restart(&nanosb_host::supervisor::sandbox_dir(sandbox_id))
             .map_err(|why| anyhow::anyhow!(why))?;
         let dir = nanosb_host::supervisor::sandbox_dir(sandbox_id);
         if new_disk {
@@ -1611,6 +1611,11 @@ mod cli {
             let in_place = nanosb_client::SandboxClient::for_sandbox(sandbox_id)
                 .and_then(|client| client.sandbox(sandbox_id).restart());
             let Err(e) = in_place else {
+                let dir = nanosb_host::supervisor::sandbox_dir(sandbox_id);
+                let lacks = nanosb_host::agent::older_run_lacks(&dir);
+                if let Some(note) = nanosb_host::agent::older_run_note(&dir, &lacks) {
+                    eprintln!("note: {note}");
+                }
                 return Ok(());
             };
             // Respawning while a delivered in-place restart is still running

@@ -508,6 +508,11 @@ fn start_or_restart(
                 format!("sandbox '{name}' is running: stop it to start it with another `env`");
             return send(writer, &Response::Error(ProtocolError::invalid_state(why)));
         }
+        if restart {
+            if let Err(why) = nanosb_host::agent::check_restart(client.sandbox_dir()) {
+                return send(writer, &Response::Error(ProtocolError::invalid_state(why)));
+            }
+        }
         let req = if restart {
             Request::Restart {
                 name: None,
@@ -1212,7 +1217,9 @@ fn rebind_restored(new_dir: &Path, old_dir: &Path, old_name: &str, new_name: &st
         eprintln!("nanosb-runtime: restore: {}: {e}", new_dir.display());
     }
     let _ = std::fs::remove_file(new_dir.join("state.json"));
-    if let Err(e) = nanosb_host::forks::rebind(new_dir, old_dir, old_name, new_name) {
+    if let Err(e) =
+        nanosb_host::forks::rebind(new_dir, &[old_dir.to_path_buf()], old_name, new_name)
+    {
         eprintln!("nanosb-runtime: restore: {}: {e}", new_dir.display());
     }
     // Snapshots leave out the per-boot staged agent; stage it again when the

@@ -2763,9 +2763,9 @@ fn handle_lifecycle(app: &mut App, target: Option<&str>, op: LifecycleOp) {
     };
     let mut env = None;
     if matches!(op, LifecycleOp::Restart) {
-        // A restart re-uses the saved mounts: refuse when the clone is gone.
+        // Refused before anything is stopped.
         let dir = nanosb_host::supervisor::sandbox_dir(&sname);
-        let checked = nanosb_host::agent::check_restart_mounts(&dir)
+        let checked = nanosb_host::agent::check_restart(&dir)
             .and_then(|()| restart_env(&dir, &sname, &app.panels[idx].env));
         match checked {
             Ok(found) => env = found,

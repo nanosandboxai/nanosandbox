@@ -387,10 +387,10 @@ pub(crate) fn run_action(
         SandboxAction::Pause => with_activity(app, name, Activity::Pause, || Ok(sb.pause()?))?,
         SandboxAction::Resume => with_activity(app, name, Activity::Resume, || Ok(sb.resume()?))?,
         SandboxAction::Restart => {
-            // A restart re-uses the saved mounts: refuse up front when the
-            // project clone (or another mounted path) is gone.
+            // Refused up front when the project clone (or another mounted
+            // path) is gone, or its supervisor can't start it again.
             let dir = nanosb_host::supervisor::sandbox_dir(name);
-            nanosb_host::agent::check_restart_mounts(&dir)
+            nanosb_host::agent::check_restart(&dir)
                 .map_err(|why| ApiError::new(ApiErrorCode::Conflict, why))?;
             // The panes show Restarting (the session's end is not an
             // error), then reattach once it runs again (crate::restart). The
