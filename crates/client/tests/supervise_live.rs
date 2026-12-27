@@ -526,30 +526,45 @@ fn a_boot_that_fails_without_an_exec_channel_is_a_failed_start() {
         assert!(reason.contains(why), "{state:#}\n{logs}");
     };
     let mut none = Run::start("no-program", &[], &["/no/such"]);
-    assert!(!none.ended(Duration::from_secs(300)).success());
+    let ended = none.ended(Duration::from_secs(300));
+    assert_eq!(ended.code(), Some(127), "{}", none.all());
+    let told = std::fs::read_to_string(none.said.path()).unwrap();
+    let why = "\"/no/such\" was not found in the sandbox";
+    assert!(told.contains(why), "{told}");
     failed(&none.name, "/no/such");
 
     let mut run = Run::start("crash", &[], &["true"]);
     let ended = run.ended(Duration::from_secs(300));
     assert!(ended.success(), "{ended:?}\n{}", run.all());
-    // Started with a shared folder that went after everybody looked at it: the VM can't
-    // set the device up, and dies from a signal.
+    // Its VM crashes long before the guest comes to the program. (A device that can't be
+    // set up does that on macOS, but not on Linux.)
     let deploy = nanosb_client::sandbox_dir(&run.name).join("deploy.json");
     let deploy: serde_json::Value =
         serde_json::from_slice(&std::fs::read(deploy).unwrap()).unwrap();
-    let gone = tempfile::tempdir().unwrap().path().join("gone");
-    let shared = serde_json::json!([{
-        "tag": "gone", "host_path": gone, "target": "/data", "readonly": false, "give": false,
-    }]);
     reset_state(&run.name);
     let mut again = Command::new(nanosb());
     again
         .args(["__supervise", &run.name])
         .arg(deploy["config_json"].as_str().unwrap())
-        .args(["--extra-mounts-json", &shared.to_string(), "--foreground"]);
+        .args(["--extra-mounts-json", "[]", "--foreground"]);
+    let name = run.name.clone();
+    let crash = std::thread::spawn(move || {
+        let until = Instant::now() + Duration::from_secs(120);
+        while Instant::now() < until {
+            let state = read_state(&name).filter(|s| s["state"] == "running");
+            if let Some(vm) = state.and_then(|s| s["pid"].as_i64()) {
+                let force = nanosb_platform::process::StopKind::Force;
+                return nanosb_platform::process::terminate(vm as i32, force).is_ok();
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        false
+    });
     let out = output(&mut again, Duration::from_secs(180)).unwrap();
-    assert!(!out.status.success(), "{}", said(&out));
-    failed(&run.name, "before the sandbox's program ran");
+    assert!(crash.join().unwrap(), "no VM to end\n{}", said(&out));
+    let state = read_state(&run.name);
+    assert!(!out.status.success(), "{state:#?}\n{}", said(&out));
+    failed(&run.name, "(code 137) before the sandbox's program ran");
 }
 
 #[test]
