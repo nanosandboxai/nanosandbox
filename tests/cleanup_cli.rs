@@ -33,8 +33,10 @@ fn case(id: &str) -> Case {
     git(&project, &["init", "-q", "-b", "main"]);
     git(&project, &["commit", "-q", "--allow-empty", "-m", "init"]);
     let hash = sandbox::project::clones_dir(&project.canonicalize().unwrap());
+    // (Joined one by one, so it is the text that the program says.)
     let clones = home
-        .join(".nanosandbox/clones")
+        .join(".nanosandbox")
+        .join("clones")
         .join(hash.file_name().unwrap());
     std::fs::create_dir_all(&clones).unwrap();
     let mut mount = sandbox::ProjectMount::detect(&project).unwrap();
