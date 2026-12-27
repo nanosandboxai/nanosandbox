@@ -376,62 +376,77 @@ const SUSPEND_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 /// come after that and runs on. So the threads are looked at until all stand
 /// still. One that is in the kernel only does so on its way out of there; if that
 /// takes longer than [`SUSPEND_WAIT`], that it will is enough.
+///
+/// `Err`: the process goes on as before, a pause that was there before included.
 pub fn suspend(pid: i32) -> io::Result<()> {
     // Held, so the pid stays this process's.
     let _process = open_process(pid, PROCESS_SUSPEND_RESUME)?;
     let until = std::time::Instant::now() + SUSPEND_WAIT;
-    let undone = |e: io::Error| {
-        let _ = resume(pid);
+    // The threads that were suspended here.
+    let mut ours: Vec<OwnedHandle> = Vec::new();
+    let undone = |ours: &[OwnedHandle], e: io::Error| {
+        for thread in ours {
+            // SAFETY: a valid thread handle.
+            unsafe { ResumeThread(raw(thread)) };
+        }
         e
     };
     loop {
-        let threads = threads_of(&[pid]).map_err(undone)?;
+        let threads = threads_of(&[pid]).map_err(|e| undone(&ours, e))?;
         let threads = threads.into_iter().next().map(|(_, threads)| threads);
         let Some(threads) = threads.filter(|t| !t.is_empty()) else {
             let gone = format!("process {pid} has ended");
             return Err(io::Error::new(io::ErrorKind::NotFound, gone));
         };
-        let (mut still, mut new) = (true, false);
+        let before = ours.len();
+        let (mut still, mut failed) = (true, None);
         for (tid, _) in threads.iter().filter(|(_, suspended)| !suspended) {
             still = false;
-            new |= suspend_thread(pid, *tid).map_err(undone)?;
+            match suspend_thread(pid, *tid) {
+                Ok(thread) => ours.extend(thread),
+                // One that is ending can't be suspended, and is gone in a moment.
+                Err(e) => failed = Some(e),
+            }
         }
         if still {
             return Ok(());
         }
         if std::time::Instant::now() >= until {
-            if !new {
-                return Ok(());
-            }
-            let grows = format!("process {pid} starts threads faster than they can be suspended");
-            return Err(undone(io::Error::new(io::ErrorKind::TimedOut, grows)));
+            let why = match failed {
+                Some(e) => e,
+                None if ours.len() == before => return Ok(()),
+                None => io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    format!("process {pid} starts threads faster than they can be suspended"),
+                ),
+            };
+            return Err(undone(&ours, why));
         }
         std::thread::sleep(std::time::Duration::from_millis(1));
     }
 }
 
-/// Suspend the thread `tid` of `pid` unless it is; whether it was not. One that
-/// has ended is none.
-fn suspend_thread(pid: i32, tid: u32) -> io::Result<bool> {
+/// Suspend the thread `tid` of `pid`, which is returned; `None` when it was
+/// suspended already, or has ended.
+fn suspend_thread(pid: i32, tid: u32) -> io::Result<Option<OwnedHandle>> {
     let access = THREAD_SUSPEND_RESUME | THREAD_QUERY_LIMITED_INFORMATION;
     // SAFETY: no pointers; the handle is owned below.
     let thread = match own(unsafe { OpenThread(access, 0, tid) }) {
         Ok(thread) => thread,
-        Err(e) if e.raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32) => return Ok(false),
+        Err(e) if e.raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32) => return Ok(None),
         Err(e) => return Err(e),
     };
     // SAFETY: a valid thread handle, here and below.
     if unsafe { GetProcessIdOfThread(raw(&thread)) } != pid as u32 {
-        return Ok(false);
+        return Ok(None);
     }
     match unsafe { SuspendThread(raw(&thread)) } {
-        // It is ending.
-        u32::MAX => Ok(false),
-        0 => Ok(true),
+        u32::MAX => Err(io::Error::last_os_error()),
+        0 => Ok(Some(thread)),
         _ => {
             // It was, and has not come to stand still yet: once is enough.
             unsafe { ResumeThread(raw(&thread)) };
-            Ok(false)
+            Ok(None)
         }
     }
 }
