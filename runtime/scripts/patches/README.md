@@ -173,6 +173,10 @@ To build with the patches to a custom output directory:
 LIBKRUN_OUTPUT_DIR=/tmp/nanosb-libkrun-patched ./runtime/scripts/build-libkrun.sh
 ```
 
+On macOS the script builds the init with `TIMESYNC=1`: libkrun's host side sends
+the guest its time every minute and right after the Mac slept, and only an init
+built so listens and sets the guest's clock. Linux and Windows have no such sender.
+
 ## Env var reference (next mode only)
 
 Set these in the VM's kernel cmdline (via `krun_set_exec` → `KRUN_INIT` env):
