@@ -1236,6 +1236,31 @@ pub fn missing_commits(path: &Path, ids: &[String]) -> Result<Vec<String>, Strin
     Ok(missing)
 }
 
+/// The ref to show for the commit `id` in the user's repository at `path`: `first` if it
+/// has that, else one of nanosandbox's that does, else any. `None`: nobody knows.
+pub fn ref_that_holds(path: &Path, first: &str, id: &str) -> Option<String> {
+    let repo = crate::user_repo::UserRepo::of(path, None)
+        .ok()?
+        .open()
+        .ok()?;
+    let id = git2::Oid::from_str(id).ok()?;
+    let has = |r: &git2::Reference<'_>| {
+        let tip = r.peel_to_commit().map(|c| c.id());
+        tip.is_ok_and(|tip| tip == id || repo.graph_descendant_of(tip, id).unwrap_or(false))
+    };
+    if repo.find_reference(first).is_ok_and(|r| has(&r)) {
+        return Some(first.to_string());
+    }
+    let named = |glob: &str| {
+        let mut all = repo.references_glob(glob).ok()?.flatten();
+        let one = all.find(|r| !r.name_bytes().starts_with(b"refs/nanosb-incoming/") && has(r))?;
+        Some(String::from_utf8_lossy(one.name_bytes()).into_owned())
+    };
+    ["refs/nanosb/*", "refs/nanosb-more/*", "refs/*"]
+        .into_iter()
+        .find_map(named)
+}
+
 /// Whether a ref of `repo` has the commit `id` in its history.
 fn on_a_ref(repo: &git2::Repository, id: git2::Oid) -> Result<bool, git2::Error> {
     let commit = match repo.find_commit(id) {

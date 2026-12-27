@@ -1477,8 +1477,13 @@ fn stream_exec_stream(
     let (over, taken) = (AtomicBool::new(false), AtomicU64::new(0));
     let client = reader.get_ref().try_clone()?;
     // The command may take nothing, so its connection takes no Kill either.
+    // Once: the guest may be slow to answer, or never do.
+    let asked = AtomicBool::new(false);
     let end = || {
         let _ = connection.shutdown();
+        if asked.swap(true, Ordering::SeqCst) {
+            return;
+        }
         if let Err(e) = c.end(&id) {
             tracing::warn!("ending a command whose stream is over: {e}");
         }
@@ -3276,6 +3281,16 @@ mod tests {
             .unwrap();
         // A guest that reads nothing.
         let guest = guest_starts(&listener);
+        // It is asked once, on a connection of its own, to end the command.
+        let asked = std::sync::Arc::new(AtomicU64::new(0));
+        let count = asked.clone();
+        std::thread::spawn(move || {
+            let mut kept = Vec::new();
+            while let Ok(s) = listener.accept() {
+                count.fetch_add(1, Ordering::SeqCst);
+                kept.push(s);
+            }
+        });
         let data = "x".repeat(1000);
         let input = serde_json::json!({"type": "exec_input", "data": data}).to_string() + "\n";
         let limit = Some(Duration::from_millis(500));
@@ -3284,6 +3299,7 @@ mod tests {
         drop((writer, client));
         let within = Duration::from_secs(5);
         served.recv_timeout(within).expect("the command goes on");
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
         drop(guest);
         let _ = std::fs::remove_dir_all(&h.dir);
     }

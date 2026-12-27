@@ -868,8 +868,16 @@ pub(crate) fn saved_work_on(sandbox_dir: &Path, windows: bool) -> Option<String>
     let record = std::fs::read_to_string(sandbox_dir.join(WORK_RECORD)).ok()?;
     let record: serde_json::Value = serde_json::from_str(&record).ok()?;
     let text = |k: &str| record.get(k)?.as_str().map(str::to_string);
-    let head: String = text("head")?.chars().take(12).collect();
-    Some(match text("ref") {
+    let id = text("head")?;
+    let head: String = id.chars().take(12).collect();
+    // Another sandbox on a branch of that name can have moved it on since (on macOS and
+    // Windows also one that differs only in letter case).
+    let project = workspace_on_its_disk(sandbox_dir, windows).ok().flatten();
+    let at = text("ref").map(|to| {
+        let now = project.and_then(|p| sandbox::project::ref_that_holds(&p.path, &to, &id));
+        now.unwrap_or(to)
+    });
+    Some(match at {
         Some(to) => format!("{to} (commit {head})"),
         // Saved by an earlier version, which did not say where.
         None => format!("commit {head} (`git for-each-ref refs/nanosb` lists where)"),
@@ -1964,6 +1972,10 @@ pub(crate) mod tests {
         };
         git(&["init", "-q"]);
         git(&["commit", "-q", "--allow-empty", "-m", "one"]);
+        // The refs that the tests record.
+        for name in ["refs/nanosb/a1", "refs/nanosb/a1b2c3d4"] {
+            git(&["update-ref", name, "HEAD"]);
+        }
         git(&["rev-parse", "HEAD"])
     }
 
@@ -2192,6 +2204,35 @@ pub(crate) mod tests {
             "{}",
             why(true)
         );
+        // Another sandbox's work is on that ref by now: the one that has this work is
+        // named.
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@t", "-C"])
+                .arg(dir)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{args:?}: {out:?}");
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        super::record_saved(dir, "t1", &head, to, "", &[]).unwrap();
+        git(&["update-ref", "-d", "refs/nanosb/a1b2c3d4"]);
+        git(&["update-ref", "refs/nanosb/a1-moved-1", &head]);
+        let tree = git(&["write-tree"]);
+        let other = git(&["commit-tree", "-m", "other", &tree]);
+        git(&["update-ref", to, &other]);
+        let said = super::saved_work_on(dir, true).unwrap();
+        assert!(
+            said.starts_with("refs/nanosb/a1-moved-1 (commit "),
+            "{said}"
+        );
+        // One that went on from it has it.
+        let on = git(&["commit-tree", "-m", "on", "-p", &head, &tree]);
+        git(&["update-ref", to, &on]);
+        assert!(super::saved_work_on(dir, true)
+            .unwrap()
+            .starts_with("refs/nanosb/a1 ("));
         // The project has to have that commit still, on a ref.
         super::record_saved(dir, "t1", &"0123abcd".repeat(5), to, "", &[]).unwrap();
         assert!(
