@@ -104,7 +104,7 @@ fn end_clone(
     sandboxes_root: &Path,
     me: &str,
     clone: &Path,
-    save: impl FnOnce() -> Result<Vec<String>, String>,
+    save: impl FnMut() -> Result<Vec<String>, String>,
 ) -> Result<Vec<String>, String> {
     use nanosb_host::agent::{end_clone, CloneEnd, Own};
     Ok(

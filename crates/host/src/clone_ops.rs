@@ -412,7 +412,7 @@ impl Ended {
     }
 
     /// Why its clone has to stay: it runs, somebody else starts it, or it ran
-    /// since, and what it wrote then may not be saved. One that is on its way out
+    /// since or was removed, and what it wrote then may not be saved. One that is on its way out
     /// is waited for up to `within`.
     pub(crate) fn in_use(&self, within: std::time::Duration) -> Option<String> {
         use crate::supervisor::client::{Life, SupervisorClient};
@@ -424,8 +424,11 @@ impl Ended {
             if !starts && client.wait_down(std::time::Duration::ZERO) {
                 // Read last: a run that ended before the looks above counts too.
                 let run = Self::run(&self.dir);
-                return (run.is_some() && run != self.last_run)
-                    .then(|| format!("the sandbox '{name}' was started again meanwhile"));
+                return (run != self.last_run).then(|| match run {
+                    Some(_) => format!("the sandbox '{name}' was started again meanwhile"),
+                    // Nobody knows whether it ran before that.
+                    None => format!("the sandbox '{name}' was removed meanwhile"),
+                });
             }
             if client.life() == Life::Up || std::time::Instant::now() >= until {
                 return Some(format!(
