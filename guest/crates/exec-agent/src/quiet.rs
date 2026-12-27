@@ -22,41 +22,49 @@ pub fn may(word: &str) -> Result<RwLockReadGuard<'static, Option<String>>, Strin
     }
 }
 
-/// Whether the VM's first process is the agent's own, not the workload.
+/// Whether the process that started this one became the workload.
 #[cfg(target_os = "linux")]
-static FIRST_WAITS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static PARENT_WORKS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// The VM's first process only waits for its workload and then for the host: it stays
-/// (no signal ends it anyway), and writes nothing.
+/// The process that started this one becomes the workload: it can't be ended here, as
+/// the VM ends with it, and so counts as running.
 #[cfg(target_os = "linux")]
-pub fn first_waits_for_host() {
-    FIRST_WAITS.store(true, std::sync::atomic::Ordering::SeqCst);
+pub fn parent_is_the_workload() {
+    PARENT_WORKS.store(true, std::sync::atomic::Ordering::SeqCst);
 }
 
-/// End everything but this agent and a first process that waits for the host
-/// ([`first_waits_for_host`]). Returns what is left.
+/// End every program but this agent and what it was started by: the VM's first process
+/// (`init`) and the boot, which waits for the workload and then for the host. The VM ends
+/// with either of them, and neither writes anything. Returns what is left.
 #[cfg(target_os = "linux")]
 pub fn run(ask: &Quiesce) -> Quiesced {
     use std::time::{Duration, Instant};
     *GATE.write().unwrap_or_else(|p| p.into_inner()) = Some(ask.word.clone());
-    let all = |signal: i32| unsafe { libc::kill(-1, signal) };
+    // One by one: a signal to all would end the boot as well.
+    let all = |signals: &[i32]| {
+        for p in others().iter().filter(|p| !p.above) {
+            for signal in signals {
+                unsafe { libc::kill(p.pid, *signal) };
+            }
+        }
+    };
     let until = Instant::now() + Duration::from_secs(ask.grace_secs.min(60));
-    all(libc::SIGTERM);
-    // As when a terminal closes: interactive shells ignore the other one.
-    all(libc::SIGHUP);
-    // A stopped program gets it only once it goes on.
-    all(libc::SIGCONT);
-    while !others().is_empty() && Instant::now() < until {
+    // SIGHUP as when a terminal closes: interactive shells ignore the other one. A
+    // stopped program gets them only once it goes on.
+    all(&[libc::SIGTERM, libc::SIGHUP, libc::SIGCONT]);
+    while others().iter().any(|p| !p.above) && Instant::now() < until {
         std::thread::sleep(Duration::from_millis(20));
     }
     // Again until none is there: one may have started another meanwhile.
     let until = Instant::now() + KILL_WITHIN;
     loop {
         let left = others();
-        if left.is_empty() || Instant::now() >= until {
+        if left.iter().all(|p| p.above) || Instant::now() >= until {
+            let named = left.iter().take(20);
+            let left = named.map(|p| format!("{} ({})", p.name, p.pid)).collect();
             return Quiesced { left };
         }
-        all(libc::SIGKILL);
+        all(&[libc::SIGKILL]);
         std::thread::sleep(Duration::from_millis(20));
     }
 }
@@ -73,49 +81,81 @@ pub fn run(ask: &Quiesce) -> Quiesced {
     }
 }
 
-/// The programs that run besides the agent, by name, at most twenty.
-#[cfg(target_os = "linux")]
-fn others() -> Vec<String> {
-    let first_waits = FIRST_WAITS.load(std::sync::atomic::Ordering::SeqCst);
-    let me = std::process::id().to_string();
-    let Ok(all) = std::fs::read_dir("/proc") else {
-        return vec!["programs that could not be listed".into()];
-    };
-    let mut out = Vec::new();
-    for entry in all.flatten() {
-        let name = entry.file_name();
-        let Some(pid) = name.to_str().filter(|n| n.parse::<u32>().is_ok()) else {
-            continue;
-        };
-        if pid == me || (pid == "1" && first_waits) {
-            continue;
-        }
-        let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
-            continue;
-        };
-        if let Some(what) = runs(&stat) {
-            out.push(format!("{what} ({pid})"));
-        }
-        if out.len() == 20 {
-            break;
-        }
-    }
-    out
+/// A program in the guest.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+struct Program {
+    pid: i32,
+    parent: i32,
+    name: String,
+    /// The agent was started by it.
+    above: bool,
 }
 
-/// The name in `/proc/<pid>/stat` of a program that runs: not one that ended and
-/// is only not reaped, nor a thread of the kernel's.
+/// The programs that run besides the agent and those above it. One above it that is
+/// the workload is among them ([`parent_is_the_workload`]).
+#[cfg(target_os = "linux")]
+fn others() -> Vec<Program> {
+    let mut all = Vec::new();
+    let Ok(dir) = std::fs::read_dir("/proc") else {
+        return vec![Program {
+            pid: 0,
+            parent: 0,
+            name: "programs that could not be listed".into(),
+            above: true,
+        }];
+    };
+    for entry in dir.flatten() {
+        let name = entry.file_name();
+        if name.to_str().is_none_or(|n| n.parse::<i32>().is_err()) {
+            continue;
+        }
+        let stat = std::fs::read_to_string(entry.path().join("stat"));
+        all.extend(stat.ok().and_then(|s| runs(&s)));
+    }
+    let works = PARENT_WORKS.load(std::sync::atomic::Ordering::SeqCst);
+    besides(all, std::process::id() as i32, works)
+}
+
+/// `all` without `me` and what is above it; its parent stays where that is the workload
+/// (`parent_works`).
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-fn runs(stat: &str) -> Option<&str> {
+fn besides(mut all: Vec<Program>, me: i32, parent_works: bool) -> Vec<Program> {
+    let parent_of = |pid: i32| all.iter().find(|p| p.pid == pid).map(|p| p.parent);
+    let mut above = Vec::new();
+    let mut at = parent_of(me);
+    while let Some(pid) = at.filter(|p| *p > 0 && !above.contains(p)) {
+        above.push(pid);
+        at = parent_of(pid);
+    }
+    let parent = above.first().copied().filter(|_| parent_works);
+    all.retain(|p| p.pid != me && (!above.contains(&p.pid) || Some(p.pid) == parent));
+    for p in &mut all {
+        p.above = Some(p.pid) == parent;
+    }
+    all
+}
+
+/// The program in a `/proc/<pid>/stat`, if it runs: not one that ended and is only not
+/// reaped, nor a thread of the kernel's.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn runs(stat: &str) -> Option<Program> {
     const PF_KTHREAD: u64 = 0x0020_0000;
     // The name is in brackets and may hold any character.
     let (left, right) = stat.rsplit_once(')')?;
-    let name = left.split_once('(')?.1;
+    let (pid, name) = left.split_once('(')?;
     let mut fields = right.split_whitespace();
     let state = fields.next()?;
-    // ppid, pgrp, session, tty, tpgid, flags
-    let flags: u64 = fields.nth(5)?.parse().ok()?;
-    (!matches!(state, "Z" | "X" | "x") && flags & PF_KTHREAD == 0).then_some(name)
+    let parent = fields.next()?.parse().ok()?;
+    // pgrp, session, tty, tpgid, flags
+    let flags: u64 = fields.nth(4)?.parse().ok()?;
+    let lives = !matches!(state, "Z" | "X" | "x") && flags & PF_KTHREAD == 0;
+    lives.then(|| Program {
+        pid: pid.trim().parse().unwrap_or(0),
+        parent,
+        name: name.to_string(),
+        above: false,
+    })
 }
 
 #[cfg(test)]
@@ -127,10 +167,43 @@ mod tests {
         let stat = |name: &str, state: &str, flags: u64| {
             format!("7 ({name}) {state} 1 7 7 0 -1 {flags} 0 0")
         };
-        assert_eq!(runs(&stat("sh", "S", 0x40_0000)), Some("sh"));
-        assert_eq!(runs(&stat("a) R (b", "D", 0)), Some("a) R (b"));
+        let name = |stat: String| runs(&stat).map(|p| p.name);
+        assert_eq!(name(stat("sh", "S", 0x40_0000)).unwrap(), "sh");
+        assert_eq!(name(stat("a) R (b", "D", 0)).unwrap(), "a) R (b");
         assert_eq!(runs(&stat("sh", "Z", 0)), None);
         assert_eq!(runs(&stat("kworker/0", "I", 0x0420_8060)), None);
+    }
+
+    /// As on Windows: `init` started the boot, and that the agent and the workload.
+    #[test]
+    fn what_the_agent_was_started_by_is_not_another_program() {
+        let p = |pid, parent, name: &str| Program {
+            pid,
+            parent,
+            name: name.into(),
+            above: false,
+        };
+        let all = || {
+            vec![
+                p(1, 0, "init.nanosb"),
+                p(7, 1, "exec-agent"),
+                p(8, 7, "exec-agent"),
+                p(9, 7, "claude"),
+                p(10, 1, "orphan"),
+            ]
+        };
+        let named = |all: Vec<Program>| -> Vec<(i32, bool)> {
+            all.iter().map(|p| (p.pid, p.above)).collect()
+        };
+        assert_eq!(named(besides(all(), 8, false)), [(9, false), (10, false)]);
+        // The boot became the workload: it counts, and is not to be ended.
+        assert_eq!(
+            named(besides(all(), 8, true)),
+            [(7, true), (9, false), (10, false)]
+        );
+        // An agent that is the first process, or that `init` started itself.
+        assert_eq!(named(besides(vec![p(1, 0, "exec-agent")], 1, false)), []);
+        assert_eq!(named(besides(all(), 7, false)).len(), 3);
     }
 
     /// In a PID namespace of its own, with the agent's server as the child of the
@@ -164,12 +237,7 @@ mod tests {
                 }
             }
             std::thread::sleep(std::time::Duration::from_millis(300));
-            // A workload that is the first process would count as running.
-            if !others().iter().any(|p| p.ends_with("(1)")) {
-                return 18;
-            }
-            first_waits_for_host();
-            if others().len() < 3 || others().iter().any(|p| p.ends_with("(1)")) {
+            if others().len() < 3 {
                 return 11;
             }
             let ask = Quiesce {
@@ -206,6 +274,15 @@ mod tests {
                 return 17;
             }
             std::thread::sleep(std::time::Duration::from_millis(200));
+            // Nor does the agent itself start Docker or a pull.
+            let docker = serde_json::from_str("{}").unwrap();
+            let daemon = crate::docker::spawn_dockerd(&docker);
+            let pull = crate::docker::spawn_unless_quiet(&mut Command::new("true"));
+            for started in [daemon, pull] {
+                if !started.is_err_and(|e| e.to_string().contains("is stopping")) {
+                    return 19;
+                }
+            }
             match (others().is_empty(), may(""), may("w")) {
                 (false, ..) => 13,
                 (_, Ok(_), _) => 14,

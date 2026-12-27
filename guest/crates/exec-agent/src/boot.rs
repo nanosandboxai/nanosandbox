@@ -981,8 +981,8 @@ mod linux {
                 // waits for that then.
                 let hold = hold_secs();
                 let server = fork_server(|pipe| {
-                    if hold.is_some() {
-                        crate::quiet::first_waits_for_host();
+                    if hold.is_none() {
+                        crate::quiet::parent_is_the_workload();
                     }
                     // The serving child stays root: it bootstraps
                     // dockerd and runs exec sessions (see `identity`).
@@ -1128,6 +1128,130 @@ mod linux {
             assert_eq!(code, 0);
             let (at, _) = boot("long", &["sleep", "1"], 0, 0);
             assert!(at.unwrap() < Duration::from_millis(500), "{at:?}");
+        }
+
+        /// How the tree of [`quieted`] is made.
+        #[derive(Clone, Copy, PartialEq)]
+        enum Tree {
+            /// The boot holds the VM up once the workload ended (a saved workspace).
+            Holds,
+            /// The boot becomes the workload.
+            BecomesIt,
+            /// No workload: the boot serves the channel itself.
+            Serves,
+        }
+
+        /// The processes of a VM on Windows, in a PID namespace of their own: `init`,
+        /// which ends the VM once its child ends, the boot, and what that starts. The
+        /// agent makes the guest quiet, once the workload `ended` or while it runs.
+        /// Returns what it said is left, whether the VM was still up after that, and
+        /// the exit code the VM ended with.
+        fn quieted(name: &str, tree: Tree, cmd: &[&str], ended: bool) -> (String, bool, i32) {
+            let dir = std::env::temp_dir().join(format!("nsb-tree-{name}-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let ran = dir.join("ran");
+            let cmd: Vec<String> = cmd.iter().map(|s| s.to_string()).collect();
+            let wait = |pid: i32| {
+                let mut status = 0;
+                while unsafe { libc::waitpid(-1, &mut status, 0) } != pid {}
+                exit_code(status)
+            };
+            let serve = |dir: &Path| {
+                let until = Instant::now() + Duration::from_secs(10);
+                while ended && !dir.join("ran.ended").exists() && Instant::now() < until {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                std::thread::sleep(Duration::from_millis(300));
+                let done = crate::quiet::run(&nanosb_protocol::exec_v2::Quiesce {
+                    word: "w".into(),
+                    grace_secs: 1,
+                });
+                std::fs::write(dir.join("left"), done.left.join(", ")).unwrap();
+                // The save goes on for a while, with programs of its own.
+                std::thread::sleep(Duration::from_millis(500));
+                let git = std::process::Command::new("true").status();
+                if git.is_ok_and(|s| s.success()) {
+                    std::fs::write(dir.join("saved"), "").unwrap();
+                }
+                std::fs::write(dir.join("ran.release"), "").unwrap();
+                0
+            };
+            let outer = unsafe { libc::fork() };
+            if outer == 0 {
+                unsafe {
+                    if libc::unshare(libc::CLONE_NEWPID | libc::CLONE_NEWNS) != 0 {
+                        libc::_exit(200);
+                    }
+                    let init = libc::fork();
+                    if init != 0 {
+                        libc::_exit(wait(init));
+                    }
+                    libc::prctl(libc::PR_SET_NAME, c"init.nanosb".as_ptr());
+                    let none = std::ptr::null();
+                    let private = libc::MS_REC | libc::MS_PRIVATE;
+                    libc::mount(none, c"/".as_ptr(), none, private, none.cast());
+                    let proc = c"proc".as_ptr();
+                    libc::mount(proc, c"/proc".as_ptr(), proc, 0, none.cast());
+                    let boot = libc::fork();
+                    if boot != 0 {
+                        libc::_exit(wait(boot));
+                    }
+                }
+                let code = match tree {
+                    Tree::Serves => serve(&dir),
+                    _ => {
+                        let pipe = fork_server(|pipe| {
+                            if tree == Tree::BecomesIt {
+                                crate::quiet::parent_is_the_workload();
+                            }
+                            program_runs(pipe);
+                            serve(&dir)
+                        });
+                        let file = std::fs::File::create(&ran).unwrap();
+                        let ran = Some(Ran(file, ran.clone()));
+                        let hold = Duration::from_secs(20);
+                        match tree {
+                            Tree::Holds => run_and_hold(&cmd, None, ran, pipe.ok(), hold),
+                            _ => exec_workload(&cmd, None, ran, pipe.ok()),
+                        }
+                    }
+                };
+                unsafe { libc::_exit(code) };
+            }
+            let mut status = 0;
+            assert_eq!(unsafe { libc::waitpid(outer, &mut status, 0) }, outer);
+            let left = std::fs::read_to_string(dir.join("left"));
+            let saved = dir.join("saved").exists();
+            let _ = std::fs::remove_dir_all(&dir);
+            (
+                left.unwrap_or("nothing said".into()),
+                saved,
+                exit_code(status),
+            )
+        }
+
+        /// The end of the programs ends neither `init` nor the boot, and with them the
+        /// VM, before the save is over; and neither counts as a program that runs.
+        #[test]
+        fn a_vm_stays_up_while_its_programs_are_ended() {
+            if !exec_agent::root_test("a_vm_stays_up_while_its_programs_are_ended") {
+                return;
+            }
+            let none = String::new;
+            let child = "(setsid sh -c 'trap \"\" TERM HUP; while :; do sleep 0.02; done' &)";
+            let runs = format!("{child}; while :; do sleep 0.02; done");
+            let ends = format!("{child}; exit 7");
+            // A headless workload that ended by itself; one that a stop ends.
+            let got = quieted("ended", Tree::Holds, &["sh", "-c", &ends], true);
+            assert_eq!(got, (none(), true, 7));
+            let got = quieted("stopped", Tree::Holds, &["sh", "-c", &runs], false);
+            assert_eq!(got, (none(), true, 128 + libc::SIGTERM));
+            let got = quieted("idle", Tree::Serves, &[], false);
+            assert_eq!(got, (none(), true, 0));
+            // Nobody holds the VM up: the workload is not ended, and is named.
+            let (left, saved, code) = quieted("works", Tree::BecomesIt, &["sleep", "3"], false);
+            assert!(left.starts_with("sleep ("), "{left}");
+            assert!(saved && code == 0, "{saved} {code}");
         }
     }
 }

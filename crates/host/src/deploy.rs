@@ -1025,7 +1025,7 @@ fn work_on_disk(sandbox_dir: &Path, windows: bool) -> Option<String> {
         match record.get("ignored").and_then(|i| i.as_str()) {
             Some("") => {
                 return Some(format!(
-                    "its last save brought all of the project's files to the project as {at}. Copy out what else you need from its disk, or remove it anyway"
+                    "its last save brought its commits and changed files to the project as {at}, and git ignores no file there. Copy out what else you need from its disk, or remove it anyway"
                 ))
             }
             Some(ignored) => {
@@ -2162,7 +2162,7 @@ pub(crate) mod tests {
         );
         super::record_saved(dir, "t1", &head, to, "").unwrap();
         let kept = super::kept_work_on(dir, true).unwrap();
-        assert!(kept.contains("all of the project's files"), "{kept}");
+        assert!(kept.contains("git ignores no file there"), "{kept}");
         // The project has to have that commit still, on a ref.
         super::record_saved(dir, "t1", &"0123abcd".repeat(5), to, "").unwrap();
         assert!(
