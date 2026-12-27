@@ -1503,7 +1503,19 @@ fn fs_call_on(stream: &mut LocalStream, request: &FsRequest) -> ExecResultT<FsRe
     })
 }
 
+/// How long an answer that has begun may pause. The agent writes one at once: of one
+/// that stops for longer nothing more comes, as a part of it was lost.
+const ANSWER_PAUSE: Duration = Duration::from_secs(20);
+
 fn fs_call_inner(stream: &mut LocalStream, request: &FsRequest) -> ExecResultT<FsResponse> {
+    fs_call_within(stream, request, ANSWER_PAUSE)
+}
+
+fn fs_call_within(
+    stream: &mut LocalStream,
+    request: &FsRequest,
+    pause: Duration,
+) -> ExecResultT<FsResponse> {
     let body = serde_json::to_vec(request)
         .map_err(|e| ExecError::Protocol(format!("serialize fs request: {}", e)))?;
     let len = (body.len() as u32).to_le_bytes();
@@ -1518,7 +1530,19 @@ fn fs_call_inner(stream: &mut LocalStream, request: &FsRequest) -> ExecResultT<F
         ));
     }
     let mut buf = vec![0u8; len];
-    stream.read_exact(&mut buf)?;
+    let mut got = 0;
+    while got < len {
+        let n = match wait_readable(stream, Instant::now() + pause)? {
+            true => stream.read(&mut buf[got..])?,
+            false => 0,
+        };
+        if n == 0 {
+            return Err(ExecError::Protocol(format!(
+                "the answer stopped after {got} of {len} bytes"
+            )));
+        }
+        got += n;
+    }
     serde_json::from_slice(&buf)
         .map_err(|e| ExecError::Protocol(format!("decode fs response: {}", e)))
 }
@@ -2569,6 +2593,37 @@ mod tests {
         }
         assert!(t0.elapsed() < Duration::from_secs(1));
         h.join().unwrap();
+    }
+
+    /// An answer of which a part was lost on the way is told, and not waited for
+    /// without end; one that comes slowly is.
+    #[test]
+    fn an_answer_that_stops_in_its_middle_is_an_error() {
+        for whole in [true, false] {
+            let (path, h) = fake_agents(1, move |s| {
+                read_frame(s);
+                let answer = serde_json::json!({"type": "ok"}).to_string();
+                s.write_all(&(answer.len() as u32).to_le_bytes()).unwrap();
+                let some = if whole { answer.len() } else { 5 };
+                for byte in &answer.as_bytes()[..some] {
+                    s.write_all(&[*byte]).unwrap();
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                let _ = s.read(&mut [0u8; 1]);
+            });
+            let mut s = LocalStream::connect(&path).unwrap();
+            let ask = FsRequest::FsWriteClose;
+            let answer = fs_call_within(&mut s, &ask, Duration::from_millis(400));
+            match (whole, answer) {
+                (true, Ok(_)) => {}
+                (false, Err(e)) => {
+                    assert!(e.to_string().contains("stopped after 5 of 13 bytes"), "{e}")
+                }
+                (_, answer) => panic!("whole: {whole}: {answer:?}"),
+            }
+            drop(s);
+            h.join().unwrap();
+        }
     }
 
     #[test]
