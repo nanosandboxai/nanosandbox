@@ -243,9 +243,14 @@ lines>`. Those lines are quoted from the stderr of the VM boot subprocess
 libkrunfw.5.dylib", and the boot child's), not from the guest console; they
 are kept in memory from the forwarded stderr, so the reason does not depend
 on where the supervisor log goes. On Windows nothing is forwarded: the lines are
-the guest kernel's, from the VM process's own log, and what the guest agent wrote
-to the console before the workload ran. A workload's own lines never name a
-damaged disk, on any system. `nanosb supervise` then exits 1
+the guest kernel's, from the VM process's own log, and the guest agent's, from the
+console. They count only when the console ended without the line by which the
+agent says that its boot is over (`NANOSB_BOOT_END_MARK`, taken out of the log; an
+agent from before gives no lines), so a workload's own are never among them. On
+macOS and Linux they count only when the workload is not known to have run.
+A start that failed because the guest found the sandbox's own disk damaged also
+has `"disk_damaged": true`; `false` or no key otherwise. A block that could not be
+read is not damage. `nanosb supervise` then exits 1
 right away (before, it went on to `running` and only stopped after the
 guest wait, ending as `stopped`). Every host front end (`nanosb_host::deploy`
 `wait_for_running*`, `wait_for_exec_channel*`, `apply::wait_running`, the
