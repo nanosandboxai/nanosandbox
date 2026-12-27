@@ -2075,6 +2075,13 @@ impl ImageManager {
                 warn!("Failed to remove {}: {}", bundle.display(), e);
                 continue;
             }
+            #[cfg(windows)]
+            crate::runtime::net_dir::forget(
+                &std::env::temp_dir(),
+                &bundle.file_name().unwrap_or_default().to_string_lossy(),
+            );
+            result.orphaned_bundles += 1;
+            result.orphaned_bundles_bytes += size;
         }
 
         // 2. Remove decompressed .tar files and stale temp files
@@ -2088,13 +2095,6 @@ impl ImageManager {
                     if name.ends_with(".tar") {
                         debug!("Removing decompressed tar: {}", name);
                         if fs::remove_file(entry.path()).is_ok() {
-            #[cfg(windows)]
-            crate::runtime::net_dir::forget(
-                &std::env::temp_dir(),
-                &bundle.file_name().unwrap_or_default().to_string_lossy(),
-            );
-            result.orphaned_bundles += 1;
-            result.orphaned_bundles_bytes += size;
                             result.decompressed_tars += 1;
                             result.decompressed_tars_bytes += size;
                         }
@@ -2184,19 +2184,6 @@ impl ImageManager {
     }
 }
 
-/// Result of a cache prune operation
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct PruneResult {
-    pub orphaned_bundles: usize,
-    pub orphaned_bundles_bytes: u64,
-    pub decompressed_tars: usize,
-    pub decompressed_tars_bytes: u64,
-    pub stale_temps: usize,
-    pub stale_temps_bytes: u64,
-    pub golden_rootfs: usize,
-    pub golden_rootfs_bytes: u64,
-    pub blobs: usize,
-    pub blobs_bytes: u64,
 /// The bundles in `bundles` that no sandbox has any more, older than `age` (a new one
 /// is marked a moment after it is made). The sandbox's process keeps its bundle
 /// locked. One without a lock file is of an earlier version, or its file system has
@@ -2247,6 +2234,19 @@ fn may_run(sandboxes: &Path) -> bool {
     }
 }
 
+/// Result of a cache prune operation
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PruneResult {
+    pub orphaned_bundles: usize,
+    pub orphaned_bundles_bytes: u64,
+    pub decompressed_tars: usize,
+    pub decompressed_tars_bytes: u64,
+    pub stale_temps: usize,
+    pub stale_temps_bytes: u64,
+    pub golden_rootfs: usize,
+    pub golden_rootfs_bytes: u64,
+    pub blobs: usize,
+    pub blobs_bytes: u64,
     pub manifests: usize,
     pub total_bytes: u64,
 }
@@ -2260,7 +2260,7 @@ fn dir_size(path: &Path) -> u64 {
             entries
                 .filter_map(|e| e.ok())
                 .map(|e| {
-                    if e.path().is_dir() {
+                    if e.file_type().is_ok_and(|t| t.is_dir()) {
                         dir_size(&e.path())
                     } else {
                         e.metadata().map(|m| m.len()).unwrap_or(0)
@@ -2279,7 +2279,7 @@ fn count_files_recursive(path: &Path) -> usize {
             entries
                 .filter_map(|e| e.ok())
                 .map(|e| {
-                    if e.file_type().is_ok_and(|t| t.is_dir()) {
+                    if e.path().is_dir() {
                         count_files_recursive(&e.path())
                     } else {
                         1
@@ -3778,19 +3778,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn test_prune_removes_tars_and_temps() {
-        let temp_dir = tempfile::TempDir::new().unwrap();
-        let manager = ImageManager::new(temp_dir.path().to_path_buf()).unwrap();
-        let blobs_dir = manager.blobs_dir();
-
-        // Create mock files
-        std::fs::write(blobs_dir.join("abc123.tar"), "decompressed").unwrap();
-        std::fs::write(blobs_dir.join("def456.tar"), "decompressed2").unwrap();
-        std::fs::write(blobs_dir.join("abc123.dl.12345"), "partial download").unwrap();
-        std::fs::write(blobs_dir.join("abc123"), "compressed blob").unwrap();
-
-        let result = manager.prune(false).unwrap();
     /// `prune` keeps the bundle of a sandbox that runs, however old it is, and one
     /// it can't tell about.
     #[test]
@@ -3849,6 +3836,19 @@ mod tests {
         assert!(!path.exists());
     }
 
+    #[test]
+    fn test_prune_removes_tars_and_temps() {
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let manager = ImageManager::new(temp_dir.path().to_path_buf()).unwrap();
+        let blobs_dir = manager.blobs_dir();
+
+        // Create mock files
+        std::fs::write(blobs_dir.join("abc123.tar"), "decompressed").unwrap();
+        std::fs::write(blobs_dir.join("def456.tar"), "decompressed2").unwrap();
+        std::fs::write(blobs_dir.join("abc123.dl.12345"), "partial download").unwrap();
+        std::fs::write(blobs_dir.join("abc123"), "compressed blob").unwrap();
+
+        let result = manager.prune(false).unwrap();
 
         assert_eq!(result.decompressed_tars, 2);
         assert_eq!(result.stale_temps, 1);
