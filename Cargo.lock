@@ -3769,6 +3769,7 @@ name = "nanosb-platform"
 version = "0.4.0"
 dependencies = [
  "libc",
+ "serde_json",
  "sha2 0.11.0",
  "tempfile",
  "url",

@@ -78,7 +78,8 @@ fn a_clone_over_a_limit_is_saved_without_limits() {
     let nanosb = env!("CARGO_BIN_EXE_nanosb");
     let clone = c.clone.display().to_string();
     let said = c.run(nanosb, &["cleanup", "--clone", &clone]);
-    let way_out = format!("nanosb cleanup --clone {clone} --no-limits");
+    let word = nanosb_platform::shell::word_or(&clone, "path");
+    let way_out = format!("nanosb cleanup --clone {word} --no-limits");
     assert!(said.contains("over a limit"), "{said}");
     assert!(said.contains(&way_out), "{said}");
     assert!(c.clone.join("work").exists());
@@ -99,8 +100,9 @@ fn a_clone_that_was_left_aside_is_told_and_found_by_its_name() {
     let nanosb = env!("CARGO_BIN_EXE_nanosb");
     let clone = c.clone.display().to_string();
     let said = c.run(nanosb, &["cleanup"]);
+    let word = nanosb_platform::shell::word_or(&clone, "path");
     assert!(
-        said.contains(&format!("nanosb cleanup --clone {clone}")),
+        said.contains(&format!("nanosb cleanup --clone {word}")),
         "{said}"
     );
     let said = c.run(nanosb, &["cleanup", "--clone", &clone]);

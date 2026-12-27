@@ -64,6 +64,7 @@ pub use nanosb_host::doctor::{
     firmware_dir_for, firmware_dir_in, install_root, looks_loadable, Kvm, Search, KVM_DEVICE,
     LIBKRUNFW,
 };
+use nanosb_platform::shell::word_or;
 
 /// One problem and how to fix it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -599,8 +600,8 @@ fn check_entitlement(
         } else {
             format!(
                 "Re-sign it: codesign --force --sign - --entitlements {} {}",
-                plist.display(),
-                exe.display()
+                word_or(&plist.to_string_lossy(), "entitlements"),
+                word_or(&exe.to_string_lossy(), "program")
             )
         },
     ));

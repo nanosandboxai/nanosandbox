@@ -2061,7 +2061,7 @@ async fn a_kill_that_cannot_save_offers_to_keep_the_clone() {
     assert!(app.panels.is_empty() && clone.join("work").exists());
     assert!(sandbox::project::is_kept_clone(&clone));
     let said = &app.system_messages.last().unwrap().content;
-    let command = format!("nanosb cleanup --clone {path}");
+    let command = sandbox::project::cleanup_command(&path);
     assert!(said.contains(&command), "{said}");
 }
 
@@ -4584,7 +4584,7 @@ mod a_start_under_way {
             let said = self.app.system_messages.iter().map(|m| &m.content);
             let said: Vec<_> = said.filter(|m| m.contains(&clone)).collect();
             assert_eq!(said.len(), 1, "{said:?}");
-            let how = format!("nanosb cleanup --clone {clone}");
+            let how = sandbox::project::cleanup_command(&clone);
             assert!(said[0].contains(&how), "{said:?}");
             let project = project.canonicalize().unwrap().display().to_string();
             assert!(said[0].contains(&project), "{said:?}");
@@ -5091,7 +5091,7 @@ mod a_start_under_way {
             );
             assert!(!said.contains("nanosb cleanup"), "{said}");
             let said = left(None);
-            let how = format!("nanosb cleanup --clone {}", clone.display());
+            let how = sandbox::project::cleanup_command(&clone.to_string_lossy());
             assert!(
                 said.contains("made elsewhere") && said.contains(&how),
                 "{said}"
