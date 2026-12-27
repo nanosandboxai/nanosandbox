@@ -283,7 +283,8 @@ In detail:
   branch to `refs/nanosb/<id>`, its other branches, its tags, a detached HEAD, stashes
   and other worktrees with work of their own to `refs/nanosb-more/<id>/…`, and
   its contents in Git LFS to your LFS store, each checked (up to 64 GB at
-  once; one that the sandbox has and that can't be brought counts as left there).
+  once; one that the sandbox has and that can't be brought counts as left there until your
+  store has it, also after you merged its commit: `lfs-due.json` in the sandbox's folder).
   That is done twice: first while programs still run, as it takes the longest, then
   they are ended (SIGTERM and SIGHUP, 5 s, SIGKILL; a kill gives them 1 s, and nothing new
   starts), and what they wrote meanwhile is saved the same way. Only that second
@@ -314,7 +315,10 @@ In detail:
   `refs/nanosb/<id>` (one made by an earlier version keeps the branch its own
   first start made). Repositories inside the project (a clone, a submodule) with work of
   their own are named, not brought, and so is a folder or a repository there that
-  can't be read. Each complete save is recorded for its
+  can't be read, and a changed file that git was told not to look at (`git update-index
+  --skip-worktree`, `--assume-unchanged`). A commit that only a tag holds in a
+  repository inside the project is not noticed: a clone's own release tags look the
+  same. Each complete save is recorded for its
   run; without one (a forced stop, a supervisor or a computer that stopped
   meanwhile, or a save that could not bring everything) the sandbox's work
   counts as unsaved: `nanosb rm`, `nanosb gc`, `nanosb apply --prune`, the TUI's
@@ -330,7 +334,7 @@ In detail:
   question before a remove says so. The save is complete all the same. (A save by
   0.4.0-rc5 or earlier did not end programs first: it may lack what they wrote last.)
   A complete save also counts only as long as a ref of the project has its commit:
-  delete `refs/nanosb/<id>` without merging it, and the sandbox counts as unsaved
+  delete `refs/nanosb/<id>`, or one under `refs/nanosb-more/<id>/`, without merging it, and the sandbox counts as unsaved
   again. So nothing deletes a sandbox
   with an `isolated` workspace on the word of its record, however complete its last
   save was. `nanosb rm`, `nanosb gc`, `nanosb apply --prune` (its `--dry-run` says

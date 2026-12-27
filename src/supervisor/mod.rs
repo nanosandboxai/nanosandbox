@@ -1452,9 +1452,10 @@ fn releases(cancelled: bool, killed: bool) -> bool {
 /// ended every program there before its last part, and held the disks.
 fn saves_at_end(released: Option<Duration>, saved: bool, ended: bool) -> bool {
     match released {
-        None => true,
+        // Also where a Stop came while it was finished off, and the guest is still held.
+        _ if saved => false,
         Some(_) if ended => false,
-        Some(_) => !saved,
+        _ => true,
     }
 }
 
@@ -1662,7 +1663,12 @@ fn record_work_of(
         .as_ref()
         .and_then(|sb| sb.work_state())
         .map(|w| match w {
-            runtime::runtime::WorkState::Saved { head, to, ignored } => Ok((head, to, ignored)),
+            runtime::runtime::WorkState::Saved {
+                head,
+                to,
+                ignored,
+                more,
+            } => Ok((head, to, ignored, more)),
             runtime::runtime::WorkState::Unsaved(why) => Err((why, false)),
             runtime::runtime::WorkState::Stuck(why) => Err((why, true)),
         });
@@ -1678,8 +1684,8 @@ fn record_work_of(
         }
     }
     let done = match work {
-        Some(Ok((head, to, ignored))) => {
-            nanosb_host::deploy::record_saved(sandbox_dir, run, &head, &to, &ignored)
+        Some(Ok((head, to, ignored, more))) => {
+            nanosb_host::deploy::record_saved(sandbox_dir, run, &head, &to, &ignored, &more)
         }
         Some(Err(why)) => nanosb_host::deploy::record_work(sandbox_dir, run, Err(why)),
         None if ended => nanosb_host::deploy::record_work_ended(sandbox_dir, run),
@@ -4348,7 +4354,7 @@ exit 0
             (soon, false, false, true),
             // Not released (a Stop cut the save), or no workload that ended.
             (None, false, false, true),
-            (None, true, false, true),
+            (None, true, false, false),
             (None, false, true, true),
         ] {
             assert_eq!(

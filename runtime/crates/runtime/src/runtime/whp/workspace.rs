@@ -222,7 +222,8 @@ fn guest_git_as_owner<'a>(target: &'a str, args: &[&'a str]) -> Vec<&'a str> {
 }
 
 /// [`Workspace::commit_guest`]'s script: `$1` is the checkout, `$2` says
-/// what ends the sandbox (`stop`, `kill`). Each line `LEFT <what>` on its
+/// what ends the sandbox (`stop`, `kill`), `$3` is `quiet` once nothing else runs
+/// there: locks in its git directory are left by a git that was killed then. Each line `LEFT <what>` on its
 /// output names work it could not take, or could not look at: that stays in the
 /// sandbox alone. Each line `IGNORED <path>` names what git ignores, which no
 /// save takes.
@@ -235,7 +236,7 @@ fn guest_git_as_owner<'a>(target: &'a str, args: &[&'a str]) -> Vec<&'a str> {
 /// (`rev-parse --show-toplevel`), the one `worktree list` uses, and by the git
 /// directory they share.
 const COMMIT_GUEST: &str = r#"cd "$1" || exit 1
-why=$2
+why=$2 quiet=$3
 export LC_ALL=C
 g() { git -c safe.directory=* -c core.hooksPath=/dev/null -c core.quotePath=false "$@"; }
 left() { printf 'LEFT %s\n' "$*"; }
@@ -275,6 +276,28 @@ ignored() {
     [ -z "$p" ] || printf 'IGNORED %s%s\n' "$2" "$p"
   done
 }
+# Files in the repository $1, named from $2 on, that git was told not to look at and
+# that were changed.
+hidden() { (
+  cd "$1" || return
+  g ls-files -v | sed -n 's/^[a-zS] //p' | while IFS= read -r f; do
+    case $f in
+      '"'*) left "the file $2$f, which git was told not to look at"; continue ;;
+    esac
+    # (Not there: a sparse checkout.)
+    if [ -L "$f" ]; then now=$(printf %s "$(readlink "$f")" | g hash-object --stdin)
+    elif [ -f "$f" ]; then now=$(g hash-object -- "$f")
+    else continue; fi
+    was=$(g ls-files -s -- ":(literal)$f" | cut -d' ' -f2)
+    [ -n "$now" ] && [ "$now" = "$was" ] \
+      || left "the changes in the file $2$f, which git was told not to look at (skip-worktree)"
+  done
+); }
+if [ "$quiet" = quiet ]; then
+  c=$(common .)
+  [ -z "$c" ] || find "$c" \( -path "$c/lfs" -o -path "$c/modules" \) -prune \
+    -o -name '*.lock' -type f -exec rm -f {} +
+fi
 save || left "the changes in $(pwd) could not be committed"
 old=$(g for-each-ref --format='%(refname)' refs/nanosb-out) || left "its marked commits could not be listed"
 for r in $old; do g update-ref -d "$r"; done
@@ -286,12 +309,14 @@ for s in $stashes; do
   i=$((i+1))
 done
 ignored . ""
+hidden . ""
 here=$(g rev-parse --show-toplevel)
 all=$(g worktree list --porcelain) || left "its other worktrees could not be listed"
 printf '%s\n' "$all" | sed -n 's/^worktree //p' | while IFS= read -r w; do
   [ "$w" = "$here" ] && continue
   ( cd "$w" 2>/dev/null && save ) || { left "the changes in the worktree $w could not be committed"; continue; }
   ignored "$w" "$w/"
+  hidden "$w" "$w/"
   ( cd "$w" && g symbolic-ref -q HEAD >/dev/null ) && continue
   n=$(basename "$w")
   g update-ref "refs/nanosb-out/worktree/$n" "$(cd "$w" && g rev-parse HEAD)" 2>/dev/null \
@@ -308,6 +333,7 @@ inner 2>/dev/null | while IFS= read -r d; do
   [ -n "$mine" ] && [ "$(common "$r")" = "$mine" ] && continue
   own_work "$r" && left "the repository ${r#./} inside it, which has work of its own"
   ignored "$r" "${r#./}/"
+  hidden "$r" "${r#./}/"
 done
 # A folder nobody here may read, unless git ignores it anyway.
 inner 2>&1 >/dev/null | sed -n "s/^find: '*\(.*[^']\)'*: Permission denied$/\1/p" | while IFS= read -r p; do
@@ -361,6 +387,8 @@ pub(super) struct Saved {
     pub left: Vec<String>,
     /// What git ignores, which stayed there too ([`ignored_entries`]).
     pub ignored: String,
+    /// The refs its other work is in, and their commits.
+    pub more: Vec<(String, String)>,
 }
 
 /// Per-sandbox workspace state.
@@ -380,6 +408,13 @@ pub(super) struct Workspace {
     /// What the last fetch could not bring: then the sandbox has work the
     /// project lacks.
     left: Mutex<Option<String>>,
+    /// Where the contents in Git LFS that are still to come are kept, in the
+    /// sandbox's folder: they outlive this run
+    /// ([`crate::runtime::workspace_fetch::Ledger`]).
+    pub lfs_due: Option<PathBuf>,
+    /// The refs that a save brought beside the sandbox's branch
+    /// ([`Saved::more`]).
+    others: Mutex<Vec<String>>,
     /// How a long save is followed and ended ([`Workspace::save`]).
     pub progress: crate::runtime::workspace_fetch::Progress,
     /// Held while a save runs.
@@ -426,6 +461,8 @@ impl Workspace {
             state: Mutex::new((None, None)),
             lfs: Mutex::new(None),
             left: Mutex::new(None),
+            lfs_due: None,
+            others: Default::default(),
             progress: Default::default(),
             busy: Mutex::new(()),
             give_ups: Default::default(),
@@ -583,36 +620,68 @@ impl Workspace {
     /// `refs/nanosb/<id>`, never a branch of the user's (they merge it, with
     /// `/apply` or git). Returns the ref written.
     pub fn pull_guest(&self, client: &dyn Guest) -> Result<String> {
+        self.pull_since(client, &[])
+    }
+
+    /// [`Self::pull_guest`] without the commits up to `had`, which the project has.
+    /// Only once nothing changes the guest's refs any more.
+    fn pull_since(&self, client: &dyn Guest, had: &[String]) -> Result<String> {
+        use crate::runtime::workspace_fetch::{fetch_bundle, fetch_since, Since};
         let (branch, _) = self.guest_head(client)?;
         let out = format!("{WS_GUEST_DIR}/{OUT}");
         // Its branches and tags, and what `commit_guest` marked: a detached
         // HEAD, stashes, other worktrees.
-        let args = guest_git(
-            &self.target,
-            &[
-                "bundle",
-                "create",
-                "-q",
-                &out,
-                "--branches",
-                "--tags",
-                "--glob=refs/nanosb-out/*",
-            ],
-        );
-        Self::exec(client, &args, "guest bundle")?;
+        let mut all = vec!["--branches", "--tags", "--glob=refs/nanosb-out/*"];
+        all.push("--not");
+        all.extend(had.iter().map(String::as_str));
+        let ask = |args: &[&str], what: &str| -> Result<String> {
+            Self::exec(client, &guest_git(&self.target, args), what)
+        };
+        let new = had.is_empty() || {
+            let mut args = vec!["rev-list", "-1"];
+            args.extend(&all);
+            !ask(&args, "what is new in the guest")?.trim().is_empty()
+        };
+        if new {
+            let mut args = vec!["bundle", "create", "-q", &out];
+            args.extend(&all);
+            ask(&args, "guest bundle")?;
+        }
         let private = self.dir.with_file_name("ws-host");
         let git = || self.repo.git();
-        let mut done =
-            crate::runtime::workspace_fetch::fetch_bundle(&git, &self.dir, OUT, &private, &branch)
-                .map_err(ws_error)?;
+        let due = self.lfs_due.as_deref();
+        let done = match had {
+            [] => fetch_bundle(&git, &self.dir, OUT, &private, &branch, due),
+            _ => {
+                let format = "--format=%(objectname) %(refname)";
+                let of = ["refs/heads", "refs/tags", "refs/nanosb-out"];
+                let mut args = vec!["for-each-ref", format];
+                args.extend(of);
+                let since = Since {
+                    had,
+                    refs: &ask(&args, "guest refs")?,
+                };
+                let name = new.then_some(OUT);
+                fetch_since(&git, &self.dir, name, &private, &branch, due, &since)
+            }
+        };
+        let mut done = done.map_err(ws_error)?;
         let _ = std::fs::remove_file(self.dir.join(OUT));
         let refused = done.unsaved();
         let mut over = None;
         if !done.lfs.is_empty() {
             let files = std::mem::take(&mut done.lfs);
             let left = self.bring_lfs(client, &git, &files, &private);
+            // What the sandbox has not either never comes.
+            let still = left.kept.iter().chain(&left.over).cloned().collect();
+            crate::runtime::workspace_fetch::Ledger::keep(due, still).map_err(ws_error)?;
             over = done.left_lfs(left);
         }
+        let mut others = self.others.lock().unwrap_or_else(|p| p.into_inner());
+        others.extend(done.others.iter().cloned());
+        others.sort();
+        others.dedup();
+        drop(others);
         let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
         // As it came: the guest may have committed since it was asked.
         st.0 = Some(done.head.clone());
@@ -674,10 +743,8 @@ impl Workspace {
         let has = Self::exec_cmd(client, "sh", &args, "guest LFS contents");
         // (What the project has already is not missed, whatever the guest said.)
         let mut left = take_lfs(git, &shared, private, files, LFS_TOTAL_MAX, &self.progress);
-        let there = |path: &String| match &has {
-            Ok(has) => files.iter().any(|(p, oid, _)| {
-                p == path && has.lines().any(|l| l.strip_prefix("HAS ") == Some(oid))
-            }),
+        let there = |(_, oid, _): &crate::runtime::workspace_fetch::LfsFile| match &has {
+            Ok(has) => has.lines().any(|l| l.strip_prefix("HAS ") == Some(oid)),
             // Nobody could look.
             Err(_) => true,
         };
@@ -695,9 +762,17 @@ impl Workspace {
     /// user, with no hooks.
     /// Returns what it could not take, and what git ignores there
     /// ([`ignored_entries`]).
-    pub fn commit_guest(&self, client: &dyn Guest, kill: bool) -> Result<(Vec<String>, String)> {
+    ///
+    /// `quiet`: nothing else runs there any more.
+    pub fn commit_guest(
+        &self,
+        client: &dyn Guest,
+        kill: bool,
+        quiet: bool,
+    ) -> Result<(Vec<String>, String)> {
         let why = if kill { "kill" } else { "stop" };
-        let args = ["-c", COMMIT_GUEST, "sh", &self.target, why];
+        let quiet = if quiet { "quiet" } else { "" };
+        let args = ["-c", COMMIT_GUEST, "sh", &self.target, why, quiet];
         let r = client
             .run("sh", &args, true)
             .map_err(|e| ws_error(format!("guest commit: exec: {e}")))?;
@@ -744,10 +819,21 @@ impl Workspace {
         }
         self.progress.stop.store(false, Ordering::SeqCst);
         let _stopping = crate::runtime::workspace_fetch::Stopping::on(&self.progress.stop);
-        let first = self.commit_guest(client, kill);
+        self.others
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clear();
+        let first = self.commit_guest(client, kill, false);
         self.step()?;
-        if let Err(e) = first.and_then(|_| self.pull_guest(client)) {
-            debug!("the save while its programs run: {e}");
+        let first = first.and_then(|_| self.pull_guest(client));
+        // What the second part need not bring again.
+        let mut had = Vec::new();
+        match first {
+            Ok(dest) => {
+                had.extend(self.brought(&dest)?.into_iter().map(|(_, id)| id));
+                had.truncate(500);
+            }
+            Err(e) => debug!("the save while its programs run: {e}"),
         }
         self.step()?;
         let grace = if kill { KILL_GRACE } else { QUIET_GRACE };
@@ -757,10 +843,17 @@ impl Workspace {
             ))
         })?;
         self.step()?;
-        let (mut left, ignored) = self.commit_guest(client, kill)?;
+        let (mut left, ignored) = self.commit_guest(client, kill, true)?;
         self.step()?;
-        // All of it, whatever an earlier round brought.
-        let dest = self.pull_guest(client)?;
+        let dest = match self.pull_since(client, &had) {
+            // The branch was moved back, or the project lost what came: all of it.
+            Err(e) if !had.is_empty() => {
+                debug!("the save of what is new: {e}");
+                self.step()?;
+                self.pull_guest(client)?
+            }
+            done => done?,
+        };
         left.extend(self.left_behind());
         let head = self
             .state
@@ -777,12 +870,30 @@ impl Workspace {
                 "{dest} is not the sandbox's commit {head} that came"
             )));
         }
+        let mut more = self.brought(&dest)?;
+        more.retain(|(name, _)| *name != dest);
         Ok(Saved {
             head,
             to: dest,
             left,
             ignored,
+            more,
         })
+    }
+
+    /// The refs that this save brought, the sandbox's branch in `dest`, and the commits
+    /// they are at.
+    fn brought(&self, dest: &str) -> Result<Vec<(String, String)>> {
+        use crate::runtime::workspace_fetch::commits_of;
+        let git = || self.repo.git();
+        let others = self
+            .others
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        let mut all = commits_of(&git, dest, &[dest.to_string()]).map_err(ws_error)?;
+        all.extend(commits_of(&git, "refs/nanosb-more", &others).map_err(ws_error)?);
+        Ok(all)
     }
 
     /// What to tell the user of a save that did not bring everything: `why`,
@@ -1162,6 +1273,7 @@ mod tests {
                     quiet: &|| Ok(()),
                 },
                 false,
+                false,
             )
             .unwrap();
         left.sort();
@@ -1266,6 +1378,170 @@ mod tests {
             left[0].starts_with("bad.bin: ") && !left[0].contains("nowhere"),
             "{left:?}"
         );
+    }
+
+    /// A content that stayed behind counts as left until the project's store has it, also
+    /// once the user merged its commit, and for a later start.
+    #[test]
+    fn contents_in_git_lfs_are_due_until_they_come() {
+        use sha2::{Digest, Sha256};
+        let tmp = tempfile::tempdir().unwrap();
+        let (src, clone, _) = saved_case(tmp.path());
+        let due = tmp.path().join("lfs-due.json");
+        let start = |id: &str| {
+            let mut ws = Workspace::new(&project(&src), id, &tmp.path().join(id)).unwrap();
+            ws.target = clone.to_string_lossy().replace('\\', "/");
+            ws.lfs_due = Some(due.clone());
+            std::fs::create_dir_all(&ws.dir).unwrap();
+            ws
+        };
+        let save = |ws: &Workspace| {
+            let guest = Here {
+                shared: ws.dir.clone(),
+                after: &|_| {},
+                quiet: &|| Ok(()),
+            };
+            ws.save(&guest, false).unwrap()
+        };
+        let oid: String = Sha256::digest("good")
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let text =
+            format!("version https://git-lfs.github.com/spec/v1\noid sha256:{oid}\nsize 4\n");
+        std::fs::write(clone.join("a.bin"), text).unwrap();
+        let place = |repo: &Path| {
+            let dir = repo.join(".git/lfs/objects").join(&oid[..2]);
+            dir.join(&oid[2..4]).join(&oid)
+        };
+        std::fs::create_dir_all(place(&clone).parent().unwrap()).unwrap();
+        std::fs::write(place(&clone), "evil").unwrap();
+        let saved = save(&start("0a0a0a0a"));
+        assert!(saved.left[0].starts_with("a.bin: "), "{:?}", saved.left);
+
+        git(&src, &["merge", "-q", &saved.to]);
+        for id in ["0b0b0b0b", "0c0c0c0c"] {
+            let left = save(&start(id)).left;
+            assert!(
+                left.len() == 1 && left[0].starts_with("a.bin: "),
+                "{left:?}"
+            );
+        }
+        std::fs::write(place(&clone), "good").unwrap();
+        let left = save(&start("0d0d0d0d")).left;
+        assert!(left.is_empty(), "{left:?}");
+        assert_eq!(std::fs::read_to_string(place(&src)).unwrap(), "good");
+        assert!(!due.exists());
+    }
+
+    /// The part of a save after the programs ended brings only what is new, on every
+    /// ref; and all of it where the branch was moved back meanwhile.
+    #[test]
+    fn the_second_part_of_a_save_brings_only_what_is_new() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (src, clone, ws) = saved_case(tmp.path());
+        // What can't be packed small.
+        let mut noise = Vec::with_capacity(1 << 20);
+        let mut x = 0x9e37_79b9_7f4a_7c15u64;
+        while noise.len() < 1 << 20 {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            noise.extend(x.to_le_bytes());
+        }
+        std::fs::write(clone.join("noise"), noise).unwrap();
+        git(&clone, &["add", "."]);
+        git(&clone, &["commit", "-q", "-m", "noise"]);
+        git(&clone, &["branch", "side"]);
+        let sizes = Mutex::new(Vec::new());
+        let bundle = ws.dir.join(OUT);
+        let after = |args: &[&str]| {
+            if args.contains(&"bundle") {
+                sizes
+                    .lock()
+                    .unwrap()
+                    .push(std::fs::metadata(&bundle).map_or(0, |m| m.len()));
+            }
+        };
+        let wt = tmp.path().join("wt").display().to_string();
+        let last = || {
+            std::fs::write(clone.join("last"), "l").unwrap();
+            git(&clone, &["worktree", "add", "-q", &wt, "side"]);
+            git(&clone, &["branch", "at-the-tip"]);
+            std::fs::write(tmp.path().join("wt/on-side"), "s").unwrap();
+            Ok(())
+        };
+        let guest = Here {
+            shared: ws.dir.clone(),
+            after: &after,
+            quiet: &last,
+        };
+        let saved = ws.save(&guest, false).unwrap();
+        assert!(saved.left.is_empty(), "{:?}", saved.left);
+        let sizes = sizes.into_inner().unwrap();
+        assert!(sizes.len() == 2 && sizes[0] > 1 << 20, "{sizes:?}");
+        assert!(sizes[1] < 10_000, "{sizes:?}");
+        assert_eq!(git(&src, &["show", &format!("{}:last", saved.to)]), "l");
+        let side = "refs/nanosb-more/0a0a0a0a/branch/side";
+        assert_eq!(git(&src, &["show", &format!("{side}:on-side")]), "s");
+        let id = git(&src, &["rev-parse", side]).trim().to_string();
+        assert_eq!(saved.more, [(side.to_string(), id)]);
+
+        let back = || {
+            git(&clone, &["reset", "-q", "--hard", "HEAD~2"]);
+            git(&clone, &["branch", "-D", "-q", "at-the-tip"]);
+            Ok(())
+        };
+        let guest = Here {
+            shared: ws.dir.clone(),
+            after: &|_| {},
+            quiet: &back,
+        };
+        let saved = ws.save(&guest, false).unwrap();
+        assert_eq!(saved.head, git(&clone, &["rev-parse", "HEAD"]).trim());
+        assert_eq!(git(&src, &["rev-parse", &saved.to]).trim(), saved.head);
+    }
+
+    /// Changes git was told not to look at are named; a git killed in the middle leaves
+    /// a lock that does not stop the save.
+    #[test]
+    fn hidden_changes_are_named_and_old_locks_go() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (_, clone, ws) = saved_case(tmp.path());
+        for f in ["skip", "assume", "same", "a b"] {
+            std::fs::write(clone.join(f), "1").unwrap();
+        }
+        git(&clone, &["add", "."]);
+        git(&clone, &["commit", "-q", "-m", "files"]);
+        git(
+            &clone,
+            &["update-index", "--skip-worktree", "skip", "same", "a b"],
+        );
+        git(&clone, &["update-index", "--assume-unchanged", "assume"]);
+        let guest = |quiet| Here {
+            shared: ws.dir.clone(),
+            after: &|_| {},
+            quiet,
+        };
+        let left = ws.save(&guest(&|| Ok(())), false).unwrap().left;
+        assert!(left.is_empty(), "{left:?}");
+        for f in ["skip", "assume", "a b"] {
+            std::fs::write(clone.join(f), "2").unwrap();
+        }
+        let killed = || {
+            std::fs::write(clone.join("new"), "n").unwrap();
+            std::fs::write(clone.join(".git/index.lock"), "").unwrap();
+            std::fs::write(clone.join(".git/HEAD.lock"), "").unwrap();
+            Ok(())
+        };
+        let saved = ws.save(&guest(&killed), false).unwrap();
+        let said = |f: &str| {
+            format!(
+                "the changes in the file {f}, which git was told not to look at (skip-worktree)"
+            )
+        };
+        assert_eq!(saved.left, ["a b", "assume", "skip"].map(said));
+        assert_eq!(git(&clone, &["show", "HEAD:new"]), "n");
     }
 
     /// A commit only a tag holds comes along; the project's own tags do not count as
@@ -1390,7 +1666,7 @@ mod tests {
         let out = Command::new("sh")
             .args(["-c", COMMIT_GUEST, "sh"])
             .arg(&repo)
-            .arg("kill")
+            .args(["kill", "quiet"])
             .output()
             .unwrap();
         assert!(out.status.success());

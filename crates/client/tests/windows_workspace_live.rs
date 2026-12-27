@@ -150,9 +150,12 @@ fn host_repo(root: &Path) -> PathBuf {
 fn goes_only_when_told_to(name: &str, saved: &str) {
     let (code, out, err) = nanosb(&["rm", name]);
     assert_ne!(code, 0, "{out}");
-    for part in [saved, "git ignores", "after the save", "--discard-unsaved"] {
+    for part in [saved, "git ignores", "--discard-unsaved"] {
         assert!(err.contains(part), "{part}: {out}{err}");
     }
+    // A save counts only once every program there was ended: nothing can be written
+    // after it, and nothing says so.
+    assert!(!err.contains("after the save"), "{out}{err}");
     // Nor does a new sandbox of that name take its disk.
     let (code, out, err) = nanosb(&["run", "-d", "--name", name, &image()]);
     assert_ne!(code, 0, "{out}");
@@ -489,6 +492,24 @@ fn a_headless_run_saves_its_work_before_its_vm_ends() {
     assert!(
         try_git(&repo, &["rev-parse", "-q", "--verify", &review]).is_some(),
         "no save"
+    );
+    // With its disks held since the save, the VM still ends at once, by itself and with
+    // the workload's own exit code.
+    let state: serde_json::Value = serde_json::from_str(&state).unwrap();
+    let ended = state["exited_at_ms"].as_u64().unwrap();
+    let written = repo.join(".git").join(&review);
+    let saved = std::fs::metadata(written).unwrap().modified().unwrap();
+    let saved = saved
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    assert!(ended.abs_diff(saved) < 30_000, "saved {saved}, {state}");
+    assert_ne!(state["exit_code"], 255, "{state}");
+    assert!(
+        !state["notices"]
+            .to_string()
+            .contains("not all brought back"),
+        "{state}"
     );
     // What was written there came, not only a ref.
     assert_eq!(git(&repo, &["show", &format!("{review}:held.txt")]), "held");
