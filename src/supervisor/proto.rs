@@ -323,7 +323,10 @@ pub fn process_is_stopped(pid: i32) -> bool {
 }
 
 fn exec_client(ctx: &Ctx) -> ExecClient {
-    ExecClient::new(ctx.sandbox_dir.join("exec.sock"))
+    let dir = ctx.sandbox_dir.to_path_buf();
+    // (Suspended by a pause, or for a snapshot's copy.)
+    let still = move || read_current_state(&dir).pid.is_some_and(process_is_stopped);
+    ExecClient::new(ctx.sandbox_dir.join("exec.sock")).with_standstill(still)
 }
 
 /// Answer `req`. `next`: a line that was read meanwhile and is the next request.

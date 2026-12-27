@@ -482,7 +482,11 @@ pub struct ExecClient {
     /// The word its commands name once it made the guest quiet
     /// ([`Self::quiesce`]).
     quiet: std::sync::Mutex<String>,
+    /// Whether the VM stands still now ([`Self::with_standstill`]).
+    still: Option<Standstill>,
 }
+
+type Standstill = std::sync::Arc<dyn Fn() -> bool + Send + Sync>;
 
 impl ExecClient {
     /// Create a client for the sandbox's exec socket path. Offers exec channel
@@ -499,7 +503,15 @@ impl ExecClient {
             files_as_user: false,
             cut: None,
             quiet: Default::default(),
+            still: None,
         }
+    }
+
+    /// `still` says whether the VM is suspended now (a pause, a snapshot): that time
+    /// does not count when an answer stops in its middle.
+    pub fn with_standstill(mut self, still: impl Fn() -> bool + Send + Sync + 'static) -> Self {
+        self.still = Some(std::sync::Arc::new(still));
+        self
     }
 
     /// Make directories ([`Self::fs_mkdir`]) and streamed files
@@ -1491,8 +1503,12 @@ fn read_len(stream: &mut LocalStream) -> ExecResultT<Option<usize>> {
 
 /// Send one fs request on an already-open connection and read its response.
 /// A socket timeout surfaces as `Io(TimedOut)` on every platform.
-fn fs_call_on(stream: &mut LocalStream, request: &FsRequest) -> ExecResultT<FsResponse> {
-    fs_call_inner(stream, request).map_err(|e| match e {
+fn fs_call_on(
+    stream: &mut LocalStream,
+    request: &FsRequest,
+    stops: &Stops,
+) -> ExecResultT<FsResponse> {
+    fs_call_inner(stream, request, stops).map_err(|e| match e {
         ExecError::Io(io) if io.kind() == std::io::ErrorKind::WouldBlock => {
             ExecError::Io(std::io::Error::new(
                 std::io::ErrorKind::TimedOut,
@@ -1503,18 +1519,39 @@ fn fs_call_on(stream: &mut LocalStream, request: &FsRequest) -> ExecResultT<FsRe
     })
 }
 
-/// How long an answer that has begun may pause. The agent writes one at once: of one
+/// How long an answer that has begun may stop. The agent writes one at once: of one
 /// that stops for longer nothing more comes, as a part of it was lost.
-const ANSWER_PAUSE: Duration = Duration::from_secs(20);
+const ANSWER_STOPS: Duration = Duration::from_secs(20);
 
-fn fs_call_inner(stream: &mut LocalStream, request: &FsRequest) -> ExecResultT<FsResponse> {
-    fs_call_within(stream, request, ANSWER_PAUSE)
+/// The limit for an answer that stops in its middle.
+#[derive(Clone)]
+struct Stops {
+    after: Duration,
+    still: Option<Standstill>,
 }
 
-fn fs_call_within(
+impl Stops {
+    /// Wait for more of the answer; `false` once the limit has passed while the VM
+    /// ran.
+    fn more(&self, stream: &LocalStream) -> ExecResultT<bool> {
+        let mut waited = Duration::ZERO;
+        while waited < self.after {
+            let look = (self.after - waited).min(Duration::from_secs(1));
+            if wait_readable(stream, Instant::now() + look)? {
+                return Ok(true);
+            }
+            if !self.still.as_ref().is_some_and(|still| still()) {
+                waited += look;
+            }
+        }
+        Ok(false)
+    }
+}
+
+fn fs_call_inner(
     stream: &mut LocalStream,
     request: &FsRequest,
-    pause: Duration,
+    stops: &Stops,
 ) -> ExecResultT<FsResponse> {
     let body = serde_json::to_vec(request)
         .map_err(|e| ExecError::Protocol(format!("serialize fs request: {}", e)))?;
@@ -1532,7 +1569,7 @@ fn fs_call_within(
     let mut buf = vec![0u8; len];
     let mut got = 0;
     while got < len {
-        let n = match wait_readable(stream, Instant::now() + pause)? {
+        let n = match stops.more(stream)? {
             true => stream.read(&mut buf[got..])?,
             false => 0,
         };
@@ -1555,9 +1592,18 @@ impl ExecClient {
         self.connect()
     }
 
+    fn stops(&self) -> Stops {
+        Stops {
+            after: self
+                .io_timeout
+                .map_or(ANSWER_STOPS, |t| t.min(ANSWER_STOPS)),
+            still: self.still.clone(),
+        }
+    }
+
     fn simple_call(&self, request: &FsRequest) -> ExecResultT<FsResponse> {
         let mut stream = self.connect_fs()?;
-        fs_call_on(&mut stream, request)
+        fs_call_on(&mut stream, request, &self.stops())
     }
 
     fn fs_ok(resp: FsResponse) -> ExecResultT<()> {
@@ -1629,8 +1675,10 @@ impl ExecClient {
                 mode,
                 workload_user: self.files_as_user,
             },
+            &self.stops(),
         )?)?;
-        Ok(FsWriteStream { stream })
+        let stops = self.stops();
+        Ok(FsWriteStream { stream, stops })
     }
 
     /// Write a stream of chunks to a file: open, send each chunk, close.
@@ -1731,6 +1779,7 @@ impl ExecClient {
 /// [`ExecClient::fs_write_stream_open`].
 pub struct FsWriteStream {
     stream: LocalStream,
+    stops: Stops,
 }
 
 impl FsWriteStream {
@@ -1741,12 +1790,17 @@ impl FsWriteStream {
             &FsRequest::FsWriteChunk {
                 data_base64: nanosb_protocol::base64_encode(data),
             },
+            &self.stops,
         )?)
     }
 
     /// Flush and close the stream.
     pub fn close(mut self) -> ExecResultT<()> {
-        ExecClient::fs_ok(fs_call_on(&mut self.stream, &FsRequest::FsWriteClose)?)
+        ExecClient::fs_ok(fs_call_on(
+            &mut self.stream,
+            &FsRequest::FsWriteClose,
+            &self.stops,
+        )?)
     }
 }
 
@@ -2611,9 +2665,11 @@ mod tests {
                 }
                 let _ = s.read(&mut [0u8; 1]);
             });
-            let mut s = LocalStream::connect(&path).unwrap();
-            let ask = FsRequest::FsWriteClose;
-            let answer = fs_call_within(&mut s, &ask, Duration::from_millis(400));
+            // The limit of the client counts when it is the shorter one.
+            let client = ExecClient::new(&path).with_io_timeout(Duration::from_millis(400));
+            let began = Instant::now();
+            let answer = client.simple_call(&FsRequest::FsWriteClose);
+            assert!(began.elapsed() < Duration::from_secs(3));
             match (whole, answer) {
                 (true, Ok(_)) => {}
                 (false, Err(e)) => {
@@ -2621,9 +2677,32 @@ mod tests {
                 }
                 (_, answer) => panic!("whole: {whole}: {answer:?}"),
             }
-            drop(s);
             h.join().unwrap();
         }
+    }
+
+    /// While the VM is suspended nothing comes, and that is no loss.
+    #[test]
+    fn an_answer_goes_on_after_the_vm_stood_still() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let still = std::sync::Arc::new(AtomicBool::new(false));
+        let paused = still.clone();
+        let (path, h) = fake_agents(1, move |s| {
+            read_frame(s);
+            let answer = serde_json::json!({"type": "ok"}).to_string();
+            s.write_all(&(answer.len() as u32).to_le_bytes()).unwrap();
+            s.write_all(&answer.as_bytes()[..5]).unwrap();
+            paused.store(true, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_secs(2));
+            paused.store(false, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(100));
+            s.write_all(&answer.as_bytes()[5..]).unwrap();
+        });
+        let client = ExecClient::new(&path)
+            .with_io_timeout(Duration::from_millis(500))
+            .with_standstill(move || still.load(Ordering::SeqCst));
+        client.simple_call(&FsRequest::FsWriteClose).unwrap();
+        h.join().unwrap();
     }
 
     #[test]
