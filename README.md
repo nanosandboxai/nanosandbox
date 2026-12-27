@@ -1024,7 +1024,10 @@ sandbox, keep the panel), `/restart [n|name] [--discard-unsaved]` (re-boot it in
 `/reconnect` (re-attach the panel's terminal to its running agent session,
 replaying the buffered screen; if the sandbox stopped, redeploy it from its
 saved config first), `/pause` and `/resume` (freeze/thaw a running
-sandbox), `/exec <cmd>` (run in an exec-channel sandbox),
+sandbox), `/env KEY=VALUE` (set a variable of the panel's sandbox: it gets it when it
+starts again, so the TUI offers to restart it, in the same project clone; `n` leaves
+that to a later `/restart`), `/env` (list the variables, never their values),
+`/exec <cmd>` (run in an exec-channel sandbox),
 `/mounts`, and `/apply` (fast-forward-merge `refs/nanosb/<id>` into your
 branch). Registered projects can be listed and switched with `/projects` and
 `/project <n|path>` — panels from different projects coexist in one TUI.

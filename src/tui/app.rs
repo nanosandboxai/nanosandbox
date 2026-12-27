@@ -340,9 +340,11 @@ pub struct AgentPanel {
     pub input: TextInput,
     /// Short identifier for the sandbox.
     pub sandbox_id_short: String,
-    /// Per-panel environment variables (e.g., API keys).
-    /// Merged with host env when sending messages (panel env takes priority).
+    /// Per-panel environment variables (e.g., API keys), as its sandbox gets
+    /// them when it starts.
     pub env: HashMap<String, String>,
+    /// `/env` changed `env` since the sandbox was last started.
+    pub env_changed: bool,
     /// Current operating mode of the panel.
     pub mode: PanelMode,
     /// Last rendered input width (set by renderer, used by key handler for cursor movement).
@@ -437,6 +439,7 @@ impl AgentPanel {
             input: TextInput::new(),
             sandbox_id_short: String::new(),
             env: HashMap::new(),
+            env_changed: false,
             mode: PanelMode::Loading,
             last_input_width: 40,
             terminal: None,
@@ -649,9 +652,10 @@ pub struct App {
     pub destroy_on_quit: bool,
     /// Command history for shell-like Up/Down navigation in the global bar.
     pub command_history: CommandHistory,
-    /// Pending confirmation prompt: message + list of panel indices to reconnect on 'y'.
-    /// Shown as a system popup; 'y' triggers reconnect, 'n'/Esc dismisses.
-    pub pending_reconnect: Option<Vec<usize>>,
+    /// The restart `/env` offers: the `panel_id`, and the question as it is shown
+    /// in the system popup. 'y' restarts, 'n'/Esc doesn't; the offer goes with
+    /// the question.
+    pub offered_restart: Option<(u64, String)>,
     /// Startup runtime env pool (`.env`, `--env-file`, `--env`).
     /// This is in-memory only for the current process.
     pub runtime_env_pool: HashMap<String, String>,
@@ -788,7 +792,7 @@ impl App {
             starts: HashMap::new(),
             undoing: None,
             command_history: CommandHistory::new(),
-            pending_reconnect: None,
+            offered_restart: None,
             runtime_env_pool: HashMap::new(),
             metrics_poll_in_flight: false,
             host_capacity: None,

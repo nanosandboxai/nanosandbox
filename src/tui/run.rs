@@ -959,10 +959,12 @@ async fn handle_event_inner(
         {
             keep_while_saving(app);
         }
-        // It ends because it is being killed: no reconnect, no other report.
+        // It ends because it is being killed: no reconnect, no other report. Nor
+        // when it is being started: that was the terminal of the run before.
         AppEvent::TerminalDisconnected { panel_id, .. }
         | AppEvent::ConsoleReadError { panel_id, .. }
-            if app.killing.as_ref().is_some_and(|k| k.panel_id == panel_id) => {}
+            if app.killing.as_ref().is_some_and(|k| k.panel_id == panel_id)
+                || app.starts.contains_key(&panel_id) => {}
         // Typed while a panel is being killed: dropped, but Ctrl+C quits
         // (the quit waits for the sandboxes itself and saves what they left).
         AppEvent::Terminal(CrosstermEvent::Key(key)) if drops_keys(app) => {
@@ -1151,6 +1153,8 @@ async fn handle_event_inner(
             if let Some(panel_idx) = app.panel_index_by_id(panel_id) {
                 if let Some(panel) = app.panels.get_mut(panel_idx) {
                     panel.loading_error = Some(error);
+                    // One that could not be stopped runs without them still.
+                    panel.env_changed = panel.supervisor_name().is_some();
                 }
             }
         }
@@ -1823,6 +1827,22 @@ pub(crate) fn kill_and_wait(name: &str, within: std::time::Duration) -> Result<(
     Err(format!("'{name}' is still stopping{why}"))
 }
 
+/// Stop the supervised sandbox `name` as `nanosb stop` does and wait until it is
+/// down. `Err` says that it still runs.
+fn stop_and_wait(name: &str) -> Result<(), String> {
+    use nanosb_host::supervisor::save_progress::StopWait;
+    let client = crate::supervisor::client::SupervisorClient::new(name);
+    let asked = client.stop(false);
+    let mut wait = StopWait::new(crate::supervisor::GRACEFUL_STOP_WAIT);
+    while !client.wait_down(std::time::Duration::from_millis(200)) {
+        if wait.over(client.sandbox_dir()) {
+            let why = asked.err().map(|e| format!(" ({e})")).unwrap_or_default();
+            return Err(format!("'{name}' is still stopping{why}"));
+        }
+    }
+    Ok(())
+}
+
 /// Kill panel `idx`'s sandbox, as `kill` says. One with
 /// project work is waited for in the background (its agent writes to the clone
 /// until it is down) and finished by [`finish_kill`]; meanwhile the panel says
@@ -2210,14 +2230,45 @@ fn start_panel(
     panel_id: u64,
     tx: &tokio::sync::mpsc::UnboundedSender<AppEvent>,
 ) {
+    start_panel_as(app, config, panel_id, None, tx);
+}
+
+/// A running sandbox to start anew with its panel's config, which an in-place
+/// restart does not read. It keeps the project clone it has.
+pub(crate) struct Rerun {
+    pub(crate) clone: Option<sandbox::ProjectMount>,
+}
+
+/// [`start_panel`]; with `rerun` the running sandbox is stopped first.
+fn start_panel_as(
+    app: &mut App,
+    config: sandbox::AgentSandboxConfig,
+    panel_id: u64,
+    rerun: Option<Rerun>,
+    tx: &tokio::sync::mpsc::UnboundedSender<AppEvent>,
+) {
+    if let Some(panel) = app.panels.iter_mut().find(|p| p.panel_id == panel_id) {
+        panel.env_changed = false;
+    }
     let sandbox = config.sandbox.name.clone();
     let (cancel, cancelled) = tokio::sync::watch::channel(false);
     let tx = tx.clone();
     let task = tokio::spawn(async move {
-        if try_attach_supervisor(&config.sandbox.name, panel_id, &tx) {
+        let name = config.sandbox.name.clone();
+        if rerun.is_none() && try_attach_supervisor(&name, panel_id, &tx) {
             return StartEnd::Ready;
         }
-        spawn_supervisor_panel(config, panel_id, &tx, cancelled).await
+        if rerun.is_some() {
+            let message = "Stopping the sandbox...".into();
+            let _ = tx.send(AppEvent::SandboxCreating { panel_id, message });
+            let stopped = tokio::task::spawn_blocking(move || stop_and_wait(&name)).await;
+            if let Err(why) = stopped.unwrap_or_else(|e| Err(e.to_string())) {
+                let error = format!("{why}. Try /restart again in a moment.");
+                let _ = tx.send(AppEvent::SandboxFailed { panel_id, error });
+                return StartEnd::Left(why);
+            }
+        }
+        spawn_supervisor_panel(config, panel_id, &tx, cancelled, rerun).await
     });
     let start = PanelStart {
         sandbox,
@@ -2290,11 +2341,13 @@ fn undo_clone(
 /// The plan / materialize / spawn / project-mount steps are the shared
 /// `nanosb_host::agent` implementation (also behind `create_agent`, the desktop
 /// entry point); this wrapper only adds the TUI's async waiting and events.
+/// With `rerun` no clone is made, nor removed if the start fails.
 pub(crate) async fn spawn_supervisor_panel(
     config: sandbox::AgentSandboxConfig,
     panel_id: u64,
     tx: &tokio::sync::mpsc::UnboundedSender<AppEvent>,
     mut cancelled: tokio::sync::watch::Receiver<bool>,
+    rerun: Option<Rerun>,
 ) -> StartEnd {
     use crate::deploy;
     use nanosb_host::agent;
@@ -2355,7 +2408,18 @@ pub(crate) async fn spawn_supervisor_panel(
         )));
     }
 
-    let project_mount = match agent::create_project_mount(&config.sandbox, false, &starting) {
+    let made = match &rerun {
+        None => agent::create_project_mount(&config.sandbox, false, &starting),
+        Some(rerun) => {
+            let clone = rerun.clone.as_ref().and_then(|c| c.worktree_base.as_ref());
+            if let Some(clone) = clone {
+                starting.works_in(clone);
+            }
+            Ok(None)
+        }
+    };
+    // `project_mount`: only one that was made here.
+    let project_mount = match made {
         Ok(pm) => pm,
         Err(e) => {
             let _ = tx.send(AppEvent::SandboxFailed {
@@ -2366,7 +2430,9 @@ pub(crate) async fn spawn_supervisor_panel(
         }
     };
 
-    let prepared = prepare_panel_spawn(&config, &name, &starting, project_mount.as_ref());
+    let clone = rerun.as_ref().and_then(|r| r.clone.as_ref());
+    let clone = clone.or(project_mount.as_ref());
+    let prepared = prepare_panel_spawn(&config, &name, &starting, clone);
     let prepared = match prepared {
         Ok(p) => p,
         Err(e) => {
@@ -2567,6 +2633,59 @@ fn handle_lifecycle(app: &mut App, target: Option<&str>, op: LifecycleOp) {
     }
 }
 
+/// How to start the running sandbox of `panel` with its config. `None`: it has
+/// none, or it works in a clone the panel does not know (it had joined a sandbox
+/// that was running already).
+fn rerun_of(panel: &AgentPanel) -> Option<Rerun> {
+    panel.supervisor_name()?;
+    let config = &panel.original_config.as_ref()?.sandbox;
+    // Resumed in its clone: that is one of the config's mounts.
+    if config.project.is_none() || nanosb_host::agent::works_in_folder(config) {
+        return Some(Rerun { clone: None });
+    }
+    let clone = panel.project_mount.clone()?;
+    Some(Rerun { clone: Some(clone) })
+}
+
+/// Restart panel `idx`'s running sandbox with the variables `/env` set, which an
+/// in-place restart would not give it.
+fn rerun_panel(app: &mut App, idx: usize, tx: &mpsc::UnboundedSender<AppEvent>) {
+    let panel = &mut app.panels[idx];
+    let (Some(rerun), Some(config)) = (rerun_of(panel), panel.original_config.clone()) else {
+        return;
+    };
+    let panel_id = panel.panel_id;
+    let refused = if app.starts.contains_key(&panel_id) {
+        Err("Its sandbox is still being started.".to_string())
+    } else if app.saving.contains_key(&panel_id) {
+        Err("Its project work is being saved. Try again in a moment.".to_string())
+    } else {
+        let dir = nanosb_host::supervisor::sandbox_dir(&config.sandbox.name);
+        nanosb_host::agent::check_restart_mounts(&dir)
+    };
+    if let Err(why) = refused {
+        app.set_status_message(why);
+        return;
+    }
+    show_reconnecting(panel);
+    start_panel_as(app, config, panel_id, Some(rerun), tx);
+}
+
+/// `panel` waits for a new terminal.
+fn show_reconnecting(panel: &mut AgentPanel) {
+    panel.terminal = None;
+    panel.terminal_handle = None;
+    panel.opened_urls.clear();
+    panel.pending_urls.clear();
+    panel.forwarded_ports.clear();
+    panel.reconnecting = true;
+    panel.reconnect_attempts = 0;
+    panel.mode = PanelMode::Loading;
+    panel.loading_error = None;
+    panel.exited = None;
+    panel.loading_tick = 0;
+}
+
 fn spawn_supervisor_stop(name: String) {
     tokio::task::spawn_blocking(move || {
         let client = crate::supervisor::client::SupervisorClient::new(&name);
@@ -2655,30 +2774,28 @@ pub(crate) async fn handle_key_event(
     key: KeyEvent,
     tx: &mpsc::UnboundedSender<AppEvent>,
 ) {
-    // Pending reconnect confirmation: intercept y/n before anything else.
-    if app.pending_reconnect.is_some() {
+    // The restart `/env` offers, while its question is shown: y/n first.
+    let asked = app.offered_restart.take();
+    if let Some((panel_id, question)) =
+        asked.filter(|(_, q)| app.system_messages.iter().any(|m| m.content == *q))
+    {
         match key.code {
-            KeyCode::Char('y') | KeyCode::Char('Y') => {
-                let panel_indices = app.pending_reconnect.take().unwrap();
+            KeyCode::Char('y' | 'Y') => {
                 app.system_messages.clear();
-                app.system_message_ticks = None;
-                for &idx in &panel_indices {
-                    // Trigger reconnect for each affected panel.
-                    let saved_focus = app.focused_panel;
+                if let Some(idx) = app.panel_index_by_id(panel_id) {
                     app.focused_panel = idx;
-                    Box::pin(handle_command(app, Command::Reconnect, tx)).await;
-                    app.focused_panel = saved_focus;
+                    let restart = Command::Restart {
+                        target: None,
+                        discard_unsaved: false,
+                    };
+                    Box::pin(handle_command(app, restart, tx)).await;
                 }
-                return;
             }
-            KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
-                app.pending_reconnect = None;
-                app.system_messages.clear();
-                app.system_message_ticks = None;
-                return;
-            }
-            _ => return, // Swallow other keys while prompt is active
+            KeyCode::Char('n' | 'N') | KeyCode::Esc => app.system_messages.clear(),
+            // Any other key is dropped, and it is still asked.
+            _ => app.offered_restart = Some((panel_id, question)),
         }
+        return;
     }
 
     // Loading mode: swallow all keystrokes except navigation.
@@ -3481,17 +3598,7 @@ async fn handle_command_inner(app: &mut App, cmd: Command, tx: &mpsc::UnboundedS
             }
             if let Some(panel) = app.panels.get_mut(panel_idx) {
                 let panel_id = panel.panel_id;
-                panel.terminal = None;
-                panel.terminal_handle = None;
-                panel.opened_urls.clear();
-                panel.pending_urls.clear();
-                panel.forwarded_ports.clear();
-                panel.reconnecting = true;
-                panel.reconnect_attempts = 0;
-                panel.mode = PanelMode::Loading;
-                panel.loading_error = None;
-                panel.exited = None;
-                panel.loading_tick = 0;
+                show_reconnecting(panel);
 
                 let console_name = panel.supervisor_name().map(|s| s.to_string());
                 let exec_pty = panel.exec_pty.clone();
@@ -3965,7 +4072,15 @@ async fn handle_command_inner(app: &mut App, cmd: Command, tx: &mpsc::UnboundedS
                 None if discard_unsaved => app.set_status_message(
                     "Stop it first (/stop): that saves its work. --discard-unsaved is for one that is stopped.",
                 ),
-                None => handle_lifecycle(app, target.as_deref(), LifecycleOp::Restart),
+                None => {
+                    let idx = app.resolve_panel_target(target.as_deref());
+                    match idx.filter(|&i| {
+                        app.panels[i].env_changed && rerun_of(&app.panels[i]).is_some()
+                    }) {
+                        Some(idx) => rerun_panel(app, idx, tx),
+                        None => handle_lifecycle(app, target.as_deref(), LifecycleOp::Restart),
+                    }
+                }
             }
         }
         Command::Pause { target } => handle_lifecycle(app, target.as_deref(), LifecycleOp::Pause),
@@ -6756,8 +6871,8 @@ pub(crate) fn resume_session(
             role: MessageRole::System,
             content: format!(
                 "A saved session holds no values of variables. Not set this time:\n{}\n\
-                 Quit and resume with the same sandbox.yml, .env, --env-file or --env, \
-                 or set them in the shell that starts nanosb.",
+                 Set a variable with /env KEY=VALUE, or quit and resume with the same \
+                 sandbox.yml, .env, --env-file or --env.",
                 not_set.join("\n")
             ),
         });
@@ -6765,55 +6880,67 @@ pub(crate) fn resume_session(
     Ok(())
 }
 
-/// Handle `/env` — set or list panel environment variables.
+/// Handle `/env` — set or list panel environment variables. A sandbox gets its
+/// variables when it starts, so a new value comes with the offer to restart it.
 fn handle_env(app: &mut App, assignment: Option<(String, String)>) {
-    match assignment {
-        None => {
-            if let Some(panel) = app.focused_panel_mut() {
-                if panel.env.is_empty() {
-                    panel.chat_history.push(ChatMessage {
-                        role: MessageRole::System,
-                        content: "No environment variables set.\n\
-                                  Use /env KEY=VALUE to set one."
-                            .to_string(),
-                    });
-                } else {
-                    let mut lines = vec!["Environment variables:".to_string()];
-                    for (key, value) in &panel.env {
-                        let masked = if value.len() > 8 {
-                            format!("{}...{}", &value[..4], &value[value.len() - 4..])
-                        } else {
-                            "****".to_string()
-                        };
-                        lines.push(format!("  {}={}", key, masked));
-                    }
-                    panel.chat_history.push(ChatMessage {
-                        role: MessageRole::System,
-                        content: lines.join("\n"),
-                    });
-                }
-            } else {
-                app.set_system_message(ChatMessage {
-                    role: MessageRole::System,
-                    content: "No panel focused. Use /add <agent> first.".to_string(),
-                });
-            }
+    let Some(panel_id) = app.focused_panel_ref().map(|p| p.panel_id) else {
+        app.set_system_message(ChatMessage {
+            role: MessageRole::System,
+            content: "No panel focused. Use /add <agent> first.".to_string(),
+        });
+        return;
+    };
+    let starts = app.starts.contains_key(&panel_id);
+    let Some(panel) = app.focused_panel_mut() else {
+        return;
+    };
+    let role = MessageRole::System;
+    let Some((key, value)) = assignment else {
+        // Any of them can be a secret, so no part of a value is shown.
+        let mut names: Vec<_> = panel.env.keys().collect();
+        names.sort();
+        let mut lines: Vec<_> = names.iter().map(|key| format!("  {key}=****")).collect();
+        if lines.is_empty() {
+            lines.push("No environment variables set.\nUse /env KEY=VALUE to set one.".into());
+        } else {
+            lines.insert(0, "Environment variables:".into());
         }
-        Some((key, value)) => {
-            if let Some(panel) = app.focused_panel_mut() {
-                panel.env.insert(key.clone(), value);
-                panel.chat_history.push(ChatMessage {
-                    role: MessageRole::System,
-                    content: format!("Set {}.", key),
-                });
-            } else {
-                app.set_system_message(ChatMessage {
-                    role: MessageRole::System,
-                    content: "No panel focused. Use /add <agent> first.".to_string(),
-                });
-            }
+        if panel.env_changed {
+            lines.push("Changed since the sandbox started: /restart gives them to it.".into());
         }
+        let content = lines.join("\n");
+        panel.chat_history.push(ChatMessage { role, content });
+        return;
+    };
+
+    panel.env.insert(key.clone(), value.clone());
+    if let Some(config) = panel.original_config.as_mut() {
+        config.sandbox.env.insert(key.clone(), value);
     }
+    let has_sandbox = panel.supervisor_name().is_some();
+    panel.env_changed = starts || has_sandbox;
+    let runs = panel.supervisor_name().is_some_and(goes_on);
+    let content = if starts {
+        format!("Set {key}. The sandbox is being started without it: /restart it once it runs.")
+    } else if !has_sandbox {
+        format!(
+            "Set {key}, but this panel has no sandbox to restart. Start nanosb with \
+             {key} set, or give /add an --env-file with it."
+        )
+    } else if runs && rerun_of(panel).is_none() {
+        format!(
+            "Set {key}. This panel joined a sandbox that ran already: /stop it, then \
+             /restart starts it with {key}, in a new clone of the project."
+        )
+    } else {
+        let question = format!(
+            "Set {key}. The agent gets it when its sandbox starts again, which ends what \
+             it is doing. Restart it now? (y/n)\nLater: /restart."
+        );
+        app.offered_restart = Some((panel_id, question.clone()));
+        question
+    };
+    app.set_system_message_persistent(ChatMessage { role, content });
 }
 
 /// Handle `/mcp list` — show MCP servers from sandbox.yml config.

@@ -1876,7 +1876,7 @@ async fn restart_gives_up_work_on_a_disk_only_when_told_to() {
     config.sandbox.name = name.into();
     let (tx, mut rx) = mpsc::unbounded_channel();
     let (_give_up, cancelled) = tokio::sync::watch::channel(false);
-    super::run::spawn_supervisor_panel(config, 1, &tx, cancelled).await;
+    super::run::spawn_supervisor_panel(config, 1, &tx, cancelled, None).await;
     let failed = loop {
         match rx.recv().await.unwrap() {
             AppEvent::SandboxFailed { error, .. } => break error,
@@ -2102,44 +2102,85 @@ async fn an_automatic_removal_leaves_other_panels_usable() {
     assert!(super::run::drops_keys(&app));
 }
 
-#[tokio::test]
-async fn handler_env_set() {
-    let mut app = App::new();
-    app.panels.push(AgentPanel::new("claude"));
-    app.focused_panel = 0;
-    let (tx, _rx) = mpsc::unbounded_channel();
-
-    handle_command(
-        &mut app,
-        Command::Env {
-            assignment: Some(("K".into(), "V".into())),
-        },
-        &tx,
-    )
-    .await;
-
-    assert_eq!(
-        app.panels[0].env.get("K"),
-        Some(&"V".into()),
-        "env should have K=V"
-    );
-}
-
-#[tokio::test]
-async fn handler_env_list_no_assignment() {
+fn env_app() -> App {
     let mut app = App::new();
     let mut panel = AgentPanel::new("claude");
-    panel.env.insert("EXISTING".into(), "value".into());
-    app.panels.push(panel);
+    panel.original_config = Some(sandbox::AgentSandboxConfig::default());
+    app.push_panel(panel);
     app.focused_panel = 0;
+    app
+}
+
+async fn set_env(app: &mut App, key: &str, value: &str) {
     let (tx, _rx) = mpsc::unbounded_channel();
+    let assignment = Some((key.to_string(), value.to_string()));
+    handle_command(app, Command::Env { assignment }, &tx).await;
+}
 
+/// The next start reads the panel's config, so the value is there too.
+#[tokio::test]
+async fn handler_env_set() {
+    let mut app = env_app();
+    set_env(&mut app, "K", "V").await;
+    let panel = &app.panels[0];
+    let config = panel.original_config.as_ref().unwrap();
+    assert_eq!(panel.env.get("K"), Some(&"V".into()));
+    assert_eq!(config.sandbox.env.get("K"), Some(&"V".into()));
+    // It has no sandbox, so no restart is offered.
+    let said = &app.system_messages[0].content;
+    assert!(said.contains("no sandbox"), "{said}");
+    assert!(app.offered_restart.is_none());
+}
+
+/// `n` leaves the sandbox alone, and says how it is done later.
+#[tokio::test]
+async fn a_restart_for_env_can_wait() {
+    let mut app = env_app();
+    app.panels[0].set_supervisor("env-later".into());
+    set_env(&mut app, "K", "V").await;
+    let text = render_screen(&mut app, 100, 40);
+    assert!(text.contains("Restart it now? (y/n)"), "{text}");
+
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let key = |c| {
+        AppEvent::Terminal(ratatui::crossterm::event::Event::Key(
+            ratatui::crossterm::event::KeyCode::Char(c).into(),
+        ))
+    };
+    let _ = handle_event(&mut app, key('x'), &tx).await;
+    assert!(app.offered_restart.is_some(), "any other key: still asked");
+    let _ = handle_event(&mut app, key('n'), &tx).await;
+    assert!(app.offered_restart.is_none() && app.system_messages.is_empty());
+    assert!(app.starts.is_empty() && !app.panels[0].reconnecting);
     handle_command(&mut app, Command::Env { assignment: None }, &tx).await;
+    let list = &app.panels[0].chat_history.last().unwrap().content;
+    assert!(list.contains("/restart"), "{list}");
 
-    assert!(
-        !app.panels[0].chat_history.is_empty(),
-        "env list should push to chat_history"
+    // Another message took the question's place: keys are typed again.
+    set_env(&mut app, "K", "W").await;
+    app.set_system_message(ChatMessage {
+        role: MessageRole::System,
+        content: "other".into(),
+    });
+    app.focus_global();
+    let _ = handle_event(&mut app, key('x'), &tx).await;
+    assert_eq!(app.global_input.text(), "x");
+}
+
+/// No part of a value is shown, in whatever script it is.
+#[tokio::test]
+async fn handler_env_list_shows_no_value() {
+    let mut app = env_app();
+    let env = &mut app.panels[0].env;
+    env.insert(
+        "WIDE".into(),
+        "\u{e9}\u{4e16}\u{754c}\u{1f511}-long-value".into(),
     );
+    env.insert("KEY".into(), "sk-secret1".into());
+    let (tx, _rx) = mpsc::unbounded_channel();
+    handle_command(&mut app, Command::Env { assignment: None }, &tx).await;
+    let list = &app.panels[0].chat_history[0].content;
+    assert_eq!(list, "Environment variables:\n  KEY=****\n  WIDE=****");
 }
 
 #[tokio::test]
@@ -3569,7 +3610,7 @@ async fn spawn_supervisor_panel_reports_project_mount_failure() {
 
     let (tx, mut rx) = mpsc::unbounded_channel();
     let (_cancel, cancelled) = tokio::sync::watch::channel(false);
-    spawn_supervisor_panel(config, 7, &tx, cancelled).await;
+    spawn_supervisor_panel(config, 7, &tx, cancelled, None).await;
     drop(tx);
 
     let mut events = Vec::new();
@@ -3620,7 +3661,7 @@ async fn a_start_that_waits_can_be_given_up() {
     let (tx, mut rx) = mpsc::unbounded_channel();
     let (cancel, cancelled) = tokio::sync::watch::channel(false);
     let start =
-        tokio::spawn(async move { spawn_supervisor_panel(config, 7, &tx, cancelled).await });
+        tokio::spawn(async move { spawn_supervisor_panel(config, 7, &tx, cancelled, None).await });
     let mut said = String::new();
     while !said.contains("Waiting for the last run") {
         match rx.recv().await {
@@ -3646,7 +3687,7 @@ async fn a_panel_whose_name_is_no_name_is_not_started() {
         .image("alpine:latest")
         .build();
     let (_stop, stopped) = tokio::sync::watch::channel(false);
-    spawn_supervisor_panel(config, 7, &tx, stopped).await;
+    spawn_supervisor_panel(config, 7, &tx, stopped, None).await;
     drop(tx);
     let mut failed = None;
     while let Some(event) = rx.recv().await {
@@ -3726,6 +3767,7 @@ async fn a_restart_after_a_stop_does_not_fail_on_the_last_runs_state() {
 mod a_start_under_way {
     use super::*;
     use crate::tui::run::add_agent_from_config;
+    use ratatui::crossterm::event::{Event, KeyCode};
     use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
     use std::time::{Duration, Instant};
@@ -3741,7 +3783,8 @@ mod a_start_under_way {
 
     /// A panel on a git project, whose supervisor says that the sandbox is
     /// `state` and goes no further. As nobody can ask it to end, it does so by
-    /// itself: after 3 s, one that runs at once. The start has not begun yet.
+    /// itself: after 3 s (also "runs", which is "running"), one that is "running"
+    /// at once. The start has not begun yet.
     async fn case(tag: &str, state: &str) -> Case {
         let env = crate::deploy::SPAWN_ENV.lock().await;
         ensure_fake_running_supervisor();
@@ -3753,11 +3796,12 @@ mod a_start_under_way {
         let name = format!("under-way-{tag}-{}", std::process::id());
         let stub = tmp.path().join("stub.sh");
         let script = format!(
-            "#!/bin/sh\necho $$ > '{}'\ncd '{}' || exit 1\nprintf '%s' '{}'$$'}}' > s.tmp && mv s.tmp state.json\nexec sleep {}\n",
+            "#!/bin/sh\necho $$ > '{}'\nprintf '%s' \"$NANOSB_BOOT_ENV\" > '{}'\ncd '{}' || exit 1\nprintf '%s' '{}'$$'}}' > s.tmp && mv s.tmp state.json\nexec sleep {}\n",
             tmp.path().join("pid").display(),
+            tmp.path().join("env").display(),
             sandbox_dir(&name).display(),
-            r#"{"sandbox_name":"b","state":"STATE","pid":null,"exit_code":null,"started_at":"new","config_hash":"x","supervisor_pid":"#
-                .replace("STATE", state),
+            r#"{"sandbox_name":"b","state":"STATE","pid":null,"exit_code":null,"started_at":"'$$'","config_hash":"x","supervisor_pid":"#
+                .replace("STATE", if state == "runs" { "running" } else { state }),
             if state == "running" { 0 } else { 3 }
         );
         std::fs::write(&stub, script).unwrap();
@@ -3897,6 +3941,43 @@ mod a_start_under_way {
         assert_eq!(panel.clone_path, None);
         assert!(panel.config.sandbox.project.is_some(), "it is cloned again");
         let _ = sandbox::session::Session::delete(&project, true);
+    }
+
+    /// `/env` offers a restart; the sandbox then starts with the value, in the
+    /// clone it had.
+    #[tokio::test]
+    async fn the_restart_that_env_offers_gives_the_agent_the_value() {
+        let mut c = case("env", "runs").await;
+        let until = Instant::now() + Duration::from_secs(20);
+        while c.app.panels[0].supervisor_name().is_none() {
+            assert!(Instant::now() < until, "it never ran");
+            c.pump(Duration::from_millis(20)).await;
+        }
+        let clones = c.clones();
+        assert_eq!(clones.len(), 1);
+        let first = c.supervisor();
+        let assignment = Some(("TYPED".to_string(), "v 1".to_string()));
+        handle_command(&mut c.app, Command::Env { assignment }, &c.tx).await;
+        let said = c.app.system_messages[0].content.clone();
+        assert!(said.contains("Restart it now? (y/n)"), "{said}");
+        assert_eq!(c.supervisor(), first, "not before the user says so");
+
+        let y = AppEvent::Terminal(Event::Key(KeyCode::Char('y').into()));
+        let _ = handle_event(&mut c.app, y, &c.tx).await;
+        assert!(c.app.system_messages.is_empty());
+        let until = Instant::now() + Duration::from_secs(30);
+        while c.supervisor() == first || !c.app.starts.is_empty() {
+            assert!(Instant::now() < until, "it was not restarted");
+            c.pump(Duration::from_millis(20)).await;
+            assert_eq!(c.app.panels[0].loading_error, None);
+        }
+        let env = std::fs::read_to_string(c.tmp.path().join("env")).unwrap();
+        let env: std::collections::HashMap<String, String> = serde_json::from_str(&env).unwrap();
+        assert_eq!(env.get("TYPED").map(String::as_str), Some("v 1"));
+        assert_eq!(c.clones(), clones);
+        let mount = c.app.panels[0].project_mount.as_ref().unwrap();
+        assert_eq!(mount.worktree_base.as_ref(), clones.first());
+        drop_starts(&mut c.app);
     }
 
     #[tokio::test]

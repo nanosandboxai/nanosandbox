@@ -1769,7 +1769,7 @@ fn desktop_theme_command(input: &str) -> Option<&'static str> {
     }
 }
 
-/// Mask an env value like the TUI's `/env` list.
+/// Mask the value of a variable that is no secret in the `/env` list.
 pub fn mask_env_value(value: &str) -> String {
     let chars: Vec<char> = value.chars().collect();
     if chars.len() > 8 {
@@ -2152,8 +2152,7 @@ pub fn branches(project: &Path) -> Result<Vec<String>, ApiError> {
 }
 
 /// The variables of the store entries pane `id`'s sandbox uses (`/env`),
-/// masked: a secret shows `****`, any other value like the TUI's `/env`
-/// list.
+/// masked: a secret shows `****`, any other value [`mask_env_value`].
 fn env_list(
     ws: &Workspace,
     store: &crate::env_vars::SandboxEnvStore,
@@ -2981,7 +2980,7 @@ mod tests {
     }
 
     #[test]
-    fn env_values_are_masked_like_the_tui() {
+    fn env_values_are_masked() {
         assert_eq!(mask_env_value("sk-ant-1234567890"), "sk-a...7890");
         assert_eq!(mask_env_value("short"), "****");
         assert_eq!(mask_env_value("ééééééééé"), "éééé...éééé", "char-safe");

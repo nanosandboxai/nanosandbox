@@ -152,3 +152,16 @@ Sessions are files in `$NANOSB_HOME/sessions/<project hash>/` (default
 can hold values. They are removed when that session is resumed and saved again. Delete
 the files of sessions you no longer resume (`/destroy` deletes all of the project's),
 and change a key that others could have read there.
+
+<!-- target: content/docs/cli/tui-mode.md (add as a section) -->
+## Variables of a running sandbox
+
+`/env KEY=VALUE` sets a variable of the focused panel's sandbox. A sandbox gets its
+variables when it starts, so the TUI asks "Restart it now? (y/n)": `y` stops the sandbox
+and starts it with the value, in the same project clone; `n` leaves that to a later
+`/restart`. The value is kept for this run of the TUI only (a saved session holds its
+name). A panel that joined a sandbox which was running already, in a project clone, needs
+`/stop` and then `/restart`, which makes a new clone. `/env` alone lists the variables as `KEY=****`; no part of a value is shown.
+
+If the browser can't be opened for a sign-in page, the TUI shows its address. Only `http`
+and `https` addresses are opened, on macOS, Linux and Windows alike.
