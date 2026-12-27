@@ -682,6 +682,10 @@ jobs:
       RUNTIME_ZIP_TAG: v0.4.0-rc5
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-go@v7  # the Windows image has no Go
+        with:
+          go-version: '1.27'
+          cache: false
       - uses: dtolnay/rust-toolchain@1.100.1
         with:
           # libkrun-via-libc's build script formats generated code (as release-windows.yml).
@@ -865,9 +869,11 @@ jobs:
         if: ${{ !cancelled() && steps.build.outcome == 'success' && (inputs.only == '' || contains(inputs.only, 'sdk-live')) }}
         timeout-minutes: 90
         run: |
+          python -m unittest discover -v -s sdk/python/tests -p test_runtime.py; $unit = $LASTEXITCODE
           python scripts/sdk/live.py --tools
           python scripts/sdk/live.py --jobs 2 --minutes 25 --helper $env:NANOSB_RUNTIME_BIN --home $env:NANOSB_HOME
-          exit $LASTEXITCODE
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          exit $unit
       - name: "sdk · crates/client/tests/conformance_live.rs"
         if: ${{ !cancelled() && steps.build.outcome == 'success' && (contains('crates/client/tests/conformance_live.rs', inputs.only) || contains(inputs.only, 'crates/client/tests/conformance_live.rs')) }}
         timeout-minutes: 45

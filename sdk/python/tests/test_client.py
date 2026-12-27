@@ -716,6 +716,23 @@ class AttachConcurrentTest(unittest.TestCase):
         self.assertEqual(getattr(got, "code", got), "io")
         self.assertEqual(reader(), [], "the error was given out twice")
 
+    def test_a_large_input_goes_in_frames(self) -> None:
+        """Also with another writer: no frame of it comes between them."""
+        text = "".join(f"{i}\u20ac" for i in range(40_000))
+        reader = self._reader()
+        writers = [
+            self._background(lambda: self.session.send_input(text.encode())),
+            self._background(lambda: [self.session.send_input(b"other") for _ in range(20)]),
+        ]
+        for writer in writers:
+            self.assertNotIsInstance(writer(), Exception)
+        self.session.send_input(b"exit")
+        frames = [data for data in reader() if data != "other"]
+        frames = [data for i, data in enumerate(frames) if i == 0 or data != frames[i - 1]]
+        self.assertGreater(len(frames), 3)
+        self.assertLessEqual(max(len(data.encode()) for data in frames), 64 * 1024)
+        self.assertTrue("".join(frames) == text, "the input is damaged")
+
     def test_two_writers(self) -> None:
         reader = self._reader()
 

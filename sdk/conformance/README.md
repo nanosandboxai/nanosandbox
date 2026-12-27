@@ -11,7 +11,9 @@ sdk/conformance/
 ├── README.md      # this file
 ├── builders.json  # the specs every SDK's builders must make (SPEC.md §4)
 ├── late_error.json # streams that end with an error frame (SPEC.md §4)
-└── scenarios/     # 40 scripted scenario JSON files
+├── scenarios/     # 40 scripted scenario JSON files
+├── live/          # the live corpus: cases against real sandboxes (below)
+└── live-methods.json # the SDK method behind each live step, and who lacks it
 ```
 
 Helper-only scenarios for verbs the language SDKs do not wrap yet (currently
@@ -162,6 +164,60 @@ proc.terminate()
 | `timeout_step.json` | per-step timeout |
 | `capability_gating.json` | unadvertised capability → unsupported |
 | `security_context_rejected.json` | create with a security context → unsupported |
+
+## The live corpus
+
+`live/*.json` are cases for the **real helper and real sandboxes**. The tests
+of the seven SDKs (all but Rust, which has `conformance_live.rs`) run them
+through their own public methods; how to start them is in
+[`docs/ci.md`](../../docs/ci.md#the-sdks-live-tests). A case is a list of steps:
+
+```json
+{"op": "exec", "box": "${run}-a", "command": "echo", "args": ["hi"],
+ "expect": {"exit_code": 0, "stdout": "hi\n", "stderr": ""}}
+```
+
+| Field | Meaning |
+|---|---|
+| `op` | the call; `live-methods.json` names its SDK method |
+| `box` | the sandbox. Names begin with `${run}`: the language and a random id. Clean-ups go by it |
+| `expect` | the whole answer, compared for equality. A step without it must answer nothing |
+| `error` | the code of the SDK's protocol error the call must fail with |
+| `limit` | seconds the step may take (default 60, `create` 180) |
+| `start` | runs the step in the background under this name; `join` with `of` waits for it and fails if it failed. A step that is never joined is only looked at with `seen`, and may not have `expect` or `error` |
+| `times` | repeats the step; `${i}` counts from 0 |
+| `digest` | texts are given as `{"bytes", "sha256"}` of their UTF-8 |
+
+Other variables: `${image}`, `${tmp}` (an empty folder on the host) and what
+`volume_create` saves (`"save": "dir"`, the volume's folder).
+
+- **Every sandbox has 1 vCPU and 256 MB**; `create` adds that, the image and the
+  name to `spec`.
+- `data` is a text, `{"repeat": text, "times": n}`, or
+  `{"random": bytes, "seed": n}`: byte = `x >> 24` after
+  `x = x * 1664525 + 1013904223 (mod 2^32)`, beginning with `x = seed`.
+- `fs_write` with `pieces` writes that many bytes at a time, appending.
+- `seen` waits until the output a background step collected (`exec_stream`, or
+  `logs_follow` with each line and a newline) contains `text`.
+- `get` with `until` asks until the sandbox has that state.
+- `logs*` answer only the lines that begin with `prefix`: the runtime adds lines
+  of its own. The cursors of all lines must rise.
+- `attach_read` reads the console until everything it said contains `until`,
+  `attach_end` until its end.
+- `terminal*` are for a program in a terminal. No SDK has a method for it yet, so
+  `terminal.json` is left out everywhere; it was tried with raw frames.
+- `host_read` and `host_write` are files of the host.
+
+**A missing method.** An SDK that has no method for a step is listed under
+`missing` in `live-methods.json`. Its tests then print
+`MISSING <case>: this SDK has no <step>` for each case that needs it, and fail
+when the list does not match the steps they know.
+`scripts/ci/test_sdk_live.py` compares the list with the SDK sources in both
+directions, on every pull request.
+
+**A new case** needs a new file only, unless it needs a new step: then add the
+step to the seven drivers and to `live-methods.json`. Keep to what every host
+does the same way (macOS, Linux and Windows).
 
 ## Constraints
 

@@ -316,9 +316,15 @@ const STOPPING_READ: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// Serve one connection while the sandbox stops: a Kill (or a forced stop)
 /// sets `force_stop`, which cuts the graceful stop short, a Stop is
-/// acknowledged, as it is under way, and the status is told. Anything else
-/// ends the connection.
-pub fn serve_stopping(stream: LocalStream, sandbox_dir: &std::path::Path, force_stop: &AtomicBool) {
+/// acknowledged, as it is under way, the status is told, and a Wait gets how the
+/// sandbox ended. Any other request is answered `invalid_state`, in the legacy
+/// framing by the end of the connection.
+pub fn serve_stopping(
+    stream: LocalStream,
+    sandbox_dir: &std::path::Path,
+    force_stop: &AtomicBool,
+    end: &super::End,
+) {
     if !stream.peer_is_same_user().unwrap_or(false) {
         return;
     }
@@ -331,55 +337,71 @@ pub fn serve_stopping(stream: LocalStream, sandbox_dir: &std::path::Path, force_
     let mut versioned = false;
     loop {
         line.clear();
-        let max = super::transport::MAX_CONTROL_LINE;
-        if !matches!(super::transport::read_line_bounded(&mut reader, &mut line, max), Ok(n) if n > 0)
-        {
-            return;
+        let max = super::transport::MAX_REQUEST_LINE;
+        match super::transport::read_request_line(&mut reader, &mut line, max) {
+            Ok(n) if n > 0 => {}
+            Err(e) if versioned && e.kind() == std::io::ErrorKind::InvalidData => {
+                if write_line(&mut out, &super::proto::too_long(&e)).is_err() {
+                    return;
+                }
+                continue;
+            }
+            _ => return,
         }
-        let force = match serde_json::from_str::<Request>(line.trim()) {
+        let _answering = end.answering();
+        // The legacy framing's Stop reads as this protocol's, too.
+        let answer = match serde_json::from_str::<Request>(line.trim()) {
             Ok(Request::Hello(hello)) if hello.accepts(nanosb_protocol::PROTOCOL_VERSION) => {
                 versioned = true;
-                if write_line(&mut out, &hello_ok()).is_err() {
-                    return;
-                }
-                continue;
+                hello_ok(vec![Capability::Lifecycle, Capability::Wait])
             }
-            Ok(Request::Status { .. }) if versioned => {
-                if write_line(&mut out, &status(sandbox_dir)).is_err() {
-                    return;
-                }
-                continue;
-            }
-            Ok(Request::Stop { force, .. }) => force,
+            Ok(Request::Stop { force, .. }) => stop_faster(force, force_stop),
             Ok(Request::Kill { signal, .. }) => match signal {
-                None | Some(SIGKILL) => true,
-                Some(SIGTERM) => false,
-                Some(_) => return,
+                None | Some(SIGKILL) => stop_faster(true, force_stop),
+                Some(SIGTERM) => ok(),
+                Some(other) => no_such_signal(other),
             },
-            // The legacy framing's forced stop has an optional `force`.
+            Ok(req) if versioned => match req {
+                Request::Ping => pong(),
+                Request::Status { .. } => status(end.state(sandbox_dir)),
+                Request::Remove { force, .. } => stop_faster(force, force_stop),
+                Request::Drain { .. } => ok(),
+                Request::Wait { timeout_secs, .. } => end.wait(sandbox_dir, timeout_secs),
+                other => Response::Error(ProtocolError::invalid_state(format!(
+                    "the sandbox is stopping; `{}` works once it runs again",
+                    verb(&other)
+                ))),
+            },
             _ => match serde_json::from_str::<ControlRequest>(line.trim()) {
-                Ok(ControlRequest::Stop { force }) => force.unwrap_or(false),
+                Ok(ControlRequest::Stop { force }) => {
+                    stop_faster(force.unwrap_or(false), force_stop)
+                }
                 _ => return,
             },
         };
-        if force {
-            super::KILLS.fetch_add(1, Ordering::SeqCst);
-            force_stop.store(true, Ordering::SeqCst);
-        }
-        let sent = if versioned {
-            write_line(&mut out, &ok())
-        } else {
-            write_line(
+        let sent = match versioned {
+            true => write_line(&mut out, &answer),
+            false if matches!(answer, Response::Ok { .. }) => write_line(
                 &mut out,
                 &ControlResponse::Ok {
                     version: PROTOCOL_VERSION.to_string(),
                 },
-            )
+            ),
+            false => return,
         };
         if sent.is_err() {
             return;
         }
     }
+}
+
+/// A stop while one is under way: with `force`, that one is cut short.
+fn stop_faster(force: bool, force_stop: &AtomicBool) -> Response {
+    if force {
+        super::KILLS.fetch_add(1, Ordering::SeqCst);
+        force_stop.store(true, Ordering::SeqCst);
+    }
+    ok()
 }
 
 /// The versioned protocol's answer to `req` while the sandbox starts.
@@ -397,12 +419,10 @@ pub fn answer(ctl: &BootControl, req: Request) -> Response {
                     ),
                 ));
             }
-            hello_ok()
+            hello_ok(vec![Capability::Lifecycle])
         }
-        Request::Ping => Response::Pong {
-            version: HELPER_VERSION.to_string(),
-        },
-        Request::Status { .. } => status(&ctl.sandbox_dir),
+        Request::Ping => pong(),
+        Request::Status { .. } => status(read_current_state(&ctl.sandbox_dir)),
         Request::Stop { force, .. } | Request::Remove { force, .. } => {
             ctl.request_stop(force);
             ok()
@@ -420,9 +440,7 @@ pub fn answer(ctl: &BootControl, req: Request) -> Response {
                 ctl.request_stop(false);
                 ok()
             }
-            Some(other) => Response::Error(ProtocolError::unsupported(format!(
-                "kill signal {other} is not supported; use SIGTERM (15) or SIGKILL (9)"
-            ))),
+            Some(other) => no_such_signal(other),
         },
         other => Response::Error(ProtocolError::invalid_state(
             ctl.starting(&format!("`{}`", verb(&other))),
@@ -465,10 +483,9 @@ pub fn answer_legacy(ctl: &BootControl, req: ControlRequest) -> ControlResponse 
     }
 }
 
-/// The recorded state. No Docker: dockerd starts after the guest does, and
+/// `state` for a client. No Docker: dockerd starts after the guest does, and
 /// ends before it.
-fn status(sandbox_dir: &std::path::Path) -> Response {
-    let state = read_current_state(sandbox_dir);
+fn status(state: super::SupervisorState) -> Response {
     Response::Status {
         state: super::proto::map_state(state.state),
         pid: state.pid,
@@ -479,12 +496,24 @@ fn status(sandbox_dir: &std::path::Path) -> Response {
     }
 }
 
-fn hello_ok() -> Response {
+fn hello_ok(capabilities: Vec<Capability>) -> Response {
     Response::HelloOk(HelloResponse {
         protocol: nanosb_protocol::PROTOCOL_VERSION.to_string(),
         helper_version: HELPER_VERSION.to_string(),
-        capabilities: vec![Capability::Lifecycle],
+        capabilities,
     })
+}
+
+fn pong() -> Response {
+    Response::Pong {
+        version: HELPER_VERSION.to_string(),
+    }
+}
+
+fn no_such_signal(signal: i32) -> Response {
+    Response::Error(ProtocolError::unsupported(format!(
+        "kill signal {signal} is not supported; use SIGTERM (15) or SIGKILL (9)"
+    )))
 }
 
 fn ok() -> Response {

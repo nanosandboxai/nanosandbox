@@ -390,9 +390,7 @@ mod tests {
         // Elsewhere the host has all of it.
         refuse_unsaved_disk_on(&dir, false).unwrap();
 
-        let head = crate::deploy::tests::saved_project(src.path());
-        let short = head[..12].to_string();
-        let saved = (head, "refs/nanosb/a1b2c3d4".into());
+        let saved = ("0123456789abcdef".into(), "refs/nanosb/a1b2c3d4".into());
         crate::deploy::record_work(&dir, "t1", Ok(saved)).unwrap();
         // Saved, and still not made again over a disk nobody would ask about.
         let why = refuse_unsaved_disk_on(&dir, true).unwrap_err().to_string();
@@ -404,7 +402,7 @@ mod tests {
         assert_eq!(
             save_and_remove_clone_on(&dir, None, &mut pm, true).unwrap(),
             CloneEnd::Saved(vec![
-                format!("the work on the sandbox's own disk was saved as refs/nanosb/a1b2c3d4 (commit {short}). That disk stays, with the files git ignores and anything written after the save, until `nanosb rm --discard-unsaved`")
+                "the work on the sandbox's own disk was saved as refs/nanosb/a1b2c3d4 (commit 0123456789ab). That disk stays, with the files git ignores and anything written after the save, until `nanosb rm --discard-unsaved`".into()
             ])
         );
         assert!(!clone.exists());

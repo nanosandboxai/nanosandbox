@@ -1863,15 +1863,11 @@ the clone (`nanosb_host::agent::save_and_remove_clone`, over
 `deploy::unsaved_work`). Nothing is created over such a disk, saved or not
 (`deploy::kept_work`, `refuse_unsaved_disk`). A Recreate's confirm says what the new
 sandbox won't have (`RecreateKeeps.loses`, sketch 2c⁗‴) and offers *Recreate anyway*
-(`sandbox_recreate` with `discard`, the text the user was shown; without it, or when
-it is another one by now, refused before anything stops). It has
+(`sandbox_recreate` with `discard`; without it refused before anything stops). It has
 to be stopped first (`deploy::stop_before_giving_up`, in `recreate_blocked`): only then
 is it known what its save brought. What was given up is kept in `given-up.json`
 (`deploy::give_up_disk_work`) until the new sandbox runs, so after a failed create a
-Remove (with no offer to save: its records are gone), `nanosb gc` and `--prune` still
-ask, unless that create made the disk anew. It counts only in the process that was
-told so: a `nanosb run` under the name that would delete the disk is refused. The disk
-and `state/` stay. Once a Stop, Kill or Remove saved it, the app names the
+Remove, `nanosb gc` and `--prune` still ask; the disk and `state/` stay. Once a Stop, Kill or Remove saved it, the app names the
 ref (`deploy::saved_work`, `ref` in `work.json`). One of rc1 to rc5 says at its start
 where it works (`deploy::older_workspace_notice`), and starts also when its unused
 clone is gone (`check_restart_mounts`). A Remove of one whose

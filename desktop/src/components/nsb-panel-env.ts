@@ -172,7 +172,7 @@ export class NsbPanelEnv extends LitElement {
     if (value !== "confirm") return;
     const sandbox = this.sandbox;
     try {
-      const paneId = await sandboxRecreate(sandbox, this.env?.recreate_keeps?.loses ?? null);
+      const paneId = await sandboxRecreate(sandbox, !!this.env?.recreate_keeps?.loses);
       notify({ tone: "success", title: `Recreating ${sandbox} with its variables`, source: "sandbox-panel" });
       this.dispatchEvent(new CustomEvent<RecreatedDetail>("nsb-recreated", { detail: { sandbox, paneId }, bubbles: true, composed: true }));
     } catch (err) {

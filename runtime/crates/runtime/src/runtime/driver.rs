@@ -18,13 +18,8 @@ pub enum HoldSignal {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WorkState {
     /// All of it is in the project, the sandbox's branch at commit `head`, in
-    /// the project's ref `to`. But for what git ignores, which no save takes:
-    /// `ignored` names the topmost of it (empty: nothing is ignored).
-    Saved {
-        head: String,
-        to: String,
-        ignored: String,
-    },
+    /// the project's ref `to`.
+    Saved { head: String, to: String },
     /// Not all of it: why, and what stayed in the sandbox.
     Unsaved(String),
     /// Not all of it, for what saving again does not change (a commit that

@@ -1212,35 +1212,6 @@ fn legacy_state_home() -> PathBuf {
     state_home()
 }
 
-/// Whether a ref of the user's repository at `path` has the commit `id`: one that
-/// only lies there may be deleted by git at any time.
-pub fn has_commit(path: &Path, id: &str) -> Result<bool, String> {
-    let repo = crate::user_repo::UserRepo::of(path, None)?.open()?;
-    let Ok(id) = git2::Oid::from_str(id) else {
-        return Ok(false);
-    };
-    let commit = match repo.find_commit(id) {
-        Ok(commit) => commit,
-        Err(e) if e.code() == git2::ErrorCode::NotFound => return Ok(false),
-        Err(e) => return Err(e.message().to_string()),
-    };
-    let look = || -> Result<bool, git2::Error> {
-        let mut walk = repo.revwalk()?;
-        walk.push_glob("refs/*")?;
-        // What is older is of no interest.
-        for parent in commit.parent_ids() {
-            walk.hide(parent)?;
-        }
-        for at in walk {
-            if at? == id {
-                return Ok(true);
-            }
-        }
-        Ok(false)
-    };
-    look().map_err(|e| e.message().to_string())
-}
-
 /// Where every project's clones live: `<state root>/clones` (what
 /// `nanosb gc` scans).
 pub fn clones_root() -> PathBuf {
