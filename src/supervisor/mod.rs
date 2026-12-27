@@ -395,10 +395,14 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         std::process::exit(code);
     };
 
-    // Drop the pre-flight reservation for this sandbox so its own request is not
-    // double-counted; the running supervisor is counted from state.json instead.
+    // The pre-flight reservation has done its part: the others see this supervisor
+    // in state.json.
     nanosb_host::capacity::release_reservation(&args.sandbox_name);
-    if let Err(e) = nanosb_host::capacity::check_admission(config.memory_mb as u64, config.cpus) {
+    if let Err(e) = nanosb_host::capacity::check_admission(
+        &args.sandbox_name,
+        config.memory_mb as u64,
+        config.cpus,
+    ) {
         error!("admission denied for '{}': {}", args.sandbox_name, e);
         eprintln!("admission denied: {e}");
         write_error_state(&sandbox_dir, &args.sandbox_name, &started_at, &config_hash);
