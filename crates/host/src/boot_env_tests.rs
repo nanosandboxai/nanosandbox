@@ -301,9 +301,23 @@ fn a_command_names_a_sandbox_as_one_word() {
     let found = Found::default();
     let command = |name| found.restart_command(name, &Origin::default());
     assert_eq!(command("web-1.a_b"), "nanosb restart web-1.a_b");
-    assert_eq!(command("my box"), "nanosb restart 'my box'");
+    let boxed = match cfg!(windows) {
+        true => r#"nanosb restart "my box""#,
+        false => "nanosb restart 'my box'",
+    };
+    assert_eq!(command("my box"), boxed);
     #[cfg(unix)]
     assert_eq!(command("a'b"), r"nanosb restart 'a'\''b'");
+    // Nor is a variable's name, which a sandbox.yml can choose, more than one.
+    let found = Found {
+        missing: names(&["A;b"]),
+        ..Found::default()
+    };
+    let odd = match cfg!(windows) {
+        true => r#"nanosb restart -e "A;b"=VALUE web"#,
+        false => "nanosb restart -e 'A;b'=VALUE web",
+    };
+    assert_eq!(found.restart_command("web", &Origin::default()), odd);
 }
 
 #[test]

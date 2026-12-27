@@ -148,9 +148,23 @@ fn a_kill_that_could_not_save_can_be_repeated() {
     let e = ws.kill_pane(id, &down).unwrap_err();
     let path = clone.display().to_string();
     assert_eq!(e.code, ApiErrorCode::SaveFailed);
-    for part in ["cannot be opened", path.as_str(), "Kill it again"] {
+    for part in [
+        "web is stopped, but",
+        "cannot be opened",
+        path.as_str(),
+        "Kill it again",
+    ] {
         assert!(e.message.contains(part), "{part}: {}", e.message);
     }
+    // Somebody starts it again meanwhile.
+    let start = nanosb_host::starting::claim(&down.0.join("web")).unwrap();
+    let e = ws.kill_pane(id, &down).unwrap_err();
+    assert!(
+        e.message.starts_with("web was started again, so"),
+        "{}",
+        e.message
+    );
+    drop(start);
     assert!(ws.has_pane(id) && ws.has_clone(id) && clone.exists());
     std::fs::rename(&away, &src).unwrap();
     ws.kill_pane(id, &down).unwrap();
@@ -339,7 +353,18 @@ fn a_failed_stop_or_save_removes_nothing() {
     );
     assert_eq!(err.code, ApiErrorCode::SaveFailed);
     assert!(err.message.contains("The sandbox and its clone were kept."));
-    assert_eq!(*ops.calls.borrow(), ["state", "save"]);
+    assert_eq!(*ops.calls.borrow(), ["state", "save", "state"]);
+
+    let ops = FakeOps::with_answers(vec![
+        Ok(SandboxRowState::Stopped),
+        Ok(SandboxRowState::Running),
+    ]);
+    let err = run(&ops, Err("its clone stays".into())).unwrap_err();
+    assert!(
+        err.message.starts_with("web was started again, so"),
+        "{}",
+        err.message
+    );
 }
 
 fn git(dir: &Path, args: &[&str]) -> String {
@@ -752,7 +777,11 @@ fn prune_saves_each_stopped_sandbox_under_its_label_and_goes_on() {
     assert_eq!(
         *calls.borrow(),
         vec![
-            ("busy".to_string(), vec!["state".to_string()]),
+            // (Asked again for the message: whether it was started meanwhile.)
+            (
+                "busy".to_string(),
+                vec!["state".to_string(), "state".to_string()]
+            ),
             (
                 "hand".to_string(),
                 vec!["state".to_string(), "remove".to_string()]

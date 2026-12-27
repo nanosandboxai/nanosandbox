@@ -1,5 +1,6 @@
 //! FFI-free deploy helpers shared by the CLI and host-side consumers.
 
+use nanosb_platform::shell;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -253,6 +254,19 @@ pub struct Origin {
     pub forked_from: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub env_digest: Option<String>,
+    /// The relative paths that `nanosb restart --from` made whole, until the
+    /// next `nanosb apply`: another `--from` can take another folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relative: Option<RelativePaths>,
+}
+
+/// Paths as `nanosb apply` of an earlier version saved them.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, Default, PartialEq, Eq)]
+pub struct RelativePaths {
+    /// The `sandbox.yml`, as it was named.
+    pub manifest_path: String,
+    /// Each path by its place in the sandbox's records.
+    pub paths: std::collections::BTreeMap<String, String>,
 }
 
 impl Origin {
@@ -734,6 +748,30 @@ pub fn record_work(
     write_whole(&sandbox_dir.join(WORK_RECORD), text.to_string().as_bytes())
 }
 
+/// [`record_work`] of a complete save. `ignored` names what git ignores in the
+/// sandbox, which stayed there (empty: nothing); `more` are the refs its other work is
+/// in, and their commits.
+pub fn record_saved(
+    sandbox_dir: &Path,
+    run: &str,
+    head: &str,
+    to: &str,
+    ignored: &str,
+    more: &[(String, String)],
+) -> std::io::Result<()> {
+    let text = serde_json::json!({
+        "run": run, "state": "saved", "head": head, "ref": plain(to), "ignored": plain(ignored),
+        "more": more.iter().map(|(name, id)| [plain(name), plain(id)]).collect::<Vec<_>>(),
+    });
+    write_whole(&sandbox_dir.join(WORK_RECORD), text.to_string().as_bytes())
+}
+
+/// Whether the last save ended every program in the sandbox before its last part
+/// ([`record_saved`]), so that nothing was written after it.
+pub(crate) fn ended_programs_first(sandbox_dir: &Path) -> bool {
+    record_of(sandbox_dir, WORK_RECORD).is_ok_and(|r| r.get("ignored").is_some())
+}
+
 /// The workload of the run `run` ran, whether its guest answered or not:
 /// unless a save says otherwise, its work is only on its disk. Leaves a
 /// record of that run as it is.
@@ -877,10 +915,19 @@ fn work_stuck_on(sandbox_dir: &Path, windows: bool) -> bool {
 const ENDED_WITH_WORKLOAD: &str =
     "its VM ended before its work could be saved: its workload ended, or the VM stopped by itself";
 
-/// Write `path` whole or not at all: by a new file renamed over it.
+/// Write `path` whole or not at all: by a new file renamed over it. It is on the disk
+/// before it is there under its name, so a computer that stops leaves one of the two.
 fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
     let tmp = path.with_extension(format!("new-{}", std::process::id()));
-    let done = std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, path));
+    let done = std::fs::File::create(&tmp)
+        .and_then(|mut f| f.write_all(bytes).and_then(|()| f.sync_all()))
+        .and_then(|()| std::fs::rename(&tmp, path));
+    // (Windows opens no folder like that; a rename lost there leaves the old record.)
+    #[cfg(unix)]
+    if let Some(dir) = path.parent().filter(|_| done.is_ok()) {
+        std::fs::File::open(dir)?.sync_all()?;
+    }
     if done.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
@@ -974,6 +1021,22 @@ pub fn saved_work(sandbox_dir: &Path) -> Option<String> {
     saved_work_on(sandbox_dir, cfg!(windows))
 }
 
+/// What a stop says of a complete save: where the work is, and how the user gets it.
+pub fn saved_at_stop(sandbox_dir: &Path) -> Option<String> {
+    saved_at_stop_on(sandbox_dir, cfg!(windows))
+}
+
+fn saved_at_stop_on(sandbox_dir: &Path, windows: bool) -> Option<String> {
+    let at = saved_work_on(sandbox_dir, windows)?;
+    let merge = match at.split_once(" (commit ") {
+        Some((to, _)) if to.starts_with("refs/nanosb") && shell::is_plain(to) => {
+            format!(" (`git merge {to}`)")
+        }
+        _ => String::new(),
+    };
+    Some(format!("Its work was saved to the project as {at}{merge}."))
+}
+
 pub(crate) fn saved_work_on(sandbox_dir: &Path, windows: bool) -> Option<String> {
     if !holds_work(sandbox_dir, windows) || unsaved_work_on(sandbox_dir, windows).is_some() {
         return None;
@@ -981,9 +1044,18 @@ pub(crate) fn saved_work_on(sandbox_dir: &Path, windows: bool) -> Option<String>
     let record = std::fs::read_to_string(sandbox_dir.join(WORK_RECORD)).ok()?;
     let record: serde_json::Value = serde_json::from_str(&record).ok()?;
     let text = |k: &str| record.get(k)?.as_str().map(str::to_string);
-    let head: String = text("head")?.chars().take(12).collect();
-    Some(match text("ref") {
-        Some(to) => format!("{to} (commit {head})"),
+    let id = text("head")?;
+    let head: String = id.chars().take(12).collect();
+    // Another sandbox on a branch of that name can have moved it on since (on macOS and
+    // Windows also one that differs only in letter case).
+    let project = workspace_on_its_disk(sandbox_dir, windows).ok().flatten();
+    let at = text("ref").map(|to| {
+        let now = project.and_then(|p| sandbox::project::ref_that_holds(&p.path, &to, &id));
+        now.unwrap_or(to)
+    });
+    Some(match at {
+        // (The user may copy it: an agent can choose the name of a branch.)
+        Some(to) => format!("{} (commit {head})", shell::cleaned(&to)),
         // Saved by an earlier version, which did not say where.
         None => format!("commit {head} (`git for-each-ref refs/nanosb` lists where)"),
     })
@@ -1062,9 +1134,9 @@ pub(crate) fn unsaved_work_on(sandbox_dir: &Path, windows: bool) -> Option<Strin
             "no complete save of its last run is recorded: it was stopped by force, or its supervisor or this computer stopped meanwhile",
         ));
     }
-    if field("head").is_none() {
+    let Some(head) = field("head") else {
         return Some(told("the record of its last save names no commit"));
-    }
+    };
     // Saved, as far as the project is there to have it.
     match own_disk_workspace(sandbox_dir, windows) {
         Err(why) => Some(told(&why)),
@@ -1072,36 +1144,59 @@ pub(crate) fn unsaved_work_on(sandbox_dir: &Path, windows: bool) -> Option<Strin
             "the project's folder is not there: {}",
             p.path.display()
         ))),
-        Ok(_) => None,
+        // The user may have deleted the ref, or made the project anew.
+        Ok(Some((p, _))) => {
+            let more = record.as_ref().and_then(|r| r.get("more")?.as_array());
+            let more = more.into_iter().flatten();
+            let mut ids = vec![head];
+            ids.extend(more.filter_map(|m| m.get(1)?.as_str().map(str::to_string)));
+            match sandbox::project::missing_commits(&p.path, &ids).as_deref() {
+                Ok([]) => None,
+                Ok([id, more @ ..]) => Some(told(&format!(
+                    "no branch, tag or other ref of the project has the commit {}{} any more that its last save brought",
+                    id.chars().take(12).collect::<String>(),
+                    match more.len() {
+                        0 => String::new(),
+                        n => format!(" and {n} more"),
+                    }
+                ))),
+                Err(e) => Some(told(&format!("the project could not be looked at: {e}"))),
+            }
+        }
+        Ok(None) => None,
     }
 }
 
 /// Why the sandbox in `sandbox_dir` is not deleted unless the user says so
 /// (`--discard-unsaved`, *Remove anyway*): its workspace is on its own disk
 /// (Windows). A record that everything was saved is no leave to delete it: a
-/// save never brings what git ignores, nor what was written after it. `None`:
-/// the host has its work.
+/// save never brings what git ignores. `None`: the host has its work.
 pub fn kept_work(sandbox_dir: &Path) -> Option<String> {
     kept_work_on(sandbox_dir, cfg!(windows))
 }
 
 pub(crate) fn kept_work_on(sandbox_dir: &Path, windows: bool) -> Option<String> {
-    asked_work_on(sandbox_dir, windows).or_else(|| {
-        // Until the new sandbox runs, a failed create must not lose the disk.
-        sandbox_dir.join(GIVEN_UP).exists().then(|| {
-            "it was being made again without what its own disk has, and has not run since: the disk still has that work. Make it again, or remove it anyway"
-                .to_string()
-        })
-    })
+    // Until the new sandbox runs, a failed create must not lose the disk.
+    work_now_on(sandbox_dir, windows).or_else(|| given_up_work(sandbox_dir))
 }
 
-/// [`kept_work`] without what the user gave up already ([`give_up_disk_work`]):
-/// what making the sandbox again has to ask about.
+/// [`kept_work`] without what the user gave up in this process
+/// ([`give_up_disk_work`]): what making the sandbox again has to ask about. The word
+/// was given for that one time: a `nanosb run` under the name asks again.
 pub fn asked_work(sandbox_dir: &Path) -> Option<String> {
     asked_work_on(sandbox_dir, cfg!(windows))
 }
 
 pub(crate) fn asked_work_on(sandbox_dir: &Path, windows: bool) -> Option<String> {
+    let given_up = || match given_up_record(sandbox_dir)?.get("by") {
+        Some(by) if *by == this_process() => None,
+        _ => given_up_work(sandbox_dir),
+    };
+    work_now_on(sandbox_dir, windows).or_else(given_up)
+}
+
+/// [`kept_work`] by the records of the sandbox as it is, whatever was given up.
+fn work_now_on(sandbox_dir: &Path, windows: bool) -> Option<String> {
     use crate::supervisor::client::{Life, SupervisorClient};
     if holds_work(sandbox_dir, windows) && !no_save_reaches_on(sandbox_dir, windows) {
         let client = SupervisorClient::at(sandbox_dir.to_path_buf());
@@ -1129,6 +1224,21 @@ fn work_on_disk(sandbox_dir: &Path, windows: bool) -> Option<String> {
         return Some(why);
     }
     if let Some(at) = saved_work_on(sandbox_dir, windows) {
+        let record = record_of(sandbox_dir, WORK_RECORD).unwrap_or_default();
+        match record.get("ignored").and_then(|i| i.as_str()) {
+            Some("") => {
+                return Some(format!(
+                    "its last save brought its commits and changed files to the project as {at}, and git ignores no file there. Copy out what else you need from its disk, or remove it anyway"
+                ))
+            }
+            Some(ignored) => {
+                return Some(format!(
+                    "its last save brought its commits to the project as {at}, but not the files git ignores, which are only on its disk: {ignored}. Copy out what you need, or remove it anyway"
+                ))
+            }
+            // Of an earlier version, whose save ended no program first.
+            None => {}
+        }
         return Some(format!(
             "its last save brought its commits to the project as {at}, but not the files git ignores, nor anything written after the save: those are only on its disk. Copy out what you need, or remove it anyway"
         ));
@@ -1211,8 +1321,59 @@ fn stop_before_giving_up_on(sandbox_dir: &Path, windows: bool) -> Option<String>
     })
 }
 
-/// What [`give_up_disk_work`] took from the records, until the new sandbox runs.
+/// What [`give_up_disk_work`] took from the records, until the new sandbox runs: who
+/// gave it up (`by`), for which disk (`disk`), and the records themselves.
 const GIVEN_UP: &str = "given-up.json";
+
+fn given_up_record(sandbox_dir: &Path) -> Option<serde_json::Value> {
+    match std::fs::read(sandbox_dir.join(GIVEN_UP)) {
+        // One that can't be read is there all the same.
+        Ok(text) => Some(serde_json::from_slice(&text).unwrap_or_default()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(_) => Some(serde_json::Value::Null),
+    }
+}
+
+/// Whether what the sandbox's disk has was given up, and the disk is still there:
+/// nothing saves that any more, as its records are gone.
+pub fn is_given_up(sandbox_dir: &Path) -> bool {
+    work_now_on(sandbox_dir, cfg!(windows)).is_none() && given_up_work(sandbox_dir).is_some()
+}
+
+/// What to say of work that was given up while its disk is there. `None` once the disk
+/// was made anew: a create that failed after that has taken the work with it.
+fn given_up_work(sandbox_dir: &Path) -> Option<String> {
+    let record = given_up_record(sandbox_dir)?;
+    let gone = record
+        .get("disk")
+        .is_some_and(|disk| !disk.is_null() && *disk != disk_mark(sandbox_dir));
+    // One that is set aside meanwhile comes back (`disk_swap`).
+    let aside = crate::supervisor::disk_swap::is_set_aside(sandbox_dir);
+    (!gone || aside).then(|| {
+        "it was being made again without what its own disk has, and has not run since: the disk still has that work. Make it again, or remove it anyway"
+            .to_string()
+    })
+}
+
+/// Which file the writable disk is; null: there is none.
+fn disk_mark(sandbox_dir: &Path) -> serde_json::Value {
+    let disk = sandbox_dir.join("rw.ext4");
+    let Ok(id) = nanosb_platform::fs::path_file_id(&disk) else {
+        return serde_json::Value::Null;
+    };
+    // A new file may get the number of the one before.
+    let made = std::fs::metadata(&disk).and_then(|m| m.created()).ok();
+    let made = made.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
+    serde_json::json!([format!("{id:?}"), made.map(|d| d.as_nanos().to_string())])
+}
+
+fn this_process() -> serde_json::Value {
+    let pid = std::process::id();
+    let made = nanosb_platform::process::ProcessHandle::open(pid as i32)
+        .and_then(|h| h.creation_stamp())
+        .ok();
+    serde_json::json!([pid, made])
+}
 
 /// The sandbox in `sandbox_dir` runs: what was given up for it is no longer asked
 /// about.
@@ -1231,7 +1392,7 @@ pub fn give_up_disk_work(sandbox_dir: &Path) -> std::io::Result<()> {
 }
 
 fn give_up_disk_work_on(sandbox_dir: &Path, windows: bool) -> std::io::Result<()> {
-    if asked_work_on(sandbox_dir, windows).is_some() {
+    if work_now_on(sandbox_dir, windows).is_some() {
         let text = |file: &str| {
             let text = std::fs::read(sandbox_dir.join(file)).unwrap_or_default();
             String::from_utf8_lossy(&text).into_owned()
@@ -1240,8 +1401,17 @@ fn give_up_disk_work_on(sandbox_dir: &Path, windows: bool) -> std::io::Result<()
         for file in ["config.json", "deploy.json", WORK_RECORD, WORKSPACE_BRANCH] {
             taken.insert(file.to_string(), text(file).into());
         }
+        taken.insert("by".into(), this_process());
+        taken.insert("disk".into(), disk_mark(sandbox_dir));
         let taken = serde_json::Value::Object(taken).to_string();
         write_whole(&sandbox_dir.join(GIVEN_UP), taken.as_bytes())?;
+    } else if let Some(mut before) = given_up_record(sandbox_dir) {
+        // Given up before, by a create that failed: the word is this one's now.
+        if !before.is_object() {
+            before = serde_json::json!({});
+        }
+        before["by"] = this_process();
+        write_whole(&sandbox_dir.join(GIVEN_UP), before.to_string().as_bytes())?;
     }
     match std::fs::read(sandbox_dir.join("config.json")) {
         Ok(text) => {
@@ -1290,7 +1460,8 @@ pub(crate) fn refuse_removal_on(sandbox_dir: &Path, windows: bool) -> Result<(),
     let name = sandbox_dir.file_name().unwrap_or_default();
     let name = name.to_string_lossy();
     Err(format!(
-        "sandbox '{name}' was kept: {why} (`nanosb rm --discard-unsaved {name}`)"
+        "sandbox '{name}' was kept: {why} (`nanosb rm --discard-unsaved {}`)",
+        shell::word_or(&name, "name")
     ))
 }
 
@@ -1378,8 +1549,9 @@ fn own_disk_notice(
     let name = sandbox_dir.file_name().unwrap_or_default();
     let name = name.to_string_lossy();
     format!(
-        "this sandbox was made with a clone of {} on its own disk and keeps it; {saved}. A new one works in the folder itself, as on macOS and Linux. To change over: stop it, copy out what git ignores, `nanosb rm --discard-unsaved {name}`, and apply again. To keep it this way, write `mode: isolated` under `workspace:`.",
-        project.path.display()
+        "this sandbox was made with a clone of {} on its own disk and keeps it; {saved}. A new one works in the folder itself, as on macOS and Linux. To change over: stop it, copy out what git ignores, `nanosb rm --discard-unsaved {}`, and apply again. To keep it this way, write `mode: isolated` under `workspace:`.",
+        project.path.display(),
+        shell::word_or(&name, "name")
     )
 }
 
@@ -1387,6 +1559,18 @@ fn own_disk_notice(
 fn same_place(a: &runtime_config::ProjectConfig, b: &runtime_config::ProjectConfig) -> bool {
     let at = |p: &runtime_config::ProjectConfig| p.mount_point.trim_end_matches('/').to_string();
     a.path == b.path && at(a) == at(b)
+}
+
+/// [`refuse_disk_loss`] in the supervisor. Who started it was asked already, also about
+/// what was given up in that process.
+pub fn refuse_disk_loss_at_boot(
+    sandbox_dir: &Path,
+    config: &runtime_config::SandboxConfig,
+) -> Result<(), String> {
+    match work_now_on(sandbox_dir, cfg!(windows)) {
+        Some(_) => refuse_disk_loss(sandbox_dir, config),
+        None => Ok(()),
+    }
 }
 
 /// Why the sandbox in `sandbox_dir` can't be made again as `config`: it would
@@ -1419,6 +1603,10 @@ pub(crate) fn save_by_cli_on(sandbox_dir: &Path, name: &str, windows: bool) -> S
     if no_save_reaches_on(sandbox_dir, windows) {
         return String::new();
     }
+    let name = shell::word_or(name, "name");
+    if work_now_on(sandbox_dir, windows).is_none() {
+        return format!(" (`nanosb rm --discard-unsaved {name}`)");
+    }
     match saved_work_on(sandbox_dir, windows) {
         Some(_) => format!(" (`nanosb rm --discard-unsaved {name}`)"),
         None => format!(" (`nanosb restart {name}`, then `nanosb stop {name}`, saves it)"),
@@ -1443,8 +1631,8 @@ pub fn own_clone_files(sandbox_dir: &Path, done: &dyn Fn(usize)) -> Result<usize
             // work can be saved.
             match sandbox::clone_worker::met_a_limit() {
                 true => format!(
-                    "{why}. `nanosb cleanup --no-limits --clone {}`, run in the project folder, saves its work to the project; then remove this sandbox and create it again",
-                    clone.display()
+                    "{why}. `{} --no-limits`, run in the project folder, saves its work to the project; then remove this sandbox and create it again",
+                    sandbox::project::cleanup_command(&clone.to_string_lossy())
                 ),
                 false => why,
             }
@@ -1948,7 +2136,29 @@ pub fn wait_for_exec_channel_at(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
+    /// Make `path` a repository with one commit, as a save left it; returns that.
+    pub(crate) fn saved_project(path: &std::path::Path) -> String {
+        std::fs::create_dir_all(path).unwrap();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@t", "-C"])
+                .arg(path)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{args:?}: {out:?}");
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        git(&["init", "-q"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "one"]);
+        // The refs that the tests record.
+        for name in ["refs/nanosb/a1", "refs/nanosb/a1b2c3d4"] {
+            git(&["update-ref", name, "HEAD"]);
+        }
+        git(&["rev-parse", "HEAD"])
+    }
+
     use crate::starting::claim;
 
     /// With a claim, as every front door has one.
@@ -1995,7 +2205,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let (dir, app) = (tmp.path().join("sb"), tmp.path().join("app"));
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::create_dir_all(app.join(".git")).unwrap();
+        let head = saved_project(&app);
         let mut same = runtime_config::SandboxConfig {
             disk_quota_mb: 100,
             ..Default::default()
@@ -2016,7 +2226,7 @@ mod tests {
         disk.set_len(100 << 20).unwrap();
         let state = r#"{"sandbox_name":"sb","state":"stopped","pid":null,"exit_code":0,"started_at":"t","config_hash":"h","exec_ready":true}"#;
         std::fs::write(dir.join("state.json"), state).unwrap();
-        let saved = Ok(("0123abcd".to_string(), "refs/nanosb/a1".to_string()));
+        let saved = Ok((head, "refs/nanosb/a1".to_string()));
         super::record_work(&dir, "t", saved).unwrap();
         let start = |c: &runtime_config::SandboxConfig| super::refuse_disk_loss_on(&dir, c, true);
         assert_eq!(start(&same), Ok(()));
@@ -2128,7 +2338,7 @@ mod tests {
         assert!(super::unsaved_work_on(dir, true).is_none());
         let project = serde_json::json!({"path": dir, "mount_point": "/work"});
         let config = serde_json::json!({ "project": project });
-        std::fs::create_dir(dir.join(".git")).unwrap();
+        let head = saved_project(dir);
         std::fs::write(dir.join("config.json"), config.to_string()).unwrap();
         std::fs::write(dir.join("deploy.json"), r#"{"extra_mounts_json":"[]"}"#).unwrap();
         // Elsewhere the host holds the work.
@@ -2145,12 +2355,12 @@ mod tests {
         };
         record("t1");
         assert!(why(true).contains("no complete save"));
-        super::record_work(dir, "t1", Ok(("abc".into(), "refs/nanosb/a1".into()))).unwrap();
+        super::record_work(dir, "t1", Ok((head.clone(), "refs/nanosb/a1".into()))).unwrap();
         assert!(super::unsaved_work_on(dir, true).is_none());
         // Saved is not "safe to delete": it says what came and what never does.
         let kept = super::kept_work_on(dir, true).unwrap();
         for part in [
-            "refs/nanosb/a1 (commit abc)",
+            &format!("refs/nanosb/a1 (commit {})", &head[..12]),
             "git ignores",
             "after the save",
         ] {
@@ -2158,13 +2368,96 @@ mod tests {
         }
         let refused = super::refuse_removal_on(dir, true).unwrap_err();
         assert!(refused.contains("nanosb rm --discard-unsaved"), "{refused}");
+        // A save that ended every program first says what git ignored, if anything.
+        let to = "refs/nanosb/a1";
+        super::record_saved(dir, "t1", &head, to, ".env, node_modules/ and 7 more", &[]).unwrap();
+        let kept = super::kept_work_on(dir, true).unwrap();
+        assert!(kept.contains(".env, node_modules/ and 7 more"), "{kept}");
+        assert!(!kept.contains("after the save"), "{kept}");
+        let said = super::kept_work_sentence(&kept);
+        assert!(
+            said.contains("7 more") && said.ends_with("what you need."),
+            "{said}"
+        );
+        super::record_saved(dir, "t1", &head, to, "", &[]).unwrap();
+        let kept = super::kept_work_on(dir, true).unwrap();
+        assert!(kept.contains("git ignores no file there"), "{kept}");
+        // Its other work too, each on some ref.
+        let side = |id: &str| vec![("refs/nanosb-more/a1/stash-0".to_string(), id.to_string())];
+        super::record_saved(dir, "t1", &head, to, "", &side(&head)).unwrap();
+        assert_eq!(super::unsaved_work_on(dir, true), None);
+        let gone = side(&"0123abcd".repeat(5));
+        super::record_saved(dir, "t1", &head, to, "", &gone).unwrap();
+        assert!(
+            why(true).contains("the commit 0123abcd0123 any more"),
+            "{}",
+            why(true)
+        );
+        // Another sandbox's work is on that ref by now: the one that has this work is
+        // named.
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@t", "-C"])
+                .arg(dir)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{args:?}: {out:?}");
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        super::record_saved(dir, "t1", &head, to, "", &[]).unwrap();
+        git(&["update-ref", "-d", "refs/nanosb/a1b2c3d4"]);
+        git(&["update-ref", "refs/nanosb/a1-moved-1", &head]);
+        let tree = git(&["write-tree"]);
+        let other = git(&["commit-tree", "-m", "other", &tree]);
+        git(&["update-ref", to, &other]);
+        let said = super::saved_work_on(dir, true).unwrap();
+        assert!(
+            said.starts_with("refs/nanosb/a1-moved-1 (commit "),
+            "{said}"
+        );
+        // A stop says the same, and what to merge.
+        let stop = super::saved_at_stop_on(dir, true).unwrap();
+        assert!(stop.contains(&said), "{stop}");
+        assert!(
+            stop.contains("`git merge refs/nanosb/a1-moved-1`"),
+            "{stop}"
+        );
+        // A ref in a command is always a plain name. (Recorded by an earlier version.)
+        let odd = "refs/nanosb/x;curl${IFS}y|sh";
+        super::record_saved(dir, "t1", &head, odd, "", &[]).unwrap();
+        git(&["update-ref", "-d", "refs/nanosb/a1-moved-1"]);
+        let packed = std::fs::read_to_string(dir.join(".git/packed-refs")).unwrap_or_default();
+        std::fs::write(
+            dir.join(".git/packed-refs"),
+            format!("{packed}{head} {odd}\n"),
+        )
+        .unwrap();
+        let stop = super::saved_at_stop_on(dir, true).unwrap();
+        assert!(!stop.contains("git merge"), "{stop}");
+        assert!(stop.contains("refs/nanosb/x?curl??IFS?y?sh"), "{stop}");
+        std::fs::write(dir.join(".git/packed-refs"), packed).unwrap();
+        super::record_saved(dir, "t1", &head, to, "", &[]).unwrap();
+        // One that went on from it has it.
+        let on = git(&["commit-tree", "-m", "on", "-p", &head, &tree]);
+        git(&["update-ref", to, &on]);
+        assert!(super::saved_work_on(dir, true)
+            .unwrap()
+            .starts_with("refs/nanosb/a1 ("));
+        // The project has to have that commit still, on a ref.
+        super::record_saved(dir, "t1", &"0123abcd".repeat(5), to, "", &[]).unwrap();
+        assert!(
+            why(true).contains("no branch, tag or other ref"),
+            "{}",
+            why(true)
+        );
         // A record of a save that names no commit is none.
         std::fs::write(dir.join("work.json"), r#"{"run":"t1","state":"saved"}"#).unwrap();
         assert!(why(true).contains("names no commit"), "{}", why(true));
         assert!(super::kept_work_on(dir, true).is_some());
         // The sandbox was made again with another config, without a project: the
         // record of what is on its disk still counts.
-        super::record_work(dir, "t1", Ok(("abc".into(), "refs/nanosb/a1".into()))).unwrap();
+        super::record_work(dir, "t1", Ok((head.clone(), "refs/nanosb/a1".into()))).unwrap();
         let ours = std::fs::read(dir.join("config.json")).unwrap();
         std::fs::write(dir.join("config.json"), r#"{"project":null}"#).unwrap();
         assert!(super::kept_work_on(dir, true).is_some());
@@ -2179,7 +2472,7 @@ mod tests {
         super::record_work_ran_on(dir, "t2b", true).unwrap();
         state("t2b", false);
         assert!(super::unsaved_work_on(dir, true).is_some());
-        super::record_work(dir, "t2b", Ok(("abc".into(), "refs/nanosb/a1".into()))).unwrap();
+        super::record_work(dir, "t2b", Ok((head.clone(), "refs/nanosb/a1".into()))).unwrap();
         super::record_work_ran_on(dir, "t2b", true).unwrap();
         assert!(super::unsaved_work_on(dir, true).is_none());
         // One that came up and left no record of a save.
@@ -2198,11 +2491,11 @@ mod tests {
             "{}",
             why(false)
         );
-        super::record_work(dir, "t4", Ok(("def".into(), "refs/nanosb/a1".into()))).unwrap();
+        super::record_work(dir, "t4", Ok((head, "refs/nanosb/a1".into()))).unwrap();
         assert!(super::unsaved_work_on(dir, true).is_none());
         // `nanosb apply` of an earlier version, on a folder that is no
         // repository: nothing keeps what was "saved" there.
-        std::fs::remove_dir(dir.join(".git")).unwrap();
+        std::fs::remove_dir_all(dir.join(".git")).unwrap();
         assert!(
             why(true).contains("copy out what you need"),
             "{}",
@@ -2233,7 +2526,7 @@ mod tests {
         // (A backslash in it, as in every path on Windows.)
         let app = dir.join("my\\Users");
         let project = app.display().to_string();
-        std::fs::create_dir_all(app.join(".git")).unwrap();
+        let head = saved_project(&app);
         let write = |mode: &str, host: &str| {
             let config = serde_json::json!({
                 "project": {"path": project, "mount_point": "/home/developer/app"},
@@ -2265,21 +2558,19 @@ mod tests {
         assert_eq!(super::saved_work_on(dir, true), None);
         super::record_work(dir, "t1", Err(("full".into(), false))).unwrap();
         assert_eq!(super::saved_work_on(dir, true), None);
-        let saved = (
-            "0123456789abcdef".to_string(),
-            "refs/nanosb/a1b2c3d4".to_string(),
-        );
+        let short = &head[..12];
+        let saved = (head.clone(), "refs/nanosb/a1b2c3d4".to_string());
         super::record_work(dir, "t1", Ok(saved)).unwrap();
         assert_eq!(
             super::saved_work_on(dir, true).as_deref(),
-            Some("refs/nanosb/a1b2c3d4 (commit 0123456789ab)")
+            Some(format!("refs/nanosb/a1b2c3d4 (commit {short})").as_str())
         );
         assert_eq!(super::saved_work_on(dir, false), None);
         // As an earlier version recorded it.
-        let old = r#"{"run":"t1","state":"saved","head":"0123456789abcdef"}"#;
-        std::fs::write(dir.join("work.json"), old).unwrap();
+        let old = format!(r#"{{"run":"t1","state":"saved","head":"{head}"}}"#);
+        std::fs::write(dir.join("work.json"), &old).unwrap();
         let said = super::saved_work_on(dir, true).unwrap();
-        assert!(said.starts_with("commit 0123456789ab "), "{said}");
+        assert!(said.starts_with(&format!("commit {short} ")), "{said}");
         // What can't be read is no proof that the work was saved: the project's
         // folder is not there, `deploy.json` or `config.json` is damaged or
         // can't be read.
@@ -2303,7 +2594,7 @@ mod tests {
         }
         assert_eq!(unsaved(), None);
         // A folder of several repositories: what is recorded as saved is not.
-        std::fs::remove_dir(app.join(".git")).unwrap();
+        std::fs::rename(app.join(".git"), app.join("git-away")).unwrap();
         assert_eq!(super::saved_work_on(dir, true), None);
         let why = super::unsaved_work_on(dir, true).unwrap();
         assert!(why.contains("copy out what you need"), "{why}");
@@ -2322,13 +2613,38 @@ mod tests {
             ..Default::default()
         };
         super::refuse_disk_loss_on(dir, &shared, true).unwrap();
+        // The word counts in the process it was given to: another one asks, where it
+        // would delete the disk.
+        let file = dir.join("given-up.json");
+        let mine = std::fs::read_to_string(&file).unwrap();
+        let mut theirs: serde_json::Value = serde_json::from_str(&mine).unwrap();
+        assert!(theirs["work.json"].as_str().unwrap().contains("saved"));
+        theirs["by"] = serde_json::json!([1, 2]);
+        std::fs::write(&file, theirs.to_string()).unwrap();
+        let why = super::refuse_disk_loss_on(dir, &shared, true).unwrap_err();
+        assert!(why.contains("would delete its disk"), "{why}");
+        assert!(
+            why.contains("rm --discard-unsaved") && !why.contains("saves it"),
+            "{why}"
+        );
+        super::refuse_disk_loss_at_boot(dir, &shared).unwrap();
+        assert!(super::asked_work_on(dir, true).is_some());
+        super::give_up_disk_work_on(dir, true).unwrap();
+        assert_eq!(super::asked_work_on(dir, true), None);
+        assert!(std::fs::read_to_string(&file).unwrap().contains("saved"));
+        // The create that failed made the disk anew: the work is gone, and nothing says
+        // that it is there.
+        std::fs::remove_file(dir.join("rw.ext4")).unwrap();
+        std::fs::write(dir.join("rw.ext4"), "new").unwrap();
+        assert_eq!(super::kept_work_on(dir, true), None);
+        std::fs::write(dir.join("rw.ext4"), "disk").unwrap();
         super::forget_given_up(dir);
         assert_eq!(super::kept_work_on(dir, true), None);
         assert!(dir.join("rw.ext4").exists() && !dir.join("work.json").exists());
         super::give_up_disk_work(dir).unwrap();
         std::fs::remove_file(dir.join("rw.ext4")).unwrap();
         std::fs::write(dir.join("config.json"), config).unwrap();
-        std::fs::write(dir.join("work.json"), old).unwrap();
+        std::fs::write(dir.join("work.json"), &old).unwrap();
         // While it runs nobody knows yet what its stop saves.
         assert_eq!(super::stop_before_giving_up_on(dir, true), None);
         let me = std::process::id();
@@ -2347,14 +2663,14 @@ mod tests {
         // Nor is a start and a stop named as the way, which can't work there.
         assert!(super::no_save_reaches_on(dir, true) && super::work_stuck_on(dir, true));
         assert_eq!(super::save_by_cli_on(dir, "a", true), "");
-        std::fs::create_dir(app.join(".git")).unwrap();
+        std::fs::rename(app.join("git-away"), app.join(".git")).unwrap();
         assert!(!super::no_save_reaches_on(dir, true) && !super::work_stuck_on(dir, true));
         // It is saved; an unsaved one is told how to save.
         assert!(super::save_by_cli_on(dir, "a", true).contains("rm --discard-unsaved a"));
         super::record_work(dir, "t1", Err(("full".into(), false))).unwrap();
         assert!(super::save_by_cli_on(dir, "a", true).contains("`nanosb stop a`"));
-        std::fs::write(dir.join("work.json"), old).unwrap();
-        std::fs::remove_dir(app.join(".git")).unwrap();
+        std::fs::write(dir.join("work.json"), &old).unwrap();
+        std::fs::rename(app.join(".git"), app.join("git-away")).unwrap();
         assert_eq!(super::unsaved_work_on(dir, false), None);
     }
 
