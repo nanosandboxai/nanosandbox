@@ -851,15 +851,104 @@ fn read_only_share_of_a_directory_the_user_cannot_modify() {
     assert!(log.contains("share sysro: read-only"), "log:\n{log}");
 }
 
-/// A failure preparing the VM (here a writable share of a directory the
-/// user cannot modify) is `spawn`'s error, at once and with the reason; no
+/// A writable share is the user's directory as it is: nothing in it is made
+/// case-sensitive, a file that a program on Windows holds open stops no start,
+/// and the guest sees names as Windows does, as a guest on macOS on its
+/// case-insensitive disk: `A` is `a`.
+#[test]
+#[cfg_attr(not(nanosb_live), ignore = "boots a VM: build with NANOSB_LIVE_VM=1")]
+fn a_writable_share_leaves_the_directory_as_it_is() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let f = fixture();
+    let own = f.dir.path().join("own rw Vaća");
+    std::fs::create_dir_all(own.join("Sub")).unwrap();
+    for (file, text) in [
+        ("a", "host a\n"),
+        ("b", "host b\n"),
+        ("c", "c"),
+        ("Sub/inner", "inner\n"),
+        ("held", "h\n"),
+    ] {
+        std::fs::write(own.join(file), text).unwrap();
+    }
+    // Can't be moved while it is open: FILE_SHARE_READ only.
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(own.join("held"))
+        .unwrap();
+    let mut s = f.spec(
+        "mount -t tmpfs tmp /mnt && mkdir /mnt/s && mount -t virtiofs own /mnt/s || exit 9; \
+         cd /mnt/s; echo LOOKUP=$(cat A) $(cat sub/INNER); \
+         echo more >> A; echo CREATE=$(ls | tr '\\n' ' '); \
+         mkdir sub 2>/dev/null; echo MKDIR=$?; \
+         mv b y && mv y B; echo RENAMED=$(ls | tr '\\n' ' ') $(cat b); \
+         mv c C; echo DIRECT=$? $(ls | grep -i '^c$') $(cat c)$(cat C); \
+         mkdir New && echo n > New/File; echo NEW=$(cat new/file); \
+         rm a; echo REMOVED=$(ls | tr '\\n' ' ')",
+    );
+    s.shares = vec![Share::new("own", &own)];
+    let mut vm = f.spawn(s);
+    let out = collect(vm.take_stdout().unwrap());
+    let code = vm.wait().unwrap();
+    let out = out.join().unwrap();
+    println!("guest: {out:?}");
+    assert_eq!(code, 0, "out {out:?}\nlog:\n{}", f.log());
+    for line in [
+        "LOOKUP=host a inner",
+        "CREATE=Sub a b c held",
+        "MKDIR=1",
+        "RENAMED=B Sub a c held host b",
+        // As in a guest on macOS (tried there): it succeeds, and the name stays, since
+        // Linux takes both names for the same file.
+        "DIRECT=0 c cc",
+        "NEW=n",
+        "REMOVED=B New Sub c held",
+    ] {
+        assert!(out.lines().any(|l| l.trim() == line), "{line}: {out:?}");
+    }
+    drop(held);
+    for dir in ["", "Sub", "New"] {
+        assert!(!is_case_sensitive(&own.join(dir)), "{dir:?} was changed");
+    }
+    assert!(f.log().contains("share own: left as it is"), "{}", f.log());
+    assert!(vm.notices().is_empty(), "{:?}", vm.notices());
+}
+
+/// A share of nanosandbox's own keeps names that differ only in case apart.
+#[test]
+#[cfg_attr(not(nanosb_live), ignore = "boots a VM: build with NANOSB_LIVE_VM=1")]
+fn a_share_made_case_sensitive_keeps_names_apart() {
+    let f = fixture();
+    let ours = f.dir.path().join("ours");
+    std::fs::create_dir_all(ours.join("Sub")).unwrap();
+    std::fs::write(ours.join("a"), "a\n").unwrap();
+    let mut s = f.spec(
+        "mount -t tmpfs tmp /mnt && mkdir /mnt/s && mount -t virtiofs ours /mnt/s || exit 9; \
+         cd /mnt/s; echo big > A; mkdir sub; echo NAMES=$(ls | tr '\\n' ' ') $(cat a A)",
+    );
+    s.shares = vec![Share::new("ours", &ours).made_case_sensitive()];
+    let mut vm = f.spawn(s);
+    let out = collect(vm.take_stdout().unwrap());
+    let code = vm.wait().unwrap();
+    let out = out.join().unwrap();
+    assert_eq!(code, 0, "out {out:?}\nlog:\n{}", f.log());
+    assert!(
+        out.lines().any(|l| l.trim() == "NAMES=A Sub a sub a big"),
+        "{out:?}"
+    );
+    assert!(is_case_sensitive(&ours) && is_case_sensitive(&ours.join("Sub")));
+}
+
+/// A failure preparing the VM (here a share to be made case-sensitive, of a
+/// directory the user cannot modify) is `spawn`'s error, at once and with the reason; no
 /// VM is left running to exit later.
 #[test]
 #[cfg_attr(not(nanosb_live), ignore = "boots a VM: build with NANOSB_LIVE_VM=1")]
 fn share_preparation_failure_fails_spawn_promptly() {
     let f = fixture();
     let mut s = f.spec("echo SHOULD-NOT-RUN; sleep 600");
-    s.shares = vec![Share::new("sysrw", system_read_only_dir())];
+    s.shares = vec![Share::new("sysrw", system_read_only_dir()).made_case_sensitive()];
     let t = Instant::now();
     let r = VmCommand::new(s)
         .boot_exe(env!("CARGO_BIN_EXE_nanosb-vm"))

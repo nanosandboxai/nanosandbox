@@ -43,6 +43,9 @@ const PATCHED_INIT_PATH: &str = "/init.nanosb";
 
 /// File in the run dir holding the reason of a failed boot.
 pub const BOOT_ERROR_FILE: &str = "boot-error.txt";
+/// What the boot wants the user to know, a JSON array of texts
+/// ([`crate::VmHandle::notices`]); absent when there is nothing.
+pub const NOTICES_FILE: &str = "notices.json";
 /// libkrun and boot-process log in the run dir.
 pub const LOG_FILE: &str = "vm.log";
 /// The spec the owner wrote for the boot subprocess.
@@ -235,9 +238,10 @@ fn boot(spec: &VmSpec) -> Result<Infallible, VmError> {
         .map_err(vmm("init_log"))?;
     }
 
-    // Shares: POSIX names on NTFS need per-directory case sensitivity
-    // (WIN-71) where the guest can create them. A read-only share only has
-    // to be readable; it is never changed (see share.rs).
+    // Shares: nanosandbox's own directories get POSIX names, which on NTFS
+    // need per-directory case sensitivity (WIN-71). Any other directory, the
+    // user's, only has to be readable; it is never changed (see share.rs).
+    let mut notices = Vec::new();
     for s in &spec.shares {
         let prep_error = |e: std::io::Error| {
             VmError::Boot(format!(
@@ -249,6 +253,21 @@ fn boot(spec: &VmSpec) -> Result<Infallible, VmError> {
         if s.read_only {
             share::check_readable(&s.host_path).map_err(prep_error)?;
             log::line(&format!("share {}: read-only, left as it is", s.tag));
+        } else if !s.case_sensitive {
+            share::check_readable(&s.host_path).map_err(prep_error)?;
+            let back = share::put_back_interrupted(&s.host_path);
+            log::line(&format!(
+                "share {}: left as it is{}",
+                s.tag,
+                match back.dirs {
+                    0 => String::new(),
+                    n => format!(", {n} directories put back together"),
+                }
+            ));
+            for notice in &back.notices {
+                log::line(notice);
+            }
+            notices.extend(back.notices);
         } else {
             let (seen, changed) =
                 share::make_tree_case_sensitive(&s.host_path).map_err(prep_error)?;
@@ -256,6 +275,14 @@ fn boot(spec: &VmSpec) -> Result<Infallible, VmError> {
                 "share {}: {seen} directories, {changed} made case-sensitive",
                 s.tag
             ));
+        }
+    }
+
+    if !notices.is_empty() {
+        let text = serde_json::to_vec(&notices).unwrap_or_default();
+        // In the log in any case: no start fails for a notice.
+        if let Err(e) = std::fs::write(spec.run_dir.join(NOTICES_FILE), text) {
+            log::line(&format!("{NOTICES_FILE}: {e}"));
         }
     }
 

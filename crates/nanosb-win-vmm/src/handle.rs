@@ -13,7 +13,7 @@ use windows_sys::Win32::System::JobObjects::{
 };
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
-use crate::boot::{BOOT_ERROR_FILE, LOG_FILE, SPEC_FILE};
+use crate::boot::{BOOT_ERROR_FILE, LOG_FILE, NOTICES_FILE, SPEC_FILE};
 use crate::error::{VmError, EXIT_KILLED};
 use crate::limits::Limits;
 use crate::spec::VmSpec;
@@ -135,7 +135,9 @@ impl VmCommand {
         let spec = &self.spec;
         spec.validate(&Limits::host()?, &boot::deps_dir(spec, &exe))?;
         std::fs::create_dir_all(&spec.run_dir)?;
-        let _ = std::fs::remove_file(spec.run_dir.join(BOOT_ERROR_FILE));
+        for old in [BOOT_ERROR_FILE, NOTICES_FILE] {
+            let _ = std::fs::remove_file(spec.run_dir.join(old));
+        }
         let spec_path = spec.run_dir.join(SPEC_FILE);
         std::fs::write(
             &spec_path,
@@ -197,6 +199,15 @@ impl VmHandle {
     /// libkrun and boot-process log.
     pub fn log_path(&self) -> PathBuf {
         self.run_dir.join(LOG_FILE)
+    }
+
+    /// What preparing the VM wants the user to know, e.g. files of a shared
+    /// folder that could not be put back in their place.
+    pub fn notices(&self) -> Vec<String> {
+        std::fs::read(self.run_dir.join(NOTICES_FILE))
+            .ok()
+            .and_then(|text| serde_json::from_slice(&text).ok())
+            .unwrap_or_default()
     }
 
     /// The console stdin pipe; dropping it gives the guest workload EOF.

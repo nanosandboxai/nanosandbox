@@ -89,19 +89,37 @@ pub struct Share {
     pub host_path: PathBuf,
     /// Serve the share read-only (libkrun answers every change with EROFS).
     /// A read-only share needs only read access to the host directory and
-    /// is left as it is. A writable share is made case-sensitive per
-    /// directory before boot, which needs write access (WIN-71).
+    /// is left as it is.
     #[serde(default)]
     pub read_only: bool,
+    /// Make every directory of the tree case-sensitive before boot and leave it
+    /// so (WIN-71): two names that differ only in case are two files, as on
+    /// Linux. Only for a directory that belongs to nanosandbox: programs on
+    /// Windows that spell a name in other case no longer find it, and the first
+    /// time may need every entry to be movable. Without it (the default) the
+    /// directory is left as it is, and the guest sees names as Windows does, as
+    /// a guest on macOS does on its case-insensitive disk. No effect on a
+    /// read-only share.
+    #[serde(default)]
+    pub case_sensitive: bool,
 }
 
 impl Share {
-    /// A writable share.
+    /// A writable share of a directory that is left as it is.
     pub fn new(tag: impl Into<String>, host_path: impl Into<PathBuf>) -> Self {
         Self {
             tag: tag.into(),
             host_path: host_path.into(),
             read_only: false,
+            case_sensitive: false,
+        }
+    }
+
+    /// The share, its tree made case-sensitive ([`Share::case_sensitive`]).
+    pub fn made_case_sensitive(self) -> Self {
+        Self {
+            case_sensitive: true,
+            ..self
         }
     }
 
@@ -535,6 +553,12 @@ mod tests {
     #[test]
     fn shares_are_writable_unless_marked_read_only() {
         let s: Share = serde_json::from_str(r#"{"tag":"m","host_path":"C:\\x"}"#).unwrap();
+        // Whoever does not say so leaves the folder as it is.
+        assert!(!s.case_sensitive);
+        let ours = s.clone().made_case_sensitive();
+        assert!(ours.case_sensitive && !ours.read_only);
+        let text = serde_json::to_string(&ours).unwrap();
+        assert_eq!(serde_json::from_str::<Share>(&text).unwrap(), ours);
         assert_eq!(s, Share::new("m", r"C:\x"));
         assert!(!s.read_only);
         let ro = Share::read_only("m", r"C:\x");

@@ -1,5 +1,12 @@
 //! Host-side preparation of a virtio-fs share on NTFS (WIN-71).
 //!
+//! Only a share that asks for it ([`crate::Share::case_sensitive`]), one of
+//! nanosandbox's own directories, is changed. The user's are left as they are:
+//! libkrun opens names there as Windows does, so `A` finds `a` in the guest too,
+//! as in a guest on macOS. An earlier version changed them; such a directory
+//! stays case-sensitive, and what an interrupted run of it moved aside is moved
+//! back ([`put_back_interrupted`]).
+//!
 //! Linux needs names that differ only in case to be distinct files. NTFS can
 //! do that per directory (`FILE_CS_FLAG_CASE_SENSITIVE_DIR`, the flag WSL and
 //! `fsutil file setCaseSensitiveInfo` use). Directories created inside a
@@ -31,8 +38,7 @@
 //! case-sensitive search) is left as it is too: there names that differ only
 //! in case are one name, as Windows has them.
 //!
-//! A read-only share is left as it is: the guest cannot create names in it,
-//! so it never needs the flag, and the host directory may be one the user
+//! A read-only share is always left as it is: the host directory may be one the user
 //! can only read (owned by SYSTEM or Administrators), where neither the flag
 //! nor the DACL can change. libkrun opens the root with FILE_READ_ATTRIBUTES
 //! and serves entries read-only, so read access is all it needs;
@@ -346,6 +352,90 @@ fn recover_staging(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Move back what an interrupted run that made `root` case-sensitive left in
+/// staging directories beside it and in its tree; nothing else is changed.
+///
+/// Cheap at every start: that run went from the top down and changed a directory
+/// before it looked below it, so only directories that are case-sensitive can hold
+/// staging. One that never was costs a look at its flag and its own staging names,
+/// however large its tree is.
+///
+/// Entries that can't be moved (a program has one open) stay where they are, all
+/// of a directory's or none, and no start fails for it: the returned notices say
+/// where they are.
+pub fn put_back_interrupted(root: &Path) -> PutBack {
+    let mut done = PutBack::default();
+    done.one(root);
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        if !is_case_sensitive(&dir).unwrap_or(false) {
+            continue;
+        }
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        let mut below = Vec::new();
+        let mut staged = false;
+        for entry in entries.flatten() {
+            let is_dir = entry
+                .file_type()
+                .is_ok_and(|t| t.is_dir() && !t.is_symlink());
+            if !is_dir {
+                continue;
+            }
+            let name = entry.file_name();
+            if name.to_string_lossy().starts_with(STAGING_PREFIX) && is_staging(&entry.path()) {
+                staged = true;
+            } else {
+                below.push(entry.path());
+            }
+        }
+        // Rare: only then is each looked for by its own staging names.
+        for sub in below.iter().filter(|_| staged) {
+            done.one(sub);
+        }
+        stack.extend(below);
+    }
+    done
+}
+
+/// What [`put_back_interrupted`] did.
+#[derive(Debug, Default)]
+pub struct PutBack {
+    /// How many directories got their entries back.
+    pub dirs: usize,
+    /// For the user: what is still not back, and where it is.
+    pub notices: Vec<String>,
+}
+
+impl PutBack {
+    fn one(&mut self, dir: &Path) {
+        let staged: Vec<PathBuf> = staging_candidates(dir)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|c| is_staging(c))
+            .collect();
+        if staged.is_empty() {
+            return;
+        }
+        match recover_staging(dir) {
+            Ok(()) => self.dirs += 1,
+            Err(e) => {
+                let left: Vec<String> = staged
+                    .iter()
+                    .filter(|s| is_staging(s))
+                    .map(|s| s.display().to_string())
+                    .collect();
+                self.notices.push(format!(
+                    "Some files of {} are not in it: an earlier start that was cut off left them in {}, and they could not be moved back ({e}). Close the programs that have them open, then start the sandbox again.",
+                    dir.display(),
+                    left.join(", ")
+                ));
+            }
+        }
+    }
+}
+
 fn wide(p: &Path) -> Vec<u16> {
     p.as_os_str().encode_wide().chain(Some(0)).collect()
 }
@@ -635,6 +725,91 @@ mod tests {
         assert!(!root.join(STAGING_MARKER).exists());
         assert!(is_case_sensitive(&root.join("moved-dir")).unwrap());
         no_staging_left(t.path());
+    }
+
+    /// Moves up to `most` entries of `dir` to a staging directory of its, as a
+    /// run that was cut off leaves them.
+    fn cut_off(dir: &Path, most: usize) -> PathBuf {
+        let staging = staging_candidates(dir).unwrap().remove(0);
+        std::fs::create_dir(&staging).unwrap();
+        std::fs::write(staging.join(STAGING_MARKER), b"").unwrap();
+        for name in entry_names(dir).unwrap().iter().take(most) {
+            move_no_replace(&dir.join(name), &staging.join(name)).unwrap();
+        }
+        staging
+    }
+
+    /// A share that is left as it is gets back what an earlier, interrupted run
+    /// moved out of it, at the top and below, and stays as it is otherwise.
+    #[test]
+    fn a_directory_left_as_it_is_gets_its_entries_back() {
+        // Cut off at the top: nothing is case-sensitive yet.
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().join("share");
+        tree(&root);
+        assert_eq!(put_back_interrupted(&root).dirs, 0);
+        cut_off(&root, 1);
+        let done = put_back_interrupted(&root);
+        assert_eq!((done.dirs, done.notices.len()), (1, 0));
+        assert_tree(&root);
+        for dir in [&root, &root.join("sub"), &root.join("sub").join("deep")] {
+            assert!(!is_case_sensitive(dir).unwrap(), "{}", dir.display());
+        }
+        no_staging_left(t.path());
+
+        // Cut off below: what is above is case-sensitive by then.
+        for dir in [&root, &root.join("sub")] {
+            ensure_case_sensitive(dir).unwrap();
+        }
+        let deep = root.join("sub").join("deep");
+        cut_off(&deep, 9);
+        // Not ours, whatever it is called.
+        let lookalike = root.join(format!("{STAGING_PREFIX}sub-3"));
+        std::fs::create_dir(&lookalike).unwrap();
+        let done = put_back_interrupted(&root);
+        assert_eq!((done.dirs, done.notices.len()), (1, 0));
+        assert_tree(&root);
+        assert!(lookalike.is_dir() && !is_case_sensitive(&deep).unwrap());
+        no_staging_left(&root.join("sub"));
+        assert_eq!(put_back_interrupted(&root).dirs, 0);
+    }
+
+    /// What can't be moved back stays whole in one place, and the notice names it.
+    #[test]
+    fn entries_in_use_are_named_and_stop_nothing() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().join("share");
+        tree(&root);
+        let staging = cut_off(&root, 9);
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(staging.join("a.txt"))
+            .unwrap();
+        let done = put_back_interrupted(&root);
+        assert_eq!((done.dirs, done.notices.len()), (0, 1));
+        let said = &done.notices[0];
+        for part in [root.display().to_string(), staging.display().to_string()] {
+            assert!(said.contains(&part), "{said}");
+        }
+        assert_tree(&staging);
+        drop(held);
+        assert_eq!(put_back_interrupted(&root).dirs, 1);
+        assert_tree(&root);
+        no_staging_left(t.path());
+    }
+
+    /// A directory that never was case-sensitive is not walked at every start,
+    /// however large it is.
+    #[test]
+    fn a_tree_that_was_never_changed_is_not_walked() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().join("share");
+        tree(&root);
+        // Found only by looking below, where no run can have been.
+        let below = cut_off(&root.join("sub"), 1);
+        assert_eq!(put_back_interrupted(&root).dirs, 0);
+        assert!(below.is_dir());
     }
 
     #[test]
