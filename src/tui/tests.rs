@@ -4942,6 +4942,41 @@ mod a_start_under_way {
         }
     }
 
+    /// A panel that joins a sandbox which runs in a clone learns of it from the
+    /// sandbox's records: `/env` offers the restart, which goes on in the clone.
+    #[tokio::test]
+    async fn a_joined_panel_knows_the_clone() {
+        let (mut c, clone) = Case::with_work_and_env("env-joins", "hangs").await;
+        let made = c.app.panels[0].project_mount.clone().unwrap();
+        let mut config = c.app.panels[0].original_config.clone().unwrap();
+        config.sandbox.env.remove("TYPED");
+        c.app = App::new();
+        let name = c.name.clone();
+        add_agent_from_config(&mut c.app, &name, config, &c.tx);
+        c.until("it joined", |c| c.app.starts.is_empty()).await;
+        c.until("it is told", |c| {
+            c.app.panels[0].supervisor_name().is_some()
+        })
+        .await;
+        c.goes_on_in(&clone);
+        let mount = c.app.panels[0].project_mount.as_ref().unwrap();
+        let (project, branch) = &mount.created_branches[0];
+        let own = made.source_path.canonicalize().unwrap();
+        assert_eq!(project.canonicalize().unwrap(), own);
+        assert_eq!(branch, &made.deferred_branch.unwrap().1);
+
+        set_env(&mut c.app, "TYPED", "v").await;
+        assert!(c.app.offered_restart.is_some());
+        let force = nanosb_platform::process::StopKind::Force;
+        nanosb_platform::process::terminate(c.supervisor().unwrap(), force).unwrap();
+        c.down().await;
+        c.restart().await;
+        c.until("it is started", |c| c.app.starts.is_empty()).await;
+        assert_eq!(c.error(), None);
+        assert!(c.env_has_it());
+        c.goes_on_in(&clone);
+    }
+
     /// `/env` offers a restart; the sandbox then starts with the value, in the
     /// clone it had.
     #[tokio::test]

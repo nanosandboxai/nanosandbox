@@ -2198,21 +2198,37 @@ fn remove_panel_at(app: &mut App, idx: usize) -> Option<KilledPanel> {
 /// Spawn a background task to destroy a sandbox.
 /// If a supervised sandbox with this name is already running, ask the panel to
 /// attach to its console instead of starting a duplicate VM.
-fn try_attach_supervisor(
-    sandbox_name: &str,
+///
+/// It works in a project clone that the panel does not know (`kept` is `None`) if
+/// another program started it: its records say which.
+async fn try_attach_supervisor(
+    config: &sandbox::AgentSandboxConfig,
+    kept: Option<&sandbox::ProjectMount>,
     panel_id: u64,
     tx: &tokio::sync::mpsc::UnboundedSender<AppEvent>,
 ) -> bool {
+    let sandbox_name = config.sandbox.name.as_str();
     if sandbox_name.is_empty() {
         return false;
     }
     if goes_on(sandbox_name) {
         let short_id = sandbox_name.chars().take(8).collect::<String>();
+        let project = config.sandbox.project.as_ref();
+        let cloned = project
+            .filter(|_| kept.is_none() && !nanosb_host::agent::works_in_folder(&config.sandbox));
+        let project_mount = match cloned.map(|p| p.path.clone()) {
+            Some(project) => {
+                let dir = nanosb_host::supervisor::sandbox_dir(sandbox_name);
+                let clone = move || nanosb_host::clone_ops::clone_in_use(&dir, &project);
+                tokio::task::spawn_blocking(clone).await.unwrap_or_default()
+            }
+            None => None,
+        };
         let _ = tx.send(AppEvent::SupervisorReady {
             panel_id,
             name: sandbox_name.to_string(),
             short_id,
-            project_mount: None,
+            project_mount,
             exec_pty: None,
         });
         true
@@ -2341,7 +2357,7 @@ fn start_panel_as(
     let tx = tx.clone();
     let task = tokio::spawn(async move {
         let name = config.sandbox.name.clone();
-        if !stop_first && try_attach_supervisor(&name, panel_id, &tx) {
+        if !stop_first && try_attach_supervisor(&config, kept.as_ref(), panel_id, &tx).await {
             return StartEnd::Ready;
         }
         if stop_first {
@@ -2773,7 +2789,8 @@ fn kept_clone(
 }
 
 /// Whether the running sandbox of `panel` can be started anew where it works. Not
-/// one with a clone that the panel does not know, as it joined a sandbox that ran.
+/// one with a clone that the panel does not know, as it joined a sandbox that ran and
+/// whose records did not say.
 fn can_rerun(panel: &AgentPanel) -> bool {
     let config = panel.original_config.as_ref();
     panel.supervisor_name().is_some()

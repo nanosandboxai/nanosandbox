@@ -67,7 +67,7 @@ sandbox."
 in it, `/kill` saves it. The same goes for a restart that failed; the panel says where
 the clone is. When a sandbox ends by itself, its clone is saved to the project and
 removed, and `/restart` says so. A start never saves or removes a clone it finds: if an
-earlier sandbox of the same name, or the one a panel joined, worked in another clone, that
+earlier sandbox of the same name worked in another clone, that
 one stays as it is, and the TUI names it and the command that saves it
 (`nanosb cleanup --clone <path>`). On Windows a sandbox made by
 0.4.0-rc1 to rc5 works on its own disk: `/restart` of a stopped one says what is only
@@ -172,9 +172,10 @@ variables when it starts, so the TUI asks "Restart it now? (y/n)": `y` stops the
 and starts it with the value, in the same project clone; `n` leaves that to a later
 `/restart`. A headless panel's agent then runs its task again from the start, also one
 that had ended; the question says so. The value is kept for this run of the TUI only (a saved session holds its
-name). Spaces in a value are kept as they are typed. A panel that joined a sandbox which was running already, in a project clone, needs
-`/stop` and then `/restart`, which makes a new clone; the TUI says how to save the one it
-had. `/env` alone lists the variables as `KEY=****`; no part of a value is shown.
+name). Spaces in a value are kept as they are typed. A panel that joined a sandbox which
+was running already works the same way, if that sandbox's records say in which project
+clone it runs. If they don't, it needs `/stop` and then `/restart`, which makes a new
+clone; the TUI says how to save the one it had. `/env` alone lists the variables as `KEY=****`; no part of a value is shown.
 
 If the browser can't be opened for a sign-in page, or there is no desktop (over SSH),
 the TUI shows its address. Only `http`
