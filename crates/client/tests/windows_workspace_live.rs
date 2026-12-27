@@ -458,7 +458,9 @@ fn a_git_project_is_worked_on_in_its_own_folder() {
     git(&repo, &["add", "-A"]);
     git(&repo, &["commit", "-q", "-m", "many"]);
     let host_git = |args: &[&str]| {
+        // (The machine may have no identity of the user's.)
         let mut all = vec!["-c", "core.autocrlf=true"];
+        all.extend(["-c", "user.name=h", "-c", "user.email=h@h"]);
         all.extend(args);
         let out = Command::new("git")
             .arg("-C")
@@ -480,6 +482,15 @@ fn a_git_project_is_worked_on_in_its_own_folder() {
     assert!(std::fs::read_to_string(repo.join("many.txt"))
         .unwrap()
         .contains("\r\n"));
+    let config = std::fs::read(repo.join(".git").join("config")).unwrap();
+    // An editor: nobody can move the file while it is open.
+    let held = {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_READ_WRITE: u32 = 3;
+        let mut open = std::fs::OpenOptions::new();
+        open.read(true).share_mode(FILE_SHARE_READ_WRITE);
+        open.open(repo.join("many.txt")).unwrap()
+    };
     let name = format!("ws-default-{}", std::process::id());
     let (sb, said) = Sandbox::apply_saying(&root, &name, &repo, "      branch: sb/unused\n");
     assert!(!said.contains("notice:"), "{said}");
@@ -496,6 +507,14 @@ fn a_git_project_is_worked_on_in_its_own_folder() {
         out, "virtiofs\nmain\nstatus-was-clean\na.txt\nmade.sh\nsub/f\n",
         "{err}"
     );
+    let after = std::fs::read(repo.join(".git").join("config")).unwrap();
+    assert_eq!(after, config, "the repository's settings were changed");
+    // The folder is as it was to programs on Windows: any spelling finds a file,
+    // and one that has a file open stopped nothing.
+    for file in ["A.TXT", "MADE.sh", "Sub/F"] {
+        assert!(repo.join(file).exists(), "{file}: the folder was changed");
+    }
+    drop(held);
     // At once in the user's folder and repository, on the user's branch.
     assert_eq!(host_git(&["log", "-1", "--format=%s"]).trim(), "guest");
     assert_eq!(
@@ -671,7 +690,7 @@ fn shared_workspace_is_a_virtiofs_share_with_documented_limits() {
 
     // Limits, as documented in docs/runtime-setup.md ("Windows workspaces").
     let probe = "cd /work; \
-        echo upper > Case.txt; echo lower > case.txt; ls | grep -ci '^case.txt$'; \
+        echo upper > Case.txt; echo lower > case.txt; ls | grep -i '^case.txt$'; \
         echo '#!/bin/sh' > x.sh; chmod 755 x.sh; stat -c %a x.sh; \
         ln -s g.txt link 2>/dev/null && echo symlink-ok || echo symlink-failed; \
         od -c crlf.txt | head -1 | grep -c '\\\\r'";
@@ -680,8 +699,10 @@ fn shared_workspace_is_a_virtiofs_share_with_documented_limits() {
     assert_eq!(c, 0, "{err}");
     let lines: Vec<&str> = out.lines().collect();
     assert_eq!(lines.len(), 4, "{out}");
-    // Case: names differing only by case stay two files.
-    assert_eq!(lines[0], "2", "case-distinct names");
+    // Case: as on Windows, one file, with the name it was made with.
+    assert_eq!(lines[0], "Case.txt", "case");
+    let text = std::fs::read_to_string(project.join("CASE.TXT")).unwrap();
+    assert_eq!(text, "lower\n", "the folder was changed");
     // CRLF: bytes pass through unchanged (no conversion).
     assert_eq!(lines[3], "1", "CRLF bytes");
     println!("modes: {} symlinks: {}", lines[1], lines[2]);

@@ -35,7 +35,7 @@ fn create_owned_image(path: &Path, size: u64, fstype: Option<&str>) -> Result<()
 /// Root directory for volumes: `$NANOSB_HOME/volumes` (default
 /// `<user home>/.nanosandbox/volumes`; see [`nanosb_platform::sys::nanosb_home`]).
 pub fn volumes_root() -> PathBuf {
-    nanosb_platform::sys::nanosb_home().join("volumes")
+    nanosb_platform::sys::nanosb_home().join(nanosb_platform::sys::home_dirs::VOLUMES)
 }
 
 /// Typed volume error, mapped to a protocol `ErrorCode` at the verb boundary.

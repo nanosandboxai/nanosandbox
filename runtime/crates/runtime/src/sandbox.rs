@@ -80,7 +80,12 @@ fn use_disk_image_rootfs(
     id: &str,
 ) -> Result<OciBundle> {
     let base = image_manager.ext4_base_image(pulled)?;
-    let bundle = OciBundle::create(&image_manager.cache_dir().join("bundles"), id)?;
+    let bundle = OciBundle::create(
+        &image_manager
+            .cache_dir()
+            .join(nanosb_platform::sys::home_dirs::BUNDLES),
+        id,
+    )?;
     config.rootfs = Some(crate::config::RootfsConfig {
         source: RootfsSource::DiskImage,
         path: Some(base.to_string_lossy().into_owned()),
@@ -221,7 +226,9 @@ impl Sandbox {
                 #[cfg(not(windows))]
                 {
                     // Create OCI bundle directory (empty rootfs)
-                    let bundles_dir = image_manager.cache_dir().join("bundles");
+                    let bundles_dir = image_manager
+                        .cache_dir()
+                        .join(nanosb_platform::sys::home_dirs::BUNDLES);
                     let bundle = OciBundle::create(&bundles_dir, &id)?;
 
                     // Extract all layers into the bundle's rootfs. The manifest
@@ -320,7 +327,9 @@ impl Sandbox {
                     #[cfg(not(windows))]
                     {
                         // Create OCI bundle directory (empty rootfs)
-                        let bundles_dir = image_manager.cache_dir().join("bundles");
+                        let bundles_dir = image_manager
+                            .cache_dir()
+                            .join(nanosb_platform::sys::home_dirs::BUNDLES);
                         let bundle = OciBundle::create(&bundles_dir, &id)?;
 
                         // Extract all layers into the bundle's rootfs, using the golden

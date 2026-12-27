@@ -16,6 +16,19 @@ pub fn nanosb_home() -> PathBuf {
     user_home().join(".nanosandbox")
 }
 
+/// The folders nanosandbox makes in [`nanosb_home`] that sandboxes get shares of.
+/// Whoever makes one of them takes its name from here.
+pub mod home_dirs {
+    /// `sandboxes/<name>/`: a sandbox's records, state and exchange folders.
+    pub const SANDBOXES: &str = "sandboxes";
+    /// `clones/<16 hex digits>/<id>`: the clones of a project.
+    pub const CLONES: &str = "clones";
+    /// `volumes/<name>/`, with a `volume.json`.
+    pub const VOLUMES: &str = "volumes";
+    /// `bundles/<uuid>/`: what one run of a sandbox needs.
+    pub const BUNDLES: &str = "bundles";
+}
+
 /// The user's home directory: `HOME` on Unix (`/tmp` when unset),
 /// `USERPROFILE` on Windows (the temp directory when unset or empty).
 #[cfg(unix)]
