@@ -170,9 +170,9 @@ On Windows, a sandbox with its workspace on its own disk is saved when it ends.
 What a program writes after that save would stay in the sandbox alone, so before the
 last part of it the host sends `QUIESCE`. The agent refuses every new command,
 session and file request from then on (a command of the host's own names `word` in
-`quiet_word`), sends SIGTERM to every program, waits `grace_secs`, then sends
-SIGKILL until none is left. It spares itself and the VM's first process where that is
-the agent's own program. `QUIESCED` names what still runs after 3 s more. It is never
+`quiet_word`), sends SIGTERM and SIGHUP to every program, waits `grace_secs`, then sends
+SIGKILL until none is left. It spares itself and the VM's first process where that only
+waits for the workload and the host. `QUIESCED` names what still runs after 3 s more. It is never
 undone: the VM ends next. An agent without `QUIESCE` answers with an `ERROR`, and the
 save counts as incomplete.
 

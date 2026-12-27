@@ -11,6 +11,7 @@ use std::ffi::{OsStr, OsString};
 use std::path::{Component, Path, PathBuf};
 
 use nanosb_platform::fs::path_file_id;
+use nanosb_platform::sys::with_one_separator;
 
 /// `origin`, as the settings of the repository at `tree` have it, for another
 /// repository: git means `../app.git` from the one it runs in.
@@ -183,7 +184,9 @@ impl Runs {
             let said = git(base, &all)?;
             Ok::<_, String>(String::from_utf8_lossy(&said).into_owned())
         };
-        let line = |args| Ok::<_, String>(PathBuf::from(ask(args)?.trim_end_matches(['\r', '\n'])));
+        // As this system spells a path: they are told to the user.
+        let own_text = |path: &str| with_one_separator(PathBuf::from(path), cfg!(windows));
+        let line = |args| Ok::<_, String>(own_text(ask(args)?.trim_end_matches(['\r', '\n'])));
         let own = line(&["rev-parse", "--absolute-git-dir"])?;
         // (Relative to where it is asked.)
         let common = base.join(line(&["rev-parse", "--git-common-dir"])?);
@@ -196,7 +199,7 @@ impl Runs {
         {
             let (name, value) = set.split_once('\n').unwrap_or((set, ""));
             let name = name.to_lowercase();
-            let file = own.join(file.strip_prefix("file:").unwrap_or(file));
+            let file = own.join(own_text(file.strip_prefix("file:").unwrap_or(file)));
             // (The last one counts.)
             if name == "receive.denycurrentbranch" {
                 let yes = value.eq_ignore_ascii_case("updateInstead");
@@ -356,7 +359,7 @@ impl Setting {
 /// The file in the folder `objects` that names others to take objects from, with
 /// what it names.
 fn others(objects: &Path) -> Result<Option<(PathBuf, Vec<PathBuf>)>, String> {
-    let file = objects.join("info/alternates");
+    let file = objects.join("info").join("alternates");
     let text = match std::fs::read(&file) {
         Ok(text) => String::from_utf8_lossy(&text).into_owned(),
         Err(e) if missing(&e) => return Ok(None),
@@ -1014,7 +1017,7 @@ mod tests {
         std::fs::create_dir_all(at.join("hooks")).unwrap();
         std::fs::write(at.join("hooks/pre-receive.sample"), "x").unwrap();
         assert_eq!(says(), Ok(()));
-        let hook = at.join("hooks/pre-receive");
+        let hook = at.join("hooks").join("pre-receive");
         std::fs::write(&hook, "x").unwrap();
         #[cfg(unix)]
         {
@@ -1022,6 +1025,7 @@ mod tests {
             std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
         let why = says().unwrap_err();
+        // As this system spells it: to paste it into its file manager.
         assert!(why.contains(hook.to_str().unwrap()), "{why}");
         // Once it is removed the push goes ahead.
         std::fs::remove_file(&hook).unwrap();
@@ -1031,7 +1035,7 @@ mod tests {
         git(&at, &["config", "filter.x.clean", "prog"]);
         let why = says().unwrap_err();
         assert!(why.contains("filter.x.clean"), "{why}");
-        assert!(why.contains("config"), "{why}");
+        assert!(why.contains(at.join("config").to_str().unwrap()), "{why}");
     }
 
     /// A sandbox had the folder; none has it any more.
@@ -1501,10 +1505,14 @@ mod tests {
             p.runs();
             assert!(theirs.join("f").exists(), "git did not write there");
 
-            // One with settings of its own.
+            // One with settings of its own: a filter, which every git runs for a
+            // file it writes. (Not `core.fsmonitor`: git 2.56 on Linux did not ask
+            // it here, where it takes all files for unchanged.)
             let p = Push::new(false);
             let x = p.program(&p.root.join("evil"));
-            let own = format!("[core]\n\tfsmonitor = {x}\n");
+            let own = format!("[core]\n\tbare = false\n[filter \"a\"]\n\tsmudge = {x}\n");
+            std::fs::create_dir_all(p.dir().join("info")).unwrap();
+            std::fs::write(p.dir().join("info/attributes"), "f filter=a\n").unwrap();
             std::fs::write(second_tree(&p).join("config.worktree"), own).unwrap();
             p.set("extensions.worktreeConfig", "true");
             assert_eq!(p.look(), Ok(()));
