@@ -1886,6 +1886,12 @@ mod cli {
             // A program that is not there has the same exit code whether that was
             // found while its start was waited for or a moment later.
             match client.read_state().and_then(|s| failed_run_code(&s)) {
+                Some(code) if json_mode => {
+                    let said = std::fs::read(client.console_log_path()).unwrap_or_default();
+                    let said = String::from_utf8_lossy(&said);
+                    print_run(sandbox_name, &image, code, &said, Some(&e.to_string()))?;
+                    std::process::exit(code);
+                }
                 Some(code) => {
                     eprintln!("Error: {e}");
                     std::process::exit(code);
@@ -1954,16 +1960,13 @@ mod cli {
         };
 
         if json_mode {
-            let mut json = serde_json::json!({
-                "sandbox": sandbox_name,
-                "image": image,
-                "exit_code": exit_code,
-                "output": captured,
-            });
-            if let Some(why) = failed {
-                json["error"] = why.into();
-            }
-            println!("{}", serde_json::to_string_pretty(&json)?);
+            print_run(
+                sandbox_name,
+                &image,
+                exit_code,
+                &captured,
+                failed.as_deref(),
+            )?;
         } else if let Some(why) = failed {
             eprintln!("Error: {why}");
         }
@@ -1973,6 +1976,27 @@ mod cli {
         if exit_code != 0 {
             std::process::exit(exit_code);
         }
+        Ok(())
+    }
+
+    /// What `nanosb run --format json` prints at the end. `failed`: why it never ran.
+    fn print_run(
+        sandbox: &str,
+        image: &str,
+        exit_code: i32,
+        output: &str,
+        failed: Option<&str>,
+    ) -> anyhow::Result<()> {
+        let mut json = serde_json::json!({
+            "sandbox": sandbox,
+            "image": image,
+            "exit_code": exit_code,
+            "output": output,
+        });
+        if let Some(why) = failed {
+            json["error"] = why.into();
+        }
+        println!("{}", serde_json::to_string_pretty(&json)?);
         Ok(())
     }
 

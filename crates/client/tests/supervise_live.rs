@@ -533,6 +533,21 @@ fn a_boot_that_fails_without_an_exec_channel_is_a_failed_start() {
     assert!(told.contains(why), "{told}");
     failed(&none.name, "/no/such");
 
+    // In JSON the same is said, with an exec channel and without one.
+    for exec in [&["--format", "json"][..], &["--format", "json", "--exec"]] {
+        let mut run = Run::start("json", exec, &["/no/such"]);
+        let ended = run.ended(Duration::from_secs(300));
+        assert_eq!(ended.code(), Some(127), "{}", run.all());
+        let told = std::fs::read_to_string(run.said.path()).unwrap();
+        let json = &told[told.find('{').unwrap_or_else(|| panic!("{told}"))..];
+        let json: serde_json::Value = serde_json::from_str(json).unwrap();
+        assert_eq!(json["exit_code"], 127, "{json:#}");
+        assert!(json["error"].as_str().unwrap().contains(why), "{json:#}");
+        // (With an exec channel the console is recorded once a start succeeded.)
+        let said = json["output"].as_str().unwrap();
+        assert_eq!(said.contains("/no/such"), exec.len() == 2, "{json:#}");
+    }
+
     let mut run = Run::start("crash", &[], &["true"]);
     let ended = run.ended(Duration::from_secs(300));
     assert!(ended.success(), "{ended:?}\n{}", run.all());
