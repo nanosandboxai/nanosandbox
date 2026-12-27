@@ -25,9 +25,7 @@ resolution. One transport carries everything: `exec_stream`, `attach`,
     directory. It is served from the moment the supervisor writes `starting`;
     until the guest agent answers only `ping`, `status` and `stop` / `kill` /
     `remove` / `drain` are served, every other verb answers `invalid_state`
-    ("… is starting") (see `docs/runtime-capability-contract.md` §3.1). While
-    the sandbox stops, `wait` is served beside those, and every other verb
-    answers `invalid_state` ("… is stopping").
+    ("… is starting") (see `docs/runtime-capability-contract.md` §3.1).
   - `exec.sock` — per-sandbox exec bridge socket.
   - `helper.sock` — the global helper daemon socket, relative to
     `$HOME/.nanosandbox`.
@@ -221,7 +219,7 @@ check capabilities before calling an optional verb.
   either answer.
 - `accept_unknown_capabilities` — optional, default `false`. `true` says the
   client ignores capability strings it does not know, so the helper may
-  advertise capabilities added after 0.3.0 (today: `images`, `fs_write_relay`, `host_volumes`). A hello without
+  advertise capabilities added after 0.3.0 (today: `images`, `fs_write_relay`, `host_volumes`, `start_env`). A hello without
   it gets only the capabilities a 0.3.0 client knows. Additive: it never
   changes the protocol version.
 
@@ -232,7 +230,7 @@ check capabilities before calling an optional verb.
   "type": "hello_ok",
   "protocol": "1.1.0",
   "helper_version": "0.3.0",
-  "capabilities": ["lifecycle", "exec", "fs", "logs", "metrics", "volumes", "secrets", "snapshots", "pause", "restart", "networking", "handles", "ephemeral", "signal", "wait", "exec_pty", "images", "fs_write_relay", "host_volumes", "docker", "docker_bridge"]
+  "capabilities": ["lifecycle", "exec", "fs", "logs", "metrics", "volumes", "secrets", "snapshots", "pause", "restart", "networking", "handles", "ephemeral", "signal", "wait", "exec_pty", "images", "fs_write_relay", "host_volumes", "start_env", "docker", "docker_bridge"]
 }
 ```
 
@@ -261,6 +259,7 @@ Clients gate optional verbs on these. The full set (`Capability::all()`):
 | `images` | `image_list` / `image_pull` / `image_remove` / `image_prune` — advertised by the `nanosb-runtime` helper only, never by a sandbox supervisor |
 | `fs_write_relay` | `fs_write_stream` through the `nanosb-runtime` helper relays the client's `fs_data` frames (a 0.3.0 helper does not, so an upload through it hangs) — advertised by the helper only; clients gate uploads through the helper on it |
 | `host_volumes` | `volume_create` / `volume_list` / `volume_get` / `volume_remove` **without** a sandbox `name`, served by the `nanosb-runtime` helper from the host registry (an older helper answers "sandbox name is required") — advertised by the helper only; clients gate the name-less form on it |
+| `start_env` | `start` / `restart` of a stopped sandbox take its `env`, and are refused with the names when a part of it can't be found (an older helper ignores the field and starts without) — advertised by the helper only; clients gate `env` on it |
 | `docker` | helper advertises Docker-in-VM config support; clients gate on it. Container operations use `exec`; bridge networking needs `docker_bridge`. Advertised only on a `1.1.0` hello (see below). |
 | `docker_bridge` | helper advertises Docker-in-VM bridge networking (Epic 8 Tier 2). Clients gate `docker.network: bridge` on it; without it use `host`. Advertised only when the installed libkrunfw carries the `libkrunfw.docker-netfilter` marker. `docker.runtime` must be `dockerd`, `storage_driver` `overlay2`/`vfs`, `network` `host`/`bridge`, `data_size_bytes` >= 1 GiB, `socket` under `/run` or `/var/run`; other values are rejected. Like `docker`, it also needs a `1.1.0` hello (see below). |
 
@@ -268,7 +267,7 @@ Clients must **ignore capability strings they do not know**: new
 capabilities are additive and never change the protocol version. Rust clients
 up to and including 0.3.0 (`nanosb-protocol` ≤ 0.3.0 — the `nanosb` CLI/TUI,
 the Rust SDK) reject an unknown capability in `hello_ok`, so the helper
-withholds every capability added after 0.3.0 (today: `images`, `fs_write_relay`, `host_volumes`) unless the
+withholds every capability added after 0.3.0 (today: `images`, `fs_write_relay`, `host_volumes`, `start_env`) unless the
 `hello` sent `accept_unknown_capabilities: true`. Clients built from this
 release on (`HelloRequest::new` in `nanosb-protocol`, and so `nanosb-client`,
 the Rust SDK, the desktop app and the CLI) opt in. The other language SDKs
@@ -303,8 +302,7 @@ frames terminated by an exit/done (see §6).
 
 Sandbox-scoped verbs carry an optional `name`. On a per-sandbox socket the name
 may be omitted (the socket is already bound to one sandbox); on the global
-helper socket it is required: without it the answer is `bad_request`, and for a
-sandbox that does not exist it is `not_found`, whatever the verb.
+helper socket it is required.
 
 A name is one normal path component, as it names a folder of the host: not empty
 or blank, not `.` or `..`, and without `/`, `\`, control characters or a drive
@@ -327,8 +325,8 @@ The complete inventory, matching `crates/protocol/src/verbs.rs` 1:1.
 | `ping` | — | lifecycle |
 | `status` | `{ name? }` | lifecycle |
 | `create` | `CreateRequest { spec: SandboxSpec }` | lifecycle |
-| `start` | `{ name? }` | lifecycle |
-| `restart` | `{ name? }` | restart |
+| `start` | `{ name?, env? }` — `env` see [restart](#restart) | lifecycle (`env`: start_env) |
+| `restart` | `{ name?, env? }` | restart (`env`: start_env) |
 | `stop` | `{ name?, force }` | lifecycle |
 | `kill` | `{ name?, signal? }` — `signal` is a selector: `SIGTERM` graceful, `SIGKILL`/none force; anything else is `unsupported` | lifecycle |
 | `wait` | `{ name?, timeout_secs? }` | wait |
@@ -426,12 +424,6 @@ timeout_secs?, stdin?, rlimits, tty?, cols?, rows?, workload_user? }`.
 (initial size `cols`×`rows`) and makes `exec_stream` a bidirectional session
 (see §6).
 
-**`stdin`** is for `exec` alone: the command gets all of the text and then the end
-of its input, and may leave a part unread; with `""` it gets the end at once.
-Without the field its input stays open and empty, so a command that reads to the
-end of it does not end. Helpers up to 0.3.0 ignored the field. An `exec_stream`
-takes its input as `exec_input` frames instead.
-
 **Who it runs as.** `exec`, `exec_stream`, `exec_default`, `shell` and the
 `fs_*` verbs run as the spec `user`, with that user's home, when the spec has
 no `command` and no Docker; beside a `command`, with Docker, or without a spec
@@ -451,18 +443,7 @@ Runtimes whose guest exec agent predates this clamp return **no bytes** for a
 window that runs past the end of the file; the fix ships with the next runtime
 bundle / exec-agent release.
 
-**`FsWriteSpec`** — `{ name?, path, data_base64, append, mode? }`. The whole
-request, as one line, is at most 16 MiB: a file of about 12 MB. A longer one is
-answered `bad_request`; write such a file with `fs_write_stream`. The same holds for
-every request, so for the `stdin` of an `exec` too, and the connection goes on. (Helpers up to
-0.3.0 took 1 MiB, about 768 KB of a file, and closed the connection on more.)
-
-A body frame of a stream (`fs_data`, `exec_input`, `attach_input`) has the same
-limit. A longer one ends its stream: the client gets an `error` frame
-(`bad_request`) as the last frame, the command of an `exec_stream` is killed, and
-the connection serves the next request. Clients send input in smaller frames, each
-cut at a character: at most 64 KiB in the SDKs. (Helpers up to 0.3.0 took 1 MiB for these
-too, and did not answer a longer one.)
+**`FsWriteSpec`** — `{ name?, path, data_base64, append, mode? }`.
 
 **`FsWriteStreamSpec`** — `{ name?, path, append, mode? }`. The opening frame of
 a streamed write; `fs_data` frames follow.
@@ -566,6 +547,8 @@ depend on the runtime crate.
   disk_image?, options, uid?, gid? }`.
 - **`MountType`** — `bind` | `virtiofs` | `tmpfs`.
 - **`PortPublish`** — `{ host_port, container_port, protocol, bind_address? }`.
+  A port is published on `127.0.0.1`; a `bind_address` that is not a loopback
+  address is refused, and a port that can't be published fails the start.
   `protocol` defaults to `"tcp"`.
 - **`NetworkSpec`** — `{ enabled, mode?, scope?, publish, dns, dns_zones,
   policy? }`. `enabled` defaults to `true` (sandbox egress on). This is the
@@ -630,9 +613,11 @@ depend on the runtime crate.
     kernel command line.
   - A spec-origin sandbox cold-restarted through the helper (`start` /
     `restart` of a stopped sandbox: `start_or_restart` → `restart_sandbox`)
-    boots without registry auths, exactly like its sandbox secrets: the helper
-    records no source to re-resolve them from. Recreate the sandbox with the
-    spec to restore them.
+    is refused unless its registry auths are given again, exactly like its
+    sandbox secrets: the error asks for "the registry login
+    (`NANOSB_DOCKER_AUTH`)". Give it in `env`, as the JSON array of the spec's
+    `registry` (`[{"host": …, "username": …, "password": …}]`), or recreate the
+    sandbox with the spec.
 - **`DockerState`** — `starting` | `ready` | `restarting` | `failed` | `stopped`.
 - **`DockerStatus`** — `{ state, error?, restarts, updated_ms }`. The guest
   writes it atomically to `/run/nanosb/docker-status.json` (`updated_ms` is
@@ -663,20 +648,7 @@ The contract:
    - An `error` frame can end any of them, also after other frames. The client
      must report it: nothing follows, and the connection can stay open.
 4. The client must not send another request on the same connection until the
-   stream has terminated. Then the connection serves the next one, as after any
-   other answer. (Helpers up to 0.3.0 did not after `exec_stream` and `attach`: a
-   client that has to work with them opens a new connection.) Input frames that
-   were still under way when the stream ended are dropped without an answer, also one
-   that is too long: a stream has one last frame.
-5. A client ends a stream early by closing the connection. The helper notices it
-   at once for `exec_stream` and `attach`, also when they say nothing (closing only
-   the sending side counts, too): the command of an `exec_stream` is killed, a
-   console only loses a listener. Input that was sent before is still handed on as
-   long as it is taken; when nothing takes it for half a second the rest is dropped.
-   A sandbox's own socket does the same for `exec_stream`. An `exec_stream` that ends
-   with an error, and not with the command's exit, ends the command too.
-   For `create`, `start`, `restart` and `image_pull` a client that only closed its
-   sending side has not left: it gets the answers to all it had sent.
+   stream has terminated.
 
 **Interactive carve-out.** A tty `exec_stream` (`ExecRequest.tty: true`) is
 bidirectional: after the opening ack the client may interleave `exec_input`
@@ -684,8 +656,8 @@ bidirectional: after the opening ack the client may interleave `exec_input`
 `ok` ack, until the terminal `guest exit`/`error` frame. This is the same
 client→server-frame pattern already used by `fs_write_stream`. An
 `exec_stream` without a tty takes `exec_input` too. Sent outside an
-`exec_stream` and not right behind one, these frames are answered `unsupported` by
-the helper (`invalid_state` on a sandbox's own socket).
+`exec_stream`, these frames are answered `unsupported` by the helper
+(`invalid_state` on a sandbox's own socket).
 
 `attach` works the same way with `attach_input` and `attach_resize`. The ack of
 such a frame is not always the next frame: the helper sends `guest` output as
@@ -701,34 +673,6 @@ A sandbox is `starting → running → (stopped | error)`. A **terminal** state
 that dies without a clean exit is reconciled to a deterministic terminal code
 (`128 + signal`, e.g. `137` for `SIGKILL`; `255` when unknowable) — a sandbox is
 never left stuck in `running`.
-
-### When the sandbox ends
-
-A client that asks the helper is always told, however the sandbox ends: its
-program ends, it is stopped, killed or removed, or its supervisor dies.
-
-| Request under way, or sent while it ends | Answer |
-|---|---|
-| `wait` | `wait` with the exit code and the state. When the supervisor died without saying how the run ended: `stopped` (`error` while it was starting) with 255 |
-| `status` | the state; once it is over, the terminal one |
-| `logs` with `follow: true` | the rest of the log, then `done`; an `error` frame (`transport`) when the rest is gone, as the sandbox was started again or its folder removed |
-| `metrics_stream` | `done` |
-| `attach` | `guest exit` with the exit code |
-| `exec_stream`, `fs_write_stream` | `guest error` for the command, or an `error` frame (`transport`) |
-| `stop`, `kill`, `drain`, `remove` | `ok` |
-| anything else | `invalid_state` while it stops and afterwards; `transport` for a request the sandbox had taken and can't answer any more |
-
-`wait` is about the run that is under way when it is asked. It does not end with a
-`restart` of the running sandbox, which is the same supervisor going on, but with
-that of the last boot. A sandbox that was stopped and then started again is
-another run: who waited is told the end of the first, or 255 when that is not known
-any more. `get`, `list` and `status` show a sandbox whose supervisor died as
-`stopped` with 255, too; the time of such an end is that of the last word in its
-state and logs.
-
-On a sandbox's own socket the supervisor answers in the same way, and exits only
-after the requests it took are answered (up to 5 s). One that dies closes the
-connection.
 
 While `starting`, the persisted `state.json` may also carry an optional `boot`
 object with the current boot phase (`image`, `rootfs`, `network`, `vm`,
@@ -775,8 +719,7 @@ pid is still this supervisor, different means the pid was reused. Clock
 changes do not affect it. A reader that cannot read a stamp (or finds none in
 the file) must not treat that as a mismatch. It is omitted when it could not
 be read, and files written before it existed read as absent; it is a file
-field only. A terminal state keeps it without a `supervisor_pid`: it tells whose
-end that is, when the sandbox has been started again since.
+field only.
 
 `fs_write_stream` is the inverse: the client sends the opening request, reads
 the ack, then sends one `fs_data` frame per chunk (each answered with an `ok`
@@ -799,10 +742,23 @@ directory). Two paths, chosen by the caller:
   serves `restart` (and `start`) by spawning a fresh supervisor from the
   persisted `deploy.json`, then answering once the sandbox is `running`.
 
+A stopped sandbox needs its environment again. The values (the spec's `env`,
+`secret_env` and registry auths) are in none of its files; their names are. The
+helper looks for them where they came from (`nanosb run` files, the `sandbox.yml`).
+A value of its own environment (for `-e NAME`, for a `${VAR}` of the `sandbox.yml`,
+or for what a client gave with `create`, which has no other place) is used only when
+the whole environment is then that of the last run: the helper may have been started
+in another shell. When a name is left without a value,
+nothing is started and the answer is `invalid_state` with the names. The client
+then sends them in `env` (`start_env` capability); values in `env` win over those
+the helper finds. A sandbox whose names are not on record (an earlier
+version made it) starts, and its notices say that nobody knows whether it had an
+environment; an `env` is taken as all it had, and `{}` says that it had none. For a
+running sandbox a non-empty `env` is `invalid_state`: a restart in place keeps
+the environment.
+
 In both cases `running → starting → running` is observable; a boot failure
-leaves the sandbox in `error` and the request returns an `internal` error. One
-that could not be tried (the sandbox is being started already, has no spec, or the
-host has no room for it) is `invalid_state`. The same holds for `start`.
+leaves the sandbox in `error` and the request returns an `internal` error.
 
 The in-place path can take longer than the usual per-request timeout: with
 Docker enabled it first drains dockerd (up to 25 s), then stops, re-boots, and
@@ -813,8 +769,8 @@ restart` falls back to respawning the supervisor only when the request was
 never delivered (no endpoint, broken connection, or `restart` unsupported),
 never after a delivered request, so it cannot race an in-place restart.
 `stop` keeps the sandbox directory (and therefore its persisted spec);
-`nanosb gc` may reclaim it, after which `restart`/`start` answer `not_found`.
-A directory without a spec to boot answers `invalid_state`.
+`nanosb gc` may reclaim it, after which `restart`/`start` answer
+`invalid_state` because there is no spec left to boot.
 
 ### images
 
@@ -882,9 +838,9 @@ on.
 
 | Code | Meaning |
 |---|---|
-| `bad_request` | The request could not be parsed / is malformed, or a name in it is none or missing (§4). |
+| `bad_request` | The request could not be parsed / is malformed, or a name in it is none (§4). |
 | `incompatible_version` | The protocol version is incompatible. |
-| `not_found` | The named sandbox (snapshot, volume) does not exist. |
+| `not_found` | The named sandbox does not exist. |
 | `invalid_state` | The sandbox exists but is not in a state to serve the request. |
 | `unsupported` | The requested verb is not supported by this helper build. |
 | `unauthorized` | Authentication / authorisation failure. |

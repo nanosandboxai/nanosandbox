@@ -348,23 +348,68 @@ pub fn resolve_sandbox_configs_isolated(
     Ok((configs, vars))
 }
 
+/// The entry `name` of the config file at `path`, for a start of a sandbox that it
+/// made: variables of its `env` whose value can't be had any more (an unset
+/// `${VAR}`, an `env_file` that is gone) are left out, and why is returned. `host`
+/// looks up variables in place of the process environment.
+pub fn manifest_sandbox(
+    path: &Path,
+    name: &str,
+    host: &dyn Fn(&str) -> Option<String>,
+) -> Result<(AgentSandboxConfig, Vec<String>), String> {
+    let content = std::fs::read_to_string(path)
+        .map_err(|e| format!("Failed to read {}: {}", path.display(), e))?;
+    let mut file = parse_sandbox_file(&content)?;
+    file.sandboxes
+        .retain(|key, def| def.name.as_deref().unwrap_or(key) == name);
+    let mut scope = EnvFileScope::Restart {
+        vars: HashMap::new(),
+        host,
+        problems: Vec::new(),
+    };
+    let dir = path.parent().unwrap_or(Path::new("."));
+    let mut configs = resolve_with_scope(&file, dir, &mut scope)?;
+    let EnvFileScope::Restart { problems, .. } = scope else {
+        unreachable!("the scope stays what it is")
+    };
+    match (configs.pop(), configs.is_empty()) {
+        (Some((_, config)), true) => Ok((config, problems)),
+        (None, _) => Err(format!("{} has no sandbox '{name}'", path.display())),
+        _ => Err(format!(
+            "Sandbox name '{name}' is defined more than once in {}",
+            path.display()
+        )),
+    }
+}
+
 /// Where `env_file` values go so `${VAR}` in `env:` resolves.
-enum EnvFileScope {
+enum EnvFileScope<'a> {
     /// Exported into the process environment when unset (the CLI).
     Process,
     /// Kept in a local overlay (never exported).
     Local(EnvFileVars),
+    /// As `Local`, with another lookup than the process environment, and what
+    /// can't be had noted instead of refused ([`manifest_sandbox`]).
+    Restart {
+        vars: EnvFileVars,
+        host: &'a dyn Fn(&str) -> Option<String>,
+        problems: Vec<String>,
+    },
 }
 
-impl EnvFileScope {
+impl EnvFileScope<'_> {
     fn absorb(&mut self, vars: &HashMap<String, String>) {
         for (k, v) in vars {
-            if std::env::var(k).is_ok() {
+            let set = match self {
+                EnvFileScope::Restart { host, .. } => host(k).is_some(),
+                _ => std::env::var(k).is_ok(),
+            };
+            if set {
                 continue;
             }
             match self {
                 EnvFileScope::Process => std::env::set_var(k, v),
-                EnvFileScope::Local(local) => {
+                EnvFileScope::Local(local) | EnvFileScope::Restart { vars: local, .. } => {
                     local.entry(k.clone()).or_insert_with(|| v.clone());
                 }
             }
@@ -379,6 +424,48 @@ impl EnvFileScope {
                     .ok()
                     .or_else(|| local.get(name).cloned())
             }),
+            EnvFileScope::Restart { vars, host, .. } => expand_env_vars_with(input, &|name| {
+                host(name).or_else(|| vars.get(name).cloned())
+            }),
+        }
+    }
+
+    /// Add an `env_file`, then the `env` beside it, to `env`.
+    fn merge(
+        &mut self,
+        env: &mut HashMap<String, String>,
+        env_file: Option<&str>,
+        vars: Option<&HashMap<String, String>>,
+        config_dir: &Path,
+    ) -> Result<(), String> {
+        if let Some(path) = env_file {
+            match load_env_file(path, config_dir) {
+                Ok(file_vars) => {
+                    self.absorb(&file_vars);
+                    env.extend(file_vars);
+                }
+                Err(why) => self.lacks(why)?,
+            }
+        }
+        for (k, v) in vars.into_iter().flatten() {
+            match self.expand(v) {
+                Ok(v) => drop(env.insert(k.clone(), v)),
+                Err(why) => {
+                    self.lacks(why)?;
+                    env.remove(k);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn lacks(&mut self, why: String) -> Result<(), String> {
+        match self {
+            EnvFileScope::Restart { problems, .. } => {
+                problems.push(why);
+                Ok(())
+            }
+            _ => Err(why),
         }
     }
 }
@@ -386,7 +473,7 @@ impl EnvFileScope {
 fn resolve_with_scope(
     file: &SandboxFile,
     config_dir: &Path,
-    scope: &mut EnvFileScope,
+    scope: &mut EnvFileScope<'_>,
 ) -> Result<Vec<(String, AgentSandboxConfig)>, String> {
     let mut results = Vec::new();
 
@@ -459,25 +546,11 @@ fn resolve_with_scope(
         // in env: sections resolve correctly without requiring the user to export them first.
         // (The isolated variant keeps them in a local overlay instead.)
         let mut env = HashMap::new();
-        if let Some(ref path) = defaults.env_file {
-            let file_vars = load_env_file(path, config_dir)?;
-            scope.absorb(&file_vars);
-            env.extend(file_vars);
-        }
-        if let Some(ref defaults_env) = defaults.env {
-            for (k, v) in defaults_env {
-                env.insert(k.clone(), scope.expand(v)?);
-            }
-        }
-        if let Some(ref path) = def.env_file {
-            let file_vars = load_env_file(path, config_dir)?;
-            scope.absorb(&file_vars);
-            env.extend(file_vars);
-        }
-        if let Some(ref def_env) = def.env {
-            for (k, v) in def_env {
-                env.insert(k.clone(), scope.expand(v)?);
-            }
+        for (file, vars) in [
+            (&defaults.env_file, &defaults.env),
+            (&def.env_file, &def.env),
+        ] {
+            scope.merge(&mut env, file.as_deref(), vars.as_ref(), config_dir)?;
         }
         config.env = env;
 

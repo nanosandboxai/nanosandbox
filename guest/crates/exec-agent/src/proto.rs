@@ -14,9 +14,6 @@ pub struct ExecRequest {
     /// Program arguments (ignored when `shell` is true).
     #[serde(default)]
     pub args: Vec<String>,
-    /// The host's name for this command, to `KILL` it over another connection.
-    #[serde(default)]
-    pub id: Option<String>,
     /// Run `command` through `/bin/sh -c` instead of directly.
     #[serde(default)]
     pub shell: bool,

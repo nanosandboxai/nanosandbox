@@ -2200,8 +2200,11 @@ impl LibkrunRuntime {
             .network
             .port_mappings
             .iter()
-            .map(|pm| (pm.host_port, pm.container_port, pm.protocol.clone()))
-            .collect();
+            .map(|pm| {
+                let proto = super::publish_protocol(pm)?;
+                Ok((pm.host_port, pm.container_port, proto.to_string()))
+            })
+            .collect::<Result<_>>()?;
 
         // DNS servers
         let dns = if !config.network.dns.is_empty() {
@@ -2403,6 +2406,11 @@ impl LibkrunRuntime {
         };
 
         info!("Starting VM for sandbox '{}'", id);
+        // Before the workload does anything.
+        if let Err(e) = self.publish_ports(id).await {
+            let _ = self.destroy(id).await;
+            return Err(e);
+        }
 
         // Clone state for the blocking task
         let (
@@ -2496,28 +2504,11 @@ impl LibkrunRuntime {
             ));
         }
 
-        // Expose user-configured port mappings and DNS zones via gvproxy
+        // Expose user-configured DNS zones via gvproxy
         {
             let sandboxes = self.lock_sandboxes();
             if let Some(state) = sandboxes.get(id) {
                 if let Some(ref gvproxy) = state.gvproxy {
-                    for (hp, gp, proto) in &state.port_mappings {
-                        match gvproxy.expose_port(*hp, *gp, proto) {
-                            Ok(()) => {
-                                info!(
-                                    "Exposed user port via gvproxy: host:{} -> guest:{} ({})",
-                                    hp, gp, proto
-                                );
-                            }
-                            Err(e) => {
-                                warn!(
-                                    "Failed to expose user port via gvproxy: host:{} -> guest:{} ({}): {}",
-                                    hp, gp, proto, e
-                                );
-                            }
-                        }
-                    }
-
                     for (name, ip) in &state.dns_zones {
                         match gvproxy.add_dns_zone(name, ip) {
                             Ok(()) => {
@@ -3036,6 +3027,11 @@ impl LibkrunRuntime {
         };
 
         info!("Starting VM (next mode) for sandbox '{}'", id);
+        // Before the workload does anything.
+        if let Err(e) = self.publish_ports(id).await {
+            let _ = self.destroy(id).await;
+            return Err(e);
+        }
 
         let (
             rootfs_path,
@@ -3145,28 +3141,11 @@ impl LibkrunRuntime {
             ));
         }
 
-        // Expose user-configured port mappings and DNS zones via gvproxy
+        // Expose user-configured DNS zones via gvproxy
         {
             let sandboxes = self.lock_sandboxes();
             if let Some(state) = sandboxes.get(id) {
                 if let Some(ref gvproxy) = state.gvproxy {
-                    for (hp, gp, proto) in &state.port_mappings {
-                        match gvproxy.expose_port(*hp, *gp, proto) {
-                            Ok(()) => {
-                                info!(
-                                    "Exposed user port via gvproxy: host:{} -> guest:{} ({})",
-                                    hp, gp, proto
-                                );
-                            }
-                            Err(e) => {
-                                warn!(
-                                    "Failed to expose user port via gvproxy: host:{} -> guest:{} ({}): {}",
-                                    hp, gp, proto, e
-                                );
-                            }
-                        }
-                    }
-
                     for (name, ip) in &state.dns_zones {
                         match gvproxy.add_dns_zone(name, ip) {
                             Ok(()) => {
@@ -3298,6 +3277,41 @@ impl LibkrunRuntime {
             warn!("staged files of sandbox '{id}': {e}");
         }
 
+        Ok(())
+    }
+
+    /// Publish the sandbox's ports through its gvproxy (without one libkrun does it).
+    /// A port that can't be published is an error: it would lead nowhere, or to the
+    /// program that has it. The gvproxy of a killed run may have it for a moment.
+    /// It stays published while the gvproxy lives, also over a restart in place.
+    async fn publish_ports(&self, id: &str) -> Result<()> {
+        let ports = match self.lock_sandboxes().get(id) {
+            Some(state) if state.gvproxy.as_ref().is_some_and(|g| !g.published) => {
+                state.port_mappings.clone()
+            }
+            _ => return Ok(()),
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        for (host, guest, proto) in ports {
+            loop {
+                let done = match self.lock_sandboxes().get(id).map(|s| &s.gvproxy) {
+                    Some(Some(gvproxy)) => gvproxy.expose_port(host, guest, &proto),
+                    _ => Err("the sandbox was stopped".to_string()),
+                };
+                match done {
+                    Ok(()) => break,
+                    Err(e) if std::time::Instant::now() >= deadline => {
+                        return Err(Error::SandboxCreationFailed(format!(
+                            "port {host} ({proto}) can't be published on 127.0.0.1: {e}"
+                        )));
+                    }
+                    Err(_) => tokio::time::sleep(std::time::Duration::from_millis(200)).await,
+                }
+            }
+        }
+        if let Some(state) = self.lock_sandboxes().get_mut(id) {
+            state.gvproxy.iter_mut().for_each(|g| g.published = true);
+        }
         Ok(())
     }
 

@@ -413,6 +413,8 @@ nanosb stop <sandbox>          # Stop a running sandbox
 nanosb pause <sandbox>         # Pause a running sandbox (freeze the guest)
 nanosb resume <sandbox>        # Resume a paused sandbox
 nanosb restart <sandbox>       # Restart a sandbox (in place when running);
+                               #   a stopped one needs its environment again: -e KEY[=VALUE],
+                               #   --env-file, or --allow-no-env to start without
                                #   --new-disk replaces a damaged disk, keeping its state
                                #   (--discard-unsaved: also one with the project on it, Windows)
 nanosb rm [-f] [--discard-unsaved] <sandbox>  # Remove a sandbox (--discard-unsaved: also one that works on its own disk, saved or not, Windows)
@@ -426,7 +428,7 @@ nanosb sessions [--project P]  # List saved sessions
 nanosb projects                # List registered projects
 nanosb projects-forget <path>  # Forget a registered project
 nanosb gc [--dry-run]          # Reclaim dead supervisor state
-nanosb cache prune [--all]     # Reclaim disk space from image cache
+nanosb cache prune [--all]     # Reclaim disk space from image cache (never a running sandbox's files)
 nanosb supervise [--foreground] --name <n> --spec <spec.json>  # Spawn a supervisor (host/shim entrypoint)
 ```
 
@@ -437,6 +439,23 @@ A sandbox that an earlier version gave such a name is still listed, and
 `nanosb stop` and `nanosb rm` take exactly that name. A
 sandbox declared in `sandbox.yml` has a stricter rule: `a-z`, `0-9` and `-`, at
 most 64.
+
+**A stopped sandbox starts with the environment it had, or not at all.** The
+values are in none of its files, only their names and where they came from. A
+start looks them up there again: `nanosb run -e KEY` in the environment,
+`--env-file` in the file, `nanosb apply` in the `sandbox.yml` (with its
+`env_file` and `${VAR}`s). What was typed as `-e KEY=VALUE`, or given by the TUI,
+the desktop app or an SDK, is taken from a variable of the same name only if the
+whole environment is then the one of the last run (by its keyed digest).
+The helper, which starts sandboxes for the SDKs and the desktop app, uses any
+variable of its own only under that condition: it may have been started in another
+shell. Otherwise `nanosb restart` names what is missing and starts nothing: give it with
+`-e KEY=VALUE`, `-e KEY` or `--env-file`, or start without it with
+`--allow-no-env`. The desktop app looks in its own stores first. A sandbox that an
+earlier version made may have no names on record. It starts, and a notice says that
+nobody knows whether it had variables, until you give them, or say that there are
+none with `--allow-no-env`. A restart in place keeps the
+environment.
 
 `nanosb apply` compares each entry with the config hash its running/stopped
 sandbox recorded: *created* (no state), *recreated* (config changed, or
@@ -501,16 +520,16 @@ config and recreates it once.
 | `NANOSB_SKILLS_HTTP_TIMEOUT_SECS` | Timeout for each skills catalog / skill file request (seconds; default: 10) |
 | `NANOSB_GUEST_BIN_DIR` | Directory holding `exec-agent` (default: `$NANOSB_HOME/guest-bin`; on Windows the installed `bin\exec-agent` next to `nanosb.exe` is used when that is empty) |
 | `NANOSB_BINARY_PATH` | Path to the `nanosb` binary used to spawn the supervisor |
+| `DOCKER_CONFIG` | Folder of Docker's `config.json`, whose sign-ins (`docker login`, credential helpers) image pulls use (default: `~/.docker`). A credential helper that does not answer within 30 s is left out: the pull goes on without a sign-in and says so |
 | `NANOSB_MAX_VMS` | Admission budget: max concurrent sandboxes (default: `2 × CPU count`) |
 | `NANOSB_MEMORY_BUDGET_MB` | Admission budget: total memory (MiB; default: 80% of host RAM) |
 | `NANOSB_CPU_BUDGET` | Admission budget: total vCPU (default: `2 × CPU count`) |
 | `NANOSB_DISK_BUDGET_MB` | Admission budget: minimum free disk (MiB) required to start (default: 2048) |
 | `NANOSB_SANDBOX_DISK_MB` | Default per-sandbox disk cap (MiB) when `disk` is unset |
 | `NANOSB_ADMISSION` | Set to `off` to disable admission control |
-| `NANOSB_HELPER_LOG` | File the `nanosb-runtime` helper appends its log to (made for your user alone; it grows without a limit, so set it to look for a fault, not for good; default: its standard error, which most SDKs discard) |
 | `NANOSB_GUEST_WAIT_SECS` | How long a start waits for the guest agent to answer before it fails (seconds; default: 90) |
 | `NANOSB_SESSION_IDLE_SECS` | How long a detached interactive agent session keeps running in the guest before it is killed (seconds; default `3600`, `0` = never) |
-| `NANOSB_EXEC_PROTOCOL` | Set to `1` to never offer exec channel v2 to the guest agent (compatibility escape hatch; disables persistent sessions, and a command that takes no input any more can't be ended) |
+| `NANOSB_EXEC_PROTOCOL` | Set to `1` to never offer exec channel v2 to the guest agent (compatibility escape hatch; disables persistent sessions) |
 
 ## Resource management & admission control
 

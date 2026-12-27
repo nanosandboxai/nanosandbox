@@ -565,29 +565,12 @@ fn ran_file() -> String {
 /// The agent copy `exec-agent boot` keeps in the guest's tmpfs (`/.nanosb`).
 const GUEST_RELAY_AGENT: &str = "/.nanosb/exec-agent";
 
-/// The sidecar transport of a published port. Ports publish on the host's
-/// loopback only (`nanosb-win-net`: no LAN exposure, no firewall prompt).
+/// The sidecar transport of a published port.
 fn publish_protocol(pm: &crate::config::PortMapping) -> Result<Protocol> {
-    if let Some(addr) = pm.bind_address.as_deref().filter(|a| !a.is_empty()) {
-        let loopback = addr == "localhost"
-            || addr
-                .parse::<std::net::IpAddr>()
-                .is_ok_and(|ip| ip.is_loopback());
-        if !loopback {
-            return Err(unsupported(&format!(
-                "publishing port {} on {addr} (Windows publishes on 127.0.0.1 only)",
-                pm.host_port
-            )));
-        }
-    }
-    match pm.protocol.to_ascii_lowercase().as_str() {
-        "tcp" | "" => Ok(Protocol::Tcp),
-        "udp" => Ok(Protocol::Udp),
-        other => Err(Error::InvalidConfig(format!(
-            "port {}: unknown protocol {other:?} (tcp or udp)",
-            pm.host_port
-        ))),
-    }
+    Ok(match super::publish_protocol(pm)? {
+        "udp" => Protocol::Udp,
+        _ => Protocol::Tcp,
+    })
 }
 
 /// gvproxy DNS zones for the config's `dns_zones` (name -> IPv4 address).
@@ -1003,6 +986,17 @@ impl WhpRuntime {
                     Error::SandboxCreationFailed(format!("DNS zone {}: {e}", zone.name))
                 })?;
             }
+            // Before the workload does anything. (The gvproxy is this start's own.)
+            for pm in &config.network.port_mappings {
+                let proto = publish_protocol(pm)?;
+                gv.expose(pm.host_port, pm.container_port, proto)
+                    .map_err(|e| {
+                        Error::SandboxCreationFailed(format!(
+                            "port {} ({}) can't be published on 127.0.0.1: {e}",
+                            pm.host_port, pm.protocol
+                        ))
+                    })?;
+            }
             spec.net = Some(NetLink {
                 socket: gv.vm_link().to_path_buf(),
                 mac: nanosb_win_net::GUEST_MAC,
@@ -1058,19 +1052,6 @@ impl WhpRuntime {
             t_net.as_millis(),
             t_start.elapsed().as_millis()
         );
-
-        if let Some(Network { gvproxy: gv, .. }) = &network {
-            for pm in &config.network.port_mappings {
-                let proto = publish_protocol(pm)?;
-                gv.expose(pm.host_port, pm.container_port, proto)
-                    .map_err(|e| {
-                        Error::SandboxCreationFailed(format!(
-                            "forward 127.0.0.1:{} -> {} ({}): {e}",
-                            pm.host_port, pm.container_port, pm.protocol
-                        ))
-                    })?;
-            }
-        }
 
         sb.vm = Some(Arc::new(Mutex::new(handle)));
         sb.pid = Some(pid);
@@ -1821,22 +1802,6 @@ mod tests {
         assert!(mount_layout(std::slice::from_ref(&m), &[]).is_err());
         m.readonly = true;
         assert!(mount_layout(&[m], &[]).is_ok());
-    }
-
-    #[test]
-    fn publish_is_tcp_or_udp_on_loopback() {
-        use crate::config::PortMapping;
-        let mut pm = PortMapping::tcp(8080, 80);
-        assert_eq!(publish_protocol(&pm).unwrap(), Protocol::Tcp);
-        pm.protocol = "UDP".into();
-        assert_eq!(publish_protocol(&pm).unwrap(), Protocol::Udp);
-        pm.bind_address = Some("127.0.0.1".into());
-        assert!(publish_protocol(&pm).is_ok());
-        pm.bind_address = Some("0.0.0.0".into());
-        assert!(publish_protocol(&pm).is_err());
-        pm.bind_address = None;
-        pm.protocol = "sctp".into();
-        assert!(publish_protocol(&pm).is_err());
     }
 
     #[test]

@@ -111,16 +111,30 @@ pub struct Usage {
 /// Best-effort upper bound (mirrors the containerd shim's guard): stale state
 /// directories left by dead supervisors are skipped.
 pub fn scan_usage() -> Usage {
+    scan_usage_without(None)
+}
+
+/// [`scan_usage`] of all but the sandbox `own`, which asks for its own start: its
+/// supervisor runs by the time that it asks.
+fn scan_usage_without(own: Option<&str>) -> Usage {
+    let own = own.map(crate::supervisor::sandbox_dir);
+    scan_in(&sandboxes_root(), own.as_deref())
+}
+
+fn scan_in(root: &std::path::Path, own: Option<&std::path::Path>) -> Usage {
+    // (Where the file system ignores case, its folder may be spelled otherwise.)
+    let id = |dir: &std::path::Path| nanosb_platform::fs::path_file_id(dir).ok();
+    let own_id = own.and_then(id);
     let mut usage = Usage::default();
-    let Ok(entries) = std::fs::read_dir(sandboxes_root()) else {
+    let Ok(entries) = std::fs::read_dir(root) else {
         return usage;
     };
     for entry in entries.flatten() {
-        let Some(name) = entry.file_name().into_string().ok() else {
-            continue;
-        };
         let path = entry.path();
-        if crate::supervisor::client::SupervisorClient::new(&name).is_running() {
+        if own_id.is_some() && id(&path) == own_id {
+            continue;
+        }
+        if crate::supervisor::client::SupervisorClient::at(path.clone()).is_running() {
             usage.vms += 1;
             if let Ok(raw) = std::fs::read_to_string(path.join("config.json")) {
                 if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
@@ -177,7 +191,7 @@ pub fn reserve(name: &str, need_mb: u64, need_cpus: u32) -> Result<(), Admission
     }
     let _guard = lock_admission();
     check_disk(&budget, &HostCapacity::detect())?;
-    admit(&budget, scan_usage(), need_mb, need_cpus)?;
+    admit(&budget, scan_usage_without(Some(name)), need_mb, need_cpus)?;
     let path = reservation_path(name);
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
@@ -287,15 +301,15 @@ pub fn check_disk(budget: &HostBudget, cap: &HostCapacity) -> Result<(), Admissi
     Ok(())
 }
 
-/// Resolve the budget, scan live usage, and admit a new sandbox. This is the
-/// single entry point every spawn path should call.
-pub fn check_admission(need_mb: u64, need_cpus: u32) -> Result<(), AdmissionError> {
+/// Resolve the budget, scan the usage of the other sandboxes, and admit the new
+/// sandbox `name`. This is the single entry point every spawn path should call.
+pub fn check_admission(name: &str, need_mb: u64, need_cpus: u32) -> Result<(), AdmissionError> {
     let budget = HostBudget::resolve();
     if !budget.enabled {
         return Ok(());
     }
     check_disk(&budget, &HostCapacity::detect())?;
-    admit(&budget, scan_usage(), need_mb, need_cpus)
+    admit(&budget, scan_usage_without(Some(name)), need_mb, need_cpus)
 }
 
 /// Format a byte count compactly: `512B`, `2K`, `820M`, `16G`.
@@ -350,6 +364,36 @@ mod tests {
     #[test]
     fn admits_within_budget() {
         assert!(admit(&budget(4, 8192, 8), Usage::default(), 4096, 2).is_ok());
+    }
+
+    /// A sandbox asks for its start when its supervisor runs, and has reserved
+    /// before: neither counts against itself.
+    #[test]
+    fn a_sandbox_does_not_count_itself() {
+        let tmp = tempfile::tempdir().unwrap();
+        for (name, memory) in [("own", 1000), ("other", 500)] {
+            let dir = tmp.path().join(name);
+            std::fs::create_dir(&dir).unwrap();
+            // This process stands for the supervisor.
+            let state = serde_json::json!({
+                "sandbox_name": name, "state": "starting", "pid": null, "exit_code": null,
+                "started_at": "t", "config_hash": "h", "supervisor_pid": std::process::id(),
+            });
+            std::fs::write(dir.join("state.json"), state.to_string()).unwrap();
+            let config = format!(r#"{{"memory_mb":{memory},"cpus":1}}"#);
+            std::fs::write(dir.join("config.json"), config).unwrap();
+        }
+        let reserved = tmp.path().join("reserved");
+        std::fs::create_dir(&reserved).unwrap();
+        std::fs::write(reserved.join(RESERVATION_FILE), "20 3").unwrap();
+        let usage = |own: Option<&str>| {
+            let used = scan_in(tmp.path(), own.map(|n| tmp.path().join(n)).as_deref());
+            (used.vms, used.memory_mb, used.cpus)
+        };
+        assert_eq!(usage(None), (3, 1520, 5));
+        assert_eq!(usage(Some("own")), (2, 520, 4));
+        assert_eq!(usage(Some("reserved")), (2, 1500, 2));
+        assert_eq!(usage(Some("new")), (3, 1520, 5));
     }
 
     #[test]

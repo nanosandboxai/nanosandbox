@@ -95,6 +95,7 @@ class _Conn:
                 "sdk_version": _sdk_version(),
                 "protocol_min": PROTOCOL_MIN,
                 "protocol_max": PROTOCOL_MAX,
+                "accept_unknown_capabilities": True,
             }
         )
         resp = self.recv()
@@ -370,8 +371,23 @@ class Sandbox:
     def info(self) -> Dict[str, Any]:
         return self._client.get(self._name)
 
-    def start(self) -> None:
-        self._client._call({"type": "start", "name": self._name})
+    def start(self, env: Optional[Dict[str, str]] = None) -> None:
+        """Start the stopped sandbox. The values of its environment are saved
+        nowhere: what the helper can't find again is named in the
+        ``invalid_state`` error, and has to be given in ``env``."""
+        self._start("start", env)
+
+    def _start(self, verb: str, env: Optional[Dict[str, str]]) -> None:
+        req: Dict[str, Any] = {"type": verb, "name": self._name}
+        if env is not None:
+            if not self._client.supports("start_env"):
+                raise NanosbError(
+                    "unsupported",
+                    "this helper would start the sandbox without the environment it is"
+                    " given; update the runtime",
+                )
+            req["env"] = env
+        self._client._call(req)
 
     def stop(self, force: bool = False) -> None:
         self._client._call({"type": "stop", "name": self._name, "force": force})
@@ -382,8 +398,9 @@ class Sandbox:
     def kill_with(self, signal: int) -> None:
         self._client._call({"type": "kill", "name": self._name, "signal": signal})
 
-    def restart(self) -> None:
-        self._client._call({"type": "restart", "name": self._name})
+    def restart(self, env: Optional[Dict[str, str]] = None) -> None:
+        """Restart the sandbox; ``env`` as for :meth:`start`, of a stopped one."""
+        self._start("restart", env)
 
     def wait(self, timeout=None):
         """Block until the sandbox reaches a terminal state."""
@@ -726,11 +743,6 @@ class Sandbox:
         self._client._call({"type": "snapshot_remove", "snapshot": snapshot})
 
 
-# The most characters of one ``attach_input`` frame, 64 KiB at most: the helper
-# refuses a frame that is too long.
-_INPUT_CHUNK = 16 * 1024
-
-
 class AttachSession:
     """A live attach session: drive console input/resize and read guest events
     on the same connection. `read_events` returns `None` once the stream ends.
@@ -740,8 +752,6 @@ class AttachSession:
 
     def __init__(self, conn: _Conn) -> None:
         self._conn = conn
-        # Held for a whole input: no other comes between its frames.
-        self._typing = threading.Lock()
         # Requests go out in the order they are counted.
         self._sending = threading.Lock()
         # Guards everything below; notified when a frame has come or the
@@ -760,10 +770,7 @@ class AttachSession:
 
     def send_input(self, data: bytes) -> None:
         text = data.decode("utf-8", errors="replace")
-        with self._typing:
-            # An empty input is a frame, too.
-            for at in range(0, max(len(text), 1), _INPUT_CHUNK):
-                self._control({"type": "attach_input", "data": text[at : at + _INPUT_CHUNK]})
+        self._control({"type": "attach_input", "data": text})
 
     def resize(self, cols: int, rows: int) -> None:
         self._control({"type": "attach_resize", "cols": cols, "rows": rows})

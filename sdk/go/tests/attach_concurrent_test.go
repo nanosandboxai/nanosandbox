@@ -23,7 +23,6 @@ import (
 func echoConsole(conn net.Conn) {
 	defer conn.Close()
 	in := bufio.NewScanner(conn)
-	in.Buffer(nil, 1<<20)
 	n := 0
 	for in.Scan() {
 		req, err := nanosandbox.JsonParse(in.Text())
@@ -183,51 +182,6 @@ func TestAttachErrorDuringASendThatFailsIsNotLost(t *testing.T) {
 	wantCode(t, within(t, inBackground(func() error { return session.SendInput(big) })), "io")
 	if got := within(t, reader); got.err != nil {
 		t.Fatalf("the error was given out twice: %v", got.err)
-	}
-}
-
-// Also with another writer: no frame of it comes between them.
-func TestAttachLargeInputGoesInFrames(t *testing.T) {
-	session := consoleSession(t)
-	reader := readToEnd(session)
-	var b strings.Builder
-	for i := 0; i < 40000; i++ {
-		fmt.Fprintf(&b, "%d\u20ac", i)
-	}
-	text := b.String()
-	large := inBackground(func() error { return session.SendInput([]byte(text)) })
-	other := inBackground(func() error {
-		for i := 0; i < 20; i++ {
-			if err := session.SendInput([]byte("other")); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
-	for _, w := range []<-chan error{large, other} {
-		if err := within(t, w); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := session.SendInput([]byte("exit")); err != nil {
-		t.Fatal(err)
-	}
-	got := within(t, reader)
-	if got.err != nil {
-		t.Fatal(got.err)
-	}
-	frames, last, whole := 0, "", ""
-	for _, d := range got.data {
-		if d == "other" || d == last {
-			continue
-		}
-		if len(d) > 64*1024 {
-			t.Fatalf("a frame of %d bytes", len(d))
-		}
-		frames, last, whole = frames+1, d, whole+d
-	}
-	if frames < 4 || whole != text {
-		t.Fatalf("the input is damaged: %d frames, %d of %d bytes", frames, len(whole), len(text))
 	}
 }
 

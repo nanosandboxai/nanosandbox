@@ -119,6 +119,36 @@ fn pane_repo_branches(
     .flatten()
 }
 
+/// The environment to start the stopped `sandbox` with ([`crate::start_env`]). A
+/// fork is looked up as the sandbox it was made from. `None`: nobody knows whether it
+/// had one.
+pub fn start_env(
+    app: &AppHandle,
+    sandbox: &str,
+) -> Result<Option<std::collections::HashMap<String, String>>, ApiError> {
+    let dir = nanosb_host::supervisor::sandbox_dir(sandbox);
+    if nanosb_host::deploy::save_only_asked(&dir, std::time::SystemTime::now()) {
+        return Ok(None);
+    }
+    let store = app.state::<SandboxEnvStore>();
+    let keys = app.state::<Keys>().inner().clone();
+    let lookup = keys.lookup();
+    let host = |k: &str| lookup.value(k);
+    let mut saved = store.load(sandbox)?;
+    if saved.request.is_none() {
+        if let Some(source) = nanosb_host::boot_env::origin(&dir).forked_from {
+            saved = store.load(&source)?;
+        }
+    }
+    let Some(mut req) = saved.request else {
+        return crate::start_env::of_records(sandbox, &dir, &host);
+    };
+    store.refuse_unmoved(sandbox)?;
+    req.env_file = saved.env_file;
+    let layers = env_layers(app, &saved.picks)?;
+    crate::start_env::of_request(sandbox, &dir, &req, &host, &keys.custom(), &layers)
+}
+
 /// Broadcast `settings.json` after an app-wide change (even a half-done one).
 fn settings_changed(app: &AppHandle) {
     super::prefs::emit_settings(app);

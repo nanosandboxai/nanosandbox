@@ -213,8 +213,8 @@ fn install_bytes(body: &[u8], target: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Where a sandbox's env/secrets came from, recorded so `restart` can
-/// re-resolve them without persisting any secret values.
+/// Where a sandbox's env/secrets came from, recorded so that a later start can
+/// find them again ([`crate::boot_env`]) without persisting any secret values.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, Default)]
 pub struct Origin {
     /// `"manifest"` (declared in sandbox.yml) or `"cli"` (`nanosb run` flags).
@@ -228,6 +228,31 @@ pub struct Origin {
     /// Path to the declaring `sandbox.yml`, when `source == "manifest"`.
     #[serde(default)]
     pub manifest_path: Option<String>,
+    /// Those of `env_keys` taken from the host's variable of the same name
+    /// (`-e NAME`), to be read again.
+    #[serde(default)]
+    pub host_keys: Vec<String>,
+    /// Those of `env_keys` whose value was in the command itself
+    /// (`-e NAME=VALUE`): it is saved nowhere.
+    #[serde(default)]
+    pub given_keys: Vec<String>,
+    /// What the agent's plan set itself, with its values: not the user's.
+    #[serde(default)]
+    pub own_env: std::collections::BTreeMap<String, String>,
+    /// `env_keys` has the names of the whole environment, also when it is empty.
+    /// (Earlier versions did not record them for every sandbox.)
+    #[serde(default)]
+    pub names_env: bool,
+    /// It was started although nobody knows whether it had an environment
+    /// ([`crate::boot_env::unknown_notice`]), until somebody says so.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub env_unknown: bool,
+    /// The sandbox it was made from (a fork, a restore), and the digest of what
+    /// that one ran with, until it has run itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forked_from: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub env_digest: Option<String>,
 }
 
 impl Origin {
@@ -236,7 +261,8 @@ impl Origin {
             source: "cli".to_string(),
             env_keys,
             env_files,
-            manifest_path: None,
+            names_env: true,
+            ..Self::default()
         }
     }
 
@@ -244,14 +270,106 @@ impl Origin {
         Self {
             source: "manifest".to_string(),
             env_keys,
-            env_files: Vec::new(),
             manifest_path,
+            names_env: true,
+            ..Self::default()
         }
+    }
+
+    /// The origin of an environment that a program gave (an SDK, the TUI, the
+    /// desktop app, `nanosb supervise`): the names in `boot_env_json`.
+    pub fn given(boot_env_json: &str) -> Self {
+        let mut env: std::collections::BTreeMap<String, String> =
+            serde_json::from_str(boot_env_json).unwrap_or_default();
+        // What the runtime set with a registry login: the same for everybody.
+        let own = env.contains_key(runtime_config::DOCKER_AUTH_ENV)
+            && env.get("DOCKER_CONFIG").map(String::as_str)
+                == Some(runtime_config::DOCKER_CONFIG_DIR);
+        let own_env = own.then(|| env.remove_entry("DOCKER_CONFIG")).flatten();
+        Self {
+            own_env: own_env.into_iter().collect(),
+            ..Self::cli(env.into_keys().collect(), Vec::new())
+        }
+    }
+
+    /// `given` was given to a start. With `flags` (`-e` as typed, and env files) it is
+    /// looked for there from now on. What a program gave has no source: a name that
+    /// has one on record keeps it.
+    pub fn now_from(
+        &mut self,
+        given: &std::collections::HashMap<String, String>,
+        flags: Option<(&[String], &[String])>,
+    ) {
+        for (name, value) in given {
+            if flags.is_some() {
+                self.host_keys.retain(|k| k != name);
+                self.given_keys.retain(|k| k != name);
+                self.own_env.remove(name);
+            }
+            if self.env_keys.contains(name) || self.own_env.get(name) == Some(value) {
+                continue;
+            }
+            self.env_keys.push(name.clone());
+            if flags.is_none() {
+                self.given_keys.push(name.clone());
+            }
+        }
+        self.env_keys.sort();
+        if let Some((args, files)) = flags {
+            self.env_files.retain(|f| !files.contains(f));
+            self.env_files.extend(files.iter().cloned());
+            *self = std::mem::take(self).with_flags(args);
+        }
+    }
+
+    /// Those of `-e` ([`Self::host_keys`], [`Self::given_keys`]) as they were
+    /// typed: a later one of the same name wins.
+    pub fn with_flags(mut self, env_args: &[String]) -> Self {
+        for arg in env_args {
+            let (name, by_hand) = match arg.split_once('=') {
+                Some((name, _)) => (name, true),
+                None => (arg.as_str(), false),
+            };
+            self.host_keys.retain(|k| k != name);
+            self.given_keys.retain(|k| k != name);
+            match by_hand {
+                true => self.given_keys.push(name.to_string()),
+                false => self.host_keys.push(name.to_string()),
+            }
+            if !self.env_keys.iter().any(|k| k == name) {
+                self.env_keys.push(name.to_string());
+            }
+        }
+        self
     }
 
     pub fn to_json(&self) -> String {
         serde_json::to_string(self).unwrap_or_else(|_| "{}".to_string())
     }
+}
+
+/// The variables of a `.env`-style file of `nanosb run`, in its order.
+pub fn read_env_file(path: &str) -> anyhow::Result<Vec<(String, String)>> {
+    const MAX_ENV_FILE: u64 = 1 << 20;
+    match std::fs::symlink_metadata(path) {
+        Ok(m) if m.file_type().is_symlink() => {
+            anyhow::bail!("env file '{}' is a symlink; refusing", path)
+        }
+        Ok(m) if !m.is_file() => anyhow::bail!("env file '{}' is not a regular file", path),
+        Ok(m) if m.len() > MAX_ENV_FILE => {
+            anyhow::bail!("env file '{}' is too large ({} bytes)", path, m.len())
+        }
+        Ok(_) => {}
+        Err(e) => anyhow::bail!("failed to access env file '{}': {}", path, e),
+    }
+    let content = std::fs::read_to_string(path)
+        .map_err(|e| anyhow::anyhow!("Failed to read env file '{}': {}", path, e))?;
+    let lines = content.lines().map(str::trim);
+    Ok(lines
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .filter_map(|l| l.split_once('='))
+        .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
+        .collect())
 }
 
 /// Limits for inline `agent_config` files (see plan §4.2).
@@ -406,7 +524,7 @@ pub fn prepare_supervisor_spawn(
     let extra_mounts_json = serde_json::to_string(&extra_mounts)?;
     let config_json = serde_json::to_string(&config)?;
     let (config_json, boot_env_json) = extract_boot_env(&config_json)?;
-    let origin_json = Origin::cli(Vec::new(), Vec::new()).to_json();
+    let origin_json = Origin::given(&boot_env_json).to_json();
 
     Ok(SupervisorSpawn {
         name,
@@ -695,14 +813,20 @@ pub fn ask_save_only(sandbox_dir: &Path) -> std::io::Result<bool> {
 /// [`ask_save_only`] asked for: only a request of the last two minutes counts,
 /// and it counts once; an older one (a start that never came) is dropped.
 pub fn take_save_only(sandbox_dir: &Path, began: std::time::SystemTime) -> bool {
-    let file = sandbox_dir.join(SAVE_ONLY);
-    let asked = std::fs::symlink_metadata(&file)
+    let asked = save_only_asked(sandbox_dir, began);
+    drop_save_only(sandbox_dir);
+    asked
+}
+
+/// [`take_save_only`], which leaves the request. No workload runs in such a start,
+/// so nothing of its environment is needed.
+pub fn save_only_asked(sandbox_dir: &Path, began: std::time::SystemTime) -> bool {
+    std::fs::symlink_metadata(sandbox_dir.join(SAVE_ONLY))
         .and_then(|m| m.modified())
         .ok()
         .and_then(|t| began.duration_since(t).ok().or(Some(Duration::ZERO)))
-        .is_some_and(|age| age < SAVE_ONLY_FRESH);
-    let _ = std::fs::remove_file(&file);
-    asked && holds_work(sandbox_dir, cfg!(windows))
+        .is_some_and(|age| age < SAVE_ONLY_FRESH)
+        && holds_work(sandbox_dir, cfg!(windows))
 }
 
 /// Forget a start only to save that was asked for and did not come.
@@ -1823,7 +1947,16 @@ mod tests {
         std::fs::write(dir.join("config.json"), r#"{"project":{"path":"/p"}}"#).unwrap();
         assert_eq!(super::ask_save_only(dir).unwrap(), cfg!(windows));
         let now = std::time::SystemTime::now();
+        let origin = super::Origin::given(r#"{"KEY":"v"}"#);
+        std::fs::write(dir.join("origin.json"), origin.to_json()).unwrap();
+        let whole = || {
+            crate::boot_env::find(dir, None, crate::boot_env::Host::of_user(&|_| None))
+                .lacks()
+                .is_none()
+        };
+        assert_eq!(whole(), cfg!(windows));
         assert_eq!(super::take_save_only(dir, now), cfg!(windows));
+        assert!(!whole());
         assert!(!super::take_save_only(dir, now));
         // One left from a start that never came counts not, and goes.
         std::fs::write(dir.join("save-only"), "").unwrap();
