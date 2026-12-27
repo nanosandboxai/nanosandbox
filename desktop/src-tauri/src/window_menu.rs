@@ -270,7 +270,7 @@ mod tests {
     }
 
     /// The own window controls need exactly these window permissions on top
-    /// of `core:default` (whose window set already reads is-fullscreen /
+    /// of `core:window:default` (which already reads is-fullscreen /
     /// is-focused / is-maximized and toggles maximise from a drag region).
     #[test]
     fn capability_grants_only_the_window_permissions_the_controls_use() {
@@ -285,6 +285,7 @@ mod tests {
         assert_eq!(
             window,
             [
+                "core:window:default",
                 "core:window:allow-start-dragging",
                 "core:window:allow-close",
                 // The close asks about unsaved edits, then destroys the
@@ -296,6 +297,56 @@ mod tests {
             ]
         );
         assert_eq!(cap["windows"], serde_json::json!(["main"]));
+    }
+
+    /// Every command the UI sends (`tests/tauri-api.json`, which the UI's own test
+    /// holds against its sources) is granted, by the permissions as Tauri's build
+    /// resolved them. One that is not would fail, and is not in the app.
+    #[test]
+    fn every_command_the_ui_sends_is_granted() {
+        // Written by `tauri_build` for this build.
+        let acl = read_json("gen/schemas/acl-manifests.json");
+        let mut granted = std::collections::BTreeSet::new();
+        let cap = read_json("capabilities/default.json");
+        let ids = cap["permissions"].as_array().unwrap().iter();
+        let mut ids: Vec<String> = ids
+            .map(|p| p.as_str().or(p["identifier"].as_str()).unwrap().to_string())
+            .collect();
+        while let Some(id) = ids.pop() {
+            let (plugin, name) = id.rsplit_once(':').unwrap();
+            let manifest = &acl[plugin];
+            let set = match name {
+                "default" => &manifest["default_permission"],
+                _ => &manifest["permission_sets"][name],
+            };
+            for inner in set["permissions"].as_array().into_iter().flatten() {
+                let inner = inner.as_str().unwrap();
+                ids.push(match inner.contains(':') {
+                    true => inner.to_string(),
+                    false => format!("{plugin}:{inner}"),
+                });
+            }
+            let allow = &manifest["permissions"][name]["commands"]["allow"];
+            assert!(set.is_object() || allow.is_array(), "no permission {id}");
+            let plugin = plugin.strip_prefix("core:").unwrap_or(plugin);
+            for command in allow.as_array().into_iter().flatten() {
+                granted.insert(format!("plugin:{plugin}|{}", command.as_str().unwrap()));
+            }
+        }
+        let api = read_json("../tests/tauri-api.json");
+        let uses = api["uses"].as_object().unwrap().values();
+        let sent = uses
+            .chain([&api["sent_by_tauri"]])
+            .flat_map(|c| c.as_array().unwrap());
+        let missing: Vec<_> = sent
+            .map(|c| c.as_str().unwrap())
+            .filter(|c| !granted.contains(*c))
+            .collect();
+        assert!(missing.is_empty(), "not granted: {missing:?}");
+        // The test sees what is not granted.
+        for other in ["plugin:window|set_title", "plugin:resources|close"] {
+            assert!(!granted.contains(other), "{other}");
+        }
     }
 
     /// Linux (the base config): frameless; our controls are the only ones.
