@@ -147,7 +147,7 @@ pub fn runs_as(dir: &Path) -> Option<String> {
 
 /// The sandbox that the folder `dir` is still a copy of, and whether the copy runs:
 /// its config names the other, and so does its state, or the path of its exec socket
-/// when the copy was started since.
+/// when the copy was started since, or it is known to be a fork.
 fn copy_of(dir: &Path) -> Option<(String, bool)> {
     let root = dir.parent()?;
     let name = dir.file_name()?.to_str()?;
@@ -157,7 +157,10 @@ fn copy_of(dir: &Path) -> Option<(String, bool)> {
     let client = SupervisorClient::at(dir.to_path_buf());
     let state = client.read_state();
     let copied = state.is_some_and(|s| s.sandbox_name == source);
-    if !copied && saved_folder(dir, source).is_none() {
+    // (One without an exec channel whose making was cut short: `make_own` notes the
+    // source first.)
+    let begun = || crate::boot_env::origin(dir).forked_from.is_some();
+    if !copied && saved_folder(dir, source).is_none() && !begun() {
         return None;
     }
     // The same folder by another spelling of its name (upper case, on macOS).
@@ -349,6 +352,37 @@ mod tests {
         settle(&root);
         assert_eq!(config()["vsock_socket"], json!(fork.join("exec.sock")));
         assert_eq!(json_of(&fork.join("state.json")), state);
+    }
+
+    /// Whatever was written when it was cut short, the next one does the rest.
+    #[test]
+    fn a_fork_whose_settling_was_cut_short_is_settled_by_the_next() {
+        for channel in [true, false] {
+            for done in 0..=3 {
+                let tmp = tempfile::tempdir().unwrap();
+                let root = tmp.path().canonicalize().unwrap();
+                let (web, fork) = (source(&root), root.join("web-fork"));
+                if !channel {
+                    let mut config = json_of(&web.join("config.json"));
+                    config["vsock_socket"] = Value::Null;
+                    let mut deploy = json_of(&web.join("deploy.json"));
+                    deploy["config_json"] = json!(config.to_string());
+                    std::fs::write(web.join("config.json"), config.to_string()).unwrap();
+                    std::fs::write(web.join("deploy.json"), deploy.to_string()).unwrap();
+                }
+                copy(&web, &fork);
+                settle(&root);
+                // In the order in which they are written.
+                let files = ["origin.json", "state.json", "deploy.json", "config.json"];
+                let whole = files.map(|file| json_of(&fork.join(file)));
+                for file in &files[done..] {
+                    std::fs::copy(web.join(file), fork.join(file)).unwrap();
+                }
+                settle(&root);
+                let now = files.map(|file| json_of(&fork.join(file)));
+                assert_eq!(now, whole, "channel {channel}, {done} files were written");
+            }
+        }
     }
 
     /// Whoever starts it settles it; a second one waits, and none does half of it.
