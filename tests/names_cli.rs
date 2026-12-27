@@ -334,12 +334,16 @@ fn a_sandbox_with_work_on_its_disk_goes_only_when_told_to() {
         let Err(nanosb_client::Error::Protocol(e)) = answer else {
             panic!("{req:?}: {answer:?}");
         };
-        assert_eq!(e.code, ErrorCode::InvalidState, "{e}");
-        assert!(e.message.contains("the disk was full"), "{e}");
-        assert!(
-            e.message.contains("nanosb rm --discard-unsaved held"),
-            "{e}"
-        );
+        // A machine that can't run a VM says so first, when asked for one.
+        let no_vm = cfg!(windows) && n >= 2 && e.code == ErrorCode::Unsupported;
+        if !no_vm {
+            assert_eq!(e.code, ErrorCode::InvalidState, "{e}");
+            assert!(e.message.contains("the disk was full"), "{e}");
+            assert!(
+                e.message.contains("nanosb rm --discard-unsaved held"),
+                "{e}"
+            );
+        }
         assert!(dir.join("work.json").exists() && !dir.join("rw.ext4").exists());
     }
     stateless.unwrap().unwrap();
