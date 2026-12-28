@@ -4,19 +4,21 @@
 # `git am`, then applies anything STAGED on top (uncommitted there).
 # Unstaged and untracked files are NOT synced: `git add -A` first.
 #
-# Env (defaults are for the nanosandbox platform-seam worktree):
-#   SRC      local checkout            (default ../nanosandbox-win-seam)
+# Env:
+#   SRC      local checkout            (default: the one this script is in)
 #   BASE     commit that exists on the public remote and is an ancestor of HEAD
-#            (default: merge-base of HEAD and origin/main)
+#            (default: the last commit that is on the remote; a merge that
+#            is not there must be pushed first)
 #   REMOTE   public clone URL          (default: SRC's origin)
 #   VM_DIR   directory on the VM       (default C:\dev\nanosandbox)
 set -euo pipefail
 . "$(dirname "$0")/_common.sh"
-SRC=${SRC:-/Users/janvaca/devdone-labs/nanosandbox-win-seam}
-BASE=${BASE:-$(git -C "$SRC" merge-base HEAD origin/main)}
+SRC=${SRC:-$(git -C "$(dirname "$0")" rev-parse --show-toplevel)}
+BASE=${BASE:-$(resolve_base "$SRC")}
 REMOTE=${REMOTE:-$(git -C "$SRC" remote get-url origin)}
 VM_DIR=${VM_DIR:-'C:\dev\nanosandbox'}
 BRANCH=$(git -C "$SRC" rev-parse --abbrev-ref HEAD)
+[ "$BRANCH" != HEAD ] || BRANCH=sync   # a detached HEAD, as in CI
 B64=$(git -C "$SRC" format-patch --stdout "$BASE"..HEAD | gzip -9 -c | base64 | tr -d '\n')
 S64=$(git -C "$SRC" diff --cached --binary HEAD | gzip -9 -c | base64 | tr -d '\n')
 D=$(mktemp -d)

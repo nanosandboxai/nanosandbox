@@ -309,6 +309,7 @@ jobs:
           bash test/test_installer.sh
           bash test/test_install_replace.sh
           bash test/test_release_tag_filter.sh
+          bash test/test_sync_to_vm_base.sh
           bash test/test_netfilter_overlay.sh
 
       - name: Install build dependencies
