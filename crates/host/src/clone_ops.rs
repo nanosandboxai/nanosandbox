@@ -426,15 +426,24 @@ fn user_within(
         .map(|e| e.file_name().to_string_lossy().into_owned())
 }
 
+/// Whether the records of the sandbox in `dir` say that it works in `clone`. One that runs
+/// without records counts as a user of every clone, and the user is told why.
+fn says_so(dir: &Path, clone: &Path) -> bool {
+    matches!(works_in(dir, &Sought::of(clone)), WorksIn::Yes)
+}
+
 /// Why a clone is left alone that `user` ([`running_user_of`]) has.
-pub fn why_busy(sandboxes_root: &Path, user: &str) -> String {
+pub fn why_busy(sandboxes_root: &Path, user: &str, clone: &Path) -> String {
     let dir = nanosb_protocol::dir_of(sandboxes_root, user);
     match crate::starting::under_way(&dir) {
         true if crate::starting::saving_last_run(&dir) => {
             format!("the last run of sandbox '{user}' is being saved")
         }
         true => format!("sandbox '{user}' is being started and may work in it"),
-        false => format!("sandbox '{user}' runs in it"),
+        false if says_so(&dir, clone) => format!("sandbox '{user}' runs in it"),
+        false => {
+            format!("sandbox '{user}' runs, and its records do not say whether it works in it")
+        }
     }
 }
 
@@ -1195,10 +1204,14 @@ fn discard_in(
         return Err(given_up());
     }
     if let Some(other) = other {
-        return Err(match crate::starting::under_way(&nanosb_protocol::dir_of(root, &other)) {
+        let dir = nanosb_protocol::dir_of(root, &other);
+        return Err(match crate::starting::under_way(&dir) {
             true => not_reset(root, &other),
-            false => format!(
+            false if says_so(&dir, clone) => format!(
                 "'{other}' runs in the same clone, and its work would be lost too. Stop it, and try again."
+            ),
+            false => format!(
+                "'{other}' runs, and its records do not say what it works in. If that is this clone, its work would be lost too. Stop it, and try again."
             ),
         });
     }
@@ -1552,7 +1565,7 @@ mod tests {
         // One that says nothing yet may be any.
         assert_eq!(ask(100).as_deref(), Some("web"));
         assert!(not_reset(&root, "web").contains("is being started"));
-        assert!(why_busy(&root, "web").contains("is being started"));
+        assert!(why_busy(&root, "web", &clone).contains("is being started"));
         // Nobody waits for it who was told to stop.
         let began = std::time::Instant::now();
         let user = running_user_unless(&root, &clone, &|| true);
@@ -1577,7 +1590,7 @@ mod tests {
         assert_eq!(no, None);
         claim.saves_last_run();
         assert!(not_reset(&root, "web").contains("is being saved"));
-        assert!(why_busy(&root, "web").contains("is being saved"));
+        assert!(why_busy(&root, "web", &clone).contains("is being saved"));
         drop(claim);
         // (A process that another test is starting holds the lock until it has
         // become its own program.)
@@ -2328,6 +2341,36 @@ mod tests {
         assert!(why.contains("index.lock is there"), "{why}");
         assert!(why.contains("Nothing was changed"), "{why}");
         assert!(lock.exists() && clone.join("more.txt").exists());
+    }
+
+    /// One that runs without records is not said to run in the clone: nobody knows.
+    #[test]
+    fn who_runs_without_records_may_work_in_any_clone() {
+        let (tmp, _pm, clone) = repo_with_clone();
+        let base = git(&clone, &["rev-parse", "HEAD"]);
+        let root = tmp.path().join("sandboxes");
+        let odd = root.join("odd");
+        std::fs::create_dir_all(&odd).unwrap();
+        let state = serde_json::json!({
+            "sandbox_name": "odd", "state": "running", "pid": null, "exit_code": null,
+            "started_at": "t", "config_hash": "h", "supervisor_pid": std::process::id(),
+        });
+        std::fs::write(odd.join("state.json"), state.to_string()).unwrap();
+        let ask = || discard_in(&root, &clone, &base, None, &STAYS, || Guest::NotAsked);
+        let why = ask().unwrap_err();
+        assert!(why.contains("records do not say"), "{why}");
+        assert!(why_busy(&root, "odd", &clone).contains("records do not say"));
+        // They say so, and then that it is another one.
+        let config = |path: &Path| {
+            let config = serde_json::json!({ "mounts": [{ "host_path": path }] });
+            std::fs::write(odd.join("config.json"), config.to_string()).unwrap();
+        };
+        config(&clone);
+        let why = ask().unwrap_err();
+        assert!(why.contains("runs in the same clone"), "{why}");
+        assert!(why_busy(&root, "odd", &clone).ends_with("runs in it"));
+        config(tmp.path());
+        ask().unwrap();
     }
 
     /// Nobody's files are reset under them: who runs or starts there is asked first, a

@@ -3216,7 +3216,10 @@ mod cli {
                 use nanosb_host::clone_ops::{running_user_within, why_busy};
                 let user = running_user_within(&sandboxes, &clone_path, left(), &|| false);
                 if let Some(user) = user {
-                    println!("Skipping clone {name}: {}", why_busy(&sandboxes, &user));
+                    println!(
+                        "Skipping clone {name}: {}",
+                        why_busy(&sandboxes, &user, &clone_path)
+                    );
                     continue;
                 }
                 let own = match nanosb_host::agent::only_user(&sandboxes, &clone_path, left()) {

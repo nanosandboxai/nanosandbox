@@ -2088,6 +2088,7 @@ async fn a_kill_says_when_the_sandbox_was_started_again() {
         let dir = nanosb_host::supervisor::sandbox_dir(&name);
         if again {
             std::fs::create_dir_all(&dir).unwrap();
+            write_no_clone(&dir);
             let state = serde_json::json!({
                 "sandbox_name": name, "state": "running", "pid": null, "exit_code": null,
                 "started_at": "t", "config_hash": "h", "supervisor_pid": std::process::id(),
@@ -2553,6 +2554,7 @@ async fn handler_env_list_shows_no_value() {
     let name = format!("env-joined-{}", std::process::id());
     let dir = nanosb_host::supervisor::sandbox_dir(&name);
     std::fs::create_dir_all(&dir).unwrap();
+    write_no_clone(&dir);
     let state = serde_json::json!({
         "sandbox_name": name, "state": "running", "pid": null, "exit_code": null,
         "started_at": "t", "config_hash": "h", "supervisor_pid": std::process::id(),
@@ -2853,6 +2855,7 @@ fn plan_reconnect_of_a_sandbox_that_is_ending_restarts() {
     let name = format!("reconnect-ending-{}", std::process::id());
     let dir = nanosb_host::supervisor::sandbox_dir(&name);
     std::fs::create_dir_all(&dir).unwrap();
+    write_no_clone(&dir);
     let mut panel = AgentPanel::new("claude");
     panel.set_supervisor(name.clone());
     panel.original_config = Some(sandbox::AgentSandboxConfig::default());
@@ -3948,6 +3951,13 @@ async fn terminal_data_routes_to_surviving_panel_after_middle_removal() {
 }
 
 // ── Transient console read errors (retry, don't kill) ────────────────────────
+
+/// The records of the stand-in for a sandbox in `dir`, in the home the tests share,
+/// before its state says that it runs: it works in no clone. One that does not say counts
+/// for every clone, also for another test's.
+fn write_no_clone(dir: &std::path::Path) {
+    std::fs::write(dir.join("config.json"), r#"{"mounts":[]}"#).unwrap();
+}
 
 /// Create (once per process) a fake "running" supervisor state under a temp
 /// `NANOSB_HOME` so `SupervisorClient::is_running()` reports true for the
