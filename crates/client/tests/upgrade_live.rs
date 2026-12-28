@@ -1010,9 +1010,13 @@ fn in_guest(m: &Machine, name: &str) -> Result<String, String> {
     m.sh(name, find).map(|dir| dir.trim().to_string())
 }
 
-/// Whether the records of the sandbox `name` have `clone`. (The TUI of v0.3.0 made one
-/// and mounted the project's folder.)
+/// Whether the sandbox `name` works in `clone`, as its records say. (The TUI of v0.3.0
+/// made one and mounted the project's folder. That of rc5 on Windows planned the clone
+/// too, and had its sandbox work on its own disk.)
 fn works_in(m: &Machine, name: &str, clone: &Path) -> bool {
+    if cfg!(windows) {
+        return false;
+    }
     let deploy = std::fs::read_to_string(m.sandbox_dir(name).join("deploy.json"));
     let id = clone.file_name().unwrap().to_string_lossy();
     deploy.unwrap().contains(&*id)
@@ -1893,7 +1897,14 @@ fn stops_and_starts(m: &Machine, before: &Before, cases: &mut Cases) {
             &format!("{name}, running since the old version, stops"),
             || {
                 let was = before.running.iter().find(|(n, _)| *n == name).unwrap().1;
-                m.stop(name)?;
+                let said = m.nanosb(&["stop", name]);
+                // What the user loses with it is said, with where it is.
+                let named = said.err.contains("end with that run")
+                    && said.err.contains(&format!("{name}-files"));
+                check(named == (m.old == Old::V030), || format!("{said:?}"))?;
+                said.ok()?;
+                let status = m.status(name)?;
+                check(status.starts_with("stopped"), || status)?;
                 check(!nanosb_platform::process::is_alive(was as i32), || {
                     format!("its VM {was} still runs")
                 })
@@ -2086,7 +2097,16 @@ fn clean_up(m: &Machine, before: &Before, cases: &mut Cases) {
                     format!("the clone was touched: {left:?}; {said}")
                 })?;
             }
-            safe(&lost, &before.lost_clone, "unsaved.txt").map_err(|e| format!("{e}\n{said}"))?;
+            if cfg!(windows) {
+                // Its records name the clone, though it works on its own disk: nobody
+                // but the guest has its work until a stop.
+                check(before.lost_clone.join(".git").exists(), || {
+                    format!("the clone is gone: {said}")
+                })?;
+            } else {
+                safe(&lost, &before.lost_clone, "unsaved.txt")
+                    .map_err(|e| format!("{e}\n{said}"))?;
+            }
             let read = format!("cat '{}/unsaved.txt'", in_guest(m, "tui-lost")?);
             let got = m.sh("tui-lost", &read)?;
             check(got == WORD, || format!("{got}\n{said}"))
