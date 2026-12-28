@@ -59,6 +59,42 @@ class KotlinClient {
     /** Lists all snapshots. */
     fun snapshots(): List<Json> = delegate.snapshots()
 
+    /** Creates a volume on the host from a [nanosandbox.VolumeBuilder] spec. */
+    fun volumeCreate(volume: Json): Json = delegate.volumeCreate(volume)
+
+    /** Lists the host's volumes. */
+    fun volumeList(): List<Json> = delegate.volumeList()
+
+    /** Fetches one host volume's info. */
+    fun volumeGet(volume: String): Json = delegate.volumeGet(volume)
+
+    /** Removes a host volume (`invalid_state` while a sandbox uses it). */
+    fun volumeRemove(volume: String) {
+        delegate.volumeRemove(volume)
+    }
+
+    /**
+     * Saves the present content of a shared volume as a version. A sandbox
+     * that uses it goes on; where the host cannot clone files it must be
+     * stopped first (`invalid_state`).
+     */
+    fun volumeCheckpoint(volume: String): Json = delegate.volumeCheckpoint(volume)
+
+    /** Lists the saved versions of a shared volume, newest first. */
+    fun volumeCheckpoints(volume: String): List<Json> = delegate.volumeCheckpoints(volume)
+
+    /**
+     * Makes a saved version the content of a shared volume that no sandbox
+     * uses. What it holds now is saved as a version first.
+     */
+    fun volumeRestore(volume: String, checkpoint: String): Json = delegate.volumeRestore(volume, checkpoint)
+
+    /**
+     * Makes the shared volume [newName] with the present content of [volume].
+     * Later changes to one do not reach the other.
+     */
+    fun volumeCopy(volume: String, newName: String): Json = delegate.volumeCopy(volume, newName)
+
     /** Fetches a sandbox's info by name. */
     fun get(name: String?): Json = delegate.get(name)
 

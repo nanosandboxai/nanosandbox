@@ -16,6 +16,7 @@ crates/client/tests/epic5_live.rs	runtime	macos,linux
 crates/client/tests/boot_env_live.rs	runtime	macos,linux	
 crates/client/tests/host_writes_live.rs	runtime	macos,linux	
 crates/client/tests/unix_disk_live.rs	runtime	macos,linux	
+crates/client/tests/shared_volumes_live.rs	runtime	macos,linux	the test for a file system without clones runs only where /tmp has none (ext4)
 crates/client/tests/supervise_live.rs	runtime	macos,linux	needs nanosb (NANOSB_CLI, else beside NANOSB_RUNTIME_BIN) and the guest exec agent
 crates/client/tests/cli_state_live.rs	runtime	macos,linux,windows	needs nanosb (NANOSB_CLI, else beside NANOSB_RUNTIME_BIN)
 crates/client/tests/epic7_docker_live.rs	runtime	macos,linux	
@@ -33,7 +34,7 @@ crates/client/tests/windows_mounts_live.rs	runtime	windows
 crates/client/tests/windows_network_live.rs	runtime	windows	
 crates/client/tests/windows_workspace_live.rs	runtime	windows	
 crates/client/tests/windows_cli_live.rs	runtime	windows	
-crates/client/tests/conformance_live.rs	sdk	macos,linux,windows	one test over all 40 SDK scenarios against real sandboxes
+crates/client/tests/conformance_live.rs	sdk	macos,linux,windows	one test over all 41 SDK scenarios against real sandboxes
 sdk/python/tests/test_e2e.py	sdk	macos,linux,windows	smoke test, through ManagedRuntime
 sdk/python/tests/test_live.py	sdk	macos,linux,windows	the shared live corpus (sdk/conformance/live)
 sdk/python/tests/test_first_use.py	sdk	macos,linux,windows	download, install and start from an empty home

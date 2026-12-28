@@ -12,26 +12,70 @@ use runtime_config::{
 #[derive(Debug)]
 pub enum MountError {
     Unsupported(String),
+    Volume(crate::shared_volumes::Error),
 }
 
 impl std::fmt::Display for MountError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             MountError::Unsupported(msg) => write!(f, "unsupported mount: {msg}"),
+            MountError::Volume(e) => write!(f, "{e}"),
         }
     }
 }
 
 impl std::error::Error for MountError {}
 
+/// The mount of the shared volume `name`: its disk. A sandbox that only reads
+/// gets a disk of its own later ([`crate::deploy::prepare_supervisor_spawn`]).
+fn shared_volume_mount(name: &str, spec: &MountSpec) -> Result<Mount, MountError> {
+    let plain = MountSpec {
+        options: spec.options.clone(),
+        ..MountSpec::volume(name, &spec.guest_path, spec.readonly)
+    };
+    if *spec != plain {
+        return Err(MountError::Unsupported(format!(
+            "the mount of the shared volume '{name}' takes only a guest path, readonly and options"
+        )));
+    }
+    let root = nanosb_platform::sys::nanosb_home().join("volumes");
+    let volume =
+        crate::shared_volumes::SharedVolume::open(&root, name).map_err(MountError::Volume)?;
+    let mut mount = Mount::bind(volume.disk(), &spec.guest_path);
+    mount.disk_image = Some("raw".into());
+    mount.fstype = Some("ext4".into());
+    mount.readonly = spec.readonly;
+    // What is deleted in the guest leaves the file on the host, too. A volume
+    // can come from another sandbox, device or user, so a program on it gets
+    // no other rights than those of whoever starts it, and it opens no devices.
+    mount.options = spec
+        .options
+        .iter()
+        .cloned()
+        .chain(["discard", "nodev", "nosuid"].map(Into::into))
+        .collect();
+    mount.volume = Some(name.into());
+    Ok(mount)
+}
+
 /// Convert a protocol `MountSpec` into a runtime `Mount`.
 pub fn mount_spec_to_mount(spec: &MountSpec) -> Result<Mount, MountError> {
+    if let Some(name) = &spec.volume {
+        return shared_volume_mount(name, spec);
+    }
+    let tmpfs = spec.tmpfs || spec.mount_type == nanosb_protocol::MountType::Tmpfs;
+    if spec.host_path.is_empty() && (spec.disk_image.is_some() || !tmpfs) {
+        return Err(MountError::Unsupported(format!(
+            "the mount at '{}' names neither a host_path nor a volume",
+            spec.guest_path
+        )));
+    }
     let mut mount = if let Some(format) = &spec.disk_image {
         let mut m = Mount::virtiofs(std::path::PathBuf::from(&spec.host_path), &spec.guest_path);
         m.disk_image = Some(format.clone());
         m.fstype = spec.fstype.clone();
         m
-    } else if spec.tmpfs || spec.mount_type == nanosb_protocol::MountType::Tmpfs {
+    } else if tmpfs {
         Mount::tmpfs(&spec.guest_path)
     } else {
         match spec.mount_type {
@@ -403,6 +447,28 @@ mod tests {
             })
             .collect();
         assert_eq!(said(&spec), Ok(()));
+    }
+
+    #[test]
+    fn a_mount_needs_a_host_path_or_a_volume_unless_it_is_a_tmpfs() {
+        let mount = |json: &str| {
+            let m: MountSpec = serde_json::from_str(json).unwrap();
+            mount_spec_to_mount(&m).map_err(|e| e.to_string())
+        };
+        for json in [
+            r#"{"guest_path":"/d"}"#,
+            r#"{"guest_path":"/d","file":true}"#,
+            r#"{"guest_path":"/d","disk_image":"raw","fstype":"ext4"}"#,
+            r#"{"guest_path":"/d","disk_image":"raw","fstype":"ext4","tmpfs":true}"#,
+        ] {
+            let e = mount(json).unwrap_err();
+            assert!(
+                e.contains("neither a host_path nor a volume"),
+                "{json}: {e}"
+            );
+        }
+        assert!(mount(r#"{"guest_path":"/d","tmpfs":true}"#).is_ok());
+        assert!(mount(r#"{"guest_path":"/d","mount_type":"tmpfs"}"#).is_ok());
     }
 
     #[test]

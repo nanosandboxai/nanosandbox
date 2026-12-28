@@ -62,9 +62,19 @@
         "fstype": { "type": "string" },
         "options": { "type": "array", "items": { "type": "string" } },
         "uid": { "type": "integer" },
-        "gid": { "type": "integer" }
+        "gid": { "type": "integer" },
+        "volume": { "type": "string" }
       },
-      "required": ["host_path", "guest_path"],
+      "required": ["guest_path"],
+      "if": { "required": ["volume"] },
+      "then": { "properties": { "host_path": { "const": "" } } },
+      "else": {
+        "anyOf": [
+          { "required": ["host_path"] },
+          { "properties": { "tmpfs": { "const": true } }, "required": ["tmpfs"] },
+          { "properties": { "mount_type": { "const": "tmpfs" } }, "required": ["mount_type"] }
+        ]
+      },
       "additionalProperties": false
     },
     "NetworkSpec": {

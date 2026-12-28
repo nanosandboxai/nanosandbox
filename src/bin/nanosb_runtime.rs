@@ -144,6 +144,7 @@ fn capabilities_with_driver(driver: bool) -> Vec<Capability> {
         Capability::Images,
         Capability::FsWriteRelay,
         Capability::HostVolumes,
+        Capability::SharedVolumes,
         Capability::StartEnv,
     ];
     all.extend(nanosb_cli::supervisor::proto::docker_capabilities(
@@ -787,11 +788,18 @@ fn dispatch(writer: &mut LocalStream, input: Input, req: Request) -> anyhow::Res
         req @ (Request::VolumeCreate(_)
         | Request::VolumeList { .. }
         | Request::VolumeGet(_)
-        | Request::VolumeRemove(_))
+        | Request::VolumeRemove(_)
+        | Request::VolumeCheckpoint(_)
+        | Request::VolumeCheckpoints(_)
+        | Request::VolumeRestore(_)
+        | Request::VolumeCopy(_))
             if volume_sandbox(&req).is_none() =>
         {
             let registry = nanosb_cli::supervisor::volumes::VolumeRegistry::new();
-            send(writer, &host_volume(&registry, &sandboxes_dir(), &req))
+            send(
+                writer,
+                &nanosb_cli::host_volumes::respond(&registry, &sandboxes_dir(), &req),
+            )
         }
         Request::VolumeCreate(mut s) => {
             let n = require_sandbox(s.name.clone())?;
@@ -934,6 +942,9 @@ fn create(writer: &mut LocalStream, spec: nanosb_protocol::SandboxSpec) -> anyho
         if let Some(refused @ Response::Error(_)) = end_orphan(&name) {
             return send(writer, &refused);
         }
+        // Its last save may still be going on, and it stays if the new one
+        // could not start.
+        nanosb_cli::deploy::check_shared_volumes(&spec).map_err(refused_volume)?;
         if let Err(e) = remove_folder(&dir, false) {
             return send(writer, &Response::Error(e));
         }
@@ -941,7 +952,7 @@ fn create(writer: &mut LocalStream, spec: nanosb_protocol::SandboxSpec) -> anyho
     // (One it was to replace is gone: that is not left half done.)
     let caller = writer.try_clone()?;
     let gone = || !replaced && caller.peer_gone();
-    nanosb_cli::helper::create_sandbox(&spec, &gone)?;
+    nanosb_cli::helper::create_sandbox(&spec, &gone).map_err(refused_volume)?;
     send(
         writer,
         &Response::Ok {
@@ -960,39 +971,6 @@ fn volume_sandbox(req: &Request) -> Option<&str> {
     }
 }
 
-/// Answer a name-less volume verb from the host `registry`, exactly as a
-/// supervisor would ([`volumes::respond`]), except that removing a volume a
-/// running sandbox under `sandboxes_root` mounts is refused (`invalid_state`,
-/// naming the sandboxes).
-///
-/// [`volumes::respond`]: nanosb_cli::supervisor::volumes::respond
-fn host_volume(
-    registry: &nanosb_cli::supervisor::volumes::VolumeRegistry,
-    sandboxes_root: &Path,
-    req: &Request,
-) -> Response {
-    if let Request::VolumeRemove(r) = req {
-        if let Ok(info) = registry.get(&r.volume) {
-            if let Some(backing) = info.disk_image.or(info.dir) {
-                let mut users: Vec<String> =
-                    nanosb_host::mounts::running_mounts_of(sandboxes_root, Path::new(&backing))
-                        .into_iter()
-                        .map(|m| m.sandbox)
-                        .collect();
-                users.dedup();
-                if !users.is_empty() {
-                    return Response::Error(ProtocolError::invalid_state(format!(
-                        "volume '{}' is mounted by running sandbox(es): {}; stop them first",
-                        info.name,
-                        users.join(", ")
-                    )));
-                }
-            }
-        }
-    }
-    nanosb_cli::supervisor::volumes::respond(registry, req)
-}
-
 /// A request names no sandbox, or none that exists: answered as it is, where any
 /// other error of a verb is `internal`.
 #[derive(Debug)]
@@ -1005,6 +983,14 @@ impl std::fmt::Display for Refused {
 }
 
 impl std::error::Error for Refused {}
+
+/// An error about a shared volume is answered as it is, too.
+fn refused_volume(e: anyhow::Error) -> anyhow::Error {
+    match nanosb_cli::helper::volume_error(&e) {
+        Some(refused) => Refused(refused).into(),
+        None => e,
+    }
+}
 
 /// The sandbox a request is about, before anything is done with its name.
 fn require_name(name: Option<String>) -> anyhow::Result<String> {
@@ -2318,7 +2304,8 @@ mod tests {
     }
 
     mod volumes {
-        use super::super::{host_volume, volume_sandbox};
+        use super::super::volume_sandbox;
+        use nanosb_cli::host_volumes::respond as host_volume;
         use nanosb_cli::supervisor::volumes::VolumeRegistry;
         use nanosb_protocol::{
             ErrorCode, Request, Response, VolumeCreateSpec, VolumeRef, VolumeSpec,
@@ -2341,6 +2328,7 @@ mod tests {
                     disk_image: None,
                     fstype: None,
                     quota_bytes: None,
+                    managed: false,
                 },
             })
         }

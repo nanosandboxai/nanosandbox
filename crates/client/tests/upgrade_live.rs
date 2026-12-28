@@ -1282,6 +1282,7 @@ fn with_an_sdk(m: &Machine, client: &SandboxClient) {
         disk_image: None,
         fstype: None,
         quota_bytes: None,
+        managed: false,
     };
     let volume = on.volume_create(volume).unwrap();
     let mut off = spec("sdk-off");

@@ -16,6 +16,7 @@ public class HandshakeTest {
             StringAssert.Contains(hello, "\"type\":\"hello\"");
             StringAssert.Contains(hello, "\"protocol_min\":\"1.0.0\"");
             StringAssert.Contains(hello, "\"protocol_max\":\"1.1.0\"");
+            StringAssert.Contains(hello, "\"accept_unknown_capabilities\":true");
         }
     }
 
@@ -50,6 +51,16 @@ public class HandshakeTest {
         using (FakeHelper h = new FakeHelper("{\"type\":\"error\",\"code\":\"incompatible_version\",\"message\":\"no overlap\"}")) {
             var e = Assert.ThrowsException<NanosbError>(() => SandboxClient.connect(h.Path()));
             Assert.AreEqual("incompatible_version", e.errorCode);
+        }
+    }
+
+    [TestMethod]
+    public void Test_Hello_tolerates_an_unknown_capability() {
+        using (FakeHelper h = new FakeHelper(
+            "{\"type\":\"hello_ok\",\"protocol\":\"1.1.0\",\"capabilities\":[\"shared_volumes\",\"some_future_cap\"]}")) {
+            SandboxClient client = SandboxClient.connect(h.Path());
+            Assert.IsTrue(client.supports("shared_volumes"));
+            Assert.IsTrue(client.supports("some_future_cap"));
         }
     }
 
