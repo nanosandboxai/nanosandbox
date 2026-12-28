@@ -1,334 +1,150 @@
-# Migrating `nanosanbox-win` into `nanosandbox`: strategy
+# Moving `nanosanbox-win` into `nanosandbox`, then removing it
 
-Status: **approved** (2026-12-24): layout A (`windows/`) and Rust 1.101 for the
-whole repo. Nothing has been migrated yet. Implementation plan:
+Status: rewritten 2026-12-28 for the current `main` of both repositories. The
+import itself has not started. Implementation plan:
 [2026-12-24-windows-repo-migration.md](../superpowers/plans/2026-12-24-windows-repo-migration.md).
 
-> **Changes since this was written (checked 2026-12-24). Where they differ from
-> the text below, these and the implementation plan win.**
->
-> - `nanosanbox-win` `main` (`1a79077`) now has its **full history** (PRs #37 and
->   #38 were merged with merge commits), including the libkrun file-sharing
->   patches 0007–0024. The pin moved to `878a3c42`, which **is on `main`**.
-> - The pin is now in **two** manifests: `runtime/crates/runtime/Cargo.toml` and
->   `desktop/src-tauri/Cargo.toml` (`nanosb-win-setup`).
-> - The deps artifact is run 51438196848 and expires **2027-03-23**, not 03-16.
->   Its sources are identical to `deps/` on the Windows repo's `main`.
-> - `nanosb-ext4` is already in both version scripts; only the three Windows
->   crates are missing.
-> - A second rehearsal on the current heads passes fmt and clippy
->   (`--workspace --all-targets -D warnings`) on macOS with Rust 1.100.1 and
->   **no code changes**. The guest exec-agent cross-builds for both targets.
-> - The toolchain is **1.101.0**, not 1.100.1 (user decision, 2026-12-25):
->   1.100.1 does not strip release binaries on macOS arm64. The Windows repo's
->   own pins (`rust-toolchain.toml`, `deps/build-libkrun.ps1`) are still
->   1.100.1; the import moves the first, the next deps build the second.
-> - Only `claude/deps-pins-p0` is still unmerged in the Windows repo. It
->   conflicts with that repo's `main` in 3 files and does not block the import.
-> - `scripts/uninstall.sh` picks the newest release tag of any kind except
->   `sdk-*`, so a deps prerelease would mislead it. The plan makes every
->   installer accept only `v*` tags before the first deps release.
+## 1. Goal
 
-## 1. Why, and what "done" looks like
+One repository for macOS, Linux and Windows. Done means:
 
-Windows support works, but it is split across two repositories that move in
-lockstep:
+1. Everything in `nanosanbox-win` that is still used lives in `nanosandbox`, with its history.
+2. A Windows change is one PR, built, tested and released from one commit. No `rev` pin, no second checkout, no artifact from another repository.
+3. What exists twice today exists once (§4).
+4. `nanosanbox-win` can be **deleted** and nothing that is supported stops building.
+5. Every check in §7 is PASS.
 
-- `nanosandbox` depends on the `nanosb-win-*` crates through a **git `rev` pin**
-  (`runtime/crates/runtime/Cargo.toml`, rev `5a5937f`).
-- `release-windows.yml` checks out `nanosanbox-win` **a second time** at that rev
-  to build `nanosb-win-setup.exe` and pick up `install/` and `check-pe-imports.ps1`.
-- The release pulls `deps-windows-amd64.zip` from **an Actions artifact of a
-  single workflow run** (`WIN_DEPS_RUN_ID=49844866540`).
-- Every Windows change is two PRs, a new rev, a new run ID and a new SHA-256,
-  all kept in sync by hand.
+Not part of it: the Windows runtime's behaviour, the CLI, `sandbox.yml`, the protocol, the install layout and the names of release files.
 
-Done means:
+## 2. Decisions
 
-1. One repository, one Cargo workspace, one `Cargo.lock`, one toolchain.
-2. A Windows change is one PR in `nanosandbox`, tested by the same CI.
-3. The release builds every Windows asset from the same commit, without
-   checking out another repo or using an artifact that expires.
-4. `nanosanbox-win` is archived (read-only, still public) and points to the new
-   location. Nothing that used to build stops building.
-5. Every check in §8 is PASS (AGENTS.md: there is no "partial").
-
-Non-goals: changing the Windows runtime's behaviour, the CLI surface,
-`sandbox.yml`, the protocol, or the install layout. The migration is internal
-and needs no release of its own (PATCH-class change if it ships with other work).
-
-## 2. Current state (verified 2026-12-21/22)
-
-### `nanosanbox-win`
-
-| Item | State |
+| Decision | By |
 |---|---|
-| Size | 145 files, ~7.8k lines of Rust, 6.6 MB of git history |
-| Workspace | 3 crates: `nanosb-win-vmm`, `nanosb-win-net`, `nanosb-win-setup` (`version 0.1.0`, `rust-version 1.100`, `publish = false`, `[workspace.lints]`) |
-| Other content | `deps/` (pinned builds of `krun.dll`, `libkrunfw.dll`, `gvproxy.exe`, plus patch stacks), `install/` (`install.ps1`, winget), `scripts/vm/` (Azure test VM), `spike/`, `docs/`, `.claude/skills/` |
-| Toolchain | Rust **1.100.1** (libkrun 2.0 needs ≥ 1.100) + `x86_64-unknown-linux-musl` |
-| `main` history | 2 commits; PR #36 was **squash-merged** |
-| Issues | 35, **all closed** |
-| Releases / tags | **none** (no `deps-v*` was ever published) |
-| Secrets | **none**, so the nightly `windows-vm` workflow has **failed every night** since 2026-12-17 |
-| Branch protection | none |
+| The code lands in `windows/`, its folders unchanged | user, 2026-12-24 |
+| Rust 1.101.0 for the whole workspace | user, 2026-12-25 |
+| One PR, [#436](https://github.com/nanosandboxai/nanosandbox/pull/436), merged with a merge commit | user, 2026-12-25 |
+| The old repository is removed, not kept beside the new home | user, 2026-12-28 |
+| First archived (read-only), deleted when the gates in §6 pass | proposed |
+| Issues and PR texts of the old repository are kept as files in `docs/windows/history/` | proposed |
+| 0.4.0 is released before the PR is merged | proposed (§5) |
 
-**The pinned rev `5a5937f` is not on `main`.** It sits on
-`feat/w0-w1-test-infra-spike` (and `refs/pull/36/head`). Deleting that branch
-would leave `nanosandbox` `main` depending on a commit that only a PR ref keeps
-alive. Do not delete it before the migration.
+## 3. Where both repositories are (2026-12-28)
 
-### `nanosandbox`
+| | `nanosandbox` | `nanosanbox-win` |
+|---|---|---|
+| `main` | `67a05382`, `VERSION` 0.4.0, **no `v0.4.0` tag yet** | `19b76a4` (PRs #39–#42 are new) |
+| Link between them | `rev` `f0187c2c` in two manifests | that commit has the same tree as `main` |
+| Windows deps zip | artifact of run 52242102021, **expires 2027-03-28** | built there, never released |
+| Open work | 11 PRs from people carry the pin | `fix/gateway-services`: 2 commits, **only on the maintainer's Mac** |
 
-| Item | State |
+What changed since the first version of this plan:
+
+- **The libkrun part is gone.** `main` pins the fork's newest commit (`fb19f561`) and has the Linux ownership changes. The PR now adds only the toolchain and these documents.
+- CI is split into `checks-{runtime,tui,desktop,sdk}.yml`, and `scripts/ci/live-suites.tsv` must list every live test. The import adds one: `windows/crates/nanosb-win-vmm/tests/live.rs`.
+- libkrun patches 0025–0027 and the gvproxy exit reason are on the Windows `main` and come with the import.
+
+Rehearsed in a scratch clone on these commits:
+
+| Check | Result |
 |---|---|
-| Toolchain | `rust-toolchain.toml` = **1.94.0**; Windows jobs override with `RUSTUP_TOOLCHAIN=1.100.1` (`ci.yml` `windows-host`, `release-windows.yml`, `sdk-ci.yml` ×2) |
-| Already moved | `nanosb-ext4` is in `crates/ext4` (2026-12-16) |
-| Windows code | `runtime/src/runtime/whp.rs` (driver), `validation.rs`, `mod.rs`; `scripts/release/windows/`; `scripts/sdk/*.ps1`; `docs/windows.md`, `docs/live-verification-windows.md` |
-| Duplicated from `nanosanbox-win` | `.claude/skills/windows-{vm-testing,porting-rules}` (the two copies **differ**); the 3 libkrunfw netfilter overlay scripts (copies are **byte-identical**) |
-| Deps artifact | run 49844866540's artifact **expires 2027-03-16**. After that, `release-windows.yml` fails |
-| Open tracking | #385, "Windows support: remaining work" |
+| `git subtree add`, workspace fold | no conflicts; `Cargo.lock` changes 13 lines |
+| fmt, docs gate, tests of the three Windows crates (macOS) | pass, 55 tests |
+| Windows crates depend on nothing else in the workspace | holds |
+| `clippy -D warnings` on 1.101.0 | **fails on one line** that came from `main`: `crates/host/src/clone_ops.rs:945` |
+| version scripts, live-suite list | fail until the Windows crates and the live test are added, as intended |
+| `fix/gateway-services` replayed with `git am --directory=windows` | applies cleanly |
 
-### Work in flight that touches the boundary
+Not rehearsed: anything on Windows itself, and the workflows.
 
-| Branch | Repo | Last change | Risk |
-|---|---|---|---|
-| `fix/virtiofs-default-owner` | win | 2026-12-21, 8 commits, +13.7k (libkrun patches) | **active**: land it before the freeze or move it with `git am --directory` |
-| `claude/deps-pins-p0` | win | 2026-12-17 (one pins file for `deps/`) | restructures `deps/`; land or rebase first |
-| `worktree-agent-a01dd3abf0de19acb` | win | 2026-12-12 | probably superseded by PR #36; confirm before deleting |
-| `claude/desktop-windows-share-owner` | nsb | 2026-12-21; edits `release-windows.yml`, the pin, `Cargo.lock` | conflicts with the import; rebase after it |
-| `claude/desktop-windows` | nsb | 2026-12-17; same files | same |
-| `feat/windows-{release,sdk,whp-driver-land}` | nsb | 2026-12-13; old pin `0a04bbe`, ext4 still from win | stale, likely superseded |
-| PR #394 (monitoring) | nsb | open; edits `Cargo.toml`, `Cargo.lock`, `ci.yml`, `release.yml` | lockfile/CI conflicts only, mechanical |
+## 4. Where everything goes
 
-## 3. Rehearsal (done in a scratch clone, not committed)
+| In `nanosanbox-win` | In `nanosandbox` |
+|---|---|
+| `crates/*` | `windows/crates/*`, members of the root workspace |
+| `deps/` (krun.dll, libkrunfw.dll, gvproxy.exe builds and patches) | `windows/deps/` |
+| `install/`, `scripts/`, `spike/` | `windows/install/`, `windows/scripts/`, `windows/spike/` |
+| `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `.cargo/` | removed; the root ones apply |
+| `.github/workflows/ci.yml` | `windows-host` in `checks-runtime.yml` |
+| `.github/workflows/release-deps.yml`, `windows-vm.yml` | `.github/workflows/windows-deps.yml`, `windows-vm.yml` |
+| `.claude/skills/windows-*` | the root copies, merged |
+| `docs/` | `docs/windows/` |
+| `AGENTS.md` | `windows/AGENTS.md`, only what is specific to Windows |
+| 35 issues (all closed), 7 PRs | `docs/windows/history/` |
+| `.env` (VM password, a token; not in git) | `windows/.env`, moved by the user. **Not the repository root**: `nanosb` loads a `.env` from the folder it is started in |
 
-On a throwaway clone of `nanosandbox` at `5bdf21b2`:
+What exists twice and becomes one:
 
-1. `git subtree add --prefix=windows <nanosanbox-win> main`: clean, no conflicts.
-2. Removed the nested `windows/{Cargo.toml,Cargo.lock,rust-toolchain.toml,.cargo/config.toml}`;
-   added the 3 crates as root workspace members; replaced the three git pins
-   with `path = "../../../windows/crates/…"`.
-3. Result: `cargo metadata` OK; the `Cargo.lock` diff is **13 lines** (3 crates
-   lose `source = git+…` and become `0.3.0`); `cargo check --workspace` OK on
-   macOS; the Windows crates' unit tests pass on macOS (49 tests); `cargo check
-   --target x86_64-pc-windows-msvc -p nanosb-win-setup -p nanosb-win-net` OK.
+| | When |
+|---|---|
+| Rust toolchain, `Cargo.lock`, version, CI, agent rules, skills | this PR |
+| The three kernel-config scripts (`runtime/scripts/ci/*netfilter*`; identical today) | this PR |
+| gvproxy patches: `windows/deps/gvproxy-patches`, and `runtime/scripts/patches/gvproxy` once #478 lands | afterwards (§8): the two sides build gvproxy versions 217 commits apart, so it changes the macOS and Linux binary |
+| libkrun: v1 fork on macOS/Linux, 2.0 with patches on Windows | afterwards, #321 |
 
-Two findings:
+## 5. Order
 
-- **Rust 1.94 refuses the workspace** (`rustc 1.94.0 is not supported by the
-  following packages`). The toolchain must move to 1.101.0 for the whole repo
-  before, or together with, the import (§5.1).
-- **`[workspace.lints]` at the root warns on all 12 existing members**
-  (`missing [lints] to inherit`). Keep the lint as `[lints.rust]` in each
-  Windows crate instead of adding `[workspace.lints]`.
+```
+release 0.4.0 ─► merge PR #436 ─► archive ─► next release from the merged tree ─► delete
+                 (merge commit)              (0.4.1 or 0.5.0)                     (gates in §6)
+```
 
-Not rehearsed: a full Windows build/test of the merged tree (CI already builds
-these crates on Windows via the git pin, and the change is pin → path), Linux,
-and the release workflows. These are in the §8 matrix.
+- **0.4.0 first.** It has been tested on Rust 1.94 with today's release workflows. Changing toolchain and Windows packaging just before the tag would put that at risk.
+- **Import early in the PR, merge soon.** `nanosanbox-win` takes no merges from the import on. If one lands anyway, `git subtree pull --prefix=windows` brings it over.
+- **Open PRs** merge `main` after this lands. Their pin lines go away; `Cargo.lock` is regenerated.
+- **Rollback:** revert the merge commit. It works until the old repository is deleted, and afterwards with the redirect in §6.
 
-## 4. Approaches considered
+## 6. Deleting the old repository
 
-| | A. Import under `windows/` **(recommended)** | B. Spread by function | C. Keep two repos, automate the pin |
-|---|---|---|---|
-| What | Whole repo lands at `windows/` (`windows/crates/*`, `windows/deps`, `windows/install`, `windows/scripts/vm`…). Only the files that *must* change move out (workspace files, workflows, skills) | Crates to `crates/win-*`, deps to `runtime/deps-windows/`, install to `scripts/install/windows/`, VM scripts to `scripts/vm/`… | Publish `deps-v*`, a bot opens PRs to bump the rev |
-| Effort | ~1–2 days | ~3–4 days (every relative path, every doc, every skill) | ~1 day, then forever |
-| In-flight branches | `git format-patch` + `git am --directory=windows` replays them unchanged | each patch needs path rewriting (`filter-repo --path-rename`) | unaffected |
-| History / blame | `git log -- windows/` works; subtree history kept | lost unless every path is renamed in history | kept |
-| Pain removed | all of §1 | all of §1 | only the manual pin bumps; still two PRs, two CIs, two toolchains |
-| Risk | low: relative paths inside `windows/` keep working | medium | low, but the coupling stays |
+**What breaks.** Every `nanosandbox` commit from the first pin to the import names the old repository in `Cargo.lock`. Cargo reads that source on every system, so without the repository those commits build **nowhere, not even on macOS** (tested). That covers `v0.4.0-rc1` to `rc5`, `v0.4.0` itself, and every open PR that has not merged `main`.
 
-**Recommendation: A**, done in two steps. First a mechanical import that changes
-as little as possible. Then targeted cleanups (§7), each its own small PR. B's
-tidier tree is not worth breaking every relative path and in-flight patch at the
-same moment. Anything from B can still be done later, one directory at a time.
-C does not solve the problem.
-
-## 5. Design
-
-> **One PR** (user decision, 2026-12-25): steps 0, 1 and 3 and the deps release
-> of step 2 land in a single PR, as separate commits, merged with a merge
-> commit. Only closing the old repository follows it. Where this document says
-> "separate PR", "own PR" or "import PR", read "part of that PR"; the plan has
-> the order.
-
-### 5.1 Step 0: one toolchain (separate PR, before the import)
-
-- `rust-toolchain.toml` → `1.101.0`, plus `targets = ["x86_64-unknown-linux-musl"]`
-  (used by the `krun-init-blob` cross-build on Windows and by the exec-agent).
-- Every `dtolnay/rust-toolchain@1.94.0` → `@1.101.0`; drop the
-  `RUSTUP_TOOLCHAIN: "1.100.1"` overrides (ci, release, release-windows,
-  sdk-ci, sdk-release).
-- Fix whatever new clippy lints 1.101 raises in existing code (the rehearsal
-  showed a few `unused dependency` warnings; each must be fixed, not allowed).
-- Verify the macOS/Linux release build (static `libkrun.a` link, codesign) with
-  `release.yml` `workflow_dispatch`, plus the SDK CI.
-- Closes the toolchain item of #385. Landing it alone keeps the import PR purely
-  mechanical, and if 1.101 breaks something on macOS/Linux it shows up here,
-  not mixed into the migration.
-
-### 5.2 Step 1: the import PR (one PR, merged with a **merge commit**)
-
-Everything below has to land together: once the pin becomes a path, the
-workflows that check out the other repo break.
-
-**Git:**
+**What keeps them buildable.** The merge commit brings the old commits into `nanosandbox`, so git can fetch them from there (tested, dependency resolution only):
 
 ```bash
-git subtree add --prefix=windows https://github.com/nanosandboxai/nanosanbox-win <frozen-main-sha>
+GIT_CONFIG_COUNT=1 \
+GIT_CONFIG_KEY_0=url.https://github.com/nanosandboxai/nanosandbox.insteadOf \
+GIT_CONFIG_VALUE_0=https://github.com/nanosandboxai/nanosanbox-win \
+CARGO_NET_GIT_FETCH_WITH_CLI=true cargo build -p nanosb-cli
 ```
 
-Merge the PR with **"Create a merge commit"**, not squash (merge commits are
-enabled on the repo). A squash would flatten the subtree merge and lose
-`git log -- windows/`. Add `Imported-from: nanosandboxai/nanosanbox-win@<sha>`
-to the PR description.
+This is why a squash merge is not an option.
 
-**Cargo:**
+**Gates.** All must pass before deletion:
 
-- Delete `windows/Cargo.toml`, `windows/Cargo.lock`, `windows/rust-toolchain.toml`
-  and `windows/.cargo/config.toml` (the root config already has the same
-  `+crt-static` block).
-- Root `Cargo.toml`: add the three crates to `members`.
-- Each Windows crate: `version.workspace = true` (becomes 0.3.0);
-  `rust-version = "1.100"` and `publish = false` written per crate, not inherited;
-  `[lints.rust] unsafe_op_in_unsafe_fn = "deny"` per crate, not `[workspace.lints]`.
-- `runtime/crates/runtime/Cargo.toml`: the three `git = …, rev = …` lines →
-  `path = "../../../windows/crates/…"`. Regenerate `Cargo.lock`.
-- `scripts/set-version.sh` and `scripts/set-sdk-version.sh`: add the three
-  crates to `LOCK_MEMBERS` / `CARGO_PACKAGES`. **Add `nanosb-ext4` as well**: it
-  is a workspace member at 0.3.0 that is missing from both lists today, so the
-  next version bump would leave its lock entry stale. `scripts/test-set-version.sh`
-  must cover them.
-- **Keep the one-way dependency rule as a check, not a convention.** Add a step
-  to `ci.yml` next to the `host-layer` assertions: `cargo tree -p nanosb-win-vmm
-  -p nanosb-win-net -p nanosb-win-setup -e normal` must not contain `runtime`,
-  `sandbox`, `nanosb-cli` or `nanosb-host`. The building-block crates stay
-  reusable and the layering the two repos enforced survives the merge.
+1. `main` names the old repository only in history documents.
+2. The deps zip comes from a `windows-deps-v*` release of `nanosandbox`.
+3. No open PR still pins the old repository.
+4. A stable release newer than 0.4.0 was built from the merged tree and installed on Windows.
+5. The redirect above builds `v0.4.0` against GitHub.
+6. A full copy (`git bundle`, all branches and PR refs) is stored and restores; issues and PR texts are in `docs/windows/history/`.
+7. On the Mac: `.env` moved, unpushed branches moved or given up by the user, no session working in the old checkout.
 
-**Workflows** (`windows/.github/` is deleted; GitHub only runs root workflows):
+Archiving right after the merge gives the same daily benefit (nobody can change it), so waiting for the gates costs nothing.
 
-| From `nanosanbox-win` | Becomes |
-|---|---|
-| `ci.yml` (fmt, clippy, test on `windows-latest`) | Folded into `ci.yml` `windows-host`: add `-p nanosb-win-vmm -p nanosb-win-net -p nanosb-win-setup` to its test and clippy steps. Root `cargo fmt --all --check` already covers them |
-| `release-deps.yml` | `.github/workflows/windows-deps.yml`: `pull_request` filtered on `windows/deps/**` and the workflow itself; tag `windows-deps-v*`; `working-directory`/paths under `windows/` |
-| `windows-vm.yml` | `.github/workflows/windows-vm.yml`: drop the second checkout (it *is* the repo now); `schedule` + `workflow_dispatch` only, **never** `pull_request` (public repo, real Azure VM); a `windows-vm` environment for the OIDC secrets |
-
-Changes to existing `nanosandbox` workflows:
-
-- `release-windows.yml`: remove the `_win` checkout and the rev regex. Build
-  `nanosb-win-setup.exe` with `cargo build --release -p nanosb-win-setup`. Use
-  `-InstallerDir windows/install` and `-PeCheck windows/deps/check-pe-imports.ps1`.
-  Take the deps zip from a `windows-deps-v*` release of this repo (§5.3).
-- `release.yml`: update the comments that name `nanosanbox-win`.
-- `sdk-smoke.yml` triggers on **every** `release: published`. Guard it with
-  `if: startsWith(github.event.release.tag_name, 'sdk-v')` so a deps release
-  never starts an SDK smoke run.
-
-**Scripts:**
-
-- `windows/scripts/vm/sync-to-vm.sh` defaults `SRC` to a personal worktree path
-  (`/Users/…/nanosandbox-win-seam`). Default it to `git rev-parse --show-toplevel`.
-  `sync-win-repo.sh` becomes redundant (same repo); remove it.
-- The `deps/libkrunfw/*` overlay scripts locate the submodule with
-  `../../deps/libkrunfw`. Unchanged in step 1 (they still resolve inside
-  `windows/`). Deduplicated in §7.
-
-**Docs and agent files (same PR, per AGENTS.md):**
-
-- `.claude/skills/windows-*`: keep one copy at the root (merge the two
-  differing versions) with paths `windows/scripts/vm`; delete `windows/.claude/`.
-- `windows/AGENTS.md` stays as a nested AGENTS file for the Windows tree,
-  trimmed of what the root file already says. The root AGENTS.md gets a
-  `windows/` row in the layout table, the Windows build/test commands, and loses
-  "a change to the scripts here must be copied there".
-- Rewrite every `nanosanbox-win` reference in `docs/windows.md`,
-  `docs/epics/epic-windows-support.md`, `docs/live-verification-windows.md`,
-  `README.md` and `.cargo/config.toml` comments.
-  `grep -rn nanosanbox-win --include='*.md' .` must come back with historical
-  references only.
-- Web docs (`nanosandboxai.github.io`): no user-visible change. Only check for
-  links to the old repo.
-
-### 5.3 Step 2: cut-over
-
-1. **Deps zip into this repo's releases.** Tag `windows-deps-v1` in
-   `nanosandbox`. `windows-deps.yml` publishes `deps-windows-amd64.zip` +
-   `.sha256` + the kernel source tarball as a release **marked `--prerelease`
-   (or `--latest=false`)**. Otherwise it becomes "Latest" and breaks
-   `install.ps1` (it downloads from `/releases/latest/download/`). `install.sh`'s
-   fallback (`resolve_latest_tag`, used when no stable release exists) skips
-   only `sdk-*` tags, so it must also skip `windows-deps-*`. `release-windows.yml`
-   then pins `WIN_DEPS_RELEASE=windows-deps-v1` + its SHA-256. **Hard deadline:
-   2027-03-16**, when the current artifact expires.
-   - Note the hosted runner's MSVC gives a different, equally reproducible
-     `krun.dll` hash than the test VM (`windows/deps/README.md`). The release
-     records whichever hash it actually ships.
-2. **Azure OIDC** (only the user can do this): create the federated credential
-   for `repo:nanosandboxai/nanosandbox:environment:windows-vm` and add
-   `AZURE_CLIENT_ID`, `AZURE_TENANT_ID` and `AZURE_SUBSCRIPTION_ID` to that
-   environment. Until then `windows-vm` stays BLOCKED, as it is today.
-3. **Archive `nanosanbox-win`.** First a last commit to its README/AGENTS: "moved
-   to `nanosandboxai/nanosandbox` under `windows/`". Disable its scheduled
-   `windows-vm` workflow. Then archive. Do **not** delete or make it private:
-   its issues are linked from #385 and the epics, and old branches of
-   `nanosandbox` still pin revs in it.
-4. Update the GitHub tracking issue #385 and the epics doc with the new paths.
-
-## 6. Order and freeze
-
-```
-Step 0  toolchain 1.101 PR ─────────────┐
-Freeze  land/close win branches ────────┼─► Step 1 import PR ─► Step 2 cut-over ─► Step 3 cleanups
-        (virtiofs-default-owner,        │       (merge commit)     (deps release,     (one small PR each)
-         deps-pins-p0)                  │                           OIDC, archive)
-nsb branches on the pin: rebase after ──┘
-```
-
-- **Freeze**: once the import PR opens, `nanosanbox-win` takes no more merges.
-  Work that misses the freeze moves over unchanged:
-  ```bash
-  git -C nanosanbox-win format-patch origin/main..<branch> -o /tmp/p
-  git -C nanosandbox am --directory=windows /tmp/p/*.patch
-  ```
-- `nanosandbox` branches that edit the pin or `release-windows.yml`
-  (`claude/desktop-windows*`) rebase after step 1. Their pin lines simply go away.
-- Rollback: revert the import PR's merge commit. The archived repo and its rev
-  still resolve, so the old git-pin build works again.
-
-## 7. Step 3: cleanups (after cut-over, each its own PR)
-
-| Cleanup | Why |
-|---|---|
-| Overlay scripts: `windows/deps/libkrunfw/{enable-docker-netfilter.py,check-docker-netfilter-config.py,write-netfilter-marker.sh}` → call `runtime/scripts/ci/*` (identical today) | one source; the "copy it there" rule disappears |
-| `windows/spike/`: delete, or keep as reference | `build-libkrunfw.ps1`'s local path uses `spike/boot`'s `boot.exe` as its runner. Switch it to `nanosb-vm` (from `nanosb-win-vmm`) first. CI uses `build-dll.sh` and is unaffected |
-| `windows/docs/` → `docs/windows/` (design, roadmap, spike results, upstream notes, epics) | one docs tree |
-| Libkrun pins: Windows uses libkrun 2.0 @ `f6f5811` + `windows/deps/libkrun-patches`; macOS/Linux use the v1 fork via `LIBKRUN_SHA`. One pins file in one repo makes the libkrun 2.0 migration (#321) easier to track | the follow-on, out of scope here |
-| Delete stale branches/worktrees (`feat/windows-*`, `worktree-agent-a01dd…`) | **only after the user confirms each one** |
-
-## 8. Verification matrix (all must be PASS)
+## 7. Verification matrix (all must be PASS)
 
 | # | Check | Where |
 |---|---|---|
-| 1 | `cargo fmt --all --check`; `cargo clippy --workspace -- -D warnings`; `cargo check --workspace` | Linux + macOS CI |
-| 2 | `cargo test -p nanosb-cli`, `-p sandbox -p gateway`, `-p runtime --lib` | Linux + macOS CI |
-| 3 | `windows-host`: host crates, runtime lib, CLI, **plus the three Windows crates** (tests and clippy) | `windows-latest` |
-| 4 | One-way dependency assertion (§5.2) | CI |
-| 5 | `scripts/test-set-version.sh`; `set-sdk-version.sh --check` with the new members | CI |
-| 6 | `windows-deps.yml` on a PR: builds the zip; contents match `SHA256SUMS` | CI |
-| 7 | `release-windows.yml` `workflow_dispatch`: builds, packages and install-tests; `nanosb-win-setup.exe` built from the workspace | CI |
-| 8 | `release.yml` `workflow_dispatch` dry run (macOS/Linux with 1.101) | CI |
-| 9 | Windows live tests (`nanosb-win-vmm` `tests/live.rs`, `crates/client` live conformance) on the Azure VM, **`--as user`**, from the merged tree | Azure VM |
-| 10 | `windows-vm.yml` nightly green from `nanosandbox` | BLOCKED until §5.3 step 2 |
-| 11 | `grep -rn nanosanbox-win` leaves only historical references; skills resolve `windows/scripts/vm` | repo |
+| 1 | fmt, `clippy --workspace --all-targets -D warnings`, docs gate, version scripts, live-suite list | CI |
+| 2 | All of `ci.yml`, "All checks" green, with the three Windows crates tested and linted on `windows-latest` | CI |
+| 3 | `scripts/check-win-layering.sh` | CI |
+| 4 | `windows-deps.yml` builds the zip; contents match its `SHA256SUMS` | CI |
+| 5 | `release-windows.yml` builds, packages and install-tests from this repository alone | CI |
+| 6 | `release.yml` dry run on Rust 1.101.0 | CI + Mac mini |
+| 7 | Live tests on the Azure VM as the normal user, with the released deps zip | Azure VM |
+| 8 | `windows-vm.yml` from `nanosandbox` | BLOCKED until the user adds Azure access |
+| 9 | Old commits are ancestors of `main` after the merge | git |
+| 10 | The deletion gates in §6 | before deletion |
 
-## 9. Decisions needed from you
+## 8. Afterwards, separate work
 
-1. **Layout**: import under `windows/` (A, recommended) or spread by function (B)?
-2. **Toolchain**: move the whole repo to Rust 1.101.0 (required for one
-   workspace)? The only alternative is keeping the Windows crates out of the
-   workspace, which keeps most of today's pain.
-3. **History**: subtree import with a merge commit (recommended), or one squashed
-   import commit plus a link to the archived repo?
-4. **Freeze timing**: who lands `fix/virtiofs-default-owner` and `deps-pins-p0`
-   first, and when the freeze starts. Must be before 2027-03-16.
-5. **Azure OIDC for `nanosandbox`**: needs you (Entra app + federated credential).
+- `fix/gateway-services` as a normal PR on `windows/`, with #478, then **one gvproxy**: the submodule moves to v0.9.1, one patch folder, both build scripts read it.
+- `claude/deps-pins-p0` (one file for all dependency pins): redo it for the merged tree. It conflicts with today's `main`.
+- libkrun 2.0 on macOS and Linux (#321).
+- `windows/spike/`: remove once `build-libkrunfw.ps1` no longer boots its `boot.exe`.
+
+## 9. Alternatives not taken
+
+- **Spread the code by function** (`crates/win-*`, `runtime/deps-windows/`): tidier, but it breaks every relative path at once. Each folder can still move later.
+- **Keep two repositories and automate the pin**: two PRs, two CIs and two toolchains remain.
+- **Copy the files without history**: old versions could not be built after the deletion.
+- **Delete right after the merge**: breaks 0.4.0 and all open PRs on the same day.

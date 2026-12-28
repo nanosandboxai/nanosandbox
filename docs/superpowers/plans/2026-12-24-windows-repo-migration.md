@@ -2,123 +2,79 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Bring the whole Windows repository into `nanosandbox` under `windows/`, so a Windows change is one PR, built, tested and released from one commit.
+**Goal:** Everything of `nanosanbox-win` lives in `nanosandbox`, built, tested and released from one commit, and the old repository can be deleted.
 
-**Architecture:** Import with `git subtree` (history kept), fold the three crates into the root Cargo workspace, and turn the git `rev` pins into path dependencies. The Windows workflows move to the root `.github/`. The native deps zip keeps coming from the already pinned artifact until the first `windows-deps-v1` release replaces it. The old repository is archived last.
+**Architecture:** `git subtree` brings the code and its history to `windows/`. The three crates join the root workspace, workflows move to the root `.github/`, and duplicates go. The native deps zip becomes a release of `nanosandbox`. The old repository is archived after the merge and deleted when nothing supported needs it.
 
 **Tech Stack:** Cargo workspace (Rust 1.101.0), git subtree, GitHub Actions, PowerShell, bash, Azure Windows 11 test VM.
 
 **Spec:** [docs/plans/2026-12-22-windows-repo-migration.md](../../plans/2026-12-22-windows-repo-migration.md)
 
-## Baseline
+## Baseline (2026-12-28)
 
-Checked on 2026-12-24 against the latest `main` of both repositories. Line numbers below refer to these commits.
-
-| Repository | `main` | Notes |
-|---|---|---|
-| `nanosandbox` | `0fc14377` | `VERSION` 0.3.0, Rust 1.94.0, pin `878a3c42` in two manifests |
-| `nanosanbox-win` | `1a79077` | no open PRs; contains the pin; `deps/` identical to the pin's |
-
-Before starting a part, run `git fetch` and `git log --oneline 0fc14377..origin/main -- .github Cargo.toml rust-toolchain.toml scripts install-deps runtime/crates/runtime/Cargo.toml desktop/src-tauri/Cargo.toml`. If it lists commits, recheck that part's line references first.
+`nanosandbox` `main` `67a05382`, `nanosanbox-win` `main` `19b76a4`, pin `f0187c2c`. Before starting a task, `git fetch` and look at `git log --oneline 67a05382..origin/main -- .github Cargo.toml scripts install-deps runtime/crates/runtime/Cargo.toml desktop/src-tauri/Cargo.toml`; recheck what the task names if it lists commits.
 
 ## Global Constraints
 
-- Rust toolchain is `1.101.0` everywhere; `nanosandbox-sdk` must still build on `1.94.0` (its README promises it).
-- The import lands at `windows/`; files inside it keep their relative layout.
-- The PR is merged with **"Create a merge commit"**, never squash or rebase. While it is open, update it by merging `main` into it; a rebase would flatten the subtree merge.
-- `windows/crates/*` never depend on any other crate of this workspace.
-- No `[workspace.lints]` in the root `Cargo.toml`. The Windows crates carry `rust-version`, `publish` and `[lints.rust]` themselves.
-- No change to CLI, `sandbox.yml`, protocol, install layout or release asset names.
-- `windows-vm.yml` never runs on `pull_request` (public repo, real Azure VM).
-- Windows results count only from the Azure VM with `--as user`, or `windows-latest` where no microVM is needed.
-- Every matrix row in the spec's §8 ends as PASS, OPEN or BLOCKED. Never "partial".
-- Needs the user's explicit go-ahead each time: pushing, opening or merging a PR, pushing a tag, publishing a release, starting the Azure VM, adding secrets, archiving a repository, deleting a branch.
+- Rust is `1.101.0` everywhere; `nanosandbox-sdk` must still build on `1.94.0`.
+- One PR (#436, branch `feat/windows-monorepo-import`), merged with **"Create a merge commit"**. Never squash, never rebase the branch: old versions build from the imported commits after the deletion.
+- Files keep their relative layout inside `windows/`, except where a task moves them.
+- `windows/crates/*` depend on no other crate of the workspace.
+- No `[workspace.lints]` in the root `Cargo.toml`.
+- No change to CLI, `sandbox.yml`, protocol, install layout or release file names.
+- `windows-vm.yml` never runs on `pull_request`.
+- No `.env` in the repository root: `nanosb` loads it into sandboxes started there.
+- Windows results count only from the Azure VM with `--as user`, or from `windows-latest` where no microVM is needed.
+- Ask the user each time before: merging, pushing a tag, publishing a release, starting the Azure VM, adding secrets, archiving or deleting a repository, deleting a branch or worktree, commenting on other PRs.
 
 ## Review Focus
 
-1. **The PR gets squash-merged** → the history of `windows/` is gone. Expected: old commits are ancestors of `main`. Checked in Task 7, step 5.
-2. **An installer or uninstaller resolves "latest" to a deps release.** `uninstall.sh` takes the newest tag of *any* kind today. Expected: only `v*` tags count. Tested in Task 2.
-3. **A Windows checkout rewrites the `.patch` files (autocrlf)** and the patches stop applying. Expected: the nested `.gitattributes` still governs them. Checked in Task 3, step 6.
-4. **A version bump leaves the Windows crates stale in `Cargo.lock`.** Expected: `set-version.sh` moves them too. Tested in Task 3.
-5. **`sync-to-vm.sh` on a branch with a merge commit** sends broken patches (`git format-patch` skips merges, and the imported commits lack the `windows/` prefix). Expected: it uses the pushed commit or stops with a clear message. Tested in Task 6.
+1. **Squash merge** → old versions can never be built again. Checked in Task 9, step 5.
+2. **An installer takes a `windows-deps-*` release for a product release.** Tested in Task 2.
+3. **A Windows checkout rewrites `.patch` files** and they stop applying. Checked in Task 3, step 6.
+4. **A version bump forgets the Windows crates in `Cargo.lock`.** Tested in Task 3.
+5. **`sync-to-vm.sh` on a branch with merge commits** sends broken patches. Tested in Task 6.
 
-## One pull request
+## Status
 
-The whole migration is **one PR** (user decision, 2026-12-25): branch `feat/windows-monorepo-import`, opened as a draft, merged with a merge commit. Each part is its own commit or commits, in this order, so it can still be reviewed step by step:
-
-| Part | Tasks | What |
+| Task | What | State |
 |---|---|---|
-| A | 1 | Rust 1.101.0 |
-| A2 | — | libkrun fork at `e506c631` |
-| B | 2 | only `v*` tags are product releases |
-| C | 3–7 | import, workspace, workflows, release, docs, verification |
-| F, G | 10, 11 | one copy of the overlay scripts; Windows docs in `docs/` |
-| D | 8 | deps release `windows-deps-v1`, tagged on this branch, then the pin |
-
-Part E (Task 9) closes the old repository. It can only follow the merge, and its commits are in that repository.
-
-What one PR costs: a problem in any part holds back all of them, and a revert takes all of them back. The parts stay separate commits, so a single one can still be reverted.
-
-A2 (user request, 2026-12-25) moves `LIBKRUN_SHA` to the fork's `e506c631` with the runtime changes it needs on Linux. How the fork, the Windows patches and upstream relate is in `runtime/scripts/patches/README.md`. #394 carries the same pin and runtime commits on an older base: whoever lands second drops them.
-
-`nanosanbox-win` takes no merges from the import commit (Task 3) until it is archived. If it does, `git subtree pull --prefix=windows` brings them in before the merge.
+| 1 | Rust 1.101.0 | on the branch; one lint and CI open |
+| — | libkrun update | done, on `main` without this PR |
+| 2 | Only `v*` tags are product releases | open |
+| 3 | Import, workspace | open |
+| 4 | Workflows | open |
+| 5 | Windows release from one checkout | open |
+| 6 | VM scripts, skills, agent rules, docs | open |
+| 7 | One copy of scripts and docs; the old repository's history | open |
+| 8 | Deps release `windows-deps-v1` | open |
+| 9 | Verify and merge | open; after the `v0.4.0` tag |
+| 10 | Archive, then delete | open |
 
 ---
 
-### Task 1: One Rust toolchain (part A)
+### Task 1: Finish the toolchain
 
-The rehearsal showed fmt, clippy (`-D warnings`, all targets) and both exec-agent cross-builds clean on 1.100.1 without code changes, and the same checks pass on 1.101.0. Part A uses 1.101.0 (user decision, 2026-12-25): on macOS arm64 the `rust-objcopy` of 1.100.1 cannot load `libLLVM.dylib`, so `strip = true` in the release profile only warns and strips nothing. The PR's CI proves the same on Linux, Windows and in the release jobs.
+**Files:** Modify `crates/host/src/clone_ops.rs:945`, `.github/workflows/deps-build.yml:261`, `.github/workflows/e2e.yml:94`
 
-**Files:**
-- Modify: `rust-toolchain.toml`
-- Modify: `.github/workflows/{ci,release,release-windows,sdk-ci,sdk-release,sdk-smoke}.yml`
-- Modify: `docs/desktop.md:214-217`, `docs/web-docs-pending/desktop/building.md:6,51`, `docs/live-verification-linux.md:71`, `AGENTS.md:167`, `sdk/rust/README.md:9`, `.claude/skills/windows-vm-testing/SKILL.md:20`
-- Create (commit with this part): the spec and this plan
-
-**Interfaces:**
-- Produces: the root toolchain is `1.101.0`, and no workflow sets `RUSTUP_TOOLCHAIN` to a different version.
-
-- [ ] **Step 1: Set `channel = "1.101.0"` in `rust-toolchain.toml`.** Keep `components`. Do not add `targets`: jobs that cross-build already name theirs.
-- [ ] **Step 2: Replace every `dtolnay/rust-toolchain@1.94.0` with `@1.101.0`.** In `release.yml` set the workflow-level `RUSTUP_TOOLCHAIN` to `"1.101.0"`. Remove the job-level `RUSTUP_TOOLCHAIN: "1.100.1"` overrides and their "needs 1.100" comments from `ci.yml` (`windows-host`, `desktop-windows`), `release-windows.yml` (`build`), `release.yml` (`build-desktop-windows`) and `sdk-ci.yml` (two jobs).
-- [ ] **Step 3: Pin the SDK's minimum version.** In `sdk-ci.yml`, job `rust`, add a last step:
-
-```yaml
-      - name: Rust SDK still builds on its documented minimum (1.94)
-        run: |
-          rustup toolchain install 1.94.0 --profile minimal
-          cargo +1.94.0 check -p nanosandbox-sdk
-```
-
-  In `sdk/rust/README.md:9` drop "(the release toolchain)"; "1.94 or newer" stays.
-- [ ] **Step 4: Check that nothing was missed.**
-
-Run: `git grep -nE "1\.94" -- .github rust-toolchain.toml docs/desktop.md docs/web-docs-pending AGENTS.md .claude`
-Expected: only the new step in `sdk-ci.yml`.
-
-- [ ] **Step 5: Run the local checks** (use rustup's 1.101.0; a Homebrew `cargo` first on `PATH` ignores `rust-toolchain.toml`).
-
-Run: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test -p nanosb-cli`, `cargo test -p sandbox -p gateway`, `cargo test -p runtime --lib`
-Expected: all exit 0.
-
-- [ ] **Step 6: Commit** as `chore(toolchain): Rust 1.101.0 for the whole workspace`.
-- [ ] **Step 7: After the push, prove CI and the release build.** PR checks green (CI, SDK CI, E2E). Then `gh workflow run release.yml --ref chore/rust-1.101 -f dry_run=true`: every build job green, nothing published (the publish jobs need a `v*` tag and `dry_run` off). Note: on `main` the macOS jobs were cancelled before they started (0 steps) on 2026-12-24. If they are again, that is a runner/billing blocker for the user, not a PASS.
+- [ ] **Step 1:** In `clone_ops.rs:945` write `.and_then(real)` instead of `.and_then(&real)`. The closure captures nothing, so it is `Copy` and its later uses still compile. It was the only finding in the whole workspace on macOS; Linux and Windows show in CI.
+- [ ] **Step 2:** `dtolnay/rust-toolchain@stable` → `@1.101.0` in both workflows.
+- [ ] **Step 3:** Run `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test -p nanosb-host`. Expected: all exit 0.
+- [ ] **Step 4:** Commit as `fix(host): clippy on Rust 1.101`, and the workflows as `ci: one pinned Rust toolchain`.
 
 ---
 
-### Task 2: Only `v*` tags are product releases (part B)
+### Task 2: Only `v*` tags are product releases
 
-Five scripts skip `sdk-*` tags by name. Turn each into "accept only `v` followed by a digit", so `windows-deps-v*` and the existing `desktop-stable` can never be picked.
+The installers skip `sdk-*` by name. They must accept only `v` and a digit, so `windows-deps-v1` can never be picked.
 
 **Files:**
-- Modify: `scripts/install.sh:79-106`, `scripts/uninstall.sh:112-123`, `install-deps/install.sh:120-135`, `scripts/desktop/install-desktop.sh:119-147`, `scripts/desktop/install-desktop.ps1:93-100`, `.github/workflows/sdk-smoke.yml`
-- Test: `test/test_desktop_installer.sh:200-201`, `test/desktop-installer.Tests.ps1:65-70`, create `test/test_release_tag_filter.sh`
+- Modify: `scripts/install.sh`, `scripts/uninstall.sh`, `install-deps/install.sh`, `scripts/desktop/install-desktop.sh`, `scripts/desktop/install-desktop.ps1` (`Select-ProductTag`), `.github/workflows/sdk-smoke.yml`
+- Test: `test/desktop-installer.Tests.ps1`, `test/test_desktop_installer.sh`, create `test/test_release_tag_filter.sh`
 
-**Interfaces:**
-- Produces: tag rule `^v[0-9]`. The function names (`resolve_latest_tag`, `resolve_deps_version`, `Select-ProductTag`) stay as they are.
+**Interfaces:** Produces the tag rule `^v[0-9]`. Function names stay.
 
-- [ ] **Step 1: Write the failing tests.**
-
-  `test/desktop-installer.Tests.ps1`:
+- [ ] **Step 1: Failing tests.** Pester:
 
 ```powershell
   It 'skips windows-deps and desktop-stable tags' {
@@ -126,244 +82,201 @@ Five scripts skip `sdk-*` tags by name. Turn each into "accept only `v` followed
   }
 ```
 
-  `test/test_release_tag_filter.sh`: put a stub `curl` first on `PATH` that answers `*/releases/latest` with `"tag_name": "windows-deps-v1"` and `*/releases*` with, in this order and one per line, `windows-deps-v1`, `desktop-stable`, `sdk-v9.9.9`, `v0.7.1`. Extract each resolver function from its script with `sed -n '/^NAME() {/,/^}/p'`, `eval` it with `RELEASE_REPO` set, and assert:
-
-```bash
-[ "$(resolve_latest_tag)" = v0.7.1 ]      # scripts/install.sh, scripts/desktop/install-desktop.sh
-[ "$(resolve_deps_version)" = v0.7.1 ]    # scripts/uninstall.sh
-```
-
-  `install-deps/install.sh` resolves inside a larger function: run the script itself with the stub `curl` and assert that the first asset URL it requests contains `/v0.7.1/`. The stub logs URLs, as in `test/test_desktop_installer.sh`.
-
-- [ ] **Step 2: Run them.** `bash test/test_release_tag_filter.sh`. Expected: FAIL, resolved `windows-deps-v1`.
-- [ ] **Step 3: Implement.** Shell: `[[ "$tag" =~ ^v[0-9] ]]` for the `/latest` answer and `grep -E '^v[0-9]'` in the lists. PowerShell: `$t -match '^v[0-9]'`. Update the comments that say "sdk-* skipped".
-- [ ] **Step 4: Guard the SDK smoke run.** In `sdk-smoke.yml`, job `smoke`: `if: github.event_name == 'workflow_dispatch' || startsWith(github.event.release.tag_name, 'sdk-v')`.
-- [ ] **Step 5: Run the new test and `bash test/test_desktop_installer.sh`.** Expected: PASS. Add `bash test/test_release_tag_filter.sh` to `ci.yml` next to `test/test_install_replace.sh` (line 493).
-- [ ] **Step 6: Commit** as `fix(install): only v* tags are product releases`.
+  `test/test_release_tag_filter.sh`: a stub `curl` first on `PATH` answers `*/releases/latest` with `windows-deps-v1`, and `*/releases*` with `windows-deps-v1`, `desktop-stable`, `sdk-v9.9.9`, `v0.7.1` in this order. Extract each resolver function with `sed -n '/^NAME() {/,/^}/p'`, `eval` it, and assert `v0.7.1` for `resolve_latest_tag` (`install.sh`, `install-desktop.sh`) and `resolve_deps_version` (`uninstall.sh`). Run `install-deps/install.sh` whole and assert that the first file URL it asks for contains `/v0.7.1/`.
+- [ ] **Step 2:** `bash test/test_release_tag_filter.sh`. Expected: FAIL, `windows-deps-v1` chosen.
+- [ ] **Step 3:** Shell: `[[ "$tag" =~ ^v[0-9] ]]` and `grep -E '^v[0-9]'`. PowerShell: `$t -match '^v[0-9]'`. Update the comments.
+- [ ] **Step 4:** `sdk-smoke.yml`, job `smoke`: `if: github.event_name == 'workflow_dispatch' || startsWith(github.event.release.tag_name, 'sdk-v')`.
+- [ ] **Step 5:** Add the new test to the script tests in `checks-runtime.yml` (job `docker-coverage`). Run it, `test/test_desktop_installer.sh` and `test/test_installer.sh`. Expected: PASS.
+- [ ] **Step 6:** Commit as `fix(install): only v* tags are product releases`.
 
 ---
 
-### Task 3: Import and fold the workspace (part C, part 1)
+### Task 3: Import and fold the workspace
 
 **Files:**
-- Create: `windows/**` (subtree)
-- Delete: `windows/Cargo.toml`, `windows/Cargo.lock`, `windows/rust-toolchain.toml`, `windows/.cargo/config.toml`
-- Modify: `Cargo.toml`, `Cargo.lock`, `runtime/crates/runtime/Cargo.toml:69-74`, `desktop/src-tauri/Cargo.toml:79-83`, `windows/crates/*/Cargo.toml`, `scripts/set-version.sh:84`, `scripts/set-sdk-version.sh:40-44`, `.cargo/config.toml:27`
-- Test: `scripts/test-set-version.sh`, `scripts/test-set-sdk-version.sh` (they already read the members from the manifests; no edits)
+- Create: `windows/**`
+- Delete: `windows/{Cargo.toml,Cargo.lock,rust-toolchain.toml,.cargo/config.toml}`
+- Modify: `Cargo.toml`, `Cargo.lock`, `runtime/crates/runtime/Cargo.toml`, `desktop/src-tauri/Cargo.toml`, `windows/crates/*/Cargo.toml`, `scripts/set-version.sh` (`LOCK_MEMBERS`), `scripts/set-sdk-version.sh` (`CARGO_PACKAGES`), `scripts/ci/live-suites.tsv`, `.cargo/config.toml` (comment)
 
-**Interfaces:**
-- Produces: workspace members `nanosb-win-vmm`, `nanosb-win-net`, `nanosb-win-setup` at the workspace version; `cargo -p nanosb-win-*` works from the root.
+**Interfaces:** Produces workspace members `nanosb-win-vmm`, `nanosb-win-net`, `nanosb-win-setup`.
 
-- [ ] **Step 1: Import**, on the migration branch:
+- [ ] **Step 1:** Tell the user that `nanosanbox-win` takes no merges from now on. Then:
 
 ```bash
-git fetch https://github.com/nanosandboxai/nanosanbox-win main
-git rev-parse FETCH_HEAD        # expected 1a79077… or newer; write it into the PR description
+git fetch https://github.com/nanosandboxai/nanosanbox-win main && git rev-parse FETCH_HEAD
 git subtree add --prefix=windows https://github.com/nanosandboxai/nanosanbox-win main
 ```
 
-- [ ] **Step 2: Check that the deps sources match the pinned artifact.** The release keeps using the zip that run 51438196848 built from rev `878a3c42`.
-
-Run: `[ "$(git rev-parse 878a3c42:deps)" = "$(git rev-parse HEAD:windows/deps)" ] && echo SAME`
-Expected: `SAME`. If not, the Windows repo's `deps/` moved after the pin: take the newer run's ID, SHA-256 and expiry into `release-windows.yml` in Task 5.
-
+  Write the printed commit into the PR description as `Imported-from:`.
+- [ ] **Step 2:** `[ "$(git rev-parse 'FETCH_HEAD:deps')" = "$(git rev-parse HEAD:windows/deps)" ]`, and compare it with `<pin>:deps`, the pin being the `rev` in `runtime/crates/runtime/Cargo.toml`. Different: the pinned zip is older than the sources; Task 8 settles it, so note it in the ledger.
 - [ ] **Step 3: Fold the manifests.**
-  - Delete the four nested files listed above. The root `.cargo/config.toml` already has the same `+crt-static` block; reword its comment to `windows/deps/check-pe-imports.ps1`.
-  - Root `Cargo.toml` `members`: add the three `windows/crates/*` paths under the comment `# Windows backend (WHP microVM, gvproxy sidecar, setup checks).`
-  - In each `windows/crates/*/Cargo.toml`: `rust-version = "1.100"`, `publish = false`, and `[lints.rust] unsafe_op_in_unsafe_fn = "deny"` in place of the three `workspace = true` forms. `version`, `edition`, `license` and `repository` stay inherited.
-  - `runtime/crates/runtime/Cargo.toml`: three `path = "../../../windows/crates/<name>"`. `desktop/src-tauri/Cargo.toml`: `nanosb-win-setup = { path = "../../windows/crates/nanosb-win-setup" }`. Drop "pinned by commit" and "Same pin as the runtime's" from the comments.
+  - Delete the four files. Root `members`: the three paths under `# Windows backend (WHP microVM, gvproxy sidecar, setup checks).`
+  - Each Windows crate: `rust-version = "1.100"`, `publish = false`, `[lints.rust] unsafe_op_in_unsafe_fn = "deny"` instead of the `workspace = true` forms.
+  - `runtime/crates/runtime/Cargo.toml`: `path = "../../../windows/crates/<name>"` (three). `desktop/src-tauri/Cargo.toml`: `path = "../../windows/crates/nanosb-win-setup"`. Remove the comments about pins.
   - `cargo metadata --format-version 1 >/dev/null` updates the lockfile.
-
-- [ ] **Step 4: Run the version tests to see them fail.**
-
-Run: `bash scripts/test-set-version.sh; bash scripts/test-set-sdk-version.sh`
-Expected: `FAIL: Cargo.lock nanosb-win-vmm is 9.9.9`, and the same for `-net` and `-setup`.
-
-- [ ] **Step 5: Add the three crates** to `LOCK_MEMBERS` (`set-version.sh`) and `CARGO_PACKAGES` (`set-sdk-version.sh`). Rerun both tests. Expected: PASS. `scripts/set-sdk-version.sh --check` exits 0.
-- [ ] **Step 6: Check the result.**
+- [ ] **Step 4:** See these fail, each naming the Windows crates or `live.rs`: `bash scripts/test-set-version.sh`, `bash scripts/test-set-sdk-version.sh`, `python3 scripts/ci/check-live-suites.py`.
+- [ ] **Step 5:** Add the crates to both lists, and to `live-suites.tsv`, tab-separated: `windows/crates/nanosb-win-vmm/tests/live.rs`, `runtime`, `windows`, `built with NANOSB_LIVE_VM=1; needs NANOSB_DEPS_DIR and NANOSB_ROOT_IMAGE`. Rerun. Expected: PASS.
+- [ ] **Step 6: Check.**
 
 ```bash
 ! grep -q nanosanbox-win Cargo.lock && echo NO_GIT_PIN
-git diff --stat main -- Cargo.lock          # about 13 lines
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test -p nanosb-win-vmm -p nanosb-win-net -p nanosb-win-setup
-git check-attr text -- "$(git ls-files 'windows/deps/libkrun-patches/0001*')"   # text: unset
+cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings
+cargo test -p nanosb-win-vmm -p nanosb-win-net -p nanosb-win-setup      # 55 passed on macOS in the rehearsal
+git ls-files 'windows/deps/*.patch' | git check-attr --stdin text | grep -v 'text: unset'   # prints nothing
 ```
 
-Expected: all pass. In the rehearsal, 50 tests passed on macOS.
-
-- [ ] **Step 7: Commit** as `build(windows): the Windows crates join the workspace`.
+- [ ] **Step 7:** Commit as `build(windows): the Windows crates join the workspace`.
 
 ---
 
-### Task 4: Windows workflows at the root (part C, part 2)
+### Task 4: Workflows
 
 **Files:**
-- Modify: `.github/workflows/ci.yml` (`windows-host`, `host-layer`)
+- Modify: `.github/workflows/checks-runtime.yml` (`host-layer`, `windows-host`), `docs/ci.md`
 - Create: `scripts/check-win-layering.sh`, `.github/workflows/windows-deps.yml`, `.github/workflows/windows-vm.yml`
 - Delete: `windows/.github/`
 
-**Interfaces:**
-- Produces: `scripts/check-win-layering.sh [crate...]` (default: the three Windows crates; exit 1 on a workspace dependency outside `windows/crates/`); the artifact `deps-windows-amd64` and the tag pattern `windows-deps-v*`, used by Task 8.
+**Interfaces:** Produces `scripts/check-win-layering.sh [crate...]` (default: the three crates), the artifact `deps-windows-amd64`, the tag pattern `windows-deps-v*`.
 
-- [ ] **Step 1: Write the layering check.** For each crate, run `cargo tree -p "$c" -e normal --target x86_64-pc-windows-msvc --prefix none`. A line with a local path, `(/…)`, that is not under `$ROOT/windows/crates/` is an error that names the crate and the dependency. A `cargo tree` failure is also an error. Follow the style of `scripts/check-no-ffi.sh`.
-- [ ] **Step 2: Test both ways.**
-
-Run: `scripts/check-win-layering.sh`. Expected: exit 0, three `ok:` lines.
-Run: `scripts/check-win-layering.sh nanosb-host`. Expected: exit 1.
-
-- [ ] **Step 3: Wire CI.** `host-layer`: run the check, then assert that the `nanosb-host` call fails (same pattern as the docs gate's negative fixture). `windows-host`: add `-p nanosb-win-vmm -p nanosb-win-net -p nanosb-win-setup` to "Test host-side crates" and, with `--all-targets`, to the clippy step. Reword the job comment that names `nanosanbox-win`.
-- [ ] **Step 4: Create `windows-deps.yml`** from `windows/.github/workflows/release-deps.yml`, with these changes:
-  - tag `windows-deps-v*`; `pull_request` paths `windows/deps/**` and `.github/workflows/windows-deps.yml`; `workflow_dispatch`;
-  - `defaults.run.working-directory: windows`, so the `run` steps stay as they are. Action paths ignore that default, so they become `windows/out/`, `windows/in`, `windows/dist/`;
-  - the publish step's condition is `startsWith(github.ref, 'refs/tags/windows-deps-v')`, and `gh release create` gets `--prerelease --latest=false`.
-- [ ] **Step 5: Create `windows-vm.yml`** from the old one:
-  - input `ref` (default `main`) replaces `nanosandbox_ref`; a single checkout with `ref` and `fetch-depth: 0`; no second checkout;
-  - script paths `windows/scripts/vm/*`; the sync step runs `SRC="$PWD" BASE="$(git rev-parse HEAD)" windows/scripts/vm/sync-to-vm.sh`;
-  - default cargo arguments: the old list plus `-p nanosb-win-vmm -p nanosb-win-net -p nanosb-win-setup`;
-  - job `environment: windows-vm`; triggers `schedule` and `workflow_dispatch` only;
-  - `if: github.event_name == 'workflow_dispatch' || vars.WINDOWS_VM_ENABLED == 'true'`, so the nightly run does not fail every day until the user has added the secrets.
-- [ ] **Step 6: Delete `windows/.github/`** and lint: `actionlint .github/workflows/{ci,windows-deps,windows-vm}.yml`. Expected: no findings on the changed lines.
-- [ ] **Step 7: Commit** as `ci(windows): Windows crates, deps build and VM tests run from this repository`.
+- [ ] **Step 1:** The layering check, in the style of `scripts/check-no-ffi.sh`: `cargo tree -p "$c" -e normal --target x86_64-pc-windows-msvc --prefix none`; a local path outside `$ROOT/windows/crates/` is an error naming both crates; so is a failing `cargo tree`. It also fails when `Cargo.lock` contains `nanosanbox-win`, so the pin cannot come back with a merge.
+- [ ] **Step 2:** `scripts/check-win-layering.sh` → exit 0. `scripts/check-win-layering.sh nanosb-host` → exit 1.
+- [ ] **Step 3:** `host-layer`: run it, and assert that the `nanosb-host` call fails. `windows-host`: add the three crates to "Test host-side crates" and, with `--all-targets`, to clippy.
+- [ ] **Step 4: `windows-deps.yml`** from `release-deps.yml`:
+  - tag `windows-deps-v*`; `pull_request` paths `windows/deps/**` and the workflow itself; `workflow_dispatch`;
+  - `defaults.run.working-directory: windows`; action paths become `windows/out/`, `windows/in`, `windows/dist/`; `actions/upload-artifact@v7` as elsewhere here;
+  - publish only on `refs/tags/windows-deps-v*`, with `--prerelease --latest=false`;
+  - a `pull_request` concurrency group that cancels the older run.
+- [ ] **Step 5: `windows-vm.yml`** from the old one: one checkout of input `ref` (default `main`) with `fetch-depth: 0`; script paths `windows/scripts/vm/*`; `SRC="$PWD" BASE="$(git rev-parse HEAD)"` for the sync; the three crates added to the default arguments; `environment: windows-vm`; only `schedule` and `workflow_dispatch`; `if: github.event_name == 'workflow_dispatch' || vars.WINDOWS_VM_ENABLED == 'true'`.
+- [ ] **Step 6:** If #479 (draft PRs run no checks) is on `main`, give `windows-deps.yml` the same draft condition.
+- [ ] **Step 7:** Delete `windows/.github/`; add both workflows to `docs/ci.md`; `actionlint` on the changed files is clean.
+- [ ] **Step 8:** Commit as `ci(windows): Windows crates, deps build and VM tests run from this repository`.
 
 ---
 
-### Task 5: Release Windows from one checkout (part C, part 3)
+### Task 5: Windows release from one checkout
 
-**Files:**
-- Modify: `.github/workflows/release-windows.yml`, `.github/workflows/release.yml:1247`, `scripts/release/windows/package.ps1:11,49` (comments)
+**Files:** Modify `.github/workflows/release-windows.yml`, `.github/workflows/release.yml` (the permission comment), `scripts/release/windows/package.ps1` (comments)
 
-**Interfaces:**
-- Consumes: `nanosb-win-setup` as a workspace member (Task 3).
-- Produces: `WIN_DEPS_RELEASE`, `WIN_DEPS_RUN_ID` and `WIN_DEPS_SHA256` stay the only deps pins. Task 8 changes their values.
-
-- [ ] **Step 1: Edit `release-windows.yml`.**
-  - Remove the `Checkout nanosanbox-win` step, the `$toml`/`$revs` lines and the `win_rev` output. Rename the step to `Resolve version`.
-  - Setup build: `cargo build --release -p nanosb-win-setup`.
-  - Package arguments: `-Setup target/release/nanosb-win-setup.exe -InstallerDir windows/install -PeCheck windows/deps/check-pe-imports.ps1`.
-  - Rename `WIN_REPO` to `WIN_DEPS_REPO` (still `nanosandboxai/nanosanbox-win`; only the deps zip comes from there now).
-  - `pull_request.paths`: add `windows/install/**`, `windows/crates/nanosb-win-setup/**`, `windows/deps/check-pe-imports.ps1`.
-  - Rewrite the "Pins" header comment to match.
-- [ ] **Step 2: Check.** `actionlint .github/workflows/release-windows.yml` is clean, and `git grep -nE "_win/|win_rev" .github` prints nothing.
-- [ ] **Step 3: Commit** as `ci(release): Windows assets build from this repository's windows/`.
-- [ ] **Step 4: After the push,** the PR run of "Release (Windows)" is green, including "Install test (windows-amd64)". Compare the zip's file list with one from the last `main` run: same names.
+- [ ] **Step 1:** In `release-windows.yml` remove the `_win` checkout, the `rev` lookup and `win_rev`. Build with `cargo build --release -p nanosb-win-setup`; use `target/release/nanosb-win-setup.exe`, `-InstallerDir windows/install`, `-PeCheck windows/deps/check-pe-imports.ps1`. Rename `WIN_REPO` to `WIN_DEPS_REPO`; it still names the old repository until Task 8.
+- [ ] **Step 2:** `pull_request.paths`: add `windows/install/**`, `windows/crates/nanosb-win-setup/**`, `windows/deps/check-pe-imports.ps1`. Rewrite the "Pins" comment.
+- [ ] **Step 3:** `actionlint` is clean; `git grep -nE '_win/|win_rev' .github` prints nothing.
+- [ ] **Step 4:** Commit as `ci(release): Windows assets build from this repository`.
+- [ ] **Step 5:** After the push: "Release (Windows)" is green, "Install test" included, and the zips hold the same file names as those of the last run on `main`.
 
 ---
 
-### Task 6: VM scripts, skills and docs (part C, part 4)
+### Task 6: VM scripts, skills, agent rules, docs
 
 **Files:**
-- Modify: `windows/scripts/vm/{_common.sh,sync-to-vm.sh}`, `windows/scripts/vm/sdk-examples/README.txt:38`
+- Modify: `windows/scripts/vm/{_common.sh,sync-to-vm.sh}`, `windows/scripts/vm/sdk-examples/README.txt`, `.claude/skills/windows-{vm-testing,porting-rules}/SKILL.md`, `AGENTS.md`, `windows/AGENTS.md`, `README.md`, `docs/windows.md`, `docs/epics/epic-windows-support.md`, `docs/live-verification-windows.md`, `runtime/scripts/patches/README.md`, `crates/platform/src/lx.rs` (comment)
 - Delete: `windows/scripts/vm/sync-win-repo.sh`, `windows/.claude/`
 - Create: `test/test_sync_to_vm_base.sh`
-- Modify: `.claude/skills/windows-vm-testing/SKILL.md`, `.claude/skills/windows-porting-rules/SKILL.md`, `AGENTS.md`, `windows/AGENTS.md`, `windows/docs/roadmap.md`, `docs/windows.md:395-425`, `docs/epics/epic-windows-support.md:1-15`, `docs/live-verification-windows.md:466`, `README.md`
 
-**Interfaces:**
-- Produces: `resolve_base <repo-dir>` in `windows/scripts/vm/_common.sh`: prints the base commit, or returns 1 with a message on stderr.
+**Interfaces:** Produces `resolve_base <repo-dir>` in `_common.sh`: prints the base commit, or returns 1 with a message on stderr.
 
-- [ ] **Step 1: Write the failing test** `test/test_sync_to_vm_base.sh`. It builds a temporary origin and clone and asserts:
+- [ ] **Step 1: Failing test** with a temporary origin and clone:
 
 ```bash
-# HEAD is on a remote branch  -> HEAD itself, nothing to patch
-[ "$(resolve_base "$clone")" = "$(git -C "$clone" rev-parse HEAD)" ]
-# local linear commits        -> merge-base with origin/main
-[ "$(resolve_base "$clone")" = "$(git -C "$clone" merge-base HEAD origin/main)" ]
-# local merge commit, not pushed -> refuses and says what to do
-! resolve_base "$clone" 2>err && grep -q "push the branch" err
+[ "$(resolve_base "$clone")" = "$(git -C "$clone" rev-parse HEAD)" ]                    # HEAD is pushed
+[ "$(resolve_base "$clone")" = "$(git -C "$clone" merge-base HEAD origin/main)" ]       # local linear commits
+! resolve_base "$clone" 2>err && grep -q "push the branch" err                          # local merge commit
 ```
 
-Run it. Expected: FAIL, `resolve_base: command not found`.
-
-- [ ] **Step 2: Implement `resolve_base`**: if `git branch -r --contains HEAD` prints anything → HEAD. Otherwise take the merge-base with `origin/main`; if `git rev-list --merges <base>..HEAD` is not empty → the error. In `sync-to-vm.sh`: `SRC` defaults to `git -C "$(dirname "$0")" rev-parse --show-toplevel`, `BASE=${BASE:-$(resolve_base "$SRC")}`, and `BRANCH` falls back to `sync` on a detached HEAD, where `--abbrev-ref` prints `HEAD`. Rerun the test. Expected: PASS. Add it to `ci.yml` next to the other script tests.
-- [ ] **Step 3: One copy of each skill.** Update the root skills to `windows/scripts/vm`, add the `vm-put.sh` bullet that only the Windows copy has, state the 1.101.0 toolchain, and replace the "never depends on the nanosandbox workspace" text with `scripts/check-win-layering.sh`. Delete `windows/.claude/` and `sync-win-repo.sh`.
-- [ ] **Step 4: AGENTS and docs.**
-  - Root `AGENTS.md`: a `windows/` row in the layout table; the crate tests and `scripts/check-win-layering.sh` in "Build, test, and lint"; in the libkrun section `windows/deps/build-libkrun.ps1` instead of the other repo, and the `rev` half of rule 4 removed (the `LIBKRUN_SHA` half stays). Leave the "must be copied there" note on the overlay scripts, now with the path `windows/deps/libkrunfw/`, until Task 10.
-  - `windows/AGENTS.md`: keep only what is specific to Windows. The definition of done and commit rules live in the root file.
-  - `docs/windows.md` "Release pins": the crates and installer come from this commit; the deps zip is the only pin; fix its expiry date from 2027-03-16 to **2027-03-23**.
-  - The remaining listed files: replace the repo name and paths. Links to `nanosanbox-win` *issues* stay; they are history.
-- [ ] **Step 5: Check.** `bash scripts/check-docs.sh` passes. `git grep -nI nanosanbox-win -- ':!windows/docs' ':!docs/superpowers' ':!docs/plans'` lists only issue links, `WIN_DEPS_REPO`, and dated verification reports.
-- [ ] **Step 6: Web docs.** `gh search code --owner nanosandboxai --repo nanosandboxai/nanosandboxai.github.io nanosanbox-win`. Expected: no hits; otherwise open the matching web-docs PR.
-- [ ] **Step 7: Commit** as `docs(windows): VM scripts, skills and docs point at windows/`.
+- [ ] **Step 2:** Implement it (`git branch -r --contains HEAD`; else the merge-base, refusing when `git rev-list --merges <base>..HEAD` prints anything). `sync-to-vm.sh`: `SRC` defaults to `git -C "$(dirname "$0")" rev-parse --show-toplevel`, `BASE=${BASE:-$(resolve_base "$SRC")}`, `BRANCH` is `sync` on a detached HEAD. Test passes; add it next to the script tests of Task 2.
+- [ ] **Step 3: Skills.** One copy at the root, with what only the Windows copy says merged in, paths `windows/scripts/vm`, Rust 1.101.0, and the layering rule as `scripts/check-win-layering.sh`.
+- [ ] **Step 4: Agent rules.** Root `AGENTS.md`: a `windows/` row, the crate tests and the layering check, `windows/deps/build-libkrun.ps1` in the libkrun section, the `rev` half of rule 4 removed. `windows/AGENTS.md`: only what is specific to Windows, including "one VM command at a time; deallocate when done; never touch the VM password in `windows/.env`".
+- [ ] **Step 5: Docs.** `docs/windows.md` "Release pins": the deps zip is the only pin; also add "Building versions up to 0.4.0" with the redirect command of spec §6. Other files: new paths. In `runtime/scripts/patches/README.md` the row "An init that starts before its console's ports" says Windows has no counterpart; patch 0026 is that counterpart.
+- [ ] **Step 6:** `bash scripts/check-docs.sh` passes. `git grep -nI nanosanbox-win` lists only: the redirect, `WIN_DEPS_REPO`, `windows/docs`, `docs/plans`, `docs/superpowers`, dated reports.
+- [ ] **Step 7:** Search the other repositories of the organization, `nanosandboxai.github.io`, `cloud` and `nanosandbox-shim` first, for `nanosanbox-win` in a fresh clone (GitHub's code search misses files). A hit gets a PR there before Task 10.
+- [ ] **Step 8:** Commit as `docs(windows): one set of rules, skills and docs`.
 
 ---
 
-### Task 7: Verify and land the import (part C)
-
-- [ ] **Step 1: Announce the freeze** on `nanosanbox-win`, push, open the PR. Description: `Imported-from: nanosandboxai/nanosanbox-win@<sha>` and, in bold, "merge with a merge commit, do not squash".
-- [ ] **Step 2: CI green**, including `windows-deps.yml` (its paths match in this PR). Compare the `SHA256SUMS` inside its zip with the pinned zip's and record any difference.
-- [ ] **Step 3: Azure VM as the normal user** (ask before starting it; follow the `windows-vm-testing` skill). Sync the pushed branch, then run: `cargo test -p nanosb-win-vmm` including `tests/live.rs`, `cargo test -p nanosb-win-net -p nanosb-win-setup`, `cargo test -p runtime --lib`, and `crates/client/tests/windows_*_live.rs`. `live.rs` runs only when built with `NANOSB_LIVE_VM=1` and needs `NANOSB_DEPS_DIR` and `NANOSB_ROOT_IMAGE`; a run that reports its tests as ignored is not a PASS. The `crates/client` tests name their own variables in their headers. Expected: PASS. Deallocate the VM afterwards.
-- [ ] **Step 4: Warn the open PRs.** #394 and #411 already conflict with `main` today and do not edit the pins themselves. #394 also edits `Cargo.toml`, `Cargo.lock` and `release-windows.yml`; both edit `ci.yml` and `AGENTS.md`. Comment on each, once the user agrees: when merging `main`, keep the `windows/` path dependencies, use Rust 1.101.0 in any workflow the PR adds, and regenerate `Cargo.lock`. If the user wants either of them in first, merge `main` into the branch afterwards and recheck the baseline.
-- [ ] **Step 5: Merge with a merge commit** (user go-ahead), then check:
-
-```bash
-git fetch origin
-git merge-base --is-ancestor 878a3c42 origin/main && echo HISTORY_KEPT
-```
-
-Expected: `HISTORY_KEPT`. If it is missing, the PR was squashed: revert it and merge again.
-
-**Rollback:** `git revert -m 1 <merge commit>`. The old repository still serves rev `878a3c42`, so the previous build works again.
-
----
-
-### Task 8: First deps release from this repository (part D)
-
-**Deadline: before 2027-03-23**, when the pinned artifact expires and `release-windows.yml` stops working.
-
-**Files:**
-- Modify: `.github/workflows/release-windows.yml` (env and two download steps), `windows/deps/package-deps.ps1:80`, `windows/deps/README.md:273`, `docs/windows.md` "Release pins"
-
-- [ ] **Step 1:** Replace `release-deps.yml` with `windows-deps.yml` in the `package-deps.ps1` release note and the README. Commit that first, so the release notes are right.
-- [ ] **Step 2: Tag** (user go-ahead): `git tag windows-deps-v1 HEAD && git push origin windows-deps-v1`, on the pushed branch. The merge commit keeps the tagged commit in `main`'s history.
-- [ ] **Step 3: Check the release.** It is a prerelease, and `gh api repos/nanosandboxai/nanosandbox/releases/latest --jq .tag_name` still prints a `v*` tag. The zip matches its `.sha256`, and the kernel source tarball is attached (GPL).
-- [ ] **Step 4: Switch the pin.** `WIN_DEPS_REPO: nanosandboxai/nanosandbox`, `WIN_DEPS_RELEASE: windows-deps-v1`, `WIN_DEPS_SHA256` from the published `.sha256`. Remove `WIN_DEPS_RUN_ID`, the artifact download step and `permissions.actions: read`. In `release.yml:1247` remove the permission that only served that download.
-- [ ] **Step 5: Verify.** The "Release (Windows)" PR run is green. If any binary's hash differs from the old zip's, repeat Task 7, step 3 with the new zip.
-- [ ] **Step 6: Commit** as `ci(release): Windows deps come from the windows-deps-v1 release`.
-
----
-
-### Task 9: Close the old repository (part E and user actions)
-
-- [ ] **Step 1 (user): Azure access.** Create the environment `windows-vm` in `nanosandbox`; add an Entra federated credential for the subject `repo:nanosandboxai/nanosandbox:environment:windows-vm`; add the environment secrets `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`; then set the repository variable `WINDOWS_VM_ENABLED=true`. Until then spec row 10 is **BLOCKED**.
-- [ ] **Step 2:** `gh workflow run windows-vm.yml -R nanosandboxai/nanosandbox`. Expected: green, and the VM is deallocated afterwards.
-- [ ] **Step 3: PR in `nanosanbox-win`:** a `README.md` saying "Moved to nanosandboxai/nanosandbox, folder `windows/`" with the import commit, the same line at the top of `AGENTS.md`, and `.github/workflows/windows-vm.yml` deleted (it has failed every night).
-- [ ] **Step 4: Check for unmerged work** before archiving: `claude/deps-pins-p0` (1 commit, conflicts with the Windows repo's `main` in 3 files) and `fix/virtiofs-default-owner` (landed in rewritten form as PR #38; confirm with the user). Work that should continue moves over with:
-
-```bash
-git -C <nanosanbox-win> format-patch origin/main..<branch> -o <empty dir>
-git am -3 --directory=windows <empty dir>/*.patch
-```
-
-- [ ] **Step 5: Archive** (user go-ahead): `gh repo archive nanosandboxai/nanosanbox-win`. Keep it public and do not delete it: older `nanosandbox` commits build from its revs, and #385 links to its issues.
-- [ ] **Step 6:** Update #385: the toolchain item is done, the "Publish the deps zip" part is done, and the VM job points to its new home.
-
----
-
-### Task 10: One copy of the netfilter overlay scripts (part F)
+### Task 7: One copy, and the old repository's history
 
 **Files:**
 - Delete: `windows/deps/libkrunfw/{enable-docker-netfilter.py,check-docker-netfilter-config.py,write-netfilter-marker.sh}`
-- Modify: `windows/deps/libkrunfw/{build-dll.sh,build-in-guest.sh}`, `windows/deps/build-libkrunfw.ps1:75`, `.github/workflows/windows-deps.yml`, `windows/deps/README.md`, `AGENTS.md`
+- Modify: `windows/deps/libkrunfw/{build-dll.sh,build-in-guest.sh}`, `windows/deps/build-libkrunfw.ps1`, `windows/deps/README.md`, `.github/workflows/windows-deps.yml`, `AGENTS.md`
+- Move: `windows/docs/` → `docs/windows/`
+- Create: `docs/windows/history/{issues,pull-requests}.txt`
 
-- [ ] **Step 1:** Confirm that the three files are still identical to `runtime/scripts/ci/`: `cmp` each pair, expected no output.
-- [ ] **Step 2:** `build-dll.sh` reads them from the directory in `NETFILTER_SCRIPTS`, defaulting to its own directory. The workflow mounts `runtime/scripts/ci` read-only into the container and sets the variable. `build-libkrunfw.ps1` copies them from `..\..\runtime\scripts\ci` into the guest's input directory. Add `runtime/scripts/ci/*netfilter*` to the workflow's `pull_request.paths`.
-- [ ] **Step 3:** Delete the copies and the "must be copied there" rule in `AGENTS.md`.
-- [ ] **Step 4:** `windows-deps.yml` on the PR: `libkrunfw.dll` and `libkrunfw.docker-netfilter` have the same SHA-256 as in the pinned deps zip.
-- [ ] **Step 5: Commit** as `build(windows): the netfilter overlay has one source`.
+- [ ] **Step 1:** `cmp` the three scripts with `runtime/scripts/ci/`: no difference. `build-dll.sh` reads them from `NETFILTER_SCRIPTS` (default: its own directory); the workflow mounts `runtime/scripts/ci` read-only and sets it; `build-libkrunfw.ps1` copies them into the guest's input. Add `runtime/scripts/ci/*netfilter*` to the workflow's paths. Delete the copies and the "must be copied there" rule.
+- [ ] **Step 2:** Commit as `build(windows): the kernel config scripts have one source`. On the PR, `libkrunfw.dll` and its marker have the same SHA-256 as in the pinned zip.
+- [ ] **Step 3:** `git mv windows/docs docs/windows`. The docs gate then reports 14 places (rehearsed): 4 dead links, which get `../../windows/…` paths, and 10 lines in the old design that name WHPX or HCS, which get "(not supported)" or "(archived)" on the line. Mark the roadmap and epics as historical. `docs/windows.md` stays the user guide. `bash scripts/check-docs.sh` passes.
+- [ ] **Step 4:** Export every issue (35) and PR (7) with number, title, state, author, dates, body, comments and reviews, using `gh issue list --state all --json` and `gh pr list --state all --json`. Text files, because the docs gate would check commands in Markdown. Count: 35 and 7. Read them for secrets before the commit.
+- [ ] **Step 5:** Commit as `docs(windows): design, roadmap, issues and pull requests of the old repository`.
 
 ---
 
-### Task 11: Windows docs in the main docs tree (part G)
+### Task 8: `windows-deps-v1`
 
-- [ ] **Step 1:** `git mv windows/docs docs/windows` and fix relative links. `docs/windows.md` stays the user guide and links to the folder. Mark `roadmap.md` and the epics as **historical**: they describe the two-repo split.
-- [ ] **Step 2:** `bash scripts/check-docs.sh`. Expected: PASS. The gate now covers these files too, so fix every command or link it reports.
-- [ ] **Step 3: Commit** as `docs(windows): design and roadmap move to docs/windows`.
+**Deadline: before 2027-03-28**, when the pinned artifact expires.
+
+**Files:** Modify `windows/deps/package-deps.ps1` and `windows/deps/README.md` (workflow name), `.github/workflows/release-windows.yml`, `.github/workflows/release.yml`, `docs/windows.md`
+
+- [ ] **Step 1:** Replace `release-deps.yml` with `windows-deps.yml` in the release note and README; commit; push; `windows-deps.yml` green.
+- [ ] **Step 2 (ask):** `git tag windows-deps-v1 HEAD && git push origin windows-deps-v1`.
+- [ ] **Step 3:** The release is a prerelease; `gh api repos/nanosandboxai/nanosandbox/releases/latest --jq .tag_name` still prints a `v*` tag; the zip matches its `.sha256`; the kernel source is attached (GPL).
+- [ ] **Step 4:** `WIN_DEPS_REPO: nanosandboxai/nanosandbox`, `WIN_DEPS_RELEASE: windows-deps-v1`, the new `WIN_DEPS_SHA256`. Remove `WIN_DEPS_RUN_ID`, the artifact download step and the `actions: read` permission in both workflows. Update "Release pins".
+- [ ] **Step 5:** "Release (Windows)" is green. Commit as `ci(release): Windows deps come from the windows-deps-v1 release`.
+
+---
+
+### Task 9: Verify and merge
+
+- [ ] **Step 1:** Merge `main`; "All checks", "Release (Windows)" and `windows-deps.yml` are green. After #479, mark the PR ready for review first, or the checks do not run.
+- [ ] **Step 2:** `gh workflow run release.yml --ref feat/windows-monorepo-import -f dry_run=true -f version=<VERSION>`: every build job green, nothing published.
+- [ ] **Step 3 (ask): Azure VM**, following the `windows-vm-testing` skill, `--as user`, with the zip of `windows-deps-v1`: `cargo test -p nanosb-win-vmm` with `tests/live.rs`, `-p nanosb-win-net -p nanosb-win-setup`, `-p runtime --lib`, and the suites `live-suites.tsv` lists for `windows` in the groups `runtime` and `tui`. Tests reported as ignored are not a PASS. Deallocate the VM.
+- [ ] **Step 4:** One fresh reviewer for the whole branch; fix what is critical or important.
+- [ ] **Step 5 (ask):** After `v0.4.0` is tagged and released: merge with a merge commit, then
+
+```bash
+git fetch origin && git merge-base --is-ancestor f0187c2c origin/main && echo HISTORY_KEPT
+```
+
+  Expected: `HISTORY_KEPT`. If not, revert and merge again.
+- [ ] **Step 6 (ask):** Comment on every open PR that pins the old repository (spec §3): merge `main`, keep the `windows/` paths, regenerate `Cargo.lock`, use Rust 1.101.0 in new workflows.
+
+---
+
+### Task 10: Archive, then delete
+
+- [ ] **Step 1 (ask), right after the merge:** in `nanosanbox-win` replace the README with "Moved to nanosandboxai/nanosandbox, folder `windows/`" and delete `windows-vm.yml` (it fails every night). Then `gh repo archive nanosandboxai/nanosanbox-win`.
+- [ ] **Step 2 (user):** Azure access for `nanosandbox`: environment `windows-vm`, a federated credential for `repo:nanosandboxai/nanosandbox:environment:windows-vm`, the secrets `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, the variable `WINDOWS_VM_ENABLED=true`. Then `gh workflow run windows-vm.yml` is green. Until then BLOCKED; it does not hold up the deletion.
+- [ ] **Step 3:** Save a full copy and prove that it restores:
+
+```bash
+git clone --mirror https://github.com/nanosandboxai/nanosanbox-win win.git
+git -C win.git bundle create ../nanosanbox-win.bundle --all
+git clone --mirror nanosanbox-win.bundle check.git
+diff <(git -C win.git show-ref) <(git -C check.git show-ref) && echo COMPLETE
+```
+
+  Ask the user where it is kept (proposal: a file on the `windows-deps-v1` release).
+- [ ] **Step 4: The Mac.** The user moves `.env` to `windows/.env` in the checkout they use. `fix/gateway-services` exists only here: move it with the commands below, as its own PR. For `claude/deps-pins-p0` ask the user: redo later or drop. `fix/virtiofs-default-owner` landed as PR #38, the squashed branches of #40 and #41 have the same content as `main`, and `test/late-console-*` are marked throwaway.
+
+```bash
+git -C <nanosanbox-win> format-patch origin/main..fix/gateway-services -o <empty dir>
+git am -3 --directory=windows <empty dir>/*.patch
+```
+
+- [ ] **Step 5: Check the gates of spec §6**, each with its command and output in the ledger:
+
+```bash
+git grep -nI nanosanbox-win origin/main -- ':!docs' ':!scripts/check-win-layering.sh'      # nothing
+git grep -n 'WIN_DEPS_' origin/main -- .github                                             # nanosandbox, windows-deps-v*
+for p in $(gh pr list --state open --limit 200 --json number --jq '.[].number'); do
+  git fetch -q origin "pull/$p/head" && git grep -q nanosanbox-win FETCH_HEAD -- Cargo.lock && echo "#$p still pins"
+done                                                                                       # nothing
+gh release list --exclude-pre-releases --limit 3                                           # newer than v0.4.0
+```
+
+  Then, in a fresh clone at `v0.4.0` with an empty `CARGO_HOME`: the redirect command of spec §6. Expected: it builds.
+- [ ] **Step 6 (user):** Delete `nanosandboxai/nanosanbox-win` in its GitHub settings. This cannot be counted on to be undone.
+- [ ] **Step 7:** Afterwards, without the redirect: a fresh clone of `main` builds with an empty `CARGO_HOME`, and a "Release (Windows)" run is green. Update #385. The user removes the local checkout and its worktrees.
 
 ---
 
 ## After the plan
 
-- `windows/spike/` stays: `build-libkrunfw.ps1` still boots its `boot.exe`. Removing it needs `nanosb-vm` as the runner first, which is separate work.
-- Stale branches and worktrees (`feat/windows-*`, `worktree-agent-a01dd3abf0de19acb`, whose commits are already on `main`) are deleted only after the user confirms each one.
-- The macOS/Linux move to libkrun 2.0 (#321) is separate work.
+Spec §8: one gvproxy for all systems (with #478), one file for dependency pins, libkrun 2.0 (#321), `windows/spike/`.
