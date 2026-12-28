@@ -383,7 +383,8 @@ pub fn running_user_unless(
     running_user_within(sandboxes_root, clone, RECORDS_WAIT, stopped)
 }
 
-fn running_user_within(
+/// [`running_user_of`], waiting up to `within`.
+pub fn running_user_within(
     sandboxes_root: &Path,
     clone: &Path,
     within: std::time::Duration,
@@ -412,10 +413,25 @@ fn running_user_within(
         .map(|e| e.file_name().to_string_lossy().into_owned())
 }
 
+/// Why a clone is left alone that `user` ([`running_user_of`]) has.
+pub fn why_busy(sandboxes_root: &Path, user: &str) -> String {
+    let dir = nanosb_protocol::dir_of(sandboxes_root, user);
+    match crate::starting::under_way(&dir) {
+        true if crate::starting::saving_last_run(&dir) => {
+            format!("the last run of sandbox '{user}' is being saved")
+        }
+        true => format!("sandbox '{user}' is being started and may work in it"),
+        false => format!("sandbox '{user}' runs in it"),
+    }
+}
+
 /// Why `/discard` leaves a clone that `user` may write in.
 fn not_reset(sandboxes_root: &Path, user: &str) -> String {
     let dir = nanosb_protocol::dir_of(sandboxes_root, user);
     match crate::starting::under_way(&dir) {
+        true if crate::starting::saving_last_run(&dir) => {
+            format!("The last run of '{user}' is being saved. Try again in a moment.")
+        }
         true => format!(
             "'{user}' is being started and may work in this clone. Try again once it runs."
         ),
@@ -428,7 +444,7 @@ fn not_reset(sandboxes_root: &Path, user: &str) -> String {
 /// How long [`other_user_of`] waits for a sandbox that is being made or started
 /// and whose records are not all there yet: they are written before its image is
 /// pulled.
-pub(crate) const RECORDS_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+pub const RECORDS_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// The sandbox whose clone is being removed: as good as another one as soon as
 /// somebody starts it again.
@@ -1286,6 +1302,7 @@ mod tests {
         // One that says nothing yet may be any.
         assert_eq!(ask(100).as_deref(), Some("web"));
         assert!(not_reset(&root, "web").contains("is being started"));
+        assert!(why_busy(&root, "web").contains("is being started"));
         // Nobody waits for it who was told to stop.
         let began = std::time::Instant::now();
         let user = running_user_unless(&root, &clone, &|| true);
@@ -1308,6 +1325,9 @@ mod tests {
             ask(5_000)
         });
         assert_eq!(no, None);
+        claim.saves_last_run();
+        assert!(not_reset(&root, "web").contains("is being saved"));
+        assert!(why_busy(&root, "web").contains("is being saved"));
         drop(claim);
         // (A process that another test is starting holds the lock until it has
         // become its own program.)

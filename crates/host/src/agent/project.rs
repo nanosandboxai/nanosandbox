@@ -154,15 +154,19 @@ pub fn shared_with(
 /// Before `nanosb cleanup` takes `clone`: the one sandbox that works in it and is
 /// there still, as a Kill leaves its folder; `None` when there is none. `Err`: why
 /// the clone stays. With two of them one is a fork, which could not start without
-/// it.
+/// it. One that does not say yet what it works in is waited for up to `within`.
 pub fn only_user(
     sandboxes_root: &std::path::Path,
     clone: &std::path::Path,
+    within: std::time::Duration,
 ) -> Result<Option<String>, String> {
-    let one = crate::clone_ops::other_user_of(sandboxes_root, clone, None)?;
+    use crate::clone_ops::other_user_within;
+    let until = std::time::Instant::now() + within;
+    let one = other_user_within(sandboxes_root, clone, None, within)?;
     let one = one.filter(|user| !user.unreadable).map(|user| user.sandbox);
-    match shared_with(sandboxes_root, one.as_deref(), clone)? {
-        Some(shared) => Err(shared.kept()),
+    let left = until.saturating_duration_since(std::time::Instant::now());
+    match other_user_within(sandboxes_root, clone, one.as_deref(), left)? {
+        Some(with) => Err(Shared { with }.kept()),
         None => Ok(one),
     }
 }

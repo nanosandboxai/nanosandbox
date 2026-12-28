@@ -3093,6 +3093,10 @@ mod cli {
         );
         let mut cleaned = 0;
         let mut kept = 0;
+        // A start that has not said yet what it works in is waited for: once, not for
+        // each clone.
+        let until = std::time::Instant::now() + nanosb_host::clone_ops::RECORDS_WAIT;
+        let left = || until.saturating_duration_since(std::time::Instant::now());
         let sandboxes = crate::supervisor::nanosb_home().join("sandboxes");
         if !dry_run {
             for stays in clone_dirs
@@ -3115,12 +3119,13 @@ mod cli {
                     .unwrap_or_default()
                     .to_string_lossy()
                     .into_owned();
-                if let Some(user) = nanosb_host::clone_ops::running_user_of(&sandboxes, &clone_path)
-                {
-                    println!("Skipping clone {name}: sandbox '{user}' runs in it");
+                use nanosb_host::clone_ops::{running_user_within, why_busy};
+                let user = running_user_within(&sandboxes, &clone_path, left(), &|| false);
+                if let Some(user) = user {
+                    println!("Skipping clone {name}: {}", why_busy(&sandboxes, &user));
                     continue;
                 }
-                let own = match nanosb_host::agent::only_user(&sandboxes, &clone_path) {
+                let own = match nanosb_host::agent::only_user(&sandboxes, &clone_path, left()) {
                     Ok(own) => own,
                     Err(why) => {
                         println!("Skipping clone {name}: {why}");

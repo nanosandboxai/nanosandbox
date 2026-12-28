@@ -89,6 +89,28 @@ fn a_clone_over_a_limit_is_saved_without_limits() {
     assert_eq!(work, "w", "{said}");
 }
 
+/// A start that has not said yet what it works in keeps every clone, and is waited for
+/// once, not for each of them.
+#[test]
+fn a_start_that_says_nothing_is_waited_for_once() {
+    let c = case("starts01");
+    let mut mount = sandbox::ProjectMount::detect(&c.project).unwrap();
+    for id in ["starts02", "starts03", "starts04"] {
+        let clones = c.clone.parent().unwrap();
+        let auto = sandbox::BranchStrategy::Auto;
+        mount.setup_in(clones, id, &auto).unwrap();
+    }
+    let web = c.home.join(".nanosandbox/sandboxes/web");
+    let claim = nanosb_host::starting::claim(&web).unwrap();
+    let began = std::time::Instant::now();
+    let said = c.run(env!("CARGO_BIN_EXE_nanosb"), &["cleanup", "--dry-run"]);
+    let took = began.elapsed();
+    drop(claim);
+    let why = "sandbox 'web' is being started and may work in it";
+    assert_eq!(said.matches(why).count(), 4, "{said}");
+    assert!(took < nanosb_host::clone_ops::RECORDS_WAIT * 3, "{took:?}");
+}
+
 /// A clone that a removal left aside a moment ago is not passed over without a
 /// word, and can be asked for by its name.
 #[test]
