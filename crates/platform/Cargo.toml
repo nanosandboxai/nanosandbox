@@ -9,7 +9,11 @@ description = "OS-specific primitives for nanosandbox behind a platform-neutral 
 keywords = ["sandbox", "microvm", "ipc", "platform"]
 categories = ["development-tools", "os"]
 
+[dependencies]
+url = "2"
+
 [dev-dependencies]
+serde_json = "1"
 tempfile = "3"
 
 [target.'cfg(unix)'.dependencies]
@@ -18,10 +22,12 @@ libc = "0.2"
 [target.'cfg(windows)'.dependencies]
 sha2 = "0.11"
 windows-sys = { version = "0.61.2", features = [
+    "Wdk_Storage_FileSystem",
     "Win32_Foundation",
     "Win32_Security",
     "Win32_Security_Authorization",
     "Win32_Storage_FileSystem",
+    "Win32_System_Com",
     "Win32_System_Console",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_IO",
@@ -32,4 +38,6 @@ windows-sys = { version = "0.61.2", features = [
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
     "Win32_System_LibraryLoader",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
 ] }

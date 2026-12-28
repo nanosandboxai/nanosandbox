@@ -474,8 +474,8 @@ describe("nsb-shell", () => {
     expect(items.every((b) => b.querySelector("svg"))).toBe(true);
     expect(rail?.shadowRoot?.querySelector(".badge")).toBeNull(); // nothing running
     el.sandboxes = [
-      { name: "a", image: "i", agent: null, model: null, state: "running", overdue: false, saving_bytes: null, exit_code: null, ports: [], project: null, branch: null, started_at_ms: null, labels: {} },
-      { name: "b", image: "i", agent: null, model: null, state: "starting", overdue: false, saving_bytes: null, exit_code: null, ports: [], project: null, branch: null, started_at_ms: null, labels: {} }
+      { name: "a", image: "i", agent: null, model: null, state: "running", overdue: false, saving_bytes: null, ends_with_run: null, exit_code: null, ports: [], project: null, branch: null, started_at_ms: null, labels: {} },
+      { name: "b", image: "i", agent: null, model: null, state: "starting", overdue: false, saving_bytes: null, ends_with_run: null, exit_code: null, ports: [], project: null, branch: null, started_at_ms: null, labels: {} }
     ];
     await el.updateComplete;
     await (rail as unknown as { updateComplete: Promise<boolean> }).updateComplete;
@@ -777,7 +777,7 @@ describe("nsb-shell", () => {
         agent: "claude",
         model: "opus-4",
         state: "running",
-        overdue: false, saving_bytes: null,
+        overdue: false, saving_bytes: null, ends_with_run: null,
         exit_code: null,
         ports: [],
         project: "/p/app",

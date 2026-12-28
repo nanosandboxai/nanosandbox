@@ -81,6 +81,9 @@ fn write_state(root: &Path, name: &str, hash: &str) {
         workload_ended: false,
         notices: Vec::new(),
         exec_ready: false,
+        ending: false,
+        ended_unseen: false,
+        stop_asked: false,
     };
     std::fs::write(dir.join("state.json"), serde_json::to_string(&s).unwrap()).unwrap();
 }
@@ -292,8 +295,11 @@ fn import_resolves_relative_paths_like_cli() {
         assert_eq!(e.env_keys.iter().collect::<Vec<_>>(), keys);
     }
     let net = entry(&p, "claude-net-mounts");
+    // (`examples()` has a `..` in it; what is shown and saved has none.)
+    let whole = sandbox::whole_config_file(&file).unwrap();
+    let data = whole.parent().unwrap().join("./data");
     assert!(
-        net.mounts[0].starts_with(&examples().join("./data").display().to_string()),
+        net.mounts[0].starts_with(&data.display().to_string()),
         "{:?}",
         net.mounts
     );
@@ -687,7 +693,11 @@ fn import_web_with(
     };
     let root = home.join("sandboxes");
     let apply = |p: &ApplyPlan| -> Result<Option<u32>, ApplyFailure> {
-        nanosb_host::agent::materialize_plan(&p.sandbox_dir, &p.plan).unwrap();
+        nanosb_host::agent::materialize_plan(
+            &nanosb_host::starting::claim(&p.sandbox_dir).unwrap(),
+            &p.plan,
+        )
+        .unwrap();
         if fail {
             return Err(ApplyFailure {
                 error: anyhow::anyhow!("sandbox failed to start"),
@@ -1082,7 +1092,8 @@ fn recreated_imported_goose_keeps_its_whole_file() {
     assert_eq!(record.prompt.as_deref(), Some("Fix the build"));
     assert_eq!(record.agent_name.as_deref(), Some("default"));
     let plan = nanosb_host::apply::plan_apply(&config, &dir, true).unwrap();
-    nanosb_host::agent::materialize_plan(&dir, &plan.plan).unwrap();
+    nanosb_host::agent::materialize_plan(&nanosb_host::starting::claim(&dir).unwrap(), &plan.plan)
+        .unwrap();
     crate::sandbox_skills::finish_recreate(home, &dir, "web", &saved.written, record, 9).unwrap();
     assert_eq!(
         std::fs::read(&hints).unwrap(),
@@ -1255,4 +1266,19 @@ fn imported_agents_apply_to_their_own_files_without_a_pane() {
         );
         assert!(!state.join(".claude/skills").exists(), "{agent}");
     }
+}
+
+/// Every project is worked on in its own folder. On Windows an entry that asks
+/// for the sandbox's own disk says before Apply when that can't be.
+#[test]
+fn the_preview_says_where_a_plain_folder_is_worked_on() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::create_dir(tmp.path().join("folder")).unwrap();
+    let file = tmp.path().join("sandbox.yml");
+    let yml = "sandboxes:\n  one:\n    image: alpine\n    project:\n      path: ./folder\n    workspace:\n      mode: isolated\n  two:\n    image: alpine\n    project:\n      path: ./folder\n";
+    std::fs::write(&file, yml).unwrap();
+    let p = preview(&file, false, None, &tmp.path().join("sandboxes")).unwrap();
+    let notice = entry(&p, "one").notice.clone();
+    assert_eq!(notice.is_some(), cfg!(windows), "{notice:?}");
+    assert_eq!(entry(&p, "two").notice, None);
 }

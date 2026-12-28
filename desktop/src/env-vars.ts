@@ -17,6 +17,9 @@ export const ENV_VALUE_MAX = 32 * 1024;
 export const APPLIES_ON_RECREATE = "Saved. Applies when you recreate the sandbox.";
 /** A sandbox the app did not create (TUI, CLI, sandbox.yml): the stores don't manage it (env_vars.rs `NOT_CREATED_IN_APP_NOTE`). */
 export const NOT_CREATED_IN_APP = "This sandbox wasn't created in the app. Its variables come from where it was started.";
+/** Of a disk that the sandbox does not start with, but that is not damaged. */
+const SET_ASIDE = "It gets a new disk. Its old one is kept in its folder, with the installed packages and other files that are only there.";
+
 /** The Apply and recreate confirm. */
 export const RECREATE_TITLE = "Apply and recreate?";
 
@@ -27,6 +30,16 @@ export const RECREATE_TITLE = "Apply and recreate?";
  */
 export function recreateBody(keeps: RecreateKeeps | null, variables = false): string {
   const parts = [`The sandbox stops and is created again ${variables ? "with these variables" : "from its saved settings"}.`];
+  if (keeps?.loses) {
+    // It works on its own disk (Windows, made by an earlier version).
+    parts.push(keeps.loses, "The new sandbox works in a clone of the project and does not have this.");
+    if (keeps.disk === "New") parts.push("Installed packages and other files outside the project are lost too.");
+    if (keeps.disk === "Replaced") parts.push("Its damaged disk is replaced: installed packages and files outside the project are lost too.");
+    if (keeps.disk === "SetAside") parts.push(SET_ASIDE);
+    parts.push("The agent's conversations and sign-ins stay.");
+    if (keeps.headless) parts.push("It runs its saved prompt again.");
+    return parts.join(" ");
+  }
   if (keeps?.work === "Clone") parts.push("Its project work is committed to its branch first. Files git ignores, such as .env and node_modules, are not kept.");
   if (keeps?.work === "Clones")
     parts.push("Its project work is committed to its branches first. Files git ignores, such as .env and node_modules, and loose files outside the repositories are not kept.");
@@ -35,8 +48,14 @@ export function recreateBody(keeps: RecreateKeeps | null, variables = false): st
   if (keeps?.disk === "New") parts.push("Installed packages and other files outside the project are lost. The agent's conversations and sign-ins stay.");
   if (keeps?.disk === "Replaced")
     parts.push("Its damaged disk is replaced: installed packages and files outside the project and the agent's own data are lost. The agent's conversations and sign-ins stay.");
+  if (keeps?.disk === "SetAside") parts.push(`${SET_ASIDE} The agent's conversations and sign-ins stay.`);
   if (keeps?.headless) parts.push("It runs its saved prompt again.");
   return parts.join(" ");
+}
+
+/** The confirm button of a recreate, usually `label`: what only the sandbox's own disk has is given up with it. */
+export function recreateLabel(keeps: RecreateKeeps | null, label = "Recreate"): string {
+  return keeps?.loses ? `${label} anyway` : label;
 }
 
 /** How a stored secret is shown: never the value. */

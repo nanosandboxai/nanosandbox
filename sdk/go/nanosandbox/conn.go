@@ -147,6 +147,7 @@ func (c *Conn) Handshake() (JsonValue, error) {
 	hello.Set("sdk_version", JsonStringValue(sdkVersion))
 	hello.Set("protocol_min", JsonStringValue(PROTOCOL_MIN))
 	hello.Set("protocol_max", JsonStringValue(PROTOCOL_MAX))
+	hello.Set("accept_unknown_capabilities", JsonBoolValue(true))
 	err := c.Send(hello)
 	if err != nil {
 		return JsonNullValue(), err
@@ -215,6 +216,11 @@ func (c *Conn) Call(msg JsonValue) (JsonValue, error) {
 	if err != nil {
 		return JsonNullValue(), err
 	}
+	return c.nextFrame()
+}
+
+// nextFrame reads the next frame; an error frame is returned as a NanosbError.
+func (c *Conn) nextFrame() (JsonValue, error) {
 	resp, err := c.Recv()
 	if err != nil {
 		return JsonNullValue(), err

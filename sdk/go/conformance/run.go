@@ -66,6 +66,9 @@ type DriverState struct {
 	Snapshots         []nanosandbox.JsonValue
 	AttachEvents      []nanosandbox.JsonValue
 	AttachExitCode    int
+	Session           *nanosandbox.AttachSession
+	SessionOutput     []string
+	LogsExpect        string
 	PingOk            bool
 	WaitResult        nanosandbox.WaitResult
 	WaitSet           bool
@@ -116,6 +119,8 @@ func recordError(state *DriverState, err error) {
 	ne, ok := errors.AsType[*nanosandbox.NanosbError](err)
 	if ok {
 		state.Errors = append(state.Errors, ErrorPair{Code: ne.Code, Message: ne.Message})
+	} else {
+		state.Errors = append(state.Errors, ErrorPair{Code: "(not a protocol error)", Message: err.Error()})
 	}
 }
 
@@ -286,23 +291,14 @@ func driveStep(client *nanosandbox.SandboxClient, state *DriverState, expect nan
 		}
 	case "attach_input":
 		data, _ := expect.Str("data")
-		req := nanosandbox.JsonObjectValue()
-		req.Set("type", nanosandbox.JsonStringValue("attach_input"))
-		req.Set("data", nanosandbox.JsonStringValue(data))
-		_, err := client.Call(req)
-		if err != nil {
+		if err := state.Session.SendInput([]byte(data)); err != nil {
 			return err
 		}
 		addAck(state, "input")
 	case "attach_resize":
 		cols, _ := expect.Int("cols")
 		rows, _ := expect.Int("rows")
-		req := nanosandbox.JsonObjectValue()
-		req.Set("type", nanosandbox.JsonStringValue("attach_resize"))
-		req.Set("cols", nanosandbox.JsonIntValue(cols))
-		req.Set("rows", nanosandbox.JsonIntValue(rows))
-		_, err := client.Call(req)
-		if err != nil {
+		if err := state.Session.Resize(int(cols), int(rows)); err != nil {
 			return err
 		}
 		addAck(state, "resize")
@@ -419,31 +415,32 @@ func driveStep(client *nanosandbox.SandboxClient, state *DriverState, expect nan
 			if err != nil {
 				return err
 			}
-		} else {
-			req := nanosandbox.JsonObjectValue()
-			req.Set("type", nanosandbox.JsonStringValue("logs"))
-			req.Set("name", nanosandbox.JsonStringValue(name))
-			req.Set("follow", nanosandbox.JsonBoolValue(false))
-			if expect.Has("tail") {
-				tail, _ := expect.Int("tail")
-				req.Set("tail", nanosandbox.JsonIntValue(tail))
-			}
-			if expect.Has("cursor") {
-				cursor, _ := expect.Int("cursor")
-				req.Set("cursor", nanosandbox.JsonIntValue(cursor))
-			}
-			if expect.Has("source") {
-				source, _ := expect.Str("source")
-				req.Set("source", nanosandbox.JsonStringValue(source))
-			}
-			resp, err := client.Call(req)
+		} else if nanosandbox.JsonStringify(expect) == state.LogsExpect {
+			// The same request again: raw, for the frame's next_cursor.
+			resp, err := client.Call(expect)
 			if err != nil {
 				return err
 			}
+			next, _ := resp.Int("next_cursor")
+			state.FirstLogs.Set("next_cursor", nanosandbox.JsonIntValue(next))
+		} else {
+			state.LogsExpect = nanosandbox.JsonStringify(expect)
+			tail, _ := expect.Int("tail")
+			cursor := int64(-1)
+			if expect.Has("cursor") {
+				cursor, _ = expect.Int("cursor")
+			}
+			source, _ := expect.Str("source")
+			lines, err := box.LogsWith(int(tail), int(cursor), source)
+			if err != nil {
+				return err
+			}
+			logs := nanosandbox.JsonObjectValue()
+			logs.Set("lines", nanosandbox.JsonValue{Kind: nanosandbox.JsonArray, Arr: lines})
 			if state.FirstLogs.IsNull() {
-				state.FirstLogs = resp
+				state.FirstLogs = logs
 			} else {
-				state.ResumeLogs = resp
+				state.ResumeLogs = logs
 			}
 		}
 	case "metrics":
@@ -676,9 +673,15 @@ func runScenario(binPath, scenarioFile string) (bool, string) {
 	}
 	state := &DriverState{}
 	state.FirstLogs = nanosandbox.JsonNullValue()
-	var writeConn *nanosandbox.Conn
 	derr := error(nil)
-	for _, step := range getArrOrEmpty(scenario, "steps") {
+	steps := getArrOrEmpty(scenario, "steps")
+	if assertBlock.Has("builders") {
+		if berr := driveBuilders(client, state); berr != nil {
+			return false, "builders: " + berr.Error()
+		}
+		steps = nil
+	}
+	for i, step := range steps {
 		expect, _ := step.Get("expect")
 		_, hasTimeout := step.Int("timeout_ms")
 		expectsTimeout, _ := assertBlock.Bool("expects_timeout")
@@ -703,53 +706,22 @@ func runScenario(binPath, scenarioFile string) (bool, string) {
 		}
 		etype, _ := expect.Str("type")
 		if etype == "fs_data" {
-			if writeConn == nil {
-				derr = errors.New("fs_data step without an open write stream")
-				break
-			}
-			b64, _ := expect.Str("data_base64")
-			eof, _ := expect.Bool("eof")
-			body := nanosandbox.JsonObjectValue()
-			body.Set("type", nanosandbox.JsonStringValue("fs_data"))
-			body.Set("data_base64", nanosandbox.JsonStringValue(b64))
-			body.Set("eof", nanosandbox.JsonBoolValue(eof))
-			_, cerr := writeConn.Call(body)
-			if cerr != nil {
-				derr = cerr
-				break
-			}
-			state.ChunksAcked++
-			continue
+			continue // sent by the fs_write_stream step
 		}
 		if etype == "fs_write_stream" {
-			writeConn = nanosandbox.NewConn(sock)
-			oerr := writeConn.Open()
-			if oerr != nil {
-				derr = oerr
-				break
+			if werr := driveWriteStream(client, state, expect, steps[i+1:]); werr != nil {
+				recordError(state, werr)
 			}
-			req := nanosandbox.JsonObjectValue()
-			req.Set("type", nanosandbox.JsonStringValue("fs_write_stream"))
-			req.Set("name", nanosandbox.JsonStringValue(strOrEmpty(expect, "name")))
-			req.Set("path", nanosandbox.JsonStringValue(strOrEmpty(expect, "path")))
-			serr := writeConn.Send(req)
-			if serr != nil {
-				derr = serr
-				break
-			}
-			ack, aerr := writeConn.Recv()
+			continue
+		}
+		if etype == "attach" && i+1 < len(steps) && strings.HasPrefix(stepType(steps[i+1]), "attach_") {
+			session, aerr := client.Sandbox(strOrEmpty(expect, "name")).AttachSession()
 			if aerr != nil {
 				derr = aerr
 				break
 			}
-			atype, _ := ack.Str("type")
-			if atype == "error" {
-				code, _ := ack.Str("code")
-				msg, _ := ack.Str("message")
-				state.Errors = append(state.Errors, ErrorPair{Code: code, Message: msg})
-			} else {
-				addAck(state, "write_stream")
-			}
+			defer session.Close()
+			state.Session = session
 			continue
 		}
 		derr = driveStep(client, state, expect)
@@ -758,8 +730,15 @@ func runScenario(binPath, scenarioFile string) (bool, string) {
 			derr = error(nil)
 		}
 	}
-	if writeConn != nil {
-		writeConn.Close()
+	for state.Session != nil && derr == nil {
+		ev, rerr := state.Session.ReadEvents()
+		if rerr != nil {
+			derr = rerr
+		} else if ev.IsNull() {
+			break
+		} else {
+			state.SessionOutput = append(state.SessionOutput, strOrEmpty(ev, "data"))
+		}
 	}
 
 	if derr != nil {
@@ -778,10 +757,92 @@ func runScenario(binPath, scenarioFile string) (bool, string) {
 	}
 
 	failures := evaluateAssert(assertBlock, state)
+	finish := nanosandbox.JsonObjectValue()
+	finish.Set("type", nanosandbox.JsonStringValue("conformance_finish"))
+	if _, ferr := client.Call(finish); ferr != nil {
+		failures = append(failures, "finish: "+ferr.Error())
+	}
 	if len(failures) > 0 {
 		return false, strings.Join(failures, "; ")
 	}
 	return true, "ok"
+}
+
+// driveBuilders uses every method and field of the builders once (SPEC §4).
+func driveBuilders(client *nanosandbox.SandboxClient, state *DriverState) error {
+	b := nanosandbox.NewSandboxBuilder("alpine:latest").
+		WithName("every-field").
+		WithResources(2, 512).
+		WithEnv("A", "1").
+		WithLabel("team", "sdk").
+		Mount("/host/a", "/a", true).
+		MountFile("/host/f", "/f").
+		MountTmpfs("/t").
+		MountOptions([]string{"noexec"}).
+		MountOwner(1000, 1001).
+		PublishTcp(8080, 80).
+		PublishUdp(5353, 53).
+		SetDetached(false).
+		SetHostname("built").
+		SetSecretEnv("TOKEN", "token")
+	b.Workdir = "/work"
+	b.TimeoutSecs = 60
+	b.User = "nobody"
+	b.Home = "/home/nobody"
+	b.Command = "sleep"
+	b.CommandArgs = []string{"60"}
+	b.Ephemeral = true
+	b.Replace = true
+	if _, err := client.CreateWith(b); err != nil {
+		return err
+	}
+	addAck(state, "create")
+	volume := nanosandbox.NewVolumeBuilder("every-field").
+		WithDir("/host/v").
+		SetDiskImage("/host/v.raw").
+		SetFstype("ext4").
+		VolumeQuota(1048576)
+	req := nanosandbox.JsonObjectValue()
+	req.Set("type", nanosandbox.JsonStringValue("volume_create"))
+	req.Set("name", nanosandbox.JsonStringValue("box"))
+	req.Set("volume", volume.Build())
+	_, err := client.Call(req)
+	return err
+}
+
+func stepType(step nanosandbox.JsonValue) string {
+	expect, _ := step.Get("expect")
+	return strOrEmpty(expect, "type")
+}
+
+// driveWriteStream does one streamed write whose chunks are the fs_data steps
+// that follow.
+func driveWriteStream(client *nanosandbox.SandboxClient, state *DriverState, expect nanosandbox.JsonValue, rest []nanosandbox.JsonValue) error {
+	var data []byte
+	chunkSize := 0
+	chunks := 0
+	for _, step := range rest {
+		if stepType(step) != "fs_data" {
+			break
+		}
+		body, _ := step.Get("expect")
+		chunk, err := nanosandbox.Unb64(strOrEmpty(body, "data_base64"))
+		if err != nil {
+			return err
+		}
+		if chunks == 0 {
+			chunkSize = len(chunk)
+		}
+		data = append(data, chunk...)
+		chunks++
+	}
+	box := client.Sandbox(strOrEmpty(expect, "name"))
+	if err := box.FsWriteStream(strOrEmpty(expect, "path"), data, chunkSize); err != nil {
+		return err
+	}
+	addAck(state, "write_stream")
+	state.ChunksAcked = chunks
+	return nil
 }
 
 func expectsUnsupported(assertBlock nanosandbox.JsonValue) bool {
@@ -849,6 +910,9 @@ func evaluateAssert(assertBlock nanosandbox.JsonValue, state *DriverState) []str
 		}
 	}
 
+	if !assertBlock.Has("error_code") && !assertBlock.Has("error_codes") && !assertBlock.Has("expects_unsupported") {
+		check(len(state.Errors) == 0, fmt.Sprintf("unexpected errors: %v", state.Errors))
+	}
 	if assertBlock.Has("exit_code") {
 		want, _ := assertBlock.Int("exit_code")
 		check(state.ExitCode == int(want), fmt.Sprintf("exit_code: expected %d, got %d", want, state.ExitCode))
@@ -1109,9 +1173,21 @@ func evaluateAssert(assertBlock nanosandbox.JsonValue, state *DriverState) []str
 		}
 		check(strings.Join(got, ",") == joinStrings(want), fmt.Sprintf("attach_events: expected %q, got %q", joinStrings(want), strings.Join(got, ",")))
 	}
+	if assertBlock.Has("session_output") {
+		want, _ := assertBlock.GetArr("session_output")
+		check(strings.Join(state.SessionOutput, ",") == joinStrings(want), fmt.Sprintf("session_output: expected %q, got %q", joinStrings(want), strings.Join(state.SessionOutput, ",")))
+	}
 	if assertBlock.Has("attach_exit_code") {
 		want, _ := assertBlock.Int("attach_exit_code")
 		check(state.AttachExitCode == int(want), fmt.Sprintf("attach_exit_code: expected %d, got %d", want, state.AttachExitCode))
+	}
+	if assertBlock.Has("error_codes") {
+		want, _ := assertBlock.GetArr("error_codes")
+		var got []string
+		for _, e := range state.Errors {
+			got = append(got, e.Code)
+		}
+		check(strings.Join(got, ",") == joinStrings(want), fmt.Sprintf("error_codes: expected %q, got %q", joinStrings(want), strings.Join(got, ",")))
 	}
 	if assertBlock.Has("error_code") {
 		want, _ := assertBlock.Str("error_code")
@@ -1219,6 +1295,7 @@ func main() {
 		os.Exit(1)
 	}
 	sortStrings(files)
+	files = append(files, "sdk/conformance/builders.json", "sdk/conformance/late_error.json")
 
 	passed := 0
 	failed := 0

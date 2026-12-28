@@ -1,0 +1,15 @@
+{
+  "why": "a paused sandbox stands still, and goes on after resume",
+  "steps": [
+    {"op": "create", "box": "${run}-a"},
+    {"op": "exec", "box": "${run}-a", "command": "sh", "args": ["-c", "(n=0; while :; do n=$((n+1)); echo $n > /tmp/n.new; mv /tmp/n.new /tmp/n; sleep 0.1; done) >/dev/null 2>&1 </dev/null &"], "expect": {"exit_code": 0, "stdout": "", "stderr": ""}},
+    {"op": "exec", "box": "${run}-a", "command": "sh", "args": ["-c", "until [ -e /tmp/n ]; do sleep 0.1; done; cp /tmp/n /tmp/before"], "expect": {"exit_code": 0, "stdout": "", "stderr": ""}},
+    {"op": "pause", "box": "${run}-a"},
+    {"op": "get", "box": "${run}-a", "expect": {"name": "${run}-a", "state": "running", "paused": true, "labels": {}}},
+    {"op": "wait", "box": "${run}-a", "timeout": 4, "error": "timeout"},
+    {"op": "resume", "box": "${run}-a"},
+    {"op": "get", "box": "${run}-a", "expect": {"name": "${run}-a", "state": "running", "paused": false, "labels": {}}},
+    {"op": "exec", "box": "${run}-a", "command": "sh", "args": ["-c", "d=$(($(cat /tmp/n) - $(cat /tmp/before))); [ $d -lt 20 ] && echo still || echo \"went on: $d\""], "expect": {"exit_code": 0, "stdout": "still\n", "stderr": ""}},
+    {"op": "exec", "box": "${run}-a", "command": "sh", "args": ["-c", "a=$(cat /tmp/n); sleep 1; [ $(cat /tmp/n) -gt $a ] && echo goes on"], "expect": {"exit_code": 0, "stdout": "goes on\n", "stderr": ""}}
+  ]
+}

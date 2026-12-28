@@ -17,10 +17,11 @@
 //! - gvproxy sidecar process provides user-mode networking when available
 
 use super::ffi;
+use super::guest_owner::{self, set_guest_owner, AGENT_SHARE_MODE};
 use super::gvproxy::{GvproxyInstance, GvproxyManager};
 use crate::config::{
     ConsoleSpec, DockerConfig, DockerNetwork, ExtraMount, Mount, MountType, NetworkScope,
-    RootfsPatchConfig, RootfsSource, RuntimeMode, SandboxConfig,
+    RootfsConfig, RootfsPatchConfig, RootfsSource, RuntimeMode, SandboxConfig,
 };
 use crate::error::{Error, Result};
 use serde::{Deserialize, Serialize};
@@ -55,7 +56,9 @@ pub struct BootVmRequest {
     /// Port mappings (host, guest, protocol)
     pub port_mappings: Vec<(u16, u16, String)>,
     /// virtiofs shares as `(tag, host_path, read_only)` (the guest mount point travels in
-    /// `NANOSB_MOUNTS`).
+    /// `NANOSB_MOUNTS`). A supervisor of v0.3.0 that restarts its sandbox after an
+    /// update starts this program with `(tag, host_path)`.
+    #[serde(deserialize_with = "shares")]
     pub mounts: Vec<(String, String, bool)>,
     /// DNS servers
     pub dns: Vec<String>,
@@ -97,9 +100,6 @@ pub struct BootVmRequest {
     /// Rootfs source: "oci", "local_dir", or "disk_image".
     #[serde(default = "default_rootfs_source")]
     pub rootfs_source: String,
-    /// Disk-image format for a `disk_image` rootfs ("raw"/"qcow2"/"vmdk").
-    #[serde(default)]
-    pub rootfs_format: Option<String>,
     /// Whether the root disk is exposed read-only.
     #[serde(default)]
     pub rootfs_read_only: bool,
@@ -137,13 +137,19 @@ pub struct BootVmRequest {
     /// directory root.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disk_boot: Option<DiskBootRequest>,
+    /// The host file that says the workload's program was executed (see
+    /// [`folder_ran_sign`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workload_ran_file: Option<String>,
 }
 
 /// The disk-mode part of a [`BootVmRequest`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DiskBootRequest {
-    /// The image's shared read-only ext4 base (block id `nsb-base`).
+    /// The image's shared read-only ext4 base, or the user's image (block id `nsb-base`).
     pub base: String,
+    #[serde(default = "raw_format")]
+    pub base_format: String,
     /// The sandbox's writable ext4 disk (block id `nsb-rw`).
     pub rw: String,
     /// The guest command (`exec-agent boot ...`), agent path first, without
@@ -163,8 +169,10 @@ pub struct DiskBootRequest {
 /// each boot.
 #[derive(Debug, Clone)]
 struct DiskMode {
-    /// The image's shared read-only ext4 base.
+    /// The image's shared read-only ext4 base, or an image of the user's.
     base: PathBuf,
+    base_format: String,
+    users_image: bool,
     /// Where the writable disk lives (the supervisor's sandbox dir, else the
     /// bundle).
     disk_dir: PathBuf,
@@ -174,11 +182,25 @@ struct DiskMode {
     pids_max: u32,
 }
 
+/// The host file in which libkrun says that the workload's program was
+/// executed, for a root that is a folder. It is in the supervisor's sandbox
+/// dir, never in the folder, which is the user's. `None` without a supervisor,
+/// in the legacy mode, and for a disk root: disk mode has a sign of its own
+/// (`WORKLOAD_RAN_FILE`), a disk image of the user's none.
+fn folder_ran_sign(config: &SandboxConfig) -> Option<PathBuf> {
+    if config.runtime_mode != RuntimeMode::Next {
+        return None;
+    }
+    let on_disk = config
+        .rootfs
+        .as_ref()
+        .is_some_and(|rf| rf.overlay || rf.source == RootfsSource::DiskImage);
+    let dir = config.disk_dir.as_ref().filter(|_| !on_disk)?;
+    Some(dir.join("workload-ran"))
+}
+
 /// The guest path of the boot env file in disk mode (in the boot dir).
 const DISK_ENV_FILE: &str = "/.nanosb/env";
-/// Where staged patch sources sit in the boot dir (read by `exec-agent boot`
-/// before it switches root).
-const DISK_STAGE_DIR: &str = "/.nanosb/stage";
 /// Directories of the boot root: the init's mount points and the agent's
 /// overlay mount points.
 const BOOT_DIRS: &[&str] = &[
@@ -275,6 +297,10 @@ fn printable_cmdline(s: &str) -> String {
 
 fn default_runtime_mode() -> String {
     "legacy".to_string()
+}
+
+fn raw_format() -> String {
+    "raw".to_string()
 }
 
 fn default_rootfs_source() -> String {
@@ -393,7 +419,7 @@ const FILE_SHARE_DIR: &str = "/.nanosb/mnt";
 
 /// The disk images of the user's that a boot attaches: not the runtime's own
 /// (the image's base, the sandbox's writable disk).
-fn user_images(boot: &BootConfig, rootfs_path: &str) -> Vec<super::disk_locks::Image> {
+fn user_images(boot: &BootConfig) -> Vec<super::disk_locks::Image> {
     let mut images: Vec<_> = boot
         .disk_mounts
         .iter()
@@ -403,11 +429,11 @@ fn user_images(boot: &BootConfig, rootfs_path: &str) -> Vec<super::disk_locks::I
             readonly: *readonly,
         })
         .collect();
-    if boot.disk.is_none() && boot.rootfs_source == "disk_image" {
+    if let Some(disk) = boot.disk.as_ref().filter(|d| d.users_image) {
         images.push(super::disk_locks::Image {
-            path: rootfs_path.into(),
-            format: boot.rootfs_format.clone().unwrap_or_else(|| "raw".into()),
-            readonly: boot.rootfs_read_only,
+            path: disk.base.clone(),
+            format: disk.base_format.clone(),
+            readonly: true,
         });
     }
     images
@@ -745,6 +771,25 @@ fn bind_to_owner() -> std::result::Result<(), String> {
     Ok(())
 }
 
+/// [`BootVmRequest::mounts`]. (v0.3.0 made a share read-only in the guest alone.)
+fn shares<'de, D>(from: D) -> std::result::Result<Vec<(String, String, bool)>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(serde::Deserialize)]
+    #[serde(untagged)]
+    enum Share {
+        Now(String, String, bool),
+        V030(String, String),
+    }
+    let shares = <Vec<Share> as serde::Deserialize>::deserialize(from)?;
+    let share = |share| match share {
+        Share::Now(tag, path, read_only) => (tag, path, read_only),
+        Share::V030(tag, path) => (tag, path, false),
+    };
+    Ok(shares.into_iter().map(share).collect())
+}
+
 /// Entry point for the `internal-boot-vm` subprocess.
 ///
 /// Called by the nanosb binary when invoked with the hidden `internal-boot-vm`
@@ -797,6 +842,7 @@ pub fn handle_boot_vm_subprocess() -> ! {
         if let Some(sock) = config.vsock_socket.as_ref() {
             writable.push(sock.clone());
         }
+        writable.extend(config.workload_ran_file.clone());
         let mounts = virtiofs_host_paths(&config.mounts)
             .chain(
                 config
@@ -842,6 +888,20 @@ pub fn handle_boot_vm_subprocess() -> ! {
         }
         if let Err(e) = materialize_scripts(rootfs, &config.scripts) {
             eprintln!("internal-boot-vm: failed to materialize scripts: {}", e);
+            std::process::exit(1);
+        }
+        let owned = match config.user.as_deref() {
+            Some(user) if !config.patches.is_empty() => {
+                resolve_guest_user(rootfs, user, config.home.as_deref())
+                    .map(|(uid, gid, home)| (Some((uid, gid)), home))
+            }
+            _ => Ok((None, None)),
+        }
+        .and_then(|(owner, home)| {
+            guest_owner::own_patched(rootfs, &config.patches, home.as_deref(), owner.as_ref())
+        });
+        if let Err(e) = owned {
+            eprintln!("internal-boot-vm: failed to own rootfs patches: {}", e);
             std::process::exit(1);
         }
     }
@@ -907,18 +967,10 @@ pub fn handle_boot_vm_subprocess() -> ! {
     );
     if let Some(d) = &config.disk_boot {
         // `exec-agent boot` applies these in the guest (see `disk_boot`).
-        if !config.patches.is_empty() {
-            env.insert(
-                "NANOSB_PATCHES".to_string(),
-                serde_json::to_string(&config.patches).unwrap_or_default(),
-            );
-        }
-        if !config.scripts.is_empty() {
-            env.insert(
-                "NANOSB_SCRIPTS".to_string(),
-                serde_json::to_string(&config.scripts).unwrap_or_default(),
-            );
-        }
+        env.extend(super::disk_boot::patches_env(
+            &config.patches,
+            &config.scripts,
+        ));
         if d.pids_max > 0 {
             env.insert("NANOSB_PIDS_MAX".to_string(), d.pids_max.to_string());
         }
@@ -975,10 +1027,9 @@ pub fn handle_boot_vm_subprocess() -> ! {
             config.vsock_port,
             config.exec_agent.as_deref(),
             &config.rootfs_source,
-            config.rootfs_format.as_deref(),
-            config.rootfs_read_only,
             &config.disk_mounts,
             config.disk_boot.as_ref(),
+            config.workload_ran_file.as_deref(),
         ),
         _ => LibkrunRuntime::configure_and_start_vm(
             &config.rootfs_path,
@@ -993,9 +1044,6 @@ pub fn handle_boot_vm_subprocess() -> ! {
             &config.mounts,
             &config.dns,
             config.gvproxy_socket.as_deref(),
-            &config.rootfs_source,
-            config.rootfs_format.as_deref(),
-            config.rootfs_read_only,
             &config.disk_mounts,
         ),
     };
@@ -1247,14 +1295,8 @@ fn clone_rootfs(src: &std::path::Path, dst: &std::path::Path) -> std::result::Re
             return Ok(());
         }
     }
-    copy_dir_recursive(src, dst)
-}
-
-fn copy_dir_recursive(
-    src: &std::path::Path,
-    dst: &std::path::Path,
-) -> std::result::Result<(), String> {
-    runtime_config::patch::copy_dir_recursive(src, dst)
+    // Carries the guest's ownership xattrs, which `fs::copy` drops on Linux.
+    crate::image::copy_dir_recursive(src, dst).map_err(|e| e.to_string())
 }
 
 /// Boot-time configuration carried from the sandbox state into the VM
@@ -1263,8 +1305,6 @@ fn copy_dir_recursive(
 struct BootConfig {
     /// Rootfs source: "oci", "local_dir", or "disk_image".
     rootfs_source: String,
-    /// Disk-image format for a `disk_image` rootfs ("raw"/"qcow2"/"vmdk").
-    rootfs_format: Option<String>,
     /// Whether the root disk is exposed read-only.
     rootfs_read_only: bool,
     /// Disk-image mounts (block_id, host_path, format, read_only).
@@ -1287,6 +1327,10 @@ struct BootConfig {
     docker: Option<DockerConfig>,
     /// Disk mode (WIN-31); None for a directory or user disk-image root.
     disk: Option<DiskMode>,
+    /// See [`folder_ran_sign`].
+    ran_sign: Option<PathBuf>,
+    /// [`SandboxConfig::hears_boot`].
+    hears_boot: bool,
     /// Where single files are staged on every boot (`file_mounts`).
     files_dir: PathBuf,
 }
@@ -1341,6 +1385,20 @@ struct SandboxState {
     boot_env_file: Option<PathBuf>,
     /// What staging the single files wants the user to know.
     boot_notices: Vec<String>,
+    /// With what line the last start's agent ends its boot.
+    boot_end: Option<String>,
+}
+
+impl SandboxState {
+    /// The sandbox's variables, and the agent's line for the end of the boot.
+    fn boot_env(&self) -> HashMap<String, String> {
+        let mut env = self.env.clone();
+        // (It is ours to say.)
+        env.remove(runtime_config::BOOT_END_ENV);
+        let mark = self.boot_end.clone();
+        env.extend(mark.map(|m| (runtime_config::BOOT_END_ENV.to_string(), m)));
+        env
+    }
 }
 
 /// Direct libkrun FFI runtime for macOS and Linux
@@ -1405,9 +1463,6 @@ impl LibkrunRuntime {
         mounts: &[(String, String, bool)],
         dns: &[String],
         gvproxy_socket: Option<&str>,
-        rootfs_source: &str,
-        rootfs_format: Option<&str>,
-        rootfs_read_only: bool,
         disk_mounts: &[(String, String, String, bool)],
     ) -> std::result::Result<(), String> {
         // Create VM context
@@ -1419,14 +1474,7 @@ impl LibkrunRuntime {
         let vcpus = cpus.min(max_vcpus).max(1) as u8;
         ffi::set_vm_config(ctx, vcpus, memory_mb)?;
 
-        // Set rootfs: OCI/local-dir rootfs is shared via virtiofs; a
-        // disk-image rootfs is attached as a block device.
-        if rootfs_source == "disk_image" {
-            let format = rootfs_format.unwrap_or("raw");
-            ffi::set_root_disk(ctx, "root", rootfs_path, format, rootfs_read_only)?;
-        } else {
-            ffi::set_root(ctx, rootfs_path)?;
-        }
+        ffi::set_root(ctx, rootfs_path)?;
 
         // Configure networking — use modern add_net_unixgram API (replaces deprecated set_gvproxy_path).
         if let Some(socket_path) = gvproxy_socket {
@@ -1549,10 +1597,9 @@ impl LibkrunRuntime {
         vsock_port: Option<u32>,
         exec_agent: Option<&str>,
         rootfs_source: &str,
-        rootfs_format: Option<&str>,
-        rootfs_read_only: bool,
         disk_mounts: &[(String, String, String, bool)],
         disk: Option<&DiskBootRequest>,
+        workload_ran_file: Option<&str>,
     ) -> std::result::Result<(), String> {
         // Create VM context
         let ctx = ffi::create_ctx()?;
@@ -1569,13 +1616,14 @@ impl LibkrunRuntime {
         // guest by their serials.
         if let Some(d) = disk {
             ffi::set_root(ctx, rootfs_path)?;
-            ffi::add_disk(ctx, super::disk_boot::BASE_BLOCK_ID, &d.base, "raw", true)?;
+            let base = super::disk_boot::BASE_BLOCK_ID;
+            ffi::add_disk(ctx, base, &d.base, &d.base_format, true)?;
             ffi::add_disk(ctx, super::disk_boot::RW_BLOCK_ID, &d.rw, "raw", false)?;
-        } else if rootfs_source == "disk_image" {
-            let format = rootfs_format.unwrap_or("raw");
-            ffi::set_root_disk(ctx, "root", rootfs_path, format, rootfs_read_only)?;
         } else {
             ffi::set_root(ctx, rootfs_path)?;
+        }
+        if let Some(path) = workload_ran_file {
+            ffi::set_workload_ran_file(ctx, path)?;
         }
 
         // Configure networking
@@ -1657,6 +1705,23 @@ impl LibkrunRuntime {
                 .zip(boot_env_file_host_path(extra_mounts))
                 .map(|(agent_mount, host_path)| (format!("{}/env", agent_mount.target), host_path)),
         };
+        // The `agent` share is the runtime's own: root's in the guest, so a
+        // workload cannot add or replace anything in it, even with the host
+        // user's uid (an entry of a share other than the root keeps the host
+        // owner where no owner is recorded).
+        if let Some(agent) = extra_mounts
+            .iter()
+            .find(|m| m.tag == "agent" && !m.readonly)
+        {
+            let share = Path::new(&agent.host_path);
+            set_guest_owner(share, "0", Some("0"), AGENT_SHARE_MODE)?;
+            // On every boot: a workload with the host's uid could otherwise
+            // take its mode away for good.
+            let bin = share.join("exec-agent");
+            if std::fs::symlink_metadata(&bin).is_ok_and(|m| m.is_file()) {
+                set_guest_owner(&bin, "0", Some("0"), 0o755)?;
+            }
+        }
         let env_file = env_file_at
             .map(|(guest_path, host_path)| {
                 let mut file_env: std::collections::BTreeMap<String, String> =
@@ -1685,6 +1750,8 @@ impl LibkrunRuntime {
                 }
                 write_private_env_file(&host_path, &encoded)
                     .map_err(|e| format!("failed to write {}: {}", host_path.display(), e))?;
+                // Secrets: root's and private in the guest until init removes it.
+                set_guest_owner(&host_path, "0", Some("0"), 0o600)?;
                 Ok::<String, String>(guest_path)
             })
             .transpose()?;
@@ -1772,20 +1839,29 @@ impl LibkrunRuntime {
         } else {
             (user, workdir)
         };
+        if disk.is_none() {
+            guest_owner::own_unowned_root(Path::new(rootfs_path), rootfs_source)?;
+        }
+        // The workload's ids, for the folders made for it below.
+        let mut workload_owner: Option<guest_owner::Owner> = None;
+        let mut workload_home: Option<String> = None;
         if let Some(user) = user {
             let (uid, gid, resolved_home) =
                 resolve_guest_user(std::path::Path::new(rootfs_path), user, home)?;
+            workload_owner = Some((uid.clone(), gid.clone()));
             let guest_config = "/.nanosb_user.json";
             let host_config = std::path::Path::new(rootfs_path).join(".nanosb_user.json");
             let doc = match gid {
                 Some(ref g) => serde_json::json!({ "uid": uid, "gid": g }),
                 None => serde_json::json!({ "uid": uid }),
             };
-            std::fs::write(
+            // Root's and read-only from the start (init also chowns and
+            // chmods it, but only once it runs).
+            guest_owner::write_root_file(
                 &host_config,
-                serde_json::to_string(&doc).unwrap_or_default(),
-            )
-            .map_err(|e| format!("failed to write {}: {}", host_config.display(), e))?;
+                serde_json::to_string(&doc).unwrap_or_default().as_bytes(),
+                0o444,
+            )?;
             env_vars.push(format!("KRUN_CONFIG={}", guest_config));
 
             let name_part = user.split(':').next().unwrap_or(user);
@@ -1802,13 +1878,14 @@ impl LibkrunRuntime {
                 }
                 // Materialize the home directory inside the guest rootfs so the
                 // dropped-privilege process (and its config mounts) has a target.
-                let host_home = std::path::Path::new(rootfs_path).join(h.trim_start_matches('/'));
-                if !host_home.exists() {
-                    std::fs::create_dir_all(&host_home).map_err(|e| {
-                        format!("failed to create home {}: {}", host_home.display(), e)
-                    })?;
-                }
+                guest_owner::make_guest_dir(
+                    Path::new(rootfs_path),
+                    &h,
+                    Some(&h),
+                    workload_owner.as_ref(),
+                )?;
                 env_vars.push(format!("KRUN_HOME={}", h));
+                workload_home = Some(h);
             }
         }
 
@@ -1817,11 +1894,26 @@ impl LibkrunRuntime {
         // home (`/home/developer`), which pure images do not ship.
         if let Some(wd) = workdir {
             if wd.starts_with('/') {
-                let host_wd = std::path::Path::new(rootfs_path).join(wd.trim_start_matches('/'));
-                if !host_wd.exists() {
-                    std::fs::create_dir_all(&host_wd).map_err(|e| {
-                        format!("failed to create workdir {}: {}", host_wd.display(), e)
-                    })?;
+                guest_owner::make_guest_dir(
+                    Path::new(rootfs_path),
+                    wd,
+                    workload_home.as_deref(),
+                    workload_owner.as_ref(),
+                )?;
+            }
+        }
+        // The folders init would make, as root, for mounts in the home: made
+        // here as the workload's, so that it can write beside a mount
+        // (`~/.config` for `~/.config/goose`).
+        if let (None, Some(h)) = (disk, workload_home.as_deref()) {
+            for m in extra_mounts {
+                if Path::new(&m.target).starts_with(h) && Path::new(&m.host_path).is_dir() {
+                    guest_owner::make_guest_dir(
+                        Path::new(rootfs_path),
+                        &m.target,
+                        Some(h),
+                        workload_owner.as_ref(),
+                    )?;
                 }
             }
         }
@@ -1918,20 +2010,35 @@ impl LibkrunRuntime {
         self.lock_sandboxes().get(id).and_then(|s| s.vm_pid)
     }
 
-    /// Whether the sandbox's workload ran, for a VM that has ended. On a disk
-    /// root the guest says so (`WORKLOAD_RAN_FILE`). A directory root gives no
-    /// sign, and any other exit code than 0 may be the boot's own failure.
+    /// Whether the sandbox's workload ran, for a VM that has ended. The guest
+    /// says so: on a disk root in `WORKLOAD_RAN_FILE`, on a folder root through
+    /// libkrun ([`folder_ran_sign`]). Where a folder root gives no sign, only
+    /// exit code 0 counts: any other may be the boot's own failure.
     pub fn workload_ran(&self, id: &str) -> bool {
         let sandboxes = self.lock_sandboxes();
         let Some(s) = sandboxes.get(id) else {
             return false;
         };
+        let said = |sign: &Path| std::fs::metadata(sign).is_ok_and(|m| m.len() > 0);
         if s.boot.disk.is_some() {
             let sign = runtime_config::WORKLOAD_RAN_FILE.trim_start_matches('/');
-            return std::fs::metadata(s.rootfs_path.join(sign)).is_ok_and(|m| m.len() > 0);
+            return said(&s.rootfs_path.join(sign));
         }
         let code = s.exit_code.lock().ok().and_then(|c| *c);
-        code == Some(0)
+        code == Some(0) || s.boot.ran_sign.as_deref().is_some_and(said)
+    }
+
+    /// See [`super::VmDriver::boot_output`].
+    pub fn boot_output(&self, id: &str) -> Option<super::BootOutput> {
+        let sandboxes = self.lock_sandboxes();
+        let s = sandboxes.get(id)?;
+        let sign = runtime_config::WORKLOAD_RAN_FILE.trim_start_matches('/');
+        Some(super::BootOutput {
+            end_mark: s.boot_end.clone()?,
+            ran_sign: s.rootfs_path.join(sign),
+            kernel_log: None,
+            kernel_log_from: 0,
+        })
     }
 
     /// What the last boot's host side wants the user to know.
@@ -2009,8 +2116,11 @@ impl LibkrunRuntime {
         // Disk mode (WIN-31): the root is the overlay of the sandbox's writable
         // disk over the image's ext4 base; the virtio-fs root is a small boot
         // dir with the exec agent, rebuilt on every boot.
-        let disk = match config.rootfs.as_ref().filter(|rf| rf.overlay) {
+        // (Or over an image of the user's.)
+        let on_disk = |rf: &&RootfsConfig| rf.overlay || rf.is_users_image();
+        let disk = match config.rootfs.as_ref().filter(on_disk) {
             Some(rf) => {
+                rf.check_users_image().map_err(Error::InvalidConfig)?;
                 if config.runtime_mode != RuntimeMode::Next {
                     return Err(Error::InvalidConfig(
                         "a disk-mode root needs the next runtime mode".into(),
@@ -2030,6 +2140,8 @@ impl LibkrunRuntime {
                 })?;
                 Some(DiskMode {
                     base,
+                    base_format: rf.format.clone().unwrap_or_else(raw_format),
+                    users_image: rf.is_users_image(),
                     disk_dir: config
                         .disk_dir
                         .clone()
@@ -2107,12 +2219,11 @@ impl LibkrunRuntime {
         }
 
         // Collect port mappings (preserving protocol for gvproxy forwarding)
-        let port_mappings: Vec<(u16, u16, String)> = config
-            .network
-            .port_mappings
-            .iter()
-            .map(|pm| (pm.host_port, pm.container_port, pm.protocol.clone()))
-            .collect();
+        let port_mappings: Vec<(u16, u16, String)> =
+            super::ports_to_publish(&config.network.port_mappings)?
+                .into_iter()
+                .map(|(host, guest, proto)| (host, guest, proto.to_string()))
+                .collect();
 
         // DNS servers
         let dns = if !config.network.dns.is_empty() {
@@ -2253,7 +2364,6 @@ impl LibkrunRuntime {
                     Some(rf) if rf.source == RootfsSource::LocalDir => "local_dir".to_string(),
                     _ => "oci".to_string(),
                 },
-                rootfs_format: config.rootfs.as_ref().and_then(|rf| rf.format.clone()),
                 rootfs_read_only: config
                     .rootfs
                     .as_ref()
@@ -2269,6 +2379,8 @@ impl LibkrunRuntime {
                 rlimits: config.rlimits.clone(),
                 docker: config.docker.clone(),
                 disk,
+                ran_sign: folder_ran_sign(config),
+                hears_boot: config.hears_boot,
                 files_dir: super::file_mounts::files_dir(&match bundle_path {
                     Some(b) => b.to_path_buf(),
                     None => nanosb_platform::sys::nanosb_home().join("bundles").join(id),
@@ -2278,6 +2390,7 @@ impl LibkrunRuntime {
             killed: false,
             boot_env_file: None,
             boot_notices: Vec::new(),
+            boot_end: None,
         };
 
         info!(
@@ -2313,6 +2426,11 @@ impl LibkrunRuntime {
         };
 
         info!("Starting VM for sandbox '{}'", id);
+        // Before the workload does anything.
+        if let Err(e) = self.publish_ports(id).await {
+            let _ = self.destroy(id).await;
+            return Err(e);
+        }
 
         // Clone state for the blocking task
         let (
@@ -2406,28 +2524,11 @@ impl LibkrunRuntime {
             ));
         }
 
-        // Expose user-configured port mappings and DNS zones via gvproxy
+        // Expose user-configured DNS zones via gvproxy
         {
             let sandboxes = self.lock_sandboxes();
             if let Some(state) = sandboxes.get(id) {
                 if let Some(ref gvproxy) = state.gvproxy {
-                    for (hp, gp, proto) in &state.port_mappings {
-                        match gvproxy.expose_port(*hp, *gp, proto) {
-                            Ok(()) => {
-                                info!(
-                                    "Exposed user port via gvproxy: host:{} -> guest:{} ({})",
-                                    hp, gp, proto
-                                );
-                            }
-                            Err(e) => {
-                                warn!(
-                                    "Failed to expose user port via gvproxy: host:{} -> guest:{} ({}): {}",
-                                    hp, gp, proto, e
-                                );
-                            }
-                        }
-                    }
-
                     for (name, ip) in &state.dns_zones {
                         match gvproxy.add_dns_zone(name, ip) {
                             Ok(()) => {
@@ -2499,13 +2600,22 @@ impl LibkrunRuntime {
         }
         // Before anything reads or prepares them; the VM process inherits these.
         let locks = super::disk_locks::acquire(
-            &user_images(&boot, rootfs_path),
+            &user_images(&boot),
             // The exec socket is in the sandbox's folder in every mode.
             boot.disk
                 .as_ref()
                 .map(|d| d.disk_dir.as_path())
                 .or_else(|| Path::new(vsock_socket?).parent()),
         )?;
+        // The sign of the run before says nothing about this one.
+        if let Some(sign) = &boot.ran_sign {
+            match std::fs::remove_file(sign) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(format!("remove {}: {e}", sign.display()));
+                }
+                _ => {}
+            }
+        }
         let staged = super::file_mounts::stage(&boot.mount_specs, &boot.files_dir)?;
         let mounts = virtiofs_shares(&staged.mounts)?;
         let boot = BootConfig {
@@ -2519,13 +2629,22 @@ impl LibkrunRuntime {
             Some(d) => {
                 let boot_dir = Path::new(rootfs_path);
                 populate_boot_dir(boot_dir, &disk_agent_host_path(&extra_mounts))?;
-                let spare_dir = d.base.parent().map(Path::to_path_buf);
+                // (Not in a folder of the user's.)
+                let base_dir = d.base.parent().filter(|_| !d.users_image);
+                let spare_dir = base_dir.map(Path::to_path_buf);
+                let mark = d
+                    .users_image
+                    .then(|| super::root_mark::mark_of(&d.base, &d.base_format))
+                    .transpose()
+                    .map_err(|e| format!("the disk image {}: {e}", d.base.display()))?;
+                let over = mark.map(|mark| (d.base.as_path(), mark));
                 let (rw, rw_bytes) = super::disk_boot::prepare_writable_disk(
                     sandbox_id,
                     &d.disk_dir,
                     d.quota_mb,
                     d.fresh,
                     spare_dir.as_deref(),
+                    over,
                 )
                 .map_err(|e| format!("writable disk: {e}"))?;
                 spare = spare_dir.map(|dir| (dir, rw_bytes));
@@ -2556,12 +2675,13 @@ impl LibkrunRuntime {
                 };
                 let staged = runtime_config::patch::stage(
                     &boot.patches,
-                    &boot_dir.join(DISK_STAGE_DIR.trim_start_matches('/')),
-                    DISK_STAGE_DIR,
+                    &boot_dir.join(crate::config::PATCH_STAGE_DIR.trim_start_matches('/')),
+                    crate::config::PATCH_STAGE_DIR,
                 )?;
                 (
                     Some(DiskBootRequest {
                         base: d.base.to_string_lossy().into_owned(),
+                        base_format: d.base_format.clone(),
                         rw: rw.to_string_lossy().into_owned(),
                         argv,
                         command,
@@ -2596,7 +2716,6 @@ impl LibkrunRuntime {
             vsock_port,
             exec_agent: exec_agent.map(|s| s.to_string()),
             rootfs_source: boot.rootfs_source,
-            rootfs_format: boot.rootfs_format,
             rootfs_read_only: boot.rootfs_read_only,
             disk_mounts: boot.disk_mounts,
             patches,
@@ -2608,6 +2727,7 @@ impl LibkrunRuntime {
             rlimits: boot.rlimits,
             docker: boot.docker,
             disk_boot,
+            workload_ran_file: boot.ran_sign.map(|p| p.to_string_lossy().into_owned()),
         };
 
         let mut console_dups: Vec<i32> = Vec::new();
@@ -2792,7 +2912,6 @@ impl LibkrunRuntime {
             vsock_port: None,
             exec_agent: None,
             rootfs_source: boot.rootfs_source,
-            rootfs_format: boot.rootfs_format,
             rootfs_read_only: boot.rootfs_read_only,
             disk_mounts: boot.disk_mounts,
             patches: boot.patches,
@@ -2804,6 +2923,7 @@ impl LibkrunRuntime {
             rlimits: boot.rlimits,
             docker: boot.docker,
             disk_boot: None,
+            workload_ran_file: None,
         };
 
         let config_json = serde_json::to_string(&request)
@@ -2935,6 +3055,16 @@ impl LibkrunRuntime {
         };
 
         info!("Starting VM (next mode) for sandbox '{}'", id);
+        if let Some(state) = self.lock_sandboxes().get_mut(id) {
+            let asks = state.boot.hears_boot && state.boot.disk.is_some();
+            let agent = asks.then(|| disk_agent_host_path(&extra_mounts));
+            state.boot_end = agent.and_then(|a| super::disk_boot::boot_end_mark(&a));
+        }
+        // Before the workload does anything.
+        if let Err(e) = self.publish_ports(id).await {
+            let _ = self.destroy(id).await;
+            return Err(e);
+        }
 
         let (
             rootfs_path,
@@ -2969,7 +3099,7 @@ impl LibkrunRuntime {
                     .gvproxy
                     .as_ref()
                     .map(|g| g.socket_path().to_string_lossy().to_string()),
-                state.env.clone(),
+                state.boot_env(),
                 state.user.clone(),
                 state.home.clone(),
                 state.workdir.clone(),
@@ -3044,28 +3174,11 @@ impl LibkrunRuntime {
             ));
         }
 
-        // Expose user-configured port mappings and DNS zones via gvproxy
+        // Expose user-configured DNS zones via gvproxy
         {
             let sandboxes = self.lock_sandboxes();
             if let Some(state) = sandboxes.get(id) {
                 if let Some(ref gvproxy) = state.gvproxy {
-                    for (hp, gp, proto) in &state.port_mappings {
-                        match gvproxy.expose_port(*hp, *gp, proto) {
-                            Ok(()) => {
-                                info!(
-                                    "Exposed user port via gvproxy: host:{} -> guest:{} ({})",
-                                    hp, gp, proto
-                                );
-                            }
-                            Err(e) => {
-                                warn!(
-                                    "Failed to expose user port via gvproxy: host:{} -> guest:{} ({}): {}",
-                                    hp, gp, proto, e
-                                );
-                            }
-                        }
-                    }
-
                     for (name, ip) in &state.dns_zones {
                         match gvproxy.add_dns_zone(name, ip) {
                             Ok(()) => {
@@ -3200,6 +3313,44 @@ impl LibkrunRuntime {
         Ok(())
     }
 
+    /// Publish the sandbox's ports through its gvproxy (without one libkrun does it).
+    /// A port that can't be published is an error: it would lead nowhere, or to the
+    /// program that has it. The gvproxy of a killed run may have it for a moment.
+    /// It stays published while the gvproxy lives, also over a restart in place.
+    async fn publish_ports(&self, id: &str) -> Result<()> {
+        let ports = match self.lock_sandboxes().get(id) {
+            Some(state) if state.gvproxy.as_ref().is_some_and(|g| !g.published) => {
+                state.port_mappings.clone()
+            }
+            _ => return Ok(()),
+        };
+        let deadline = std::time::Instant::now() + super::PUBLISH_WITHIN;
+        for (host, guest, proto) in ports {
+            loop {
+                let done = match self.lock_sandboxes().get(id).map(|s| &s.gvproxy) {
+                    Some(Some(gvproxy)) => gvproxy.expose_port(host, guest, &proto),
+                    _ => Err("the sandbox was stopped".to_string()),
+                };
+                match done {
+                    Ok(()) => break,
+                    Err(e) if std::time::Instant::now() >= deadline => {
+                        return Err(Error::SandboxCreationFailed(format!(
+                            "port {host} ({proto}) can't be published on 127.0.0.1: {e}"
+                        )));
+                    }
+                    Err(e) => {
+                        info!("port {host} is taken, trying again: {e}");
+                        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                    }
+                }
+            }
+        }
+        if let Some(state) = self.lock_sandboxes().get_mut(id) {
+            state.gvproxy.iter_mut().for_each(|g| g.published = true);
+        }
+        Ok(())
+    }
+
     /// Destroy the sandbox -- stops the VM, removes tracked state, and stops gvproxy.
     ///
     /// Rootfs lifecycle is managed by the Sandbox orchestrator via OciBundle,
@@ -3257,11 +3408,11 @@ impl LibkrunRuntime {
 }
 
 /// Resolve the rootfs directory for a sandbox: the configured non-OCI rootfs
-/// (local dir / disk image) when present, otherwise `<bundle>/rootfs`. A typed
+/// (a local dir) when present, otherwise `<bundle>/rootfs`. A typed
 /// error is returned when neither is available.
 fn resolve_rootfs_path(config: &SandboxConfig, bundle_path: Option<&Path>) -> Result<PathBuf> {
     match config.rootfs.as_ref() {
-        Some(rf) if rf.source == RootfsSource::LocalDir || rf.source == RootfsSource::DiskImage => {
+        Some(rf) if rf.source == RootfsSource::LocalDir => {
             Ok(PathBuf::from(rf.path.as_deref().ok_or_else(|| {
                 Error::SandboxCreationFailed(format!(
                     "rootfs source {:?} requires a path",
@@ -3349,7 +3500,6 @@ mod wait_status_tests {
 #[cfg(test)]
 mod rootfs_resolution_tests {
     use super::*;
-    use crate::config::RootfsConfig;
 
     fn cfg(source: RootfsSource, path: Option<&str>) -> SandboxConfig {
         SandboxConfig {
@@ -3366,20 +3516,101 @@ mod rootfs_resolution_tests {
     }
 
     #[test]
+    fn only_a_folder_root_has_a_ran_sign_of_the_host() {
+        let sign = |c: SandboxConfig, dir: Option<&str>| {
+            folder_ran_sign(&SandboxConfig {
+                runtime_mode: RuntimeMode::Next,
+                disk_dir: dir.map(PathBuf::from),
+                ..c
+            })
+        };
+        let folder = || cfg(RootfsSource::LocalDir, Some("/tmp/rootfs-dir"));
+        let at = Some(PathBuf::from("/s/a/workload-ran"));
+        assert_eq!(sign(folder(), Some("/s/a")), at);
+        // An image unpacked into a folder.
+        assert_eq!(sign(SandboxConfig::default(), Some("/s/a")), at);
+        assert_eq!(sign(folder(), None), None);
+        let image = cfg(RootfsSource::DiskImage, Some("/tmp/a.raw"));
+        assert_eq!(sign(image, Some("/s/a")), None);
+        let mut disk_mode = folder();
+        disk_mode.rootfs.as_mut().unwrap().overlay = true;
+        assert_eq!(sign(disk_mode, Some("/s/a")), None);
+        // The legacy mode does not ask libkrun for it.
+        let mut legacy = folder();
+        legacy.disk_dir = Some("/s/a".into());
+        assert_eq!(legacy.runtime_mode, RuntimeMode::Legacy);
+        assert_eq!(folder_ran_sign(&legacy), None);
+    }
+
+    #[tokio::test]
+    async fn a_folder_root_ran_when_the_guest_said_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("root");
+        std::fs::create_dir(&root).unwrap();
+        let mut c = cfg(RootfsSource::LocalDir, root.to_str());
+        c.runtime_mode = RuntimeMode::Next;
+        c.network.enabled = false;
+        c.disk_dir = Some(dir.path().to_path_buf());
+        let rt = LibkrunRuntime::new().await.unwrap();
+        rt.create("a", &c, None).await.unwrap();
+        let ended = |code| {
+            *rt.lock_sandboxes()["a"].exit_code.lock().unwrap() = Some(code);
+            rt.workload_ran("a")
+        };
+        // No sign: the program's code can't be told from the boot's, but for 0.
+        assert!(!ended(42) && !ended(127));
+        assert!(ended(0));
+        // Nor is one that could not be written.
+        let sign = dir.path().join("workload-ran");
+        std::fs::write(&sign, "").unwrap();
+        assert!(!ended(42));
+        std::fs::write(&sign, "1").unwrap();
+        assert!(ended(42) && ended(127) && ended(0));
+        // What the guest puts into its own root says nothing.
+        std::fs::remove_file(&sign).unwrap();
+        std::fs::write(root.join("workload-ran"), "1").unwrap();
+        assert!(!ended(42));
+    }
+
+    /// The image is only read, under a disk of the sandbox's own, and the guest says
+    /// there whether the program ran.
+    #[tokio::test]
+    async fn a_disk_image_root_boots_in_disk_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let image = dir.path().join("root.qcow2");
+        std::fs::write(&image, "a disk").unwrap();
+        let mut c = cfg(RootfsSource::DiskImage, image.to_str());
+        c.runtime_mode = RuntimeMode::Next;
+        c.network.enabled = false;
+        c.disk_dir = Some(dir.path().to_path_buf());
+        c.rootfs.as_mut().unwrap().format = Some("qcow2".into());
+        let rt = LibkrunRuntime::new().await.unwrap();
+        let bundle = dir.path().join("bundle");
+        let e = rt.create("a", &c, Some(&bundle)).await.unwrap_err();
+        assert!(e.to_string().contains("read_only"), "{e}");
+        c.rootfs.as_mut().unwrap().read_only = true;
+        rt.create("a", &c, Some(&bundle)).await.unwrap();
+        {
+            let sandboxes = rt.lock_sandboxes();
+            let images = user_images(&sandboxes["a"].boot);
+            let (path, format) = (images[0].path.clone(), images[0].format.as_str());
+            assert_eq!((path, format, images[0].readonly), (image, "qcow2", true));
+        }
+        *rt.lock_sandboxes()["a"].exit_code.lock().unwrap() = Some(0);
+        assert!(!rt.workload_ran("a"));
+        let sign = runtime_config::WORKLOAD_RAN_FILE.trim_start_matches('/');
+        let sign = bundle.join("boot").join(sign);
+        std::fs::create_dir_all(sign.parent().unwrap()).unwrap();
+        std::fs::write(sign, "1").unwrap();
+        assert!(rt.workload_ran("a"));
+    }
+
+    #[test]
     fn local_dir_rootfs_needs_no_bundle() {
         let c = cfg(RootfsSource::LocalDir, Some("/tmp/rootfs-dir"));
         assert_eq!(
             resolve_rootfs_path(&c, None).unwrap(),
             PathBuf::from("/tmp/rootfs-dir")
-        );
-    }
-
-    #[test]
-    fn disk_image_rootfs_needs_no_bundle() {
-        let c = cfg(RootfsSource::DiskImage, Some("/tmp/rootfs.img"));
-        assert_eq!(
-            resolve_rootfs_path(&c, None).unwrap(),
-            PathBuf::from("/tmp/rootfs.img")
         );
     }
 
@@ -3437,6 +3668,29 @@ mod tests {
     const PASSWD: &str =
         "root:x:0:0:root:/root:/bin/sh\ndeveloper:x:1000:1000:Dev:/home/developer:/bin/bash\n";
     const GROUP: &str = "root:x:0:\ndeveloper:x:1000:\nwheel:x:10:\n";
+
+    /// What a supervisor of v0.3.0, which runs on after an update, gives the program
+    /// of this version when it restarts its sandbox.
+    #[test]
+    fn the_boot_request_of_v0_3_0_is_read() {
+        let request = |mounts: &str| {
+            format!(
+                r#"{{"sandbox_id":"i","rootfs_path":"/r","cpus":1,"memory_mb":512,"command":"sh",
+                "command_args":[],"network_scope":"any","port_mappings":[],"mounts":{mounts},
+                "dns":[],"gvproxy_socket":null,"runtime_mode":"next",
+                "console":{{"stdin_fd":3,"stdout_fd":4,"stderr_fd":5,"tty":false}},
+                "extra_mounts":[{{"tag":"agent","host_path":"/a","target":"/agent","readonly":false}}]}}"#
+            )
+        };
+        let read = |mounts: &str| serde_json::from_str::<BootVmRequest>(&request(mounts));
+        let old = read(r#"[["mount0","/data"]]"#).unwrap();
+        assert_eq!(old.mounts, [("mount0".into(), "/data".into(), false)]);
+        let now = read(r#"[["mount0","/data",true]]"#).unwrap();
+        assert_eq!(now.mounts, [("mount0".into(), "/data".into(), true)]);
+        let written = serde_json::to_string(&now).unwrap();
+        assert!(written.contains(r#"["mount0","/data",true]"#), "{written}");
+        assert!(read(r#"[["mount0"]]"#).is_err());
+    }
 
     #[test]
     fn resolve_by_name() {

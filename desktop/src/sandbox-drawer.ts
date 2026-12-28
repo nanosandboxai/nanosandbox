@@ -13,7 +13,7 @@ import type { SandboxSkillsView } from "./ipc/bindings/SandboxSkillsView";
 import { count } from "./bulk";
 import { logTime } from "./drawer";
 import { needsAction } from "./mcp-check";
-import { blocked, busyReason, snapshotted } from "./sandboxes";
+import { blocked, busyReason, exitCode, snapshotted } from "./sandboxes";
 import { unappliedText } from "./skill-picks";
 
 // ── width ────────────────────────────────────────────────────────────────
@@ -152,8 +152,9 @@ export function headerPlan(row: SandboxRow, caps: readonly string[]): HeaderPlan
 /** Said of a stop or restart past its grace. */
 export const SLOW = "taking longer than usual";
 
-/** A stop's save of its work that moves on (`saving_bytes`): "Saving its work · 12 MB" (the Rust `stopping::saving_words`). */
+/** A stop's save of its work that moves on (`saving_bytes`): "Saving its work · 12 MB", below 1 MB (git at work counts a little too) without a size (the Rust `stopping::saving_words`). */
 export function savingWords(bytes: number): string {
+  if (bytes < 1_000_000) return "Saving its work";
   return `Saving its work · ${Math.ceil(bytes / 1_000_000)} MB`;
 }
 
@@ -203,8 +204,11 @@ export function statusLine(row: SandboxRow, lastRun: LastRun | null, now: number
       return [{ text: "Removing" }];
     case "stopped":
     case "error": {
-      const failed = row.state === "error" || lastRun?.failed === true;
-      const code = lastRun?.exit_code ?? row.exit_code;
+      // The last run's word once it is there: a stop the app asked for is no
+      // failure, whatever the list's state is.
+      const failed = lastRun ? lastRun.failed : row.state === "error";
+      // (None in the last run: nothing says how it ended, which the row calls 255.)
+      const code = lastRun ? lastRun.exit_code : exitCode(row);
       const stopped = lastRun?.stopped_ms ?? null;
       return [
         failed ? { text: "Failed", tone: "err" } : { text: "Stopped" },

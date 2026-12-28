@@ -206,6 +206,9 @@ impl<H: Host> SandboxKiller for TellingKiller<'_, H> {
     fn wait_down(&self, sandbox: &str, within: std::time::Duration) -> bool {
         self.killer.wait_down(sandbox, within)
     }
+    fn sandbox_dir(&self, sandbox: &str) -> std::path::PathBuf {
+        self.killer.sandbox_dir(sandbox)
+    }
 }
 
 /// Kills panes with their sandboxes' rows saying so (`/destroy`).

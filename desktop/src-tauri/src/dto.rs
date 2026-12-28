@@ -96,6 +96,8 @@ pub mod label_keys {
     pub const MODEL: &str = "nanosb.model";
     pub const PROJECT: &str = "nanosb.project";
     pub const BRANCH: &str = "nanosb.branch";
+    /// The app imported it from a sandbox.yml.
+    pub const IMPORTED: &str = "nanosb.imported";
 }
 
 /// The state every view shows a sandbox in, decided here in the core: what
@@ -144,6 +146,10 @@ pub struct SandboxRow {
     /// far. Never `overdue` meanwhile.
     #[ts(type = "number | null")]
     pub saving_bytes: Option<u64>,
+    /// What the user loses with this run, in the words of the CLI and the TUI
+    /// (`nanosb_host::agent::ends_with_run`): v0.3.0 has the disk of a sandbox
+    /// only while it runs. A confirm says it before the app ends the run.
+    pub ends_with_run: Option<String>,
     pub exit_code: Option<i32>,
     /// `host->guest/proto` strings. The list protocol does not carry published
     /// ports, so this is empty until it does.

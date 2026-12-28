@@ -39,11 +39,11 @@ nanosb-ext4 = { path = "../../../crates/ext4" }
 # OCI/Container support
 oci-client = "0.18"         # ORAS-maintained OCI distribution client
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] } # Reading its blob streams
+hyper-util = { version = "0.1", default-features = false, features = ["client-proxy"] } # The proxy that its `reqwest` uses
 oci-spec = "0.10"           # OCI spec types (ImageIndexEntry, Platform, etc.)
 tar = "0.4"                 # For layer extraction
 flate2 = "1"                # For gzip decompression
 sha2 = "0.11"               # For blob integrity verification
-docker_credential = "1.4"   # For Docker config.json parsing
 # Explicit TLS trust for registry pulls (see src/tls_roots.rs): the OS trust
 # store, with the Mozilla roots as fallback, instead of reqwest's platform
 # verifier (which panics on macOS when SecPolicyCreateSSL returns NULL).
@@ -69,11 +69,13 @@ libc = "0.2"
 # Windows backend (WHP microVM, gvproxy sidecar, setup checks) from the
 # nanosanbox-win repo, pinned by commit.
 [target.'cfg(windows)'.dependencies]
-nanosb-win-vmm = { git = "https://github.com/nanosandboxai/nanosanbox-win", rev = "878a3c42af218c6e7b691a7c15280918bd3e4612" }
-nanosb-win-net = { git = "https://github.com/nanosandboxai/nanosanbox-win", rev = "878a3c42af218c6e7b691a7c15280918bd3e4612" }
-nanosb-win-setup = { git = "https://github.com/nanosandboxai/nanosanbox-win", rev = "878a3c42af218c6e7b691a7c15280918bd3e4612" }
+nanosb-win-vmm = { git = "https://github.com/nanosandboxai/nanosanbox-win", rev = "f0187c2c2e60602181f11236129deaa09fbbb2dc" }
+nanosb-win-net = { git = "https://github.com/nanosandboxai/nanosanbox-win", rev = "f0187c2c2e60602181f11236129deaa09fbbb2dc" }
+nanosb-win-setup = { git = "https://github.com/nanosandboxai/nanosanbox-win", rev = "f0187c2c2e60602181f11236129deaa09fbbb2dc" }
 
-[target.'cfg(target_os = "macos")'.dependencies]
+# The guest's ownership of image files, kept in an xattr where the host
+# cannot chown (macOS; Linux as an unprivileged user).
+[target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
 xattr = "1"
 
 # Vendored OpenSSL for Linux: compiles OpenSSL from bundled source so the build

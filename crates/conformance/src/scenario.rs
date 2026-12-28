@@ -31,6 +31,9 @@ pub struct Step {
     /// waiting for another request line (the streaming contract).
     #[serde(default, deserialize_with = "de_respond")]
     pub respond: Vec<Value>,
+    /// The step can be left out; any other step must be requested, in order.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub optional: bool,
     /// Delay before sending the response, in milliseconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delay_ms: Option<u64>,

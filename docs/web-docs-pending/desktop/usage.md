@@ -381,10 +381,24 @@ With a project chosen, **Project as** says how the agent works on it:
   `nanosb/<id>` branch, which you review, sync and apply: your folder changes
   only through `/sync` or `/apply`. Only for git
   repositories (otherwise it is disabled: "Not a git repository").
+  The files in the copy have the line ends they have in git (LF, unless
+  `.gitattributes` says otherwise), so `git status` in the sandbox starts empty.
 - **Folder** — the agent edits the files in your folder directly: nothing is
   copied and there is no branch to review. Killing or recreating the sandbox
   never touches the folder; `/sync`, `/apply` and `/discard` don't apply.
   `/add` has no option for this, so the sheet shows no `/add` line.
+
+On **Windows** both work as on macOS and Linux, and the project's files stay on
+your Windows drive. Expect projects with many small files (`node_modules`) to be slower
+in the sandbox, and let file watchers there poll: they don't see changes made on
+Windows. Symbolic links and executable files work as on macOS and Linux, and are
+saved as such.
+
+A sandbox made on Windows with 0.4.0-rc1 to rc5 works on its own disk, so its
+changes don't show in the app. It says so when it starts. Stop it: its work goes to
+`refs/nanosb/<id>` in your repository, and the app names it. Then recreate the
+sandbox. While work is not saved, Kill, Recreate and Remove say so and delete
+nothing.
 
 Inside the sandbox the project is in a folder of its own,
 `/home/developer/<project>`, and the agent starts there. So agents that ask
@@ -448,6 +462,11 @@ branch (also one that got a `-2` suffix because the name was taken), so no
 other sandbox's saved work is touched; a repository added to the folder since
 the sandbox was created has no saved branch, so *Apply and recreate* is
 unavailable then.
+
+No file of a sandbox has the values of its variables. **Start** looks them up
+again, in the app's stores, your provider keys and its env file, for the names it
+had. If one has no value any more, nothing is started and the message names it:
+set it again, or recreate the sandbox.
 
 While the sandbox starts, its new pane lists what happens, one step at a
 time as each starts: Cloning project (Git repo only), Preparing sandbox,
@@ -540,10 +559,19 @@ row opens the drawer beside the table. Its header holds every action:
   Its pane reads *Paused* and takes no typing; **Resume** (in the pane, the
   row or the drawer) goes on from there. Files, uploads, snapshots and forks
   wait until you resume it.
+- A fork works in the same project copy as the sandbox it was made of. Killing
+  or removing one of them leaves that copy for the other and says so; removing
+  the last one saves its work. A sandbox can't be recreated while a fork of it
+  is there: remove the fork first.
 - While a snapshot is taken the sandbox reads *snapshotting* and works on. On
   Linux and Windows it stands still while its disk is copied: its pane then
   says so and takes no typing. A Stop, Kill or Restart goes ahead and the
   snapshot is discarded.
+- A sandbox that nanosb v0.3.0 started, and that still runs after the update,
+  has its disk only as long as it runs. Before you stop, restart, recreate, kill
+  or remove it the app says so: installed packages and `/root` go with the run,
+  *Copy command* copies the command that saves them (run it in a terminal while
+  the sandbox runs). From its next start on it has a disk that stays.
 - **•••** (⌘.): Snapshot, Fork, Recreate (sandboxes created in the app),
   Copy name, Reveal folder (with a project) and Remove. Remove asks first;
   a running sandbox is stopped first and its project work is saved to its

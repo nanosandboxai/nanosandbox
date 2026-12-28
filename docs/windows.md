@@ -136,6 +136,7 @@ if nothing else uses it.
 | `%USERPROFILE%\.nanosandbox` | the nanosandbox home (`NANOSB_HOME` moves it) |
 | `<home>\bin` | `nanosb.exe` and its support files; `nanosb-runtime.exe` loads `krun.dll`, `libkrunfw.dll` and `krun-init` from its own directory (`NANOSB_DEPS_DIR` overrides) |
 | `<home>\bin\exec-agent` | the in-guest exec agent (`NANOSB_GUEST_BIN_DIR` or `<home>\guest-bin` take precedence) |
+| `<home>\bundles\<id>\run\net` | a running sandbox's network sockets and `gvproxy.log`. Windows takes socket paths of at most 107 bytes, so with a home of more than 37 bytes they are in `%TEMP%\nsb-<first 12 hex digits of the id>` instead, removed when the sandbox stops (after a killed supervisor it stays until `nanosb cache prune`). If that path is too long as well, the start fails and names it |
 
 ## Desktop app
 
@@ -189,10 +190,10 @@ and unpacks it into the nanosandbox home. Settings:
 | Variable | Effect |
 |---|---|
 | `NANOSB_VERSION` | runtime version to install (the SDK pins its own) |
-| `NANOSB_RUNTIME_SHA256` | expected SHA-256 of the bundle (the `.sha256` asset); a mismatch installs nothing |
-| `NANOSB_RUNTIME_URL` | base URL instead of the GitHub release (a mirror) |
+| `NANOSB_RUNTIME_SHA256` | expected SHA-256 of the bundle (default: the `.sha256` file published beside it); a mismatch installs nothing |
+| `NANOSB_RUNTIME_URL` | base URL instead of the GitHub release (a mirror); without the `.sha256` file there, set `NANOSB_RUNTIME_SHA256` |
 | `NANOSB_OFFLINE=1` | never download; fail if the runtime is missing |
-| `NANOSB_HOME` | install root |
+| `NANOSB_HOME` | install root; `C:/x` and `C:\x` name the same one |
 
 The SDKs talk to the helper over a named pipe (`\\.\pipe\nanosb-<hash>`) and
 check that the pipe's server is the same user before sending anything; see
@@ -202,19 +203,99 @@ check that the pipe's server is the same user before sending anything; see
 
 ### Project workspaces
 
-`workspace.mode` in `sandbox.yml` picks how a `project:` reaches the sandbox:
+**The desktop app and the TUI** work on Windows as on macOS and Linux: a sandbox
+with a git project gets a clone that the host makes under
+`%NANOSB_HOME%\clones`, shared into the sandbox at the project's mount point.
+Changes, Sync, Discard, Create PR, Kill and Recreate all use that clone, folders
+with several repositories work, and the image needs no `git`. A folder that is no
+git repository is shared itself. The price is that the files lie on NTFS and
+every access from the sandbox crosses into Windows:
 
-- **`isolated` (default)**: the sandbox works on its own git clone on the
+- Trees with many small files (`node_modules`, large checkouts) are slower than
+  on the sandbox's own disk. Install dependencies outside the project folder
+  where that matters.
+- File watchers in the sandbox (hot reload, `inotify`) do not see changes made
+  on Windows; let them poll. They do see what the sandbox itself changes.
+
+Symbolic links and executable files are what they are on macOS and Linux: links in
+the project are links in the sandbox, `chmod +x` lasts, and both are in the
+commits that the agent makes and in those that a Kill, a Remove or the app's Commit makes.
+They are kept as WSL keeps them, so programs on Windows other than the app may
+show such a link as an empty file. A program on Windows that replaces an
+executable file in the clone (an editor that saves by renaming) takes the mark
+off. On a drive that keeps no such marks (FAT32, exFAT) links arrive as small
+text files and modes are not recorded.
+
+The files of the clone have the line ends the project has in git (LF, unless a
+`.gitattributes` says otherwise), whatever `core.autocrlf` is on Windows, so
+scripts run and `git status` in the sandbox is empty after the create. Your own
+folder keeps its line ends.
+
+**Sandboxes the app or the TUI made with 0.4.0-rc1 to rc5** worked on a clone of
+their own on the sandbox's disk, which the app did not show. They go on that way
+until you remove them, and say so when they start:
+
+- One that runs keeps running. Stop it: its work goes to your repository's
+  `refs/nanosb/<id>`, and the app names the ref.
+- A stopped one starts also when the app's own clone of it is gone. If its work
+  was not saved, start it and stop it again. `nanosb -r` starts a session's sandbox
+  that way too: it goes on with what is on its disk.
+- A Kill refuses while its work is not all in the project, and keeps its clone;
+  its disk stays in any case. Remove and Recreate ask, with what was saved and what
+  is only on its disk (see *What a save does not bring* below).
+- To work in the shared clone, stop it, copy out what you need, and choose Recreate
+  and *Recreate anyway* (in the TUI `/restart --discard-unsaved`). The agent's
+  conversations and sign-ins and the installed packages stay. Merge the ref the app
+  named to go on with the earlier work.
+- For a folder with several repositories those versions could not save: start the
+  sandbox and copy out what you need.
+
+**`nanosb apply`** and the desktop's *Import sandbox.yml* work in the project
+folder itself, as on macOS and Linux: what the sandbox changes or deletes there is
+changed at once, in a git repository on the branch you have checked out, and
+repositories inside the folder are worked on where they are. `branch:` and
+`auto_sync:` have no effect then. What differs on Windows is under `shared` below.
+`workspace.mode` in `sandbox.yml`:
+
+- **Not written (default), or `shared`**: the project folder itself.
+- **`isolated`**: only Windows does something else then: the project is cloned to
+  the sandbox's own disk. For many small files and for file watchers inside the
+  project that is faster and closer to Linux, but the work is not in your folder
+  until it is saved, and a save does not bring everything (below). It needs a git
+  repository with a commit, and git 2.31 or newer on your computer (an older one is named
+  when the sandbox starts: its saves can fail until you update it); any other folder is
+  shared anyway, and `apply` says so.
+
+**Changed after 0.4.0-rc5:** up to it `isolated` was the default on Windows. A
+sandbox made then keeps its own disk, also after an update: nothing is switched
+while work may be there alone. `nanosb apply` starts it as before and says how to
+change over: stop it (that saves its commits), copy out what git ignores, `nanosb rm
+--discard-unsaved`, and apply again. To keep it that way, write `mode: isolated`.
+(For a folder that is no git repository 0.4.0-rc1 to rc5 made a copy that no save can
+bring back, with repositories in it as empty folders. Such a sandbox starts as
+before with a notice, and always counts as unsaved: copy out what you need.)
+
+In detail:
+
+- **`isolated`**: the sandbox works on its own git clone on the
   guest's disk. Changes move by git, every 2 s with `auto_sync: true`: your
   branches into the guest (`refs/remotes/host/*`), the sandbox's branch into
-  your repository's `refs/nanosb/<id>`. No branch of yours is written; merge
-  that ref (`/apply`, or `git merge refs/nanosb/<id>`) as on macOS and Linux. None of the share limits below apply. Recommended on
-  Windows. Every stop first commits what is not committed yet (in each
+  your repository's `refs/nanosb/<id>`. No branch of yours is written: `nanosb stop`
+  says which ref to merge (`git merge refs/nanosb/<id>`). None of the share limits below apply. Every stop first commits what is not committed yet (in each
   worktree, as the sandbox's user, without hooks) and brings the sandbox's
-  branch to `refs/nanosb/<id>`, its other branches, a detached HEAD, stashes
-  and other worktrees with work of their own to `refs/nanosb-more/<id>/…`, and
+  branch to `refs/nanosb/<id>`, its other branches, its tags, a detached HEAD, stashes
+  and other worktrees with work of their own to `refs/nanosb-more/<own>/…`, and
   its contents in Git LFS to your LFS store, each checked (up to 64 GB at
-  once). A stop goes on as long as the host makes progress (20 s without any
+  once; one that the sandbox has and that can't be brought counts as left there until your
+  store has it, also after you merged its commit: `lfs-due.json` in the sandbox's folder.
+  Merge the work, or give it a branch, before you run `git lfs prune`: that keeps the
+  contents of branches and tags only, and a later save does not notice what it removed).
+  That is done twice: first while programs still run, as it takes the longest, then
+  they are ended (SIGTERM, 5 s, SIGKILL; an open shell also SIGHUP, once it is alone in its terminal; a kill gives them 1 s, and nothing new
+  starts), and what they wrote meanwhile is saved the same way. Only that second
+  part makes the save complete: nothing is written after it. A sandbox whose guest
+  agent can't do that is of an earlier version, and gets a new one at its next
+  start. A stop goes on as long as the host makes progress (20 s without any
   end it); a kill does the same within 30 s, and a second kill ends it at
   once: a large save then usually stays on the sandbox's disk until its next
   Stop. After the save the guest writes its disks and holds them (`FLUSH`, 15 s
@@ -226,28 +307,111 @@ check that the pipe's server is the same user before sending anything; see
   usual time (75 s; the desktop's "taking longer than usual" after 50 s), and
   beyond it as long as the save moves on (it grew in the last 20 s, for 2 h at
   most), then 30 s for the flush and the VM's end. Meanwhile the desktop says
-  "Saving its work · 12 MB", not that it is late; only a save that stalls is.
+  "Saving its work · 12 MB" (no size below 1 MB: while git works, `moved_bytes` grows by
+  one a second), not that it is late; only a save that stalls is.
   A kill keeps its 30 s. A start that never brings the guest up changes nothing. When a
   headless workload ends by itself, the guest keeps the VM up (2 minutes at
   most if the host does not answer, as long as it saves otherwise) while the
   host saves, then the VM ends with the workload's exit code. A save the host
   can't finish then stays on the disk, and *Save and remove* does it later.
   The desktop's *Save and remove* starts the sandbox without its workload,
-  only for its stop to save. Repositories inside the project (a clone, a submodule) with work of
-  their own are named, not brought. Each complete save is recorded for its
+  only for its stop to save. A sandbox without a `branch:` gets
+  one name at its first start, `nanosb/<id>`, kept for its life in the file
+  `workspace-branch` of its folder, so every save goes to the same
+  `refs/nanosb/<id>` (one made by an earlier version keeps the branch its own
+  first start made). `<own>` is a name that no other sandbox has, also a fork or one with
+  the same branch: the branch in lower case and 16 random hex digits, kept in
+  `saved-refs.json` of the sandbox's folder. Where `refs/nanosb/<id>` is another
+  sandbox's (the same `branch:`, a fork), or can't be there beside one (`fix` and `Fix`,
+  `a/b` and `a`), the sandbox's branch goes to `refs/nanosb/<own>` instead, at every save;
+  a notice then says so, at the stop (`nanosb stop`, the desktop) and at each later start
+  (also in the TUI). `nanosb stop` and the questions before a remove always name the ref. Work that earlier versions saved to
+  `refs/nanosb-more/<id>/…` stays there. A branch whose name has other characters than
+  letters, digits, `.`, `_`, `-` and `/` goes to `<own>` too: a ref in a command that
+  nanosb shows is always a plain name. To list the refs that are merged into the branch
+  you are on now, run `git for-each-ref --merged=HEAD refs/nanosb refs/nanosb-more` in the
+  project; to delete those (Git Bash): `git for-each-ref --merged=HEAD
+  --format='delete %(refname) %(objectname)' refs/nanosb refs/nanosb-more | git
+  update-ref --stdin`. Repositories inside the project (a clone, a submodule) with work of
+  their own are named, not brought, and so is a folder or a repository there that
+  can't be read, and a changed file that git was told not to look at (`git update-index
+  --skip-worktree`, `--assume-unchanged`). A commit that only a tag holds in a
+  repository inside the project is not noticed: a clone's own release tags look the
+  same. Each complete save is recorded for its
   run; without one (a forced stop, a supervisor or a computer that stopped
   meanwhile, or a save that could not bring everything) the sandbox's work
-  counts as unsaved: `nanosb rm`, `nanosb gc`, the TUI's `/gc` and the
-  desktop's Remove, Prune and clean-up keep it. Start it, then stop it, to
+  counts as unsaved: `nanosb rm`, `nanosb gc`, `nanosb apply --prune`, the TUI's
+  `/gc` and the desktop's Remove, Prune and clean-up keep it, and `nanosb apply`
+  does not make it again with another project, mount point or `mode: shared`. Start it, then stop it, to
   save its work (the desktop's *Save and remove* does both, then removes it);
   `nanosb rm --discard-unsaved` or the desktop's *Remove and lose its work*
   removes it anyway.
+
+  **What a save does not bring.** A save brings what git has: commits, and what it
+  can commit. It never brings the files git ignores (`.env`, build output,
+  databases): the record names the topmost of them and how many there are, and every
+  question before a remove says so. The save is complete all the same. (A save by
+  0.4.0-rc5 or earlier did not end programs first: it may lack what they wrote last.)
+  A complete save also counts only as long as a ref of the project has its commit:
+  delete `refs/nanosb/<id>`, or one under `refs/nanosb-more/<own>/`, without merging it, and the sandbox counts as unsaved
+  again. So nothing deletes a sandbox
+  with an `isolated` workspace on the word of its record, however complete its last
+  save was. `nanosb rm`, `nanosb gc`, `nanosb apply --prune` (its `--dry-run` says
+  "kept"), `/gc`, an SDK's or the helper's remove, also with force, and a create
+  that replaces the sandbox keep it and name the ref and commit that hold its work;
+  the desktop's Remove asks with the same words. The desktop's Recreate
+  asks (*Recreate anyway*), and `/restart` in the TUI needs `--discard-unsaved`; both
+  want the sandbox stopped first and keep the agent's conversations and sign-ins. `nanosb
+  restart --new-disk` and an `apply` with another project refuse too,
+  and so does every start that would make the disk anew (`fresh_rootfs: true`), a `nanosb run` or an SDK's create under its name, and a
+  snapshot restored over it. Nothing is stopped before such a refusal, and `nanosb
+  apply --dry-run` says "refused".
+  Copy out what you need, then remove it with `nanosb rm --discard-unsaved` or the
+  desktop's *Remove anyway*; a damaged disk is replaced with `nanosb restart
+  --new-disk --discard-unsaved`.
 - **`shared` (best effort)**: the project directory itself is mounted over
   virtio-fs from NTFS. Guest writes land at once, but: names differing only by
-  case become distinct files (the share is made case-sensitive), POSIX modes
-  and symlinks are emulated (see the symbolic links note below), CRLF checkouts look modified to git in the guest, guest
+  case are one file, as on Windows itself, POSIX modes
+  and symlinks are emulated (see the symbolic links note below), guest
   inotify watchers do not see host edits (use polling), and trees with many
   small files are slow.
+
+**What differs from macOS and Linux when a sandbox works in your own folder:**
+
+- **Line ends.** Git for Windows checks files out with CRLF by default. git in the
+  sandbox is told so (`core.autocrlf=input` in `GIT_CONFIG_PARAMETERS`; a setting of your own in the
+  sandbox's `env:` counts instead): it
+  sees no change in them and commits LF. New files, and files that git in the sandbox
+  checks out, have LF; git on Windows takes them as unchanged. A script that was
+  checked out with CRLF does not run in the sandbox: give it `eol=lf` in
+  `.gitattributes`.
+- **Upper and lower case** are as on macOS: your folder is mounted as it is, so
+  `Readme.md` and `README.md` are one file in the sandbox too. (0.4.0-rc1 to rc5 made
+  every folder that a sandbox could write to case-sensitive, and it stays so. Programs on
+  Windows then find a file only by its exact name. `fsutil file setCaseSensitiveInfo
+  <folder> disable` undoes it, folder by folder.) If such a start was cut off, some
+  files of a folder can be left beside it, in a folder named
+  `.nanosb-cs-<folder's name>-0` (or another number up to 7). The next start that
+  shares the same folder moves them back. It does not find them once you undid the
+  setting or share another folder: then move what is in it back yourself, all but the
+  empty file `.nanosb-cs-staging`, and delete the `.nanosb-cs-…` folder.
+- **Executable files and links.** Git for Windows records neither in its
+  repositories (`core.fileMode` and `core.symlinks` are false), and git in the sandbox
+  goes by that: `chmod +x` works there but is not in its commits (`git add --chmod=+x`
+  records it), links of the project are small text files, and a link the sandbox makes
+  can show as changed or unreadable to git on Windows.
+- **Packing.** git in the sandbox does not pack the repository by itself (`gc.auto=0`):
+  objects that Git for Windows wrote are read-only and can't be deleted from there. Your git does it.
+- **Speed and watchers**, as above.
+
+A clone (the desktop's *Git repo*, the TUI's `/add --project`) has none of the first
+three: it belongs to nanosandbox, which makes its folders case-sensitive, as on Linux.
+
+`patches` and `scripts` of a spec (SDKs) are applied as on macOS and Linux. The files
+that `copy_file` and `copy_dir` name are put on the small disk that the sandbox boots
+from, anew on each start. Links in them stay as they are, so a junction or a link of
+Windows' own with an absolute target (`C:\…`), as pnpm makes them in `node_modules`, leads
+nowhere in the sandbox. Copy the folder it leads to as well, or install in the sandbox.
 
 Windows stores no Linux owner for its files. In a writable shared folder they
 belong to the sandbox's user (or to the `uid` / `gid` set for the mount), also
@@ -378,9 +542,12 @@ has them.
 Other errors:
 
 - **`ensure-runtime: sha256 mismatch`** (SDKs): the downloaded bundle does not
-  match `NANOSB_RUNTIME_SHA256`. Check the value against the release's
-  `nanosandbox-runtime-windows-amd64.zip.sha256`, or the mirror in
+  match the published `nanosandbox-runtime-windows-amd64.zip.sha256`, or
+  `NANOSB_RUNTIME_SHA256` when that is set. Check that value, or the mirror in
   `NANOSB_RUNTIME_URL`.
+- **`ensure-runtime: cannot get the runtime's checksum`** (SDKs): the mirror
+  has no `.sha256` file beside the bundle, or it cannot be reached. Publish it
+  there or set `NANOSB_RUNTIME_SHA256`.
 - **`ensure-runtime: runtime missing and NANOSB_OFFLINE=1`**: install the
   bundle first (unpack `nanosandbox-runtime-windows-amd64.zip` into the
   nanosandbox home) or unset `NANOSB_OFFLINE`.
@@ -390,7 +557,7 @@ Other errors:
   `powershell -ExecutionPolicy Bypass -File ...` as shown, or
   `Unblock-File .\install.ps1` first.
 - **`uninstall.ps1` fails with a file in use**: a sandbox is still running.
-  Stop it (`nanosb ps`, then `nanosb stop <id>`) and run it again; the `PATH`
+  Stop it (`nanosb ps`, then `nanosb stop <name>`) and run it again; the `PATH`
   is only changed after every file is removed.
 
 ## Release pins

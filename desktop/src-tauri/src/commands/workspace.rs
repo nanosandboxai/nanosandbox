@@ -197,7 +197,7 @@ impl Workspace {
                     let r = pane_resumable(
                         pane.agent.as_deref(),
                         pane.folder,
-                        &sandboxes_root.join(&pane.sandbox),
+                        &nanosb_protocol::dir_of(sandboxes_root, &pane.sandbox),
                     );
                     if let Some(r) = r {
                         cache.insert(pane.sandbox.clone(), r);
@@ -1095,10 +1095,22 @@ impl Workspace {
         let sandbox = self.sandbox_of(id)?;
         let t = self.save_project(id, |mount| kill_and_teardown(killer, &sandbox, mount))??;
         if let Teardown::Failed { error } = &t {
+            // Killing it again does not help while its own disk has the work.
+            let dir = killer.sandbox_dir(&sandbox);
+            if nanosb_host::deploy::unsaved_work(&dir).is_some() {
+                return Err(ApiError::new(
+                    ApiErrorCode::SaveFailed,
+                    format!(
+                        "{sandbox} is stopped, and {error}. Its pane, its disk and its clone ({}) were kept.",
+                        self.clone_path(id)
+                    ),
+                ));
+            }
             return Err(ApiError::new(
                 ApiErrorCode::SaveFailed,
                 format!(
-                    "{sandbox} is stopped, but its project work could not be saved: {error}. Its pane and its clone ({}) were kept. Kill it again to try once more, or close the pane and keep the clone.",
+                    "{sandbox} {} its project work could not be saved: {error}. Its pane and its clone ({}) were kept. Kill it again to try once more, or close the pane and keep the clone.",
+                    nanosb_host::clone_ops::ended_but(&dir),
                     self.clone_path(id)
                 ),
             ));
@@ -1180,23 +1192,34 @@ impl Workspace {
     /// teardown the clone stays with the pane and the error says where it
     /// is (nothing is recreated). The caller closes the terminal and creates
     /// the sandbox again in the same pane. Returns the sandbox and the
-    /// teardown's notes (work saved under a `-moved-` ref).
+    /// teardown's notes (work saved under a `-moved-` ref). A `/discard` in the
+    /// sandbox, which the kill cuts off, is finished by the host first.
     pub fn stop_for_recreate(
         &self,
+        discards: &super::workflow::Discards,
         id: u32,
         killer: &dyn crate::agents::SandboxKiller,
     ) -> Result<(String, Vec<String>), ApiError> {
         let sandbox = self.sandbox_of(id)?;
+        let _discards = discards.ending(self, &sandbox);
         match self.save_project(id, |mount| kill_and_teardown(killer, &sandbox, mount))? {
             Ok(Teardown::Failed { error }) => {
                 let clone = self.clone_path(id);
                 Err(ApiError::new(
                     ApiErrorCode::Conflict,
                     format!(
-                        "{sandbox} is stopped, but its project work could not be saved: {error}. Its clone was kept at {clone}, and the sandbox was not recreated."
+                        "{sandbox} {} its project work could not be saved: {error}. Its clone was kept at {clone}, and the sandbox was not recreated.",
+                        nanosb_host::clone_ops::ended_but(&killer.sandbox_dir(&sandbox))
                     ),
                 ))
             }
+            // Its latest work would not be in the new clone.
+            Ok(Teardown::Shared { with, why, .. }) => Err(ApiError::new(
+                ApiErrorCode::Conflict,
+                format!(
+                    "{sandbox} is stopped, but it was not recreated. {why} Remove '{with}' first, or start {sandbox} again."
+                ),
+            )),
             Ok(teardown) => {
                 let mut inner = self.lock();
                 inner.heads.remove(&id);
@@ -1288,7 +1311,7 @@ impl Workspace {
             return;
         };
         // Read before taking the lock (filesystem).
-        let fp = CreationFingerprint::of(&sandboxes_root.join(&sandbox));
+        let fp = CreationFingerprint::of(&nanosb_protocol::dir_of(sandboxes_root, &sandbox));
         let mut inner = self.lock();
         if inner.store.get(id).is_some() {
             inner.created.insert(id);
@@ -1313,7 +1336,7 @@ impl Workspace {
             .into_iter()
             .filter(|n| {
                 matches!(
-                    std::fs::symlink_metadata(sandboxes_root.join(n)),
+                    std::fs::symlink_metadata(nanosb_protocol::dir_of(sandboxes_root, n)),
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound
                 )
             })
@@ -1341,7 +1364,10 @@ impl Workspace {
         };
         let seeded: Vec<(String, CreationFingerprint)> = todo
             .into_iter()
-            .filter_map(|n| CreationFingerprint::of(&sandboxes_root.join(&n)).map(|fp| (n, fp)))
+            .filter_map(|n| {
+                CreationFingerprint::of(&nanosb_protocol::dir_of(sandboxes_root, &n))
+                    .map(|fp| (n, fp))
+            })
             .collect();
         self.lock().created_sandboxes.extend(seeded);
         self.prune_absent_created(sandboxes_root);
@@ -1589,7 +1615,11 @@ pub fn plan(cmd: Command) -> Plan {
         }
         Command::Logs { count } => Plan::Logs(count),
         Command::Stop { target } => Plan::Lifecycle(SandboxAction::Stop, target),
-        Command::Restart { target } => Plan::Lifecycle(SandboxAction::Restart, target),
+        Command::Restart {
+            discard_unsaved: true,
+            ..
+        } => unsupported("use Recreate in the sandbox's ••• menu, which says what would be lost"),
+        Command::Restart { target, .. } => Plan::Lifecycle(SandboxAction::Restart, target),
         Command::Pause { target } => Plan::Lifecycle(SandboxAction::Pause, target),
         Command::Resume { target } => Plan::Lifecycle(SandboxAction::Resume, target),
         Command::Disk => Plan::Disk,
@@ -1609,6 +1639,23 @@ pub fn plan(cmd: Command) -> Plan {
     }
 }
 
+/// What a `/stop` or `/restart` of `sandbox` has to ask first: `ends_of` says which
+/// files end with its run, if any do.
+fn asks_first(
+    action: SandboxAction,
+    sandbox: &str,
+    ends_of: &dyn Fn(&str) -> Option<String>,
+) -> Option<CommandOutcome> {
+    if !matches!(action, SandboxAction::Stop | SandboxAction::Restart) {
+        return None;
+    }
+    Some(CommandOutcome::EndsWithRun {
+        sandbox: sandbox.to_string(),
+        action,
+        ends: ends_of(sandbox)?,
+    })
+}
+
 /// Result of `command_run`, for the Workspace to act on.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
 #[serde(tag = "kind")]
@@ -1623,6 +1670,14 @@ pub enum CommandOutcome {
         pane_id: u32,
         label: String,
         keep_clone: bool,
+    },
+    /// `/stop` or `/restart` of a sandbox whose files hang on its run
+    /// ([`crate::dto::SandboxRow::ends_with_run`]): ask the user, then call
+    /// `sandbox_action`.
+    EndsWithRun {
+        sandbox: String,
+        action: SandboxAction,
+        ends: String,
     },
     /// `/copy`: copy the pane's terminal buffer (WebView-side).
     Copy { pane_id: u32 },
@@ -1744,7 +1799,7 @@ fn desktop_theme_command(input: &str) -> Option<&'static str> {
     }
 }
 
-/// Mask an env value like the TUI's `/env` list.
+/// Mask the value of a variable that is no secret in the `/env` list.
 pub fn mask_env_value(value: &str) -> String {
     let chars: Vec<char> = value.chars().collect();
     if chars.len() > 8 {
@@ -2127,8 +2182,7 @@ pub fn branches(project: &Path) -> Result<Vec<String>, ApiError> {
 }
 
 /// The variables of the store entries pane `id`'s sandbox uses (`/env`),
-/// masked: a secret shows `****`, any other value like the TUI's `/env`
-/// list.
+/// masked: a secret shows `****`, any other value [`mask_env_value`].
 fn env_list(
     ws: &Workspace,
     store: &crate::env_vars::SandboxEnvStore,
@@ -2413,6 +2467,11 @@ fn execute(app: &AppHandle, plan: Plan) -> Result<CommandOutcome, ApiError> {
                 .get(id)
                 .map(|p| p.sandbox.clone())
                 .ok_or_else(|| not_found(id))?;
+            if let Some(asks) = asks_first(action, &sandbox, &|name| {
+                nanosb_host::agent::ends_with_run(&nanosb_host::supervisor::sandbox_dir(name))
+            }) {
+                return Ok(asks);
+            }
             super::sandboxes::run_action(app, &sandbox, action)?;
             message(format!("{action:?} '{sandbox}': done."))
         }
@@ -2526,7 +2585,7 @@ pub fn pane_attach(app: AppHandle, req: AttachPane) -> Result<u32, ApiError> {
     // A sandbox still starting (Open terminal on a starting row): the pane
     // shows its boot and attaches once it runs (crate::commands::start::follow).
     let client = nanosb_host::supervisor::client::SupervisorClient::at(
-        nanosb_host::supervisor::sandboxes_root().join(&sandbox),
+        nanosb_host::supervisor::sandbox_dir(&sandbox),
     );
     let named = crate::commands::logs::check_sandbox_name(&sandbox).is_ok();
     if named && super::start::follows_start(client.read_state().as_ref(), client.is_running()) {
@@ -2622,6 +2681,8 @@ pub async fn pane_kill(app: AppHandle, id: u32, keep_clone: bool) -> Result<Pane
         let killer = ProtocolKiller::new(status.helper_socket);
         let ws = app.state::<Workspace>();
         let name = ws.sandbox_of(id)?;
+        let discards = app.state::<super::workflow::Discards>();
+        let _discard = discards.killing(id);
         // Its panes show Stopping meanwhile (this one goes with the kill).
         let ((sandbox, teardown), mut others) = super::sandboxes::requested_stop(
             &app,
@@ -2945,6 +3006,23 @@ mod tests {
         );
     }
 
+    /// The palette's `/stop` and `/restart` ask like the buttons; what ends no run, or
+    /// a run that nothing hangs on, just runs. (`/kill` always asks.)
+    #[test]
+    fn a_command_that_ends_files_asks_first() {
+        let ends_of = |name: &str| (name == "old").then(|| "its files".to_string());
+        for action in [SandboxAction::Stop, SandboxAction::Restart] {
+            let asks = CommandOutcome::EndsWithRun {
+                sandbox: "old".into(),
+                action,
+                ends: "its files".into(),
+            };
+            assert_eq!(asks_first(action, "old", &ends_of), Some(asks));
+            assert_eq!(asks_first(action, "new", &ends_of), None);
+        }
+        assert_eq!(asks_first(SandboxAction::Pause, "old", &ends_of), None);
+    }
+
     #[test]
     fn theme_names_map_to_desktop_themes() {
         assert_eq!(desktop_theme_command("/theme light"), Some("light"));
@@ -2956,7 +3034,7 @@ mod tests {
     }
 
     #[test]
-    fn env_values_are_masked_like_the_tui() {
+    fn env_values_are_masked() {
         assert_eq!(mask_env_value("sk-ant-1234567890"), "sk-a...7890");
         assert_eq!(mask_env_value("short"), "****");
         assert_eq!(mask_env_value("ééééééééé"), "éééé...éééé", "char-safe");

@@ -798,8 +798,8 @@ pub const VERSION_TIMEOUT: Duration = if cfg!(windows) {
 /// `<exe> --version` → the version it prints (`nanosb-runtime 0.3.1`), with
 /// a timeout ([`VERSION_TIMEOUT`]). `None` when it fails, prints nothing
 /// usable or hangs: a 0.3.0 helper exits 2 ("unknown command") without
-/// serving. Only a finished run is cached: a run cut off by the timeout is
-/// tried again next time.
+/// serving. Only a finished run is cached: one that was cut off by the timeout, or
+/// that could not be started for now, is tried again next time.
 pub fn helper_version_of(exe: &Path) -> Option<String> {
     use std::collections::HashMap;
     use std::time::SystemTime;
@@ -831,9 +831,9 @@ pub fn helper_version_of(exe: &Path) -> Option<String> {
 /// The outcome of [`run_version`].
 #[derive(Debug, PartialEq, Eq)]
 enum Ran {
-    /// It ran to the end (`None`: no version, failed or could not start).
+    /// It ran to the end (`None`: no version, failed or is no program).
     Finished(Option<String>),
-    /// Killed at the timeout: unknown for now, not cached.
+    /// Killed at the timeout, or not started until then: unknown for now, not cached.
     TimedOut,
 }
 
@@ -854,10 +854,12 @@ fn run_version_inner(exe: &Path, timeout: Duration) -> Result<Option<String>, ()
     // Windows: no console window for the console program (a no-op elsewhere).
     nanosb_platform::process::command_no_window(&mut cmd);
     nanosb_platform::process::no_inherited_fds(&mut cmd);
-    let Ok(mut child) = cmd.spawn() else {
-        return Ok(None);
-    };
     let deadline = std::time::Instant::now() + timeout;
+    let mut child = match nanosb_platform::process::spawn_within(&mut cmd, timeout) {
+        Ok(child) => child,
+        Err(e) if nanosb_platform::process::is_for_now(&e) => return Err(()),
+        Err(_) => return Ok(None),
+    };
     loop {
         match child.try_wait() {
             Ok(Some(_)) => break,
@@ -872,7 +874,7 @@ fn run_version_inner(exe: &Path, timeout: Duration) -> Result<Option<String>, ()
         }
     }
     let Ok(out) = child.wait_with_output() else {
-        return Ok(None);
+        return Err(());
     };
     if !out.status.success() {
         return Ok(None);
@@ -923,7 +925,8 @@ impl Spawner for DetachedSpawner {
         // descriptors (e.g. the MCP sign-in proxy's listener, whose port
         // would stay taken at the next launch).
         nanosb_platform::process::no_inherited_fds(&mut cmd);
-        let mut child = cmd.spawn()?;
+        // (It may have been installed a moment ago.)
+        let mut child = nanosb_platform::process::spawn_within(&mut cmd, VERSION_TIMEOUT)?;
         // `setsid` in the child, no fork after it: this pid is the helper's.
         let spawned = match i32::try_from(child.id()) {
             Ok(pid) => SpawnedHelper::with_pid(pid),

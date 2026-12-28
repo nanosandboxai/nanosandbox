@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use nanosb_platform::process::StopKind;
 
+use crate::starting::StartClaim;
 use crate::supervisor::client::SupervisorClient;
 
 /// Stops a spawned supervisor (a seam so the cleanup is testable).
@@ -35,9 +36,15 @@ impl Default for ControlStopper {
 
 impl SupervisorStopper for ControlStopper {
     fn stop(&self, name: &str, pid: u32) -> anyhow::Result<()> {
-        let requested = SupervisorClient::new(name).stop(true);
+        let client = SupervisorClient::new(name);
         let pid = i32::try_from(pid)
             .map_err(|_| anyhow::anyhow!("supervisor pid {pid} is out of range"))?;
+        // It was refused because another one runs the sandbox: that one is not
+        // ours to stop.
+        if wait_exit(pid, Duration::ZERO) && client.is_running() {
+            anyhow::bail!("another supervisor runs the sandbox");
+        }
+        let requested = client.stop(true);
         let result = if wait_exit(pid, self.exit_grace) {
             Ok(())
         } else {
@@ -62,7 +69,7 @@ impl SupervisorStopper for ControlStopper {
         result?;
         // The supervisor's exit is not its VM's: that one may still write to
         // the clone.
-        vm_gone(&SupervisorClient::new(name), self.exit_grace)
+        vm_gone(&client, self.exit_grace)
     }
 }
 
@@ -74,6 +81,11 @@ fn vm_gone(client: &SupervisorClient, within: Duration) -> anyhow::Result<()> {
         anyhow::bail!("its VM did not exit");
     }
     Ok(())
+}
+
+/// Whether supervisor `pid` has ended (by itself, before anybody asked it to).
+pub(crate) fn has_ended(pid: u32) -> bool {
+    i32::try_from(pid).is_ok_and(|pid| wait_exit(pid, Duration::ZERO))
 }
 
 /// `SIGTERM` / `SIGKILL` on Unix; the stop event / `TerminateProcess` on
@@ -130,12 +142,12 @@ pub(crate) fn abort_spawned(
     stopper: &dyn SupervisorStopper,
     name: &str,
     pid: u32,
-    project: Option<sandbox::ProjectMount>,
+    project: Option<(sandbox::ProjectMount, &StartClaim)>,
 ) -> String {
     match stopper.stop(name, pid) {
         Ok(()) => match project {
             None => "the supervisor was stopped".to_string(),
-            Some(mut pm) => match pm.teardown() {
+            Some((mut pm, starting)) => match super::undo_clone(starting, &mut pm) {
                 Ok(()) => "the supervisor was stopped and the project clone removed".to_string(),
                 Err(e) => format!(
                     "the supervisor was stopped, but the project clone teardown failed: {e}"
@@ -144,7 +156,7 @@ pub(crate) fn abort_spawned(
         },
         Err(e) => {
             let kept = project
-                .and_then(|pm| pm.worktree_base)
+                .and_then(|(pm, _)| pm.worktree_base)
                 .map(|p| format!("; the project clone {} was kept", p.display()))
                 .unwrap_or_default();
             format!("the supervisor could not be stopped: {e}{kept}")
@@ -217,7 +229,9 @@ mod tests {
             stopped: RefCell::new(Vec::new()),
             ok: true,
         };
-        let what = abort_spawned(&stopper, "sb", 42, Some(pm));
+        let sandboxes = tempfile::tempdir().unwrap();
+        let claim = crate::starting::claim(&sandboxes.path().join("sb")).unwrap();
+        let what = abort_spawned(&stopper, "sb", 42, Some((pm, &claim)));
         assert_eq!(*stopper.stopped.borrow(), vec![("sb".to_string(), 42)]);
         assert!(what.contains("clone removed"), "{what}");
         assert!(!clone.exists(), "clone torn down");
@@ -250,7 +264,9 @@ mod tests {
         let mut kept = sandbox::ProjectMount::detect(&pm.source_path).unwrap();
         kept.worktree_base = pm.worktree_base.clone();
         kept.created_branches = pm.created_branches.clone();
-        let what = abort_spawned(&stopper, "sb", 42, Some(pm));
+        let sandboxes = tempfile::tempdir().unwrap();
+        let claim = crate::starting::claim(&sandboxes.path().join("sb")).unwrap();
+        let what = abort_spawned(&stopper, "sb", 42, Some((pm, &claim)));
         assert!(what.contains("could not be stopped"), "{what}");
         assert!(what.contains("was kept"), "{what}");
         assert!(clone.exists(), "the supervisor may still use the clone");
@@ -300,6 +316,35 @@ mod tests {
         let pid = i32::try_from(child.id()).unwrap();
         drop(child);
         assert!(wait_exit(pid, Duration::from_secs(5)));
+    }
+
+    /// Our supervisor was refused, as the sandbox already runs: undoing the
+    /// start does not stop the one that runs it.
+    #[test]
+    fn another_supervisor_of_the_sandbox_is_not_stopped() {
+        let _guard = crate::GUEST_BIN_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let saved = std::env::var_os("NANOSB_HOME");
+        let home = tempfile::tempdir().unwrap();
+        std::env::set_var("NANOSB_HOME", home.path());
+        let dir = home.path().join("sandboxes").join("sb");
+        std::fs::create_dir_all(&dir).unwrap();
+        // It runs: this process stands for its supervisor.
+        let state = serde_json::json!({
+            "sandbox_name": "sb", "state": "running", "pid": null, "exit_code": null,
+            "started_at": "t", "config_hash": "h", "supervisor_pid": std::process::id(),
+        });
+        std::fs::write(dir.join("state.json"), state.to_string()).unwrap();
+        let mut child = spawn_child(false);
+        child.wait().unwrap();
+        let stopped = ControlStopper::default().stop("sb", child.id());
+        match saved {
+            Some(v) => std::env::set_var("NANOSB_HOME", v),
+            None => std::env::remove_var("NANOSB_HOME"),
+        }
+        let why = stopped.unwrap_err().to_string();
+        assert!(why.contains("another supervisor"), "{why}");
     }
 
     #[test]

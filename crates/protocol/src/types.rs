@@ -324,12 +324,14 @@ pub struct Rlimit {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PullPolicy {
-    /// Always pull (current behaviour).
+    /// Ask the registry for a newer image when its last word is older than
+    /// `NANOSB_IMAGE_MAX_AGE_SECS`; without an answer, use the image that is here.
     #[default]
     Always,
-    /// Pull only if not present in the local cache.
+    /// Use the image that is here, however old; pull it only if it is not here, or not
+    /// whole.
     Missing,
-    /// Never pull; fail if the image is not cached.
+    /// Never ask and never pull; fail if the image is not here, or not whole.
     Never,
 }
 
@@ -461,13 +463,13 @@ pub struct RootfsSpec {
     /// Host path: a directory (`local_dir`) or a disk-image file (`disk_image`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
-    /// Filesystem type used to mount a `disk_image` rootfs (e.g. `ext4`).
+    /// The file system of a `disk_image` rootfs: `ext4`, `ext3` or `ext2`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fstype: Option<String>,
     /// Disk-image format: `raw` (default), `qcow2`, or `vmdk`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub format: Option<String>,
-    /// Attach the rootfs block device read-only.
+    /// Has to be `true` for a `disk_image`, which is never written to.
     #[serde(default)]
     pub read_only: bool,
 }
@@ -789,7 +791,7 @@ pub struct SandboxSpec {
     /// Per-sandbox registry configuration (insecure / skip-TLS / credentials).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub registry: Vec<RegistrySpec>,
-    /// Stat virtualization mode; `None` uses the engine default.
+    /// Stat virtualization mode. Accepted, and has no effect on any system yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stat_virtualization: Option<StatVirtualization>,
     /// Guest security profile.

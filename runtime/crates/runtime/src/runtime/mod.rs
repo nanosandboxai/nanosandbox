@@ -14,6 +14,11 @@ mod disk_boot;
 mod disk_locks;
 pub mod driver;
 mod file_mounts;
+#[cfg(any(windows, test))]
+pub(crate) mod net_dir;
+#[cfg(any(windows, test))]
+mod own_folders;
+mod root_mark;
 pub mod sandbox;
 pub mod validation;
 
@@ -24,6 +29,8 @@ pub use validation::{
 // libkrun FFI bindings, libkrun backend and gvproxy networking (Unix only)
 #[cfg(unix)]
 mod ffi;
+#[cfg(unix)]
+mod guest_owner;
 #[cfg(unix)]
 pub(crate) mod gvproxy;
 #[cfg(unix)]
@@ -37,10 +44,15 @@ pub use self::libkrun::{handle_boot_vm_subprocess, BootVmRequest, LibkrunRuntime
 #[cfg(unix)]
 pub use self::gvproxy::GvproxyManager;
 
-pub use self::driver::{detect_driver, HoldSignal, VmDriver, WorkState};
+pub use self::driver::{detect_driver, BootOutput, HoldSignal, VmDriver, WorkState};
 
 #[cfg(windows)]
 mod whp;
+// The Windows driver's isolated workspace, for its tests: git is the same here.
+#[cfg(all(test, not(windows)))]
+#[allow(dead_code)]
+#[path = "whp/workspace.rs"]
+mod whp_workspace;
 #[cfg(any(windows, test))]
 mod workspace_fetch;
 #[cfg(windows)]
@@ -195,6 +207,11 @@ impl Runtime {
         self.backend.boot_notices(id)
     }
 
+    /// See [`VmDriver::boot_output`].
+    pub fn boot_output(&self, id: &str) -> Option<BootOutput> {
+        self.backend.boot_output(id)
+    }
+
     /// Get the VM exit code (if the VM has exited).
     pub fn vm_exit_code(&self, id: &str) -> Option<i32> {
         self.backend.vm_exit_code(id)
@@ -316,5 +333,136 @@ mod tests {
                 Err(crate::error::Error::InvalidState(_))
             ));
         }
+    }
+}
+
+/// The transport of a published port, `tcp` or `udp`. Ports are published on this
+/// computer's `127.0.0.1` only (no LAN exposure, no firewall prompt); another
+/// `bind_address` is refused, not left out, `::1` too: nothing would answer there.
+pub(crate) fn publish_protocol(pm: &crate::config::PortMapping) -> Result<&'static str> {
+    if let Some(addr) = pm.bind_address.as_deref().filter(|a| !a.is_empty()) {
+        if !["localhost", "127.0.0.1"].contains(&addr) {
+            return Err(crate::error::Error::InvalidConfig(format!(
+                "port {} can't be published on {addr}: ports are published on 127.0.0.1 only",
+                pm.host_port
+            )));
+        }
+    }
+    match pm.protocol.to_ascii_lowercase().as_str() {
+        "tcp" | "" => Ok("tcp"),
+        "udp" => Ok("udp"),
+        other => Err(crate::error::Error::InvalidConfig(format!(
+            "port {}: unknown protocol {other:?} (tcp or udp)",
+            pm.host_port
+        ))),
+    }
+}
+
+/// For how long a start tries to publish a port: the network process of a run that was
+/// killed may have it for a moment.
+pub(crate) const PUBLISH_WITHIN: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Whether another program has the port `host` of 127.0.0.1.
+#[cfg(any(windows, test))]
+fn is_taken(host: u16, proto: &str) -> bool {
+    let at = ("127.0.0.1", host);
+    let free = match proto {
+        "udp" => std::net::UdpSocket::bind(at).map(drop),
+        _ => std::net::TcpListener::bind(at).map(drop),
+    };
+    free.is_err_and(|e| e.kind() == std::io::ErrorKind::AddrInUse)
+}
+
+/// Wait up to `within` for those of `ports` that are taken. The rest is said by who
+/// publishes them.
+#[cfg(any(windows, test))]
+pub(crate) fn wait_for_ports(ports: &[(u16, u16, &'static str)], within: std::time::Duration) {
+    let deadline = std::time::Instant::now() + within;
+    for (host, _, proto) in ports {
+        while is_taken(*host, proto) && std::time::Instant::now() < deadline {
+            tracing::info!("port {host} is taken, trying again");
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+    }
+}
+
+/// The ports to publish: host, guest and transport ([`publish_protocol`]). The same
+/// one asked for twice is one.
+pub(crate) fn ports_to_publish(
+    asked: &[crate::config::PortMapping],
+) -> Result<Vec<(u16, u16, &'static str)>> {
+    let mut ports = Vec::new();
+    for pm in asked {
+        let port = (pm.host_port, pm.container_port, publish_protocol(pm)?);
+        if !ports.contains(&port) {
+            ports.push(port);
+        }
+    }
+    Ok(ports)
+}
+
+#[cfg(test)]
+mod publish_tests {
+    #[test]
+    fn a_port_asked_for_twice_is_published_once() {
+        let tcp = crate::config::PortMapping::tcp;
+        let mut udp = tcp(8080, 80);
+        udp.protocol = "udp".into();
+        let mut local = tcp(8080, 80);
+        local.bind_address = Some("127.0.0.1".into());
+        let asked = [tcp(8080, 80), udp, tcp(8080, 80), local, tcp(8080, 81)];
+        let ports = super::ports_to_publish(&asked).unwrap();
+        // (Two guest ports behind one of the host stay a mistake.)
+        let want = [(8080, 80, "tcp"), (8080, 80, "udp"), (8080, 81, "tcp")];
+        assert_eq!(ports, want);
+    }
+
+    #[test]
+    fn only_a_port_that_is_taken_is_waited_for() {
+        use std::time::{Duration, Instant};
+        let tcp = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let udp = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let (t, u) = (tcp.local_addr().unwrap(), udp.local_addr().unwrap());
+        assert!(super::is_taken(t.port(), "tcp") && super::is_taken(u.port(), "udp"));
+        let ports = [(t.port(), 80, "tcp"), (u.port(), 53, "udp")];
+        let limit = Duration::from_secs(60);
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                std::thread::sleep(Duration::from_millis(300));
+                drop((tcp, udp));
+            });
+            let since = Instant::now();
+            super::wait_for_ports(&ports, limit);
+            assert!((Duration::from_millis(250)..limit).contains(&since.elapsed()));
+        });
+        // One that nobody has takes no time, and one that stays taken only so long.
+        let since = Instant::now();
+        super::wait_for_ports(&ports, limit);
+        assert!(since.elapsed() < Duration::from_secs(5));
+        let _stays = std::net::TcpListener::bind(t).unwrap();
+        super::wait_for_ports(&ports, Duration::from_millis(300));
+        assert!(since.elapsed() < limit);
+    }
+
+    #[test]
+    fn a_port_is_published_on_loopback_or_refused() {
+        let mut pm = crate::config::PortMapping::tcp(8080, 80);
+        let said = |pm: &crate::config::PortMapping| {
+            super::publish_protocol(pm).map_err(|e| e.to_string())
+        };
+        assert_eq!(said(&pm), Ok("tcp"));
+        pm.protocol = "UDP".into();
+        for loopback in ["", "127.0.0.1", "localhost"] {
+            pm.bind_address = Some(loopback.into());
+            assert_eq!(said(&pm), Ok("udp"), "{loopback}");
+        }
+        for other in ["0.0.0.0", "192.168.1.5", "::", "::1", "example.org"] {
+            pm.bind_address = Some(other.into());
+            let why = said(&pm).unwrap_err();
+            assert!(why.contains("8080") && why.contains(other), "{why}");
+        }
+        pm.bind_address = None;
+        pm.protocol = "sctp".into();
+        assert!(said(&pm).unwrap_err().contains("sctp"));
     }
 }

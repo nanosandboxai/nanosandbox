@@ -419,7 +419,7 @@ pub fn info(
         let asked = t
             .pushing()
             .map_err(conflict)
-            .and_then(|repo| ask_remote(&repo, name, tools));
+            .and_then(|repo| ask_remote(t, &repo, name, tools));
         match asked {
             Ok(r) => remote = r,
             Err(e) => {
@@ -581,16 +581,18 @@ struct Remote {
     has: bool,
 }
 
-/// Ask the remote `origin` of `repo`, where it is pushed to, for its default
-/// branch and for `name`.
-fn ask_remote(repo: &UserRepo, name: &str, tools: &Tools) -> Result<Remote, ApiError> {
-    let mut cmd = tools.run_in("git", repo);
-    cmd.args(["remote", "get-url", "--push", "origin"]);
-    let url = run(cmd, "git remote")?;
-    let url = url.lines().next().unwrap_or_default();
+/// Ask the remote `origin` of `repo`, where `t` is pushed to, for its default
+/// branch and for `name`. Not when that is no place to push to.
+fn ask_remote(
+    t: &BranchTarget,
+    repo: &UserRepo,
+    name: &str,
+    tools: &Tools,
+) -> Result<Remote, ApiError> {
+    let url = push_address(t, repo, tools)?;
     let branch = format!("refs/heads/{name}");
     let mut cmd = tools.run_in("git", repo);
-    cmd.args(["ls-remote", "--symref", "--", url, "HEAD", &branch]);
+    cmd.args(["ls-remote", "--symref", "--", &url, "HEAD", &branch]);
     // (It mostly waits for the network.)
     let time = Duration::from_secs(45);
     let limits = Limits {
@@ -618,6 +620,65 @@ fn ask_remote(repo: &UserRepo, name: &str, tools: &Tools) -> Result<Remote, ApiE
         }
     }
     Ok(out)
+}
+
+/// The address a push of `t` from `repo` goes to. `Err` when it, or where the
+/// contents of files in Git LFS go, is a repository that a sandbox can change
+/// ([`crate::local_origin`]). Asked anew before each thing that goes there.
+fn push_address(t: &BranchTarget, repo: &UserRepo, tools: &Tools) -> Result<String, ApiError> {
+    let mut cmd = tools.run_in("git", repo);
+    cmd.args(["remote", "get-url", "--push", "--all", "origin"]);
+    let urls = run(cmd, "git remote")?;
+    let mut all: Vec<String> = urls.lines().map(str::to_string).collect();
+    let url = all.first().cloned().unwrap_or_default();
+    let (desktop, base, lfs) = match &t.of {
+        Of::Clone {
+            source, desktop, ..
+        } => {
+            let lfs = sandbox::folder_repo::lfs_servers_of(source);
+            (desktop.as_path(), repo.path(), lfs)
+        }
+        Of::Folder(f) => (f.desktop(), &*f.start.place.tree, f.start.lfs.clone()),
+    };
+    if !lfs.is_empty() {
+        let mut cmd = tools.run_in("git", repo);
+        cmd.args(["config", "--list", "-z"]);
+        let set = run(cmd, "git config")?;
+        for (_, address) in lfs {
+            all.extend(instead_of(&set, &address));
+            all.push(address);
+        }
+    }
+    let git = |at: &Path, args: &[&OsStr]| {
+        let origin = UserRepo::of(at, None)?;
+        let out = tools.run_in("git", &origin).args(args).output();
+        let out = out.map_err(|e| e.to_string())?;
+        match out.status.success() {
+            true => Ok(out.stdout),
+            false => Err(String::from_utf8_lossy(&out.stderr).trim().to_string()),
+        }
+    };
+    crate::local_origin::refuse(&all, base, desktop, &git).map_err(conflict)?;
+    Ok(url)
+}
+
+/// What the settings `set` (`git config --list -z`) have stand for `address`, for a
+/// push and else: git-lfs does as git here.
+fn instead_of(set: &str, address: &str) -> Vec<String> {
+    let of = |kind: &str| {
+        let rules = set.split('\0').filter_map(|s| {
+            let (name, short) = s.split_once('\n')?;
+            let base = name.strip_prefix("url.")?.strip_suffix(kind)?;
+            Some((base, address.strip_prefix(short)?))
+        });
+        // The longest one counts: what is left of the address is the shortest.
+        let best = rules.min_by_key(|(_, rest)| rest.len());
+        best.map(|(base, rest)| format!("{base}{rest}"))
+    };
+    [of(".insteadof"), of(".pushinsteadof")]
+        .into_iter()
+        .flatten()
+        .collect()
 }
 
 /// Why a push from the app's repository may lack settings the user's git has.
@@ -677,7 +738,7 @@ pub fn push(
             if !is_branch_name(branch) {
                 return Err(conflict("Not a valid branch name"));
             }
-            let remote = ask_remote(&from, branch, tools)?;
+            let remote = ask_remote(t, &from, branch, tools)?;
             if remote.default_branch.as_ref() == Some(branch) {
                 return Err(conflict(format!(
                     "Not pushed: {branch} is the default branch on origin."
@@ -691,10 +752,10 @@ pub fn push(
                 return Err(moved(&at.shown));
             }
             // (Which name is asked for depends on the default branch.)
-            let asked = ask_remote(&from, "HEAD", tools)?;
+            let asked = ask_remote(t, &from, "HEAD", tools)?;
             let remotes = asked.default_branch.as_deref();
             let name = f.name_for(&at, what.new_branch, known, remotes)?;
-            let remote = ask_remote(&from, &name, tools)?;
+            let remote = ask_remote(t, &from, &name, tools)?;
             if remote.has && f.needs_a_name(&at, remotes) && known != Some(&*name) {
                 return Err(conflict(format!(
                     "{name} is on origin already. Choose another branch name"
@@ -728,7 +789,7 @@ pub fn push(
             let tree = &t.place.tree;
             let tip = sandbox::project::publish_branch(source, tree, &name, commit, Some(&agreed))
                 .map_err(failed)?;
-            options.push("--set-upstream");
+            options.extend(["--set-upstream", "--recurse-submodules=no"]);
             (base.clone(), tip)
         }
         (_, Some((f, at))) => {
@@ -739,12 +800,15 @@ pub fn push(
         }
         (Of::Folder(_), None) => return Err(ApiError::internal("no folder")),
     };
+    push_address(t, &from, tools)?;
     push_lfs(&from, &format!("refs/heads/{name}"), &base, tools)?;
     // Nobody but the user writes there; if they did, it is not what was shown.
     let to = format!("refs/heads/{name}");
     if hgit(&from, &["rev-parse", &to]).as_deref() != Some(&*tip) {
         return Err(failed(sandbox::folder_repo::NEW_COMMITS.to_string()));
     }
+    // What was before may have taken long.
+    push_address(t, &from, tools)?;
     let spec = format!("{to}:{to}");
     let mut cmd = tools.run_in("git", &from);
     cmd.args(options).args(&lease).args(["origin", &spec]);

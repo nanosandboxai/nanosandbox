@@ -14,7 +14,10 @@ use nanosb_host::agent::{
     create_agent, spawn_supervisor_foreground, spawn_supervisor_with_pid, supervisor_exe_default,
     CreateAgent, CreateProgress, CreateStep,
 };
-use nanosb_host::deploy::SupervisorSpawn;
+use nanosb_host::deploy::{wait_for_running_at, SupervisorSpawn};
+use nanosb_host::starting::claim;
+use nanosb_host::supervisor::client::SupervisorClient;
+use nanosb_host::supervisor::SandboxState;
 
 /// These tests mutate process-global env vars (`NANOSB_HOME`, ...).
 static ENV_LOCK: Mutex<()> = Mutex::new(());
@@ -81,8 +84,8 @@ fn spawn_uses_explicit_exe() {
     );
 
     let sp = sample_spawn(&tmp, "explicit-exe-test");
-    let pid = spawn_supervisor_with_pid(&stub, &sp).unwrap();
-    assert!(pid > 0);
+    let spawned = spawn_supervisor_with_pid(&stub, &sp, &claim(&sp.sandbox_dir).unwrap()).unwrap();
+    assert!(spawned.pid > 0);
 
     let argv = wait_for_file(&argv_file);
     let argv: Vec<&str> = argv.lines().collect();
@@ -117,6 +120,37 @@ fn spawn_uses_explicit_exe() {
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
+/// The clone of a sandbox goes between the first look for it and the start: the
+/// start looks again once it can be seen, and starts nothing.
+#[test]
+fn a_start_whose_clone_has_just_gone_is_refused() {
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let tmp = tmp_dir("no-clone");
+    std::env::set_var("NANOSB_HOME", tmp.join("home"));
+    std::env::set_var("NANOSB_ADMISSION", "off");
+    let started = tmp.join("started");
+    let stub = tmp.join("stub-supervisor.sh");
+    write_script(&stub, &format!("echo __END__ > '{}'\n", started.display()));
+    let clone = tmp.join("home/clones/0123456789abcdef/1a2b3c4d");
+    let mut sp = sample_spawn(&tmp, "no-clone-test");
+    sp.extra_mounts_json = serde_json::json!([{
+        "tag": "t", "host_path": clone, "target": "/app", "readonly": false
+    }])
+    .to_string();
+    let start = || spawn_supervisor_with_pid(&stub, &sp, &claim(&sp.sandbox_dir).unwrap());
+
+    let why = start().unwrap_err().to_string();
+    assert_eq!(why, nanosb_host::agent::CLONE_REMOVED);
+    assert!(!started.exists());
+    std::fs::create_dir_all(&clone).unwrap();
+    start().unwrap();
+    wait_for_file(&started);
+
+    std::env::remove_var("NANOSB_ADMISSION");
+    std::env::remove_var("NANOSB_HOME");
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
 #[test]
 fn foreground_spawn_with_explicit_exe_is_reapable() {
     let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -130,7 +164,8 @@ fn foreground_spawn_with_explicit_exe_is_reapable() {
         "for a in \"$@\"; do [ \"$a\" = --foreground ] && exit 7; done\nexit 1\n",
     );
     let sp = sample_spawn(&tmp, "fg-explicit-test");
-    let mut child = spawn_supervisor_foreground(&stub, &sp).unwrap();
+    let (mut child, _) =
+        spawn_supervisor_foreground(&stub, &sp, &claim(&sp.sandbox_dir).unwrap()).unwrap();
     let status = child.wait().unwrap();
     assert_eq!(status.code(), Some(7), "--foreground must be passed");
 
@@ -210,6 +245,7 @@ fn create_agent_plans_spawns_and_waits_for_exec_channel() {
         resume_branch: false,
         resume_repo_branches: Vec::new(),
         before_spawn: None,
+        starting: None,
     })
     .unwrap();
 
@@ -299,6 +335,7 @@ fn create_agent_ignores_stale_stopped_state() {
         resume_branch: false,
         resume_repo_branches: Vec::new(),
         before_spawn: None,
+        starting: None,
     });
     let created = created.expect("stale stopped state must not fail create_agent");
     assert_eq!(created.name, "stale-state-test");
@@ -384,6 +421,7 @@ fn create_agent_cleans_up_when_the_sandbox_fails_after_spawn() {
         resume_branch: false,
         resume_repo_branches: Vec::new(),
         before_spawn: None,
+        starting: None,
     }) {
         Ok(_) => panic!("a sandbox in `error` must fail the create"),
         Err(e) => e.to_string(),
@@ -428,6 +466,94 @@ fn create_agent_cleans_up_when_the_sandbox_fails_after_spawn() {
     std::env::remove_var("NANOSB_GUEST_BIN_DIR");
     std::env::remove_var("NANOSB_HOME");
     let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// The folder of an ephemeral sandbox goes with a start that was stopped: its
+/// supervisor can't remove it, as the create holds the start until that one has
+/// ended. The record of a start that failed stays, as elsewhere.
+#[test]
+fn a_create_that_was_stopped_leaves_no_ephemeral_folder() {
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let tmp = tmp_dir("ephemeral");
+    std::env::set_var("NANOSB_HOME", tmp.join("home"));
+    std::env::set_var("NANOSB_ADMISSION", "off");
+    let writes = |name: &str, state: &str| {
+        let state = serde_json::json!({
+            "sandbox_name": name, "state": state, "pid": null, "exit_code": 0,
+            "started_at": "now", "config_hash": "x",
+        });
+        let file = tmp.join("home/sandboxes").join(name).join("state.json");
+        format!("printf '%s' '{state}' > '{}'\n", file.display())
+    };
+    let stays = |name: &str, body: &str, ephemeral: bool| {
+        let dir = tmp.join("home/sandboxes").join(name);
+        let stub = tmp.join(format!("{name}.sh"));
+        write_script(&stub, body);
+        let mut config = sandbox::AgentSandboxConfig::default();
+        config.sandbox.image = "claude".to_string();
+        config.sandbox.ephemeral = ephemeral;
+        let created = create_agent(CreateAgent {
+            config,
+            name: name.to_string(),
+            exe: stub,
+            on_progress: None,
+            branch_label: None,
+            resume_branch: false,
+            resume_repo_branches: Vec::new(),
+            before_spawn: None,
+            starting: None,
+        });
+        let why = created.err().unwrap().to_string();
+        // Where nothing else says why, the log its message points to does.
+        let log = dir.join("logs/supervisor.log").exists();
+        assert_eq!(log, dir.exists(), "{name}: {why}");
+        log
+    };
+    let stay = [
+        stays(
+            "stopped-ephemeral",
+            &writes("stopped-ephemeral", "stopped"),
+            true,
+        ),
+        stays(
+            "failed-ephemeral",
+            &writes("failed-ephemeral", "error"),
+            true,
+        ),
+        stays("stopped-kept", &writes("stopped-kept", "stopped"), false),
+        // It ended before its first state, or crashed after it.
+        stays("dead-ephemeral", "echo 'no library'; exit 1\n", true),
+        stays(
+            "crashed-ephemeral",
+            &writes("crashed-ephemeral", "starting"),
+            true,
+        ),
+    ];
+    // Given up while it was starting, and killed: it is `error` then, with nobody
+    // having seen how it ended, which is no failure that its state explains.
+    let dir = tmp.join("home/sandboxes/killed-ephemeral");
+    let claim = nanosb_host::starting::claim(&dir).unwrap();
+    std::fs::write(dir.join("config.json"), r#"{"ephemeral":true}"#).unwrap();
+    let mut supervisor = std::process::Command::new("sleep")
+        .arg("600")
+        .spawn()
+        .unwrap();
+    let state = serde_json::json!({
+        "sandbox_name": "killed-ephemeral", "state": "starting", "pid": null,
+        "exit_code": null, "started_at": "now", "config_hash": "x",
+        "supervisor_pid": supervisor.id(),
+    });
+    std::fs::write(dir.join("state.json"), state.to_string()).unwrap();
+    let done =
+        nanosb_host::agent::abort_failed_create("killed-ephemeral", supervisor.id(), None, &claim);
+    drop(claim);
+    let _ = supervisor.wait();
+    let killed_stays = dir.join("state.json").exists();
+    std::env::remove_var("NANOSB_ADMISSION");
+    std::env::remove_var("NANOSB_HOME");
+    let _ = std::fs::remove_dir_all(&tmp);
+    assert_eq!(stay, [false, true, true, true, true]);
+    assert!(!killed_stays, "{done}");
 }
 
 /// An isolated project's sandbox works in its clone: the workspace mount
@@ -481,6 +607,8 @@ fn create_agent_mounts_the_project_clone_not_the_source() {
         auto_sync: true,
     });
 
+    let named = Arc::new(Mutex::new(String::new()));
+    let hears = named.clone();
     let mut created = create_agent(CreateAgent {
         config,
         name: "clone-mount-test".to_string(),
@@ -489,7 +617,13 @@ fn create_agent_mounts_the_project_clone_not_the_source() {
         branch_label: None,
         resume_branch: false,
         resume_repo_branches: Vec::new(),
-        before_spawn: None,
+        before_spawn: Some(Box::new(move |dir, _| {
+            // While it was being made too: the claim says so before the copy.
+            let named = nanosb_host::starting::clone_named(dir).unwrap_or_default();
+            *hears.lock().unwrap() = named;
+            Ok(())
+        })),
+        starting: None,
     })
     .unwrap();
     let clone = created
@@ -497,6 +631,10 @@ fn create_agent_mounts_the_project_clone_not_the_source() {
         .as_ref()
         .and_then(|p| p.worktree_base.clone())
         .expect("an isolated project has a clone");
+    let named: serde_json::Value = serde_json::from_str(&named.lock().unwrap()).unwrap();
+    assert_eq!(named["clone"], serde_json::json!(clone));
+    let sandbox = home.join("sandboxes/clone-mount-test");
+    assert!(!sandbox.join(nanosb_host::starting::CLONE_FILE).exists());
 
     let argv = wait_for_file(&argv_file);
     let argv: Vec<&str> = argv.lines().collect();
@@ -577,6 +715,7 @@ fn create_agent_runs_before_spawn_ahead_of_the_supervisor() {
         branch_label: None,
         resume_branch: false,
         resume_repo_branches: Vec::new(),
+        starting: None,
         before_spawn: Some(Box::new(move |dir, (_sock, program, _args)| {
             record.lock().unwrap().push(program.clone());
             std::fs::write(dir.join("pane.json"), program)?;
@@ -604,6 +743,7 @@ fn create_agent_runs_before_spawn_ahead_of_the_supervisor() {
         resume_branch: false,
         resume_repo_branches: Vec::new(),
         before_spawn: Some(Box::new(|_, _| anyhow::bail!("disk full"))),
+        starting: None,
     }) {
         Ok(_) => panic!("a failing hook fails the create"),
         Err(e) => e.to_string(),
@@ -619,6 +759,82 @@ fn create_agent_runs_before_spawn_ahead_of_the_supervisor() {
     }
     std::env::remove_var("NANOSB_ADMISSION");
     std::env::remove_var("NANOSB_GUEST_BIN_DIR");
+    std::env::remove_var("NANOSB_HOME");
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// A name that ran before: until its new supervisor has written a state, the
+/// one of the last run says nothing about this start, however it ended.
+#[test]
+fn a_restart_does_not_read_the_last_runs_state() {
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let tmp = tmp_dir("last-run");
+    std::env::set_var("NANOSB_HOME", tmp.join("home"));
+    std::env::set_var("NANOSB_ADMISSION", "off");
+    let sp = sample_spawn(&tmp, "last-run-test");
+    std::fs::create_dir_all(&sp.sandbox_dir).unwrap();
+    let state = sp.sandbox_dir.join("state.json");
+    let client = SupervisorClient::at(sp.sandbox_dir.clone());
+
+    // Starts late, as on a busy computer, and says `starting` for a while.
+    let stub = tmp.join("stub-supervisor.sh");
+    let write = |s: &str, more: &str| {
+        format!(
+            "printf '%s' '{{\"sandbox_name\":\"b\",\"state\":\"{s}\",\"pid\":1,\"exit_code\":null,\
+             \"started_at\":\"new\",\"config_hash\":\"x\"}}' > {0}.tmp\nmv {0}.tmp {0}\n{more}\n",
+            state.display()
+        )
+    };
+    let body = format!(
+        "sleep 0.3\n{}{}",
+        write("starting", "sleep 0.3"),
+        write("running", "")
+    );
+    write_script(&stub, &body);
+
+    for (how, last) in [
+        ("stopped", r#""state":"stopped","exit_code":0"#),
+        (
+            "error",
+            r#""state":"error","exit_code":1,"failure":{"phase":"guest","reason":"the last run's"}"#,
+        ),
+        (
+            "ended",
+            r#""state":"stopped","exit_code":3,"workload_ended":true"#,
+        ),
+        // Its supervisor was killed.
+        ("running", r#""state":"running","exit_code":null"#),
+    ] {
+        let last = format!(
+            r#"{{"sandbox_name":"b","pid":null,"started_at":"old","config_hash":"x",{last}}}"#
+        );
+        std::fs::write(&state, last).unwrap();
+        let spawned =
+            spawn_supervisor_with_pid(&stub, &sp, &claim(&sp.sandbox_dir).unwrap()).unwrap();
+        wait_for_running_at(&client, &spawned, Duration::from_secs(10), &mut |_| {})
+            .unwrap_or_else(|e| panic!("after {how}: {e}"));
+        let now = client.read_state().unwrap();
+        assert_eq!(now.started_at, "new", "after {how}");
+        assert_eq!(now.state, SandboxState::Running, "after {how}");
+    }
+
+    // One that is refused or can't be spawned leaves the last run's state.
+    let last = std::fs::read(&state).unwrap();
+    spawn_supervisor_with_pid(
+        &tmp.join("no-such-program"),
+        &sp,
+        &claim(&sp.sandbox_dir).unwrap(),
+    )
+    .unwrap_err();
+    std::env::remove_var("NANOSB_ADMISSION");
+    std::env::set_var("NANOSB_MAX_VMS", "0");
+    let refused =
+        spawn_supervisor_with_pid(&stub, &sp, &claim(&sp.sandbox_dir).unwrap()).unwrap_err();
+    std::env::remove_var("NANOSB_MAX_VMS");
+    assert!(refused.to_string().contains("cap reached"), "{refused}");
+    assert_eq!(std::fs::read(&state).unwrap(), last);
+
+    std::env::remove_var("NANOSB_ADMISSION");
     std::env::remove_var("NANOSB_HOME");
     let _ = std::fs::remove_dir_all(&tmp);
 }

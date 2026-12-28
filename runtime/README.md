@@ -82,9 +82,16 @@ in `crates/runtime/src/lib.rs`.
 
 Image pulls verify registry certificates against an explicit root store: the
 OS trust store (macOS keychains with their trust settings; on Linux the
-system CA bundle, or `SSL_CERT_FILE` / `SSL_CERT_DIR`), so corporate or
-locally added CAs work. When the OS set is empty or cannot be loaded, the
-bundled Mozilla roots are used. The same code serves every front door
+system CA bundle; on Windows the certificate store), or, on every system, the
+certificates named by `SSL_CERT_FILE` / `SSL_CERT_DIR` in place of it, so
+corporate or locally added CAs work. When that set is empty or cannot be
+loaded, the bundled Mozilla roots are used. Windows also
+adds the bundled roots to its OS set: it puts a root in its store only when its
+own TLS first needs it, so a fresh machine's store lacks roots such as Docker
+Hub's. A root an administrator removed from the Windows store is therefore
+still trusted if the bundled set has it. With `SSL_CERT_FILE` or
+`SSL_CERT_DIR` set, Windows adds nothing to the list you chose. The same code
+serves every front door
 (`nanosb pull`/`run`, `nanosb supervise`, the `nanosb-runtime` helper and the
 desktop app). Pulls no longer use the macOS platform verifier, so revocation
 is not checked through the OS; a registry configured with `skip_tls_verify`
@@ -95,10 +102,30 @@ still skips verification. See `crates/runtime/src/tls_roots.rs`.
 A registry connection must be made within 15 s and may not go 30 s without a
 byte. A layer or the config blob that breaks off is tried again, from where it
 stopped if the registry sends parts, until three tries in a row bring nothing
-new; the progress never runs backwards. Not tried again: an answer that will be
-the same the next time (401, 403, 404, a wrong digest). A pull that fails keeps
-the layers that came, and the next one goes on with them. See
-`crates/runtime/src/blob_download.rs`.
+new; the progress never runs backwards. The same for one that a server does not
+have at the moment (404, or an error of its own, 5xx): each try asks the
+registry itself again, which often sends to a download address that lasts only
+for a short time. Not tried again: an answer that will be the same the next
+time (401, 403, a pull limit, a wrong digest). The manifest is tried three
+times too when the connection breaks or for 5xx, and the token that a registry
+gives for it whatever the failure; then the manifest is asked for without one.
+A password is sent only once when the token server answers at all: if it is
+refused, the pull goes on without the sign-in, which is enough for a public
+image. A missing manifest, 401, 403 and a pull limit are told at once, the last
+with what helps (`docker login`). A registry that has too many requests at the
+moment (429 without a word of pulls) is asked again after 2 s and after 4 s,
+for the manifest, a layer and the token (not with a password, see above). A
+sandbox start whose image is complete in the cache asks the registry once, and
+waits 5 s for its answer (the time of Docker's credential helper does not
+count): without one it starts with the cached image, and a notice says so. When
+nothing answers at all (no network, an unknown name, or no connection to the
+registry within those 5 s), the notice only comes once the registry's last word
+on the image is 24 h old. It does the same when a newer image can't be pulled
+whole. With the pull policy `missing` a start asks only for an image that is
+not whole here, with `never` not at all. A pull that fails keeps the layers
+that came, and the next one goes on with them. See
+`crates/runtime/src/blob_download.rs`. A start holds the cache lock until its
+root is made, and `nanosb cache prune` waits up to 10 s for that and for pulls.
 
 ### Firmware library (`libkrunfw`)
 
@@ -139,16 +166,36 @@ whiteouts are applied while extracting (`.wh.<name>` deletes `<name>` from
 lower layers, `.wh..wh..opq` empties the directory of lower-layer content)
 and are never written, and a whiteout never acts through a symlink. Each
 entry's image uid/gid/mode is stored in the `user.containers.override_stat`
-xattr on macOS, which libkrun's virtiofs reports to the guest; on the host
-every file stays readable (and every directory writable) by its owner, so a
-`0000` file in the image reads as `0400` on Linux.
+xattr where the host user cannot chown (macOS, and Linux as an unprivileged
+user), which libkrun's virtiofs reports to the guest. On such a Linux host the
+files themselves get only the server's own access (0600, folders 0700).
+Extracted as root on Linux nothing is recorded, and every file stays readable
+(and every directory writable) by its owner: a `0000` file reads as `0400`.
+
+On Linux "unprivileged" means without an effective `CAP_SETUID`, whatever the
+uid, as libkrun's server decides it. For such a user:
+
+- The file system `NANOSB_HOME` is on must have `user.*` xattrs, in every disk
+  mode (tmpfs has them since Linux 6.6, many NFS mounts do not); otherwise the
+  start fails and says so.
+- With a directory root (`NANOSB_OCI_ROOTFS=dir`) an entry without a recorded
+  owner is root's in the guest. The runtime records the owner of what it makes:
+  the workload's home, the folders for mounts and what patches add in it are the
+  workload's; the rest, `/.nanosb_user.json` and the `agent` share are root's
+  (the share 0755, since a sandbox with a `user` runs the agent from it; its env
+  file is 0600). A patch's `mode` goes into the record.
+- A directory root kept from an older version has no records, so its files are
+  root's in the guest until the sandbox gets a new root (stop and start, or
+  recreate it). The image cache is rebuilt once; its stamp also names where the
+  owners are, so root and an unprivileged user never use each other's entry.
 
 The first create of an image extracts it once into the rootfs cache,
 `extracted/<image config digest>/rootfs` plus a `format` stamp. The tree is
 built in a temp dir beside it and renamed into place, so the cache is always
 a pristine extraction (never a sandbox's modified rootfs) and a failed build
 leaves nothing behind; an entry without the current stamp (older versions,
-which kept whiteout files in the tree) is rebuilt. Every create then clones
+which kept whiteout files in the tree or, on Linux, recorded no owners) is
+rebuilt. Every create then clones
 the cached tree: APFS `clonefile` on macOS (copy-on-write, about 0.1–0.3 s
 for the 1.2 GB Claude image; hard links become separate copy-on-write
 files), a file copy on Linux (`copy_file_range`, which reflinks on
@@ -157,7 +204,8 @@ device nodes skipped). Extraction streams each layer straight from its blob,
 decompressing on a read-ahead thread; it no longer writes decompressed
 `<layer>.tar` files (ones left by older versions are still used, and
 `nanosb cache prune` removes them). Removing the image (`image_remove`) or
-`nanosb cache prune --all` removes the cache entry. See `crates/runtime/src/image.rs` (`create_rootfs`).
+`nanosb cache prune --all` removes the cache entry (not the disk that a sandbox has as
+its root, from its start until it is over). See `crates/runtime/src/image.rs` (`create_rootfs`).
 
 ## Build Instructions
 

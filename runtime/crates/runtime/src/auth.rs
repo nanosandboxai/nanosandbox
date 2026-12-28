@@ -27,6 +27,17 @@ struct AuthEntry {
     password: Option<String>,
 }
 
+/// What a credential helper answers to `get`.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct HelperAnswer {
+    username: String,
+    secret: String,
+}
+
+/// How long a credential helper may take: long enough to unlock a keychain by hand.
+const HELPER_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// Credential store for registry authentication
 #[derive(Debug)]
 pub struct CredentialStore {
@@ -36,6 +47,11 @@ pub struct CredentialStore {
     default_helper: Option<String>,
     /// Per-registry credential helpers
     cred_helpers: HashMap<String, String>,
+    helper_wait: std::time::Duration,
+    /// Where the helpers are, when not on the `PATH`.
+    helpers_in: Option<PathBuf>,
+    /// The helper that did not answer in time, and what the user is told.
+    silent: std::sync::Mutex<Option<(String, String)>>,
 }
 
 impl CredentialStore {
@@ -45,7 +61,19 @@ impl CredentialStore {
             credentials: HashMap::new(),
             default_helper: None,
             cred_helpers: HashMap::new(),
+            helper_wait: HELPER_WAIT,
+            helpers_in: None,
+            silent: Default::default(),
         }
+    }
+
+    /// One that asks `docker-credential-<helper>` in `dir`. (Its test has a script for one.)
+    #[cfg(all(test, unix))]
+    pub(crate) fn asking(dir: &std::path::Path, helper: &str) -> Self {
+        let mut store = Self::empty();
+        store.default_helper = Some(helper.to_string());
+        store.helpers_in = Some(dir.to_path_buf());
+        store
     }
 
     /// Load credentials from default Docker config locations
@@ -92,6 +120,9 @@ impl CredentialStore {
             credentials,
             default_helper,
             cred_helpers,
+            helper_wait: HELPER_WAIT,
+            helpers_in: None,
+            silent: Default::default(),
         })
     }
 
@@ -109,10 +140,12 @@ impl CredentialStore {
             paths.push(config_dir.join("containers").join("auth.json"));
         }
 
-        // ~/.docker/config.json (Docker default)
-        if let Some(home) = dirs::home_dir() {
-            paths.push(home.join(".docker").join("config.json"));
-        }
+        // $DOCKER_CONFIG/config.json, else ~/.docker/config.json, as Docker does
+        let docker = match std::env::var_os("DOCKER_CONFIG").filter(|d| !d.is_empty()) {
+            Some(dir) => Some(PathBuf::from(dir)),
+            None => dirs::home_dir().map(|home| home.join(".docker")),
+        };
+        paths.extend(docker.map(|dir| dir.join("config.json")));
 
         paths
     }
@@ -197,30 +230,65 @@ impl CredentialStore {
         RegistryAuth::Anonymous
     }
 
-    /// Get credentials from a credential helper
-    fn get_from_helper(&self, _helper: &str, registry: &str) -> Option<RegistryAuth> {
-        debug!("Attempting to get credentials for registry: {}", registry);
-
-        // Use docker_credential crate to get credentials
-        // It automatically handles the credential helper based on config.json
-        match docker_credential::get_credential(registry) {
-            Ok(cred) => {
-                debug!("Got credentials for {}", registry);
-                match cred {
-                    docker_credential::DockerCredential::UsernamePassword(user, pass) => {
-                        Some(RegistryAuth::Basic(user, pass))
-                    }
-                    docker_credential::DockerCredential::IdentityToken(token) => {
-                        // Identity tokens are typically used as password with empty username
-                        Some(RegistryAuth::Basic(String::new(), token))
-                    }
-                }
+    /// Ask the credential helper `docker-credential-<helper>` for the sign-in to
+    /// `registry`. One that has none says so by its exit code. One that does not
+    /// answer is ended, not asked again, and noted ([`Self::notice`]).
+    fn get_from_helper(&self, helper: &str, registry: &str) -> Option<RegistryAuth> {
+        use nanosb_platform::limited::{run, Limits, Stopped};
+        let mut silent = self.silent.lock().unwrap_or_else(|e| e.into_inner());
+        if silent.as_ref().is_some_and(|(name, _)| name == helper) {
+            return None;
+        }
+        let program = format!("docker-credential-{helper}");
+        debug!("Asking {program} for the sign-in to {registry}");
+        let mut ask = match &self.helpers_in {
+            Some(dir) => std::process::Command::new(dir.join(&program)),
+            None => std::process::Command::new(&program),
+        };
+        ask.arg("get");
+        let limits = Limits {
+            time: self.helper_wait,
+            // It may be waiting for the user, who is asked for a password.
+            idle: self.helper_wait,
+            memory: 1 << 30,
+            output: 1 << 20,
+            cut_output: false,
+        };
+        let answer = match run(ask, registry.as_bytes().to_vec(), limits) {
+            Ok(done) if done.status.success() => done.stdout,
+            Ok(_) => {
+                debug!("{program} has no sign-in for {registry}");
+                return None;
+            }
+            Err(Stopped::Time | Stopped::Idle) => {
+                let notice = format!(
+                    "The sign-in for {registry} was not used: Docker's credential helper ({program}) did not answer within {} s. Start Docker again, or sign in there again",
+                    self.helper_wait.as_secs()
+                );
+                warn!("{notice}");
+                *silent = Some((helper.to_string(), notice));
+                return None;
             }
             Err(e) => {
-                debug!("Credential retrieval failed for {}: {:?}", registry, e);
+                warn!("{program} was asked for the sign-in to {registry}: {e}");
+                return None;
+            }
+        };
+        match serde_json::from_slice::<HelperAnswer>(&answer) {
+            // An identity token is used as password with an empty user name.
+            Ok(a) if a.username == "<token>" => Some(RegistryAuth::Basic(String::new(), a.secret)),
+            Ok(a) => Some(RegistryAuth::Basic(a.username, a.secret)),
+            Err(_) => {
+                warn!("{program} gave no answer that can be read");
                 None
             }
         }
+    }
+
+    /// What the user has to know of the sign-ins: a helper that did not answer.
+    pub fn notice(&self) -> Option<String> {
+        let silent = self.silent.lock().unwrap_or_else(|e| e.into_inner());
+        silent.as_ref().map(|(_, notice)| notice.clone())
     }
 
     /// Check if credentials exist for a registry
@@ -353,6 +421,52 @@ mod tests {
             }
             _ => panic!("Expected Basic auth"),
         }
+    }
+
+    /// A stand-in for a helper that answers for some registries, and never for the
+    /// others.
+    #[cfg(unix)]
+    #[test]
+    fn a_helper_that_does_not_answer_is_not_waited_for_for_ever() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = TempDir::new().unwrap();
+        let script = tmp.path().join("docker-credential-t");
+        let text = r#"#!/bin/sh
+registry=$(cat)
+echo "$1 $registry" >> "$0.asked"
+case $registry in
+  good.io) echo '{"ServerURL":"","Username":"me","Secret":"pw"}' ;;
+  token.io) echo '{"Username":"<token>","Secret":"t"}' ;;
+  none.io) echo 'credentials not found'; exit 1 ;;
+  *) sleep 600 ;;
+esac
+"#;
+        std::fs::write(&script, text).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let config = tmp.path().join("config.json");
+        std::fs::write(&config, r#"{"credsStore":"t"}"#).unwrap();
+        let mut store = CredentialStore::load_from_paths(&[config]).unwrap();
+        store.helpers_in = Some(tmp.path().to_path_buf());
+        store.add_credentials("silent.io", "stored".into(), "s".into());
+
+        let basic = |user: &str, pass: &str| RegistryAuth::Basic(user.into(), pass.into());
+        assert_eq!(store.get_auth("good.io"), basic("me", "pw"));
+        assert_eq!(store.get_auth("token.io"), basic("", "t"));
+        assert_eq!(store.get_auth("none.io"), RegistryAuth::Anonymous);
+        assert_eq!(store.notice(), None);
+
+        store.helper_wait = std::time::Duration::from_secs(1);
+        let start = std::time::Instant::now();
+        assert_eq!(store.get_auth("other.io"), RegistryAuth::Anonymous);
+        assert_eq!(store.get_auth("silent.io"), basic("stored", "s"));
+        assert!(start.elapsed() < std::time::Duration::from_secs(20));
+        let notice = store.notice().unwrap();
+        assert!(notice.contains("other.io") && notice.contains("docker-credential-t"));
+        let asked = std::fs::read_to_string(tmp.path().join("docker-credential-t.asked"));
+        assert_eq!(
+            asked.unwrap(),
+            "get good.io\nget token.io\nget none.io\nget other.io\n"
+        );
     }
 
     #[test]

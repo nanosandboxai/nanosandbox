@@ -393,6 +393,44 @@ pub struct OciBundle {
     pub config_path: std::path::PathBuf,
     /// Path to rootfs
     pub rootfs_path: std::path::PathBuf,
+    /// Held while the sandbox of this process has the bundle ([`IN_USE_FILE`]).
+    in_use: Option<std::fs::File>,
+}
+
+/// The file in a bundle that its sandbox's process keeps locked: the name of a
+/// bundle says nothing about whose it is.
+pub(crate) const IN_USE_FILE: &str = "in-use.lock";
+
+/// The file in a bundle with the name of the cached disk that is its sandbox's root.
+const ROOT_DISK_FILE: &str = "root-disk";
+
+/// The cached disks that the sandboxes of the bundles in `bundles` have as their roots,
+/// also while they are being started. A sandbox that is over needs none.
+pub(crate) fn root_disks_in_use(bundles: &Path) -> std::collections::HashSet<std::ffi::OsString> {
+    let entries = std::fs::read_dir(bundles).into_iter().flatten().flatten();
+    entries
+        .map(|bundle| bundle.path())
+        .filter(|bundle| {
+            // (Where nobody can tell, it counts.)
+            let held = nanosb_platform::sys::is_locked(&bundle.join(IN_USE_FILE));
+            held.unwrap_or(true)
+        })
+        .filter_map(|bundle| std::fs::read_to_string(bundle.join(ROOT_DISK_FILE)).ok())
+        .map(Into::into)
+        .collect()
+}
+
+/// Lock the bundle at `path`, which this process made. Without locks (some network
+/// drives) it is used without: then nobody can tell, and it is kept.
+fn mark_in_use(path: &Path) -> Option<std::fs::File> {
+    let file = path.join(IN_USE_FILE);
+    match nanosb_platform::sys::try_lock_exclusive(&file) {
+        Ok(held) => held,
+        Err(e) => {
+            tracing::warn!("{}", nanosb_platform::sys::no_lock(&file, &e));
+            None
+        }
+    }
 }
 
 impl OciBundle {
@@ -416,6 +454,7 @@ impl OciBundle {
         })?;
 
         Ok(Self {
+            in_use: mark_in_use(&bundle_path),
             path: bundle_path,
             config_path,
             rootfs_path,
@@ -481,10 +520,28 @@ impl OciBundle {
         }
 
         Ok(Self {
+            in_use: mark_in_use(&bundle_path),
             path: bundle_path,
             config_path,
             rootfs_path: rootfs_link,
         })
+    }
+
+    /// The cached disk `disk` is the sandbox's root: no removal takes it while the sandbox
+    /// has this bundle ([`root_disks_in_use`]). Said while the cache is held.
+    pub(crate) fn has_root_disk(&self, disk: &Path) -> std::io::Result<()> {
+        let name = disk.file_name().unwrap_or_default().to_string_lossy();
+        std::fs::write(self.path.join(ROOT_DISK_FILE), &*name)
+    }
+
+    /// Delete the bundle: its sandbox is over.
+    pub fn remove(mut self) -> std::io::Result<()> {
+        // (Windows does not delete a folder with an open file in it.)
+        drop(self.in_use.take());
+        match std::fs::remove_dir_all(&self.path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            done => done,
+        }
     }
 
     /// Write the OCI config to the bundle

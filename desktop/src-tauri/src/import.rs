@@ -99,6 +99,9 @@ pub struct ImportEntry {
     pub existing: Option<ExistingState>,
     /// What Apply does; `None` when the entry is invalid.
     pub action: Option<ImportAction>,
+    /// Where the sandbox will work, when that needs saying: in the project
+    /// folder itself (Windows, [`nanosb_host::apply::ApplyPlan::notice`]).
+    pub notice: Option<String>,
     pub error: Option<String>,
 }
 
@@ -214,6 +217,7 @@ fn label(c: &mut sandbox::AgentSandboxConfig) {
         .as_ref()
         .map(|p| p.path.display().to_string());
     let labels = &mut c.sandbox.labels;
+    labels.insert(label_keys::IMPORTED.into(), "true".into());
     if let Some(a) = agent {
         labels.insert(label_keys::AGENT.into(), a);
     }
@@ -312,6 +316,7 @@ fn invalid_entry(key: String, name: String, error: String) -> ImportEntry {
         mounts: Vec::new(),
         existing: None,
         action: None,
+        notice: None,
         error: Some(error),
     }
 }
@@ -351,6 +356,7 @@ fn describe(key: String, c: &sandbox::AgentSandboxConfig) -> ImportEntry {
             .collect(),
         existing: None,
         action: None,
+        notice: None,
         error: None,
     }
 }
@@ -382,9 +388,14 @@ pub fn preview(
             Ok(mut c) => {
                 label(&mut c);
                 let mut entry = describe(key, &c);
-                match plan_apply(&c, &sandboxes_root.join(&c.sandbox.name), force) {
+                match plan_apply(
+                    &c,
+                    &nanosb_protocol::dir_of(sandboxes_root, &c.sandbox.name),
+                    force,
+                ) {
                     Ok(p) => {
                         entry.action = Some(p.action.into());
+                        entry.notice = p.said();
                         entry.existing = match p.action {
                             ApplyAction::Created => None,
                             _ if p.running => Some(ExistingState::Running),
@@ -602,7 +613,7 @@ fn record_skills(
                 .unwrap_or_default();
             sandbox_skills::finish_recreate(
                 home,
-                &env.sandboxes_root.join(name),
+                &nanosb_protocol::dir_of(&env.sandboxes_root, name),
                 name,
                 &previous,
                 record,
@@ -634,7 +645,7 @@ fn record_mcp(
             sandbox_mcp::prune_routes(env.broker, name, &Default::default());
             sandbox_mcp::record_created(
                 home,
-                &env.sandboxes_root.join(name),
+                &nanosb_protocol::dir_of(&env.sandboxes_root, name),
                 name,
                 record,
                 env.now_ms,
@@ -666,7 +677,7 @@ fn recreate_check(
         return Ok(());
     };
     sandbox_skills::check_import_recreate(
-        &env.sandboxes_root.join(name),
+        &nanosb_protocol::dir_of(&env.sandboxes_root, name),
         &previous.written,
         record,
         config,
@@ -727,8 +738,12 @@ pub fn run_import(
         .iter()
         .map(|c| {
             let name = &c.sandbox.name;
-            plan_apply(c, &env.sandboxes_root.join(name), force)
-                .map_err(|e| conflict(format!("{name}: {e:#}")))
+            plan_apply(
+                c,
+                &nanosb_protocol::dir_of(&env.sandboxes_root, name),
+                force,
+            )
+            .map_err(|e| conflict(format!("{name}: {e:#}")))
         })
         .collect::<Result<Vec<_>, _>>()?;
 

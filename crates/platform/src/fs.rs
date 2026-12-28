@@ -43,6 +43,30 @@ pub fn replace_file(tmp: &Path, dst: &Path) -> io::Result<()> {
     return crate::fs_windows::replace_file(tmp, dst);
 }
 
+/// Moves `from` to `to`, where there is no file, for one caller only: of many
+/// that take `from` at the same time one has it at its `to`, the others get an
+/// error.
+///
+/// - Unix: `rename(2)`.
+/// - Windows: a rename moves the file that was opened, wherever it is by then. Two
+///   `std::fs::rename` that both opened `from` both succeed, and the second takes
+///   the file away from the first one's `to`. So it is opened for this caller
+///   alone: `from` that another program has open is an error, too.
+pub fn take_file(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    return std::fs::rename(from, to);
+    #[cfg(windows)]
+    return crate::fs_windows::take_file(from, to);
+}
+
+/// Make the empty folder at `path` one in which names that differ only in case
+/// are different files, as the share does when a sandbox starts; folders made in
+/// it are the same. An error where the volume can't (FAT).
+#[cfg(windows)]
+pub fn make_case_sensitive(path: &Path) -> io::Result<()> {
+    crate::fs_windows::make_case_sensitive(path)
+}
+
 /// What identifies a file or directory on its volume: `(volume, id)`.
 ///
 /// - Unix: `(st_dev, st_ino)`, the inode in the first 8 bytes of `id`
@@ -73,6 +97,29 @@ pub fn path_file_id(path: &Path) -> io::Result<FileId> {
     return crate::fs_unix::path_file_id(path);
     #[cfg(windows)]
     return crate::fs_windows::path_file_id(path);
+}
+
+/// What of the file at `path` stays the same while it exists, also when it is renamed: its
+/// [`FileId`] without the volume, whose number can be another one after the computer
+/// restarted, and when it was made (nanoseconds since 1970), as a new file may get the number
+/// of one that is gone.
+pub fn lasting_id(path: &Path) -> Option<([u8; 16], Option<u64>)> {
+    let (_, id) = path_file_id(path).ok()?;
+    let made = std::fs::metadata(path).and_then(|m| m.created()).ok();
+    let made = made.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
+    Some((id, made.and_then(|d| u64::try_from(d.as_nanos()).ok())))
+}
+
+/// Whether the open `lock` is the file at `path`, and not one that was removed: what
+/// a lock file that is deleted by its holder has to be asked once it is locked.
+/// Where the file system tells no ids, that there is a file is all to go by.
+pub fn is_at(lock: &File, path: &Path) -> bool {
+    match (file_id(lock), path_file_id(path)) {
+        (Ok(held), Ok(there)) => held == there,
+        // (Not looked for again: another one's may be there by now.)
+        (_, Err(e)) if e.kind() == io::ErrorKind::NotFound => false,
+        _ => path.exists(),
+    }
 }
 
 /// The error for a link refused by [`open_nofollow`] on Windows.
@@ -126,6 +173,37 @@ mod tests {
         let mut s = String::new();
         open_nofollow(path).unwrap().read_to_string(&mut s).unwrap();
         s
+    }
+
+    #[test]
+    fn a_file_is_taken_by_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let from = dir.path().join("spare é");
+        for round in 0..200 {
+            std::fs::write(&from, "x").unwrap();
+            let start = std::sync::Barrier::new(8);
+            let took: Vec<PathBuf> = std::thread::scope(|s| {
+                let all: Vec<_> = (0..8)
+                    .map(|n| {
+                        let to = dir.path().join(format!("{round}-{n}"));
+                        let (from, start) = (&from, &start);
+                        s.spawn(move || {
+                            start.wait();
+                            take_file(from, &to).is_ok().then_some(to)
+                        })
+                    })
+                    .collect();
+                all.into_iter().filter_map(|t| t.join().unwrap()).collect()
+            });
+            // On Windows they can all have been in each other's way.
+            assert!(
+                took.len() == 1 || cfg!(windows) && took.is_empty(),
+                "{took:?}"
+            );
+            assert!(took.iter().all(|to| to.exists()), "taken away again");
+        }
+        let missing = take_file(&dir.path().join("none"), &dir.path().join("to"));
+        assert_eq!(missing.unwrap_err().kind(), io::ErrorKind::NotFound);
     }
 
     /// A directory under `root` whose path is over 260 characters and has

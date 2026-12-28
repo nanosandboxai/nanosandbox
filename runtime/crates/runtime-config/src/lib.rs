@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 pub mod firmware;
+pub mod own_disk;
 pub use firmware::{
     firmware_dir, firmware_dir_for, firmware_dir_in, install_root, runtime_dir, runtime_dir_from,
     LIBKRUNFW, RUNTIME_DIR_ENV,
@@ -40,6 +41,25 @@ pub enum WorkspaceMode {
     Isolated,
     /// Mount the source project directory read-write directly (legacy opt-in).
     Shared,
+}
+
+/// When a start asks the image's registry (`SandboxSpec.pull_policy`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum PullPolicy {
+    /// Once its last word is older than `NANOSB_IMAGE_MAX_AGE_SECS`.
+    #[default]
+    Always,
+    /// Only when the image is not here, or not whole.
+    Missing,
+    /// Never: such an image is refused.
+    Never,
+}
+
+impl PullPolicy {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 /// Console I/O specification for the "next" runtime mode.
@@ -78,6 +98,25 @@ impl Default for ConsoleSpec {
 /// the exec agent answers. Missing when there is nothing.
 pub const BOOT_NOTICES_PATH: &str = "/.nanosb/notices";
 
+/// Where the host puts the sources of patches in the boot root of a disk root, for
+/// `exec-agent boot`, which reads them once the new root is up.
+pub const PATCH_STAGE_DIR: &str = "/.nanosb/stage";
+
+/// What the error of a start says when the disk image that the user gave as the root is not
+/// the one that the sandbox's own disk was made over. Only a new disk helps, or the old image.
+pub const ROOT_IMAGE_CHANGED: &str =
+    "the disk image of the root is another one than the sandbox's disk was made over";
+
+/// Beginning of the names of such disks once the sandbox has a new one: they are kept in its
+/// folder, `rw-other-image.ext4`, `rw-other-image-2.ext4`, …
+pub const OTHER_IMAGE_DISK: &str = "rw-other-image";
+
+/// Whether an image's root is to be a folder and not a disk (`NANOSB_OCI_ROOTFS=dir`; not
+/// on Windows, which has no such root).
+pub fn image_root_is_folder() -> bool {
+    !cfg!(windows) && std::env::var("NANOSB_OCI_ROOTFS").is_ok_and(|v| v.trim() == "dir")
+}
+
 /// In the boot root of a disk root (shared with a macOS or Linux host): not
 /// empty once the workload's program runs.
 pub const WORKLOAD_RAN_FILE: &str = "/.nanosb/workload-ran";
@@ -89,6 +128,18 @@ pub const AGENT_KNOWS_GIVE: &str = "exec-agent verb give";
 /// Names the file for that sign where the boot root is not shared with the host
 /// (Windows): a guest path in a share. Never in the workload's environment.
 pub const WORKLOAD_RAN_ENV: &str = "NANOSB_WORKLOAD_RAN_FILE";
+
+/// The line `exec-agent boot` writes to its stderr when the boot is over, before
+/// anything but itself can write there. The workload has the same stream next: a host
+/// that asks for the line knows by it what the boot said, and takes it out. Never in the workload's environment. Every agent that writes it
+/// has this name in its file ([`agent_marks_boot_end`]).
+pub const BOOT_END_ENV: &str = "NANOSB_BOOT_END_MARK";
+
+/// Whether the guest agent in `file` knows [`BOOT_END_ENV`].
+pub fn agent_marks_boot_end(file: &[u8]) -> bool {
+    let name = BOOT_END_ENV.as_bytes();
+    file.windows(name.len()).any(|w| w == name)
+}
 
 /// Seconds the guest keeps the VM up after its workload ended, for the host to
 /// save the work that only the guest's disk holds (Windows' isolated
@@ -141,6 +192,10 @@ pub struct SandboxConfig {
 
     /// OCI image reference (e.g., "ghcr.io/nanosandboxai/nanosandbox/claude:latest")
     pub image: String,
+
+    /// When a start asks the image's registry.
+    #[serde(default, skip_serializing_if = "PullPolicy::is_default")]
+    pub pull_policy: PullPolicy,
 
     /// CPU cores to allocate
     #[serde(default = "default_cpus")]
@@ -197,7 +252,8 @@ pub struct SandboxConfig {
     pub project: Option<ProjectConfig>,
 
     /// SSH public key to pass via kernel cmdline for FUSE mode.
-    /// Set internally by the sandbox layer; not exposed to users.
+    /// Set internally by the sandbox layer; not exposed to users. No effect: no
+    /// driver reads it.
     #[serde(default, skip_serializing)]
     pub ssh_pubkey: Option<String>,
 
@@ -226,13 +282,13 @@ pub struct SandboxConfig {
     #[serde(default)]
     pub workspace_mode: WorkspaceMode,
 
-    /// Max inodes the guest may create (0 = unlimited). Opt-in.
+    /// Max inodes the guest may create. No effect: nothing enforces it.
     #[serde(default)]
     pub max_inodes: u64,
     /// Max processes the guest may run (0 = unlimited). Opt-in.
     #[serde(default)]
     pub max_pids: u32,
-    /// Guest disk I/O limit in bytes/sec (0 = unlimited). Opt-in.
+    /// Guest disk I/O limit in bytes/sec. No effect: nothing enforces it.
     #[serde(default)]
     pub io_bps: u64,
 
@@ -248,10 +304,17 @@ pub struct SandboxConfig {
 
     /// Where a disk-image sandbox keeps its writable disk (Windows: the
     /// supervisor's sandbox dir, so the disk outlives a supervisor restart
-    /// and snapshots carry it). `None`: the sandbox's bundle dir. Set by the
-    /// supervisor at boot, never part of a stored config.
+    /// and snapshots carry it). `None`: the sandbox's bundle dir. For a root
+    /// that is a folder, where the host learns that its workload ran. Set by
+    /// the supervisor at boot, never part of a stored config.
     #[serde(default, skip_serializing)]
     pub disk_dir: Option<std::path::PathBuf>,
+
+    /// Whoever starts this reads the console through what takes out the line that ends
+    /// the boot ([`BOOT_END_ENV`]): only then the guest writes it. Set by the
+    /// supervisor at boot, never part of a stored config.
+    #[serde(default, skip_serializing)]
+    pub hears_boot: bool,
 
     /// Console I/O specification for next mode.
     /// Ignored in legacy mode.
@@ -304,7 +367,7 @@ pub struct SandboxConfig {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub registry: Vec<RegistryConfig>,
 
-    /// Stat virtualization mode (`strict`/`relaxed`/`off`).
+    /// Stat virtualization mode (`strict`/`relaxed`/`off`). No effect yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stat_virtualization: Option<String>,
 
@@ -347,6 +410,7 @@ impl Default for SandboxConfig {
         Self {
             name: String::new(),
             image: String::new(),
+            pull_policy: PullPolicy::default(),
             cpus: default_cpus(),
             memory_mb: default_memory(),
             mounts: Vec::new(),
@@ -370,6 +434,7 @@ impl Default for SandboxConfig {
             disk_quota_mb: 0,
             fresh_rootfs: false,
             disk_dir: None,
+            hears_boot: false,
             console: None,
             extra_mounts: Vec::new(),
             vsock_socket: None,
@@ -751,9 +816,71 @@ pub struct RootfsConfig {
     /// Disk mode: `path` is the image's shared read-only ext4 base, and the
     /// guest stacks the sandbox's own writable disk over it with overlayfs
     /// (`exec-agent boot`). Set by the runtime for OCI images; a user's own
-    /// `disk_image` root leaves it false and boots the disk as it is.
+    /// `disk_image` root boots in the same way and leaves it false
+    /// ([`RootfsConfig::is_users_image`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub overlay: bool,
+}
+
+/// Whether the raw image at `path` begins with an ext4, ext3 or ext2 file system. `true`
+/// for one that can't be read: that is said by who opens it.
+fn has_ext_file_system(path: &str) -> bool {
+    use std::io::{Read, Seek, SeekFrom};
+    // `s_magic`, in the superblock 1 KiB into the file system.
+    let mut magic = [0; 2];
+    let read = std::fs::File::open(path).and_then(|mut image| {
+        image.seek(SeekFrom::Start(1024 + 56))?;
+        image.read_exact(&mut magic)
+    });
+    match read {
+        Ok(()) => magic == [0x53, 0xEF],
+        Err(e) => e.kind() != std::io::ErrorKind::UnexpectedEof,
+    }
+}
+
+impl RootfsConfig {
+    /// Whether the root is a disk image that the user gave: only read, under the
+    /// sandbox's own writable disk, as the runtime's image of an OCI image is.
+    pub fn is_users_image(&self) -> bool {
+        self.source == RootfsSource::DiskImage && !self.overlay
+    }
+
+    /// Why the user's image can't be the root, as far as the host can tell.
+    pub fn check_users_image(&self) -> Result<(), String> {
+        if !self.is_users_image() {
+            return Ok(());
+        }
+        let path = self.path.as_deref().unwrap_or_default();
+        if !std::path::Path::new(path).is_file() {
+            return Err(format!(
+                "the disk image for the root was not found: {path:?}"
+            ));
+        }
+        if !self.read_only {
+            return Err(
+                "a disk image as the root needs `read_only: true`: nothing is written into it, \
+                 the sandbox gets a writable disk of its own over it"
+                    .into(),
+            );
+        }
+        // (The guest's ext4 driver mounts the two older ones too.)
+        let fstype = self.fstype.as_deref().unwrap_or("ext4");
+        if !["ext4", "ext3", "ext2"].contains(&fstype) {
+            return Err(format!(
+                "a disk image as the root can have ext4, ext3 or ext2, not {fstype}"
+            ));
+        }
+        match self.format.as_deref().unwrap_or("raw") {
+            "raw" if !has_ext_file_system(path) => Err(format!(
+                "the disk image {path:?} can't be the root: no ext4, ext3 or ext2 file system \
+                 begins in it (one with partitions has none there)"
+            )),
+            "raw" | "qcow2" | "vmdk" => Ok(()),
+            other => Err(format!(
+                "unsupported format of the disk image for the root: {other} (raw, qcow2 or vmdk)"
+            )),
+        }
+    }
 }
 
 /// A pre-boot rootfs patch applied host-side before boot.
@@ -1469,6 +1596,59 @@ pub fn normalize_image(image: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_disk_image_of_the_users_can_be_the_root_or_says_why_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = |name: &str, bytes: &[u8]| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, bytes).unwrap();
+            path.to_string_lossy().into_owned()
+        };
+        let mut ext = vec![0; 4096];
+        ext[1080..1082].copy_from_slice(&[0x53, 0xEF]);
+        let good = RootfsConfig {
+            source: RootfsSource::DiskImage,
+            path: Some(file("ext", &ext)),
+            fstype: None,
+            format: None,
+            read_only: true,
+            overlay: false,
+        };
+        assert_eq!(good.check_users_image(), Ok(()));
+        let with = |change: &dyn Fn(&mut RootfsConfig)| {
+            let mut root = good.clone();
+            change(&mut root);
+            root.check_users_image()
+        };
+        let empty = file("empty", &[0; 4096]);
+        assert_eq!(with(&|r| r.fstype = Some("ext2".into())), Ok(()));
+        // What is in it can't be told so easily.
+        let qcow2 =
+            |r: &mut RootfsConfig| (r.path, r.format) = (Some(empty.clone()), Some("qcow2".into()));
+        assert_eq!(with(&qcow2), Ok(()));
+        for (says, change) in [
+            ("no ext4", &|r: &mut RootfsConfig| {
+                r.path = Some(empty.clone())
+            }),
+            ("no ext4", &|r| r.path = Some(file("tiny", b"x"))),
+            ("read_only: true", &|r| r.read_only = false),
+            ("not xfs", &|r| r.fstype = Some("xfs".into())),
+            ("vhd", &|r| r.format = Some("vhd".into())),
+            ("not found", &|r| r.path = None),
+            ("not found", &|r| {
+                r.path = Some(dir.path().to_string_lossy().into_owned())
+            }),
+        ] as [(&str, &dyn Fn(&mut RootfsConfig)); 7]
+        {
+            let why = with(change).unwrap_err();
+            assert!(why.contains(says), "{says}: {why}");
+        }
+        // The runtime's own image is none of the user's, nor is a folder.
+        assert_eq!(with(&|r| (r.overlay, r.read_only) = (true, false)), Ok(()));
+        let folder = |r: &mut RootfsConfig| r.source = RootfsSource::LocalDir;
+        assert_eq!(with(&folder), Ok(()));
+    }
 
     #[test]
     fn test_sandbox_config_with_project() {

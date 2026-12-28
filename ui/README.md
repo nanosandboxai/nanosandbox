@@ -160,7 +160,8 @@ states in the gallery; the doc comment at the top of its file is the API.
   hook (field-specific rules; "" when fine) are checked in that order by
   `fieldProblem(value, rules)` (exported from `text-field`, so an app can
   check its state with the same messages). The message shows under the field
-  once it was left (blur) or `reportValidity()` ran (no browser bubble), with `aria-invalid`;
+  once it was left (blur; by a press, once that click is over, as the message moves what is
+  under the pointer) or `reportValidity()` ran (no browser bubble), with `aria-invalid`;
   validity (`setValidity`) follows the value at all times, so a form refuses
   to submit. An app's `error` wins over it. A typed value is never changed:
   only the stepper and ↑ / ↓ clamp to `min` / `max`.
@@ -169,7 +170,9 @@ states in the gallery; the doc comment at the top of its file is the API.
   composed. `nsb-dialog` / `nsb-sheet` fire `close` with `{ value }` (the
   `data-close` value of the element that closed it) on themselves only, like
   the native dialog's `close`: it does not bubble, so a dialog nested in a
-  sheet never looks like the sheet closing.
+  sheet never looks like the sheet closing. `closed` follows once the leave
+  motion is over and the focus went back to what had it before: only then can
+  the page behind take it (move it on there when that button is gone).
 - **Motion is subtle** (Material 3 standard durations and easings, no
   bounce) and honours `prefers-reduced-motion` (and `data-motion="reduce"` on
   `<html>`): every transition becomes a 120 ms fade.

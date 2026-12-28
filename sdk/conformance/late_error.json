@@ -1,0 +1,46 @@
+{
+  "id": "late_error",
+  "description": "each stream gives out what came first, then ends with an error frame; the connection stays open",
+  "capabilities": ["lifecycle", "exec", "logs", "metrics"],
+  "steps": [
+    {
+      "expect": { "type": "exec_stream", "name": "box", "command": "cat" },
+      "respond": [
+        { "type": "ok", "version": "1.0.0" },
+        { "type": "guest", "event": "stdout", "data": "before\n" },
+        { "type": "error", "code": "io", "message": "exec input failed" }
+      ]
+    },
+    {
+      "expect": { "type": "attach", "name": "box" },
+      "respond": [
+        { "type": "ok", "version": "1.0.0" },
+        { "type": "guest", "event": "stdout", "data": "welcome\n" },
+        { "type": "error", "code": "transport", "message": "console closed" }
+      ]
+    },
+    {
+      "expect": { "type": "logs", "name": "box", "follow": true },
+      "respond": [
+        { "type": "ok", "version": "1.0.0" },
+        { "type": "event", "event": "log", "cursor": 0, "timestamp_ms": 1000, "source": "stdout", "data": "boot" },
+        { "type": "error", "code": "not_found", "message": "sandbox is gone" }
+      ]
+    },
+    {
+      "expect": { "type": "metrics_stream", "name": "box", "interval_ms": 100 },
+      "respond": [
+        { "type": "ok", "version": "1.0.0" },
+        { "type": "event", "event": "metrics", "cpu_percent": 1.0, "memory_used_bytes": 100, "memory_total_bytes": 200, "disk_used_bytes": 300, "disk_total_bytes": 400, "net_rx_bytes": 5, "net_tx_bytes": 6, "timestamp_ms": 1000 },
+        { "type": "error", "code": "invalid_state", "message": "sandbox is paused" }
+      ]
+    }
+  ],
+  "assert": {
+    "stdout_contains": ["before"],
+    "attach_events": ["stdout"],
+    "follow_lines_contain": ["boot"],
+    "stream_samples": 1,
+    "error_codes": ["io", "transport", "not_found", "invalid_state"]
+  }
+}

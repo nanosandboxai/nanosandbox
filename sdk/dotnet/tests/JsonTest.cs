@@ -36,7 +36,24 @@ public class JsonTest {
         Assert.AreEqual("\"line1\\nline2 \\\"quoted\\\" \\\\ back\"", s.stringify());
     }
 
-[TestMethod]
+    [TestMethod]
+    public void Test_Stringify_when_control_characters() {
+        // Ctrl-C, Escape: what a console session sends.
+        Assert.AreEqual("\"\\u0003\\u001b[A\"", JsonValue.of("\u0003\u001b[A").stringify());
+    }
+
+    [TestMethod]
+    public void Test_Stringify_when_decimal_comma_culture() {
+        var before = System.Globalization.CultureInfo.CurrentCulture;
+        System.Globalization.CultureInfo.CurrentCulture = new System.Globalization.CultureInfo("cs-CZ");
+        try {
+            Assert.AreEqual("1.5", JsonValue.of(1.5).stringify());
+        } finally {
+            System.Globalization.CultureInfo.CurrentCulture = before;
+        }
+    }
+
+    [TestMethod]
     public void Test_Wait_returns_WaitResult_and_sends_timeout() {
         using (FakeHelper h = new FakeHelper()) {
             h.pushScript("{\"type\":\"wait\",\"exit_code\":137,\"exited_at_ms\":1234,\"state\":\"stopped\"}");
@@ -81,12 +98,39 @@ public class JsonTest {
     }
 
     [TestMethod]
+    public void Test_Long_non_ascii_text_is_kept() {
+        // Whatever a read's size, one half has a character across its end.
+        String half = new String('\u00e9', 60000);
+        String text = half + "a" + half;
+        using (FakeHelper h = new FakeHelper()) {
+            h.pushScript("{\"type\":\"fs_content\",\"content\":\"" + text + "\"}");
+            SandboxClient client = SandboxClient.connect(h.Path());
+            Assert.IsTrue(client.sandbox("box").fsReadToString("/tmp/a") == text);
+        }
+    }
+
+    [TestMethod]
     public void Test_Restart_sends_restart() {
         using (FakeHelper h = new FakeHelper()) {
             h.pushScript("{\"type\":\"ok\",\"version\":\"1\"}");
             SandboxClient client = SandboxClient.connect(h.Path());
             client.sandbox("box").restart();
             Assert.IsTrue(h.requests()[0].Contains("\"type\":\"restart\""));
+        }
+    }
+
+    [TestMethod]
+    public void Test_Start_sends_the_environment_to_a_helper_that_takes_it() {
+        var env = new Dictionary<String, String> { ["K"] = "v" };
+        using (FakeHelper h = new FakeHelper()) {
+            Sandbox box = SandboxClient.connect(h.Path()).sandbox("box");
+            NanosbError e = Assert.ThrowsException<NanosbError>(() => box.start(env));
+            Assert.AreEqual("unsupported", e.errorCode);
+        }
+        using (FakeHelper h = new FakeHelper("{\"type\":\"hello_ok\",\"protocol\":\"1.0.0\",\"capabilities\":[\"lifecycle\",\"start_env\"]}")) {
+            h.pushScript("{\"type\":\"ok\",\"version\":\"1\"}");
+            SandboxClient.connect(h.Path()).sandbox("box").start(env);
+            StringAssert.Contains(h.requests()[0], "\"env\":{\"K\":\"v\"}");
         }
     }
 
@@ -103,10 +147,22 @@ public class JsonTest {
             }
         }
     }
+
+    [TestMethod]
+    public void Test_A_volume_can_be_created_without_a_folder() {
+        using (FakeHelper h = new FakeHelper()) {
+            h.pushScript("{\"type\":\"volume\",\"name\":\"data\",\"used_bytes\":0}");
+            SandboxClient client = SandboxClient.connect(h.Path());
+            client.sandbox("box").volumeCreate("data", null);
+            JsonValue volume = JsonValue.parse(h.requests()[0]).get("volume");
+            Assert.AreEqual("{\"name\":\"data\"}", volume.stringify());
+        }
+    }
 }
 
 /// A minimal fake helper: accepts one connection per call, answers the hello
-/// handshake, and replies to each request with the next scripted frame.
+/// handshake, and replies to each request with the next scripted frame (or
+/// frames, one per line).
 /// Listens on a Unix socket, or on Windows on the named pipe of the endpoint
 /// path plus the endpoint file (TestEndpoint).
 class FakeHelper : IDisposable {
@@ -131,6 +187,8 @@ class FakeHelper : IDisposable {
         thread.IsBackground = true;
         thread.Start();
     }
+
+    private volatile Exception? broken;
 
     public String Path() { return path; }
 
@@ -162,16 +220,19 @@ class FakeHelper : IDisposable {
             if (hello == null) return;
             lock (helloList) { helloList.Add(hello); }
             Send(conn, helloFrame);
-            String line = ReadLine(conn);
-            if (line == null) return;
-            lock (requestList) { requestList.Add(line); }
-            String resp;
-            lock (responses) {
-                if (responses.Count == 0) return;
-                resp = responses.Dequeue();
+            String line;
+            while ((line = ReadLine(conn)) != null) {
+                lock (requestList) { requestList.Add(line); }
+                String resp;
+                lock (responses) {
+                    if (responses.Count == 0) return;
+                    resp = responses.Dequeue();
+                }
+                Send(conn, resp);
             }
-            Send(conn, resp);
-        } catch { } finally {
+        } catch (Exception e) {
+            if (e is not (IOException or ObjectDisposedException)) broken = e;
+        } finally {
             try { conn.Dispose(); } catch { }
         }
     }
@@ -196,5 +257,7 @@ class FakeHelper : IDisposable {
     public void Dispose() {
         running = false;
         listener.Dispose();
+        // A test that failed did so for that.
+        Assert.IsNull(broken, "the fake helper broke: " + broken);
     }
 }

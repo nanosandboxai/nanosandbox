@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 const WAIT: Duration = Duration::from_secs(3);
 
 /// How deep backing files are followed.
-const MAX_CHAIN: usize = 16;
+pub(super) const MAX_CHAIN: usize = 16;
 
 /// An image a VM gets.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -211,13 +211,13 @@ fn try_lock(path: &Path, exclusive: bool) -> Result<File, TryLockError> {
 }
 
 #[cfg(unix)]
-fn is_disk(kind: std::fs::FileType) -> bool {
+pub(super) fn is_disk(kind: std::fs::FileType) -> bool {
     use std::os::unix::fs::FileTypeExt;
     kind.is_file() || kind.is_block_device()
 }
 
 #[cfg(windows)]
-fn is_disk(kind: std::fs::FileType) -> bool {
+pub(super) fn is_disk(kind: std::fs::FileType) -> bool {
     kind.is_file()
 }
 
@@ -373,8 +373,10 @@ mod tests {
         }
     }
 
+    /// Waits a little, as a start does: a program that another test starts has this
+    /// one's locks, too, until it runs, also when they were given back here.
     fn get(images: &[Image]) -> Result<DiskLocks, String> {
-        acquire_within(images, None, Duration::ZERO)
+        acquire_within(images, None, Duration::from_secs(1))
     }
 
     #[test]
@@ -422,6 +424,11 @@ mod tests {
         lock(File::options().write(true).open(&raw).unwrap(), true).unwrap();
         lock_in(&locks, &dir.path().join("other.raw"), true).unwrap();
         drop(writer);
+        // (Not at once, see `get`.)
+        let until = Instant::now() + Duration::from_secs(1);
+        while lock_in(&locks, &raw, false).is_err() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
         let _readers = [1, 2].map(|_| lock_in(&locks, &raw, false).unwrap());
         assert!(lock_in(&locks, &raw, true).is_err());
     }
