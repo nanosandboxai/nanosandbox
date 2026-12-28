@@ -5032,6 +5032,62 @@ mod a_start_under_way {
         let _ = c.quit(&project).await;
     }
 
+    /// The same, with the clone gone: that session has no clone to name from then on, and
+    /// each later resume finds the disk by the project alone. A project that is not
+    /// there any more is told where its work is.
+    #[tokio::test]
+    async fn each_resume_goes_on_with_the_work_on_the_sandboxs_own_disk() {
+        let (mut c, clone) = Case::with_work_and_env("own-disk-2", "runs").await;
+        let project = c.app.project_path.clone().unwrap();
+        let mut session = c.quit(&project).await;
+        let dir = sandbox_dir(&c.name);
+        // As 0.4.0-rc1 to rc5 made it on Windows.
+        let isolated = |json: &str| {
+            let mut config: serde_json::Value = serde_json::from_str(json).unwrap();
+            config["workspace_mode"] = "isolated".into();
+            config["project"] = serde_json::json!({
+                "path": project, "branch": null, "mount_point": "/home/developer", "auto_sync": false,
+            });
+            config.to_string()
+        };
+        let read = |file: &str| std::fs::read_to_string(dir.join(file)).unwrap();
+        std::fs::write(dir.join("config.json"), isolated(&read("config.json"))).unwrap();
+        let mut deploy: serde_json::Value = serde_json::from_str(&read("deploy.json")).unwrap();
+        deploy["config_json"] = isolated(deploy["config_json"].as_str().unwrap()).into();
+        // (That clone is no mount of an isolated workspace there.)
+        let deploy = deploy.to_string();
+        let its = |path: &Path| path.display().to_string();
+        assert!(deploy.contains(&its(&clone)), "{deploy}");
+        let deploy = deploy.replace(&its(&clone), &its(&project));
+        std::fs::write(dir.join("deploy.json"), deploy).unwrap();
+        std::fs::remove_dir_all(&clone).unwrap();
+        for time in ["first", "second", "third"] {
+            let state: serde_json::Value = serde_json::from_str(&read("state.json")).unwrap();
+            let run = state["started_at"].as_str().unwrap();
+            let why = Err(("its last commit did not come".to_string(), false));
+            nanosb_host::deploy::record_work(&dir, run, why).unwrap();
+            c.app.windows = true;
+            c.resume(&session).await;
+            assert_eq!(c.error(), None, "{time}");
+            assert!(c.app.panels[0].supervisor_name().is_some(), "{time}");
+            assert_eq!(c.clones(), Vec::<PathBuf>::new(), "{time}");
+            session = c.quit(&project).await;
+            assert!(session.panels[0].clone_path.is_none(), "{time}");
+        }
+        // (An earlier session of it, which names the clone.)
+        session.panels[0].clone_path = Some(clone);
+        let moved = project.with_file_name("moved");
+        std::fs::rename(&project, &moved).unwrap();
+        c.app.windows = true;
+        c.resume(&session).await;
+        let said = c.app.system_messages.last().unwrap().content.clone();
+        for part in ["own disk", &c.name, &project.display().to_string()] {
+            assert!(said.contains(part), "{part}: {said}");
+        }
+        assert!(!said.contains("refs/nanosb"), "{said}");
+        std::fs::rename(&moved, &project).unwrap();
+    }
+
     /// The older form of a session, with the clone and its folder's record gone: it is
     /// cloned again from the project that the branches are of, also when one of
     /// several repositories has another name now. While the clone is there it is

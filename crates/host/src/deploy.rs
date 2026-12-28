@@ -1593,18 +1593,13 @@ pub(crate) fn work_left_behind(
     }
 }
 
-/// Whether the sandbox in `sandbox_dir` has the work on `project` on its own disk
-/// (Windows; the TUI of 0.4.0-rc1 to rc5 made it so): who goes on with that work starts
-/// it as it is. Made again it would work in the host's clone, without what is there.
-pub fn goes_on_on_its_disk(sandbox_dir: &Path, project: &Path) -> bool {
-    goes_on_on_its_disk_on(sandbox_dir, project, cfg!(windows))
-}
-
-fn goes_on_on_its_disk_on(sandbox_dir: &Path, project: &Path, windows: bool) -> bool {
-    let there = workspace_on_its_disk(sandbox_dir, windows).ok().flatten();
-    there.is_some_and(|p| sandbox::project::same_place(&p.path, project))
-        && sandbox_dir.join("deploy.json").is_file()
-        && asked_work_on(sandbox_dir, windows).is_some()
+/// The project whose work the sandbox in `sandbox_dir` has on its own disk (on `windows`;
+/// the TUI of 0.4.0-rc1 to rc5 made it so there): who goes on with that work starts the
+/// sandbox as it is. Made again it would work in the host's clone, without what is there.
+pub fn project_on_its_disk(sandbox_dir: &Path, windows: bool) -> Option<PathBuf> {
+    let there = workspace_on_its_disk(sandbox_dir, windows).ok().flatten()?;
+    let starts = sandbox_dir.join("deploy.json").is_file();
+    (starts && asked_work_on(sandbox_dir, windows).is_some()).then_some(there.path)
 }
 
 /// To add to [`kept_work`] for a user of the command line: how to save the
@@ -2688,19 +2683,14 @@ pub(crate) mod tests {
         assert!(super::save_by_cli_on(dir, "a", true).contains("rm --discard-unsaved a"));
         super::record_work(dir, "t1", Err(("full".into(), false))).unwrap();
         assert!(super::save_by_cli_on(dir, "a", true).contains("`nanosb stop a`"));
-        // Who goes on with that work starts it as it is; another project's is not that.
+        // Who goes on with that work starts it as it is.
         std::fs::write(dir.join("deploy.json"), "{}").unwrap();
         let project = super::workspace_on_its_disk(dir, true)
             .unwrap()
             .unwrap()
             .path;
-        assert!(super::goes_on_on_its_disk_on(dir, &project, true));
-        assert!(!super::goes_on_on_its_disk_on(dir, &project, false));
-        assert!(!super::goes_on_on_its_disk_on(
-            dir,
-            &project.join("x"),
-            true
-        ));
+        assert_eq!(super::project_on_its_disk(dir, true), Some(project));
+        assert_eq!(super::project_on_its_disk(dir, false), None);
         // One that runs has to be stopped only.
         std::fs::write(dir.join("state.json"), runs.to_string()).unwrap();
         let how = super::save_by_cli_on(dir, "a", true);

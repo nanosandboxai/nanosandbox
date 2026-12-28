@@ -7444,6 +7444,9 @@ pub(crate) fn resume_session(
             }
         }
 
+        // The session may name no clone: a sandbox that works on its own disk has none.
+        let its_dir = nanosb_host::supervisor::sandbox_dir(&config.sandbox.name);
+        let on_disk = nanosb_host::deploy::project_on_its_disk(&its_dir, app.windows);
         // The panel goes on in its clone, as one that has it already (see
         // `kept_clone`). A clone that is gone is made again from the branch.
         if let Some(clone) = &sp.clone_path {
@@ -7466,7 +7469,6 @@ pub(crate) fn resume_session(
                         };
                         lines.push(format!("  {title}: {}", path.display()));
                     }
-                    panel.own_disk = nanosb_host::deploy::goes_on_on_its_disk(&dir, &path);
                     let branch = sp.branches.first().map(|(_, b)| b.clone());
                     let saved = sp.config.sandbox.project.as_ref();
                     let home = sandbox::deploy::GUEST_HOME.to_string();
@@ -7482,13 +7484,20 @@ pub(crate) fn resume_session(
                 Err(why) => {
                     let title = panel.display_name.as_ref().unwrap_or(&agent_type);
                     let at = clone.display();
-                    refused.push(match clone.exists() {
-                        true => format!(
+                    let name = &config.sandbox.name;
+                    refused.push(match (&on_disk, clone.exists()) {
+                        (Some(project), _) => format!(
+                            "  {title}: {why}. The work is on the own disk of its sandbox \
+                             '{name}', which stays as it is. Put the project back at {} and \
+                             resume again: it goes on with that work",
+                            project.display()
+                        ),
+                        (None, true) => format!(
                             "  {title}: {why}. Its clone stays as it is. To save its work and \
                              remove it: `{} --project <the project's folder>`",
                             nanosb_host::clone_ops::cleanup_command(&at.to_string())
                         ),
-                        false => format!(
+                        (None, false) => format!(
                             "  {title}: {why}. Its clone {at} is gone; what was saved of it is \
                              in the project, under refs/nanosb"
                         ),
@@ -7501,6 +7510,11 @@ pub(crate) fn resume_session(
                 }
             }
         }
+
+        let project = config.sandbox.project.as_ref().map(|p| &p.path);
+        panel.own_disk = on_disk
+            .zip(project)
+            .is_some_and(|(on_disk, project)| sandbox::project::same_place(&on_disk, project));
 
         let detected_session_id = if let Some(clone) = panel
             .project_mount

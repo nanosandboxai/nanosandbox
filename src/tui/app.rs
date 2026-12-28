@@ -350,7 +350,7 @@ pub struct AgentPanel {
     /// The saved panel this is, if it was not resumed: it is saved again as it was.
     pub not_resumed: Option<Box<sandbox::session::SessionPanel>>,
     /// Its sandbox has the work of the resumed session on its own disk
-    /// ([`nanosb_host::deploy::goes_on_on_its_disk`]): it is started as it is, until
+    /// ([`nanosb_host::deploy::project_on_its_disk`]): it is started as it is, until
     /// that work is given up (`/restart --discard-unsaved`).
     pub own_disk: bool,
     /// `/stop` was asked for, and no start since.
@@ -661,6 +661,8 @@ pub struct App {
     pub focused_panel: usize,
     /// Whether the application should exit.
     pub should_quit: bool,
+    /// The rules of Windows are in force for where a sandbox works (a test sets it).
+    pub windows: bool,
     /// The panel whose sandbox is being killed.
     pub killing: Option<Kill>,
     /// See [`Saving`].
@@ -844,6 +846,7 @@ impl App {
             next_panel_id: 1,
             focused_panel: 0,
             should_quit: false,
+            windows: cfg!(windows),
             killing: None,
             saving: HashMap::new(),
             backups: HashMap::new(),
