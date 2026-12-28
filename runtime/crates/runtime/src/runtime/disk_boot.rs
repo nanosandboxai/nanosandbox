@@ -24,6 +24,14 @@ pub const GUEST_AGENT: &str = "/.nanosb/exec-agent";
 /// The writable disk's file name in its dir.
 pub const RW_DISK: &str = "rw.ext4";
 
+/// The line with which the guest agent in the file `agent` is to say that the boot is
+/// over ([`runtime_config::BOOT_END_ENV`]): another one for each start, so no program says
+/// it by chance. `None`: the agent is an older one that does not know it.
+pub fn boot_end_mark(agent: &Path) -> Option<String> {
+    let knows = std::fs::read(agent).is_ok_and(|a| runtime_config::agent_marks_boot_end(&a));
+    knows.then(|| format!("nanosb-boot-end-{}", uuid::Uuid::new_v4().simple()))
+}
+
 /// The variables from which `exec-agent boot` applies `patches`, whose sources are
 /// staged, and writes `scripts`.
 pub fn patches_env(

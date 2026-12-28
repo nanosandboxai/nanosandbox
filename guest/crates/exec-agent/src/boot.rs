@@ -484,6 +484,36 @@ mod linux {
         Ok(())
     }
 
+    /// What becoming the workload needs after the boot is over, tried in a process of its
+    /// own while it is not: from then on the host does not listen to this one any more.
+    /// That process says why it can't be done.
+    fn rehearse(user: Option<&WorkloadUser>) -> Result<(), String> {
+        // SAFETY: there is one thread, and the child only ends.
+        match unsafe { libc::fork() } {
+            0 => {
+                let tried = user.map_or(Ok(()), drop_to);
+                if let (Err(e), Some(u)) = (&tried, user) {
+                    diag(&format!("exec-agent boot: drop to uid {}: {e}", u.uid));
+                }
+                unsafe { libc::_exit(i32::from(tried.is_err())) }
+            }
+            pid if pid < 0 => Err(format!("fork: {}", io::Error::last_os_error())),
+            pid => {
+                let mut status = 0;
+                while unsafe { libc::waitpid(pid, &mut status, 0) } != pid {
+                    let e = io::Error::last_os_error();
+                    if e.kind() != io::ErrorKind::Interrupted {
+                        return Err(format!("wait for the try of the workload's user: {e}"));
+                    }
+                }
+                match status {
+                    0 => Ok(()),
+                    _ => Err(String::new()),
+                }
+            }
+        }
+    }
+
     /// The host's sign that the workload ran: a file in the boot root, which
     /// macOS and Linux hosts share with the guest, or in the share a Windows
     /// host names. Without it a VM that ends
@@ -950,6 +980,14 @@ mod linux {
                 std::process::exit(EXIT_SETUP_FAILED);
             }
         };
+        if !a.command.is_empty() {
+            if let Err(e) = rehearse(user.as_ref()) {
+                if !e.is_empty() {
+                    diag(&format!("exec-agent boot: {e}"));
+                }
+                std::process::exit(EXIT_SETUP_FAILED);
+            }
+        }
         // Nothing else has run yet. Without the mark the host would take what the
         // workload says for the boot's, so then there is no workload.
         if let Some(mark) = end_mark {
@@ -1076,6 +1114,20 @@ mod linux {
         fn exit_codes_are_a_shells() {
             assert_eq!(exit_code(7 << 8), 7);
             assert_eq!(exit_code(9), 137);
+        }
+
+        /// A user nobody can be (as root), and one that this process may not become.
+        #[test]
+        fn a_user_that_cannot_be_is_found_before_the_boot_is_over() {
+            assert_eq!(rehearse(None), Ok(()));
+            let me = unsafe { (libc::getuid(), libc::getgid()) };
+            let nobody = WorkloadUser {
+                uid: u32::MAX,
+                gid: u32::MAX,
+            };
+            assert!(rehearse(Some(&nobody)).is_err());
+            // This process is still who it was.
+            assert_eq!(unsafe { (libc::getuid(), libc::getgid()) }, me);
         }
 
         /// Boot `cmd` in a process of its own as `main` does. The sleeps hold up

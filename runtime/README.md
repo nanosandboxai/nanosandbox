@@ -106,14 +106,26 @@ new; the progress never runs backwards. The same for one that a server does not
 have at the moment (404, or an error of its own, 5xx): each try asks the
 registry itself again, which often sends to a download address that lasts only
 for a short time. Not tried again: an answer that will be the same the next
-time (401, 403, 429, a wrong digest). The manifest is tried three times too
-when the connection breaks or for 5xx, and the token that a registry gives for
-it whatever the failure; then the manifest is asked for without one. A password
-is sent only once when the token server answers at all: if it is refused, the
-pull goes on without the sign-in, which is enough for a public image. A missing
-manifest, 401, 403 and 429 are told at once, a pull limit with what helps
-(`docker login`). A pull that fails keeps the layers that came, and the next
-one goes on with them. See `crates/runtime/src/blob_download.rs`.
+time (401, 403, a pull limit, a wrong digest). The manifest is tried three
+times too when the connection breaks or for 5xx, and the token that a registry
+gives for it whatever the failure; then the manifest is asked for without one.
+A password is sent only once when the token server answers at all: if it is
+refused, the pull goes on without the sign-in, which is enough for a public
+image. A missing manifest, 401, 403 and a pull limit are told at once, the last
+with what helps (`docker login`). A registry that has too many requests at the
+moment (429 without a word of pulls) is asked again after 2 s and after 4 s,
+for the manifest, a layer and the token. A sandbox start whose image is
+complete in the cache asks the registry once, and waits 5 s for its answer (the
+time of Docker's credential helper does not count): without one it starts with
+the cached image, and a notice says so. When nothing answers at all (no
+network, an unknown name, or no connection to the registry within those 5 s),
+the notice only comes once the registry's last word on the image is 24 h old.
+It does the same when a newer image can't be pulled whole. With the pull policy
+`missing` a start asks only for an image that is not whole here, with `never`
+not at all. A pull that fails keeps the layers that came, and the next one goes
+on with them. See `crates/runtime/src/blob_download.rs`. A start holds the
+cache lock until its root is made, and `nanosb cache prune` waits up to 10 s
+for that and for pulls.
 
 ### Firmware library (`libkrunfw`)
 

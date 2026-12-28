@@ -2,12 +2,12 @@
 //! its connection breaks or a server of it has trouble.
 use super::*;
 use crate::auth::CredentialStore;
-use crate::config::RegistryConfig;
+use crate::config::{PullPolicy, RegistryConfig};
 use crate::image::LayerProgress;
 use sha2::{Digest, Sha256};
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 const SIZE: usize = 2 << 20;
@@ -31,6 +31,8 @@ enum How {
     Unknown,
     /// The first time: this answer.
     StatusOnce(u16),
+    /// This answer so many times, with these words.
+    Says(u16, usize, &'static str),
     /// It sends each request to an address of its own, and the first of them answers
     /// this.
     ElsewhereOnce(u16),
@@ -53,6 +55,10 @@ struct Registry {
     passwords: Arc<AtomicUsize>,
     /// Pull from it with one.
     password: bool,
+    /// It takes requests and says nothing, whatever it is.
+    gone: Arc<AtomicBool>,
+    /// Its image is another one now, whose layer does not come.
+    newer: Arc<AtomicBool>,
 }
 
 fn sha(bytes: &[u8]) -> String {
@@ -73,10 +79,24 @@ fn registry(how: How, parts: bool, config_too: bool) -> Registry {
     let asked = Arc::new(AtomicUsize::new(0));
     let passwords = Arc::new(AtomicUsize::new(0));
     let (count, seen) = (asked.clone(), passwords.clone());
+    let gone = Arc::new(AtomicBool::new(false));
+    let newer = Arc::new(AtomicBool::new(false));
+    let (away, changed) = (gone.clone(), newer.clone());
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
             let (count, seen) = (count.clone(), seen.clone());
-            std::thread::spawn(move || serve(stream, how, parts, config_too, &count, &seen));
+            let (away, changed) = (away.clone(), changed.clone());
+            std::thread::spawn(move || {
+                serve(
+                    stream,
+                    how,
+                    parts,
+                    config_too,
+                    &count,
+                    &seen,
+                    (&away, &changed),
+                );
+            });
         }
     });
     Registry {
@@ -84,6 +104,8 @@ fn registry(how: How, parts: bool, config_too: bool) -> Registry {
         asked,
         passwords,
         password: false,
+        gone,
+        newer,
     }
 }
 
@@ -94,6 +116,7 @@ fn serve(
     config_too: bool,
     asked: &AtomicUsize,
     passwords: &AtomicUsize,
+    (gone, newer): (&AtomicBool, &AtomicBool),
 ) {
     let mut from = BufReader::new(stream.try_clone().unwrap());
     let mut to = stream;
@@ -126,6 +149,11 @@ fn serve(
                 .and_then(|()| to.write_all(body))
                 .and_then(|()| to.flush())
         };
+        if gone.load(Ordering::SeqCst) {
+            asked.fetch_add(1, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_secs(60));
+            return;
+        }
         let path = request.split(' ').nth(1).unwrap_or("").to_string();
         if let Some(nth) = path.strip_prefix("/downloads/") {
             match how {
@@ -175,7 +203,10 @@ fn serve(
             let manifest = format!(
                 r#"{{"schemaVersion":2,"mediaType":"{kind}","config":{},"layers":[{}]}}"#,
                 descriptor(&config, "application/vnd.oci.image.config.v1+json"),
-                descriptor(&blob, "application/vnd.oci.image.layer.v1.tar"),
+                match newer.load(Ordering::SeqCst) {
+                    true => descriptor(b"newer", "application/vnd.oci.image.layer.v1.tar"),
+                    false => descriptor(&blob, "application/vnd.oci.image.layer.v1.tar"),
+                },
             );
             let more = format!(
                 "Content-Type: {kind}\r\nDocker-Content-Digest: {}\r\n",
@@ -237,6 +268,9 @@ fn serve(
             How::Status(code) => {
                 answer(&format!("{code} No"), "", b"{}", 2).ok();
             }
+            How::Says(code, times, says) if nth < times => {
+                answer(&format!("{code} No"), "", says.as_bytes(), says.len()).ok();
+            }
             How::StatusOnce(code) if nth == 0 => {
                 answer(&format!("{code} No"), "", b"{}", 2).ok();
             }
@@ -265,13 +299,21 @@ type Seen = Vec<(u64, u64, bool)>;
 /// has much longer, so that a busy computer is no silence.
 const SILENCE: Duration = Duration::from_secs(2);
 
-/// Pull the image from `r`, which goes silent if `silent`; the answer, the layer's reports, and what is in the cache.
-async fn pull(r: &Registry, home: &Path, silent: bool) -> (Result<(), String>, Seen) {
-    READ_IN_TESTS.set(silent.then_some(SILENCE));
+fn manager(r: &Registry, home: &Path, silent: bool) -> ImageManager {
     let mut credentials = CredentialStore::empty();
     if r.password {
         credentials.add_credentials(&r.host, "u".into(), "p".into());
     }
+    manager_with(r, home, silent, credentials)
+}
+
+fn manager_with(
+    r: &Registry,
+    home: &Path,
+    silent: bool,
+    credentials: CredentialStore,
+) -> ImageManager {
+    READ_IN_TESTS.set(silent.then_some(SILENCE));
     let manager = ImageManager::with_options(
         home.to_path_buf(),
         Some(credentials),
@@ -282,6 +324,12 @@ async fn pull(r: &Registry, home: &Path, silent: bool) -> (Result<(), String>, S
         }],
     );
     READ_IN_TESTS.set(None);
+    manager.unwrap()
+}
+
+/// Pull the image from `r`, which goes silent if `silent`; the answer, the layer's reports, and what is in the cache.
+async fn pull(r: &Registry, home: &Path, silent: bool) -> (Result<(), String>, Seen) {
+    let manager = manager(r, home, silent);
     let seen: Arc<Mutex<Seen>> = Arc::default();
     let to = seen.clone();
     let on: PullProgressFn = Arc::new(move |p: LayerProgress| {
@@ -289,7 +337,6 @@ async fn pull(r: &Registry, home: &Path, silent: bool) -> (Result<(), String>, S
     });
     let image = format!("{}/test/image:v1", r.host);
     let done = manager
-        .unwrap()
         .pull_with_progress(&image, Some(on))
         .await
         .map(|_| ())
@@ -371,7 +418,7 @@ async fn an_answer_that_stays_the_same_is_asked_for_once() {
     for how in [
         How::Status(401),
         How::Status(403),
-        How::Status(429),
+        How::Says(429, usize::MAX, LIMIT),
         How::Wrong,
     ] {
         let home = tempfile::tempdir().unwrap();
@@ -450,7 +497,7 @@ async fn a_manifest_is_asked_for_again_only_when_that_may_help() {
 /// Of the manifest and of a layer alike.
 #[tokio::test]
 async fn a_pull_limit_says_what_helps() {
-    for how in [How::Manifest(429, 1, LIMIT), How::Status(429)] {
+    for how in [How::Manifest(429, 1, LIMIT), How::Says(429, 1, LIMIT)] {
         let home = tempfile::tempdir().unwrap();
         let r = registry(how, true, false);
         let why = pull(&r, home.path(), false).await.0.unwrap_err();
@@ -458,6 +505,45 @@ async fn a_pull_limit_says_what_helps() {
             assert!(why.contains(part), "{how:?}, no {part:?}: {why}");
         }
     }
+}
+
+/// As Amazon's public registry says it: so many in a second.
+const RATE: &str = r#"{"errors":[{"code":"TOOMANYREQUESTS","message":"Rate exceeded"}]}"#;
+
+#[tokio::test]
+async fn too_many_requests_are_waited_for() {
+    let always = usize::MAX;
+    for (how, asked, done) in [
+        // (The fourth is the layer.)
+        (How::Manifest(429, 2, RATE), 4, true),
+        (How::Manifest(429, 2, "slow down"), 4, true),
+        (How::Manifest(429, always, RATE), 3, false),
+        (How::Says(429, 2, RATE), 3, true),
+        (How::Says(429, always, RATE), 3, false),
+        (How::Token(429, 2, RATE, false), 4, true),
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let r = registry(how, true, false);
+        let start = std::time::Instant::now();
+        let got = pull(&r, home.path(), false).await.0;
+        assert_eq!(got.is_ok(), done, "{how:?}: {got:?}");
+        assert_eq!(r.asked.load(Ordering::SeqCst), asked, "{how:?}");
+        assert!(
+            start.elapsed() >= BUSY * 3,
+            "{how:?}: one pause, and a longer one"
+        );
+        if let Err(why) = got {
+            assert!(why.contains("Rate exceeded"), "{why}");
+            assert!(why.contains("try again in a minute"), "{why}");
+            assert!(!why.contains("docker login"), "{why}");
+        }
+    }
+    // A password that was turned away unread is sent again.
+    let home = tempfile::tempdir().unwrap();
+    let mut r = registry(How::Token(429, 2, RATE, false), true, false);
+    r.password = true;
+    assert_eq!(pull(&r, home.path(), false).await.0, Ok(()));
+    assert_eq!(r.passwords.load(Ordering::SeqCst), 3);
 }
 
 /// The registry only says 401 then: `oci-client` asks it without a token.
@@ -488,6 +574,330 @@ async fn a_token_that_does_not_come_is_asked_for_again() {
         let r = registry(How::Token(code, usize::MAX, "{}", true), true, false);
         assert_eq!(pull(&r, home.path(), false).await.0, Ok(()), "{code}");
     }
+}
+
+/// A registry that is out of reach is waited for three times, and not once more for the
+/// token and for the manifest.
+#[tokio::test]
+async fn a_registry_that_says_nothing_is_asked_three_times() {
+    let home = tempfile::tempdir().unwrap();
+    let r = registry(How::Status(200), true, false);
+    r.gone.store(true, Ordering::SeqCst);
+    let why = pull(&r, home.path(), true).await.0.unwrap_err();
+    assert!(why.contains("it went silent (tried 3 times)"), "{why}");
+    assert_eq!(r.asked.load(Ordering::SeqCst), 3);
+}
+
+/// The record of the one image here.
+fn record(home: &Path) -> std::path::PathBuf {
+    let mut at = home.join("manifests");
+    while at.is_dir() {
+        at = std::fs::read_dir(&at)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+    }
+    at
+}
+
+/// As if the registry had confirmed what is here long ago, and not a moment.
+fn long_ago(home: &Path) {
+    confirmed(home, std::time::UNIX_EPOCH);
+}
+
+fn confirmed(home: &Path, at: std::time::SystemTime) {
+    let file = std::fs::File::options().write(true).open(record(home));
+    file.unwrap().set_modified(at).unwrap();
+}
+
+/// A start waits a few seconds for a registry when the image is here already.
+#[tokio::test]
+async fn a_start_does_not_wait_long_for_what_is_here() {
+    let home = tempfile::tempdir().unwrap();
+    let r = registry(How::BreaksOnce, true, false);
+    assert_eq!(pull(&r, home.path(), false).await.0, Ok(()));
+    let image = format!("{}/test/image:v1", r.host);
+    long_ago(home.path());
+    r.gone.store(true, Ordering::SeqCst);
+    r.asked.store(0, Ordering::SeqCst);
+    let manager = manager(&r, home.path(), true);
+    let start = std::time::Instant::now();
+    manager
+        .pull_for_start(&image, PullPolicy::Always)
+        .await
+        .unwrap();
+    assert!(start.elapsed() < SILENCE, "{:?}", start.elapsed());
+    assert_eq!(r.asked.load(Ordering::SeqCst), 1);
+    // It stays with the older one, and says so.
+    let notice = manager.older_notice().unwrap();
+    for part in [
+        "no answer within 1 s",
+        "nanosb pull",
+        &image,
+        "last confirmed on 1970-01-01",
+    ] {
+        assert!(notice.contains(part), "no {part:?} in: {notice}");
+    }
+    // Who asks for a pull by name has the three tries.
+    r.asked.store(0, Ordering::SeqCst);
+    manager.pull(&image).await.unwrap();
+    assert_eq!(r.asked.load(Ordering::SeqCst), 3);
+    // An image that is not whole here has them too.
+    let layer = sha(&layer());
+    let layer = layer.strip_prefix("sha256:").unwrap();
+    std::fs::remove_file(home.path().join("blobs/sha256").join(layer)).unwrap();
+    r.asked.store(0, Ordering::SeqCst);
+    manager
+        .pull_for_start(&image, PullPolicy::Always)
+        .await
+        .unwrap_err();
+    assert_eq!(r.asked.load(Ordering::SeqCst), 3);
+}
+
+/// What the names of the policies promise, whatever the registry does.
+#[tokio::test]
+async fn missing_and_never_do_not_ask_for_what_is_here() {
+    let home = tempfile::tempdir().unwrap();
+    let r = registry(How::BreaksOnce, true, false);
+    let image = format!("{}/test/image:v1", r.host);
+    let blob = |bytes: &[u8]| {
+        let digest = sha(bytes);
+        let name = digest.strip_prefix("sha256:").unwrap();
+        home.path().join("blobs/sha256").join(name)
+    };
+    let manager = manager(&r, home.path(), true);
+    let ask = |policy| manager.pull_for_start(&image, policy);
+    let asked = || r.asked.swap(0, Ordering::SeqCst);
+    let refused = |e: crate::Error| {
+        let why = e.to_string();
+        let how = format!("nanosb pull {image}");
+        assert!(why.contains("'never'") && why.contains(&how), "{why}");
+    };
+
+    r.gone.store(true, Ordering::SeqCst);
+    refused(ask(PullPolicy::Never).await.unwrap_err());
+    assert_eq!(asked(), 0);
+    r.gone.store(false, Ordering::SeqCst);
+    ask(PullPolicy::Missing).await.unwrap();
+    long_ago(home.path());
+    r.gone.store(true, Ordering::SeqCst);
+    asked();
+    ask(PullPolicy::Missing).await.unwrap();
+    ask(PullPolicy::Never).await.unwrap();
+    assert_eq!(asked(), 0, "however old");
+
+    // Not whole: without its layer, and without its config.
+    for part in [layer(), b"{}".to_vec()] {
+        std::fs::remove_file(blob(&part)).unwrap();
+        asked();
+        r.gone.store(true, Ordering::SeqCst);
+        refused(ask(PullPolicy::Never).await.unwrap_err());
+        assert_eq!(asked(), 0);
+        r.gone.store(false, Ordering::SeqCst);
+        ask(PullPolicy::Missing).await.unwrap();
+        assert!(blob(&part).exists());
+    }
+    // A record of v0.3.0 does not name the config, which has the PATH.
+    let record = record(home.path());
+    let text = std::fs::read_to_string(&record).unwrap();
+    let mut info: serde_json::Value = serde_json::from_str(&text).unwrap();
+    info.as_object_mut().unwrap().remove("image_config_digest");
+    std::fs::write(&record, info.to_string()).unwrap();
+    ask(PullPolicy::Never).await.unwrap();
+    ask(PullPolicy::Missing).await.unwrap();
+    let text = std::fs::read_to_string(&record).unwrap();
+    assert!(text.contains("image_config_digest"), "{text}");
+}
+
+/// Docker's helper may ask the user for a password: its time is not the registry's.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_slow_sign_in_does_not_keep_the_older_image() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = tempfile::tempdir().unwrap();
+    let r = registry(How::BreaksOnce, true, false);
+    let image = format!("{}/test/image:v1", r.host);
+    manager(&r, home.path(), false).pull(&image).await.unwrap();
+    long_ago(home.path());
+
+    let script = home.path().join("docker-credential-slow");
+    let wait = ASK.as_secs_f32() * 1.5;
+    std::fs::write(&script, format!("#!/bin/sh\nsleep {wait}\nexit 1\n")).unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let helper = CredentialStore::asking(home.path(), "slow");
+    let manager = manager_with(&r, home.path(), false, helper);
+    manager
+        .pull_for_start(&image, PullPolicy::Always)
+        .await
+        .unwrap();
+    assert_eq!(manager.older_notice(), None);
+    let age = std::fs::metadata(record(home.path())).unwrap().modified();
+    assert!(
+        age.unwrap().elapsed().unwrap() < Duration::from_secs(60),
+        "asked"
+    );
+}
+
+/// The config has the image's PATH.
+#[tokio::test]
+async fn an_image_without_its_config_is_not_whole() {
+    let home = tempfile::tempdir().unwrap();
+    let r = registry(How::BreaksOnce, true, false);
+    let image = format!("{}/test/image:v1", r.host);
+    let manager = manager(&r, home.path(), true);
+    manager.pull(&image).await.unwrap();
+    let config = sha(b"{}");
+    let config = config.strip_prefix("sha256:").unwrap();
+    std::fs::remove_file(home.path().join("blobs/sha256").join(config)).unwrap();
+    long_ago(home.path());
+    r.gone.store(true, Ordering::SeqCst);
+    r.asked.store(0, Ordering::SeqCst);
+    let start = manager.pull_for_start(&image, PullPolicy::Always).await;
+    start.unwrap_err();
+    assert_eq!(r.asked.load(Ordering::SeqCst), 3);
+    manager.pull(&image).await.unwrap_err();
+}
+
+/// `nanosb cache prune --all` and a start at the same time.
+#[tokio::test]
+async fn a_start_looks_at_the_cache_when_no_removal_runs() {
+    for policy in [PullPolicy::Always, PullPolicy::Missing, PullPolicy::Never] {
+        let home = tempfile::tempdir().unwrap();
+        let r = registry(How::BreaksOnce, true, false);
+        let image = format!("{}/test/image:v1", r.host);
+        let manager = Arc::new(manager(&r, home.path(), false));
+        manager.pull(&image).await.unwrap();
+        let removal = manager.try_lock_cache_exclusive(Duration::ZERO).unwrap();
+        let (m, i) = (manager.clone(), image.clone());
+        let start = tokio::spawn(async move { m.pull_for_start(&i, policy).await });
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(!start.is_finished(), "{policy:?} did not wait");
+        std::fs::remove_dir_all(home.path().join("blobs")).unwrap();
+        drop(removal);
+        match (policy, start.await.unwrap()) {
+            (PullPolicy::Never, Err(e)) => assert!(e.to_string().contains("not whole"), "{e}"),
+            (PullPolicy::Never, Ok(_)) => panic!("a removed image was used"),
+            (_, got) => {
+                let layers = got.unwrap().layers;
+                assert!(layers.iter().all(|l| manager.layer_exists(l)), "{policy:?}");
+            }
+        }
+        // And a removal waits for a start that uses the image.
+        let used = manager.lock_cache_shared().unwrap();
+        let busy = manager.prune(true).unwrap_err().to_string();
+        assert!(busy.contains("busy"), "{busy}");
+        drop(used);
+        manager.prune(true).unwrap();
+    }
+}
+
+/// Somebody offline knows it: once a day is enough. A registry that is there and says no
+/// is told at every start.
+#[tokio::test]
+async fn nobody_there_is_told_once_the_image_is_a_day_old() {
+    let hours = |n: u64| std::time::SystemTime::now() - Duration::from_secs(n * 3600);
+    let free = TcpListener::bind("127.0.0.1:0").unwrap();
+    let nobody = free.local_addr().unwrap().to_string();
+    drop(free);
+    // (Of the documentation's network: nothing answers, or the network is not reached.)
+    let nowhere = "192.0.2.1:81".to_string();
+    for (what, at, age, told) in [
+        // Windows takes about two seconds to say so, for each address of a name: the
+        // limit is over before.
+        ("refused", Some(&nobody), 2, false),
+        ("refused", Some(&nobody), 23, false),
+        ("refused", Some(&nobody), 25, true),
+        ("no answer to a connect", Some(&nowhere), 2, false),
+        ("no answer to a connect", Some(&nowhere), 25, true),
+        ("says no", None, 2, true),
+        ("takes the connection and is silent", None, 2, true),
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let r = registry(How::BreaksOnce, true, false);
+        let image = format!("{}/test/image:v1", r.host);
+        manager(&r, home.path(), false).pull(&image).await.unwrap();
+        // The same image, of another registry.
+        let mut other = registry(How::Manifest(403, usize::MAX, "no"), true, false);
+        if let Some(at) = at {
+            other.host = at.clone();
+        }
+        if what.ends_with("silent") {
+            other.gone.store(true, Ordering::SeqCst);
+        }
+        let dir = |host: &str| match cfg!(windows) {
+            true => home.path().join("manifests").join(host.replace(':', "_")),
+            false => home.path().join("manifests").join(host),
+        };
+        std::fs::rename(dir(&r.host), dir(&other.host)).unwrap();
+        confirmed(home.path(), hours(age));
+
+        let manager = manager(&other, home.path(), false);
+        let image = format!("{}/test/image:v1", other.host);
+        let start = manager.pull_for_start(&image, PullPolicy::Always).await;
+        start.unwrap();
+        let notice = manager.older_notice();
+        assert_eq!(notice.is_some(), told, "{what}, {age} h: {notice:?}");
+    }
+}
+
+/// A removal between the pull and the root would take the layers away.
+#[tokio::test]
+async fn a_start_keeps_the_cache_until_its_root_is_made() {
+    let home = tempfile::tempdir().unwrap();
+    let r = registry(How::BreaksOnce, true, false);
+    let store = Arc::new(manager(&r, home.path(), false));
+    let config = crate::config::SandboxConfig::builder()
+        .name("t")
+        .image(format!("{}/test/image:v1", r.host))
+        .build();
+    // As `nanosb cache prune --all` of another process.
+    let other = manager(&r, home.path(), false);
+    let steps: Arc<Mutex<Vec<_>>> = Arc::default();
+    let seen = steps.clone();
+    let step = move |said: &str| {
+        let pruned = other.prune(true).map(drop).map_err(|e| e.to_string());
+        seen.lock().unwrap().push((said.to_string(), pruned));
+    };
+    // (The layer here is no archive, so this ends with the root.)
+    let made = crate::Sandbox::create_with_manager_progress(config, store, Some(&step)).await;
+    made.map(drop).unwrap_err();
+    let steps = steps.lock().unwrap().clone();
+    assert!(
+        steps.iter().any(|(s, _)| s.starts_with("Preparing")),
+        "{steps:?}"
+    );
+    for (step, pruned) in steps {
+        assert!(pruned.unwrap_err().contains("busy"), "{step}");
+    }
+    manager(&r, home.path(), false).prune(true).unwrap();
+}
+
+/// The registry has a newer image, and its layer does not come.
+#[tokio::test]
+async fn a_start_goes_on_with_the_older_image_when_the_newer_does_not_come() {
+    let home = tempfile::tempdir().unwrap();
+    let r = registry(How::BreaksOnce, true, false);
+    let image = format!("{}/test/image:v1", r.host);
+    let manager = manager(&r, home.path(), false);
+    let old = manager.pull(&image).await.unwrap();
+    long_ago(home.path());
+    r.newer.store(true, Ordering::SeqCst);
+
+    manager.pull(&image).await.unwrap_err();
+    assert_eq!(manager.older_notice(), None);
+    let started = manager.pull_for_start(&image, PullPolicy::Always).await;
+    assert_eq!(started.unwrap().layers, old.layers);
+    let notice = manager.older_notice().unwrap();
+    assert!(
+        notice.contains("newer") && notice.contains(&image),
+        "{notice}"
+    );
+    // Nothing here to go on with.
+    std::fs::remove_dir_all(home.path().join("manifests")).unwrap();
+    let started = manager.pull_for_start(&image, PullPolicy::Always).await;
+    started.unwrap_err();
 }
 
 /// An account may be locked after a few wrong ones.

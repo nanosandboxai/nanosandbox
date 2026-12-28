@@ -917,9 +917,10 @@ impl WhpRuntime {
             ws.bundle_host()?;
             spec.env.insert("NANOSB_WORKSPACE".into(), ws.guest_plan());
         }
-        // Another one for each start: no program says it by chance.
-        let knows = std::fs::read(&agent).is_ok_and(|a| runtime_config::agent_marks_boot_end(&a));
-        sb.boot_end = knows.then(|| format!("nanosb-boot-end-{}", uuid::Uuid::new_v4().simple()));
+        sb.boot_end = config
+            .hears_boot
+            .then(|| super::disk_boot::boot_end_mark(&agent))
+            .flatten();
         let mut extra_mounts = workspace_mounts(&config, sb.workspace.as_deref(), extra_mounts);
         // Live mounts (`mount_add`) link host dirs into this share with
         // junctions; links of an earlier boot are gone in the guest, so
@@ -1496,7 +1497,7 @@ impl super::VmDriver for WhpRuntime {
         Some(super::BootOutput {
             end_mark: sb.boot_end.clone()?,
             ran_sign: sb.ran_sign.clone()?,
-            kernel_log: vm_log(&sb.bundle),
+            kernel_log: Some(vm_log(&sb.bundle)),
             kernel_log_from: sb.vm_log_from,
         })
     }

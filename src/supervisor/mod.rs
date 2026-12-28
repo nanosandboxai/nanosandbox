@@ -346,6 +346,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     // (A directory root has no disk there, only the sign that its workload ran;
     // its quota is the host-side check below, which applies the same default.)
     config.disk_dir = Some(sandbox_dir.clone());
+    config.hears_boot = true;
     if config.disk_quota_mb == 0 {
         config.disk_quota_mb = nanosb_host::capacity::sandbox_disk_quota_mb().unwrap_or(0);
     }
@@ -2218,7 +2219,7 @@ struct BootedVm {
     stdout_read: std::io::PipeReader,
     stderr_read: std::io::PipeReader,
     vm_pid: Option<i32>,
-    /// What this boot says, when it is not in this process's log (Windows).
+    /// What this boot says, but for what is in this process's log.
     said: Option<vm_log::Said>,
 }
 
