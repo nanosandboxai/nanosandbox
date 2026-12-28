@@ -1373,9 +1373,6 @@ jobs:
     uses: ./.github/workflows/release-windows.yml
     permissions:
       contents: read
-      # Downloads deps-windows-amd64.zip from a workflow run
-      # (WIN_DEPS_RUN_ID in release-windows.yml).
-      actions: read
     with:
       # Empty: the tag's version (refs/tags/vX.Y.Z), else VERSION.
       version: ${{ github.event.inputs.version }}

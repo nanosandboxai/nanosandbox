@@ -15,10 +15,8 @@ name: Release (Windows)
 #
 # nanosb-win-setup.exe and install.ps1 / uninstall.ps1 come from windows/ of the
 # same commit. One pin (see docs/windows.md#release-pins):
-#   - deps-windows-amd64.zip: until a `windows-deps-v*` release exists, the
-#     `deps-windows-amd64` artifact of the successful deps run WIN_DEPS_RUN_ID
-#     in WIN_DEPS_REPO, checked against WIN_DEPS_SHA256. Set WIN_DEPS_RELEASE to
-#     the tag once it exists; the zip then comes from that release.
+#   - deps-windows-amd64.zip: from this repository's release WIN_DEPS_RELEASE
+#     (windows-deps.yml publishes it), checked against WIN_DEPS_SHA256.
 
 on:
   workflow_call:
@@ -53,17 +51,11 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  WIN_DEPS_REPO: nanosandboxai/nanosanbox-win
-  # deps-windows-amd64.zip: release-deps.yml run 52242102021 of the former
-  # nanosanbox-win repository (f0187c2c: the sources in windows/deps).
-  # Its artifact expires 2027-03-28.
-  WIN_DEPS_RUN_ID: '52242102021'
-  WIN_DEPS_RELEASE: ''
-  WIN_DEPS_SHA256: 'ae49e079f39c07147bdb907ba1580b6413b6798bd2728afbf0f102327a327055'
+  WIN_DEPS_RELEASE: windows-deps-v1
+  WIN_DEPS_SHA256: '8bf7b50c7df1dbd13a019441d06977202383486074069376913199092c2377b1'
 
 permissions:
   contents: read
-  actions: read
 
 jobs:
   exec-agent:
@@ -146,21 +138,10 @@ jobs:
         run: cargo build --release -p nanosb-win-setup
 
       - name: deps-windows-amd64.zip from the windows-deps-v* release
-        if: env.WIN_DEPS_RELEASE != ''
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release download $env:WIN_DEPS_RELEASE --repo $env:WIN_DEPS_REPO --pattern deps-windows-amd64.zip --dir _deps
-
-      - name: deps-windows-amd64.zip from the pinned deps run
-        if: env.WIN_DEPS_RELEASE == ''
-        uses: actions/download-artifact@v4
-        with:
-          name: deps-windows-amd64
-          path: _deps
-          repository: ${{ env.WIN_DEPS_REPO }}
-          run-id: ${{ env.WIN_DEPS_RUN_ID }}
-          github-token: ${{ github.token }}
+        run: gh release download $env:WIN_DEPS_RELEASE --repo $env:GITHUB_REPOSITORY --pattern deps-windows-amd64.zip --dir _deps
 
       - name: Check the deps zip against the pin
         shell: pwsh
@@ -181,13 +162,12 @@ jobs:
       - name: Package
         shell: pwsh
         run: |
-          $src = if ($env:WIN_DEPS_RELEASE) { "($env:WIN_DEPS_REPO release $env:WIN_DEPS_RELEASE)" } else { "($env:WIN_DEPS_REPO deps run $env:WIN_DEPS_RUN_ID)" }
           ./scripts/release/windows/package.ps1 -Version "${{ steps.version.outputs.version }}" `
             -Nanosb target/release/nanosb.exe -Runtime target/release/nanosb-runtime.exe `
             -Setup target/release/nanosb-win-setup.exe -ExecAgent _agent/exec-agent-x86_64 `
             -DepsZip _deps/deps-windows-amd64.zip -InstallerDir windows/install -OutDir dist `
             -PeCheck windows/deps/check-pe-imports.ps1 `
-            -DepsSource $src
+            -DepsSource "($env:GITHUB_REPOSITORY release $env:WIN_DEPS_RELEASE)"
           Get-ChildItem dist | Format-Table Name, Length
 
       - uses: actions/upload-artifact@v7

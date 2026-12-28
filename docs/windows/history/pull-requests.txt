@@ -1,4 +1,4 @@
-Pull requests of the former repository nanosandboxai/nanosanbox-win, exported 2026-12-28.
+Pull requests from when the Windows backend was a repository of its own, exported 2026-12-28.
 Its code is in windows/, its documents in docs/windows/. Numbers and links (#12) are of that repository.
 
 ==============================================================================
@@ -157,7 +157,7 @@ Two fixes in the libkrun patches for Windows.
 
 **Tests**
 - Forced on Windows 11 with a console that comes one second late: 8 of 8 starts lost their output before, 0 of 8 with the fix.
-- 14 live suites of nanosandbox are green on Windows 11 with the build of this branch ([deps build](https://github.com/nanosandboxai/nanosanbox-win/actions/runs/52242102021)).
+- 14 live suites of nanosandbox are green on Windows 11 with the build of this branch (deps build 52242102021).
 - The abort was forced in a VM on macOS, 3 of 3 before and 0 of 3 after. It has not been forced on Windows.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

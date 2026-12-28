@@ -1,7 +1,7 @@
 # Windows parity roadmap
 
-> **Historical.** Written when the Windows backend was a repository of its own
-> (`nanosanbox-win`). Paths without `windows/`, such as `deps/` and `scripts/vm/`,
+> **Historical.** Written when the Windows backend was a repository of its own.
+> Paths without `windows/`, such as `deps/` and `scripts/vm/`,
 > are now below `windows/`; `docs/…` is `docs/windows/…`. See [README.md](README.md).
 
 Status: draft for review (2026-12-11)
@@ -24,8 +24,8 @@ installer and release. Details in section 4.
 
 | Repo | Holds | Depends on |
 |---|---|---|
-| `nanosandbox` | Product: protocol, CLI/TUI, helper, supervisor, runtime, SDKs, `nanosb-platform`, the `WhpDriver` adapter (`cfg(windows)`) | `nanosanbox-win` crates, by git tag, only under `[target.'cfg(windows)'.dependencies]` |
-| `nanosanbox-win` (this repo) | Windows building blocks as crates, Windows dependency builds, installer, test infrastructure, spike | crates.io `nanosb-platform` / `nanosb-protocol` only. **Never** depends on the `nanosandbox` workspace |
+| `nanosandbox` | Product: protocol, CLI/TUI, helper, supervisor, runtime, SDKs, `nanosb-platform`, the `WhpDriver` adapter (`cfg(windows)`) | crates of the Windows repository, by git tag, only under `[target.'cfg(windows)'.dependencies]` |
+| Windows repository (this repo) | Windows building blocks as crates, Windows dependency builds, installer, test infrastructure, spike | crates.io `nanosb-platform` / `nanosb-protocol` only. **Never** depends on the `nanosandbox` workspace |
 
 The dependency is one-way. Crates here expose their own plain API; the
 `impl VmDriver` that adapts them lives in `nanosandbox`. This avoids a
@@ -127,12 +127,12 @@ Created 2026-12-11. Each epic issue lists its sub-issues.
 
 | Epic | Repo | Tracking issue | Sub-issues |
 |---|---|---|---|
-| W0 Windows test infrastructure | `nanosanbox-win` | [#5](https://github.com/nanosandboxai/nanosanbox-win/issues/5) | #1–#4 (WIN-1–WIN-4) |
-| W1 WHP spike (go/no-go gate) | `nanosanbox-win` | [#11](https://github.com/nanosandboxai/nanosanbox-win/issues/11) | #6–#10 (WIN-5–WIN-9) |
-| W3 Windows dependency builds | `nanosanbox-win` | [#17](https://github.com/nanosandboxai/nanosanbox-win/issues/17) | #12–#16 (WIN-17–WIN-21) |
-| W5 ext4 disk-image rootfs (crate part) | `nanosanbox-win` | [#21](https://github.com/nanosandboxai/nanosanbox-win/issues/21) | #18–#20 (WIN-26–WIN-28) |
-| W6 WHP VM and network crates | `nanosanbox-win` | [#28](https://github.com/nanosandboxai/nanosanbox-win/issues/28) | #22–#27 (WIN-32–WIN-37) |
-| W10 Installer and release (this repo's part) | `nanosanbox-win` | [#32](https://github.com/nanosandboxai/nanosanbox-win/issues/32) | #29–#31 (WIN-63–WIN-65) |
+| W0 Windows test infrastructure | Windows | #5 in [history](history/issues.txt) | #1–#4 (WIN-1–WIN-4) |
+| W1 WHP spike (go/no-go gate) | Windows | #11 in [history](history/issues.txt) | #6–#10 (WIN-5–WIN-9) |
+| W3 Windows dependency builds | Windows | #17 in [history](history/issues.txt) | #12–#16 (WIN-17–WIN-21) |
+| W5 ext4 disk-image rootfs (crate part) | Windows | #21 in [history](history/issues.txt) | #18–#20 (WIN-26–WIN-28) |
+| W6 WHP VM and network crates | Windows | #28 in [history](history/issues.txt) | #22–#27 (WIN-32–WIN-37) |
+| W10 Installer and release (this repo's part) | Windows | #32 in [history](history/issues.txt) | #29–#31 (WIN-63–WIN-65) |
 | W2 Land the platform seam | `nanosandbox` | [#316](https://github.com/nanosandboxai/nanosandbox/issues/316) | #309–#315 (WIN-10–WIN-16) |
 | W4 libkrun 2.0 migration | `nanosandbox` | [#321](https://github.com/nanosandboxai/nanosandbox/issues/321) | #317–#320 (WIN-22–WIN-25) |
 | W5 ext4 disk-image rootfs (integration part) | `nanosandbox` | [#325](https://github.com/nanosandboxai/nanosandbox/issues/325) | #322–#324 (WIN-29–WIN-31) |
