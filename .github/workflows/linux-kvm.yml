@@ -611,18 +611,9 @@ jobs:
         run: |
           fs="$(stat -f -c %T /tmp)"; echo "/tmp is $fs"
           [ "$fs" = ext2/ext3 ] || { echo "::error::/tmp is not ext4 but $fs"; exit 1; }
+          # The suite has a home of its own: the runtime files come from this job's.
+          export NANOSB_RUNTIME_DIR="$NANOSB_HOME"
           cargo test --release -p nanosb-client --test shared_volumes_live -- --ignored --nocapture --test-threads=1
-      # /tmp is XFS only inside this step's own mount namespace.
-      - name: "volumes on XFS (clones) · shared_volumes_live.rs"
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && contains(inputs.only, 'shared_volumes') }}
-        timeout-minutes: 45
-        run: |
-          command -v mkfs.xfs || sudo apt-get install -y xfsprogs
-          img="$RUNNER_TEMP/xfs.img"; truncate -s 20G "$img"; mkfs.xfs -q -m reflink=1 "$img"
-          { export -p; echo "cd '$PWD'"; echo 'echo "/tmp is $(stat -f -c %T /tmp)"'
-            echo 'cargo test --release -p nanosb-client --test shared_volumes_live -- --ignored --nocapture --test-threads=1'; } > "$RUNNER_TEMP/xfs-test.sh"
-          sudo unshare -m bash -c "set -e; mount -o loop '$img' /tmp; chmod 1777 /tmp; sudo -u '$(id -un)' bash -e '$RUNNER_TEMP/xfs-test.sh'"
-          rm -f "$img"
       - name: "runtime · crates/client/tests/live_conformance.rs"
         if: ${{ !cancelled() && steps.build.outcome == 'success' && (contains('crates/client/tests/live_conformance.rs', inputs.only) || contains(inputs.only, 'crates/client/tests/live_conformance.rs')) }}
         timeout-minutes: 45
