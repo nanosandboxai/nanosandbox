@@ -249,7 +249,8 @@ mod cli {
             #[arg(long)]
             sandbox: Option<SandboxName>,
             /// Don't ask, also when files of a sandbox end with its run: one that
-            /// v0.3.0 started has its disk only while it runs
+            /// v0.3.0 started has its disk only while it runs. Without a terminal
+            /// nothing is asked; a script that has one (`ssh -t`) needs this
             #[arg(long)]
             yes: bool,
         },
@@ -425,7 +426,8 @@ mod cli {
             sandbox: ExistingName,
 
             /// Don't ask, also when files of the sandbox end with its run: one that
-            /// v0.3.0 started has its disk only while it runs
+            /// v0.3.0 started has its disk only while it runs. Without a terminal
+            /// nothing is asked; a script that has one (`ssh -t`) needs this
             #[arg(long)]
             yes: bool,
         },
@@ -1470,6 +1472,10 @@ mod cli {
                 let client = SupervisorClient::new(&name);
                 if dry_run {
                     let kept = nanosb_host::deploy::kept_work(&dir).is_some();
+                    let ends = nanosb_host::agent::ends_with_run(&dir).filter(|_| !kept);
+                    if let Some(ends) = ends {
+                        eprintln!("{} {name}: {ends}", "notice:".yellow());
+                    }
                     let action = if kept { "kept" } else { "deleted" };
                     results.push((name, action.to_string(), "dry-run".to_string()));
                     continue;
@@ -1486,6 +1492,10 @@ mod cli {
                     continue;
                 }
                 if client.is_running() {
+                    if nanosb_host::agent::ends_with_run(&dir).is_some() {
+                        let ended = nanosb_host::agent::ended_with_run(&name);
+                        eprintln!("{} {ended}", "notice:".yellow());
+                    }
                     let _ = client.stop(true);
                     if !wait_supervisor_stopped(&client).await {
                         any_error = true;
@@ -1547,7 +1557,8 @@ mod cli {
         if !std::io::stdin().is_terminal() || !std::io::stderr().is_terminal() {
             return Ok(None);
         }
-        eprint!("{question} [y/N] ");
+        // (A script in a terminal, as with `ssh -t`, waits here for ever.)
+        eprint!("{question} (--yes: without this question) [y/N] ");
         let mut answer = String::new();
         std::io::stdin().read_line(&mut answer)?;
         let answer = answer.trim().to_lowercase();
@@ -2632,6 +2643,10 @@ mod cli {
                     if !discard_unsaved {
                         nanosb_host::deploy::refuse_removal(client.sandbox_dir())
                             .map_err(anyhow::Error::msg)?;
+                    }
+                    if nanosb_host::agent::ends_with_run(client.sandbox_dir()).is_some() {
+                        let ended = nanosb_host::agent::ended_with_run(&sandbox_id.to_string());
+                        eprintln!("{} {ended}", "notice:".yellow());
                     }
                     let asked = client.read_state();
                     let _ = client.stop(true);

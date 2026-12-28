@@ -581,14 +581,30 @@ fn an_apply_asks_before_a_recreate_deletes_a_root() {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
     };
-    wait(&|| line().contains("Make it again now? [y/N]"));
+    wait(&|| line().contains("Make it again now? (--yes: without this question) [y/N]"));
     assert!(line().contains(ends), "{}", line());
     tty.type_line("n");
     wait(&|| tty.exit_code().is_some() && line().contains("kept web"));
     assert_eq!(tty.exit_code(), Some(0));
     assert_eq!(its_state(), before);
 
+    // A prune deletes it with everything: its dry run names the files too.
+    let other = home.path().join("other.yml");
+    std::fs::write(&other, "sandboxes:\n  other:\n    image: alpine\n").unwrap();
+    let prune = || {
+        let out = Command::new(env!("CARGO_BIN_EXE_nanosb"))
+            .args(["apply", "--prune", "--dry-run", "-f"])
+            .arg(&other)
+            .envs(env)
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stderr).into_owned()
+    };
+    let said = prune();
+    assert!(said.contains(ends) && said.contains("'web'"), "{said}");
+
     std::fs::write(dir.join("rw.ext4"), "").unwrap();
-    let said = dry_run();
-    assert!(!said.contains(ends), "{said}");
+    for said in [dry_run(), prune()] {
+        assert!(!said.contains(ends), "{said}");
+    }
 }

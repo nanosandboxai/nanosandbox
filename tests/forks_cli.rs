@@ -166,6 +166,25 @@ fn a_stop_asks_before_a_run_of_v0_3_0_ends() {
     assert!(said.contains(now) && !said.contains("[y/N]"), "{said}");
     assert!(said.contains(tried), "{said}");
 
+    // `rm -f` deletes all of it anyway: it says so and does not ask. (It waits for
+    // the supervisor here, which does not end.)
+    let log = home.tmp.path().join("rm.log");
+    let mut rm = home.command(env!("CARGO_BIN_EXE_nanosb"));
+    rm.args(["rm", "-f", "web"]);
+    let mut rm = rm
+        .stderr(std::fs::File::create(&log).unwrap())
+        .spawn()
+        .unwrap();
+    let until = Instant::now() + Duration::from_secs(10);
+    let named = || String::from_utf8_lossy(&read(&log)).contains(now);
+    while !named() && Instant::now() < until && rm.try_wait().unwrap().is_none() {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let _ = rm.kill();
+    let _ = rm.wait();
+    assert!(named(), "{}", String::from_utf8_lossy(&read(&log)));
+    assert!(home.dir("web").exists());
+
     // What a terminal shows, in one line, once `answer` was given to its question.
     let typed = |args: &[&str], answer: Option<&str>| {
         let env = ["NANOSB_HOME", "HOME"].map(|name| (name, home.tmp.path().as_os_str()));
@@ -185,7 +204,7 @@ fn a_stop_asks_before_a_run_of_v0_3_0_ends() {
             }
         };
         if let Some(answer) = answer {
-            wait(&|| line().contains("Stop it now? [y/N]"));
+            wait(&|| line().contains("Stop it now? (--yes: without this question) [y/N]"));
             assert!(
                 line().contains(ends) && !line().contains(tried),
                 "{}",

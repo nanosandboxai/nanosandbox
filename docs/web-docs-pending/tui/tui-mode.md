@@ -123,7 +123,8 @@ session goes on in a copy.
 A sandbox that v0.3.0 started has its disk only while it runs. Before `/stop`,
 `/kill`, `/quit` and `/destroy` end such a run the TUI names the command that copies
 its files, and asks (y/n). `nanosb stop` and `nanosb apply` ask the same in a terminal;
-`--yes` skips the question, and a script is not asked.
+`--yes` skips the question. Without a terminal nothing is asked; a script that has one
+(`ssh -t`) needs `--yes`.
 A deferred `/sync` (single or multi-repo) fetches the clone's own branch name;
 a clone the agent moved off it is not synced, and `/sync` says where it is.
 
