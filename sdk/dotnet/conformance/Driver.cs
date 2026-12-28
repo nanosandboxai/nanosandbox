@@ -42,6 +42,9 @@ class DriverState {
     public List<JsonValue> snapshots;
     public List<JsonValue> attachEvents;
     public int attachExitCode;
+    public AttachSession session;
+    public List<String> sessionOutput;
+    public String logsExpect;
     public bool pingOk;
     public WaitResult waitResult;
     public String timeoutCode;
@@ -64,6 +67,7 @@ class DriverState {
         this.snapshots = new List<JsonValue>();
         this.attachEvents = new List<JsonValue>();
         this.attachExitCode = -1;
+        this.sessionOutput = new List<String>();
         this.pingOk = false;
         this.timeoutCode = "";
         this.unsupportedObserved = false;
@@ -184,17 +188,10 @@ class Driver {
                 }
             }
         } else if (etype.Equals("attach_input")) {
-            JsonValue req = JsonValue.makeObject();
-            req.put("type", JsonValue.of("attach_input"));
-            req.put("data", JsonValue.of(expect.str("data")));
-            client.call(req);
+            state.session.sendInput(new UTF8Encoding().GetBytes(expect.str("data")));
             addAck(state, "input");
         } else if (etype.Equals("attach_resize")) {
-            JsonValue req = JsonValue.makeObject();
-            req.put("type", JsonValue.of("attach_resize"));
-            req.put("cols", JsonValue.of(expect.intVal("cols")));
-            req.put("rows", JsonValue.of(expect.intVal("rows")));
-            client.call(req);
+            state.session.resize((int) expect.intVal("cols"), (int) expect.intVal("rows"));
             addAck(state, "resize");
         } else if (etype.Equals("fs_read")) {
             state.fsReadBytes = box.fsRead(expect.str("path"));
@@ -277,29 +274,20 @@ class Driver {
     }
 
     private static void driveLogs(SandboxClient client, DriverState state, JsonValue expect, String name) {
+        int tail = expect.has("tail") ? (int) expect.intVal("tail") : -1;
+        int cursor = expect.has("cursor") ? (int) expect.intVal("cursor") : -1;
+        String source = expect.has("source") ? expect.str("source") : null;
+        Sandbox box = client.sandbox(name);
         if (expect.boolVal("follow")) {
-            int tail = expect.has("tail") ? (int) expect.intVal("tail") : -1;
-            int cursor = expect.has("cursor") ? (int) expect.intVal("cursor") : -1;
-            String source = expect.has("source") ? expect.str("source") : null;
-            Sandbox box = client.sandbox(name);
             box.logsFollowWith((JsonValue line) => {
                 state.followLines.Add(line);
             }, tail, cursor, source);
+        } else if (expect.stringify().Equals(state.logsExpect)) {
+            // The same request again: raw, for the frame's next_cursor.
+            state.firstLogs.put("next_cursor", client.call(expect).get("next_cursor"));
         } else {
-            JsonValue req = JsonValue.makeObject();
-            req.put("type", JsonValue.of("logs"));
-            req.put("name", JsonValue.of(name));
-            req.put("follow", JsonValue.of(false));
-            if (expect.has("tail")) {
-                req.put("tail", JsonValue.of(expect.intVal("tail")));
-            }
-            if (expect.has("cursor")) {
-                req.put("cursor", JsonValue.of(expect.intVal("cursor")));
-            }
-            if (expect.has("source")) {
-                req.put("source", JsonValue.of(expect.str("source")));
-            }
-            JsonValue resp = client.call(req);
+            state.logsExpect = expect.stringify();
+            JsonValue resp = box.logsWith(tail, cursor, source);
             if (state.firstLogs == null) {
                 state.firstLogs = resp;
             } else {
@@ -308,8 +296,59 @@ class Driver {
         }
     }
 
+    /// Every method of the builders once (SPEC §4).
+    public static void driveBuilders(SandboxClient client, DriverState state) {
+        JsonValue mount = JsonValue.parse("{\"host_path\":\"/host/a\",\"guest_path\":\"/a\",\"readonly\":true}");
+        SandboxBuilder builder = new SandboxBuilder("alpine:latest")
+            .withName("dotnet")
+            .withResources(2, 512)
+            .withEnv("A", "1")
+            .withMount(mount)
+            .withNetwork(JsonValue.parse("{\"dns\":[\"1.1.1.1\"]}"))
+            .publishTcp(8080, 80)
+            .withWorkdir("/work")
+            .withTimeout(60)
+            .withUser("nobody")
+            .withHome("/home/nobody")
+            .withCommand("sleep", new List<String> { "60" })
+            .withLabel("team", "sdk")
+            .withEphemeral(true)
+            .withReplace(true)
+            .withHostname("built");
+        client.create(builder.build());
+        addAck(state, "create");
+        JsonValue req = JsonValue.makeObject();
+        req.put("type", JsonValue.of("volume_create"));
+        req.put("name", JsonValue.of("box"));
+        req.put("volume", new VolumeBuilder("dotnet").withDir("/host/v").build());
+        client.call(req);
+    }
+
+    /// One streamed write whose chunks are the `fs_data` steps from `next` on.
+    public static void driveWriteStream(SandboxClient client, DriverState state, JsonValue expect, List<JsonValue> steps, int next) {
+        List<byte> data = new List<byte>();
+        int chunkSize = 0;
+        int chunks = 0;
+        for (int i = next; i < steps.Count && steps[i].get("expect").str("type").Equals("fs_data"); i++) {
+            byte[] chunk = Base64Codec.decode(steps[i].get("expect").str("data_base64"));
+            if (chunks == 0) {
+                chunkSize = chunk.Length;
+            }
+            data.AddRange(chunk);
+            chunks++;
+        }
+        client.sandbox(expect.str("name")).fsWriteStream(expect.str("path"), data.ToArray(), chunkSize);
+        addAck(state, "write_stream");
+        state.chunksAcked = chunks;
+    }
+
     public static List<String> evaluateAssert(JsonValue assertBlock, DriverState state) {
         List<String> failures = new List<String>();
+        if (!assertBlock.has("error_code") && !assertBlock.has("error_codes") && !assertBlock.has("expects_unsupported")) {
+            foreach (ErrorPair e in state.errors) {
+                failures.Add("unexpected error: " + e.errorCode + ": " + e.message);
+            }
+        }
         if (assertBlock.has("exit_code")) {
             long want = assertBlock.intVal("exit_code");
             if (state.exitCode != (int) want) {
@@ -569,10 +608,26 @@ class Driver {
                 failures.Add(String.Format("attach_events: expected %s, got %s", joinValues(want), join(got)));
             }
         }
+        if (assertBlock.has("session_output")) {
+            List<JsonValue> want = assertBlock.arr("session_output");
+            if (!joinValues(want).Equals(join(state.sessionOutput))) {
+                failures.Add("session_output: expected " + joinValues(want) + ", got " + join(state.sessionOutput));
+            }
+        }
         if (assertBlock.has("attach_exit_code")) {
             long want = assertBlock.intVal("attach_exit_code");
             if (state.attachExitCode != (int) want) {
                 failures.Add(String.Format("attach_exit_code: expected %d, got %d", want, state.attachExitCode));
+            }
+        }
+        if (assertBlock.has("error_codes")) {
+            List<String> got = new List<String>();
+            foreach (ErrorPair e in state.errors) {
+                got.Add(e.errorCode);
+            }
+            String want = joinValues(assertBlock.arr("error_codes"));
+            if (!want.Equals(join(got))) {
+                failures.Add("error_codes: expected " + want + ", got " + join(got));
             }
         }
         if (assertBlock.has("error_code")) {

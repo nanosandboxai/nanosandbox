@@ -72,6 +72,7 @@ const API_ERROR_CODES: readonly ApiErrorCode[] = [
   "SaveFailed",
   "UnsavedWork",
   "UnsavedWorkStuck",
+  "SavedWork",
   "Unsupported",
   "InvalidInput",
   "Internal"

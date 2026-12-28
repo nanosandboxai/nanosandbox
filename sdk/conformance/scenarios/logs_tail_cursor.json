@@ -1,8 +1,19 @@
 {
   "id": "logs_tail_cursor",
-  "description": "fetch buffered logs with a tail limit then resume from a cursor",
+  "description": "fetch buffered logs with a tail limit (the second time as a raw frame, for next_cursor), then resume from a cursor",
   "capabilities": ["lifecycle", "logs"],
   "steps": [
+    {
+      "expect": { "type": "logs", "name": "box", "follow": false, "tail": 10 },
+      "respond": {
+        "type": "logs",
+        "lines": [
+          { "cursor": 0, "timestamp_ms": 1000, "source": "stdout", "data": "line one" },
+          { "cursor": 1, "timestamp_ms": 1001, "source": "stderr", "data": "line two" }
+        ],
+        "next_cursor": 2
+      }
+    },
     {
       "expect": { "type": "logs", "name": "box", "follow": false, "tail": 10 },
       "respond": {

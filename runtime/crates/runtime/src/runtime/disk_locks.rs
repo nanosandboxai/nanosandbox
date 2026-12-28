@@ -427,8 +427,10 @@ mod tests {
         }
     }
 
+    /// Waits a little, as a start does: a program that another test starts has this
+    /// one's locks, too, until it runs, also when they were given back here.
     fn get(images: &[Image]) -> Result<DiskLocks, String> {
-        acquire_within(images, None, Duration::ZERO)
+        acquire_within(images, None, Duration::from_secs(1))
     }
 
     #[test]
@@ -476,6 +478,11 @@ mod tests {
         lock(File::options().write(true).open(&raw).unwrap(), true).unwrap();
         lock_in(&locks, &dir.path().join("other.raw"), true).unwrap();
         drop(writer);
+        // (Not at once, see `get`.)
+        let until = Instant::now() + Duration::from_secs(1);
+        while lock_in(&locks, &raw, false).is_err() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
         let _readers = [1, 2].map(|_| lock_in(&locks, &raw, false).unwrap());
         assert!(lock_in(&locks, &raw, true).is_err());
     }

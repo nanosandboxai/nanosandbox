@@ -37,7 +37,7 @@ vi.mock("../src/ipc/client", async (importOriginal) => {
 
 const { NsbImportSheet } = await import("../src/components/nsb-import-sheet");
 const { noticeStore } = await import("../src/notices");
-const { actionLabel, applyCommand, entryExtras, entryResources, isManifestPath, shellQuote } = await import("../src/import");
+const { actionLabel, applyCommand, entryExtras, entryResources, isManifestPath } = await import("../src/import");
 
 function entry(name: string, over: Partial<ImportEntry> = {}): ImportEntry {
   return {
@@ -57,6 +57,7 @@ function entry(name: string, over: Partial<ImportEntry> = {}): ImportEntry {
     mounts: [],
     existing: null,
     action: "create",
+    notice: null,
     error: null,
     ...over
   };
@@ -91,7 +92,7 @@ describe("import sheet helpers", () => {
     expect(entryResources(entry("a", { memory_mb: 2560 }))).toBe("4 vCPU · 2.5 GB");
     expect(entryExtras(entry("a", { mcp: 0, skills: 3 }))).toBe("3 skills");
     expect(entryExtras(entry("a", { mcp: 0, skills: 0 }))).toBeNull();
-    expect(shellQuote("/a b/it's.yml")).toBe("'/a b/it'\\''s.yml'");
+    expect(applyCommand("/a b/it's.yml", false, ["my box"], ["a", "my box"])).toBe("nanosb apply -f '/a b/it'\\''s.yml' --sandbox 'my box'");
     expect(applyCommand("/p/sandbox.yml", false, ["a", "b"], ["a", "b"])).toBe("nanosb apply -f /p/sandbox.yml");
     expect(applyCommand("/p/sandbox.yml", true, ["b"], ["a", "b"])).toBe("nanosb apply -f /p/sandbox.yml --force --sandbox b");
     expect(applyCommand("/p/sandbox.yml", false, ["a", "b"], ["a", "b", "c"])).toBeNull();
@@ -129,6 +130,17 @@ describe("nsb-import-sheet", () => {
     const [, apply] = buttons(el);
     expect(apply.disabled).toBe(true);
     expect(t).toContain("nanosb apply refuses the whole file");
+    el.remove();
+  });
+
+  it("says_where_a_sandbox_will_work_before_apply", async () => {
+    const notice = "/p/proj is no git repository, so the sandbox works in the folder itself";
+    const el = await mount(() =>
+      preview([entry("web", { notice }), entry("same", { notice, existing: "running", action: "unchanged" }), entry("db")])
+    );
+    const warnings = [...(el.shadowRoot?.querySelectorAll(".entry") ?? [])].map((e) => e.querySelector(".warn")?.textContent ?? null);
+    // Also of one that is skipped: it stays where it is.
+    expect(warnings).toEqual([notice, notice, null]);
     el.remove();
   });
 

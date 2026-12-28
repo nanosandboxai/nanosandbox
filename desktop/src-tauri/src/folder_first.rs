@@ -10,6 +10,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use nanosb_platform::path::is_in;
 use sandbox::folder_repo::Start;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -176,7 +177,10 @@ fn folders_of_others(desktop: &Path, sandbox: &str) -> Vec<PathBuf> {
             .into_iter()
             .map(|r| r.path.into()),
     );
-    out.extend(folders_of_records(desktop, sandbox));
+    // (One that can't be read says nothing here.)
+    let records = folders_of_records(desktop).unwrap_or_default();
+    let others = records.into_iter().filter(|(name, _)| name != sandbox);
+    out.extend(others.map(|(_, folder)| folder));
     out
 }
 
@@ -205,30 +209,40 @@ pub(crate) fn folders_in(text: &str, users: &dyn Fn(&Path) -> bool) -> Vec<PathB
     out
 }
 
-fn folders_of_records(desktop: &Path, sandbox: &str) -> Vec<PathBuf> {
+/// The folders of the app's sandboxes by their records, which go with them: the
+/// sandbox and its folder. `Err`: one can't be read.
+pub(crate) fn folders_of_records(desktop: &Path) -> Result<Vec<(String, PathBuf)>, String> {
     #[derive(Deserialize)]
     struct Of {
         folder: PathBuf,
     }
-    let own = format!("{sandbox}.json");
     let mut out = Vec::new();
     for dir in [crate::folder_changes::BASELINE_DIR, crate::folder_git::DIR] {
-        for file in std::fs::read_dir(desktop.join(dir))
-            .into_iter()
-            .flatten()
-            .flatten()
-        {
-            if file.file_name() == *own {
+        let dir = desktop.join(dir);
+        let failed = |at: &Path, e: &dyn std::fmt::Display| format!("{}: {e}", at.display());
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(failed(&dir, &e)),
+        };
+        for entry in entries {
+            let file = entry.map_err(|e| failed(&dir, &e))?.path();
+            if file.extension().is_none_or(|e| e != "json") {
                 continue;
             }
-            let read = std::fs::read(file.path()).ok();
-            out.extend(
-                read.and_then(|b| serde_json::from_slice::<Of>(&b).ok())
-                    .map(|o| o.folder),
-            );
+            let name = file.file_stem().unwrap_or_default().to_string_lossy();
+            let read = std::fs::read(&file).map_err(|e| failed(&file, &e))?;
+            let of: Of = serde_json::from_slice(&read).map_err(|e| failed(&file, &e))?;
+            out.push((name.into_owned(), of.folder));
         }
     }
-    out
+    Ok(out)
+}
+
+/// Every folder a sandbox of the app's ever worked in directly. `Err`: it is not
+/// known.
+pub(crate) fn folders_ever(desktop: &Path) -> Result<Vec<PathBuf>, String> {
+    Ok(load(desktop)?.folders)
 }
 
 /// `sandbox` gets `folder`, with the repositories `starts` in it.
@@ -241,7 +255,7 @@ pub fn note(desktop: &Path, sandbox: &str, folder: &Path, starts: &[&Start]) {
         for start in starts {
             let sure = [start.place.tree.clone(), git_dir(start)]
                 .iter()
-                .all(|p| !had.iter().any(|f| p.starts_with(f) || f.starts_with(p)));
+                .all(|p| !had.iter().any(|f| is_in(p, f) || is_in(f, p)));
             kept.repos
                 .entry(key(start))
                 .or_insert_with(|| First::of(start, sure));
@@ -304,7 +318,7 @@ pub fn clone_doubts(desktop: &Path, source: &Path) -> Vec<Doubt> {
     };
     let had = folders
         .iter()
-        .find(|f| source.starts_with(f) || f.starts_with(&source));
+        .find(|f| is_in(&source, f) || is_in(f, &source));
     had.map(|f| Doubt {
         kind: DoubtKind::FolderHadSandbox,
         before: None,

@@ -261,15 +261,14 @@ impl Default for SnapshotStore {
 }
 
 fn validate_id(id: &str) -> Result<String, SnapshotError> {
-    let id = id.trim();
-    if id.is_empty() {
+    if id.trim().is_empty() {
         return Err(SnapshotError::Invalid(
             "snapshot id is required".to_string(),
         ));
     }
-    if id == "." || id == ".." || id.contains('/') || id.contains('\\') || id.contains('\0') {
+    if !nanosb_protocol::is_plain_name(id) {
         return Err(SnapshotError::Invalid(format!(
-            "invalid snapshot id '{id}'"
+            "invalid snapshot id {id:?}"
         )));
     }
     Ok(id.to_string())
@@ -504,6 +503,9 @@ fn copy_tree(
         let name = entry.file_name();
         if name == "agent"
             || name == HOLD_FILE
+            || name == nanosb_host::starting::LOCK_FILE
+            || name == nanosb_host::starting::CLONE_FILE
+            || name == nanosb_host::starting::SAVES_FILE
             || name == VM_LOCK
             || is_aside(&name.to_string_lossy())
             || ENDPOINT_FILES.iter().any(|e| name == *e)

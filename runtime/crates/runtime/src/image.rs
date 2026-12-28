@@ -33,7 +33,19 @@ const WHITEOUT_PREFIX: &str = ".wh.";
 /// Format stamp of a rootfs cache entry (`extracted/<digest>/format`). An
 /// entry without this exact stamp (older layouts, which kept whiteout files
 /// in the tree, or a half-written entry) is rebuilt, never cloned.
-const ROOTFS_CACHE_FORMAT: &str = "nanosb-rootfs-cache 2\n";
+/// A Linux entry also names where its owners are: in xattrs, with host modes
+/// only the server can use, or on the files themselves. A host user of one
+/// kind cannot use the other's entry, nor an unprivileged one that of format 2.
+fn rootfs_cache_format() -> &'static str {
+    #[cfg(target_os = "linux")]
+    return if ownership_in_xattrs() {
+        "nanosb-rootfs-cache 3 xattr-owners\n"
+    } else {
+        "nanosb-rootfs-cache 3 host-owners\n"
+    };
+    #[cfg(not(target_os = "linux"))]
+    "nanosb-rootfs-cache 2\n"
+}
 /// Held (flock) by every publisher of a rootfs cache entry, so a valid entry
 /// is never moved aside as stale by a racing create.
 const ROOTFS_PUBLISH_LOCK: &str = ".publish.lock";
@@ -135,15 +147,49 @@ fn clear_lower_children(
     Ok(())
 }
 
+/// The guest's `uid:gid:mode` of an entry, read by libkrun's virtiofs servers.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub(crate) const OVERRIDE_STAT: &str = "user.containers.override_stat";
+
+/// Whether image ownership goes into xattrs: on macOS always, on Linux when
+/// the host user cannot chown. There the test is libkrun's own (its virtiofs
+/// server's `virtual_owner`): no effective `CAP_SETUID`, whatever the uid.
+#[cfg(target_os = "macos")]
+pub(crate) fn ownership_in_xattrs() -> bool {
+    true
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn ownership_in_xattrs() -> bool {
+    static IN_XATTRS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *IN_XATTRS.get_or_init(|| {
+        let status = fs::read_to_string("/proc/self/status").unwrap_or_default();
+        // SAFETY: geteuid has no preconditions and cannot fail.
+        !has_cap_setuid(&status).unwrap_or_else(|| unsafe { libc::geteuid() } == 0)
+    })
+}
+
+/// Whether `/proc/<pid>/status` shows an effective `CAP_SETUID` (bit 7).
+#[cfg(any(target_os = "linux", test))]
+fn has_cap_setuid(status: &str) -> Option<bool> {
+    let caps = status.lines().find_map(|l| l.strip_prefix("CapEff:"))?;
+    let caps = u64::from_str_radix(caps.trim(), 16).ok()?;
+    Some(caps & (1 << 7) != 0)
+}
+
 /// After an entry is unpacked: keep the host owner able to read it (and to
 /// enter and write a directory), so the tree can be cloned, copied and deleted
-/// as the host user, and record its image ownership/mode for the guest (macOS).
+/// as the host user, and record its image ownership/mode for the guest
+/// (macOS, and Linux as an unprivileged user).
 ///
-/// On macOS, libkrun's virtiofs passthrough reports the mode/uid/gid stored in
-/// the `user.containers.override_stat` xattr, so the guest still sees the
-/// image's exact mode; files also get owner write there, which setting the
-/// xattr needs. On Linux a `0000` file becomes `0400` and a `0555` directory
-/// `0755` (the host user owns the tree there anyway).
+/// There, libkrun's virtiofs passthrough reports the mode/uid/gid stored in
+/// the [`OVERRIDE_STAT`] xattr, so the guest still sees the image's exact
+/// mode; files also get owner write, which setting the xattr needs. On Linux
+/// a file or folder with the xattr then has exactly the server's own access
+/// on the host (0600 / 0700, no setuid, group or other bits), as the server
+/// keeps what it makes on the root share. One the xattr could not be set on
+/// keeps its mode. Extracted as root on Linux, a `0000` file becomes `0400`
+/// and a `0555` directory `0755`, and nothing is recorded.
 fn finish_entry(path: &Path, header: &tar::Header) {
     let kind = header.entry_type();
     let mode = header.mode().unwrap_or(0o644);
@@ -151,15 +197,18 @@ fn finish_entry(path: &Path, header: &tar::Header) {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let file_need = if cfg!(target_os = "macos") {
-            0o600
-        } else {
-            0o400
-        };
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        let xattrs = ownership_in_xattrs();
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        let xattrs = false;
         let need = if kind.is_dir() {
             0o700
         } else if kind.is_file() || kind == tar::EntryType::Continuous {
-            file_need
+            if xattrs {
+                0o600
+            } else {
+                0o400
+            }
         } else {
             0
         };
@@ -171,15 +220,23 @@ fn finish_entry(path: &Path, header: &tar::Header) {
         }
     }
 
-    #[cfg(target_os = "macos")]
-    {
-        const XATTR_KEY: &str = "user.containers.override_stat";
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    if ownership_in_xattrs() {
         let uid = header.uid().unwrap_or(0);
         let gid = header.gid().unwrap_or(0);
         let value = format!("{}:{}:{:o}", uid, gid, mode);
-        // `xattr::set` does not follow symlinks.
-        if let Err(e) = xattr::set(path, XATTR_KEY, value.as_bytes()) {
-            tracing::trace!("Failed to set xattr on {}: {}", path.display(), e);
+        // `xattr::set` does not follow symlinks (which take no `user.*`
+        // xattr on Linux).
+        match xattr::set(path, OVERRIDE_STAT, value.as_bytes()) {
+            #[cfg(target_os = "linux")]
+            Ok(()) => strict_host_mode(path),
+            #[cfg(not(target_os = "linux"))]
+            Ok(()) => {}
+            // Without it a file or folder is root's in a Linux guest.
+            Err(e) if kind.is_file() || kind.is_dir() => {
+                warn!("Failed to record the owner of {}: {}", path.display(), e)
+            }
+            Err(e) => tracing::trace!("Failed to set xattr on {}: {}", path.display(), e),
         }
     }
 
@@ -187,6 +244,28 @@ fn finish_entry(path: &Path, header: &tar::Header) {
     // Unix modes, so there is nothing to adjust here.
     #[cfg(not(unix))]
     let _ = (path, kind, mode);
+}
+
+/// Leave a file or folder whose guest mode is in the xattr only the server's
+/// own access on the host (see [`finish_entry`]).
+#[cfg(target_os = "linux")]
+fn strict_host_mode(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return;
+    };
+    let host = if meta.is_dir() {
+        0o700
+    } else if meta.is_file() {
+        0o600
+    } else {
+        return;
+    };
+    if meta.permissions().mode() & 0o7777 != host {
+        if let Err(e) = fs::set_permissions(path, fs::Permissions::from_mode(host)) {
+            warn!("Failed to restrict {}: {}", path.display(), e);
+        }
+    }
 }
 
 /// Upper bound on symlinks followed while resolving one entry's parents, as
@@ -241,7 +320,7 @@ fn confined_entry_target(dest: &Path, entry_path: &Path) -> Option<PathBuf> {
 /// Resolve the directory `rel_dir` (relative to `dest`) inside the image,
 /// following in-image symlinks while staying confined to `dest`. See
 /// [`confined_entry_target`] for the rules.
-fn resolve_confined_dir(dest: &Path, rel_dir: &Path) -> Option<PathBuf> {
+pub(crate) fn resolve_confined_dir(dest: &Path, rel_dir: &Path) -> Option<PathBuf> {
     use std::collections::VecDeque;
     use std::ffi::OsString;
     use std::path::Component;
@@ -888,6 +967,29 @@ fn with_explicit_roots(mut config: ClientConfig) -> ClientConfig {
     config
 }
 
+/// A client for the registry that `config` describes (default: HTTPS), which picks this
+/// computer's platform of a multi-arch image.
+fn registry_client(config: Option<&RegistryConfig>) -> Result<Client> {
+    build_client(ClientConfig {
+        protocol: match config.is_some_and(|c| c.insecure) {
+            true => ClientProtocol::Http,
+            false => ClientProtocol::Https,
+        },
+        platform_resolver: Some(create_platform_resolver()),
+        accept_invalid_certificates: config.is_some_and(|c| c.skip_tls_verify),
+        ..Default::default()
+    })
+}
+
+/// The one at `host` on this computer, which needs no TLS.
+fn local_registry(host: String) -> RegistryConfig {
+    RegistryConfig {
+        host,
+        insecure: true,
+        skip_tls_verify: false,
+    }
+}
+
 /// Manages OCI images
 #[allow(dead_code)]
 pub struct ImageManager {
@@ -934,42 +1036,21 @@ impl ImageManager {
         fs::create_dir_all(&extracted_dir)?;
         fs::create_dir_all(&manifests_dir)?;
 
-        // Create default OCI client with platform resolver for multi-arch images
-        let config = ClientConfig {
-            protocol: ClientProtocol::Https,
-            platform_resolver: Some(create_platform_resolver()),
-            ..Default::default()
-        };
-        let default_client = build_client(config)?;
+        let default_client = registry_client(None)?;
 
         // Create per-registry clients for special configurations
         let mut registry_clients = HashMap::new();
         for reg_config in &registry_configs {
-            let protocol = if reg_config.insecure {
-                ClientProtocol::Http
-            } else {
-                ClientProtocol::Https
-            };
-
-            let client_config = ClientConfig {
-                protocol,
-                platform_resolver: Some(create_platform_resolver()),
-                accept_invalid_certificates: reg_config.skip_tls_verify,
-                ..Default::default()
-            };
-            registry_clients.insert(reg_config.host.clone(), build_client(client_config)?);
+            registry_clients.insert(reg_config.host.clone(), registry_client(Some(reg_config))?);
         }
 
         // Auto-configure HTTP for localhost registries (common dev pattern)
         for port in &["5000", "5050", "5001"] {
             let host = format!("localhost:{}", port);
-            if let std::collections::hash_map::Entry::Vacant(slot) = registry_clients.entry(host) {
-                let localhost_config = ClientConfig {
-                    protocol: ClientProtocol::Http,
-                    platform_resolver: Some(create_platform_resolver()),
-                    ..Default::default()
-                };
-                slot.insert(build_client(localhost_config)?);
+            if let std::collections::hash_map::Entry::Vacant(slot) =
+                registry_clients.entry(host.clone())
+            {
+                slot.insert(registry_client(Some(&local_registry(host)))?);
             }
         }
 
@@ -1007,9 +1088,29 @@ impl ImageManager {
             .unwrap_or(&self.default_client)
     }
 
+    /// [`Self::get_client`], a new one that has no sign-in.
+    fn stranger(&self, registry: &str) -> Result<Client> {
+        let own = self.registry_configs.iter().rfind(|c| c.host == registry);
+        let local = self.registry_clients.contains_key(registry);
+        match (own, local) {
+            (None, true) => registry_client(Some(&local_registry(registry.to_string()))),
+            (own, _) => registry_client(own),
+        }
+    }
+
     /// Get authentication for a registry
-    fn get_auth(&self, registry: &str) -> RegistryAuth {
-        self.credentials.get_auth(registry)
+    async fn get_auth(&self, registry: &str) -> RegistryAuth {
+        // It may ask a program.
+        let (credentials, registry) = (self.credentials.clone(), registry.to_string());
+        tokio::task::spawn_blocking(move || credentials.get_auth(&registry))
+            .await
+            .unwrap_or(RegistryAuth::Anonymous)
+    }
+
+    /// What the user has to know of the sign-ins that the pulls used
+    /// ([`CredentialStore::notice`]).
+    pub fn sign_in_notice(&self) -> Option<String> {
+        self.credentials.notice()
     }
 
     /// Get the cache directory
@@ -1249,8 +1350,8 @@ impl ImageManager {
         info!("Pulling image: {}", image_ref.full_ref());
 
         // Get appropriate client and auth for this registry
-        let client = self.get_client(&image_ref.registry);
-        let auth = self.get_auth(&image_ref.registry);
+        let mut client = self.get_client(&image_ref.registry).clone();
+        let auth = self.get_auth(&image_ref.registry).await;
 
         match &auth {
             RegistryAuth::Anonymous => debug!("Using anonymous auth for {}", image_ref.registry),
@@ -1267,52 +1368,40 @@ impl ImageManager {
 
         // Step 1: Pull manifest only (fast metadata operation)
         // This also handles multi-arch image index resolution via platform_resolver
-        // Retry up to 3 times for transient registry/network errors
         let manifest_start = Instant::now();
-        let mut last_err = None;
-        let mut manifest_result = None;
-        for attempt in 1..=3u32 {
-            match client.pull_image_manifest(&reference, &auth).await {
-                Ok(result) => {
-                    manifest_result = Some(result);
-                    break;
+        let stranger = || {
+            let client = self.stranger(&image_ref.registry);
+            client.map_err(|e| e.to_string())
+        };
+        let got = blob_download::manifest(&mut client, stranger, &reference, &auth).await;
+        let client = &client;
+        let (manifest, manifest_digest) = match got {
+            Ok(got) => got,
+            Err(mut msg) => {
+                if let Some(notice) = self.sign_in_notice() {
+                    msg = format!("{msg}. {notice}");
                 }
-                Err(e) => {
-                    let err_msg = blob_download::said(&e);
-                    if attempt < 3 {
-                        debug!(
-                            "Manifest fetch attempt {}/3 failed: {}, retrying...",
-                            attempt, err_msg
-                        );
-                        tokio::time::sleep(std::time::Duration::from_millis(500 * attempt as u64))
-                            .await;
-                    }
-                    last_err = Some(err_msg);
+                // Registry unreachable or the reference is gone: an image whose
+                // manifest record and every layer are cached can still start.
+                if let Some(cached) = self.cached_pull(&image_ref) {
+                    warn!(
+                        "Registry unavailable for {} ({}); using the cached image",
+                        image_ref.full_ref(),
+                        msg
+                    );
+                    return Ok(cached);
                 }
-            }
-        }
-        let Some((manifest, manifest_digest)) = manifest_result else {
-            let msg = last_err.unwrap_or_else(|| "unknown error".to_string());
-            // Registry unreachable or the reference is gone: an image whose
-            // manifest record and every layer are cached can still start.
-            if let Some(cached) = self.cached_pull(&image_ref) {
-                warn!(
-                    "Registry unavailable for {} ({}); using the cached image",
+                error!(
+                    "Failed to fetch manifest for {}: {}",
                     image_ref.full_ref(),
                     msg
                 );
-                return Ok(cached);
+                return Err(Error::ImagePullFailed(format!(
+                    "{}: {}",
+                    image_ref.full_ref(),
+                    msg
+                )));
             }
-            error!(
-                "Failed to fetch manifest for {}: {}",
-                image_ref.full_ref(),
-                msg
-            );
-            return Err(Error::ImagePullFailed(format!(
-                "{}: {}",
-                image_ref.full_ref(),
-                msg
-            )));
         };
         debug!("Manifest fetched in {:?}", manifest_start.elapsed());
 
@@ -1650,7 +1739,7 @@ impl ImageManager {
 /// A cache entry is usable only with the current format stamp (written last,
 /// before the atomic rename) and a rootfs directory.
 fn rootfs_cache_valid(entry: &Path) -> bool {
-    fs::read_to_string(entry.join("format")).is_ok_and(|f| f == ROOTFS_CACHE_FORMAT)
+    fs::read_to_string(entry.join("format")).is_ok_and(|f| f == rootfs_cache_format())
         && entry.join("rootfs").is_dir()
 }
 
@@ -1685,7 +1774,7 @@ fn rootfs_build_running(dir: &Path) -> bool {
 /// (older format) is moved aside and deleted first; if another create won the
 /// race with a valid entry, ours is discarded.
 fn publish_rootfs_cache(temp: &Path, entry: &Path, extracted_dir: &Path) -> std::io::Result<()> {
-    fs::write(temp.join("format"), ROOTFS_CACHE_FORMAT)?;
+    fs::write(temp.join("format"), rootfs_cache_format())?;
     let stale = {
         let _publishing = lock_cache(&extracted_dir.join(ROOTFS_PUBLISH_LOCK), true, false)?;
         // Entries change only under this lock (or are deleted), so an entry
@@ -1795,11 +1884,11 @@ fn try_clonefile(src: &Path, dest: &Path) -> bool {
 ///
 /// Keeps modes, symlinks, hard links within the tree (one copy, then links),
 /// and fifos (recreated, never opened: reading one would hang the create);
-/// sockets and device nodes are skipped with a note. On macOS the
-/// `override_stat` ownership xattr is carried to every entry. A directory's
+/// sockets and device nodes are skipped with a note. On macOS and Linux the
+/// `override_stat` ownership xattr is carried to every entry that has one. A directory's
 /// mode is applied after its children are copied, so a read-only directory
 /// does not block them.
-fn copy_dir_recursive(src: &Path, dest: &Path) -> Result<()> {
+pub(crate) fn copy_dir_recursive(src: &Path, dest: &Path) -> Result<()> {
     let mut links = HashMap::new();
     copy_tree(src, dest, &mut links)
 }
@@ -1808,15 +1897,14 @@ fn copy_err(what: &str, path: &Path, e: std::io::Error) -> Error {
     Error::LayerExtractionFailed(format!("{} {}: {}", what, path.display(), e))
 }
 
-/// macOS: copy the guest ownership xattr (see [`finish_entry`]) without
-/// following symlinks.
+/// macOS and Linux: copy the guest ownership xattr (see [`finish_entry`])
+/// without following symlinks.
 fn copy_override_stat(src: &Path, dest: &Path) {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
-        const XATTR_KEY: &str = "user.containers.override_stat";
-        match xattr::get(src, XATTR_KEY) {
+        match xattr::get(src, OVERRIDE_STAT) {
             Ok(Some(value)) => {
-                if let Err(e) = xattr::set(dest, XATTR_KEY, &value) {
+                if let Err(e) = xattr::set(dest, OVERRIDE_STAT, &value) {
                     tracing::trace!("Failed to set xattr on {}: {}", dest.display(), e);
                 }
             }
@@ -1824,7 +1912,7 @@ fn copy_override_stat(src: &Path, dest: &Path) {
             Err(e) => tracing::trace!("Failed to read xattr of {}: {}", src.display(), e),
         }
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     let _ = (src, dest);
 }
 
@@ -1973,22 +2061,25 @@ impl ImageManager {
     pub fn prune(&self, all: bool) -> Result<PruneResult> {
         let mut result = PruneResult::default();
 
-        // 1. Remove orphaned bundles (bundles with no registry entry, older than 1 hour)
-        let bundles_dir = self.cache_dir.join("bundles");
-        if bundles_dir.exists() {
-            if let Ok(registry) = crate::registry::SandboxRegistry::new() {
-                match registry.cleanup_orphaned_bundles(&bundles_dir) {
-                    Ok(count) => {
-                        // Re-scan to get byte count (cleanup already removed them)
-                        result.orphaned_bundles = count;
-                    }
-                    Err(e) => warn!("Failed to cleanup orphaned bundles: {}", e),
-                }
-                // Also cleanup stale registry entries
-                if let Err(e) = registry.cleanup_stale() {
-                    warn!("Failed to cleanup stale registry entries: {}", e);
-                }
+        // 1. Remove the bundles of sandboxes that are over
+        let bundles = self
+            .cache_dir
+            .join(nanosb_platform::sys::home_dirs::BUNDLES);
+        let hour = std::time::Duration::from_secs(3600);
+        let sandboxes = self.cache_dir.join("sandboxes");
+        for bundle in orphaned_bundles(&bundles, &sandboxes, hour, &a_vm_runs) {
+            let size = dir_size(&bundle);
+            if let Err(e) = fs::remove_dir_all(&bundle) {
+                warn!("Failed to remove {}: {}", bundle.display(), e);
+                continue;
             }
+            #[cfg(windows)]
+            crate::runtime::net_dir::forget(
+                &std::env::temp_dir(),
+                &bundle.file_name().unwrap_or_default().to_string_lossy(),
+            );
+            result.orphaned_bundles += 1;
+            result.orphaned_bundles_bytes += size;
         }
 
         // 2. Remove decompressed .tar files and stale temp files
@@ -2091,6 +2182,101 @@ impl ImageManager {
     }
 }
 
+/// The bundles in `bundles` that no sandbox has any more, older than `age` (a new one
+/// is marked a moment after it is made). The sandbox's process keeps its bundle
+/// locked. One without a lock file is of an earlier version, or its file system has
+/// no locks: it is an orphan only when no sandbox in `sandboxes` may be running, and
+/// `a_vm_runs` says no. (With v0.3.0 it was the root of a running sandbox, whose
+/// folder is in another place when the user has a `NANOSB_HOME`.)
+fn orphaned_bundles(
+    bundles: &Path,
+    sandboxes: &Path,
+    age: std::time::Duration,
+    a_vm_runs: &dyn Fn() -> bool,
+) -> Vec<PathBuf> {
+    let old = |e: &fs::DirEntry| {
+        let made = e.metadata().and_then(|m| m.modified()).ok();
+        made.and_then(|t| t.elapsed().ok()).is_some_and(|t| t > age)
+    };
+    let mut any_runs = None;
+    let mut unused = |bundle: &Path| {
+        let lock = bundle.join(crate::oci::IN_USE_FILE);
+        match lock.try_exists() {
+            Ok(true) => nanosb_platform::sys::is_locked(&lock).is_ok_and(|held| !held),
+            Ok(false) => !*any_runs.get_or_insert_with(|| may_run(sandboxes) || a_vm_runs()),
+            Err(_) => false,
+        }
+    };
+    let entries = fs::read_dir(bundles).into_iter().flatten().flatten();
+    entries
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()) && old(e))
+        .map(|e| e.path())
+        .filter(|bundle| unused(bundle))
+        .collect()
+}
+
+/// Whether a sandbox in the folder `sandboxes` may be running: its VM holds
+/// `vm.lock`, or a process that its state names is there. (A state says `running` for
+/// ever when the supervisor was killed.) What can't be read counts.
+fn may_run(sandboxes: &Path) -> bool {
+    let there = |pid: &serde_json::Value| {
+        let pid = pid.as_i64().and_then(|p| i32::try_from(p).ok());
+        pid.filter(|p| *p > 0).is_some_and(|pid| {
+            let open = nanosb_platform::process::ProcessHandle::open(pid);
+            !matches!(open, Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+        })
+    };
+    let runs = |dir: PathBuf| {
+        let state = match fs::read(dir.join("state.json")) {
+            Ok(text) => serde_json::from_slice::<serde_json::Value>(&text).ok(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(serde_json::Value::Null),
+            Err(_) => None,
+        };
+        let over = state.is_some_and(|s| {
+            let ended = s["state"] == "stopped" || s["state"] == "error";
+            ended || !(there(&s["supervisor_pid"]) || there(&s["pid"]))
+        });
+        !over || nanosb_platform::sys::is_locked(&dir.join("vm.lock")).unwrap_or(true)
+    };
+    match fs::read_dir(sandboxes) {
+        Ok(entries) => entries.into_iter().any(|e| match e {
+            Ok(e) => e.path().is_dir() && runs(e.path()),
+            Err(_) => true,
+        }),
+        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+    }
+}
+
+/// Whether the process of any sandbox's VM is there, wherever the sandbox's files
+/// are. Yes where that can't be asked.
+#[cfg(unix)]
+fn a_vm_runs() -> bool {
+    let ps = std::process::Command::new("ps")
+        .args(["-ax", "-ww", "-o", "command="])
+        .output();
+    ps.map_or(true, |out| !out.status.success() || lists_a_vm(&out.stdout))
+}
+
+/// Every version had its bundles beside its sandboxes there.
+#[cfg(not(unix))]
+fn a_vm_runs() -> bool {
+    false
+}
+
+/// `<path>/nanosb internal-boot-vm`, or the helper's, or a supervisor, in a list of
+/// commands.
+#[cfg(unix)]
+fn lists_a_vm(commands: &[u8]) -> bool {
+    let commands = String::from_utf8_lossy(commands);
+    let mut lines = commands.lines();
+    // (A supervisor that is starting its VM anew has none for a moment.)
+    lines.any(|line| {
+        line.trim_end().ends_with(" internal-boot-vm")
+            || line.contains("/nanosb __supervise ")
+            || line.contains("/nanosb-runtime __supervise ")
+    })
+}
+
 /// Result of a cache prune operation
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PruneResult {
@@ -2108,7 +2294,8 @@ pub struct PruneResult {
     pub total_bytes: u64,
 }
 
-/// Calculate total size of a directory recursively
+/// Calculate total size of a directory recursively. (What a link leads to is not in
+/// it.)
 fn dir_size(path: &Path) -> u64 {
     fs::read_dir(path)
         .ok()
@@ -2116,7 +2303,7 @@ fn dir_size(path: &Path) -> u64 {
             entries
                 .filter_map(|e| e.ok())
                 .map(|e| {
-                    if e.path().is_dir() {
+                    if e.file_type().is_ok_and(|t| t.is_dir()) {
                         dir_size(&e.path())
                     } else {
                         e.metadata().map(|m| m.len()).unwrap_or(0)
@@ -2410,9 +2597,6 @@ mod tests {
             b"keep"
         );
     }
-
-    #[cfg(target_os = "macos")]
-    const OVERRIDE_STAT: &str = "user.containers.override_stat";
 
     /// Apply `bytes` onto `dest` (errors ignored): `apply_layer` records
     /// each entry's ownership xattr as it unpacks it.
@@ -3170,6 +3354,69 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_ownership_kind_follows_cap_setuid_not_the_uid() {
+        let status = |caps: &str| format!("Uid:\t0\t0\t0\t0\nCapEff:\t{caps}\n");
+        assert_eq!(has_cap_setuid(&status("000001ffffffffff")), Some(true));
+        assert_eq!(has_cap_setuid(&status("0000000000000000")), Some(false));
+        assert_eq!(has_cap_setuid(&status("00000000a80425db")), Some(true));
+        assert_eq!(has_cap_setuid(&status("00000000a804255b")), Some(false));
+        assert_eq!(has_cap_setuid("Name:\tx\n"), None);
+    }
+
+    /// Linux, unprivileged: image ownership goes into the xattr libkrun's
+    /// virtiofs server reads, the host keeps only the server's own access,
+    /// and a rootfs copy keeps both.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_unprivileged_keeps_image_ownership_in_xattrs() {
+        use std::os::unix::fs::PermissionsExt;
+        if !ownership_in_xattrs() {
+            eprintln!("SKIPPED: running as root, which records nothing");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        if xattr::set(dir.path(), "user.probe", b"1").is_err() {
+            eprintln!("SKIPPED: no user xattrs on this file system");
+            return;
+        }
+        let mut b = tar::Builder::new(Vec::new());
+        for (path, kind, mode, uid, gid) in [
+            ("etc/", tar::EntryType::Directory, 0o555, 0, 0),
+            ("etc/shadow", tar::EntryType::Regular, 0o040, 0, 42),
+            ("usr/bin/su", tar::EntryType::Regular, 0o4755, 0, 0),
+        ] {
+            let mut h = tar::Header::new_gnu();
+            h.set_entry_type(kind);
+            h.set_path(path).unwrap();
+            h.set_size(u64::from(kind.is_file()));
+            h.set_mode(mode);
+            h.set_uid(uid);
+            h.set_gid(gid);
+            h.set_cksum();
+            let body: &[u8] = if kind.is_file() { b"x" } else { b"" };
+            b.append(&h, body).unwrap();
+        }
+        let root = dir.path().canonicalize().unwrap().join("r");
+        fs::create_dir(&root).unwrap();
+        apply_layer(std::io::Cursor::new(b.into_inner().unwrap()), &root).unwrap();
+        let copy = root.with_file_name("copy");
+        copy_dir_recursive(&root, &copy).unwrap();
+        for tree in [&root, &copy] {
+            for (path, value, host) in [
+                ("etc", &b"0:0:555"[..], 0o700),
+                ("etc/shadow", b"0:42:40", 0o600),
+                ("usr/bin/su", b"0:0:4755", 0o600),
+            ] {
+                let p = tree.join(path);
+                let got = xattr::get(&p, OVERRIDE_STAT).unwrap();
+                assert_eq!(got.as_deref(), Some(value), "{}", p.display());
+                let mode = fs::metadata(&p).unwrap().permissions().mode() & 0o7777;
+                assert_eq!(mode, host, "{}", p.display());
+            }
+        }
+    }
+
     // Fifos, Unix modes and symlinks without privileges exist only on Unix;
     // the Windows variant is below.
     #[cfg(unix)]
@@ -3572,6 +3819,86 @@ mod tests {
             }
             println!("create {run}: {whiteouts} whiteout files left");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_vm_is_known_in_a_list_of_commands() {
+        let vm = b"/sbin/launchd\n/My Home/bin/nanosb internal-boot-vm\nps -ax\n";
+        assert!(lists_a_vm(vm));
+        assert!(lists_a_vm(b"/h/bin/nanosb-runtime internal-boot-vm  \n"));
+        assert!(lists_a_vm(b"/My Home/bin/nanosb __supervise web {}\n"));
+        assert!(lists_a_vm(b"/h/bin/nanosb-runtime __supervise web {}\n"));
+        assert!(!lists_a_vm(b"/sbin/launchd\ngrep internal-boot-vm x\n"));
+    }
+
+    /// `prune` keeps the bundle of a sandbox that runs, however old it is, and one
+    /// it can't tell about.
+    #[test]
+    fn only_a_bundle_whose_sandbox_is_over_is_an_orphan() {
+        let home = tempfile::TempDir::new().unwrap();
+        let manager = ImageManager::new(home.path().to_path_buf()).unwrap();
+        let bundles = home.path().join("bundles");
+        let sandbox = home.path().join("sandboxes/web");
+        std::fs::create_dir_all(&sandbox).unwrap();
+        let state = |state: &str, supervisor: u32| {
+            let state = format!(r#"{{"state":"{state}","supervisor_pid":{supervisor}}}"#);
+            std::fs::write(sandbox.join("state.json"), state).unwrap();
+        };
+        let elsewhere = std::cell::Cell::new(false);
+        let orphans = || {
+            let now = std::time::Duration::ZERO;
+            let sandboxes = sandbox.parent().unwrap();
+            let mut names: Vec<String> =
+                orphaned_bundles(&bundles, sandboxes, now, &|| elsewhere.get())
+                    .iter()
+                    .map(|b| b.file_name().unwrap().to_string_lossy().into_owned())
+                    .collect();
+            names.sort();
+            names
+        };
+        let runs = crate::oci::OciBundle::create(&bundles, "runs").unwrap();
+        let over = crate::oci::OciBundle::create(&bundles, "over").unwrap();
+        std::fs::write(over.path.join("file"), "12345").unwrap();
+        drop(over);
+        std::fs::create_dir(bundles.join("earlier")).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+
+        state("running", std::process::id());
+        assert_eq!(orphans(), ["over"]);
+        // It was killed.
+        state("running", i32::MAX as u32);
+        assert_eq!(orphans(), ["earlier", "over"]);
+        std::fs::write(sandbox.join("state.json"), "{").unwrap();
+        assert_eq!(orphans(), ["over"]);
+        state("stopped", 0);
+        let vm = nanosb_platform::sys::lock_exclusive(&sandbox.join("vm.lock")).unwrap();
+        assert_eq!(orphans(), ["over"]);
+        drop(vm);
+        assert_eq!(orphans(), ["earlier", "over"]);
+        // A sandbox runs whose folder is not here.
+        elsewhere.set(true);
+        assert_eq!(orphans(), ["over"]);
+        elsewhere.set(false);
+        // They are young.
+        manager.prune(true).unwrap();
+        assert!(bundles.join("over").exists());
+        #[cfg(unix)]
+        {
+            let old = std::time::SystemTime::now() - std::time::Duration::from_secs(7200);
+            for name in ["runs", "over", "earlier"] {
+                let dir = std::fs::File::open(bundles.join(name)).unwrap();
+                dir.set_modified(old).unwrap();
+            }
+            // (Another VM of this computer keeps the earlier one.)
+            let pruned = manager.prune(false).unwrap();
+            assert!([1, 2].contains(&pruned.orphaned_bundles));
+            assert_eq!(pruned.orphaned_bundles_bytes, 5);
+            assert!(!bundles.join("over").exists() && runs.path.exists());
+        }
+        let path = runs.path.clone();
+        runs.remove().unwrap();
+        assert!(!path.exists());
     }
 
     #[test]

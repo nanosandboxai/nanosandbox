@@ -156,6 +156,47 @@ impl LocalStream {
         }
     }
 
+    /// Whether the peer has hung up, also behind data that is still unread. Never
+    /// blocks and takes nothing, so any clone may ask while another reads. (A peer
+    /// that only ended its writing counts too, as its end would be read next.)
+    pub fn hung_up(&self) -> bool {
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        let end = libc::POLLHUP | libc::POLLRDHUP;
+        // Said of a peer that only ended its writing, too.
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        let end = libc::POLLHUP;
+        let mut pfd = libc::pollfd {
+            fd: self.inner.as_raw_fd(),
+            events: end,
+            revents: 0,
+        };
+        // SAFETY: `pfd` is a valid pollfd for the lifetime of the call.
+        let rc = unsafe { libc::poll(&mut pfd, 1, 0) };
+        rc > 0 && pfd.revents & (end | libc::POLLERR | libc::POLLNVAL) != 0
+    }
+
+    /// Whether the peer is gone for good: one that only ended its writing
+    /// ([`Self::hung_up`]) still reads what it is sent.
+    pub fn peer_gone(&self) -> bool {
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        {
+            let mut pfd = libc::pollfd {
+                fd: self.inner.as_raw_fd(),
+                events: 0,
+                revents: 0,
+            };
+            // SAFETY: `pfd` is a valid pollfd for the lifetime of the call.
+            let rc = unsafe { libc::poll(&mut pfd, 1, 0) };
+            rc > 0 && pfd.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0
+        }
+        // There poll says the same of both, but the address of one that is gone
+        // can't be told any more.
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        {
+            self.hung_up() && self.inner.peer_addr().is_err()
+        }
+    }
+
     /// The effective uid of the process on the other end
     /// (`SO_PEERCRED` on Linux, `getpeereid` elsewhere).
     pub fn peer_uid(&self) -> io::Result<u32> {

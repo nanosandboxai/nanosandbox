@@ -140,13 +140,10 @@ def tokenize(text: str):
             tokens.append(("STR", text[i + 1 : j]))
             i = min(j + 1, n)
         elif c == "'":
-            j = i + 1
-            while j < n and text[j] != "'":
-                if text[j] == "\\":
-                    j += 1
-                j += 1
-            tokens.append(("CHAR", text[i + 1 : j]))
-            i = min(j + 1, n)
+            m = re.match(r"'(\\.[^']*|[^'\\])'", text[i:i + 12])
+            if m:
+                tokens.append(("CHAR", m.group(1)))
+            i += len(m.group(0)) if m else 1  # else a lifetime
         else:
             m = re.match(r"[A-Za-z_][A-Za-z0-9_]*", text[i:])
             if m:
@@ -283,8 +280,11 @@ def collect_defs(tokens):
                 t0[1] == "pub" and t1[1] in ("struct", "enum"):
             kind, name = t1[1], t2[1]
             j = i + 3
-            while j < len(tokens) and tokens[j] != ("PUNCT", "{"):
+            while j < len(tokens) and tokens[j] not in (("PUNCT", "{"), ("PUNCT", ";")):
                 j += 1
+            if j < len(tokens) and tokens[j] == ("PUNCT", ";"):
+                i = j + 1  # `pub struct Name(String);` has no body
+                continue
             if j >= len(tokens):
                 fail(f"cannot find body of pub {kind} {name}")
             items[name] = (kind, j)

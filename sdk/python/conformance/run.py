@@ -29,12 +29,14 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 _SDK_ROOT = os.path.dirname(_HERE)  # sdk/python
 _REPO_ROOT = os.path.dirname(os.path.dirname(_SDK_ROOT))  # repo root
 _SCENARIOS_DIR = os.path.join(_REPO_ROOT, "sdk", "conformance", "scenarios")
+_BUILDERS = os.path.join(_REPO_ROOT, "sdk", "conformance", "builders.json")
+_LATE_ERROR = os.path.join(_REPO_ROOT, "sdk", "conformance", "late_error.json")
 
 if _SDK_ROOT not in sys.path:
     sys.path.insert(0, _SDK_ROOT)
 
-from nanosandbox import NanosbError, SandboxClient  # noqa: E402
-from nanosandbox.client import _Conn  # noqa: E402
+from nanosandbox import NanosbError, SandboxBuilder, SandboxClient, VolumeBuilder  # noqa: E402
+from nanosandbox.client import AttachSession, _Conn  # noqa: E402
 
 # A generous per-scenario wall-clock budget so a wedged stream cannot hang CI.
 _SCENARIO_BUDGET_SECS = 60
@@ -110,6 +112,9 @@ class DriverState:
         self.snapshots: Optional[List[Dict[str, Any]]] = None
         self.attach_events: List[Dict[str, Any]] = []
         self.attach_exit_code: Optional[int] = None
+        self.session: Optional[AttachSession] = None
+        self.session_output: List[str] = []
+        self.logs_expect: Optional[Dict[str, Any]] = None
         self.ping_ok = False
         self.wait_result: Optional[tuple] = None
         self.timeout_code: Optional[str] = None
@@ -195,10 +200,10 @@ def drive_step(client: SandboxClient, state: DriverState, expect: Dict[str, Any]
                 (e.get("code") for e in state.attach_events if e.get("event") == "exit"), None
             )
         elif etype == "attach_input":
-            client._call({"type": "attach_input", "data": expect["data"]})
+            state.session.send_input(expect["data"].encode("utf-8"))
             state.acked.add("input")
         elif etype == "attach_resize":
-            client._call({"type": "attach_resize", "cols": expect["cols"], "rows": expect["rows"]})
+            state.session.resize(expect["cols"], expect["rows"])
             state.acked.add("resize")
         elif etype == "fs_read":
             state.fs_read_bytes = box.fs_read(expect["path"])
@@ -242,15 +247,18 @@ def drive_step(client: SandboxClient, state: DriverState, expect: Dict[str, Any]
                     source=expect.get("source"),
                 )
             else:
-                req: Dict[str, Any] = {"type": "logs", "name": name, "follow": False}
-                for key in ("tail", "cursor", "source"):
-                    if key in expect:
-                        req[key] = expect[key]
-                resp = client._call(req)
+                if expect == state.logs_expect:
+                    # The same request again: raw, for the frame's next_cursor.
+                    state.first_logs["next_cursor"] = client._call(expect)["next_cursor"]
+                    return
+                state.logs_expect = expect
+                lines = box.logs_with(
+                    tail=expect.get("tail"), cursor=expect.get("cursor"), source=expect.get("source")
+                )
                 if state.first_logs is None:
-                    state.first_logs = resp
+                    state.first_logs = {"lines": lines}
                 else:
-                    state.resume_logs = resp
+                    state.resume_logs = {"lines": lines}
         elif etype == "metrics":
             state.metrics = box.metrics()
         elif etype == "metrics_stream":
@@ -295,6 +303,64 @@ def drive_step(client: SandboxClient, state: DriverState, expect: Dict[str, Any]
         state.errors.append((e.code, e.message))
 
 
+def drive_builders(client: SandboxClient, state: DriverState) -> None:
+    """Every method and field of the builders once (SPEC §4)."""
+    builder = (
+        SandboxBuilder(
+            "alpine:latest", workdir="/work", timeout_secs=60, user="nobody", home="/home/nobody",
+            command="sleep", command_args=["60"], ephemeral=True, replace=True,
+        )
+        .with_name("every-field")
+        .with_resources(2, 512)
+        .with_env("A", "1")
+        .with_label("team", "sdk")
+        .mount("/host/a", "/a", readonly=True)
+        .mount_file("/host/f", "/f")
+        .mount_tmpfs("/t")
+        .mount_options(["noexec"])
+        .mount_owner(1000, 1001)
+        .publish_tcp(8080, 80)
+        .publish_udp(5353, 53)
+        .detached(False)
+        .hostname("built")
+        .secret_env("TOKEN", "token")
+    )
+    volume = (
+        VolumeBuilder("every-field")
+        .with_dir("/host/v")
+        .disk_image("/host/v.raw")
+        .fstype("ext4")
+        .volume_quota(1048576)
+    )
+    try:
+        client.create_with(builder)
+        state.acked.add("create")
+        client._call({"type": "volume_create", "name": "box", "volume": volume.build()})
+    except NanosbError as e:
+        state.errors.append((e.code, e.message))
+
+
+def _next_type(steps: List[Dict[str, Any]], i: int) -> str:
+    return steps[i + 1]["expect"]["type"] if i + 1 < len(steps) else ""
+
+
+def drive_write_stream(
+    client: SandboxClient, state: DriverState, expect: Dict[str, Any], rest: List[Dict[str, Any]]
+) -> None:
+    """One streamed write whose chunks are the ``fs_data`` steps that follow."""
+    chunks = [
+        _unb64(s["expect"]["data_base64"]) for s in rest if s["expect"]["type"] == "fs_data"
+    ]
+    try:
+        client.sandbox(expect["name"]).fs_write_stream(
+            expect["path"], b"".join(chunks), len(chunks[0])
+        )
+        state.acked.add("write_stream")
+        state.chunks_acked = len(chunks)
+    except NanosbError as e:
+        state.errors.append((e.code, e.message))
+
+
 def _exec_stream_event(state: DriverState):
     def on_event(ev: Dict[str, Any]) -> None:
         if ev.get("event") == "stdout":
@@ -334,9 +400,12 @@ def run_scenario(bin_path: str, scenario_file: str) -> tuple:
 
         client = SandboxClient.connect(sock)
         state = DriverState()
-        write_conn: Optional[_Conn] = None
+        steps = scenario["steps"]
+        if assert_block.get("builders"):
+            drive_builders(client, state)
+            steps = []
         try:
-            for step in scenario["steps"]:
+            for i, step in enumerate(steps):
                 expect = step.get("expect") or {}
                 etype = expect.get("type")
                 if assert_block.get("expects_timeout") and step.get("timeout_ms") is not None:
@@ -350,31 +419,22 @@ def run_scenario(bin_path: str, scenario_file: str) -> tuple:
                     state.timeout_code = resp.get("code")
                     break
                 if etype == "fs_data":
-                    write_conn.send(
-                        {
-                            "type": "fs_data",
-                            "data_base64": expect["data_base64"],
-                            "eof": expect["eof"],
-                        }
-                    )
-                    write_conn.recv()
-                    state.chunks_acked += 1
-                    continue
+                    continue  # sent by the fs_write_stream step
                 if etype == "fs_write_stream":
-                    write_conn = _Conn(sock)
-                    write_conn.send(
-                        {"type": "fs_write_stream", "name": expect.get("name"), "path": expect["path"]}
-                    )
-                    ack = write_conn.recv()
-                    if ack.get("type") == "error":
-                        state.errors.append((ack.get("code"), ack.get("message")))
-                    else:
-                        state.acked.add("write_stream")
+                    drive_write_stream(client, state, expect, steps[i + 1 :])
+                    continue
+                if etype == "attach" and _next_type(steps, i).startswith("attach_"):
+                    state.session = client.sandbox(expect["name"]).attach_session()
                     continue
                 drive_step(client, state, expect)
+            if state.session is not None:
+                event = state.session.read_events()
+                while event is not None:
+                    state.session_output.append(event["data"])
+                    event = state.session.read_events()
         finally:
-            if write_conn is not None:
-                write_conn.close()
+            if state.session is not None:
+                state.session.close()
 
         if assert_block.get("expects_unsupported"):
             verb = assert_block.get("unsupported_verb")
@@ -391,6 +451,10 @@ def run_scenario(bin_path: str, scenario_file: str) -> tuple:
                     state.unsupported_observed = e.code == "unsupported"
 
         failures = evaluate_assert(assert_block, state)
+        try:
+            client._call({"type": "conformance_finish"})
+        except NanosbError as e:
+            failures.append(f"finish: {e.message}")
         if failures:
             return False, "; ".join(failures)
         return True, "ok"
@@ -444,6 +508,8 @@ def evaluate_assert(assert_block: Dict[str, Any], state: DriverState) -> List[st
         if not cond:
             failures.append(msg)
 
+    if not {"error_code", "error_codes", "expects_unsupported"} & set(assert_block):
+        check(not state.errors, f"unexpected errors: {state.errors}")
     if "exit_code" in assert_block:
         check(state.exit_code == assert_block["exit_code"], f"exit_code: expected {assert_block['exit_code']}, got {state.exit_code}")
     if "stdout_equals" in assert_block:
@@ -544,6 +610,11 @@ def evaluate_assert(assert_block: Dict[str, Any], state: DriverState) -> List[st
         check(got == assert_block["attach_events"], f"attach_events: expected {assert_block['attach_events']}, got {got}")
     if "attach_exit_code" in assert_block:
         check(state.attach_exit_code == assert_block["attach_exit_code"], f"attach_exit_code: expected {assert_block['attach_exit_code']}, got {state.attach_exit_code}")
+    if "session_output" in assert_block:
+        check(state.session_output == assert_block["session_output"], f"session_output: expected {assert_block['session_output']}, got {state.session_output}")
+    if "error_codes" in assert_block:
+        got = [code for code, _ in state.errors]
+        check(got == assert_block["error_codes"], f"error_codes: expected {assert_block['error_codes']}, got {got}")
     if "error_code" in assert_block:
         got = state.errors[0][0] if state.errors else None
         check(got == assert_block["error_code"], f"error_code: expected {assert_block['error_code']}, got {got}")
@@ -591,6 +662,7 @@ def main() -> int:
     )
     if not scenarios:
         sys.exit(f"error: no scenarios found in {_SCENARIOS_DIR}")
+    scenarios += [_BUILDERS, _LATE_ERROR]
 
     use_alarm = hasattr(signal, "SIGALRM")
     if use_alarm:

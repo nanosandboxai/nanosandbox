@@ -5,6 +5,7 @@
 
 using System.Collections.Generic;
 using System.Text;
+using System.Threading;
 using System;
 
 /// A handle bound to one named sandbox.
@@ -25,6 +26,26 @@ public class Sandbox {
 
     public void start() {
         client.call(verb("start"));
+    }
+
+    /// Start the stopped sandbox with `env`. The values of its environment are
+    /// saved nowhere: what the helper can't find again is named in the
+    /// `invalid_state` error of `start()`, and has to be given here.
+    public void start(IDictionary<String, String> env) {
+        startWith("start", env);
+    }
+
+    private void startWith(String type, IDictionary<String, String> env) {
+        if (!client.supports("start_env")) {
+            throw new NanosbError("unsupported", "this helper would start the sandbox without the environment it is given; update the runtime");
+        }
+        JsonValue vars = JsonValue.makeObject();
+        foreach (KeyValuePair<String, String> v in env) {
+            vars.put(v.Key, JsonValue.of(v.Value));
+        }
+        JsonValue req = verb(type);
+        req.put("env", vars);
+        client.call(req);
     }
 
     public void stop(bool force) {
@@ -77,6 +98,11 @@ public class Sandbox {
 
     public void restart() {
         client.call(verb("restart"));
+    }
+
+    /// `restart()` of a stopped sandbox, `env` as for `start`.
+    public void restart(IDictionary<String, String> env) {
+        startWith("restart", env);
     }
 
     /// Block until the sandbox reaches a terminal state, returning the exit
@@ -148,7 +174,7 @@ public class Sandbox {
                 throw new NanosbError(ack.str("code"), ack.str("message"));
             }
             while (true) {
-                JsonValue resp = conn.recv();
+                JsonValue resp = conn.nextFrame();
                 if (!resp.str("type").Equals("guest")) {
                     continue;
                 }
@@ -180,7 +206,7 @@ public class Sandbox {
                 throw new NanosbError(ack.str("code"), ack.str("message"));
             }
             while (true) {
-                JsonValue resp = conn.recv();
+                JsonValue resp = conn.nextFrame();
                 if (!resp.str("type").Equals("guest")) {
                     continue;
                 }
@@ -224,7 +250,7 @@ public class Sandbox {
                 throw new NanosbError(ack.str("code"), ack.str("message"));
             }
             while (true) {
-                JsonValue resp = conn.recv();
+                JsonValue resp = conn.nextFrame();
                 if (!resp.str("type").Equals("event")) {
                     continue;
                 }
@@ -276,7 +302,7 @@ public class Sandbox {
                 throw new NanosbError(ack.str("code"), ack.str("message"));
             }
             while (true) {
-                JsonValue resp = conn.recv();
+                JsonValue resp = conn.nextFrame();
                 if (!resp.str("type").Equals("event")) {
                     continue;
                 }
@@ -424,11 +450,14 @@ public class Sandbox {
 
     // Volumes / secrets / snapshots -------------------------------------
 
+    /// Create a volume; without `dir` (null) the runtime chooses its folder.
     public JsonValue volumeCreate(String volumeName, String dir) {
         JsonValue req = verb("volume_create");
         JsonValue vol = JsonValue.makeObject();
         vol.put("name", JsonValue.of(volumeName));
-        vol.put("dir", JsonValue.of(dir));
+        if (dir != null) {
+            vol.put("dir", JsonValue.of(dir));
+        }
         req.put("volume", vol);
         return client.call(req);
     }
@@ -537,19 +566,60 @@ public sealed record WaitResult(int ExitCode, ulong ExitedAtMs, String State);
 
 /// A live attach session: drive console input/resize and read guest events on
 /// the same connection. `readEvents` returns null once the stream ends.
+///
+/// One thread can read while another writes. Whoever waits reads the
+/// connection, one at a time, and hands each frame to where it belongs.
 public class AttachSession {
     private Conn conn;
+    /// Requests go out in the order they are counted.
+    private readonly object sending = new object();
+    /// Guards everything below; pulsed when a frame has come or the connection
+    /// can be read.
+    private readonly object gate = new object();
+    /// Someone reads the connection.
+    private bool reading;
+    /// Guest events not yet given out by `readEvents`.
+    private Queue<JsonValue> pending;
+    private bool ended;
+    private long sent;
+    /// Requests acked (acks come in request order).
+    private long acked;
+    /// The `error` frame that ended the stream, until it is thrown: by the
+    /// request that waited for its ack, else by `readEvents`.
+    private NanosbError failure;
+    private bool answersRequest;
+
+    /// Held for a whole input: no other comes between its frames.
+    private readonly object typing = new object();
+    /// The most of a text in one `attach_input` frame, 64 KiB at most: the
+    /// helper refuses a frame that is too long.
+    private const int InputChunk = 16 * 1024;
+    /// How long what the helper said before it hung up is waited for: it is
+    /// there already, or never comes.
+    private const int HangUpWaitMs = 1000;
 
     public AttachSession(Conn conn) {
         this.conn = conn;
+        this.pending = new Queue<JsonValue>();
     }
 
     public void sendInput(byte[] data) {
         String text = new String(conn.utf8Codec().GetChars(data));
-        JsonValue req = JsonValue.makeObject();
-        req.put("type", JsonValue.of("attach_input"));
-        req.put("data", JsonValue.of(text));
-        conn.call(req);
+        lock (typing) {
+            int at = 0;
+            do {
+                int end = Math.Min(at + InputChunk, text.Length);
+                // Not between the halves of a character.
+                if (end < text.Length && Char.IsLowSurrogate(text[end])) {
+                    end--;
+                }
+                JsonValue req = JsonValue.makeObject();
+                req.put("type", JsonValue.of("attach_input"));
+                req.put("data", JsonValue.of(text.Substring(at, end - at)));
+                control(req);
+                at = end;
+            } while (at < text.Length);
+        }
     }
 
     public void resize(int cols, int rows) {
@@ -557,21 +627,131 @@ public class AttachSession {
         req.put("type", JsonValue.of("attach_resize"));
         req.put("cols", JsonValue.of((long) cols));
         req.put("rows", JsonValue.of((long) rows));
-        conn.call(req);
+        control(req);
+    }
+
+    /// Sends `req` and waits for its ack. The helper sends console output
+    /// whenever there is some, so also before the ack: it is kept for
+    /// `readEvents`.
+    private void control(JsonValue req) {
+        long request = sendRequest(req);
+        lock (gate) {
+            waitFor(() => acked >= request);
+            if (acked >= request) {
+                return;
+            }
+            if (failure != null && answersRequest) {
+                throw takeFailure();
+            }
+            throw endedError();
+        }
+    }
+
+    /// Sends `req` and returns its number.
+    private long sendRequest(JsonValue req) {
+        lock (sending) {
+            long request;
+            lock (gate) {
+                if (ended) {
+                    throw endedError();
+                }
+                request = ++sent;
+            }
+            try {
+                conn.send(req);
+            } catch (Exception e) {
+                lock (gate) {
+                    if (Conn.hungUp(e)) {
+                        // The helper may have said why: that is read first, by
+                        // whoever reads.
+                        try {
+                            waitFor(() => false, HangUpWaitMs);
+                        } catch (Exception) {
+                            // the connection's end, or nothing came
+                        }
+                    }
+                    sent--;
+                    if (failure != null && answersRequest) {
+                        throw takeFailure();
+                    }
+                }
+                throw;
+            }
+            return request;
+        }
+    }
+
+    /// Waits until `done` or the end of the stream, reading the connection
+    /// while nobody else does. Called with `gate` held.
+    /// With `limitMs` that long at most.
+    private void waitFor(Func<bool> done, int limitMs = Timeout.Infinite) {
+        long began = Environment.TickCount64;
+        while (!done() && !ended) {
+            int left = limitMs;
+            if (limitMs != Timeout.Infinite) {
+                left = (int) (limitMs - (Environment.TickCount64 - began));
+                if (left <= 0) {
+                    throw new TimeoutException();
+                }
+            }
+            if (reading) {
+                Monitor.Wait(gate, left);
+                continue;
+            }
+            reading = true;
+            Monitor.Exit(gate);
+            JsonValue frame;
+            try {
+                frame = limitMs == Timeout.Infinite ? conn.recv() : conn.recvWithin(left);
+            } finally {
+                Monitor.Enter(gate);
+                reading = false;
+                Monitor.PulseAll(gate);
+            }
+            take(frame);
+        }
+    }
+
+    /// Keeps one frame. Called with `gate` held.
+    private void take(JsonValue frame) {
+        String type = frame.str("type");
+        if (type.Equals("ok")) {
+            acked++;
+        } else if (type.Equals("error")) {
+            ended = true;
+            failure = new NanosbError(frame.str("code"), frame.str("message"));
+            answersRequest = sent > acked;
+        } else if (type.Equals("guest")) {
+            String ev = frame.str("event");
+            if (ev.Equals("exit") || ev.Equals("error")) {
+                ended = true;
+            } else {
+                pending.Enqueue(frame);
+            }
+        }
+    }
+
+    private NanosbError takeFailure() {
+        NanosbError e = failure;
+        failure = null;
+        return e;
+    }
+
+    private static NanosbError endedError() {
+        return new NanosbError("transport", "attach stream ended before the ack");
     }
 
     /// Returns the next guest event, or null at the terminal frame.
     public JsonValue readEvents() {
-        while (true) {
-            JsonValue resp = conn.recv();
-            if (!resp.str("type").Equals("guest")) {
-                continue;
+        lock (gate) {
+            waitFor(() => pending.Count > 0);
+            if (pending.Count > 0) {
+                return pending.Dequeue();
             }
-            String ev = resp.str("event");
-            if (ev.Equals("exit") || ev.Equals("error")) {
-                return null;
+            if (failure != null && !answersRequest) {
+                throw takeFailure();
             }
-            return resp;
+            return null;
         }
     }
 

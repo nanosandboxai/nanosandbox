@@ -110,7 +110,7 @@ fi
 # ─── Stage + package ─────────────────────────────────────────────────────────
 asset="nanosandbox-runtime-${os}-${arch}.tar.gz"
 mkdir -p "$out"
-staging="$(mktemp -d)"
+staging="$(mktemp -d "${TMPDIR:-/tmp}/nanosb-ci-bundle.XXXXXX")"
 trap 'rm -rf "$staging"' EXIT
 
 mkdir -p "$staging/bin" "$staging/libs" "$staging/guest-bin"

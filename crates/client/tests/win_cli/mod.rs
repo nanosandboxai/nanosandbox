@@ -2,6 +2,9 @@
 //! nanosandbox home, command runners and small assertions.
 #![allow(dead_code)]
 
+#[path = "../live_common/images.rs"]
+mod images;
+
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::OnceLock;
@@ -168,11 +171,66 @@ pub fn spawn(args: &[&str]) -> Child {
         .unwrap_or_else(|e| panic!("spawn nanosb {args:?}: {e}"))
 }
 
+/// [`nanosb`] with a limit: past it the process is killed and the test fails.
+pub fn nanosb_within(limit: Duration, args: &[&str]) -> Run {
+    let mut child = cmd(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap_or_else(|e| panic!("spawn nanosb {args:?}: {e}"));
+    let out = drain(child.stdout.take().unwrap());
+    let err = drain(child.stderr.take().unwrap());
+    let deadline = Instant::now() + limit;
+    let status = loop {
+        if let Some(status) = child.try_wait().expect("wait for nanosb") {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!(
+                "nanosb {} did not end within {limit:?}: is it waiting for input?",
+                args.join(" ")
+            );
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let r = Run::from(
+        args,
+        Output {
+            status,
+            stdout: out.join().unwrap(),
+            stderr: err.join().unwrap(),
+        },
+    );
+    eprintln!("$ nanosb {} -> {}", r.args, r.code);
+    r
+}
+
+/// Read a pipe to its end on a thread, so the child never waits for a reader.
+fn drain(mut from: impl std::io::Read + Send + 'static) -> std::thread::JoinHandle<Vec<u8>> {
+    std::thread::spawn(move || {
+        let mut all = Vec::new();
+        let _ = from.read_to_end(&mut all);
+        all
+    })
+}
+
 /// `sh -c script` in a sandbox, retried while the exec channel comes up.
 pub fn sh(name: &str, script: &str) -> Run {
+    sh_by(nanosb, name, script)
+}
+
+/// [`sh`] with a limit on each attempt ([`nanosb_within`]).
+pub fn sh_within(limit: Duration, name: &str, script: &str) -> Run {
+    sh_by(|args| nanosb_within(limit, args), name, script)
+}
+
+fn sh_by(run: impl Fn(&[&str]) -> Run, name: &str, script: &str) -> Run {
     let deadline = Instant::now() + Duration::from_secs(90);
     loop {
-        let r = nanosb(&["exec", name, "--", "sh", "-c", script]);
+        let r = run(&["exec", name, "--", "sh", "-c", script]);
         let not_ready = r.code != 0
             && (r.err.contains("not running")
                 || r.err.contains("exec channel")
@@ -260,7 +318,12 @@ pub fn capture(child: &mut Child) -> std::sync::Arc<std::sync::Mutex<String>> {
 
 /// The image the suites boot (small; has busybox).
 pub fn image() -> String {
-    std::env::var("NANOSB_TEST_IMAGE").unwrap_or_else(|_| "alpine:3.19".into())
+    let image = std::env::var("NANOSB_TEST_IMAGE").unwrap_or_else(|_| "alpine:3.19".into());
+    images::pull_once(&image, |i| {
+        let r = nanosb(&["pull", i]);
+        (r.code == 0).then_some(()).ok_or(r.out + &r.err)
+    });
+    image
 }
 
 /// Write a file, creating its parent directory.

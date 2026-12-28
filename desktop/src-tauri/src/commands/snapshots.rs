@@ -153,11 +153,11 @@ pub fn fork(
 /// when the source has one and the fork's folder exists. Best effort: a
 /// fork without it derives the command from its agent label on first open.
 pub fn copy_pane_command(sandboxes_root: &std::path::Path, from: &str, to: &str) {
-    let dest = sandboxes_root.join(to);
+    let dest = nanosb_protocol::dir_of(sandboxes_root, to);
     if !dest.is_dir() {
         return;
     }
-    let copied = super::pty::read_pane_command(&sandboxes_root.join(from))
+    let copied = super::pty::read_pane_command(&nanosb_protocol::dir_of(sandboxes_root, from))
         .map_err(|e| e.message)
         .and_then(|cmd| match cmd {
             Some(cmd) => super::pty::write_pane_command(&dest, &cmd).map_err(|e| e.to_string()),

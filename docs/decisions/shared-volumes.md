@@ -6,7 +6,7 @@ Related: nanosandboxai/cloud#117 (design: pull request #274 there),
 
 ## Context
 
-A sandbox's files should outlive it, and later move between a computer and the
+A sandbox's files should outlive it, and later move between a device and the
 cloud. Folder volumes cannot do that: a Mac's file system merges names that differ
 only in case, and a folder cannot be saved at one moment while a sandbox writes.
 Disk-image volumes had no format on macOS and Linux, could not be attached by name,

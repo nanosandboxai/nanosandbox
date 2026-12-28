@@ -1,0 +1,109 @@
+{
+  "id": "builders",
+  "description": "one spec from every builder method and field of an SDK; an SDK uses the names below that fit its builders",
+  "capabilities": ["lifecycle", "volumes"],
+  "steps": [
+    {
+      "optional": true,
+      "expect": {
+        "type": "create",
+        "spec": {
+          "name": "every-field", "image": "alpine:latest", "cpus": 2, "memory_mb": 512,
+          "env": { "A": "1" }, "labels": { "team": "sdk" }, "secret_env": { "TOKEN": "token" },
+          "mounts": [
+            { "host_path": "/host/a", "guest_path": "/a", "readonly": true, "mount_type": "virtiofs" },
+            { "host_path": "/host/f", "guest_path": "/f", "readonly": false, "mount_type": "virtiofs", "file": true },
+            { "host_path": "", "guest_path": "/t", "mount_type": "tmpfs", "tmpfs": true, "options": ["noexec"], "uid": 1000, "gid": 1001 }
+          ],
+          "network": {
+            "enabled": true,
+            "publish": [
+              { "host_port": 8080, "container_port": 80, "protocol": "tcp" },
+              { "host_port": 5353, "container_port": 53, "protocol": "udp" }
+            ]
+          },
+          "detached": false, "hostname": "built",
+          "workdir": "/work", "timeout_secs": 60, "user": "nobody", "home": "/home/nobody",
+          "command": "sleep", "command_args": ["60"], "ephemeral": true, "replace": true
+        }
+      },
+      "respond": { "type": "ok", "version": "1.0.0" }
+    },
+    {
+      "optional": true,
+      "expect": {
+        "type": "create",
+        "spec": {
+          "name": "ruby", "image": "alpine:latest", "cpus": 2, "memory_mb": 512,
+          "env": { "A": "1" }, "labels": { "team": "sdk" }, "secret_env": { "TOKEN": "token" },
+          "mounts": [
+            { "host_path": "/host/a", "guest_path": "/a", "readonly": true, "mount_type": "virtiofs" },
+            { "host_path": "/host/f", "guest_path": "/f", "readonly": false, "mount_type": "virtiofs", "file": true },
+            { "host_path": "", "guest_path": "/t", "mount_type": "tmpfs", "tmpfs": true, "options": ["noexec"], "uid": 1000, "gid": 1001 }
+          ],
+          "network": {
+            "enabled": true,
+            "publish": [
+              { "host_port": 8080, "container_port": 80, "protocol": "tcp" },
+              { "host_port": 5353, "container_port": 53, "protocol": "udp" }
+            ]
+          },
+          "detached": false, "hostname": "built"
+        }
+      },
+      "respond": { "type": "ok", "version": "1.0.0" }
+    },
+    {
+      "optional": true,
+      "expect": {
+        "type": "create",
+        "spec": {
+          "name": "dotnet", "image": "alpine:latest", "cpus": 2, "memory_mb": 512,
+          "env": { "A": "1" }, "labels": { "team": "sdk" },
+          "mounts": [{ "host_path": "/host/a", "guest_path": "/a", "readonly": true }],
+          "network": {
+            "enabled": true, "dns": ["1.1.1.1"],
+            "publish": [{ "host_port": 8080, "container_port": 80, "protocol": "tcp" }]
+          },
+          "hostname": "built",
+          "workdir": "/work", "timeout_secs": 60, "user": "nobody", "home": "/home/nobody",
+          "command": "sleep", "command_args": ["60"], "ephemeral": true, "replace": true
+        }
+      },
+      "respond": { "type": "ok", "version": "1.0.0" }
+    },
+    {
+      "optional": true,
+      "expect": {
+        "type": "create",
+        "spec": {
+          "name": "java", "image": "alpine:latest", "cpus": 2, "memory_mb": 512,
+          "env": { "A": "1" }, "labels": { "team": "sdk" },
+          "network": {
+            "enabled": true,
+            "publish": [{ "host_port": 8080, "container_port": 80, "protocol": "tcp" }]
+          },
+          "hostname": "built", "ephemeral": true
+        }
+      },
+      "respond": { "type": "ok", "version": "1.0.0" }
+    },
+    {
+      "optional": true,
+      "expect": {
+        "type": "volume_create", "name": "box",
+        "volume": { "name": "every-field", "dir": "/host/v", "disk_image": "/host/v.raw", "fstype": "ext4", "quota_bytes": 1048576 }
+      },
+      "respond": { "type": "volume", "name": "every-field", "used_bytes": 0 }
+    },
+    {
+      "optional": true,
+      "expect": {
+        "type": "volume_create", "name": "box",
+        "volume": { "name": "dotnet", "dir": "/host/v" }
+      },
+      "respond": { "type": "volume", "name": "dotnet", "used_bytes": 0 }
+    }
+  ],
+  "assert": { "builders": true, "create_acked": true }
+}

@@ -3,7 +3,10 @@
 // pipe plus its endpoint file (mirrors sdk/python/tests/test_client.py).
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { EventEmitter } from "node:events";
+import { Duplex } from "node:stream";
+import { Worker } from "node:worker_threads";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -21,8 +24,9 @@ import {
   PROTOCOL_MIN,
   PROTOCOL_MAX,
 } from "../nanosandbox/index.mjs";
-import { makeLineReader } from "../nanosandbox/conn.mjs";
-import { listenEndpoint } from "./endpoint.mjs";
+import { makeLineReader, readBeforeFailing } from "../nanosandbox/conn.mjs";
+import { windowsPipeName } from "../nanosandbox/winpipe.mjs";
+import { IS_WINDOWS, listenEndpoint } from "./endpoint.mjs";
 
 /** A scripted NDJSON helper on a temp endpoint (Unix socket / named pipe). */
 class FakeHelper {
@@ -87,7 +91,7 @@ class FakeHelper {
               type: "hello_ok",
               protocol: this.protocol,
               helper_version: "test",
-              capabilities: ["lifecycle", "exec", "fs", "logs", "metrics"],
+              capabilities: this.capabilities ?? ["lifecycle", "exec", "fs", "logs", "metrics"],
             }) + "\n",
           );
           continue;
@@ -284,11 +288,32 @@ test("builder mount and secret methods", () => {
   assert.equal(spec.secret_env.API_KEY, "api-key");
 });
 
+test("sandbox builder: fields set directly", () => {
+  const builder = new SandboxBuilder("alpine");
+  builder.hostname = "box";
+  builder.detached = false;
+  builder.secretEnv = { A: "a" };
+  const spec = builder.build();
+  assert.equal(spec.hostname, "box");
+  assert.equal(spec.detached, false);
+  assert.deepEqual(spec.secret_env, { A: "a" });
+});
+
 test("volume builder", () => {
   const vol = new VolumeBuilder("data").withDir("/tmp/data").volumeQuota(1024).build();
   assert.equal(vol.name, "data");
   assert.equal(vol.dir, "/tmp/data");
   assert.equal(vol.quota_bytes, 1024);
+  assert.deepEqual(new VolumeBuilder("data").build(), { name: "data" });
+  assert.deepEqual(new VolumeBuilder("data").diskImage("/a.raw").fstype("ext4").build(), {
+    name: "data",
+    disk_image: "/a.raw",
+    fstype: "ext4",
+  });
+  const byField = new VolumeBuilder("data").diskImage("/a.raw");
+  byField.diskImage = "/b.raw";
+  byField.fstype = "ext4";
+  assert.deepEqual(byField.build(), { name: "data", disk_image: "/b.raw", fstype: "ext4" });
 });
 
 test("modify", async () => {
@@ -337,6 +362,20 @@ test("killWith sends signal 15", async () => {
     await client.sandbox("a").killWith(15);
     const req = helper.requests().find((r) => r.type === "kill");
     assert.equal(req.signal, 15);
+  });
+});
+
+test("start sends the environment to a helper that takes it", async () => {
+  await withHelper(async (helper) => {
+    let client = await SandboxClient.connect(helper.path);
+    await assert.rejects(client.sandbox("a").start({ K: "v" }), { code: "unsupported" });
+    helper.capabilities = ["lifecycle", "start_env"];
+    client = await SandboxClient.connect(helper.path);
+    for (const verb of ["start", "restart"]) {
+      helper.push({ type: "ok", version: "1" });
+      await client.sandbox("a")[verb]({ K: "v" });
+      assert.deepEqual(helper.requests().find((r) => r.type === verb).env, { K: "v" });
+    }
   });
 });
 
@@ -397,6 +436,223 @@ test("attach session drives input resize and reads events", async () => {
       assert.deepEqual(out, ["hi"]);
     } finally {
       session.close();
+    }
+  });
+});
+
+const OK = { type: "ok", version: "1" };
+const stdout = (data) => ({ type: "guest", event: "stdout", data });
+const EXIT = { type: "guest", event: "exit", code: 0 };
+
+/** Run `fn` with an attach session whose helper sends `frames` after the ack. */
+async function withAttach(frames, fn) {
+  await withHelper(async (helper) => {
+    for (const frame of [OK, ...frames]) helper.push(frame);
+    const client = await SandboxClient.connect(helper.path);
+    const session = await client.sandbox("a").attachSession();
+    try {
+      await fn(session);
+    } finally {
+      session.close();
+    }
+  });
+}
+
+test("attach keeps output that comes before an ack", async () => {
+  const frames = [stdout("one"), stdout("two"), OK, stdout("three"), OK, stdout("four"), EXIT];
+  await withAttach(frames, async (session) => {
+    await session.sendInput(Buffer.from("x"));
+    await session.resize(80, 24);
+    const out = [];
+    for (let i = 0; i < 4; i++) out.push((await session.readEvents())?.data);
+    assert.deepEqual(out, ["one", "two", "three", "four"]);
+    assert.equal(await session.readEvents(), null);
+    assert.equal(await session.readEvents(), null); // still the end
+  });
+});
+
+test("attach keeps an end that comes before an ack", async () => {
+  await withAttach([stdout("last"), EXIT], async (session) => {
+    await assert.rejects(session.sendInput(Buffer.from("x")), { code: "transport" });
+    assert.equal((await session.readEvents())?.data, "last");
+    assert.equal(await session.readEvents(), null);
+    assert.equal(await session.readEvents(), null);
+    await assert.rejects(session.resize(80, 24), NanosbError);
+  });
+});
+
+test("attach raises an error that answers input", { timeout: 5000 }, async () => {
+  await withAttach([stdout("kept"), { type: "error", code: "io", message: "no pty" }], async (session) => {
+    await assert.rejects(session.resize(80, 24), { code: "io" });
+    assert.equal((await session.readEvents())?.data, "kept");
+    // Nothing more comes, and the connection stays open.
+    assert.equal(await session.readEvents(), null);
+    assert.equal(await session.readEvents(), null);
+  });
+});
+
+test("attach ends with an error met while reading", { timeout: 5000 }, async () => {
+  await withAttach([stdout("kept"), { type: "error", code: "io", message: "gone" }], async (session) => {
+    assert.equal((await session.readEvents())?.data, "kept");
+    await assert.rejects(session.readEvents(), { code: "io" });
+    assert.equal(await session.readEvents(), null);
+    assert.equal(await session.readEvents(), null);
+  });
+});
+
+/** A helper on a thread of its own, which goes on while this one is busy. After the
+ * attach it does as `then` says: "hang up" with a reason 50 ms later, or "stay".
+ * `heard` resolves with what it was sent until the connection ended. */
+async function threadHelper(then) {
+  const dir = mkdtempSync(join(tmpdir(), "nanosb-ts-"));
+  _tmpDirs.push(dir);
+  const path = join(dir, "helper.sock");
+  const worker = new Worker(
+    `const { workerData: { listen, then }, parentPort } = require("node:worker_threads");
+    const say = (c, o) => c.write(JSON.stringify(o) + "\\n");
+    require("node:net").createServer((c) => {
+      let text = "", attached = false, seen = 0;
+      c.on("error", () => {});
+      c.on("close", () => attached && parentPort.postMessage(text));
+      c.on("data", (d) => {
+        text += d;
+        for (const line of text.slice(seen).split("\\n").slice(0, -1)) {
+          seen += line.length + 1;
+          const { type } = JSON.parse(line);
+          if (type === "hello") say(c, { type: "hello_ok", protocol: "1.1.0", capabilities: ["exec"] });
+          else say(c, { type: "ok", version: "1" });
+          if (type !== "attach") continue;
+          attached = true;
+          if (then === "hang up") setTimeout(() => {
+            say(c, { type: "error", code: "io", message: "gone" });
+            c.destroySoon();
+          }, 50);
+        }
+      });
+    }).listen(listen, () => parentPort.postMessage("up"));`,
+    { eval: true, workerData: { then, listen: IS_WINDOWS ? windowsPipeName(path) : path } },
+  );
+  const message = () => new Promise((resolve) => worker.once("message", resolve));
+  await message();
+  if (IS_WINDOWS) writeFileSync(path, "");
+  const heard = message();
+  const session = await (await SandboxClient.connect(path)).sandbox("a").attachSession();
+  return { session, heard, stop: () => worker.terminate() };
+}
+
+test("why the helper hung up is told, also when it did while we were busy", { timeout: 20000 }, async () => {
+  for (let i = 0; i < 5; i++) {
+    const { session, stop } = await threadHelper("hang up");
+    const until = Date.now() + 200;
+    while (Date.now() < until); // nothing is read meanwhile
+    await assert.rejects(session.sendInput(Buffer.from("x")), { code: "io" });
+    assert.equal(await session.readEvents(), null);
+    session.close();
+    await stop();
+  }
+});
+
+test("an input followed by a close at once arrives", { timeout: 20000 }, async () => {
+  const { session, heard, stop } = await threadHelper("stay");
+  const sent = session.sendInput(Buffer.from("last words")).catch((err) => err.code);
+  session.close();
+  assert.match(await heard, /last words/);
+  assert.ok([undefined, "transport"].includes(await sent), "it ends, acked or not");
+  await stop();
+});
+
+test("a write's error waits for the reading side, but not for ever", { timeout: 20000 }, async () => {
+  const failing = (code) => {
+    const sock = new Duplex({
+      read() {},
+      write: (_chunk, _encoding, done) => done(Object.assign(new Error(code), { code })),
+    });
+    readBeforeFailing(sock, 100);
+    const readLine = makeLineReader(sock);
+    sock.write("x");
+    return { sock, readLine, began: Date.now() };
+  };
+  const { sock, readLine } = failing("EPIPE");
+  sock.push("why\n");
+  sock.push(null);
+  assert.equal(await readLine(), "why");
+  const silent = failing("EPIPE");
+  await assert.rejects(async () => {
+    if ((await silent.readLine()) === null) throw new Error("ended");
+  });
+  assert.ok(Date.now() - silent.began < 5000);
+  assert.ok(silent.sock.destroyed);
+  // Any other error says nothing of the helper: at once.
+  const other = failing("ENOSPC");
+  await new Promise((resolve) => other.sock.once("close", resolve));
+  assert.ok(Date.now() - other.began < 90);
+});
+
+/** The helper says why it hangs up; the send that fails then is no reason to
+ * forget it. */
+test("what came before a connection error is still read", async () => {
+  const sock = new EventEmitter();
+  const readLine = makeLineReader(sock);
+  sock.emit("data", Buffer.from('{"type":"error","code":"io"}\n'));
+  sock.emit("error", new Error("write EPIPE"));
+  assert.equal(await readLine(), '{"type":"error","code":"io"}');
+  await assert.rejects(readLine(), /EPIPE/);
+});
+
+test("attach input while a read waits: both get their own frames, in order", async () => {
+  const frames = [stdout("one"), OK, stdout("two"), OK, stdout("three"), EXIT];
+  await withAttach(frames, async (session) => {
+    const out = [];
+    const reads = (async () => {
+      for (let ev = await session.readEvents(); ev !== null; ev = await session.readEvents()) {
+        out.push(ev.data);
+      }
+    })();
+    await Promise.all([session.sendInput(Buffer.from("x")), session.resize(80, 24), reads]);
+    assert.deepEqual(out, ["one", "two", "three"]);
+  });
+});
+
+test("attach sends a large input in frames", { timeout: 20000 }, async () => {
+  const text = Array.from({ length: 40000 }, (_, i) => `${i}\u{1f980}`).join("");
+  await withHelper(async (helper) => {
+    for (let i = 0; i < 40; i++) helper.push(OK);
+    const client = await SandboxClient.connect(helper.path);
+    const session = await client.sandbox("a").attachSession();
+    // Another input at the same time does not come between its frames.
+    await Promise.all([session.sendInput(Buffer.from(text)), session.sendInput(Buffer.from("other"))]);
+    await session.sendInput(Buffer.alloc(0));
+    // (The scripted acks come at once: the helper may still be reading.)
+    const inputs = () => helper.requests().filter((r) => r.type === "attach_input").map((r) => r.data);
+    while (inputs().at(-1) !== "") await new Promise((done) => setTimeout(done, 5));
+    session.close();
+    const sent = inputs();
+    assert.deepEqual(sent.splice(-2), ["other", ""]);
+    assert.ok(sent.length > 3, `${sent.length} frames`);
+    assert.ok(sent.every((data) => Buffer.byteLength(data) <= 64 * 1024));
+    assert.ok(sent.join("") === text, "the input is damaged");
+  });
+});
+
+test("long non-ASCII text is kept", async () => {
+  await withHelper(async (helper) => {
+    // Whatever a read's size, one half has a character across its end.
+    const text = "\u00e9".repeat(60_000) + "a" + "\u00e9".repeat(60_000);
+    helper.push({ type: "fs_content", content: text });
+    const client = await SandboxClient.connect(helper.path);
+    assert.equal((await client.sandbox("a").fsReadToString("/tmp/a")) === text, true);
+  });
+});
+
+// The helper reads `timeout_secs` as an unsigned integer and refuses 1.5.
+test("wait sends whole seconds, rounded up", async () => {
+  await withHelper(async (helper) => {
+    const client = await SandboxClient.connect(helper.path);
+    const box = client.sandbox("a");
+    for (const [secs, want] of [[undefined, 30], [5, 5], [1.5, 2], [0.2, 1]]) {
+      helper.push({ type: "wait", exit_code: 0, exited_at_ms: 1, state: "stopped" });
+      await box.waitUntilStopped(secs);
+      assert.equal(helper.requests().at(-1).timeout_secs, want);
     }
   });
 });

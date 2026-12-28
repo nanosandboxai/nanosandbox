@@ -1,0 +1,74 @@
+# Live suites: which group runs each one on which platforms (docs/ci.md).
+# Columns (tab-separated): path, group, platforms, note.
+# group: runtime, tui, desktop, sdk, or none (not run; the note says why).
+# platforms: comma list of macos, linux, windows; "-" for group none.
+# A Rust file is run with `cargo test ... -- --ignored`, the files below sdk/
+# with scripts/sdk/live.py.
+# scripts/ci/check-live-suites.py fails when a file with live tests (#[ignore]
+# in Rust, NANOSB_E2E in the SDKs' languages) is missing here, or a listed
+# file is gone. A source file with ignored unit tests is listed too; the note
+# names the test.
+#
+# path	group	platforms	note
+crates/client/tests/live_conformance.rs	runtime	macos,linux	
+crates/client/tests/helper_e2e.rs	runtime	macos,linux	
+crates/client/tests/epic5_live.rs	runtime	macos,linux	
+crates/client/tests/boot_env_live.rs	runtime	macos,linux	
+crates/client/tests/host_writes_live.rs	runtime	macos,linux	
+crates/client/tests/unix_disk_live.rs	runtime	macos,linux	
+crates/client/tests/shared_volumes_live.rs	runtime	macos,linux	the test for a file system without clones runs only where /tmp has none (ext4)
+crates/client/tests/supervise_live.rs	runtime	macos,linux	needs nanosb (NANOSB_CLI, else beside NANOSB_RUNTIME_BIN) and the guest exec agent
+crates/client/tests/cli_state_live.rs	runtime	macos,linux,windows	needs nanosb (NANOSB_CLI, else beside NANOSB_RUNTIME_BIN)
+crates/client/tests/epic7_docker_live.rs	runtime	macos,linux	
+crates/client/tests/epic8_bridge_live.rs	runtime	macos,linux	
+crates/client/tests/registry_auth_live.rs	runtime	macos,linux	
+crates/client/tests/kill_durability_live.rs	runtime	macos,linux,windows	
+crates/client/tests/helper_requests_live.rs	runtime	macos,linux,windows	
+crates/client/tests/sandbox_end_live.rs	runtime	macos,linux,windows	
+crates/client/tests/upgrade_live.rs	runtime	macos,linux,windows	installs v0.3.0 and v0.4.0-rc5 (published files, cached in NANOSB_UPGRADE_CACHE) and this version over them; needs nanosb and nanosb-runtime
+crates/client/tests/docker_lifecycle_live.rs	runtime	macos,linux,windows	
+runtime/crates/runtime/tests/next_mode_test.rs	runtime	macos,linux	
+tests/clone_worker.rs	runtime	macos,linux	no VM; needs 6 GB of free disk
+crates/client/tests/windows_disk_live.rs	runtime	windows	
+crates/client/tests/windows_mounts_live.rs	runtime	windows	
+crates/client/tests/windows_network_live.rs	runtime	windows	
+crates/client/tests/windows_workspace_live.rs	runtime	windows	
+crates/client/tests/windows_cli_live.rs	runtime	windows	
+crates/client/tests/conformance_live.rs	sdk	macos,linux,windows	one test over all 40 SDK scenarios against real sandboxes
+sdk/python/tests/test_e2e.py	sdk	macos,linux,windows	smoke test, through ManagedRuntime
+sdk/python/tests/test_live.py	sdk	macos,linux,windows	the shared live corpus (sdk/conformance/live)
+sdk/python/tests/test_first_use.py	sdk	macos,linux,windows	download, install and start from an empty home
+sdk/typescript/tests/e2e.test.mjs	sdk	macos,linux,windows	smoke test, through ManagedRuntime
+sdk/typescript/tests/live.test.mjs	sdk	macos,linux,windows	the shared live corpus (sdk/conformance/live)
+sdk/typescript/tests/first-use.test.mjs	sdk	macos,linux,windows	download, install and start from an empty home
+sdk/go/e2e/e2e_test.go	sdk	macos,linux,windows	smoke test, through ManagedRuntime
+sdk/go/e2e/live_test.go	sdk	macos,linux,windows	the shared live corpus (sdk/conformance/live)
+sdk/go/e2e/first_use_test.go	sdk	macos,linux,windows	download, install and start from an empty home
+sdk/ruby/test/test_e2e.rb	sdk	macos,linux,windows	smoke test, through ManagedRuntime
+sdk/ruby/test/test_live.rb	sdk	macos,linux,windows	the shared live corpus (sdk/conformance/live)
+sdk/ruby/test/test_first_use.rb	sdk	macos,linux,windows	download, install and start from an empty home
+sdk/java/src/test/java/nanosandbox/E2ETest.java	sdk	macos,linux,windows	smoke test, through ManagedRuntime
+sdk/java/src/test/java/nanosandbox/LiveCorpusTest.java	sdk	macos,linux,windows	the shared live corpus (sdk/conformance/live)
+sdk/java/src/test/java/nanosandbox/FirstUseTest.java	sdk	macos,linux,windows	download, install and start from an empty home
+sdk/dotnet/tests/E2ETest.cs	sdk	macos,linux,windows	smoke test, through ManagedRuntime
+sdk/dotnet/tests/LiveCorpusTest.cs	sdk	macos,linux,windows	the shared live corpus (sdk/conformance/live)
+sdk/dotnet/tests/FirstUseTest.cs	sdk	macos,linux,windows	download, install and start from an empty home
+sdk/kotlin/e2e/E2E.kt	sdk	macos,linux,windows	starts the smoke test, the shared live corpus (Live.kt) and the first use (FirstUse.kt)
+src/tui/vm_test.rs	tui	macos,linux	
+crates/client/tests/windows_tui_live.rs	tui	windows	
+crates/client/tests/windows_tui_screen.rs	tui	windows	
+desktop/src-tauri/tests/e2e_vm.rs	desktop	macos,linux,windows	
+crates/client/tests/windows_agents_live.rs	none	-	needs real agent API keys (#357)
+runtime/crates/runtime/tests/integration_test.rs	none	-	old suite, to revive or delete (#437)
+runtime/crates/runtime/tests/agents_e2e_test.rs	none	-	old suite, to revive or delete (#437)
+runtime/crates/runtime/tests/parallel_sandboxes_test.rs	none	-	old suite, to revive or delete (#437)
+desktop/src-tauri/tests/live_vm.rs	none	-	a bench against a sandbox someone already started
+sandbox/crates/sandbox/tests/measure_clone.rs	none	-	a measurement, not a test
+crates/mcp-broker/tests/live_discovery.rs	none	-	needs the public internet, no VM
+sandbox/crates/sandbox/src/project.rs	runtime	macos	unit test a_clone_is_kept_when_the_disk_is_full: mounts a small disk image (hdiutil)
+desktop/src-tauri/src/save_out_tests.rs	desktop	macos	unit test a_full_disk_stops_a_save_and_leaves_nothing: mounts a disk image (hdiutil)
+desktop/src-tauri/src/folder_changes_tests.rs	none	-	a measurement (20,000 files before a start), not a test
+desktop/src-tauri/src/sessions_tests.rs	none	-	a measurement (writes 250 MB), not a test
+desktop/src-tauri/src/pty_bridge.rs	none	-	a benchmark (desktop/bench/pty.md), not a test
+runtime/crates/runtime/src/image.rs	none	-	manual timing: needs NANOSB_TIMING_CACHE and the network
+crates/platform/src/process.rs	none	-	manual check on Windows: needs NANOSB_STAMP_PID
