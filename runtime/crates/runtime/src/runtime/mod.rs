@@ -361,6 +361,30 @@ pub(crate) fn publish_protocol(pm: &crate::config::PortMapping) -> Result<&'stat
 /// killed may have it for a moment.
 pub(crate) const PUBLISH_WITHIN: std::time::Duration = std::time::Duration::from_secs(3);
 
+/// Whether another program has the port `host` of 127.0.0.1.
+#[cfg(any(windows, test))]
+fn is_taken(host: u16, proto: &str) -> bool {
+    let at = ("127.0.0.1", host);
+    let free = match proto {
+        "udp" => std::net::UdpSocket::bind(at).map(drop),
+        _ => std::net::TcpListener::bind(at).map(drop),
+    };
+    free.is_err_and(|e| e.kind() == std::io::ErrorKind::AddrInUse)
+}
+
+/// Wait up to `within` for those of `ports` that are taken. The rest is said by who
+/// publishes them.
+#[cfg(any(windows, test))]
+pub(crate) fn wait_for_ports(ports: &[(u16, u16, &'static str)], within: std::time::Duration) {
+    let deadline = std::time::Instant::now() + within;
+    for (host, _, proto) in ports {
+        while is_taken(*host, proto) && std::time::Instant::now() < deadline {
+            tracing::info!("port {host} is taken, trying again");
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+    }
+}
+
 /// The ports to publish: host, guest and transport ([`publish_protocol`]). The same
 /// one asked for twice is one.
 pub(crate) fn ports_to_publish(
@@ -390,6 +414,33 @@ mod publish_tests {
         // (Two guest ports behind one of the host stay a mistake.)
         let want = [(8080, 80, "tcp"), (8080, 80, "udp"), (8080, 81, "tcp")];
         assert_eq!(ports, want);
+    }
+
+    #[test]
+    fn only_a_port_that_is_taken_is_waited_for() {
+        use std::time::{Duration, Instant};
+        let tcp = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let udp = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let (t, u) = (tcp.local_addr().unwrap(), udp.local_addr().unwrap());
+        assert!(super::is_taken(t.port(), "tcp") && super::is_taken(u.port(), "udp"));
+        let ports = [(t.port(), 80, "tcp"), (u.port(), 53, "udp")];
+        let limit = Duration::from_secs(60);
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                std::thread::sleep(Duration::from_millis(300));
+                drop((tcp, udp));
+            });
+            let since = Instant::now();
+            super::wait_for_ports(&ports, limit);
+            assert!((Duration::from_millis(250)..limit).contains(&since.elapsed()));
+        });
+        // One that nobody has takes no time, and one that stays taken only so long.
+        let since = Instant::now();
+        super::wait_for_ports(&ports, limit);
+        assert!(since.elapsed() < Duration::from_secs(5));
+        let _stays = std::net::TcpListener::bind(t).unwrap();
+        super::wait_for_ports(&ports, Duration::from_millis(300));
+        assert!(since.elapsed() < limit);
     }
 
     #[test]
