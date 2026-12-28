@@ -4,7 +4,8 @@
 //!   NANOSB_RUNTIME_BIN=<signed helper> NANOSB_TEST_IMAGE=<alpine> \
 //!     cargo test -p nanosb-client --test sandbox_end_live -- --ignored --nocapture
 //!
-//! `NANOSB_END_ROUNDS` (default 120): sandboxes of `many_ends_under_load`.
+//! `NANOSB_END_ROUNDS` (default 120): sandboxes of `many_ends_under_load`;
+//! `NANOSB_START_ROUNDS` (default 60): of `the_first_output_is_there_on_a_busy_host`.
 
 mod live_common;
 
@@ -233,6 +234,69 @@ fn many_ends_under_load() {
         wrong.len()
     );
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The guest adds its console while it boots, on a busy host after its first program
+/// has looked for it: all that the workload said was lost then. Each sandbox says a
+/// line on both streams at once, while every core of the host has more than enough to
+/// do.
+#[test]
+#[ignore = "boots many microVMs"]
+fn the_first_output_is_there_on_a_busy_host() {
+    const SCRIPT: &str =
+        "echo 'log out'; echo 'log err' >&2; while [ ! -e /tmp/go ]; do sleep 0.05; done";
+    let rounds = std::env::var("NANOSB_START_ROUNDS").map_or(60, |v| v.parse().unwrap());
+    let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
+    let d = start_daemon("first");
+    let (over, next) = (AtomicBool::new(false), AtomicUsize::new(0));
+    let wrong = Mutex::new(Vec::new());
+    std::thread::scope(|scope| {
+        for _ in 0..2 * cores {
+            scope.spawn(|| {
+                while !over.load(Ordering::Relaxed) {
+                    std::hint::spin_loop();
+                }
+            });
+        }
+        let starters: Vec<_> = (0..16)
+            .map(|_| {
+                scope.spawn(|| loop {
+                    let n = next.fetch_add(1, Ordering::SeqCst);
+                    if n >= rounds {
+                        return;
+                    }
+                    let name = format!("f{}-{n}", std::process::id());
+                    let sb = sandbox(&d, &name, SCRIPT);
+                    let on = sb.client.sandbox(name.clone());
+                    let since = Instant::now();
+                    let said = loop {
+                        let log = on.logs(None).expect("logs");
+                        let mut said: Vec<_> = log.into_iter().map(|l| l.data).collect();
+                        said.retain(|l| l.starts_with("log "));
+                        said.sort();
+                        if said.len() >= 2 || since.elapsed() > LIMIT {
+                            break said;
+                        }
+                        std::thread::sleep(Duration::from_millis(50));
+                    };
+                    if said != ["log err", "log out"] {
+                        eprintln!("round {n}: {said:?}");
+                        wrong.lock().unwrap().push(format!("round {n}: {said:?}"));
+                    }
+                })
+            })
+            .collect();
+        let ended: Vec<_> = starters.into_iter().map(|t| t.join()).collect();
+        over.store(true, Ordering::Relaxed);
+        ended.into_iter().for_each(|t| t.unwrap());
+    });
+    let wrong = wrong.into_inner().unwrap();
+    assert!(
+        wrong.is_empty(),
+        "{} of {rounds} lost output:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
 }
 
 /// A restart in place is no end: a wait goes on until the sandbox ends, and so
