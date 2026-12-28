@@ -83,8 +83,21 @@ pub fn check(image: &str, cli: &Path, helper: &dyn Fn(Option<&str>, Use)) {
     });
     // The default is for a new sandbox. This one keeps the size it was made with, whoever
     // starts it: with the same one, none, a smaller one, a larger one. And its file gets its length back,
-    // when the end of it is gone as after such a guest.
-    for default in [Some("256"), None, Some("100"), Some("1024")] {
+    // when the end of it is gone as after such a guest. Also when nothing notes its size, or
+    // what is noted is the size of another disk.
+    let note = |bytes: u64| format!(r#"{{"bytes":{bytes},"fresh":false}}"#);
+    let noted = dir.join("rw.json");
+    for (default, other) in [
+        (Some("256"), None),
+        (None, None),
+        (Some("100"), Some("")),
+        (Some("1024"), Some(note(64 << 20).as_str())),
+    ] {
+        match other {
+            Some("") => std::fs::remove_file(&noted).unwrap(),
+            Some(note) => std::fs::write(&noted, note).unwrap(),
+            None => {}
+        }
         let ranges = nanosb_platform::sparse::data_ranges(&disk).unwrap();
         let end = ranges.last().map(|(at, len)| at + len).unwrap();
         assert!(end < 256 << 20, "nothing to cut off");

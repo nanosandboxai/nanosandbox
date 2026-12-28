@@ -101,7 +101,8 @@ pub fn too_large(dir: &Path) -> Option<(u64, u64)> {
 
 /// [`too_large`] for a `disk` of `given` MiB (0: none was given).
 pub fn larger_than(dir: &Path, given: u64) -> Option<(u64, u64)> {
-    let has = OwnDisk::size(dir)? >> 20;
+    // (One whose size is not believed does not start; that says why.)
+    let has = OwnDisk::size(dir, given).ok()?? >> 20;
     // (No disk is smaller than 64 MiB.)
     let given = (given > 0).then(|| given.max(64))?;
     (given < has).then_some((has, given))

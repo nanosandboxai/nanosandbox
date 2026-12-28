@@ -59,18 +59,6 @@ pub fn uuid(path: impl AsRef<Path>) -> std::io::Result<Option<[u8; 16]>> {
     Ok((get_u16(&sb, 56) == SUPER_MAGIC).then_some(uuid))
 }
 
-/// The size of the file system in the raw image at `path`, by its superblock. `None`: there is
-/// none.
-pub fn fs_bytes(path: impl AsRef<Path>) -> std::io::Result<Option<u64>> {
-    let mut sb = [0u8; 120];
-    let mut f = std::fs::File::open(path)?;
-    f.seek(SeekFrom::Start(1024))?;
-    f.read_exact(&mut sb)?;
-    let block = 1024u64.checked_shl(get_u32(&sb, 24)).unwrap_or(0);
-    let bytes = u64::from(get_u32(&sb, 4)).checked_mul(block);
-    Ok(bytes.filter(|_| get_u16(&sb, 56) == SUPER_MAGIC))
-}
-
 /// An empty journal's superblock (big-endian, unlike the file system's).
 pub fn superblock(blocks: u32, uuid: &[u8; 16]) -> Vec<u8> {
     let mut b = vec![0u8; BLOCK_SIZE_USIZE];

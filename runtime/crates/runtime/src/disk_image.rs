@@ -17,9 +17,10 @@
 //!   moment (Kill, a crash) with the guest's writes half way out, and only a
 //!   journal makes the next mount see all or nothing of each change.
 //!
-//! The host writes these images and never reads one a guest has written: its
-//! content is the guest's to choose. A damaged disk is the guest kernel's to
-//! find; it fails the start.
+//! The host writes these images. Of one a guest has written it reads only fixed
+//! fields of the superblock, the size (`OwnDisk::size`, up to a limit) and the
+//! UUID: the content is the guest's to choose. A damaged disk is the guest
+//! kernel's to find; it fails the start.
 //!
 //! Images are built with `nanosb-ext4`, in user space on every host OS.
 

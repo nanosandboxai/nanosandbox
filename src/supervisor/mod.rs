@@ -347,17 +347,8 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     // its quota is the host-side check below, which applies the same default.)
     config.disk_dir = Some(sandbox_dir.clone());
     config.hears_boot = true;
-    // It applies to a new disk only: one that is there keeps its size, whoever starts the
-    // sandbox (0: as it is).
-    let own_disk = runtime::config::own_disk::OwnDisk::size(&sandbox_dir).map(|b| b >> 20);
-    let config_disk_quota_mb = disk_quota_of(
-        config.disk_quota_mb,
-        own_disk,
-        nanosb_host::capacity::sandbox_disk_quota_mb(),
-    );
-    if own_disk.is_none() {
-        config.disk_quota_mb = config_disk_quota_mb.unwrap_or(0);
-    }
+    let host_disk_mb = nanosb_host::capacity::sandbox_disk_quota_mb();
+    let config_disk_quota_mb = set_disk_quota(&sandbox_dir, &mut config, host_disk_mb);
     if let Ok(boot_env_json) = std::env::var("NANOSB_BOOT_ENV") {
         if let Ok(extra) =
             serde_json::from_str::<std::collections::HashMap<String, String>>(&boot_env_json)
@@ -2192,6 +2183,21 @@ fn disk_quota_of(given: u64, own: Option<u64>, host: Option<u64>) -> Option<u64>
         (0, None) => host,
         (given, _) => Some(given),
     }
+}
+
+/// Set the `disk` with which the sandbox boots, and return its limit ([`disk_quota_of`]). The
+/// `host`'s default is for a new disk only: one that is there keeps its size, whoever starts
+/// the sandbox (0: as it is).
+fn set_disk_quota(dir: &Path, config: &mut SandboxConfig, host: Option<u64>) -> Option<u64> {
+    use runtime::config::own_disk::OwnDisk;
+    // (Where its size is not believed the start is refused, and nothing comes of this.)
+    let own = OwnDisk::size(dir, config.disk_quota_mb).ok().flatten();
+    let own = own.map(|bytes| bytes >> 20);
+    let limit = disk_quota_of(config.disk_quota_mb, own, host);
+    if own.is_none() {
+        config.disk_quota_mb = limit.unwrap_or(0);
+    }
+    limit
 }
 
 /// Before each boot: a disk that `fresh_rootfs` would take now for the first time is kept.
@@ -4758,6 +4764,20 @@ exit 0
         ] {
             assert_eq!(disk_quota_of(given, own, host), quota);
         }
+    }
+
+    /// The first start of a sandbox of an earlier version, whose guest cut its disk short:
+    /// the limit is what the disk has, not what is left of the file.
+    #[test]
+    fn the_limit_is_the_size_of_the_disk_that_it_boots_with() {
+        let d = tempfile::tempdir().unwrap();
+        let disk = d.path().join("rw.ext4");
+        runtime::disk_image::create_writable_disk(&disk, 512 << 20).unwrap();
+        let file = std::fs::File::options().write(true).open(&disk).unwrap();
+        file.set_len(100 << 20).unwrap();
+        let mut config = SandboxConfig::default();
+        let limit = set_disk_quota(d.path(), &mut config, Some(256));
+        assert_eq!((limit, config.disk_quota_mb), (Some(512), 0));
     }
 
     /// A complete save of a held workload stands: no second one is tried on a
