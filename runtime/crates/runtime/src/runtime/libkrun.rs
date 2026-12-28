@@ -21,7 +21,7 @@ use super::guest_owner::{self, set_guest_owner, AGENT_SHARE_MODE};
 use super::gvproxy::{GvproxyInstance, GvproxyManager};
 use crate::config::{
     ConsoleSpec, DockerConfig, DockerNetwork, ExtraMount, Mount, MountType, NetworkScope,
-    RootfsPatchConfig, RootfsSource, RuntimeMode, SandboxConfig,
+    RootfsConfig, RootfsPatchConfig, RootfsSource, RuntimeMode, SandboxConfig,
 };
 use crate::error::{Error, Result};
 use serde::{Deserialize, Serialize};
@@ -100,9 +100,6 @@ pub struct BootVmRequest {
     /// Rootfs source: "oci", "local_dir", or "disk_image".
     #[serde(default = "default_rootfs_source")]
     pub rootfs_source: String,
-    /// Disk-image format for a `disk_image` rootfs ("raw"/"qcow2"/"vmdk").
-    #[serde(default)]
-    pub rootfs_format: Option<String>,
     /// Whether the root disk is exposed read-only.
     #[serde(default)]
     pub rootfs_read_only: bool,
@@ -149,8 +146,10 @@ pub struct BootVmRequest {
 /// The disk-mode part of a [`BootVmRequest`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DiskBootRequest {
-    /// The image's shared read-only ext4 base (block id `nsb-base`).
+    /// The image's shared read-only ext4 base, or the user's image (block id `nsb-base`).
     pub base: String,
+    #[serde(default = "raw_format")]
+    pub base_format: String,
     /// The sandbox's writable ext4 disk (block id `nsb-rw`).
     pub rw: String,
     /// The guest command (`exec-agent boot ...`), agent path first, without
@@ -170,8 +169,10 @@ pub struct DiskBootRequest {
 /// each boot.
 #[derive(Debug, Clone)]
 struct DiskMode {
-    /// The image's shared read-only ext4 base.
+    /// The image's shared read-only ext4 base, or an image of the user's.
     base: PathBuf,
+    base_format: String,
+    users_image: bool,
     /// Where the writable disk lives (the supervisor's sandbox dir, else the
     /// bundle).
     disk_dir: PathBuf,
@@ -298,6 +299,10 @@ fn default_runtime_mode() -> String {
     "legacy".to_string()
 }
 
+fn raw_format() -> String {
+    "raw".to_string()
+}
+
 fn default_rootfs_source() -> String {
     "oci".to_string()
 }
@@ -414,7 +419,7 @@ const FILE_SHARE_DIR: &str = "/.nanosb/mnt";
 
 /// The disk images of the user's that a boot attaches: not the runtime's own
 /// (the image's base, the sandbox's writable disk).
-fn user_images(boot: &BootConfig, rootfs_path: &str) -> Vec<super::disk_locks::Image> {
+fn user_images(boot: &BootConfig) -> Vec<super::disk_locks::Image> {
     let mut images: Vec<_> = boot
         .disk_mounts
         .iter()
@@ -424,11 +429,11 @@ fn user_images(boot: &BootConfig, rootfs_path: &str) -> Vec<super::disk_locks::I
             readonly: *readonly,
         })
         .collect();
-    if boot.disk.is_none() && boot.rootfs_source == "disk_image" {
+    if let Some(disk) = boot.disk.as_ref().filter(|d| d.users_image) {
         images.push(super::disk_locks::Image {
-            path: rootfs_path.into(),
-            format: boot.rootfs_format.clone().unwrap_or_else(|| "raw".into()),
-            readonly: boot.rootfs_read_only,
+            path: disk.base.clone(),
+            format: disk.base_format.clone(),
+            readonly: true,
         });
     }
     images
@@ -1022,8 +1027,6 @@ pub fn handle_boot_vm_subprocess() -> ! {
             config.vsock_port,
             config.exec_agent.as_deref(),
             &config.rootfs_source,
-            config.rootfs_format.as_deref(),
-            config.rootfs_read_only,
             &config.disk_mounts,
             config.disk_boot.as_ref(),
             config.workload_ran_file.as_deref(),
@@ -1041,9 +1044,6 @@ pub fn handle_boot_vm_subprocess() -> ! {
             &config.mounts,
             &config.dns,
             config.gvproxy_socket.as_deref(),
-            &config.rootfs_source,
-            config.rootfs_format.as_deref(),
-            config.rootfs_read_only,
             &config.disk_mounts,
         ),
     };
@@ -1305,8 +1305,6 @@ fn clone_rootfs(src: &std::path::Path, dst: &std::path::Path) -> std::result::Re
 struct BootConfig {
     /// Rootfs source: "oci", "local_dir", or "disk_image".
     rootfs_source: String,
-    /// Disk-image format for a `disk_image` rootfs ("raw"/"qcow2"/"vmdk").
-    rootfs_format: Option<String>,
     /// Whether the root disk is exposed read-only.
     rootfs_read_only: bool,
     /// Disk-image mounts (block_id, host_path, format, read_only).
@@ -1449,9 +1447,6 @@ impl LibkrunRuntime {
         mounts: &[(String, String, bool)],
         dns: &[String],
         gvproxy_socket: Option<&str>,
-        rootfs_source: &str,
-        rootfs_format: Option<&str>,
-        rootfs_read_only: bool,
         disk_mounts: &[(String, String, String, bool)],
     ) -> std::result::Result<(), String> {
         // Create VM context
@@ -1463,14 +1458,7 @@ impl LibkrunRuntime {
         let vcpus = cpus.min(max_vcpus).max(1) as u8;
         ffi::set_vm_config(ctx, vcpus, memory_mb)?;
 
-        // Set rootfs: OCI/local-dir rootfs is shared via virtiofs; a
-        // disk-image rootfs is attached as a block device.
-        if rootfs_source == "disk_image" {
-            let format = rootfs_format.unwrap_or("raw");
-            ffi::set_root_disk(ctx, "root", rootfs_path, format, rootfs_read_only)?;
-        } else {
-            ffi::set_root(ctx, rootfs_path)?;
-        }
+        ffi::set_root(ctx, rootfs_path)?;
 
         // Configure networking — use modern add_net_unixgram API (replaces deprecated set_gvproxy_path).
         if let Some(socket_path) = gvproxy_socket {
@@ -1593,8 +1581,6 @@ impl LibkrunRuntime {
         vsock_port: Option<u32>,
         exec_agent: Option<&str>,
         rootfs_source: &str,
-        rootfs_format: Option<&str>,
-        rootfs_read_only: bool,
         disk_mounts: &[(String, String, String, bool)],
         disk: Option<&DiskBootRequest>,
         workload_ran_file: Option<&str>,
@@ -1614,11 +1600,9 @@ impl LibkrunRuntime {
         // guest by their serials.
         if let Some(d) = disk {
             ffi::set_root(ctx, rootfs_path)?;
-            ffi::add_disk(ctx, super::disk_boot::BASE_BLOCK_ID, &d.base, "raw", true)?;
+            let base = super::disk_boot::BASE_BLOCK_ID;
+            ffi::add_disk(ctx, base, &d.base, &d.base_format, true)?;
             ffi::add_disk(ctx, super::disk_boot::RW_BLOCK_ID, &d.rw, "raw", false)?;
-        } else if rootfs_source == "disk_image" {
-            let format = rootfs_format.unwrap_or("raw");
-            ffi::set_root_disk(ctx, "root", rootfs_path, format, rootfs_read_only)?;
         } else {
             ffi::set_root(ctx, rootfs_path)?;
         }
@@ -2024,11 +2008,6 @@ impl LibkrunRuntime {
             let sign = runtime_config::WORKLOAD_RAN_FILE.trim_start_matches('/');
             return said(&s.rootfs_path.join(sign));
         }
-        // A disk image of the user's gives no sign at all, and a kernel that
-        // finds no root there ends with 0 too.
-        if s.boot.rootfs_source == "disk_image" {
-            return false;
-        }
         let code = s.exit_code.lock().ok().and_then(|c| *c);
         code == Some(0) || s.boot.ran_sign.as_deref().is_some_and(said)
     }
@@ -2108,8 +2087,11 @@ impl LibkrunRuntime {
         // Disk mode (WIN-31): the root is the overlay of the sandbox's writable
         // disk over the image's ext4 base; the virtio-fs root is a small boot
         // dir with the exec agent, rebuilt on every boot.
-        let disk = match config.rootfs.as_ref().filter(|rf| rf.overlay) {
+        // (Or over an image of the user's.)
+        let on_disk = |rf: &&RootfsConfig| rf.overlay || rf.is_users_image();
+        let disk = match config.rootfs.as_ref().filter(on_disk) {
             Some(rf) => {
+                rf.check_users_image().map_err(Error::InvalidConfig)?;
                 if config.runtime_mode != RuntimeMode::Next {
                     return Err(Error::InvalidConfig(
                         "a disk-mode root needs the next runtime mode".into(),
@@ -2129,6 +2111,8 @@ impl LibkrunRuntime {
                 })?;
                 Some(DiskMode {
                     base,
+                    base_format: rf.format.clone().unwrap_or_else(raw_format),
+                    users_image: rf.is_users_image(),
                     disk_dir: config
                         .disk_dir
                         .clone()
@@ -2351,7 +2335,6 @@ impl LibkrunRuntime {
                     Some(rf) if rf.source == RootfsSource::LocalDir => "local_dir".to_string(),
                     _ => "oci".to_string(),
                 },
-                rootfs_format: config.rootfs.as_ref().and_then(|rf| rf.format.clone()),
                 rootfs_read_only: config
                     .rootfs
                     .as_ref()
@@ -2586,7 +2569,7 @@ impl LibkrunRuntime {
         }
         // Before anything reads or prepares them; the VM process inherits these.
         let locks = super::disk_locks::acquire(
-            &user_images(&boot, rootfs_path),
+            &user_images(&boot),
             // The exec socket is in the sandbox's folder in every mode.
             boot.disk
                 .as_ref()
@@ -2615,7 +2598,9 @@ impl LibkrunRuntime {
             Some(d) => {
                 let boot_dir = Path::new(rootfs_path);
                 populate_boot_dir(boot_dir, &disk_agent_host_path(&extra_mounts))?;
-                let spare_dir = d.base.parent().map(Path::to_path_buf);
+                // (Not in a folder of the user's.)
+                let base_dir = d.base.parent().filter(|_| !d.users_image);
+                let spare_dir = base_dir.map(Path::to_path_buf);
                 let (rw, rw_bytes) = super::disk_boot::prepare_writable_disk(
                     sandbox_id,
                     &d.disk_dir,
@@ -2658,6 +2643,7 @@ impl LibkrunRuntime {
                 (
                     Some(DiskBootRequest {
                         base: d.base.to_string_lossy().into_owned(),
+                        base_format: d.base_format.clone(),
                         rw: rw.to_string_lossy().into_owned(),
                         argv,
                         command,
@@ -2692,7 +2678,6 @@ impl LibkrunRuntime {
             vsock_port,
             exec_agent: exec_agent.map(|s| s.to_string()),
             rootfs_source: boot.rootfs_source,
-            rootfs_format: boot.rootfs_format,
             rootfs_read_only: boot.rootfs_read_only,
             disk_mounts: boot.disk_mounts,
             patches,
@@ -2889,7 +2874,6 @@ impl LibkrunRuntime {
             vsock_port: None,
             exec_agent: None,
             rootfs_source: boot.rootfs_source,
-            rootfs_format: boot.rootfs_format,
             rootfs_read_only: boot.rootfs_read_only,
             disk_mounts: boot.disk_mounts,
             patches: boot.patches,
@@ -3381,11 +3365,11 @@ impl LibkrunRuntime {
 }
 
 /// Resolve the rootfs directory for a sandbox: the configured non-OCI rootfs
-/// (local dir / disk image) when present, otherwise `<bundle>/rootfs`. A typed
+/// (a local dir) when present, otherwise `<bundle>/rootfs`. A typed
 /// error is returned when neither is available.
 fn resolve_rootfs_path(config: &SandboxConfig, bundle_path: Option<&Path>) -> Result<PathBuf> {
     match config.rootfs.as_ref() {
-        Some(rf) if rf.source == RootfsSource::LocalDir || rf.source == RootfsSource::DiskImage => {
+        Some(rf) if rf.source == RootfsSource::LocalDir => {
             Ok(PathBuf::from(rf.path.as_deref().ok_or_else(|| {
                 Error::SandboxCreationFailed(format!(
                     "rootfs source {:?} requires a path",
@@ -3473,7 +3457,6 @@ mod wait_status_tests {
 #[cfg(test)]
 mod rootfs_resolution_tests {
     use super::*;
-    use crate::config::RootfsConfig;
 
     fn cfg(source: RootfsSource, path: Option<&str>) -> SandboxConfig {
         SandboxConfig {
@@ -3546,22 +3529,37 @@ mod rootfs_resolution_tests {
         assert!(!ended(42));
     }
 
-    /// The guest gives no sign there, and a kernel that finds no root ends with 0.
+    /// The image is only read, under a disk of the sandbox's own, and the guest says
+    /// there whether the program ran.
     #[tokio::test]
-    async fn a_disk_image_root_never_counts_as_run() {
+    async fn a_disk_image_root_boots_in_disk_mode() {
         let dir = tempfile::tempdir().unwrap();
-        let image = dir.path().join("root.raw");
+        let image = dir.path().join("root.qcow2");
         std::fs::write(&image, "a disk").unwrap();
         let mut c = cfg(RootfsSource::DiskImage, image.to_str());
         c.runtime_mode = RuntimeMode::Next;
         c.network.enabled = false;
         c.disk_dir = Some(dir.path().to_path_buf());
+        c.rootfs.as_mut().unwrap().format = Some("qcow2".into());
         let rt = LibkrunRuntime::new().await.unwrap();
-        rt.create("a", &c, None).await.unwrap();
-        for code in [0, 1, 42] {
-            *rt.lock_sandboxes()["a"].exit_code.lock().unwrap() = Some(code);
-            assert!(!rt.workload_ran("a"), "{code}");
+        let bundle = dir.path().join("bundle");
+        let e = rt.create("a", &c, Some(&bundle)).await.unwrap_err();
+        assert!(e.to_string().contains("read_only"), "{e}");
+        c.rootfs.as_mut().unwrap().read_only = true;
+        rt.create("a", &c, Some(&bundle)).await.unwrap();
+        {
+            let sandboxes = rt.lock_sandboxes();
+            let images = user_images(&sandboxes["a"].boot);
+            let (path, format) = (images[0].path.clone(), images[0].format.as_str());
+            assert_eq!((path, format, images[0].readonly), (image, "qcow2", true));
         }
+        *rt.lock_sandboxes()["a"].exit_code.lock().unwrap() = Some(0);
+        assert!(!rt.workload_ran("a"));
+        let sign = runtime_config::WORKLOAD_RAN_FILE.trim_start_matches('/');
+        let sign = bundle.join("boot").join(sign);
+        std::fs::create_dir_all(sign.parent().unwrap()).unwrap();
+        std::fs::write(sign, "1").unwrap();
+        assert!(rt.workload_ran("a"));
     }
 
     #[test]
@@ -3570,15 +3568,6 @@ mod rootfs_resolution_tests {
         assert_eq!(
             resolve_rootfs_path(&c, None).unwrap(),
             PathBuf::from("/tmp/rootfs-dir")
-        );
-    }
-
-    #[test]
-    fn disk_image_rootfs_needs_no_bundle() {
-        let c = cfg(RootfsSource::DiskImage, Some("/tmp/rootfs.img"));
-        assert_eq!(
-            resolve_rootfs_path(&c, None).unwrap(),
-            PathBuf::from("/tmp/rootfs.img")
         );
     }
 

@@ -352,13 +352,7 @@ fn plan(
 
 /// The disk of the root: the image's own (`overlay`), else one of the user's.
 fn root_disk(config: &SandboxConfig, base: &Path) -> Result<Disk> {
-    let own = config.rootfs.as_ref().filter(|r| !r.overlay);
-    if let Some(fs) = own.and_then(|r| r.fstype.as_deref()) {
-        // (The guest's ext4 driver mounts the two older ones too.)
-        if !["ext4", "ext3", "ext2"].contains(&fs) {
-            return Err(unsupported(&format!("a disk-image rootfs with {fs}")));
-        }
-    }
+    let own = config.rootfs.as_ref().filter(|r| r.is_users_image());
     let format = own.and_then(|r| r.format.as_deref()).unwrap_or("raw");
     Ok(Disk {
         path: base.to_path_buf(),
@@ -371,7 +365,7 @@ fn root_disk(config: &SandboxConfig, base: &Path) -> Result<Disk> {
 
 /// The user's disk images: among the mounts, and as the root.
 fn user_images(config: &SandboxConfig) -> Vec<super::disk_locks::Image> {
-    let root = config.rootfs.as_ref().filter(|r| !r.overlay);
+    let root = config.rootfs.as_ref().filter(|r| r.is_users_image());
     let root = root.and_then(|r| {
         Some(super::disk_locks::Image {
             path: r.path.as_ref()?.into(),
@@ -752,9 +746,7 @@ impl WhpRuntime {
         if rootfs.source != RootfsSource::DiskImage {
             return Err(unsupported("a directory rootfs"));
         }
-        if !rootfs.read_only {
-            return Err(unsupported("a writable disk-image rootfs"));
-        }
+        rootfs.check_users_image().map_err(Error::InvalidConfig)?;
         let base = PathBuf::from(
             rootfs
                 .path
@@ -900,7 +892,10 @@ impl WhpRuntime {
         // disks live next to the base images (same volume as the sandboxes,
         // so taking one is a rename).
         let disk_dir = config.disk_dir.clone().unwrap_or_else(|| sb.bundle.clone());
-        let spare_dir = sb.base.parent().map(Path::to_path_buf);
+        // (Not in a folder of the user's.)
+        let users = config.rootfs.as_ref().is_some_and(|r| r.is_users_image());
+        let base_dir = sb.base.parent().filter(|_| !users);
+        let spare_dir = base_dir.map(Path::to_path_buf);
         let (rw_disk, rw_bytes) = super::disk_boot::prepare_writable_disk(
             id,
             &disk_dir,
@@ -1949,8 +1944,6 @@ mod tests {
         assert_eq!(qcow2, Ok((DiskFormat::Qcow2, true, 1)));
         // The image's own base is no image of the user's.
         assert_eq!(root(Some("ext4"), Some("raw"), true).unwrap().2, 0);
-        assert!(root(Some("ext3"), None, false).is_ok());
-        assert!(root(Some("xfs"), None, false).unwrap_err().contains("xfs"));
         assert!(root(None, Some("vhd"), false).is_err());
     }
 

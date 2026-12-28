@@ -236,6 +236,9 @@ pub fn spec_to_config(spec: &SandboxSpec) -> anyhow::Result<SandboxConfig> {
             overlay: false,
         });
     }
+    if let Some(rootfs) = &config.rootfs {
+        rootfs.check_users_image().map_err(anyhow::Error::msg)?;
+    }
     config.patches = spec.patches.iter().map(rootfs_patch_to_config).collect();
 
     let create_secrets: HashMap<String, String> = spec
