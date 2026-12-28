@@ -80,6 +80,12 @@ export function fieldProblem(value: string, rules: FieldRules): string {
   return m || (rules.validate?.(value) ?? "");
 }
 
+const ENDS = ["pointerup", "pointercancel"] as const;
+/** A button of the pointer is down. */
+let pressed = false;
+window.addEventListener("pointerdown", () => (pressed = true), true);
+for (const end of ENDS) window.addEventListener(end, () => (pressed = false), true);
+
 /**
  * Base of the kit's text inputs (`nsb-text-field`, `nsb-combobox`): `value`,
  * `error`, `kind`, `maxlength` and the `validate` hook. Disallowed characters
@@ -112,6 +118,24 @@ export abstract class KindField extends FormElement {
   touched = false;
   /** "Some characters were left out" after a filtered paste. */
   note = "";
+
+  /**
+   * The field was left (blur). When a press on something else did it, the message
+   * waits for the end of that click: it moves what is below and, in a centred
+   * dialog, above it, and a button that goes from under the pointer gets no click.
+   */
+  protected left(): void {
+    if (!pressed) {
+      this.touched = true;
+      return;
+    }
+    const over = new AbortController();
+    const show = () => {
+      over.abort();
+      setTimeout(() => (this.touched = true));
+    };
+    for (const end of ENDS) window.addEventListener(end, show, { signal: over.signal });
+  }
 
   /** The kind that applies (a number field without one is `decimal`). */
   protected effectiveKind(): InputKind {

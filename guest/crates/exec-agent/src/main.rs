@@ -15,16 +15,20 @@
 //! blocks uploads, fs calls or a second terminal.
 
 mod boot;
+mod clock;
 mod conn_limit;
 mod docker;
 mod flush;
 mod fs;
+#[cfg(target_os = "linux")]
+mod grow;
 #[cfg(target_os = "linux")]
 mod home;
 mod identity;
 mod peer;
 mod process;
 mod proto;
+mod quiet;
 mod relay;
 mod serve;
 mod session;

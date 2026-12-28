@@ -33,12 +33,17 @@ your current shell.
 
 ```bash
 # Install a specific version
-DEPS_VERSION=v0.3.0 curl -fsSL .../install-deps.sh | bash
+DEPS_VERSION=v0.4.0 curl -fsSL .../install-deps.sh | bash
 
 # Custom install prefix
 NANOSB_HOME=/opt/nanosandbox curl -fsSL .../install-deps.sh | bash
 # (NANOSANDBOX_HOME, the earlier name, is still accepted)
 ```
+
+The download is checked against the release's `checksums.sha256`; a mismatch or
+a missing checksum installs nothing (exit code 3). `NANOSB_CHECKSUMS=<file>` uses a local file
+with `<sha256>  <name>` lines instead. `DEPS_BUNDLE=<file>` installs a local
+`deps-<os>-<arch>.tar.gz`, checked the same way.
 
 #### Verify
 

@@ -17,7 +17,7 @@ use nanosb_host::agent::{CreateAgent, CreateProgress, CreateStep, CreatedAgent};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::agents::{kill_and_teardown, SandboxKiller};
+use crate::agents::{kill_and_teardown_claimed, SandboxKiller};
 use crate::commands::pty::{write_pane_command, PaneCommand, PANE_COMMAND_FILE};
 use crate::commands::workspace::Workspace;
 use crate::dto::label_keys;
@@ -873,6 +873,9 @@ pub struct Prepared {
     /// [`recorded_repo_branches`]): each sub-repo resumes its own; see
     /// `nanosb_host::agent::CreateAgent::resume_repo_branches`.
     pub resume_repo_branches: Vec<(PathBuf, String)>,
+    /// The claim on this start a recreate already has; see
+    /// `nanosb_host::agent::CreateAgent::starting`.
+    pub starting: Option<std::sync::Arc<nanosb_host::starting::StartClaim>>,
 }
 
 /// A fresh sandbox name for `agent`: `<agent>-<8 hex>` (like the TUI).
@@ -997,7 +1000,7 @@ pub fn name_taken(
     if own.is_some_and(|(_, n)| n == name) {
         return false;
     }
-    let dir = sandboxes_root.join(name);
+    let dir = nanosb_protocol::dir_of(sandboxes_root, name);
     dir.join("state.json").exists()
         || nanosb_host::supervisor::client::SupervisorClient::at(dir).is_running()
         || panes
@@ -1152,6 +1155,7 @@ pub fn prepare_with(
         pane,
         resume_branch: false,
         resume_repo_branches: Vec::new(),
+        starting: None,
     })
 }
 
@@ -1491,6 +1495,7 @@ pub fn run_create(
         branch_label: Some(label_keys::BRANCH.to_string()),
         resume_branch: prepared.resume_branch,
         resume_repo_branches: prepared.resume_repo_branches,
+        starting: prepared.starting,
         before_spawn: Some(pane_command_hook()),
     };
     let result = std::thread::scope(|s| {
@@ -1520,9 +1525,10 @@ pub fn run_create(
             // tore its clone down, so a Start could not work. The stopped
             // sandbox folder it left is this create's own: a Retry removes it.
             let leftover = spawned.load(std::sync::atomic::Ordering::SeqCst)
-                && nanosb_host::supervisor::client::SupervisorClient::at(
-                    env.sandboxes_root.join(&name),
-                )
+                && nanosb_host::supervisor::client::SupervisorClient::at(nanosb_protocol::dir_of(
+                    &env.sandboxes_root,
+                    &name,
+                ))
                 .read_state()
                 .is_some();
             let changed = env.ws.fail_startup(pane_id, msg.clone(), (env.clock)());
@@ -1566,10 +1572,16 @@ pub fn finish_create(
         name,
         project,
         exec_pty,
+        starting,
         ..
     } = created;
     let undo = |mut project: Option<sandbox::ProjectMount>, why: String| -> ApiError {
-        let cleanup = match kill_and_teardown(env.killer, &name, project.as_mut()) {
+        let cleanup = match kill_and_teardown_claimed(
+            env.killer,
+            &name,
+            starting.as_deref(),
+            project.as_mut(),
+        ) {
             Ok(t) => t.message(&name),
             Err(e) => format!("Killing '{name}' failed too: {}", e.message),
         };
@@ -1587,7 +1599,7 @@ pub fn finish_create(
         ));
     }
     if let Some((_sock, program, args)) = exec_pty {
-        let dir = env.sandboxes_root.join(&name);
+        let dir = nanosb_protocol::dir_of(&env.sandboxes_root, &name);
         if let Err(e) = write_pane_command(&dir, &PaneCommand { program, args }) {
             return Err(undo(
                 project,
@@ -2464,6 +2476,7 @@ mod tests {
             },
             resume_branch: false,
             resume_repo_branches: Vec::new(),
+            starting: None,
         }
     }
 
@@ -2477,6 +2490,7 @@ mod tests {
                 "claude".into(),
                 vec!["--model".into(), "opus".into()],
             )),
+            starting: None,
         }
     }
 
@@ -2716,7 +2730,8 @@ mod tests {
         let recent = crate::recent::read(&h.root.path().join("desktop/recent.json"));
         assert_eq!(recent[0].path, folder.path().display().to_string());
 
-        let teardown = kill_and_teardown(&h.killer, "claude-folder01", None).unwrap();
+        let teardown =
+            crate::agents::kill_and_teardown(&h.killer, "claude-folder01", None).unwrap();
         assert!(!teardown.message("claude-folder01").is_empty());
         assert_eq!(h.killed(), vec!["claude-folder01".to_string()]);
         let left: Vec<_> = std::fs::read_dir(folder.path())

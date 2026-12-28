@@ -30,7 +30,7 @@ mod writer;
 mod xattr;
 
 pub use error::{DisplayPath, Error, Result};
-pub use journal::has_journal;
+pub use journal::{has_journal, uuid};
 pub use layout::BLOCK_SIZE;
 pub use oci::{build_image, decompress, Compression, MergedTree};
 pub use writer::{ImageBuilder, ImageOptions, ImageStats, Metadata, Special, Timestamp};

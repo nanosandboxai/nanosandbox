@@ -2,7 +2,7 @@
 
 use crate::config::{ConsoleSpec, ExtraMount, SandboxConfig};
 use crate::error::Result;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// A hypervisor backend that can create, run and tear down sandbox VMs.
 /// What the host tells a guest that holds its VM up after the workload.
@@ -17,14 +17,47 @@ pub enum HoldSignal {
 /// What the last save of a sandbox's work that only its guest holds came to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WorkState {
-    /// All of it is in the project, the sandbox's branch at commit `head`.
-    Saved { head: String },
+    /// All of it is in the project, the sandbox's branch at commit `head`, in
+    /// the project's ref `to`. But for what git ignores, which no save takes:
+    /// `ignored` names the topmost of it (empty: nothing is ignored).
+    Saved {
+        head: String,
+        to: String,
+        ignored: String,
+        /// The refs its other work is in, and their commits.
+        more: Vec<(String, String)>,
+    },
     /// Not all of it: why, and what stayed in the sandbox.
     Unsaved(String),
     /// Not all of it, for what saving again does not change (a commit that
     /// fails, a repository inside the project, names git refuses): what to fix
     /// in the sandbox.
     Stuck(String),
+}
+
+impl WorkState {
+    /// Whether this save is the last one of its run. A complete one always is: nothing
+    /// runs in the guest since and its disks are held, so another one could only fail,
+    /// and hide it. Any other, unless it was `cut` for a stop, whose own save follows.
+    pub fn stands(&self, cut: bool) -> bool {
+        matches!(self, Self::Saved { .. }) || !cut
+    }
+}
+
+/// Where the last start leaves what its boot says ([`VmDriver::boot_output`]). The
+/// guest agent's lines come first on the console's stderr, before the workload's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BootOutput {
+    /// The line the guest agent writes there when the boot is over
+    /// ([`crate::config::BOOT_END_ENV`]).
+    pub end_mark: String,
+    /// Not empty from just before the workload's program is executed.
+    pub ran_sign: PathBuf,
+    /// The VM process's log, with the guest kernel's console in it (Windows). `None`:
+    /// its lines are in this process's log, as `[vm-<id>] <line>`.
+    pub kernel_log: Option<PathBuf>,
+    /// Where this start's lines begin in it.
+    pub kernel_log_from: u64,
 }
 
 #[async_trait::async_trait]
@@ -61,6 +94,12 @@ pub trait VmDriver: Send + Sync {
     /// What the last boot's host side wants the user to know: a mount left
     /// out, a copy shared instead of a file.
     fn boot_notices(&self, id: &str) -> Vec<String>;
+    /// Where the lines of the last boot are. `None`: the root is a folder, which no
+    /// agent sets up, or the guest's agent is an older one that does not say where
+    /// they end; what the VM process said is in this process's log.
+    fn boot_output(&self, _id: &str) -> Option<BootOutput> {
+        None
+    }
     /// [`VmDriver::stop`] asks the guest nothing from now on: its VM was
     /// killed.
     fn killed(&self, _id: &str) {}
@@ -148,6 +187,9 @@ impl VmDriver for super::LibkrunRuntime {
     fn boot_notices(&self, id: &str) -> Vec<String> {
         super::LibkrunRuntime::boot_notices(self, id)
     }
+    fn boot_output(&self, id: &str) -> Option<BootOutput> {
+        super::LibkrunRuntime::boot_output(self, id)
+    }
     fn killed(&self, id: &str) {
         super::LibkrunRuntime::killed(self, id)
     }
@@ -181,6 +223,21 @@ pub async fn detect_driver() -> Result<Box<dyn VmDriver>> {
 
 #[cfg(test)]
 mod tests {
+    /// A stop that comes while a complete save is finished off changes nothing of it.
+    #[test]
+    fn a_complete_save_stands_whatever_comes_after() {
+        use super::WorkState;
+        let saved = WorkState::Saved {
+            head: "a".into(),
+            to: "r".into(),
+            ignored: String::new(),
+            more: Vec::new(),
+        };
+        assert!(saved.stands(true) && saved.stands(false));
+        let cut = WorkState::Unsaved("stopped".into());
+        assert!(cut.stands(false) && !cut.stands(true));
+    }
+
     use super::*;
 
     #[cfg(unix)]

@@ -16,14 +16,22 @@
 //! internet access (image pull).
 #![cfg(unix)]
 
+#[path = "live_common/images.rs"]
+mod images;
+
 use std::path::PathBuf;
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
+use hub::hub;
 use nanosb_client::protocol::RootfsPatch;
 use nanosb_client::{SandboxBuilder, SandboxClient};
 
 mod disk_formats;
+mod disk_size;
+#[path = "live_common/hub.rs"]
+mod hub;
+mod root_image;
 
 struct Daemon {
     child: Child,
@@ -53,13 +61,22 @@ fn runtime_bin() -> PathBuf {
 
 /// A helper whose sandboxes get a 256 MiB disk quota.
 fn start_daemon(tag: &str) -> Daemon {
+    start_daemon_with(tag, Some("256"))
+}
+
+/// A helper with this `NANOSB_SANDBOX_DISK_MB`, or none.
+fn start_daemon_with(tag: &str, disk_mb: Option<&str>) -> Daemon {
     // Short: the helper socket path must fit a sockaddr_un.
     let dir = PathBuf::from("/tmp").join(format!("nsbd-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let socket = dir.join("helper.sock");
-    let child = Command::new(runtime_bin())
-        .env("NANOSB_SANDBOX_DISK_MB", "256")
+    let mut helper = Command::new(runtime_bin());
+    match disk_mb {
+        Some(mb) => helper.env("NANOSB_SANDBOX_DISK_MB", mb),
+        None => helper.env_remove("NANOSB_SANDBOX_DISK_MB"),
+    };
+    let child = helper
         .arg("serve")
         .arg("--socket")
         .arg(&socket)
@@ -70,11 +87,15 @@ fn start_daemon(tag: &str) -> Daemon {
         assert!(Instant::now() < deadline, "helper never answered");
         std::thread::sleep(Duration::from_millis(100));
     }
-    Daemon { child, socket, dir }
+    let d = Daemon { child, socket, dir };
+    images::pull_once(&image(), |i| {
+        SandboxClient::connect(&d.socket)?.image_pull(i, |_| ())
+    });
+    d
 }
 
 fn image() -> String {
-    std::env::var("NANOSB_TEST_IMAGE").unwrap_or_else(|_| "library/alpine:latest".into())
+    std::env::var("NANOSB_TEST_IMAGE").unwrap_or_else(|_| hub("library/alpine:latest"))
 }
 
 fn sh(sb: &nanosb_client::Sandbox, script: &str) -> (i32, String, String) {
@@ -185,6 +206,7 @@ fn exit_code_user_share_patches_and_scripts() {
     std::fs::write(&payload, "from-host\n").unwrap();
     let script = "set -e; \
         test \"$(id -un)\" = developer; \
+        test \"$TERM\" = xterm-256color; \
         echo written >> /work/out.txt; \
         cat /etc/patched.txt /opt/payload.txt; \
         test -x /.nanosb/scripts/hello; /.nanosb/scripts/hello; \
@@ -1382,4 +1404,25 @@ fn exec_agent_unit_tests_in_the_guest() {
     eprintln!("{logs}");
     assert_eq!(info.exit_code, Some(0), "agent unit tests failed");
     sb.remove(true).unwrap();
+}
+
+/// Boots about eleven sandboxes, one after the other.
+#[test]
+#[ignore = "boots microVMs"]
+fn a_disk_stays_whatever_size_a_start_wants() {
+    disk_size::check(&image(), &root_image::nanosb(), &|disk_mb, used| {
+        let d = start_daemon_with("size", disk_mb);
+        used(&SandboxClient::connect(&d.socket).unwrap());
+    });
+}
+
+/// Boots about twelve sandboxes.
+#[test]
+#[ignore = "boots microVMs"]
+fn a_disk_image_can_be_the_root() {
+    let d = start_daemon("root");
+    let client = SandboxClient::connect(&d.socket).unwrap();
+    let images = d.dir.join("images");
+    std::fs::create_dir_all(&images).unwrap();
+    root_image::check(&client, &image(), &images);
 }

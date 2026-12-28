@@ -158,6 +158,9 @@ export class NsbSandboxOverview extends LitElement {
       flex: none;
       margin-top: 1px;
     }
+    .why.plain .i {
+      color: var(--text-muted);
+    }
     dl {
       display: grid;
       grid-template-columns: 76px minmax(0, 1fr);
@@ -392,7 +395,7 @@ export class NsbSandboxOverview extends LitElement {
         <div><div class="k">Stopped</div><div class="v">${r.stopped_ms !== null ? whenText(r.stopped_ms, this.now) : "—"}</div></div>
         <div><div class="k">Exit code</div><div class="v">${r.exit_code ?? "—"}</div></div>
       </div>
-      ${r.failed && r.reason ? html`<div class="why">${barIcon("warn")}<span>${r.reason}</span></div>` : nothing}
+      ${r.reason ? html`<div class="why ${r.failed ? "" : "plain"}">${barIcon(r.failed ? "warn" : "info")}<span>${r.reason}</span></div>` : nothing}
     </section>`;
   }
 

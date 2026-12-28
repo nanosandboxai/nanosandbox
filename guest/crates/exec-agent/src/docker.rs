@@ -39,7 +39,7 @@ fn list_block_devices() -> Vec<(String, String)> {
 }
 
 /// Read up to the first 1 MiB of `dev`.
-fn read_disk_head(dev: &str) -> std::io::Result<Vec<u8>> {
+pub(crate) fn read_disk_head(dev: &str) -> std::io::Result<Vec<u8>> {
     use std::io::Read;
     let mut buf = Vec::with_capacity(1 << 20);
     std::fs::File::open(dev)?
@@ -59,7 +59,7 @@ fn proc_mount_has_target(target: &str) -> bool {
 
 /// Size in bytes of the block device (`/sys/block/<dev>/size` counts 512-byte
 /// sectors).
-fn device_bytes(dev: &str) -> Option<u64> {
+pub(crate) fn device_bytes(dev: &str) -> Option<u64> {
     let name = dev.strip_prefix("/dev/")?;
     let sectors = std::fs::read_to_string(format!("/sys/block/{}/size", name)).ok()?;
     sectors.trim().parse::<u64>().ok()?.checked_mul(512)
@@ -468,7 +468,9 @@ fn log_stdio(log: &std::io::Result<std::fs::File>) -> std::process::Stdio {
 }
 
 /// Remove a stale socket file, then spawn dockerd with its output in the log.
-fn spawn_dockerd(cfg: &DockerConfig) -> std::io::Result<Child> {
+pub(crate) fn spawn_dockerd(cfg: &DockerConfig) -> std::io::Result<Child> {
+    // Until it has started: not once the sandbox is being saved for the last time.
+    let _may = crate::quiet::may("").map_err(std::io::Error::other)?;
     let _ = std::fs::remove_file(&cfg.socket);
     let log = std::fs::OpenOptions::new()
         .create(true)
@@ -479,6 +481,12 @@ fn spawn_dockerd(cfg: &DockerConfig) -> std::io::Result<Child> {
         .stdout(log_stdio(&log))
         .stderr(log_stdio(&log))
         .spawn()
+}
+
+/// Start `c`, but not once the sandbox is being saved for the last time.
+pub(crate) fn spawn_unless_quiet(c: &mut std::process::Command) -> std::io::Result<Child> {
+    let _may = crate::quiet::may("").map_err(std::io::Error::other)?;
+    c.spawn()
 }
 
 fn spawn_error(e: &std::io::Error) -> String {
@@ -650,11 +658,10 @@ fn start_dockerd(cfg: &DockerConfig, auth_ready: bool) {
         if auth_ready {
             pull.env("DOCKER_CONFIG", runtime_config::DOCKER_CONFIG_DIR);
         }
-        let status = pull
-            .args(["pull", name])
+        pull.args(["pull", name])
             .stdout(log_stdio(&log))
-            .stderr(log_stdio(&log))
-            .status();
+            .stderr(log_stdio(&log));
+        let status = spawn_unless_quiet(&mut pull).and_then(|mut c| c.wait());
         match status {
             Ok(st) if st.success() => {}
             Ok(st) => diag(&format!("docker: pull {} failed: {:?}", name, st.code())),

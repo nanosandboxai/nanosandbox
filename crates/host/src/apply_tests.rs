@@ -48,6 +48,9 @@ fn write_state(dir: &Path, hash: &str, state: SandboxState) {
         workload_ended: false,
         notices: Vec::new(),
         exec_ready: false,
+        ending: false,
+        ended_unseen: false,
+        stop_asked: false,
     };
     std::fs::write(dir.join("state.json"), serde_json::to_string(&s).unwrap()).unwrap();
 }
@@ -77,6 +80,34 @@ fn plan_apply_reads_the_saved_state() {
         plan_apply(&config("web"), &dir, false).unwrap().action,
         ApplyAction::Recreated
     );
+}
+
+/// A sandbox that was told to stop is no running one: it is started again, not
+/// left as it is (its config is the same).
+#[test]
+fn plan_apply_starts_a_sandbox_that_is_ending() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("web");
+    let hash = plan_apply(&config("web"), &dir, false)
+        .unwrap()
+        .desired_hash;
+    for (ending, action) in [
+        (false, ApplyAction::Unchanged),
+        (true, ApplyAction::Started),
+    ] {
+        write_state(&dir, &hash, SandboxState::Running);
+        let mut state = SupervisorClient::at(dir.clone()).read_state().unwrap();
+        // This process stands for its supervisor.
+        state.supervisor_pid = Some(std::process::id() as i32);
+        state.ending = ending;
+        std::fs::write(
+            dir.join("state.json"),
+            serde_json::to_string(&state).unwrap(),
+        )
+        .unwrap();
+        let p = plan_apply(&config("web"), &dir, false).unwrap();
+        assert_eq!((p.action, p.running), (action, !ending));
+    }
 }
 
 #[test]
@@ -308,11 +339,182 @@ fn legacy_hash_of_running_sandbox_plans_unchanged() {
     );
 }
 
+/// v0.3.0 goes on saying that a sandbox runs whose VM could not start: an apply of the
+/// same file makes it run.
+#[cfg(unix)]
+#[test]
+fn a_running_sandbox_without_its_vm_is_made_again() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("web");
+    let mut c = config("web");
+    c.sandbox.disk_quota_mb = 100;
+    let hash = config_hash(&plan_apply(&c, &dir, false).unwrap().config_json);
+    let _sock = crate::test_endpoint::serve(&dir_of_state(&dir, &hash).join("control.sock"));
+    // Larger than its `disk`: told by what is done in the end.
+    let disk = std::fs::File::create(dir.join("rw.ext4")).unwrap();
+    disk.set_len(512 << 20).unwrap();
+    let action = |pid: u32, created: Option<u64>| {
+        let file = dir.join("state.json");
+        let mut state: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        state["pid"] = pid.into();
+        state["supervisor_created"] = created.into();
+        std::fs::write(&file, state.to_string()).unwrap();
+        let plan = plan_apply(&c, &dir, false).unwrap();
+        let told = plan.notice.unwrap_or_default().contains("keeps its 512 MB");
+        assert_eq!(told, plan.action == ApplyAction::Recreated);
+        plan.action
+    };
+    let mut ended = std::process::Command::new("true").spawn().unwrap();
+    ended.wait().unwrap();
+    assert_eq!(action(std::process::id(), None), ApplyAction::Unchanged);
+    assert_eq!(action(ended.id(), None), ApplyAction::Recreated);
+    // A later version says itself what became of its VM.
+    assert_eq!(action(ended.id(), Some(1)), ApplyAction::Unchanged);
+}
+
+/// `nanosb apply` of v0.3.0 gave a sandbox no `mounts:`. What it runs is left alone, and
+/// the user is told that they are not there, and how it gets them.
+#[cfg(unix)]
+#[test]
+fn an_apply_says_what_a_run_of_v0_3_0_goes_without() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("web");
+    let mut c = config("web");
+    let data = sandbox::Mount::virtiofs(root.path(), "/data");
+    c.sandbox.mounts.push(data);
+    let plan = plan_apply(&c, &dir, false).unwrap();
+    let hash = config_hash(&plan.config_json);
+    let dir = dir_of_state(&dir, &hash);
+    std::fs::write(dir.join("config.json"), &plan.config_json).unwrap();
+    let said = |running: bool| {
+        let _sock = running.then(|| crate::test_endpoint::serve(&dir.join("control.sock")));
+        let plan = plan_apply(&c, dir, false).unwrap();
+        let want = match running {
+            true => ApplyAction::Unchanged,
+            false => ApplyAction::Started,
+        };
+        assert_eq!(plan.action, want);
+        plan.notice
+    };
+    let notice = said(true).unwrap();
+    for part in ["`mounts:` are not in it", "`nanosb stop web`"] {
+        assert!(notice.contains(part), "{part}: {notice}");
+    }
+    let _ = std::fs::remove_file(dir.join("control.sock"));
+    assert_eq!(said(false), None, "its next start mounts them");
+}
+
+/// The process of a VM stays when one of its devices could not be started, and nothing
+/// goes on in it. The log goes on through restarts in place: only a failure of the VM
+/// that runs now counts, and only while nothing else speaks for it. The sandbox's root
+/// goes with a recreate.
+#[cfg(unix)]
+#[test]
+fn only_a_vm_that_hangs_since_its_start_is_made_again() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("web");
+    let c = config("web");
+    let hash = config_hash(&plan_apply(&c, &dir, false).unwrap().config_json);
+    let _sock = crate::test_endpoint::serve(&dir_of_state(&dir, &hash).join("control.sock"));
+    let me = std::process::id();
+    let logs = dir.join("logs");
+    std::fs::create_dir_all(&logs).unwrap();
+    let state = |created: Option<u64>| {
+        let file = dir.join("state.json");
+        let mut state: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        state["pid"] = me.into();
+        state["supervisor_created"] = created.into();
+        std::fs::write(&file, state.to_string()).unwrap();
+    };
+    state(None);
+    // As v0.3.0 writes it (its log has colors), a second after the console's files.
+    let at = chrono::Utc::now() + chrono::Duration::seconds(1);
+    let line = |text: &str| {
+        let at = at.to_rfc3339_opts(chrono::SecondsFormat::Micros, true);
+        format!("\u{1b}[2m{at}\u{1b}[0m \u{1b}[32m INFO\u{1b}[0m \u{1b}[2mruntime::runtime::libkrun\u{1b}[0m\u{1b}[2m:\u{1b}[0m {text}\n")
+    };
+    let started = |pid: u32| {
+        line(&format!(
+            "VM (next mode) started for sandbox '91e5b331-aa' (pid: {pid})"
+        ))
+    };
+    let failed = [
+        "[vm-91e5b331] thread 'fc_vcpu 0' (81918090) panicked at src/devices/src/virtio/mmio.rs:320:14:",
+        "[vm-91e5b331] Failed to activate device: BadActivate",
+        "[vm-91e5b331] note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace",
+    ]
+    .map(line)
+    .concat();
+    let planned = |log: &[&str]| {
+        for file in ["stdout.log", "stderr.log", "console.log"] {
+            std::fs::write(logs.join(file), "").unwrap();
+        }
+        std::fs::write(logs.join("supervisor.log"), log.concat()).unwrap();
+        plan_apply(&c, &dir, false).unwrap()
+    };
+    let hangs = |log: &[&str]| planned(log).action == ApplyAction::Recreated;
+    let (now, before) = (started(me), started(1));
+    assert!(hangs(&[&now, &failed]));
+    assert!(
+        hangs(&[&before, &failed, &now, &failed]),
+        "none of its starts worked"
+    );
+
+    // An old failure, and the VM that runs now works.
+    let plan = planned(&[&before, &failed, &now]);
+    assert_eq!((plan.action, plan.notice), (ApplyAction::Unchanged, None));
+    // An earlier start worked: its files are in the root. And what no one can tell.
+    let left_alone = |log: &[&str]| {
+        let plan = planned(log);
+        let said = plan.notice.unwrap_or_default();
+        assert_eq!(plan.action, ApplyAction::Unchanged, "{said}");
+        for part in ["left as it is", "--force --sandbox web", "/root"] {
+            assert!(said.contains(part), "{part}: {said}");
+        }
+    };
+    left_alone(&[&before, &now, &failed]);
+    left_alone(&[&before, &failed]);
+    left_alone(&[&failed]);
+    left_alone(&[&now, "Failed to activate device: BadActivate\n"]);
+    // Its console spoke since.
+    planned(&[&now, &failed]);
+    let console = std::fs::File::options()
+        .append(true)
+        .open(logs.join("console.log"));
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
+    console.unwrap().set_modified(later).unwrap();
+    let plan = plan_apply(&c, &dir, false).unwrap();
+    assert_eq!(plan.action, ApplyAction::Unchanged);
+    assert!(plan.notice.unwrap().contains("left as it is"));
+    // An exec channel, which could be asked.
+    let config = std::fs::read(dir.join("config.json")).ok();
+    std::fs::write(dir.join("config.json"), r#"{"vsock_socket": "/x"}"#).unwrap();
+    left_alone(&[&now, &failed]);
+    match config {
+        Some(was) => std::fs::write(dir.join("config.json"), was).unwrap(),
+        None => std::fs::remove_file(dir.join("config.json")).unwrap(),
+    }
+    // A later version says itself what became of its VM.
+    state(Some(1));
+    let plan = planned(&[&now, &failed]);
+    assert_eq!((plan.action, plan.notice), (ApplyAction::Unchanged, None));
+}
+
+#[cfg(unix)]
+fn dir_of_state<'a>(dir: &'a Path, hash: &str) -> &'a Path {
+    write_state(dir, hash, SandboxState::Running);
+    dir
+}
+
 /// Records the backend calls.
 #[derive(Default)]
 struct Fake {
     calls: RefCell<Vec<String>>,
     spawned: RefCell<Option<SupervisorSpawn>>,
+    /// Whether the start was claimed as one after a stop.
+    stopped: std::cell::Cell<Option<bool>>,
     fail_wait: bool,
 }
 
@@ -321,16 +523,24 @@ impl ApplyBackend for Fake {
         self.calls.borrow_mut().push(format!("stop {name}"));
         Ok(())
     }
-    fn materialize(&self, _dir: &Path, _plan: &sandbox::deploy::DeployPlan) -> anyhow::Result<()> {
+    fn claim(&self, dir: &Path, stopped: bool) -> anyhow::Result<StartClaim> {
+        self.stopped.set(Some(stopped));
+        crate::starting::claim(dir)
+    }
+    fn materialize(
+        &self,
+        _: &StartClaim,
+        _plan: &sandbox::deploy::DeployPlan,
+    ) -> anyhow::Result<()> {
         self.calls.borrow_mut().push("materialize".into());
         Ok(())
     }
-    fn spawn(&self, sp: &SupervisorSpawn) -> anyhow::Result<u32> {
+    fn spawn(&self, sp: &SupervisorSpawn, _: &StartClaim) -> anyhow::Result<Spawned> {
         self.calls.borrow_mut().push(format!("spawn {}", sp.name));
         *self.spawned.borrow_mut() = Some(sp.clone());
-        Ok(42)
+        Ok(Spawned::new(42, None))
     }
-    fn wait_running(&self, name: &str, _dir: &Path) -> anyhow::Result<()> {
+    fn wait_running(&self, name: &str, _dir: &Path, _: &Spawned) -> anyhow::Result<()> {
         self.calls.borrow_mut().push(format!("wait {name}"));
         if self.fail_wait {
             anyhow::bail!("timed out waiting for sandbox to start")
@@ -368,10 +578,13 @@ fn apply_planned_runs_the_cli_sequence() {
         *fake.calls.borrow(),
         ["stop web", "materialize", "spawn web", "wait web"]
     );
+    assert_eq!(fake.stopped.get(), Some(true));
     let sp = fake.spawned.borrow().clone().unwrap();
     let origin: Origin = serde_json::from_str(&sp.origin_json).unwrap();
     assert_eq!(origin.source, "manifest");
-    assert_eq!(origin.manifest_path.as_deref(), Some("/p/sandbox.yml"));
+    // (Whole, as this system says it: with the drive on Windows.)
+    let whole = std::path::absolute("/p/sandbox.yml").unwrap();
+    assert_eq!(origin.manifest_path.as_deref(), whole.to_str());
     assert_eq!(origin.env_keys, ["API_KEY"]);
     assert!(
         !sp.config_json.contains("sekret") && !sp.origin_json.contains("sekret"),
@@ -385,6 +598,7 @@ fn started_and_unchanged_skip_steps() {
     let fake = Fake::default();
     apply_planned(&planned(ApplyAction::Started, false), "f", &fake, false).unwrap();
     assert_eq!(*fake.calls.borrow(), ["spawn web", "wait web"]);
+    assert_eq!(fake.stopped.get(), Some(false));
 
     let fake = Fake::default();
     let pid = apply_planned(&planned(ApplyAction::Unchanged, true), "f", &fake, false).unwrap();
@@ -518,4 +732,358 @@ fn apply_materializes_docker_before_the_spawn_and_keeps_the_hash() {
     assert!(dir.join("docker-data.img").exists());
     assert_eq!(dir.join("agent/exec-agent").exists(), cfg!(unix));
     assert_eq!(dry.unwrap().desired_hash, first.desired_hash);
+}
+
+fn project_config(path: &Path) -> sandbox::AgentSandboxConfig {
+    let mut c = config("web");
+    c.sandbox.project = Some(runtime_config::ProjectConfig {
+        path: path.to_path_buf(),
+        branch: None,
+        mount_point: "/work".into(),
+        auto_sync: false,
+    });
+    c
+}
+
+/// A stopped sandbox of [`project_config`], as an earlier version made it on
+/// Windows: with a copy of its project on its own disk.
+fn write_copy(dir: &Path, project: &Path, hash: &str) {
+    write_state(dir, hash, SandboxState::Stopped);
+    let c = serde_json::json!({"project": {"path": project, "mount_point": "/work"}});
+    std::fs::write(dir.join("config.json"), c.to_string()).unwrap();
+    std::fs::write(dir.join("deploy.json"), r#"{"extra_mounts_json":"[]"}"#).unwrap();
+}
+
+/// What a new sandbox of `c` works on, planned for Windows or not: the host
+/// folder mounted read-write at the project's place, unless `c`'s config has the
+/// runtime clone it to the sandbox's disk.
+fn works_in(c: &sandbox::AgentSandboxConfig, dir: &Path, windows: bool) -> (PathBuf, ApplyPlan) {
+    let p = plan_apply_on(c, dir, false, windows).unwrap();
+    let mounts: Vec<runtime_config::ExtraMount> =
+        serde_json::from_str(&p.extra_mounts_json).unwrap();
+    let at = mounts.iter().find(|m| m.target == "/work").unwrap();
+    assert!(!at.readonly);
+    (PathBuf::from(&at.host_path), p)
+}
+
+/// One rule on every system: `nanosb apply` works in the project folder itself,
+/// whatever is in it and whatever the file says of a branch or a mode. The one
+/// exception is Windows with `mode: isolated` written for a git repository.
+#[test]
+fn apply_works_in_the_project_folder_on_every_system() {
+    use runtime_config::WorkspaceMode::{Isolated, Shared};
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("sandboxes/web");
+    let (repo, several, plain) = (
+        root.path().join("repo"),
+        root.path().join("several"),
+        root.path().join("plain"),
+    );
+    for d in [repo.join(".git"), several.join("a/.git"), plain.clone()] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    for folder in [&repo, &several, &plain] {
+        let unsaid = project_config(folder);
+        let mut branch = unsaid.clone();
+        branch.sandbox.project.as_mut().unwrap().branch = Some("sb/x".into());
+        let mut shared = unsaid.clone();
+        shared.sandbox.workspace_mode = Shared;
+        for c in [&unsaid, &branch, &shared] {
+            for windows in [false, true] {
+                let (at, p) = works_in(c, &dir, windows);
+                assert_eq!((&at, &p.notice), (folder, &None), "windows: {windows}");
+                // The Windows runtime mounts what is planned only when told so.
+                assert!(!windows || p.config_json.contains(r#""workspace_mode":"shared""#));
+            }
+        }
+        let mut isolated = unsaid.clone();
+        isolated.own_disk = true;
+        let (at, p) = works_in(&isolated, &dir, false);
+        assert_eq!((&at, p.notice), (folder, None));
+        let (_, p) = works_in(&isolated, &dir, true);
+        if *folder == repo {
+            assert_eq!((p.rc.workspace_mode, p.notice), (Isolated, None));
+        } else {
+            assert_eq!(p.rc.workspace_mode, Shared);
+            let notice = p.notice.unwrap();
+            assert!(notice.contains("works in the folder itself"), "{notice}");
+        }
+    }
+    // Elsewhere nothing changed: an update makes no sandbox again.
+    let (_, p) = works_in(&project_config(&repo), &dir, false);
+    assert!(p.config_json.contains(r#""workspace_mode":"isolated""#));
+}
+
+/// A sandbox made while its own disk was the default keeps it: the same file
+/// starts it unchanged, and `apply` says how to change over.
+#[test]
+fn apply_on_windows_keeps_the_disk_a_sandbox_has() {
+    use runtime_config::WorkspaceMode::Isolated;
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("sandboxes/web");
+    let repo = root.path().join("repo");
+    let head = crate::deploy::tests::saved_project(&repo);
+    let c = project_config(&repo);
+    let before = plan_apply_on(&c, &dir, false, false).unwrap();
+    write_copy(&dir, &repo, &before.desired_hash);
+    for (saved, says) in [(false, "each stop saves"), (true, "refs/nanosb/a1")] {
+        if saved {
+            let saved = (head.clone(), "refs/nanosb/a1".to_string());
+            crate::deploy::record_work(&dir, "t", Ok(saved)).unwrap();
+        }
+        let p = plan_apply_on(&c, &dir, false, true).unwrap();
+        assert_eq!(
+            (p.action, p.rc.workspace_mode),
+            (ApplyAction::Started, Isolated)
+        );
+        let notice = p.notice.clone().unwrap();
+        for part in [
+            says,
+            "keeps it",
+            "rm --discard-unsaved web",
+            "`mode: isolated`",
+        ] {
+            assert!(notice.contains(part), "{part}: {notice}");
+        }
+        apply_planned_on(&p, "f", &Fake::default(), false, true).unwrap();
+    }
+    // Written in the file: as it says, and nothing to tell.
+    let mut said = c.clone();
+    said.own_disk = true;
+    let p = plan_apply_on(&said, &dir, false, true).unwrap();
+    assert_eq!((p.action, p.notice), (ApplyAction::Started, None));
+}
+
+/// A sandbox an earlier version made with a copy of such a folder keeps working
+/// on it: the same file starts it, and never hides the copy behind a share.
+#[test]
+fn apply_on_windows_keeps_an_earlier_copy() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("sandboxes/web");
+    let (folder, other) = (root.path().join("folder"), root.path().join("other"));
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::create_dir_all(&other).unwrap();
+    let c = project_config(&folder);
+    // As the earlier version planned it: isolated.
+    let earlier = plan_apply_on(&c, &dir, false, false).unwrap();
+    write_copy(&dir, &folder, &earlier.desired_hash);
+    let p = plan_apply_on(&c, &dir, false, true).unwrap();
+    assert_eq!(p.action, ApplyAction::Started);
+    let notice = p.notice.clone().unwrap();
+    assert!(notice.contains("Copy out what you need"), "{notice}");
+    apply_planned_on(&p, "f", &Fake::default(), false, true).unwrap();
+
+    // Another project, or the file's own `mode: shared`: the copy would be
+    // hidden, and a remove would ask no more.
+    let mut shared = c.clone();
+    shared.sandbox.workspace_mode = runtime_config::WorkspaceMode::Shared;
+    for changed in [project_config(&other), shared, config("web")] {
+        let p = plan_apply_on(&changed, &dir, false, true).unwrap();
+        assert_eq!(p.action, ApplyAction::Recreated);
+        let fake = Fake::default();
+        let err = apply_planned_on(&p, "f", &fake, false, true).unwrap_err();
+        let why = err.error.to_string();
+        assert!(why.contains("copy out what you need"), "{why}");
+        assert!(fake.calls.borrow().is_empty(), "nothing is written");
+        // Elsewhere nothing is on the sandbox's disk alone.
+        apply_planned_on(&p, "f", &Fake::default(), false, false).unwrap();
+    }
+}
+
+/// A repository's isolated workspace never gives way to another one unasked:
+/// nobody would ask about its disk any more.
+#[test]
+fn apply_on_windows_leaves_no_unsaved_work_behind() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("sandboxes/web");
+    let repo = root.path().join("repo");
+    let head = crate::deploy::tests::saved_project(&repo);
+    write_copy(&dir, &repo, "h");
+    let mut shared = project_config(&repo);
+    // The same workspace goes on with what is on the disk.
+    let p = plan_apply_on(&shared, &dir, false, true).unwrap();
+    apply_planned_on(&p, "f", &Fake::default(), false, true).unwrap();
+    shared.sandbox.workspace_mode = runtime_config::WorkspaceMode::Shared;
+    let p = plan_apply_on(&shared, &dir, false, true).unwrap();
+    let err = apply_planned_on(&p, "f", &Fake::default(), false, true).unwrap_err();
+    let why = err.error.to_string();
+    assert!(
+        why.contains("not all in the project") && why.contains("nanosb stop web"),
+        "{why}"
+    );
+    let saved = (head.clone(), "refs/nanosb/a1".to_string());
+    crate::deploy::record_work(&dir, "t", Ok(saved)).unwrap();
+    // Saved: still not everything (what git ignores), so the user decides.
+    let err = apply_planned_on(&p, "f", &Fake::default(), false, true).unwrap_err();
+    let why = err.error.to_string();
+    assert!(
+        why.contains("refs/nanosb/a1") && why.contains("rm --discard-unsaved web"),
+        "{why}"
+    );
+    // Another disk size leaves it. A new disk at every start would not have it.
+    std::fs::write(dir.join("rw.ext4"), "disk of another size").unwrap();
+    let mut other = project_config(&repo);
+    assert!(!plan_apply_on(&other, &dir, false, true).unwrap().refused);
+    other.sandbox.fresh_rootfs = true;
+    let p = plan_apply_on(&other, &dir, false, true).unwrap();
+    let fake = Fake::default();
+    let err = apply_planned_on(&p, "f", &fake, false, true).unwrap_err();
+    let why = err.error.to_string();
+    assert!(why.contains("would start it on another disk"), "{why}");
+    // The dry run and the preview say so too.
+    assert_eq!((p.refused, p.notice.as_deref()), (true, Some(why.as_str())));
+    assert!(fake.calls.borrow().is_empty());
+    std::fs::remove_file(dir.join("rw.ext4")).unwrap();
+    let same = plan_apply_on(&project_config(&repo), &dir, false, true).unwrap();
+    assert!(!same.refused);
+    apply_planned_on(&same, "f", &Fake::default(), false, true).unwrap();
+}
+
+/// An earlier version saved a relative project path as the file was named. A
+/// sandbox with that project on its own disk goes on with it, and what looks for
+/// its work finds the folder by its whole path from then on.
+#[test]
+fn apply_on_windows_knows_a_disk_by_the_old_name_of_its_project() {
+    use runtime_config::WorkspaceMode::Isolated;
+    let root = tempfile::tempdir().unwrap();
+    let work = std::path::absolute(root.path()).unwrap().join("work");
+    let dir = root.path().join("sandboxes/web");
+    std::fs::create_dir_all(work.join("app/.git")).unwrap();
+    std::fs::create_dir_all(work.join("other/app/.git")).unwrap();
+    let from_file = |project: &str| {
+        let mut c = project_config(&work.join(project));
+        c.config_dir = Some(work.clone());
+        c
+    };
+    let mut old = plan_apply_on(&from_file("app"), &dir, false, false)
+        .unwrap()
+        .rc;
+    old.project.as_mut().unwrap().path = Path::new("work").join("app");
+    let old = serde_json::to_string(&old).unwrap();
+    let record = || {
+        write_state(&dir, &config_hash(&old), SandboxState::Stopped);
+        std::fs::write(dir.join("config.json"), &old).unwrap();
+        let origin = Origin::manifest(Some("work/sandbox.yml".into()), Vec::new());
+        std::fs::write(dir.join("origin.json"), origin.to_json()).unwrap();
+    };
+    record();
+    let p = plan_apply_on(&from_file("app"), &dir, false, true).unwrap();
+    assert_eq!((p.action, p.refused), (ApplyAction::Started, false));
+    assert_eq!(p.rc.workspace_mode, Isolated);
+    apply_planned_on(&p, "f", &Fake::default(), false, true).unwrap();
+    crate::deploy::refuse_disk_loss_on(&dir, &p.rc, true).unwrap();
+
+    // Another folder with the same end is another project.
+    record();
+    let p = plan_apply_on(&from_file("other/app"), &dir, false, true).unwrap();
+    assert!(p.refused, "{:?}", p.action);
+}
+
+/// The same project copied to another folder, with a manifest that an earlier version
+/// saved as `sandbox.yml`: the sandbox works in the folder it was applied in, which its
+/// supervisor is still in on Linux. Where that is not known it is said.
+#[cfg(unix)]
+#[test]
+fn a_copy_of_the_project_is_another_folder() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    let (first, copy) = (root.join("first"), root.join("copy"));
+    for folder in [&first, &copy] {
+        std::fs::create_dir_all(folder.join("app/.git")).unwrap();
+        std::fs::write(folder.join("sandbox.yml"), "").unwrap();
+    }
+    let dir = root.join("sandboxes/web");
+    let from = |folder: &Path| {
+        let mut c = project_config(&folder.join("app"));
+        c.config_dir = Some(folder.to_path_buf());
+        c
+    };
+    let mut old = plan_apply(&from(&first), &dir, false).unwrap().rc;
+    old.project.as_mut().unwrap().path = PathBuf::from("app");
+    let old = serde_json::to_string(&old).unwrap();
+    write_state(&dir, &config_hash(&old), SandboxState::Running);
+    std::fs::write(dir.join("config.json"), &old).unwrap();
+    std::fs::write(dir.join("rw.ext4"), "").unwrap();
+    let origin = Origin::manifest(Some("sandbox.yml".into()), Vec::new());
+    std::fs::write(dir.join("origin.json"), origin.to_json()).unwrap();
+    let state: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.join("state.json")).unwrap()).unwrap();
+    let mut state = state;
+    state["supervisor_pid"] = std::process::id().into();
+    std::fs::write(dir.join("state.json"), state.to_string()).unwrap();
+    let _sock = crate::test_endpoint::serve(&dir.join("control.sock"));
+    let proc = root.join("proc");
+    let plan = |folder: &Path| plan_apply_in(&from(folder), &dir, false, false, &proc).unwrap();
+
+    // Nobody knows: it is left alone, and the user is told.
+    for folder in [&first, &copy] {
+        let p = plan(folder);
+        assert_eq!(p.action, ApplyAction::Unchanged);
+        let said = p.notice.unwrap();
+        for part in [
+            "`app`",
+            "--force --sandbox web",
+            &folder.display().to_string(),
+        ] {
+            assert!(said.contains(part), "{part}: {said}");
+        }
+    }
+    let its = proc.join(std::process::id().to_string());
+    std::fs::create_dir_all(&its).unwrap();
+    std::os::unix::fs::symlink(&first, its.join("cwd")).unwrap();
+    let p = plan(&first);
+    assert_eq!((p.action, p.notice), (ApplyAction::Unchanged, None));
+    let p = plan(&copy);
+    assert_eq!(p.action, ApplyAction::Recreated);
+    // (It has a disk of its own: nothing ends with its run.)
+    assert_eq!(p.left_alone(), None);
+    let said = p.notice.unwrap();
+    assert!(said.contains(&first.display().to_string()), "{said}");
+
+    // v0.3.0 has its files only while it runs: for another folder alone they are not
+    // deleted unless somebody says so.
+    std::fs::remove_file(dir.join("rw.ext4")).unwrap();
+    let said = plan(&copy).left_alone().unwrap();
+    for part in [
+        &first.display().to_string(),
+        "left as it is",
+        "--yes --sandbox web",
+        "/root",
+    ] {
+        assert!(said.contains(part), "{part}: {said}");
+    }
+    assert_eq!(plan(&first).left_alone(), None, "it is unchanged");
+    let forced = plan_apply_in(&from(&copy), &dir, true, false, &proc).unwrap();
+    assert_eq!(forced.left_alone(), None);
+    // What the user changed in the file is applied.
+    let mut changed = from(&copy);
+    changed.sandbox.cpus += 1;
+    let changed = plan_apply_in(&changed, &dir, false, false, &proc).unwrap();
+    assert!(changed.ends.is_some() && changed.left_alone().is_none());
+}
+
+/// Another `disk` makes the sandbox again, over the disk that it has: no file goes. A
+/// smaller one can't be had that way, which is said before.
+#[test]
+fn another_disk_size_takes_no_file() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("web");
+    let mut c = config("web");
+    c.sandbox.disk_quota_mb = 512;
+    let hash = config_hash(&plan_apply(&c, &dir, false).unwrap().config_json);
+    write_state(&dir, &hash, SandboxState::Stopped);
+    let disk = std::fs::File::create(dir.join("rw.ext4")).unwrap();
+    disk.set_len(512 << 20).unwrap();
+    for (mb, action, told) in [
+        (512, ApplyAction::Started, false),
+        (1024, ApplyAction::Recreated, false),
+        (0, ApplyAction::Recreated, false),
+        (100, ApplyAction::Recreated, true),
+    ] {
+        c.sandbox.disk_quota_mb = mb;
+        let plan = plan_apply(&c, &dir, false).unwrap();
+        assert_eq!((plan.action, plan.refused), (action, false), "{mb}");
+        let said = plan.notice.unwrap_or_default();
+        assert_eq!(said.contains("keeps its 512 MB"), told, "{mb}: {said}");
+    }
 }

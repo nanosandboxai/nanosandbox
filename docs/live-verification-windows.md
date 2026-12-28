@@ -272,7 +272,7 @@ OK
 
 | Area | How | Evidence | Result |
 |---|---|---|---|
-| Workspace `isolated` | workspace suite | `isolated_workspace_lives_on_the_guest_disk_and_auto_syncs`, `isolated_workspace_without_auto_sync_leaves_the_project_alone`, `a_non_git_project_is_snapshotted_into_the_guest` | PASS |
+| Workspace `isolated` | workspace suite | `isolated_workspace_lives_on_the_guest_disk_and_auto_syncs`, `isolated_workspace_without_auto_sync_leaves_the_project_alone`, `a_non_git_project_is_snapshotted_into_the_guest` (removed 2026-12-26: such a folder is shared now) | PASS |
 | Workspace `shared` | workspace suite | `shared_workspace_is_a_virtiofs_share_with_documented_limits` (probe: `modes: 755 symlinks: symlink-ok`) | PASS |
 | Bind mount (rw) | `apply` with `mounts: - host: '.../host share'` | guest reads `from-host`; guest write `guest-wrote` lands in `host share\out.txt` on NTFS | PASS |
 | Bind mount (ro) | `apply` with `readonly: true` | `sh: can't create /ro/new.txt: Read-only file system`; nothing on the host | PASS |

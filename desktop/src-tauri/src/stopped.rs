@@ -14,7 +14,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use nanosb_host::supervisor::client::SupervisorClient;
+use nanosb_host::supervisor::client::{SupervisorClient, ENDED_UNSEEN};
 use nanosb_host::supervisor::{SandboxState, SupervisorState};
 
 use crate::commands::workspace::Workspace;
@@ -210,7 +210,7 @@ pub fn status_if_stopped(
     sandbox: &str,
     requested: bool,
 ) -> Option<PaneStatus> {
-    let dir = sandboxes_root.join(sandbox);
+    let dir = nanosb_protocol::dir_of(sandboxes_root, sandbox);
     if !dir.is_dir() {
         return Some(PaneStatus::Stopped {
             code: None,
@@ -224,15 +224,30 @@ pub fn status_if_stopped(
     if client.is_running() {
         return None;
     }
-    let state = client.read_state();
+    let state = client.settled_state();
     let requested = requested || was_requested(&dir, state.as_ref());
-    Some(status(
+    if let Some(unseen) = unseen(state.as_ref(), start, requested) {
+        return Some(with_way_out(&dir, unseen));
+    }
+    let status = status(
         state.as_ref(),
         None,
         &vm_lines(sandboxes_root, sandbox),
         start,
         requested,
-    ))
+    );
+    Some(with_way_out(&dir, status))
+}
+
+/// `status` of the sandbox in `dir` with what the user has to do before it can be
+/// started, where that is known: nothing else says why there is no Start.
+fn with_way_out(dir: &Path, mut status: PaneStatus) -> PaneStatus {
+    if let PaneStatus::Stopped { reason, .. } = &mut status {
+        if let Err(why) = nanosb_host::agent::refuse_relative_paths(dir) {
+            *reason = Some(why);
+        }
+    }
+    status
 }
 
 /// The file in a sandbox's folder recording a stop the app asked for:
@@ -290,7 +305,7 @@ pub fn wait_stopped(
 ) -> Option<PaneStatus> {
     // And as long as a save of its work moves on (Windows).
     let mut wait = nanosb_host::supervisor::save_progress::StopWait::new(grace);
-    let dir = sandboxes_root.join(sandbox);
+    let dir = nanosb_protocol::dir_of(sandboxes_root, sandbox);
     loop {
         if let Some(s) = status_if_stopped(sandboxes_root, sandbox, requested) {
             return Some(s);
@@ -302,20 +317,62 @@ pub fn wait_stopped(
     }
 }
 
+/// What the end of the stopping run of `sandbox` has to say that `told`, its notices
+/// until then, did not have (where its work was saved, what stayed on its disk).
+/// Waits for that end as [`wait_stopped`] does. Nothing once another run began.
+pub fn stop_notices(
+    sandboxes_root: &Path,
+    sandbox: &str,
+    told: Option<SupervisorState>,
+    grace: Duration,
+) -> Vec<String> {
+    let Some(told) = told else { return Vec::new() };
+    if wait_stopped(sandboxes_root, sandbox, grace, true).is_none() {
+        return Vec::new();
+    }
+    let dir = nanosb_protocol::dir_of(sandboxes_root, sandbox);
+    let now = SupervisorClient::at(dir).read_state();
+    let now = now.filter(|now| now.started_at == told.started_at);
+    let all = now.map(|now| now.notices).unwrap_or_default();
+    all.into_iter()
+        .filter(|n| !told.notices.contains(n))
+        .collect()
+}
+
 /// The `Stopped` status of a sandbox known to be stopped (a restore's probe
 /// said so, with its exit `code`).
 pub fn stopped_status(sandboxes_root: &Path, sandbox: &str, code: Option<i32>) -> PaneStatus {
-    let dir = sandboxes_root.join(sandbox);
+    let dir = nanosb_protocol::dir_of(sandboxes_root, sandbox);
     let start = startable(&dir);
-    let state = SupervisorClient::at(dir.clone()).read_state();
+    let client = SupervisorClient::at(dir.clone());
+    let state = client.settled_state();
     let requested = was_requested(&dir, state.as_ref());
-    status(
+    if let Some(unseen) = unseen(state.as_ref(), start, requested) {
+        return with_way_out(&dir, unseen);
+    }
+    let status = status(
         state.as_ref(),
         code,
         &vm_lines(sandboxes_root, sandbox),
         start,
         requested,
-    )
+    );
+    with_way_out(&dir, status)
+}
+
+/// The status of a run whose supervisor went without a word (the computer restarted,
+/// or it was killed), else `None`. Its 255 is no exit code and the log's last lines
+/// are no reason, so neither is shown; only a start that was cut off is a failure.
+fn unseen(state: Option<&SupervisorState>, startable: bool, requested: bool) -> Option<PaneStatus> {
+    let state = state.filter(|s| s.ended_unseen)?;
+    // One that was asked to stop was stopped: a plain stop.
+    let requested = requested || state.stop_asked;
+    Some(PaneStatus::Stopped {
+        code: None,
+        failed: !requested && state.state == SandboxState::Error,
+        reason: (!requested).then(|| ENDED_UNSEEN.to_string()),
+        startable,
+    })
 }
 
 /// What a stopped sandbox's `state` (and its VM's last `vm_lines`) say:
@@ -364,24 +421,19 @@ pub fn status(
 /// no readable `state.json` (never ran, or no such sandbox). Failed and
 /// reason are read as a stopped pane's ([`status`]). `stopped_ms` is
 /// `exited_at_ms`, else (an older supervisor) `state.json`'s modification
-/// time, but only for a terminal state: one that still says starting or
-/// running (its supervisor is gone) has no stop time.
+/// time; of a run whose supervisor was killed, the last word in its files, as
+/// everywhere else ([`SupervisorClient::settled_state`]).
 pub fn last_run(sandboxes_root: &Path, sandbox: &str) -> Result<Option<LastRun>, ApiError> {
     crate::commands::logs::check_sandbox_name(sandbox)?;
-    let dir = sandboxes_root.join(sandbox);
+    let dir = nanosb_protocol::dir_of(sandboxes_root, sandbox);
     let client = SupervisorClient::at(dir.clone());
     if client.is_running() {
         return Ok(None);
     }
-    let Some(state) = client.read_state() else {
+    let Some(state) = client.settled_state() else {
         return Ok(None);
     };
-    // A state that still reads active (its supervisor died before writing a
-    // terminal state) has no stop time: its mtime is the last write of the run.
     let stopped_ms = state.exited_at_ms.or_else(|| {
-        if state.state.is_active() {
-            return None;
-        }
         let modified = std::fs::metadata(dir.join("state.json"))
             .ok()?
             .modified()
@@ -390,18 +442,16 @@ pub fn last_run(sandboxes_root: &Path, sandbox: &str) -> Result<Option<LastRun>,
         u64::try_from(since.as_millis()).ok()
     });
     let requested = was_requested(&dir, Some(&state));
+    let said = unseen(Some(&state), false, requested).unwrap_or_else(|| {
+        let lines = vm_lines(sandboxes_root, sandbox);
+        status(Some(&state), None, &lines, false, requested)
+    });
     let PaneStatus::Stopped {
         code,
         failed,
         reason,
         ..
-    } = status(
-        Some(&state),
-        None,
-        &vm_lines(sandboxes_root, sandbox),
-        false,
-        requested,
-    )
+    } = said
     else {
         // `status` always reads as Stopped.
         return Ok(None);
@@ -467,6 +517,9 @@ mod tests {
             workload_ended: false,
             notices: Vec::new(),
             exec_ready: false,
+            ending: false,
+            ended_unseen: false,
+            stop_asked: false,
         }
     }
 
@@ -543,14 +596,16 @@ mod tests {
     }
 
     /// A `state.json` that still says running or starting (its supervisor
-    /// died without writing a terminal state) has no stop time: its mtime
-    /// is when the run was last written, not when it stopped.
+    /// died without writing a terminal state) is told as everywhere else: over,
+    /// at the last word in its files; nobody knows how.
     #[test]
-    fn last_run_of_a_stale_active_state_has_no_stop_time() {
+    fn last_run_of_a_dead_supervisor_ended_unseen() {
         let root = tempfile::tempdir().unwrap();
         for (name, st) in [("stale", "running"), ("boot", "starting")] {
             let dir = root.path().join(name);
             std::fs::create_dir_all(&dir).unwrap();
+            std::fs::create_dir_all(dir.join("logs")).unwrap();
+            std::fs::write(dir.join("logs/supervisor.log"), LOG).unwrap();
             // No supervisor_pid: nothing answers, so it is not running.
             std::fs::write(
                 dir.join("state.json"),
@@ -560,8 +615,57 @@ mod tests {
             )
             .unwrap();
             let run = last_run(root.path(), name).unwrap().unwrap();
-            assert_eq!(run.stopped_ms, None, "{name}");
+            let settled = SupervisorClient::at(dir).settled_state().unwrap();
+            assert_eq!(run.stopped_ms, settled.exited_at_ms, "{name}");
+            assert!(run.stopped_ms.is_some(), "{name}");
+            // Not "the VM exited (code 255): <its last line>".
+            assert_eq!(run.exit_code, None, "{name}");
+            assert_eq!(run.failed, st == "starting", "{name}");
+            assert_eq!(run.reason.as_deref(), Some(ENDED_UNSEEN), "{name}");
+            let pane = PaneStatus::Stopped {
+                code: None,
+                failed: st == "starting",
+                reason: Some(ENDED_UNSEEN.into()),
+                startable: false,
+            };
+            assert_eq!(
+                status_if_stopped(root.path(), name, false).as_ref(),
+                Some(&pane)
+            );
+            assert_eq!(stopped_status(root.path(), name, Some(255)), pane);
+            // A Kill that the app asked for ends it so, too.
+            let killed = PaneStatus::Stopped {
+                code: None,
+                failed: false,
+                reason: None,
+                startable: false,
+            };
+            assert_eq!(status_if_stopped(root.path(), name, true), Some(killed));
             assert_eq!(run.started_ms, Some(1_797_411_600_000), "{name}");
+        }
+    }
+
+    /// A supervisor that died during a stop that was asked for, from anywhere:
+    /// a plain stop, also of a sandbox that was starting.
+    #[test]
+    fn a_dead_supervisor_that_was_stopping_is_a_plain_stop() {
+        let root = tempfile::tempdir().unwrap();
+        for (name, st) in [("stop", "running"), ("boot", "starting")] {
+            let dir = root.path().join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(
+                dir.join("state.json"),
+                format!(
+                    r#"{{"sandbox_name":"{name}","state":"{st}","pid":null,"exit_code":null,"started_at":"2026-12-16T09:00:00Z","config_hash":"h","supervisor_pid":null,"ending":true,"stop_asked":true}}"#
+                ),
+            )
+            .unwrap();
+            let run = last_run(root.path(), name).unwrap().unwrap();
+            assert_eq!(
+                (run.exit_code, run.failed, run.reason),
+                (None, false, None),
+                "{name}"
+            );
         }
     }
 
@@ -580,8 +684,7 @@ mod tests {
             Some(1),
             Some(StartFailure {
                 phase: "guest".into(),
-                reason: "the VM exited (code 1) before its guest agent answered: Couldn't find or load libkrunfw.5.dylib".into(),
-            }),
+                reason: "the VM exited (code 1) before its guest agent answered: Couldn't find or load libkrunfw.5.dylib".into(), disk_damaged: None }),
         );
         assert_eq!(
             status(Some(&s), None, &[], true, false),
@@ -707,6 +810,7 @@ mod tests {
             Some(StartFailure {
                 phase: "guest".into(),
                 reason: "the guest agent never answered".into(),
+                disk_damaged: None,
             }),
         );
         assert!(matches!(
@@ -1215,6 +1319,7 @@ mod tests {
             let failure = StartFailure {
                 phase: "guest".into(),
                 reason,
+                disk_damaged: None,
             };
             let s = state(SandboxState::Error, Some(125), Some(failure));
             let json = serde_json::to_string(&s).unwrap();
@@ -1226,10 +1331,39 @@ mod tests {
         let damaged = nanosb_host::supervisor::DISK_DAMAGED;
         after(format!("{damaged} (EXT4-fs error)"));
         assert_eq!(recreate_disk(dir, false), RecreateDisk::Replaced);
-        // Another size than its limit: the runtime makes a new one.
+        // One that is sound, and only not for this start, is kept.
+        after(
+            "the disk image of the root is another one than the sandbox's disk was made over"
+                .into(),
+        );
+        assert_eq!(recreate_disk(dir, false), RecreateDisk::SetAside);
+        // Another size than its limit: it stays all the same.
         after("no".into());
         std::fs::write(dir.join("config.json"), r#"{"disk_quota_mb": 1024}"#).unwrap();
+        assert_eq!(recreate_disk(dir, false), RecreateDisk::Kept);
+        std::fs::remove_file(dir.join("rw.ext4")).unwrap();
         assert_eq!(recreate_disk(dir, false), RecreateDisk::New);
+    }
+
+    /// What only the end of the run says is told, and nothing of another run's.
+    #[test]
+    fn a_stop_tells_what_its_end_has_to_say() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("sb");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut before = state(SandboxState::Running, None, None);
+        before.notices = vec!["a mount failed".into()];
+        let mut end = state(SandboxState::Stopped, Some(0), None);
+        end.notices = vec!["a mount failed".into(), "saved as refs/nanosb/x-1".into()];
+        let told = |end: &SupervisorState, before: Option<&SupervisorState>| {
+            let text = serde_json::to_string(end).unwrap();
+            std::fs::write(dir.join("state.json"), text).unwrap();
+            stop_notices(root.path(), "sb", before.cloned(), Duration::ZERO)
+        };
+        assert_eq!(told(&end, Some(&before)), ["saved as refs/nanosb/x-1"]);
+        assert!(told(&end, None).is_empty());
+        end.started_at = "later".into();
+        assert!(told(&end, Some(&before)).is_empty());
     }
 
     #[test]
@@ -1293,5 +1427,37 @@ mod tests {
         assert!(startable(&dir));
         std::fs::remove_dir_all(&mount).unwrap();
         assert!(!startable(&dir), "its mount is gone");
+    }
+
+    /// The pane of a sandbox that can't be started as its folder isn't known says
+    /// the same as the command line does.
+    #[test]
+    fn a_pane_says_how_a_sandbox_with_relative_paths_is_started() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("box");
+        std::fs::create_dir_all(&dir).unwrap();
+        let deploy = r#"{"config_json":"{\"project\":{\"path\":\"./app\"}}"}"#;
+        std::fs::write(dir.join("deploy.json"), deploy).unwrap();
+        let origin = r#"{"source":"manifest","manifest_path":"sandbox.yml"}"#;
+        std::fs::write(dir.join("origin.json"), origin).unwrap();
+        let says = nanosb_host::agent::refuse_relative_paths(&dir).unwrap_err();
+        for status in [
+            stopped_status(root.path(), "box", None),
+            status_if_stopped(root.path(), "box", false).unwrap(),
+        ] {
+            let PaneStatus::Stopped {
+                reason,
+                startable,
+                failed,
+                ..
+            } = status
+            else {
+                panic!("{status:?}")
+            };
+            assert_eq!(
+                (reason.as_ref(), startable, failed),
+                (Some(&says), false, false)
+            );
+        }
     }
 }

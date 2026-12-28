@@ -583,13 +583,17 @@ pub struct SandboxEnv {
 }
 
 /// What a recreate of a sandbox keeps of it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
 #[ts(export, export_to = "../src/ipc/bindings/")]
 pub struct RecreateKeeps {
     pub work: RecreateWork,
     pub disk: RecreateDisk,
     /// It runs its saved prompt again.
     pub headless: bool,
+    /// It works on its own disk (Windows, made by 0.4.0-rc1 to rc5): what was
+    /// saved of that and what the new sandbox won't have. The confirm offers
+    /// Recreate anyway, which gives that up.
+    pub loses: Option<String>,
 }
 
 /// Where the sandbox works.
@@ -611,28 +615,25 @@ pub enum RecreateWork {
 #[ts(export, export_to = "../src/ipc/bindings/")]
 pub enum RecreateDisk {
     Kept,
-    /// It has none, or one of another size than its `disk` limit: it starts
-    /// from its image again.
+    /// It has none: it starts from its image again.
     New,
     /// Damaged, so replaced (`supervisor::disk_swap`).
     Replaced,
+    /// It does not start with this one, so it gets a new one; this one has the user's files
+    /// and is kept in its folder.
+    SetAside,
 }
 
 /// What the runtime makes of the writable disk of the sandbox in `dir` at its
 /// next create. `dir_root`: `NANOSB_OCI_ROOTFS=dir`, it boots without one.
 pub fn recreate_disk(dir: &Path, dir_root: bool) -> RecreateDisk {
-    if nanosb_host::supervisor::disk_damaged(dir) {
-        return RecreateDisk::Replaced;
+    match nanosb_host::supervisor::disk_swap::is_replaced(dir) {
+        Some(true) => return RecreateDisk::SetAside,
+        Some(false) => return RecreateDisk::Replaced,
+        None => {}
     }
-    // The size a `disk` limit gives it (runtime `writable_disk_bytes`).
-    let limit = std::fs::read_to_string(dir.join("config.json"))
-        .ok()
-        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-        .and_then(|v| v["disk_quota_mb"].as_u64())
-        .unwrap_or(0);
-    let mb = if limit == 0 { 16 * 1024 } else { limit.max(64) };
-    let kept = std::fs::metadata(dir.join("rw.ext4")).is_ok_and(|m| m.len() == mb << 20);
-    if kept && !dir_root {
+    // (Whatever its `disk` limit is now.)
+    if dir.join("rw.ext4").exists() && !dir_root {
         RecreateDisk::Kept
     } else {
         RecreateDisk::New

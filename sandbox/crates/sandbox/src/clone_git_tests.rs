@@ -7,6 +7,11 @@ use std::process::Command;
 use super::*;
 use crate::project::{BranchStrategy, ProjectMount};
 
+thread_local! {
+    /// How many folders were listed for what git can't see in them.
+    pub(super) static LISTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 struct Case {
     _tmp: tempfile::TempDir,
     source: PathBuf,
@@ -575,7 +580,7 @@ fn commits_as_git(settings: &[(&str, &str)]) {
 
     // And the clone, when it lives on, has the commit.
     let before = git(&c.clone, &["rev-parse", "HEAD"]);
-    mine.write_back(true).unwrap();
+    mine.write_back(now_down()).unwrap();
     assert_eq!(git(&c.clone, &["rev-parse", "HEAD"]), id.to_string());
     assert_eq!(git(&c.clone, &["rev-parse", "HEAD~"]), before);
     assert_eq!(git(&c.clone, &["status", "--porcelain"]), "");
@@ -586,7 +591,7 @@ fn commits_as_git(settings: &[(&str, &str)]) {
     old.commit_all("late", "t", "t@t").unwrap().unwrap();
     git(&c.clone, &["add", "-A"]);
     git(&c.clone, &["commit", "-qm", "agent's"]);
-    assert!(old.write_back(false).is_err());
+    assert!(old.write_back(Vm::Runs).is_err());
     assert_eq!(git(&c.clone, &["log", "-1", "--format=%s"]), "agent's");
     assert!(!c.dot("refs/heads/nanosb/safe0001.lock").exists());
 }
@@ -1501,7 +1506,7 @@ fn the_index_of_the_agents_git_is_its_own() {
             git(&c.clone, &["add", "staged"]);
         }
         let before = std::fs::read(c.dot("index")).unwrap();
-        assert!(mine.write_back(false).is_err());
+        assert!(mine.write_back(Vm::Runs).is_err());
         assert_eq!(std::fs::read(c.dot("index")).unwrap(), before);
         assert_eq!(git(&c.clone, &["rev-parse", "HEAD"]), head);
         assert!(!c.dot("refs/heads/nanosb/safe0001.lock").exists());
@@ -1510,7 +1515,293 @@ fn the_index_of_the_agents_git_is_its_own() {
     }
 }
 
-/// Where the user has links as files, a link stays one.
+/// A VM that is down as of now.
+fn now_down() -> Vm {
+    Vm::Down(Some(std::time::SystemTime::now()))
+}
+
+/// Once the sandbox is down, the locks its git left go. A lock that is newer than its end
+/// is the user's own git's: it stays, however old it is, and so does the clone as it is.
+#[test]
+fn only_a_lock_from_before_the_end_of_the_vm_goes() {
+    use std::time::{Duration, SystemTime};
+    let ago = |secs| SystemTime::now() - Duration::from_secs(secs);
+    let branch = "refs/heads/nanosb/safe0001.lock";
+    for (name, detached) in [("index.lock", false), (branch, false), ("HEAD.lock", true)] {
+        let c = Case::new();
+        if detached {
+            git(&c.clone, &["checkout", "-q", "--detach"]);
+        }
+        let own = c.own();
+        let lock = c.dot(name);
+        let made = |secs| {
+            std::fs::write(&lock, "").unwrap();
+            let file = std::fs::File::options().write(true).open(&lock).unwrap();
+            file.set_modified(ago(secs)).unwrap();
+        };
+        let head = git(&c.clone, &["rev-parse", "HEAD"]);
+        // An editor is open for a commit, for ten minutes; and nobody knows the end.
+        for end in [Some(ago(3600)), None] {
+            made(600);
+            let mine = CloneGit::open_to_save(&c.clone, &own).unwrap();
+            mine.commit_all("m", "t", "t@t").unwrap().unwrap();
+            let why = mine.write_back(Vm::Down(end)).unwrap_err();
+            assert!(why.contains("git is at work there"), "{why}");
+            assert!(why.contains(&lock.display().to_string()), "{why}");
+            assert_eq!(mine.is_free(Vm::Down(end)), Err(why));
+            assert!(lock.exists(), "{name}");
+            assert_eq!(git(&c.clone, &["rev-parse", "HEAD"]), head);
+        }
+        // The guest's.
+        made(7200);
+        let mine = CloneGit::open_to_save(&c.clone, &own).unwrap();
+        mine.commit_all("m", "t", "t@t").unwrap().unwrap();
+        mine.write_back(Vm::Down(Some(ago(3600)))).unwrap();
+        assert!(!lock.exists(), "{name}");
+        assert_ne!(git(&c.clone, &["rev-parse", "HEAD"]), head);
+    }
+}
+
+/// Git on Windows can't see the links a guest makes: here it is told as little.
+/// The host still sees each as what it is, a save commits them as links, also
+/// one that took a file's place, and the clone's own git finds its index right.
+#[test]
+fn links_that_git_cannot_see_are_saved_as_links() {
+    let mut c = Case::new();
+    let link = |to: &str, name: &str| symlink(to, c.clone.join(name)).unwrap();
+    link("file", "same");
+    link("file", "moved");
+    git(&c.clone, &["add", "same", "moved"]);
+    git(&c.clone, &["commit", "-qm", "links"]);
+    BLIND.set(true);
+    let look = || {
+        let git = CloneGit::open(&c.clone).unwrap();
+        let dir = git.git_dir().display().to_string();
+        let run = |args: &[&str]| {
+            let mut all = vec!["--git-dir", dir.as_str()];
+            all.extend(args);
+            super::tests::git(&c.clone, &all)
+        };
+        (run(&["status", "--porcelain"]), run(&["diff", "HEAD"]))
+    };
+    assert_eq!(look().0, "?? work");
+    std::fs::remove_file(c.clone.join("moved")).unwrap();
+    std::fs::remove_file(c.clone.join("file")).unwrap();
+    link("../else where", "moved");
+    link("/usr/bin/env", "file");
+    link("nowhere", "new");
+    let (status, diff) = look();
+    // Its first column is not in the trimmed output.
+    assert_eq!(status, "T  file\nM  moved\n?? new\n?? work");
+    assert!(
+        diff.contains("-file") && diff.contains("+../else where"),
+        "{diff}"
+    );
+    {
+        let own = c.own();
+        let mine = CloneGit::open_to_save(&c.clone, &own).unwrap();
+        let listed = mine.uncommitted().unwrap();
+        let listed: Vec<_> = listed.iter().map(|p| String::from_utf8_lossy(p)).collect();
+        assert_eq!(listed, ["file", "moved", "new", "work"]);
+        // Only some of them: the others are as the agent left them.
+        mine.commit_only(&[b"new".to_vec()], "m", "t", "t@t")
+            .unwrap()
+            .unwrap();
+        mine.write_back(Vm::Runs).unwrap();
+    }
+    assert_eq!(
+        git(&c.clone, &["status", "--porcelain"]),
+        "T file\n M moved\n?? work"
+    );
+    assert_eq!(
+        git(&c.clone, &["ls-files", "-v"]),
+        "H file\nH moved\nH new\nH same"
+    );
+    c.mount.teardown_with_notes().unwrap();
+    BLIND.set(false);
+    for (name, to) in [
+        ("same", "file"),
+        ("moved", "../else where"),
+        ("file", "/usr/bin/env"),
+        ("new", "nowhere"),
+    ] {
+        let entry = git(&c.source, &["ls-tree", SAVED, name]);
+        assert!(entry.starts_with("120000"), "{entry}");
+        assert_eq!(git(&c.source, &["show", &format!("{SAVED}:{name}")]), to);
+    }
+}
+
+/// A new clone on Windows: libgit2 writes its links as files with their target
+/// in them. They become links the guest follows, and the clone's settings say
+/// so; then a file that takes a link's place is saved as a file. Where links
+/// can't be made, they stay files, and are saved as links all the same.
+#[test]
+fn links_libgit2_wrote_as_files_are_links_to_the_guest() {
+    let as_files = |c: &Case| {
+        for name in ["one", "two"] {
+            symlink("file", c.clone.join(name)).unwrap();
+        }
+        git(&c.clone, &["add", "one", "two"]);
+        git(&c.clone, &["commit", "-qm", "links"]);
+        for name in ["one", "two"] {
+            std::fs::remove_file(c.clone.join(name)).unwrap();
+            std::fs::write(c.clone.join(name), "file").unwrap();
+        }
+        git(&c.clone, &["config", "core.symlinks", "false"]);
+    };
+    let mut c = Case::new();
+    // As Git for Windows sets it for the user.
+    git(&c.source, &["config", "core.symlinks", "false"]);
+    as_files(&c);
+    let clone = git2::Repository::open(&c.clone).unwrap();
+    BLIND.set(true);
+    fit_for_guest(&clone).unwrap();
+    let to = std::fs::read_link(c.clone.join("one")).unwrap();
+    assert_eq!(to, Path::new("file"));
+    assert_eq!(git(&c.clone, &["config", "core.symlinks"]), "true");
+    assert_eq!(git(&c.clone, &["status", "--porcelain"]), "?? work");
+    std::fs::remove_file(c.clone.join("two")).unwrap();
+    std::fs::write(c.clone.join("two"), "a file now").unwrap();
+    c.mount.teardown_with_notes().unwrap();
+    let mode = |c: &Case, name: &str| git(&c.source, &["ls-tree", SAVED, name])[..6].to_string();
+    assert_eq!(mode(&c, "one"), "120000");
+    assert_eq!(mode(&c, "two"), "100644");
+
+    // As they were made by an earlier version, or on a FAT drive. The user's own
+    // settings say nothing of links.
+    let mut c = Case::new();
+    as_files(&c);
+    std::fs::write(c.clone.join("two"), "work").unwrap();
+    c.mount.teardown_with_notes().unwrap();
+    BLIND.set(false);
+    assert_eq!(mode(&c, "one"), "120000");
+    assert_eq!(mode(&c, "two"), "120000");
+    assert_eq!(git(&c.source, &["show", &format!("{SAVED}:two")]), "work");
+}
+
+/// Git on Windows can't see which files the guest may run: here it is told as
+/// little. A new script is saved as one, and so is a change of the mode alone,
+/// which the host shows too; a file nobody said anything about stays as it was.
+#[test]
+fn modes_that_git_cannot_see_are_saved() {
+    let mut c = Case::new();
+    let write = |name: &str, mode: u32| {
+        std::fs::write(c.clone.join(name), "#!/bin/sh\n").unwrap();
+        set(&c, name, mode);
+    };
+    fn set(c: &Case, name: &str, mode: u32) {
+        let mode = std::fs::Permissions::from_mode(mode);
+        std::fs::set_permissions(c.clone.join(name), mode).unwrap();
+    }
+    write("on", 0o644);
+    write("off", 0o755);
+    write("same", 0o755);
+    git(&c.clone, &["add", "on", "off", "same"]);
+    git(&c.clone, &["commit", "-qm", "scripts"]);
+    write("new.sh", 0o755);
+    set(&c, "on", 0o755);
+    set(&c, "off", 0o644);
+    BLIND.set(true);
+    {
+        let host = CloneGit::open(&c.clone).unwrap();
+        let dir = host.git_dir().display().to_string();
+        let run = |args: &[&str]| {
+            let mut all = vec!["--git-dir", dir.as_str()];
+            all.extend(args);
+            git(&c.clone, &all)
+        };
+        assert_eq!(
+            run(&["status", "--porcelain"]),
+            "M  off\nM  on\n?? new.sh\n?? work"
+        );
+        assert!(run(&["diff", "HEAD"]).contains("new mode 100755"));
+        // A reset writes them as they are in git.
+        host.unsettle().unwrap();
+        run(&["reset", "-q", "--hard", "HEAD"]);
+        host.fit_work_tree().unwrap();
+        let runs = |name: &str| {
+            let m = std::fs::metadata(c.clone.join(name)).unwrap();
+            m.permissions().mode() & 0o100 != 0
+        };
+        assert!(!runs("on") && runs("off") && runs("same"));
+    }
+    set(&c, "on", 0o755);
+    set(&c, "off", 0o644);
+    c.mount.teardown_with_notes().unwrap();
+    BLIND.set(false);
+    let mode = |name: &str| git(&c.source, &["ls-tree", SAVED, name])[..6].to_string();
+    for (name, is) in [
+        ("on", "100755"),
+        ("off", "100644"),
+        ("same", "100755"),
+        ("new.sh", "100755"),
+        ("work", "100644"),
+    ] {
+        assert_eq!(mode(name), is, "{name}");
+    }
+}
+
+/// The guest chooses how files and folders follow each other in the index: each
+/// folder is listed once, and the time a look has ends it.
+#[test]
+fn a_folder_is_listed_once_and_a_look_has_its_time() {
+    let c = Case::new();
+    for n in 0..20 {
+        std::fs::write(c.clone.join(format!("n{n}-a")), "f").unwrap();
+        std::fs::create_dir(c.clone.join(format!("n{n}-b"))).unwrap();
+        std::fs::write(c.clone.join(format!("n{n}-b/f")), "f").unwrap();
+    }
+    git(&c.clone, &["add", "-A"]);
+    let tree = Dir::open(&c.clone).unwrap();
+    let repo = git2::Repository::open(&c.clone).unwrap();
+    let index = repo.index().unwrap();
+    LISTED.set(0);
+    let mut files = 0;
+    each_file(&index, &tree, &|| Ok(()), |_, _, _, _| {
+        files += 1;
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!((files, LISTED.get()), (42, 21));
+    let budget = Budget::new(Duration::ZERO, 1);
+    std::thread::sleep(Duration::from_millis(1));
+    let why = each_file(&index, &tree, &|| budget.in_time(), |_, _, _, _| Ok(()));
+    assert!(why.unwrap_err().contains("took too long") && budget.hit.get());
+}
+
+/// Discard by the host: git on Windows writes a link anew as a file, which
+/// becomes the link again.
+#[test]
+fn what_the_host_resets_is_a_link_again() {
+    let c = Case::new();
+    symlink("file", c.clone.join("link")).unwrap();
+    git(&c.clone, &["add", "link"]);
+    git(&c.clone, &["commit", "-qm", "link"]);
+    std::fs::remove_file(c.clone.join("link")).unwrap();
+    symlink("elsewhere", c.clone.join("link")).unwrap();
+    BLIND.set(true);
+    git2::Config::open(&c.source.join(".git/config"))
+        .and_then(|mut config| config.set_bool("core.symlinks", false))
+        .unwrap();
+    let own = c.own();
+    let host = CloneGit::open_to_save(&c.clone, &own).unwrap();
+    let dir = host.git_dir().display().to_string();
+    host.unsettle().unwrap();
+    git(
+        &c.clone,
+        &["--git-dir", &dir, "reset", "-q", "--hard", "HEAD"],
+    );
+    assert!(std::fs::read_link(c.clone.join("link")).is_err());
+    host.fit_work_tree().unwrap();
+    BLIND.set(false);
+    let to = std::fs::read_link(c.clone.join("link")).unwrap();
+    assert_eq!(to, Path::new("file"));
+    host.write_back(now_down()).unwrap();
+    assert_eq!(git(&c.clone, &["status", "--porcelain"]), "?? work");
+}
+
+/// Where the user has links as files, a link stays one. (Not on Windows, where
+/// the clone's own setting says so: the user's is off as a rule.)
 #[test]
 fn links_as_files_stay_links() {
     let mut c = Case::new();
@@ -1773,7 +2064,7 @@ fn commit_only_over_a_head_that_moved_changes_nothing() {
     mine.commit_only(&[b"file".to_vec()], "m", "t", "t@t")
         .unwrap()
         .expect("a commit in its own git directory");
-    assert!(mine.write_back_with(false, Some(&store)).is_err());
+    assert!(mine.write_back_with(Vm::Runs, Some(&store)).is_err());
     assert_eq!(bytes("refs/heads/nanosb/safe0001"), r);
     assert_eq!(bytes("index"), i);
     assert_eq!(bytes("HEAD"), h);

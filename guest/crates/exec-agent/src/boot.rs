@@ -261,6 +261,7 @@ mod linux {
             Ok(file) => crate::flush::keep_disk(file.into()),
             Err(e) => diag(&format!("exec-agent: open {RW}: {e}")),
         }
+        crate::grow::own_disk(rw, RW);
         for d in ["upper", "work"] {
             step(&format!("mkdir {RW}/{d}"), mkdir_p(&format!("{RW}/{d}")))?;
         }
@@ -484,6 +485,52 @@ mod linux {
         Ok(())
     }
 
+    /// What becoming the workload needs after the boot is over, tried in a process of its
+    /// own while it is not: from then on the host does not listen to this one any more.
+    /// That process says why it can't be done, and the error is empty then.
+    fn rehearse(user: Option<&WorkloadUser>) -> Result<(), String> {
+        in_a_child(|| {
+            let Some(u) = user else { return true };
+            let tried = drop_to(u);
+            if let Err(e) = &tried {
+                diag(&format!("exec-agent boot: drop to uid {}: {e}", u.uid));
+            }
+            tried.is_ok()
+        })
+        .map_err(|e| match e.is_empty() {
+            true => e,
+            false => format!("try to become the workload: {e}"),
+        })
+    }
+
+    /// Whether `tried` holds in a process of its own; the error is empty when it does not.
+    fn in_a_child(tried: impl FnOnce() -> bool) -> Result<(), String> {
+        use std::os::unix::process::ExitStatusExt;
+        // SAFETY: there is one thread, and the child only ends.
+        match unsafe { libc::fork() } {
+            0 => {
+                let code = i32::from(!tried());
+                unsafe { libc::_exit(code) }
+            }
+            pid if pid < 0 => Err(format!("fork: {}", io::Error::last_os_error())),
+            pid => {
+                let mut status = 0;
+                while unsafe { libc::waitpid(pid, &mut status, 0) } != pid {
+                    let e = io::Error::last_os_error();
+                    if e.kind() != io::ErrorKind::Interrupted {
+                        return Err(format!("wait for it: {e}"));
+                    }
+                }
+                let status = std::process::ExitStatus::from_raw(status);
+                match (status.success(), status.signal()) {
+                    (true, _) => Ok(()),
+                    (false, Some(_)) => Err(format!("it was ended ({status})")),
+                    (false, None) => Err(String::new()),
+                }
+            }
+        }
+    }
+
     /// The host's sign that the workload ran: a file in the boot root, which
     /// macOS and Linux hosts share with the guest, or in the share a Windows
     /// host names. Without it a VM that ends
@@ -576,7 +623,7 @@ mod linux {
         let place = ran.as_ref().map(|r| r.1.clone());
         let pid = unsafe { libc::fork() };
         if pid == 0 {
-            // A group of its own: what it leaves running ends with it.
+            // A group of its own, not the boot's.
             unsafe { libc::setpgid(0, 0) };
             std::process::exit(exec_workload(cmd, user, ran, failed));
         }
@@ -600,9 +647,10 @@ mod linux {
                 _ => return EXIT_SETUP_FAILED,
             }
         };
+        // What it left running goes on: the host ends that before the last part of its save
+        // ([`crate::quiet`]), and gives it the time to save its work. Nothing is written
+        // after that.
         let code = exit_code(status);
-        // Nothing of it writes to the project while the host saves.
-        unsafe { libc::kill(-pid, libc::SIGKILL) };
         let Some(place) = place else { return code };
         hold_for_host(&place, code, hold, HOLD_MAX, Duration::from_millis(500));
         code
@@ -911,8 +959,28 @@ mod linux {
         Ok(Setup { user, docker, ran })
     }
 
+    /// Write `line` whole to `fd`. (`std`'s stderr takes a closed one for written.)
+    pub(super) fn write_line(fd: libc::c_int, line: &str) -> io::Result<()> {
+        let line = format!("{line}\n");
+        let mut rest = line.as_bytes();
+        while !rest.is_empty() {
+            // SAFETY: `rest` is readable for the length given.
+            match unsafe { libc::write(fd, rest.as_ptr().cast(), rest.len()) } {
+                0 => return Err(io::ErrorKind::WriteZero.into()),
+                n if n > 0 => rest = &rest[n as usize..],
+                _ => match io::Error::last_os_error() {
+                    e if e.kind() == io::ErrorKind::Interrupted => {}
+                    e => return Err(e),
+                },
+            }
+        }
+        Ok(())
+    }
+
     /// Entry point of `exec-agent boot`. Never returns.
     pub fn main(args: &[String]) -> ! {
+        let end_mark = std::env::var(runtime_config::BOOT_END_ENV).ok();
+        std::env::remove_var(runtime_config::BOOT_END_ENV);
         let env_command = std::env::var(super::COMMAND_ENV).ok();
         std::env::remove_var(super::COMMAND_ENV);
         let a = match super::parse_with(args, env_command.as_deref()) {
@@ -929,6 +997,22 @@ mod linux {
                 std::process::exit(EXIT_SETUP_FAILED);
             }
         };
+        if !a.command.is_empty() {
+            if let Err(e) = rehearse(user.as_ref()) {
+                if !e.is_empty() {
+                    diag(&format!("exec-agent boot: {e}"));
+                }
+                std::process::exit(EXIT_SETUP_FAILED);
+            }
+        }
+        // Nothing else has run yet. Without the mark the host would take what the
+        // workload says for the boot's, so then there is no workload.
+        if let Some(mark) = end_mark {
+            if let Err(e) = write_line(2, &mark) {
+                diag(&format!("exec-agent boot: say that the boot is over: {e}"));
+                std::process::exit(EXIT_SETUP_FAILED);
+            }
+        }
         let docker_on = docker.as_ref().is_some_and(|d| d.enabled);
         crate::identity::configure(
             user.as_ref().map(|u| (u.uid, u.gid)),
@@ -949,7 +1033,13 @@ mod linux {
             (Some(port), false) => {
                 // Fork before any thread exists: the child serves the exec
                 // channel, this process becomes the workload.
+                // The host saves the workspace once the workload ended: this process
+                // waits for that then.
+                let hold = hold_secs();
                 let server = fork_server(|pipe| {
+                    if hold.is_none() {
+                        crate::quiet::parent_is_the_workload();
+                    }
                     // The serving child stays root: it bootstraps
                     // dockerd and runs exec sessions (see `identity`).
                     crate::start_docker(docker);
@@ -959,8 +1049,7 @@ mod linux {
                     1
                 });
                 std::process::exit(match server {
-                    // The host saves the workspace once the workload ended.
-                    Ok(pipe) => match hold_secs() {
+                    Ok(pipe) => match hold {
                         Some(secs) => run_and_hold(
                             &a.command,
                             user.as_ref(),
@@ -989,6 +1078,18 @@ mod linux {
     mod tests {
         use super::*;
         use std::time::{Duration, Instant};
+
+        #[test]
+        fn a_line_is_written_whole_or_not_at_all() {
+            use std::os::fd::AsRawFd;
+            let (mut read, write) = io::pipe().unwrap();
+            write_line(write.as_raw_fd(), "over").unwrap();
+            drop(write);
+            let mut said = String::new();
+            read.read_to_string(&mut said).unwrap();
+            assert_eq!(said, "over\n");
+            assert!(write_line(-1, "over").is_err());
+        }
 
         /// The host is told the code, and the guest waits for its release,
         /// or the time.
@@ -1030,6 +1131,24 @@ mod linux {
         fn exit_codes_are_a_shells() {
             assert_eq!(exit_code(7 << 8), 7);
             assert_eq!(exit_code(9), 137);
+        }
+
+        /// A user nobody can be (as root), and one that this process may not become.
+        #[test]
+        fn a_user_that_cannot_be_is_found_before_the_boot_is_over() {
+            assert_eq!(rehearse(None), Ok(()));
+            let me = unsafe { (libc::getuid(), libc::getgid()) };
+            let nobody = WorkloadUser {
+                uid: u32::MAX,
+                gid: u32::MAX,
+            };
+            assert!(rehearse(Some(&nobody)).is_err());
+            // Ended, and not by a word of its own.
+            let killed = in_a_child(|| unsafe { libc::raise(libc::SIGKILL) } == 0);
+            let why = killed.unwrap_err();
+            assert!(why.contains("SIGKILL"), "{why}");
+            // This process is still who it was.
+            assert_eq!(unsafe { (libc::getuid(), libc::getgid()) }, me);
         }
 
         /// Boot `cmd` in a process of its own as `main` does. The sleeps hold up
@@ -1083,6 +1202,140 @@ mod linux {
             assert_eq!(code, 0);
             let (at, _) = boot("long", &["sleep", "1"], 0, 0);
             assert!(at.unwrap() < Duration::from_millis(500), "{at:?}");
+        }
+
+        /// How the tree of [`quieted`] is made.
+        #[derive(Clone, Copy, PartialEq)]
+        enum Tree {
+            /// The boot holds the VM up once the workload ended (a saved workspace).
+            Holds,
+            /// The boot becomes the workload.
+            BecomesIt,
+            /// No workload: the boot serves the channel itself.
+            Serves,
+        }
+
+        /// The processes of a VM on Windows, in a PID namespace of their own: `init`,
+        /// which ends the VM once its child ends, the boot, and what that starts. The
+        /// agent makes the guest quiet, once the workload `ended` or while it runs.
+        /// Returns what it said is left, whether the VM was still up after that, and
+        /// the exit code the VM ended with.
+        fn quieted(name: &str, tree: Tree, cmd: &[&str], ended: bool) -> (String, bool, i32) {
+            let dir = std::env::temp_dir().join(format!("nsb-tree-{name}-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let ran = dir.join("ran");
+            let cmd: Vec<String> = cmd.iter().map(|s| s.to_string()).collect();
+            let wait = |pid: i32| {
+                let mut status = 0;
+                while unsafe { libc::waitpid(-1, &mut status, 0) } != pid {}
+                exit_code(status)
+            };
+            let serve = |dir: &Path| {
+                let until = Instant::now() + Duration::from_secs(10);
+                while ended && !dir.join("ran.ended").exists() && Instant::now() < until {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                std::thread::sleep(Duration::from_millis(300));
+                let done = crate::quiet::run(&nanosb_protocol::exec_v2::Quiesce {
+                    word: "w".into(),
+                    grace_secs: 1,
+                });
+                std::fs::write(dir.join("left"), done.left.join(", ")).unwrap();
+                // The save goes on for a while, with programs of its own.
+                std::thread::sleep(Duration::from_millis(500));
+                let git = std::process::Command::new("true").status();
+                if git.is_ok_and(|s| s.success()) {
+                    std::fs::write(dir.join("saved"), "").unwrap();
+                }
+                std::fs::write(dir.join("ran.release"), "").unwrap();
+                0
+            };
+            let outer = unsafe { libc::fork() };
+            if outer == 0 {
+                unsafe {
+                    if libc::unshare(libc::CLONE_NEWPID | libc::CLONE_NEWNS) != 0 {
+                        libc::_exit(200);
+                    }
+                    let init = libc::fork();
+                    if init != 0 {
+                        libc::_exit(wait(init));
+                    }
+                    libc::prctl(libc::PR_SET_NAME, c"init.nanosb".as_ptr());
+                    let none = std::ptr::null();
+                    let private = libc::MS_REC | libc::MS_PRIVATE;
+                    libc::mount(none, c"/".as_ptr(), none, private, none.cast());
+                    let proc = c"proc".as_ptr();
+                    libc::mount(proc, c"/proc".as_ptr(), proc, 0, none.cast());
+                    let boot = libc::fork();
+                    if boot != 0 {
+                        libc::_exit(wait(boot));
+                    }
+                }
+                let code = match tree {
+                    Tree::Serves => serve(&dir),
+                    _ => {
+                        let pipe = fork_server(|pipe| {
+                            if tree == Tree::BecomesIt {
+                                crate::quiet::parent_is_the_workload();
+                            }
+                            program_runs(pipe);
+                            serve(&dir)
+                        });
+                        let file = std::fs::File::create(&ran).unwrap();
+                        let ran = Some(Ran(file, ran.clone()));
+                        let hold = Duration::from_secs(20);
+                        match tree {
+                            Tree::Holds => run_and_hold(&cmd, None, ran, pipe.ok(), hold),
+                            _ => exec_workload(&cmd, None, ran, pipe.ok()),
+                        }
+                    }
+                };
+                unsafe { libc::_exit(code) };
+            }
+            let mut status = 0;
+            assert_eq!(unsafe { libc::waitpid(outer, &mut status, 0) }, outer);
+            let left = std::fs::read_to_string(dir.join("left"));
+            let saved = dir.join("saved").exists();
+            let _ = std::fs::remove_dir_all(&dir);
+            (
+                left.unwrap_or("nothing said".into()),
+                saved,
+                exit_code(status),
+            )
+        }
+
+        /// The end of the programs ends neither `init` nor the boot, and with them the
+        /// VM, before the save is over; and neither counts as a program that runs.
+        #[test]
+        fn a_vm_stays_up_while_its_programs_are_ended() {
+            if !exec_agent::root_test("a_vm_stays_up_while_its_programs_are_ended") {
+                return;
+            }
+            let none = String::new;
+            let child = "(setsid sh -c 'trap \"\" TERM HUP; while :; do sleep 0.02; done' &)";
+            let runs = format!("{child}; while :; do sleep 0.02; done");
+            let ends = format!("{child}; exit 7");
+            // A headless workload that ended by itself; one that a stop ends.
+            let got = quieted("ended", Tree::Holds, &["sh", "-c", &ends], true);
+            assert_eq!(got, (none(), true, 7));
+            let got = quieted("stopped", Tree::Holds, &["sh", "-c", &runs], false);
+            assert_eq!(got, (none(), true, 128 + libc::SIGTERM));
+            // What the workload started has its time too when the workload is gone first.
+            let at = std::env::temp_dir().join(format!("nsb-below-{}", std::process::id()));
+            let saves = format!(
+                "(trap 'sleep 0.5; echo x > {}; exit 0' TERM; while :; do sleep 0.02; done) & wait",
+                at.display()
+            );
+            let got = quieted("below", Tree::Holds, &["sh", "-c", &saves], false);
+            assert_eq!(got, (none(), true, 128 + libc::SIGTERM));
+            assert!(at.exists(), "its work was lost");
+            std::fs::remove_file(&at).unwrap();
+            let got = quieted("idle", Tree::Serves, &[], false);
+            assert_eq!(got, (none(), true, 0));
+            // Nobody holds the VM up: the workload is not ended, and is named.
+            let (left, saved, code) = quieted("works", Tree::BecomesIt, &["sleep", "3"], false);
+            assert!(left.starts_with("sleep ("), "{left}");
+            assert!(saved && code == 0, "{saved} {code}");
         }
     }
 }

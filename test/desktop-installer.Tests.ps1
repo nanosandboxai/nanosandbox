@@ -46,6 +46,16 @@ Describe 'both scripts parse' {
   }
 }
 
+Describe 'Get-Sha256' {
+  It 'hashes a file without Get-FileHash, which may be missing' {
+    Mock Get-FileHash { throw 'no such command' }
+    $file = Join-Path $TestDrive 'with [brackets].txt'
+    [IO.File]::WriteAllText($file, 'abc')
+    Get-Sha256 $file | Should -BeExactly 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad'
+    Should -Invoke Get-FileHash -Times 0
+  }
+}
+
 Describe 'ConvertTo-ReleaseTag' {
   It 'maps <in> to <out>' -ForEach @(
     @{ in = ''; out = 'latest' }, @{ in = 'latest'; out = 'latest' }, @{ in = $null; out = 'latest' },

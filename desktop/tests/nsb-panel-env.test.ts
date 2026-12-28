@@ -53,7 +53,7 @@ const ENV: SandboxEnv = {
   managed: true,
   changed_since_start: false,
   recreate_blocked: null,
-  recreate_keeps: { work: "Clone", disk: "Kept", headless: false }
+  recreate_keeps: { work: "Clone", disk: "Kept", headless: false, loses: null }
 };
 
 async function settle(el: El): Promise<void> {
@@ -158,6 +158,11 @@ describe("nsb-panel-env", () => {
     await settle(el);
     const dialog = el.shadowRoot?.querySelector<HTMLElement & { open: boolean }>("nsb-dialog.recreate");
     expect(dialog?.open).toBe(true);
+    // Which files end with the run it ends (a sandbox of v0.3.0 has some).
+    expect(dialog?.querySelector("nsb-ends-note")).toBeNull();
+    el.row = { state: "running", ends_with_run: "its files end with its run" } as typeof el.row;
+    await settle(el);
+    expect((dialog?.querySelector("nsb-ends-note") as unknown as { ends: string[] }).ends).toEqual(["its files end with its run"]);
     dialog?.dispatchEvent(new CustomEvent("close", { detail: { value: "confirm" } }));
     await settle(el);
     expect(ipc.calls).toEqual([["sandboxRecreate", "claude-a3f9c1"]]);

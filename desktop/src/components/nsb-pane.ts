@@ -10,9 +10,9 @@ import type { PtyExit } from "../ipc/bindings/PtyExit";
 import type { StartupStep } from "../ipc/bindings/StartupStep";
 import type { SandboxRow } from "../ipc/bindings/SandboxRow";
 import { paneBootLog, paneNewConversation, paneResumeSession, paneRetry, paneStart, sandboxAction } from "../ipc/client";
-import { blocked, busyReason, snapshotLost } from "../sandboxes";
+import { blocked, busyReason, endsWith, snapshotLost } from "../sandboxes";
 import { sandboxEnvGet, sandboxRecreate } from "../ipc/env";
-import { recreateBody } from "../env-vars";
+import { recreateBody, recreateLabel } from "../env-vars";
 import type { RecreateKeeps } from "../ipc/bindings/RecreateKeeps";
 import {
   canFollowLogs,
@@ -719,7 +719,7 @@ export class NsbPane extends LitElement {
     if (!pane || this.busy || this.ending() !== null) return;
     this.busy = true;
     try {
-      await sandboxRecreate(pane.sandbox);
+      await sandboxRecreate(pane.sandbox, this.recreateKeeps?.loses ?? null);
     } catch (err) {
       notifyError(`Could not recreate ${pane.sandbox}`, err, { source: "pane" });
     } finally {
@@ -753,7 +753,8 @@ export class NsbPane extends LitElement {
     this.confirm = {
       title: `Recreate ${name}?`,
       body: `${recreateBody(this.recreateKeeps)}${snapshotLost(this.row)}`,
-      label: "Recreate",
+      ends: endsWith(this.row),
+      label: recreateLabel(this.recreateKeeps),
       run: () => this.recreate()
     };
   }
@@ -1079,8 +1080,9 @@ export class NsbPane extends LitElement {
   /** What a stopped pane says under its headline: the reason in plain words, else how it stopped. */
   private renderStoppedMsg(pane: Pane) {
     if (pane.status.kind !== "Stopped") return nothing;
-    const { reason, code } = pane.status;
-    if (reason) return html`<div class="msg" title=${reason}>${plainFailure(reason)}</div>`;
+    const { reason, code, failed } = pane.status;
+    // (In red only when it failed.)
+    if (reason) return html`<div class="msg ${failed ? "" : "plain"}" title=${reason}>${plainFailure(reason)}</div>`;
     const how = code !== null && code !== 0 ? `The sandbox stopped (exit code ${code}).` : "The sandbox is not running.";
     return html`<div class="msg plain">${how}</div>`;
   }

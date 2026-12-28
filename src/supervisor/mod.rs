@@ -37,7 +37,10 @@
 //! See the plan §5 for verb definitions.
 
 mod boot_control;
+pub use boot_control::STOPPING;
+mod clock;
 pub mod guest_text;
+pub mod owed;
 pub mod proto;
 pub mod secrets;
 pub mod snapshots;
@@ -64,7 +67,7 @@ use std::io::{BufReader, Read, Write};
 #[cfg(unix)]
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tracing::{debug, error, info, warn};
@@ -180,6 +183,70 @@ fn rotate_logs(log_dir: &Path) {
     }
 }
 
+/// This run's console begins with nothing in it: who follows it would take the last
+/// run's for its output. Done when this start is sure to go on.
+fn begin_logs(dir: &Path) {
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let (path, name) = (entry.path(), entry.file_name());
+        // The host has just made it for this start.
+        if name == "supervisor.log" || !path.is_file() {
+            continue;
+        }
+        let gone = std::fs::remove_file(&path).or_else(|_| {
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(&path)?
+                .set_len(0)
+        });
+        if let Err(e) = gone {
+            warn!("the last run's {} stays: {e}", path.display());
+        }
+    }
+}
+
+/// `console.log`, which begins anew when it is [`LOG_MAX_BYTES`] long.
+struct ConsoleLog {
+    dir: PathBuf,
+    file: std::fs::File,
+    size: u64,
+    max: u64,
+}
+
+impl ConsoleLog {
+    fn open(dir: &Path) -> std::io::Result<Self> {
+        let path = dir.join("console.log");
+        let mut options = std::fs::OpenOptions::new();
+        let file = options.create(true).append(true).open(&path)?;
+        let _ = sys::restrict_to_user(&path, false);
+        Ok(Self {
+            size: file.metadata()?.len(),
+            dir: dir.to_path_buf(),
+            file,
+            max: LOG_MAX_BYTES,
+        })
+    }
+
+    fn write(&mut self, data: &[u8]) {
+        if self.size > 0 && self.size + data.len() as u64 > self.max {
+            rotate_logs(&self.dir);
+            match Self::open(&self.dir) {
+                Ok(new) => {
+                    *self = Self {
+                        max: self.max,
+                        ..new
+                    }
+                }
+                // On in the file that was rotated.
+                Err(e) => warn!("console log: {e}"),
+            }
+        }
+        if let Err(e) = self.file.write_all(data) {
+            debug!("console log: {e}");
+        }
+        self.size += data.len() as u64;
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Supervisor entry point
 // ---------------------------------------------------------------------------
@@ -235,12 +302,9 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     // loop and runs the same cleanup as a graceful stop.
     process::install_stop_handler(&STOP_SIGNAL);
 
-    // Reject an empty sandbox name before touching the filesystem: `join("")`
-    // resolves to the sandboxes root, so the sandbox would share its config,
-    // state, logs, and control socket with every other empty-name sandbox and
-    // with the root itself. Fail loudly instead of corrupting shared state.
-    if args.sandbox_name.trim().is_empty() {
-        eprintln!("Error: sandbox name cannot be empty");
+    // Refuse what is no name before touching the filesystem.
+    if let Err(e) = nanosb_protocol::check_sandbox_name(&args.sandbox_name) {
+        eprintln!("Error: {}", e.message);
         std::process::exit(1);
     }
 
@@ -250,7 +314,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         process::detach_current_process();
     }
 
-    let sandbox_dir = sandboxes_root().join(&args.sandbox_name);
+    let sandbox_dir = nanosb_host::supervisor::sandbox_dir(&args.sandbox_name);
 
     // Create sandbox directory structure
     let logs_dir = sandbox_dir.join("logs");
@@ -279,12 +343,12 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     // The writable disk of a disk-mode sandbox lives with the sandbox, so
     // stop/start keeps it and snapshots copy it (WIN-31).
     // Its size is the disk quota, so the host-wide default applies to it.
-    // (A directory root ignores `disk_dir`; its quota is the host-side check
-    // below, which applies the same default.)
+    // (A directory root has no disk there, only the sign that its workload ran;
+    // its quota is the host-side check below, which applies the same default.)
     config.disk_dir = Some(sandbox_dir.clone());
-    if config.disk_quota_mb == 0 {
-        config.disk_quota_mb = nanosb_host::capacity::sandbox_disk_quota_mb().unwrap_or(0);
-    }
+    config.hears_boot = true;
+    let host_disk_mb = nanosb_host::capacity::sandbox_disk_quota_mb();
+    let config_disk_quota_mb = set_disk_quota(&sandbox_dir, &mut config, host_disk_mb);
     if let Ok(boot_env_json) = std::env::var("NANOSB_BOOT_ENV") {
         if let Ok(extra) =
             serde_json::from_str::<std::collections::HashMap<String, String>>(&boot_env_json)
@@ -304,6 +368,11 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         );
         config.command = None;
         config.command_args.clear();
+    }
+
+    // One branch for the sandbox's life, whatever this start's id is (Windows).
+    if let Err(e) = nanosb_host::deploy::keep_workspace_branch(&sandbox_dir, &mut config) {
+        warn!("keeping the name of the sandbox's branch: {e}");
     }
 
     vm_log::set_disks(&config);
@@ -348,6 +417,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         Err(e) => {
             error!("sandbox '{}': {e}", args.sandbox_name);
             eprintln!("Error: {e}");
+            nanosb_host::capacity::release_reservation(&args.sandbox_name);
             std::process::exit(1);
         }
     }
@@ -366,11 +436,13 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
                 "Error: sandbox '{}' is already supervised (its control socket answers)",
                 args.sandbox_name
             );
+            nanosb_host::capacity::release_reservation(&args.sandbox_name);
             std::process::exit(1);
         }
         Err(e @ boot_control::BindError::OwnedByAnotherUser) => {
             error!("sandbox '{}': {e}", args.sandbox_name);
             eprintln!("Error: sandbox '{}': {e}", args.sandbox_name);
+            nanosb_host::capacity::release_reservation(&args.sandbox_name);
             std::process::exit(1);
         }
         Err(e) => {
@@ -381,24 +453,33 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
             None
         }
     };
+    let end = Arc::new(End::default());
     // A start that ends here leaves no socket of its own behind (never
     // another supervisor's).
     let end_start = |code: i32| -> ! {
         if let Some(b) = &bound {
             b.remove_if_ours(&sandbox_dir);
         }
+        end.is_written(&sandbox_dir, code);
+        owed::answer_all();
         std::process::exit(code);
     };
 
-    // Drop the pre-flight reservation for this sandbox so its own request is not
-    // double-counted; the running supervisor is counted from state.json instead.
+    // The pre-flight reservation has done its part: the others see this supervisor
+    // in state.json.
     nanosb_host::capacity::release_reservation(&args.sandbox_name);
-    if let Err(e) = nanosb_host::capacity::check_admission(config.memory_mb as u64, config.cpus) {
+    if let Err(e) = nanosb_host::capacity::check_admission(
+        &args.sandbox_name,
+        config.memory_mb as u64,
+        config.cpus,
+    ) {
         error!("admission denied for '{}': {}", args.sandbox_name, e);
         eprintln!("admission denied: {e}");
         write_error_state(&sandbox_dir, &args.sandbox_name, &started_at, &config_hash);
         end_start(1);
     }
+
+    begin_logs(&sandbox_dir.join("logs"));
 
     // Every boot regrows the Docker data disk: a respawn from deploy.json
     // (`nanosb restart` of a stopped sandbox) never runs the host-side create path.
@@ -420,6 +501,9 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         workload_ended: false,
         notices: Vec::new(),
         exec_ready: false,
+        ending: false,
+        ended_unseen: false,
+        stop_asked: false,
     };
     write_state(&sandbox_dir, &state);
 
@@ -428,6 +512,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         sandbox_name: args.sandbox_name.clone(),
         stop_requested: stop_requested.clone(),
         force_stop: force_stop.clone(),
+        end: end.clone(),
         booting: AtomicBool::new(true),
     });
     let boot_server = bound
@@ -444,8 +529,6 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
             end_start(1);
         }
     };
-
-    let config_disk_quota_mb = (config.disk_quota_mb > 0).then_some(config.disk_quota_mb);
 
     // The sandbox handle is shared with the control-socket handler thread so it
     // can expose ports on demand (e.g. an OAuth callback port). `RuntimeSandbox`
@@ -478,7 +561,16 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
             if let Some(sb) = sandbox.lock().unwrap().take() {
                 let _ = rt.block_on(sb.destroy());
             }
-            write_failed_start(&sandbox_dir, &state, StartFailure { phase, reason: e }, -1);
+            write_failed_start(
+                &sandbox_dir,
+                &state,
+                StartFailure {
+                    phase,
+                    reason: e,
+                    disk_damaged: None,
+                },
+                -1,
+            );
             end_start(1);
         }
     };
@@ -504,11 +596,15 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     // that arrived meanwhile is still in the shared flags.
     boot_ctl.booting.store(false, Ordering::SeqCst);
     let control_conns = boot_server.map(|t| t.finish(&boot_ctl));
+    // For a start that ends here: nobody else takes the connections.
+    let answer_rest = |conns| boot_control::serve_rest(conns, boot_ctl.clone());
     if guest == GuestWait::Stopped || stop_asked() {
+        answer_rest(control_conns);
         info!(
             "Sandbox '{}' was stopped while it started",
             args.sandbox_name
         );
+        record_ending(&sandbox_dir, true);
         if let Some(sb) = sandbox.lock().unwrap().take() {
             let _ = rt.block_on(sb.destroy());
         }
@@ -525,39 +621,53 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
                 ..state.clone()
             },
         );
-        cleanup_after_stop(&sandbox_dir, ephemeral);
+        end.is_written(&sandbox_dir, 0);
+        owed::answer_all();
+        cleanup_after_stop(&sandboxes_root(), &sandbox_dir, ephemeral, &started_at);
         end_start(0);
     }
     if guest == GuestWait::TimedOut {
+        answer_rest(control_conns);
         // A VM that runs but whose agent never answers would be `running`
         // with nothing to talk to: fail the start with a plain reason.
-        let reason = vm_log::timeout_reason(&vm_log::tail(), guest_cap);
-        error!(
-            "Sandbox '{}' failed to start: {}",
-            args.sandbox_name, reason
-        );
-        if let Some(sb) = sandbox.lock().unwrap().take() {
+        if let Some(said) = &booted.said {
+            said.note_kernel();
+        }
+        let mut lines = boot_lines(booted.said.as_ref());
+        // (Asked for after the lines were read.)
+        let ended = sandbox.lock().unwrap().take();
+        let ran = ended.as_ref().is_some_and(|sb| sb.workload_ran());
+        if let Some(sb) = ended {
             let _ = rt.block_on(sb.destroy());
         }
-        write_failed_start(
-            &sandbox_dir,
-            &state,
-            StartFailure {
-                phase: boot::GUEST.to_string(),
-                reason,
-            },
-            1,
+        if let Some(said) = &booted.said {
+            // Now that the VM is gone, its console ends.
+            said.read_rest(booted.stderr_read, BOOT_REST);
+            lines = said.lines();
+        }
+        let reason = vm_log::timeout_reason(&lines, guest_cap, ran);
+        error!(
+            "Sandbox '{}' failed to start: {}",
+            args.sandbox_name, reason.text
         );
+        write_failed_start(&sandbox_dir, &state, reason.failure(boot::GUEST), 1);
         end_start(1);
     }
     // A short workload may end before the agent was asked: that sandbox ran, and
     // goes on below to its end like any other.
-    if let Some((reason, exit_code)) = never_ran(guest, &sandbox, &config) {
+    let lines = || {
+        if let (Some(said), Ok(rest)) = (&booted.said, booted.stderr_read.try_clone()) {
+            said.read_rest(rest, BOOT_REST);
+        }
+        boot_lines(booted.said.as_ref())
+    };
+    if let Some((reason, exit_code)) = never_ran(guest, &sandbox, &config, &lines) {
+        answer_rest(control_conns);
         // Fail the start at once (not after the guest wait's cap): every
         // front door reads the reason from `state.json`.
         error!(
             "Sandbox '{}' failed to start: {}",
-            args.sandbox_name, reason
+            args.sandbox_name, reason.text
         );
         if let Some(sb) = sandbox.lock().unwrap().take() {
             let _ = rt.block_on(sb.destroy());
@@ -565,10 +675,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         write_failed_start(
             &sandbox_dir,
             &state,
-            StartFailure {
-                phase: boot::GUEST.to_string(),
-                reason,
-            },
+            reason.failure(boot::GUEST),
             exit_code.unwrap_or(1),
         );
         end_start(1);
@@ -578,6 +685,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     if exec_ready {
         work_running(&sandbox_dir, &started_at);
     }
+    nanosb_host::deploy::forget_given_up(&sandbox_dir);
     let mut notices = boot_notices(&sandbox, &sandbox_dir, exec_ready);
     if save_only {
         notices.push(
@@ -602,8 +710,12 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         workload_ended: false,
         notices: notices.clone(),
         exec_ready,
+        ending: false,
+        ended_unseen: false,
+        stop_asked: false,
     };
     write_state(&sandbox_dir, &state);
+    nanosb_host::supervisor::disk_swap::told(&sandbox_dir);
 
     let running_since = Instant::now();
 
@@ -613,52 +725,47 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     let mut deadline = deadline_for(args.timeout_secs);
 
     // Set up console log file
-    let log_path = logs_dir.join("console.log");
-    let log_file = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&log_path)
-        .unwrap_or_else(|e| {
-            error!("Failed to open console log: {}", e);
-            std::process::exit(1);
-        });
-    let _ = sys::restrict_to_user(&log_path, false);
+    let log = ConsoleLog::open(&logs_dir).unwrap_or_else(|e| {
+        error!("Failed to open console log: {}", e);
+        std::process::exit(1);
+    });
 
     // Shared state between threads
     let scrollback = Arc::new(Mutex::new(ScrollbackRing::new(SCROLLBACK_CAPACITY)));
     let running = Arc::new(AtomicBool::new(true));
-    let log_file = Arc::new(Mutex::new(log_file));
-    let current_log_size = Arc::new(Mutex::new(0u64));
+    if exec_ready {
+        let sandbox = sandbox.clone();
+        clock::follow(sandbox_dir.join("exec.sock"), running.clone(), move || {
+            let guard = sandbox.lock().unwrap_or_else(|e| e.into_inner());
+            let pid = guard.as_ref().and_then(|sb| sb.vm_pid());
+            pid.is_some_and(proto::process_is_stopped)
+        });
+    }
+    let log = Arc::new(Mutex::new(log));
     let stdin_writer = Arc::new(Mutex::new(booted.stdin_writer));
     let subscribers: Subscribers = Arc::new(Mutex::new(Vec::new()));
     let next_subscriber_id = Arc::new(AtomicU64::new(1));
     let secrets = Arc::new(secrets::SecretStore::new());
     let volumes = Arc::new(volumes::VolumeRegistry::new());
     let exec_session: Arc<Mutex<Option<ExecHandle>>> = Arc::new(Mutex::new(None));
-    // In-flight `wait` handlers; the supervisor drains them before exiting so a
-    // blocking wait always receives its terminal response.
-    let active_waiters = Arc::new(AtomicUsize::new(0));
     let restart_requested = Arc::new(AtomicBool::new(false));
     type RestartReply = std::sync::mpsc::Sender<std::result::Result<(), String>>;
     let restart_reply: Arc<Mutex<Option<RestartReply>>> = Arc::new(Mutex::new(None));
 
+    let mut said = booted.said;
     let mut vm_threads = vec![
         spawn_output_reader(
             booted.stdout_read,
-            running.clone(),
             scrollback.clone(),
-            log_file.clone(),
-            current_log_size.clone(),
+            log.clone(),
             logs_dir.clone(),
             subscribers.clone(),
             nanosb_protocol::LogSource::Stdout,
         ),
         spawn_output_reader(
-            booted.stderr_read,
-            running.clone(),
+            console_stderr(booted.stderr_read, said.as_ref()),
             scrollback.clone(),
-            log_file.clone(),
-            current_log_size.clone(),
+            log.clone(),
             logs_dir.clone(),
             subscribers.clone(),
             nanosb_protocol::LogSource::Stderr,
@@ -680,7 +787,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         let secrets = secrets.clone();
         let volumes = volumes.clone();
         let exec_session = exec_session.clone();
-        let active_waiters = active_waiters.clone();
+        let end = end.clone();
         let restart_requested = restart_requested.clone();
         let restart_reply = restart_reply.clone();
         let sandbox = sandbox.clone();
@@ -702,7 +809,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
                 secrets,
                 volumes,
                 exec_session,
-                active_waiters,
+                end,
                 restart_requested,
                 restart_reply,
                 sandbox,
@@ -710,7 +817,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         })
     });
 
-    let disk_quota_mb = config_disk_quota_mb.or_else(nanosb_host::capacity::sandbox_disk_quota_mb);
+    let disk_quota_mb = config_disk_quota_mb;
     let mut last_disk_check = Instant::now();
     let mut monitored_paths: Vec<std::path::PathBuf> = vec![sandbox_dir.clone()];
     if let Some(bundle) = sandbox.lock().unwrap().as_ref().unwrap().bundle_path() {
@@ -743,12 +850,21 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
             // final stopped) name it as its Starting state does.
             let ended_run = started_at.clone();
             // A new run: its workload's end is waited for anew.
-            workload_saved = None;
+            let released = workload_saved.take().flatten().map(|t| t.elapsed());
             started_at = restart_run_started_at(&read_current_state(&sandbox_dir), || {
                 chrono::Utc::now().to_rfc3339()
             });
+            // The save ends the workload, and its guest holds the VM up then.
+            let alive = keep_alive.take().or_else(|| keeps_alive(&sandbox));
             // The stop saves the work first (Windows): clients see how far.
             let report = SaveReport::start(&sandbox, &sandbox_dir);
+            // The stop below takes a held workload's save for its own.
+            if released.is_some() && saves_now(&sandbox, released, false) {
+                let saver = sandbox.lock().unwrap().as_ref().and_then(|sb| sb.saver());
+                if let Some(saver) = saver {
+                    saver.save(false, &|| force_stop.load(Ordering::SeqCst));
+                }
+            }
             {
                 let mut guard = sandbox.lock().unwrap();
                 if let Some(sb) = guard.as_mut() {
@@ -762,7 +878,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
             drop(cut);
             let undone = left_undone(&sandbox, &notices);
             // Its own save is over and its VM gone: no more keep-alive.
-            keep_alive = None;
+            drop(alive);
             record_work_of(&sandbox, &sandbox_dir, &ended_run, false);
             if stop_requested.load(Ordering::SeqCst) {
                 // Stopped or killed instead: nothing boots again.
@@ -784,28 +900,26 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
                 &sandbox,
                 &sandbox_dir,
                 &agent,
+                &config,
                 extra_mounts.clone(),
                 &report,
             ) {
                 Ok(booted) => {
                     *stdin_writer.lock().unwrap() = booted.stdin_writer;
+                    said = booted.said;
                     vm_threads = vec![
                         spawn_output_reader(
                             booted.stdout_read,
-                            running.clone(),
                             scrollback.clone(),
-                            log_file.clone(),
-                            current_log_size.clone(),
+                            log.clone(),
                             logs_dir.clone(),
                             subscribers.clone(),
                             nanosb_protocol::LogSource::Stdout,
                         ),
                         spawn_output_reader(
-                            booted.stderr_read,
-                            running.clone(),
+                            console_stderr(booted.stderr_read, said.as_ref()),
                             scrollback.clone(),
-                            log_file.clone(),
-                            current_log_size.clone(),
+                            log.clone(),
                             logs_dir.clone(),
                             subscribers.clone(),
                             nanosb_protocol::LogSource::Stderr,
@@ -846,25 +960,38 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
                         workload_ended: false,
                         notices: notices.clone(),
                         exec_ready,
+                        ending: false,
+                        ended_unseen: false,
+                        stop_asked: false,
                     };
-                    if let Some((reason, exit_code)) = never_ran(guest, &sandbox, &config) {
+                    let lines = || {
+                        // The readers have what the VM that ended left.
+                        let until = Instant::now() + BOOT_REST;
+                        while said.is_some()
+                            && !vm_threads.iter().all(|t| t.is_finished())
+                            && Instant::now() < until
+                        {
+                            std::thread::sleep(Duration::from_millis(10));
+                        }
+                        boot_lines(said.as_ref())
+                    };
+                    if let Some((reason, exit_code)) = never_ran(guest, &sandbox, &config, &lines) {
                         // As at the first start: it did not come back.
                         error!(
                             "Failed to restart sandbox '{}': {}",
-                            args.sandbox_name, reason
+                            args.sandbox_name, reason.text
                         );
-                        let failure = StartFailure {
-                            phase: boot::GUEST.to_string(),
-                            reason: reason.clone(),
-                        };
+                        let said = reason.text.clone();
+                        let failure = reason.failure(boot::GUEST);
                         let live = live_notices();
                         write_failed_start(&sandbox_dir, &state, failure, exit_code.unwrap_or(1));
                         drop(live);
                         restart_failed = true;
-                        Err(reason)
+                        Err(said)
                     } else {
                         let live = live_notices();
                         write_state(&sandbox_dir, &state);
+                        nanosb_host::supervisor::disk_swap::told(&sandbox_dir);
                         drop(live);
                         deadline = deadline_for(args.timeout_secs);
                         restart_failed = false;
@@ -906,12 +1033,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
                     "Workload of '{}' ended ({code}); saving its work",
                     args.sandbox_name
                 );
-                keep_alive = sandbox
-                    .lock()
-                    .unwrap()
-                    .as_ref()
-                    .and_then(|sb| sb.saver())
-                    .map(KeepAlive::start);
+                keep_alive = keeps_alive(&sandbox);
                 let released = save_held_work(
                     &sandbox,
                     &sandbox_dir,
@@ -962,9 +1084,15 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         std::thread::sleep(Duration::from_millis(25));
     }
 
+    // How long ago a held guest was released, as its VM ended or was told to.
+    let released = workload_saved.flatten().map(|t| t.elapsed());
+
     // Cleanup
-    // The accept loop keeps running so late clients get EOF and the
+    // The accept loop keeps running so late clients are answered and the
     // endpoint lives until teardown ends; see `serve_control_endpoint`.
+    // (Here also when the program ended by itself: that nobody asked for.)
+    let asked = stop_requested.load(Ordering::SeqCst) || STOP_SIGNAL.load(Ordering::SeqCst);
+    record_ending(&sandbox_dir, asked);
     running.store(false, Ordering::SeqCst);
     if let Some(tx) = restart_reply.lock().unwrap().take() {
         let _ = tx.send(Err("sandbox is stopping".to_string()));
@@ -984,8 +1112,12 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     // little time for it, and a second Kill ends it; a Kill ends a Stop's.
     // Clients see how far it got, and wait while it moves on.
     let report = SaveReport::start(&sandbox, &sandbox_dir);
-    if !restart_failed {
+    if !restart_failed && saves_now(&sandbox, released, vm_exited_on_its_own) {
         let saver = sandbox.lock().unwrap().as_ref().and_then(|sb| sb.saver());
+        // The save ends the workload, and its guest holds the VM up then.
+        if keep_alive.is_none() {
+            keep_alive = keeps_alive(&sandbox);
+        }
         if let Some(saver) = saver {
             let kills = KILLS.load(Ordering::SeqCst);
             match force {
@@ -1011,29 +1143,18 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         }
     }
     drop(report);
-    for t in vm_threads {
-        let _ = t.join();
+    // Both have what the VM said, unless something else holds their pipes.
+    let until = Instant::now() + BOOT_REST.max(Duration::from_secs(5));
+    while !vm_threads.iter().all(|t| t.is_finished()) && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(5));
     }
+    // Who follows the log gets its last lines, and that it is over.
+    end.log.store(true, Ordering::SeqCst);
     drop(cut);
     // The stop's own save is over, and the VM gone.
     drop(keep_alive);
     // Whether its work is all in the project: a remove asks first otherwise.
-    // Released after the save, the guest ends the VM at once; one that runs on
-    // for long was told the workload ended before it had.
-    let late = vm_exited_on_its_own
-        && workload_saved
-            .flatten()
-            .is_some_and(|t| t.elapsed() > LATE_END);
-    if late {
-        let why = "its workload went on after its work was saved".to_string();
-        if let Err(e) =
-            nanosb_host::deploy::record_work(&sandbox_dir, &started_at, Err((why, false)))
-        {
-            warn!("recording whether the sandbox's work was saved: {e}");
-        }
-    } else {
-        record_work_of(&sandbox, &sandbox_dir, &started_at, vm_exited_on_its_own);
-    }
+    record_work_of(&sandbox, &sandbox_dir, &started_at, vm_exited_on_its_own);
     // What the stop itself left undone: the disks' last writes, the
     // workspace's last save.
     for n in guest_text::clean_all(
@@ -1059,12 +1180,27 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         std::thread::sleep(Duration::from_millis(100));
     }
 
+    // Before the VM's own folder goes, with its log.
+    let last_lines = match vm_exited_on_its_own {
+        true => boot_lines(said.as_ref()),
+        false => Vec::new(),
+    };
     let workload_ended = vm_exited_on_its_own
         && sandbox
             .lock()
             .unwrap()
             .as_ref()
             .is_some_and(|sb| sb.workload_ran());
+    // A sandbox without an exec channel is not waited for when it starts, or
+    // restarts: a boot that failed, or crashed, is told here.
+    let asked = !vm_exited_on_its_own || config.vsock_socket.is_some() || save_only;
+    let unrun = match asked {
+        true => None,
+        false => {
+            let lines = || last_lines.clone();
+            never_ran(GuestWait::VmExited, &sandbox, &config, &lines).map(|(reason, _)| reason)
+        }
+    };
     if let Some(sb) = sandbox.lock().unwrap().take() {
         let _ = rt.block_on(sb.destroy());
     }
@@ -1072,8 +1208,8 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     // A VM that ended on its own reports its status; a requested stop
     // (graceful or kill, on every OS) records 0. See `final_exit_code`.
     let exit_code = final_exit_code(vm_exited_on_its_own, vm_exit_code);
-    // A restart that failed is no clean end, whatever the VM says.
-    let exit_code = match (restart_failed, exit_code) {
+    // A start or restart that failed is no clean end, whatever the VM says.
+    let exit_code = match (restart_failed || unrun.is_some(), exit_code) {
         (true, 0) => 1,
         (_, code) => code,
     };
@@ -1108,6 +1244,11 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         let _ = std::fs::remove_file(sandbox_dir.join("supervisor.pid"));
     }
 
+    let run = started_at.clone();
+    let mut how = match restart_failed {
+        true => SandboxState::Error,
+        false => SandboxState::Stopped,
+    };
     // A failed restart leaves the real `error` state in place; do not overwrite
     // it with a `stopped` state that would hide the failure.
     if owned && !restart_failed {
@@ -1124,49 +1265,155 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
             exited_at_ms: Some(now_ms()),
             // The owner is exiting: drop it so a later PID reuse can't read as running.
             supervisor_pid: None,
-            supervisor_created: None,
+            // (Its stamp stays: it tells whose end this is.)
+            supervisor_created: crate::supervisor::own_creation_stamp(),
             boot: None,
             failure: None,
             workload_ended,
             notices,
             exec_ready: false,
+            ending: false,
+            ended_unseen: false,
+            stop_asked: false,
         };
-        // A sandbox without an exec channel is not waited for when it starts, or
-        // restarts: a boot that ended on a damaged disk is told here.
-        let damaged = (vm_exited_on_its_own && !workload_ended && exit_code == GUEST_BOOT_FAILED)
-            .then(|| vm_log::damage(&vm_log::tail(), exit_code))
-            .flatten();
-        match damaged {
+        match unrun {
             Some(reason) => {
                 error!(
                     "Sandbox '{}' failed to start: {}",
-                    args.sandbox_name, reason
+                    args.sandbox_name, reason.text
                 );
-                let phase = boot::GUEST.to_string();
-                let failure = StartFailure { phase, reason };
+                let failure = reason.failure(boot::GUEST);
                 write_failed_start(&sandbox_dir, &final_state, failure, exit_code);
+                how = SandboxState::Error;
             }
             None => write_state(&sandbox_dir, &final_state),
         }
     }
 
-    // Drain in-flight `wait` handlers so a blocking wait receives its terminal
-    // response before the process exits (bounded to avoid a wedged client).
-    let drain_deadline = Instant::now() + Duration::from_secs(5);
-    while active_waiters.load(Ordering::SeqCst) > 0 && Instant::now() < drain_deadline {
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    // Everyone who was asking gets the answer before the process exits (bounded:
+    // a client may not read it).
+    end.is(how, exit_code);
+    owed::answer_all();
 
     if owned {
         // One who still waits for this start reads the state a few times a
         // second: a workload that was over at once must have been seen.
-        if ephemeral && running_since.elapsed() < Duration::from_secs(1) {
-            std::thread::sleep(Duration::from_millis(500));
+        // One who waits for its end, and found no supervisor to ask, a hundred.
+        if ephemeral {
+            let seen = match running_since.elapsed() < Duration::from_secs(1) {
+                true => 500,
+                false => 100,
+            };
+            std::thread::sleep(Duration::from_millis(seen));
         }
-        cleanup_after_stop(&sandbox_dir, ephemeral);
+        cleanup_after_stop(&sandboxes_root(), &sandbox_dir, ephemeral, &run);
     }
 
+    // (A Windows pipe takes connections until the process ends.)
+    owed::answer_all();
     std::process::exit(exit_code);
+}
+
+/// The end of the sandbox, for the clients that wait for it or follow its log.
+#[derive(Default)]
+pub struct End {
+    /// The VM is gone: nothing more is written to the log.
+    log: AtomicBool,
+    /// The answer to a `wait`, once the end is written down.
+    how: Mutex<Option<nanosb_protocol::Response>>,
+}
+
+impl End {
+    pub fn log_ended(&self) -> bool {
+        self.log.load(Ordering::SeqCst)
+    }
+
+    fn is(&self, state: SandboxState, exit_code: i32) {
+        *self.how.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some(nanosb_protocol::Response::Wait {
+                exit_code,
+                exited_at_ms: now_ms(),
+                state: proto::map_state(state),
+            });
+    }
+
+    /// The start in `sandbox_dir` ended with `code`, and its state says how, unless
+    /// that could not be written.
+    fn is_written(&self, sandbox_dir: &Path, code: i32) {
+        self.log.store(true, Ordering::SeqCst);
+        let state = written_state(sandbox_dir).filter(|s| !s.state.is_active());
+        let (state, code) = match (state, code) {
+            (Some(s), _) => (s.state, s.exit_code.unwrap_or(255)),
+            (None, 0) => (SandboxState::Stopped, 0),
+            (None, code) => (SandboxState::Error, code),
+        };
+        if self.how.lock().is_ok_and(|how| how.is_none()) {
+            self.is(state, code);
+        }
+    }
+
+    /// Whether this run is over and the sandbox was started again since: a request that
+    /// still reaches this process is meant for the new run.
+    fn is_past(&self, sandbox_dir: &Path) -> bool {
+        self.how.lock().is_ok_and(|how| how.is_some())
+            && written_state(sandbox_dir).is_some_and(|s| s.state.is_active())
+    }
+
+    /// The state to tell a client. The folder of a sandbox that is being removed
+    /// goes when its end is written down, just before `how` is said: that is asked
+    /// then, as a file that is gone would read as an `error`.
+    fn state(&self, sandbox_dir: &Path) -> SupervisorState {
+        if let Some(state) = written_state(sandbox_dir) {
+            return reconcile(state);
+        }
+        let state = read_current_state(sandbox_dir);
+        match self.wait(sandbox_dir, Some(1)) {
+            nanosb_protocol::Response::Wait {
+                exit_code,
+                exited_at_ms,
+                state: how,
+            } => SupervisorState {
+                state: match how {
+                    nanosb_protocol::SandboxState::Stopped => SandboxState::Stopped,
+                    _ => SandboxState::Error,
+                },
+                exit_code: Some(exit_code),
+                exited_at_ms: Some(exited_at_ms),
+                ..state
+            },
+            _ => state,
+        }
+    }
+
+    /// Wait until the sandbox is over (`stopped` or `error`) and answer how it
+    /// ended; `timeout` once `timeout_secs` have passed. A restart in place is no
+    /// end. Not only `state.json` is asked: that is gone with a sandbox that was
+    /// removed, and is somebody else's once it was started again.
+    pub fn wait(&self, sandbox_dir: &Path, timeout_secs: Option<u64>) -> nanosb_protocol::Response {
+        // (A limit beyond all time is none.)
+        let deadline =
+            timeout_secs.and_then(|s| Instant::now().checked_add(Duration::from_secs(s)));
+        loop {
+            if let Some(how) = self.how.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+                return how;
+            }
+            let state = written_state(sandbox_dir).map(reconcile);
+            if let Some(state) = state.filter(|s| !s.state.is_active()) {
+                return nanosb_protocol::Response::Wait {
+                    exit_code: state.exit_code.unwrap_or(255),
+                    exited_at_ms: state.exited_at_ms.unwrap_or_else(now_ms),
+                    state: proto::map_state(state.state),
+                };
+            }
+            if deadline.is_some_and(|d| Instant::now() >= d) {
+                return nanosb_protocol::Response::Error(nanosb_protocol::ProtocolError::new(
+                    nanosb_protocol::ErrorCode::Timeout,
+                    "wait timed out",
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
 }
 
 /// The config hash a supervisor records in `state.json`: the config hash
@@ -1395,10 +1642,6 @@ impl Drop for KillWatch {
     }
 }
 
-/// How long after its release a held guest may take to end its VM before the
-/// save counts as one from before the workload's end.
-const LATE_END: Duration = Duration::from_secs(20);
-
 /// Whether a held guest is released after its save: not after a save that a
 /// Stop or Restart ended, whose own save is still to come; after a Kill, which
 /// ends the VM anyway.
@@ -1406,10 +1649,47 @@ fn releases(cancelled: bool, killed: bool) -> bool {
     !cancelled || killed
 }
 
+/// Whether the end of a run saves the sandbox's work (Windows): not again after
+/// a held workload's save. `released`: how long ago the guest was released after
+/// that one, `saved`: it brought everything, `ended`: the VM ended by itself.
+///
+/// A released guest is on its way out: a second save would find it gone and
+/// record a failure over the complete one. However long it takes: a complete save
+/// ended every program there before its last part, and held the disks.
+fn saves_at_end(released: Option<Duration>, saved: bool, ended: bool) -> bool {
+    match released {
+        // Also where a Stop came while it was finished off, and the guest is still held.
+        _ if saved => false,
+        Some(_) if ended => false,
+        _ => true,
+    }
+}
+
+/// [`saves_at_end`] of `sandbox` now.
+fn saves_now(
+    sandbox: &Arc<Mutex<Option<RuntimeSandbox>>>,
+    released: Option<Duration>,
+    ended: bool,
+) -> bool {
+    let work = sandbox
+        .lock()
+        .unwrap()
+        .as_ref()
+        .and_then(|sb| sb.work_state());
+    let saved = matches!(work, Some(runtime::runtime::WorkState::Saved { .. }));
+    saves_at_end(released, saved, ended)
+}
+
 /// Tells a held guest every 2 s that a save of it goes on, until dropped.
 struct KeepAlive {
     stop: Arc<std::sync::atomic::AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
+}
+
+/// A [`KeepAlive`] for `sandbox`.
+fn keeps_alive(sandbox: &Arc<Mutex<Option<RuntimeSandbox>>>) -> Option<KeepAlive> {
+    let saver = sandbox.lock().unwrap().as_ref().and_then(|sb| sb.saver());
+    saver.map(KeepAlive::start)
 }
 
 impl KeepAlive {
@@ -1589,7 +1869,12 @@ fn record_work_of(
         .as_ref()
         .and_then(|sb| sb.work_state())
         .map(|w| match w {
-            runtime::runtime::WorkState::Saved { head } => Ok(head),
+            runtime::runtime::WorkState::Saved {
+                head,
+                to,
+                ignored,
+                more,
+            } => Ok((head, to, ignored, more)),
             runtime::runtime::WorkState::Unsaved(why) => Err((why, false)),
             runtime::runtime::WorkState::Stuck(why) => Err((why, true)),
         });
@@ -1605,7 +1890,10 @@ fn record_work_of(
         }
     }
     let done = match work {
-        Some(work) => nanosb_host::deploy::record_work(sandbox_dir, run, work),
+        Some(Ok((head, to, ignored, more))) => {
+            nanosb_host::deploy::record_saved(sandbox_dir, run, &head, &to, &ignored, &more)
+        }
+        Some(Err(why)) => nanosb_host::deploy::record_work(sandbox_dir, run, Err(why)),
         None if ended => nanosb_host::deploy::record_work_ended(sandbox_dir, run),
         None => Ok(()),
     };
@@ -1699,15 +1987,35 @@ fn drain_docker(sandbox_dir: &Path) {
     }
 }
 
-/// Why a start failed whose VM ended before its agent answered, and the VM's
-/// exit code; `None` when the workload ran and is simply over, or the VM still
-/// runs. The agent answers only once the workload's program was executed, so
+/// How long the end of the console of a VM that is gone is waited for.
+const BOOT_REST: Duration = Duration::from_secs(2);
+
+/// The last lines of a boot: `said`'s, or those in this process's log.
+fn boot_lines(said: Option<&vm_log::Said>) -> Vec<String> {
+    said.map_or_else(vm_log::tail, vm_log::Said::lines)
+}
+
+/// The console's stderr as it is logged, listened to for what `said` is for.
+fn console_stderr(
+    stderr: std::io::PipeReader,
+    said: Option<&vm_log::Said>,
+) -> Box<dyn Read + Send> {
+    match said {
+        Some(said) => Box::new(said.through(stderr)),
+        None => Box::new(stderr),
+    }
+}
+
+/// Why a start failed whose VM ended before its agent answered (with the last
+/// `lines` of that boot), and the VM's exit code; `None` when the workload ran
+/// and is simply over, or the VM still runs. The agent answers only once the workload's program was executed, so
 /// [`GuestWait::Ready`] needs no second look.
 fn never_ran(
     guest: GuestWait,
     sandbox: &Arc<Mutex<Option<RuntimeSandbox>>>,
     config: &runtime::config::SandboxConfig,
-) -> Option<(String, Option<i32>)> {
+    lines: &dyn Fn() -> Vec<String>,
+) -> Option<(vm_log::Reason, Option<i32>)> {
     if guest != GuestWait::VmExited {
         return None;
     }
@@ -1717,12 +2025,21 @@ fn never_ran(
         return None;
     }
     let exit_code = sb.and_then(|sb| sb.vm_exit_code());
-    // Without a disk root the guest does not say whether the program ran, and
-    // 127 may be its own exit code.
+    // Without a disk root the guest may have had no way to say that the program
+    // ran, and 127 may be its own exit code.
     let disk_root = sb.is_some_and(|sb| sb.has_disk_root());
     let command = config.command.as_deref().filter(|_| disk_root);
-    let reason = vm_log::exit_reason(&vm_log::tail(), exit_code, command);
-    Some((reason, exit_code))
+    let reason = match config.vsock_socket {
+        Some(_) => vm_log::exit_reason(&lines(), exit_code, command),
+        None => vm_log::no_run_reason(&lines(), exit_code, command),
+    };
+    let disk = config.disk_dir.as_ref().filter(|_| disk_root);
+    let reason = match disk.map(|dir| dir.join("rw.ext4")) {
+        Some(disk) => reason.of_disk(&disk),
+        None => reason,
+    };
+    // A VM that ended with 0 without its workload is no success.
+    Some((reason, exit_code.filter(|c| *c != 0)))
 }
 
 /// How long one [`guest_agent_answers`] probe waits for the agent's reply.
@@ -1859,6 +2176,52 @@ fn add_notice(sandbox_dir: &Path, boot: u64, text: &str) {
     }
 }
 
+/// The limit of what the sandbox may have on disk, in MiB: what was `given` for it, else what
+/// its `own` disk was made with, else the `host`'s default. `None`: no limit.
+fn disk_quota_of(given: u64, own: Option<u64>, host: Option<u64>) -> Option<u64> {
+    let unlimited = runtime::disk_image::writable_disk_bytes(0) >> 20;
+    match (given, own) {
+        (0, Some(own)) => Some(own).filter(|mb| *mb != unlimited),
+        (0, None) => host,
+        (given, _) => Some(given),
+    }
+}
+
+/// Set the `disk` with which the sandbox boots, and return its limit ([`disk_quota_of`]). The
+/// `host`'s default is for a new disk only: one that is there keeps its size, whoever starts
+/// the sandbox (0: as it is).
+fn set_disk_quota(dir: &Path, config: &mut SandboxConfig, host: Option<u64>) -> Option<u64> {
+    use runtime::config::own_disk::OwnDisk;
+    // One from before `fresh_rootfs` is kept aside ([`keep_disk_from_before`]).
+    let id = nanosb_platform::fs::lasting_id;
+    let made_so = OwnDisk::of_disk(dir, id).is_some_and(|own| own.fresh);
+    let goes = config.fresh_rootfs && !made_so;
+    // (Where its size is not believed the start is refused, and nothing comes of this.)
+    let own = OwnDisk::size(dir, config.disk_quota_mb, id).ok().flatten();
+    let own = own.filter(|_| !goes).map(|own| own.bytes >> 20);
+    let limit = disk_quota_of(config.disk_quota_mb, own, host);
+    if own.is_none() {
+        config.disk_quota_mb = limit.unwrap_or(0);
+    }
+    limit
+}
+
+/// Before each boot: a disk that `fresh_rootfs` would take now for the first time is kept.
+fn keep_disk_from_before(sandbox_dir: &Path, config: &SandboxConfig) -> Result<(), String> {
+    use nanosb_host::supervisor::disk_swap::before_boot;
+    let told = before_boot(sandbox_dir, config.fresh_rootfs)
+        .map_err(|e| format!("the sandbox's disk could not be kept: {e}"))?;
+    if let Some(told) = &told {
+        // Also where this boot fails and nobody gets its notices.
+        warn!("{told}");
+    }
+    *BOOT_KEPT.lock().unwrap_or_else(|p| p.into_inner()) = told;
+    Ok(())
+}
+
+/// What [`keep_disk_from_before`] has to tell of this boot.
+static BOOT_KEPT: Mutex<Option<String>> = Mutex::new(None);
+
 /// What this boot wants the user to know ([`SupervisorState::notices`]), from
 /// the host's side and, once the agent answers, the guest's. Cleaned, as guest
 /// text is (the host's names paths the spec chose), and logged.
@@ -1876,6 +2239,16 @@ fn boot_notices(
     // The VM process has the limit of this one.
     let files = nanosb_platform::open_files::most();
     notices.extend(files.and_then(nanosb_platform::open_files::too_few));
+    notices.extend(nanosb_host::deploy::older_workspace_notice(sandbox_dir));
+    notices.extend(nanosb_host::boot_env::unknown_notice(sandbox_dir));
+    let kept = BOOT_KEPT.lock().unwrap_or_else(|p| p.into_inner()).clone();
+    notices.extend(kept);
+    {
+        use nanosb_host::supervisor::disk_swap::{keeps_its_size, size_taken, too_large};
+        notices.extend(size_taken(sandbox_dir));
+        let of = |(has, given)| keeps_its_size(sandbox_dir, has, given);
+        notices.extend(too_large(sandbox_dir).map(of));
+    }
     if agent_answers {
         let client =
             ExecClient::new(sandbox_dir.join("exec.sock")).with_io_timeout(AGENT_PROBE_TIMEOUT);
@@ -1904,6 +2277,8 @@ struct BootedVm {
     stdout_read: std::io::PipeReader,
     stderr_read: std::io::PipeReader,
     vm_pid: Option<i32>,
+    /// What this boot says, but for what is in this process's log.
+    said: Option<vm_log::Said>,
 }
 
 type ConsoleParts = (
@@ -2004,6 +2379,7 @@ fn first_boot(
     extra_mounts: Vec<ExtraMount>,
     on_boot: runtime::BootProgressFn,
 ) -> std::result::Result<BootedVm, String> {
+    let its_config = config.clone();
     let sb = rt
         .block_on(RuntimeSandbox::create_with_boot_progress(
             config,
@@ -2012,7 +2388,15 @@ fn first_boot(
         .map_err(|e| e.to_string())?;
     *sandbox.lock().unwrap() = Some(sb);
     let report = |ev| on_boot(ev);
-    boot_existing(rt, sandbox, sandbox_dir, agent, extra_mounts, &report)
+    boot_existing(
+        rt,
+        sandbox,
+        sandbox_dir,
+        agent,
+        &its_config,
+        extra_mounts,
+        &report,
+    )
 }
 
 fn boot_existing(
@@ -2020,10 +2404,15 @@ fn boot_existing(
     sandbox: &Arc<Mutex<Option<RuntimeSandbox>>>,
     sandbox_dir: &Path,
     agent: &RuntimeAgent,
+    config: &SandboxConfig,
     mut extra_mounts: Vec<ExtraMount>,
     report: &dyn Fn(runtime::BootEvent),
 ) -> std::result::Result<BootedVm, String> {
-    // Every boot goes through here, whatever started it.
+    // Every boot goes through here, whatever started it. The runtime makes the
+    // disk anew below with `fresh_rootfs`: never one with work on it, nor one from before
+    // that was asked for.
+    nanosb_host::deploy::refuse_disk_loss_at_boot(sandbox_dir, config)?;
+    keep_disk_from_before(sandbox_dir, config)?;
     match nanosb_host::deploy::refresh_exec_agent(
         sandbox_dir,
         &mut extra_mounts,
@@ -2050,6 +2439,7 @@ fn boot_existing(
     }
     let (spec, stdin_writer, stdin_read, stdout_read, stdout_write, stderr_read, stderr_write) =
         make_console().map_err(|e| e.to_string())?;
+    vm_log::forget();
     {
         let mut guard = sandbox.lock().unwrap();
         let sb = guard.as_mut().ok_or("sandbox handle missing")?;
@@ -2059,30 +2449,96 @@ fn boot_existing(
     drop(stdin_read);
     drop(stdout_write);
     drop(stderr_write);
-    let vm_pid = sandbox.lock().unwrap().as_ref().and_then(|sb| sb.vm_pid());
+    let (vm_pid, said) = match sandbox.lock().unwrap().as_ref() {
+        Some(sb) => (sb.vm_pid(), sb.boot_output().map(vm_log::Said::new)),
+        None => (None, None),
+    };
     Ok(BootedVm {
         stdin_writer,
         stdout_read,
         stderr_read,
         vm_pid,
+        said,
     })
 }
 
-fn cleanup_after_stop(sandbox_dir: &Path, ephemeral: bool) {
-    if ephemeral {
-        info!(
-            "ephemeral sandbox stopped; removing {}",
-            sandbox_dir.display()
-        );
-        let _ = std::fs::remove_dir_all(sandbox_dir);
+/// The run that began at `run` is over: an ephemeral sandbox's folder goes with
+/// it, unless somebody has started the sandbox again since.
+fn cleanup_after_stop(sandboxes: &Path, sandbox_dir: &Path, ephemeral: bool, run: &str) {
+    use nanosb_host::starting::{hold, REMOVE_WAIT};
+    if !ephemeral {
+        return;
     }
+    let kept = match hold(sandbox_dir, REMOVE_WAIT) {
+        Ok(_) if read_current_state(sandbox_dir).started_at != run => "it is another run's".into(),
+        Ok(held) => match held.remove(sandboxes) {
+            Ok(()) => {
+                info!(
+                    "ephemeral sandbox stopped; removed {}",
+                    sandbox_dir.display()
+                );
+                return;
+            }
+            Err(e) => e.to_string(),
+        },
+        Err(e) => e.to_string(),
+    };
+    warn!("{} was kept: {kept}", sandbox_dir.display());
 }
 
 // ---------------------------------------------------------------------------
 // Helper functions
 // ---------------------------------------------------------------------------
 
+/// Held from reading `state.json` to writing it, so that no write takes back
+/// what [`record_ending`] said.
+static STATE_FILE: Mutex<()> = Mutex::new(());
+
 fn write_state(sandbox_dir: &Path, state: &SupervisorState) {
+    let _whole = STATE_FILE.lock().unwrap_or_else(|e| e.into_inner());
+    // Once told to stop, a supervisor stays so until the sandbox is over.
+    let said = written_state(sandbox_dir).filter(|s| {
+        state.state.is_active()
+            && s.supervisor_pid == state.supervisor_pid
+            && s.supervisor_created == state.supervisor_created
+    });
+    let state = SupervisorState {
+        ending: said.as_ref().is_some_and(|s| s.ending),
+        stop_asked: said.as_ref().is_some_and(|s| s.stop_asked),
+        ..state.clone()
+    };
+    replace_state(sandbox_dir, &state);
+}
+
+/// This supervisor is on its way out ([`SupervisorState::ending`]). Said before
+/// a stop is answered, so that whoever starts the sandbox next waits for the end.
+/// `asked`: somebody asked for it ([`SupervisorState::stop_asked`]).
+fn record_ending(sandbox_dir: &Path, asked: bool) {
+    let _whole = STATE_FILE.lock().unwrap_or_else(|e| e.into_inner());
+    let me = std::process::id() as i32;
+    let ours = |s: &SupervisorState| s.supervisor_pid.is_none_or(|pid| pid == me);
+    if let Some(state) = written_state(sandbox_dir)
+        .filter(|s| s.state.is_active() && (!s.ending || asked && !s.stop_asked))
+        .filter(ours)
+    {
+        let stop_asked = state.stop_asked || asked;
+        let state = SupervisorState {
+            ending: true,
+            stop_asked,
+            ..state
+        };
+        replace_state(sandbox_dir, &state);
+    }
+}
+
+/// `state.json` as it is, not reconciled.
+fn written_state(sandbox_dir: &Path) -> Option<SupervisorState> {
+    let text = std::fs::read(sandbox_dir.join("state.json")).ok()?;
+    serde_json::from_slice(&text).ok()
+}
+
+/// Only with [`STATE_FILE`] held.
+fn replace_state(sandbox_dir: &Path, state: &SupervisorState) {
     let state_path = sandbox_dir.join("state.json");
     if let Ok(json) = serde_json::to_string_pretty(state) {
         // Atomic write: a crash mid-write leaves the previous state.json intact
@@ -2111,6 +2567,9 @@ fn write_error_state(sandbox_dir: &Path, name: &str, started_at: &str, config_ha
         workload_ended: false,
         notices: Vec::new(),
         exec_ready: false,
+        ending: false,
+        ended_unseen: false,
+        stop_asked: false,
     };
     write_state(sandbox_dir, &state);
 }
@@ -2135,9 +2594,6 @@ fn write_failed_start(
     };
     write_state(sandbox_dir, &state);
 }
-
-/// The guest's exit code when its boot failed before the workload.
-const GUEST_BOOT_FAILED: i32 = 125;
 
 /// Unix epoch milliseconds.
 fn now_ms() -> u64 {
@@ -2350,10 +2806,8 @@ fn jsonl_cursor() -> &'static Mutex<u64> {
 #[allow(clippy::too_many_arguments)]
 fn spawn_output_reader<R: Read + Send + 'static>(
     mut reader: R,
-    running: Arc<AtomicBool>,
     scrollback: Arc<Mutex<ScrollbackRing>>,
-    log_file: Arc<Mutex<std::fs::File>>,
-    current_log_size: Arc<Mutex<u64>>,
+    log: Arc<Mutex<ConsoleLog>>,
     logs_dir: PathBuf,
     subscribers: Subscribers,
     source: nanosb_protocol::LogSource,
@@ -2375,11 +2829,7 @@ fn spawn_output_reader<R: Read + Send + 'static>(
         let mut carry = nanosb_protocol::Utf8Carry::new();
         let mut buf = [0u8; 4096];
         loop {
-            if !running.load(Ordering::SeqCst) {
-                let _ = reader.read(&mut buf);
-                break;
-            }
-
+            // To its end, which the VM's end is: what it says while it stops counts.
             match reader.read(&mut buf) {
                 Ok(0) => break,
                 Ok(n) => {
@@ -2415,36 +2865,7 @@ fn spawn_output_reader<R: Read + Send + 'static>(
                         }
                     }
 
-                    if let Ok(lf) = log_file.lock() {
-                        if let Ok(mut size) = current_log_size.lock() {
-                            *size += n as u64;
-                            if *size >= LOG_MAX_BYTES {
-                                drop(lf);
-                                drop(size);
-                                rotate_logs(&logs_dir);
-                                let log_path = logs_dir.join("console.log");
-                                if let Ok(new_file) = std::fs::OpenOptions::new()
-                                    .create(true)
-                                    .append(true)
-                                    .open(&log_path)
-                                {
-                                    if let Ok(mut lf2) = log_file.lock() {
-                                        *lf2 = new_file;
-                                    }
-                                }
-                                if let Ok(mut size) = current_log_size.lock() {
-                                    *size = 0;
-                                }
-                            } else {
-                                drop(size);
-                                drop(lf);
-                                if let Ok(mut lf2) = log_file.lock() {
-                                    let _ = lf2.write_all(data);
-                                    let _ = lf2.flush();
-                                }
-                            }
-                        }
-                    }
+                    log.lock().unwrap_or_else(|e| e.into_inner()).write(data);
 
                     broadcast_output(&subscribers, &text);
                 }
@@ -2457,7 +2878,7 @@ fn spawn_output_reader<R: Read + Send + 'static>(
 
 #[allow(clippy::too_many_arguments)]
 fn accept_connections(
-    conns: std::sync::mpsc::Receiver<LocalStream>,
+    conns: boot_control::Conns,
     running: Arc<AtomicBool>,
     stop_requested: Arc<AtomicBool>,
     force_stop: Arc<AtomicBool>,
@@ -2472,7 +2893,7 @@ fn accept_connections(
     secrets: Arc<secrets::SecretStore>,
     volumes: Arc<volumes::VolumeRegistry>,
     exec_session: Arc<Mutex<Option<ExecHandle>>>,
-    active_waiters: Arc<AtomicUsize>,
+    end: Arc<End>,
     restart_requested: Arc<AtomicBool>,
     restart_reply: RestartReply,
     sandbox: Arc<Mutex<Option<RuntimeSandbox>>>,
@@ -2483,8 +2904,9 @@ fn accept_connections(
     let sandbox_dir = sandbox_dir.to_path_buf();
     let force = force_stop.clone();
     let dir = sandbox_dir.clone();
+    let ending = end.clone();
 
-    let mut on_connection = |stream: LocalStream| {
+    let mut on_connection = |stream: LocalStream, owed: owed::Owed| {
         debug!("Control connection accepted");
         let scrollback = scrollback.clone();
         let running = running.clone();
@@ -2500,7 +2922,7 @@ fn accept_connections(
         let secrets = secrets.clone();
         let volumes = volumes.clone();
         let exec_session = exec_session.clone();
-        let active_waiters = active_waiters.clone();
+        let end = end.clone();
         let restart_requested = restart_requested.clone();
         let restart_reply = restart_reply.clone();
         let sandbox = sandbox.clone();
@@ -2508,6 +2930,7 @@ fn accept_connections(
         std::thread::spawn(move || {
             handle_connection(
                 stream,
+                &owed,
                 &running,
                 &stop_requested,
                 &force_stop,
@@ -2522,37 +2945,42 @@ fn accept_connections(
                 secrets,
                 volumes,
                 exec_session,
-                active_waiters,
+                end,
                 restart_requested,
                 restart_reply,
                 sandbox,
             );
         });
     };
-    serve_control_endpoint(&conns, &running, &dir, &force, &mut on_connection);
+    serve_control_endpoint(&conns, &running, &dir, &force, &ending, &mut on_connection);
 }
 
 /// Serve control connections for the life of the process. They come from
 /// the endpoint's only accept loop (`boot_control::spawn`, after
 /// `BootServer::finish`); a connection that arrives once `running` is false
-/// (shutdown in progress) may only stop or kill the sandbox or ask its status
-/// ([`boot_control::serve_stopping`]); any other request, or none, is closed
-/// unanswered, so a late client gets EOF instead of hanging. The listener stays open (the accept loop holds it),
-/// and the endpoint stays on disk, until the supervisor removes it after
-/// teardown.
+/// (shutdown in progress) may stop or kill the sandbox, ask its status or wait
+/// for its end; any other request is refused, and one that says nothing is closed
+/// ([`boot_control::serve_stopping`]). The listener stays open (the accept loop
+/// holds it), and the endpoint stays on disk, until the supervisor removes it
+/// after teardown; it ends only when every request it was asked is answered
+/// ([`owed`]).
 fn serve_control_endpoint(
-    conns: &std::sync::mpsc::Receiver<LocalStream>,
+    conns: &boot_control::Conns,
     running: &AtomicBool,
     sandbox_dir: &Path,
     force_stop: &Arc<AtomicBool>,
-    mut on_connection: impl FnMut(LocalStream),
+    end: &Arc<End>,
+    mut on_connection: impl FnMut(LocalStream, owed::Owed),
 ) {
-    for stream in conns.iter() {
+    for (stream, owed) in conns.iter() {
         if running.load(Ordering::SeqCst) {
-            on_connection(stream);
+            on_connection(stream, owed);
         } else {
             let (dir, force_stop) = (sandbox_dir.to_path_buf(), force_stop.clone());
-            std::thread::spawn(move || boot_control::serve_stopping(stream, &dir, &force_stop));
+            let end = end.clone();
+            std::thread::spawn(move || {
+                boot_control::serve_stopping(stream, &owed, &dir, &force_stop, &end)
+            });
         }
     }
 }
@@ -2560,6 +2988,7 @@ fn serve_control_endpoint(
 #[allow(clippy::too_many_arguments)]
 fn handle_connection(
     mut stream: LocalStream,
+    owed: &owed::Owed,
     _running: &AtomicBool,
     stop_requested: &AtomicBool,
     force_stop: &AtomicBool,
@@ -2574,7 +3003,7 @@ fn handle_connection(
     secrets: Arc<secrets::SecretStore>,
     volumes: Arc<volumes::VolumeRegistry>,
     exec_session: Arc<Mutex<Option<ExecHandle>>>,
-    active_waiters: Arc<AtomicUsize>,
+    end: Arc<End>,
     restart_requested: Arc<AtomicBool>,
     restart_reply: RestartReply,
     sandbox: Arc<Mutex<Option<RuntimeSandbox>>>,
@@ -2614,6 +3043,10 @@ fn handle_connection(
 
     loop {
         line.clear();
+        if !first {
+            // The last request has its answer.
+            owed.nothing();
+        }
         match transport::read_line_bounded(&mut reader, &mut line, transport::MAX_CONTROL_LINE) {
             Ok(0) => break, // EOF
             Ok(_) => {
@@ -2642,7 +3075,8 @@ fn handle_connection(
                             secrets: secrets.as_ref(),
                             volumes: volumes.as_ref(),
                             exec_session: exec_session.as_ref(),
-                            active_waiters: active_waiters.as_ref(),
+                            end: end.as_ref(),
+                            owed,
                             restart_requested: restart_requested.as_ref(),
                             restart_reply: restart_reply.as_ref(),
                         };
@@ -2664,6 +3098,10 @@ fn handle_connection(
                     }
                 };
 
+                match request {
+                    ControlRequest::Attach {} | ControlRequest::LogsFollow { .. } => owed.nothing(),
+                    _ => owed.asked(),
+                }
                 match request {
                     ControlRequest::Ping {} => {
                         let resp = serde_json::to_string(&ControlResponse::Ok {
@@ -2692,6 +3130,7 @@ fn handle_connection(
                             force_stop.store(true, Ordering::SeqCst);
                         }
                         stop_requested.store(true, Ordering::SeqCst);
+                        record_ending(sandbox_dir, true);
                         let resp = serde_json::to_string(&ControlResponse::Ok {
                             version: PROTOCOL_VERSION.to_string(),
                         })
@@ -2872,6 +3311,9 @@ fn read_current_state(sandbox_dir: &Path) -> SupervisorState {
             workload_ended: false,
             notices: Vec::new(),
             exec_ready: false,
+            ending: false,
+            ended_unseen: false,
+            stop_asked: false,
         });
     reconcile(state)
 }
@@ -2882,6 +3324,64 @@ fn read_current_state(sandbox_dir: &Path) -> SupervisorState {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::AtomicUsize;
+
+    /// No chunk is lost when the log begins anew, and a follower that is behind reads
+    /// on in the one that was rotated.
+    #[test]
+    fn a_log_that_begins_anew_loses_nothing() {
+        use nanosb_host::supervisor::log_tail::LogTail;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("console.log"), "the last run's").unwrap();
+        std::fs::write(dir.path().join("supervisor.log"), "this one's").unwrap();
+        super::begin_logs(dir.path());
+        assert!(!dir.path().join("console.log").exists());
+        assert!(dir.path().join("supervisor.log").exists());
+
+        let mut log = super::ConsoleLog::open(dir.path()).unwrap();
+        log.max = 100;
+        let mut tail = LogTail::new(dir.path().join("console.log"));
+        let (mut all, mut read) = (String::new(), String::new());
+        for i in 0..40 {
+            let line = format!("line {i}\n");
+            log.write(line.as_bytes());
+            all.push_str(&line);
+            // Behind by up to seven lines, over a rotation too.
+            if i % 7 == 0 {
+                read.push_str(&tail.read().unwrap());
+            }
+        }
+        read.push_str(&tail.read().unwrap());
+        assert_eq!(read, all);
+        assert!(dir.path().join("console.log.3").exists());
+    }
+
+    /// What a VM says while it stops is in the log.
+    #[test]
+    fn a_console_is_read_to_its_end() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let log = super::ConsoleLog::open(dir.path()).unwrap();
+        let (from, mut to) = std::io::pipe().unwrap();
+        let reader = super::spawn_output_reader(
+            from,
+            std::sync::Arc::new(std::sync::Mutex::new(super::ScrollbackRing::new(100))),
+            std::sync::Arc::new(std::sync::Mutex::new(log)),
+            dir.path().to_path_buf(),
+            std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+            nanosb_protocol::LogSource::Stdout,
+        );
+        for _ in 0..50 {
+            to.write_all(b"goes on ").unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        to.write_all(b"the end").unwrap();
+        drop(to);
+        reader.join().unwrap();
+        let said = std::fs::read_to_string(dir.path().join("console.log")).unwrap();
+        assert!(said.ends_with("goes on the end"), "{said}");
+    }
+
     /// The stamp written as `supervisor_created` is this process's own,
     /// read the same way a client reads a live process's
     /// (`ProcessHandle::creation_stamp`).
@@ -3223,6 +3723,9 @@ exit 0
             workload_ended: false,
             notices: Vec::new(),
             exec_ready: false,
+            ending: false,
+            ended_unseen: false,
+            stop_asked: false,
         };
         write_state(dir.path(), &st);
         assert!(owns_sandbox_dir(dir.path()));
@@ -3375,8 +3878,19 @@ exit 0
     fn test_ephemeral_cleanup_removes_dir() {
         let tmp = std::env::temp_dir().join(format!("nsb-ephemeral-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&tmp);
-        std::fs::write(tmp.join("state.json"), "{}").unwrap();
-        cleanup_after_stop(&tmp, true);
+        let state = |at: &str| {
+            let state = serde_json::json!({
+                "sandbox_name": "e", "state": "stopped", "pid": null, "exit_code": 0,
+                "started_at": at, "config_hash": "h",
+            });
+            std::fs::write(tmp.join("state.json"), state.to_string()).unwrap();
+        };
+        // It was started again and has stopped since.
+        state("later");
+        cleanup_after_stop(&std::env::temp_dir(), &tmp, true, "this");
+        assert!(tmp.exists());
+        state("this");
+        cleanup_after_stop(&std::env::temp_dir(), &tmp, true, "this");
         assert!(!tmp.exists());
     }
 
@@ -3385,7 +3899,7 @@ exit 0
         let tmp = std::env::temp_dir().join(format!("nsb-persistent-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&tmp);
         std::fs::write(tmp.join("state.json"), "{}").unwrap();
-        cleanup_after_stop(&tmp, false);
+        cleanup_after_stop(&std::env::temp_dir(), &tmp, false, "this");
         assert!(tmp.exists());
         let _ = std::fs::remove_dir_all(&tmp);
     }
@@ -3426,6 +3940,9 @@ exit 0
             workload_ended: false,
             notices: Vec::new(),
             exec_ready: false,
+            ending: false,
+            ended_unseen: false,
+            stop_asked: false,
         }
     }
 
@@ -3469,6 +3986,9 @@ exit 0
             workload_ended: false,
             notices: Vec::new(),
             exec_ready: false,
+            ending: false,
+            ended_unseen: false,
+            stop_asked: false,
         };
         let reconciled = reconcile(state.clone());
         assert_eq!(reconciled, state);
@@ -3504,18 +4024,21 @@ exit 0
             sandbox_name: "box".into(),
             stop_requested: Arc::new(AtomicBool::new(false)),
             force_stop: Arc::new(AtomicBool::new(false)),
+            end: Default::default(),
             booting: AtomicBool::new(true),
         });
         let conns = boot_control::spawn(listener.clone(), ctl.clone()).finish(&ctl);
         let s = served.clone();
+        let served_dir = dir.path().to_path_buf();
         // Never returns, as in production.
         std::thread::spawn(move || {
             serve_control_endpoint(
                 &conns,
                 &running,
-                Path::new("/"),
+                &served_dir,
                 &Arc::default(),
-                |_stream| {
+                &Arc::default(),
+                |_stream, _owed| {
                     s.fetch_add(1, Ordering::SeqCst);
                 },
             )
@@ -3576,18 +4099,27 @@ exit 0
         assert!(!path.exists());
     }
 
-    /// While the sandbox stops, a Kill still gets through, in either framing;
-    /// nothing else is answered.
+    /// While the sandbox stops, a Kill still gets through, in either framing; what
+    /// needs a sandbox that runs is refused, and a Wait gets the end.
     #[test]
     fn a_kill_is_taken_while_the_sandbox_stops() {
+        let again = AtomicBool::new(false);
         let ask = |lines: &[&str]| {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("c.sock");
             let listener = LocalListener::bind(&path).unwrap();
             let force = Arc::new(AtomicBool::new(false));
             let flag = force.clone();
+            let over = End::default();
+            over.is(SandboxState::Stopped, 3);
+            if again.load(Ordering::SeqCst) {
+                let next = running_state(std::process::id() as i32);
+                write_state(dir.path(), &next);
+            }
             let t = std::thread::spawn(move || {
-                boot_control::serve_stopping(listener.accept().unwrap(), dir.path(), &flag)
+                let stream = listener.accept().unwrap();
+                let owed = owed::Owed::accepted();
+                boot_control::serve_stopping(stream, &owed, dir.path(), &flag, &over)
             });
             let mut c = LocalStream::connect(&path).unwrap();
             for l in lines {
@@ -3622,7 +4154,92 @@ exit 0
         let stop = serde_json::to_string(&ControlRequest::Stop { force: Some(true) }).unwrap();
         assert!(ask(&[&stop]).0);
         let (forced, out) = ask(&[&hello, &req(nanosb_protocol::Request::Pause { name: None })]);
-        assert!(!forced && !out.contains("\"ok\""), "{out}");
+        assert!(!forced && out.contains("\"invalid_state\""), "{out}");
+        assert!(out.contains("is stopping; `pause` works"), "{out}");
+        // The folder of one that was removed is gone before its supervisor is.
+        let status = req(nanosb_protocol::Request::Status { name: None });
+        let (_, out) = ask(&[&hello, &status]);
+        assert!(out.contains("\"state\":\"stopped\""), "{out}");
+        assert!(out.contains("\"exit_code\":3"), "{out}");
+        let wait = req(nanosb_protocol::Request::Wait {
+            name: None,
+            timeout_secs: None,
+        });
+        let (forced, out) = ask(&[&hello, &wait, &req(nanosb_protocol::Request::Ping)]);
+        assert!(!forced && out.contains("\"exit_code\":3"), "{out}");
+        assert!(out.contains("\"pong\""), "{out}");
+        // Also a large request is told so, and one that is too long why.
+        let write = |len: usize| {
+            let data = "A".repeat(len);
+            format!(r#"{{"type":"fs_write","path":"/f","append":false,"data_base64":"{data}"}}"#)
+        };
+        let (_, out) = ask(&[&hello, &write(2 << 20)]);
+        assert!(out.contains("is stopping; `fs_write` works"), "{out}");
+        let (_, out) = ask(&[&hello, &write(17 << 20)]);
+        assert!(out.contains("\"bad_request\""), "{out}");
+        // The legacy framing has other words for that, and for the state.
+        for other in [&*wait, r#"{"type":"ping"}"#] {
+            let (_, out) = ask(&[other]);
+            assert!(
+                out.contains("error") && out.contains("is stopping"),
+                "{out}"
+            );
+        }
+        let (_, out) = ask(&[r#"{"type":"status"}"#]);
+        assert!(out.contains("\"exit_code\":3"), "{out}");
+
+        // It was started again meanwhile: a kill is meant for that run.
+        again.store(true, Ordering::SeqCst);
+        let kill = kill(None);
+        for asked in [&[&*hello, &*kill][..], &[&*hello, &*status], &[&*stop]] {
+            let (forced, out) = ask(asked);
+            assert!(!forced && out.contains("started again"), "{out}");
+        }
+        // Who waits is told the end that this process knows.
+        let (_, out) = ask(&[&hello, &wait]);
+        assert!(out.contains("\"exit_code\":3"), "{out}");
+    }
+
+    /// Who asks how a sandbox ended while it stops is told so once it has.
+    #[test]
+    fn a_wait_while_the_sandbox_stops_gets_its_end() {
+        use std::io::BufRead;
+        let (dir, _listener, path, _) = spawn_control_endpoint(false);
+        let state = |text: &str, code: &str| {
+            let text = format!(
+                r#"{{"sandbox_name":"box","state":"{text}","pid":null,"exit_code":{code},"started_at":"t","config_hash":"h","exited_at_ms":7}}"#
+            );
+            std::fs::write(dir.path().join("s"), text).unwrap();
+            // (Windows refuses it at a moment when the file is being read.)
+            let until = Instant::now() + Duration::from_secs(5);
+            while let Err(e) = std::fs::rename(dir.path().join("s"), dir.path().join("state.json"))
+            {
+                assert!(Instant::now() < until, "{e}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        state("starting", "null");
+        let mut c = LocalStream::connect(&path).unwrap();
+        c.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        let mut read = BufReader::new(c.try_clone().unwrap());
+        let mut line = String::new();
+        let mut ask = |req: &nanosb_protocol::Request| {
+            let text = serde_json::to_string(req).unwrap();
+            c.write_all(format!("{text}\n").as_bytes()).unwrap();
+        };
+        let hello = nanosb_protocol::HelloRequest::current("test");
+        ask(&nanosb_protocol::Request::Hello(hello));
+        read.read_line(&mut line).unwrap();
+        ask(&nanosb_protocol::Request::Wait {
+            name: None,
+            timeout_secs: None,
+        });
+        std::thread::sleep(Duration::from_millis(200));
+        state("stopped", "42");
+        line.clear();
+        read.read_line(&mut line).unwrap();
+        assert!(line.contains(r#""exit_code":42"#), "{line}");
+        assert!(line.contains(r#""exited_at_ms":7"#), "{line}");
     }
 
     /// A Kill during a graceful stop ends the VM at once; without one the
@@ -3841,6 +4458,9 @@ exit 0
                 workload_ended: false,
                 notices: Vec::new(),
                 exec_ready: false,
+                ending: false,
+                ended_unseen: false,
+                stop_asked: false,
             },
         );
         let ctl = Arc::new(boot_control::BootControl {
@@ -3848,6 +4468,7 @@ exit 0
             sandbox_name: "box".into(),
             stop_requested: Arc::new(AtomicBool::new(false)),
             force_stop: Arc::new(AtomicBool::new(false)),
+            end: Default::default(),
             booting: AtomicBool::new(true),
         });
         let server = boot_control::spawn(boot_control::bind(&dir).unwrap().listener, ctl.clone());
@@ -3928,21 +4549,16 @@ exit 0
             workload_ended: false,
             notices: Vec::new(),
             exec_ready: false,
+            ending: false,
+            ended_unseen: false,
+            stop_asked: false,
         };
         let reason = vm_log::exit_reason(
             &["Couldn't find or load libkrunfw.5.dylib".to_string()],
             Some(1),
             None,
         );
-        write_failed_start(
-            &dir,
-            &base,
-            StartFailure {
-                phase: boot::GUEST.into(),
-                reason: reason.clone(),
-            },
-            1,
-        );
+        write_failed_start(&dir, &base, reason.clone().failure(boot::GUEST), 1);
         let read: SupervisorState =
             serde_json::from_str(&std::fs::read_to_string(dir.join("state.json")).unwrap())
                 .unwrap();
@@ -3952,7 +4568,8 @@ exit 0
         assert_eq!(read.sandbox_name, "box");
         let f = read.failure.unwrap();
         assert_eq!(f.phase, "guest");
-        assert_eq!(f.reason, reason);
+        assert_eq!(f.reason, reason.text);
+        assert_eq!(f.disk_damaged, Some(false));
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -4010,6 +4627,9 @@ exit 0
             workload_ended: false,
             notices: Vec::new(),
             exec_ready: false,
+            ending: false,
+            ended_unseen: false,
+            stop_asked: false,
         };
         write_state(&tmp, &state);
         assert!(!tmp.join("state.json.tmp").exists());
@@ -4018,6 +4638,43 @@ exit 0
                 .unwrap();
         assert_eq!(read, state);
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// A supervisor that was told to stop says so in every state it writes until
+    /// the sandbox is over, and only for itself.
+    #[test]
+    fn a_stop_stays_recorded_until_the_sandbox_is_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        let state = |s: SandboxState, supervisor: i32| SupervisorState {
+            state: s,
+            supervisor_pid: Some(supervisor),
+            ..running_state(1)
+        };
+        let me = std::process::id() as i32;
+        write_state(dir, &state(SandboxState::Starting, me));
+        assert!(!read_current_state(dir).ending);
+        // A teardown of its own accord: on its way out, and not asked to.
+        record_ending(dir, false);
+        let said = read_current_state(dir);
+        assert!(said.ending && !said.stop_asked, "{said:?}");
+        record_ending(dir, true);
+        let said = read_current_state(dir);
+        assert!(said.ending && said.stop_asked, "{said:?}");
+        // The boot goes on for a moment.
+        write_state(dir, &state(SandboxState::Starting, me));
+        write_state(dir, &state(SandboxState::Running, me));
+        assert!(read_current_state(dir).ending && read_current_state(dir).stop_asked);
+        write_state(dir, &state(SandboxState::Error, me));
+        assert!(!read_current_state(dir).ending);
+        record_ending(dir, true);
+        assert!(!read_current_state(dir).ending, "it is over");
+        // Another supervisor's is not this one's.
+        write_state(dir, &state(SandboxState::Running, me));
+        record_ending(dir, true);
+        write_state(dir, &state(SandboxState::Starting, me + 1));
+        record_ending(dir, true);
+        assert!(!read_current_state(dir).ending);
     }
 
     /// The runtime's boot events (a fake source here) reach state.json in
@@ -4043,6 +4700,9 @@ exit 0
             workload_ended: false,
             notices: Vec::new(),
             exec_ready: false,
+            ending: false,
+            ended_unseen: false,
+            stop_asked: false,
         };
         let read = || -> SupervisorState {
             serde_json::from_str(&std::fs::read_to_string(tmp.join("state.json")).unwrap()).unwrap()
@@ -4094,6 +4754,85 @@ exit 0
         assert!(releases(false, false));
         assert!(!releases(true, false));
         assert!(releases(true, true));
+    }
+
+    /// The host's default is for a sandbox that has no disk yet; what was given for it wins.
+    #[test]
+    fn the_hosts_default_changes_no_sandbox() {
+        let default = runtime::disk_image::writable_disk_bytes(0) >> 20;
+        for (given, own, host, quota) in [
+            (0, None, None, None),
+            (0, None, Some(256), Some(256)),
+            (512, None, Some(256), Some(512)),
+            (0, Some(256), None, Some(256)),
+            (0, Some(256), Some(100), Some(256)),
+            (0, Some(default), Some(100), None),
+            (512, Some(256), Some(100), Some(512)),
+        ] {
+            assert_eq!(disk_quota_of(given, own, host), quota);
+        }
+    }
+
+    /// The first start of a sandbox of an earlier version, whose guest cut its disk short:
+    /// the limit is what the disk has, not what is left of the file. And the first one with
+    /// `fresh_rootfs` makes a new disk, as large as the host gives new ones.
+    #[test]
+    fn the_limit_is_the_size_of_the_disk_that_it_boots_with() {
+        use runtime::config::own_disk::OwnDisk;
+        let d = tempfile::tempdir().unwrap();
+        let disk = d.path().join("rw.ext4");
+        runtime::disk_image::create_writable_disk(&disk, 512 << 20).unwrap();
+        let file = std::fs::File::options().write(true).open(&disk).unwrap();
+        file.set_len(100 << 20).unwrap();
+        let quota = |fresh: bool| {
+            let mut config = SandboxConfig {
+                fresh_rootfs: fresh,
+                ..Default::default()
+            };
+            let limit = set_disk_quota(d.path(), &mut config, Some(256));
+            (limit, config.disk_quota_mb)
+        };
+        assert_eq!(quota(false), (Some(512), 0));
+        assert_eq!(quota(true), (Some(256), 256));
+        // From then on that one has its size.
+        let own = OwnDisk {
+            bytes: 512 << 20,
+            fresh: true,
+            ..Default::default()
+        };
+        own.write(d.path()).unwrap();
+        assert_eq!(quota(true), (Some(512), 0));
+    }
+
+    /// A complete save of a held workload stands: no second one is tried on a
+    /// guest that is on its way out, whose failure would be recorded over it.
+    #[test]
+    fn a_complete_save_is_not_followed_by_another() {
+        let soon = Some(Duration::from_secs(1));
+        let late = Some(Duration::from_secs(300));
+        // (released, saved, ended by itself) -> saves
+        for (released, saved, ended, saves) in [
+            // Released, and the VM ended by itself, whatever the save came to.
+            (soon, true, true, false),
+            (soon, false, true, false),
+            (late, true, true, false),
+            // A Stop, a Kill or a Restart in the moment after the release.
+            (soon, true, false, false),
+            // However long its end takes: nothing worked there since.
+            (late, true, false, false),
+            // The save failed, or a Kill cut it: once more, while there is time.
+            (soon, false, false, true),
+            // Not released (a Stop cut the save), or no workload that ended.
+            (None, false, false, true),
+            (None, true, false, false),
+            (None, false, true, true),
+        ] {
+            assert_eq!(
+                saves_at_end(released, saved, ended),
+                saves,
+                "{released:?}, saved: {saved}, ended: {ended}"
+            );
+        }
     }
 
     /// The keep-alive says its word until it is dropped, also through a long

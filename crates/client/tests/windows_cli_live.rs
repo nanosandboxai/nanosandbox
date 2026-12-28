@@ -14,6 +14,9 @@
 //! `--max-pids`, `--permissions`, `-e`, `--env-file`, `-r`, `--session`) start
 //! the TUI; they are covered by `windows_tui_live`.
 #![cfg(windows)]
+#[path = "live_common/hub.rs"]
+mod hub;
+use hub::hub;
 
 mod win_cli;
 
@@ -86,7 +89,7 @@ fn a_version_help_and_doctor() {
     assert_eq!(j["platform"], "windows");
     let checks = j["checks"].as_array().unwrap();
     assert_eq!(checks.len(), 8, "{j}");
-    assert!(checks.iter().all(|c| c["status"] == "pass"), "{j}");
+    assert!(checks.iter().all(|c| c["status"] == "ok"), "{j}");
 
     // A failing check names its fix and exits 1: point the support files at
     // an empty directory.
@@ -131,7 +134,7 @@ fn b_pull_and_images() {
     let j = nanosb(&["--format", "json", "pull", &image()]).ok().json();
     assert!(j.is_object(), "{j}");
     // A bad reference fails.
-    nanosb(&["pull", "docker.io/library/does-not-exist-nanosb:0"]).fails();
+    nanosb(&["pull", &hub("docker.io/library/does-not-exist-nanosb:0")]).fails();
 }
 
 #[test]
@@ -149,6 +152,16 @@ fn c_run_foreground_output_exit_codes_and_json() {
     let row = ps_row(&n2).unwrap();
     assert_eq!(row["status"], "Stopped");
     assert_eq!(row["exit_code"], 7, "{row}");
+    // One that never ran is a failed start, with the reason in its state.
+    let n0 = uniq("fg0");
+    let _c0 = Cleanup(vec![n0.clone()]);
+    nanosb(&["run", "--name", &n0, &image(), "/no/such"])
+        .code(127)
+        .has("\"/no/such\" was not found in the sandbox");
+    let state = home().join("sandboxes").join(&n0).join("state.json");
+    let state: serde_json::Value = serde_json::from_slice(&std::fs::read(state).unwrap()).unwrap();
+    assert_eq!(state["state"], "error", "{state:#}");
+    assert_eq!(state["failure"]["phase"], "guest", "{state:#}");
     let j = nanosb(&[
         "--format",
         "json",
@@ -761,7 +774,10 @@ fn l_docker_sandbox_through_apply_describe_ps() {
     });
     let r = sh(
         &n,
-        "docker info --format '{{.ServerVersion}}' && docker run --rm alpine:3.19 echo from-docker",
+        &format!(
+            "docker info --format '{{{{.ServerVersion}}}}' && docker run --rm {} echo from-docker",
+            hub("alpine:3.19")
+        ),
     );
     assert_eq!(r.code, 0, "{r:#?}");
     assert!(r.out.contains("from-docker"), "{r:#?}");

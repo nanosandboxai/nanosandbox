@@ -133,8 +133,8 @@ The binary will be at `target/release/nanosb`.
 
 `cargo check`/`cargo test` for the workspace need **no libclang and no prebuilt
 libkrun**: `runtime/crates/libkrun-sys/build.rs` links the static library only when
-it exists. Building libkrun itself (`runtime/scripts/build-libkrun.sh`, which the CI
-`rust` job and local VM runs need) does require libclang — `libclang-dev` on Linux
+it exists. Building libkrun itself (`runtime/scripts/build-libkrun.sh`, which CI's
+runtime and TUI checks and local VM runs need) does require libclang — `libclang-dev` on Linux
 with `LIBCLANG_PATH="$(llvm-config --prefix)/lib"`, or `brew install llvm` with
 `LIBCLANG_PATH="$(brew --prefix llvm)/lib"` on macOS.
 
@@ -202,7 +202,18 @@ nanosb --session <session-id>
 ```
 
 Notes:
-- In TUI mode, startup env is runtime-only (not persisted to sessions).
+- A saved session holds the names of the variables its sandboxes had, never their
+  values (nor an MCP server's `env`, `headers` and `url` values, or registry logins).
+  `--resume` / `--session` look them up again: in `sandbox.yml`, then the startup env
+  (`.env`, `--env-file`, `--env`). The host's environment is asked only for the agent's
+  API keys and for names whose value came from there before (a session saved by
+  0.4.0-rc5 or older does not say: for any name). The TUI says which names are not set,
+  and which have a value from another place than before.
+- Sessions are files in `$NANOSB_HOME/sessions/<project hash>/` (default
+  `~/.nanosandbox/sessions`), which only the user can read. Those that 0.4.0-rc5 or
+  older saved can hold values: they are removed when that session is resumed and saved
+  again (`/quit`). Delete the files of sessions you no longer resume (`/destroy`
+  deletes all of the project), and change a key that others could have read there.
 - `sandbox.yml` env values take precedence over startup env for matching keys.
 - Local `.env` is auto-loaded only when no `sandbox.yml` is active.
 - `/add` does not import startup env automatically; select keys explicitly with `--use-env`.
@@ -250,7 +261,10 @@ Notes:
   it first forwards that port to the guest's loopback via gvproxy so the
   browser redirect reaches the callback server inside the VM. Device-code flows
   remain the fallback for agents whose callback binds loopback and cannot be
-  forwarded.
+  forwarded. Only `http` and `https` addresses are opened, on macOS, Linux and
+  Windows alike, at most five for a panel in ten minutes (then the address is shown,
+  and `/reconnect` allows more); if the browser can't be
+  opened, or there is no desktop (over SSH), the TUI shows the address.
 
 ```bash
 # Add panel and import selected startup env keys
@@ -355,7 +369,8 @@ The supported supervisor entrypoint is `nanosb supervise`:
 # only once the sandbox is Running and exits with the task exit code.
 nanosb supervise --foreground --name my-sandbox --spec spec.json
 
-# Detached (default): prints the child pid and returns immediately.
+# Detached (default): prints the child pid and returns once the supervisor has
+# written its first state, within moments; exits 1 when it ends before that.
 nanosb supervise --name my-sandbox --spec spec.json
 ```
 
@@ -389,19 +404,26 @@ scripts/tui-smoke.sh
 ```bash
 nanosb pull <image>            # Pull an image (full registry path required)
 nanosb images                  # List cached images
-nanosb run <image> [cmd]       # Run a command in a new sandbox
+nanosb run <image> [cmd]       # Run a command in a new sandbox and end with its exit code (127: not found; it says why)
 nanosb exec <sandbox> <cmd>    # Execute a command in a running sandbox (its output is streamed, any size)
 nanosb ps [-a]                 # List sandboxes (running, or all with -a)
 nanosb logs <sandbox> [-f]     # Tail a sandbox console log
 nanosb attach <sandbox>        # Attach to a running sandbox
-nanosb stop <sandbox>          # Stop a running sandbox
+nanosb stop <sandbox>          # Stop a running sandbox (asks first when files end with its run; --yes: not)
 nanosb pause <sandbox>         # Pause a running sandbox (freeze the guest)
 nanosb resume <sandbox>        # Resume a paused sandbox
-nanosb restart <sandbox>       # Restart a sandbox (in place when running);
+nanosb restart <sandbox>       # Restart a sandbox (in place when running;
+                               # refused, with what to do, when nanosb was
+                               # replaced on Linux since it was started; what
+                               # a stop would delete is named first);
+                               #   a stopped one needs its environment again: -e KEY[=VALUE],
+                               #   --env-file, or --allow-no-env to start without
                                #   --new-disk replaces a damaged disk, keeping its state
-nanosb rm [-f] [--discard-unsaved] <sandbox>  # Remove a sandbox (--discard-unsaved: also one whose work its last stop could not save, Windows)
+                               #   (--discard-unsaved: also one with the project on it, Windows);
+                               #   --from <folder>: once, where an earlier version saved relative paths
+nanosb rm [-f] [--discard-unsaved] <sandbox>  # Remove a sandbox (--discard-unsaved: also one that works on its own disk, saved or not, Windows)
 nanosb describe <sandbox>      # Show a sandbox's resolved configuration (and `docker: <state>` when Docker is enabled)
-nanosb apply [-f sandbox.yml]  # Apply sandbox.yml (redeploy); supports --dry-run/--prune
+nanosb apply [-f sandbox.yml]  # Apply sandbox.yml (redeploy); supports --dry-run/--prune/--yes
 nanosb doctor                  # Check runtime prerequisites
 nanosb capacity                # Show host capacity, admission budget, and usage
 nanosb cleanup [--dry-run]     # Clean up stale project clones (--clone <path>: only that one;
@@ -410,13 +432,48 @@ nanosb sessions [--project P]  # List saved sessions
 nanosb projects                # List registered projects
 nanosb projects-forget <path>  # Forget a registered project
 nanosb gc [--dry-run]          # Reclaim dead supervisor state
-nanosb cache prune [--all]     # Reclaim disk space from image cache
+nanosb cache prune [--all]     # Reclaim disk space from image cache (never a running sandbox's files)
 nanosb supervise [--foreground] --name <n> --spec <spec.json>  # Spawn a supervisor (host/shim entrypoint)
 ```
+
+A `<sandbox>` is a single name, never a path: every command refuses an empty or
+blank one, `.` and `..`, `/`, `\`, a drive (`C:`) and control characters (on
+Windows also `:` and a dot or space at the end), and changes nothing (so `nanosb rm "$NAME"` with an unset `NAME` is an error).
+A sandbox that an earlier version gave such a name is still listed, and
+`nanosb stop` and `nanosb rm` take exactly that name. A
+sandbox declared in `sandbox.yml` has a stricter rule: `a-z`, `0-9` and `-`, at
+most 64.
+
+**A stopped sandbox starts with the environment it had, or not at all.** The
+values are in none of its files, only their names and where they came from. A
+start looks them up there again: `nanosb run -e KEY` in the environment,
+`--env-file` in the file, `nanosb apply` in the `sandbox.yml` (with its
+`env_file` and `${VAR}`s). What was typed as `-e KEY=VALUE`, or given by the TUI,
+the desktop app or an SDK, is taken from a variable of the same name only if the
+whole environment is then the one of the last run (by its keyed digest).
+The helper, which starts sandboxes for the SDKs and the desktop app, uses any
+variable of its own only under that condition: it may have been started in another
+shell. Otherwise `nanosb restart` names what is missing and starts nothing: give it with
+`-e KEY=VALUE`, `-e KEY` or `--env-file`, or start without it with
+`--allow-no-env`. The desktop app looks in its own stores first. A sandbox that an
+earlier version made may have no names on record. It starts, and a notice says that
+nobody knows whether it had variables, until you give them, or say that there are
+none with `--allow-no-env`. A restart in place keeps the
+environment.
 
 `nanosb apply` compares each entry with the config hash its running/stopped
 sandbox recorded: *created* (no state), *recreated* (config changed, or
 `--force`), *started* (stopped, unchanged) or *unchanged* (running, unchanged).
+A relative path in the file (`project.path`, `mounts`, `env_file`) starts at the
+folder of the file, wherever you run the command and however you name the file.
+What is saved and compared is the whole path. Earlier versions saved
+such paths as they were; that still counts as the same config. A stopped sandbox
+with such a record is not started by a restart, in the CLI, the TUI or the
+desktop app, as nobody knows the folder. Say which one it is, the folder
+`nanosb apply` was run in: `nanosb restart --from <folder> <sandbox>` saves the
+whole paths, prints them, and starts it as it is (so does the next `nanosb apply` of
+its file). If the `sandbox.yml` is not in that folder it asks first (without a
+terminal it needs `--yes`), and another `--from` corrects a wrong one.
 **Behaviour change:** the config hash no longer includes the env values (they
 travel in the boot env, never in the config) or the desktop app's `nanosb.*`
 labels, so a running sandbox whose entry sets `env:` / `env_file` is now
@@ -461,14 +518,15 @@ config and recreates it once.
 |---|---|
 | `NANOSB_HOME` | Base install directory (default: `~/.nanosandbox`); the same variable every `nanosb` component reads. `NANOSANDBOX_HOME` is still accepted as an alias |
 | `INSTALL_DIR` | CLI binary directory (default: `$NANOSB_HOME/bin`) |
-| `NANOSB_VERSION` | Version to install (default: latest) |
-| `DEPS_VERSION` | Runtime-deps version to install (default: latest) |
+| `NANOSB_VERSION` | Version to install (default: latest). Releases up to v0.4.0-rc5 publish no checksum for the CLI: `install.sh` refuses them; use the `install.sh` of that release, or `NANOSB_CHECKSUMS` |
+| `DEPS_VERSION` | Runtime-deps version to install (default: latest). With a release up to v0.4.0-rc5, that release's own `install-deps.sh` downloads its bundle again and does not check it |
 | `NANOSB_BINARY` | Path to a local `nanosb` binary to install (skips download) |
+| `NANOSB_CHECKSUMS` | `install.sh`, `install-deps.sh` and `uninstall.sh`: a local file with `<sha256>  <name>` lines, used instead of the release's `checksums.sha256`. Everything is downloaded and checked before anything is installed; a mismatch or a missing checksum ends the installation with exit code 3 |
 | `NANOSB_EXEC_AGENT` | Path to a local `exec-agent` binary to install (skips download) |
 | `NANOSB_HOME` | Runtime state root (default: `~/.nanosandbox`; an empty value counts as unset) |
 | `NANOSB_RUNTIME_DIR` | A folder holding one complete runtime (`bin/gvproxy`, `libs/`, `guest-bin/`): when set, the runtime uses only those files. The desktop app sets it for its own runtime; leave it unset for the CLI |
 | `NANOSB_LOG` | Log level for the file log |
-| `NANOSB_IMAGE_MAX_AGE_SECS` | How long a sandbox start uses a cached image tag without asking the registry again (seconds; default `3600`, `0` = always ask). `nanosb pull` always asks |
+| `NANOSB_IMAGE_MAX_AGE_SECS` | How long a sandbox start uses a cached image tag without asking the registry again (seconds; default `3600`, `0` = always ask). `nanosb pull` always asks. For a sandbox whose spec has `pull_policy` `missing` or `never` it has no effect |
 | `NANOSB_REGISTRY_PATH` | Path to the registries directory (default: `~/.nanosandbox/registries`) |
 | `NANOSB_SKILLS_LOCAL_CATALOG_URL` | URL of the built-in Nanosandbox skills catalog list, used by the CLI and TUI (the desktop app does not offer this catalog) (default: `skills-local.json` in `nanosandboxai/nanosandbox-ai`; empty: none) |
 | `NANOSB_SKILLS_PUBLIC_CATALOG_URL` | URL of the built-in public skills catalog list (default: `https://openskills.space/api/skills`; empty: none) |
@@ -476,15 +534,17 @@ config and recreates it once.
 | `NANOSB_SKILLS_HTTP_TIMEOUT_SECS` | Timeout for each skills catalog / skill file request (seconds; default: 10) |
 | `NANOSB_GUEST_BIN_DIR` | Directory holding `exec-agent` (default: `$NANOSB_HOME/guest-bin`; on Windows the installed `bin\exec-agent` next to `nanosb.exe` is used when that is empty) |
 | `NANOSB_BINARY_PATH` | Path to the `nanosb` binary used to spawn the supervisor |
+| `DOCKER_CONFIG` | Folder of Docker's `config.json`, whose sign-ins (`docker login`, credential helpers) image pulls use (default: `~/.docker`). A credential helper that does not answer within 30 s is left out: the pull goes on without a sign-in and says so |
 | `NANOSB_MAX_VMS` | Admission budget: max concurrent sandboxes (default: `2 × CPU count`) |
 | `NANOSB_MEMORY_BUDGET_MB` | Admission budget: total memory (MiB; default: 80% of host RAM) |
 | `NANOSB_CPU_BUDGET` | Admission budget: total vCPU (default: `2 × CPU count`) |
 | `NANOSB_DISK_BUDGET_MB` | Admission budget: minimum free disk (MiB) required to start (default: 2048) |
-| `NANOSB_SANDBOX_DISK_MB` | Default per-sandbox disk cap (MiB) when `disk` is unset |
+| `NANOSB_SANDBOX_DISK_MB` | Default disk cap (MiB) of a new sandbox without `disk`. One that is there keeps the size it was made with, whoever starts it |
 | `NANOSB_ADMISSION` | Set to `off` to disable admission control |
+| `NANOSB_HELPER_LOG` | File the `nanosb-runtime` helper appends its log to (made for your user alone; it grows without a limit, so set it to look for a fault, not for good; default: its standard error, which most SDKs discard) |
 | `NANOSB_GUEST_WAIT_SECS` | How long a start waits for the guest agent to answer before it fails (seconds; default: 90) |
 | `NANOSB_SESSION_IDLE_SECS` | How long a detached interactive agent session keeps running in the guest before it is killed (seconds; default `3600`, `0` = never) |
-| `NANOSB_EXEC_PROTOCOL` | Set to `1` to never offer exec channel v2 to the guest agent (compatibility escape hatch; disables persistent sessions) |
+| `NANOSB_EXEC_PROTOCOL` | Set to `1` to never offer exec channel v2 to the guest agent (compatibility escape hatch; disables persistent sessions, and a command that takes no input any more can't be ended) |
 
 ## Resource management & admission control
 
@@ -500,15 +560,21 @@ overridable via the `NANOSB_*` environment variables above.
 - The same budget governs `nanosb run`, `nanosb apply`, the TUI, and the
   supervisor; concurrent spawns are serialized with short-lived reservations.
 - `disk` and `max_pids` are per-sandbox and enforced by the supervisor / guest
-  cgroup. `max_inodes` and `io_bps` are reserved and not enforced.
+  cgroup. `max_inodes` and `io_bps` are
+  accepted and have no effect.
 - **Disk mode** (default for images on every OS): a sandbox boots from the
   image's shared read-only ext4 disk with its own writable ext4 disk stacked
   over it (overlayfs in the guest). The writable disk's size is the `disk`
   quota (16 GiB when unset), so a write past it fails in the guest with
   `No space left on device`. The disk is sparse (it uses host space only for
-  what was written), lives in the sandbox dir (stop/start keeps it,
-  `fresh_rootfs` resets it) and is what snapshots copy. Changing a sandbox's
-  `disk` quota recreates its writable disk. It has an ext4 journal (up to
+  what was written), lives in the sandbox dir (stop/start keeps it)
+  and is what snapshots copy. No start makes it anew for another size: with a larger
+  `disk` it grows at the next start, with its files; it never gets smaller, and a start with a
+  smaller `disk` says so (`nanosb restart --new-disk <sandbox>` then gives it a new one, and
+  the old one stays as `rw-other-size.ext4`). Nothing that the guest writes raises that size: a
+  disk that says it is larger than it was made is refused, and `--new-disk` keeps that one too. With `fresh_rootfs: true` each start has a new
+  disk; one from before that was set stays, once, as `rw-before-fresh.ext4` (on Windows
+  it is refused for a sandbox that works on its own disk: `workspace.mode: isolated`). It has an ext4 journal (up to
   64 MiB of the disk), so a sandbox that is killed, or whose VM process
   crashes, starts again with a sound disk; what the guest wrote in the last
   seconds and had not synced may be missing, as after a power cut. A VM never
@@ -521,9 +587,11 @@ overridable via the `NANOSB_*` environment variables above.
   the start fails and says so; `nanosb restart --new-disk <sandbox>` (or
   Recreate in the desktop app) gives it a new one: installed packages and
   other files on the disk are lost, its `state/` (conversations, sign-ins)
-  and its project stay. Only a damaged disk is ever replaced, and it is kept
+  and its project stay. Otherwise it replaces only a disk over a `disk_image` root that is another
+  image now, or one that is larger than its `disk`. The old one is kept
   as `rw-damaged.ext4` in the sandbox's folder until the sandbox runs on the
-  new one; if it does not start, the old one is put back. If that is cut short
+  new one; if it does not start, the old one is put back. One that is sound, and only
+  over another image, stays there for good, as `rw-other-image.ext4`. If that is cut short
   the same command goes on with the kept disk. A snapshot or fork of a running sandbox clones
   the disk in one step on APFS; elsewhere its VM is suspended while the disk
   is copied. `NANOSB_OCI_ROOTFS=dir` (macOS,
@@ -551,7 +619,9 @@ defaults:
   permissions: default
   workdir: /home/developer  # guest working directory (default: the guest home)
   workspace:
-    mode: isolated        # isolated (default) | shared
+    mode: shared          # isolated | shared: where the TUI's panels and, on
+                          # Windows, `nanosb apply` work; see "nanosb apply works
+                          # in the folder itself" below. Leave it out for the default
     fresh_rootfs: false
 
 sandboxes:
@@ -836,8 +906,15 @@ fixed mounted the source folder itself; recreate them to get a clone.
 *Import sandbox.yml*) is mounted directly at the project's `mount_point`: no
 clone and no `nanosb/<id>` branch are set up, whatever `workspace.mode` says,
 so the agent edits your folder and there is nothing to `/sync` or `/apply`.
-(The TUI's own panels from a `sandbox.yml` follow `workspace.mode`:
-`isolated` clones like `/add --project`, `shared` mounts the folder.)
+That holds on macOS, Linux and Windows. The one exception: on Windows a git project
+with `workspace.mode: isolated` **written in the file** is cloned to the sandbox's own
+disk. (The TUI's own panels from a `sandbox.yml` follow `workspace.mode` on every
+system: `isolated`, their default, clones like `/add --project`, `shared` mounts the
+folder.)
+
+On Windows the clone or folder is shared into the sandbox the same way. Files on NTFS are slower
+with many small files, and watchers in the sandbox do not see changes made on
+Windows; see [`docs/windows.md`](docs/windows.md#project-workspaces).
 
 Agent changes stay in the sandbox clone until you review them. From the TUI:
 
@@ -868,8 +945,17 @@ change everything in it, the project's real `.git` included: its settings, its
 hooks, its branches. git, and any program that runs git, obeys those the next
 time you use it there. Use a clone for an agent you don't trust with that.
 
-At teardown (`/kill`, `/destroy`, a sandbox that ended) each clone is
-auto-committed and its branch fetched back to `refs/nanosb/<id>`. If the agent
+A sandbox that is still being started when its panel is killed or the TUI is left
+(`/kill`, `/destroy`, `/quit`) is stopped too, also while it still waits for the
+sandbox's last run to end, and the clone made for that start is removed; what can't be undone is named.
+
+At teardown (`/kill`, `/destroy`) each clone is
+auto-committed, its branch fetched back to `refs/nanosb/<id>`, and the clone removed.
+When a sandbox ends by itself its work is saved there too, but the clone stays: `/restart`
+goes on in it. A panel that joined a sandbox which another program started (the desktop
+app, another TUI) leaves that sandbox's clone as it is at `/quit` and `/destroy`, and names
+it; only `/kill` saves and removes it,
+and asks first if git ignores files there: those are not saved, and go with the clone. If the agent
 left a clone on another branch or a detached HEAD with commits the branch
 lacks, that HEAD is saved too, under a new `refs/nanosb/<id>-moved-<n>` (never
 an existing ref), and the kill message says so. So is the HEAD of a clone whose
@@ -881,8 +967,9 @@ that was there, of an earlier sandbox with the same branch name or from before
 the agent rewrote its branch, is kept as `refs/nanosb/<id>-moved-<n>`. The
 agent's tags never become yours. A clone whose work could not
 be saved (its project was moved, the disk is full) is kept, with its panel, and
-the message names its path and why, while the other repositories of a
-multi-repo project are still saved and removed. `/kill` tries again;
+the message names its path and why. The other repositories of a multi-repo
+project are still saved; the clone goes as a whole, once all of them are.
+`/kill` tries again;
 `/kill --keep-clone` (in the desktop app *Close pane, keep the clone* and
 *Remove, keep the clone*) goes on without saving. Nothing removes such a clone
 any more but `nanosb cleanup`, which saves it first;
@@ -912,8 +999,12 @@ The clone is saved only once the sandbox has stopped, so
 what its agent writes until then is on the branch; if it does not stop in time
 (15 s in the TUI, 30 s in the desktop app) the panel and the clone stay and a
 message says so. The copy of a folder that is not a git repository is never
-deleted: the message names its path. `nanosb cleanup` skips a clone a running
-sandbox works in.
+deleted: the message names its path. `nanosb cleanup` skips a clone a sandbox works in
+that runs or is being started, also one that was started while its work was being saved, and
+one that several do (a fork), also when they are stopped,
+as they could not start without it: it names one to remove first (`nanosb rm`
+leaves the clone). When it takes the clone of a single stopped sandbox, it says
+(also with `--dry-run`) that this sandbox can't be started any more. `nanosb gc` skips every clone a sandbox still works in.
 
 `nanosb cleanup` and `nanosb gc` save each leftover clone the same way
 before removing it: uncommitted changes are auto-committed and the
@@ -926,9 +1017,8 @@ so). A HEAD the agent moved off that branch is saved under a new `-moved-<n>`
 ref too; a clone whose branch nothing names has its HEAD saved under
 `refs/nanosb/<id>-moved-<n>`. Neither command ever writes a ref named after
 the clone's HEAD (`refs/nanosb/main` may be another sandbox's work). Each
-sub-repo of a multi-repo clone is handled on its own, and a clone whose work
-could not all be saved is kept and listed ("Kept: …"), together with the
-folder holding it. `nanosb gc` also leaves alone every clone a saved session
+sub-repo of a multi-repo clone is saved on its own, and a clone whose work
+could not all be saved is kept whole and listed ("Kept: …"). `nanosb gc` also leaves alone every clone a saved session
 or a desktop pane (`$NANOSB_HOME/desktop/workspace.json`) holds (it skips
 clone collection when that file cannot be read), and finds each clone's
 project from its `origin` only when the clone sits in that project's own
@@ -937,11 +1027,22 @@ A new sandbox never writes over a clone that is there: its own takes the next
 free name (`<id>-2`).
 
 Project clones live in `$NANOSB_HOME/clones/<hash>/<id>` (default
-`~/.nanosandbox/clones`), the folder `nanosb gc` and `/disk` read. Clones
-made before they followed `NANOSB_HOME` stay in `~/.nanosandbox/clones`;
-with a custom `NANOSB_HOME`, `nanosb cleanup`, `nanosb gc` and the desktop's
-remove and launch reconcile look in both places, and new clones go to
-`$NANOSB_HOME/clones`.
+`~/.nanosandbox/clones`), the folder `nanosb gc` and `/disk` read.
+
+With a custom `NANOSB_HOME`, `~/.nanosandbox` is another home, and is only ever
+read. v0.3.0 kept clones, TUI sessions and settings there in spite of a
+`NANOSB_HOME`, so:
+
+- `nanosb sessions` lists the sessions it left, and `nanosb -r` / `--session <id>`
+  go on in a copy of the session and its clones under `$NANOSB_HOME`. It is refused
+  while a sandbox of either home runs in such a clone. `/destroy` removes the copy.
+- `nanosb gc`, `nanosb cleanup` and the desktop app leave its clones, whose sandboxes
+  they can't see, and name the command that handles them there:
+  `env -u NANOSB_HOME nanosb gc` (or `cleanup`), or for one that a saved session goes on
+  in `env -u NANOSB_HOME nanosb --session <id>`, then `/destroy`. A sandbox that works in
+  one of them is not started again; resume its session.
+- `projects.json`, `config.toml` and `agent_defaults.yaml` there are read as long as
+  `$NANOSB_HOME` has none (or the `agent_defaults.yaml` that the installer put there).
 
 Housekeeping: `/disk` shows state usage and `/gc` reclaims dead supervisor dirs,
 both under `$NANOSB_HOME` (default `~/.nanosandbox`); `/gc` checks each
@@ -956,7 +1057,8 @@ of:
 
 - **stopped** — a parseable `state.json` in a terminal state (`stopped` /
   `error`), and either no `control.sock` file or one that, like the dir, has
-  not changed for 10 minutes;
+  not changed for 10 minutes. One that is being started again (a start under
+  way, or a `.reserving` admission marker younger than 10 minutes) is kept;
 - **crashed** — a parseable `state.json` still in `starting` / `running`, the
   dir (and any `control.sock` file) unchanged for 10 minutes, and the
   supervisor provably dead: it started before the host's last boot (`sysctl
@@ -980,11 +1082,14 @@ explicitly with `nanosb rm <name>` (it refuses while the control socket
 answers or the owner PID is alive; `-f` stops it first).
 
 Other TUI commands: `/logs [n]` (console tail), `/stop [n|name]` (stop a
-sandbox, keep the panel), `/restart [n|name]` (re-boot it in place),
+sandbox, keep the panel), `/restart [n|name] [--discard-unsaved]` (re-boot it in place; the flag: make a stopped one again although its own disk has unsaved work, Windows),
 `/reconnect` (re-attach the panel's terminal to its running agent session,
 replaying the buffered screen; if the sandbox stopped, redeploy it from its
 saved config first), `/pause` and `/resume` (freeze/thaw a running
-sandbox), `/exec <cmd>` (run in an exec-channel sandbox),
+sandbox), `/env KEY=VALUE` (set a variable of the panel's sandbox: it gets it when it
+starts again, so the TUI offers to restart it, in the same project clone; `n` leaves
+that to a later `/restart`), `/env` (list the variables, never their values),
+`/exec <cmd>` (run in an exec-channel sandbox),
 `/mounts`, and `/apply` (fast-forward-merge `refs/nanosb/<id>` into your
 branch). Registered projects can be listed and switched with `/projects` and
 `/project <n|path>` — panels from different projects coexist in one TUI.

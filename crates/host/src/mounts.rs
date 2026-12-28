@@ -21,7 +21,9 @@ pub struct SandboxMount {
 pub fn read_mounts(root: &Path, sandboxes: &[String]) -> Vec<SandboxMount> {
     let mut out = Vec::new();
     for name in sandboxes {
-        let Ok(text) = std::fs::read_to_string(root.join(name).join("config.json")) else {
+        let Ok(text) =
+            std::fs::read_to_string(nanosb_protocol::dir_of(root, name).join("config.json"))
+        else {
             continue;
         };
         let v = match serde_json::from_str::<serde_json::Value>(&text) {

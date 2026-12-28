@@ -3,6 +3,7 @@
 pub mod boot;
 pub mod client;
 pub mod disk_swap;
+pub mod log_tail;
 pub mod save_progress;
 pub mod vm;
 
@@ -21,7 +22,14 @@ pub fn nanosb_home() -> PathBuf {
 
 /// Base directory for sandbox state: `<NANOSB_HOME>/sandboxes`.
 pub fn sandboxes_root() -> PathBuf {
-    nanosb_home().join("sandboxes")
+    nanosb_home().join(nanosb_platform::sys::home_dirs::SANDBOXES)
+}
+
+/// The folder of the sandbox called `name`, always one below
+/// [`sandboxes_root`]: text that is no name gives a path that can't be used
+/// ([`nanosb_protocol::dir_of`]).
+pub fn sandbox_dir(name: &str) -> PathBuf {
+    nanosb_protocol::dir_of(&sandboxes_root(), name)
 }
 
 /// Sandbox state as seen by the supervisor.
@@ -103,6 +111,30 @@ pub struct SupervisorState {
     /// files read as `false` (epic #288, TTY-4 #292).
     #[serde(default)]
     pub exec_ready: bool,
+    /// The supervisor is on its way out while `state` still says `starting` or
+    /// `running`: it was told to stop, or the sandbox ended. It never runs the
+    /// sandbox again ([`client::Life::Ending`]). Omitted from the file when
+    /// false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ending: bool,
+    /// Nobody saw how the run ended, as its supervisor went without a word (the
+    /// computer restarted, or it was killed): the `exit_code` 255 is none of its
+    /// program ([`client::ended_unseen`]). Omitted from the file when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ended_unseen: bool,
+    /// Somebody asked for the stop that is under way (beside [`Self::ending`],
+    /// which a supervisor also says when its program ended by itself). Omitted
+    /// from the file when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stop_asked: bool,
+}
+
+impl SupervisorState {
+    /// Whether the user is told [`client::ENDED_UNSEEN`]: nobody saw the end, and
+    /// nobody had asked for it.
+    pub fn gone_without_a_word(&self) -> bool {
+        self.ended_unseen && !self.stop_asked
+    }
 }
 
 /// What a [`StartFailure::reason`] says when the guest kernel found the
@@ -110,8 +142,8 @@ pub struct SupervisorState {
 /// ([`disk_swap`]).
 pub const DISK_DAMAGED: &str = "the sandbox's disk is damaged: give it a new one with `nanosb restart --new-disk <sandbox>` (installed packages and other files on the disk are lost; conversations and sign-ins are kept)";
 
-/// Whether the sandbox in `dir` last failed to start because its own disk is
-/// damaged.
+/// Whether the sandbox in `dir` last failed to start because of its own disk
+/// ([`StartFailure::disk_damaged`]).
 pub fn disk_damaged(dir: &std::path::Path) -> bool {
     client::SupervisorClient::at(dir.to_path_buf())
         .read_state()
@@ -126,13 +158,27 @@ pub struct StartFailure {
     pub phase: String,
     /// Why, in the runtime's words (one or more lines).
     pub reason: String,
+    /// The sandbox's own disk is damaged. `None`: written by a version that said
+    /// so only at the beginning of `reason` ([`DISK_DAMAGED`]), or not a failure
+    /// of the guest's boot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk_damaged: Option<bool>,
 }
 
 impl StartFailure {
-    /// Whether the start failed on the sandbox's own damaged disk
-    /// ([`DISK_DAMAGED`]).
+    /// Whether the sandbox's disk is sound, but was made over another image than the root is
+    /// now. It has files that are nowhere else.
+    pub fn over_another_image(&self) -> bool {
+        self.reason.contains(runtime_config::ROOT_IMAGE_CHANGED)
+    }
+
+    /// Whether the start failed on the sandbox's own disk, so that a new one helps: it is
+    /// damaged, or was made over another image than the root is now.
     pub fn disk_damaged(&self) -> bool {
-        self.reason.contains(DISK_DAMAGED)
+        self.over_another_image()
+            || self
+                .disk_damaged
+                .unwrap_or_else(|| self.reason.starts_with(DISK_DAMAGED))
     }
 }
 
@@ -274,6 +320,9 @@ mod tests {
             workload_ended: false,
             notices: Vec::new(),
             exec_ready: false,
+            ending: false,
+            ended_unseen: false,
+            stop_asked: false,
         }
     }
 
@@ -344,8 +393,7 @@ mod tests {
         failed.state = SandboxState::Error;
         failed.failure = Some(StartFailure {
             phase: boot::GUEST.into(),
-            reason: "the VM exited before its guest agent answered: Couldn't find or load libkrunfw.5.dylib".into(),
-        });
+            reason: "the VM exited before its guest agent answered: Couldn't find or load libkrunfw.5.dylib".into(), disk_damaged: None });
         let json = serde_json::to_string(&failed).unwrap();
         assert!(json.contains(r#""failure":{"phase":"guest""#), "{json}");
         assert_eq!(

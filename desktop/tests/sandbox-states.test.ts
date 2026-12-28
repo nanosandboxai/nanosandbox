@@ -67,7 +67,7 @@ const CAPS = ["lifecycle", "pause", "restart", "logs", "fs", "fs_write_relay", "
 type State = SandboxRow["state"];
 
 function row(state: State, over: Partial<SandboxRow> = {}): SandboxRow {
-  return { name: "web", image: "img", agent: "claude", model: null, state, overdue: false, saving_bytes: null, exit_code: null, ports: [], project: null, branch: null, started_at_ms: Date.now() - 60_000, labels: {}, ...over };
+  return { name: "web", image: "img", agent: "claude", model: null, state, overdue: false, saving_bytes: null, ends_with_run: null, exit_code: null, ports: [], project: null, branch: null, started_at_ms: Date.now() - 60_000, labels: {}, ...over };
 }
 
 async function mount(rows: SandboxRow[], selected: string | null = null) {
@@ -127,7 +127,10 @@ const TABLE: [string, Partial<SandboxRow>, string, boolean, string[], string[]][
   ["restarting", { overdue: true }, "Restarting", true, ["Kill"], ["Open terminal (off)", "Kill", "Restarting (busy)", "icon (off)", "••• (off)"]],
   ["removing", {}, "Removing", true, [], ["Start (off)", "••• (busy)"]],
   ["stopped", { exit_code: 0 }, "exited 0", false, ["Restart", "Remove"], ["Start", "•••"]],
-  ["error", { exit_code: 1 }, "error 1", false, ["Restart", "Remove"], ["Start", "Show log", "•••"]]
+  ["error", { exit_code: 1 }, "error 1", false, ["Restart", "Remove"], ["Start", "Show log", "•••"]],
+  // 255 is "not known", not an exit code.
+  ["stopped", { exit_code: 255 }, "stopped", false, ["Restart", "Remove"], ["Start", "•••"]],
+  ["error", { exit_code: 255 }, "error", false, ["Restart", "Remove"], ["Start", "Show log", "•••"]]
 ];
 
 describe("sandbox states", () => {

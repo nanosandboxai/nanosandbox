@@ -174,6 +174,26 @@ describe("input kinds: values", () => {
     expect(el.shadowRoot?.querySelector(".help.err")).toBeNull();
   });
 
+  it("the message of a field left by a press waits for the end of the click", async () => {
+    const el = await mount("nsb-text-field", (f) => (f.required = true));
+    const input = part<HTMLInputElement>(el, "input");
+    for (const end of ["pointerup", "pointercancel"]) {
+      el.touched = false;
+      window.dispatchEvent(new Event("pointerdown"));
+      input.dispatchEvent(new Event("blur"));
+      await settle(el);
+      expect(el.touched).toBe(false);
+      window.dispatchEvent(new Event(end));
+      expect(el.touched).toBe(false);
+      await new Promise((done) => setTimeout(done, 1));
+      expect(el.touched).toBe(true);
+    }
+    // The keyboard: at once.
+    el.touched = false;
+    input.dispatchEvent(new Event("blur"));
+    expect(el.touched).toBe(true);
+  });
+
   it("reportValidity shows the message without a blur", async () => {
     const el = await mount("nsb-text-field", (f) => {
       f.kind = "integer";

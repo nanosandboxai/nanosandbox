@@ -1486,17 +1486,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "docker_credential"
-version = "1.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "29547a1dc60885a552306986316bc9701ba120c1a8db6769fa68691529ad373d"
-dependencies = [
- "base64 0.22.1",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "document-features"
 version = "0.2.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2051,7 +2040,7 @@ dependencies = [
 
 [[package]]
 name = "gateway"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "aes-gcm",
  "base64 0.23.1",
@@ -3312,7 +3301,7 @@ dependencies = [
 
 [[package]]
 name = "libkrun-sys"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "libc",
 ]
@@ -3601,14 +3590,14 @@ dependencies = [
 
 [[package]]
 name = "nanosandbox-sdk"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "nanosb-client",
 ]
 
 [[package]]
 name = "nanosb-cli"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "arboard",
@@ -3621,6 +3610,7 @@ dependencies = [
  "dirs 7.0.0",
  "env_logger",
  "filetime",
+ "flate2",
  "indicatif",
  "libc",
  "log",
@@ -3637,6 +3627,7 @@ dependencies = [
  "sandbox",
  "serde",
  "serde_json",
+ "sha1-checked",
  "sha2 0.11.0",
  "tabled",
  "tempfile",
@@ -3652,11 +3643,14 @@ dependencies = [
 
 [[package]]
 name = "nanosb-client"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
+ "filetime",
+ "libc",
  "nanosb-platform",
  "nanosb-protocol",
  "serde_json",
+ "sha2 0.11.0",
  "tempfile",
  "vt100",
  "windows-sys 0.61.2",
@@ -3664,7 +3658,7 @@ dependencies = [
 
 [[package]]
 name = "nanosb-commands"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "sandbox",
  "tempfile",
@@ -3672,7 +3666,7 @@ dependencies = [
 
 [[package]]
 name = "nanosb-conformance"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "nanosb-client",
  "nanosb-platform",
@@ -3683,7 +3677,7 @@ dependencies = [
 
 [[package]]
 name = "nanosb-desktop"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "chacha20poly1305",
@@ -3723,7 +3717,7 @@ dependencies = [
 
 [[package]]
 name = "nanosb-ext4"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "flate2",
  "nanosb-platform",
@@ -3736,7 +3730,7 @@ dependencies = [
 
 [[package]]
 name = "nanosb-host"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -3754,7 +3748,7 @@ dependencies = [
 
 [[package]]
 name = "nanosb-mcp-broker"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -3774,26 +3768,29 @@ dependencies = [
 
 [[package]]
 name = "nanosb-platform"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "libc",
+ "serde_json",
  "sha2 0.11.0",
  "tempfile",
+ "url",
  "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "nanosb-protocol"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "serde",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]
 name = "nanosb-win-net"
 version = "0.1.0"
-source = "git+https://github.com/nanosandboxai/nanosanbox-win?rev=878a3c42af218c6e7b691a7c15280918bd3e4612#878a3c42af218c6e7b691a7c15280918bd3e4612"
+source = "git+https://github.com/nanosandboxai/nanosanbox-win?rev=f0187c2c2e60602181f11236129deaa09fbbb2dc#f0187c2c2e60602181f11236129deaa09fbbb2dc"
 dependencies = [
  "serde",
  "serde_json",
@@ -3805,7 +3802,7 @@ dependencies = [
 [[package]]
 name = "nanosb-win-setup"
 version = "0.1.0"
-source = "git+https://github.com/nanosandboxai/nanosanbox-win?rev=878a3c42af218c6e7b691a7c15280918bd3e4612#878a3c42af218c6e7b691a7c15280918bd3e4612"
+source = "git+https://github.com/nanosandboxai/nanosanbox-win?rev=f0187c2c2e60602181f11236129deaa09fbbb2dc#f0187c2c2e60602181f11236129deaa09fbbb2dc"
 dependencies = [
  "serde",
  "serde_json",
@@ -3816,7 +3813,7 @@ dependencies = [
 [[package]]
 name = "nanosb-win-vmm"
 version = "0.1.0"
-source = "git+https://github.com/nanosandboxai/nanosanbox-win?rev=878a3c42af218c6e7b691a7c15280918bd3e4612#878a3c42af218c6e7b691a7c15280918bd3e4612"
+source = "git+https://github.com/nanosandboxai/nanosanbox-win?rev=f0187c2c2e60602181f11236129deaa09fbbb2dc#f0187c2c2e60602181f11236129deaa09fbbb2dc"
 dependencies = [
  "krun-init-blob",
  "libkrun-via-libc",
@@ -5311,17 +5308,17 @@ dependencies = [
 
 [[package]]
 name = "runtime"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "async-trait",
  "chrono",
  "dirs 6.0.0",
- "docker_credential",
  "env_logger",
  "filetime",
  "flate2",
  "futures-util",
+ "hyper-util",
  "libc",
  "libkrun-sys",
  "log",
@@ -5355,7 +5352,7 @@ dependencies = [
 
 [[package]]
 name = "runtime-config"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -5514,7 +5511,7 @@ dependencies = [
 
 [[package]]
 name = "sandbox"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "chrono",

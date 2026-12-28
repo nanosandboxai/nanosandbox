@@ -8,11 +8,32 @@
 //! Unix only: these drive the libkrun driver (Unix socket console fds,
 //! virtiofs). The Windows driver's live coverage is the client live tests.
 #![cfg(unix)]
+#[path = "../../../../crates/client/tests/live_common/hub.rs"]
+mod hub;
+#[path = "../../../../crates/client/tests/live_common/images.rs"]
+mod images;
+use hub::hub;
 
 use runtime::config::SandboxConfig;
 use std::io::Read;
 use std::os::fd::AsRawFd;
 use std::time::{Duration, Instant};
+
+/// Alpine, pulled into the image store that the sandboxes here use.
+fn alpine() -> String {
+    let image = hub("alpine:latest");
+    images::pull_once(&image, |i| {
+        let pull = async {
+            let store = runtime::image::default_cache_dir();
+            let pulled = runtime::ImageManager::new(store)?.pull(i).await;
+            pulled.map(drop)
+        };
+        // (The caller's own async runtime can't wait here.)
+        let wait = || tokio::runtime::Runtime::new().unwrap().block_on(pull);
+        std::thread::scope(|s| s.spawn(wait).join().unwrap())
+    });
+    image
+}
 
 #[tokio::test]
 #[ignore]
@@ -25,7 +46,7 @@ async fn test_next_mode_console_boot() {
     }
 
     let (output_rx, output_tx) = std::os::unix::net::UnixStream::pair().unwrap();
-    let (_stderr_rx, stderr_tx) = std::os::unix::net::UnixStream::pair().unwrap();
+    let (mut stderr_rx, stderr_tx) = std::os::unix::net::UnixStream::pair().unwrap();
 
     let console = ConsoleSpec {
         stdin_fd: 0,
@@ -36,7 +57,7 @@ async fn test_next_mode_console_boot() {
 
     let mut config = SandboxConfig::builder()
         .name("test-next-console")
-        .image("alpine:latest")
+        .image(alpine())
         .cpus(1)
         .memory_mb(256)
         .runtime_mode(RuntimeMode::Next)
@@ -47,7 +68,7 @@ async fn test_next_mode_console_boot() {
     config.command = Some("/bin/sh".to_string());
     config.command_args = vec![
         "-c".to_string(),
-        "echo 'NEXT_MODE_CONSOLE_OK'; sleep 1".to_string(),
+        "echo 'NEXT_MODE_CONSOLE_OK'; echo ITS_STDERR >&2; sleep 1".to_string(),
     ];
 
     let start = Instant::now();
@@ -87,6 +108,14 @@ async fn test_next_mode_console_boot() {
         "Expected console output not found: {:?}",
         output_str
     );
+
+    // Nobody here takes out the line that ends the boot.
+    stderr_rx.set_nonblocking(true).unwrap();
+    let mut said = Vec::new();
+    let _ = stderr_rx.read_to_end(&mut said);
+    let said = String::from_utf8_lossy(&said);
+    assert!(said.contains("ITS_STDERR"), "{said}");
+    assert!(!said.contains("nanosb-boot-end"), "{said}");
 }
 
 #[tokio::test]
@@ -115,7 +144,7 @@ async fn test_next_mode_extra_mounts() {
 
     let mut config = SandboxConfig::builder()
         .name("test-next-mounts")
-        .image("alpine:latest")
+        .image(alpine())
         .cpus(1)
         .memory_mb(256)
         .runtime_mode(RuntimeMode::Next)
@@ -193,7 +222,7 @@ async fn test_next_mode_network() {
 
     let mut config = SandboxConfig::builder()
         .name("test-next-network")
-        .image("alpine:latest")
+        .image(alpine())
         .cpus(1)
         .memory_mb(256)
         .runtime_mode(RuntimeMode::Next)
@@ -268,7 +297,7 @@ async fn run_next_with_user(name: &str, user: &str, cmd: &str) -> String {
 
     let mut config = SandboxConfig::builder()
         .name(name)
-        .image("alpine:latest")
+        .image(alpine())
         .cpus(1)
         .memory_mb(256)
         .runtime_mode(RuntimeMode::Next)

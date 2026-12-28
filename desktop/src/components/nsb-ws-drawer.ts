@@ -27,7 +27,7 @@ import { bytes, cpuTitle, duration, memTitle } from "../format";
 import { fileSize, percent, uploadBlocked } from "../drawer";
 import { createFailed } from "../panes";
 import { statusLine } from "../sandbox-drawer";
-import { blocked, busyReason, isStopped, type Control, restartConfirm, snapshotLost, snapshotted } from "../sandboxes";
+import { blocked, busyReason, isStopped, type Control, endsWith, restartConfirm, restartEnds, snapshotLost, snapshotted } from "../sandboxes";
 import type { MenuEntry } from "@nanosandbox/ui/menu";
 import type { StatusTone } from "@nanosandbox/ui/status-dot";
 import "@nanosandbox/ui/button";
@@ -45,6 +45,7 @@ import { barIcon, kitIcon, type BarIconName } from "./icons";
 import "./nsb-drawer-snapshots";
 import "./nsb-panel-env";
 import type { EnvChangedDetail } from "./nsb-panel-env";
+import { endsNote } from "./nsb-ends-note";
 import "./nsb-sandbox-sessions";
 import "./nsb-sandbox-skills";
 import type { NsbSandboxSkills } from "./nsb-sandbox-skills";
@@ -651,6 +652,7 @@ export class NsbWsDrawer extends LitElement {
         this.confirm = {
           title: `Stop ${name}?`,
           body: `The sandbox shuts down and its terminal session ends. Its project clone and branch are kept; Start it again from Sandboxes.${snapshotLost(this.row)}`,
+          ends: endsWith(this.row),
           label: "Stop",
           run: async () => {
             await sandboxAction(name, "stop");
@@ -1171,7 +1173,7 @@ export class NsbWsDrawer extends LitElement {
       .open=${ask !== null}
       @close=${(e: CustomEvent<{ value: string }>) => e.target === e.currentTarget && this.restartClosed(e.detail.value)}
     >
-      ${RESTART_BODY}${snapshotLost(this.row)}
+      ${RESTART_BODY}${restartEnds(endsWith(this.row))}${snapshotLost(this.row)} ${endsNote(endsWith(this.row))}
       <nsb-button slot="actions" data-close="later">Later</nsb-button>
       <nsb-button slot="actions" variant="filled" data-close="restart" ?disabled=${this.acting() !== null} title=${this.acting() ?? nothing}>Restart now</nsb-button>
     </nsb-dialog>`;
@@ -1186,7 +1188,7 @@ export class NsbWsDrawer extends LitElement {
       .open=${c !== null}
       @close=${(e: CustomEvent<{ value: string }>) => void this.confirmClosed(e.detail.value)}
     >
-      ${c?.body ?? ""}
+      ${c?.body ?? ""} ${endsNote(c?.ends)}
       <nsb-button slot="actions" data-close="cancel">Cancel</nsb-button>
       <nsb-button slot="actions" variant="danger" solid data-close="confirm">${c?.label ?? "OK"}</nsb-button>
     </nsb-dialog>`;
@@ -1221,8 +1223,8 @@ export class NsbWsDrawer extends LitElement {
             ></nsb-sandbox-sessions>`}
         ${createFailed(pane)
           ? nothing
-          : html`<nsb-sandbox-skills class="skills" variant="panel" shared-bar .acting=${this.acting()} .sandbox=${pane.sandbox} .status=${pane.status.kind} .active=${this.active}></nsb-sandbox-skills>
-              <nsb-sandbox-mcp class="mcp" variant="panel" shared-bar .acting=${this.acting()} .sandbox=${pane.sandbox} .status=${pane.status.kind} .active=${this.active}></nsb-sandbox-mcp>`}
+          : html`<nsb-sandbox-skills class="skills" variant="panel" shared-bar .acting=${this.acting()} .sandbox=${pane.sandbox} .status=${pane.status.kind} .ends=${this.row?.ends_with_run ?? null} .active=${this.active}></nsb-sandbox-skills>
+              <nsb-sandbox-mcp class="mcp" variant="panel" shared-bar .acting=${this.acting()} .sandbox=${pane.sandbox} .status=${pane.status.kind} .ends=${this.row?.ends_with_run ?? null} .active=${this.active}></nsb-sandbox-mcp>`}
         ${this.renderFiles()}
       </div>
       ${this.renderChanges(pane)} ${this.renderUpload()} ${this.renderBar(pane)} ${this.renderSheets(pane)} ${this.renderConfirm()}
