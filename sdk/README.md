@@ -76,8 +76,19 @@ install is the only step needed.
 Provisioning is configured by environment variables: `NANOSB_HOME` (install
 root, default `~/.nanosandbox`), `NANOSB_VERSION` (runtime version to download,
 pinned to the SDK's release version), `NANOSB_RUNTIME_URL` (release base URL),
-`NANOSB_RUNTIME_SHA256` (expected sha256, verified), `NANOSB_OFFLINE=1` (never
+`NANOSB_RUNTIME_SHA256` (expected sha256), `NANOSB_OFFLINE=1` (never
 download), and `NANOSB_PROVISIONER` (explicit provisioner path).
+
+`NANOSB_HELPER_LOG=<file>` makes the helper that an SDK starts append its log to
+that file, readable by your user alone. The file grows without a limit: set it to
+look for a fault, not for good. Without it most SDKs discard the log.
+
+The bundle is checked against the sha256 published beside it
+(`<bundle>.sha256`), or against `NANOSB_RUNTIME_SHA256` when that is set.
+A mismatch installs nothing, and neither does a mirror (`NANOSB_RUNTIME_URL`)
+without that file: set `NANOSB_RUNTIME_SHA256` for it.
+The published checksum comes from the same place as the file, so it catches a
+damaged or mixed-up download, not a changed release.
 
 **Windows 11 x64.** All eight SDKs run on Windows against the same helper
 (`nanosb-runtime.exe`, WHP microVMs). An endpoint is still a path; it maps to
@@ -130,6 +141,9 @@ with ManagedRuntime() as rt:
     box.remove(force=True)
 ```
 
+`remove(force=True)` stops the sandbox first. Without `force` a sandbox that runs is refused
+(`invalid_state`): wait until it has stopped, or try again.
+
 Codex waits for stdin when it is not a TTY, so redirect it from `/dev/null`;
 this image uses `CODEX_API_KEY` for API-key auth. For Claude, use
 `claude --print "<prompt>"` with `ANTHROPIC_API_KEY`. See
@@ -145,6 +159,11 @@ the Rust reference client (`SandboxClient::image_*`, so also the Rust SDK). The
 other language SDKs do not expose it yet; its conformance scenario lives in
 `crates/conformance/scenarios/` (helper-only), outside the shared corpus.
 
+## Fields without effect
+
+`stat_virtualization` in a sandbox's spec is accepted and has no effect on any system
+yet. Leave it out.
+
 ## Error handling
 
 Wire errors are `{type:"error", code, message}` with stable codes:
@@ -159,6 +178,14 @@ when the spec has one and neither a `command` nor Docker; otherwise as root.
 For a sandbox with a `command` or Docker, add the optional
 `"workload_user": true` to the request passed to `exec_with` / `exec_stream`
 (Rust: `ExecRequest::workload_user`) to run as the `user` there as well.
+
+`start` / `restart` of a stopped sandbox needs its environment again: the values
+of `env` and `secret_env` are saved nowhere. Without them the call fails with
+`invalid_state` and their names; pass them to the same call (`start(env)`; Go
+`StartWithEnv`, Rust `start_with_env`, and the same for `restart`).
+
+When sending a large input to a session fails in the middle, a part of it was
+delivered: don't just send it again.
 
 Each SDK exposes the code plus helpers (`is_not_found`/`isNotFound`, …). Full
 table, accessors, and per-language handlers:
@@ -183,13 +210,22 @@ dotnet  run --project sdk/dotnet/conformance
 java    -cp sdk/kotlin/nanosandbox-sdk-kotlin.jar nanosandbox.kt.RunKt
 ```
 
-Expected: `41 passed, 0 failed`.
+Expected: `43 passed, 0 failed` (the 41 scenarios,
+`builders.json` and `late_error.json`).
 
 ## Real microVM end-to-end
 
-Beyond the scripted harness, each SDK has an **opt-in live test** that boots a
-real microVM through the nanosandbox runtime and drives the same operations as
-the Rust reference (`NANOSB_E2E=1`). See
+Beyond the scripted harness, the seven other SDKs have **opt-in live tests**
+(`NANOSB_E2E=1`) on real sandboxes: a smoke test, the
+[live corpus](conformance/README.md#the-live-corpus) (cases as data, run through
+each SDK's own methods) and the first use from an empty `NANOSB_HOME`. The Rust
+client has its own (`crates/client/tests/conformance_live.rs` and others).
+
+```bash
+python3 scripts/sdk/live.py            # all seven; or name some: python go
+```
+
+What it needs: [`docs/ci.md`](../docs/ci.md#the-sdks-live-tests). See also
 [`docs/live-verification.md`](../docs/live-verification.md) and
 [`docs/plans/2026-10-11-sdk-live-e2e-plan.md`](../docs/plans/2026-10-11-sdk-live-e2e-plan.md).
 
@@ -205,7 +241,7 @@ the Rust reference (`NANOSB_E2E=1`). See
 
 ```
 sdk/
-├── conformance/     # harness contract (SPEC.md) + 41 shared scenarios
+├── conformance/     # harness contract (SPEC.md) + 41 shared scenarios + the live corpus
 ├── rust/            # Rust client (re-exports nanosb-client) + ManagedRuntime
 ├── python/          # Python client + ManagedRuntime
 ├── typescript/      # TypeScript/Node client + ManagedRuntime

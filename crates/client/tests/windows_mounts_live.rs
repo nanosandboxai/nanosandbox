@@ -15,6 +15,11 @@
 //! exec agent of this tree. With an older one: `--skip patch_0007`. The host
 //! needs `git`.
 #![cfg(windows)]
+#[path = "live_common/hub.rs"]
+mod hub;
+#[path = "live_common/images.rs"]
+mod images;
+use hub::hub;
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
@@ -72,7 +77,11 @@ fn start_daemon(tag: &str) -> Daemon {
         assert!(Instant::now() < deadline, "helper never answered");
         std::thread::sleep(Duration::from_millis(100));
     }
-    Daemon { child, socket, dir }
+    let d = Daemon { child, socket, dir };
+    images::pull_once(&image(), |i| {
+        SandboxClient::connect(&d.socket)?.image_pull(i, |_| ())
+    });
+    d
 }
 
 fn image() -> String {
@@ -124,13 +133,17 @@ fn bind_ro_file_and_tmpfs_mounts() {
             .trim(),
         "guest-data"
     );
-    // Case-distinct names (NTFS share made case-sensitive).
-    let (code, out, err) = sh(
-        &sb,
-        "echo a > /data/Case && echo b > /data/case && cat /data/Case /data/case",
-    );
+    // The user's folder stays as it is: two spellings of a name are one file, in the
+    // sandbox and to programs on Windows, as on macOS. (In nanosandbox's own folders
+    // they are two: `dir_and_disk_image_volumes_persist_across_sandboxes`.)
+    let both = "echo a > /data/Case && echo b > /data/case && cat /data/Case /data/case && ls /data | grep -i case";
+    let (code, out, err) = sh(&sb, both);
     assert_eq!(code, 0, "{err}");
-    assert_eq!(out.split_whitespace().collect::<Vec<_>>(), ["a", "b"]);
+    assert_eq!(
+        out.split_whitespace().collect::<Vec<_>>(),
+        ["b", "b", "Case"]
+    );
+    assert_eq!(std::fs::read_to_string(rw.join("CASE")).unwrap(), "b\n");
 
     // Read-only bind: readable, not writable, and mounted ro.
     let (code, out, _) = sh(&sb, "cat /ro/readme.txt");
@@ -322,6 +335,12 @@ fn dir_and_disk_image_volumes_persist_across_sandboxes() {
         out.split_whitespace().collect::<Vec<_>>(),
         ["dir-vol", "disk-vol"]
     );
+    // A volume is nanosandbox's own folder: names that differ only in case are two
+    // files there, as on Linux.
+    let both = "echo a > /vol/Case && echo b > /vol/case && cat /vol/Case /vol/case";
+    let (code, out, err) = sh(&sb, both);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(out.split_whitespace().collect::<Vec<_>>(), ["a", "b"]);
     for v in [&dir_vol.name, &disk_vol.name] {
         sb.volume_remove(v).expect("volume remove");
     }
@@ -800,7 +819,7 @@ fn exec_agent_unit_tests_in_a_microvm() {
     let sb = client
         .create_with(
             // The workspace tests run git.
-            SandboxBuilder::new("docker.io/alpine/git:latest")
+            SandboxBuilder::new(hub("docker.io/alpine/git:latest"))
                 .name(format!("wagentut-{}", std::process::id()))
                 .memory_mb(1024)
                 .mount(dir.to_string_lossy(), "/t"),

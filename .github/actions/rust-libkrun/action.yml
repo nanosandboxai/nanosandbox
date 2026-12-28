@@ -1,0 +1,79 @@
+name: Rust with libkrun (Linux)
+description: >-
+  Rust 1.94.0 with clippy, the cargo cache, libclang, and the pinned libkrun.a
+  in LIBKRUN_LIB_DIR (cached by the hash of runtime/scripts/build-libkrun.sh,
+  which holds LIBKRUN_SHA). Needs a checkout with submodules first. docs/ci.md.
+
+inputs:
+  save-cargo-cache:
+    description: '"true" saves the cargo cache when its key missed; "false" only restores it.'
+    required: false
+    default: "false"
+
+runs:
+  using: composite
+  steps:
+    - name: Install build dependencies
+      shell: bash
+      run: bash runtime/scripts/ci/install-deps-apt.sh
+
+    - name: Install Rust toolchain
+      uses: dtolnay/rust-toolchain@1.94.0
+      with:
+        components: clippy
+
+    - name: Cache cargo
+      if: inputs.save-cargo-cache == 'true'
+      uses: actions/cache@v6
+      with:
+        path: |
+          ~/.cargo/registry
+          ~/.cargo/git
+          target
+        key: ${{ runner.os }}-mono-cargo-${{ hashFiles('Cargo.lock') }}
+        restore-keys: ${{ runner.os }}-mono-cargo-
+
+    - name: Restore cargo cache
+      if: inputs.save-cargo-cache != 'true'
+      uses: actions/cache/restore@v6
+      with:
+        path: |
+          ~/.cargo/registry
+          ~/.cargo/git
+          target
+        key: ${{ runner.os }}-mono-cargo-${{ hashFiles('Cargo.lock') }}
+        restore-keys: ${{ runner.os }}-mono-cargo-
+
+    - name: Resolve libclang for the libkrun build
+      shell: bash
+      run: |
+        set -euo pipefail
+        lib="$(find /usr/lib/llvm-*/lib /usr/lib /usr/lib/x86_64-linux-gnu /usr/local/lib -maxdepth 1 \
+                 \( -name 'libclang.so' -o -name 'libclang-*.so' -o -name 'libclang.so.*' \) \
+                 -print 2>/dev/null | sort -V | tail -1)"
+        if [ -z "$lib" ]; then
+          echo "::error::libclang.so not found; the libkrun build needs libclang-dev"
+          mapfile -t pkgs < <(dpkg -l 'libclang*-dev' | awk '/^ii/{print $2}')
+          [ "${#pkgs[@]}" -eq 0 ] || dpkg -L "${pkgs[@]}" 2>/dev/null | grep -i 'libclang' || true
+          exit 1
+        fi
+        echo "LIBCLANG_PATH=$(dirname "$lib")" >> "$GITHUB_ENV"
+
+    # No restore-keys: a libkrun.a built from another pin must never match.
+    - name: Cache libkrun
+      id: libkrun
+      uses: actions/cache@v6
+      with:
+        path: ~/.nanosandbox/lib/libkrun.a
+        key: libkrun-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('runtime/scripts/build-libkrun.sh') }}
+
+    - name: Build upstream libkrun
+      if: steps.libkrun.outputs.cache-hit != 'true'
+      shell: bash
+      run: bash runtime/scripts/build-libkrun.sh
+
+    # libkrun-sys/build.rs falls back to $HOME/.nanosandbox/lib; the tests
+    # that run with an isolated HOME must still find the library.
+    - name: Point the build at libkrun
+      shell: bash
+      run: echo "LIBKRUN_LIB_DIR=$HOME/.nanosandbox/lib" >> "$GITHUB_ENV"

@@ -1,14 +1,26 @@
 name: CI
 
-# Build and test checks for every push to main and every PR.
+# Build and test checks on GitHub's runners for every commit of every pull
+# request, every push to main, and by hand (docs/ci.md). Four groups: the
+# runtime runs first, and the TUI, desktop and SDK groups need it.
+# e2e.yml, linux-kvm.yml and release-windows.yml still have triggers of
+# their own until the live layer replaces them (docs/ci.md).
 # Releases are handled separately by release.yml on v* tags.
 
 on:
   push:
     branches: [main]
   pull_request:
-    branches: [main]
   workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A new commit replaces its pull request's older run; a push to main or a
+# manual run never cancels another.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
@@ -16,593 +28,6 @@ env:
 # Every job has a timeout-minutes of about twice its usual time (with room for
 # a cold cache), so a hang fails fast instead of running to GitHub's 6 h limit.
 jobs:
-  workspace-check:
-    name: Workspace check (no libkrun build)
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      # desktop/src-tauri (nanosb-desktop) is a workspace member; Tauri needs
-      # the WebKitGTK stack to build on Linux.
-      - name: Install Tauri system dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libsoup-3.0-dev \
-            libjavascriptcoregtk-4.1-dev librsvg2-dev libayatana-appindicator3-dev
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@1.94.0
-
-      - name: Cache cargo
-        uses: actions/cache@v6
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ runner.os }}-mono-cargo-${{ hashFiles('Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-mono-cargo-
-
-      # runtime/crates/libkrun-sys/build.rs tolerates a missing libkrun.a, so a
-      # plain `cargo check` needs neither libkrun nor libclang. Building libkrun
-      # (and the tests that link it) is the `rust` job's responsibility.
-      - name: Check full workspace
-        run: cargo check --workspace
-
-  rust:
-    name: Rust workspace checks
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-        with:
-          submodules: recursive
-
-      - name: Install build dependencies
-        run: bash runtime/scripts/ci/install-deps-apt.sh
-
-      # desktop/src-tauri (nanosb-desktop) is a workspace member; Tauri needs
-      # the WebKitGTK stack to build on Linux.
-      - name: Install Tauri system dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libsoup-3.0-dev \
-            libjavascriptcoregtk-4.1-dev librsvg2-dev libayatana-appindicator3-dev
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@1.94.0
-        with:
-          components: clippy
-
-      - name: Cache cargo
-        uses: actions/cache@v6
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ runner.os }}-mono-cargo-${{ hashFiles('Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-mono-cargo-
-
-      - name: Resolve libclang for the libkrun build
-        run: |
-          set -euo pipefail
-          lib="$(find /usr/lib/llvm-*/lib /usr/lib /usr/lib/x86_64-linux-gnu /usr/local/lib -maxdepth 1 \
-                   \( -name 'libclang.so' -o -name 'libclang-*.so' -o -name 'libclang.so.*' \) \
-                   -print 2>/dev/null | sort -V | tail -1)"
-          if [ -z "$lib" ]; then
-            echo "::error::libclang.so not found; the libkrun build needs libclang-dev"
-            mapfile -t pkgs < <(dpkg -l 'libclang*-dev' | awk '/^ii/{print $2}')
-            [ "${#pkgs[@]}" -eq 0 ] || dpkg -L "${pkgs[@]}" 2>/dev/null | grep -i 'libclang' || true
-            exit 1
-          fi
-          echo "LIBCLANG_PATH=$(dirname "$lib")" >> "$GITHUB_ENV"
-
-      - name: Build upstream libkrun
-        run: bash runtime/scripts/build-libkrun.sh
-
-      - name: Check full workspace
-        run: cargo check --workspace
-
-      - name: Unit tests (CLI/TUI)
-        run: cargo test -p nanosb-cli
-
-      - name: Unit tests (sandbox SDK + gateway)
-        run: cargo test -p sandbox -p gateway
-
-      - name: Sandbox builds without libkrun (no-vm)
-        run: |
-          cargo test -p sandbox --no-default-features --test no_vm
-          scripts/check-no-ffi.sh sandbox nanosb-host nanosb-commands nanosb-desktop nanosb-mcp-broker
-
-      - name: Unit tests (runtime)
-        run: cargo test -p runtime --lib
-
-      - name: Unit tests (protocol)
-        run: cargo test -p nanosb-protocol
-
-      # HOME points at a fresh temp dir so no desktop test can write into the
-      # real ~/.nanosandbox (clones, workspace.json, ...); it must stay clean.
-      - name: Unit tests (desktop core, isolated HOME)
-        run: |
-          set -euo pipefail
-          test_home="$(mktemp -d)"
-          # cargo/rustup live under the real HOME; keep finding them there.
-          export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
-          export RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
-          HOME="$test_home" cargo test -p nanosb-desktop
-          # The MCP sign-in broker crate (the live discovery test stays
-          # #[ignore]d: no --ignored here).
-          HOME="$test_home" cargo test -p nanosb-mcp-broker
-          HOME="$test_home" cargo clippy -p nanosb-mcp-broker --all-targets --no-deps -- -D warnings
-          if [ -e "$test_home/.nanosandbox" ]; then
-            echo "::error::desktop tests wrote into \$HOME/.nanosandbox"
-            find "$test_home/.nanosandbox" | head -20
-            exit 1
-          fi
-
-      # Same guard for the host, sandbox and CLI (lib + TUI) suites: HOME points
-      # at a fresh temp dir and `$HOME/.nanosandbox` must not appear
-      # (tests use TempDir / setup_in, never the real home).
-      - name: Unit tests (host, sandbox, cli, isolated HOME)
-        run: |
-          set -euo pipefail
-          test_home="$(mktemp -d)"
-          export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
-          export RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
-          HOME="$test_home" cargo test -p nanosb-host -p sandbox -p nanosb-cli
-          if [ -e "$test_home/.nanosandbox" ]; then
-            echo "::error::host/sandbox/cli tests wrote into \$HOME/.nanosandbox"
-            find "$test_home/.nanosandbox" | head -20
-            exit 1
-          fi
-
-      - name: Desktop IPC bindings are up to date
-        run: |
-          if [ -n "$(git status --porcelain -- desktop/src/ipc/bindings)" ]; then
-            echo "::error::desktop/src/ipc/bindings is stale; run cargo test -p nanosb-desktop and commit"
-            git status --porcelain -- desktop/src/ipc/bindings
-            exit 1
-          fi
-
-      # The ext4 builder's image tests run e2fsck -fn on what they build
-      # (e2fsprogs is on the runner) and the sparse-file tests use ext4 holes.
-      - name: Tests (ext4 image builder, sparse files)
-        run: cargo test -p nanosb-ext4 -p nanosb-platform
-
-  desktop-frontend:
-    name: Desktop frontend + UI kit (Vitest + Playwright + build)
-    runs-on: ubuntu-latest
-    timeout-minutes: 35
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Set up Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-          cache: npm
-          cache-dependency-path: |
-            ui/package-lock.json
-            desktop/package-lock.json
-
-      # @nanosandbox/ui (ui/) first: the desktop app links it (`file:../ui`)
-      # and type-checks its sources, which resolve Lit from ui/node_modules.
-      - name: Install UI kit
-        run: npm --prefix ui ci
-
-      - name: UI kit tests
-        run: npm --prefix ui test
-
-      # tsc, library build and the size gate (whole kit <= 32 KB gz, Lit excluded).
-      - name: UI kit type-check, build and size gate
-        run: npm --prefix ui run build
-
-      - name: Install
-        run: npm --prefix desktop ci
-
-      - name: Unit tests
-        run: npm --prefix desktop test
-
-      - name: Type-check and build
-        run: npm --prefix desktop run build
-
-      # Screen flows against vite + the dev-only mock IPC (no Tauri, no VM).
-      # Chromium runs every spec; WebKit (the macOS WebView's engine) the
-      # field and overlay specs (playwright.config.ts `webkit` project).
-      - name: Install Playwright browsers
-        working-directory: desktop
-        run: npx playwright install --with-deps chromium webkit
-
-      - name: Browser tests (Playwright)
-        run: npm --prefix desktop run test:e2e
-
-      # Budget: the app binary (excluding the bundled runtime) is <= 25 MB on
-      # macOS and Linux (22 MB for the Windows exe; docs/desktop.md, AGENTS.md).
-      # Built like `tauri build` builds it (custom-protocol: the frontend in
-      # desktop/dist is embedded). CI has no macOS job, so this gates the Linux
-      # x86_64 build; the macOS arm64 binary is gated in release.yml.
-      - name: Install Tauri system dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libsoup-3.0-dev \
-            libjavascriptcoregtk-4.1-dev librsvg2-dev libayatana-appindicator3-dev
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@1.94.0
-
-      - name: Cache cargo
-        uses: actions/cache@v6
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ runner.os }}-desktop-release-cargo-${{ hashFiles('Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-desktop-release-cargo-
-
-      - name: Desktop release binary size (<= 25 MB, Linux x86_64)
-        run: |
-          set -euo pipefail
-          cargo build --profile desktop-release -p nanosb-desktop --features tauri/custom-protocol
-          size=$(stat -c %s target/desktop-release/nanosb-desktop)
-          echo "nanosb-desktop (release, Linux x86_64): $size bytes"
-          if [ "$size" -gt $((25 * 1024 * 1024)) ]; then
-            echo "::error::nanosb-desktop is $size bytes, over the 25 MB budget"
-            exit 1
-          fi
-
-  host-layer:
-    name: Host layer (FFI/TUI-free)
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@1.94.0
-
-      - name: Build nanosb-host
-        run: cargo build -p nanosb-host
-
-      - name: Assert nanosb-host is engine/TUI-free
-        run: |
-          tree="$(cargo tree -p nanosb-host -e normal)"
-          if echo "$tree" | grep -qE 'libkrun-sys|ratatui|tui-term|arboard'; then
-            echo "::error::nanosb-host must not depend on the VM engine or the TUI"
-            echo "$tree" | grep -E 'libkrun-sys|ratatui|tui-term|arboard'
-            exit 1
-          fi
-
-      - name: Assert slim helper pulls no TUI deps
-        run: |
-          tree="$(cargo tree -p nanosb-cli --no-default-features --features runtime-host -e normal)"
-          if echo "$tree" | grep -qE 'ratatui|tui-term|arboard'; then
-            echo "::error::the slim helper (runtime-host) must not pull TUI deps"
-            echo "$tree" | grep -E 'ratatui|tui-term|arboard'
-            exit 1
-          fi
-
-  windows-host:
-    name: Windows host crates + slim helper
-    runs-on: windows-latest
-    timeout-minutes: 30
-    env:
-      # The Windows backend crates (nanosanbox-win: libkrun 2.0) need Rust
-      # 1.100; this overrides rust-toolchain.toml for this job only.
-      RUSTUP_TOOLCHAIN: "1.100.1"
-    defaults:
-      run:
-        # Git Bash (`bash -eo pipefail`): every command of a multi-line step
-        # counts. The default pwsh only reports the last one's exit code.
-        shell: bash
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@1.100.1
-        with:
-          # rustfmt: libkrun-via-libc's build script formats generated code.
-          components: clippy, rustfmt
-          # krun-init-blob (nanosb-win-vmm) cross-builds the musl guest init.
-          targets: x86_64-unknown-linux-musl
-
-      # clang + ld.lld for that musl cross-build (LLVM is preinstalled).
-      - name: LLVM on PATH
-        shell: pwsh
-        run: |
-          "C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
-
-      # Built first: nanosb-client's windows_helper_hello test runs this binary.
-      - name: Build slim helper for Windows
-        run: cargo build -p nanosb-cli --no-default-features --features runtime-host --bin nanosb-runtime
-
-      # Includes nanosb-client's windows_helper_hello (helper answers hello on
-      # a named pipe), so it is not run as a separate step.
-      - name: Test host-side crates
-        run: cargo test -p nanosb-platform -p nanosb-protocol -p nanosb-client -p nanosb-conformance -p nanosb-host -p nanosb-ext4
-
-      # Hosted runners have no WHP, so the live microVM tests run on the
-      # Windows test VM; the driver's and CLI's unit tests run here.
-      - name: Test the WHP driver and the CLI (unit)
-        run: |
-          cargo test -p runtime --lib
-          cargo test -p nanosb-cli --no-default-features --features runtime-host --lib --bins
-
-      - name: Clippy (Windows)
-        run: |
-          cargo clippy -p runtime --lib --tests -- -D warnings
-          cargo clippy -p nanosb-client -p nanosb-host -p nanosb-platform -p nanosb-ext4 --all-targets -- -D warnings
-          cargo clippy -p nanosb-cli --no-default-features --features runtime-host --all-targets -- -D warnings
-
-  desktop-windows:
-    name: Desktop app on Windows (core tests, frontend, NSIS installer)
-    runs-on: windows-latest
-    timeout-minutes: 75
-    env:
-      # Same toolchain as windows-host (the Windows backend crates need 1.100).
-      RUSTUP_TOOLCHAIN: "1.100.1"
-    defaults:
-      run:
-        # Git Bash (`bash -eo pipefail`): the same scripts as the Linux and
-        # macOS jobs, and every command of a multi-line step counts.
-        shell: bash
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@1.100.1
-        with:
-          components: clippy
-
-      - name: Cache cargo
-        uses: actions/cache@v6
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ runner.os }}-desktop-cargo-${{ hashFiles('Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-desktop-cargo-
-
-      - name: Set up Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-          cache: npm
-          cache-dependency-path: |
-            ui/package-lock.json
-            desktop/package-lock.json
-
-      # HOME, USERPROFILE and NANOSB_HOME point at a fresh temp dir so no
-      # desktop test can write into the real %USERPROFILE%\.nanosandbox
-      # (code that asks Windows for the profile folder, e.g. the `dirs` crate,
-      # ignores the environment, so the real one is checked too: its listing
-      # must not change).
-      - name: Unit tests + clippy (desktop core, isolated HOME / USERPROFILE / NANOSB_HOME)
-        run: |
-          set -euo pipefail
-          real_home="$(cygpath -u "$USERPROFILE")"
-          before="$(find "$real_home/.nanosandbox" 2>/dev/null | sort || true)"
-          test_home="$(mktemp -d)"
-          # cargo/rustup live under the real profile; keep finding them there.
-          export CARGO_HOME="${CARGO_HOME:-$real_home/.cargo}"
-          export RUSTUP_HOME="${RUSTUP_HOME:-$real_home/.rustup}"
-          USERPROFILE="$(cygpath -w "$test_home")"
-          NANOSB_HOME="$(cygpath -w "$test_home/nanosb-home")"
-          export HOME="$test_home" USERPROFILE NANOSB_HOME
-          cargo test -p nanosb-desktop
-          cargo clippy -p nanosb-desktop --all-targets --no-deps -- -D warnings
-          if [ -e "$test_home/.nanosandbox" ]; then
-            echo "::error::desktop tests wrote into %USERPROFILE%\\.nanosandbox (the test profile)"
-            find "$test_home/.nanosandbox" | head -20
-            exit 1
-          fi
-          after="$(find "$real_home/.nanosandbox" 2>/dev/null | sort || true)"
-          if [ "$before" != "$after" ]; then
-            echo "::error::desktop tests wrote into the real %USERPROFILE%\\.nanosandbox"
-            diff <(echo "$before") <(echo "$after") | head -20 || true
-            exit 1
-          fi
-
-      # @nanosandbox/ui (ui/) first: the desktop app links it (`file:../ui`).
-      - name: UI kit
-        run: |
-          npm --prefix ui ci
-          npm --prefix ui test
-
-      - name: Desktop frontend (Vitest, type-check, build)
-        run: |
-          npm --prefix desktop ci
-          npm --prefix desktop test
-          npm --prefix desktop run build
-
-      # Chromium only: WebKit runs on Linux (desktop-frontend), and the
-      # Windows app uses WebView2, which is Chromium.
-      - name: Browser tests (Playwright, chromium)
-        run: |
-          npx --prefix desktop playwright install chromium
-          npm --prefix desktop run test:e2e -- --project=chromium
-
-      # The installer build with a stub runtime (placeholder files in the
-      # Windows bundle layout): it proves the bundle config, the Windows
-      # branch of bundle-sidecars.sh and the NSIS step; release.yml
-      # (build-desktop-windows) builds it with the real runtime. Unsigned.
-      - name: NSIS installer (stub runtime, unsigned)
-        run: |
-          set -euo pipefail
-          stub="$(mktemp -d)"
-          mkdir -p "$stub/bin"
-          for f in nanosb-runtime.exe gvproxy.exe krun.dll libkrunfw.dll krun-init exec-agent; do
-            printf 'stub\n' > "$stub/bin/$f"
-          done
-          scripts/desktop/bundle-sidecars.sh "$stub" --target x86_64-pc-windows-msvc
-          npm --prefix desktop run tauri -- build \
-            --config src-tauri/tauri.bundle.conf.json --bundles nsis \
-            -- --profile desktop-release
-          # Windows budget 22 MB, not 15 (user decision 2026-12-17): panic
-          # unwinding stays on, and x86_64 MSVC unwind cleanup code and tables
-          # add ~7.8 MB over macOS / Linux.
-          size=$(stat -c %s target/desktop-release/nanosb-desktop.exe)
-          echo "nanosb-desktop.exe (desktop-release): $size bytes"
-          if [ "$size" -gt $((22 * 1024 * 1024)) ]; then
-            echo "::error::nanosb-desktop.exe is $size bytes, over the 22 MB Windows budget"
-            exit 1
-          fi
-          ls -la target/desktop-release/bundle/nsis/
-          ls target/desktop-release/bundle/nsis/*-setup.exe
-          scripts/desktop/bundle-sidecars.sh --clean
-
-      # install-desktop.ps1 / uninstall-desktop.ps1: Pester unit tests of
-      # their pure parts, then a real per-user install of the setup.exe just
-      # built (NANOSB_DESKTOP_ASSET + its checksum), the HKCU entry and the
-      # installed exe checked, and the uninstall, with pwsh and once more the
-      # documented way, Windows PowerShell 5.1 under `iex` (test/test_desktop_installer.ps1).
-      - name: Desktop installer scripts (Pester + install / uninstall of the built setup.exe)
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          Import-Module Pester -MinimumVersion 5.0
-          Invoke-Pester -Path test/desktop-installer.Tests.ps1 -Output Detailed -CI
-          # The newest: the cached target/ may hold an older version's setup.exe.
-          $setup = (Get-ChildItem target/desktop-release/bundle/nsis/*-setup.exe |
-            Sort-Object LastWriteTime -Descending | Select-Object -First 1).FullName
-          Write-Host "setup.exe under test: $setup"
-          pwsh -NoProfile -File test/test_desktop_installer.ps1 -Setup $setup
-          if ($LASTEXITCODE -ne 0) { throw "test_desktop_installer.ps1 failed (exit $LASTEXITCODE)" }
-
-  docker-coverage:
-    name: Docker-only modules at 100% line coverage
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-        with:
-          submodules: recursive
-
-      - name: Script tests (installer inode replacement, netfilter overlay)
-        run: |
-          bash test/test_install_replace.sh
-          bash test/test_netfilter_overlay.sh
-
-      - name: Install build dependencies
-        run: bash runtime/scripts/ci/install-deps-apt.sh
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@1.94.0
-        with:
-          components: llvm-tools-preview
-
-      - name: Install cargo-llvm-cov
-        uses: taiki-e/install-action@cargo-llvm-cov
-
-      - name: Cache cargo
-        uses: actions/cache@v6
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-            guest/crates/exec-agent/target
-          key: ${{ runner.os }}-docker-cov-${{ hashFiles('Cargo.lock', 'guest/crates/exec-agent/Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-docker-cov-
-
-      - name: Resolve libclang for the libkrun build
-        run: |
-          set -euo pipefail
-          lib="$(find /usr/lib/llvm-*/lib /usr/lib /usr/local/lib -maxdepth 1 \
-                   -name 'libclang.so' -print 2>/dev/null | sort -V | tail -1)"
-          if [ -z "$lib" ]; then
-            echo "::error::libclang.so not found; the libkrun build needs libclang-dev"
-            exit 1
-          fi
-          echo "LIBCLANG_PATH=$(dirname "$lib")" >> "$GITHUB_ENV"
-
-      - name: Build upstream libkrun
-        run: bash runtime/scripts/build-libkrun.sh
-
-      - name: Coverage (runtime firmware)
-        run: cargo llvm-cov --lib -p runtime --json --output-path cov-runtime.json
-
-      # The exec-agent is excluded from the workspace (see root Cargo.toml), so
-      # cargo resolves it standalone here; its pure modules live in the lib target.
-      - name: Coverage (guest exec-agent pure modules)
-        working-directory: guest/crates/exec-agent
-        run: cargo llvm-cov --lib --json --output-path "$GITHUB_WORKSPACE/cov-guest.json"
-
-      - name: Require 100% line coverage on the Docker-only modules
-        run: |
-          python3 scripts/ci/check-coverage.py \
-            --json cov-runtime.json cov-guest.json \
-            --require \
-              guest/crates/exec-agent/src/docker_plan.rs \
-              guest/crates/exec-agent/src/workload_user.rs \
-              runtime/crates/runtime/src/firmware.rs
-
-  # The exec-agent is excluded from the workspace (linux-only, own version), so
-  # nothing else exercises its bin target or the guest release builds.
-  # One job for the in-guest agent (main's musl cross-builds + the desktop
-  # branch's full test run): linux-only and outside the workspace, so the
-  # workspace jobs never build it; ubuntu-latest runs its tests natively.
-  exec-agent:
-    name: Guest exec-agent (tests + musl cross-builds)
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@1.94.0
-        with:
-          targets: aarch64-unknown-linux-musl,x86_64-unknown-linux-musl
-
-      - name: Cache cargo
-        uses: actions/cache@v6
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            guest/crates/exec-agent/target
-          key: ${{ runner.os }}-exec-agent-${{ hashFiles('guest/crates/exec-agent/Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-exec-agent-
-
-      # Every target: lib, bin and the lib's doc tests. Not `--locked`: the
-      # crate's own Cargo.lock still records the pre-0.3.0 package versions
-      # (release builds regenerate it too).
-      - name: Tests (lib, bin, doc tests)
-        working-directory: guest/crates/exec-agent
-        run: cargo test
-
-      # What root does for the workload user (identity, mounts, patches): these
-      # tests say SKIPPED above; here they run, or fail.
-      - name: Tests as root
-        working-directory: guest/crates/exec-agent
-        env:
-          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: sudo --preserve-env=NANOSB_REQUIRE_ROOT_TESTS
-          NANOSB_REQUIRE_ROOT_TESTS: "1"
-        run: cargo test --lib --bins
-
-      - name: Build release (aarch64-unknown-linux-musl)
-        working-directory: guest/crates/exec-agent
-        env:
-          RUSTFLAGS: -D warnings -C linker=rust-lld
-        run: cargo build --release --target aarch64-unknown-linux-musl
-
-      - name: Build release (x86_64-unknown-linux-musl)
-        working-directory: guest/crates/exec-agent
-        env:
-          RUSTFLAGS: -D warnings -C linker=rust-lld
-        run: cargo build --release --target x86_64-unknown-linux-musl
-
   docs:
     name: Docs accuracy gate
     runs-on: ubuntu-latest
@@ -628,28 +53,30 @@ jobs:
           name: cli-surface
           path: scripts/docs/cli-surface.json
 
-  # The desktop installer (`install-desktop.sh` / `uninstall-desktop.sh`):
-  # the Linux path runs on both runners, the .dmg path (hdiutil, codesign,
-  # quarantine) only on macOS. No network, no sudo.
-  desktop-installer:
-    name: Desktop installer scripts (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
-    # The job takes under a minute; the rest is room for a wait in GitHub's
-    # macOS runner queue, which the limit counts too.
-    timeout-minutes: 30
+  models:
+    name: Models registry gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Desktop installer tests
-        run: bash test/test_desktop_installer.sh
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
 
-      - name: Desktop update manifest tests
-        run: python3 -m unittest discover -s scripts/desktop -p 'test_*.py'
+      - name: Install PyYAML + pytest
+        run: pip install pyyaml pytest
+
+      - name: Validate models registry (schema v2 + provider prefixes)
+        run: python3 scripts/models/validate.py
+
+      - name: Unit tests (models tooling)
+        run: python -m pytest scripts/models -q
+
+      - name: Assert registry is in sync with its sources
+        run: python3 scripts/models/sync.py --check --offline
 
   agent-image-deps:
     name: Agent image dependency gate
@@ -684,28 +111,47 @@ jobs:
             exit 1
           fi
 
-  models:
-    name: Models registry gate
+  version-drift:
+    name: version drift
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 5
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+      - run: scripts/set-sdk-version.sh --check
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
+  runtime:
+    name: Runtime
+    uses: ./.github/workflows/checks-runtime.yml
 
-      - name: Install PyYAML + pytest
-        run: pip install pyyaml pytest
+  tui:
+    name: TUI
+    needs: runtime
+    uses: ./.github/workflows/checks-tui.yml
 
-      - name: Validate models registry (schema v2 + provider prefixes)
-        run: python3 scripts/models/validate.py
+  desktop:
+    name: Desktop
+    needs: runtime
+    uses: ./.github/workflows/checks-desktop.yml
 
-      - name: Unit tests (models tooling)
-        run: python -m pytest scripts/models -q
+  sdk:
+    name: SDK
+    needs: runtime
+    uses: ./.github/workflows/checks-sdk.yml
 
-      - name: Assert registry is in sync with its sources
-        run: python3 scripts/models/sync.py --check --offline
-
+  # The one result to require if branch protection is added: it fails when
+  # any check failed, was cancelled, or was skipped because the runtime
+  # group failed.
+  ci-ok:
+    name: All checks
+    if: always()
+    needs: [docs, models, agent-image-deps, version-drift, runtime, tui, desktop, sdk]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every check passed
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          jq -r 'to_entries[] | "\(.value.result)\t\(.key)"' <<<"$RESULTS"
+          jq -e 'all(.[]; .result == "success")' <<<"$RESULTS" >/dev/null \
+            || { echo "::error::a check failed, was cancelled or was skipped"; exit 1; }

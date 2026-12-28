@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import org.junit.jupiter.api.Test;
@@ -13,7 +14,7 @@ import org.junit.jupiter.api.Test;
 class HandshakeTest {
 
     /** Replies with one scripted line and records what the client writes. */
-    static final class ScriptedTransport implements Connection.Transport {
+    static class ScriptedTransport implements Connection.Transport {
         final ByteArrayOutputStream written = new ByteArrayOutputStream();
         private final ByteBuffer reply;
         boolean closed;
@@ -35,7 +36,7 @@ class HandshakeTest {
         }
 
         @Override
-        public void write(ByteBuffer src) {
+        public void write(ByteBuffer src) throws IOException {
             while (src.hasRemaining()) {
                 written.write(src.get());
             }
@@ -96,6 +97,23 @@ class HandshakeTest {
             NanosbError e = assertThrows(NanosbError.class, () -> c.open(t), v);
             assertEquals("incompatible_version", e.code(), v);
             assertTrue(t.closed, "connection closed after a failed handshake");
+        }
+    }
+
+    /** Frames are UTF-8 text cut anywhere: a character can be split between two reads. */
+    @Test
+    void aCharacterSplitBetweenTwoReadsIsKept() throws Exception {
+        String hello = helloOk("1.1.0") + "\n";
+        // One frame of 24 KB; whatever a read's size, one of these two offsets
+        // puts two-byte characters across its end.
+        for (String pad : new String[] {"", "a"}) {
+            String content = pad + "\u00e9".repeat(12 * 1024) + "\u20ac\ud83d\ude00";
+            String frame = "{\"type\":\"fs_content\",\"content\":\"" + content + "\"}";
+            try (Connection c = new Connection("unused")) {
+                c.open(new ScriptedTransport(hello + frame + "\n" + "{\"type\":\"ok\"}"));
+                assertEquals(content, c.recv().getStr("content"));
+                assertEquals("ok", c.recv().getStr("type"), "the next frame is whole");
+            }
         }
     }
 

@@ -38,7 +38,8 @@ fn require_host_volumes(capabilities: &[String]) -> Result<(), ApiError> {
 }
 
 /// A volume call's error, with an old helper's "sandbox name is required"
-/// (sent as `internal`) turned into [`OLD_HELPER`].
+/// (sent as `internal`; as `bad_request` since 0.4.0, which the app counts as
+/// internal too) turned into [`OLD_HELPER`].
 fn volume_error(e: nanosb_client::Error) -> ApiError {
     let err = ApiError::from(e);
     if err.code == ApiErrorCode::Internal && err.message.contains("sandbox name is required") {
@@ -352,16 +353,14 @@ mod tests {
     }
 
     /// Fallback: an old helper that still answers name-less verbs with its
-    /// `internal` "sandbox name is required" error.
+    /// "sandbox name is required" error, `internal` or `bad_request`.
     #[test]
     fn the_legacy_name_required_error_maps_to_the_same_message() {
         let root = tempfile::tempdir().unwrap();
         let h = FakeHelper::start();
-        for _ in 0..2 {
-            h.push_response(&Response::Error(ProtocolError::internal(
-                "sandbox name is required for this verb",
-            )));
-        }
+        let text = "sandbox name is required for this verb";
+        h.push_response(&Response::Error(ProtocolError::internal(text)));
+        h.push_response(&Response::Error(ProtocolError::bad_request(text)));
         let client = SandboxClient::connect(h.path()).unwrap();
         let err = list(&client, &caps(), root.path()).unwrap_err();
         assert_eq!(

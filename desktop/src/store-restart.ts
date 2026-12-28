@@ -5,7 +5,8 @@
 import { shortList } from "./bulk";
 import type { NotifyOptions } from "./notices";
 import { errorText } from "./errors";
-import { sandboxAction, toApiError } from "./ipc/client";
+import { sandboxAction, sandboxesList, toApiError } from "./ipc/client";
+import { endsWith } from "./sandboxes";
 import { sandboxSkillsApply, sandboxSkillsGet } from "./ipc/skills";
 import { sandboxMcpApply, sandboxMcpGet } from "./ipc/mcp";
 
@@ -99,6 +100,12 @@ export function deleteAndRestartNotice(base: NotifyOptions, out: ApplyOutcome): 
 export function usedDeleteBody(what: string, users: readonly string[], extra = ""): string {
   const them = users.length === 1 ? "that sandbox" : "those sandboxes";
   return `Used by ${shortList(users)}. Deleting removes ${what}${extra} from the store and from ${them}; running ones restart to drop it. Delete alone leaves ${users.length === 1 ? "it" : "them"} to load the change at ${users.length === 1 ? "its" : "their"} next Apply.`;
+}
+
+/** What a restart of `users` may end with their runs (`Confirm.ends`); nothing when the list can't be read (then none is restarted either). */
+export async function usersEnds(users: readonly string[]): Promise<string[]> {
+  const list = await sandboxesList().catch(() => null);
+  return endsWith(...(list?.rows ?? []).filter((r) => users.includes(r.name)));
 }
 
 /** A delete confirm's line when the sandboxes using it could not be read. */

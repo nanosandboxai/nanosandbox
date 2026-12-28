@@ -29,6 +29,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::big_blob;
 use crate::clone_worker::{in_time, io_problem, over_a_limit, problem, up_to, Problem};
+use crate::guest_end::{guests_of, Guests};
 use crate::lfs::{Pointer, Refused, Store, POINTER_MAX};
 use crate::looks::{self, Turn};
 use crate::user_repo::UserRepo;
@@ -96,6 +97,15 @@ impl Budget {
         if Instant::now() > self.until {
             self.hit.set(true);
             return Err(over_a_limit("reading its .git took too long"));
+        }
+        Ok(())
+    }
+
+    /// [`Budget::spend`] of nothing: whether there is time left.
+    fn in_time(&self) -> Result<(), String> {
+        if Instant::now() > self.until {
+            self.hit.set(true);
+            return Err(over_a_limit("reading its files took too long"));
         }
         Ok(())
     }
@@ -205,6 +215,8 @@ pub struct CloneGit {
     /// Where its HEAD and index are, to say so.
     own_path: PathBuf,
     clone: PathBuf,
+    /// The folder that was there when it was opened, where there are ids.
+    folder: Option<nanosb_platform::fs::FileId>,
     /// The clone's `HEAD`, as `ref: …` or an id.
     head: String,
     /// Its index when it was read.
@@ -218,9 +230,19 @@ pub struct CloneGit {
     git_path: PathBuf,
     source_objects: Option<PathBuf>,
     settings: Settings,
+    /// A link in the working tree is a link, not a file with its target in it.
+    links: bool,
+    /// A file the guest may not run is not to be run: so in a clone made for a
+    /// guest, not in a folder of the user's, where Windows keeps no modes.
+    modes: bool,
+    /// Entries of the host's index that [`settle`] changed: as they were, and as
+    /// they are now.
+    settled: Vec<(git2::IndexEntry, git2::IndexEntry)>,
     /// The agent's extra git worktrees: their name and where they are in the
     /// clone, if they are.
     worktrees: Vec<(String, Option<PathBuf>)>,
+    /// The first file whose mode a commit could not read, and why.
+    unread_mode: RefCell<Option<String>>,
     /// Contents in Git LFS: see [`Lfs`].
     lfs: RefCell<Lfs>,
     /// Of a look that comes by itself.
@@ -278,6 +300,80 @@ pub(crate) fn slashes(p: &Path) -> String {
     } else {
         s.into_owned()
     }
+}
+
+/// The VM of the sandbox that a clone is of, for who writes to its `.git`.
+#[derive(Debug, Clone, Copy)]
+pub enum Vm {
+    /// It may run: a lock file that is there is its git's.
+    Runs,
+    /// It is down, since then where that is known.
+    Down(Option<std::time::SystemTime>),
+}
+
+impl Vm {
+    /// That of `clone`, whose sandbox is down. A fork may still run in it.
+    pub(crate) fn of(clone: &Path) -> Self {
+        let homes = [
+            Some(nanosb_platform::sys::nanosb_home()),
+            crate::project::other_home(),
+        ];
+        let homes = homes.into_iter().flatten();
+        let guests = homes.map(|home| guests_of(&home.join("sandboxes"), clone));
+        guests.max().unwrap_or(Guests::Unknown).into()
+    }
+}
+
+impl From<Guests> for Vm {
+    fn from(guests: Guests) -> Self {
+        match guests {
+            Guests::Unknown => Self::Down(None),
+            Guests::Ended(end) => Self::Down(Some(end)),
+            Guests::Run => Self::Runs,
+        }
+    }
+}
+
+const INDEX_LOCK: &str = "index.lock";
+
+/// Take git's lock `name` in `dir`, which is at `at`.
+fn lock(dir: &Dir, at: &Path, name: &str, bytes: &[u8], vm: Vm) -> Result<(), String> {
+    free(dir, at, name, vm)?;
+    dir.create(name, bytes).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::AlreadyExists {
+            return held(at, name);
+        }
+        // (A full disk: what is left of ours would hold git up.)
+        let _ = dir.remove(name);
+        format!("writing to its .git: {e}")
+    })
+}
+
+/// `Err`: somebody has the lock `name`. One that a guest left goes: it is not newer than
+/// the end of its VM. A newer one is the user's own git's, which may be at work in the
+/// clone, or waits for an editor; and where the end is not known nobody can tell.
+fn free(dir: &Dir, at: &Path, name: &str, vm: Vm) -> Result<(), String> {
+    let made = match dir.file(name).and_then(|f| f.metadata()) {
+        Ok(m) => m.modified().ok(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        // (A link, or a folder: no git makes those.)
+        Err(_) => Some(std::time::SystemTime::UNIX_EPOCH),
+    };
+    let left = match (vm, made) {
+        (Vm::Down(Some(end)), Some(made)) => made <= end,
+        _ => false,
+    };
+    if left && dir.remove(name).is_ok() {
+        return Ok(());
+    }
+    Err(held(at, name))
+}
+
+fn held(at: &Path, name: &str) -> String {
+    format!(
+        "git is at work there, or was cut short: {} is there. If no git runs in it, delete that file and try again",
+        at.join(name).display()
+    )
 }
 
 impl CloneGit {
@@ -458,12 +554,15 @@ impl CloneGit {
             .and_then(|f| f.metadata().ok())
             .and_then(|m| m.modified().ok());
         optional("index", own.copy_out("index", &at.join("index"), index_max))?;
-        if let Some(time) = index_time {
-            let copy = std::fs::OpenOptions::new()
-                .write(true)
-                .open(at.join("index"));
-            let _ = copy.and_then(|f| f.set_modified(time));
-        }
+        let keep_time = || {
+            if let Some(time) = index_time {
+                let copy = std::fs::OpenOptions::new()
+                    .write(true)
+                    .open(at.join("index"));
+                let _ = copy.and_then(|f| f.set_modified(time));
+            }
+        };
+        keep_time();
         if source_objects.is_some() && at.join("index").exists() {
             std::fs::copy(at.join("index"), at.join(INDEX_READ)).map_err(made)?;
         }
@@ -482,12 +581,28 @@ impl CloneGit {
 
         let taken = take_objects(&git, git_path, &at, source_objects, budget)?;
         let nested = nested_lfs(&at.join("index"), &tree);
-        std::fs::write(at.join("config"), config(&git, clone, &settings, nested)?).map_err(made)?;
+        // On Windows the user's setting is off as a rule (Git for Windows), and
+        // says nothing of a clone that was given its links ([`fit_for_guest`]).
+        let links = (blind() || settings.symlinks) && !turned_off(&git, "symlinks");
+        let modes = !turned_off(&git, "filemode");
+        std::fs::write(
+            at.join("config"),
+            config(&git, clone, &settings, links, nested)?,
+        )
+        .map_err(made)?;
+        let mut settled = Vec::new();
+        if blind_to_modes() && at.join("index").exists() {
+            settled = settle(&at, &tree, settings.file_mode.then_some(modes), budget)?;
+            if !settled.is_empty() {
+                keep_time();
+            }
+        }
         // Only a save has a use for them.
         let worktrees = match (&worktree, source_objects) {
             (None, Some(_)) => find_worktrees(&tree, &git)?,
             _ => Vec::new(),
         };
+        let folder = nanosb_platform::fs::path_file_id(clone).ok();
         Ok(Self {
             dir,
             tree,
@@ -495,6 +610,7 @@ impl CloneGit {
             own: worktree,
             own_path: git_path.to_path_buf(),
             clone: clone.to_path_buf(),
+            folder,
             head,
             refs,
             odd_refs,
@@ -502,7 +618,11 @@ impl CloneGit {
             git_path: git_path.to_path_buf(),
             source_objects: source_objects.map(Path::to_path_buf),
             settings,
+            links,
+            modes,
+            settled,
             worktrees,
+            unread_mode: RefCell::default(),
             lfs: RefCell::default(),
             _turn: None,
         })
@@ -610,6 +730,42 @@ impl CloneGit {
         Ok(paths)
     }
 
+    /// What git ignores in the clone, so that a save does not have it: files, and
+    /// folders as one, with a `/`. Empty ones are left out: the places of a sandbox's
+    /// mounts are such.
+    pub fn ignored(&self) -> Result<Vec<String>, String> {
+        let repo = self.repo()?;
+        let statuses = repo
+            .statuses(Some(
+                git2::StatusOptions::new()
+                    .include_ignored(true)
+                    .recurse_ignored_dirs(false)
+                    .exclude_submodules(true),
+            ))
+            .map_err(|e| format!("its status: {e}"))?;
+        let ignored = statuses.iter().filter(|s| s.status().is_ignored());
+        let mut names: Vec<String> = ignored
+            .filter(|s| {
+                let path = s.path_bytes();
+                let Some(rel) = path_of(path.strip_suffix(b"/").unwrap_or(path)) else {
+                    return true;
+                };
+                // (Opened by handle: what is there is the agent's.)
+                match self.clone.join(&rel).symlink_metadata() {
+                    Ok(m) if m.is_dir() => {
+                        let all = self.tree.walk(&rel).and_then(|dir| dir.names_up_to(0));
+                        all.is_err()
+                    }
+                    Ok(m) => m.len() > 0,
+                    Err(_) => false,
+                }
+            })
+            .map(|s| String::from_utf8_lossy(s.path_bytes()).into_owned())
+            .collect();
+        names.sort();
+        Ok(names)
+    }
+
     /// A name for `paths` and what each of them holds now: another content, or
     /// another list, has another name.
     pub fn fingerprint(&self, paths: &[Vec<u8>]) -> Result<String, String> {
@@ -629,6 +785,9 @@ impl CloneGit {
                 .and_then(|(dir, name)| dir.kind(name).map_err(|e| e.kind()));
             match (kind, &at) {
                 (Ok(Kind::File { exec }), Ok((dir, name))) => {
+                    let exec = exec
+                        || (blind_to_modes()
+                            && dir.executable(name).is_ok_and(|x| x == Some(true)));
                     all.update(if exec { b"x" } else { b"f" });
                     let mut file = dir.file(name).map_err(|e| failed(&e))?;
                     let mut one = Sha256::new();
@@ -755,6 +914,17 @@ impl CloneGit {
                     .map_err(e("writing its tree"))?
             }
         };
+        // Files that went with their folder while they were read are no deletions.
+        let gone = match self.folder {
+            Some(id) => !nanosb_platform::fs::path_file_id(&self.clone).is_ok_and(|now| now == id),
+            None => !self.clone.exists(),
+        };
+        if gone {
+            return Err(format!(
+                "{} was moved or removed while it was read",
+                self.clone.display()
+            ));
+        }
         index.write().map_err(e("writing its index"))?;
         // (The index is written before the check below, as it always was. It
         // is the host's own copy, in the host's git directory: the clone is
@@ -824,15 +994,21 @@ impl CloneGit {
                 (LINK, repo.blob(&to).map_err(|e| failed(&e))?)
             }
             Ok(Kind::File { exec }) => {
-                let mode = match (!self.settings.file_mode, was) {
-                    // No such bit there: as it was.
-                    (true, Some((EXEC, _))) => EXEC,
-                    _ if exec && self.settings.file_mode => EXEC,
-                    _ => FILE,
+                let was_mode = was.map_or(FILE, |(mode, _)| mode);
+                let runs = match self.settings.file_mode {
+                    true if blind_to_modes() => dir.executable(name).unwrap_or_else(|e| {
+                        let mut unread = self.unread_mode.borrow_mut();
+                        unread.get_or_insert_with(|| format!("{shown}: {e}"));
+                        None
+                    }),
+                    true => Some(exec),
+                    // A user's git that has no use for modes: as it was.
+                    false => None,
                 };
+                let mode = mode_of(runs, was_mode, self.modes || !blind());
                 let mut file = dir.file(name).map_err(|e| failed(&e))?;
                 let size = file.metadata().map_err(|e| failed(&e))?.len();
-                if !self.settings.symlinks && matches!(was, Some((LINK, _))) && size < SMALL {
+                if !self.links && matches!(was, Some((LINK, _))) && size < SMALL {
                     let mut to = Vec::new();
                     std::io::Read::read_to_end(&mut file, &mut to).map_err(|e| failed(&e))?;
                     let id = repo.blob(&to).map_err(|e| failed(&e))?;
@@ -1047,6 +1223,12 @@ impl CloneGit {
         (lfs.missing.iter().cloned().collect(), came)
     }
 
+    /// A file whose mode a commit could not read, and why: it was saved with the
+    /// mode git had, or as one that may not be run.
+    pub(crate) fn unread_mode(&self) -> Option<String> {
+        self.unread_mode.borrow().clone()
+    }
+
     pub(crate) fn lfs_came_into(&self, refs: impl Iterator<Item = String>) {
         self.lfs.borrow_mut().came.extend(refs);
     }
@@ -1074,8 +1256,7 @@ impl CloneGit {
             _ => false,
         };
         let unset = matches!(AttrValue::always_bytes(text), AttrValue::Unspecified);
-        let auto = text == Some(b"auto")
-            || (unset && !always && matches!(&*self.settings.autocrlf, "true" | "input"));
+        let auto = text == Some(b"auto") || (unset && !always && self.settings.autocrlf == "input");
         let ident = matches!(AttrValue::always_bytes(attr("ident")), AttrValue::True);
         let size = file.metadata().map_err(|e| e.to_string())?.len();
         if (always || auto || ident) && size <= TEXT_MAX {
@@ -1317,16 +1498,16 @@ impl CloneGit {
     }
 
     /// [`CloneGit::write_back_with`] where no file was committed.
-    pub fn write_back(&self, down: bool) -> Result<(), String> {
-        self.write_back_with(down, None)
+    pub fn write_back(&self, vm: Vm) -> Result<(), String> {
+        self.write_back_with(vm, None)
     }
 
     /// Tell the clone, which lives on, what was committed here: the new
     /// objects, its branch (or detached HEAD) and its index. Only over what
-    /// was read, so nothing the agent did since is lost. `down`: its VM is
-    /// gone, so a lock file that is there is stale.
+    /// was read, so nothing the agent did since is lost. `vm`: whether a
+    /// lock file that is there can be one its guest left.
     /// `lfs`: the project's store, which has the contents of new files in Git LFS.
-    pub(crate) fn write_back_with(&self, down: bool, lfs: Option<&Store>) -> Result<(), String> {
+    pub(crate) fn write_back_with(&self, vm: Vm, lfs: Option<&Store>) -> Result<(), String> {
         let e = |e: std::io::Error| format!("writing to its .git: {e}");
         let Some(new) = self.host_head() else {
             return Ok(());
@@ -1357,38 +1538,74 @@ impl CloneGit {
         if let Some(store) = lfs {
             self.write_back_lfs(store).map_err(e)?;
         }
+        self.unsettle()?;
         // Its index is locked first, as its own git does: while that is at work,
         // or after it was, nothing is changed. (A worktree has one of its own.)
         let own = self.own.as_ref().unwrap_or(&self.git);
         let index = std::fs::read(self.dir.path().join("index")).map_err(e)?;
-        const LOCK: &str = "index.lock";
-        if down {
-            let _ = own.remove(LOCK);
-        }
-        own.create(LOCK, &index).map_err(|err| {
-            if err.kind() == std::io::ErrorKind::AlreadyExists {
-                let at = self.own_path.join(LOCK);
-                return format!(
-                    "git is at work there, or was cut short: {} is there. If no git runs in it, delete that file and try again",
-                    at.display()
-                );
-            }
-            // (A full disk: what is left of ours would hold git up.)
-            let _ = own.remove(LOCK);
-            e(err)
-        })?;
+        lock(own, &self.own_path, INDEX_LOCK, &index, vm)?;
         let done = self
-            .move_head(new, down)
-            .and_then(|()| own.rename(LOCK, "index").map_err(e));
+            .move_head(new, vm)
+            .and_then(|()| own.rename(INDEX_LOCK, "index").map_err(e));
         if done.is_err() {
-            let _ = own.remove(LOCK);
+            let _ = own.remove(INDEX_LOCK);
         }
         done
     }
 
+    /// Whether nobody's git holds what [`CloneGit::write_back`] writes: for who changes
+    /// the files first.
+    pub fn is_free(&self, vm: Vm) -> Result<(), String> {
+        let own = self.own.as_ref().unwrap_or(&self.git);
+        free(own, &self.own_path, INDEX_LOCK, vm)?;
+        let Some(name) = self.head.strip_prefix("ref: ") else {
+            return free(own, &self.own_path, "HEAD.lock", vm);
+        };
+        let (folder, last) = name.rsplit_once('/').unwrap_or(("", name));
+        match self.git.walk(Path::new(folder)) {
+            Ok(dir) => free(
+                &dir,
+                &self.git_path.join(folder),
+                &format!("{last}.lock"),
+                vm,
+            ),
+            // (Its ref is packed.)
+            Err(_) => Ok(()),
+        }
+    }
+
+    /// After git on the host wrote files into the working tree (a reset): have
+    /// them be what they are to the guest ([`blind`]).
+    pub fn fit_work_tree(&self) -> Result<(), String> {
+        if blind_to_modes() {
+            fit_files(&self.repo()?, &self.tree, self.links, self.modes)?;
+        }
+        Ok(())
+    }
+
+    /// Take back in the host's index what [`settle`] changed there and no commit
+    /// took: the clone's own git sees these files itself, and git on the host
+    /// refuses to write over a file it was told to take as it is (a reset).
+    pub fn unsettle(&self) -> Result<(), String> {
+        if self.settled.is_empty() {
+            return Ok(());
+        }
+        let e = |e: git2::Error| format!("its index: {e}");
+        let mut index = git2::Index::open(&self.dir.path().join("index")).map_err(e)?;
+        for (was, set) in &self.settled {
+            let now = path_of(&set.path).and_then(|p| index.get_path(&p, 0));
+            if now.is_some_and(|now| {
+                (now.mode, now.id, now.flags, now.mtime) == (set.mode, set.id, set.flags, set.mtime)
+            }) {
+                index.add(was).map_err(e)?;
+            }
+        }
+        index.write().map_err(e)
+    }
+
     /// Have the clone's branch, or its detached HEAD, hold `new`, if it is as it
     /// was read, while the agent runs its index too.
-    fn move_head(&self, new: Oid, down: bool) -> Result<(), String> {
+    fn move_head(&self, new: Oid, vm: Vm) -> Result<(), String> {
         let e = |e: std::io::Error| format!("writing to its .git: {e}");
         let own = self.own.as_ref().unwrap_or(&self.git);
         // (What git notes in the index of files it looked at is no change.)
@@ -1396,26 +1613,22 @@ impl CloneGit {
             let now = own.read("HEAD", SMALL).unwrap_or_default();
             let now = String::from_utf8_lossy(&now).trim().to_string();
             now.replacen("ref:", "", 1).trim() == self.head.replacen("ref:", "", 1).trim()
-                && (down || self.index_is_as_read(own))
+                && (matches!(vm, Vm::Down(_)) || self.index_is_as_read(own))
         };
-        let locked = |dir: &Dir, name: &str, same: &dyn Fn() -> bool| {
-            let lock = format!("{name}.lock");
-            if down {
-                let _ = dir.remove(&lock);
-            }
-            dir.create(&lock, format!("{new}\n").as_bytes())
-                .map_err(e)?;
+        let locked = |dir: &Dir, at: &Path, name: &str, same: &dyn Fn() -> bool| {
+            let file = format!("{name}.lock");
+            lock(dir, at, &file, format!("{new}\n").as_bytes(), vm)?;
             let done = match same() {
-                true => dir.rename(&lock, name).map_err(e),
+                true => dir.rename(&file, name).map_err(e),
                 false => Err("the agent changed it meanwhile".to_string()),
             };
             if done.is_err() {
-                let _ = dir.remove(&lock);
+                let _ = dir.remove(&file);
             }
             done
         };
         let Some(name) = self.head.strip_prefix("ref: ") else {
-            return locked(own, "HEAD", &head_same);
+            return locked(own, &self.own_path, "HEAD", &head_same);
         };
         let mut dir = self.git.walk(Path::new("")).map_err(e)?;
         let parts: Vec<&str> = name.split('/').collect();
@@ -1423,11 +1636,250 @@ impl CloneGit {
         for f in folders {
             dir = dir.make_dir(f).map_err(e)?;
         }
-        locked(&dir, last, &|| {
+        let at = self.git_path.join(folders.join("/"));
+        locked(&dir, &at, last, &|| {
             head_same()
                 && read_refs(&self.git, &Budget::save())
                     .is_ok_and(|(refs, _)| refs.get(name) == self.refs.get(name))
         })
+    }
+}
+
+/// Whether git on this system can't see links in a clone as its guest has them:
+/// on Windows, where they are kept as WSL keeps them.
+fn blind() -> bool {
+    #[cfg(test)]
+    if BLIND.get() {
+        return true;
+    }
+    cfg!(windows)
+}
+
+/// Whether it can't see there which files may be run: on macOS too, where the
+/// guest's modes are kept beside the files' own.
+fn blind_to_modes() -> bool {
+    blind() || cfg!(target_os = "macos")
+}
+
+/// `GIT_INDEX_ENTRY_VALID`: git takes the file for unchanged, unread.
+const VALID: u16 = 0x8000;
+
+/// Call `f` with each file and link of `index` (not one of a conflict), the folder
+/// of `tree` it is in, its name there, and whether git on this system may not see
+/// all of it ([`Dir::hidden`]). A folder is listed once, however often the index
+/// comes back to it from the folders in it; `in_time` ends it.
+fn each_file(
+    index: &git2::Index,
+    tree: &Dir,
+    in_time: &dyn Fn() -> Result<(), String>,
+    mut f: impl FnMut(git2::IndexEntry, &Dir, &OsStr, bool) -> Result<(), String>,
+) -> Result<(), String> {
+    let mut above = None;
+    let mut dir = None;
+    // Not the folders themselves: they are open while they are kept.
+    let mut listed: HashMap<PathBuf, Option<HashSet<OsString>>> = HashMap::new();
+    for entry in index.iter() {
+        in_time()?;
+        let file = matches!(entry.mode, FILE | EXEC | LINK) && (entry.flags >> 12) & 3 == 0;
+        let Some(path) = path_of(&entry.path).filter(|_| file) else {
+            continue;
+        };
+        let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
+            continue;
+        };
+        if above.as_deref() != Some(folder) {
+            dir = tree.walk(folder).ok();
+            above = Some(folder.to_path_buf());
+            if let (Some(dir), false) = (&dir, listed.contains_key(folder)) {
+                #[cfg(all(test, unix))]
+                tests::LISTED.set(tests::LISTED.get() + 1);
+                listed.insert(folder.to_path_buf(), dir.hidden().unwrap_or_default());
+            }
+        }
+        if let Some(dir) = &dir {
+            let hidden = listed.get(folder).and_then(|h| h.as_ref());
+            let more = hidden.is_none_or(|h| h.contains(name));
+            f(entry, dir, name, more)?;
+        }
+    }
+    Ok(())
+}
+
+/// Git's mode of a file its owner may run, or not, or that has no mode (`runs`),
+/// and that git had as `was`. `off`: also a file that may not be run any more.
+fn mode_of(runs: Option<bool>, was: u32, off: bool) -> u32 {
+    match runs {
+        Some(true) => EXEC,
+        Some(false) if off || was != EXEC => FILE,
+        _ if was == EXEC => EXEC,
+        _ => FILE,
+    }
+}
+
+/// Tell the host's index in `at` what the working tree `tree` really holds where
+/// git on Windows can't see it: a link the guest made is an empty file to git, or
+/// one it can't open, which ended every look and save. Each becomes an entry that
+/// says where it leads and that git takes as it is; compared with HEAD it shows
+/// as what it is. So does a file whose mode the guest changed ([`mode_of`] with
+/// `off`; `None`: the user's git has no use for modes).
+/// Returns the entries as they were and as they are now, for
+/// [`CloneGit::unsettle`].
+fn settle(
+    at: &Path,
+    tree: &Dir,
+    off: Option<bool>,
+    budget: &Budget,
+) -> Result<Vec<(git2::IndexEntry, git2::IndexEntry)>, String> {
+    let e = |e: git2::Error| format!("its index: {e}");
+    let repo = git2::Repository::open(at).map_err(e)?;
+    // (One that can't be read is for git to name, where it needs it.)
+    let Ok(mut index) = repo.index() else {
+        return Ok(Vec::new());
+    };
+    let mut done = Vec::new();
+    each_file(
+        &index,
+        tree,
+        &|| budget.in_time(),
+        |entry, dir, name, more| {
+            if !more && cfg!(windows) {
+                return Ok(());
+            }
+            let mut new = copy_of(&entry);
+            match dir.kind(name) {
+                Ok(Kind::Link) if blind() => {
+                    // (One that can't be read is for the commit to name.)
+                    let Ok(to) = dir.read_link(name) else {
+                        return Ok(());
+                    };
+                    new.mode = LINK;
+                    new.id = repo.blob(&to).map_err(e)?;
+                    new.flags |= VALID;
+                }
+                Ok(Kind::File { exec }) if entry.mode != LINK => {
+                    let Some(off) = off else {
+                        return Ok(());
+                    };
+                    // (Else the host's own mode counts.)
+                    let runs = match more {
+                        true => dir.executable(name).unwrap_or_default(),
+                        false => Some(exec),
+                    };
+                    new.mode = mode_of(runs, entry.mode, off);
+                    if new.mode == entry.mode {
+                        return Ok(());
+                    }
+                }
+                _ => return Ok(()),
+            }
+            done.push((entry, new));
+            Ok(())
+        },
+    )?;
+    for (_, new) in &done {
+        index.add(new).map_err(e)?;
+    }
+    if !done.is_empty() {
+        index.write().map_err(e)?;
+    }
+    Ok(done)
+}
+
+/// Finish the files of the new clone `cloned` for its guest where git on this
+/// system could not ([`blind`]), and say so in the clone's settings. What the
+/// volume can't keep (FAT) stays as git made it.
+pub(crate) fn fit_for_guest(cloned: &git2::Repository) -> Result<(), String> {
+    let Some(root) = cloned.workdir().filter(|_| blind()) else {
+        return Ok(());
+    };
+    let failed = |e: std::io::Error| format!("the clone could not be opened: {e}");
+    let tree = Dir::open(root).map_err(failed)?;
+    let git = tree.dir(".git").map_err(failed)?;
+    const PROBE: &str = "nanosb-probe";
+    let links = git.make_link(PROBE, b"x").is_ok();
+    let _ = git.remove(PROBE);
+    let modes = git
+        .create(PROBE, b"")
+        .and_then(|()| git.set_executable(PROBE, true));
+    let _ = git.remove(PROBE);
+    let (links, modes) = fit_files(cloned, &tree, links, modes.is_ok())?;
+    let own = cloned
+        .config()
+        .and_then(|c| c.open_level(git2::ConfigLevel::Local));
+    own.and_then(|mut c| {
+        c.set_bool("core.symlinks", links)?;
+        c.set_bool("core.filemode", modes)
+    })
+    .map_err(|e| format!("the clone's settings could not be written: {e}"))
+}
+
+/// Have the files of `tree`, as git on this system wrote them from the index of
+/// `repo`, be what they are to the guest: with `links` a file with a link's
+/// target in it becomes the link, with `modes` the files git has as executable
+/// are, and the others are not. Returns for each whether all of it is so.
+fn fit_files(
+    repo: &git2::Repository,
+    tree: &Dir,
+    mut links: bool,
+    mut modes: bool,
+) -> Result<(bool, bool), String> {
+    let index = repo.index().map_err(|e| format!("its index: {e}"))?;
+    let (give_links, give_modes) = (links, modes);
+    each_file(&index, tree, &in_time, |entry, dir, name, more| {
+        if !matches!(dir.kind(name), Ok(Kind::File { .. })) {
+            return Ok(());
+        }
+        if entry.mode != LINK {
+            let runs = entry.mode == EXEC;
+            // (A file without a mode is one that may not be run.)
+            let right = !give_modes
+                || !(runs || more || !cfg!(windows))
+                || dir.executable(name).unwrap_or_default().unwrap_or(false) == runs;
+            modes &= right || dir.set_executable(name, runs).is_ok();
+            return Ok(());
+        }
+        let to = repo.find_blob(entry.id).map_err(|e| e.to_string())?;
+        let to = to.content();
+        // (Anything else is the agent's.)
+        if give_links && dir.read(name, SMALL).is_ok_and(|text| text == to) {
+            let done = dir.remove(name).and_then(|()| dir.make_link(name, to));
+            if done.is_err() {
+                links = false;
+                let shown = name.to_string_lossy();
+                dir.create(name, to)
+                    .map_err(|e| format!("{shown} could not be written: {e}"))?;
+            }
+        }
+        Ok(())
+    })?;
+    Ok((links, modes))
+}
+
+/// Whether the settings of the clone with the git directory `git` turn `core.<name>`
+/// off: `symlinks`, it was made with its links as files; `filemode`, it keeps no
+/// modes. They are the agent's, and not opened as settings: these two say only
+/// how its own files are read.
+fn turned_off(git: &Dir, name: &str) -> bool {
+    let text = git.read("config", SMALL).unwrap_or_default();
+    let text = String::from_utf8_lossy(&text).to_lowercase();
+    let mut core = false;
+    let mut off = false;
+    for line in text.lines().map(str::trim) {
+        if line.starts_with('[') {
+            core = line.starts_with("[core]");
+        } else if let Some((key, value)) = line.split_once('=').filter(|_| core) {
+            if key.trim() == name {
+                off = matches!(value.trim(), "false" | "no" | "off" | "0");
+            }
+        }
+    }
+    off
+}
+
+fn copy_of(e: &git2::IndexEntry) -> git2::IndexEntry {
+    git2::IndexEntry {
+        path: e.path.clone(),
+        ..*e
     }
 }
 
@@ -1580,9 +2032,9 @@ fn without_ident(bytes: &[u8]) -> Vec<u8> {
 /// repository and their account.
 #[derive(Debug, Clone)]
 struct Settings {
-    /// `true`, `input` or `false`.
+    /// `input` or `false`. Never `true`: what the host writes into a clone has
+    /// the line ends of the guest that reads it, LF.
     autocrlf: String,
-    eol: Option<String>,
     file_mode: bool,
     /// Off: a link is a file with its target in it.
     symlinks: bool,
@@ -1603,14 +2055,13 @@ impl Settings {
         };
         Self {
             autocrlf: match text("core.autocrlf").as_deref() {
-                Some("input") => "input",
-                Some("true" | "yes" | "on" | "1") => "true",
+                Some("input" | "true" | "yes" | "on" | "1") => "input",
                 _ => "false",
             }
             .to_string(),
-            eol: text("core.eol").filter(|e| matches!(&**e, "lf" | "crlf" | "native")),
-            file_mode: !cfg!(windows)
-                && config
+            // (Off in every repository on Windows: no one's choice.)
+            file_mode: cfg!(windows)
+                || config
                     .as_ref()
                     .and_then(|c| c.get_bool("core.filemode").ok())
                     .unwrap_or(true),
@@ -1652,7 +2103,13 @@ fn nested_lfs(index: &Path, tree: &Dir) -> bool {
         })
 }
 
-fn config(git: &Dir, clone: &Path, user: &Settings, nested: bool) -> Result<String, String> {
+fn config(
+    git: &Dir,
+    clone: &Path,
+    user: &Settings,
+    links: bool,
+    nested: bool,
+) -> Result<String, String> {
     // A project with files in Git LFS: see BY_SIZE_AND_TIME. The top
     // `.gitattributes`, a nested one in its index, or one a new clone found
     // (`give_lfs_contents` sets it in the clone's own settings).
@@ -1674,9 +2131,6 @@ fn config(git: &Dir, clone: &Path, user: &Settings, nested: bool) -> Result<Stri
     }
     let clone = quoted(&clone);
     let mut own = String::new();
-    if let Some(eol) = &user.eol {
-        own.push_str(&format!("\teol = {eol}\n"));
-    }
     if let Some(file) = &user.excludes {
         own.push_str(&format!("\texcludesFile = {}\n", quoted(file)));
     }
@@ -1688,14 +2142,14 @@ fn config(git: &Dir, clone: &Path, user: &Settings, nested: bool) -> Result<Stri
     Ok(format!(
         "[core]\n\trepositoryformatversion = 0\n\tbare = false\n\tfilemode = {}\n\
          \tworktree = {clone}\n\tignorecase = {ignore_case}\n\tprecomposeunicode = {}\n\
-         \tsymlinks = {}\n\tautocrlf = {}\n\tlongpaths = true\n{own}\tfsmonitor = false\n\tuntrackedCache = false\n\
+         \tsymlinks = {}\n\tautocrlf = {}\n\teol = lf\n\tlongpaths = true\n{own}\tfsmonitor = false\n\tuntrackedCache = false\n\
          \tsparseCheckout = false\n\tlogAllRefUpdates = false\n\
          \tcommitGraph = false\n\tmultiPackIndex = false\n\
          [diff]\n\tignoreSubmodules = all\n[submodule]\n\trecurse = false\n\
          [gc]\n\tauto = 0\n[maintenance]\n\tauto = false\n",
-        user.file_mode,
+        user.file_mode && !blind_to_modes(),
         cfg!(target_os = "macos"),
-        user.symlinks,
+        links && !blind(),
         user.autocrlf,
     ))
 }
@@ -1963,6 +2417,12 @@ pub fn edit_exclude(
     let _ = info.remove(&tmp);
     info.create(&tmp, text.as_bytes())?;
     info.rename(&tmp, "exclude")
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A test has git on this system see as little as on Windows.
+    static BLIND: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 #[cfg(all(test, unix))]

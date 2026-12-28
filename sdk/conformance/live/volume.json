@@ -1,0 +1,21 @@
+{
+  "why": "what one sandbox writes to a volume, the host and the next sandbox read",
+  "steps": [
+    {"op": "create", "box": "${run}-a"},
+    {"op": "volume_create", "box": "${run}-a", "volume": "${run}-v", "save": "dir"},
+    {"op": "volume_list", "box": "${run}-a", "expect": ["${run}-v"]},
+    {"op": "volume_get", "box": "${run}-a", "volume": "${run}-v", "expect": "${run}-v"},
+    {"op": "volume_create", "box": "${run}-a", "volume": "${run}-v", "error": "invalid_state"},
+    {"op": "create", "box": "${run}-b", "spec": {"mounts": [{"host_path": "${dir}", "guest_path": "/data", "readonly": false, "mount_type": "virtiofs"}]}},
+    {"op": "exec", "box": "${run}-b", "command": "sh", "args": ["-c", "echo kept > /data/f"], "expect": {"exit_code": 0, "stdout": "", "stderr": ""}},
+    {"op": "host_read", "path": "${dir}/f", "expect": "kept\n"},
+    {"op": "stop", "box": "${run}-b", "force": true},
+    {"op": "get", "box": "${run}-b", "until": "stopped", "expect": {"name": "${run}-b", "state": "stopped", "paused": false, "labels": {}}},
+    {"op": "remove", "box": "${run}-b"},
+    {"op": "create", "box": "${run}-c", "spec": {"mounts": [{"host_path": "${dir}", "guest_path": "/data", "readonly": true, "mount_type": "virtiofs"}]}},
+    {"op": "exec", "box": "${run}-c", "command": "sh", "args": ["-c", "cat /data/f; (echo x > /data/f) 2>/dev/null"], "expect": {"exit_code": 1, "stdout": "kept\n", "stderr": ""}},
+    {"op": "volume_remove", "box": "${run}-a", "volume": "${run}-v"},
+    {"op": "volume_list", "box": "${run}-a", "expect": []},
+    {"op": "volume_get", "box": "${run}-a", "volume": "${run}-v", "error": "not_found"}
+  ]
+}

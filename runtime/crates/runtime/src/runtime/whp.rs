@@ -55,6 +55,13 @@ const KILL_SAVE: Duration = Duration::from_secs(nanosb_protocol::exec_v2::KILL_S
 /// The exec agent's file name in a staged agent dir or the guest-bin dir.
 const AGENT_FILE: &str = "exec-agent";
 
+/// A sandbox's gvproxy and the folder of its sockets. The fields drop in this
+/// order: the folder can go only once gvproxy has ended.
+struct Network {
+    gvproxy: Gvproxy,
+    _dir: NetDir,
+}
+
 /// Per-sandbox state.
 struct WhpSandbox {
     config: SandboxConfig,
@@ -65,7 +72,7 @@ struct WhpSandbox {
     vm: Option<Arc<Mutex<VmHandle>>>,
     pid: Option<i32>,
     exit_code: Arc<Mutex<Option<i32>>>,
-    gvproxy: Option<Gvproxy>,
+    network: Option<Network>,
     /// The isolated workspace (WIN-43), when the project is cloned into
     /// the guest.
     workspace: Option<Arc<Workspace>>,
@@ -81,6 +88,11 @@ struct WhpSandbox {
     saving: Option<Arc<Workspace>>,
     /// The sign that this start's workload ran (`RAN_FILE`), on the host.
     ran_sign: Option<PathBuf>,
+    /// How long the VM process's log was when this start began: it is one
+    /// file for all starts of this supervisor.
+    vm_log_from: u64,
+    /// See [`super::BootOutput::end_mark`]; `None`: the agent knows none.
+    boot_end: Option<String>,
     /// Held while the VM has the user's disk images. The VM ends with this
     /// process (its job), so they never outlast each other.
     disk_locks: Vec<std::fs::File>,
@@ -229,6 +241,7 @@ fn docker_env(config: &SandboxConfig) -> HashMap<String, String> {
 }
 
 use super::disk_boot::BootPlan;
+use super::net_dir::NetDir;
 
 /// Map the config's PID-1 command to a boot plan (see
 /// [`super::disk_boot::boot_plan`]).
@@ -340,9 +353,31 @@ fn plan(
     o
 }
 
-/// The user's disk images among the mounts.
-fn user_images(mounts: &[Mount]) -> Vec<super::disk_locks::Image> {
-    mounts
+/// The disk of the root: the image's own (`overlay`), else one of the user's.
+fn root_disk(config: &SandboxConfig, base: &Path) -> Result<Disk> {
+    let own = config.rootfs.as_ref().filter(|r| r.is_users_image());
+    let format = own.and_then(|r| r.format.as_deref()).unwrap_or("raw");
+    Ok(Disk {
+        path: base.to_path_buf(),
+        read_only: true,
+        format: format
+            .parse()
+            .map_err(|e: nanosb_win_vmm::VmError| Error::InvalidConfig(e.to_string()))?,
+    })
+}
+
+/// The user's disk images: among the mounts, and as the root.
+fn user_images(config: &SandboxConfig) -> Vec<super::disk_locks::Image> {
+    let root = config.rootfs.as_ref().filter(|r| r.is_users_image());
+    let root = root.and_then(|r| {
+        Some(super::disk_locks::Image {
+            path: r.path.as_ref()?.into(),
+            format: r.format.clone().unwrap_or_else(|| "raw".into()),
+            readonly: r.read_only,
+        })
+    });
+    config
+        .mounts
         .iter()
         .filter_map(|m| {
             Some(super::disk_locks::Image {
@@ -353,6 +388,7 @@ fn user_images(mounts: &[Mount]) -> Vec<super::disk_locks::Image> {
                 volume: m.volume.clone().filter(|_| !m.readonly),
             })
         })
+        .chain(root)
         .collect()
 }
 
@@ -360,6 +396,14 @@ fn user_images(mounts: &[Mount]) -> Vec<super::disk_locks::Image> {
 /// agent, which lives on the boot disk) to devices and a guest plan.
 fn mount_layout(mounts: &[Mount], extra: &[ExtraMount]) -> Result<MountLayout> {
     let mut l = MountLayout::default();
+    let homes = super::own_folders::homes();
+    // A folder of the user's is left as it is.
+    let share = |tag: String, host_path: PathBuf, read_only: bool| Share {
+        case_sensitive: super::own_folders::is_ours(&host_path, &homes),
+        tag,
+        host_path,
+        read_only,
+    };
     for m in mounts {
         let target = m.container_path.as_str();
         if !target.starts_with('/') {
@@ -441,11 +485,7 @@ fn mount_layout(mounts: &[Mount], extra: &[ExtraMount]) -> Result<MountLayout> {
                 Some(m),
                 m.readonly,
             ));
-            l.shares.push(Share {
-                tag,
-                host_path: dir,
-                read_only: m.readonly,
-            });
+            l.shares.push(share(tag, dir, m.readonly));
         } else {
             l.plans.push(plan(
                 target,
@@ -455,11 +495,7 @@ fn mount_layout(mounts: &[Mount], extra: &[ExtraMount]) -> Result<MountLayout> {
                 Some(m),
                 m.readonly,
             ));
-            l.shares.push(Share {
-                tag,
-                host_path: host,
-                read_only: m.readonly,
-            });
+            l.shares.push(share(tag, host, m.readonly));
         }
     }
     for em in extra.iter().filter(|e| e.tag != "agent") {
@@ -477,11 +513,11 @@ fn mount_layout(mounts: &[Mount], extra: &[ExtraMount]) -> Result<MountLayout> {
             None,
             em.readonly,
         ));
-        l.shares.push(Share {
-            tag: em.tag.clone(),
-            host_path: host_path(Path::new(&em.host_path))?,
-            read_only: em.readonly,
-        });
+        l.shares.push(share(
+            em.tag.clone(),
+            host_path(Path::new(&em.host_path))?,
+            em.readonly,
+        ));
     }
     l.plans = super::disk_boot::volumes_first(std::mem::take(&mut l.plans));
     Ok(l)
@@ -539,6 +575,16 @@ const HOT_GUEST_DIR: &str = "/.nanosb/hot";
 /// earlier start that could not be deleted has another name.
 const RAN_FILE: &str = "workload-ran-";
 
+/// The VM process's own folder in a sandbox's `bundle`.
+fn run_dir(bundle: &Path) -> PathBuf {
+    bundle.join("run")
+}
+
+/// The VM process's log: libkrun's, with the guest kernel's console in it.
+fn vm_log(bundle: &Path) -> PathBuf {
+    run_dir(bundle).join(nanosb_win_vmm::LOG_FILE)
+}
+
 /// The name of the sign for the start that happens now.
 fn ran_file() -> String {
     let now = std::time::SystemTime::now()
@@ -549,31 +595,6 @@ fn ran_file() -> String {
 
 /// The agent copy `exec-agent boot` keeps in the guest's tmpfs (`/.nanosb`).
 const GUEST_RELAY_AGENT: &str = "/.nanosb/exec-agent";
-
-/// The sidecar transport of a published port. Ports publish on the host's
-/// loopback only (`nanosb-win-net`: no LAN exposure, no firewall prompt).
-fn publish_protocol(pm: &crate::config::PortMapping) -> Result<Protocol> {
-    if let Some(addr) = pm.bind_address.as_deref().filter(|a| !a.is_empty()) {
-        let loopback = addr == "localhost"
-            || addr
-                .parse::<std::net::IpAddr>()
-                .is_ok_and(|ip| ip.is_loopback());
-        if !loopback {
-            return Err(unsupported(&format!(
-                "publishing port {} on {addr} (Windows publishes on 127.0.0.1 only)",
-                pm.host_port
-            )));
-        }
-    }
-    match pm.protocol.to_ascii_lowercase().as_str() {
-        "tcp" | "" => Ok(Protocol::Tcp),
-        "udp" => Ok(Protocol::Udp),
-        other => Err(Error::InvalidConfig(format!(
-            "port {}: unknown protocol {other:?} (tcp or udp)",
-            pm.host_port
-        ))),
-    }
-}
 
 /// gvproxy DNS zones for the config's `dns_zones` (name -> IPv4 address).
 fn dns_zones(config: &SandboxConfig) -> Result<Vec<nanosb_win_net::DnsZone>> {
@@ -588,9 +609,20 @@ fn dns_zones(config: &SandboxConfig) -> Result<Vec<nanosb_win_net::DnsZone>> {
     Ok(nanosb_win_net::dns_zones_for(names))
 }
 
+/// The environment of the guest's boot. `own_folder`: the user's own folder it works
+/// in, for whose git it gets settings; they hold the user's own of that name too, and
+/// so go over them.
+fn boot_env(config: &SandboxConfig, own_folder: Option<&Path>) -> HashMap<String, String> {
+    let mut env: HashMap<String, String> = guest_env(config).into_iter().collect();
+    if let Some(folder) = own_folder {
+        env.extend(workspace::folder_git_env(folder, &config.env));
+    }
+    env
+}
+
 /// Guest environment: the config's variables plus what the libkrun driver
 /// adds in next mode and the agent's startup config.
-fn guest_env(config: &SandboxConfig, tty: bool) -> BTreeMap<String, String> {
+fn guest_env(config: &SandboxConfig) -> BTreeMap<String, String> {
     let mut env: BTreeMap<String, String> = config
         .env
         .iter()
@@ -607,7 +639,7 @@ fn guest_env(config: &SandboxConfig, tty: bool) -> BTreeMap<String, String> {
         "HOME",
         config.home.clone().unwrap_or_else(|| "/root".into()),
     );
-    default("TERM", if tty { "xterm-256color" } else { "dumb" }.into());
+    default("TERM", "xterm-256color".into());
     default("COLORTERM", "truecolor".into());
     default("COLORFGBG", "15;0".into());
     if let Some(h) = &config.hostname {
@@ -709,9 +741,7 @@ impl WhpRuntime {
             }
         };
         *lock(&sb.exit_code) = Some(code);
-        if let Some(gv) = sb.gvproxy.take() {
-            let _ = gv.stop();
-        }
+        drop(sb.network.take());
         Some(code)
     }
 
@@ -724,9 +754,7 @@ impl WhpRuntime {
         if rootfs.source != RootfsSource::DiskImage {
             return Err(unsupported("a directory rootfs"));
         }
-        if !rootfs.read_only {
-            return Err(unsupported("a writable disk-image rootfs"));
-        }
+        rootfs.check_users_image().map_err(Error::InvalidConfig)?;
         let base = PathBuf::from(
             rootfs
                 .path
@@ -739,6 +767,7 @@ impl WhpRuntime {
                 base.display()
             )));
         }
+        root_disk(config, &base)?;
         let bundle = bundle
             .map(Path::to_path_buf)
             .ok_or_else(|| Error::InvalidConfig("Windows sandboxes need a bundle dir".into()))?;
@@ -746,13 +775,12 @@ impl WhpRuntime {
         // Fail at create, not at boot, on a mount or a network setting that
         // cannot be applied.
         mount_layout(&config.mounts, &[])?;
-        for pm in &config.network.port_mappings {
-            publish_protocol(pm)?;
-        }
+        super::ports_to_publish(&config.network.port_mappings)?;
         dns_zones(config)?;
         let workspace = match (&config.project, config.workspace_mode) {
             (Some(p), WorkspaceMode::Isolated) => {
-                let ws = Workspace::new(p, id, &bundle)?;
+                let mut ws = Workspace::new(p, id, &bundle)?;
+                ws.sandbox_dir = config.disk_dir.clone();
                 if ws.auto_sync && config.vsock_socket.is_none() {
                     return Err(Error::InvalidConfig(
                         "workspace auto_sync needs the exec channel".into(),
@@ -788,7 +816,7 @@ impl WhpRuntime {
                 vm: None,
                 pid: None,
                 exit_code: Arc::new(Mutex::new(None)),
-                gvproxy: None,
+                network: None,
                 workspace,
                 ws_stop: Arc::new(AtomicBool::new(false)),
                 boot_notices: Vec::new(),
@@ -796,9 +824,36 @@ impl WhpRuntime {
                 saved_for_stop: false,
                 saving: None,
                 ran_sign: None,
+                vm_log_from: 0,
+                boot_end: None,
                 disk_locks: Vec::new(),
             },
         );
+        Ok(())
+    }
+
+    /// Before a start: a run that was killed may have the sandbox's ports for a moment
+    /// more. Not while the other sandboxes wait for the lock.
+    fn wait_for_ports(&self, id: &str) -> Result<()> {
+        let (network, ports) = {
+            let mut map = lock(&self.sandboxes);
+            // (The start itself says what is wrong with one that is not there, or runs.)
+            let Some(sb) = map.get_mut(id) else {
+                return Ok(());
+            };
+            if sb.vm.is_some() && Self::refresh(sb).is_none() {
+                return Ok(());
+            }
+            let asked = match sb.config.network.enabled {
+                true => &sb.config.network.port_mappings[..],
+                false => &[],
+            };
+            let ports = super::ports_to_publish(asked)?;
+            (sb.network.take(), ports)
+        };
+        // Its own last run's goes first.
+        drop(network);
+        super::wait_for_ports(&ports, super::PUBLISH_WITHIN);
         Ok(())
     }
 
@@ -808,6 +863,7 @@ impl WhpRuntime {
         console: Option<ConsoleSpec>,
         extra_mounts: Vec<ExtraMount>,
     ) -> Result<()> {
+        self.wait_for_ports(id)?;
         let mut map = lock(&self.sandboxes);
         let sb = map
             .get_mut(id)
@@ -836,7 +892,7 @@ impl WhpRuntime {
             &[&self.deps_dir, exe_dir],
         );
         let t_start = std::time::Instant::now();
-        disk_image::create_boot_disk(&boot_disk, &agent)?;
+        let patches = disk_image::create_boot_disk(&boot_disk, &agent, &config.patches)?;
         let t_boot_disk = t_start.elapsed();
         // The writable disk enforces the disk quota by its size (WIN-31).
         // It lives in the supervisor's sandbox dir when there is one, so
@@ -844,7 +900,10 @@ impl WhpRuntime {
         // disks live next to the base images (same volume as the sandboxes,
         // so taking one is a rename).
         let disk_dir = config.disk_dir.clone().unwrap_or_else(|| sb.bundle.clone());
-        let spare_dir = sb.base.parent().map(Path::to_path_buf);
+        // (Not in a folder of the user's.)
+        let users = config.rootfs.as_ref().is_some_and(|r| r.is_users_image());
+        let base_dir = sb.base.parent().filter(|_| !users);
+        let spare_dir = base_dir.map(Path::to_path_buf);
         let (rw_disk, rw_bytes) = super::disk_boot::prepare_writable_disk(
             id,
             &disk_dir,
@@ -854,8 +913,9 @@ impl WhpRuntime {
         )?;
         let t_rw_disk = t_start.elapsed();
 
-        let run_dir = sb.bundle.join("run");
+        let run_dir = run_dir(&sb.bundle);
         std::fs::create_dir_all(&run_dir)?;
+        sb.vm_log_from = std::fs::metadata(vm_log(&sb.bundle)).map_or(0, |m| m.len());
         let tty = console.as_ref().is_some_and(|c| c.tty);
         let plan = boot_plan(&config, agent_guest.as_deref());
         let mut spec = VmSpec::new(&boot_disk, guest_command(&plan, &config.workdir), &run_dir);
@@ -865,6 +925,9 @@ impl WhpRuntime {
             ws.bundle_host()?;
             spec.env.insert("NANOSB_WORKSPACE".into(), ws.guest_plan());
         }
+        // Another one for each start: no program says it by chance.
+        let knows = std::fs::read(&agent).is_ok_and(|a| runtime_config::agent_marks_boot_end(&a));
+        sb.boot_end = knows.then(|| format!("nanosb-boot-end-{}", uuid::Uuid::new_v4().simple()));
         let mut extra_mounts = workspace_mounts(&config, sb.workspace.as_deref(), extra_mounts);
         // Live mounts (`mount_add`) link host dirs into this share with
         // junctions; links of an earlier boot are gone in the guest, so
@@ -913,12 +976,11 @@ impl WhpRuntime {
         sb.saved_for_stop = false;
         let layout = mount_layout(&staged.mounts, &extra_mounts)?;
         sb.disk_locks.clear();
-        let locks =
-            super::disk_locks::acquire(&user_images(&staged.mounts), config.disk_dir.as_deref())
-                .map_err(Error::SandboxCreationFailed)?;
+        let locks = super::disk_locks::acquire(&user_images(&config), config.disk_dir.as_deref())
+            .map_err(Error::SandboxCreationFailed)?;
         sb.boot_notices.extend(locks.notices);
         sb.disk_locks = locks.files;
-        spec.disks = vec![Disk::raw(sb.base.clone(), true), Disk::raw(rw_disk, false)];
+        spec.disks = vec![root_disk(&config, &sb.base)?, Disk::raw(rw_disk, false)];
         spec.disks.extend(layout.disks);
         spec.shares = layout.shares;
         spec.console = if tty {
@@ -926,8 +988,28 @@ impl WhpRuntime {
         } else {
             ConsoleMode::Pipes
         };
-        spec.env.extend(guest_env(&config, tty));
+        // Not for a clone of the app's, which has settings of its own.
+        let own_folder = config.project.as_ref().filter(|p| {
+            let at = |m: &&ExtraMount| {
+                m.target.trim_end_matches('/') == p.mount_point.trim_end_matches('/')
+            };
+            sb.workspace.is_none()
+                && extra_mounts
+                    .iter()
+                    .find(at)
+                    .is_some_and(|m| Path::new(&m.host_path) == p.path)
+        });
+        let own_folder = own_folder.map(|p| p.path.as_path());
+        spec.env.extend(boot_env(&config, own_folder));
         spec.env.extend(docker_env(&config));
+        spec.env
+            .extend(super::disk_boot::patches_env(&patches, &config.scripts));
+        // (After the sandbox's own variables: it is ours to say.)
+        spec.env.remove(runtime_config::BOOT_END_ENV);
+        if let Some(mark) = &sb.boot_end {
+            spec.env
+                .insert(runtime_config::BOOT_END_ENV.into(), mark.clone());
+        }
         if config.network.enabled && !config.network.dns.is_empty() {
             spec.env
                 .insert("NANOSANDBOX_DNS".into(), config.network.dns.join(","));
@@ -950,12 +1032,11 @@ impl WhpRuntime {
 
         let t_plan = t_start.elapsed();
         // Network: one gvproxy per sandbox.
-        if let Some(gv) = sb.gvproxy.take() {
-            let _ = gv.stop();
-        }
-        let gvproxy = if config.network.enabled {
-            let mut gv_cfg =
-                GvproxyConfig::new(self.deps_dir.join("gvproxy.exe"), run_dir.join("net"));
+        drop(sb.network.take());
+        let network = if config.network.enabled {
+            let dir = NetDir::new(&run_dir, &std::env::temp_dir(), id)
+                .map_err(Error::SandboxCreationFailed)?;
+            let mut gv_cfg = GvproxyConfig::new(self.deps_dir.join("gvproxy.exe"), dir.path());
             gv_cfg.scope = gvproxy_scope(config.network.scope);
             let gv = Gvproxy::start(&gv_cfg)
                 .map_err(|e| Error::RuntimeNotAvailable(format!("gvproxy: {e}")))?;
@@ -964,11 +1045,26 @@ impl WhpRuntime {
                     Error::SandboxCreationFailed(format!("DNS zone {}: {e}", zone.name))
                 })?;
             }
+            // Before the workload does anything. (The gvproxy is this start's own.)
+            for (host, guest, proto) in super::ports_to_publish(&config.network.port_mappings)? {
+                let transport = match proto {
+                    "udp" => Protocol::Udp,
+                    _ => Protocol::Tcp,
+                };
+                gv.expose(host, guest, transport).map_err(|e| {
+                    Error::SandboxCreationFailed(format!(
+                        "port {host} ({proto}) can't be published on 127.0.0.1: {e}"
+                    ))
+                })?;
+            }
             spec.net = Some(NetLink {
                 socket: gv.vm_link().to_path_buf(),
                 mac: nanosb_win_net::GUEST_MAC,
             });
-            Some(gv)
+            Some(Network {
+                gvproxy: gv,
+                _dir: dir,
+            })
         } else {
             None
         };
@@ -998,6 +1094,15 @@ impl WhpRuntime {
             .map_err(|e| Error::SandboxCreationFailed(format!("start VM: {e}")))?;
         let pid = handle.pid() as i32;
         info!("Started WHP VM for sandbox '{}' (pid {})", id, pid);
+        // Files of a shared folder that an earlier, interrupted start moved aside.
+        sb.boot_notices.extend(handle.notices());
+        if let Some(ws) = &sb.workspace {
+            // Not first at its stop, when the work is there.
+            let saves = matches!(ws.repo, workspace::HostRepo::WorkTree(_));
+            let old = saves.then(workspace::old_git).flatten();
+            sb.boot_notices.extend(old.map(|why| format!("{why}.")));
+            sb.boot_notices.extend(ws.saved_elsewhere());
+        }
         // The next start of this size takes a spare instead of building one.
         if let Some(dir) = spare_dir {
             std::thread::spawn(move || {
@@ -1015,23 +1120,10 @@ impl WhpRuntime {
             t_start.elapsed().as_millis()
         );
 
-        if let Some(gv) = &gvproxy {
-            for pm in &config.network.port_mappings {
-                let proto = publish_protocol(pm)?;
-                gv.expose(pm.host_port, pm.container_port, proto)
-                    .map_err(|e| {
-                        Error::SandboxCreationFailed(format!(
-                            "forward 127.0.0.1:{} -> {} ({}): {e}",
-                            pm.host_port, pm.container_port, pm.protocol
-                        ))
-                    })?;
-            }
-        }
-
         sb.vm = Some(Arc::new(Mutex::new(handle)));
         sb.pid = Some(pid);
         sb.exit_code = Arc::new(Mutex::new(None));
-        sb.gvproxy = gvproxy;
+        sb.network = network;
         sb.ws_stop.store(true, Ordering::SeqCst);
         sb.ws_stop = Arc::new(AtomicBool::new(false));
         if let (Some(ws), Some(sock)) = (&sb.workspace, &config.vsock_socket) {
@@ -1083,6 +1175,11 @@ impl WhpRuntime {
         cancel: &dyn Fn() -> bool,
     ) {
         if let Some(sb) = lock(&self.sandboxes).get_mut(id) {
+            // Never again in one run ([`super::WorkState::stands`]).
+            if matches!(sb.work, Some(super::WorkState::Saved { .. })) {
+                sb.saved_for_stop = true;
+                return;
+            }
             sb.saving = Some(ws.clone());
         }
         let saving = ws.clone();
@@ -1096,30 +1193,42 @@ impl WhpRuntime {
             move |client| Ok(saving.save(client, kill)),
         );
         let state = match saved {
-            Ok(Ok((head, left))) if left.is_empty() && !head.is_empty() => {
-                super::WorkState::Saved { head }
+            Ok(Ok(s)) if !s.left.is_empty() => super::WorkState::Stuck(s.left.join("; ")),
+            Ok(Ok(s)) if s.head.is_empty() => {
+                super::WorkState::Unsaved("the sandbox has no branch".into())
             }
-            Ok(Ok((_, left))) if !left.is_empty() => super::WorkState::Stuck(left.join("; ")),
-            Ok(Ok(_)) => super::WorkState::Unsaved("the sandbox has no branch".into()),
+            Ok(Ok(s)) => super::WorkState::Saved {
+                head: s.head,
+                to: s.to,
+                ignored: s.ignored,
+                more: s.more,
+            },
             Ok(Err(e)) => super::WorkState::Unsaved(e.to_string()),
             Err(e) => {
                 ws.give_up();
                 super::WorkState::Unsaved(e.to_string())
             }
         };
+        // Nothing runs there any more, so nothing is written after the save: the disks
+        // are held for the VM's end, whatever asks for it. (A kill's flush follows. One
+        // that failed is told by the stop's own, which comes too.)
+        if matches!(state, super::WorkState::Saved { .. }) && !kill {
+            let within = crate::exec::FLUSH_WITHIN;
+            if let Err(e) = crate::exec::flush_guest(Path::new(sock), true, within) {
+                warn!("the disks after the workspace's save: {e}");
+            }
+        }
         let mut map = lock(&self.sandboxes);
         let Some(sb) = map.get_mut(id) else { return };
         sb.saving = None;
         if let super::WorkState::Unsaved(why) | super::WorkState::Stuck(why) = &state {
             warn!("workspace save: {why}");
             // Told with the sandbox's state.
-            sb.boot_notices.push(format!(
-                "The sandbox's last changes to its workspace were not all brought back to the project ({why}). They are still in the sandbox: Save and remove in the desktop saves them without running its workload again; or start it, then stop it (a headless sandbox then runs its task again)."
-            ));
+            sb.boot_notices.push(ws.unsaved_notice(why));
         }
-        sb.work = Some(state);
         // A save that was ended early leaves the stop's own to come.
-        sb.saved_for_stop = !cancel();
+        sb.saved_for_stop = state.stands(cancel());
+        sb.work = Some(state);
     }
 
     fn stop_impl(&self, id: &str) -> Result<()> {
@@ -1155,9 +1264,7 @@ impl WhpRuntime {
         if let Some(code) = exited {
             *lock(&exit_slot) = Some(code);
             if let Some(sb) = lock(&self.sandboxes).get_mut(id) {
-                if let Some(gv) = sb.gvproxy.take() {
-                    let _ = gv.stop();
-                }
+                drop(sb.network.take());
             }
             return Ok(());
         }
@@ -1185,9 +1292,7 @@ impl WhpRuntime {
             .unwrap_or(nanosb_win_vmm::EXIT_KILLED);
         *lock(&exit_slot) = Some(code);
         if let Some(sb) = lock(&self.sandboxes).get_mut(id) {
-            if let Some(gv) = sb.gvproxy.take() {
-                let _ = gv.stop();
-            }
+            drop(sb.network.take());
         }
         let files = lock(&self.sandboxes)
             .get(id)
@@ -1246,11 +1351,13 @@ impl super::VmDriver for WhpRuntime {
             let sb = map
                 .get(id)
                 .ok_or_else(|| format!("sandbox {id} not found"))?;
-            let gv = sb
-                .gvproxy
+            let network = sb
+                .network
                 .as_ref()
                 .ok_or_else(|| format!("sandbox {id} has no network"))?;
-            gv.expose(port, port, Protocol::Tcp)
+            network
+                .gvproxy
+                .expose(port, port, Protocol::Tcp)
                 .map_err(|e| e.to_string())?;
             sb.config.vsock_socket.clone()
         };
@@ -1396,12 +1503,29 @@ impl super::VmDriver for WhpRuntime {
         lock(&self.sandboxes).get(id)?.work.clone()
     }
 
+    fn boot_output(&self, id: &str) -> Option<super::BootOutput> {
+        let map = lock(&self.sandboxes);
+        let sb = map.get(id)?;
+        Some(super::BootOutput {
+            end_mark: sb.boot_end.clone()?,
+            ran_sign: sb.ran_sign.clone()?,
+            kernel_log: vm_log(&sb.bundle),
+            kernel_log_from: sb.vm_log_from,
+        })
+    }
+
     fn boot_notices(&self, id: &str) -> Vec<String> {
         lock(&self.sandboxes)
             .get(id)
             .map(|sb| {
                 let mut all = sb.boot_notices.clone();
-                all.extend(sb.workspace.as_ref().and_then(|ws| ws.note()));
+                let note = sb.workspace.as_ref().and_then(|ws| ws.note());
+                // Without what the start said already.
+                let note = note.map(|note| {
+                    let new = all.iter().fold(note, |note, told| note.replace(told, ""));
+                    new.trim().to_string()
+                });
+                all.extend(note.filter(|note| !note.is_empty()));
                 all
             })
             .unwrap_or_default()
@@ -1430,9 +1554,7 @@ impl super::VmDriver for WhpRuntime {
             if let Some(vm) = sb.vm.take() {
                 let _ = lock(&vm).kill();
             }
-            if let Some(gv) = sb.gvproxy.take() {
-                let _ = gv.stop();
-            }
+            drop(sb.network.take());
         }
         Ok(())
     }
@@ -1664,14 +1786,47 @@ mod tests {
         let mut c = cfg();
         c.env.insert("PATH".into(), "/custom".into());
         c.hostname = Some("box".into());
-        let e = guest_env(&c, true);
+        let e = guest_env(&c);
         assert_eq!(e["PATH"], "/custom");
+        // As on macOS and Linux, also without a terminal; the user's own counts.
         assert_eq!(e["TERM"], "xterm-256color");
+        c.env.insert("TERM".into(), "dumb".into());
+        assert_eq!(guest_env(&c)["TERM"], "dumb");
         assert_eq!(e["NANOSB_HOSTNAME"], "box");
         assert_eq!(e["NANOSB_RLIMITS"], "[]");
         assert!(!e.contains_key("NANOSB_PIDS_MAX"), "no limit unless asked");
         c.max_pids = 64;
-        assert_eq!(guest_env(&c, true)["NANOSB_PIDS_MAX"], "64");
+        assert_eq!(guest_env(&c)["NANOSB_PIDS_MAX"], "64");
+    }
+
+    /// The user's own settings for git by environment, and ours beside them. What the
+    /// folder's git says of line ends is the repository's own here, not this machine's.
+    #[test]
+    fn the_boot_has_both_the_users_git_settings_and_ours() {
+        let mut c = cfg();
+        let name = "GIT_CONFIG_PARAMETERS";
+        c.env.insert(name.into(), "'user.name=me'".into());
+        assert_eq!(boot_env(&c, None)[name], "'user.name=me'");
+        let ends = "'core.autocrlf=input' 'core.safecrlf=false' ";
+        for (crlf, ours) in [("false", ""), ("true", ends)] {
+            let tmp = tempfile::tempdir().unwrap();
+            for args in [&["init", "-q"][..], &["config", "core.autocrlf", crlf]] {
+                let mut git = std::process::Command::new("git");
+                assert!(git
+                    .arg("-C")
+                    .arg(tmp.path())
+                    .args(args)
+                    .status()
+                    .unwrap()
+                    .success());
+            }
+            let env = boot_env(&c, Some(tmp.path()));
+            assert_eq!(
+                env[name],
+                format!("'gc.auto=0' 'maintenance.auto=false' {ours}'user.name=me'"),
+                "core.autocrlf={crlf}"
+            );
+        }
     }
 
     #[test]
@@ -1720,6 +1875,8 @@ mod tests {
         let tags: Vec<&str> = l.shares.iter().map(|s| s.tag.as_str()).collect();
         assert_eq!(tags, ["mount0", "mount1", "workspace"]);
         assert!(!l.shares[0].host_path.to_string_lossy().starts_with(r"\\?\"));
+        // None of them is nanosandbox's: left as they are.
+        assert!(l.shares.iter().all(|s| !s.case_sensitive));
         assert_eq!(l.shares[1].host_path, host_path(tmp.path()).unwrap());
         assert_eq!(l.disks.len(), 1);
         assert_eq!(l.disks[0].format, DiskFormat::Raw);
@@ -1778,19 +1935,29 @@ mod tests {
     }
 
     #[test]
-    fn publish_is_tcp_or_udp_on_loopback() {
-        use crate::config::PortMapping;
-        let mut pm = PortMapping::tcp(8080, 80);
-        assert_eq!(publish_protocol(&pm).unwrap(), Protocol::Tcp);
-        pm.protocol = "UDP".into();
-        assert_eq!(publish_protocol(&pm).unwrap(), Protocol::Udp);
-        pm.bind_address = Some("127.0.0.1".into());
-        assert!(publish_protocol(&pm).is_ok());
-        pm.bind_address = Some("0.0.0.0".into());
-        assert!(publish_protocol(&pm).is_err());
-        pm.bind_address = None;
-        pm.protocol = "sctp".into();
-        assert!(publish_protocol(&pm).is_err());
+    fn a_root_of_the_users_is_attached_as_it_is_or_refused() {
+        let mut c = cfg();
+        let base = Path::new(r"C:\x\root.img");
+        let mut root = |fstype: Option<&str>, format: Option<&str>, overlay| {
+            c.rootfs = Some(crate::config::RootfsConfig {
+                source: RootfsSource::DiskImage,
+                path: Some(base.to_string_lossy().into_owned()),
+                fstype: fstype.map(str::to_string),
+                format: format.map(str::to_string),
+                read_only: true,
+                overlay,
+            });
+            let images = user_images(&c).len();
+            root_disk(&c, base)
+                .map(|d| (d.format, d.read_only, images))
+                .map_err(|e| e.to_string())
+        };
+        assert_eq!(root(None, None, false), Ok((DiskFormat::Raw, true, 1)));
+        let qcow2 = root(Some("ext4"), Some("qcow2"), false);
+        assert_eq!(qcow2, Ok((DiskFormat::Qcow2, true, 1)));
+        // The image's own base is no image of the user's.
+        assert_eq!(root(Some("ext4"), Some("raw"), true).unwrap().2, 0);
+        assert!(root(None, Some("vhd"), false).is_err());
     }
 
     #[test]

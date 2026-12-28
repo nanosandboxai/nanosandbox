@@ -1,7 +1,8 @@
 //! Scripted VM end-to-end test for the TUI.
 //!
 //! Drives the extracted headless event loop through a real supervised sandbox
-//! lifecycle: create, connect, send data, reconnect, kill, verify cleanup.
+//! lifecycle: create, connect, send data, reconnect, stop, restart, kill, verify
+//! cleanup.
 //!
 //! ## Run command
 //!
@@ -19,6 +20,11 @@
 //!   engine requires the binary to be codesigned for the `HYPERVISOR` entitlement)
 
 #![cfg(test)]
+#[path = "../../crates/client/tests/live_common/hub.rs"]
+mod hub;
+#[path = "../../crates/client/tests/live_common/images.rs"]
+mod images;
+use hub::hub;
 
 use std::time::Duration;
 
@@ -29,7 +35,39 @@ use sandbox::AgentSandboxConfig;
 use super::app::{App, PanelMode};
 use super::commands::Command;
 use super::event::AppEvent;
-use super::run::{add_agent_from_config, handle_command, handle_event};
+use super::run::{add_agent_from_config, handle_command, handle_event, kill_and_wait};
+
+/// Alpine, pulled into the image store that the sandboxes here use.
+fn alpine() -> String {
+    let image = hub("alpine:latest");
+    images::pull_once(&image, |i| {
+        let pull = async {
+            let store = runtime::image::default_cache_dir();
+            let pulled = runtime::ImageManager::new(store)?.pull(i).await;
+            pulled.map(drop)
+        };
+        // (The caller's own async runtime can't wait here.)
+        let wait = || tokio::runtime::Runtime::new().unwrap().block_on(pull);
+        std::thread::scope(|s| s.spawn(wait).join().unwrap())
+    });
+    image
+}
+
+/// Ends the sandbox of this name and removes its folder when a test is over, also one
+/// that failed: once it is down, as a supervisor without its folder leaves its VM.
+struct Ends(String);
+
+impl Drop for Ends {
+    fn drop(&mut self) {
+        match kill_and_wait(&self.0, Duration::from_secs(60)) {
+            Ok(()) => {
+                let dir = nanosb_host::supervisor::sandbox_dir(&self.0);
+                let _ = std::fs::remove_dir_all(dir);
+            }
+            Err(why) => eprintln!("{why}"),
+        }
+    }
+}
 
 /// Run the full TUI VM end-to-end lifecycle.
 ///
@@ -43,13 +81,15 @@ use super::run::{add_agent_from_config, handle_command, handle_event};
 /// 7. Assert `supervisor_name().is_some()` and `mode == PanelMode::Terminal`.
 /// 8. Assert console output (`VM_E2E_READY`) reaches the panel as TerminalData.
 /// 9. `/reconnect` — assert reconnecting state, then wait for Terminal again.
-/// 10. `/kill` — assert panel list is empty.
-/// 11. Assert the sandbox is gone via `SupervisorClient`.
-/// 12. Best-effort cleanup.
+/// 10. `/stop`, then `/restart` — wait for Terminal and a new run.
+/// 11. `/kill` — assert panel list is empty.
+/// 12. Assert the sandbox is gone via `SupervisorClient`.
+/// 13. Best-effort cleanup.
 #[tokio::test]
 #[ignore]
 async fn test_tui_vm_end_to_end() {
     let name = format!("tui-vm-test-{}", std::process::id());
+    let _ends = Ends(name.clone());
 
     // Build a minimal config for a plain shell image (no agent CLI).
     // A command is required: with none the guest just holds the VM open and
@@ -57,7 +97,7 @@ async fn test_tui_vm_end_to_end() {
     // assert. This prints a marker then stays alive for the test window.
     let mut config = AgentSandboxConfig::builder()
         .name(&name)
-        .image("alpine:latest")
+        .image(alpine())
         .cpus(1)
         .memory_mb(512)
         .timeout_secs(600)
@@ -185,7 +225,46 @@ async fn test_tui_vm_end_to_end() {
         }
     }
 
-    // ── Phase 4: /kill ──────────────────────────────────────────────────
+    // ── Phase 4: /stop, then /restart ───────────────────────────────────
+    // The new run is this panel's, whatever state the stopped one left.
+    let client = crate::supervisor::client::SupervisorClient::new(&name);
+    let before = client.read_state().expect("a running sandbox has a state");
+    handle_command(&mut app, Command::Stop { target: None }, &tx).await;
+    let stop_deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+    while client.is_running() {
+        assert!(
+            tokio::time::Instant::now() < stop_deadline,
+            "sandbox still running 60s after /stop"
+        );
+        if let Ok(Some(ev)) = tokio::time::timeout(Duration::from_millis(20), rx.recv()).await {
+            let _ = handle_event(&mut app, ev, &tx).await;
+        }
+    }
+    handle_command(
+        &mut app,
+        Command::Restart {
+            target: None,
+            discard_unsaved: false,
+        },
+        &tx,
+    )
+    .await;
+    let restart_deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+    while app.panels[0].mode != PanelMode::Terminal {
+        assert_eq!(app.panels[0].loading_error, None, "/restart failed");
+        assert!(
+            tokio::time::Instant::now() < restart_deadline,
+            "panel never returned to Terminal after /restart (60s timeout)"
+        );
+        if let Ok(Some(ev)) = tokio::time::timeout(Duration::from_millis(500), rx.recv()).await {
+            let _ = handle_event(&mut app, ev, &tx).await;
+        }
+    }
+    let after = client.read_state().expect("the new run has a state");
+    assert_ne!(after.started_at, before.started_at);
+    assert_eq!(after.state, crate::supervisor::SandboxState::Running);
+
+    // ── Phase 5: /kill ──────────────────────────────────────────────────
     handle_command(
         &mut app,
         Command::Kill {
@@ -200,10 +279,9 @@ async fn test_tui_vm_end_to_end() {
         "expected all panels to be removed after /kill"
     );
 
-    // ── Phase 5: Verify sandbox is gone ─────────────────────────────────
+    // ── Phase 6: Verify sandbox is gone ─────────────────────────────────
     // `is_running()` reports real liveness (control socket + supervisor PID),
     // so `!is_running()` means the supervisor is gone.
-    let client = crate::supervisor::client::SupervisorClient::new(&name);
     let gone_deadline = tokio::time::Instant::now() + Duration::from_secs(30);
     while client.is_running() {
         if tokio::time::Instant::now() > gone_deadline {
@@ -216,13 +294,6 @@ async fn test_tui_vm_end_to_end() {
         "supervisor for '{}' should be stopped after /kill",
         name
     );
-
-    // ── Cleanup (best-effort) ───────────────────────────────────────────
-    let _ = client.stop(true);
-    let sandbox_dir = client.sandbox_dir().to_path_buf();
-    if sandbox_dir.exists() {
-        let _ = std::fs::remove_dir_all(&sandbox_dir);
-    }
 }
 
 /// Interactive TTY end-to-end test.
@@ -240,11 +311,11 @@ async fn test_tui_vm_end_to_end() {
 #[ignore]
 async fn test_interactive_tty_roundtrip() {
     let name = format!("tui-interactive-test-{}", std::process::id());
+    let _ends = Ends(name.clone());
     // Default to a bare image; override with a real agent image (e.g. a local
     // registry Claude image) to prove the same path works there:
     //   NANOSB_TEST_INTERACTIVE_IMAGE=localhost:5050/claude:latest
-    let image = std::env::var("NANOSB_TEST_INTERACTIVE_IMAGE")
-        .unwrap_or_else(|_| "alpine:latest".to_string());
+    let image = std::env::var("NANOSB_TEST_INTERACTIVE_IMAGE").unwrap_or_else(|_| alpine());
 
     let mut config = AgentSandboxConfig::builder()
         .name(&name)
@@ -323,13 +394,6 @@ async fn test_interactive_tty_roundtrip() {
         }
     }
 
-    let client = crate::supervisor::client::SupervisorClient::new(&name);
-    let _ = client.stop(true);
-    let sandbox_dir = client.sandbox_dir().to_path_buf();
-    if sandbox_dir.exists() {
-        let _ = std::fs::remove_dir_all(&sandbox_dir);
-    }
-
     assert!(
         saw_tty_yes,
         "guest stdin was not a TTY (expected TTY_CHECK:yes)"
@@ -338,6 +402,128 @@ async fn test_interactive_tty_roundtrip() {
         saw_echo,
         "input did not round-trip (expected ECHO:hello-tty)"
     );
+}
+
+/// `/env` reaches the agent: the restart it offers starts the sandbox with the
+/// value, and what the agent left in the project's clone is still there, also
+/// after a restart that failed, `/stop` and `/restart`, and `/quit` and a resume.
+///
+/// Run: `NANOSB_BINARY_PATH="$PWD/target/debug/nanosb" \
+///   cargo test -p nanosb-cli tui::vm_test::env_reaches_the_agent_by_the_restart_it_offers -- --ignored --nocapture`
+#[tokio::test]
+#[ignore]
+async fn env_reaches_the_agent_by_the_restart_it_offers() {
+    use ratatui::crossterm::event::{Event, KeyCode};
+    let name = format!("tui-env-test-{}", std::process::id());
+    let tmp = tempfile::tempdir().unwrap();
+    let _ends = Ends(name.clone());
+    let project = tmp.path().canonicalize().unwrap().join("project");
+    std::fs::create_dir(&project).unwrap();
+    for args in [
+        &["init", "-q", "-b", "main"][..],
+        &["commit", "-q", "--allow-empty", "-m", "init"],
+    ] {
+        let git = std::process::Command::new("git")
+            .args(["-c", "user.email=t@t", "-c", "user.name=t"])
+            .args(args)
+            .current_dir(&project)
+            .status();
+        assert!(git.unwrap().success());
+    }
+    let mut config = AgentSandboxConfig::builder()
+        .name(&name)
+        .image(alpine())
+        .cpus(1)
+        .memory_mb(512)
+        .timeout_secs(600)
+        .project(&project, None)
+        .build();
+    config.interactive = true;
+    config.sandbox.command = Some("/bin/sh".to_string());
+    // Counts its runs in the project, and says what it was given.
+    let script = "cd /home/developer; echo run >> runs; \
+                  echo \"RUN:$(wc -l < runs | tr -d ' ') GOT:[$TUI_TYPED]\"; \
+                  while read line; do :; done";
+    config.sandbox.command_args = vec!["-c".to_string(), script.to_string()];
+
+    let mut app = App::new();
+    let (tx, mut rx) = mpsc::unbounded_channel::<AppEvent>();
+    add_agent_from_config(&mut app, &name, config, &tx);
+    async fn shows(
+        app: &mut App,
+        rx: &mut mpsc::UnboundedReceiver<AppEvent>,
+        tx: &mpsc::UnboundedSender<AppEvent>,
+        what: &str,
+    ) -> bool {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
+        while tokio::time::Instant::now() < deadline {
+            let next = tokio::time::timeout(Duration::from_millis(500), rx.recv());
+            if let Ok(Some(ev)) = next.await {
+                let _ = handle_event(app, ev, tx).await;
+            }
+            let panel = &app.panels[0];
+            if let Some(why) = &panel.loading_error {
+                eprintln!("panel: {why}");
+                return false;
+            }
+            let screen = panel.terminal.as_ref().map(|t| t.screen().contents());
+            if screen.is_some_and(|s| s.contains(what)) {
+                return true;
+            }
+        }
+        false
+    }
+    let first = shows(&mut app, &mut rx, &tx, "RUN:1 GOT:[]").await;
+    let assignment = Some(("TUI_TYPED".to_string(), "typed value".to_string()));
+    handle_command(&mut app, Command::Env { assignment }, &tx).await;
+    let offered = app.offered_restart.is_some();
+    // The stop works, the start does not.
+    let supervisor = std::env::var_os("NANOSB_BINARY_PATH").expect("NANOSB_BINARY_PATH");
+    std::env::set_var("NANOSB_BINARY_PATH", "/usr/bin/false");
+    let y = AppEvent::Terminal(Event::Key(KeyCode::Char('y').into()));
+    let _ = handle_event(&mut app, y, &tx).await;
+    let ran = shows(&mut app, &mut rx, &tx, "RUN:2").await;
+    let failed = app.panels[0].loading_error.clone().unwrap_or_default();
+    std::env::set_var("NANOSB_BINARY_PATH", supervisor);
+    let restart = Command::Restart {
+        target: None,
+        discard_unsaved: false,
+    };
+    handle_command(&mut app, restart, &tx).await;
+    let second = shows(&mut app, &mut rx, &tx, "RUN:2 GOT:[typed value]").await;
+    handle_command(&mut app, Command::Stop { target: None }, &tx).await;
+    let restart = Command::Restart {
+        target: None,
+        discard_unsaved: false,
+    };
+    handle_command(&mut app, restart, &tx).await;
+    let third = shows(&mut app, &mut rx, &tx, "RUN:3 GOT:[typed value]").await;
+    // `/quit`, and a resume.
+    app.project_path = Some(project.clone());
+    app.should_quit = true;
+    super::run::shut_down(&mut app, &mut rx, None).await;
+    let saved = sandbox::session::Session::list(&project).remove(0).session;
+    let _ = sandbox::session::Session::delete(&project, true);
+    app = App::new();
+    super::run::resume_session(&mut app, &saved, &[], &tx).unwrap();
+    let resumed = shows(&mut app, &mut rx, &tx, "RUN:4 GOT:[]").await;
+
+    let client = crate::supervisor::client::SupervisorClient::new(&name);
+    let down = super::run::kill_and_wait(&name, Duration::from_secs(30));
+    if let Some(mut mount) = app.panels[0].project_mount.take() {
+        let _ = mount.teardown_with_notes();
+    }
+    let _ = std::fs::remove_dir_all(client.sandbox_dir());
+    assert!(first, "the first run did not show");
+    assert!(offered, "/env offered no restart");
+    assert!(
+        !ran && failed.contains("/restart goes on in it"),
+        "{failed}"
+    );
+    assert!(second, "the second run lacks the value or the clone's work");
+    assert!(third, "/stop and /restart did not go on in the clone");
+    assert!(resumed, "a resume did not go on in the clone");
+    assert_eq!(down, Ok(()));
 }
 
 /// Interactive mode launches the **real agent command** (no shell override).
@@ -380,6 +566,7 @@ async fn test_interactive_launches_agent_command() {
         std::env::set_var(key, "test-key");
     }
     let name = format!("tui-agent-cmd-test-{}", std::process::id());
+    let _ends = Ends(name.clone());
 
     let mut config = AgentSandboxConfig::builder()
         .name(&name)
@@ -419,13 +606,6 @@ async fn test_interactive_launches_agent_command() {
         }
     }
 
-    let client = crate::supervisor::client::SupervisorClient::new(&name);
-    let _ = client.stop(true);
-    let sandbox_dir = client.sandbox_dir().to_path_buf();
-    if sandbox_dir.exists() {
-        let _ = std::fs::remove_dir_all(&sandbox_dir);
-    }
-
     assert!(
         saw_output,
         "the real agent command produced no PTY output (agent did not launch)"
@@ -446,6 +626,7 @@ async fn docker_interactive_session_runs_as_developer() {
     let image = std::env::var("NANOSB_TEST_DOCKER_IMAGE")
         .unwrap_or_else(|_| "ghcr.io/nanosandboxai/nanosandbox/claude-docker:latest".to_string());
     let name = format!("tui-docker-dev-{}", std::process::id());
+    let _ends = Ends(name.clone());
     let dir = std::env::temp_dir().join(format!("nsb-tui-docker-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let manifest = dir.join("sandbox.yml");
@@ -503,17 +684,6 @@ async fn docker_interactive_session_runs_as_developer() {
         }
     }
 
-    let client = crate::supervisor::client::SupervisorClient::new(&name);
-    let _ = client.stop(true);
-    let gone = tokio::time::Instant::now() + Duration::from_secs(30);
-    while client.is_running() && tokio::time::Instant::now() < gone {
-        tokio::time::sleep(Duration::from_millis(250)).await;
-    }
-    let sandbox_dir = client.sandbox_dir().to_path_buf();
-    if sandbox_dir.exists() {
-        let _ = std::fs::remove_dir_all(&sandbox_dir);
-    }
-
     eprintln!("PTY screen:\n{screen}");
     assert!(
         screen.contains("SESSION_USER:developer"),
@@ -523,4 +693,63 @@ async fn docker_interactive_session_runs_as_developer() {
         screen.contains("DOCKER_INFO:ok"),
         "docker info failed in the developer PTY session:\n{screen}"
     );
+}
+
+/// `/destroy` while the sandbox of a panel boots, at once and a moment later:
+/// nothing runs afterwards and its clone is gone. The leaving itself is the
+/// program's own (`shut_down`).
+#[tokio::test]
+#[ignore]
+async fn destroy_while_a_sandbox_boots_leaves_nothing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let project = tmp.path().join("project");
+    std::fs::create_dir(&project).unwrap();
+    for args in [
+        &["init", "-q", "-b", "main"][..],
+        &["commit", "-q", "--allow-empty", "-m", "init"],
+    ] {
+        let git = std::process::Command::new("git")
+            .args(["-c", "user.email=t@t", "-c", "user.name=t"])
+            .args(args)
+            .current_dir(&project)
+            .status();
+        assert!(git.unwrap().success());
+    }
+    let project = project.canonicalize().unwrap();
+    for (n, wait_ms) in [0, 150, 400, 900].into_iter().enumerate() {
+        let name = format!("tui-vm-destroy-{}-{n}", std::process::id());
+        let mut config = AgentSandboxConfig::builder()
+            .name(&name)
+            .image(alpine())
+            .cpus(1)
+            .memory_mb(512)
+            .build();
+        config.sandbox.command = Some("/bin/sleep".to_string());
+        config.sandbox.command_args = vec!["300".to_string()];
+        config.sandbox.project = Some(sandbox::ProjectConfig {
+            path: project.clone(),
+            branch: None,
+            mount_point: sandbox::deploy::GUEST_HOME.to_string(),
+            auto_sync: false,
+        });
+        let mut app = App::new();
+        app.project_path = Some(project.clone());
+        let (tx, mut rx) = mpsc::unbounded_channel::<AppEvent>();
+        add_agent_from_config(&mut app, &name, config, &tx);
+        // Nothing the start says is heard.
+        tokio::time::sleep(Duration::from_millis(wait_ms)).await;
+        handle_command(&mut app, Command::Destroy, &tx).await;
+        super::run::shut_down(&mut app, &mut rx, None).await;
+
+        let client = crate::supervisor::client::SupervisorClient::new(&name);
+        assert!(
+            client.wait_down(Duration::ZERO),
+            "{name} runs after {wait_ms} ms"
+        );
+        let clones = sandbox::project::clones_in(&sandbox::project::clones_dir(&project));
+        assert_eq!(clones.unwrap_or_default().len(), 0, "after {wait_ms} ms");
+        let dir = client.sandbox_dir();
+        drop(nanosb_host::starting::claim(dir).expect("it can be started again"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

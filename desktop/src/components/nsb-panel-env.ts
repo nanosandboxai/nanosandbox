@@ -3,8 +3,9 @@ import { notify } from "../notices";
 import { notifyError } from "../errors";
 import { boxSizing } from "../styles/shared";
 import type { SandboxRow } from "../ipc/bindings/SandboxRow";
-import { snapshotLost } from "../sandboxes";
-import { APPLIES_ON_RECREATE, NOT_CREATED_IN_APP, RECREATE_TITLE, recreateBody } from "../env-vars";
+import { endsWith, snapshotLost } from "../sandboxes";
+import { endsNote } from "./nsb-ends-note";
+import { APPLIES_ON_RECREATE, NOT_CREATED_IN_APP, RECREATE_TITLE, recreateBody, recreateLabel } from "../env-vars";
 import { NO_PICKS } from "../entry-picks";
 import type { EntryPicks } from "../ipc/bindings/EntryPicks";
 import type { SandboxEnv } from "../ipc/bindings/SandboxEnv";
@@ -172,7 +173,7 @@ export class NsbPanelEnv extends LitElement {
     if (value !== "confirm") return;
     const sandbox = this.sandbox;
     try {
-      const paneId = await sandboxRecreate(sandbox);
+      const paneId = await sandboxRecreate(sandbox, this.env?.recreate_keeps?.loses ?? null);
       notify({ tone: "success", title: `Recreating ${sandbox} with its variables`, source: "sandbox-panel" });
       this.dispatchEvent(new CustomEvent<RecreatedDetail>("nsb-recreated", { detail: { sandbox, paneId }, bubbles: true, composed: true }));
     } catch (err) {
@@ -210,9 +211,9 @@ export class NsbPanelEnv extends LitElement {
         @nsb-env-file-clear=${() => void this.onFileClear()}
       ></nsb-entry-picker>
       <nsb-dialog class="recreate" heading=${RECREATE_TITLE} .open=${this.askingRecreate} @close=${(e: CustomEvent<{ value: string }>) => void this.recreateClosed(e.detail.value)}>
-        ${recreateBody(env.recreate_keeps, true)}${snapshotLost(this.row)}
+        ${recreateBody(env.recreate_keeps, true)}${snapshotLost(this.row)} ${endsNote(endsWith(this.row))}
         <nsb-button slot="actions" data-close="cancel">Cancel</nsb-button>
-        <nsb-button slot="actions" variant="filled" data-close="confirm" ?disabled=${this.acting !== null} title=${this.acting ?? nothing}>Apply and recreate</nsb-button>
+        <nsb-button slot="actions" variant="filled" data-close="confirm" ?disabled=${this.acting !== null} title=${this.acting ?? nothing}>${recreateLabel(env.recreate_keeps, "Apply and recreate")}</nsb-button>
       </nsb-dialog>`;
   }
 }

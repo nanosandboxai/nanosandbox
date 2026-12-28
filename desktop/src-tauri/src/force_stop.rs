@@ -47,7 +47,9 @@
 //! (`nanosb_host::supervisor::vm`), and when it is not certain what runs the
 //! stop is refused and nothing is recorded.
 //! When no live process is this sandbox's, nothing is signalled: the state
-//! is recorded `stopped` and the caller goes on as for a stopped sandbox.
+//! is recorded as over with nobody having seen how (`ended_unseen`, exit code
+//! 255, `error` while it was starting) and the caller goes on as for a
+//! stopped sandbox.
 
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -331,7 +333,9 @@ fn read_state(dir: &Path) -> Option<SupervisorState> {
         .and_then(|s| serde_json::from_str(&s).ok())
 }
 
-/// Record `stopped` for the state `before` described, unless `state.json`
+/// Record `stopped` for the state `before` described, which the app has just killed
+/// (137), also where [`end_vm`](nanosb_host::supervisor::vm::end_vm) wrote that nobody
+/// saw the end; unless `state.json`
 /// changed meanwhile (a new supervisor, or the old one's own final write):
 /// the file is checked when read and again, byte for byte, right before the
 /// new one replaces it. The socket is removed only when nothing answers on
@@ -343,9 +347,9 @@ fn record_stopped(dir: &Path, before: &SupervisorState) -> Result<(), ApiError> 
     };
     match serde_json::from_slice::<SupervisorState>(&raw) {
         Ok(now)
-            if now.state.is_active()
-                && now.supervisor_pid == before.supervisor_pid
-                && now.started_at == before.started_at => {}
+            if now.started_at == before.started_at
+                && (now.ended_unseen
+                    || now.state.is_active() && now.supervisor_pid == before.supervisor_pid) => {}
         _ => return Ok(()),
     }
     let stopped = SupervisorState {
@@ -469,13 +473,13 @@ pub fn force_stop(
         .and_then(|pid| live.iter().find(|p| p.pid == pid))
         .cloned()
     else {
-        return without_supervisor(dir, &state);
+        return without_supervisor(dir);
     };
     if sup.exe_only {
         return force_stop_proven(dir, name, &state, &sup, procs, term_grace, kill_grace);
     }
     if !is_supervisor_of(&sup.command, name) {
-        return without_supervisor(dir, &state);
+        return without_supervisor(dir);
     }
     // Its children now: once it is gone they are re-parented.
     let children: Vec<Proc> = live
@@ -510,7 +514,8 @@ pub fn force_stop(
         }
     }
     // A VM the process table did not show under it.
-    without_supervisor(dir, &state)?;
+    without_supervisor(dir)?;
+    record_stopped(dir, &state)?;
     Ok(Forced::Stopped)
 }
 
@@ -518,16 +523,13 @@ pub fn force_stop(
 /// (`nanosb_host::supervisor::vm`), and while it can't be, or it is not
 /// certain what runs, the sandbox is not recorded as stopped, so nothing of
 /// it is saved, deleted or started again.
-fn without_supervisor(dir: &Path, state: &SupervisorState) -> Result<Forced, ApiError> {
+fn without_supervisor(dir: &Path) -> Result<Forced, ApiError> {
     use nanosb_host::supervisor::vm::{end_vm, Orphan};
     // Not `end_orphan`: a process that was given the supervisor's pid would
     // pass for it there.
     match end_vm(dir) {
         Ok(Orphan::Ended) => Ok(Forced::Stopped),
-        Ok(_) => {
-            record_stopped(dir, state)?;
-            Ok(Forced::NothingRunning)
-        }
+        Ok(_) => Ok(Forced::NothingRunning),
         Err(why) => Err(ApiError::new(ApiErrorCode::Conflict, why)),
     }
 }
@@ -599,7 +601,7 @@ fn force_stop_proven(
         Ok(held) => held,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             // Exited since the table was read.
-            return without_supervisor(dir, state);
+            return without_supervisor(dir);
         }
         Err(e) if is_runtime_image(&sup.command) => {
             // Alive, but not ours to open: maybe the supervisor started with
@@ -614,7 +616,7 @@ fn force_stop_proven(
         }
         Err(_) => {
             // Another program this user may not open: not the supervisor.
-            return without_supervisor(dir, state);
+            return without_supervisor(dir);
         }
     };
     let by_pipe = proof
@@ -623,7 +625,7 @@ fn force_stop_proven(
     drop(proof);
     let reused = |held: Box<dyn Held + '_>| -> Result<Forced, ApiError> {
         drop(held);
-        without_supervisor(dir, state)
+        without_supervisor(dir)
     };
     let by_stamp = match (state.supervisor_created, held.stamp()) {
         (Some(recorded), Some(now)) if recorded == now => true,
@@ -661,19 +663,23 @@ fn force_stop_proven(
         }
     }
     drop(held);
-    without_supervisor(dir, state)?;
+    without_supervisor(dir)?;
+    record_stopped(dir, state)?;
     Ok(Forced::Stopped)
 }
 
 /// Whether the helper's answer `e` to a stop/kill means the sandbox's own
 /// socket did not answer: `invalid_state` (the helper's "not running": the
 /// socket refused the connection) or a timeout (it accepted and never
-/// answered). A helper that cannot be reached is not one of them.
+/// answered). A helper that cannot be reached is not one of them, and neither is
+/// a sandbox that was started again meanwhile: its new run was not asked yet.
 pub fn should_force(e: &nanosb_client::Error) -> bool {
     use nanosb_client::Error;
     use nanosb_protocol::ErrorCode;
     match e {
-        Error::Protocol(p) => matches!(p.code, ErrorCode::InvalidState | ErrorCode::Timeout),
+        Error::Protocol(p) => {
+            !p.started_again && matches!(p.code, ErrorCode::InvalidState | ErrorCode::Timeout)
+        }
         Error::Timeout(_) => true,
         Error::Io(io) => matches!(
             io.kind(),
@@ -687,10 +693,16 @@ pub fn should_force(e: &nanosb_client::Error) -> bool {
 /// did not answer ([`should_force`]), [`force_stop`] it; any other error is
 /// returned as is.
 pub fn after_refused(name: &str, e: nanosb_client::Error) -> Result<Forced, ApiError> {
+    if matches!(&e, nanosb_client::Error::Protocol(p) if p.started_again) {
+        return Err(ApiError::new(
+            ApiErrorCode::Conflict,
+            format!("{name} was started again meanwhile and was left running. Try again if the new run should stop, too."),
+        ));
+    }
     if !should_force(&e) {
         return Err(e.into());
     }
-    let dir = nanosb_host::supervisor::sandboxes_root().join(name);
+    let dir = nanosb_host::supervisor::sandbox_dir(name);
     force_stop(&dir, name, &SystemProcesses, TERM_GRACE, KILL_GRACE)
 }
 
@@ -1002,7 +1014,12 @@ mod tests {
             Forced::NothingRunning
         );
         assert!(procs.signals.borrow().is_empty());
-        assert_eq!(state_of(dir.path()).state, SandboxState::Stopped);
+        let end = state_of(dir.path());
+        assert_eq!(
+            (end.state, end.exit_code, end.ended_unseen),
+            (SandboxState::Stopped, Some(255), true),
+            "nobody saw that end: it was no kill"
+        );
         // A dead supervisor: nothing to signal either.
         let dir = sandbox("running", 99);
         let procs = table(Vec::new());
@@ -1427,6 +1444,12 @@ mod tests {
         ))));
         let e = after_refused("box", Error::Connect("helper.sock".into())).unwrap_err();
         assert_eq!(e.code, ApiErrorCode::RuntimeUnavailable);
+        // Started again meanwhile: the new run is well, and nothing of it is touched.
+        let again = ProtocolError::started_again("'box' was started again meanwhile");
+        assert!(!should_force(&Error::Protocol(again.clone())));
+        let e = after_refused("box", Error::Protocol(again)).unwrap_err();
+        assert_eq!(e.code, ApiErrorCode::Conflict);
+        assert!(e.message.contains("was left running"), "{}", e.message);
     }
 
     /// Between SIGTERM and SIGKILL the supervisor exits and its pids are

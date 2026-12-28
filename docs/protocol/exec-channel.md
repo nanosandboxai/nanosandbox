@@ -48,7 +48,7 @@ length from the header alone, without allocating.
 
 | Direction | Frame |
 |---|---|
-| host → guest | `ExecRequest` `{command, args, shell, cwd?, env, timeout_secs, rlimits, tty, cols, rows, workload_user?, agent_identity?}` starts a command, with the identity described in [Identity](#identity) |
+| host → guest | `ExecRequest` `{id?, command, args, shell, cwd?, env, timeout_secs, rlimits, tty, cols, rows, workload_user?, agent_identity?}` starts a command, with the identity described in [Identity](#identity) |
 | host → guest | control: `{"type":"stdin","data":…,"data_b64"?:…}`, `stdin_close`, `signal {signal}`, `resize {cols,rows}`, `kill` |
 | host → guest | `FsRequest` (see [`protocol.md` §8](protocol.md#8-guest-filesystem-frames)) |
 | guest → host | `started {pid}`, `stdout {data}`, `stderr {data}`, `exit {code}`, `error {message}`, `FsResponse` |
@@ -110,7 +110,7 @@ reserved and set to 0. The header and payload are always written with a single
 | `ERROR` | `0x08` | g→h | JSON `{message}` |
 | `STARTED` | `0x09` | g→h | JSON `{pid}` |
 | `STDIN_CLOSE` | `0x0A` | h→g | — |
-| `KILL` | `0x0B` | h→g | — |
+| `KILL` | `0x0B` | h→g | —, or JSON `{id}` for the command of another connection |
 | `FS_REQ` / `FS_RESP` | `0x10` / `0x11` | h→g / g→h | JSON `FsRequest` / `FsResponse` |
 | `FS_DATA` / `FS_END` | `0x12` / `0x13` | — | reserved (not used yet) |
 | `SESSION_OPEN` | `0x20` | h→g | JSON `{request: ExecRequest, policy: DetachPolicy}` |
@@ -122,6 +122,10 @@ reserved and set to 0. The header and payload are always written with a single
 | `SESSION_LIST_RESP` | `0x26` | g→h | JSON `{sessions: [SessionInfo]}` |
 | `FLUSH` | `0x30` | h→g | JSON `{hold}` (reply `FLUSHED`) |
 | `FLUSHED` | `0x31` | g→h | JSON `{errors: [string], held}` |
+| `QUIESCE` | `0x32` | h→g | JSON `{word, grace_secs}` (reply `QUIESCED`) |
+| `QUIESCED` | `0x33` | g→h | JSON `{left: [string]}` |
+| `CLOCK` | `0x34` | h→g | JSON `{unix_ms}` (reply `CLOCK_CHECKED`) |
+| `CLOCK_CHECKED` | `0x35` | g→h | JSON `{off_ms, set, error?, late?}` |
 
 There are three payload limits:
 
@@ -162,10 +166,61 @@ that the last changes may be missing. An agent without `FLUSH` answers with an
 `ERROR`; the host then runs the image's `sync` program as before, which holds
 nothing and fails where there is none.
 
+## Ending every program before the last save (v2)
+
+On Windows, a sandbox with its workspace on its own disk is saved when it ends.
+What a program writes after that save would stay in the sandbox alone, so before the
+last part of it the host sends `QUIESCE`. The agent refuses every new command,
+session and file request from then on (a command of the host's own names `word` in
+`quiet_word`), sends SIGTERM (and SIGCONT) to every program, waits up to `grace_secs`, then sends
+SIGKILL until none is left. Before that it takes the terminals from their sessions: the
+kernel would send SIGHUP to the programs in a terminal when its first program or its
+holder (tmux) ends, also while they save their work. They can go on reading and writing
+there while the terminal's holder runs; once that has ended too, they get I/O errors.
+`/dev/tty` is gone for them at once. (Where the agent may not do that, a program in a terminal
+can still be ended by such a SIGHUP.) An interactive shell ignores SIGTERM: it gets
+SIGHUP, as when its terminal closes, once nothing but such shells runs in its session, as it
+passes it on to its jobs. It spares itself and what it was started
+by: the VM's `init` and the boot, with which the VM would end. A boot that became the
+workload itself is not ended, but named. `QUIESCED` names what still runs after 3 s more. It is never
+undone: the VM ends next. An agent without `QUIESCE` answers with an `ERROR`, and the
+save counts as incomplete.
+
+## The guest's clock (v2)
+
+A guest does not notice that its host slept, and would go on hours late. The
+supervisor sends the host's time in `CLOCK`, on a connection of its own right after
+the handshake, when its sandbox runs, every minute, and within a second after the host
+woke up, its clock was set, or a paused sandbox was resumed. The agent sets the
+guest's clock when that is off by more than a second, forward or back, and says in
+`off_ms` how far it was ahead (behind: negative). A time that comes more than a second
+after the handshake, by the guest's own count, waited while the VM was paused: it is
+not used, and the answer has `late`. A guest that did not answer within half a second
+is told again after 5 s.
+
+A paused sandbox is not asked, and no second attempt is begun while one hangs. So the
+clock of a resumed guest is right within about a second; when the pause began just
+while the guest was being told, within about ten.
+
+Only the host can ask for it: the agent takes connections from no program of the
+guest. An agent without `CLOCK` answers `unknown frame kind`, and is not asked again;
+after any other error (too many connections) it is. A
+sandbox without an exec channel (`nanosb run` without `--exec`, an entry of
+`nanosb apply` without Docker) has no agent that could set its clock, and an agent
+that is not root (a folder as root, with a `user` and no `command`) may not.
+
 ## Persistent sessions (v2)
 
 A plain `REQ` command is bound to its connection: it is SIGKILLed when the
-connection closes. A **session** (`SESSION_OPEN`) outlives its connection:
+connection closes. One that reads no input while more is on its way keeps the agent
+from reading on, so it takes no `KILL` either, and libkrun on macOS does not tell
+the guest that the host has closed a connection which has no credit left. The host
+then ends it over another v2 connection: `KILL` with the `id` that its request
+carried (`ExecClient::end`; additive, an older agent ignores both). With
+`NANOSB_EXEC_PROTOCOL=1` there is no v2 connection, and such a command goes on until
+it ends by itself or the sandbox stops.
+
+A **session** (`SESSION_OPEN`) outlives its connection:
 
 - **Replay ring.** Output also goes into a 1 MiB ring buffer. `offset` counts
   every output byte the session has produced, and `ring_start` is the offset of

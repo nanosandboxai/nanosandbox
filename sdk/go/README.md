@@ -36,6 +36,12 @@ sdk/go/
 ├── tests/
 │   ├── client_test.go     # unit tests + fake NDJSON helper
 │   └── hello_test.go      # handshake, dial, live-helper check
+├── e2e/                   # opt-in (NANOSB_E2E=1), real microVMs
+│   ├── e2e_test.go        # smoke test
+│   ├── live_test.go       # the live corpus, one subtest per case
+│   ├── first_use_test.go  # download, install, start from an empty home
+│   ├── corpus_test.go     # their support + the steps of the live corpus
+│   └── support_test.go    # unit tests of that support
 ├── examples/
 │   ├── quickstart/main.go # runnable: create, exec, fs, logs, stop, remove
 │   └── docker/main.go     # runnable: Docker-in-VM hello-world
@@ -107,6 +113,9 @@ func main() {
 	}
 }
 ```
+
+`Remove(true)` stops the sandbox first. `Remove(false)` of a sandbox that runs is refused
+(`invalid_state`): wait until it has stopped, or try again.
 
 Expected output:
 
@@ -205,6 +214,8 @@ Every call dials a fresh connection and re-negotiates the `hello` handshake
 connection for the duration of the stream: an opening `ok` ack, then frames
 until the terminal frame (`guest exit/error` or `event done`).
 
+**Attach sessions:** `SendInput` and `Resize` wait for the helper's ack; console output that arrives before it is kept and given out by the next `ReadEvents`, in order. If the console ends while one of them waits, it fails with code `transport`, and `ReadEvents` still gives out the rest and then the end. One goroutine can read while another writes. The kept output has no limit, and an ack that never comes blocks the call: there are no timeouts yet.
+
 **Output size:** `exec` buffers the command's output in the helper: at most 64 MB of stdout and stderr together, past which the call fails. `exec_stream` streams it and has no limit.
 
 ## Shared volumes
@@ -288,6 +299,11 @@ which downloads, verifies, and installs the per-platform runtime bundle under
 environment: `NANOSB_HOME`, `NANOSB_VERSION` (required to download),
 `NANOSB_RUNTIME_URL`, `NANOSB_RUNTIME_SHA256`, `NANOSB_OFFLINE=1` to never
 download, and `NANOSB_PROVISIONER`.
+
+The bundle is checked against the sha256 published beside it
+(`<bundle>.sha256`), or against `NANOSB_RUNTIME_SHA256` when that is set.
+A mismatch installs nothing, and neither does a mirror (`NANOSB_RUNTIME_URL`)
+without that file: set `NANOSB_RUNTIME_SHA256` for it.
 
 ## Windows
 
@@ -419,7 +435,7 @@ identity-check decision are tested on every OS:
 go test ./sdk/go/...
 ```
 
-Conformance driver — runs all 40 scenarios in `sdk/conformance/scenarios/`
+Conformance driver — runs all 41 scenarios in `sdk/conformance/scenarios/`
 against the `nanosb-conformance` harness:
 
 ```bash
@@ -427,7 +443,8 @@ go run ./sdk/go/conformance/run.go
 # NANOSB_CONFORMANCE_BIN=/path/to/nanosb-conformance go run ./sdk/go/conformance/run.go
 ```
 
-Expected output: `40 passed, 0 failed`, exit code 0. On Windows the harness
+Expected output: `43 passed, 0 failed` (the 41 scenarios,
+`builders.json` and `late_error.json`), exit code 0. On Windows the harness
 default is `target\debug\nanosb-conformance.exe`.
 
 Live helper check (skipped unless `NANOSB_HELPER_SOCKET` is set): connects,
@@ -439,8 +456,12 @@ conformance harness answers `1.0.0`), the `lifecycle` capability, and a working
 NANOSB_HELPER_SOCKET=$HOME/.nanosandbox/helper.sock go test ./sdk/go/tests -run TestLiveHelper -v
 ```
 
-Live microVM E2E (opt-in; needs the helper + libkrun/gvproxy + a cached image):
+Live tests (opt-in: `NANOSB_E2E=1`; without it they are skipped, with it a
+missing helper or image is a failure): a smoke test through `StartRuntime`,
+the [live corpus](../conformance/README.md#the-live-corpus) and the first use
+from an empty `NANOSB_HOME`. All of them, with the runtime in `NANOSB_HOME`:
 
 ```bash
-NANOSB_E2E=1 go test ./sdk/go/e2e -run TestLiveMicroVMSmoke
+python3 scripts/sdk/live.py go   # needs NANOSB_RUNTIME_BIN and NANOSB_HOME (docs/ci.md)
+NANOSB_E2E=1 go test ./sdk/go/e2e -count=1 -run TestLiveCorpus/attach -v   # one case
 ```

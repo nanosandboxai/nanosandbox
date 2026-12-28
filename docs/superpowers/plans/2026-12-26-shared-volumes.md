@@ -1,4 +1,4 @@
-# Shared volumes on the user's computer (nanosandboxai/cloud#119)
+# Shared volumes on the user's device (nanosandboxai/cloud#119)
 
 **Spec:** nanosandboxai/cloud pull request #274, `2026-12-26-persistent-volumes-design.md`, sections 3, 7 and 8.
 

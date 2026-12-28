@@ -82,7 +82,7 @@ fn flush_users(sandboxes_root: &Path, disk: &Path) -> Option<String> {
     nanosb_host::mounts::running_mounts_of(sandboxes_root, disk)
         .into_iter()
         .filter_map(|m| {
-            let exec = sandboxes_root.join(&m.sandbox).join("exec.sock");
+            let exec = nanosb_host::supervisor::sandbox_dir(&m.sandbox).join("exec.sock");
             let e = runtime::exec::flush_guest(&exec, false, runtime::exec::FLUSH_WITHIN).err()?;
             Some(runtime::exec::flush_notice("save", &e))
         })

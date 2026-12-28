@@ -292,6 +292,30 @@ fn a_version_run_that_times_out_is_not_a_result() {
     assert!(VERSION_TIMEOUT >= Duration::from_secs(2));
 }
 
+/// A helper that was just installed can't be started while a handle that wrote it is
+/// open (on Linux): it is waited for, and never taken for one without a version.
+#[cfg(unix)]
+#[test]
+fn a_helper_that_is_still_being_written_is_asked_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let exe = dir.path().join("nanosb-runtime");
+    std::fs::write(&exe, "#!/bin/sh\necho nanosb-runtime 7.8.9\n").unwrap();
+    executable_mode(&exe);
+    let open = || std::fs::OpenOptions::new().append(true).open(&exe).unwrap();
+    let writer = open();
+    #[cfg(target_os = "linux")]
+    assert_eq!(run_version(&exe, Duration::from_millis(100)), Ran::TimedOut);
+    let written = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        drop(writer);
+    });
+    assert_eq!(
+        run_version(&exe, Duration::from_secs(3600)),
+        Ran::Finished(Some("7.8.9".into()))
+    );
+    written.join().unwrap();
+}
+
 #[test]
 fn without_a_runtime_folder_resolution_is_env_home_path() {
     // A dev build without a bundle.

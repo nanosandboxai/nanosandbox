@@ -12,6 +12,7 @@
 
 require "socket"
 require "json"
+require "timeout"
 require "base64"
 require "io/wait"
 require_relative "nanosandbox/winpipe"
@@ -102,8 +103,6 @@ module Nanosandbox
         "sdk_version" => VERSION,
         "protocol_min" => PROTOCOL_MIN,
         "protocol_max" => PROTOCOL_MAX,
-        # Without it the helper leaves out capabilities added after 0.3.0,
-        # such as `shared_volumes`.
         "accept_unknown_capabilities" => true
       )
       resp = recv
@@ -137,6 +136,11 @@ module Nanosandbox
 
     def call(message)
       send_msg(message)
+      next_frame
+    end
+
+    # The next frame; an `error` frame is raised.
+    def next_frame
       resp = recv
       if resp["type"] == "error"
         raise NanosbError.new(resp["code"] || "internal", resp["message"] || "")
@@ -341,34 +345,183 @@ module Nanosandbox
   end
 
   # A live attach session: drive input/resize and read events on one connection.
+  #
+  # One thread can read while another writes. Whoever waits reads the
+  # connection, one at a time, and hands each frame to where it belongs.
   class AttachSession
+    # The most bytes of one `attach_input` frame: the helper refuses a frame
+    # that is too long.
+    INPUT_CHUNK = 64 * 1024
+
+    # What a send fails with when the helper has hung up.
+    HUNG_UP = [Errno::EPIPE, Errno::ECONNRESET, Errno::ENOTCONN].freeze
+    # How long what it said before is waited for: it is there already, or never
+    # comes.
+    HANG_UP_WAIT = 1.0
+
     def initialize(conn)
       @conn = conn
+      @typing = Mutex.new # held for a whole input: no other comes between its frames
+      @sending = Mutex.new # requests go out in the order they are counted
+      @lock = Mutex.new # guards everything below
+      @changed = ConditionVariable.new # a frame has come, or the connection can be read
+      @reading = false # someone reads the connection
+      @pending = [] # guest events not yet given out by read_events
+      @ended = false
+      @sent = 0 # requests sent
+      @acked = 0 # requests acked (acks come in request order)
+      # The `error` frame that ended the stream, until it is raised: by the
+      # request that waited for its ack, else by read_events.
+      @failure = nil
+      @answers_request = false
     end
 
     def send_input(data)
       text = data.dup.force_encoding("UTF-8")
-      @conn.call("type" => "attach_input", "data" => text)
+      @typing.synchronize do
+        at = 0
+        loop do
+          size = frame_size(text, at)
+          ack = control("type" => "attach_input", "data" => text.byteslice(at, size))
+          at += size
+          return ack if at >= text.bytesize
+        end
+      end
     end
 
     def resize(cols, rows)
-      @conn.call("type" => "attach_resize", "cols" => cols, "rows" => rows)
+      control("type" => "attach_resize", "cols" => cols, "rows" => rows)
     end
 
     # Returns the next guest event hash, or nil once the stream ends.
     def read_events
-      loop do
-        resp = @conn.recv
-        next unless resp["type"] == "guest"
-
-        return nil if %w[exit error].include?(resp["event"])
-
-        return resp
+      @lock.synchronize do
+        await { !@pending.empty? }
+        raise_failure if @pending.empty? && @failure && !@answers_request
+        @pending.shift
       end
     end
 
     def close
       @conn.close
+    end
+
+    private
+
+    # How many bytes of `text` from `from` on go in one frame. No character is cut.
+    def frame_size(text, from)
+      left = text.bytesize - from
+      return left if left <= INPUT_CHUNK
+
+      4.times do |less|
+        size = INPUT_CHUNK - less
+        return size unless text.getbyte(from + size) & 0xC0 == 0x80
+      end
+      INPUT_CHUNK # no text
+    end
+
+    # Sends `message` and waits for its ack. The helper sends console output
+    # whenever there is some, so also before the ack: it is kept for
+    # read_events.
+    def control(message)
+      request = send_request(message)
+      @lock.synchronize do
+        await { @acked >= request }
+        return @ack if @acked >= request
+
+        raise_failure if @failure && @answers_request
+        raise ended_error
+      end
+    end
+
+    # Sends `message` and returns its number.
+    def send_request(message)
+      @sending.synchronize do
+        request = @lock.synchronize do
+          raise ended_error if @ended
+
+          @sent += 1
+        end
+        begin
+          @conn.send_msg(message)
+        rescue StandardError => e
+          @lock.synchronize do
+            # A helper that hung up may have said why: that is read first, by
+            # whoever reads.
+            read_to_the_end if HUNG_UP.any? { |gone| e.is_a?(gone) }
+            @sent -= 1
+            raise_failure if @failure && @answers_request
+          end
+          raise
+        end
+        request
+      end
+    end
+
+    # Waits until the block holds or the stream ends, reading the connection
+    # while nobody else does. Called with @lock held.
+    # With `limit` that many seconds at most.
+    def await(limit = nil)
+      ends = now + limit if limit
+      until yield || @ended
+        left = ends - now if ends
+        raise Errno::ETIMEDOUT if left && left <= 0
+
+        if @reading
+          @changed.wait(@lock, left)
+          next
+        end
+        @reading = true
+        @lock.unlock
+        begin
+          # The whole line in that time, not only its beginning.
+          frame = left ? Timeout.timeout(left) { @conn.recv } : @conn.recv
+        ensure
+          @lock.lock
+          @reading = false
+          @changed.broadcast
+        end
+        take(frame)
+      end
+    end
+
+    def read_to_the_end
+      await(HANG_UP_WAIT) { false }
+    rescue StandardError
+      nil
+    end
+
+    def now
+      Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    end
+
+    # Keeps one frame. Called with @lock held.
+    def take(frame)
+      case frame["type"]
+      when "ok"
+        @acked += 1
+        @ack = frame
+      when "error"
+        @ended = true
+        @failure = NanosbError.new(frame["code"] || "internal", frame["message"] || "")
+        @answers_request = @sent > @acked
+      when "guest"
+        if %w[exit error].include?(frame["event"])
+          @ended = true
+        else
+          @pending << frame
+        end
+      end
+    end
+
+    def raise_failure
+      failure = @failure
+      @failure = nil
+      raise failure
+    end
+
+    def ended_error
+      NanosbError.new("transport", "attach stream ended before the ack")
     end
   end
 
@@ -389,8 +542,11 @@ module Nanosandbox
       @client.get(@name)
     end
 
-    def start
-      @client.call_raw("type" => "start", "name" => @name)
+    # Start the stopped sandbox. The values of its environment are saved nowhere:
+    # what the helper can't find again is named in the `invalid_state` error, and
+    # has to be given in `env`.
+    def start(env = nil)
+      start_with("start", env)
     end
 
     def stop(force = false)
@@ -405,13 +561,27 @@ module Nanosandbox
       @client.call_raw("type" => "kill", "name" => @name, "signal" => signal)
     end
 
-    def restart
-      @client.call_raw("type" => "restart", "name" => @name)
+    # Restart the sandbox; `env` as for `start`, of a stopped one.
+    def restart(env = nil)
+      start_with("restart", env)
     end
+
+    def start_with(verb, env)
+      req = { "type" => verb, "name" => @name }
+      unless env.nil?
+        unless @client.supports("start_env")
+          raise NanosbError.new("unsupported", "this helper would start the sandbox without the environment it is given; update the runtime")
+        end
+        req["env"] = env
+      end
+      @client.call_raw(req)
+    end
+    private :start_with
 
     def wait(timeout_secs = nil)
       req = { "type" => "wait", "name" => @name }
-      req["timeout_secs"] = timeout_secs unless timeout_secs.nil?
+      # The wire carries whole seconds; never wait shorter than asked.
+      req["timeout_secs"] = timeout_secs.ceil unless timeout_secs.nil?
       resp = @client.call_raw(req)
       {
         exit_code: resp["exit_code"],
@@ -480,7 +650,7 @@ module Nanosandbox
         raise NanosbError.new(ack["code"] || "internal", ack["message"] || "") if ack["type"] == "error"
 
         loop do
-          resp = conn.recv
+          resp = conn.next_frame
           next unless resp["type"] == "guest"
 
           event = resp["event"]
@@ -513,7 +683,7 @@ module Nanosandbox
         raise NanosbError.new(ack["code"] || "internal", ack["message"] || "") if ack["type"] == "error"
 
         loop do
-          resp = conn.recv
+          resp = conn.next_frame
           next unless resp["type"] == "guest"
 
           on_event.call(resp) if on_event
@@ -549,7 +719,7 @@ module Nanosandbox
         raise NanosbError.new(ack["code"] || "internal", ack["message"] || "") if ack["type"] == "error"
 
         loop do
-          resp = conn.recv
+          resp = conn.next_frame
           next unless resp["type"] == "event"
 
           break if resp["event"] == "done"
@@ -591,7 +761,7 @@ module Nanosandbox
         raise NanosbError.new(ack["code"] || "internal", ack["message"] || "") if ack["type"] == "error"
 
         loop do
-          resp = conn.recv
+          resp = conn.next_frame
           next unless resp["type"] == "event"
 
           break if resp["event"] == "done"

@@ -3,9 +3,10 @@
 
 /// Materialize a deploy plan on disk: create host mount roots and write config files.
 pub fn materialize_plan(
-    sandbox_dir: &std::path::Path,
+    starting: &crate::starting::StartClaim,
     plan: &sandbox::deploy::DeployPlan,
 ) -> anyhow::Result<()> {
+    let sandbox_dir = starting.dir();
     std::fs::create_dir_all(sandbox_dir)?;
     // The key for the env digest `nanosb apply` compares (created once).
     crate::apply::ensure_env_salt(sandbox_dir)?;
@@ -189,16 +190,31 @@ pub fn deploy_plan_for(
 /// project's clone base with its sub-repo clones and linked loose items, or
 /// a plain folder's copy), never the source folder. `None` (no project, or
 /// a shared workspace) mounts the project path as [`deploy_plan_for`] does.
+///
+/// The clone is the workspace on every OS: on Windows, where the runtime would
+/// have the guest make a clone of its own for an isolated workspace, the config
+/// says `shared`. The desktop and the TUI both plan here.
 pub fn deploy_plan_with_clone(
     config: &sandbox::AgentSandboxConfig,
     sandbox_dir: &std::path::Path,
     project: Option<&sandbox::ProjectMount>,
 ) -> anyhow::Result<(sandbox::deploy::DeployPlan, runtime_config::SandboxConfig)> {
-    deploy_plan_with_workspace(
-        config,
-        sandbox_dir,
-        project.and_then(|p| p.worktree_base.as_deref()),
-    )
+    deploy_plan_with_clone_on(config, sandbox_dir, project, cfg!(windows))
+}
+
+/// [`deploy_plan_with_clone`] on Windows or not.
+pub fn deploy_plan_with_clone_on(
+    config: &sandbox::AgentSandboxConfig,
+    sandbox_dir: &std::path::Path,
+    project: Option<&sandbox::ProjectMount>,
+    windows: bool,
+) -> anyhow::Result<(sandbox::deploy::DeployPlan, runtime_config::SandboxConfig)> {
+    let clone = project.and_then(|p| p.worktree_base.as_deref());
+    let (plan, mut rc) = deploy_plan_with_workspace(config, sandbox_dir, clone)?;
+    if windows && clone.is_some() {
+        rc.workspace_mode = runtime_config::WorkspaceMode::Shared;
+    }
+    Ok((plan, rc))
 }
 
 /// The agent config a deploy plan uses: `config.resolved_agent` when set
@@ -281,6 +297,14 @@ fn deploy_plan_with_workspace(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// With a claim, as every front door has one.
+    fn materialize_plan(
+        dir: &std::path::Path,
+        plan: &sandbox::deploy::DeployPlan,
+    ) -> anyhow::Result<()> {
+        super::materialize_plan(&crate::starting::claim(dir)?, plan)
+    }
 
     #[test]
     fn deploy_plan_defaults_agent_to_developer() {

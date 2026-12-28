@@ -19,7 +19,7 @@ What the sandbox writes to `/home/developer` is now in the volume. The first tim
 | Command | What it does |
 |---|---|
 | `nanosb volume create <name> [--size 16g]` | Makes a volume. It takes only the space of what is written to it |
-| `nanosb volume ls` | Lists the volumes of this computer |
+| `nanosb volume ls` | Lists the volumes of this device |
 | `nanosb volume save <name>` | Saves the content as a version that is kept |
 | `nanosb volume versions <name>` | Lists the saved versions, newest first |
 | `nanosb volume restore <name> <version>` | Goes back to a version. The present content is saved first |

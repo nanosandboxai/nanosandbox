@@ -583,13 +583,17 @@ pub struct SandboxEnv {
 }
 
 /// What a recreate of a sandbox keeps of it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
 #[ts(export, export_to = "../src/ipc/bindings/")]
 pub struct RecreateKeeps {
     pub work: RecreateWork,
     pub disk: RecreateDisk,
     /// It runs its saved prompt again.
     pub headless: bool,
+    /// It works on its own disk (Windows, made by 0.4.0-rc1 to rc5): what was
+    /// saved of that and what the new sandbox won't have. The confirm offers
+    /// Recreate anyway, which gives that up.
+    pub loses: Option<String>,
 }
 
 /// Where the sandbox works.

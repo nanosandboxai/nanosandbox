@@ -1,5 +1,6 @@
 package nanosandbox;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.net.StandardProtocolFamily;
 import java.net.UnixDomainSocketAddress;
@@ -58,7 +59,10 @@ public final class Connection implements AutoCloseable {
 
     private final String path;
     private Transport channel;
-    private final StringBuilder lineBuf = new StringBuilder();
+    /** The last read's bytes that are not taken yet. */
+    private final ByteBuffer chunk = ByteBuffer.allocate(8192).limit(0);
+    /** The bytes of the line being read. */
+    private final ByteArrayOutputStream lineBuf = new ByteArrayOutputStream();
     private Json hello;
     private boolean closed;
 
@@ -129,7 +133,6 @@ public final class Connection implements AutoCloseable {
         msg.set("sdk_version", Json.ofString(ManagedRuntime.SDK_VERSION));
         msg.set("protocol_min", Json.ofString(PROTOCOL_MIN));
         msg.set("protocol_max", Json.ofString(PROTOCOL_MAX));
-        // Without it the helper hides capabilities newer than 0.3.0 (shared_volumes).
         msg.set("accept_unknown_capabilities", Json.ofBool(true));
         send(msg);
         Json resp = recv();
@@ -163,31 +166,37 @@ public final class Connection implements AutoCloseable {
     /** Reads and parses the next response frame. */
     public Json recv() throws IOException, NanosbError {
         while (true) {
-            int idx = lineBuf.indexOf("\n");
-            if (idx >= 0) {
-                String line = lineBuf.substring(0, idx);
-                lineBuf.delete(0, idx + 1);
-                if (line.isEmpty()) {
-                    throw new NanosbError("transport", "connection closed");
+            while (chunk.hasRemaining()) {
+                byte b = chunk.get();
+                if (b == '\n') {
+                    return parseLine();
                 }
-                return Json.parse(line);
+                lineBuf.write(b);
             }
-            ByteBuffer buf = ByteBuffer.allocate(8192);
-            int n = channel.read(buf);
+            chunk.clear();
+            int n;
+            try {
+                n = channel.read(chunk);
+            } finally {
+                chunk.flip();
+            }
             if (n < 0) {
-                if (lineBuf.length() == 0) {
-                    throw new NanosbError("transport", "connection closed");
-                }
-                String line = lineBuf.toString();
-                lineBuf.setLength(0);
-                return Json.parse(line);
+                return parseLine();
             }
-            if (n == 0) {
-                continue;
-            }
-            buf.flip();
-            lineBuf.append(StandardCharsets.UTF_8.decode(buf));
         }
+    }
+
+    /**
+     * Parses the collected line. It is decoded only here: a read can end in
+     * the middle of a character.
+     */
+    private Json parseLine() throws NanosbError {
+        String line = lineBuf.toString(StandardCharsets.UTF_8);
+        lineBuf.reset();
+        if (line.isEmpty()) {
+            throw new NanosbError("transport", "connection closed");
+        }
+        return Json.parse(line);
     }
 
     /**
@@ -196,6 +205,11 @@ public final class Connection implements AutoCloseable {
      */
     public Json call(Json msg) throws IOException, NanosbError {
         send(msg);
+        return nextFrame();
+    }
+
+    /** Reads the next frame, throwing a {@link NanosbError} for an {@code error} frame. */
+    Json nextFrame() throws IOException, NanosbError {
         Json resp = recv();
         if ("error".equals(resp.getStr("type"))) {
             String code = resp.getStr("code");

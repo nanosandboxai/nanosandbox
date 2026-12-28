@@ -154,15 +154,15 @@ fn helper_answers_hello_on_a_named_pipe() {
 
 #[test]
 fn volume_verbs_go_to_a_sandbox_supervisor() {
-    // Volume verbs are served by a sandbox's supervisor, as on Unix (WIN-41);
-    // with no driver no supervisor runs, so the helper reports that instead
-    // of keeping a Windows-only registry of its own.
+    // Volume verbs that name a sandbox are served by its supervisor, as on Unix
+    // (WIN-41): the helper says that there is no such sandbox instead of keeping
+    // a Windows-only registry of its own.
     let (_helper, mut conn) = start_helper("volumes");
     let (code, message) = error_code(conn.call(&Request::VolumeList {
         name: Some("win-none".into()),
     }));
-    assert_eq!(code, ErrorCode::InvalidState, "{message}");
-    assert!(message.contains("not running"), "{message}");
+    assert_eq!(code, ErrorCode::NotFound, "{message}");
+    assert!(message.contains("does not exist"), "{message}");
     let spec = VolumeSpec {
         name: "win-vol".into(),
         dir: None,
@@ -175,5 +175,5 @@ fn volume_verbs_go_to_a_sandbox_supervisor() {
         name: Some("win-none".into()),
         volume: spec,
     })));
-    assert_eq!(code, ErrorCode::InvalidState, "{message}");
+    assert_eq!(code, ErrorCode::NotFound, "{message}");
 }

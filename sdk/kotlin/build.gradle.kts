@@ -34,6 +34,9 @@ sourceSets {
     }
     create("tools") {
         kotlin.srcDirs("conformance", "e2e", "src/test")
+        // What the live tests share with the Java SDK's (no JUnit in it).
+        java.srcDir("../java/src/test/java")
+        java.include("nanosandbox/LiveSupport.java")
         compileClasspath += sourceSets["main"].output + sourceSets["javaSdk"].output + configurations["runtimeClasspath"]
         runtimeClasspath += output + compileClasspath
     }
@@ -79,7 +82,7 @@ tasks.register<JavaExec>("conformance") {
 
 tasks.register<JavaExec>("e2e") {
     group = "verification"
-    description = "Runs the live microVM smoke test (opt-in: NANOSB_E2E=1; needs the helper)."
+    description = "Runs the live tests (opt-in: NANOSB_E2E=1; needs the helper) [--args=\"smoke corpus first-use\"]."
     mainClass.set("nanosandbox.kt.E2EKt")
     classpath = sourceSets["tools"].runtimeClasspath
     workingDir = layout.projectDirectory.dir("../..").asFile

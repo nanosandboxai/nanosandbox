@@ -22,13 +22,13 @@ const PLACES: &[(&str, usize, &str)] = &[
     ),
     (
         "desktop/src-tauri/src/pull_request.rs",
-        5,
-        "as_the_user in a UserRepo: identity; Tools::run_in: the remote's address, its branches, push, and whether the user's settings go by folder",
+        7,
+        "as_the_user in a UserRepo: identity; Tools::run_in: the remote's address, the settings for it, an origin on this computer (only what its settings are), its branches, push, and whether the user's settings go by folder",
     ),
     (
         "runtime/crates/runtime/src/runtime/whp/workspace.rs",
-        2,
-        "Windows: the user's project, a bundle's branch",
+        3,
+        "Windows: the user's project (also one setting of it, for the guest's git), a bundle's branch, which version git is",
     ),
     (
         "sandbox/crates/sandbox/src/bring.rs",
@@ -37,8 +37,8 @@ const PLACES: &[(&str, usize, &str)] = &[
     ),
     (
         "sandbox/crates/sandbox/src/clone_git.rs",
-        1,
-        "the host's own git directory",
+        2,
+        "the host's own git directory: for a look or a save, and to say in its index what git can't see",
     ),
     (
         "sandbox/crates/sandbox/src/project.rs",
@@ -109,7 +109,7 @@ fn walk(dir: &Path, root: &Path, found: &mut BTreeMap<String, usize>) {
 const READS: &[(&str, usize, &str)] = &[
     (
         "crates/host/src/clone_ops.rs",
-        6,
+        9,
         "the host's sandbox records",
     ),
     (

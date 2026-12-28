@@ -16,14 +16,21 @@
 //! internet access (image pull).
 #![cfg(unix)]
 
+#[path = "live_common/images.rs"]
+mod images;
+
 use std::path::PathBuf;
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
+use hub::hub;
 use nanosb_client::protocol::RootfsPatch;
 use nanosb_client::{SandboxBuilder, SandboxClient};
 
 mod disk_formats;
+#[path = "live_common/hub.rs"]
+mod hub;
+mod root_image;
 
 struct Daemon {
     child: Child,
@@ -70,11 +77,15 @@ fn start_daemon(tag: &str) -> Daemon {
         assert!(Instant::now() < deadline, "helper never answered");
         std::thread::sleep(Duration::from_millis(100));
     }
-    Daemon { child, socket, dir }
+    let d = Daemon { child, socket, dir };
+    images::pull_once(&image(), |i| {
+        SandboxClient::connect(&d.socket)?.image_pull(i, |_| ())
+    });
+    d
 }
 
 fn image() -> String {
-    std::env::var("NANOSB_TEST_IMAGE").unwrap_or_else(|_| "library/alpine:latest".into())
+    std::env::var("NANOSB_TEST_IMAGE").unwrap_or_else(|_| hub("library/alpine:latest"))
 }
 
 fn sh(sb: &nanosb_client::Sandbox, script: &str) -> (i32, String, String) {
@@ -185,6 +196,7 @@ fn exit_code_user_share_patches_and_scripts() {
     std::fs::write(&payload, "from-host\n").unwrap();
     let script = "set -e; \
         test \"$(id -un)\" = developer; \
+        test \"$TERM\" = xterm-256color; \
         echo written >> /work/out.txt; \
         cat /etc/patched.txt /opt/payload.txt; \
         test -x /.nanosb/scripts/hello; /.nanosb/scripts/hello; \
@@ -1382,4 +1394,15 @@ fn exec_agent_unit_tests_in_the_guest() {
     eprintln!("{logs}");
     assert_eq!(info.exit_code, Some(0), "agent unit tests failed");
     sb.remove(true).unwrap();
+}
+
+/// Boots about twelve sandboxes.
+#[test]
+#[ignore = "boots microVMs"]
+fn a_disk_image_can_be_the_root() {
+    let d = start_daemon("root");
+    let client = SandboxClient::connect(&d.socket).unwrap();
+    let images = d.dir.join("images");
+    std::fs::create_dir_all(&images).unwrap();
+    root_image::check(&client, &image(), &images);
 }

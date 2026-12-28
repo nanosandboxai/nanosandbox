@@ -59,7 +59,13 @@ sdk/java/
 │   ├── PipeIdentityTest.java        # pinned identity cache + checker protocol
 │   ├── ManagedRuntimeTest.java      # helper/provisioner lookup per OS + script sync
 │   ├── HelperEndpointTest.java      # opt-in: NANOSB_HELPER_SOCKET against a running helper
-│   └── TestHarness.java             # fake helpers served by nanosb-conformance
+│   ├── TestHarness.java             # fake helpers served by nanosb-conformance
+│   ├── E2ETest.java                 # opt-in: live smoke test (NANOSB_E2E=1)
+│   ├── LiveCorpusTest.java          # opt-in: the live corpus, one test per case
+│   ├── FirstUseTest.java            # opt-in: download, install, start from an empty home
+│   ├── LiveOps.java                 # the steps of the live corpus
+│   ├── LiveSupport.java             # support of the live tests (Kotlin's use it too)
+│   └── LiveSupportTest.java         # unit tests of LiveSupport
 ├── conformance/
 │   └── Run.java                     # conformance driver (single-file source launch)
 └── examples/
@@ -93,6 +99,9 @@ public class Demo {
   }
 }
 ```
+
+`remove(true)` stops the sandbox first. `remove(false)` of a sandbox that runs is refused
+(`invalid_state`): wait until it has stopped, or try again.
 
 Expected output:
 
@@ -174,6 +183,8 @@ Every call dials a fresh connection and re-negotiates the `hello` handshake
 `attach`, `logs` with `follow`, `metrics_stream`, `fs_write_stream`) hold one
 connection for the duration of the stream: an opening `ok` ack, then frames
 until the terminal frame (`guest exit/error` or `event done`).
+
+**Attach sessions:** `sendInput` and `resize` wait for the helper's ack; console output that arrives before it is kept and given out by the next `readEvents`, in order. If the console ends while one of them waits, it fails with code `transport`, and `readEvents` still gives out the rest and then the end. Call them from one thread at a time. The kept output has no limit, and an ack that never comes blocks the call: there are no timeouts yet.
 
 **Output size:** `exec` buffers the command's output in the helper: at most 64 MB of stdout and stderr together, past which the call fails. `exec_stream` streams it and has no limit.
 
@@ -326,6 +337,11 @@ pinned to the SDK's release version. Config env: `NANOSB_HOME`, `NANOSB_VERSION`
 (required to download), `NANOSB_RUNTIME_URL`, `NANOSB_OFFLINE`,
 `NANOSB_RUNTIME_SHA256`, and `NANOSB_PROVISIONER`.
 
+The bundle is checked against the sha256 published beside it
+(`<bundle>.sha256`), or against `NANOSB_RUNTIME_SHA256` when that is set.
+A mismatch installs nothing, and neither does a mirror (`NANOSB_RUNTIME_URL`)
+without that file: set `NANOSB_RUNTIME_SHA256` for it.
+
 ## Windows
 
 On Windows 11 x64 the same API works unchanged: an endpoint path
@@ -400,10 +416,15 @@ java -cp sdk/java/target/classes sdk/java/conformance/Run.java
 
 Run from the repository root (the driver resolves `sdk/conformance/scenarios`
 and `target/debug/nanosb-conformance` relative to the working directory).
-Expected output: `41 passed, 0 failed`, exit code 0.
+Expected output: `43 passed, 0 failed` (the 41 scenarios,
+`builders.json` and `late_error.json`), exit code 0.
 
-Live microVM E2E (opt-in; needs the helper + libkrun/gvproxy + a cached image):
+Live tests (opt-in: `NANOSB_E2E=1`; without it they are skipped, with it a
+missing helper or image is a failure): a smoke test through `ManagedRuntime`,
+the [live corpus](../conformance/README.md#the-live-corpus) and the first use
+from an empty `NANOSB_HOME`. All of them, with the runtime in `NANOSB_HOME`:
 
 ```bash
-NANOSB_E2E=1 mvn -f sdk/java/pom.xml test -Dtest=E2ETest
+python3 scripts/sdk/live.py java   # needs NANOSB_RUNTIME_BIN and NANOSB_HOME (docs/ci.md)
+NANOSB_E2E=1 mvn -f sdk/java/pom.xml test -Dtest=LiveCorpusTest   # the corpus only
 ```

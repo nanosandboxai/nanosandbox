@@ -8,12 +8,17 @@ path names a named pipe (docs/protocol/protocol.md section 2.1), dialled by
 from __future__ import annotations
 
 import base64
+import contextlib
 import datetime
+import errno
 import json
 import os
 import socket
+import threading
+import time
+from collections import deque
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Deque, Dict, List, Optional
 
 from .runtime import _sdk_version
 
@@ -93,8 +98,6 @@ class _Conn:
                 "sdk_version": _sdk_version(),
                 "protocol_min": PROTOCOL_MIN,
                 "protocol_max": PROTOCOL_MAX,
-                # Without it the helper leaves out capabilities added after
-                # 0.3.0, such as ``shared_volumes``.
                 "accept_unknown_capabilities": True,
             }
         )
@@ -119,14 +122,32 @@ class _Conn:
             raise NanosbError("transport", "connection closed")
         return json.loads(line.decode("utf-8"))
 
+    def recv_within(self, seconds: float) -> Dict[str, Any]:
+        """``recv()`` of a connection that is given up when nothing comes in time."""
+        self._sock.settimeout(seconds)
+        try:
+            return self.recv()
+        finally:
+            self._sock.settimeout(None)
+
     def call(self, message: Dict[str, Any]) -> Dict[str, Any]:
         self.send(message)
+        return self.next_frame()
+
+    def next_frame(self) -> Dict[str, Any]:
+        """The next frame; an ``error`` frame is raised."""
         resp = self.recv()
         if resp.get("type") == "error":
             raise NanosbError(resp.get("code", "internal"), resp.get("message", ""))
         return resp
 
     def close(self) -> None:
+        # First end a read that is under way in another thread: the reader's
+        # close waits for it.
+        try:
+            self._sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass  # not connected any more
         try:
             self._reader.close()
         finally:
@@ -162,6 +183,12 @@ class SandboxBuilder:
     _detached: bool = True
     _hostname: Optional[str] = None
     _secret_env: Dict[str, str] = field(default_factory=dict)
+
+    # Setting `detached`, `hostname` or `secret_env` directly counts like
+    # calling the method of that name.
+    def __setattr__(self, name: str, value: Any) -> None:
+        private = name in ("detached", "hostname", "secret_env")
+        super().__setattr__(f"_{name}" if private else name, value)
 
     def with_name(self, name: str) -> "SandboxBuilder":
         self.name = name
@@ -295,8 +322,7 @@ class VolumeBuilder:
     quota_bytes: Optional[int]
     _managed: bool
 
-    # Written out because `disk_image` and `fstype` are arguments here and
-    # methods below: as dataclass fields, the methods became their defaults.
+    # Written out: fields cannot have the names of the methods below.
     def __init__(
         self,
         name: str,
@@ -320,6 +346,10 @@ class VolumeBuilder:
         builder = cls(name, quota_bytes=bytes)
         builder._managed = True
         return builder
+
+    # Setting `disk_image` or `fstype` directly counts like calling the method.
+    def __setattr__(self, name: str, value: Any) -> None:
+        super().__setattr__(f"_{name}" if name in ("disk_image", "fstype") else name, value)
 
     def with_dir(self, dir: str) -> "VolumeBuilder":
         self.dir = dir
@@ -370,8 +400,23 @@ class Sandbox:
     def info(self) -> Dict[str, Any]:
         return self._client.get(self._name)
 
-    def start(self) -> None:
-        self._client._call({"type": "start", "name": self._name})
+    def start(self, env: Optional[Dict[str, str]] = None) -> None:
+        """Start the stopped sandbox. The values of its environment are saved
+        nowhere: what the helper can't find again is named in the
+        ``invalid_state`` error, and has to be given in ``env``."""
+        self._start("start", env)
+
+    def _start(self, verb: str, env: Optional[Dict[str, str]]) -> None:
+        req: Dict[str, Any] = {"type": verb, "name": self._name}
+        if env is not None:
+            if not self._client.supports("start_env"):
+                raise NanosbError(
+                    "unsupported",
+                    "this helper would start the sandbox without the environment it is"
+                    " given; update the runtime",
+                )
+            req["env"] = env
+        self._client._call(req)
 
     def stop(self, force: bool = False) -> None:
         self._client._call({"type": "stop", "name": self._name, "force": force})
@@ -382,8 +427,9 @@ class Sandbox:
     def kill_with(self, signal: int) -> None:
         self._client._call({"type": "kill", "name": self._name, "signal": signal})
 
-    def restart(self) -> None:
-        self._client._call({"type": "restart", "name": self._name})
+    def restart(self, env: Optional[Dict[str, str]] = None) -> None:
+        """Restart the sandbox; ``env`` as for :meth:`start`, of a stopped one."""
+        self._start("restart", env)
 
     def wait(self, timeout=None):
         """Block until the sandbox reaches a terminal state."""
@@ -445,7 +491,7 @@ class Sandbox:
             if ack.get("type") == "error":
                 raise NanosbError(ack.get("code", "internal"), ack.get("message", ""))
             while True:
-                resp = conn.recv()
+                resp = conn.next_frame()
                 if resp.get("type") != "guest":
                     continue
                 event = resp.get("event")
@@ -469,7 +515,7 @@ class Sandbox:
             if ack.get("type") == "error":
                 raise NanosbError(ack.get("code", "internal"), ack.get("message", ""))
             while True:
-                resp = conn.recv()
+                resp = conn.next_frame()
                 if resp.get("type") != "guest":
                     continue
                 on_event(resp)
@@ -501,7 +547,7 @@ class Sandbox:
             if ack.get("type") == "error":
                 raise NanosbError(ack.get("code", "internal"), ack.get("message", ""))
             while True:
-                resp = conn.recv()
+                resp = conn.next_frame()
                 if resp.get("type") != "event":
                     continue
                 if resp.get("event") == "done":
@@ -540,7 +586,7 @@ class Sandbox:
             if ack.get("type") == "error":
                 raise NanosbError(ack.get("code", "internal"), ack.get("message", ""))
             while True:
-                resp = conn.recv()
+                resp = conn.next_frame()
                 if resp.get("type") != "event":
                     continue
                 if resp.get("event") == "done":
@@ -568,7 +614,7 @@ class Sandbox:
             if ack.get("type") == "error":
                 raise NanosbError(ack.get("code", "internal"), ack.get("message", ""))
             while True:
-                resp = conn.recv()
+                resp = conn.next_frame()
                 if resp.get("type") != "event":
                     continue
                 if resp.get("event") == "done":
@@ -726,28 +772,141 @@ class Sandbox:
         self._client._call({"type": "snapshot_remove", "snapshot": snapshot})
 
 
+# The most characters of one ``attach_input`` frame, 64 KiB at most: the helper
+# refuses a frame that is too long.
+_INPUT_CHUNK = 16 * 1024
+
+# How long what the helper said before it hung up is waited for: it is there
+# already, or never comes.
+_HANG_UP_WAIT = 1.0
+
+
 class AttachSession:
     """A live attach session: drive console input/resize and read guest events
-    on the same connection. `read_events` returns `None` once the stream ends."""
+    on the same connection. `read_events` returns `None` once the stream ends.
+
+    One thread can read while another writes. Whoever waits reads the
+    connection, one at a time, and hands each frame to where it belongs."""
 
     def __init__(self, conn: _Conn) -> None:
         self._conn = conn
+        # Held for a whole input: no other comes between its frames.
+        self._typing = threading.Lock()
+        # Requests go out in the order they are counted.
+        self._sending = threading.Lock()
+        # Guards everything below; notified when a frame has come or the
+        # connection can be read.
+        self._changed = threading.Condition()
+        self._reading = False
+        # Guest events not yet given out by read_events.
+        self._pending: Deque[Dict[str, Any]] = deque()
+        self._ended = False
+        self._sent = 0
+        self._acked = 0  # acks come in request order
+        # The ``error`` frame that ended the stream, until it is raised: by the
+        # request that waited for its ack, else by read_events.
+        self._failure: Optional[NanosbError] = None
+        self._answers_request = False
 
     def send_input(self, data: bytes) -> None:
         text = data.decode("utf-8", errors="replace")
-        self._conn.call({"type": "attach_input", "data": text})
+        with self._typing:
+            # An empty input is a frame, too.
+            for at in range(0, max(len(text), 1), _INPUT_CHUNK):
+                self._control({"type": "attach_input", "data": text[at : at + _INPUT_CHUNK]})
 
     def resize(self, cols: int, rows: int) -> None:
-        self._conn.call({"type": "attach_resize", "cols": cols, "rows": rows})
+        self._control({"type": "attach_resize", "cols": cols, "rows": rows})
+
+    def _control(self, message: Dict[str, Any]) -> None:
+        """Send ``message`` and wait for its ack. The helper sends console
+        output whenever there is some, so also before the ack: it is kept for
+        ``read_events``."""
+        request = self._send_request(message)
+        with self._changed:
+            self._await(lambda: self._acked >= request)
+            if self._acked >= request:
+                return
+            if self._failure is not None and self._answers_request:
+                self._raise_failure()
+            raise self._ended_error()
+
+    def _send_request(self, message: Dict[str, Any]) -> int:
+        """Send ``message`` and return its number."""
+        with self._sending:
+            with self._changed:
+                if self._ended:
+                    raise self._ended_error()
+                self._sent += 1
+                request = self._sent
+            try:
+                self._conn.send(message)
+            except BaseException as err:
+                with self._changed:
+                    if isinstance(err, ConnectionError) or getattr(err, "errno", None) == errno.ENOTCONN:
+                        # The helper hung up. It may have said why: that is read
+                        # first, by whoever reads.
+                        with contextlib.suppress(OSError, NanosbError, ValueError):
+                            self._await(lambda: False, _HANG_UP_WAIT)
+                    self._sent -= 1
+                    if self._failure is not None and self._answers_request:
+                        self._raise_failure()
+                raise
+            return request
+
+    def _await(self, done: Callable[[], bool], limit: Optional[float] = None) -> None:
+        """Wait until ``done`` or the end of the stream, reading the connection
+        while nobody else does; ``limit`` seconds at most (``OSError``). Called with
+        ``_changed`` held."""
+        until = None if limit is None else time.monotonic() + limit
+        while not done() and not self._ended:
+            left = None if until is None else until - time.monotonic()
+            if left is not None and left <= 0:
+                raise socket.timeout("timed out")
+            if self._reading:
+                self._changed.wait(left)
+                continue
+            self._reading = True
+            self._changed.release()
+            try:
+                frame = self._conn.recv() if left is None else self._conn.recv_within(left)
+            finally:
+                self._changed.acquire()
+                self._reading = False
+                self._changed.notify_all()
+            self._take(frame)
+
+    def _take(self, frame: Dict[str, Any]) -> None:
+        """Keep one frame. Called with ``_changed`` held."""
+        kind = frame.get("type")
+        if kind == "ok":
+            self._acked += 1
+        elif kind == "error":
+            self._ended = True
+            self._failure = NanosbError(frame.get("code", "internal"), frame.get("message", ""))
+            self._answers_request = self._sent > self._acked
+        elif kind == "guest":
+            if frame.get("event") in ("exit", "error"):
+                self._ended = True
+            else:
+                self._pending.append(frame)
+
+    def _raise_failure(self) -> None:
+        failure, self._failure = self._failure, None
+        raise failure
+
+    @staticmethod
+    def _ended_error() -> NanosbError:
+        return NanosbError("transport", "attach stream ended before the ack")
 
     def read_events(self) -> Optional[Dict[str, Any]]:
-        while True:
-            resp = self._conn.recv()
-            if resp.get("type") != "guest":
-                continue
-            if resp.get("event") in ("exit", "error"):
-                return None
-            return resp
+        with self._changed:
+            self._await(lambda: bool(self._pending))
+            if self._pending:
+                return self._pending.popleft()
+            if self._failure is not None and not self._answers_request:
+                self._raise_failure()
+            return None
 
     def close(self) -> None:
         self._conn.close()

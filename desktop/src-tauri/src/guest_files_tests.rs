@@ -233,7 +233,10 @@ fn save_with_sh(target: &Path, text: &str, expect: Option<&str>) -> (i32, String
     // The bytes and then more, as a stream that does not end would: the
     // script reads only its own.
     let mut stdin = child.stdin.take().unwrap();
-    stdin.write_all(text.as_bytes()).unwrap();
+    // (One that refuses may end before it has read them: its exit and its words count.)
+    if let Err(e) = stdin.write_all(text.as_bytes()) {
+        assert_eq!(e.kind(), std::io::ErrorKind::BrokenPipe, "{e}");
+    }
     let _ = stdin.write_all(b"not part of it");
     drop(stdin);
     let out = child.wait_with_output().unwrap();
