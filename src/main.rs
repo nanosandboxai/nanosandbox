@@ -3181,6 +3181,11 @@ mod cli {
                 use nanosb_host::agent::Own;
                 let whose = own.as_deref().map_or(Own::Nobody, Own::Sandbox);
                 let saved = nanosb_host::agent::end_clone(&sandboxes, whose, &clone_path, || {
+                    // (The sessions above were read a while ago.)
+                    let wanted = nanosb_host::clone_ops::still_wanted(&clone_path, only.is_some());
+                    if let Some(why) = wanted {
+                        return Err(why);
+                    }
                     sandbox::project::save_leftover_clone(&layout, &clone_path, branch.as_deref())
                 });
                 let saved = saved.and_then(|end| match end {

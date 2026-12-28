@@ -426,14 +426,7 @@ pub fn gc_clone_candidates(
 /// one, works in it ([`crate::agent::end_clone`]).
 pub fn gc_save_clone(root: &Path, clone: &Path, configs: &[String]) -> Result<Vec<String>, String> {
     use crate::agent::{end_clone, CloneEnd, Own};
-    // Whoever looked for the sessions that name it may have done so before this one
-    // was saved.
-    let importing = sandbox::project::being_imported(clone);
-    let named = || {
-        let sessions = sandbox::session::NamedIn::all(clone);
-        sessions.first().map(|session| session.how_to_resume())
-    };
-    if let Some(why) = importing.or_else(named) {
+    if let Some(why) = crate::clone_ops::still_wanted(clone, false) {
         return Err(format!("{} was kept: {why}", clone.display()));
     }
     let source = sandbox::project::leftover_clone_project(clone).ok_or_else(|| {
@@ -663,6 +656,22 @@ mod tests {
         let why = gc_save_clone(tmp.path(), &left, &configs).unwrap_err();
         assert!(why.contains("'fork' works in it") && left.exists(), "{why}");
         std::fs::remove_dir_all(&fork).unwrap();
+
+        // A session that may name it is being copied into this home.
+        let hash = project_dir.file_name().unwrap().to_string_lossy();
+        let lock = clones_root.join(format!(".import-{hash}.lock"));
+        let held_lock = nanosb_platform::sys::lock_exclusive(&lock).unwrap();
+        let why = gc_save_clone(tmp.path(), &left, &configs).unwrap_err();
+        assert!(why.contains("being copied") && left.exists(), "{why}");
+        // Of one that the user names, too.
+        assert!(crate::clone_ops::still_wanted(&left, true).is_some());
+        drop(held_lock);
+        // (A program that another test starts has the lock too, until it runs.)
+        let until = std::time::Instant::now() + Duration::from_secs(10);
+        while crate::clone_ops::still_wanted(&left, true).is_some() {
+            assert!(std::time::Instant::now() < until, "it is still locked");
+            std::thread::sleep(Duration::from_millis(10));
+        }
 
         assert_eq!(
             gc_save_clone(tmp.path(), &left, &configs).unwrap(),

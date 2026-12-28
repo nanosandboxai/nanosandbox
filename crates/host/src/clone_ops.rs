@@ -737,6 +737,22 @@ pub fn clones_elsewhere(project: Option<&Path>) -> Option<String> {
     })
 }
 
+/// Why `clone`, of this home, stays: a session goes on in it, or one is being copied
+/// here and may be about to name it. Asked right before a clone is saved and removed:
+/// whoever looked for the sessions may have done so before this one was saved. `named`:
+/// the user named the clone, so a session that no resume takes does not count.
+pub fn still_wanted(clone: &Path, named: bool) -> Option<String> {
+    // In this order: what was being copied by the first look is saved by the second.
+    let importing = sandbox::project::being_imported(clone);
+    let by_session = || {
+        let sessions = sandbox::session::NamedIn::all(clone);
+        let wanted = |s: &&sandbox::session::NamedIn| !named || s.resumes(clone);
+        let session = sessions.iter().find(wanted)?;
+        Some(session.how_to_resume())
+    };
+    importing.or_else(by_session)
+}
+
 /// The clones the user chose to keep ([`sandbox::project::keep_clone`]).
 pub fn kept_clones() -> Vec<PathBuf> {
     let mut all = clones_under(&[sandbox::project::clones_root()]);
