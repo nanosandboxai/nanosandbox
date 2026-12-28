@@ -42,6 +42,9 @@ fn main() -> Result<()> {
 }
 ```
 
+`remove(true)` stops the sandbox first. `remove(false)` of a sandbox that runs is refused
+(`invalid_state`): wait until it has stopped, or try again.
+
 Expected output:
 
 ```text
@@ -177,6 +180,11 @@ under `$NANOSB_HOME`, pinned to the SDK's release version. Config comes from the
 environment: `NANOSB_HOME`, `NANOSB_VERSION` (required to download),
 `NANOSB_RUNTIME_URL`, `NANOSB_RUNTIME_SHA256`, `NANOSB_OFFLINE=1` to never
 download, and `NANOSB_PROVISIONER`.
+
+The bundle is checked against the sha256 published beside it
+(`<bundle>.sha256`), or against `NANOSB_RUNTIME_SHA256` when that is set.
+A mismatch installs nothing, and neither does a mirror (`NANOSB_RUNTIME_URL`)
+without that file: set `NANOSB_RUNTIME_SHA256` for it.
 
 ## Building
 

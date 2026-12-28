@@ -3,6 +3,14 @@
 // in `sandbox_fs.go` to keep this file focused.
 package nanosandbox
 
+import (
+	"math"
+	"os"
+	"sync"
+	"time"
+	"unicode/utf8"
+)
+
 // Sandbox is a handle bound to one sandbox.
 type Sandbox struct {
 	Client *SandboxClient
@@ -37,6 +45,29 @@ func (b *Sandbox) Start() error {
 	req := JsonObjectValue()
 	req.Set("type", JsonStringValue("start"))
 	req.Set("name", JsonStringValue(b.Name))
+	_, err := b.Client.Call(req)
+	return err
+}
+
+// StartWithEnv starts the stopped sandbox with env. The values of its
+// environment are saved nowhere: what the helper can't find again is named in
+// the invalid_state error of Start, and has to be given here.
+func (b *Sandbox) StartWithEnv(env map[string]string) error {
+	return b.startWithEnv("start", env)
+}
+
+func (b *Sandbox) startWithEnv(verb string, env map[string]string) error {
+	if !b.Client.Supports("start_env") {
+		return &NanosbError{Code: "unsupported", Message: "this helper would start the sandbox without the environment it is given; update the runtime"}
+	}
+	vars := JsonObjectValue()
+	for k, v := range env {
+		vars.Set(k, JsonStringValue(v))
+	}
+	req := JsonObjectValue()
+	req.Set("type", JsonStringValue(verb))
+	req.Set("name", JsonStringValue(b.Name))
+	req.Set("env", vars)
 	_, err := b.Client.Call(req)
 	return err
 }
@@ -132,7 +163,8 @@ func (b *Sandbox) Wait(timeoutSecs *float64) (WaitResult, error) {
 	req.Set("type", JsonStringValue("wait"))
 	req.Set("name", JsonStringValue(b.Name))
 	if timeoutSecs != nil {
-		req.Set("timeout_secs", JsonNumberValue(*timeoutSecs))
+		// The wire carries whole seconds; never wait shorter than asked.
+		req.Set("timeout_secs", JsonNumberValue(math.Ceil(*timeoutSecs)))
 	}
 	resp, err := b.Client.Call(req)
 	if err != nil {
@@ -161,6 +193,11 @@ func (b *Sandbox) Restart() error {
 	req.Set("name", JsonStringValue(b.Name))
 	_, err := b.Client.Call(req)
 	return err
+}
+
+// RestartWithEnv is Restart of a stopped sandbox, with env as in StartWithEnv.
+func (b *Sandbox) RestartWithEnv(env map[string]string) error {
+	return b.startWithEnv("restart", env)
 }
 
 // WaitUntilStopped polls the sandbox state until it is stopped.
@@ -230,7 +267,7 @@ func (b *Sandbox) ExecStream(request JsonValue, onEvent func(JsonValue)) (int, e
 			err = errorFrom(ack)
 		} else {
 			for {
-				resp, rerr := conn.Recv()
+				resp, rerr := conn.nextFrame()
 				if rerr != nil {
 					err = rerr
 					break
@@ -289,7 +326,7 @@ func (b *Sandbox) Attach(onEvent func(JsonValue)) error {
 			err = errorFrom(ack)
 		} else {
 			for {
-				resp, rerr := conn.Recv()
+				resp, rerr := conn.nextFrame()
 				if rerr != nil {
 					err = rerr
 					break
@@ -426,7 +463,7 @@ func (b *Sandbox) streamEvents(req JsonValue, eventName string, onEvent func(Jso
 			err = errorFrom(ack)
 		} else {
 			for {
-				resp, rerr := conn.Recv()
+				resp, rerr := conn.nextFrame()
 				if rerr != nil {
 					err = rerr
 					break
@@ -453,17 +490,61 @@ func (b *Sandbox) streamEvents(req JsonValue, eventName string, onEvent func(Jso
 // AttachSession is a live attach session: drive console input/resize and read
 // guest events on the same connection. ReadEvents returns a null value once
 // the stream ends.
+//
+// One goroutine can read while another writes. Whoever waits reads the
+// connection, one at a time, and hands each frame to where it belongs.
 type AttachSession struct {
 	Conn *Conn
+
+	typing  sync.Mutex // held for a whole input: no other comes between its frames
+	sending sync.Mutex // requests go out in the order they are counted
+	mu      sync.Mutex // guards everything below
+	changed *sync.Cond // a frame has come, or the connection can be read
+	reading bool       // someone reads the connection
+	pending []JsonValue
+	ended   bool
+	sent    int // requests sent
+	acked   int // requests acked (acks come in request order)
+	// failure is the error frame that ended the stream, until it is returned:
+	// by the request that waited for its ack, else by ReadEvents.
+	failure        error
+	answersRequest bool
 }
 
 // SendInput writes bytes to the guest console.
 func (s *AttachSession) SendInput(data []byte) error {
-	req := JsonObjectValue()
-	req.Set("type", JsonStringValue("attach_input"))
-	req.Set("data", JsonStringValue(string(data)))
-	_, err := s.Conn.Call(req)
-	return err
+	s.typing.Lock()
+	defer s.typing.Unlock()
+	for {
+		n := inputFrame(data)
+		req := JsonObjectValue()
+		req.Set("type", JsonStringValue("attach_input"))
+		req.Set("data", JsonStringValue(string(data[:n])))
+		if err := s.control(req); err != nil {
+			return err
+		}
+		if data = data[n:]; len(data) == 0 {
+			return nil
+		}
+	}
+}
+
+// inputChunk is the most text of one attach_input frame: the helper refuses a
+// frame that is too long.
+const inputChunk = 64 * 1024
+
+// inputFrame returns how much of data goes in the next frame. No character is
+// cut.
+func inputFrame(data []byte) int {
+	if len(data) <= inputChunk {
+		return len(data)
+	}
+	for n := inputChunk; n > inputChunk-utf8.UTFMax; n-- {
+		if utf8.RuneStart(data[n]) {
+			return n
+		}
+	}
+	return inputChunk // no text
 }
 
 // Resize resizes the guest console.
@@ -472,26 +553,156 @@ func (s *AttachSession) Resize(cols, rows int) error {
 	req.Set("type", JsonStringValue("attach_resize"))
 	req.Set("cols", JsonIntValue(int64(cols)))
 	req.Set("rows", JsonIntValue(int64(rows)))
-	_, err := s.Conn.Call(req)
+	return s.control(req)
+}
+
+// control sends a request and waits for its ack. The helper sends console
+// output whenever there is some, so also before the ack: it is kept for
+// ReadEvents.
+func (s *AttachSession) control(req JsonValue) error {
+	request, err := s.sendRequest(req)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.await(func() bool { return s.acked >= request }); err != nil {
+		return err
+	}
+	if s.acked >= request {
+		return nil
+	}
+	if s.failure != nil && s.answersRequest {
+		return s.takeFailure()
+	}
+	return errAttachEnded
+}
+
+var errAttachEnded = &NanosbError{Code: "transport", Message: "attach stream ended before the ack"}
+
+// sendRequest sends a request and returns its number.
+func (s *AttachSession) sendRequest(req JsonValue) (int, error) {
+	s.sending.Lock()
+	defer s.sending.Unlock()
+	s.mu.Lock()
+	ended := s.ended
+	if !ended {
+		s.sent++
+	}
+	request := s.sent
+	s.mu.Unlock()
+	if ended {
+		return 0, errAttachEnded
+	}
+	if err := s.Conn.Send(req); err != nil {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		// A helper that hung up may have said why: that is read first, by
+		// whoever reads.
+		if hungUp(err) {
+			_ = s.awaitUntil(func() bool { return false }, time.Now().Add(hangUpWait))
+		}
+		s.sent--
+		if s.failure != nil && s.answersRequest {
+			return 0, s.takeFailure()
+		}
+		return 0, err
+	}
+	return request, nil
+}
+
+// await waits until done or the end of the stream, reading the connection
+// while nobody else does. Called with mu held.
+func (s *AttachSession) await(done func() bool) error {
+	return s.awaitUntil(done, time.Time{})
+}
+
+// hangUpWait is how long what the helper said before it hung up is waited for:
+// it is there already, or never comes.
+const hangUpWait = time.Second
+
+// awaitUntil is await with a limit, if there is one.
+func (s *AttachSession) awaitUntil(done func() bool, limit time.Time) error {
+	if s.changed == nil {
+		s.changed = sync.NewCond(&s.mu)
+	}
+	if !limit.IsZero() {
+		wake := time.AfterFunc(time.Until(limit), func() {
+			// (The lock: not between the look at the clock and the wait.)
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			s.changed.Broadcast()
+		})
+		defer wake.Stop()
+	}
+	for !done() && !s.ended {
+		if !limit.IsZero() && !time.Now().Before(limit) {
+			return os.ErrDeadlineExceeded
+		}
+		if s.reading {
+			s.changed.Wait()
+			continue
+		}
+		s.reading = true
+		s.mu.Unlock()
+		if !limit.IsZero() {
+			s.Conn.Sock.SetReadDeadline(limit)
+		}
+		frame, err := s.Conn.Recv()
+		if !limit.IsZero() {
+			s.Conn.Sock.SetReadDeadline(time.Time{})
+		}
+		s.mu.Lock()
+		s.reading = false
+		s.changed.Broadcast()
+		if err != nil {
+			return err
+		}
+		s.take(frame)
+	}
+	return nil
+}
+
+// take keeps one frame. Called with mu held.
+func (s *AttachSession) take(frame JsonValue) {
+	switch ackType(frame) {
+	case "ok":
+		s.acked++
+	case "error":
+		s.ended = true
+		s.failure = errorFrom(frame)
+		s.answersRequest = s.sent > s.acked
+	case "guest":
+		if IsTerminalFrame(frame) {
+			s.ended = true
+		} else {
+			s.pending = append(s.pending, frame)
+		}
+	}
+}
+
+func (s *AttachSession) takeFailure() error {
+	err := s.failure
+	s.failure = nil
 	return err
 }
 
 // ReadEvents returns the next guest event, or a null value at stream end.
 func (s *AttachSession) ReadEvents() (JsonValue, error) {
-	for {
-		resp, err := s.Conn.Recv()
-		if err != nil {
-			return JsonNullValue(), err
-		}
-		if ackType(resp) != "guest" {
-			continue
-		}
-		ev, _ := resp.Str("event")
-		if ev == "exit" || ev == "error" {
-			return JsonNullValue(), nil
-		}
-		return resp, nil
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.await(func() bool { return len(s.pending) > 0 }); err != nil {
+		return JsonNullValue(), err
 	}
+	if len(s.pending) > 0 {
+		ev := s.pending[0]
+		s.pending = s.pending[1:]
+		return ev, nil
+	}
+	if s.failure != nil && !s.answersRequest {
+		return JsonNullValue(), s.takeFailure()
+	}
+	return JsonNullValue(), nil
 }
 
 // Close closes the attach session connection.

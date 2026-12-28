@@ -38,4 +38,9 @@ existing: ExistingState | null,
 /**
  * What Apply does; `None` when the entry is invalid.
  */
-action: ImportAction | null, error: string | null, };
+action: ImportAction | null, 
+/**
+ * Where the sandbox will work, when that needs saying: in the project
+ * folder itself (Windows, [`nanosb_host::apply::ApplyPlan::notice`]).
+ */
+notice: string | null, error: string | null, };

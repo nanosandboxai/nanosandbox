@@ -25,6 +25,10 @@ pub enum ApiErrorCode {
     /// fails, a repository inside the project, names git refuses, a start
     /// that fails): the app offers no Save and remove.
     UnsavedWorkStuck,
+    /// The sandbox works on its own disk and its last save was complete, which
+    /// never brings what git ignores: nothing was removed. The app says what
+    /// was saved and offers Remove anyway.
+    SavedWork,
     /// The connected helper does not advertise the capability a call needs.
     Unsupported,
     /// What the app sent can't be used (a value of the wrong form, text an

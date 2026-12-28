@@ -11,6 +11,7 @@ import type { PaneKilled } from "../ipc/bindings/PaneKilled";
 import type { Layout } from "../ipc/bindings/Layout";
 import type { MetricsEvent } from "../ipc/bindings/MetricsEvent";
 import type { RuntimeStatus } from "../ipc/bindings/RuntimeStatus";
+import type { SandboxAction } from "../ipc/bindings/SandboxAction";
 import type { SandboxRow } from "../ipc/bindings/SandboxRow";
 import type { WorkspaceSnapshot } from "../ipc/bindings/WorkspaceSnapshot";
 import {
@@ -25,11 +26,12 @@ import {
   paneKill,
   paneZoom,
   toApiError,
-  workspaceSnapshot
+  workspaceSnapshot,
+  sandboxAction
 } from "../ipc/client";
 import { gridLayout } from "../grid";
 import { isMac } from "../keymap";
-import { snapshotLost } from "../sandboxes";
+import { endsWith, restartConfirm, snapshotLost } from "../sandboxes";
 import { settings } from "../settings";
 import type { AppAction } from "../palette";
 import {
@@ -115,6 +117,14 @@ export function killedNotice(sandbox: string, res: PaneKilled): NotifyOptions {
         detail: `The clone is at ${t.clone}. In the project folder, \`${t.cleanup}\` saves its work and removes it; nothing else does.`,
         source: "workspace"
       };
+    case "Shared":
+      return {
+        tone: "success",
+        title: "Killed, its clone stays",
+        subject: sandbox,
+        detail: t.why,
+        source: "workspace"
+      };
     case "NoClone":
       return {
         tone: "success",
@@ -181,6 +191,7 @@ export class NsbWorkspace extends LitElement {
     fileAsking: { state: true },
     output: { state: true },
     confirmKill: { state: true },
+    confirmEnd: { state: true },
     confirmCmd: { state: true },
     removingNow: { state: true }
   };
@@ -211,6 +222,8 @@ export class NsbWorkspace extends LitElement {
   output: CmdResult | null = null;
   /** `unsaved`: its work is not saved, and it asks whether to close the pane and keep the clone. */
   confirmKill: { id: number; label: string; unsaved?: string } | null = null;
+  /** `/stop` or `/restart` of a sandbox whose files hang on its run. */
+  confirmEnd: Confirm | null = null;
   /** A destructive command (`/discard`, `/apply --force`, `/destroy`, `/gc`) awaiting its confirm. */
   confirmCmd: CmdConfirm | null = null;
   /** The connected runtime, for the empty state's capability check. */
@@ -567,6 +580,21 @@ export class NsbWorkspace extends LitElement {
     }
   }
 
+  /** `/stop` or `/restart` of `sandbox`, whose files (`ends`) hang on its run: asked first. */
+  private askEnd(sandbox: string, action: SandboxAction, ends: string): void {
+    const run = async (): Promise<void> => {
+      try {
+        await sandboxAction(sandbox, action);
+        notify({ tone: "info", title: `${action === "restart" ? "Restarting" : "Stopping"} ${sandbox}`, source: "workspace" });
+      } catch (err) {
+        this.report(`Could not ${action} ${sandbox}`, err);
+      }
+    };
+    const row = { state: this.sandboxes.find((r) => r.name === sandbox)?.state ?? "running", ends_with_run: ends };
+    const restart = restartConfirm(sandbox, row, run);
+    this.confirmEnd = action === "restart" ? restart : { title: `Stop ${sandbox}?`, body: `The sandbox shuts down.${snapshotLost(row)}`, label: "Stop", ends: [ends], run };
+  }
+
   // ── commands ────────────────────────────────────────────────────────────
 
   /** Run a palette line (a slash command) through `command_run` and act on the outcome. */
@@ -593,6 +621,9 @@ export class NsbWorkspace extends LitElement {
         if ((await this.askKill(o.pane_id, o.label)) && o.keep_clone && this.confirmKill) {
           this.confirmKill = { ...this.confirmKill, unsaved: "The sandbox is stopped and its pane removed. Its work is not saved to the project: it stays in its clone only." };
         }
+        return;
+      case "EndsWithRun":
+        this.askEnd(o.sandbox, o.action, o.ends);
         return;
       case "Copy":
         try {
@@ -874,10 +905,11 @@ export class NsbWorkspace extends LitElement {
 
   private renderConfirm() {
     const c = this.confirmKill;
-    const ask: Confirm | null = c?.unsaved
+    const ask: Confirm | null = this.confirmEnd ?? (c?.unsaved
       ? {
           title: `Close ${c.label} without saving its work?`,
           body: c.unsaved,
+          ends: endsWith(this.rowOf(c.id)),
           label: "Close pane, keep the clone",
           run: () => this.kill(c.id, c.label, true)
         }
@@ -885,11 +917,17 @@ export class NsbWorkspace extends LitElement {
       ? {
           title: `Kill ${c.label}?`,
           body: `The sandbox is stopped and its pane removed. Work in its project clone is committed and fetched back to the project before the clone is deleted.${snapshotLost(this.rowOf(c.id))}`,
+          ends: endsWith(this.rowOf(c.id)),
           label: "Kill",
           run: () => this.kill(c.id, c.label)
         }
-      : null;
-    return renderConfirmDialog(this, ask, (ok) => (ok && ask ? void ask.run() : (this.confirmKill = null)));
+      : null);
+    return renderConfirmDialog(this, ask, (ok) => {
+      const end = this.confirmEnd;
+      this.confirmEnd = null;
+      if (ok && ask) void ask.run();
+      else if (!end) this.confirmKill = null;
+    });
   }
 
   private renderOutput() {

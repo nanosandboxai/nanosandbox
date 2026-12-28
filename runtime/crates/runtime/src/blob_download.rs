@@ -1,7 +1,9 @@
-//! Downloading one blob of an image (a layer, its config) so that a
+//! Asking a registry for an image's manifest, and
+//! downloading one blob of an image (a layer, its config) so that a
 //! connection that breaks or goes silent costs a pause, not the image: each
 //! client has timeouts ([`with_timeouts`]), and a blob is tried again from
-//! where it stopped.
+//! where it stopped. Each try asks the registry itself: the address it sent the
+//! last one to may have expired, or not be there yet.
 
 use std::io::SeekFrom;
 use std::path::Path;
@@ -9,9 +11,10 @@ use std::time::Duration;
 
 use futures_util::StreamExt;
 use oci_client::client::{BlobResponse, ClientConfig, SizedStream};
-use oci_client::errors::{DigestError, OciDistributionError};
-use oci_client::manifest::OciDescriptor;
-use oci_client::{Client, Reference};
+use oci_client::errors::{DigestError, OciDistributionError, OciErrorCode};
+use oci_client::manifest::{OciDescriptor, OciImageManifest};
+use oci_client::secrets::RegistryAuth;
+use oci_client::{Client, Reference, RegistryOperation};
 use tokio::io::{AsyncSeekExt, AsyncWriteExt};
 use tracing::warn;
 
@@ -23,7 +26,7 @@ const CONNECT: Duration = Duration::from_secs(15);
 /// How long a connection may go without a byte.
 const READ: Duration = Duration::from_secs(30);
 
-/// How often a blob is tried without getting any further.
+/// How often a manifest is tried, and a blob without getting any further.
 const TRIES: u32 = 3;
 
 /// The pause after the first failure; the next is twice as long.
@@ -53,7 +56,7 @@ pub(crate) fn with_timeouts(mut config: ClientConfig) -> ClientConfig {
 
 /// Why a try did not get the blob.
 enum Failed {
-    /// The connection: another try may do.
+    /// The connection, or a server that has trouble: another try may do.
     Passing(String),
     /// It will be the same the next time.
     Final(String),
@@ -83,25 +86,124 @@ fn timed_out(e: &(dyn std::error::Error + 'static)) -> bool {
 }
 
 /// What the user reads of `e`.
-pub(crate) fn said(e: &OciDistributionError) -> String {
-    match timed_out(e) {
-        true => "it went silent".to_string(),
+fn said(e: &OciDistributionError) -> String {
+    if timed_out(e) {
+        return "it went silent".to_string();
+    }
+    let limit = match e {
+        OciDistributionError::ServerError { code, .. } => *code == 429,
+        OciDistributionError::RegistryError { envelope, .. } => {
+            let mut errors = envelope.errors.iter();
+            errors.any(|e| e.code == OciErrorCode::Toomanyrequests)
+        }
+        _ => false,
+    };
+    match limit {
+        true => format!(
+            "{e}. The registry allows only so many pulls for each address in a certain time. \
+             Try again later, or sign in with `docker login`: an account has a limit of its own"
+        ),
         false => e.to_string(),
     }
 }
 
+/// No answer, one that broke off, or a server that has trouble: another try may do. (Not
+/// 429: a limit is not over in a few seconds, and each try counts.)
+fn passes(e: &OciDistributionError) -> bool {
+    match e {
+        OciDistributionError::RequestError(e) => e.status().is_none(),
+        OciDistributionError::ServerError { code, .. } => *code >= 500,
+        OciDistributionError::IoError(_) => true,
+        _ => false,
+    }
+}
+
+/// `text` on one line, and no more of it than fits there.
+fn short(text: &str) -> String {
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    match line.char_indices().nth(200) {
+        Some((end, _)) => format!("{}…", &line[..end]),
+        None => line,
+    }
+}
+
+/// Whether a server answered `e`, and not the connection.
+fn answered(e: &OciDistributionError) -> bool {
+    match e {
+        OciDistributionError::RequestError(e) => e.is_body() || e.is_decode(),
+        _ => true,
+    }
+}
+
+/// The manifest of `image` for this computer, and its digest. When the sign-in `auth` is
+/// refused, `client` becomes what `stranger` makes: one that knows no sign-in.
+///
+/// The token that most registries want is asked for first: `oci-client` goes on without
+/// one that does not come, and says no more than 401.
+pub(crate) async fn manifest(
+    client: &mut Client,
+    stranger: impl Fn() -> Result<Client, String>,
+    image: &Reference,
+    auth: &RegistryAuth,
+) -> Result<(OciImageManifest, String), String> {
+    let mut auth = auth;
+    let mut refused = None;
+    let mut tries = 0;
+    loop {
+        tries += 1;
+        let mut no_token = refused.clone();
+        if refused.is_none() {
+            if let Err(e) = client.auth(image, auth, RegistryOperation::Pull).await {
+                let why = format!("No token: {}", short(&said(&e)));
+                if matches!(auth, RegistryAuth::Basic(..)) && answered(&e) {
+                    // Never the same password again: a few wrong ones can lock an
+                    // account. The image may be a public one.
+                    warn!("{image}: the sign-in is not taken; going on without it. {why}");
+                    (*client, auth) = (stranger()?, &RegistryAuth::Anonymous);
+                    refused = Some(why.clone());
+                } else if tries < TRIES {
+                    warn!("{image}: {why}; trying again");
+                    tokio::time::sleep(PAUSE / 2 * tries).await;
+                    continue;
+                }
+                no_token = Some(why);
+            }
+        }
+        let e = match client.pull_image_manifest(image, auth).await {
+            Ok(manifest) => return Ok(manifest),
+            Err(e) => e,
+        };
+        let why = match no_token {
+            Some(no_token) if answered(&e) => format!("{}. {no_token}", said(&e)),
+            _ => said(&e),
+        };
+        if !passes(&e) {
+            return Err(why);
+        }
+        if tries >= TRIES {
+            return Err(format!("{why} (tried {TRIES} times)"));
+        }
+        warn!("manifest of {image}: {why}; trying again");
+        // (Shorter than for a blob: an image that is here already waits for it.)
+        tokio::time::sleep(PAUSE / 2 * tries).await;
+    }
+}
+
+/// Of a blob.
 impl From<OciDistributionError> for Failed {
     fn from(e: OciDistributionError) -> Self {
-        let passing = match &e {
-            // No answer, or one that broke off.
-            OciDistributionError::RequestError(e) => e.status().is_none(),
-            OciDistributionError::ServerError { code, .. } => *code >= 500 || *code == 429,
-            OciDistributionError::IoError(_) => true,
+        // The manifest names a blob: it is there, or will be.
+        let missing = match &e {
+            OciDistributionError::ServerError { code, .. } => *code == 404,
+            OciDistributionError::RegistryError { envelope, .. } => {
+                let mut errors = envelope.errors.iter();
+                errors.any(|e| e.code == OciErrorCode::BlobUnknown)
+            }
             _ => false,
         };
-        match passing {
+        match missing || passes(&e) {
             true => Failed::Passing(said(&e)),
-            false => Failed::Final(e.to_string()),
+            false => Failed::Final(said(&e)),
         }
     }
 }

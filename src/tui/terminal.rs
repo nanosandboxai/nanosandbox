@@ -527,7 +527,11 @@ pub async fn connect_exec_pty_resume(
                 Ok(Some(RawExecEvent::Started { .. }))
                 | Ok(Some(RawExecEvent::SessionInfo(_)))
                 | Ok(Some(RawExecEvent::SessionList(_)))
-                | Ok(Some(RawExecEvent::Flushed(_))) => continue,
+                | Ok(Some(
+                    RawExecEvent::Flushed(_)
+                    | RawExecEvent::Quiesced(_)
+                    | RawExecEvent::ClockChecked(_),
+                )) => continue,
                 Ok(Some(RawExecEvent::Exit { code })) => {
                     (code != 0).then(|| format!("agent exited with code {}", code))
                 }
@@ -890,14 +894,14 @@ const AUTH_DOMAINS: &[&str] = &[
 /// browser.  This prevents agents from flooding the browser with arbitrary
 /// URLs while still supporting OAuth sign-in flows.
 pub fn is_auth_url(url: &str) -> bool {
-    let after_scheme = match url.strip_prefix("https://") {
-        Some(s) => s,
-        None => return false,
-    };
-    let authority = after_scheme.split(['/', '?', '#']).next().unwrap_or("");
-    // Strip optional port
-    let host = authority.split(':').next().unwrap_or(authority);
-    AUTH_DOMAINS.iter().any(|d| host.eq_ignore_ascii_case(d))
+    auth_host(url).is_some()
+}
+
+/// The host of a sign-in page, in lower case. `None`: it is no known one.
+fn auth_host(url: &str) -> Option<String> {
+    let url = nanosb_platform::browser::web_url(url).ok()?;
+    let host = url.host_str().filter(|_| url.scheme() == "https")?;
+    AUTH_DOMAINS.contains(&host).then(|| host.to_string())
 }
 
 /// Device-code flow path segments.
@@ -955,30 +959,12 @@ pub fn device_code_url_is_complete(url: &str) -> bool {
 /// runs inside the VM, so we need to forward that port through gvproxy to the
 /// host so the browser redirect reaches the VM.
 pub fn extract_oauth_callback_port(url: &str) -> Option<u16> {
-    // Look for redirect_uri=http...localhost...:<port>
-    let redir_start = url.find("redirect_uri=")?;
-    let redir_value = &url[redir_start + "redirect_uri=".len()..];
-
-    // URL-decoded: http://localhost:<port>  or  percent-encoded: http%3A%2F%2Flocalhost%3A<port>
-    // Normalize by decoding %3A→: and %2F→/
-    let decoded = redir_value
-        .replace("%3A", ":")
-        .replace("%3a", ":")
-        .replace("%2F", "/")
-        .replace("%2f", "/");
-
-    // Find localhost:<port>
-    let after_localhost = decoded
-        .find("localhost:")
-        .map(|i| &decoded[i + "localhost:".len()..])?;
-
-    // Parse port digits
-    let port_str: String = after_localhost
-        .chars()
-        .take_while(|c| c.is_ascii_digit())
-        .collect();
-
-    port_str.parse::<u16>().ok()
+    let url = nanosb_platform::browser::web_url(url).ok()?;
+    let (_, to) = url.query_pairs().find(|(name, _)| name == "redirect_uri")?;
+    let to = nanosb_platform::browser::web_url(&to).ok()?;
+    let port = to.port().filter(|_| to.host_str() == Some("localhost"))?;
+    // A system port is never a sign-in's.
+    (port >= 1024).then_some(port)
 }
 
 /// Check if a character is valid within a URL (not a URL terminator).
@@ -1022,78 +1008,13 @@ fn is_url_char(c: char) -> bool {
 ///
 /// For other URLs the key is scheme + host + path (query string stripped).
 pub fn url_dedup_key(url: &str) -> String {
-    let after_scheme = match url.strip_prefix("https://") {
-        Some(s) => s,
-        None => {
-            // Non-https: fall back to stripping query string.
-            return url
-                .find(['?', '#'])
-                .map_or_else(|| url.to_string(), |pos| url[..pos].to_string());
-        }
-    };
-
-    let host = after_scheme
-        .split(['/', '?', '#', ':'])
-        .next()
-        .unwrap_or(after_scheme);
-
     // Auth URLs: dedup by host only so truncated paths still match.
-    if AUTH_DOMAINS.iter().any(|d| host.eq_ignore_ascii_case(d)) {
-        return format!("https://{}", host);
+    if let Some(host) = auth_host(url) {
+        return format!("https://{host}");
     }
-
     // Non-auth: keep scheme + host + path, strip query/fragment.
-    if let Some(pos) = url.find(['?', '#']) {
-        url[..pos].to_string()
-    } else {
-        url.to_string()
-    }
-}
-
-/// Open a URL in the host machine's default browser.
-///
-/// Only `http(s)` URLs are opened: URLs are scraped from the guest console, so
-/// handing arbitrary schemes (`javascript:`, `file:`, `data:`, custom app
-/// handlers) to the host opener would let guest output drive host actions.
-pub fn open_url_in_browser(url: &str) {
-    let scheme_ok = url
-        .get(..8)
-        .map(|_| url.starts_with("https://") || url.starts_with("http://"))
-        .unwrap_or(false);
-    if !scheme_ok {
-        tracing::warn!(url = %url, "refusing to open non-http(s) URL");
-        return;
-    }
-    #[cfg(target_os = "macos")]
-    {
-        match std::process::Command::new("open")
-            .arg(url)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-        {
-            Ok(_) => tracing::debug!(url = %url, "Spawned browser open command"),
-            Err(e) => {
-                tracing::warn!(url = %url, error = %e, "Failed to spawn browser open command")
-            }
-        }
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        match std::process::Command::new("xdg-open")
-            .arg(url)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-        {
-            Ok(_) => tracing::debug!(url = %url, "Spawned browser open command"),
-            Err(e) => {
-                tracing::warn!(url = %url, error = %e, "Failed to spawn browser open command")
-            }
-        }
-    }
+    let end = url.find(['?', '#']).unwrap_or(url.len());
+    url[..end].to_string()
 }
 
 #[cfg(test)]
@@ -1487,6 +1408,46 @@ mod tests {
         assert!(is_auth_url("https://cursor.sh/device?code=xyz"));
         // Non-cursor domain should not match.
         assert!(!is_auth_url("https://evil-cursor.com/login"));
+    }
+
+    /// The host decides, as a browser reads it.
+    #[test]
+    fn only_the_host_makes_a_sign_in_page() {
+        for good in [
+            "https://CLAUDE.ai/login?x=1",
+            "https://claude.ai:443/login?x=1",
+        ] {
+            assert!(is_auth_url(good), "{good}");
+        }
+        for bad in [
+            "https://claude.ai:x@evil.test/login?x=1",
+            "https://claude.ai@evil.test/login?x=1",
+            "https://user@claude.ai/login?x=1",
+            "https://claude.ai\\@evil.test/?x=1",
+            "https://claude.ai.evil.test/?x=1",
+            "https://evil.test/?u=https://claude.ai/",
+            "http://claude.ai/login?x=1",
+        ] {
+            assert!(!is_auth_url(bad), "{bad}");
+        }
+    }
+
+    /// Only the page the sign-in returns to names a port.
+    #[test]
+    fn a_callback_port_is_the_redirects_own() {
+        let port = |to: &str| extract_oauth_callback_port(&format!("https://claude.ai/a?{to}"));
+        assert_eq!(
+            port("redirect_uri=http://localhost:1455/cb&x=1"),
+            Some(1455)
+        );
+        assert_eq!(
+            port("redirect_uri=http://localhost:22/cb"),
+            None,
+            "a system port"
+        );
+        assert_eq!(port("redirect_uri=https://h.test/?u=localhost:1455"), None);
+        assert_eq!(port("redirect_uri=http://localhost:1@h.test:1455/"), None);
+        assert_eq!(port("x=redirect_uri%3Dhttp://localhost:1455/"), None);
     }
 
     #[test]

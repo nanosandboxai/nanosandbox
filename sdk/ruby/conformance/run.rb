@@ -27,6 +27,8 @@ include Nanosandbox
 
 REPO_ROOT = File.expand_path("../../..", __dir__)
 SCENARIOS_DIR = File.join(REPO_ROOT, "sdk", "conformance", "scenarios")
+BUILDERS = File.join(REPO_ROOT, "sdk", "conformance", "builders.json")
+LATE_ERROR = File.join(REPO_ROOT, "sdk", "conformance", "late_error.json")
 SCENARIO_BUDGET = 60
 
 class DriverState
@@ -36,7 +38,7 @@ class DriverState
                 :metrics, :metrics_samples, :volume_created, :volumes, :volume_get,
                 :secrets, :snapshot_created, :snapshots, :attach_events,
                 :attach_exit_code, :ping_ok, :wait_result, :timeout_code,
-                :unsupported_observed
+                :unsupported_observed, :session, :session_output, :logs_expect
 
   def initialize
     @acked = {}
@@ -69,6 +71,9 @@ class DriverState
     @wait_result = nil
     @timeout_code = nil
     @unsupported_observed = false
+    @session = nil
+    @session_output = []
+    @logs_expect = nil
   end
 end
 
@@ -151,10 +156,10 @@ def drive_step(client, state, expect)
       exit_ev = state.attach_events.find { |e| e["event"] == "exit" }
       state.attach_exit_code = exit_ev && exit_ev["code"]
     when "attach_input"
-      client.call_raw("type" => "attach_input", "data" => expect["data"])
+      state.session.send_input(expect["data"])
       state.acked["input"] = true
     when "attach_resize"
-      client.call_raw("type" => "attach_resize", "cols" => expect["cols"], "rows" => expect["rows"])
+      state.session.resize(expect["cols"], expect["rows"])
       state.acked["resize"] = true
     when "fs_read"
       state.fs_read_bytes = box.fs_read(expect["path"])
@@ -194,14 +199,16 @@ def drive_step(client, state, expect)
         box.logs_follow_with(expect["tail"], expect["cursor"], expect["source"]) do |line|
           state.follow_lines << line
         end
+      elsif expect == state.logs_expect
+        # The same request again: raw, for the frame's next_cursor.
+        state.first_logs["next_cursor"] = client.call_raw(expect)["next_cursor"]
       else
-        req = { "type" => "logs", "name" => name, "follow" => false }
-        %w[tail cursor source].each { |k| req[k] = expect[k] if expect.key?(k) }
-        resp = client.call_raw(req)
+        state.logs_expect = expect
+        logs = { "lines" => box.logs_with(expect["tail"], expect["cursor"], expect["source"]) }
         if state.first_logs.nil?
-          state.first_logs = resp
+          state.first_logs = logs
         else
-          state.resume_logs = resp
+          state.resume_logs = logs
         end
       end
     when "metrics"
@@ -250,6 +257,46 @@ def drive_step(client, state, expect)
   end
 end
 
+# Every method of the builders once (SPEC §4).
+def drive_builders(client, state)
+  builder = SandboxBuilder.new("alpine:latest")
+                          .with_name("ruby")
+                          .with_resources(2, 512)
+                          .with_env("A", "1")
+                          .with_label("team", "sdk")
+                          .mount("/host/a", "/a", true)
+                          .mount_file("/host/f", "/f")
+                          .mount_tmpfs("/t")
+                          .mount_options(["noexec"])
+                          .mount_owner(1000, 1001)
+                          .publish_tcp(8080, 80)
+                          .publish_udp(5353, 53)
+                          .detached(false)
+                          .hostname("built")
+                          .secret_env("TOKEN", "token")
+  volume = VolumeBuilder.new("every-field")
+                        .with_dir("/host/v")
+                        .disk_image("/host/v.raw")
+                        .fstype("ext4")
+                        .volume_quota(1_048_576)
+  client.create_with(builder)
+  state.acked["create"] = true
+  client.call_raw("type" => "volume_create", "name" => "box", "volume" => volume.build)
+rescue NanosbError => e
+  state.errors << [e.code, e.message]
+end
+
+# One streamed write whose chunks are the `fs_data` steps that follow.
+def drive_write_stream(client, state, expect, rest)
+  chunks = rest.select { |s| s["expect"]["type"] == "fs_data" }
+               .map { |s| Nanosandbox.unb64(s["expect"]["data_base64"]) }
+  client.sandbox(expect["name"]).fs_write_stream(expect["path"], chunks.join, chunks.first.bytesize)
+  state.acked["write_stream"] = true
+  state.chunks_acked = chunks.length
+rescue NanosbError => e
+  state.errors << [e.code, e.message]
+end
+
 ACK_KEYS = {
   "create_acked" => "create", "start_acked" => "start", "stop_acked" => "stop",
   "kill_acked" => "kill", "wait_acked" => "wait", "restart_acked" => "restart",
@@ -267,6 +314,9 @@ def evaluate_assert(assert, state)
   failures = []
   check = ->(cond, msg) { failures << msg unless cond }
 
+  if (%w[error_code error_codes expects_unsupported] & assert.keys).empty?
+    check.call(state.errors.empty?, "unexpected errors: #{state.errors}")
+  end
   check.call(state.exit_code == assert["exit_code"], "exit_code expected #{assert['exit_code']} got #{state.exit_code}") if assert.key?("exit_code")
   check.call(state.stdout == assert["stdout_equals"], "stdout_equals expected #{assert['stdout_equals'].inspect} got #{state.stdout.inspect}") if assert.key?("stdout_equals")
   check.call(state.stderr == assert["stderr_equals"], "stderr_equals mismatch") if assert.key?("stderr_equals")
@@ -368,6 +418,13 @@ def evaluate_assert(assert, state)
     check.call(got == assert["attach_events"], "attach_events expected #{assert['attach_events']} got #{got}")
   end
   check.call(state.attach_exit_code == assert["attach_exit_code"], "attach_exit_code mismatch") if assert.key?("attach_exit_code")
+  if assert.key?("session_output")
+    check.call(state.session_output == assert["session_output"], "session_output expected #{assert['session_output']} got #{state.session_output}")
+  end
+  if assert.key?("error_codes")
+    got = state.errors.map(&:first)
+    check.call(got == assert["error_codes"], "error_codes expected #{assert['error_codes']} got #{got}")
+  end
   if assert.key?("error_code")
     got = state.errors.empty? ? nil : state.errors[0][0]
     check.call(got == assert["error_code"], "error_code expected #{assert['error_code']} got #{got}")
@@ -405,9 +462,13 @@ def run_scenario(bin_path, scenario_file)
 
     client = SandboxClient.connect(sock)
     state = DriverState.new
-    write_conn = nil
+    steps = scenario["steps"]
+    if assert_block["builders"]
+      drive_builders(client, state)
+      steps = []
+    end
     begin
-      scenario["steps"].each do |step|
+      steps.each_with_index do |step, i|
         expect = step["expect"] || {}
         etype = expect["type"]
         if assert_block["expects_timeout"] && !step["timeout_ms"].nil?
@@ -422,27 +483,23 @@ def run_scenario(bin_path, scenario_file)
           end
           break
         end
-        if etype == "fs_data"
-          write_conn.send_msg("type" => "fs_data", "data_base64" => expect["data_base64"], "eof" => expect["eof"])
-          write_conn.recv
-          state.chunks_acked += 1
+        next if etype == "fs_data" # sent by the fs_write_stream step
+
+        if etype == "fs_write_stream"
+          drive_write_stream(client, state, expect, steps.drop(i + 1))
           next
         end
-        if etype == "fs_write_stream"
-          write_conn = Conn.new(sock)
-          write_conn.send_msg("type" => "fs_write_stream", "name" => expect["name"], "path" => expect["path"])
-          ack = write_conn.recv
-          if ack["type"] == "error"
-            state.errors << [ack["code"], ack["message"]]
-          else
-            state.acked["write_stream"] = true
-          end
+        if etype == "attach" && steps[i + 1] && steps[i + 1]["expect"]["type"].start_with?("attach_")
+          state.session = client.sandbox(expect["name"]).attach_session
           next
         end
         drive_step(client, state, expect)
       end
+      while state.session && (ev = state.session.read_events)
+        state.session_output << ev["data"]
+      end
     ensure
-      write_conn&.close
+      state.session&.close
     end
 
     if assert_block["expects_unsupported"]
@@ -462,6 +519,11 @@ def run_scenario(bin_path, scenario_file)
     end
 
     failures = evaluate_assert(assert_block, state)
+    begin
+      client.call_raw("type" => "conformance_finish")
+    rescue NanosbError => e
+      failures << "finish: #{e.message}"
+    end
     failures.empty? ? [true, "ok"] : [false, failures.join("; ")]
   ensure
     begin
@@ -495,6 +557,7 @@ end
 bin_path = find_binary
 scenarios = Dir.glob(File.join(SCENARIOS_DIR, "*.json")).sort
 abort("error: no scenarios in #{SCENARIOS_DIR}") if scenarios.empty?
+scenarios << BUILDERS << LATE_ERROR
 
 passed = 0
 failed = 0

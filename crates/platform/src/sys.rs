@@ -9,11 +9,37 @@ use std::path::{Path, PathBuf};
 /// `NANOSB_HOME` if set and non-empty; else `<user home>/.nanosandbox`
 /// (user home = `HOME` on Unix, falling back to `/tmp` when unset;
 /// `USERPROFILE` on Windows, falling back to the temp directory).
+///
+/// On Windows always with `\`: Git Bash gives programs `C:/x` for what is `C:\x`
+/// elsewhere, and paths below it are saved, hashed and compared as text
+/// (`nanosb apply` would make a running sandbox again, for nothing).
 pub fn nanosb_home() -> PathBuf {
     if let Some(dir) = std::env::var_os("NANOSB_HOME").filter(|d| !d.is_empty()) {
-        return PathBuf::from(dir);
+        return with_one_separator(PathBuf::from(dir), cfg!(windows));
     }
     user_home().join(".nanosandbox")
+}
+
+/// The folders nanosandbox makes in [`nanosb_home`] that sandboxes get shares of.
+/// Whoever makes one of them takes its name from here.
+pub mod home_dirs {
+    /// `sandboxes/<name>/`: a sandbox's records, state and exchange folders.
+    pub const SANDBOXES: &str = "sandboxes";
+    /// `clones/<16 hex digits>/<id>`: the clones of a project.
+    pub const CLONES: &str = "clones";
+    /// `volumes/<name>/`, with a `volume.json`.
+    pub const VOLUMES: &str = "volumes";
+    /// `bundles/<uuid>/`: what one run of a sandbox needs.
+    pub const BUNDLES: &str = "bundles";
+}
+
+/// `path` with `\` for each `/` on Windows, where both separate folders: one text
+/// for it, that Explorer takes too (git says `C:/x`).
+pub fn with_one_separator(path: PathBuf, windows: bool) -> PathBuf {
+    match path.to_str() {
+        Some(p) if windows && p.contains('/') => PathBuf::from(p.replace('/', "\\")),
+        _ => path,
+    }
 }
 
 /// The user's home directory: `HOME` on Unix (`/tmp` when unset),
@@ -224,6 +250,56 @@ pub fn restrict_to_user(path: &Path, is_dir: bool) -> io::Result<()> {
         return Ok(());
     }
     win_acl::set_user_only_dacl(path, is_dir)
+}
+
+/// Restrict the log that was opened at `path`: one that was there may be open to
+/// others. Only a regular file: `path` may be, or lead to, a device that belongs
+/// to everyone, as `/dev/null`.
+fn restrict_opened(file: &std::fs::File, path: &Path) -> io::Result<()> {
+    if !file.metadata().is_ok_and(|m| m.is_file()) {
+        return Ok(());
+    }
+    // Through the handle, not `path`, which may be another file by now.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = path;
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))
+    }
+    // (A handle that only appends may not change its file's DACL.)
+    #[cfg(not(unix))]
+    restrict_to_user(path, false)
+}
+
+/// Send what this process writes to its standard error, and what the programs do
+/// that it starts and that inherit it, to the end of the file `path`, which is
+/// made for the current user alone.
+pub fn stderr_to_file(path: &Path) -> io::Result<()> {
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).append(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let file = options.open(path)?;
+    restrict_opened(&file, path)?;
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd;
+        // SAFETY: both are open descriptors of this process.
+        if unsafe { libc::dup2(file.as_raw_fd(), libc::STDERR_FILENO) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::IntoRawHandle;
+        use windows_sys::Win32::System::Console::{SetStdHandle, STD_ERROR_HANDLE};
+        // Given to the process: it stays open for as long.
+        // SAFETY: an open handle that nobody else closes.
+        if unsafe { SetStdHandle(STD_ERROR_HANDLE, file.into_raw_handle()) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
 }
 
 /// Mark a file executable by everyone (mode 0755 on Unix). Windows has no
@@ -611,9 +687,89 @@ fn meminfo_kb(prefix: &str) -> Option<u64> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// Only a regular file is restricted, and only the one that was opened: not a
+    /// device (`/dev/null` belongs to everyone), nor what took the path since.
+    #[cfg(unix)]
+    #[test]
+    fn only_the_opened_file_is_restricted() {
+        use std::os::unix::fs::PermissionsExt;
+        let append = |p: &Path| std::fs::File::options().append(true).open(p).unwrap();
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let null = Path::new("/dev/null");
+        let before = mode(null);
+        restrict_opened(&append(null), null).unwrap();
+        assert_eq!(mode(null), before);
+
+        let dir = tempfile::tempdir().unwrap();
+        let (log, moved) = (dir.path().join("log"), dir.path().join("moved"));
+        let make = |p: &Path| {
+            std::fs::write(p, "x").unwrap();
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o644)).unwrap();
+        };
+        make(&log);
+        let file = append(&log);
+        std::fs::rename(&log, &moved).unwrap();
+        make(&log);
+        restrict_opened(&file, &log).unwrap();
+        assert_eq!((mode(&moved), mode(&log)), (0o600, 0o644));
+    }
+
     use std::sync::Mutex;
 
     static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    /// The environment for one test alone. Every test that sets or reads
+    /// `NANOSB_HOME`, `HOME` or `USERPROFILE` holds it, also through the system: the
+    /// known folders of Windows are kept as `%USERPROFILE%\…`. What it set is as
+    /// it was once it is dropped, also by a panic.
+    struct Env {
+        before: Vec<(&'static str, Option<std::ffi::OsString>)>,
+        _lock: std::sync::MutexGuard<'static, ()>,
+    }
+
+    impl Env {
+        fn alone() -> Self {
+            Self {
+                before: Vec::new(),
+                _lock: ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner()),
+            }
+        }
+
+        fn set(&mut self, name: &'static str, to: Option<&std::ffi::OsStr>) {
+            self.before.push((name, std::env::var_os(name)));
+            put(name, to);
+        }
+    }
+
+    impl Drop for Env {
+        fn drop(&mut self) {
+            for (name, value) in self.before.drain(..).rev() {
+                put(name, value.as_deref());
+            }
+        }
+    }
+
+    fn put(name: &str, value: Option<&std::ffi::OsStr>) {
+        match value {
+            Some(v) => std::env::set_var(name, v),
+            None => std::env::remove_var(name),
+        }
+    }
+
+    #[test]
+    fn the_environment_is_put_back_after_a_panic() {
+        const NAME: &str = "NANOSB_TEST_ENV_GUARD";
+        let failed = std::panic::catch_unwind(|| {
+            let mut env = Env::alone();
+            env.set(NAME, Some("one".as_ref()));
+            env.set(NAME, Some("two".as_ref()));
+            panic!("a test that fails");
+        });
+        assert!(failed.is_err());
+        let _env = Env::alone();
+        assert_eq!(std::env::var_os(NAME), None);
+    }
 
     #[test]
     fn set_sparse_keeps_an_extended_file_unallocated() {
@@ -656,18 +812,28 @@ pub(crate) mod tests {
 
     #[test]
     fn nanosb_home_honours_env_override() {
-        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut env = Env::alone();
         let dir = tempfile::tempdir().unwrap();
-        std::env::set_var("NANOSB_HOME", dir.path());
-        let got = nanosb_home();
-        std::env::remove_var("NANOSB_HOME");
-        assert_eq!(got, dir.path());
+        env.set("NANOSB_HOME", Some(dir.path().as_os_str()));
+        assert_eq!(nanosb_home(), dir.path());
+    }
+
+    #[test]
+    fn a_home_has_one_spelling_whatever_its_separators() {
+        let home = |path: &str, windows| with_one_separator(PathBuf::from(path), windows);
+        let plain = Path::new(r"C:\Users\me\nsb");
+        for path in ["C:/Users/me/nsb", r"C:\Users/me\nsb", r"C:\Users\me\nsb"] {
+            // (As text: on Windows the two are equal as paths.)
+            assert_eq!(home(path, true).as_os_str(), plain.as_os_str());
+        }
+        // Elsewhere `\` is a character of a name.
+        assert_eq!(home(r"/a\b/c", false).as_os_str(), r"/a\b/c");
     }
 
     #[test]
     fn nanosb_home_default_ends_with_dot_nanosandbox() {
-        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        std::env::remove_var("NANOSB_HOME");
+        let mut env = Env::alone();
+        env.set("NANOSB_HOME", None);
         assert_eq!(nanosb_home().file_name().unwrap(), ".nanosandbox");
         assert_eq!(nanosb_home(), user_home().join(".nanosandbox"));
     }
@@ -675,16 +841,11 @@ pub(crate) mod tests {
     #[cfg(windows)]
     #[test]
     fn nanosb_home_handles_non_ascii_profile() {
-        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let saved = std::env::var_os("USERPROFILE");
-        std::env::remove_var("NANOSB_HOME");
-        std::env::set_var("USERPROFILE", r"C:\Users\Mé Ünï");
-        let got = nanosb_home();
-        match saved {
-            Some(v) => std::env::set_var("USERPROFILE", v),
-            None => std::env::remove_var("USERPROFILE"),
-        }
-        assert_eq!(got, Path::new(r"C:\Users\Mé Ünï").join(".nanosandbox"));
+        let mut env = Env::alone();
+        let profile = Path::new(r"C:\Users\Mé Ünï");
+        env.set("NANOSB_HOME", None);
+        env.set("USERPROFILE", Some(profile.as_os_str()));
+        assert_eq!(nanosb_home(), profile.join(".nanosandbox"));
     }
 
     #[test]
@@ -812,6 +973,7 @@ pub(crate) mod tests {
     #[cfg(windows)]
     #[test]
     fn app_data_dir_is_the_roaming_known_folder() {
+        let _env = Env::alone();
         let known = known_roaming_app_data().expect("FOLDERID_RoamingAppData");
         assert!(known.is_absolute(), "{}", known.display());
         assert!(known.is_dir(), "{}", known.display());
@@ -924,6 +1086,7 @@ pub(crate) mod tests {
     #[cfg(windows)]
     #[test]
     fn restrict_to_user_outside_profile_sets_protected_user_dacl() {
+        let _env = Env::alone();
         let base = std::env::var_os("NANOSB_TEST_OUTSIDE_DIR")
             .filter(|d| !d.is_empty())
             .map(std::path::PathBuf::from)
@@ -980,6 +1143,7 @@ pub(crate) mod tests {
     #[cfg(windows)]
     #[test]
     fn restrict_to_user_handles_paths_over_max_path() {
+        let _env = Env::alone();
         let base = std::env::var_os("NANOSB_TEST_OUTSIDE_DIR")
             .filter(|d| !d.is_empty())
             .map(std::path::PathBuf::from)
@@ -1025,6 +1189,7 @@ pub(crate) mod tests {
     #[cfg(windows)]
     #[test]
     fn restrict_to_user_inside_profile_keeps_inherited_dacl() {
+        let _env = Env::alone();
         let profile = std::path::PathBuf::from(std::env::var_os("USERPROFILE").unwrap());
         let dir = tempfile::tempdir_in(&profile).unwrap();
         assert!(is_inside_profile(dir.path()));

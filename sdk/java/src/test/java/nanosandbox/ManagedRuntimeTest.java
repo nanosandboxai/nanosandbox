@@ -182,6 +182,12 @@ class ManagedRuntimeTest {
     }
 
     @Test
+    void embeddedProvisionerMatchesScripts() throws IOException {
+        assertEquals(script("ensure-runtime.sh"), ManagedRuntime.EMBEDDED_PROVISIONER,
+                "ManagedRuntime.EMBEDDED_PROVISIONER must be a verbatim copy of scripts/sdk/ensure-runtime.sh");
+    }
+
+    @Test
     void embeddedWindowsProvisionerMatchesScripts() throws IOException {
         assertEquals(script("ensure-runtime.ps1"), resource(ManagedRuntime.EMBEDDED_PROVISIONER_PS1),
                 "sdk/java/src/main/resources/nanosandbox/ensure-runtime.ps1 must be a verbatim copy of "

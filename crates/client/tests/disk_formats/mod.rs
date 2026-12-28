@@ -3,6 +3,7 @@
 use std::path::Path;
 
 /// A flat VMDK that names the raw image.
+#[allow(dead_code)] // Not each suite needs both.
 pub fn raw_to_vmdk(raw: &Path, out: &Path) {
     let sectors = std::fs::metadata(raw).unwrap().len() / 512;
     let text = format!(

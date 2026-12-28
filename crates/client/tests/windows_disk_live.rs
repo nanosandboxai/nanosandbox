@@ -9,11 +9,21 @@
 //! internet access (image pull).
 #![cfg(windows)]
 
+#[path = "live_common/images.rs"]
+mod images;
+
 use std::path::PathBuf;
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
+#[path = "live_common/hub.rs"]
+mod hub;
+use hub::hub;
 use nanosb_client::{SandboxBuilder, SandboxClient};
+use nanosb_protocol::RootfsPatch;
+
+mod disk_formats;
+mod root_image;
 
 struct Daemon {
     child: Child,
@@ -59,11 +69,15 @@ fn start_daemon(tag: &str) -> Daemon {
         assert!(Instant::now() < deadline, "helper never answered");
         std::thread::sleep(Duration::from_millis(100));
     }
-    Daemon { child, socket, dir }
+    let d = Daemon { child, socket, dir };
+    images::pull_once(&image(), |i| {
+        SandboxClient::connect(&d.socket)?.image_pull(i, |_| ())
+    });
+    d
 }
 
 fn image() -> String {
-    std::env::var("NANOSB_TEST_IMAGE").unwrap_or_else(|_| "library/alpine:latest".into())
+    std::env::var("NANOSB_TEST_IMAGE").unwrap_or_else(|_| hub("library/alpine:latest"))
 }
 
 fn sh(sb: &nanosb_client::Sandbox, script: &str) -> (i32, String, String) {
@@ -160,4 +174,101 @@ fn disk_quota_and_snapshots_of_the_writable_disk() {
     sb.snapshot_remove(&snap).unwrap();
     sb.stop(true).unwrap();
     sb.remove(true).unwrap();
+}
+
+/// What `unix_disk_live` expects of the same name: the exit code, the user, a share,
+/// and `patches` and `scripts` on every boot.
+#[test]
+#[ignore = "boots WHP microVMs"]
+fn exit_code_user_share_patches_and_scripts() {
+    let d = start_daemon("u");
+    let client = SandboxClient::connect(&d.socket).unwrap();
+    let pid = std::process::id();
+    let share = d.dir.join("share");
+    std::fs::create_dir_all(&share).unwrap();
+    let payload = d.dir.join("payload.txt");
+    std::fs::write(&payload, "from-host\n").unwrap();
+    // More than the boot disk has room for by itself.
+    let folder = d.dir.join("folder");
+    std::fs::create_dir_all(folder.join("sub")).unwrap();
+    std::fs::write(folder.join("large"), vec![7u8; 40 << 20]).unwrap();
+    std::fs::write(folder.join("sub").join("deep"), "deep\n").unwrap();
+    let script = "set -e; \
+        test \"$(id -un)\" = developer; \
+        test \"$TERM\" = xterm-256color; \
+        echo written >> /work/out.txt; \
+        test \"$(stat -c %U /work/out.txt)\" = developer; \
+        test \"$(cat /etc/patched.txt /opt/payload.txt)\" = \"$(printf 'patched\\nfrom-host')\"; \
+        test \"$(stat -c %a /opt/payload.txt)\" = 444; \
+        test \"$(cat /opt/folder/sub/deep)\" = deep; \
+        test \"$(stat -c %s /opt/folder/large)\" = 41943040; \
+        test \"$(stat -c %U /home/developer/mine)\" = developer; \
+        test -x /.nanosb/scripts/hello; \
+        test \"$(/.nanosb/scripts/hello)\" = hello-script; \
+        test ! -e /etc/motd; \
+        exit 7";
+    let text = |path: &str, content: &str| RootfsPatch::Text {
+        path: path.into(),
+        content: content.into(),
+        mode: None,
+    };
+    let sb = client
+        .create_with(
+            SandboxBuilder::new(image())
+                .memory_mb(512)
+                .name(format!("wdisk-u-{pid}"))
+                .user("developer")
+                .mount(share.to_string_lossy(), "/work")
+                .patch(text("/etc/patched.txt", "patched\n"))
+                .patch(text("/home/developer/mine", ""))
+                .patch(RootfsPatch::CopyFile {
+                    from: payload.to_string_lossy().into_owned(),
+                    to: "/opt/payload.txt".into(),
+                    mode: Some(0o444),
+                })
+                .patch(RootfsPatch::CopyDir {
+                    from: folder.to_string_lossy().into_owned(),
+                    to: "/opt/folder".into(),
+                })
+                .patch(RootfsPatch::Remove {
+                    path: "/etc/motd".into(),
+                    recursive: false,
+                })
+                .script("hello", "#!/bin/sh\necho hello-script\n")
+                .command("sh", &["-c", script]),
+        )
+        .expect("create");
+    let ended = |boot: &str| {
+        sb.wait_until_stopped(Duration::from_secs(180))
+            .unwrap_or_else(|e| panic!("{boot}: {e}"));
+        assert_eq!(sb.info().expect("info").exit_code, Some(7), "{boot}");
+    };
+    ended("the first boot");
+    let out = share.join("out.txt");
+    assert_eq!(std::fs::read_to_string(&out).unwrap(), "written\n");
+    // They run again on the next boot over the kept disk (the Remove of a file
+    // already gone must not fail the boot).
+    sb.start().unwrap();
+    ended("the second boot");
+    assert_eq!(
+        std::fs::read_to_string(&out).unwrap(),
+        "written\nwritten\n",
+        "the workload ran on both boots"
+    );
+    // A source that is gone fails the start and is named.
+    std::fs::remove_file(&payload).unwrap();
+    let e = sb.start().expect_err("nothing to copy").to_string();
+    assert!(e.contains("payload.txt"), "{e}");
+    sb.remove(true).unwrap();
+}
+
+/// Boots about twelve sandboxes.
+#[test]
+#[ignore = "boots WHP microVMs"]
+fn a_disk_image_can_be_the_root() {
+    let d = start_daemon("root");
+    let client = SandboxClient::connect(&d.socket).unwrap();
+    let images = d.dir.join("images");
+    std::fs::create_dir_all(&images).unwrap();
+    root_image::check(&client, &image(), &images);
 }

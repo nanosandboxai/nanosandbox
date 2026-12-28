@@ -62,7 +62,7 @@ struct File {
 }
 
 fn path(desktop: &Path, sandbox: &str) -> PathBuf {
-    desktop.join(DIR).join(format!("{sandbox}.json"))
+    nanosb_protocol::dir_of(&desktop.join(DIR), &format!("{sandbox}.json"))
 }
 
 fn load(desktop: &Path, sandbox: &str) -> File {

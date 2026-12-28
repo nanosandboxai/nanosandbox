@@ -1,0 +1,106 @@
+{
+  "version": 1,
+  "defaults": {
+    "agent": "codex",
+    "models": {},
+    "cpus": 3,
+    "memory_mb": 3072,
+    "timeout_secs": null,
+    "permissions": null,
+    "project": "last_used"
+  },
+  "keys": {
+    "import_login_shell": false,
+    "custom": []
+  },
+  "env": {
+    "entries": [
+      {
+        "id": "ef341f24b7ae9477",
+        "name": "Region",
+        "variable": "APP_REGION",
+        "value": "eu-west",
+        "default": true,
+        "changed_ms": 1798393218737
+      }
+    ]
+  },
+  "secrets": {
+    "entries": [
+      {
+        "id": "487c59d8c4d9cc95",
+        "name": "Deploy",
+        "variable": "DEPLOY_TOKEN",
+        "value": null,
+        "default": false,
+        "changed_ms": 1798393218743
+      }
+    ]
+  },
+  "skills": {
+    "entries": [
+      {
+        "id": "2779a4452b93ee78",
+        "name": "house-style",
+        "description": "How we write",
+        "source": {
+          "kind": "custom",
+          "from": null
+        },
+        "default": true,
+        "content_hash": "afe104091a9d89df0749983840fee2d968571c9a73334806644b4fad05a01a16",
+        "changed_ms": 1798393218754
+      }
+    ],
+    "catalogs": []
+  },
+  "mcp": {
+    "entries": [
+      {
+        "id": "107492458b13919f",
+        "name": "tracker",
+        "description": "Issues",
+        "source": {
+          "kind": "custom",
+          "from": null
+        },
+        "transport": {
+          "kind": "http",
+          "url": "https://mcp.example.com/mcp",
+          "headers": [
+            {
+              "key": "X-Api-Key",
+              "value": null,
+              "secret_id": "5048a91550dfba86"
+            }
+          ]
+        },
+        "default": false,
+        "changed_ms": 1798393218771,
+        "auth": {
+          "kind": "none"
+        }
+      }
+    ],
+    "catalogs": [],
+    "broker": {
+      "port": null
+    }
+  },
+  "terminal": {
+    "font_size": 12,
+    "scrollback": 5000,
+    "cursor_style": "block",
+    "cursor_blink": true
+  },
+  "appearance": {
+    "theme": "dark",
+    "default_layout": "tabs",
+    "theme_migrated": false
+  },
+  "updates": {
+    "auto_check": false,
+    "install_on_quit": false
+  },
+  "shortcuts": {}
+}

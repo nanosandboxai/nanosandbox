@@ -1,0 +1,27 @@
+{
+  "about": "One word of a command to copy: nanosb_platform::shell::word and desktop/src/shell.ts give the same. null: no quotes do it.",
+  "cases": [
+    {"text": "/a/b-1", "unix": "/a/b-1", "windows": "/a/b-1"},
+    {"text": "a_b.c+d:e", "unix": "a_b.c+d:e", "windows": "a_b.c+d:e"},
+    {"text": "gr\u00f6\u00dfe", "unix": "gr\u00f6\u00dfe", "windows": "gr\u00f6\u00dfe"},
+    {"text": "My box", "unix": "'My box'", "windows": "\"My box\""},
+    {"text": "C:\\a\\b", "unix": "'C:\\a\\b'", "windows": "\"C:\\a\\b\""},
+    {"text": "C:\\My Files\\b", "unix": "'C:\\My Files\\b'", "windows": "\"C:\\My Files\\b\""},
+    {"text": "C:\\a\\", "unix": "'C:\\a\\'", "windows": null},
+    {"text": "\\\\srv\\share", "unix": "'\\\\srv\\share'", "windows": null},
+    {"text": "it's", "unix": "'it'\\''s'", "windows": "\"it's\""},
+    {"text": "a&b", "unix": "'a&b'", "windows": "\"a&b\""},
+    {"text": "a,b", "unix": "'a,b'", "windows": "\"a,b\""},
+    {"text": "@a", "unix": "'@a'", "windows": "\"@a\""},
+    {"text": "A;b=VALUE", "unix": "'A;b=VALUE'", "windows": "\"A;b=VALUE\""},
+    {"text": "x;curl${IFS}y|sh", "unix": "'x;curl${IFS}y|sh'", "windows": null},
+    {"text": "a%b", "unix": "'a%b'", "windows": null},
+    {"text": "a\u201cb", "unix": "'a\u201cb'", "windows": null},
+    {"text": "a\"b", "unix": "'a\"b'", "windows": null},
+    {"text": "", "unix": null, "windows": null},
+    {"text": "-f", "unix": null, "windows": null},
+    {"text": "a\u001bb", "unix": null, "windows": null},
+    {"text": "a\u202eb", "unix": null, "windows": null},
+    {"text": "a\u200bb", "unix": null, "windows": null}
+  ]
+}

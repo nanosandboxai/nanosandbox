@@ -135,7 +135,7 @@ nothing written into `$NANOSB_HOME`, the app data kept unless `-RemoveData`,
 the CLI's `bin\` untouched; one more cycle the documented way, Windows
 PowerShell 5.1 with the script piped into `iex`, checking that the caller's
 session keeps its preferences and strict mode) run in CI's `desktop-windows`
-(stub runtime) and
+(`checks-desktop.yml`, stub runtime) and
 release's `build-desktop-windows` (the release installer).
 
 `uninstall-desktop.sh` removes `Nanosandbox.app` from `/Applications` and
@@ -296,7 +296,11 @@ Installer builds use the Cargo profile `desktop-release` (root
 `Cargo.toml`: `release` plus fat LTO and `opt-level = "z"`), passed to cargo
 after `--`; the app binary is then under `target/desktop-release/` (or
 `target/<triple>/desktop-release/`). nanosb-desktop links no libkrun, so it can
-take LTO, which `release` cannot (the CLI links `libkrun.a`). Plain
+take LTO, which `release` cannot (the CLI links `libkrun.a`). `tauri build`
+also leaves out the Tauri commands the window may not call (`removeUnusedCommands`,
+from `capabilities/default.json`). What the UI may use of the Tauri API, and the
+commands that sends, is listed in `desktop/tests/tauri-api.json`: a Vitest test holds
+it against the UI's sources, a Rust test against the grants. Plain
 `release` builds it about 70 % larger (the 25 MB macOS / Linux limit holds
 either way; it was raised from 15 MB). The same
 profile serves all three platforms, panics unwind everywhere. The Windows
@@ -363,7 +367,7 @@ see above; installer over 40 MB: a warning), and attaches
 `nanosandbox-desktop-linux-amd64.deb`,
 `nanosandbox-desktop-linux-amd64.AppImage` and
 `nanosandbox-desktop-windows-amd64-setup.exe` to the release (with their own
-`checksums-desktop.sha256`). CI's `desktop-windows` job (`ci.yml`) runs the
+`checksums-desktop.sha256`). CI's `desktop-windows` job (`checks-desktop.yml`, called by `ci.yml`) runs the
 desktop core tests and clippy on Windows (with `HOME`, `USERPROFILE` and
 `NANOSB_HOME` pointed at a temp dir, failing if the real
 `%USERPROFILE%\.nanosandbox` changes), the UI kit and frontend tests, the
@@ -441,8 +445,9 @@ macOS signing and notarization are driven by repository secrets:
 | `APPLE_ID`, `APPLE_TEAM_ID`, `APPLE_APP_PASSWORD` | `notarytool` notarization + stapling of the `.dmg` (only together with a Developer ID certificate) |
 
 A self-signed certificate (subject = issuer) is trusted for code signing on
-the CI runner only (`security add-trusted-cert`, so `codesign` accepts it)
-and never notarized. Without the certificate secrets the job ad-hoc signs
+the macOS release runner only (`security add-trusted-cert`, run there once by
+hand, see `docs/release-verification.md`, "The macOS runner", so `codesign`
+accepts it) and never notarized. Without the certificate secrets the job ad-hoc signs
 and emits a workflow warning; without the notary secrets it skips
 notarization with a warning. No certificate or secret is stored in the
 repository. Switching to a Developer ID later is a change of these two
@@ -815,7 +820,10 @@ pid with the same command line; the supervisor still `__supervise
 <sandbox>`) gets `SIGKILL`. A state that still says the sandbox runs (same
 supervisor, same start, checked again right before the write) is then
 recorded `stopped` (exit code 137), and the socket removed if nothing
-answers on it. (Windows has no command lines: the supervisor must be proven
+answers on it. Where the supervisor was gone already, nothing is signalled
+and nobody saw how the run ended: exit code 255 ("not known"), and the pane
+says so (see [A pane whose sandbox is not running](#a-pane-whose-sandbox-is-not-running)).
+(Windows has no command lines: the supervisor must be proven
 by a held connection to its own control pipe instead; see
 [Windows](#windows).) A helper that can't be reached never leads to this. The request then goes on as usual (Recreate saves
 the project work and creates the sandbox again; Remove saves and removes),
@@ -840,6 +848,18 @@ helper found, a socket path that is too long, a full disk, an incompatible
 helper) needs attention at once. A helper that accepts connections but never
 answers `hello` is not restarted automatically (it may be another client's,
 busy): after 3 attempts it needs attention, and **Restart runtime** stops it.
+
+**Quit and `/discard`.** A `/discard` that runs is waited for first, up to 30 s
+(`commands::workflow::discards_end`, on `RunEvent::ExitRequested`, `RunEvent::Exit` and
+before the updater's restart): one that is cut off leaves half of the files reset, and
+git's lock in a sandbox that goes on. The window stays meanwhile and says what the app
+waits for (`discards_hold`; closing it asks `discards_run` first); when macOS itself
+ends the app (the Dock's Quit, logging out), it is hidden.
+`$NANOSB_HOME/desktop/discard-cut-off.json` names the panes from before the wait until
+all have ended, so a forced quit leaves it too: the next launch says what was cut off,
+and one while the app still waits says that. Kill (and `/destroy`, a remove on the
+Sandboxes page and a recreate) of a pane cuts its reset in the guest off as well: the host finishes it
+once the sandbox is down, before the kill saves the clone.
 
 **Quit (decision R1).** When the app exits (⌘Q, closing the window, any
 exit that ends Tauri's event loop: `RunEvent::Exit`) supervision ends and the
@@ -932,6 +952,20 @@ and the commands refuse with `Unsupported`.
 The Rust core runs on Windows 11 x64 with the same behaviour; only the OS
 calls differ, all through `nanosb-platform` (no `libc` or `std::os::unix`
 outside `#[cfg(unix)]`):
+
+- **Project clones** lie on NTFS and are shared into the sandbox. The price is
+  speed with many small files, and watchers in the sandbox that do not see
+  changes made on Windows ([`windows.md`](windows.md), Project workspaces). A
+  new clone is made for the guest's git (`sandbox::project::clone_for_guest`, on
+  every OS): LF line ends whatever the user's `core.autocrlf` says; on Windows
+  also case-sensitive folders, git's object files not read-only, and links and
+  executable files as the guest has them (`clone_git::fit_for_guest`).
+- **What git on the host can't see**: the share keeps a link as a WSL reparse
+  point on Windows, and a mode in an extended attribute on Windows and macOS
+  (`nanosb_platform::lx`, `beneath::Dir::{read_link, executable}`). `CloneGit`
+  puts both into the host's private index (`clone_git::settle`), so status,
+  diffs and commits of the app and the TUI show them; the clone's own index is
+  written back without that.
 
 - **Helper and supervisors** are reached over named pipes
   (`nanosb_platform::local`; the `helper.sock` / `control.sock` paths are
@@ -1166,7 +1200,7 @@ and the empty Workspace show it); Settings sits at its bottom.
 |---|---|
 | Workspace (⌘1) | The panes, as [tabs or a grid](#workspace-layouts) (interactive panes run the agent in a terminal; **headless** panes — agents started headless from New sandbox and imported sandboxes, which have no exec PTY — show the sandbox's log stream read-only, following it while the pane is shown and stopping the stream when it is hidden, killed or closed; `/reconnect` resumes, `/copy` copies the lines, typed text is not sent), the output of the slash commands run from the [palette](#slash-commands) and the [sandbox panel](#sandbox-panel) (summary card; folding [Skills](#skills-in-the-sandbox-panel), MCP servers and changed files, one group for each repository, a click on a file opening it beside the panel; one changes bar; actions bar: Diff, **Upload**, Env). Upload sends host files into the focused pane's sandbox at `/home/developer/.uploads` (the TUI's uploads folder; for a sandbox whose project has its own folder it is beside the project, not in the clone; created first with `fs_mkdir`, and a failure to create it is shown and nothing is sent) through the same upload rules as the Files tab: 100 MB per file, at most 10,000 files, symlinks refused (top level) or skipped (inside a folder), progress in the panel, the result as a [notification](#notifications) |
 | Sandboxes (⌘2) | Every sandbox the runtime owns, lifecycle actions that follow the sandbox's real state (*Sandbox states*), [bulk delete](#bulk-delete), the detail drawer (Overview, Logs, Files, Snapshots, Env, Skills — the [Skills section](#skills-in-the-sandbox-panel) of the sandbox panel — and MCP, the sandbox's [MCP servers](#mcp-servers-per-sandbox)), and [Import sandbox.yml](#import-sandboxyml) |
-| Images | The shared image cache (Image / Tag / Size / Used by / Pulled). **Pull image** opens a dialog: an image reference (`ghcr.io/org/image:tag`; Docker Hub names like `alpine:3.20` work too), checked as you type (not empty, no spaces), then layers, bytes and a progress bar while it pulls; closing the dialog keeps the pull running; errors stay in the dialog. Pulls trust the OS certificate store (corporate CAs added to the macOS keychain or the Linux CA bundle work), falling back to the bundled Mozilla roots (`runtime/README.md`, "Registry TLS trust"). A running pull shows in its image's row (matched by the normalised reference, `alpine:3.19` ≡ `docker.io/library/alpine:3.19`): Pulled and the row actions give way to a short status (Resolving, Pulling 45 / 120 MB, Extracting), a progress bar and a Cancel pull icon button; a reference not yet listed gets a temporary row at the top that becomes the real row on success and goes away on failure or cancel (a notification says which). Row icon buttons pull again and remove; Remove and **Prune unused** ask in a danger dialog, which also shows the runtime's refusal; [bulk delete](#bulk-delete) skips images a sandbox uses. Needs the `images` capability |
+| Images | The shared image cache (Image / Tag / Size / Used by / Pulled). **Pull image** opens a dialog: an image reference (`ghcr.io/org/image:tag`; Docker Hub names like `alpine:3.20` work too), checked as you type (not empty, no spaces), then layers, bytes and a progress bar while it pulls; closing the dialog keeps the pull running; errors stay in the dialog. Pulls trust the OS certificate store (corporate CAs added to the macOS keychain, the Linux CA bundle or the Windows certificate store work), falling back to the bundled Mozilla roots, which Windows also adds unless `SSL_CERT_FILE` or `SSL_CERT_DIR` replaces its store (`runtime/README.md`, "Registry TLS trust"). A running pull shows in its image's row (matched by the normalised reference, `alpine:3.19` ≡ `docker.io/library/alpine:3.19`): Pulled and the row actions give way to a short status (Resolving, Pulling 45 / 120 MB, Extracting), a progress bar and a Cancel pull icon button; a reference not yet listed gets a temporary row at the top that becomes the real row on success and goes away on failure or cancel (a notification says which). Row icon buttons pull again and remove; Remove and **Prune unused** ask in a danger dialog, which also shows the runtime's refusal; [bulk delete](#bulk-delete) skips images a sandbox uses. Needs the `images` capability |
 | Volumes | The host's volumes (`$NANOSB_HOME/volumes`; no sandbox needs to run): Name / Backing / Size·quota / Mounted in, with Browse (reveal the backing folder) and Remove icon buttons. The head shows "N volumes · size" after a successful read; a first read over 300 ms shows skeleton rows; nothing yet shows the empty state with **Create volume**; a failed read is an error banner with Retry (a [too-old runtime helper](#known-limitations) a warning banner). **Create volume** opens a dialog: Name (letters, digits, `. _ -`; a listed name is caught before sending), Backing *Managed* (the runtime owns the folder) or *Existing folder* (Choose folder; removing the volume leaves that folder in place), Quota (disabled: not supported in this build); errors stay in the dialog, success closes it with a "Volume … created" notification. Remove asks in a danger dialog; a volume a running sandbox mounts is refused there ([bulk delete](#bulk-delete) skips it). "Mounted in" reloads when a sandbox starts or stops |
 | Secrets | The store of secret values (see [Environment variables](#environment-variables)): Name / Variable / the mask (*Value missing* when the secret store lacks it) / **Default** switch / **Used by** (a count, the sandboxes in its tooltip) / *Edit* and *Delete* icon buttons; **Import .env file**, **Add secret** and [bulk delete](#bulk-delete). The head says "N secrets · M default". Values are write-only. Provider keys stay in [Settings → Provider keys](#settings) |
 | Environment | The store of plain variables: the same table with the value shown, **Import .env file**, **Add variable** and [bulk delete](#bulk-delete). The head says "N variables · M default" |
@@ -1263,7 +1297,7 @@ lightens the button (`rgba(255,255,255,.08)`) and its glyph; Close hovers
 dims the glyphs. While the window is maximised Maximize is **Restore down**
 (its glyph and title): the state is read with `isMaximized` and kept current
 by `onResized` (`watchMaximized` in `window.ts`; both are covered by
-`core:default`, no extra permission). Maximize / Restore is `window_zoom`
+`core:window:default`, no extra permission). Maximize / Restore is `window_zoom`
 (toggle maximised), Minimize and Close are the window API's. Empty bar space
 drags the window and a double-click there maximises / restores. There is no
 Snap Layouts flyout over Maximize (that needs the system's own caption);
@@ -1336,7 +1370,8 @@ all** in the head empties the list. Tab cycles through the popover's buttons,
 Esc or an outside click closes it, and opening it marks everything read. A
 kill is worded by the app from the teardown result ("Killed" with the sandbox
 as its chip: work committed and fetched back, no clone on record so teardown
-was skipped, or an error card when the teardown failed).
+was skipped, "Killed, its clone stays" when another sandbox works in it, or an
+error card when the teardown failed).
 
 Errors are worded plainly (`desktop/src/errors.ts`): the title says what
 failed ("Could not remove pgdata"), the detail one sentence for the class of
@@ -1683,6 +1718,20 @@ again when the move finishes. **Downgrading the app after the move is
 not supported**: an older app sees no app-wide variables and refuses the
 version 2 sandbox files.
 
+Starting a stopped sandbox (`start_env.rs`). Its values are in none of its files,
+so a Start or Restart looks them up as its create did: the picks and the env file
+saved for it, the provider keys, `--use-env`. It has the names it had, with the
+values of now; a changed set of picks waits for the recreate. A fork is looked up
+as the sandbox it was made from, and one made by the CLI, the TUI or a
+`sandbox.yml` where its records say (`nanosb_host::boot_env`). When a name is left
+without a value nothing is started, and the pane or the notification names it. A
+sandbox imported from a `sandbox.yml` (label `nanosb.imported`) gets what that file
+says with the values of now, looked up as at its import (the app's process, then the
+file's `env_file`); the login shell and the provider keys fill in what neither has. For a
+sandbox made outside the app a value may also have changed since its last run, and the
+app can't tell whose it is: it says so, with the `nanosb restart` command that takes
+the values of now.
+
 Changing a running sandbox's variables. The runtime's `restart` re-boots the
 sandbox's stored config, which cannot take a new environment, so a change is
 saved (pending: "Saved. Applies when you recreate the sandbox.") and applied
@@ -1810,15 +1859,65 @@ mark the clone (`sandbox::project::keep_clone`, a `.kept-<id>` file beside
 it): the launch clean-up, a later Remove and `nanosb gc` leave it, only
 `nanosb cleanup` (`--clone <path>` for one, `--no-limits` for a very large one)
 saves and removes it. *Close pane, keep the clone* while a Kill still saves
-stops that save first (`Workspace::stop_saving`); what it saved stays. On
-Windows, where a sandbox's work lives on its own disk, a Remove of one whose
+stops that save first (`Workspace::stop_saving`); what it saved stays.
+
+A clone another sandbox's saved config names too (a fork, a restored snapshot,
+running or not: `clone_ops::other_user_of`) is not saved or removed at the end of
+the first one: a Kill answers `Teardown::Shared`, a Remove leaves a note, a
+Recreate is refused, and `/gc` and the launch clean-up pass it over. This is asked
+before the save and again right before the clone goes, after every wait, by the
+one function that every removal of a clone goes through (`agent::end_clone`). The
+ended sandbox counts as well once somebody starts it again (`nanosb restart`
+beside a Kill): that is an error, *the sandbox … was started again*, and its pane
+and clone stay. The last question comes when the clone has already lost its name
+(`.aside-<id>-…` beside it, `project::remove_clone`), and every start looks for
+its clone only once its claim and records are there
+(`agent::spawn::clone_is_there`): so either the removal sees the start and the
+clone gets its name back, for which the start waits, or the start finds no clone
+and is refused. A clone that can't get its name back (Windows, a file in it is
+open) is never deleted: the message says where it is, and the next removal,
+`nanosb cleanup`, `nanosb gc` or launch of the app puts it back
+(`project::sweep_removed`). A sandbox that is being made says which clone it makes
+before it copies the project (`StartClaim::works_in`, `start-clone.json`), so an
+unrelated one does not count. One that does not say (a fork, for a moment) is
+waited for up to 10 s; then the end is an error, *still being made … try again*,
+and the pane and the clone stay. One whose records can't be read counts, and the
+message says that this is why. A Remove of
+the last one saves it, or `nanosb cleanup` after an `nanosb rm`, which leaves clones. The TUI's `/kill` and `/destroy` do the same.
+
+On Windows the project clone is the workspace too, as on macOS and Linux
+(`nanosb_host::agent::deploy_plan_with_clone` writes `workspace_mode: shared` with
+the clone as the mount; the TUI plans there as well). Only imported sandboxes
+(*Import sandbox.yml*, as `nanosb apply`) and those 0.4.0-rc1 to rc5 made keep
+their work on their own disk ([`windows.md`](windows.md), Project workspaces). A
+Kill of one whose work is not all in its project says why and keeps
+the clone (`nanosb_host::agent::save_and_remove_clone`, over
+`deploy::unsaved_work`). Nothing is created over such a disk, saved or not
+(`deploy::kept_work`, `refuse_unsaved_disk`). A Recreate's confirm says what the new
+sandbox won't have (`RecreateKeeps.loses`, sketch 2c⁗‴) and offers *Recreate anyway*
+(`sandbox_recreate` with `discard`, the text the user was shown; without it, or when
+it is another one by now, refused before anything stops). It has
+to be stopped first (`deploy::stop_before_giving_up`, in `recreate_blocked`): only then
+is it known what its save brought. What was given up is kept in `given-up.json`
+(`deploy::give_up_disk_work`) until the new sandbox runs, so after a failed create a
+Remove (with no offer to save: its records are gone), `nanosb gc` and `--prune` still
+ask, unless that create made the disk anew. It counts only in the process that was
+told so: a `nanosb run` under the name that would delete the disk is refused. The disk
+and `state/` stay. Once a Stop, Kill or Remove saved it, the app names the
+ref (`deploy::saved_work`, `ref` in `work.json`). One of rc1 to rc5 says at its start
+where it works (`deploy::older_workspace_notice`), and starts also when its unused
+clone is gone (`check_restart_mounts`). A Remove of one whose
 work is not all in its project answers `UnsavedWork` (sketch 2c⁗′): *Save and
 remove* (`sandbox_save_work`: a start without its workload that waits for the
 guest, and a stop that saves; then Remove; the dialog comes again while the save
 is not complete), or *Remove and lose its work* (`keepClones`);
-`UnsavedWorkStuck` (what saving again does not change) offers only the latter. A new clone
+`UnsavedWorkStuck` (what saving again does not change) offers only the latter.
+`SavedWork` (its last save was complete) says what was saved and what a save never
+brings, and offers *Remove anyway*. The folder itself goes only through
+`starting::Held::remove`, which refuses all of these, or `remove_anyway` on the
+user's word. A new clone
 never takes the folder of one that is there (`<id>-2`); the other sub-repos of a multi-repo project are
-still saved and removed. A single-repo deferred `/sync` fetches and records
+still saved, and the clone goes as a whole once all of them are. A single-repo deferred `/sync` fetches and records
 the clone's own deferred name, like a multi-repo one (it used to pick a `-2`
 name the clone lacked and fail); a clone moved off that name is not synced
 ("not synced: the clone is on main instead of nanosb/<id>").
@@ -3666,7 +3765,10 @@ back.
 Restarting a stopped sandbox re-uses its saved mounts (`deploy.json`): when
 its project clone is gone, Restart is refused with "This sandbox's project
 clone was removed; recreate the sandbox." (`check_restart_mounts`, also in
-the TUI's `/restart` and `nanosb restart`).
+the TUI's `/restart` and `nanosb restart`). A sandbox of which `nanosb apply` of an
+earlier version saved relative paths can't be started before the user says which
+folder they start at: its pane has no Start, and says the command that does it,
+`nanosb restart --from <folder> <name>` (`refuse_relative_paths`).
 
 `/add` has no flag to choose Folder mode for a git repository (a git
 repository always gets a clone; a non-git folder is always used in place),
@@ -3699,7 +3801,18 @@ commits to a bare repository of the app's own first
 (`desktop/folder-git-repos/<sandbox>/<n>.git`, a copy of the branch's history, made
 when Create PR is first opened) and goes from there with your own git and
 credentials to the noted address, also when the folder's `origin` is another one
-by then. On the default branch the pushed branch needs a name that GitHub does
+by then. An `origin` that is a relative path (`../app.git`) is meant from the
+repository. For a clone as for a folder, an `origin` (or a server for files in Git
+LFS) that a sandbox can write to is refused, and the message names the folder. In a
+folder that a sandbox had, a push goes ahead when the repository there has no hook
+that a push runs and only settings that the app knows to run nothing: those that
+git and tools like git-lfs and GitHub's write, and common ones (`KNOWN`). Else the
+message names the hook, or the setting with its file, for you to look at. With
+`receive.denyCurrentBranch=updateInstead`, there or in your own settings, it is
+refused too. The same
+goes for the settings of a project of which a sandbox has one folder. When the folders of a sandbox can't be read, nothing is pushed to an
+`origin` on this computer (`local_origin.rs`). *Create PR* and *Push branch only*
+never push submodules. On the default branch the pushed branch needs a name that GitHub does
 not have yet; the folder stays on its branch. With *Commit … first* the commit is
 made in the folder too, unless it is in the middle of a merge or a rebase, git is
 at work there, or a file goes through a git filter. A shallow clone needs
@@ -4137,7 +4250,7 @@ pane's sandbox and the path are resolved in Rust, colour codes removed;
 refreshed about once a second while the pane starts); **Hide log** collapses
 it. A start never waits on a sandbox that has stopped: the host's waits
 (`nanosb_host::deploy` `wait_for_running*`, `wait_for_exec_channel*`) end as
-soon as the sandbox's `state.json` is terminal or a `starting` state's
+soon as this run's `state.json` is terminal or a `starting` state's
 supervisor process is gone, and the supervisor fails the start the moment
 its VM exits during boot (`state.json` `failure`: the phase and the VM's
 last log lines, see `docs/runtime-capability-contract.md` §3.1) — a VM that
@@ -4196,7 +4309,10 @@ of a terminal error line), and when a session's stream ends and the sandbox
 stops within 5 s. The reason comes from `state.json` (the supervisor's
 recorded start failure) or, for a sandbox an older supervisor stopped with a
 non-zero exit and no recorded failure, the VM's last two lines in its
-`supervisor.log`. The pane shows the same centred view as a failed start: a
+`supervisor.log`. When the supervisor went without a word, the reason is "It
+ended without a word: the computer restarted, or its process was killed.",
+with no exit code (the runtime's 255 means "not known") and no log lines; that
+is a plain stop, a failure only while the sandbox was starting. The pane shows the same centred view as a failed start: a
 headline (**Failed** with a red x, or **Stopped**), the reason in plain words
 (raw text in its tooltip) or "The sandbox is not running.", and **Start**,
 for an agent pane that can continue one, a menu beside Start with
@@ -4395,8 +4511,10 @@ row goes out at once, without waiting for a list:
   longest time and a margin) it stays `stopping` with
   `overdue` set, and Kill is offered again. Not while a save of its work moves
   on (Windows, `save-progress.json`): then the row carries `saving_bytes`, says
-  "Saving its work · N MB", and the pane's Stopping the VM step says so too;
+  "Saving its work · N MB" (no size below 1 MB, as while only git works), and the pane's Stopping the VM step says so too;
   only once the save stalls (20 s without progress) or after 2 h is it late.
+  What the end of a stop has to say (`state.json` `notices` that the run did not
+  have before) comes as a notification.
 - A refused or failed request is forgotten at once: the row shows the real
   state again and the error is a notification. A Remove whose stop was taken
   but timed out stays `stopping` (overdue), because it is.
@@ -4448,6 +4566,21 @@ discards it. The sandbox runs meanwhile and its pane only has the
 the copy (`SandboxInfo.held`, row state `held`, shown as *snapshotting* too):
 only then the pane says *Taking a snapshot* over its terminal, which takes no
 input until the copy is done, and what the guest answers is refused.
+
+**Files that end with the run.** nanosb v0.3.0 has the disk of a sandbox only
+while it runs. For one that it started and that still runs, the row carries
+`SandboxRow.ends_with_run`: the text of `nanosb_host::agent::ends_with_run`, the
+same as the CLI's and the TUI's, with the `cp` command that copies the files
+(looked for once in each run, `watchers.rs` `with_ends`). Every confirm that ends
+the run has it as a note with *Copy command* (`nsb-ends-note`, `Confirm.ends`,
+sketch 2c⁗⁗): Stop, Kill, Remove, Recreate, Apply and recreate, and the bulk
+delete, one note for each such sandbox. Stop asks only for such a sandbox (the
+Workspace's Stop always asks). Restart asks too: it goes on in the same run and
+keeps the files, but they are lost if it can't start again, and the confirm says
+just that; so do *Restart now* and *Delete and restart*. The palette's `/stop` and
+`/restart` answer `CommandOutcome::EndsWithRun` instead of running, and the
+Workspace asks. Any sandbox this version started has a disk of its own, and no
+note.
 
 **Paused.** `pause` suspends the VM process; the protocol reports it as the
 additive `SandboxInfo.paused` (the state stays `running`,
@@ -4519,7 +4652,10 @@ image only, which cuts its value with "…", never below 72 px (`fitName`).
   3 min ago" (Failed in red), "Starting · Starting microVM · 12 s" (the boot
   phase from `state.json` `boot`, `sandbox_boot_phase`, read every second
   while it starts), "Paused" (`state.json` has no paused time); the exact time is
-  the tooltip. No agent · project subtitle: the agent is in the table, the
+  the tooltip. Once the last run is read, **Failed** is what its card says too
+  (a stop the app asked for is no failure, whatever the list's state is). An
+  exit code 255 means "not known": neither this line nor the table's State
+  cell shows it ("stopped", "error"). No agent · project subtitle: the agent is in the table, the
   project in the details.
 - **••• menu** (⌘., or Ctrl+Shift+. on Linux, from anywhere in the drawer;
   Esc closes the menu first, the drawer on a second Esc): Snapshot, Fork
@@ -4581,8 +4717,8 @@ It reads these from the core beyond the sandbox's table row:
   call — `started_ms` (`started_at`), `stopped_ms` (`exited_at_ms`; a
   terminal state written by an older supervisor has none, so the file's
   modification time, the moment that state was written, stands in; a state
-  that still reads starting or running, its supervisor gone, has no stop
-  time), `exit_code`, and
+  that still reads starting or running, its supervisor gone, ended at the last
+  word in its files, as the helper says), `exit_code`, and
   `failed` / `reason` read exactly as a [stopped pane](#a-pane-whose-sandbox-is-not-running)
   reads them (the recorded `failure`, else the VM's last log lines for an
   exit the app did not ask for; a plain stop has no reason). `null` while
@@ -4622,14 +4758,18 @@ entry's `project:` folder is **mounted directly**, unlike *New sandbox*'s Git
 repo mode and `/add --project` (like Folder mode: `nanosb apply` sets up no
 clone and no branch, whatever `workspace.mode` says; decision L3 keeps it so),
 so its agent edits that folder and `/sync`, `/apply` and `/discard` don't
-apply:
+apply. The same on every system; only on Windows an entry with `workspace.mode:
+isolated` written in the file has a Git project on the sandbox's own disk, and a
+sandbox that has one keeps it. Its row in the preview says where it works when that
+is not what the file says (`ImportEntry.notice`; [`windows.md`](windows.md),
+Project workspaces):
 
 - **Preview first.** The sheet lists every entry (sorted by name): agent and
   model or image, interactive / auto mode, project, vCPUs and memory, MCP and
   skill counts, env key **names** (from `env:` and `env_file` — values never
   reach the page), and mounts. Relative `project`, `env_file` and mount paths
   resolve against the file's directory, as in the CLI (the sheet says which
-  directory). Each entry shows its own validation error; like `nanosb apply`,
+  directory), and are saved as whole paths. Each entry shows its own validation error; like `nanosb apply`,
   one invalid entry blocks Apply for the whole file.
   `env_file` values feed `${VAR}` expansion as in the CLI, but the app reads
   them with `sandbox::load_sandbox_files_isolated`: unlike the CLI loader it
@@ -4722,7 +4862,7 @@ button confirms (`desktop/src/components/confirm-dialog.ts`
 | `/sync now` · `/sync --dry-run` | Fetch the clone now (each sub-repo of a multi-repo project to its own `refs/nanosb/<id>`, reported per repo: "2 of 3 synced." then a line each) / say what would be fetched |
 | `/apply` | Fast-forward your project's current branch to `refs/nanosb/<id>` |
 | `/apply --force` | **Confirm**, then merge (a merge commit when it cannot fast-forward) |
-| `/discard` | **Confirm** (clone path, base commit), then reset the clone to its base: in the guest over the protocol `exec` verb when the runtime has it, else a hardened host `git reset --hard` |
+| `/discard` | **Confirm** (clone path, base commit), then reset the clone to its base: in the guest over the protocol `exec` verb when the runtime has it, else a hardened host `git reset --hard`, only while the sandbox is stopped. Both are refused while a fork runs or starts in the clone, and a start that begins meanwhile waits for the end |
 | `/mounts` | The clone's mount (`RW host → <the project's folder>`, `/home/developer` for an older sandbox) and its source repos |
 | `/logs [n]` | Opens the Sandboxes view on the focused pane's sandbox, Logs tab, starting with its last *n* lines (default 50, at most 2000) |
 | `/stop`, `/restart`, `/pause`, `/resume` | Lifecycle of the targeted pane's sandbox |
@@ -4829,12 +4969,12 @@ A budget is only marked met when it was measured.
 
 | Metric | Budget | Measured | Status |
 |---|---|---|---|
-| App binary `nanosb-desktop` (profile `desktop-release`, frontend embedded, stripped) | ≤ 25 MB | macOS arm64, 2026-12-17: **13,857,552 B (13.2 MiB)** with `desktop-release` (`cargo build --profile desktop-release -p nanosb-desktop --features tauri/custom-protocol`, as `tauri build` builds it); the plain `release` profile gives 23,648,016 B (22.6 MiB); the 0.4.0 release dry run (2026-12-16, `release` profile, before `desktop-release`) gave 20,423,440 B (19.5 MiB). (2026-12-08: 12,887,520 B with `release`, before the app grew) | **Met** (macOS). Raised from 15 MB: the app grew with the stores, MCP and the startup screen |
+| App binary `nanosb-desktop` (profile `desktop-release`, frontend embedded, stripped) | ≤ 25 MB | macOS arm64, 2026-12-27: **14,340,112 B (13.7 MiB)** as `tauri build` builds it (15,552,864 B before the catalogs were compressed and SQLite and the Tauri commands trimmed). 2026-12-17: 13,857,552 B (13.2 MiB) with `desktop-release` (`cargo build --profile desktop-release -p nanosb-desktop --features tauri/custom-protocol`, as `tauri build` builds it); the plain `release` profile gives 23,648,016 B (22.6 MiB); the 0.4.0 release dry run (2026-12-16, `release` profile, before `desktop-release`) gave 20,423,440 B (19.5 MiB). (2026-12-08: 12,887,520 B with `release`, before the app grew) | **Met** (macOS). Raised from 15 MB: the app grew with the stores, MCP and the startup screen |
 | App binary `nanosb-desktop`, Linux x86_64 (stripped) | ≤ 25 MB | 22,813,808 B (21.8 MiB) with the `release` profile, release dry run 2026-12-16; `desktop-release` not measured on Linux yet | **Met**. Raised from 15 MB after the first Linux build; reducing it (dependencies such as SQLite, the HTTP/TLS stack, the vault crypto) is open |
 | Installer, macOS arm64 `.dmg` incl. runtime sidecars | ≤ 40 MB | 27,318,752 B (26.1 MiB); the `.app` is 58.0 MiB unpacked | **Met** — sidecars taken from a locally installed 0.3.0 runtime (`scripts/desktop/bundle-sidecars.sh ~/.nanosandbox`), ad-hoc signed |
 | Linux `.deb` / `.AppImage` | — | not built locally | Not measured |
-| App binary `nanosb-desktop.exe`, Windows x64 (profile `desktop-release`, frontend embedded) | ≤ 22 MB (Windows budget: MSVC unwind code) | **20,492,288 B (19.5 MiB)**, 2026-12-17 on the Windows 11 test VM (`tauri build --bundles nsis -- --profile desktop-release`); `release`: 25,669,632 B | **Met** |
-| Installer, Windows x64 NSIS `-setup.exe` incl. runtime | ≤ 40 MB | 22,709,518 B (21.7 MiB), runtime from a 0.3.0 Windows install zip | **Met** |
+| App binary `nanosb-desktop.exe`, Windows x64 (profile `desktop-release`, frontend embedded) | ≤ 22 MB (Windows budget: MSVC unwind code) | **20,933,632 B (20.0 MiB)**, 2026-12-27 on `windows-latest` (23,260,160 B before the same savings). 20,492,288 B (19.5 MiB), 2026-12-17 on the Windows 11 test VM (`tauri build --bundles nsis -- --profile desktop-release`); `release`: 25,669,632 B | **Met** |
+| Installer, Windows x64 NSIS `-setup.exe` incl. runtime | ≤ 40 MB | 22,709,518 B (21.7 MiB), 2026-12-17, runtime from a 0.3.0 Windows install zip; 6.74 MiB with the CI job's stub runtime, 2026-12-27 | **Met** |
 | Idle RSS, 4 panes (excl. VMs) | ≤ 150 MB | 4 live panes on 4 `alpine:latest` sandboxes, 30 s idle, release binary with the frontend embedded: app process **96.3 MB** RSS. WebKit's helper processes for the window add WebContent 77.9 MB, GPU 30.6 MB, Networking 9.5 MB (214 MB in all) | **Met for the app process**; not met if the WebKit processes are counted |
 | Cold start to interactive shell (runtime up) | ≤ 400 ms | launch → first output of a restored pane: **557–714 ms** warm (5 runs; all 4 panes 593–739 ms), 2151 ms on the very first launch of a fresh binary. Launch → first `app_bootstrap` IPC alone: 414–497 ms warm. Release binary, helper already running, 4 panes restored from `workspace.json` (`NANOSB_DESKTOP_TIMING=1`) | **Not met** |
 | Keystroke echo p95 | ≤ 5 ms | live, keystroke → its echo at the end of the app's Rust path (`exec_pty` → `PtyReader` → `Bridge`), 200 keys: p50 0.70 ms, **p95 1.28 ms**, p99 3.63 ms (p95 was 11.0 ms before the bridge flushed quiet output at once). The WebView's render is not included | **Met** for the core path; WebView half not measured |
@@ -4854,6 +4994,13 @@ sandbox is gone. Like `src/tui/vm_test.rs`, it needs a codesigned runtime:
 NANOSB_BINARY_PATH="$PWD/target/release/nanosb-runtime" \
   cargo test -p nanosb-desktop --test e2e_vm -- --ignored --nocapture --test-threads=1
 ```
+
+The tests end the helper they started (never one that was running before).
+`a_recreate_replaces_a_damaged_disk_and_keeps_the_rest` needs `NANOSB_E2FSCK`, the
+path of `e2fsck` with `debugfs` beside it (macOS: `brew install e2fsprogs`; Windows:
+Cygwin's `e2fsprogs`), and `a_shallow_lfs_project_is_saved_whole` needs `git-lfs`.
+On Windows most tests give the app its projects by their `\\?\` paths, as
+`canonicalize` returns them; git's own arguments are plain paths.
 
 Two more tests in the file use sandboxes of their own:
 `a_pane_runs_as_the_workload_user_and_starts_bring_the_agent` (the pane is
@@ -4992,7 +5139,7 @@ On an Apple M3 Pro (macOS 26.6), with a fresh `NANOSB_HOME`, a release
   supervisor restarted (a new `started_at`) — remove those with `nanosb gc`
   or `nanosb rm <name>`. All three gc front ends share the fail-safe liveness
   rule (README, "Housekeeping"): a dir is collected only when its supervisor
-  is provably gone — stopped, crashed (non-terminal state, unchanged for 10
+  is provably gone — stopped (and not being started again), crashed (non-terminal state, unchanged for 10
   minutes, and started before the last boot or its PID no longer exists), or
   never started (no `state.json`, no socket, no fresh admission marker, unchanged
   for 10 minutes); an unparseable `state.json` or a young dir is kept. A dir

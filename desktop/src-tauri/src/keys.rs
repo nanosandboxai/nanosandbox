@@ -808,8 +808,16 @@ pub fn run_with_timeout(mut cmd: Command, timeout: Duration) -> Result<Vec<u8>, 
         return fail(&mut child, format!("could not read {shown}'s output: {e}"));
     }
     let deadline = Instant::now() + timeout;
+    let too_much = || format!("{shown} printed more than {} KiB", MAX_SHELL_OUTPUT / 1024);
     let timed_out = || format!("{shown} did not finish within {} s", timeout.as_secs_f32());
+    // What the reader read, once it is done: at the end of the output, or as soon as
+    // there is too much, whatever the command still does.
+    let mut read = None;
     let status = loop {
+        read = read.or_else(|| rx.try_recv().ok());
+        if matches!(&read, Some(Ok(out)) if out.len() as u64 > MAX_SHELL_OUTPUT) {
+            return fail(&mut child, too_much());
+        }
         match child.try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) if Instant::now() >= deadline => return fail(&mut child, timed_out()),
@@ -817,7 +825,8 @@ pub fn run_with_timeout(mut cmd: Command, timeout: Duration) -> Result<Vec<u8>, 
             Err(e) => return fail(&mut child, format!("waiting for {shown}: {e}")),
         }
     };
-    let out = match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+    let left = deadline.saturating_duration_since(Instant::now());
+    let out = match read.map_or_else(|| rx.recv_timeout(left), Ok) {
         Ok(Ok(out)) => out,
         Ok(Err(e)) => return fail(&mut child, format!("reading {shown}'s output: {e}")),
         Err(_) => {
@@ -836,10 +845,7 @@ pub fn run_with_timeout(mut cmd: Command, timeout: Duration) -> Result<Vec<u8>, 
     #[cfg(windows)]
     drop(job);
     if out.len() as u64 > MAX_SHELL_OUTPUT {
-        return Err(format!(
-            "{shown} printed more than {} KiB",
-            MAX_SHELL_OUTPUT / 1024
-        ));
+        return Err(too_much());
     }
     if !status.success() {
         return Err(format!("{shown} exited with {status}"));

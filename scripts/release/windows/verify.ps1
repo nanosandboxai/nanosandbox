@@ -17,9 +17,10 @@
       docker and docker_bridge (check_hello.py over the Python SDK's
       connection, through scripts/sdk/with-helper.ps1).
    5. ensure-runtime.ps1 installs nanosandbox-runtime-windows-amd64.zip
-      served over local HTTP as releases/download/v<version>/, pinned by
-      NANOSB_RUNTIME_SHA256; a wrong sha256 and NANOSB_OFFLINE=1 install
-      nothing; the installed helper answers hello.
+      served over local HTTP as releases/download/v<version>/, checked
+      against its published .sha256 or NANOSB_RUNTIME_SHA256; a wrong sha256,
+      no published one and NANOSB_OFFLINE=1 install nothing; the installed
+      helper answers hello.
    6. uninstall.ps1 removes the install.
 
   Prints RELEASE_WINDOWS_VERIFY_OK on success; throws on the first failure.
@@ -170,11 +171,24 @@ try {
   $rc = Invoke-Ensure (Join-Path $work 'sdk-badsha') @{ NANOSB_RUNTIME_SHA256 = ('0' * 64) }
   Assert ($rc -ne 0) 'a wrong NANOSB_RUNTIME_SHA256 was accepted'
   Assert (-not (Test-Path (Join-Path $work 'sdk-badsha\bin\nanosb-runtime.exe'))) 'a wrong sha256 installed the helper'
+  # The web server has no <bundle>.sha256 yet, like a mirror without one.
+  $rc = Invoke-Ensure (Join-Path $work 'sdk-nosum') @{}
+  Assert ($rc -ne 0) 'a bundle without a published checksum was accepted'
+  Assert (-not (Test-Path (Join-Path $work 'sdk-nosum'))) 'an unverified bundle wrote into the install folder'
   $rc = Invoke-Ensure $sdkHome @{ NANOSB_RUNTIME_SHA256 = $sdkSha }
   Assert ($rc -eq 0) "ensure-runtime.ps1 failed with the release sha256 (exit $rc)"
   foreach ($e in $sdkEntries | Where-Object { $_ -like 'bin/*' }) {
     Assert (Test-Path -LiteralPath (Join-Path $sdkHome ($e -replace '/', '\'))) "ensure-runtime did not install $e"
   }
+  $sum = Join-Path $www "v$Version\$(Split-Path -Leaf $sdkZip).sha256"
+  [IO.File]::WriteAllText($sum, ('0' * 64) + "  $(Split-Path -Leaf $sdkZip)`n")
+  $rc = Invoke-Ensure (Join-Path $work 'sdk-wrongsum') @{}
+  Assert ($rc -ne 0) 'a bundle that does not match its published checksum was accepted'
+  Assert (-not (Test-Path (Join-Path $work 'sdk-wrongsum'))) 'a mismatched bundle wrote into the install folder'
+  Copy-Item -LiteralPath "$sdkZip.sha256" -Destination $sum -Force
+  $rc = Invoke-Ensure (Join-Path $work 'sdk-published') @{}
+  Assert ($rc -eq 0) "ensure-runtime.ps1 failed with the published checksum (exit $rc)"
+  Assert (Test-Path (Join-Path $work 'sdk-published\bin\nanosb-runtime.exe')) 'the published checksum did not install the helper'
   $rc = Invoke-Ensure $sdkHome @{ NANOSB_OFFLINE = '1' }
   Assert ($rc -eq 0) 'ensure-runtime.ps1 is not idempotent offline once installed'
   & pwsh -NoProfile -File (Join-Path $repo 'scripts\sdk\with-helper.ps1') -Helper (Join-Path $sdkHome 'bin\nanosb-runtime.exe') -WithDeps python @helloTest

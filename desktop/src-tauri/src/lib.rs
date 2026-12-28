@@ -31,6 +31,7 @@ pub mod import;
 pub mod keys;
 pub mod launch;
 pub mod line_diff;
+pub mod local_origin;
 pub mod looks;
 pub mod mcp_broker;
 pub mod mcp_catalog;
@@ -60,6 +61,7 @@ pub mod sessions;
 pub mod sessions_watch;
 pub mod settings_store;
 pub mod skill_store;
+pub mod start_env;
 pub mod startup;
 pub mod stopped;
 pub mod stopping;
@@ -138,6 +140,7 @@ pub fn run() {
         .manage(commands::images::ImagePulls::default())
         .manage(commands::mcp_auth::McpBroker::default())
         .manage(commands::mcp::McpChecks::default())
+        .manage(commands::workflow::Discards::default())
         .manage(commands::update::monitor())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
@@ -167,7 +170,8 @@ pub fn run() {
             let notices = tauri::Manager::state::<settings_store::SettingsStore>(app)
                 .view()
                 .notices;
-            for notice in notices.into_iter().chain(migration_notice) {
+            let cut_off = commands::workflow::discards_cut_off(&home);
+            for notice in notices.into_iter().chain(migration_notice).chain(cut_off) {
                 commands::app::notify(app.handle(), notice);
             }
             // Opt-in: provider keys from the login shell (Dock-launched apps
@@ -334,6 +338,7 @@ pub fn run() {
             window_menu::window_native_controls,
             quit::quit_guard_set,
             quit::app_quit,
+            commands::workflow::discards_run,
             commands::skills::sandbox_skills_save_picks,
             commands::mcp::mcp_list,
             commands::mcp::mcp_save,
@@ -379,6 +384,12 @@ pub fn run() {
             std::process::exit(1);
         })
         .run(|app, event| {
+            // A running `/discard` is waited for first, with the window there.
+            if let tauri::RunEvent::ExitRequested { api, code, .. } = &event {
+                if commands::workflow::discards_hold(app, code.unwrap_or(0)) {
+                    api.prevent_exit();
+                }
+            }
             // Save the last state before the process goes (the debounce
             // window may still be open).
             if matches!(
@@ -396,6 +407,7 @@ pub fn run() {
             // itself. A downloaded update is installed here when
             // `updates.install_on_quit` is on.
             if matches!(event, tauri::RunEvent::Exit) {
+                commands::workflow::discards_end(app);
                 commands::update::on_exit(app);
                 commands::runtime::on_exit(app);
             }
