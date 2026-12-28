@@ -349,10 +349,6 @@ pub struct AgentPanel {
     pub lacks: Option<Lacks>,
     /// The saved panel this is, if it was not resumed: it is saved again as it was.
     pub not_resumed: Option<Box<sandbox::session::SessionPanel>>,
-    /// Its sandbox has the work of the resumed session on its own disk
-    /// ([`nanosb_host::deploy::goes_on_on_its_disk`]): it is started as it is, until
-    /// that work is given up (`/restart --discard-unsaved`).
-    pub own_disk: bool,
     /// `/stop` was asked for, and no start since.
     pub stop_asked: bool,
     /// The last start of its sandbox failed.
@@ -464,7 +460,6 @@ impl AgentPanel {
             env_from: HashMap::new(),
             lacks: None,
             not_resumed: None,
-            own_disk: false,
             stop_asked: false,
             start_failed: false,
             env_changed: false,
@@ -612,6 +607,14 @@ pub struct Backup {
     pub task: tokio::task::JoinHandle<()>,
 }
 
+/// A `/discard` that runs beside the event loop.
+pub struct Discard {
+    /// Set: nothing is begun any more. What was begun is brought to its end.
+    pub stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// What it came to, for who does not hear the event any more.
+    pub task: tokio::task::JoinHandle<Result<String, String>>,
+}
+
 /// Ends a [`Backup`].
 #[derive(Clone)]
 pub struct StopBackup {
@@ -668,6 +671,8 @@ pub struct App {
     /// The work of sandboxes that ended by themselves, which goes to the project
     /// while its clone stays, by panel.
     pub backups: HashMap<u64, Backup>,
+    /// The `/discard`s that may still run: nobody leaves in the middle of a reset.
+    pub discards: Vec<Discard>,
     /// Panels whose sandbox ended while another was being killed: they are
     /// next, one at a time.
     pub kill_next: std::collections::VecDeque<Kill>,
@@ -847,6 +852,7 @@ impl App {
             killing: None,
             saving: HashMap::new(),
             backups: HashMap::new(),
+            discards: Vec::new(),
             kill_next: Default::default(),
             show_mcp_sidebar: false,
             show_sandbox_sidebar: true,

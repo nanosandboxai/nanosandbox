@@ -114,12 +114,8 @@ several sandboxes work in (a fork), also stopped ones: remove one first
 be started any more because its clone is gone. `nanosb gc` skips
 clones the desktop app's panes hold.
 Clones live in `$NANOSB_HOME/clones` (default `~/.nanosandbox/clones`);
-with a custom `NANOSB_HOME`, the clones and sessions that v0.3.0 left in
-`~/.nanosandbox` are only read: `nanosb -r` goes on in a copy of them, and
-`nanosb cleanup` / `nanosb gc` name them with the command that handles them there
-(`env -u NANOSB_HOME nanosb gc`; for a clone that a saved session goes on in,
-`env -u NANOSB_HOME nanosb --session <id>`, then `/destroy`). The TUI says when a
-session goes on in a copy.
+with a custom `NANOSB_HOME`, clones made before this release stay in
+`~/.nanosandbox/clones`, and `nanosb cleanup` / `nanosb gc` look in both.
 A deferred `/sync` (single or multi-repo) fetches the clone's own branch name;
 a clone the agent moved off it is not synced, and `/sync` says where it is.
 
@@ -165,10 +161,6 @@ there, the panel is not resumed: the TUI names the clone, which stays, as does i
 in the session. `nanosb cleanup --clone <path> --project <the project's folder>` saves the
 work, removes the clone and takes the panel out of the session. A clone that a session
 can go on in is never cleaned up: `nanosb cleanup --clone <path>` names the session.
-
-A session that nanosb v0.3.0 saved has a clone too, but its agent worked in the project's own
-folder. The panel goes on in the clone, and the TUI names the folder with the earlier work:
-commit it there, then `/kill` the panel and `/add` the agent again.
 
 Sessions are files in `$NANOSB_HOME/sessions/<project hash>/` (default
 `~/.nanosandbox/sessions`), which only you can read. Files that 0.4.0-rc5 or older saved

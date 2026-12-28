@@ -576,7 +576,7 @@ mod linux {
         let place = ran.as_ref().map(|r| r.1.clone());
         let pid = unsafe { libc::fork() };
         if pid == 0 {
-            // A group of its own: what it leaves running ends with it.
+            // A group of its own, not the boot's.
             unsafe { libc::setpgid(0, 0) };
             std::process::exit(exec_workload(cmd, user, ran, failed));
         }
@@ -600,9 +600,10 @@ mod linux {
                 _ => return EXIT_SETUP_FAILED,
             }
         };
+        // What it left running goes on: the host ends that before the last part of its save
+        // ([`crate::quiet`]), and gives it the time to save its work. Nothing is written
+        // after that.
         let code = exit_code(status);
-        // Nothing of it writes to the project while the host saves.
-        unsafe { libc::kill(-pid, libc::SIGKILL) };
         let Some(place) = place else { return code };
         hold_for_host(&place, code, hold, HOLD_MAX, Duration::from_millis(500));
         code
@@ -1246,6 +1247,16 @@ mod linux {
             assert_eq!(got, (none(), true, 7));
             let got = quieted("stopped", Tree::Holds, &["sh", "-c", &runs], false);
             assert_eq!(got, (none(), true, 128 + libc::SIGTERM));
+            // What the workload started has its time too when the workload is gone first.
+            let at = std::env::temp_dir().join(format!("nsb-below-{}", std::process::id()));
+            let saves = format!(
+                "(trap 'sleep 0.5; echo x > {}; exit 0' TERM; while :; do sleep 0.02; done) & wait",
+                at.display()
+            );
+            let got = quieted("below", Tree::Holds, &["sh", "-c", &saves], false);
+            assert_eq!(got, (none(), true, 128 + libc::SIGTERM));
+            assert!(at.exists(), "its work was lost");
+            std::fs::remove_file(&at).unwrap();
             let got = quieted("idle", Tree::Serves, &[], false);
             assert_eq!(got, (none(), true, 0));
             // Nobody holds the VM up: the workload is not ended, and is named.

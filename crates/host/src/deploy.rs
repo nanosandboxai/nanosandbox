@@ -1593,20 +1593,6 @@ pub(crate) fn work_left_behind(
     }
 }
 
-/// Whether the sandbox in `sandbox_dir` has the work on `project` on its own disk
-/// (Windows; the TUI of 0.4.0-rc1 to rc5 made it so): who goes on with that work starts
-/// it as it is. Made again it would work in the host's clone, without what is there.
-pub fn goes_on_on_its_disk(sandbox_dir: &Path, project: &Path) -> bool {
-    goes_on_on_its_disk_on(sandbox_dir, project, cfg!(windows))
-}
-
-fn goes_on_on_its_disk_on(sandbox_dir: &Path, project: &Path, windows: bool) -> bool {
-    let there = workspace_on_its_disk(sandbox_dir, windows).ok().flatten();
-    there.is_some_and(|p| sandbox::project::same_place(&p.path, project))
-        && sandbox_dir.join("deploy.json").is_file()
-        && asked_work_on(sandbox_dir, windows).is_some()
-}
-
 /// To add to [`kept_work`] for a user of the command line: how to save the
 /// work of the sandbox `name`. Empty when nothing does.
 pub fn save_by_cli(sandbox_dir: &Path, name: &str) -> String {
@@ -1623,12 +1609,21 @@ pub(crate) fn save_by_cli_on(sandbox_dir: &Path, name: &str, windows: bool) -> S
     }
     match saved_work_on(sandbox_dir, windows) {
         Some(_) => format!(" (`nanosb rm --discard-unsaved {name}`)"),
-        None if crate::supervisor::client::SupervisorClient::at(sandbox_dir.to_path_buf())
-            .is_running() =>
-        {
-            format!(" (`nanosb stop {name}` saves it)")
-        }
         None => format!(" (`nanosb restart {name}`, then `nanosb stop {name}`, saves it)"),
+    }
+}
+
+/// Why a sandbox can't start whose `clone` could not get files of its own. (The clone is
+/// named beside the command, which can't have every path.)
+fn not_its_own(clone: &str, why: &dyn std::fmt::Display, over_a_limit: bool) -> String {
+    let why = format!("its project clone {clone} shares files with your repository, and could not be given its own: {why}");
+    // Too large to check within the limits: it can't start, but its work can be saved.
+    match over_a_limit {
+        true => format!(
+            "{why}. `{} --no-limits`, run in the project folder, saves its work to the project; then remove this sandbox and create it again",
+            sandbox::project::cleanup_command(clone)
+        ),
+        false => why,
     }
 }
 
@@ -1640,21 +1635,16 @@ pub(crate) fn save_by_cli_on(sandbox_dir: &Path, name: &str, windows: bool) -> S
 pub fn own_clone_files(sandbox_dir: &Path, done: &dyn Fn(usize)) -> Result<usize, String> {
     let mut files = 0;
     for clone in crate::clone_ops::clones_of(sandbox_dir) {
-        if sandbox::project::is_owned(&clone) || sandbox::project::in_other_home(&clone).is_some() {
+        if sandbox::project::is_owned(&clone) {
             continue;
         }
         sandbox::clone_worker::met_a_limit();
         files += sandbox::clone_git::own_files(&clone, done).map_err(|e| {
-            let why = format!("its project clone shares files with your repository, and could not be given its own: {e}");
-            // Too large to check within the limits: it can't start, but its
-            // work can be saved.
-            match sandbox::clone_worker::met_a_limit() {
-                true => format!(
-                    "{why}. `{} --no-limits`, run in the project folder, saves its work to the project; then remove this sandbox and create it again",
-                    sandbox::project::cleanup_command(&clone.to_string_lossy())
-                ),
-                false => why,
-            }
+            not_its_own(
+                &clone.to_string_lossy(),
+                &e,
+                sandbox::clone_worker::met_a_limit(),
+            )
         })?;
         sandbox::project::mark_owned(&clone);
     }
@@ -2189,6 +2179,24 @@ pub(crate) mod tests {
         super::prepare_supervisor_spawn(spec, &starting)
     }
 
+    /// The clone is in the text where the command can't have its path.
+    #[test]
+    fn a_clone_without_files_of_its_own_is_named() {
+        for clone in ["/h/clones/a1", "-odd", r"\\srv\share\clones\a1"] {
+            let said = super::not_its_own(clone, &"too large", true);
+            assert!(
+                said.contains(&format!("its project clone {clone} shares")),
+                "{said}"
+            );
+            assert!(said.contains(" --no-limits`"), "{said}");
+            let said = super::not_its_own(clone, &"no room", false);
+            assert!(
+                said.contains(clone) && !said.contains("nanosb cleanup"),
+                "{said}"
+            );
+        }
+    }
+
     /// A start only to save is asked for where work is on the sandbox's disk
     /// alone, and used once.
     #[test]
@@ -2688,24 +2696,6 @@ pub(crate) mod tests {
         assert!(super::save_by_cli_on(dir, "a", true).contains("rm --discard-unsaved a"));
         super::record_work(dir, "t1", Err(("full".into(), false))).unwrap();
         assert!(super::save_by_cli_on(dir, "a", true).contains("`nanosb stop a`"));
-        // Who goes on with that work starts it as it is; another project's is not that.
-        std::fs::write(dir.join("deploy.json"), "{}").unwrap();
-        let project = super::workspace_on_its_disk(dir, true)
-            .unwrap()
-            .unwrap()
-            .path;
-        assert!(super::goes_on_on_its_disk_on(dir, &project, true));
-        assert!(!super::goes_on_on_its_disk_on(dir, &project, false));
-        assert!(!super::goes_on_on_its_disk_on(
-            dir,
-            &project.join("x"),
-            true
-        ));
-        // One that runs has to be stopped only.
-        std::fs::write(dir.join("state.json"), runs.to_string()).unwrap();
-        let how = super::save_by_cli_on(dir, "a", true);
-        assert_eq!(how, " (`nanosb stop a` saves it)");
-        std::fs::write(dir.join("state.json"), state).unwrap();
         std::fs::write(dir.join("work.json"), &old).unwrap();
         std::fs::rename(app.join(".git"), app.join("git-away")).unwrap();
         assert_eq!(super::unsaved_work_on(dir, false), None);

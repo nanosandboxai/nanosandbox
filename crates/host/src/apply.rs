@@ -293,51 +293,6 @@ impl ApplyAction {
     }
 }
 
-/// Longer than a supervisor of v0.3.0 takes to restart its VM in place, when its state
-/// names the old one.
-const LOST_VM_WAIT: std::time::Duration = match cfg!(test) {
-    true => std::time::Duration::from_millis(200),
-    false => std::time::Duration::from_secs(10),
-};
-
-/// Whether nothing goes on in a sandbox that v0.3.0 has running, though its supervisor
-/// says `running`: its VM is gone, or stands since a device of it could not be started
-/// (on macOS with any relative path in its sandbox.yml). What is asked is that it runs.
-/// (`within`: it may be restarting. A later version says itself what became of its VM.)
-fn lost_its_vm(client: &SupervisorClient, within: std::time::Duration) -> bool {
-    use nanosb_platform::process::ProcessHandle;
-    let old = || {
-        let state = client.read_state()?;
-        let old = state.state == SandboxState::Running && state.supervisor_created.is_none();
-        Some((state.pid.filter(|pid| old && *pid > 0)?, state.started_at))
-    };
-    let gone = || {
-        old().filter(|(pid, _)| {
-            ProcessHandle::open(*pid).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
-        })
-    };
-    // What the VM's program said before that thread of it ended; the process stays.
-    let stands = || {
-        let log = std::fs::read(client.sandbox_dir().join("logs/supervisor.log"));
-        let log = log.unwrap_or_default();
-        String::from_utf8_lossy(&log).contains("Failed to activate device: BadActivate")
-    };
-    if old().is_some() && stands() {
-        return true;
-    }
-    let Some(first) = gone() else {
-        return false;
-    };
-    let until = std::time::Instant::now() + within;
-    while std::time::Instant::now() < until {
-        std::thread::sleep(std::time::Duration::from_millis(100));
-        if gone().as_ref() != Some(&first) {
-            return false;
-        }
-    }
-    true
-}
-
 /// The action for an entry: no saved state → create; `force` or a changed
 /// config hash → recreate; running → unchanged; else start.
 pub fn decide_action(
@@ -560,18 +515,7 @@ fn plan_apply_on(
             s.config_hash.as_str()
         }
     });
-    let mut action = decide_action(stored, &desired_hash, running, force);
-    if action == ApplyAction::Unchanged && lost_its_vm(&client, LOST_VM_WAIT) {
-        action = ApplyAction::Recreated;
-    }
-    // Said by the dry run too, while the files can still be copied.
-    let ends = (action == ApplyAction::Recreated && !refused)
-        .then(|| crate::agent::ends_with_run(sandbox_dir))
-        .flatten();
-    let notice = match (notice, ends) {
-        (Some(one), Some(two)) => Some(format!("{one} {two}")),
-        (one, two) => one.or(two),
-    };
+    let action = decide_action(stored, &desired_hash, running, force);
     Ok(ApplyPlan {
         name: config.sandbox.name.clone(),
         sandbox_dir: sandbox_dir.to_path_buf(),

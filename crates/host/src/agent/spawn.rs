@@ -184,270 +184,6 @@ fn write_spawn_files(sp: &SupervisorSpawn) -> anyhow::Result<std::fs::File> {
     Ok(supervisor_log)
 }
 
-/// Why the sandbox in `sandbox_dir` can't be restarted now, asked before anything of
-/// it is stopped: [`check_restart_mounts`]; and of one that runs, whether its own
-/// supervisor, which does it, can start the VM again.
-pub fn check_restart(sandbox_dir: &Path) -> Result<(), String> {
-    check_restart_mounts(sandbox_dir)?;
-    let client = crate::supervisor::client::SupervisorClient::at(sandbox_dir.to_path_buf());
-    if client.life() != crate::supervisor::client::Life::Up {
-        return Ok(());
-    }
-    let name = sandbox_dir
-        .file_name()
-        .unwrap_or_default()
-        .to_string_lossy();
-    let how = format!("Nothing was stopped. {}", start_anew(sandbox_dir));
-    if let Some(source) = crate::forks::runs_as(sandbox_dir) {
-        return Err(format!(
-            "'{name}' was forked and started by an older nanosb, with the exec channel of '{source}', and would get that again. {how}"
-        ));
-    }
-    let supervisor = client.read_state().and_then(|s| s.supervisor_pid);
-    let Some(pid) = supervisor.filter(|_| cfg!(target_os = "linux")) else {
-        return Ok(());
-    };
-    match program_is_gone(&Path::new("/proc").join(pid.to_string())) {
-        Ok(false) => Ok(()),
-        Ok(true) => Err(format!(
-            "'{name}' can't be restarted in place: the nanosb that runs it was replaced since, and it does not find its program any more. {how}"
-        )),
-        Err(e) => Err(format!(
-            "'{name}' was not restarted in place: it can't be told whether the nanosb that runs it still finds its program ({e}), and without that the sandbox would stay stopped. {how}"
-        )),
-    }
-}
-
-/// What the user has to know before the run of the sandbox in `sandbox_dir` is ended,
-/// by whatever stops it: v0.3.0 has the sandbox's root only as long as that. `None`:
-/// nothing ends that way, or it does not run.
-pub fn ends_with_run(sandbox_dir: &Path) -> Option<String> {
-    let client = crate::supervisor::client::SupervisorClient::at(sandbox_dir.to_path_buf());
-    let config = config_of(sandbox_dir);
-    if !own_root_ends(sandbox_dir, &config) || !client.is_running() {
-        return None;
-    }
-    let supervisor = client.read_state().and_then(|s| s.supervisor_pid);
-    let all = nanosb_platform::process::list_processes().unwrap_or_default();
-    let commands = all
-        .iter()
-        .filter_map(|p| Some((p.ppid, p.cmdline.as_deref()?)));
-    let id = supervisor.and_then(|pid| run_id(pid, commands));
-    // (There also with a `NANOSB_HOME`.)
-    let bundles = nanosb_platform::sys::user_home().join(".nanosandbox/bundles");
-    let name = sandbox_dir
-        .file_name()
-        .unwrap_or_default()
-        .to_string_lossy();
-    Some(ends_with_run_of(&name, &roots_of(&bundles, id.as_deref())))
-}
-
-/// [`ends_with_run`] of the sandbox `name`; `roots`: the folders one of which is its
-/// root.
-fn ends_with_run_of(name: &str, roots: &[PathBuf]) -> String {
-    use nanosb_platform::shell::word_or;
-    let to = word_or(&format!("{name}-files"), "folder");
-    let copy = match roots {
-        [] => String::new(),
-        [one] => format!(
-            " While it runs, `cp -Rp {} {to}` copies its whole disk into the current folder.",
-            word_or(&one.to_string_lossy(), "its root")
-        ),
-        several => {
-            let several = several.iter().map(|p| p.display().to_string());
-            let several: Vec<_> = several.collect();
-            format!(
-                " While it runs, its whole disk can be copied from one of {}.",
-                several.join(", ")
-            )
-        }
-    };
-    format!(
-        "An older nanosb runs '{name}', and all its files outside mounted folders (/root, installed packages) end with that run.{copy} To bring files back, put them into a folder that is mounted into the sandbox (its project, a volume)."
-    )
-}
-
-/// How the sandbox in `sandbox_dir`, which runs, is started with this version: what
-/// ends with its run and how that is kept, before the stop.
-fn start_anew(sandbox_dir: &Path) -> String {
-    start_anew_with(
-        sandbox_dir,
-        &config_of(sandbox_dir),
-        ends_with_run(sandbox_dir),
-    )
-}
-
-/// [`start_anew`]; `ends`: [`ends_with_run`].
-fn start_anew_with(sandbox_dir: &Path, config: &serde_json::Value, ends: Option<String>) -> String {
-    use crate::boot_env::{find, origin, process_env, Host};
-    let name = sandbox_dir
-        .file_name()
-        .unwrap_or_default()
-        .to_string_lossy();
-    // As a word of a command.
-    let word = nanosb_platform::shell::word_or(&name, "name");
-    let mut said: Vec<_> = ends.into_iter().collect();
-    if config["ephemeral"] == true {
-        said.push(format!(
-            "It is ephemeral: `nanosb stop {word}` removes it with everything in it, and it is made anew as it was the first time."
-        ));
-        return said.join(" ");
-    }
-    let found = find(sandbox_dir, None, Host::of_other(&process_env));
-    let restart = found.restart_command(&name, &origin(sandbox_dir));
-    if found.lacks().is_none() && !found.unnamed {
-        said.push(format!(
-            "`nanosb stop {word}`, then `{restart}` starts it with this version and its variables."
-        ));
-        return said.join(" ");
-    }
-    let shown = shows_env(sandbox_dir, config, &word)
-        .map(|command| format!(" (`{command}` shows them)"))
-        .unwrap_or_default();
-    // Which it had is not on record either.
-    let (restart, each) = match found.unnamed {
-        true => (
-            format!("nanosb restart -e NAME=VALUE {word}"),
-            " (`-e` for each variable, or none if it had none)",
-        ),
-        false => (restart, ""),
-    };
-    said.push(format!(
-        "Values of variables that were given when it was made are not saved, and end with the run: note them first{shown}. Then `nanosb stop {word}`, and `{restart}`{each} starts it with this version. `--env-file FILE` takes them from a file instead, which keeps secrets out of the shell's history."
-    ));
-    said.join(" ")
-}
-
-fn config_of(sandbox_dir: &Path) -> serde_json::Value {
-    let config = std::fs::read(sandbox_dir.join("config.json")).unwrap_or_default();
-    serde_json::from_slice(&config).unwrap_or_default()
-}
-
-/// Whether the root of the sandbox in `sandbox_dir`, which runs, is one that only this
-/// run has: v0.3.0 made a folder of the image for each run and deleted it with it. Its
-/// restart in place went on in that folder. (A root of the user's stays, and one that
-/// is new at each boot is lost anyway.)
-fn own_root_ends(sandbox_dir: &Path, config: &serde_json::Value) -> bool {
-    let client = crate::supervisor::client::SupervisorClient::at(sandbox_dir.to_path_buf());
-    let state = client.read_state();
-    let old = state.is_some_and(|s| s.supervisor_created.is_none());
-    let source = config["rootfs"]["source"].as_str().unwrap_or("oci");
-    let of_image = source == "oci" && config["fresh_rootfs"] != true;
-    cfg!(unix) && old && of_image && !sandbox_dir.join("rw.ext4").exists()
-}
-
-/// The id of the run that the supervisor `pid` of v0.3.0 has, which its bundle is named
-/// after: the gvproxy that it started has it in its sockets. `commands`: the parent and
-/// the command of every process.
-fn run_id<'a>(pid: i32, commands: impl Iterator<Item = (u32, &'a str)>) -> Option<String> {
-    let mut its = commands.filter(|(parent, _)| i64::from(*parent) == i64::from(pid));
-    its.find_map(|(_, command)| {
-        let (_, rest) = command.split_once(" unixgram:///tmp/nanosb-")?;
-        let (id, _) = rest.split_once("-vfkit.sock")?;
-        let plain = |c: char| c.is_ascii_hexdigit() || c == '-';
-        id.chars().all(plain).then(|| id.to_string())
-    })
-}
-
-/// The root in the bundle `id` in `bundles`. Without an id (a sandbox without a network
-/// has no gvproxy): those that can be it. A later version keeps a lock beside its own.
-fn roots_of(bundles: &Path, id: Option<&str>) -> Vec<PathBuf> {
-    let found = std::fs::read_dir(bundles).into_iter().flatten().flatten();
-    let its = |bundle: &PathBuf| match id {
-        Some(id) => bundle.file_name().is_some_and(|name| name == id),
-        None => !bundle.join("in-use.lock").exists(),
-    };
-    let mut roots: Vec<_> = found.map(|e| e.path()).filter(its).collect();
-    roots.iter_mut().for_each(|bundle| bundle.push("rootfs"));
-    roots.retain(|root| root.is_dir());
-    roots.sort();
-    roots
-}
-
-/// What shows the user the variables of the sandbox in `sandbox_dir`, which runs, `name`
-/// as a word of a command: its guest, or on Linux what its supervisor was started with.
-fn shows_env(sandbox_dir: &Path, config: &serde_json::Value, name: &str) -> Option<String> {
-    // (A fork that v0.3.0 runs has its source's, where `nanosb exec` finds none.)
-    if !config["vsock_socket"].is_null() && sandbox_dir.join("exec.sock").exists() {
-        // (The guest agent of v0.3.0 says now and then that a command has ended before it
-        // has sent all of its output.)
-        return Some(format!("nanosb exec {name} -- sh -c 'env; sleep 1'"));
-    }
-    let client = crate::supervisor::client::SupervisorClient::at(sandbox_dir.to_path_buf());
-    let environ = format!("/proc/{}/environ", client.read_state()?.supervisor_pid?);
-    let env = std::fs::read(&environ).ok()?;
-    env.split(|b| *b == 0)
-        .any(|v| v.starts_with(b"NANOSB_BOOT_ENV="))
-        .then(|| format!("tr '\\0' '\\n' < {environ} | grep ^NANOSB_BOOT_ENV="))
-}
-
-/// What the sandbox in `sandbox_dir` goes without after a restart in place, as an
-/// older nanosb runs it: reasons for [`older_run_note`].
-pub fn older_run_lacks(sandbox_dir: &Path) -> Vec<&'static str> {
-    let client = crate::supervisor::client::SupervisorClient::at(sandbox_dir.to_path_buf());
-    // (v0.3.0 did not record when its supervisor was created.)
-    let old = client
-        .read_state()
-        .is_some_and(|s| s.supervisor_created.is_none());
-    let config = config_of(sandbox_dir);
-    let mounts = config["mounts"].as_array().is_some_and(|m| !m.is_empty());
-    let mut lacks = Vec::new();
-    if cfg!(unix) && old && mounts && config["vsock_socket"].is_null() {
-        lacks.push("its `mounts:` are not in it");
-    }
-    lacks
-}
-
-/// What the user has to know after a restart in place of the sandbox in
-/// `sandbox_dir` that an older nanosb runs, for all `reasons` together; `None`
-/// without any.
-pub fn older_run_note(sandbox_dir: &Path, reasons: &[&str]) -> Option<String> {
-    let name = sandbox_dir
-        .file_name()
-        .unwrap_or_default()
-        .to_string_lossy();
-    (!reasons.is_empty()).then(|| {
-        format!(
-            "'{name}' still runs with the older nanosb that started it: {}. {}",
-            reasons.join("; "),
-            start_anew(sandbox_dir)
-        )
-    })
-}
-
-/// Whether the program with which the supervisor of the `/proc` folder `proc` starts
-/// a VM is not where it was: `NANOSB_BINARY_PATH`, looked up as a command is, in that
-/// process's folder; else its own. Linux says `<path> (deleted)` for one that was
-/// replaced, and that is what it would start. `Err`: that can't be read.
-fn program_is_gone(proc: &Path) -> std::io::Result<bool> {
-    use std::io::ErrorKind::NotFound;
-    let env = match std::fs::read(proc.join("environ")) {
-        Ok(env) => env,
-        // It ended just now.
-        Err(e) if e.kind() == NotFound && !proc.exists() => return Ok(false),
-        Err(e) => return Err(e),
-    };
-    let var = |name: &str| {
-        let mut vars = env.split(|b| *b == 0);
-        let value = vars.find_map(|v| v.strip_prefix(name.as_bytes())?.strip_prefix(b"="));
-        value.map(|v| String::from_utf8_lossy(v).into_owned())
-    };
-    let Some(given) = var("NANOSB_BINARY_PATH").filter(|given| !given.is_empty()) else {
-        return Ok(!std::fs::read_link(proc.join("exe"))?.exists());
-    };
-    let there = |path: &Path| match path.is_absolute() {
-        true => path.exists(),
-        false => proc.join("cwd").join(path).exists(),
-    };
-    Ok(match given.contains('/') {
-        true => !there(Path::new(&given)),
-        false => {
-            let path = var("PATH").unwrap_or_default();
-            !std::env::split_paths(&path).any(|dir| there(&dir.join(&given)))
-        }
-    })
-}
-
 /// What `nanosb apply` saved of a sandbox: its `deploy.json`, with the two JSON
 /// texts in it, and its origin.
 struct Applied {
@@ -673,7 +409,6 @@ pub fn check_restart_mounts(sandbox_dir: &Path) -> Result<(), String> {
 }
 
 fn check_restart_mounts_on(sandbox_dir: &Path, windows: bool) -> Result<(), String> {
-    not_in_other_home(sandbox_dir)?;
     use crate::supervisor::client::{Life, SupervisorClient};
     let relative = refuse_relative_paths(sandbox_dir);
     if relative.is_err() && SupervisorClient::at(sandbox_dir.to_path_buf()).life() != Life::Up {
@@ -699,39 +434,6 @@ fn check_restart_mounts_on(sandbox_dir: &Path, windows: bool) -> Result<(), Stri
     Ok(())
 }
 
-/// `Err` when the sandbox in `sandbox_dir` works in a project clone of the home that
-/// is only read: a session that v0.3.0 resumed with a `NANOSB_HOME`.
-fn not_in_other_home(sandbox_dir: &Path) -> Result<(), String> {
-    if sandbox::project::other_home().is_none() {
-        return Ok(());
-    }
-    let theirs = |(host, _): (PathBuf, bool)| sandbox::project::in_other_home(&host).map(|_| host);
-    let mut mounts = missing_mounts_but(sandbox_dir, false, &|_| false).into_iter();
-    match mounts.find_map(theirs) {
-        None => Ok(()),
-        Some(clone) => Err(format!(
-            "This sandbox's project clone {} is in another nanosandbox home, which this NANOSB_HOME only reads. {}",
-            clone.display(),
-            instead_of(&clone)
-        )),
-    }
-}
-
-/// How the work in `clone`, of the home that is only read, goes on in this one.
-fn instead_of(clone: &Path) -> String {
-    let sessions = sandbox::session::NamedIn::elsewhere(clone);
-    match sessions.iter().find(|session| session.resumes(clone)) {
-        Some(session) => {
-            let (command, folder) = session.resume_command();
-            format!("`{command}`, run in {folder}, goes on in a copy of it.")
-        }
-        None => format!(
-            "Once nothing runs in it, `{}` saves its work to the project, where a new sandbox can go on with it.",
-            sandbox::project::cleanup_command(&clone.to_string_lossy())
-        ),
-    }
-}
-
 /// Whether the clone that the saved mounts in `sandbox_dir` name is there, and stays
 /// there: a removal of it that is under way is waited for. The
 /// caller's start can be seen (its claim, its records): from then on nobody removes
@@ -742,7 +444,6 @@ pub(super) fn clone_is_there(
     sandbox_dir: &Path,
     within: std::time::Duration,
 ) -> Result<(), String> {
-    not_in_other_home(sandbox_dir)?;
     let until = std::time::Instant::now() + within;
     loop {
         let waits = std::time::Instant::now() < until;
@@ -817,10 +518,7 @@ fn missing_mounts_but(
             let list = mounts.as_array().cloned().unwrap_or_default();
             let text = |m: &serde_json::Value, k: &str| m[k].as_str().map(str::to_string);
             let mounts = list.iter();
-            // (Each start puts its guest agent there, [`crate::deploy::refresh_exec_agent`]:
-            // a fork and a restored sandbox have none before their first.)
             mounts
-                .filter(|m| m["tag"] != "agent")
                 .filter_map(|m| Some((text(m, "host_path")?, text(m, target)?, all)))
                 .collect()
         };
@@ -843,7 +541,7 @@ fn missing_mounts_but(
         }
         let in_clones = sandbox::project::clones_roots()
             .iter()
-            .any(|r| sandbox::project::is_within(host, r))
+            .any(|r| host.starts_with(r))
             || host
                 .components()
                 .collect::<Vec<_>>()
@@ -879,35 +577,6 @@ pub struct AgentSpawn {
     pub exec_pty: Option<ExecPty>,
 }
 
-/// The program launched over the PTY. An explicit `sandbox.command` (e.g. a shell for
-/// tests) overrides the agent command.
-fn in_terminal(
-    config: &sandbox::AgentSandboxConfig,
-    plan: &sandbox::deploy::DeployPlan,
-) -> (String, Vec<String>) {
-    match &config.sandbox.command {
-        Some(c) => (c.clone(), config.sandbox.command_args.clone()),
-        None => (
-            plan.agent_command.binary.clone(),
-            plan.agent_command.args.clone(),
-        ),
-    }
-}
-
-/// What opens the agent's terminal in the sandbox in `sandbox_dir`, for one that is
-/// started from its records and not made again ([`prepare_agent_spawn`]).
-pub fn terminal_of(
-    config: &sandbox::AgentSandboxConfig,
-    sandbox_dir: &Path,
-) -> anyhow::Result<Option<ExecPty>> {
-    if !config.interactive {
-        return Ok(None);
-    }
-    let (plan, _) = super::deploy_plan_with_clone(config, sandbox_dir, None)?;
-    let (program, args) = in_terminal(config, &plan);
-    Ok(Some((sandbox_dir.join("exec.sock"), program, args)))
-}
-
 /// Build the supervisor payload for a planned agent sandbox.
 ///
 /// Interactive mode: the real TTY comes from the in-guest exec agent's PTY, not
@@ -926,7 +595,15 @@ pub fn prepare_agent_spawn(
     let mut interactive_exec: Option<(String, Vec<String>)> = None;
     let mut exec_agent_mount: Option<runtime_config::ExtraMount> = None;
     if config.interactive {
-        let (program, args) = in_terminal(config, plan);
+        // The program launched over the PTY. An explicit `sandbox.command`
+        // (e.g. a shell for tests) overrides the agent command.
+        let (program, args) = match &config.sandbox.command {
+            Some(c) => (c.clone(), config.sandbox.command_args.clone()),
+            None => (
+                plan.agent_command.binary.clone(),
+                plan.agent_command.args.clone(),
+            ),
+        };
         let agent_dir = sandbox_dir.join("agent");
         let guest_path = stage_exec_agent(&agent_dir)
             .map_err(|e| anyhow::anyhow!("Interactive mode needs the exec agent: {}", e))?;
@@ -962,10 +639,7 @@ pub fn prepare_agent_spawn(
         .collect();
     let clones = sandbox::project::clones_roots();
     for m in &plan.mounts {
-        if clones
-            .iter()
-            .any(|c| sandbox::project::is_within(&m.host_path, c))
-        {
+        if clones.iter().any(|c| m.host_path.starts_with(c)) {
             sandbox::project::exclude_file_mounts(&m.host_path, &m.guest_path, &files);
         }
     }
@@ -1085,190 +759,6 @@ mod admission_tests {
         // `None`: read between the two.
         assert!(read.is_none() || read.as_deref() == Some("old"));
         assert_eq!(last_run(tmp.path()).unwrap().as_deref(), Some("old"));
-    }
-
-    /// Linux says so of a program that an installer replaced.
-    #[cfg(unix)]
-    #[test]
-    fn a_supervisor_whose_program_was_replaced_is_known() {
-        use std::os::unix::fs::symlink;
-        let tmp = tempfile::tempdir().unwrap();
-        let (nanosb, proc) = (tmp.path().join("nanosb"), tmp.path().join("proc"));
-        std::fs::write(&nanosb, "").unwrap();
-        std::fs::create_dir(&proc).unwrap();
-        assert!(program_is_gone(&proc).is_err(), "it can't be read");
-        let ended = program_is_gone(&tmp.path().join("ended"));
-        assert!(!ended.unwrap(), "it is not there any more");
-        let env = |text: &str| std::fs::write(proc.join("environ"), text).unwrap();
-        env("A=1\0B=2\0");
-        assert!(program_is_gone(&proc).is_err(), "it can't be read");
-        symlink(&nanosb, proc.join("exe")).unwrap();
-        assert!(!program_is_gone(&proc).unwrap());
-        std::fs::remove_file(proc.join("exe")).unwrap();
-        let deleted = format!("{} (deleted)", nanosb.display());
-        symlink(deleted, proc.join("exe")).unwrap();
-        assert!(program_is_gone(&proc).unwrap());
-        // It starts another one: by its path, from the supervisor's folder, or as a
-        // command.
-        symlink(tmp.path(), proc.join("cwd")).unwrap();
-        let path = format!("PATH=/no:{}", tmp.path().display());
-        for (given, gone) in [
-            (nanosb.to_str().unwrap(), false),
-            (tmp.path().join("no").to_str().unwrap(), true),
-            ("./nanosb", false),
-            ("./no", true),
-            ("nanosb", false),
-            ("no", true),
-        ] {
-            env(&format!("{path}\0NANOSB_BINARY_PATH={given}\0B=2\0"));
-            assert_eq!(program_is_gone(&proc).unwrap(), gone, "{given}");
-        }
-    }
-
-    /// v0.3.0 deletes a sandbox's root with its run.
-    #[cfg(unix)]
-    #[test]
-    fn the_files_that_end_with_the_run_are_named_before_the_stop() {
-        let tmp = tempfile::tempdir().unwrap();
-        let dir = tmp.path().join("sandboxes/web");
-        std::fs::create_dir_all(&dir).unwrap();
-        let state = r#"{"sandbox_name":"web","state":"running","pid":1,"exit_code":null,"started_at":"t","config_hash":"h"}"#;
-        std::fs::write(dir.join("state.json"), state).unwrap();
-        let bundles = tmp.path().join("my bundles");
-        let bundle = |id: &str| {
-            let root = bundles.join(id).join("rootfs");
-            std::fs::create_dir_all(&root).unwrap();
-            root
-        };
-        let (own, other) = (bundle("1a-2b"), bundle("3c-4d"));
-        let gvproxy = |id: &str| {
-            format!("/h/gvproxy --listen-vfkit unixgram:///tmp/nanosb-{id}-vfkit.sock -listen unix:///tmp/nanosb-{id}-control.sock")
-        };
-        let all = [
-            (1, "/h/nanosb __supervise web {}".to_string()),
-            (8, gvproxy("3c-4d")),
-            (7, "/h/nanosb internal-boot-vm".to_string()),
-            (7, gvproxy("1a-2b")),
-        ];
-        let id_of = |pid| run_id(pid, all.iter().map(|(parent, c)| (*parent, &**c)));
-        assert_eq!((id_of(7).as_deref(), id_of(9)), (Some("1a-2b"), None));
-        let config = serde_json::json!({ "name": "web" });
-        let its = roots_of(&bundles, Some("1a-2b"));
-        assert_eq!(its, std::slice::from_ref(&own));
-
-        assert!(own_root_ends(&dir, &config));
-        for kept in [
-            serde_json::json!({ "rootfs": { "source": "local_dir" } }),
-            serde_json::json!({ "fresh_rootfs": true }),
-        ] {
-            assert!(!own_root_ends(&dir, &kept), "{kept}");
-        }
-        let said = start_anew_with(&dir, &config, Some(ends_with_run_of("web", &its)));
-        let copy = format!("`cp -Rp '{}' web-files`", own.display());
-        let at = |part: &str| said.find(part).unwrap_or_else(|| panic!("{part}: {said}"));
-        assert!(at("installed packages") < at(&copy) && at(&copy) < at("`nanosb stop web`"));
-        assert!(said.contains("--env-file"), "{said}");
-
-        // Which it is can't be told.
-        let both = roots_of(&bundles, None);
-        assert_eq!(both, [own.clone(), other.clone()]);
-        let said = ends_with_run_of("web", &both);
-        assert!(said.contains(&format!("one of {}, {}", own.display(), other.display())));
-        // A later version's has a lock beside its root, or a disk of its own.
-        std::fs::write(bundles.join("3c-4d/in-use.lock"), "").unwrap();
-        assert_eq!(roots_of(&bundles, None), [own]);
-        std::fs::write(dir.join("rw.ext4"), "").unwrap();
-        assert!(!own_root_ends(&dir, &config));
-
-        let config = serde_json::json!({ "ephemeral": true });
-        let said = start_anew_with(&dir, &config, None);
-        assert!(said.contains("removes it with everything in it"), "{said}");
-        assert!(!said.contains("nanosb restart"), "{said}");
-
-        // A name can have what a shell reads.
-        let odd = dir.with_file_name("my box; ls");
-        std::fs::rename(&dir, &odd).unwrap();
-        let said = start_anew_with(
-            &odd,
-            &serde_json::json!({ "name": "my box; ls" }),
-            Some(ends_with_run_of("my box; ls", &its)),
-        );
-        for part in [
-            " 'my box; ls-files'` copies its whole disk into the current folder",
-            "To bring files back",
-            "`nanosb stop 'my box; ls'`",
-            "`nanosb restart -e NAME=VALUE 'my box; ls'`",
-        ] {
-            assert!(said.contains(part), "{part}: {said}");
-        }
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn what_an_older_run_lacks_is_said_with_the_way_out() {
-        let tmp = tempfile::tempdir().unwrap();
-        let dir = tmp.path().join("web");
-        std::fs::create_dir(&dir).unwrap();
-        let config = |channel: Option<&str>| {
-            let config = serde_json::json!({ "mounts": [{}], "vsock_socket": channel });
-            std::fs::write(dir.join("config.json"), config.to_string()).unwrap();
-        };
-        config(None);
-        assert!(older_run_lacks(&dir).is_empty(), "it never ran");
-        let state = r#"{"sandbox_name":"web","state":"running","pid":1,"exit_code":null,"started_at":"t","config_hash":"h"}"#;
-        std::fs::write(dir.join("state.json"), state).unwrap();
-        let origin =
-            r#"{"source":"cli","env_keys":["NANOSB_T_WORD"],"env_files":[],"manifest_path":null}"#;
-        std::fs::write(dir.join("origin.json"), origin).unwrap();
-        config(Some("/s"));
-        assert!(older_run_lacks(&dir).is_empty(), "v0.3.0 mounted them then");
-        config(None);
-        let lacks = older_run_lacks(&dir);
-        let note = older_run_note(&dir, &[&lacks[..], &["another reason"]].concat()).unwrap();
-        for part in [
-            "`mounts:` are not in it; another reason.",
-            "are not saved",
-            "`nanosb stop web`",
-            "`nanosb restart -e NANOSB_T_WORD=VALUE web`",
-        ] {
-            assert!(note.contains(part), "{part}: {note}");
-        }
-        assert_eq!(older_run_note(&dir, &[]), None);
-
-        // An SDK of v0.3.0 recorded no names.
-        let made = |origin: &str| {
-            std::fs::write(dir.join("origin.json"), origin).unwrap();
-            older_run_note(&dir, &["a reason"]).unwrap()
-        };
-        config(Some("/s"));
-        std::fs::write(dir.join("exec.sock"), "").unwrap();
-        let note = made(r#"{"source":"cli","env_keys":[],"env_files":[],"manifest_path":null}"#);
-        for part in [
-            "`nanosb exec web -- sh -c 'env; sleep 1'` shows them",
-            "`nanosb restart -e NAME=VALUE web`",
-        ] {
-            assert!(note.contains(part), "{part}: {note}");
-        }
-        // It had none: there is nothing to note.
-        let note = made(
-            r#"{"source":"cli","env_keys":[],"env_files":[],"manifest_path":null,"names_env":true}"#,
-        );
-        assert!(!note.contains("are not saved"), "{note}");
-        assert!(note.contains("`nanosb restart web`"), "{note}");
-    }
-
-    /// A fork of v0.3.0 has no `agent` folder until it is started.
-    #[test]
-    fn a_restart_does_not_ask_for_the_guest_agent_that_it_brings() {
-        let tmp = tempfile::tempdir().unwrap();
-        let share = |tag: &str| {
-            let mounts = serde_json::json!([{ "tag": tag, "host_path": tmp.path().join("agent"), "target": "/agent" }]);
-            let deploy = serde_json::json!({ "extra_mounts_json": mounts.to_string() });
-            std::fs::write(tmp.path().join("deploy.json"), deploy.to_string()).unwrap();
-            check_restart_mounts(tmp.path())
-        };
-        assert_eq!(share("agent"), Ok(()));
-        assert!(share("nanosb-0").unwrap_err().contains("no longer exists"));
     }
 
     /// A sandbox that runs is restarted by its own supervisor, which knows the
