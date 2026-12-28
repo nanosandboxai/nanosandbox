@@ -90,11 +90,22 @@ public class AttachSessionTest {
 
     /// A console that prints each input before it is acked and, for every third
     /// input, once more after. "exit" ends it; "end" and "fail" end it, with an
-    /// exit or an error, in place of the ack. A resize to one column makes it
-    /// stop reading, send an error and hang up.
-    private static void EchoConsole(Stream conn) {
-        using (conn)
-        using (StreamReader reader = new StreamReader(conn)) {
+    /// exit or an error, in place of the ack. After a resize to one column it
+    /// reads the first byte of what comes, sends an error and hangs up.
+    /// `broken` is told what else than the client's end stops it, before the client
+    /// sees the end of it.
+    private static void EchoConsole(Stream conn, Action<Exception> broken) {
+        try {
+            Echo(conn);
+        } catch (Exception e) when (e is not IOException) {
+            broken(e);
+        } finally {
+            conn.Dispose();
+        }
+    }
+
+    private static void Echo(Stream conn) {
+        using (StreamReader reader = new StreamReader(conn, leaveOpen: true)) {
             int n = 0;
             String line;
             while ((line = reader.ReadLine()) != null) {
@@ -112,9 +123,8 @@ public class AttachSessionTest {
                     answer = FAILURE + "\n";
                 } else if (type == "attach_resize" && req.intVal("cols") == 1) {
                     Write(conn, answer);
-                    Thread.Sleep(300);
+                    conn.ReadByte();
                     Write(conn, FAILURE + "\n");
-                    Thread.Sleep(300);
                     return;
                 } else if (type == "attach_input") {
                     answer = Stdout(data) + "\n" + OK + "\n" + (n % 3 == 0 ? Stdout(data) + "\n" : "");
@@ -138,22 +148,33 @@ public class AttachSessionTest {
     }
 
     /// Runs `check` with a session on an echo console.
+    /// A fault of the console itself is what the test fails with, not what came of it.
     private static void WithConsole(Action<AttachSession> check) {
+        Exception? broken = null;
         String path = TestEndpoint.TempEndpointPath();
         using (TestEndpoint listener = TestEndpoint.Listen(path)) {
             OnThread(() => {
                 while (true) {
                     Stream conn;
                     try { conn = listener.Accept(); } catch { return; }
-                    OnThread(() => { try { EchoConsole(conn); } catch (IOException) { } });
+                    OnThread(() => {
+                        try {
+                            EchoConsole(conn, e => broken = e);
+                        } catch (IOException) {
+                            // the client has gone
+                        }
+                    });
                 }
             });
             AttachSession session = SandboxClient.connect(path).sandbox("box").attachSession();
             try {
                 check(session);
+            } catch (Exception) when (broken != null) {
+                // said below
             } finally {
                 session.close();
             }
+            Assert.IsNull(broken, "the fake helper broke: " + broken);
         }
     }
 
@@ -182,7 +203,7 @@ public class AttachSessionTest {
 
     private static void WantCode(String code, Exception e) {
         Assert.IsInstanceOfType(e, typeof(NanosbError));
-        Assert.AreEqual(code, ((NanosbError) e).errorCode);
+        Assert.AreEqual(code, ((NanosbError) e).errorCode, e.Message);
     }
 
     [TestMethod, Timeout(60000)]
@@ -214,14 +235,61 @@ public class AttachSessionTest {
 
     [TestMethod, Timeout(60000)]
     public void Test_An_error_during_a_send_that_fails_is_not_lost() {
-        WithConsole(session => {
-            Task reader = Reader(session);
-            session.resize(1, 24);
-            // More than the connection holds: the console reads no more.
-            byte[] big = Bytes(new String('x', 16 << 20));
-            WantCode("io", Failure(OnThread(() => session.sendInput(big))));
-            Assert.IsNull(Failure(reader), "the error was given out twice");
-        });
+        foreach (bool reads in new[] { false, true }) { // somebody else
+            WithConsole(session => {
+                Task? reader = reads ? Reader(session) : null;
+                session.resize(1, 24);
+                byte[] big = Bytes(new String('x', 16 << 20));
+                WantCode("io", Failure(OnThread(() => session.sendInput(big))));
+                Assert.IsNull(Failure(reader ?? Reader(session)), "the error was given out twice");
+            });
+        }
+    }
+
+    /// A connection whose writes fail and that does not end.
+    private sealed class BrokenWrites : Stream {
+        private readonly Stream of;
+        private readonly Exception error;
+        public BrokenWrites(Stream of, Exception error) { this.of = of; this.error = error; }
+        public override void Write(byte[] b, int at, int n) { throw error; }
+        public override int Read(byte[] b, int at, int n) { return of.Read(b, at, n); }
+        public override System.Threading.Tasks.ValueTask<int> ReadAsync(Memory<byte> b, CancellationToken t = default) {
+            return of.ReadAsync(b, t);
+        }
+        protected override void Dispose(bool disposing) { of.Dispose(); }
+        public override void Flush() { }
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => true;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => 0; set => throw new NotSupportedException(); }
+        public override long Seek(long to, SeekOrigin from) { throw new NotSupportedException(); }
+        public override void SetLength(long n) { throw new NotSupportedException(); }
+    }
+
+    /// A send fails, and the connection does not end: with and without somebody
+    /// who reads. One that fails for another reason fails at once.
+    [TestMethod, Timeout(60000)]
+    public void Test_A_reason_that_never_comes_is_not_waited_for() {
+        var hidden = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
+        foreach (var (error, least) in new (Exception, int)[] {
+            (new InvalidOperationException("other"), 0), (new IOException("broken"), 500),
+        }) {
+            foreach (bool reads in new[] { false, true }) {
+                WithConsole(session => {
+                    object conn = typeof(AttachSession).GetField("conn", hidden)!.GetValue(session)!;
+                    var stream = typeof(Conn).GetField("stream", hidden)!;
+                    stream.SetValue(conn, new BrokenWrites((Stream) stream.GetValue(conn)!, error));
+                    Task reader = reads ? Reader(session) : Task.CompletedTask;
+                    long began = Environment.TickCount64;
+                    Assert.AreSame(error, Failure(OnThread(() => session.sendInput(Bytes("x")))));
+                    long took = Environment.TickCount64 - began;
+                    Assert.IsTrue(took >= least && took < least + 5000, took + " ms");
+                    session.close();
+                    Assert.AreEqual(reads, Failure(reader) != null);
+                });
+            }
+        }
     }
 
     /// Also with another writer: no frame of it comes between them.

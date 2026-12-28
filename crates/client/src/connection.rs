@@ -1,8 +1,8 @@
 //! The wire connection: dial, handshake, and request/response exchange.
 
-use std::io::BufReader;
+use std::io::{BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use nanosb_platform::local::LocalStream;
 use nanosb_protocol::{
@@ -21,6 +21,34 @@ pub struct Connection {
     reader: BufReader<LocalStream>,
     capabilities: HelloResponse,
     scratch: String,
+    /// The last send failed because the other side had hung up. (Not by its
+    /// timeout: then that one is still there, and says nothing.)
+    pub(crate) hung_up: bool,
+}
+
+/// Notes whether a write failed because the other side hung up.
+struct Noting<'a> {
+    to: &'a mut LocalStream,
+    hung_up: bool,
+}
+
+impl Write for Noting<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.to
+            .write(buf)
+            .inspect_err(|e| self.hung_up = is_hang_up(e))
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.to.flush()
+    }
+}
+
+fn is_hang_up(e: &std::io::Error) -> bool {
+    use std::io::ErrorKind::{BrokenPipe, ConnectionReset, NotConnected};
+    // ERROR_PIPE_NOT_CONNECTED has no kind.
+    let not_connected = cfg!(windows) && e.raw_os_error() == Some(233);
+    not_connected || matches!(e.kind(), BrokenPipe | ConnectionReset | NotConnected)
 }
 
 impl Connection {
@@ -46,6 +74,7 @@ impl Connection {
                 capabilities: Vec::new(),
             },
             scratch: String::new(),
+            hung_up: false,
         };
         conn.handshake(nanosb_protocol::CLIENT_NAME)?;
         Ok(conn)
@@ -104,8 +133,24 @@ impl Connection {
 
     /// Send a request without reading a response.
     pub fn send(&mut self, req: &Request) -> Result<()> {
-        write_message(&mut self.stream, req)?;
-        Ok(())
+        let mut to = Noting {
+            to: &mut self.stream,
+            hung_up: false,
+        };
+        let sent = write_message(&mut to, req);
+        self.hung_up = to.hung_up;
+        Ok(sent?)
+    }
+
+    /// The next response frame of a stream without a read timeout, waited for until
+    /// `deadline` at most.
+    pub(crate) fn next_response_until(&mut self, deadline: Instant) -> Result<Option<Response>> {
+        // (macOS sets nothing on a socket whose other side is gone; a read of it
+        // ends by itself.)
+        let _ = self.set_read_timeout(deadline.saturating_duration_since(Instant::now()));
+        let next = self.next_response();
+        let _ = self.clear_read_timeout();
+        next
     }
 
     /// Read the next response frame (`None` on clean EOF).
