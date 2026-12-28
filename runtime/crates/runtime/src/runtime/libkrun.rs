@@ -3287,7 +3287,7 @@ impl LibkrunRuntime {
             }
             _ => return Ok(()),
         };
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        let deadline = std::time::Instant::now() + super::PUBLISH_WITHIN;
         for (host, guest, proto) in ports {
             loop {
                 let done = match self.lock_sandboxes().get(id).map(|s| &s.gvproxy) {
@@ -3301,7 +3301,10 @@ impl LibkrunRuntime {
                             "port {host} ({proto}) can't be published on 127.0.0.1: {e}"
                         )));
                     }
-                    Err(_) => tokio::time::sleep(std::time::Duration::from_millis(200)).await,
+                    Err(e) => {
+                        info!("port {host} is taken, trying again: {e}");
+                        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                    }
                 }
             }
         }

@@ -285,10 +285,12 @@ fn a_killed_supervisor_leaves_no_network_process() {
         .expect("the sandbox's gvproxy");
     let kill = nanosb_platform::process::StopKind::Force;
     nanosb_platform::process::terminate(pid, kill).unwrap();
-    // (No look at the port before that: one could end it.)
+    // (No look at the port before that: one could end it.) Gone altogether, not only
+    // without a program: Linux takes a process's memory first, and with it what
+    // `/proc/<pid>/exe` says, and closes its ports after that. One with threads is a
+    // zombie before the last of them has closed them.
     until("its gvproxy ends", || {
-        let left = processes().into_iter().find(|p| p.pid == network.pid);
-        !left.is_some_and(|p| is_gvproxy(&p.exe))
+        !nanosb_platform::process::is_alive(network.pid as i32)
     });
     assert!(!answers(port));
     ok(&mut nanosb(&["restart", &sb.0]));
@@ -296,6 +298,31 @@ fn a_killed_supervisor_leaves_no_network_process() {
     assert_eq!(sb.sh("echo works").trim(), "works");
     // In place, where the port is still its own.
     ok(&mut nanosb(&["restart", &sb.0]));
+    assert!(answers(port));
+    assert_eq!(sb.sh("echo works").trim(), "works");
+}
+
+/// The network process of a run that was killed may have the port for a moment more: the
+/// next start waits for it.
+#[test]
+#[ignore = "boots microVMs"]
+fn a_port_that_is_let_go_is_waited_for() {
+    let _turn = turn();
+    let sb = Named::new("late");
+    let other = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = other.local_addr().unwrap().port();
+    let log = nanosb_client::sandbox_dir(&sb.0).join("logs/supervisor.log");
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            // Let go once the start was refused it.
+            until("the port is asked for", || {
+                let log = std::fs::read_to_string(&log).unwrap_or_default();
+                log.contains(&format!("port {port} is taken, trying again"))
+            });
+            drop(other);
+        });
+        ok(&mut sb.run(&["-p", &format!("{port}:80")]));
+    });
     assert!(answers(port));
     assert_eq!(sb.sh("echo works").trim(), "works");
 }
