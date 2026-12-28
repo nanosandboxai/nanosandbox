@@ -30,7 +30,8 @@ const READ: Duration = Duration::from_secs(30);
 pub(crate) const TRIES: u32 = 3;
 
 /// How long a sandbox start waits for a registry's word on an image that is here
-/// already: the sign-in, the token and the manifest together.
+/// already: the token and the manifest together. (Not the sign-in: Docker's credential
+/// helper may be asking the user.)
 pub(crate) const ASK: Duration = Duration::from_millis(if cfg!(test) { 1000 } else { 5000 });
 
 /// The pause after the first failure; the next is twice as long.

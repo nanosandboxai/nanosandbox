@@ -166,7 +166,7 @@ A field of a sandbox's spec, for every SDK:
 - `always` (default): the registry is asked for a newer image when it last confirmed the
   tag more than an hour ago (`NANOSB_IMAGE_MAX_AGE_SECS` of the helper). When it does not
   answer within 5 seconds, or the newer image can't be pulled whole, the sandbox starts
-  with the image that is here.
+  with the image that is here, and a notice says so.
 - `missing`: an image that is here is used without asking, however old it is. It is pulled
   only when it is not here, or not whole.
 - `never`: nothing is asked and nothing pulled. An image that is not here, or not whole, is

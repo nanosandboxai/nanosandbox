@@ -195,6 +195,8 @@ impl Sandbox {
                 config.registry.clone(),
             )?);
 
+            // (Its layers are read until the root is made: no removal in between.)
+            let _cache_lock = image_manager.hold_cache().await?;
             // Pull image and create OCI bundle (all platforms use libkrun)
             progress("Pulling image...");
             boot(BootEvent::phase(BootPhase::Image));
@@ -324,6 +326,8 @@ impl Sandbox {
                 let bundle = users_image_bundle(&config, image_manager.cache_dir(), &id)?;
                 (bundle, None)
             } else {
+                // (Its layers are read until the root is made: no removal in between.)
+                let _cache_lock = image_manager.hold_cache().await?;
                 // Pull the image
                 progress("Pulling image...");
                 debug!("Pulling image: {}", config.image);

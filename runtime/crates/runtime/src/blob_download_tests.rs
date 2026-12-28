@@ -295,11 +295,20 @@ type Seen = Vec<(u64, u64, bool)>;
 const SILENCE: Duration = Duration::from_secs(2);
 
 fn manager(r: &Registry, home: &Path, silent: bool) -> ImageManager {
-    READ_IN_TESTS.set(silent.then_some(SILENCE));
     let mut credentials = CredentialStore::empty();
     if r.password {
         credentials.add_credentials(&r.host, "u".into(), "p".into());
     }
+    manager_with(r, home, silent, credentials)
+}
+
+fn manager_with(
+    r: &Registry,
+    home: &Path,
+    silent: bool,
+    credentials: CredentialStore,
+) -> ImageManager {
+    READ_IN_TESTS.set(silent.then_some(SILENCE));
     let manager = ImageManager::with_options(
         home.to_path_buf(),
         Some(credentials),
@@ -573,6 +582,16 @@ async fn a_start_does_not_wait_long_for_what_is_here() {
         .unwrap();
     assert!(start.elapsed() < SILENCE, "{:?}", start.elapsed());
     assert_eq!(r.asked.load(Ordering::SeqCst), 1);
+    // It stays with the older one, and says so.
+    let notice = manager.older_notice().unwrap();
+    for part in [
+        "no answer within 1 s",
+        "nanosb pull",
+        &image,
+        "last confirmed on 20",
+    ] {
+        assert!(notice.contains(part), "no {part:?} in: {notice}");
+    }
     // Who asks for a pull by name has the three tries.
     r.asked.store(0, Ordering::SeqCst);
     manager.pull(&image).await.unwrap();
@@ -642,6 +661,88 @@ async fn missing_and_never_do_not_ask_for_what_is_here() {
     ask(PullPolicy::Missing).await.unwrap();
     let text = std::fs::read_to_string(&record).unwrap();
     assert!(text.contains("image_config_digest"), "{text}");
+}
+
+/// Docker's helper may ask the user for a password: its time is not the registry's.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_slow_sign_in_does_not_keep_the_older_image() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = tempfile::tempdir().unwrap();
+    let r = registry(How::BreaksOnce, true, false);
+    let image = format!("{}/test/image:v1", r.host);
+    manager(&r, home.path(), false).pull(&image).await.unwrap();
+    long_ago(home.path());
+
+    let script = home.path().join("docker-credential-slow");
+    let wait = ASK.as_secs_f32() * 1.5;
+    std::fs::write(&script, format!("#!/bin/sh\nsleep {wait}\nexit 1\n")).unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let helper = CredentialStore::asking(home.path(), "slow");
+    let manager = manager_with(&r, home.path(), false, helper);
+    manager
+        .pull_for_start(&image, PullPolicy::Always)
+        .await
+        .unwrap();
+    assert_eq!(manager.older_notice(), None);
+    let age = std::fs::metadata(record(home.path())).unwrap().modified();
+    assert!(
+        age.unwrap().elapsed().unwrap() < Duration::from_secs(60),
+        "asked"
+    );
+}
+
+/// The config has the image's PATH.
+#[tokio::test]
+async fn an_image_without_its_config_is_not_whole() {
+    let home = tempfile::tempdir().unwrap();
+    let r = registry(How::BreaksOnce, true, false);
+    let image = format!("{}/test/image:v1", r.host);
+    let manager = manager(&r, home.path(), true);
+    manager.pull(&image).await.unwrap();
+    let config = sha(b"{}");
+    let config = config.strip_prefix("sha256:").unwrap();
+    std::fs::remove_file(home.path().join("blobs/sha256").join(config)).unwrap();
+    long_ago(home.path());
+    r.gone.store(true, Ordering::SeqCst);
+    r.asked.store(0, Ordering::SeqCst);
+    let start = manager.pull_for_start(&image, PullPolicy::Always).await;
+    start.unwrap_err();
+    assert_eq!(r.asked.load(Ordering::SeqCst), 3);
+    manager.pull(&image).await.unwrap_err();
+}
+
+/// `nanosb cache prune --all` and a start at the same time.
+#[tokio::test]
+async fn a_start_looks_at_the_cache_when_no_removal_runs() {
+    for policy in [PullPolicy::Always, PullPolicy::Missing, PullPolicy::Never] {
+        let home = tempfile::tempdir().unwrap();
+        let r = registry(How::BreaksOnce, true, false);
+        let image = format!("{}/test/image:v1", r.host);
+        let manager = Arc::new(manager(&r, home.path(), false));
+        manager.pull(&image).await.unwrap();
+        let removal = manager.try_lock_cache_exclusive(Duration::ZERO).unwrap();
+        let (m, i) = (manager.clone(), image.clone());
+        let start = tokio::spawn(async move { m.pull_for_start(&i, policy).await });
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(!start.is_finished(), "{policy:?} did not wait");
+        std::fs::remove_dir_all(home.path().join("blobs")).unwrap();
+        drop(removal);
+        match (policy, start.await.unwrap()) {
+            (PullPolicy::Never, Err(e)) => assert!(e.to_string().contains("not whole"), "{e}"),
+            (PullPolicy::Never, Ok(_)) => panic!("a removed image was used"),
+            (_, got) => {
+                let layers = got.unwrap().layers;
+                assert!(layers.iter().all(|l| manager.layer_exists(l)), "{policy:?}");
+            }
+        }
+        // And a removal waits for a start that uses the image.
+        let used = manager.lock_cache_shared().unwrap();
+        let busy = manager.prune(true).unwrap_err().to_string();
+        assert!(busy.contains("busy"), "{busy}");
+        drop(used);
+        manager.prune(true).unwrap();
+    }
 }
 
 /// The registry has a newer image, and its layer does not come.

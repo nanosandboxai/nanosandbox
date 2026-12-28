@@ -12,6 +12,7 @@ the first start and for every later one.
 
 With `always`, a registry that does not answer within 5 seconds does not hold up the start:
 the sandbox uses the image that is here. The same when a newer image can't be pulled whole.
+A notice says so in both cases.
 `NANOSB_IMAGE_MAX_AGE_SECS` changes the hour (`0`: ask at every start); it has no effect for
 `missing` and `never`.
 
