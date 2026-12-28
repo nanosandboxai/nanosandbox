@@ -88,6 +88,7 @@ use std::time::{Duration, Instant};
 use nanosb_desktop::activity::Activity;
 use nanosb_desktop::agents::{kill_and_teardown, ProtocolKiller, Teardown};
 use nanosb_desktop::commands::pty::pane_command;
+use nanosb_desktop::commands::workflow::Discards;
 use nanosb_desktop::commands::workspace::Workspace;
 use nanosb_desktop::dto::SandboxRowState as Row;
 use nanosb_desktop::entry_store::EntryPicks;
@@ -1299,7 +1300,8 @@ fn the_work_of_a_real_sandbox_reaches_the_project() {
         let p = snap.panes.iter().find(|p| p.id == pane).unwrap();
         p.branch.clone().unwrap()
     };
-    ws.stop_for_recreate(pane, &killer).expect("save the work");
+    ws.stop_for_recreate(&Discards::default(), pane, &killer)
+        .expect("save the work");
     let review = format!("refs/nanosb/{}", branch.trim_start_matches("nanosb/"));
     for (r, n) in [(&a, "a"), (&b, "b")] {
         assert_eq!(git(r, &["show", &format!("{review}:of-{n}")]), n);
@@ -1422,7 +1424,8 @@ fn a_recreate_replaces_a_damaged_disk_and_keeps_the_rest() {
         let shown = snap.panes.iter().find(|p| p.id == pane).unwrap();
         shown.branch.clone().expect("a branch")
     };
-    ws.stop_for_recreate(pane, &killer).expect("save the work");
+    ws.stop_for_recreate(&Discards::default(), pane, &killer)
+        .expect("save the work");
     let saved = format!(
         "refs/nanosb/{}:work.txt",
         branch.trim_start_matches("nanosb/")
