@@ -99,8 +99,12 @@ pub use nanosb_ext4::data_ranges as disk_data_ranges;
 
 mod build {
     use super::*;
+    use crate::config::RootfsPatchConfig;
     use crate::error::{Error, Result};
+    use crate::runtime::PATCH_STAGE_DIR;
     use nanosb_ext4::{ImageBuilder, ImageOptions, Metadata};
+    use nanosb_platform::beneath::{Dir, Kind};
+    use std::ffi::OsStr;
     use tracing::{debug, info, warn};
 
     fn ext4_err(what: &str, e: nanosb_ext4::Error) -> Error {
@@ -254,19 +258,37 @@ mod build {
         Ok(())
     }
 
-    /// Size of the per-boot disk: the agent plus metadata.
+    /// Size of the per-boot disk: the agent plus metadata, without the sources of patches.
     const BOOT_DISK_BYTES: u64 = 32 << 20;
 
     /// The per-boot root disk: the exec agent at `/.nanosb/exec-agent`
     /// (mode 0755, so no host exec bit is needed) and the mount points the
     /// guest init and `exec-agent boot` use. Replaced on every boot, so the
     /// agent always matches the host.
-    pub fn create_boot_disk(path: &Path, agent: &Path) -> Result<()> {
+    ///
+    /// The host's files that `patches` copy go onto it too; returned are the patches with
+    /// their places there (`runtime_config::patch::stage` does this for a boot folder).
+    pub fn create_boot_disk(
+        path: &Path,
+        agent: &Path,
+        patches: &[RootfsPatchConfig],
+    ) -> Result<Vec<RootfsPatchConfig>> {
+        let (mut bytes, mut entries) = (0, 0);
+        let staged = each_source(patches, &mut |dir, name, _, kind| {
+            entries += 1;
+            bytes += match kind {
+                Kind::File { .. } => dir.file(name)?.metadata()?.len().next_multiple_of(4096),
+                _ => 4096,
+            };
+            Ok(())
+        })?;
         let mut src = std::fs::File::open(agent).map_err(|e| {
             Error::SandboxCreationFailed(format!("exec agent {}: {e}", agent.display()))
         })?;
         let tmp = path.with_extension("tmp");
-        let mut opts = ImageOptions::new(BOOT_DISK_BYTES);
+        // Room for what the file system needs for them. (Sparse: unused space costs nothing.)
+        let mut opts = ImageOptions::new(BOOT_DISK_BYTES + bytes + bytes / 16 + entries * 1024);
+        opts.inodes = Some(u32::try_from(2048 + entries).unwrap_or(u32::MAX));
         opts.label = b"nanosb-boot".to_vec();
         let mut b = ImageBuilder::create(&tmp, opts).map_err(|e| ext4_err("boot disk", e))?;
         let dir = Metadata::with_mode(0o755);
@@ -287,10 +309,91 @@ mod build {
         }
         b.add_file("/.nanosb/exec-agent", &Metadata::with_mode(0o755), &mut src)
             .map_err(|e| ext4_err("boot disk", e))?;
+        if !patches.is_empty() {
+            b.add_dir(PATCH_STAGE_DIR, &dir)
+                .map_err(|e| ext4_err("boot disk", e))?;
+        }
+        each_source(patches, &mut |from, name, to, kind| {
+            let added = match kind {
+                Kind::Dir => b.add_dir(to, &dir),
+                Kind::Link => b.add_symlink(to, from.read_link(name)?, &Metadata::with_mode(0o777)),
+                _ => {
+                    // As the guest sees a file in a shared folder.
+                    let mode = match from.executable(name)? {
+                        Some(true) => 0o755,
+                        _ => 0o644,
+                    };
+                    let mut content = from.file(name)?;
+                    b.add_file(to, &Metadata::with_mode(mode), &mut content)
+                        .map(drop)
+                }
+            };
+            added.map_err(std::io::Error::other)
+        })?;
         b.finish().map_err(|e| ext4_err("boot disk", e))?;
         // Replacing an existing file: the previous boot's disk is closed by now.
         let _ = std::fs::remove_file(path);
         std::fs::rename(&tmp, path)?;
+        Ok(staged)
+    }
+
+    /// One of the host's files: its folder, its name there, its place on the boot disk.
+    type Visit<'a> = dyn FnMut(&Dir, &OsStr, &str, Kind) -> std::io::Result<()> + 'a;
+
+    /// Call `visit` with each file, folder and link that `patches` copy from the host, a
+    /// folder before what is in it. Returns the patches with their places as sources.
+    fn each_source(
+        patches: &[RootfsPatchConfig],
+        visit: &mut Visit,
+    ) -> Result<Vec<RootfsPatchConfig>> {
+        let mut staged = patches.to_vec();
+        for (n, patch) in staged.iter_mut().enumerate() {
+            let (from, folder) = match patch {
+                RootfsPatchConfig::CopyFile { from, .. } => (from, false),
+                RootfsPatchConfig::CopyDir { from, .. } => (from, true),
+                _ => continue,
+            };
+            let at = format!("{PATCH_STAGE_DIR}/{n}");
+            let visited = Path::new(from.as_str()).canonicalize().and_then(|real| {
+                let (Some(parent), Some(name)) = (real.parent(), real.file_name()) else {
+                    return Err(std::io::ErrorKind::InvalidInput.into());
+                };
+                let dir = Dir::open(parent)?;
+                if (dir.kind(name)? == Kind::Dir) != folder {
+                    return Err(std::io::Error::other(match folder {
+                        true => "it is no folder",
+                        false => "it is no file",
+                    }));
+                }
+                each_entry(&dir, name, &at, visit)
+            });
+            visited.map_err(|e| Error::SandboxCreationFailed(format!("stage {from}: {e}")))?;
+            *from = at;
+        }
+        Ok(staged)
+    }
+
+    fn each_entry(dir: &Dir, name: &OsStr, at: &str, visit: &mut Visit) -> std::io::Result<()> {
+        let kind = dir.kind(name)?;
+        let of_it = |e: std::io::Error| {
+            std::io::Error::new(e.kind(), format!("{}: {e}", name.to_string_lossy()))
+        };
+        if kind == Kind::Other {
+            return Err(of_it(std::io::Error::other(
+                "neither file, folder nor link",
+            )));
+        }
+        visit(dir, name, at, kind).map_err(of_it)?;
+        if kind == Kind::Dir {
+            let dir = dir.dir(name)?;
+            for name in dir.names()? {
+                let text = name.to_str().ok_or_else(|| {
+                    let what = format!("a name that is no Unicode text: {}", name.display());
+                    std::io::Error::other(what)
+                })?;
+                each_entry(&dir, &name, &format!("{at}/{text}"), visit)?;
+            }
+        }
         Ok(())
     }
 }
@@ -328,6 +431,89 @@ mod tests {
     fn the_spare_writable_disk_is_named_by_its_size() {
         let p = spare_writable_disk_path(Path::new("/h/ext4"), 16 << 30);
         assert_eq!(p, Path::new("/h/ext4/spare-rw-16384m.ext4"));
+    }
+
+    /// What patches copy is on the boot disk, however much it is, and only that.
+    #[test]
+    fn the_boot_disk_has_the_sources_of_patches() {
+        use crate::config::RootfsPatchConfig as Patch;
+        let d = tempfile::tempdir().unwrap();
+        let host = d.path().join("host");
+        std::fs::create_dir_all(host.join("sub/empty")).unwrap();
+        let dir = nanosb_platform::beneath::Dir::open(&host).unwrap();
+        // More than the disk has room for by itself, and in many files.
+        let large: Vec<u8> = (0..40 << 20).map(|n: u32| (n >> 9) as u8 | 1).collect();
+        std::fs::write(host.join("large"), &large).unwrap();
+        for n in 0..3000 {
+            std::fs::write(host.join(format!("sub/{n}")), "x").unwrap();
+        }
+        dir.create("run", b"#!/bin/sh").unwrap();
+        dir.set_executable("run", true).unwrap();
+        dir.make_link("link", b"sub/0").unwrap();
+        let agent = d.path().join("agent");
+        std::fs::write(&agent, "agent").unwrap();
+        let text = |p: &Path| p.to_string_lossy().into_owned();
+        let copy_dir = |from: &Path| Patch::CopyDir {
+            from: text(from),
+            to: "/opt".into(),
+        };
+        let copy_file = |from: &Path| Patch::CopyFile {
+            from: text(from),
+            to: "/a".into(),
+            mode: None,
+        };
+        let remove = Patch::Remove {
+            path: "/etc/motd".into(),
+            recursive: false,
+        };
+        let disk = d.path().join("boot.ext4");
+        let patches = [remove.clone(), copy_dir(&host), copy_file(&agent)];
+        let staged = create_boot_disk(&disk, &agent, &patches).unwrap();
+        let from = |p: &Patch| match p {
+            Patch::CopyFile { from, .. } | Patch::CopyDir { from, .. } => Some(from.clone()),
+            _ => None,
+        };
+        let from: Vec<_> = staged.iter().map(from).collect();
+        let at = |n: &str| Some(format!("/.nanosb/stage/{n}"));
+        assert_eq!(from, [None, at("1"), at("2")]);
+
+        let mut image = nanosb_ext4::reader::Ext4Image::open(&disk).unwrap();
+        let mut found = std::collections::BTreeMap::new();
+        image
+            .walk(&mut |image, path, inode| {
+                let mut content = Vec::new();
+                if !inode.is_dir() {
+                    image.read_content(inode, &mut content)?;
+                }
+                let path = String::from_utf8_lossy(path).into_owned();
+                found.insert(path, (inode.mode, content));
+                Ok(())
+            })
+            .unwrap();
+        let of = |path: &str| {
+            let (mode, content) = &found[&format!("/.nanosb/stage/{path}")];
+            (*mode, content.as_slice())
+        };
+        assert_eq!(of("1/run"), (0o100_755, &b"#!/bin/sh"[..]));
+        assert_eq!(of("1/link"), (0o120_777, &b"sub/0"[..]));
+        assert_eq!(of("1/sub/empty").0, 0o040_755);
+        assert_eq!(of("1/sub/2999"), (0o100_644, &b"x"[..]));
+        assert!(of("1/large").1 == large);
+        assert_eq!(of("2"), (0o100_644, &b"agent"[..]));
+        assert!(!found.contains_key("/.nanosb/stage/0"));
+
+        // Without any it is as it always was.
+        create_boot_disk(&disk, &agent, &[]).unwrap();
+        assert_eq!(std::fs::metadata(&disk).unwrap().len(), 32 << 20);
+        for (wrong, why) in [
+            (copy_dir(&host.join("none")), "none"),
+            (copy_file(&host), "it is no file"),
+            (copy_dir(&agent), "it is no folder"),
+        ] {
+            let e = create_boot_disk(&disk, &agent, &[wrong]).unwrap_err();
+            let e = e.to_string();
+            assert!(e.contains("stage ") && e.contains(why), "{e}");
+        }
     }
 
     #[test]

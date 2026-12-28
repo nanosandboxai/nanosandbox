@@ -55,7 +55,7 @@ or has a serde default, so a minimal create is `{"image":"alpine"}`.
 | `labels` | `HashMap<String,String>` | `labels` | `{}` | no | — | Arbitrary labels. |
 | `ephemeral` | `bool` | `ephemeral` | `false` | no | — | Remove automatically on stop. |
 | `pull_policy` | `PullPolicy` | `pull_policy` | `always` | no | — | `always` \| `missing` \| `never`. `never` fails create when the image is not cached. A start asks the registry for the manifest only when it last confirmed the cached tag longer ago than `NANOSB_IMAGE_MAX_AGE_SECS` (default 3600 s; `0`: every start), or when the image is not completely cached; if the registry is unreachable and the image's manifest record and every layer are cached, it starts from the cache (logging a warning). |
-| `scripts` | `HashMap<String,String>` | `scripts` | `{}` | no | — | Named scripts at `/.nanosb/scripts/<name>`. |
+| `scripts` | `HashMap<String,String>` | `scripts` | `{}` | no | — | Named scripts at `/.nanosb/scripts/<name>` (mode 0755), written anew on every boot. |
 | `detached` | `bool` | `detached` | `true` | no | — | Helper owns the lifecycle. |
 | `replace` | `bool` | `replace` | `false` | no | — | Replace an existing sandbox of the same name. |
 | `hostname` | `Option<String>` | `hostname` | `None` (skip) | no | — | Guest hostname override. |
@@ -132,7 +132,7 @@ A non-OCI rootfs source. Only meaningful when `SandboxSpec.rootfs` is set.
 |---|---|---|---|---|---|
 | `kind` | `RootfsKind` | `kind` | `oci` | **yes** | `oci` \| `local_dir` \| `disk_image`. A `disk_image` root does not start on macOS and Linux yet: the start fails and says so. |
 | `path` | `Option<String>` | `path` | `None` (skip) | no | Directory (`local_dir`) or image file (`disk_image`). |
-| `fstype` | `Option<String>` | `fstype` | `None` (skip) | no | e.g. `ext4`. |
+| `fstype` | `Option<String>` | `fstype` | `None` (skip) | no | e.g. `ext4`, which is all that a `disk_image` root on Windows can have. |
 | `format` | `Option<String>` | `format` | `None` (skip) | no | `raw` (default), `qcow2`, `vmdk`. |
 | `read_only` | `bool` | `read_only` | `false` | no | Attach the rootfs block device read-only. |
 
@@ -142,6 +142,14 @@ A non-OCI rootfs source. Only meaningful when `SandboxSpec.rootfs` is set.
 
 A pre-boot patch applied to the rootfs before the VM boots. Tagged union on
 `op` (serde `tag = "op"`, `snake_case`).
+
+They are applied in order, as root, before the workload starts, on every boot over what
+the disk has by then: on a `local_dir` root by the host, on an image's root by the
+guest's agent, on every system the same. What they make below the user's home is the
+user's. `from` is read anew on each boot, so it has to stay there: one that is missing
+fails the start with its path, a patch that can't be applied fails the boot. On Windows a
+copied file is executable when a sandbox marked it so (`chmod +x` in a shared folder),
+otherwise its mode is 0644; `mode` says it for a single file.
 
 | `op` | Fields | Notes |
 |---|---|---|
