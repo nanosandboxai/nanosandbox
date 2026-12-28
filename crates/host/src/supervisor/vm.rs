@@ -116,19 +116,20 @@ fn recorded(state: &SupervisorState) -> Vm {
     match &it.cmdline {
         Some(c) if c.split_whitespace().any(|w| w == "internal-boot-vm") => Vm::Runs { pid, stamp },
         // It may be the VM on its way out: until it is gone its files are open.
-        Some(c) if on_its_way_out(c, it.ppid) => Vm::Unknown { pid: Some(pid) },
+        Some(c) if on_its_way_out(c) => Vm::Unknown { pid: Some(pid) },
         Some(_) => Vm::Gone,
         None if is_runtime(it) => Vm::Unknown { pid: Some(pid) },
         None => Vm::Gone,
     }
 }
 
-/// Whether `ps` shows no arguments of a process as it is exiting: it has given its
-/// memory back and is not a zombie yet. Then its command is `(sh)` on macOS and
-/// `[sh]` on Linux, where a thread of the kernel (a child of process 2) has that too.
-fn on_its_way_out(command: &str, parent: u32) -> bool {
-    let within = |open: char, close: char| command.starts_with(open) && command.ends_with(close);
-    command.is_empty() || within('(', ')') || (within('[', ']') && parent != 2)
+/// Whether `ps` shows no arguments of a program of ours as it is exiting: it has given
+/// its memory back and is not a zombie yet. Then its command is `(nanosb)` on macOS and
+/// `[nanosb]` on Linux. (Other processes can have a name like that all the time.)
+fn on_its_way_out(command: &str) -> bool {
+    let within = |open: char, close: char| command.strip_prefix(open)?.strip_suffix(close);
+    let name = within('(', ')').or_else(|| within('[', ']'));
+    name.is_some_and(|name| name.starts_with("nanosb"))
 }
 
 /// Whether process `pid` may run any program of ours (also a test of ours);
@@ -333,6 +334,16 @@ pub(crate) mod tests {
     use super::*;
     use crate::supervisor::SandboxState;
 
+    const FAKE_VM: &str = "NANOSB_TEST_FAKE_VM";
+
+    /// What [`FakeVm`] runs. Nothing in a run of the tests.
+    #[test]
+    fn a_fake_vm_stands() {
+        if std::env::var_os(FAKE_VM).is_some() {
+            std::thread::sleep(Duration::from_secs(60));
+        }
+    }
+
     /// A process standing in for a VM: it holds `vm.lock` as the runtime's
     /// boot process does when `lock`.
     pub(crate) struct FakeVm {
@@ -344,9 +355,13 @@ pub(crate) mod tests {
     impl FakeVm {
         pub(crate) fn new(lock: bool, args: &[&str]) -> Self {
             let dir = tempfile::tempdir().unwrap();
-            let child = std::process::Command::new("sh")
-                .args(["-c", "sleep 60; :"])
+            // This test program again, as its name begins like those of ours: what is
+            // seen of it while it exits is what is seen of a VM.
+            let child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "supervisor::vm::tests::a_fake_vm_stands"])
                 .args(args)
+                .env(FAKE_VM, "1")
+                .stdout(std::process::Stdio::null())
                 .spawn()
                 .unwrap();
             let pid = child.id() as i32;
@@ -497,14 +512,15 @@ pub(crate) mod tests {
     /// Nothing tells any more that it is a VM, and it is not over yet.
     #[test]
     fn a_process_that_is_exiting_is_not_gone_yet() {
-        for (command, parent, exiting) in [
-            ("(nanosb-runtime)", 1, true),
-            ("[nanosb]", 77, true),
-            ("", 1, true),
-            ("[kworker/0:1]", 2, false),
-            ("sh -c sleep 60 (x)", 1, false),
+        for (command, exiting) in [
+            ("(nanosb-runtime)", true),
+            ("[nanosb]", true),
+            ("(sd-pam)", false),
+            ("[kworker/0:1]", false),
+            ("", false),
+            ("/bin/sh (nanosb)", false),
         ] {
-            assert_eq!(on_its_way_out(command, parent), exiting, "{command}");
+            assert_eq!(on_its_way_out(command), exiting, "{command}");
         }
     }
 
