@@ -11,7 +11,6 @@
 //! orchestration logic belong in the sandbox layer.
 
 mod disk_boot;
-pub(crate) use disk_boot::STAGE_DIR as PATCH_STAGE_DIR;
 mod disk_locks;
 pub mod driver;
 mod file_mounts;

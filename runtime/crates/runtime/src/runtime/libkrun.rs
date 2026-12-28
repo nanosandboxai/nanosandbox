@@ -2631,8 +2631,8 @@ impl LibkrunRuntime {
                 };
                 let staged = runtime_config::patch::stage(
                     &boot.patches,
-                    &boot_dir.join(super::disk_boot::STAGE_DIR.trim_start_matches('/')),
-                    super::disk_boot::STAGE_DIR,
+                    &boot_dir.join(crate::config::PATCH_STAGE_DIR.trim_start_matches('/')),
+                    crate::config::PATCH_STAGE_DIR,
                 )?;
                 (
                     Some(DiskBootRequest {
