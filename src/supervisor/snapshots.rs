@@ -119,6 +119,7 @@ impl SnapshotStore {
         let state = dir.join("state");
         let copied = Frozen::new(sandbox_dir, &dir.join(".clone-probe")).and_then(|frozen| {
             copy_tree(sandbox_dir, &state, &|| frozen.check())?;
+            copy_size(sandbox_dir, &state).map_err(SnapshotError::Io)?;
             frozen.check()
         });
         drop(hold);
@@ -543,6 +544,16 @@ fn copy_tree(
     Ok(())
 }
 
+/// The copy of a disk has the size that is noted of it, whatever its file system says; a note
+/// that is of another disk is not copied.
+fn copy_size(from: &Path, to: &Path) -> std::io::Result<()> {
+    OwnDisk::forget(to)?;
+    match OwnDisk::of_disk(from, nanosb_platform::fs::lasting_id) {
+        Some(own) => OwnDisk { file: None, ..own }.write(to),
+        None => Ok(()),
+    }
+}
+
 /// Deterministic content hash of a snapshot directory (relative path + bytes).
 fn hash_dir(dir: &Path) -> String {
     let mut hasher = Sha256::new();
@@ -740,7 +751,7 @@ mod tests {
         let (_s, store) = store();
         let own = |bytes| OwnDisk {
             bytes,
-            fresh: false,
+            ..Default::default()
         };
         let there = tempfile::tempdir().unwrap();
         let there = there.path();
@@ -750,6 +761,15 @@ mod tests {
             }
             let info = store.create(&sb, "box", None, None).unwrap();
             own(9).write(there).unwrap();
+            store.materialize(&info.id, "box", there).unwrap();
+            assert_eq!(OwnDisk::read(there), noted);
+        }
+        // The copy is another file, and it is noted of that one; what is noted of a disk that
+        // is no longer there is not.
+        let id = nanosb_platform::fs::lasting_id(&sb.join(DISK));
+        for (file, noted) in [(id, Some(own(7))), (Some([1; 16]), None)] {
+            OwnDisk { file, ..own(7) }.write(&sb).unwrap();
+            let info = store.create(&sb, "box", None, None).unwrap();
             store.materialize(&info.id, "box", there).unwrap();
             assert_eq!(OwnDisk::read(there), noted);
         }

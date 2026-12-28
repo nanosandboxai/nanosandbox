@@ -85,7 +85,7 @@ pub fn check(image: &str, cli: &Path, helper: &dyn Fn(Option<&str>, Use)) {
     // starts it: with the same one, none, a smaller one, a larger one. And its file gets its length back,
     // when the end of it is gone as after such a guest. Also when nothing notes its size, or
     // what is noted is the size of another disk.
-    let note = |bytes: u64| format!(r#"{{"bytes":{bytes},"fresh":false}}"#);
+    let note = |bytes: u64| format!(r#"{{"bytes":{bytes},"file":{:?}}}"#, [7; 16]);
     let noted = dir.join("rw.json");
     for (default, other) in [
         (Some("256"), None),
@@ -132,8 +132,30 @@ pub fn check(image: &str, cli: &Path, helper: &dyn Fn(Option<&str>, Use)) {
     };
     helper(None, &|client| {
         let sb = client.sandbox(&name);
+        // Its file system says more than was noted, as when something in it wrote that: it can
+        // be mounted, and may have no more than before, however often it starts.
+        std::fs::write(&noted, format!(r#"{{"bytes":{}}}"#, 128u64 << 20)).unwrap();
+        for _ in 0..3 {
+            sb.start().expect("start with a larger file system");
+            sound(&sb, "a larger file system");
+            assert_eq!(mb(), 256);
+            assert!(notices().contains("than the 128 MB"), "{}", notices());
+            let note = std::fs::read_to_string(&noted).unwrap();
+            assert!(note.contains("\"bytes\":134217728"), "{note}");
+            std::thread::sleep(Duration::from_secs(3));
+            stop(&sb);
+        }
+        sb.start().unwrap();
+        // (The sandbox may be gone before that ends.)
+        let _ = sb.exec(
+            "sh",
+            &["-c", "dd if=/dev/urandom of=/more bs=1M count=110; sync"],
+        );
+        sb.wait_until_stopped(Duration::from_secs(60))
+            .expect("it has more than it may");
+        assert!(notices().contains("may have 128"), "{}", notices());
         // Larger, also past what one block of its group descriptors names (16 GiB): it grows.
-        for larger in [1024u64, 20 * 1024] {
+        for larger in [1024u64, 64 * 1024] {
             wants("disk_quota_mb", larger.into());
             let t = Instant::now();
             sb.start().expect("start with a larger disk");
@@ -148,13 +170,31 @@ pub fn check(image: &str, cli: &Path, helper: &dyn Fn(Option<&str>, Use)) {
             stop(&sb);
             check_disk("larger");
         }
+        // Nobody noted it, as before 0.4.0, and its end is gone: it has its files and its size,
+        // which is told once.
+        std::fs::remove_file(&noted).unwrap();
+        let ranges = nanosb_platform::sparse::data_ranges(&disk).unwrap();
+        let end = ranges.last().map(|(at, len)| at + len).unwrap();
+        let file = std::fs::File::options().write(true).open(&disk).unwrap();
+        file.set_len(end).unwrap();
+        drop(file);
+        wants("disk_quota_mb", 0.into());
+        for first in [true, false] {
+            sb.start()
+                .expect("start with a large disk that nobody noted");
+            sound(&sb, "not noted");
+            assert_eq!(mb(), 64 * 1024);
+            assert_eq!(notices().contains("Nothing noted"), first, "{}", notices());
+            stop(&sb);
+        }
+        check_disk("not noted");
         // Smaller: it stays, and that is said.
         wants("disk_quota_mb", 300.into());
         sb.start().expect("start with a smaller disk");
         sound(&sb, "smaller");
-        assert_eq!(mb(), 20 * 1024);
+        assert_eq!(mb(), 64 * 1024);
         let said = notices();
-        assert!(said.contains("keeps its 20480 MB"), "{said}");
+        assert!(said.contains("keeps its 65536 MB"), "{said}");
         assert!(said.contains("--new-disk"), "{said}");
         stop(&sb);
         // What gives it a new one was killed once the old one was set aside: the next start

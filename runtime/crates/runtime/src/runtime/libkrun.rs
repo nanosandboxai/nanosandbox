@@ -2669,6 +2669,7 @@ impl LibkrunRuntime {
                     super::disk_boot::SERIAL_REFS,
                     Some(ids),
                 );
+                super::disk_boot::limit_growth(&mut argv, &d.disk_dir);
                 let command = match argv.iter().position(|a| a == "--") {
                     Some(i) => argv.split_off(i).into_iter().skip(1).collect(),
                     None => Vec::new(),

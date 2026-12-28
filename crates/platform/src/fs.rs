@@ -99,6 +99,12 @@ pub fn path_file_id(path: &Path) -> io::Result<FileId> {
     return crate::fs_windows::path_file_id(path);
 }
 
+/// What of the [`FileId`] of the file at `path` stays the same while the file does, also when
+/// it is renamed: the number of its volume can be another one after the computer restarted.
+pub fn lasting_id(path: &Path) -> Option<[u8; 16]> {
+    path_file_id(path).ok().map(|(_, id)| id)
+}
+
 /// Whether the open `lock` is the file at `path`, and not one that was removed: what
 /// a lock file that is deleted by its holder has to be asked once it is locked.
 /// Where the file system tells no ids, that there is a file is all to go by.

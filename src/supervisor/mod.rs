@@ -819,6 +819,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
 
     let disk_quota_mb = config_disk_quota_mb;
     let mut last_disk_check = Instant::now();
+    let mut last_own_disk_check = last_disk_check;
     let mut monitored_paths: Vec<std::path::PathBuf> = vec![sandbox_dir.clone()];
     if let Some(bundle) = sandbox.lock().unwrap().as_ref().unwrap().bundle_path() {
         monitored_paths.push(bundle.clone());
@@ -1061,6 +1062,13 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
                 args.sandbox_name, args.timeout_secs
             );
             break;
+        }
+        if last_own_disk_check.elapsed() >= Duration::from_secs(1) {
+            last_own_disk_check = Instant::now();
+            if let Some(why) = over_disk_limit(&sandbox_dir) {
+                add_notice(&sandbox_dir, current_boot(), &why);
+                break;
+            }
         }
         if let Some(quota_mb) = disk_quota_mb {
             if last_disk_check.elapsed() >= Duration::from_secs(30) {
@@ -2144,7 +2152,6 @@ fn live_notices() -> std::sync::MutexGuard<'static, LiveNotices> {
 }
 
 /// This boot, for [`add_notice`].
-#[cfg_attr(not(windows), allow(dead_code))]
 fn current_boot() -> u64 {
     live_notices().boot
 }
@@ -2160,7 +2167,6 @@ fn next_boot(sandbox_dir: &Path, starting: &SupervisorState) {
 
 /// Add a notice about `boot` to the running sandbox's state, unless that boot is
 /// over by now.
-#[cfg_attr(not(windows), allow(dead_code))]
 fn add_notice(sandbox_dir: &Path, boot: u64, text: &str) {
     warn!("{text}");
     let mut live = live_notices();
@@ -2193,15 +2199,34 @@ fn disk_quota_of(given: u64, own: Option<u64>, host: Option<u64>) -> Option<u64>
 fn set_disk_quota(dir: &Path, config: &mut SandboxConfig, host: Option<u64>) -> Option<u64> {
     use runtime::config::own_disk::OwnDisk;
     // One from before `fresh_rootfs` is kept aside ([`keep_disk_from_before`]).
-    let goes = config.fresh_rootfs && !OwnDisk::read(dir).is_some_and(|own| own.fresh);
+    let id = nanosb_platform::fs::lasting_id;
+    let made_so = OwnDisk::of_disk(dir, id).is_some_and(|own| own.fresh);
+    let goes = config.fresh_rootfs && !made_so;
     // (Where its size is not believed the start is refused, and nothing comes of this.)
-    let own = OwnDisk::size(dir, config.disk_quota_mb).ok().flatten();
-    let own = own.filter(|_| !goes).map(|bytes| bytes >> 20);
+    let own = OwnDisk::size(dir, config.disk_quota_mb, id).ok().flatten();
+    let own = own.filter(|_| !goes).map(|own| own.limit >> 20);
     let limit = disk_quota_of(config.disk_quota_mb, own, host);
     if own.is_none() {
         config.disk_quota_mb = limit.unwrap_or(0);
     }
     limit
+}
+
+/// What stops a sandbox that has more on its own disk than it may. A disk ends at its limit;
+/// only one whose file system says that it is larger goes on
+/// ([`OwnDisk::limit_below_length`](runtime::config::own_disk::OwnDisk::limit_below_length)).
+fn over_disk_limit(dir: &Path) -> Option<String> {
+    use runtime::config::own_disk::{OwnDisk, DISK};
+    let limit = OwnDisk::limit_below_length(dir)?;
+    let disk = dir.join(DISK);
+    let used = nanosb_platform::sys::file_usage_bytes(&disk, &disk.metadata().ok()?);
+    (used > limit).then(|| {
+        format!(
+            "It was stopped: it had {} MB on its disk, and may have {}. A larger `disk` raises that.",
+            used >> 20,
+            limit >> 20
+        )
+    })
 }
 
 /// Before each boot: a disk that `fresh_rootfs` would take now for the first time is kept.
@@ -2242,7 +2267,8 @@ fn boot_notices(
     let kept = BOOT_KEPT.lock().unwrap_or_else(|p| p.into_inner()).clone();
     notices.extend(kept);
     {
-        use nanosb_host::supervisor::disk_swap::{keeps_its_size, too_large};
+        use nanosb_host::supervisor::disk_swap::{keeps_its_size, size_notices, too_large};
+        notices.extend(size_notices(sandbox_dir));
         let of = |(has, given)| keeps_its_size(sandbox_dir, has, given);
         notices.extend(too_large(sandbox_dir).map(of));
     }
@@ -4792,9 +4818,47 @@ exit 0
         assert_eq!(quota(false), (Some(512), 0));
         assert_eq!(quota(true), (Some(256), 256));
         // From then on that one has its size.
-        let (bytes, fresh) = (512 << 20, true);
-        OwnDisk { bytes, fresh }.write(d.path()).unwrap();
+        let own = OwnDisk {
+            bytes: 512 << 20,
+            fresh: true,
+            ..Default::default()
+        };
+        own.write(d.path()).unwrap();
         assert_eq!(quota(true), (Some(512), 0));
+    }
+
+    /// Its file system says that the disk is larger than it was made: what counts is what is
+    /// on it, and what is noted.
+    #[test]
+    fn a_disk_may_have_no_more_than_its_limit() {
+        use runtime::config::own_disk::OwnDisk;
+        let d = tempfile::tempdir().unwrap();
+        let disk = d.path().join("rw.ext4");
+        runtime::disk_image::create_writable_disk(&disk, 512 << 20).unwrap();
+        let limit = |mb: u64| {
+            let bytes = mb << 20;
+            let own = OwnDisk {
+                bytes,
+                ..Default::default()
+            };
+            own.write(d.path()).unwrap();
+        };
+        assert_eq!(over_disk_limit(d.path()), None, "nothing is noted");
+        limit(64);
+        assert_eq!(over_disk_limit(d.path()), None);
+        let quota = set_disk_quota(d.path(), &mut SandboxConfig::default(), None);
+        assert_eq!(quota, Some(64), "not what the file system says");
+        {
+            use std::io::{Seek, SeekFrom, Write};
+            let mut file = std::fs::File::options().write(true).open(&disk).unwrap();
+            file.seek(SeekFrom::Start(100 << 20)).unwrap();
+            file.write_all(&vec![1; 70 << 20]).unwrap();
+            file.sync_all().unwrap();
+        }
+        let said = over_disk_limit(d.path()).unwrap();
+        assert!(said.contains("may have 64"), "{said}");
+        limit(512);
+        assert_eq!(over_disk_limit(d.path()), None);
     }
 
     /// A complete save of a held workload stands: no second one is tried on a

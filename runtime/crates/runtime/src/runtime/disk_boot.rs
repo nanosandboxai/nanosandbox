@@ -15,7 +15,7 @@
 
 use crate::disk_image;
 use crate::error::{Error, Result};
-use runtime_config::own_disk::OwnDisk;
+use runtime_config::own_disk::{OwnDisk, Size};
 use std::path::{Path, PathBuf};
 use tracing::info;
 
@@ -163,6 +163,15 @@ pub fn guest_command(
     cmd
 }
 
+/// Tell the agent in the guest command `cmd` ([`guest_command`]) how far the file system of the
+/// disk in `disk_dir` may grow, where that is not to the end of the disk.
+pub fn limit_growth(cmd: &mut Vec<String>, disk_dir: &Path) {
+    if let Some(bytes) = OwnDisk::limit_below_length(disk_dir) {
+        // After the agent and its mode.
+        cmd.splice(2..2, ["--rw-bytes".to_string(), bytes.to_string()]);
+    }
+}
+
 /// Make sure that the sandbox's writable disk `<disk_dir>/rw.ext4` exists, and return its path
 /// and the size that a new one has: that of `quota_mb` (0: the default, or what the one that
 /// `fresh` replaces has). An empty disk is a spare from `spare_dir` when one of that size is
@@ -170,7 +179,9 @@ pub fn guest_command(
 /// one has the user's files: it is used as it is, and only how large its file system says it is
 /// is read of it here, as a guest wrote it. When the quota is larger its file is made longer,
 /// and the guest grows the file system; it never gets smaller. Nor does a guest that discards
-/// its end, which shortens the file: it gets its length back ([`OwnDisk::size`]).
+/// its end, which shortens the file: it gets its length back ([`OwnDisk::size`]). A file system
+/// that says it is larger than the disk was made gets a file of that length, or it could not be
+/// mounted, but the sandbox may not use more for it ([`OwnDisk::limit_below_length`]).
 ///
 /// `over`: the user's image that is the root, by its mark
 /// ([`super::root_mark::mark_of`]). The disk holds only the changes to that image and has the
@@ -178,7 +189,7 @@ pub fn guest_command(
 /// Over another image it would mix the files of both, so that is an error. One without a file
 /// system is damaged: that is the guest's to find out, as of a disk over any other root.
 pub fn prepare_writable_disk(
-    id: &str,
+    sandbox: &str,
     disk_dir: &Path,
     quota_mb: u64,
     fresh: bool,
@@ -192,30 +203,36 @@ pub fn prepare_writable_disk(
     };
     std::fs::create_dir_all(disk_dir).map_err(|e| failed("make the folder of", e))?;
     let default = disk_image::writable_disk_bytes(quota_mb);
-    let has = match OwnDisk::size(disk_dir, quota_mb) {
+    let id = nanosb_platform::fs::lasting_id;
+    let size = match OwnDisk::size(disk_dir, quota_mb, id) {
+        // (It goes, so nobody has to believe it.)
+        Err(e) if fresh && e.kind() == std::io::ErrorKind::InvalidData => None,
         Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
             return Err(Error::SandboxCreationFailed(e.to_string()));
         }
-        has => has.map_err(|e| failed("look at", e))?,
+        size => size.map_err(|e| failed("look at", e))?,
     };
+    let has = size.map(|size| size.limit);
     let rw_bytes = match has {
         Some(has) if quota_mb == 0 => has,
         _ => default,
     };
-    if fresh && has.is_some() {
+    if fresh && rw_disk.exists() {
         std::fs::remove_file(&rw_disk).map_err(|e| failed("remove", e))?;
     }
-    let kept = has.filter(|_| !fresh);
-    let own = OwnDisk {
-        bytes: kept.unwrap_or(0).max(rw_bytes),
+    let kept = size.filter(|_| !fresh);
+    let mut own = OwnDisk {
+        bytes: kept.map_or(rw_bytes, |size| size.limit),
         fresh,
+        file: kept.and_then(|_| id(&rw_disk)),
+        taken: kept.is_some_and(|size| size.taken),
     };
-    if kept.is_some() {
-        let had = lengthen(&rw_disk, own.bytes).map_err(|e| failed("make longer", e))?;
+    if let Some(Size { length, .. }) = kept {
+        let had = lengthen(&rw_disk, length).map_err(|e| failed("make longer", e))?;
         if let Some(had) = had {
             info!(
-                "the disk of sandbox '{id}' is {} MiB again or now, its file had {} MiB",
-                own.bytes >> 20,
+                "the file of the disk of sandbox '{sandbox}' has {} MiB again or now, it had {} MiB",
+                length >> 20,
                 had >> 20
             );
         }
@@ -257,7 +274,12 @@ pub fn prepare_writable_disk(
     // Said here and not by the VM, which knows nothing of where it came from.
     std::fs::metadata(&rw_disk)
         .map_err(|e| failed(&format!("after it was put in place ({from}), look at"), e))?;
-    info!("writable disk of sandbox '{id}': {from}");
+    if own.file.is_none() {
+        own.file = id(&rw_disk);
+        own.write(disk_dir)
+            .map_err(|e| failed("note the size of", e))?;
+    }
+    info!("writable disk of sandbox '{sandbox}': {from}");
     Ok((rw_disk, default))
 }
 
@@ -388,14 +410,20 @@ mod tests {
         for (note, quota) in [(None, 0), (Some(64), 0), (None, 64), (Some(64), 64)] {
             OwnDisk::forget(d.path()).unwrap();
             if let Some(mb) = note {
-                let (bytes, fresh) = (mb << 20, false);
-                OwnDisk { bytes, fresh }.write(d.path()).unwrap();
+                let own = OwnDisk {
+                    bytes: mb << 20,
+                    file: Some([7; 16]),
+                    ..Default::default()
+                };
+                own.write(d.path()).unwrap();
             }
             shorten(100 << 20);
             start(quota, false);
             // (What its file system has: no guest grew that here.)
             assert_eq!(mb(), 128, "{note:?} {quota}");
-            assert_eq!(OwnDisk::read(d.path()).unwrap().bytes, 128 << 20);
+            let own = OwnDisk::read(d.path()).unwrap();
+            assert_eq!(own.bytes, 128 << 20);
+            assert_eq!(own.file, nanosb_platform::fs::lasting_id(&rw));
             assert!(same_file(&rw, &marker));
         }
         // Only `fresh` makes another one, as large when nothing else is asked for.
@@ -422,8 +450,41 @@ mod tests {
             drop(file);
             prepare_writable_disk("t", d.path(), quota, false, None, None).unwrap();
             assert_eq!(std::fs::metadata(&rw).unwrap().len(), 64 << 30, "{quota}");
-            assert_eq!(OwnDisk::read(d.path()).unwrap().bytes, 64 << 30);
+            // Its size from now on, which the user is told.
+            let own = OwnDisk::read(d.path()).unwrap();
+            assert_eq!((own.bytes, own.taken), (64 << 30, true));
         }
+    }
+
+    /// A guest that writes into its superblock that its disk is larger: the disk can still be
+    /// mounted, but the sandbox may use no more than before, however often it starts, and its
+    /// file system grows no further.
+    #[cfg(unix)]
+    #[test]
+    fn a_larger_superblock_raises_no_limit() {
+        use std::os::unix::fs::FileExt;
+        let d = tempfile::tempdir().unwrap();
+        let start = |mb, fresh| {
+            prepare_writable_disk("t", d.path(), mb, fresh, None, None).unwrap();
+            let mut cmd = s(&[GUEST_AGENT, "boot", "--lower", "x"]);
+            limit_growth(&mut cmd, d.path());
+            let own = OwnDisk::read(d.path()).unwrap();
+            (own.bytes >> 20, own.taken, cmd[2..4].join(" "))
+        };
+        let rw = d.path().join(RW_DISK);
+        assert_eq!(start(128, false), (128, false, "--lower x".into()));
+        let file = std::fs::File::options().write(true).open(&rw).unwrap();
+        let blocks = (50u32 << 18).to_le_bytes();
+        file.write_all_at(&blocks, 1024 + 4).unwrap();
+        for quota in [128, 0, 64, 128] {
+            let limit = (128, false, format!("--rw-bytes {}", 128 << 20));
+            assert_eq!(start(quota, false), limit, "{quota}");
+            assert_eq!(std::fs::metadata(&rw).unwrap().len(), 50 << 30);
+        }
+        assert_eq!(start(200, false).0, 200, "the user says so");
+        // Nor is the next one of `fresh_rootfs` larger for it.
+        assert_eq!(start(0, true), (200, false, "--lower x".into()));
+        assert_eq!(std::fs::metadata(&rw).unwrap().len(), 200 << 20);
     }
 
     /// A guest that writes into its superblock that it has 4 TiB: no start gives it that, or

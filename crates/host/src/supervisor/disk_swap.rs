@@ -17,6 +17,8 @@ use std::time::Duration;
 
 use runtime_config::own_disk::{OwnDisk, DISK};
 
+use nanosb_platform::fs::lasting_id;
+
 use super::client::SupervisorClient;
 use super::disk_damaged;
 use crate::starting::StartClaim;
@@ -106,9 +108,36 @@ pub fn untold_at(dir: &Path) -> Option<PathBuf> {
     untold(dir).map(|(_, disk)| disk)
 }
 
-/// The user can read now what [`before_boot`] said.
+/// The user can read now what [`before_boot`] and [`size_notices`] said.
 pub fn told(dir: &Path) {
     let _ = std::fs::remove_file(dir.join(UNTOLD));
+    if let Some(own) = OwnDisk::read(dir).filter(|own| own.taken) {
+        let _ = OwnDisk {
+            taken: false,
+            ..own
+        }
+        .write(dir);
+    }
+}
+
+/// What the user has to know of the size of the disk that the sandbox in `dir` booted with,
+/// where its file system says something that the host did not know.
+pub fn size_notices(dir: &Path) -> Vec<String> {
+    let Some(own) = OwnDisk::read(dir) else {
+        return Vec::new();
+    };
+    let mb = own.bytes >> 20;
+    let taken = own.taken.then(|| {
+        format!(
+            "Nothing noted how large its disk was made, so it has the {mb} MB that the file system on it says. That is its limit from now on; only a larger `disk` raises it."
+        )
+    });
+    let below = OwnDisk::limit_below_length(dir).map(|_| {
+        format!(
+            "The file system on its disk says that it is larger than the {mb} MB that the disk was made with, which something in the sandbox wrote. The sandbox is stopped when it has more than {mb} MB there; only a larger `disk` raises that."
+        )
+    });
+    taken.into_iter().chain(below).collect()
 }
 
 /// Set the sound disk of the sandbox in `dir` aside. Where it is then.
@@ -154,7 +183,7 @@ pub fn too_large(dir: &Path) -> Option<(u64, u64)> {
 /// [`too_large`] for a `disk` of `given` MiB (0: none was given).
 pub fn larger_than(dir: &Path, given: u64) -> Option<(u64, u64)> {
     // (One whose size is not believed does not start; that says why.)
-    let has = OwnDisk::size(dir, given).ok()?? >> 20;
+    let has = OwnDisk::size(dir, given, lasting_id).ok()??.limit >> 20;
     // (No disk is smaller than 64 MiB.)
     let given = (given > 0).then(|| given.max(64))?;
     (given < has).then_some((has, given))
@@ -174,13 +203,13 @@ pub fn keeps_its_size(dir: &Path, has: u64, given: u64) -> String {
 /// kept, this once. What to tell them of it, or of another one that was set aside, until one of
 /// its runs did ([`told`]).
 pub fn before_boot(dir: &Path, fresh: bool) -> io::Result<Option<String>> {
-    let made_so = OwnDisk::read(dir).is_some_and(|own| own.fresh);
+    let made_so = OwnDisk::of_disk(dir, lasting_id).is_some_and(|own| own.fresh);
     if fresh && !made_so && dir.join(DISK).exists() {
         move_aside(dir, FRESH)?;
         OwnDisk::forget(dir)?;
     }
     let Some((kind, aside)) = untold(dir) else {
-        told(dir);
+        let _ = std::fs::remove_file(dir.join(UNTOLD));
         return Ok(None);
     };
     let (aside, only) = (
@@ -515,7 +544,7 @@ mod tests {
         assert_eq!(too_large(d), Some((300, 64)));
         let noted = OwnDisk {
             bytes: 320 << 20,
-            fresh: false,
+            ..Default::default()
         };
         noted.write(d).unwrap();
         assert_eq!(too_large(d), Some((320, 64)));
@@ -541,7 +570,13 @@ mod tests {
             let said = before_boot(d, fresh).unwrap();
             told(d);
             // As the runtime does.
-            OwnDisk { bytes: 1, fresh }.write(d).unwrap();
+            let bytes = 1;
+            let own = OwnDisk {
+                bytes,
+                fresh,
+                ..Default::default()
+            };
+            own.write(d).unwrap();
             if fresh || !d.join(DISK).exists() {
                 std::fs::write(d.join(DISK), "new").unwrap();
             }
@@ -620,11 +655,44 @@ mod tests {
         let said = before_boot(d, true).unwrap().unwrap();
         assert!(said.contains("rw-before-fresh.ext4"), "{said}");
         assert_eq!(before_boot(d, true).unwrap(), Some(said.clone()));
-        let (bytes, fresh) = (64 << 20, true);
-        OwnDisk { bytes, fresh }.write(d).unwrap();
+        let own = OwnDisk {
+            bytes: 64 << 20,
+            fresh: true,
+            ..Default::default()
+        };
+        own.write(d).unwrap();
         std::fs::write(d.join(DISK), "new").unwrap();
         assert_eq!(before_boot(d, true).unwrap(), Some(said));
         assert_eq!(kept_disks(d).len(), 1);
+    }
+
+    /// Told until a run told it; and what the file system claims beyond the limit, each time.
+    #[test]
+    fn a_size_that_the_host_did_not_know_is_told() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let disk = std::fs::File::create(d.join(DISK)).unwrap();
+        disk.set_len(300 << 20).unwrap();
+        assert!(size_notices(d).is_empty());
+        let own = OwnDisk {
+            bytes: 300 << 20,
+            taken: true,
+            ..Default::default()
+        };
+        own.write(d).unwrap();
+        for _ in 0..2 {
+            let said = size_notices(d);
+            assert!(said.len() == 1 && said[0].contains("300 MB"), "{said:?}");
+        }
+        told(d);
+        assert!(size_notices(d).is_empty());
+        disk.set_len(400 << 20).unwrap();
+        for _ in 0..2 {
+            let said = size_notices(d);
+            assert!(said.len() == 1 && said[0].contains("300 MB"), "{said:?}");
+            told(d);
+        }
+        assert_eq!(OwnDisk::read(d).unwrap().bytes, 300 << 20);
     }
 
     #[test]
