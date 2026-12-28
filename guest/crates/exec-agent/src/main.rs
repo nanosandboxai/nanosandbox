@@ -287,6 +287,10 @@ struct MountPlan {
     /// mounted for the sandbox to start.
     #[serde(default)]
     volume: bool,
+    /// Folders of this volume, from its root, that stay in sight where a later
+    /// mount covers them ([`take_folder`]).
+    #[serde(default)]
+    on_top: Vec<String>,
 }
 
 /// What applying the startup config leaves to do.
@@ -516,6 +520,73 @@ fn prepare_volume(
     }
 }
 
+/// A mount of `folder` of the shared volume `volume`, made where it is missing, that is
+/// not at any place yet ([`put_on_top`]). To be taken before anything is mounted in the
+/// volume: later the way to the folder leads into what covers it.
+#[cfg(target_os = "linux")]
+fn take_folder(
+    folder: &str,
+    volume: &std::os::fd::OwnedFd,
+    tree: &exec_agent::tree::Tree,
+) -> Result<std::os::fd::OwnedFd, String> {
+    use exec_agent::tree::{make_dir_in, stat};
+    use std::os::fd::{AsRawFd, FromRawFd};
+    let made = || {
+        let owner = match &tree.user {
+            Some(u) => (u.uid, u.gid),
+            None => stat(volume).map(|st| (st.st_uid, st.st_gid))?,
+        };
+        make_dir_in(volume, std::path::Path::new(folder), owner)
+    };
+    let dir = made().map_err(|e| e.to_string())?;
+    let flags = libc::OPEN_TREE_CLONE | libc::OPEN_TREE_CLOEXEC | libc::AT_EMPTY_PATH as u32;
+    // SAFETY: the path is an empty string that ends with NUL.
+    let fd = unsafe { libc::syscall(libc::SYS_open_tree, dir.as_raw_fd(), c"".as_ptr(), flags) };
+    match i32::try_from(fd) {
+        // SAFETY: a new descriptor that nobody else has.
+        Ok(fd) if fd >= 0 => Ok(unsafe { std::os::fd::OwnedFd::from_raw_fd(fd) }),
+        _ => Err(std::io::Error::last_os_error().to_string()),
+    }
+}
+
+/// Whether the share `plan` keeps files out of a volume among `plans`: of an agent's folder
+/// on the host, the volume has only some folders. Without the share the agent would write
+/// its sign-in into the volume.
+#[cfg(target_os = "linux")]
+fn keeps_out(plan: &MountPlan, plans: &[MountPlan]) -> bool {
+    let place = std::path::Path::new(&plan.target);
+    let in_volume = |v: &&MountPlan| !v.on_top.is_empty() && place.starts_with(&v.target);
+    plan.kind == "virtiofs" && plans.iter().any(|v| in_volume(&v))
+}
+
+/// Mount what [`take_folder`] took at `place`, over what covers it by now. It has the
+/// `nodev` and `nosuid` of its volume.
+#[cfg(target_os = "linux")]
+fn put_on_top(
+    place: &std::path::Path,
+    taken: &std::os::fd::OwnedFd,
+    tree: &exec_agent::tree::Tree,
+) -> Result<(), String> {
+    use exec_agent::tree::{InTheWay, Want};
+    use std::os::fd::AsRawFd;
+    let over = home::make(tree, place, Want::Dir, InTheWay::Refuse).map_err(|e| e.to_string())?;
+    // SAFETY: the paths are empty strings that end with NUL.
+    let rc = unsafe {
+        libc::syscall(
+            libc::SYS_move_mount,
+            taken.as_raw_fd(),
+            c"".as_ptr(),
+            over.fd.as_raw_fd(),
+            c"".as_ptr(),
+            libc::MOVE_MOUNT_F_EMPTY_PATH | libc::MOVE_MOUNT_T_EMPTY_PATH,
+        )
+    };
+    match rc {
+        0 => Ok(()),
+        _ => Err(std::io::Error::last_os_error().to_string()),
+    }
+}
+
 /// Whether a mount that failed with `e` is tried again without the journal: only
 /// a read-only ext4 disk, and only for the error of a recovery it cannot do. Not a
 /// volume: what it holds must be whole.
@@ -663,6 +734,7 @@ fn apply_startup_config(tree: &exec_agent::tree::Tree) -> Result<Started, String
                         notice(&format!("{STAGING_DIR} is not closed to the user: {e}"));
                     }
                 }
+                let mut on_top = Vec::new();
                 for plan in &plans {
                     // The Docker bootstrap owns the data disk: it formats a
                     // blank one, mounts it and grows the file system after
@@ -681,12 +753,32 @@ fn apply_startup_config(tree: &exec_agent::tree::Tree) -> Result<Started, String
                             uid: plan.uid,
                             gid: plan.gid,
                         }),
-                        Ok(_) => {}
+                        Ok(volume) => {
+                            for folder in &plan.on_top {
+                                let place = std::path::Path::new(&plan.target).join(folder);
+                                let taken = take_folder(folder, &volume, tree).map_err(|e| {
+                                    format!("{folder} in the volume at {}: {e}", plan.target)
+                                })?;
+                                on_top.push((place, taken));
+                            }
+                        }
                         Err(e) if plan.volume => {
                             return Err(format!("the volume at {}: {e}", plan.target))
                         }
+                        Err(e) if keeps_out(plan, &plans) => {
+                            return Err(format!(
+                                "{} is not mounted, so its files would be in the home volume: {e}",
+                                plan.target
+                            ))
+                        }
                         Err(e) => notice(&format!("{} is not mounted: {}", plan.target, e)),
                     }
+                }
+                // Last: now everything that can cover them is there.
+                for (place, taken) in &on_top {
+                    put_on_top(place, taken, tree).map_err(|e| {
+                        format!("{} is not mounted from its volume: {e}", place.display())
+                    })?;
                 }
             }
             Err(e) => diag(&format!("exec-agent: bad NANOSB_MOUNTS: {}", e)),

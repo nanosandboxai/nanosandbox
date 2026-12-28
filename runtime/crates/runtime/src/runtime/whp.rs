@@ -349,6 +349,9 @@ fn plan(
         if m.must_work() {
             o["volume"] = true.into();
         }
+        if !m.on_top.is_empty() {
+            o["on_top"] = m.on_top.clone().into();
+        }
     }
     o
 }

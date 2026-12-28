@@ -594,6 +594,9 @@ fn mounts_env_json(mounts: &[Mount]) -> serde_json::Value {
         if m.must_work() {
             obj.insert("volume".into(), true.into());
         }
+        if !m.on_top.is_empty() {
+            obj.insert("on_top".into(), m.on_top.clone().into());
+        }
         arr.push(serde_json::Value::Object(obj));
     }
     serde_json::Value::Array(arr)
@@ -4163,6 +4166,7 @@ mod tests {
                 gid: None,
                 volume: None,
                 required: false,
+                on_top: Vec::new(),
             },
             Mount {
                 host_path: std::path::PathBuf::from("/host/data.img"),
@@ -4177,6 +4181,7 @@ mod tests {
                 gid: None,
                 volume: None,
                 required: false,
+                on_top: vec![".agent/talks".into()],
             },
         ];
         // Only the Windows driver asks for a share's root to be given away.
@@ -4228,6 +4233,8 @@ mod tests {
         assert_eq!(disk.get("kind").unwrap().as_str().unwrap(), "disk");
         assert_eq!(disk.get("tag").unwrap().as_str().unwrap(), "disk0");
         assert_eq!(disk.get("fstype").unwrap().as_str().unwrap(), "ext4");
+        assert_eq!(parsed[4]["on_top"], serde_json::json!([".agent/talks"]));
+        assert!(!file.contains_key("on_top"));
     }
 
     #[test]

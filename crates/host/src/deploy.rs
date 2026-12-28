@@ -1913,6 +1913,7 @@ pub fn add_docker_data_mount(
             gid: None,
             volume: None,
             required: false,
+            on_top: Vec::new(),
         });
     }
     Ok(())
