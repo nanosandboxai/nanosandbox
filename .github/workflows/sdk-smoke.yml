@@ -23,7 +23,7 @@ jobs:
       matrix:
         sdk: [rust, python, typescript, go, ruby, java, kotlin, dotnet]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - id: v
         run: |
           if [ -n "${{ github.event.inputs.version }}" ]; then
@@ -39,7 +39,7 @@ jobs:
       - if: matrix.sdk == 'kotlin'
         uses: gradle/actions/setup-gradle@v6
       - if: matrix.sdk == 'python'
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - if: matrix.sdk == 'typescript'
