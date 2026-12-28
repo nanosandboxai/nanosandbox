@@ -274,7 +274,6 @@ pub const GEMINI_NO_SIGN_IN: &str = "Google sign-in in Gemini CLI no longer work
 
 /// The credential keys `agent` (with `model`) accepts — any one is enough.
 /// Empty when it needs none (an OAuth-only provider, a custom image).
-
 pub fn credential_keys(agent: &str, model: Option<&str>) -> Vec<String> {
     if let Some(r) = model.and_then(|m| sandbox::providers::resolve(agent, m)) {
         if r.oauth {

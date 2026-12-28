@@ -636,15 +636,15 @@ fn plan_apply_in(
         Ok(home) => (home, None),
         // A file with several agents for one project has always worked, and nobody can
         // be asked: the others start as they did before there were homes.
-        Err(e) => match e.downcast::<home_volume::InUse>() {
-            Ok(used) => (
+        Err(e) => {
+            let used = e.downcast::<home_volume::InUse>()?;
+            (
                 None,
                 Some(format!(
                     "{used}: this sandbox gets a home that ends with it. Write `home_volume: copy` to start it with a copy, or `home_volume: false` to have it so without this notice."
                 )),
-            ),
-            Err(e) => return Err(e),
-        },
+            )
+        }
     };
     let homeless = homeless.or_else(|| home.as_ref().and_then(|h| h.notice()));
     let config = &config;

@@ -765,6 +765,8 @@ fn an_older_sandbox_keeps_its_project_at_the_home() {
         (project, p.rc.workdir.clone())
     };
     let own = "/home/developer/my-app".to_string();
+    #[cfg(unix)]
+    let home_of_agent = "/home/developer".to_string();
     assert_eq!(
         at(&plan_apply(&c, &dir, false).unwrap()),
         (own.clone(), own)
@@ -783,6 +785,24 @@ fn an_older_sandbox_keeps_its_project_at_the_home() {
     assert_eq!(p.action, ApplyAction::Started, "it is not made again");
     assert!(p.notice.unwrap().contains("it stays there"));
     assert_eq!(p.desired_hash, made.desired_hash);
+
+    // One of this version, whose project the file names by a link to it.
+    #[cfg(unix)]
+    {
+        let link = root.path().join("the-link");
+        std::os::unix::fs::symlink(&project, &link).unwrap();
+        let new = plan_apply(&c, &root.path().join("new"), false).unwrap();
+        let dir = root.path().join("new");
+        write_state(&dir, &new.desired_hash, SandboxState::Stopped);
+        std::fs::write(dir.join("config.json"), &new.config_json).unwrap();
+        let mut linked = c.clone();
+        linked.sandbox.project.as_mut().unwrap().path = link;
+        linked.sandbox.workdir = home_of_agent.clone();
+        linked.sandbox.place_project();
+        let p = plan_apply(&linked, &dir, false).unwrap();
+        let own = "/home/developer/my-app".to_string();
+        assert_eq!((at(&p), p.notice), ((own.clone(), own), None));
+    }
 
     // The file names the place: no notice. Another place moves it, as before.
     assert_eq!(plan_apply(&old, &dir, false).unwrap().notice, None);

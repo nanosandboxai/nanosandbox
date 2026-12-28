@@ -344,32 +344,39 @@ pub fn project_place(sandbox_dir: &Path) -> String {
     place.unwrap_or(runtime_config::GUEST_HOME).to_string()
 }
 
-/// A sandbox that exists keeps its project at the guest home, where older versions
-/// put it, when `config` only has the place that new ones get: the agent's
-/// conversations belong to that folder. Returns what to tell the user then.
+/// A sandbox that exists keeps its project where it is, when `config` only has the place
+/// that new ones get: the agent's conversations belong to that folder. It is the guest
+/// home for those that older versions made, and else a folder in it, whose name can come
+/// from another way to write the project's path (a link to it, say). Returns what to
+/// tell the user.
 pub(crate) fn keep_place(
     sandbox_dir: &Path,
     config: &mut runtime_config::SandboxConfig,
 ) -> Option<String> {
+    use runtime_config::GUEST_HOME;
     let project = config.project.as_mut()?;
     let new = runtime_config::project_mount_point(&project.path);
     let made = config_of(sandbox_dir);
-    let at_home = made["project"].is_object()
-        && project_place(sandbox_dir).trim_end_matches('/') == runtime_config::GUEST_HOME;
-    if !at_home || project.mount_point != new {
+    let place = project_place(sandbox_dir);
+    let place = place.trim_end_matches('/');
+    let at_home = place == GUEST_HOME;
+    let in_home = place.rsplit_once('/').is_some_and(|(p, _)| p == GUEST_HOME);
+    if !made["project"].is_object()
+        || !(at_home || in_home)
+        || project.mount_point != new
+        || place == new
+    {
         return None;
     }
-    project.mount_point = runtime_config::GUEST_HOME.into();
+    project.mount_point = place.into();
     if config.workdir == new {
-        config.workdir = made["workdir"]
-            .as_str()
-            .unwrap_or(runtime_config::GUEST_HOME)
-            .into();
+        config.workdir = made["workdir"].as_str().unwrap_or(place).into();
     }
-    Some(format!(
-        "an earlier version made this sandbox with its project at {}, and it stays there. A new one has it at {new}: to change over, remove the sandbox and apply again, or write `mount_point: {}` to keep it without this notice.",
-        runtime_config::GUEST_HOME, runtime_config::GUEST_HOME
-    ))
+    at_home.then(|| {
+        format!(
+            "an earlier version made this sandbox with its project at {GUEST_HOME}, and it stays there. A new one has it at {new}: to change over, remove the sandbox and apply again, or write `mount_point: {GUEST_HOME}` to keep it without this notice."
+        )
+    })
 }
 
 /// Whether the root of the sandbox in `sandbox_dir`, which runs, is one that only this
