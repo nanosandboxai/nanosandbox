@@ -74,6 +74,22 @@ fn collect(mut r: impl Read + Send + 'static) -> std::thread::JoinHandle<String>
     })
 }
 
+/// The exit code of `vm`, or `None` for one that did not end within `limit`: it is
+/// ended then.
+fn wait_at_most(vm: &mut VmHandle, limit: Duration) -> Option<i32> {
+    let deadline = Instant::now() + limit;
+    loop {
+        if let Some(code) = vm.try_wait().unwrap() {
+            return Some(code);
+        }
+        if Instant::now() >= deadline {
+            vm.kill().unwrap();
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// Lines of a stream, delivered through a channel.
 fn lines(r: impl Read + Send + 'static) -> mpsc::Receiver<String> {
     let (tx, rx) = mpsc::channel();
@@ -311,6 +327,58 @@ fn console_tty_mode() {
     stdin.flush().unwrap();
     expect_line(&rx, "GOT:typed", Duration::from_secs(10));
     assert_eq!(vm.wait().unwrap(), 0);
+}
+
+/// The guest adds the console's ports while it boots, on a busy host after its init has
+/// looked for them: without patch 0026 the workload's output is lost then.
+#[test]
+#[cfg_attr(not(nanosb_live), ignore = "boots a VM: build with NANOSB_LIVE_VM=1")]
+fn the_first_output_is_there_on_a_busy_host() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    const VMS: usize = 40;
+    let f = fixture();
+    let over = AtomicBool::new(false);
+    let (next, names) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
+    let wrong = std::thread::scope(|scope| {
+        for _ in 0..2 * cores {
+            scope.spawn(|| {
+                while !over.load(Ordering::Relaxed) {
+                    std::hint::spin_loop();
+                }
+            });
+        }
+        let starters: Vec<_> = (0..cores.max(4))
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut wrong = Vec::new();
+                    while next.fetch_add(1, Ordering::SeqCst) < VMS {
+                        let n = names.fetch_add(1, Ordering::SeqCst);
+                        let mut spec = f.spec("echo out; echo err >&2; exit 7");
+                        spec.run_dir = f.dir.path().join(format!("run{n}"));
+                        let mut vm = f.spawn(spec);
+                        let out = collect(vm.take_stdout().unwrap());
+                        let err = collect(vm.take_stderr().unwrap());
+                        // (Its init waits ten seconds at most.)
+                        let code = wait_at_most(&mut vm, Duration::from_secs(120));
+                        let (out, err) = (out.join().unwrap(), err.join().unwrap());
+                        if (code, out.as_str(), err.as_str()) != (Some(7), "out\n", "err\n") {
+                            let how = code.map_or("did not end".into(), |c| format!("exit {c}"));
+                            wrong.push(format!("VM {n}: {how}, {out:?}, {err:?}"));
+                        }
+                    }
+                    wrong
+                })
+            })
+            .collect();
+        let ended: Vec<_> = starters.into_iter().map(|t| t.join()).collect();
+        over.store(true, Ordering::Relaxed);
+        ended
+            .into_iter()
+            .flat_map(|w| w.unwrap())
+            .collect::<Vec<_>>()
+    });
+    assert!(wrong.is_empty(), "{} of {VMS}: {wrong:#?}", wrong.len());
 }
 
 // ---- WIN-34 ------------------------------------------------------------------

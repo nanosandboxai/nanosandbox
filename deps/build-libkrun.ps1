@@ -8,8 +8,8 @@
   the C API (features blk,net,ffi) for x86_64-pc-windows-msvc, plus the patched
   guest init `krun-init` (x86_64 musl ELF, feature timesync). nanosb-win-vmm
   boots guests with this init instead of the one embedded by krun-init-blob:
-  patches 0004 (exit code with a block root) and 0005 (console reopened on
-  the final /dev, so ttyname() works) live in it.
+  patches 0004 (exit code with a block root), 0005 (console reopened on the
+  final /dev, so ttyname() works) and 0026 (waits for the console) live in it.
 
   The output is bit-for-bit reproducible: the MSVC linker runs with /Brepro
   (no timestamps) and source paths are remapped, so two builds in different
@@ -100,7 +100,7 @@ Push-Location $src
 try {
   $sw = [Diagnostics.Stopwatch]::StartNew()
   Run 'cargo' @("+$Toolchain", 'build', '--locked', '--release', '-p', 'libkrun', '--target', 'x86_64-pc-windows-msvc', '--features', $Features)
-  # Guest init (patched by 0004 and 0005). Same flags as krun-init-blob's build.rs,
+  # Guest init (patched by 0004, 0005 and 0026). Same flags as krun-init-blob's build.rs,
   # plus remapped paths so the ELF is reproducible. init-binary is a workspace
   # of its own and its path dependency ../common lies outside it, so cargo
   # would hash common's absolute path into the symbol names: the build would

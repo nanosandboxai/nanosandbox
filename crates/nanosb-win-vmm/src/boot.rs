@@ -318,7 +318,7 @@ fn boot(spec: &VmSpec) -> Result<Infallible, VmError> {
     }
     init.apply(&mut overlay, &mut payload)
         .map_err(|e| VmError::Vmm(format!("init: {e}")))?;
-    // The patched init (0004, 0005) replaces the one embedded by krun-init-blob:
+    // The patched init (0004, 0005, 0026) replaces the one embedded by krun-init-blob:
     // same config file, last `init=` wins.
     overlay
         .add_file(PATCHED_INIT_PATH, init_bin, 0o755, true)

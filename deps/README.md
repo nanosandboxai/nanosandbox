@@ -9,9 +9,9 @@ Run on Windows 11 x64 as a normal user (no admin). Outputs go to `deps/out/`
 | Input | Value |
 |---|---|
 | Source | `https://github.com/containers/libkrun` (default) or the fork `https://github.com/nanosandboxai/libkrun`, commit `f6f5811a91bb44015a4c46b02e529f06e55dc166` (fetched by SHA) |
-| Patches | `libkrun-patches/0001…0025` (applied in order; their SHA-256 is written to `BUILDINFO.txt`) |
+| Patches | `libkrun-patches/0001…0027` (applied in order; their SHA-256 is written to `BUILDINFO.txt`) |
 | Features | `blk,net,ffi` (krun.dll); `timesync` (krun-init) |
-| Outputs | `krun.dll`, `krun.dll.lib`, `libkrun.h`; `krun-init`: the patched guest init (static x86_64 musl ELF, no extension), shipped as `bin\krun-init` next to `krun.dll`. `nanosb-win-vmm` boots every guest with it instead of the init embedded by `krun-init-blob`, because patches 0004 (guest exit code with a block-device root) and 0005 (console reopened on the final /dev, so `tty`/ttyname() work) live in it; a missing `krun-init` is a typed spec error, never a silent fallback. |
+| Outputs | `krun.dll`, `krun.dll.lib`, `libkrun.h`; `krun-init`: the patched guest init (static x86_64 musl ELF, no extension), shipped as `bin\krun-init` next to `krun.dll`. `nanosb-win-vmm` boots every guest with it instead of the init embedded by `krun-init-blob`, because patches 0004 (guest exit code with a block-device root), 0005 (console reopened on the final /dev, so `tty`/ttyname() work) and 0026 (waits for the console and its ports) live in it; a missing `krun-init` is a typed spec error, never a silent fallback. |
 | Toolchain | Rust 1.100.1 + `x86_64-unknown-linux-musl` target, LLVM 23.1.7 (`C:\llvm`), VS 2022 Build Tools |
 | C runtime | static (`-C target-feature=+crt-static`): `krun.dll` must not import `vcruntime140.dll`, which a clean Windows 11 lacks; `check-pe-imports.ps1` checks it here and in `package-deps.ps1` |
 
@@ -30,8 +30,9 @@ different MSVC toolset and so gives a different, equally reproducible hash; the 
 hashes of the files actually shipped.
 
 The `krun.dll` hash below is of a build with patches 0001–0006. Patches 0007
-to 0025 change it: OPEN until a build with the pinned LLVM gives the new one.
-They do not touch `krun-init`.
+to 0027 change it: OPEN until a build with the pinned LLVM gives the new one.
+The `krun-init` hash is of a build without patch 0026, the only one of them that
+changes it: OPEN too.
 
 ```
 4d26daf584a70590b182a25b2708d02b4ce23a863ad043dafdb898710cf8513f  krun.dll
@@ -156,6 +157,28 @@ waits for its credit. Before, those bytes were thrown away, so any large output
 could lose a part of it, or never end. The other direction never lost any: the
 host side reads only what the guest has credit for. OPEN: not run on Windows yet
 (`vsock_bridge_round_trip_with_the_exec_agent` has the case).
+
+**The first output of a guest (patch 0026).** The guest adds the console and its
+ports while it boots. When the host was busy, `krun-init` was there first and gave
+the workload `/dev/null` for its output: all of it was lost, with the right exit
+code. `krun.dll` now says on the kernel command line how many ports have a name
+(`KRUN_CONSOLE_PORTS`), and `krun-init` waits for them and for the console, ten
+seconds at most. The two halves belong together: with an older `krun.dll` the init
+waits for nothing, and an older init takes no notice of the variable. The fork's
+`nanosandbox` branch has the same for macOS and Linux: keep the name in step.
+
+- Shown on macOS (arm64), where this libkrun runs too: with a console that comes
+  60 ms to 1 s late, 0 of 30 runs had their output with the old init, 30 of 30 with
+  the new one; the same for a terminal.
+- On Windows with a console a second late: 8 of 8 sandboxes lost their output without
+  the patch, 0 of 8 with it (nanosandbox's `the_first_output_is_there_on_a_busy_host`).
+- OPEN: this repository's own live test of that name has not run yet.
+
+**A reset of the rng device (patch 0027).** The guest's kernel resets every virtio device
+when it shuts down. When the event loop had not seen the rng device's activation by
+then, `krun.dll` aborted ("queues should exist") and the exit code of the sandbox was
+lost. Seen once on Windows, with the event loop held up on purpose; the same panic is
+reproduced on macOS and gone with the patch. OPEN: not run on Windows yet.
 
 **What the server accepts (patches 0010–0020).**
 
