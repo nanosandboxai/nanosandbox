@@ -81,12 +81,14 @@ const shown = new WeakMap<object, Confirm>();
  * itself) and keep it in the tree (`live`: the dialog may have closed itself
  * since the last render). While it fades out after `c` was cleared it keeps
  * showing the owner's last confirm, so the text never blanks mid-fade.
+ * `left` is called once it is gone and the focus went back to what asked.
  */
 export function renderConfirmDialog(
   owner: object,
   c: Confirm | null,
   closed: (confirmed: boolean, value: string) => void,
-  run: ConfirmRun = CONFIRM_IDLE
+  run: ConfirmRun = CONFIRM_IDLE,
+  left: () => void = () => {}
 ) {
   if (c) shown.set(owner, c);
   const last = c ?? shown.get(owner) ?? null;
@@ -100,6 +102,7 @@ export function renderConfirmDialog(
     heading=${last?.title ?? ""}
     ?persistent=${busy}
     .open=${live(c !== null)}
+    @closed=${(e: Event) => e.target === e.currentTarget && left()}
     @close=${(e: CustomEvent<{ value: string }>) => e.target === e.currentTarget && closed(e.detail.value === "confirm", e.detail.value)}
   >
     ${last?.body ?? ""}

@@ -632,6 +632,51 @@ describe("nsb-sandboxes", () => {
     el.remove();
   });
 
+  // The button that asked goes with the kill. Whatever comes last, the dialog's end (which
+  // gives the focus back to it) or the row's new state, the row has the focus then.
+  for (const first of ["the_row", "the_dialog"] as const) {
+    it(`after_a_kill_the_row_has_the_focus_when_${first}_changes_first`, async () => {
+      const el = await mount([row("a", "running"), row("b", "running")]);
+      const focused = () => el.shadowRoot?.activeElement;
+      const kill = el.shadowRoot!.querySelector<HTMLElement>('.rowact button[aria-label="Kill a"]')!;
+      kill.focus();
+      kill.click();
+      await el.updateComplete;
+      const native = confirmDialog(el)!.shadowRoot!.querySelector("dialog")!;
+      await vi.waitFor(() => expect(native.open).toBe(true));
+      const stopping = async () => {
+        el.applyPatch({ upserted: [row("a", "stopping")], removed: [] });
+        await el.updateComplete;
+        expect(el.shadowRoot!.querySelector('tr[data-name="a"] .rowact button')).toBeNull();
+      };
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        confirmDialog(el)!.querySelector<HTMLElement>('[data-close="confirm"]')!.click();
+        await el.updateComplete;
+        if (first === "the_row") {
+          await stopping();
+          // A busy page: the dialog's end comes late.
+          expect(native.open).toBe(true);
+          vi.advanceTimersByTime(10_000);
+        } else {
+          vi.advanceTimersByTime(10_000);
+          expect(native.open).toBe(false);
+          await stopping();
+        }
+        await el.updateComplete;
+        expect(native.open).toBe(false);
+        expect((focused() as HTMLElement | null)?.dataset.name).toBe("a");
+      } finally {
+        vi.useRealTimers();
+      }
+      // The row that is removed hands it to the one now at its place.
+      el.applyPatch({ upserted: [], removed: ["a"] });
+      await el.updateComplete;
+      expect((focused() as HTMLElement | null)?.dataset.name).toBe("b");
+      el.remove();
+    });
+  }
+
   it("esc_closes_the_drawer_and_focuses_its_row", async () => {
     const el = await mount([row("web", "running")]);
     click(el, "tbody tr");
