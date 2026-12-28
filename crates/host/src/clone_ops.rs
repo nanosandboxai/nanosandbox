@@ -987,19 +987,29 @@ pub fn discarded_in_guest(base: &str) -> String {
 }
 
 /// `/discard` without the guest: `git reset --hard <base>` by the host, only
-/// while `sandbox`, or (`None`) any whose config names the clone, is down (a
-/// paused one is not). Its agent could change a folder of the clone into a link
-/// while the host writes there.
+/// while `sandbox`, and any whose config names the clone (a fork), is down (one that is
+/// paused, or being started, is not). Its agent could change a folder of the clone into
+/// a link while the host writes there. A start that begins later waits for the end
+/// ([`sandbox::project::Resetting`]).
 pub fn discard_host(clone: &Path, base: &str, sandbox: Option<&str>) -> Result<String, String> {
-    use crate::supervisor::client::SupervisorClient;
-    let runs = |name: &str| !SupervisorClient::new(name).wait_down(std::time::Duration::ZERO);
-    let root = crate::supervisor::sandboxes_root();
-    let user = match sandbox {
-        Some(name) => Some(name.to_string()).filter(|name| runs(name)),
-        None => running_user_of(&root, clone),
-    };
+    discard_host_in(&crate::supervisor::sandboxes_root(), clone, base, sandbox)
+}
+
+fn discard_host_in(
+    root: &Path,
+    clone: &Path,
+    base: &str,
+    sandbox: Option<&str>,
+) -> Result<String, String> {
+    // Before the question: a start that it does not find looks at this later.
+    let _reset =
+        sandbox::project::Resetting::of(clone).map_err(|e| format!("Discard refused: {e}."))?;
+    let own = sandbox.filter(|name| busy(&nanosb_protocol::dir_of(root, name)));
+    let user = own
+        .map(str::to_string)
+        .or_else(|| running_user_of(root, clone));
     if let Some(name) = user {
-        return Err(not_reset(&root, &name));
+        return Err(not_reset(root, &name));
     }
     let git = CloneGit::open(clone).map_err(|e| format!("Discard refused: {e}."))?;
     git.unsettle()
@@ -1904,6 +1914,43 @@ mod tests {
             discard_host(fake.path(), &base, None).unwrap_err(),
             "Discard refused: .git is not a real directory, so git was not run on it."
         );
+    }
+
+    /// Nobody's files are reset under them: who runs or starts there is asked first, a
+    /// fork too, and a start that comes later finds that the clone is being reset.
+    #[test]
+    fn a_clone_is_not_reset_under_a_start() {
+        use sandbox::project::reset_under_way;
+        let (tmp, _pm, clone) = repo_with_clone();
+        let base = git(&clone, &["rev-parse", "HEAD"]);
+        commit(&clone, "agent.txt");
+        let root = tmp.path().join("sandboxes");
+        for (own, other) in [("web", "web"), ("web", "fork")] {
+            let claim = crate::starting::claim(&root.join(other)).unwrap();
+            claim.works_in(&clone);
+            let why = discard_host_in(&root, &clone, &base, Some(own)).unwrap_err();
+            assert!(
+                why.contains(&format!("'{other}' is being started")),
+                "{why}"
+            );
+            assert!(clone.join("agent.txt").exists());
+            drop(claim);
+        }
+        // One that has not said yet what it works in: by then the clone is held.
+        let web = root.join("web");
+        let claim = crate::starting::claim(&web).unwrap();
+        assert!(!reset_under_way(&clone));
+        std::thread::scope(|s| {
+            let discard = s.spawn(|| discard_host_in(&root, &clone, &base, None));
+            let until = std::time::Instant::now() + RECORDS_WAIT;
+            while !reset_under_way(&clone) {
+                assert!(std::time::Instant::now() < until && !discard.is_finished());
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            claim.works_in(&tmp.path().join("elsewhere"));
+            discard.join().unwrap().unwrap();
+        });
+        assert!(!clone.join("agent.txt").exists() && !reset_under_way(&clone));
     }
 
     #[test]
