@@ -999,7 +999,9 @@ fn apply_planned_on(
         .map_err(fail)?;
     // No VM runs now (stopped above, or never started).
     if let Err(e) = crate::deploy::materialize_docker(&p.rc, &starting, &p.docker) {
-        home.map(home_volume::Claim::give_up);
+        if let Some(home) = home {
+            home.give_up();
+        }
         return Err(fail(e));
     }
     // From whatever folder it is started again.
@@ -1022,7 +1024,9 @@ fn apply_planned_on(
     let spawned = match backend.spawn(&sp, &starting) {
         Ok(spawned) => spawned,
         Err(e) => {
-            home.map(home_volume::Claim::give_up);
+            if let Some(home) = home {
+                home.give_up();
+            }
             return Err(fail(e));
         }
     };
