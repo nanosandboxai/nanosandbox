@@ -253,16 +253,20 @@ pub fn restrict_to_user(path: &Path, is_dir: bool) -> io::Result<()> {
 }
 
 /// Create the folder `dir` for the current user alone, with those above it that are
-/// missing. It is never open to others, not even for a moment. One that is there is
-/// restricted. An error when others can still enter it.
+/// missing. On Unix it is never open to others, not even for a moment. One that is
+/// there is restricted. An error when others can still enter it.
 pub fn create_private_dir(dir: &Path) -> io::Result<()> {
     if let Some(parent) = dir.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let mut builder = std::fs::DirBuilder::new();
     #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    match builder.create(dir) {
+    let created = {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new().mode(0o700).create(dir)
+    };
+    #[cfg(not(unix))]
+    let created = std::fs::create_dir(dir);
+    match created {
         Err(e) if !(e.kind() == io::ErrorKind::AlreadyExists && dir.is_dir()) => return Err(e),
         _ => restrict_to_user(dir, true)?,
     }
