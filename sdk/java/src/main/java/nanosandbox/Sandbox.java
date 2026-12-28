@@ -2,7 +2,10 @@ package nanosandbox;
 
 import java.io.IOException;
 import java.time.Duration;
+import java.util.ArrayDeque;
+import java.util.Deque;
 import java.util.List;
+import java.util.Map;
 import java.util.function.Consumer;
 
 /**
@@ -60,6 +63,29 @@ public final class Sandbox {
         client.call(req);
     }
 
+    /**
+     * Starts the stopped sandbox with {@code env}. The values of its environment
+     * are saved nowhere: what the helper can't find again is named in the
+     * {@code invalid_state} error of {@link #start()}, and has to be given here.
+     */
+    public void start(Map<String, String> env) throws IOException, NanosbError {
+        startWith("start", env);
+    }
+
+    private void startWith(String verb, Map<String, String> env) throws IOException, NanosbError {
+        if (!client.supports("start_env")) {
+            throw new NanosbError("unsupported",
+                    "this helper would start the sandbox without the environment it is given; update the runtime");
+        }
+        Json vars = Json.object();
+        env.forEach((k, v) -> vars.set(k, Json.ofString(v)));
+        Json req = Json.object();
+        req.set("type", Json.ofString(verb));
+        req.set("name", Json.ofString(name));
+        req.set("env", vars);
+        client.call(req);
+    }
+
     /** Stops the sandbox. */
     public void stop(boolean force) throws IOException, NanosbError {
         Json req = Json.object();
@@ -84,6 +110,11 @@ public final class Sandbox {
         req.set("name", Json.ofString(name));
         req.set("signal", Json.ofNumber(signal));
         client.call(req);
+    }
+
+    /** {@link #restart()} of a stopped sandbox, {@code env} as for {@link #start(Map)}. */
+    public void restart(Map<String, String> env) throws IOException, NanosbError {
+        startWith("restart", env);
     }
 
     /** Re-boots the sandbox in place. */
@@ -222,7 +253,7 @@ public final class Sandbox {
             }
             int code = -1;
             while (true) {
-                Json resp = conn.recv();
+                Json resp = conn.nextFrame();
                 if (!"guest".equals(resp.getStr("type"))) {
                     continue;
                 }
@@ -259,7 +290,7 @@ public final class Sandbox {
                 throw errorFrom(ack);
             }
             while (true) {
-                Json resp = conn.recv();
+                Json resp = conn.nextFrame();
                 if (!"guest".equals(resp.getStr("type"))) {
                     continue;
                 }
@@ -472,21 +503,47 @@ public final class Sandbox {
      * A live attach session: drive console input/resize and read guest events
      * on the same connection. {@link #readEvents()} returns a null value once
      * the stream ends.
+     *
+     * <p>Not safe for use from several threads: a thread that reads events and
+     * one that sends input would take each other's frames.
      */
     public static final class AttachSession implements AutoCloseable {
 
+        /**
+         * The most of a text in one {@code attach_input} frame, 64 KiB at most:
+         * the helper refuses a frame that is too long.
+         */
+        private static final int INPUT_CHUNK = 16 * 1024;
+        private static final long HANG_UP_WAIT_MS = 1000;
+
         private final Connection conn;
+        /** Guest events read while waiting for an ack, for {@link #readEvents()}. */
+        private final Deque<Json> pending = new ArrayDeque<>();
+        private boolean ended;
 
         AttachSession(Connection conn) {
             this.conn = conn;
         }
 
-        /** Writes bytes to the guest console. */
+        /**
+         * Writes bytes to the guest console. When it can't be sent the helper has
+         * hung up: what it said last is waited for a second, and the session can be
+         * closed then.
+         */
         public void sendInput(String data) throws IOException, NanosbError {
-            Json req = Json.object();
-            req.set("type", Json.ofString("attach_input"));
-            req.set("data", Json.ofString(data));
-            conn.call(req);
+            int at = 0;
+            do {
+                int end = Math.min(at + INPUT_CHUNK, data.length());
+                // Not between the halves of a character.
+                if (end < data.length() && Character.isLowSurrogate(data.charAt(end))) {
+                    end--;
+                }
+                Json req = Json.object();
+                req.set("type", Json.ofString("attach_input"));
+                req.set("data", Json.ofString(data.substring(at, end)));
+                control(req);
+                at = end;
+            } while (at < data.length());
         }
 
         /** Resizes the guest console. */
@@ -495,22 +552,90 @@ public final class Sandbox {
             req.set("type", Json.ofString("attach_resize"));
             req.set("cols", Json.ofNumber(cols));
             req.set("rows", Json.ofNumber(rows));
-            conn.call(req);
+            control(req);
+        }
+
+        /**
+         * Sends {@code req} and waits for its ack. The helper sends console
+         * output whenever there is some, so also before the ack: it is kept
+         * for {@link #readEvents()}.
+         */
+        private void control(Json req) throws IOException, NanosbError {
+            if (!ended) {
+                try {
+                    conn.send(req);
+                } catch (IOException e) {
+                    throw hungUp(e);
+                }
+            }
+            while (!ended) {
+                if ("ok".equals(readFrame())) {
+                    return;
+                }
+            }
+            throw new NanosbError("transport", "attach stream ended before the ack");
+        }
+
+        /**
+         * Sending failed with {@code e}: the helper hung up. It may have said why:
+         * reads what it sent, and throws its error if there is one. That is there
+         * already, or never comes: after a second the connection is closed.
+         */
+        private IOException hungUp(IOException e) throws NanosbError {
+            Thread limit = new Thread(() -> {
+                try {
+                    Thread.sleep(HANG_UP_WAIT_MS);
+                    conn.close();
+                } catch (InterruptedException read) {
+                    // It ended in time.
+                }
+            }, "nanosandbox-hang-up");
+            limit.setDaemon(true);
+            limit.start();
+            try {
+                while (!ended) {
+                    readFrame();
+                }
+            } catch (NanosbError said) {
+                if (ended) {
+                    throw said;
+                }
+            } catch (IOException end) {
+                // Nothing more can be read.
+            } finally {
+                limit.interrupt();
+            }
+            return e;
+        }
+
+        /**
+         * Reads one frame, keeping a guest event or noting the end; returns its
+         * type. An {@code error} frame ends the stream and is thrown.
+         */
+        private String readFrame() throws IOException, NanosbError {
+            Json resp = conn.recv();
+            String type = resp.getStr("type");
+            if ("error".equals(type)) {
+                ended = true;
+                throw errorFrom(resp);
+            }
+            if ("guest".equals(type)) {
+                String ev = resp.getStr("event");
+                if ("exit".equals(ev) || "error".equals(ev)) {
+                    ended = true;
+                } else {
+                    pending.add(resp);
+                }
+            }
+            return type;
         }
 
         /** Returns the next guest event, or a null value at stream end. */
         public Json readEvents() throws IOException, NanosbError {
-            while (true) {
-                Json resp = conn.recv();
-                if (!"guest".equals(resp.getStr("type"))) {
-                    continue;
-                }
-                String ev = resp.getStr("event");
-                if ("exit".equals(ev) || "error".equals(ev)) {
-                    return Json.ofNull();
-                }
-                return resp;
+            while (pending.isEmpty() && !ended) {
+                readFrame();
             }
+            return pending.isEmpty() ? Json.ofNull() : pending.remove();
         }
 
         /** Closes the attach session connection. */

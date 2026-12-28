@@ -194,6 +194,8 @@ impl Proc {
         use std::os::unix::process::CommandExt;
         use std::process::{Command, Stdio};
 
+        // Until it has started.
+        let _may = crate::quiet::may(&req.quiet_word)?;
         let (program, args) = if req.shell {
             (
                 "/bin/sh".to_string(),

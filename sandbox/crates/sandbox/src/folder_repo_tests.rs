@@ -264,7 +264,7 @@ fn a_change_of_the_index_meanwhile_is_kept() {
     commit(&view);
     std::fs::write(f.app.join("c"), "staged\n").unwrap();
     git(&f.app, &["add", "c"]);
-    let why = view.write_back(false).unwrap_err();
+    let why = view.write_back(Vm::Runs).unwrap_err();
     assert!(why.contains("changed it meanwhile"), "{why}");
     assert_eq!(git(&f.app, &["rev-parse", "main"]), main);
     assert_eq!(git(&f.app, &["diff", "--cached", "--name-only"]), "c");
@@ -281,7 +281,7 @@ fn a_change_of_the_index_meanwhile_is_kept() {
     a.set_modified(old).unwrap();
     git(&f.app, &["update-index", "--refresh"]);
     assert_ne!(std::fs::read(f.app.join(".git/index")).unwrap(), index);
-    view.write_back(false).unwrap();
+    view.write_back(Vm::Runs).unwrap();
     assert_eq!(git(&f.app, &["rev-parse", "main"]), id.to_string());
     assert_eq!(git(&f.app, &["status", "--porcelain"]), "");
 }

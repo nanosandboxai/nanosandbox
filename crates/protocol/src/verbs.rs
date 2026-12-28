@@ -10,6 +10,8 @@
 //! global helper socket it is required. This keeps the legacy per-sandbox
 //! control frames wire-compatible.
 
+use std::collections::HashMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::error::ProtocolError;
@@ -37,12 +39,24 @@ pub enum Request {
     Start {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
+        /// The environment of a stopped sandbox, whose values are not saved: what
+        /// it was given at its create, as far as the helper can't find it again
+        /// (it then refuses, with the names). Only for a helper with
+        /// [`Capability::StartEnv`](crate::Capability::StartEnv).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        env: Option<HashMap<String, String>>,
     },
     /// Re-boot the sandbox: a running sandbox is stopped and re-started in
     /// place; a stopped sandbox with a persisted spec is started by the helper.
     Restart {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
+        /// The environment of a stopped sandbox, whose values are not saved: what
+        /// it was given at its create, as far as the helper can't find it again
+        /// (it then refuses, with the names). Only for a helper with
+        /// [`Capability::StartEnv`](crate::Capability::StartEnv).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        env: Option<HashMap<String, String>>,
     },
     Stop {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -72,6 +86,10 @@ pub enum Request {
         name: Option<String>,
         #[serde(default)]
         force: bool,
+        /// Remove it also with a workspace on its own disk (Windows), which is
+        /// refused otherwise: what the project lacks of it is lost.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        discard_unsaved: bool,
     },
     Get {
         name: String,
@@ -350,6 +368,7 @@ pub struct ExecRequest {
     pub shell: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_secs: Option<u64>,
+    /// For `exec`: all the input of the command, which then gets its end.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stdin: Option<String>,
     #[serde(default)]
@@ -638,23 +657,49 @@ mod tests {
     fn restart_round_trips_with_and_without_name() {
         assert_eq!(
             serde_json::to_string(&Request::Restart {
-                name: Some("box".into())
+                name: Some("box".into()),
+                env: None,
             })
             .unwrap(),
             r#"{"type":"restart","name":"box"}"#
         );
         assert_eq!(
-            serde_json::to_string(&Request::Restart { name: None }).unwrap(),
+            serde_json::to_string(&Request::Restart {
+                name: None,
+                env: None
+            })
+            .unwrap(),
             r#"{"type":"restart"}"#
         );
         assert_eq!(
             roundtrip(&Request::Restart {
-                name: Some("box".into())
+                name: Some("box".into()),
+                env: None,
             }),
             Request::Restart {
-                name: Some("box".into())
+                name: Some("box".into()),
+                env: None,
             }
         );
+    }
+
+    /// `env: {}` says "it has none", which is not the same as saying nothing.
+    #[test]
+    fn a_start_says_the_environment_it_is_given() {
+        for (env, wire) in [
+            (HashMap::new(), r#"{"type":"start","name":"box","env":{}}"#),
+            (
+                HashMap::from([("K".to_string(), "v".to_string())]),
+                r#"{"type":"start","name":"box","env":{"K":"v"}}"#,
+            ),
+        ] {
+            let start = Request::Start {
+                name: Some("box".into()),
+                env: Some(env),
+            };
+            assert_eq!(serde_json::to_string(&start).unwrap(), wire);
+            assert_eq!(roundtrip(&start), start);
+        }
     }
 
     #[test]
@@ -680,7 +725,13 @@ mod tests {
     #[test]
     fn legacy_lifecycle_frames_still_parse() {
         for (frame, want) in [
-            (r#"{"type":"start"}"#, Request::Start { name: None }),
+            (
+                r#"{"type":"start"}"#,
+                Request::Start {
+                    name: None,
+                    env: None,
+                },
+            ),
             (r#"{"type":"pause"}"#, Request::Pause { name: None }),
             (r#"{"type":"resume"}"#, Request::Resume { name: None }),
         ] {

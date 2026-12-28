@@ -1,27 +1,17 @@
-// Real end-to-end test: drive a live microVM through the nanosandbox runtime.
+// Real end-to-end tests: a real helper and real microVMs.
 //
-// Opt-in — requires the nanosb-runtime helper, libkrun/gvproxy, and a cached
-// image. Enable with NANOSB_E2E=1 (and optionally NANOSB_TEST_IMAGE). Mirrors
-// the Rust reference smoke (crates/client/tests/live_conformance.rs).
-//
-//	NANOSB_E2E=1 go test ./sdk/go/e2e -run TestLiveMicroVMSmoke -v
+// Opt-in: without NANOSB_E2E=1 they stay out of the unit run. With it, a
+// missing helper or image is a failure, never a skip. NANOSB_TEST_IMAGE sets
+// the image.
 package e2e
 
 import (
-	"os"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/nanosandboxai/nanosandbox/sdk/go/nanosandbox"
 )
-
-func image() string {
-	if v := os.Getenv("NANOSB_TEST_IMAGE"); v != "" {
-		return v
-	}
-	return "library/alpine:latest"
-}
 
 func names(list []nanosandbox.JsonValue) []string {
 	out := make([]string, 0, len(list))
@@ -42,16 +32,35 @@ func contains(hay []string, needle string) bool {
 	return false
 }
 
+// TestLiveMicroVMSmoke calls most verbs once, through StartRuntime. The exact
+// checks are in the live corpus (live_test.go).
+//
+//	NANOSB_E2E=1 go test ./sdk/go/e2e -count=1 -run TestLiveMicroVMSmoke -v
 func TestLiveMicroVMSmoke(t *testing.T) {
-	if os.Getenv("NANOSB_E2E") != "1" {
-		t.Skip("set NANOSB_E2E=1 to run the live microVM test")
+	live(t)
+	if _, err := helperBin(); err != nil {
+		t.Fatal(err)
 	}
-
+	name := thisRun + "-smoke"
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Log(boxLogs(name))
+		}
+		if _, err := cleanUp(startHelper(t).socket, thisRun); err != nil {
+			t.Errorf("clean up: %v", err)
+		}
+	})
 	rt, err := nanosandbox.StartRuntime(15 * time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer rt.Close()
+	// Without the helper every call that waits fails.
+	tooLong := time.AfterFunc(180*time.Second, func() {
+		t.Error("no end after 180 s")
+		rt.Close()
+	})
+	defer tooLong.Stop()
 
 	client, err := nanosandbox.Connect(rt.Socket)
 	if err != nil {
@@ -61,8 +70,7 @@ func TestLiveMicroVMSmoke(t *testing.T) {
 		t.Fatal("no capabilities advertised")
 	}
 
-	name := "sdk-e2e-go"
-	spec := nanosandbox.NewSandboxBuilder(image()).WithName(name).WithResources(2, 1024).Build()
+	spec := nanosandbox.NewSandboxBuilder(image()).WithName(name).WithResources(1, 256).Build()
 	box, err := client.Create(spec)
 	if err != nil {
 		t.Fatal(err)
@@ -198,7 +206,7 @@ func TestLiveMicroVMSmoke(t *testing.T) {
 		t.Fatal("exec after resume failed")
 	}
 
-	vol := "vol-e2e-go"
+	vol := name + "-vol"
 	if _, err := box.VolumeCreate(vol, rt.Dir+"/vol-data"); err != nil {
 		t.Fatal(err)
 	}

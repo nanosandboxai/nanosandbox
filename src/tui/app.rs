@@ -231,6 +231,18 @@ pub enum InputFocus {
     Panel,
 }
 
+/// A command that waits for a yes ([`App::offered_end`]).
+pub struct OfferedEnd {
+    /// The panel it is about; none for `/quit` and `/destroy`. (Its number is another
+    /// panel's once one closes.)
+    pub panel_id: Option<u64>,
+    pub command: super::commands::Command,
+    /// The sandboxes whose run it ends.
+    pub sandboxes: Vec<String>,
+    /// As it is shown in the system popup.
+    pub question: String,
+}
+
 /// A panel to remove once its sandbox is down.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Kill {
@@ -340,12 +352,25 @@ pub struct AgentPanel {
     pub input: TextInput,
     /// Short identifier for the sandbox.
     pub sandbox_id_short: String,
-    /// Per-panel environment variables (e.g., API keys).
-    /// Merged with host env when sending messages (panel env takes priority).
+    /// Per-panel environment variables (e.g., API keys), as its sandbox gets
+    /// them when it starts.
     pub env: HashMap<String, String>,
-    /// Env keys that came from startup runtime env pool for this invocation.
-    /// These keys are runtime-only and must not be persisted into sessions.
-    pub runtime_env_keys: HashSet<String>,
+    /// Where the values in `env` came from; none for a derived one.
+    pub env_from: HashMap<String, sandbox::session::EnvFrom>,
+    /// What a resume did not get, to be saved again.
+    pub lacks: Option<Lacks>,
+    /// The saved panel this is, if it was not resumed: it is saved again as it was.
+    pub not_resumed: Option<Box<sandbox::session::SessionPanel>>,
+    /// Its sandbox has the work of the resumed session on its own disk
+    /// ([`nanosb_host::deploy::project_on_its_disk`]): it is started as it is, until
+    /// that work is given up (`/restart --discard-unsaved`).
+    pub own_disk: bool,
+    /// `/stop` was asked for, and no start since.
+    pub stop_asked: bool,
+    /// The last start of its sandbox failed.
+    pub start_failed: bool,
+    /// `/env` changed `env` since the sandbox was last started.
+    pub env_changed: bool,
     /// Current operating mode of the panel.
     pub mode: PanelMode,
     /// Last rendered input width (set by renderer, used by key handler for cursor movement).
@@ -365,11 +390,19 @@ pub struct AgentPanel {
     /// Terminal output arrived since the screen was last scanned for auth
     /// URLs. The scan runs once per frame (and on Tick), not once per chunk.
     pub url_scan_dirty: bool,
+    /// When sign-in pages were opened for this panel lately.
+    pub sign_ins: Vec<std::time::Instant>,
     /// OAuth callback ports already forwarded to the guest for this panel, so
     /// the same port is not re-exposed on every tick.
     pub forwarded_ports: HashSet<u16>,
     /// Active project mount for this panel's sandbox.
     pub project_mount: Option<sandbox::ProjectMount>,
+    /// Its clone was made by another program, whose sandbox this panel joined: only
+    /// `/kill` removes it.
+    pub made_elsewhere: bool,
+    /// What the user was told that removing that clone deletes for good (empty:
+    /// nothing): the next `/kill` does it.
+    pub told_lost: Option<String>,
     /// Last known HEAD SHA in the clone (for commit auto-sync detection).
     pub last_known_head: Option<String>,
     /// Initial HEAD SHA of the clone at creation (base for committed files diff).
@@ -440,7 +473,13 @@ impl AgentPanel {
             input: TextInput::new(),
             sandbox_id_short: String::new(),
             env: HashMap::new(),
-            runtime_env_keys: HashSet::new(),
+            env_from: HashMap::new(),
+            lacks: None,
+            not_resumed: None,
+            own_disk: false,
+            stop_asked: false,
+            start_failed: false,
+            env_changed: false,
             mode: PanelMode::Loading,
             last_input_width: 40,
             terminal: None,
@@ -449,8 +488,11 @@ impl AgentPanel {
             opened_urls: HashSet::new(),
             pending_urls: HashMap::new(),
             url_scan_dirty: false,
+            sign_ins: Vec::new(),
             forwarded_ports: HashSet::new(),
             project_mount: None,
+            made_elsewhere: false,
+            told_lost: None,
             last_known_head: None,
             base_commit: None,
             sync_override: None,
@@ -475,6 +517,19 @@ impl AgentPanel {
             notification: None,
             exited: None,
             metrics: None,
+        }
+    }
+
+    /// Give the panel's sandbox a variable, in place of an earlier value.
+    pub fn set_env(&mut self, key: &str, value: &str, from: sandbox::session::EnvFrom) {
+        self.env.insert(key.to_string(), value.to_string());
+        self.env_from.insert(key.to_string(), from);
+    }
+
+    /// [`Self::set_env`], unless it has the variable already.
+    pub fn default_env(&mut self, key: &str, value: &str, from: sandbox::session::EnvFrom) {
+        if !self.env.contains_key(key) {
+            self.set_env(key, value, from);
         }
     }
 
@@ -513,6 +568,14 @@ impl AgentPanel {
         }
     }
 
+    /// The name of the panel's sandbox, also of one that never ran.
+    pub fn sandbox_name(&self) -> Option<&str> {
+        let config = self.original_config.as_ref();
+        self.supervisor_name()
+            .or(config.map(|c| c.sandbox.name.as_str()))
+            .filter(|name| !name.is_empty())
+    }
+
     pub fn set_supervisor(&mut self, name: String) {
         self.backend = Some(PanelBackend::Supervisor { name });
     }
@@ -534,20 +597,105 @@ impl AgentPanel {
     }
 }
 
+/// What a panel's saved session names and a resume found no value for.
+pub struct Lacks {
+    /// Variables, and where their value came from, if that is known.
+    pub env: Vec<(String, Option<sandbox::session::EnvFrom>)>,
+    /// MCP servers, as in `config`.
+    pub servers: Vec<String>,
+    /// The config as it was saved.
+    pub config: Box<sandbox::AgentSandboxConfig>,
+}
+
+/// The start of a panel's sandbox, from its first step until the event that
+/// says how it ended is handled. Nobody else knows of what it made meanwhile.
+pub struct PanelStart {
+    pub sandbox: String,
+    /// The save of the last run's work that it waits for.
+    pub backup: Option<StopBackup>,
+    /// Set to `true`, it is given up and undone.
+    pub cancel: tokio::sync::watch::Sender<bool>,
+    pub task: tokio::task::JoinHandle<StartEnd>,
+}
+
+/// The save in the background of the work of a sandbox that ended by itself.
+pub struct Backup {
+    pub stop: StopBackup,
+    pub task: tokio::task::JoinHandle<()>,
+}
+
+/// A `/discard` that runs beside the event loop.
+pub struct Discard {
+    /// Whose clone it resets.
+    pub panel_id: Option<u64>,
+    /// Set: nothing is begun any more. What was begun is brought to its end.
+    pub stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// The host resets the files now: that is waited for to its end.
+    pub by_host: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// What it came to, for who does not hear the event any more.
+    pub task: tokio::task::JoinHandle<Result<String, String>>,
+}
+
+/// Ends a [`Backup`].
+#[derive(Clone)]
+pub struct StopBackup {
+    pub clone: std::path::PathBuf,
+    /// Asked for before the save itself began.
+    pub asked: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl StopBackup {
+    /// What was saved stays saved, and the clone is as it was. Its task ends then.
+    pub fn stop(&self) {
+        self.asked.store(true, std::sync::atomic::Ordering::SeqCst);
+        sandbox::clone_worker::stop_saving(&self.clone);
+    }
+}
+
+/// A [`PanelStart`] that is being undone.
+pub struct PanelUndo {
+    pub panel_id: u64,
+    pub sandbox: String,
+    /// `Err`: what is left of it.
+    pub task: tokio::task::JoinHandle<Result<(), String>>,
+}
+
+/// How a [`PanelStart`] ended.
+#[derive(Debug)]
+pub enum StartEnd {
+    /// The sandbox runs; its panel hears of it.
+    Ready,
+    /// It failed or was given up, and nothing of it is left.
+    Undone,
+    /// The same, but this is left.
+    Left(String),
+}
+
 /// Top-level application state.
 pub struct App {
     /// The set of agent panels.
     pub panels: Vec<AgentPanel>,
+    /// The panels whose sandbox is being started, by `panel_id`.
+    pub starts: HashMap<u64, PanelStart>,
+    /// The start a `/kill` undoes, until its end is handled: leaving waits for it.
+    pub undoing: Option<PanelUndo>,
     /// Monotonic counter used to assign stable `panel_id`s to new panels.
     pub next_panel_id: u64,
     /// Index of the currently focused panel.
     pub focused_panel: usize,
     /// Whether the application should exit.
     pub should_quit: bool,
+    /// The rules of Windows are in force for where a sandbox works (a test sets it).
+    pub windows: bool,
     /// The panel whose sandbox is being killed.
     pub killing: Option<Kill>,
     /// See [`Saving`].
     pub saving: Saving,
+    /// The work of sandboxes that ended by themselves, which goes to the project
+    /// while its clone stays, by panel.
+    pub backups: HashMap<u64, Backup>,
+    /// The `/discard`s that may still run: nobody leaves in the middle of a reset.
+    pub discards: Vec<Discard>,
     /// Panels whose sandbox ended while another was being killed: they are
     /// next, one at a time.
     pub kill_next: std::collections::VecDeque<Kill>,
@@ -621,9 +769,15 @@ pub struct App {
     pub destroy_on_quit: bool,
     /// Command history for shell-like Up/Down navigation in the global bar.
     pub command_history: CommandHistory,
-    /// Pending confirmation prompt: message + list of panel indices to reconnect on 'y'.
-    /// Shown as a system popup; 'y' triggers reconnect, 'n'/Esc dismisses.
-    pub pending_reconnect: Option<Vec<usize>>,
+    /// The restart `/env` offers: the `panel_id`, and the question as it is shown
+    /// in the system popup. 'y' restarts, 'n'/Esc doesn't; the offer goes with
+    /// the question.
+    pub offered_restart: Option<(u64, String)>,
+    /// The same for a `/kill` that deletes what is saved nowhere.
+    pub offered_kill: Option<(u64, String)>,
+    /// A command that ends the run of a sandbox which v0.3.0 started, with files of it:
+    /// 'y' carries it out, for the sandboxes that were asked about.
+    pub offered_end: Option<OfferedEnd>,
     /// Startup runtime env pool (`.env`, `--env-file`, `--env`).
     /// This is in-memory only for the current process.
     pub runtime_env_pool: HashMap<String, String>,
@@ -721,8 +875,11 @@ impl App {
             next_panel_id: 1,
             focused_panel: 0,
             should_quit: false,
+            windows: cfg!(windows),
             killing: None,
             saving: HashMap::new(),
+            backups: HashMap::new(),
+            discards: Vec::new(),
             kill_next: Default::default(),
             show_mcp_sidebar: false,
             show_sandbox_sidebar: true,
@@ -757,8 +914,12 @@ impl App {
             registry: None,
             image_manager: None,
             destroy_on_quit: false,
+            starts: HashMap::new(),
+            undoing: None,
             command_history: CommandHistory::new(),
-            pending_reconnect: None,
+            offered_restart: None,
+            offered_kill: None,
+            offered_end: None,
             runtime_env_pool: HashMap::new(),
             metrics_poll_in_flight: false,
             host_capacity: None,
@@ -804,6 +965,16 @@ impl App {
         self.system_messages.clear();
         self.system_messages.push(msg);
         self.system_message_ticks = None;
+    }
+
+    /// Show a message nobody asked for: with one that stays until **Esc**, if there
+    /// is one, else in place of the last.
+    pub fn add_system_message(&mut self, msg: ChatMessage) {
+        if !self.system_messages.is_empty() && self.system_message_ticks.is_none() {
+            self.system_messages.push(msg);
+        } else {
+            self.set_system_message(msg);
+        }
     }
 
     /// Show a system message popup that auto-dismisses after the given number of

@@ -413,6 +413,42 @@ describe("nsb-workspace", () => {
     el.remove();
   });
 
+  // `/stop` and `/restart` of a sandbox whose files end with its run (sketch 2c⁗⁗), and Kill.
+  it("a_command_that_ends_files_asks_and_runs_after_a_yes", async () => {
+    ipc.calls = [];
+    const el = await mount(snap(1));
+    const sandbox = snap(1).panes[0].sandbox;
+    const ends = "An older nanosb runs it, and its files end with that run.";
+    const dialog = () => el.renderRoot.querySelector<HTMLElement & { open: boolean; heading: string }>("nsb-dialog.confirm")!;
+    const note = () => (dialog().querySelector("nsb-ends-note") as { ends: string[] } | null)?.ends;
+    for (const [action, title] of [
+      ["stop", `Stop ${sandbox}?`],
+      ["restart", `Restart ${sandbox}?`]
+    ] as const) {
+      const ran = `sandboxAction(${JSON.stringify(sandbox)},${JSON.stringify(action)})`;
+      for (const answer of ["cancel", "confirm"]) {
+        ipc.outcome = { kind: "EndsWithRun", sandbox, action, ends };
+        await el.run(`/${action}`);
+        await el.updateComplete;
+        expect([dialog().open, dialog().heading, note()]).toEqual([true, title, [ends]]);
+        expect(ipc.calls).not.toContain(ran);
+        dialog().querySelector<HTMLElement>(`nsb-button[data-close="${answer}"]`)!.click();
+        await vi.waitFor(() => expect(dialog().open).toBe(false));
+      }
+      await vi.waitFor(() => expect(ipc.calls.filter((c) => c === ran)).toHaveLength(1));
+    }
+    el.sandboxes = [{ name: sandbox, state: "running", ends_with_run: ends } as SandboxRow];
+    ipc.outcome = { kind: "ConfirmKill", pane_id: 1, label: "claude", keep_clone: false };
+    await el.run("/kill");
+    await el.updateComplete;
+    expect([dialog().heading, note()]).toEqual(["Kill claude?", [ends]]);
+    dialog().querySelector<HTMLElement>('nsb-button[data-close="cancel"]')!.click();
+    await vi.waitFor(() => expect(dialog().open).toBe(false));
+    // (happy-dom trips over a focus that a closed dialog left behind.)
+    (document.activeElement as HTMLElement | null)?.blur();
+    el.remove();
+  });
+
   // The palette runs slash commands through `run` (the Workspace has no command line).
   it("runs_palette_commands_and_acts_on_the_outcome", async () => {
     ipc.calls = [];
@@ -706,6 +742,13 @@ describe("nsb-workspace", () => {
       title: "Killed",
       subject: "codex-1",
       detail: "Work committed and fetched back to the project; clone removed. HEAD saved under refs/nanosb/x-moved-1."
+    });
+    // A fork works in the clone: it is not saved yet, and the user is told what saves it.
+    expect(killedNotice("codex-1", { teardown: { kind: "Shared", clone: "/c/a1", with: "codex-1-fork", why: "Its project clone /c/a1 stays, because the sandbox 'codex-1-fork' works in it too." }, message: "" })).toMatchObject({
+      tone: "success",
+      title: "Killed, its clone stays",
+      subject: "codex-1",
+      detail: "Its project clone /c/a1 stays, because the sandbox 'codex-1-fork' works in it too."
     });
     // Many: the first three, and all of them under the details.
     const notes = Array.from({ length: 40 }, (_, n) => `its branch b${n} was saved as refs/nanosb/x-moved-${n + 1}`);

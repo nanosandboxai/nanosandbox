@@ -20,22 +20,19 @@ impl UserRepo {
             let known = p
                 .ancestors()
                 .find_map(|a| Some((a, a.canonicalize().ok()?)));
-            let p = match known {
+            match known {
                 Some((a, real)) => real.join(p.strip_prefix(a).unwrap_or(Path::new(""))),
                 None => p.to_path_buf(),
-            };
-            nanosb_platform::path::simplify(&p)
+            }
         };
         // As it really is, so that nothing in it can make it another one later.
-        let at = path
-            .canonicalize()
-            .map(|p| nanosb_platform::path::simplify(&p))
-            .map_err(|e| {
-                crate::clone_worker::problem(
-                    crate::clone_worker::Problem::NoProject,
-                    format!("the project repo cannot be opened: {}: {e}", path.display()),
-                )
-            })?;
+        // (Compared like that: Windows' short form is not there for every path.)
+        let at = path.canonicalize().map_err(|e| {
+            crate::clone_worker::problem(
+                crate::clone_worker::Problem::NoProject,
+                format!("the project repo cannot be opened: {}: {e}", path.display()),
+            )
+        })?;
         let same = |other: &Path| at.starts_with(other) || other.starts_with(&at);
         let clones = crate::project::clones_roots();
         if clone.is_some_and(|c| same(&real(c)))
@@ -47,7 +44,7 @@ impl UserRepo {
                 path.display()
             ));
         }
-        Ok(Self(at))
+        Ok(Self(nanosb_platform::path::simplify(&at)))
     }
 
     /// A bare repository of the app's own at `path`, made if it is not there:
@@ -140,6 +137,20 @@ mod tests {
             let why = UserRepo::of(path, of.map(|p| p.as_path())).unwrap_err();
             assert!(why.contains("the copy a sandbox works in"), "{why}");
         }
+        // Deeper than a plain path can be on Windows.
+        let mut deep = elsewhere.clone();
+        for _ in 0..4 {
+            deep.push("d".repeat(80));
+        }
+        std::fs::create_dir_all(&deep).unwrap();
+        for (path, of) in [(&deep, &elsewhere), (&elsewhere, &deep)] {
+            let why = UserRepo::of(path, Some(of)).unwrap_err();
+            assert!(why.contains("the copy a sandbox works in"), "{why}");
+        }
+        // One that is gone by now.
+        let gone = own.join("sub/gone");
+        assert!(UserRepo::of(&own, Some(&gone)).is_err());
+        assert!(UserRepo::of(&own, Some(&tmp.path().join("gone"))).is_ok());
         #[cfg(unix)]
         {
             let link = tmp.path().join("link");

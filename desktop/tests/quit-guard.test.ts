@@ -5,10 +5,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { clearIpc, ipcCalls, stubIpc } from "./support/ipc";
 import { REMOVING_EVENT, askUnsaved, mayLeave, whileRemoving, onClose, onQuitAsked, reportUnsaved, setUnsavedAsker, type QuitDeps } from "../src/quit-guard";
 
-const deps = (dirty: boolean, answer: boolean) => {
+const deps = (dirty: boolean, answer: boolean, waits = false) => {
   const ask = vi.fn(async () => answer);
   const quit = vi.fn(async () => {});
-  return { dirty: () => dirty, ask, quit } satisfies QuitDeps;
+  return { dirty: () => dirty, ask, waits: async () => waits, quit } satisfies QuitDeps;
 };
 
 afterEach(() => {
@@ -50,6 +50,20 @@ describe("quit-guard", () => {
       expect(e.preventDefault).toHaveBeenCalledTimes(prevented ? 1 : 0);
       expect(d.ask).toHaveBeenCalledTimes(asked ? 1 : 0);
       expect(d.quit).not.toHaveBeenCalled();
+    }
+  });
+
+  it("a_close_during_a_discard_keeps_the_window_and_quits", async () => {
+    for (const [dirty, answer, quits] of [
+      [false, false, 1],
+      [true, true, 1],
+      [true, false, 0]
+    ] as const) {
+      const d = deps(dirty, answer, true);
+      const e = { preventDefault: vi.fn() };
+      await onClose(e, d);
+      expect(e.preventDefault).toHaveBeenCalledTimes(1);
+      expect(d.quit).toHaveBeenCalledTimes(quits);
     }
   });
 

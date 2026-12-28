@@ -13,6 +13,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -20,6 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeFalse;
 
 /** Unit tests for the JSON value type and the NDJSON connection. */
 class JsonTest {
@@ -161,6 +163,48 @@ class JsonTest {
 
         NanosbError err = assertThrows(NanosbError.class, () -> client.get("missing"));
         assertEquals("not_found", err.code());
+    }
+
+    @Test
+    void startSendsTheEnvironmentToAHelperThatTakesIt() throws Exception {
+        assumeFalse(WindowsPipe.isWindows());
+        Path sock = Files.createTempFile("nanosb-java-start", ".sock");
+        Files.delete(sock);
+        ExecutorService server = Executors.newSingleThreadExecutor();
+        for (String cap : List.of("lifecycle", "start_env")) {
+            Files.deleteIfExists(sock);
+            try (ServerSocketChannel listener = listenUnix(sock)) {
+                var sent = server.submit(() -> {
+                    while (true) {
+                        try (SocketChannel ch = listener.accept()) {
+                            readLine(ch);
+                            writeLine(ch, "{\"type\":\"hello_ok\",\"protocol\":\"1.0.0\","
+                                    + "\"helper_version\":\"test\",\"capabilities\":[\"" + cap + "\"]}");
+                            String req = readLine(ch);
+                            writeLine(ch, "{\"type\":\"ok\",\"version\":\"1\"}");
+                            return req;
+                        } catch (IOException eof) {
+                            // The client's first look: hello, and gone.
+                            if (!listener.isOpen()) {
+                                return null;
+                            }
+                        }
+                    }
+                });
+                Sandbox box = SandboxClient.connect(sock.toString()).sandbox("box");
+                if (cap.equals("lifecycle")) {
+                    NanosbError e = assertThrows(NanosbError.class, () -> box.start(Map.of("K", "v")));
+                    assertEquals("unsupported", e.code());
+                    listener.close();
+                    sent.get();
+                    continue;
+                }
+                box.start(Map.of("K", "v"));
+                assertEquals("{\"type\":\"start\",\"name\":\"box\",\"env\":{\"K\":\"v\"}}", sent.get().strip());
+            }
+        }
+        server.shutdownNow();
+        Files.deleteIfExists(sock);
     }
 
     @Test

@@ -38,7 +38,7 @@ The corpus lives in `scenarios/`; each file is one scenario.
 }
 ```
 
-`docker` and `docker_bridge` are protocol-declared but no frozen scenario advertises them, so the 35-scenario corpus is unchanged. They belong to protocol revision `1.1.0`: a real helper advertises them only when the client's `hello` offers `protocol_max` >= `1.1.0`, and omits them for a `1.0.0`-only peer (see `docs/protocol/protocol.md`). The harness does not negotiate (it always answers `protocol: "1.0.0"` with the scenario's list, §3), so a scenario that lists them advertises a combination a real helper never sends. The non-Rust SDKs currently send `protocol_max` `1.0.0`, so a real helper never shows them these capabilities.
+`docker` and `docker_bridge` are protocol-declared but no frozen scenario advertises them, so the corpus does not exercise them. They belong to protocol revision `1.1.0`: a real helper advertises them only when the client's `hello` offers `protocol_max` >= `1.1.0`, and omits them for a `1.0.0`-only peer (see `docs/protocol/protocol.md`). The harness does not negotiate (it always answers `protocol: "1.0.0"` with the scenario's list, §3), so a scenario that lists them advertises a combination a real helper never sends. Every SDK offers `1.0.0` to `1.1.0`.
 
 ### Top-level fields
 
@@ -56,6 +56,7 @@ The corpus lives in `scenarios/`; each file is one scenario.
 |---|---|---|
 | `expect` | object (optional) | Partial request match. Every field present must appear in the incoming request with an equal value; nested objects recurse, arrays match element-wise with equal length. Omit to accept any request. |
 | `respond` | object \| object[] | One frame, or an array of frames flushed back-to-back without waiting for another request line. An array stops early at a terminal frame. |
+| `optional` | bool (optional) | The step can be left out. Used by `builders.json`, where each SDK sends the specs that fit its builders. |
 | `delay_ms` | number (optional) | Delay before sending the response, in milliseconds. |
 | `timeout_ms` | number (optional) | Max time to wait for the matching request. When it elapses the server answers `{"type":"error","code":"timeout","message":"step wait budget elapsed"}` and advances past the step. |
 
@@ -69,23 +70,35 @@ These are the observable behaviours of `nanosb-conformance serve` (see
   using the scenario's `capabilities`, minus those added after 0.3.0 (such as
   `images`) when the `hello` did not send `accept_unknown_capabilities: true`.
   `hello` is never a step.
-- **Steps are matched in order.** The server keeps a cursor into `steps`. Each
-  incoming request is matched against the first step at or after the cursor
-  whose `expect` matches (a step with no `expect` matches anything). A match
-  advances the cursor past that step.
+- **Steps are matched in order.** Each request must be the next step (a step
+  with no `expect` matches anything). Only steps marked `optional` can be left
+  out. Any other request is answered
+  `{"type":"error","code":"internal","message":"no scripted response"}`.
+- **The end.** When the driver has driven the scenario it sends
+  `{"type":"conformance_finish"}`, which is not a request of the protocol. The
+  answer is `ok`, or an `error` that names the request that was not the next step
+  or the first step that was left out.
 - **Capability gating.** A request verb whose capability is not advertised is
   answered `{"type":"error","code":"unsupported","message":"verb \`<ty>\` is not advertised"}`
   **before** step matching. The verb→capability table is in `matcher.rs`.
 - **Per-step timeout.** A step with `timeout_ms` whose expected request never
   arrives is answered with a `timeout` error and the cursor advances.
-- **Unmatched request.** A request that matches no step is answered
-  `{"type":"error","code":"internal","message":"no scripted response"}`.
 - **Streaming flush.** When `respond` is an array, all frames are written
   back-to-back. The flush stops early at a **terminal frame**:
   - `{"type":"guest","event":"exit"|"error",...}`
   - `{"type":"event","event":"done"}`
-- **Malformed frame.** A request line that is not valid JSON is answered
-  `{"type":"error","code":"bad_request","message":"malformed frame"}`.
+- **Requests are checked like the helper checks them**, before anything else.
+  A line that is not a `Request` of `crates/protocol` (not JSON, an unknown
+  verb, a missing field, a wrong type such as `"timeout_secs": 30.0`) is
+  answered `{"type":"error","code":"bad_request","message":"decode frame: ..."}`
+  and the connection ends. Unknown fields are ignored.
+- **Requests the helper reads but does not serve.** A sandbox's verb without
+  `name` is answered `internal` (`create` without `spec.name`: `bad_request`).
+  `attach_input` / `attach_resize`, `exec_input` / `exec_resize` and `fs_data`
+  are answered `unsupported` unless their stream is open on the same connection.
+- **Requests during a stream.** While an `attach` or an `exec_stream` is open on a
+  connection, any request but its own body frames gets no answer. During an
+  `fs_write_stream` it is answered `invalid_state`, which ends the write.
 
 ### Response frame shapes
 
@@ -165,10 +178,36 @@ For each step, in order:
 4. If the SDK raises a typed error for an `error` frame, record it (do not
    abort) — the `assert` block decides whether an error was expected.
 
-**Raw frames.** If the SDK does not wrap a verb (e.g. `attach_input`,
-`snapshot_list` in some SDKs), the driver sends the raw request frame on a
-fresh connection and reads the raw response. The request must contain the
-`expect` fields verbatim (plus `name` where the verb is sandbox-scoped).
+**Raw frames.** A driver goes through the SDK's own method wherever there is
+one, so that the scenario tests it. Only if the SDK does not wrap a verb, the
+driver sends the raw request frame and reads the raw response. The request must
+contain the `expect` fields verbatim (plus `name` where the verb is
+sandbox-scoped).
+
+**Attach sessions.** An `attach` step followed by `attach_input` or
+`attach_resize` steps opens an attach session; those steps are calls on it.
+After the last step the driver reads the session's events to the end and records
+the data of each (`session_output`). Any other `attach` step uses the callback
+API.
+
+**Streamed writes.** An `fs_write_stream` step and the `fs_data` steps after it
+are one call of the SDK's streamed write: the chunks joined, with the first
+chunk's size.
+
+**Repeated `logs` step.** A `logs` step with the same `expect` as the one before
+it is sent as a raw frame, for the response's `next_cursor`, which the SDKs' log
+methods do not return.
+
+**Builders.** After the corpus a driver runs `builders.json` (beside
+`scenarios/`, `assert.builders`): it does not follow the steps, but makes one
+spec with every method and field of its SDK's `SandboxBuilder` and one with its
+`VolumeBuilder`, and sends them. The steps hold the expected specs, one for each
+set of builder methods an SDK has, told apart by the name. Any error fails it.
+
+**Late errors.** `late_error.json` (also beside `scenarios/`) is driven like a
+scenario. Each stream sends its ack, one event and then an `error` frame, and the
+connection stays open: the SDK must give out the event and then raise the error.
+It has no live counterpart, since no command makes a real helper do that.
 
 **Timeout steps.** When `assert.expects_timeout` is true, the driver must
 **not** send the request for the timeout step. It waits for the server's
@@ -180,7 +219,12 @@ driver first verifies the handshake did **not** advertise the omitted
 capability (`supports(...) == false`), then invokes the verb and expects an
 `unsupported` error.
 
-### (e) Evaluate `assert`
+### (e) Finish
+
+Send `{"type":"conformance_finish"}` through the SDK client (for example its raw
+call). An error fails the scenario: a step was left out or not driven in order.
+
+### (f) Evaluate `assert`
 
 The `assert` object is free-form; the driver interprets the keys it understands
 (§7) and fails the run if any is violated. Unknown keys are ignored (forward
@@ -216,13 +260,13 @@ canonical SDK operation name (reference: `nanosb-client` / `nanosandbox-python`)
 | `exec_resize` | exec | tty `exec_stream` PTY resize (raw if unwrapped) |
 | `shell` | exec | `sandbox.shell(script)` |
 | `attach` | exec | `sandbox.attach(on_event)` / `attach_session()` |
-| `attach_input` | exec | `attach_session.send_input(bytes)` (raw if unwrapped) |
-| `attach_resize` | exec | `attach_session.resize(cols, rows)` (raw if unwrapped) |
+| `attach_input` | exec | `attach_session.send_input(bytes)` |
+| `attach_resize` | exec | `attach_session.resize(cols, rows)` |
 | `fs_read` | fs | `sandbox.fs_read(path)` |
 | `fs_read_to_string` | fs | `sandbox.fs_read_to_string(path)` |
 | `fs_write` | fs | `sandbox.fs_write(path, data)` |
 | `fs_write_stream` | fs | `sandbox.fs_write_stream(path, data, chunk_size)` |
-| `fs_data` | fs | body frame of a streamed write (raw) |
+| `fs_data` | fs | body frame of a streamed write, sent by `fs_write_stream` |
 | `fs_list` | fs | `sandbox.fs_list(path)` |
 | `fs_stat` | fs | `sandbox.fs_stat(path)` |
 | `fs_exists` | fs | `sandbox.fs_exists(path)` |
@@ -271,6 +315,9 @@ ack), the last with `eof: true`.
 
 ## 7. `assert` conventions
 
+An error that the SDK raised fails the scenario, unless `assert` has
+`error_code`, `error_codes` or `expects_unsupported`.
+
 The driver interprets these keys (all optional; unknown keys ignored):
 
 | Key | Meaning |
@@ -288,7 +335,7 @@ The driver interprets these keys (all optional; unknown keys ignored):
 | `content_equals` | Expected `fs_read_to_string` content. |
 | `chunks_acked` | Number of `fs_data` chunks acked in a streamed write. |
 | `lines_contain`, `resume_lines_contain`, `follow_lines_contain` | Substrings that must appear in the log lines. |
-| `next_cursor` | Expected `next_cursor` of the first `logs` response. |
+| `next_cursor` | Expected `next_cursor` of the first `logs` request. |
 | `all_source` | Every returned log line must have this `source`. |
 | `cpu_percent`, `memory_used_bytes` | Expected metrics values. |
 | `has_fields` | Metrics fields that must be present. |
@@ -299,6 +346,9 @@ The driver interprets these keys (all optional; unknown keys ignored):
 | `secret_values_redacted` | Listed secret values must be `null`/empty. |
 | `snapshot_created`, `snapshots_contain` | Expected snapshot ids. |
 | `attach_events`, `attach_exit_code` | Expected guest event sequence and exit code of an attach. |
+| `session_output` | Data of the output events read from an attach session, in order, up to its end. |
+| `exec_exit_code`, `exec_stdout` | Exit code and stdout of the last buffered exec. |
+| `error_codes` | Codes of all errors, in order. |
 | `error_code`, `second_error_code` | Expected error code(s) of the first/second erroring step. |
 | `wait_exit_code`, `wait_state` | Expected terminal exit code / state of the `wait` result. |
 | `wait_acked`, `restart_acked` | The `wait` / `restart` operation acked. |
@@ -313,7 +363,7 @@ The driver interprets these keys (all optional; unknown keys ignored):
    subprocess, read a line, and speak NDJSON over a Unix socket (or use the
    SDK's client).
 2. **Implement the mapping.** Translate each `expect.type` in §5 to your SDK's
-   operation. Where the SDK lacks a wrapper, send the raw frame.
+   operation. Only where the SDK lacks a wrapper, send the raw frame.
 3. **Handle streaming.** Use the SDK's streaming API for array `respond` steps;
    verify the terminal frame ends the stream.
 4. **Handle errors.** Do not abort on `error` frames; record them and let

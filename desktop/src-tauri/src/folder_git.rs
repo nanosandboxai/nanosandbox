@@ -60,7 +60,7 @@ pub struct FolderRepo {
 }
 
 fn file(desktop: &Path, sandbox: &str) -> PathBuf {
-    desktop.join(DIR).join(format!("{sandbox}.json"))
+    nanosb_protocol::dir_of(&desktop.join(DIR), &format!("{sandbox}.json"))
 }
 
 /// The repositories in `folder`: itself, else its folders that are one (never
@@ -86,7 +86,9 @@ pub fn repositories(folder: &Path) -> Vec<(String, PathBuf)> {
 /// a retry, which may have removed what was left of it): its agent had the
 /// folder, so what was noted then stands, and nothing is noted later.
 pub fn note(desktop: &Path, sandboxes: &Path, sandbox: &str, folder: &Path, again: bool) {
-    let there = sandboxes.join(sandbox).symlink_metadata().is_ok();
+    let there = nanosb_protocol::dir_of(sandboxes, sandbox)
+        .symlink_metadata()
+        .is_ok();
     if again || there || noted(desktop, sandbox, folder).is_some() {
         return;
     }
@@ -134,7 +136,7 @@ pub fn note(desktop: &Path, sandboxes: &Path, sandbox: &str, folder: &Path, agai
 
 /// Where the app's repository `name` for `sandbox` is.
 pub fn own_repository(desktop: &Path, sandbox: &str, name: &str) -> PathBuf {
-    let dir = desktop.join(REPOS_DIR).join(sandbox);
+    let dir = nanosb_protocol::dir_of(&desktop.join(REPOS_DIR), sandbox);
     dir.join(format!("{name}.git"))
 }
 
@@ -170,7 +172,7 @@ pub fn forget(desktop: &Path, sandbox: &str) {
         return;
     }
     let _ = std::fs::remove_file(file);
-    let _ = std::fs::remove_dir_all(desktop.join(REPOS_DIR).join(sandbox));
+    let _ = std::fs::remove_dir_all(nanosb_protocol::dir_of(&desktop.join(REPOS_DIR), sandbox));
 }
 
 /// What is checked out in a folder.
@@ -231,6 +233,10 @@ impl FolderRepo {
         folder_first::doubts(&self.desktop, &self.start)
     }
 
+    pub(crate) fn desktop(&self) -> &Path {
+        &self.desktop
+    }
+
     /// They said yes.
     pub fn accept(&self) {
         folder_first::accept(&self.desktop, &self.start);
@@ -244,7 +250,8 @@ impl FolderRepo {
     /// The app's repository, made if it is not there.
     pub fn own(&self) -> Result<UserRepo, String> {
         let origin = self.start.origin.as_deref().unwrap_or_default();
-        make_own(&self.own, origin, &self.start.lfs, None)
+        let origin = crate::local_origin::for_another(origin, &self.start.place.tree);
+        make_own(&self.own, &origin, &self.start.lfs, None)
     }
 
     /// Take the commit the folder is on (still `at`) to `name` in the app's

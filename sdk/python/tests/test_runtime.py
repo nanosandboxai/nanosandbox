@@ -2,13 +2,23 @@
 POSIX and the Windows branch (the OS decisions take a ``windows`` flag, so
 both branches run on every OS)."""
 
+import functools
+import hashlib
+import http.server
+import io
 import os
 import shutil
+import signal
 import subprocess
 import sys
+import tarfile
 import tempfile
 import textwrap
+import threading
+import time
 import unittest
+import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest import mock
 
@@ -243,6 +253,315 @@ class ManagedRuntimeTest(_Env):
         ):
             with self.assertRaises(RuntimeError):
                 runtime.ManagedRuntime(binary="x", wait_secs=30)
+
+
+class _Release(unittest.TestCase):
+    """The provisioner of this system, and a release on this machine for it."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.tmp = Path(folder.name)
+        self.home, self.windows = self.tmp / "home", os.name == "nt"
+        self.helper = self.home / "bin" / ("nanosb-runtime.exe" if self.windows else "nanosb-runtime")
+        self.served = self.tmp / "release" / "v1.2.3"
+        self.served.mkdir(parents=True)
+        system = {"nt": "windows-amd64.zip"}.get(os.name)
+        if not system:
+            arch = {"aarch64": "arm64", "amd64": "x86_64"}.get(os.uname().machine, os.uname().machine)
+            system = f"{os.uname().sysname.lower()}-{arch}.tar.gz"
+        self.bundle = self.served / f"nanosandbox-runtime-{system}"
+        handler = functools.partial(Quiet, directory=str(self.tmp / "release"))
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.env = {**os.environ, "NANOSB_HOME": str(self.home), "NANOSB_VERSION": "1.2.3",
+                    "NANOSB_RUNTIME_URL": f"http://127.0.0.1:{server.server_port}"}
+        for name in ("NANOSB_OFFLINE", "NANOSB_RUNTIME_SHA256", "NANOSB_VERIFY_COSIGN"):
+            self.env.pop(name, None)
+        # Random: what is broken in it below is no other valid data.
+        self.files = {f"bin/{self.helper.name}": b"#!/bin/sh\nexit 0\n", "bin/krun-init": b"\0\1\2",
+                      "libs/large": os.urandom(1 << 20)}
+        self.pack(self.files)
+
+    def pack(self, files):
+        if self.windows:
+            with zipfile.ZipFile(self.bundle, "w", zipfile.ZIP_DEFLATED) as bundle:
+                bundle.writestr("bin/", "")
+                for name, data in files.items():
+                    bundle.writestr(name, data)
+        else:
+            with tarfile.open(self.bundle, "w:gz") as bundle:
+                for name, data in files.items():
+                    member = tarfile.TarInfo(name)
+                    member.size = len(data)
+                    bundle.addfile(member, io.BytesIO(data))
+
+    def publish(self, sha256=None):
+        sha256 = sha256 or hashlib.sha256(self.bundle.read_bytes()).hexdigest()
+        (self.served / f"{self.bundle.name}.sha256").write_bytes(f"{sha256}  {self.bundle.name}\n".encode())
+
+    def provision(self, sha256=None):
+        self.publish(sha256)
+        return self.call()
+
+    def call(self):
+        script = "ensure-runtime.ps1" if self.windows else "ensure-runtime.sh"
+        command = runtime.provisioner_command(str(_SCRIPTS / script), self.windows, os.environ)
+        return subprocess.run(command, env=self.env, capture_output=True, text=True, errors="replace")
+
+    def assert_installed(self, said):
+        self.assertEqual(said.returncode, 0, said.stderr)
+        found = {p.relative_to(self.home).as_posix(): p.read_bytes() for p in self.home.rglob("*") if p.is_file()}
+        self.assertEqual(sorted(found), sorted(self.files))
+        self.assertTrue(all(found[name] == data for name, data in self.files.items()))
+
+
+@unittest.skipUnless(os.name == "nt" or shutil.which("curl"), "needs curl")
+class InstallTest(_Release):
+    def test_it_installs_over_what_is_there(self):
+        old = self.home / "bin" / "krun-init"
+        old.parent.mkdir(parents=True)
+        old.write_bytes(b"old and longer")
+        self.assert_installed(self.provision(hashlib.sha256(self.bundle.read_bytes()).hexdigest().upper()))
+
+    def test_the_next_call_repairs_an_unpack_that_failed(self):
+        """The helper comes first in the bundle, and what is behind it is broken."""
+        whole = self.bundle.read_bytes()
+        broken = bytearray(whole)
+        at = len(whole) // 2
+        broken[at:at + 4096] = b"\xff" * 4096
+        self.bundle.write_bytes(broken if self.windows else whole[:at])
+        said = self.provision()
+        self.assertNotEqual(said.returncode, 0, said.stderr)
+        self.assertFalse(self.helper.exists(), "half a runtime counts as installed")
+        self.assertEqual([p for p in self.home.rglob("*") if p.is_file()], [])
+        self.bundle.write_bytes(whole)
+        self.assert_installed(self.provision())
+
+    def test_it_refuses_another_sha256(self):
+        said = self.provision("0" * 64)
+        self.assertEqual(said.returncode, 1)
+        self.assertIn("sha256 mismatch", said.stderr)
+        self.assertFalse(self.home.exists())
+
+    def test_a_runtime_that_came_meanwhile_stays(self):
+        """Installed and running by the time this call has its own ready: Windows
+        does not let go of a program that runs. The bundle has no marker of the
+        firmware, and that of the other one stays with its files."""
+        marker = self.home / ("bin" if self.windows else "libs") / "libkrunfw.docker-netfilter"
+        opened = []
+
+        def other(path):
+            if path.endswith(self.bundle.name) and not opened:
+                for file, data in ((marker, b"6.12"), (self.helper, b"the other's")):
+                    file.parent.mkdir(parents=True, exist_ok=True)
+                    file.write_bytes(data)
+                    file.chmod(0o755)
+                opened.append(open(self.helper, "rb"))
+                self.addCleanup(opened[0].close)
+
+        with mock.patch.object(Quiet, "before", staticmethod(other)):
+            said = self.provision()
+        self.assertEqual(said.returncode, 0, said.stderr)
+        self.assertEqual(opened[0].read(), b"the other's")
+        found = {p.relative_to(self.home).as_posix(): p.read_bytes() for p in self.home.rglob("*") if p.is_file()}
+        self.assertEqual(found, {marker.relative_to(self.home).as_posix(): b"6.12",
+                                 self.helper.relative_to(self.home).as_posix(): b"the other's"})
+
+    def test_many_at_once_all_have_it(self):
+        self.publish()  # once: a call can read it at any time
+        with ThreadPoolExecutor(6) as pool:
+            for said in list(pool.map(lambda _: self.call(), range(6))):
+                self.assert_installed(said)
+
+    @unittest.skipIf(os.name == "nt", "the lock goes with its process there")
+    def test_the_lock_of_a_killed_call_is_taken_over(self):
+        """Also when another process has its number by now: nobody holds it for long."""
+        for other in (False, True):
+            with self.subTest(other=other):
+                shutil.rmtree(self.home, ignore_errors=True)
+                self.killed_while_it_installs()
+                lock = self.home / ".ensure-runtime.lock"
+                if other:
+                    (held,) = lock.iterdir()
+                    held = held.rename(lock / f"{os.getpid()}.x")
+                    os.utime(held, (time.time() - 600,) * 2)
+                began = time.monotonic()
+                self.assert_installed(self.provision())
+                self.assertLess(time.monotonic() - began, 10)
+                self.assertFalse(lock.exists())
+
+    @unittest.skipIf(os.name == "nt", "the lock goes with its process there")
+    def test_a_call_that_waits_ends_when_the_runtime_is_there(self):
+        """Not only when the lock is free: a runtime that is there is enough."""
+        lock = self.home / ".ensure-runtime.lock"
+
+        def other(path):
+            if path.endswith(self.bundle.name):
+                lock.mkdir(parents=True)
+                (lock / f"{os.getpid()}.x").touch()
+                self.helper.parent.mkdir()
+                self.helper.write_bytes(b"the other's")
+                self.helper.chmod(0o755)
+
+        with mock.patch.object(Quiet, "before", staticmethod(other)):
+            began = time.monotonic()
+            said = self.provision()
+        self.assertEqual(said.returncode, 0, said.stderr)
+        self.assertLess(time.monotonic() - began, 10)
+        self.assertEqual([p.name for p in lock.iterdir()], [f"{os.getpid()}.x"])
+
+    @unittest.skipIf(os.name == "nt", "the lock goes with its process there")
+    def test_a_lock_taken_meanwhile_is_not_taken_over(self):
+        """A call finds the lock of a killed one; by the time it acts on that,
+        another call has taken the lock over and installs."""
+        self.killed_while_it_installs()
+        late = self.start("late")
+        self.wait_for("late.found")
+        second = self.start("second")
+        self.wait_for("second.installs")
+        (self.tmp / "late.go").touch()
+        try:
+            late.wait(3)
+        except subprocess.TimeoutExpired:
+            pass
+        both = (self.tmp / "late.installs").exists()
+        (self.tmp / "second.go").touch()
+        for call in (second, late):
+            _, err = call.communicate(timeout=60)
+            self.assertEqual(call.returncode, 0, err)
+        self.assertFalse(both, "two calls had the lock")
+        self.assertFalse((self.home / ".ensure-runtime.lock").exists())
+
+    def killed_while_it_installs(self):
+        (self.tmp / "killed.installs").unlink(missing_ok=True)
+        self.publish()
+        call = self.start("killed")
+        self.wait_for("killed.installs")
+        os.killpg(call.pid, signal.SIGKILL)
+        call.communicate()
+        # What it unpacked stays for an hour; the tests look at the rest.
+        for left in self.home.glob(".ensure-runtime.*"):
+            if left.suffix != ".lock":
+                shutil.rmtree(left)
+
+    def wait_for(self, name):
+        for _ in range(600):
+            if (self.tmp / name).exists():
+                return
+            time.sleep(0.05)
+        self.fail(f"no {name}")
+
+    def start(self, name):
+        """The provisioner, with programs that stop it: "late" with what it has
+        read of a lock or is about to do to it, the others when they put their
+        first file in place. It goes on when there is a file <name>.go."""
+        shims = self.tmp / name
+        shims.mkdir(exist_ok=True)
+        stop = f"""stop() {{
+  [ -e "{self.tmp}/$1" ] && return
+  touch "{self.tmp}/$1"
+  until [ -e "{self.tmp}/{name}.go" ]; do sleep 0.05; done
+}}"""
+        for program in ("cat", "find", "rm"):
+            if name != "late":
+                break
+            real = shutil.which(program)
+            (shims / program).write_text(f"""#!/bin/bash
+{stop}
+case "$*" in
+  */.ensure-runtime.lock*) ;;
+  *) exec {real} "$@" ;;
+esac
+[ {program} = rm ] && stop late.found
+{real} "$@"; status=$?
+[ {program} = rm ] || stop late.found
+exit $status
+""")
+        (shims / "mv").write_text(f"""#!/bin/bash
+{stop}
+case "${{!#}}" in
+  */.ensure-runtime.*) ;;
+  *) stop {name}.installs ;;
+esac
+exec {shutil.which("mv")} "$@"
+""")
+        for shim in shims.iterdir():
+            shim.chmod(0o755)
+        call = subprocess.Popen(["bash", str(_SCRIPTS / "ensure-runtime.sh")], stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, text=True, start_new_session=True,
+                                env={**self.env, "PATH": f"{shims}:{os.environ['PATH']}"})
+        self.addCleanup(call.wait)
+        self.addCleanup(lambda: call.poll() is None and os.killpg(call.pid, signal.SIGKILL))
+        return call
+
+    @unittest.skipUnless(os.name == "nt", "a file is the lock there")
+    def test_a_lock_that_cannot_be_made_is_said_at_once(self):
+        lock = self.home / ".ensure-runtime.lock"
+        lock.mkdir(parents=True)
+        began = time.monotonic()
+        said = self.provision()
+        self.assertEqual(said.returncode, 1, said.stderr)
+        self.assertIn(str(lock), said.stderr)
+        self.assertNotIn("another call", said.stderr)
+        self.assertLess(time.monotonic() - began, 20)
+
+
+@unittest.skipUnless(os.name == "nt", "Windows PowerShell")
+class ModulesOfPowerShell7(_Release):
+    """The provisioner as a program starts it that runs in PowerShell 7: Windows
+    PowerShell 5.1 inherits its PSModulePath and finds modules there that it
+    can't load."""
+
+    def setUp(self):
+        super().setUp()
+        modules = self.tmp / "7" / "Modules"
+        for name, commands in (("Utility", "Get-FileHash"), ("Archive", "Expand-Archive")):
+            module = modules / f"Microsoft.PowerShell.{name}"
+            module.mkdir(parents=True)
+            (module / f"Microsoft.PowerShell.{name}.psd1").write_text(
+                "@{ ModuleVersion = '7.0.0.0'; CompatiblePSEditions = @('Core'); PowerShellVersion = '7.0'\n"
+                f"  GUID = '1DA87E53-152B-403E-98DC-74D7B4D63D59'; CmdletsToExport = @('{commands}')\n"
+                f"  FunctionsToExport = @(); NestedModules = 'No.Such.{name}.dll' }}\n")
+        self.env["PSModulePath"] = f"{modules};{os.environ.get('PSModulePath', '')}"
+
+    def test_the_module_path_is_that_of_another_powershell(self):
+        """Else the tests below show nothing."""
+        shell = runtime.provisioner_command("x", True, os.environ)[0]
+        said = subprocess.run([shell, "-NoProfile", "-Command", "Get-FileHash $env:COMSPEC"], env=self.env,
+                              capture_output=True, text=True, errors="replace")
+        self.assertIn("Get-FileHash", said.stderr)
+
+    def test_it_installs(self):
+        self.assert_installed(self.provision())
+
+    def test_it_refuses_another_sha256(self):
+        said = self.provision("0" * 64)
+        self.assertEqual(said.returncode, 1)
+        self.assertIn("sha256 mismatch", said.stderr)
+
+    def test_it_writes_nothing_outside_its_folder(self):
+        self.pack({**self.files, "../../outside.txt": b"x"})
+        said = self.provision()
+        self.assertEqual(said.returncode, 1, said.stderr)
+        self.assertIn("outside its folder", said.stderr)
+        self.assertEqual(list(self.tmp.rglob("outside.txt")), [])
+        self.assertFalse(self.helper.exists())
+
+
+class Quiet(http.server.SimpleHTTPRequestHandler):
+    @staticmethod
+    def before(path):
+        pass
+
+    def do_GET(self):
+        self.before(self.path)
+        super().do_GET()
+
+    def log_message(self, *args):
+        pass
 
 
 if __name__ == "__main__":

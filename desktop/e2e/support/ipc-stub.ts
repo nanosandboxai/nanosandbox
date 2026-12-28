@@ -40,12 +40,12 @@ import { METRICS_EVENT, PANE_FILES_EVENT, PANE_SESSIONS_EVENT, PTY_EXIT_EVENT, S
 import type { AttachPane } from "../../src/ipc/bindings/AttachPane";
 import type { SandboxList } from "../../src/ipc/bindings/SandboxList";
 import type { SandboxesPatch } from "../../src/ipc/bindings/SandboxesPatch";
-import { VolumesStub, drawerHandle, stalledPull } from "./stub-drawer";
+import { ENDED_UNSEEN, VolumesStub, drawerHandle, stalledPull } from "./stub-drawer";
 import { stubCommand, stubConfirm } from "./stub-commands";
 import type { ConfirmAction } from "../../src/ipc/bindings/ConfirmAction";
 import { PagesStub } from "./stub-pages";
 import { RuntimeStub } from "./stub-runtime";
-import { SettingsStub } from "./stub-settings";
+import { DISK_SAVED, SettingsStub } from "./stub-settings";
 import { McpStub } from "./stub-mcp";
 import { SkillsStub } from "./stub-skills";
 import { STUB_MANIFEST, importHandle } from "./stub-import";
@@ -73,7 +73,7 @@ declare global {
      * shows Start); `"plain"`: on a sandbox that stopped cleanly ("The sandbox
      * is not running.").
      */
-    __NSB_STOPPED_PANE__?: boolean | "plain";
+    __NSB_STOPPED_PANE__?: boolean | "plain" | "unseen";
     /** A restart's reboot takes 3 s (a Stop can come in meanwhile). */
     __NSB_SLOW_RESTART__?: boolean;
     /**
@@ -113,6 +113,12 @@ declare global {
     __NSB_UNSAVED__?: string;
     /** Remove of this sandbox answers UnsavedWork (Windows, sketch 2c⁗′) unless asked to remove it anyway. */
     __NSB_DISK_ONLY__?: string;
+    /** This sandbox works on its own disk and is all saved: Remove answers SavedWork, Recreate says what it loses (2c⁗″, 2c⁗‴). */
+    __NSB_DISK_SAVED__?: string;
+    /** This sandbox was started by v0.3.0: the core's `ends_with_run` while it runs (2c⁗⁗). */
+    __NSB_ENDS__?: string;
+    /** The arguments of each recreate asked for. */
+    __NSB_RECREATED__?: unknown[];
     /** A stop asked for outlives its grace: the core marks it `overdue` after this many ms. */
     __NSB_OVERDUE__?: number;
     /** The app was relaunched while claude-a3f9c1 stops: the core goes on showing it (activity.rs `seed`); it stops after this many ms. */
@@ -262,9 +268,17 @@ const BOOTSTRAP: AppBootstrap = {
   host: { cpu_count: 10, memory_total_bytes: 24 * GIB, memory_available_bytes: 14.9 * GIB, disk_free_bytes: 200 * GIB }
 };
 
+/** What the core says of a sandbox that v0.3.0 started. */
+const endsWithRun = (name: string): string =>
+  `An older nanosb runs '${name}', and all its files outside mounted folders (/root, installed packages) end with that run. While it runs, \`cp -Rp /Users/me/.nanosandbox/bundles/138489cd-d368-4a68-8371-9e1069518001/rootfs ${name}-files\` copies its whole disk into the current folder. To bring files back, put them into a folder that is mounted into the sandbox (its project, a volume).`;
+
 function sandboxes(now: number): SandboxRow[] {
+  return allSandboxes(now).map((r) => (r.name === window.__NSB_ENDS__ && r.state !== "stopped" ? { ...r, ends_with_run: endsWithRun(r.name) } : r));
+}
+
+function allSandboxes(now: number): SandboxRow[] {
   const ago = (ms: number) => now - ms;
-  const base = { overdue: false, saving_bytes: null, exit_code: null, ports: [], project: null, branch: null, labels: {} };
+  const base = { overdue: false, saving_bytes: null, ends_with_run: null, exit_code: null, ports: [], project: null, branch: null, labels: {} };
   return [
     {
       ...base,
@@ -976,6 +990,8 @@ class StubBackend {
       const stopped: Pane["status"] =
         window.__NSB_STOPPED_PANE__ === "plain"
           ? { kind: "Stopped", code: 0, failed: false, reason: null, startable: true }
+          : window.__NSB_STOPPED_PANE__ === "unseen"
+          ? { kind: "Stopped", code: null, failed: false, reason: ENDED_UNSEEN, startable: true }
           : { kind: "Stopped", code: 1, failed: true, reason: LIBKRUNFW_FAILURE, startable: true };
       this.snap = { ...this.snap, panes: this.snap.panes.map((p) => (p.id === 2 ? { ...p, status: stopped } : p)) };
     }
@@ -1264,6 +1280,7 @@ class StubBackend {
     const row = this.rows.find((r) => r.name === name);
     if (!row) return;
     const next = { ...row, overdue: false, saving_bytes: null, ...over };
+    if (next.state === "stopped" || next.state === "error") next.ends_with_run = null;
     this.rows = this.rows.map((r) => (r.name === name ? next : r));
     (window.__NSB_ROW_STATES__ ??= []).push(`${name}:${next.state}`);
     await emit<SandboxesPatch>(SANDBOXES_EVENT, { revision: ++this.revision, upserted: [next], removed: [] });
@@ -1559,6 +1576,7 @@ class StubBackend {
         // The stub's sandboxes with a project have a clone to save.
         return (Array.isArray(args.names) ? args.names : []).filter((n) => this.rows.some((r) => r.name === n && r.project !== null));
       case "sandbox_stop_and_remove":
+        if (window.__NSB_DISK_SAVED__ === args.name && !args.keepClones) throw { code: "SavedWork", message: DISK_SAVED } satisfies ApiError;
         if (window.__NSB_DISK_ONLY__ === args.name && !args.keepClones) {
           throw { code: "UnsavedWork", message: "Its work is not all in the project (the changes in /work/tools could not be committed; no progress for 20 s)." } satisfies ApiError;
         }
@@ -1696,6 +1714,10 @@ class StubBackend {
           throw { code: "Conflict", message: `A sandbox named ${taken} already exists` } satisfies ApiError;
         }
         const focused = this.snap.panes.find((p) => p.id === this.snap.focused) ?? null;
+        // `/stop` and `/restart` ask while files hang on the run (workspace.rs `asks_first`).
+        const ends = this.rows.find((r) => r.name === focused?.sandbox)?.ends_with_run;
+        const action = /^\/(stop|restart)$/.exec(String(args.input).trim())?.[1] as "stop" | "restart" | undefined;
+        if (focused && ends && action) return { kind: "EndsWithRun", sandbox: focused.sandbox, action, ends } satisfies CommandOutcome;
         return stubCommand(String(args.input), focused?.id ?? null, focused?.sandbox ?? null) satisfies CommandOutcome;
       }
       case "command_confirm":
