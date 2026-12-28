@@ -2,23 +2,27 @@
 # nested virtualization, so anything that needs WHP (or a real user context)
 # runs on the Azure Windows 11 test VM, driven through `az vm run-command`.
 #
-# Required repository secrets (OIDC federated credential on an Entra app that
-# has Virtual Machine Contributor on rg-softbake-nanosandbox-dev):
+# Required secrets of the environment `windows-vm` (OIDC federated credential on
+# an Entra app that has Virtual Machine Contributor on
+# rg-softbake-nanosandbox-dev):
 #   AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID
+# The nightly run waits for the repository variable WINDOWS_VM_ENABLED=true.
+#
+# Never on pull requests: the repository is public and this is a real machine.
 name: windows-vm
 
 on:
   workflow_dispatch:
     inputs:
-      nanosandbox_ref:
-        description: nanosandbox branch, tag or SHA to test
+      ref:
+        description: branch, tag or SHA to test (pushed)
         default: main
       as:
         description: security context (system | user | admin)
         default: user
       cargo_args:
         description: cargo arguments
-        default: test -p nanosb-platform -p nanosb-protocol -p nanosb-client -p nanosb-conformance -p nanosb-host
+        default: test -p nanosb-platform -p nanosb-protocol -p nanosb-client -p nanosb-conformance -p nanosb-host -p nanosb-win-vmm -p nanosb-win-net -p nanosb-win-setup
   schedule:
     - cron: "30 2 * * *"   # nightly, main
 
@@ -32,21 +36,18 @@ concurrency:
 
 jobs:
   vm-test:
+    if: github.event_name == 'workflow_dispatch' || vars.WINDOWS_VM_ENABLED == 'true'
     runs-on: ubuntu-latest
+    environment: windows-vm
     timeout-minutes: 120
     env:
-      REF: ${{ inputs.nanosandbox_ref || 'main' }}
+      REF: ${{ inputs.ref || 'main' }}
       AS: ${{ inputs.as || 'user' }}
-      CARGO_ARGS: ${{ inputs.cargo_args || 'test -p nanosb-platform -p nanosb-protocol -p nanosb-client -p nanosb-conformance -p nanosb-host' }}
+      CARGO_ARGS: ${{ inputs.cargo_args || 'test -p nanosb-platform -p nanosb-protocol -p nanosb-client -p nanosb-conformance -p nanosb-host -p nanosb-win-vmm -p nanosb-win-net -p nanosb-win-setup' }}
     steps:
       - uses: actions/checkout@v4
-
-      - name: Check out nanosandbox
-        uses: actions/checkout@v4
         with:
-          repository: nanosandboxai/nanosandbox
           ref: ${{ env.REF }}
-          path: nanosandbox
           fetch-depth: 0
 
       - uses: azure/login@v2
@@ -56,22 +57,20 @@ jobs:
           subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
 
       - name: Start VM
-        run: scripts/vm/vm-up.sh
+        run: windows/scripts/vm/vm-up.sh
 
       - name: Sync source to the VM
-        run: |
-          git -C nanosandbox fetch -q origin main
-          SRC="$PWD/nanosandbox" scripts/vm/sync-to-vm.sh
+        run: SRC="$PWD" BASE="$(git rev-parse HEAD)" windows/scripts/vm/sync-to-vm.sh
 
       - name: Run cargo on the VM
         run: |
           set -o pipefail
-          scripts/vm/vm-cargo.sh --as "$AS" "$CARGO_ARGS" 200 | tee vm-output.txt
+          windows/scripts/vm/vm-cargo.sh --as "$AS" "$CARGO_ARGS" 200 | tee vm-output.txt
           grep -q '^EXIT=0$' vm-output.txt
 
       - name: Upload output
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: windows-vm-output
           path: vm-output.txt
@@ -79,4 +78,4 @@ jobs:
 
       - name: Deallocate VM
         if: always()
-        run: scripts/vm/vm-down.sh
+        run: windows/scripts/vm/vm-down.sh

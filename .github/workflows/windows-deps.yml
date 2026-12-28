@@ -1,26 +1,42 @@
-name: Release Windows dependencies
+name: Windows dependencies
 
 # Builds the native dependencies of the Windows backend from pinned sources
-# and, on a `deps-v*` tag, publishes deps-windows-amd64.zip with checksums.
-# Pull requests touching deps/ and manual runs build and upload the same
+# and, on a `windows-deps-v*` tag, publishes deps-windows-amd64.zip with checksums.
+# Pull requests touching windows/deps/ and manual runs build and upload the same
 # files as a workflow artifact without publishing.
 #
 # libkrunfw.dll is built on ubuntu-latest in an alpine container with the
-# same script and packages as deps/build-libkrunfw.ps1 uses on Windows
+# same script and packages as windows/deps/build-libkrunfw.ps1 uses on Windows
 # (GitHub-hosted Windows runners have no nested virtualization for the WHP
 # build guest). User decision 2026-12-12: a Linux runner is used only as a
 # build host for this Windows DLL.
+#
+# The release is a prerelease and never "latest": the installers take the newest
+# product release (`v*`). release-windows.yml pins the one it packages.
 
 on:
   push:
-    tags: ['deps-v*']
+    tags: ['windows-deps-v*']
   # PRs that touch the builds run everything except publishing.
   pull_request:
-    paths: ['deps/**', '.github/workflows/release-deps.yml']
+    paths:
+      - 'windows/deps/**'
+      - 'runtime/scripts/ci/*netfilter*'
+      - '.github/workflows/windows-deps.yml'
   workflow_dispatch:
 
 permissions:
   contents: read
+
+# A new commit replaces its pull request's older run.
+concurrency:
+  group: windows-deps-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+# Paths of `run` steps are below windows/; those of actions are not.
+defaults:
+  run:
+    working-directory: windows
 
 jobs:
   libkrunfw:
@@ -29,7 +45,7 @@ jobs:
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
-      - name: Build in alpine (pins from deps/libkrunfw/pins.env)
+      - name: Build in alpine (pins from windows/deps/libkrunfw/pins.env)
         shell: bash
         run: |
           set -eux
@@ -37,12 +53,13 @@ jobs:
           mkdir -p out/patches
           cp deps/libkrunfw/patches/*.patch out/patches/
           docker run --rm -v "$PWD/deps/libkrunfw:/s:ro" -v "$PWD/out:/out" \
+            -v "$PWD/../runtime/scripts/ci:/n:ro" -e NETFILTER_SCRIPTS=/n \
             "alpine:${ALPINE#v}" sh -c '. /s/pins.env && apk add -q $PKGS && bash /s/build-dll.sh /out'
           rm -rf out/patches
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: libkrunfw
-          path: out/
+          path: windows/out/
           if-no-files-found: error
 
   windows:
@@ -69,36 +86,38 @@ jobs:
       - name: gvproxy.exe
         shell: pwsh
         run: ./deps/build-gvproxy.ps1 -OutDir out/gvproxy -WorkDir "$env:RUNNER_TEMP/gv"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: windows
-          path: out/
+          path: windows/out/
           if-no-files-found: error
 
   package:
     name: deps-windows-amd64.zip
     needs: [libkrunfw, windows]
     runs-on: windows-latest
+    timeout-minutes: 15
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          path: in
+          path: windows/in
       - name: Assemble zip, checksums and release notes
         shell: pwsh
         run: ./deps/package-deps.ps1 -In in -OutDir dist -Version "${{ github.ref_name }}"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: deps-windows-amd64
-          path: dist/
+          path: windows/dist/
           if-no-files-found: error
       - name: Publish release
-        if: startsWith(github.ref, 'refs/tags/deps-v')
+        if: startsWith(github.ref, 'refs/tags/windows-deps-v')
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "${{ github.ref_name }}" --title "Windows dependencies ${{ github.ref_name }}" `
+            --prerelease --latest=false `
             --notes-file dist/RELEASE_NOTES.md dist/deps-windows-amd64.zip dist/deps-windows-amd64.zip.sha256 (Get-ChildItem dist/linux-*.tar.gz).FullName

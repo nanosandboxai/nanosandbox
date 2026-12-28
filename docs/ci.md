@@ -31,12 +31,16 @@ workflow per group. Until the live layer replaces them, `e2e.yml` (on pull
 requests it builds a guest kernel; its live macOS job, on GitHub's runner,
 runs on pushes to `main` and by hand) and
 `release-windows.yml` (path-filtered pull requests) keep triggers of their
-own.
+own. `windows-deps.yml` builds the native Windows dependencies (`krun.dll`,
+`libkrunfw.dll`, `gvproxy.exe`) on pull requests that touch `windows/deps/`, and
+publishes them on a `windows-deps-v*` tag. `windows-vm.yml` runs tests on the
+Azure Windows 11 VM, by hand and, once the variable `WINDOWS_VM_ENABLED` is
+`true`, nightly; never for a pull request.
 
 | Job in `ci.yml` | Workflow | What it checks |
 |---|---|---|
 | `docs`, `models`, `agent-image-deps`, `version-drift` | (in `ci.yml`) | docs accuracy, the models registry, agent image dependencies, SDK version drift; they gate nothing |
-| `runtime` | `checks-runtime.yml` | workspace check, the runtime, protocol, host, sandbox, gateway, ext4, platform and MCP broker crates (Linux, with libkrun), the host layer, the Windows host crates (`sandbox` among them), the in-guest exec agent, Docker-only coverage, and that every live suite is listed |
+| `runtime` | `checks-runtime.yml` | workspace check, the runtime, protocol, host, sandbox, gateway, ext4, platform and MCP broker crates (Linux, with libkrun), the host layer, the Windows host and backend crates (`sandbox` and `windows/crates/*` among them), the in-guest exec agent, Docker-only coverage, and that every live suite is listed |
 | `tui` (needs `runtime`) | `checks-tui.yml` | `cargo test -p nanosb-cli`: the CLI and the headless TUI suite |
 | `desktop` (needs `runtime`) | `checks-desktop.yml` | desktop core tests and IPC bindings (Linux), frontend and UI kit, the Windows desktop job, the desktop installer |
 | `sdk` (needs `runtime`) | `checks-sdk.yml` | every language SDK against the conformance harness, on Linux and Windows |
