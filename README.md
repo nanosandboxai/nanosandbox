@@ -571,7 +571,8 @@ overridable via the `NANOSB_*` environment variables above.
   and is what snapshots copy. No start makes it anew for another size: with a larger
   `disk` it grows at the next start, with its files; it never gets smaller, and a start with a
   smaller `disk` says so (`nanosb restart --new-disk <sandbox>` then gives it a new one, and
-  the old one stays as `rw-other-size.ext4`). With `fresh_rootfs: true` each start has a new
+  the old one stays as `rw-other-size.ext4`). Nothing that the guest writes raises that size: a
+  disk that says it is larger than it was made is refused, and `--new-disk` keeps that one too. With `fresh_rootfs: true` each start has a new
   disk; one from before that was set stays, once, as `rw-before-fresh.ext4` (on Windows
   it is refused for a sandbox that works on its own disk: `workspace.mode: isolated`). It has an ext4 journal (up to
   64 MiB of the disk), so a sandbox that is killed, or whose VM process

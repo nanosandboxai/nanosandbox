@@ -1,9 +1,10 @@
 //! What the host notes of a sandbox's own writable disk (`rw.ext4`), beside it.
 //!
-//! The file's length does not say how large the disk is: a guest that discards what is at its
-//! end shortens the file. Nor does the note alone, as the file may have come from elsewhere (a
-//! disk that was kept, a snapshot). A disk shorter than its file system can't be mounted and
-//! looks damaged, so the file system counts too, up to [`MOST`]: a guest wrote what it says.
+//! How large the disk is, is the host's to say: that is noted here, and the end of the disk is
+//! the sandbox's limit. The file can be shorter for a while: a guest that discards what is at
+//! its end shortens it, and it gets its length back. What the file system says of its size was
+//! written by a guest. The guest only ever grows it to the end of the disk, so of a disk that
+//! is noted it can't say more than the note, unless somebody in the sandbox changed it.
 
 use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Seek, SeekFrom};
@@ -13,18 +14,44 @@ use std::path::Path;
 pub const DISK: &str = "rw.ext4";
 const NOTE: &str = "rw.json";
 
-/// How large a file system may say that it is, unless its file, its note or the sandbox's
-/// `disk` says as much. (The file is sparse, so what it says costs nothing by itself.)
+/// How large a disk that nobody noted may say that it is, unless its file or the sandbox's
+/// `disk` says as much.
 pub const MOST: u64 = 1 << 40;
+
+/// What a sandbox without a `disk` gets.
+const DEFAULT: u64 = 16 << 30;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct OwnDisk {
-    /// How large the disk is.
+    /// How large the disk is. Only a larger `disk` raises it.
     pub bytes: u64,
     /// It was made for one start only (`fresh_rootfs`), and the next one makes another.
     #[serde(default)]
     pub fresh: bool,
+    /// Which file this is of ([`IdOf`]). `None`: the one that is there (a copy, as in a
+    /// snapshot).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<FileMark>,
+    /// `bytes` is what its file system said when nothing else did, and the user was not told yet.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub taken: bool,
 }
+
+/// What names a file for as long as it exists (`nanosb_platform::fs::lasting_id`).
+pub type FileMark = ([u8; 16], Option<u64>);
+pub type IdOf = fn(&Path) -> Option<FileMark>;
+
+/// How large a disk that is there is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Size {
+    /// [`OwnDisk::bytes`].
+    pub bytes: u64,
+    /// [`OwnDisk::taken`].
+    pub taken: bool,
+}
+
+/// What a start says that is refused as the size in the disk is not believed.
+pub const NOT_BELIEVED: &str = "the size that the sandbox's disk says it has is not believed";
 
 impl OwnDisk {
     /// `None`: nothing was noted, as by 0.4.0-rc1 to rc5.
@@ -49,31 +76,75 @@ impl OwnDisk {
         }
     }
 
-    /// How large the disk in `dir` is, if there is one, for a sandbox with a `disk` of `given`
-    /// MiB (0: none). An error of the kind `InvalidData` says that its file system claims more
-    /// than is believed, and what to do.
-    pub fn size(dir: &Path, given: u64) -> io::Result<Option<u64>> {
+    /// The note of the disk that is in `dir`, and not of another one that was there.
+    pub fn of_disk(dir: &Path, id: IdOf) -> Option<Self> {
         let disk = dir.join(DISK);
+        let its = |file| id(&disk).is_none_or(|there| there == file);
+        Self::read(dir).filter(|own| disk.exists() && own.file.is_none_or(its))
+    }
+
+    /// How large the disk in `dir` is, if there is one, for a sandbox with a `disk` of `given`
+    /// MiB (0: none). An error of the kind `InvalidData` ([`NOT_BELIEVED`]) says that its file
+    /// system claims more than that, and what to do.
+    ///
+    /// Of a disk that nothing was noted of (0.4.0-rc1 to rc5, or one that the user put there)
+    /// it is what the file and the file system say, this once: note what this returns.
+    pub fn size(dir: &Path, given: u64, id: IdOf) -> io::Result<Option<Size>> {
+        let disk = dir.join(DISK);
+        // (No guest makes it longer.)
         let len = match std::fs::metadata(&disk) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             disk => disk?.len(),
         };
-        let known = Self::read(dir).map_or(len, |own| own.bytes.max(len));
         let says = file_system(&disk)?.unwrap_or(0);
-        if says > known.max(MOST).max(given.saturating_mul(1 << 20)) {
+        let given = given.saturating_mul(1 << 20);
+        let refused = |why: String| {
             let mb = says.div_ceil(1 << 20);
-            return Err(io::Error::new(
+            Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!(
-                    "the file system on the sandbox's disk {} says that it has {mb} MB, which is \
-                     more than is believed without your word. Nothing was changed. If it has that \
-                     size, give the sandbox a `disk` of {mb}; else something in the sandbox wrote \
-                     that, and `e2fsck -fn` on a copy of the file says more",
+                    "{NOT_BELIEVED}: {why}. The disk {} was left as it is. With a `disk` of {mb} \
+                     or more the sandbox starts with it; or give it a new disk with `nanosb \
+                     restart --new-disk <sandbox>`, which keeps this one in the sandbox's folder",
                     disk.display()
                 ),
+            ))
+        };
+        let there = len.max(says);
+        // (One that was copied by hand with its note is another file.)
+        let covers = |own: &Self| own.bytes >= there;
+        if let Some(own) = Self::of_disk(dir, id).or(Self::read(dir).filter(covers)) {
+            let bytes = own.bytes.max(len).max(given);
+            if says > bytes {
+                return refused(format!(
+                    "it was made with {} MB, and the file system on it says {} MB, so that was \
+                     changed inside the sandbox",
+                    bytes >> 20,
+                    says.div_ceil(1 << 20)
+                ));
+            }
+            let taken = own.taken;
+            return Ok(Some(Size { bytes, taken }));
+        }
+        if says > MOST.max(given).max(len) {
+            return refused(format!(
+                "the file system on it says {} MB, and nothing else does",
+                says.div_ceil(1 << 20)
             ));
         }
-        Ok(Some(known.max(says)))
+        let known = match given {
+            0 => DEFAULT,
+            given => given,
+        };
+        Ok(Some(Size {
+            bytes: there.max(given),
+            taken: there > known.max(len),
+        }))
+    }
+
+    /// Whether the start of the sandbox in `dir` is refused for what its disk says.
+    pub fn is_refused(dir: &Path, given: u64, id: IdOf) -> bool {
+        Self::size(dir, given, id).is_err_and(|e| e.kind() == io::ErrorKind::InvalidData)
     }
 }
 
@@ -152,48 +223,109 @@ mod tests {
         file.unwrap().set_len(len).unwrap();
     }
 
-    /// The largest of what the file, the note and the file system say, whichever is wrong.
+    /// Of a file, by what a test wrote beside it.
+    fn id(path: &Path) -> Option<FileMark> {
+        let id = std::fs::read(path.with_extension("id")).ok()?;
+        Some(([id[0]; 16], Some(id[1].into())))
+    }
+
+    fn size(d: &Path, given: u64) -> (u64, bool) {
+        let size = OwnDisk::size(d, given, id).unwrap().unwrap();
+        (size.bytes / GB, size.taken)
+    }
+
+    /// The size is the note's, whatever is left of the file. A file system that says more was
+    /// changed: no start believes it, until the user gives it as much.
     #[test]
-    fn a_disk_is_never_smaller_than_its_file_system() {
+    fn a_noted_disk_has_the_size_of_its_note() {
         let d = tempfile::tempdir().unwrap();
         let d = d.path();
-        assert_eq!(OwnDisk::size(d, 0).unwrap(), None);
-        disk(d, 4096, 64 * GB / 4096);
-        assert_eq!(OwnDisk::size(d, 0).unwrap(), Some(64 * GB), "no note");
-        let note = |bytes| {
-            let fresh = false;
-            OwnDisk { bytes, fresh }.write(d).unwrap();
+        assert_eq!(OwnDisk::size(d, 0, id).unwrap(), None);
+        let own = OwnDisk {
+            bytes: 2 * GB,
+            ..Default::default()
         };
-        note(GB);
-        assert_eq!(OwnDisk::size(d, 1).unwrap(), Some(64 * GB), "of another");
-        note(65 * GB);
-        assert_eq!(OwnDisk::size(d, 0).unwrap(), Some(65 * GB));
-        // No file system there, or none that makes sense.
+        own.write(d).unwrap();
+        assert_eq!(OwnDisk::of_disk(d, id), None, "there is no disk");
+        for blocks in [GB / 4096, 2 * GB / 4096] {
+            disk(d, 4096, blocks);
+            for (given, has) in [(0, 2), (1024, 2), (3 * 1024, 3)] {
+                assert_eq!(size(d, given), (has, false));
+            }
+        }
+        for blocks in [2 * GB / 4096 + 1, 64 * GB / 4096] {
+            disk(d, 4096, blocks);
+            for given in [0, 1024, 2048] {
+                assert!(OwnDisk::is_refused(d, given, id));
+                let e = OwnDisk::size(d, given, id).unwrap_err().to_string();
+                assert!(e.starts_with(NOT_BELIEVED), "{e}");
+                assert!(e.contains("made with 2048 MB"), "{e}");
+                assert!(e.contains("changed inside the sandbox"), "{e}");
+                assert!(e.contains("--new-disk") && !e.contains("damaged"), "{e}");
+            }
+            assert_eq!(size(d, 65 * 1024), (65, false));
+        }
+        // No file system there, or none that makes sense: the guest finds that out.
         for file in [vec![], vec![0xff; 8192], vec![0; 8192]] {
             std::fs::write(d.join(DISK), file).unwrap();
-            assert_eq!(OwnDisk::size(d, 0).unwrap(), Some(65 * GB));
+            assert_eq!(size(d, 0), (2, false));
         }
     }
 
-    /// A guest can write any number there: more than [`MOST`] needs the user's word. The disk
-    /// is not called damaged, and nothing that would delete it is named.
+    /// Without a note the disk says it, once; it is told when nothing else says as much.
+    #[test]
+    fn a_disk_that_nobody_noted_has_the_size_of_its_file_system() {
+        let d = tempfile::tempdir().unwrap();
+        let d = d.path();
+        disk(d, 4096, 64 * GB / 4096);
+        assert_eq!(size(d, 0), (64, true));
+        assert_eq!(size(d, 20 * 1024), (64, true));
+        assert_eq!(size(d, 64 * 1024), (64, false));
+        // The host made the file so long.
+        disk(d, 64 * GB, 64 * GB / 4096);
+        assert_eq!(size(d, 0), (64, false));
+        disk(d, 4096, 16 * GB / 4096);
+        assert_eq!(size(d, 0), (16, false));
+
+        // What is noted is of another disk, which was replaced by this one. A new file may
+        // have the number of one that is gone.
+        std::fs::write(d.join("rw.id"), [1, 1]).unwrap();
+        let note = |bytes, (file, made)| {
+            let own = OwnDisk {
+                bytes,
+                file: Some(([file; 16], Some(made))),
+                ..Default::default()
+            };
+            own.write(d).unwrap();
+        };
+        disk(d, 4096, 64 * GB / 4096);
+        note(2 * GB, (1, 1));
+        assert!(OwnDisk::is_refused(d, 0, id));
+        for other in [(2, 1), (1, 2)] {
+            note(2 * GB, other);
+            assert_eq!(size(d, 0), (64, true), "{other:?}");
+            note(65 * GB, other);
+            assert_eq!(size(d, 0), (65, false), "copied with its note");
+        }
+    }
+
+    /// A guest can write any number there: more than [`MOST`] needs the user's word.
     #[test]
     fn what_a_file_system_says_has_a_limit() {
         let d = tempfile::tempdir().unwrap();
         let d = d.path();
         for blocks in [MOST / 4096 + 1, 1 << 30, u64::MAX] {
             disk(d, 4096, blocks);
-            let e = OwnDisk::size(d, 0).unwrap_err();
+            let e = OwnDisk::size(d, 0, id).unwrap_err();
             assert_eq!(e.kind(), io::ErrorKind::InvalidData);
             let e = e.to_string();
-            assert!(e.contains("Nothing was changed"), "{e}");
-            assert!(!e.contains("damaged") && !e.contains("new-disk"), "{e}");
+            assert!(e.starts_with(NOT_BELIEVED) && !e.contains("damaged"), "{e}");
         }
         disk(d, 4096, MOST / 4096);
-        assert_eq!(OwnDisk::size(d, 0).unwrap(), Some(MOST));
+        assert_eq!(size(d, 0).0, MOST / GB);
         disk(d, 4096, 4 * MOST / 4096);
         let given = (4 * MOST) >> 20;
-        assert_eq!(OwnDisk::size(d, given).unwrap(), Some(4 * MOST));
-        assert!(OwnDisk::size(d, given - 1).is_err());
+        assert_eq!(size(d, given).0, 4 * MOST / GB);
+        assert!(OwnDisk::size(d, given - 1, id).is_err());
     }
 }

@@ -619,13 +619,18 @@ pub enum RecreateDisk {
     New,
     /// Damaged, so replaced (`supervisor::disk_swap`).
     Replaced,
+    /// It does not start with this one, so it gets a new one; this one has the user's files
+    /// and is kept in its folder.
+    SetAside,
 }
 
 /// What the runtime makes of the writable disk of the sandbox in `dir` at its
 /// next create. `dir_root`: `NANOSB_OCI_ROOTFS=dir`, it boots without one.
 pub fn recreate_disk(dir: &Path, dir_root: bool) -> RecreateDisk {
-    if nanosb_host::supervisor::disk_damaged(dir) {
-        return RecreateDisk::Replaced;
+    match nanosb_host::supervisor::disk_swap::is_replaced(dir) {
+        Some(true) => return RecreateDisk::SetAside,
+        Some(false) => return RecreateDisk::Replaced,
+        None => {}
     }
     // (Whatever its `disk` limit is now.)
     if dir.join("rw.ext4").exists() && !dir_root {

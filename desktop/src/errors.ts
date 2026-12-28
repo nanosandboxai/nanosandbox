@@ -100,6 +100,8 @@ export function runtimeFilesSentence(message: string): string | null {
 export function vmFailureSentence(message: string): string | null {
   // The guest found it (vm_log.rs, `DISK_DAMAGED`).
   if (/the sandbox's disk is damaged/.test(message)) return "Its disk is damaged. Recreate gives it a new one; conversations and sign-ins stay, installed packages are lost. Where Recreate is not offered, run nanosb restart --new-disk with its name.";
+  // (`own_disk::NOT_BELIEVED`)
+  if (/the size that the sandbox's disk says it has is not believed/.test(message)) return "Its disk says that it is larger than it was made, which something in the sandbox may have changed. A larger disk limit lets it start; Recreate gives it a new disk and keeps the old one in its folder.";
   // (`ROOT_IMAGE_CHANGED`)
   if (/the disk image of the root is another one/.test(message)) return "The disk image it was made from has changed. Put the old one or a copy of it back, or run nanosb restart --new-disk with its name: conversations and sign-ins stay, and its old disk with the installed packages is kept in its folder.";
   if (/the shared disk of the sandbox's image is damaged/.test(message)) return "The disk of its image is damaged, not its own. Stop every sandbox and delete the ext4 folder in the nanosandbox home; it is built again.";

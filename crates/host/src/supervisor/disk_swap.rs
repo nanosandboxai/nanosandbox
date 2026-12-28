@@ -7,8 +7,8 @@
 //! `/disk` counts it and removing the sandbox removes it.
 //!
 //! So is one that is sound, but was made over another disk image than the root is now
-//! ([`OTHER`]), or has another size than is asked for now ([`SIZE`]), or is to be a new one at
-//! each start from now on ([`FRESH`]): it has files of the user's that are nowhere else, and is
+//! ([`OTHER`]), or has another size than is asked for now ([`SIZE`]), or says another one than
+//! it was made with ([`CLAIMS`]), or is to be a new one at each start from now on ([`FRESH`]): it has files of the user's that are nowhere else, and is
 //! never deleted here.
 
 use std::io;
@@ -16,6 +16,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use runtime_config::own_disk::{OwnDisk, DISK};
+
+use nanosb_platform::fs::lasting_id;
 
 use super::client::SupervisorClient;
 use super::disk_damaged;
@@ -27,10 +29,11 @@ pub const ASIDE: &str = "rw-damaged.ext4";
 /// Where a sound one is kept for good, `rw-other-image.ext4`, …
 const OTHER: &str = runtime_config::OTHER_IMAGE_DISK;
 const SIZE: &str = "rw-other-size";
+const CLAIMS: &str = "rw-size-not-believed";
 const FRESH: &str = "rw-before-fresh";
 const DAMAGED: &str = "rw-damaged";
 /// Those that stay.
-const SOUND: [&str; 3] = [OTHER, SIZE, FRESH];
+const SOUND: [&str; 4] = [OTHER, SIZE, CLAIMS, FRESH];
 /// Names the sound disk that was set aside until a run of the sandbox has told the user where
 /// it is: whatever replaced it may be killed at any moment.
 const UNTOLD: &str = "rw-set-aside";
@@ -67,7 +70,7 @@ pub struct Swap {
 /// damaged one, and is taken over. Beside another disk it is kept, and this
 /// one gets the next number: neither is ever deleted unseen.
 pub fn set_aside(starting: &StartClaim) -> io::Result<Option<Swap>> {
-    set_aside_as(starting, failed_on(starting.dir()))
+    set_aside_as(starting, not_to_start_with(starting.dir()))
 }
 
 /// The same for a user who asked for a new disk: also when the sandbox is to have a smaller one
@@ -77,12 +80,30 @@ pub fn set_aside_asked(starting: &StartClaim) -> io::Result<Option<Swap>> {
     let size = || too_large(dir).map(|_| SIZE);
     // One that was cut short goes on.
     let cut_short = cut_short(dir).map(|(kind, _)| kind);
-    set_aside_as(starting, cut_short.or_else(|| failed_on(dir)).or_else(size))
+    set_aside_as(
+        starting,
+        cut_short.or_else(|| not_to_start_with(dir)).or_else(size),
+    )
 }
 
 /// Whether a user who asks for a new disk gets one ([`set_aside_asked`]).
 pub fn replaceable(dir: &Path) -> bool {
-    disk_damaged(dir) || too_large(dir).is_some() || cut_short(dir).is_some()
+    not_to_start_with(dir).is_some() || too_large(dir).is_some() || cut_short(dir).is_some()
+}
+
+/// Whether the desktop's Recreate gives the sandbox in `dir` a new disk ([`set_aside`]), and
+/// keeps the old one for good.
+pub fn is_replaced(dir: &Path) -> Option<bool> {
+    not_to_start_with(dir).map(|kind| kind != DAMAGED)
+}
+
+/// Why the sandbox in `dir` does not start with the disk that it has, if so.
+fn not_to_start_with(dir: &Path) -> Option<&'static str> {
+    // (First: one of these stays, whatever else is wrong with it.)
+    match OwnDisk::is_refused(dir, given(dir).unwrap_or(0), lasting_id) {
+        true => Some(CLAIMS),
+        false => failed_on(dir),
+    }
 }
 
 /// The sound disk of the sandbox in `dir` that was set aside and nobody was told of yet, with
@@ -106,9 +127,26 @@ pub fn untold_at(dir: &Path) -> Option<PathBuf> {
     untold(dir).map(|(_, disk)| disk)
 }
 
-/// The user can read now what [`before_boot`] said.
+/// The user can read now what [`before_boot`] and [`size_taken`] said.
 pub fn told(dir: &Path) {
     let _ = std::fs::remove_file(dir.join(UNTOLD));
+    if let Some(own) = OwnDisk::read(dir).filter(|own| own.taken) {
+        let _ = OwnDisk {
+            taken: false,
+            ..own
+        }
+        .write(dir);
+    }
+}
+
+/// What the user has to know when nothing had noted how large the disk is that the sandbox in
+/// `dir` booted with.
+pub fn size_taken(dir: &Path) -> Option<String> {
+    let own = OwnDisk::read(dir).filter(|own| own.taken)?;
+    Some(format!(
+        "Nothing noted how large its disk was made, so it has the {} MB that the file system on it says, from now on.",
+        own.bytes >> 20
+    ))
 }
 
 /// Set the sound disk of the sandbox in `dir` aside. Where it is then.
@@ -127,6 +165,7 @@ fn move_aside(dir: &Path, kind: &str) -> io::Result<PathBuf> {
 fn why(kind: &str) -> &'static str {
     match kind {
         OTHER => "was made over another disk image",
+        CLAIMS => "says another size than it was made with",
         FRESH => "is from before `fresh_rootfs`",
         _ => "has another size",
     }
@@ -145,16 +184,20 @@ fn failed_on(dir: &Path) -> Option<&'static str> {
 /// How many MiB the disk of the sandbox in `dir` has, and how many its `disk` gives it, when
 /// that is less.
 pub fn too_large(dir: &Path) -> Option<(u64, u64)> {
+    larger_than(dir, given(dir)?)
+}
+
+/// The `disk` of the sandbox in `dir`, in MiB.
+fn given(dir: &Path) -> Option<u64> {
     let config = std::fs::read(dir.join("config.json")).ok()?;
     let config: serde_json::Value = serde_json::from_slice(&config).ok()?;
-    let given = config["disk_quota_mb"].as_u64()?;
-    larger_than(dir, given)
+    config["disk_quota_mb"].as_u64()
 }
 
 /// [`too_large`] for a `disk` of `given` MiB (0: none was given).
 pub fn larger_than(dir: &Path, given: u64) -> Option<(u64, u64)> {
     // (One whose size is not believed does not start; that says why.)
-    let has = OwnDisk::size(dir, given).ok()?? >> 20;
+    let has = OwnDisk::size(dir, given, lasting_id).ok()??.bytes >> 20;
     // (No disk is smaller than 64 MiB.)
     let given = (given > 0).then(|| given.max(64))?;
     (given < has).then_some((has, given))
@@ -174,13 +217,13 @@ pub fn keeps_its_size(dir: &Path, has: u64, given: u64) -> String {
 /// kept, this once. What to tell them of it, or of another one that was set aside, until one of
 /// its runs did ([`told`]).
 pub fn before_boot(dir: &Path, fresh: bool) -> io::Result<Option<String>> {
-    let made_so = OwnDisk::read(dir).is_some_and(|own| own.fresh);
+    let made_so = OwnDisk::of_disk(dir, lasting_id).is_some_and(|own| own.fresh);
     if fresh && !made_so && dir.join(DISK).exists() {
         move_aside(dir, FRESH)?;
         OwnDisk::forget(dir)?;
     }
     let Some((kind, aside)) = untold(dir) else {
-        told(dir);
+        let _ = std::fs::remove_file(dir.join(UNTOLD));
         return Ok(None);
     };
     let (aside, only) = (
@@ -207,7 +250,7 @@ fn set_aside_as(starting: &StartClaim, kind: Option<&'static str>) -> io::Result
         return Err(io::Error::other("the sandbox still runs"));
     }
     let state = std::fs::read(dir.join("state.json"))?;
-    let noted = OwnDisk::read(dir);
+    let noted = OwnDisk::of_disk(dir, lasting_id);
     let kept = if dir.join(DISK).exists() {
         Some(move_aside(dir, kind)?)
     } else {
@@ -515,7 +558,7 @@ mod tests {
         assert_eq!(too_large(d), Some((300, 64)));
         let noted = OwnDisk {
             bytes: 320 << 20,
-            fresh: false,
+            ..Default::default()
         };
         noted.write(d).unwrap();
         assert_eq!(too_large(d), Some((320, 64)));
@@ -541,7 +584,13 @@ mod tests {
             let said = before_boot(d, fresh).unwrap();
             told(d);
             // As the runtime does.
-            OwnDisk { bytes: 1, fresh }.write(d).unwrap();
+            let bytes = 1;
+            let own = OwnDisk {
+                bytes,
+                fresh,
+                ..Default::default()
+            };
+            own.write(d).unwrap();
             if fresh || !d.join(DISK).exists() {
                 std::fs::write(d.join(DISK), "new").unwrap();
             }
@@ -620,11 +669,82 @@ mod tests {
         let said = before_boot(d, true).unwrap().unwrap();
         assert!(said.contains("rw-before-fresh.ext4"), "{said}");
         assert_eq!(before_boot(d, true).unwrap(), Some(said.clone()));
-        let (bytes, fresh) = (64 << 20, true);
-        OwnDisk { bytes, fresh }.write(d).unwrap();
+        let own = OwnDisk {
+            bytes: 64 << 20,
+            fresh: true,
+            ..Default::default()
+        };
+        own.write(d).unwrap();
         std::fs::write(d.join(DISK), "new").unwrap();
         assert_eq!(before_boot(d, true).unwrap(), Some(said));
         assert_eq!(kept_disks(d).len(), 1);
+    }
+
+    #[test]
+    fn a_size_that_nobody_had_noted_is_told_until_somebody_heard() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        assert_eq!(size_taken(d), None);
+        let own = OwnDisk {
+            bytes: 300 << 20,
+            taken: true,
+            ..Default::default()
+        };
+        own.write(d).unwrap();
+        for _ in 0..2 {
+            let said = size_taken(d).unwrap();
+            assert!(said.contains("300 MB"), "{said}");
+        }
+        told(d);
+        assert_eq!(size_taken(d), None);
+        assert_eq!(OwnDisk::read(d).unwrap().bytes, 300 << 20);
+    }
+
+    /// One that does not start as its size is not believed: a new disk is a way out, also by
+    /// the desktop's Recreate, and the old one is kept for good, damaged or not.
+    #[test]
+    fn a_disk_that_is_not_believed_is_replaced_and_kept() {
+        for (reason, noted) in [
+            ("no", true),
+            ("no", false),
+            (super::super::DISK_DAMAGED, true),
+        ] {
+            let dir = damaged(reason);
+            let d = dir.path();
+            let mut file = vec![0; 4096];
+            // An ext4 of 2 TiB, by its superblock.
+            file[1024 + 4..1024 + 8].copy_from_slice(&(1u32 << 29).to_le_bytes());
+            file[1024 + 24] = 2;
+            file[1024 + 56..1024 + 58].copy_from_slice(&[0x53, 0xef]);
+            std::fs::write(d.join(DISK), &file).unwrap();
+            if noted {
+                let own = OwnDisk {
+                    bytes: 300 << 20,
+                    file: lasting_id(&d.join(DISK)),
+                    ..Default::default()
+                };
+                own.write(d).unwrap();
+            }
+            assert!(replaceable(d) && is_replaced(d) == Some(true));
+            for asked in [set_aside as fn(&Path) -> _, |d: &Path| {
+                set_aside_asked(&crate::starting::claim(d).unwrap())
+            }] {
+                let was = OwnDisk::read(d);
+                asked(d).unwrap().unwrap().undo().unwrap();
+                assert_eq!(OwnDisk::read(d), was);
+            }
+            let swap = set_aside(d).unwrap().unwrap();
+            assert!(!swap.is_damaged(), "{reason}");
+            std::fs::write(d.join(DISK), "new").unwrap();
+            let kept = swap.done().unwrap();
+            assert_eq!(std::fs::read(&kept).unwrap(), file);
+            assert!(kept.ends_with("rw-size-not-believed.ext4"));
+            // With a `disk` as large it starts.
+            std::fs::rename(&kept, d.join(DISK)).unwrap();
+            let config = serde_json::json!({ "disk_quota_mb": 2 << 20 }).to_string();
+            std::fs::write(d.join("config.json"), config).unwrap();
+            assert_ne!(is_replaced(d), Some(true));
+        }
     }
 
     #[test]

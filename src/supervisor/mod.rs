@@ -2193,10 +2193,12 @@ fn disk_quota_of(given: u64, own: Option<u64>, host: Option<u64>) -> Option<u64>
 fn set_disk_quota(dir: &Path, config: &mut SandboxConfig, host: Option<u64>) -> Option<u64> {
     use runtime::config::own_disk::OwnDisk;
     // One from before `fresh_rootfs` is kept aside ([`keep_disk_from_before`]).
-    let goes = config.fresh_rootfs && !OwnDisk::read(dir).is_some_and(|own| own.fresh);
+    let id = nanosb_platform::fs::lasting_id;
+    let made_so = OwnDisk::of_disk(dir, id).is_some_and(|own| own.fresh);
+    let goes = config.fresh_rootfs && !made_so;
     // (Where its size is not believed the start is refused, and nothing comes of this.)
-    let own = OwnDisk::size(dir, config.disk_quota_mb).ok().flatten();
-    let own = own.filter(|_| !goes).map(|bytes| bytes >> 20);
+    let own = OwnDisk::size(dir, config.disk_quota_mb, id).ok().flatten();
+    let own = own.filter(|_| !goes).map(|own| own.bytes >> 20);
     let limit = disk_quota_of(config.disk_quota_mb, own, host);
     if own.is_none() {
         config.disk_quota_mb = limit.unwrap_or(0);
@@ -2242,7 +2244,8 @@ fn boot_notices(
     let kept = BOOT_KEPT.lock().unwrap_or_else(|p| p.into_inner()).clone();
     notices.extend(kept);
     {
-        use nanosb_host::supervisor::disk_swap::{keeps_its_size, too_large};
+        use nanosb_host::supervisor::disk_swap::{keeps_its_size, size_taken, too_large};
+        notices.extend(size_taken(sandbox_dir));
         let of = |(has, given)| keeps_its_size(sandbox_dir, has, given);
         notices.extend(too_large(sandbox_dir).map(of));
     }
@@ -4792,8 +4795,12 @@ exit 0
         assert_eq!(quota(false), (Some(512), 0));
         assert_eq!(quota(true), (Some(256), 256));
         // From then on that one has its size.
-        let (bytes, fresh) = (512 << 20, true);
-        OwnDisk { bytes, fresh }.write(d.path()).unwrap();
+        let own = OwnDisk {
+            bytes: 512 << 20,
+            fresh: true,
+            ..Default::default()
+        };
+        own.write(d.path()).unwrap();
         assert_eq!(quota(true), (Some(512), 0));
     }
 

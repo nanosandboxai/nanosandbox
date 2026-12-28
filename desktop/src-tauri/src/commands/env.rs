@@ -795,11 +795,12 @@ fn recreate(app: &AppHandle, sandbox: &str, discard: Option<&str>) -> Result<u32
         // Before anything else may start it.
         let disk = match (swap, ok) {
             (Some(swap), true) => {
+                let why = swap.why();
                 if let Some(kept) = swap.done() {
                     let kept = kept.display();
                     super::app::notify(
                         app,
-                        format!("The old disk of {name} was made over another disk image. It is kept at {kept}, with the installed packages and other files that are only there."),
+                        format!("The old disk of {name} {why}. It is kept at {kept}, with the installed packages and other files that are only there."),
                     );
                 }
                 String::new()
