@@ -86,6 +86,8 @@ fn use_disk_image_rootfs(
             .join(nanosb_platform::sys::home_dirs::BUNDLES),
         id,
     )?;
+    // The VM opens it later, and a restart in place again.
+    bundle.has_root_disk(&base)?;
     config.rootfs = Some(crate::config::RootfsConfig {
         source: RootfsSource::DiskImage,
         path: Some(base.to_string_lossy().into_owned()),

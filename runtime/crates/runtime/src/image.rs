@@ -2169,7 +2169,8 @@ impl ImageManager {
     /// Default (`all=false`): removes orphaned bundles, decompressed `.tar` files,
     /// and stale temp files. Compressed blobs are kept for fast re-extraction.
     ///
-    /// With `all=true`: also removes all blobs and manifests (full cache reset).
+    /// With `all=true`: also removes all blobs and manifests, and the disks made of the
+    /// images but those that a sandbox has as its root, from its start on.
     ///
     /// Waits for pulls and for starts that read an image, and is an error when they do
     /// not end within [`PRUNE_WAIT`].
@@ -2256,9 +2257,12 @@ impl ImageManager {
         if all {
             let ext4_dir = self.ext4_dir();
             if let Ok(entries) = fs::read_dir(&ext4_dir) {
+                let in_use = crate::oci::root_disks_in_use(&bundles);
                 for entry in entries.flatten() {
+                    if in_use.contains(&entry.file_name()) {
+                        continue;
+                    }
                     let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
-                    // An image attached to a running sandbox stays (in use).
                     if fs::remove_file(entry.path()).is_ok() {
                         result.golden_rootfs += 1;
                         result.golden_rootfs_bytes += size;
@@ -4055,6 +4059,30 @@ mod tests {
 
         assert_eq!(result.blobs, 0);
         assert!(blobs_dir.join("abc123").exists());
+    }
+
+    /// A sandbox has its root's path before its VM opens the disk, and a restart in place
+    /// opens it again: `--all` leaves it until the sandbox is over.
+    #[test]
+    fn prune_all_keeps_the_root_disk_of_a_sandbox() {
+        let home = tempfile::TempDir::new().unwrap();
+        let manager = ImageManager::new(home.path().to_path_buf()).unwrap();
+        std::fs::create_dir_all(manager.ext4_dir()).unwrap();
+        let disk = |name: &str| {
+            let disk = manager.ext4_dir().join(name);
+            std::fs::write(&disk, "disk").unwrap();
+            disk
+        };
+        let (mine, other) = (disk("mine.ext4"), disk("other.ext4"));
+        let bundles = home.path().join("bundles");
+        let bundle = crate::oci::OciBundle::create(&bundles, "web").unwrap();
+        bundle.has_root_disk(&mine).unwrap();
+        manager.prune(true).unwrap();
+        assert!(mine.exists() && !other.exists());
+        // Its process was killed: the bundle stays for an hour, the disk does not.
+        drop(bundle);
+        manager.prune(true).unwrap();
+        assert!(!mine.exists() && bundles.join("web").exists());
     }
 
     #[test]
