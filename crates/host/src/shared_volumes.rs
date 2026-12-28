@@ -174,6 +174,38 @@ impl SharedVolume {
         self.dir.join(DISK_FILE)
     }
 
+    /// How large the disk is. Its file can be shorter ([`runtime_config::mend_disk`]).
+    fn size(&self) -> Result<u64> {
+        let disk = self.disk();
+        let file = fs::metadata(&disk).map_err(at(&disk))?.len();
+        Ok(file.max(runtime_config::shared_volume_bytes(&disk).unwrap_or(0)))
+    }
+
+    /// Note that the disk is `bytes` large now.
+    fn set_size(&self, bytes: u64) -> Result<()> {
+        let path = self.dir.join("volume.json");
+        let mut meta: serde_json::Value = fs::read(&path)
+            .and_then(|b| Ok(serde_json::from_slice(&b)?))
+            .map_err(at(&path))?;
+        meta["quota_bytes"] = bytes.into();
+        let tmp = self.dir.join("volume.tmp");
+        serde_json::to_vec_pretty(&meta)
+            .map_err(io::Error::from)
+            .and_then(|b| {
+                let mut f = File::create(&tmp)?;
+                f.write_all(&b)?;
+                f.sync_all()
+            })
+            .and_then(|()| nanosb_platform::fs::replace_file(&tmp, &path))
+            .map_err(at(&path))
+    }
+
+    /// Copy the disk whole to the new file `dst`.
+    fn copy_disk(&self, dst: &Path) -> Result<()> {
+        copy(&self.disk(), dst)?;
+        runtime_config::mend_disk(dst, self.size()?).map_err(at(dst))
+    }
+
     /// The right to write, or `None` while a VM has it. A VM that is just
     /// ending is waited for.
     fn writer(&self, wait: Duration) -> Result<Option<File>> {
@@ -247,7 +279,7 @@ impl SharedVolume {
             }
             notice = flush();
         }
-        copy(&disk, dst)?;
+        self.copy_disk(dst)?;
         Ok((cloned, notice))
     }
 
@@ -387,7 +419,10 @@ impl SharedVolume {
             .and_then(|f| f.sync_all())
             .map_err(at(&new))?;
         let disk = self.disk();
-        nanosb_platform::fs::replace_file(&new, &disk).map_err(at(&disk))
+        let bytes = fs::metadata(&new).map_err(at(&new))?.len();
+        nanosb_platform::fs::replace_file(&new, &disk).map_err(at(&disk))?;
+        // It was larger or smaller then, if the volume has grown since.
+        self.set_size(bytes)
     }
 
     /// Copy the present content to the new file `dst`: the disk of a new
@@ -401,15 +436,14 @@ impl SharedVolume {
     /// the present content, or the newest version while someone writes.
     pub fn reader_disk(&self, dst: &Path) -> Result<()> {
         let _change = self.change()?;
-        let source = match self.writer(Duration::ZERO)? {
-            Some(lock) => (self.disk(), Some(lock)),
+        match self.writer(Duration::ZERO)? {
+            Some(_lock) => self.copy_disk(dst),
             None => {
                 let newest = self.checkpoints()?.into_iter().next();
                 let newest = newest.ok_or_else(|| Error::NoVersion(self.name.clone()))?;
-                (self.checkpoint_file(&newest.id, "raw"), None)
+                copy(&self.checkpoint_file(&newest.id, "raw"), dst)
             }
-        };
-        copy(&source.0, dst)
+        }
     }
 }
 
@@ -507,6 +541,34 @@ mod tests {
         });
         v.check_free().unwrap();
         ends.join().unwrap();
+    }
+
+    /// The file is shorter after a guest freed the end of the disk.
+    #[test]
+    fn a_disk_that_was_cut_is_copied_whole() {
+        let root = tempfile::tempdir().unwrap();
+        let v = volume(root.path(), "a");
+        v.set_size(SIZE).unwrap();
+        write(&v, "first");
+        let cut = |bytes| {
+            let disk = File::options().write(true).open(v.disk()).unwrap();
+            disk.set_len(bytes).unwrap();
+        };
+        let len = |p: &Path| fs::metadata(p).unwrap().len();
+        cut(MIB);
+        let saved = save(&v, CheckpointReason::Manual);
+        assert_eq!(saved.disk_bytes, SIZE);
+        let copied = root.path().join("copy");
+        v.reader_disk(&copied).unwrap();
+        assert_eq!((len(&copied), read(&copied).as_str()), (SIZE, "first"));
+
+        // After a larger size, an earlier version has its own again.
+        v.set_size(2 * SIZE).unwrap();
+        assert_eq!(v.size().unwrap(), 2 * SIZE);
+        v.restore(&saved.id).unwrap();
+        assert_eq!((v.size().unwrap(), len(&v.disk())), (SIZE, SIZE));
+        assert_eq!(v.checkpoints().unwrap()[0].disk_bytes, 2 * SIZE);
+        SharedVolume::open(root.path(), "a").unwrap();
     }
 
     /// Saving a volume in use flushes it first, and needs a clone.

@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 const WAIT: Duration = Duration::from_secs(3);
 
 /// How deep backing files are followed.
-const MAX_CHAIN: usize = 16;
+pub(super) const MAX_CHAIN: usize = 16;
 
 /// An image a VM gets.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,6 +59,10 @@ fn acquire_within(
     for image in images.iter().filter(|i| !i.readonly) {
         if let Some(name) = &image.volume {
             locks.files.push(lock_volume(name, &image.path, deadline)?);
+            if let Some(bytes) = runtime_config::shared_volume_bytes(&image.path) {
+                runtime_config::mend_disk(&image.path, bytes)
+                    .map_err(|e| format!("the volume '{name}': {e}"))?;
+            }
         }
     }
     let mut wanted: Vec<(PathBuf, bool)> = Vec::new();
@@ -264,13 +268,13 @@ fn try_lock(path: &Path, exclusive: bool) -> Result<File, TryLockError> {
 }
 
 #[cfg(unix)]
-fn is_disk(kind: std::fs::FileType) -> bool {
+pub(super) fn is_disk(kind: std::fs::FileType) -> bool {
     use std::os::unix::fs::FileTypeExt;
     kind.is_file() || kind.is_block_device()
 }
 
 #[cfg(windows)]
-fn is_disk(kind: std::fs::FileType) -> bool {
+pub(super) fn is_disk(kind: std::fs::FileType) -> bool {
     kind.is_file()
 }
 
@@ -640,7 +644,10 @@ mod tests {
         let e = get(&[volume(false)]).unwrap_err();
         assert!(e.contains("'home' is in use"), "{e}");
         drop(first);
+        // Its file is as long as the disk again, when an earlier guest cut it.
+        std::fs::write(dir.path().join("volume.json"), r#"{"quota_bytes":4096}"#).unwrap();
         get(&[volume(false)]).unwrap();
+        assert_eq!(std::fs::metadata(&disk).unwrap().len(), 4096);
         // Nothing can be locked under this name.
         let lock = dir.path().join(runtime_config::VOLUME_LOCK_FILE);
         std::fs::remove_file(&lock).unwrap();

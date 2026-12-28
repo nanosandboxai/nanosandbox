@@ -30,7 +30,7 @@ mod writer;
 mod xattr;
 
 pub use error::{DisplayPath, Error, Result};
-pub use journal::has_journal;
+pub use journal::{has_journal, uuid};
 pub use layout::BLOCK_SIZE;
 pub use oci::{build_image, decompress, Compression, MergedTree};
 pub use writer::{ImageBuilder, ImageOptions, ImageStats, Metadata, Special, Timestamp};
@@ -38,8 +38,13 @@ pub use writer::{ImageBuilder, ImageOptions, ImageStats, Metadata, Special, Time
 /// An empty ext4 file system of `bytes` (sparse, with a journal, whatever kills the VM
 /// that writes to it) at `path`. The file has its name only when it is complete.
 pub fn create_writable_disk(path: &std::path::Path, bytes: u64) -> Result<()> {
+    create_disk(path, ImageOptions::writable(bytes))
+}
+
+/// [`create_writable_disk`] with options of its own.
+pub fn create_disk(path: &std::path::Path, options: ImageOptions) -> Result<()> {
     let tmp = path.with_extension("tmp");
-    ImageBuilder::create(&tmp, ImageOptions::writable(bytes))?.finish()?;
+    ImageBuilder::create(&tmp, options)?.finish()?;
     std::fs::rename(&tmp, path)?;
     Ok(())
 }

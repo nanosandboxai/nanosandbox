@@ -23,6 +23,7 @@ use nanosb_client::{SandboxBuilder, SandboxClient};
 use nanosb_protocol::RootfsPatch;
 
 mod disk_formats;
+mod disk_size;
 mod root_image;
 
 struct Daemon {
@@ -53,12 +54,21 @@ fn runtime_bin() -> PathBuf {
 
 /// A helper whose sandboxes get a 256 MiB disk quota.
 fn start_daemon(tag: &str) -> Daemon {
+    start_daemon_with(tag, Some("256"))
+}
+
+/// A helper with this `NANOSB_SANDBOX_DISK_MB`, or none.
+fn start_daemon_with(tag: &str, disk_mb: Option<&str>) -> Daemon {
     let dir = std::env::temp_dir().join(format!("nsb-disk-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let socket = dir.join("helper.sock");
-    let child = Command::new(runtime_bin())
-        .env("NANOSB_SANDBOX_DISK_MB", "256")
+    let mut helper = Command::new(runtime_bin());
+    match disk_mb {
+        Some(mb) => helper.env("NANOSB_SANDBOX_DISK_MB", mb),
+        None => helper.env_remove("NANOSB_SANDBOX_DISK_MB"),
+    };
+    let child = helper
         .arg("serve")
         .arg("--socket")
         .arg(&socket)
@@ -260,6 +270,16 @@ fn exit_code_user_share_patches_and_scripts() {
     let e = sb.start().expect_err("nothing to copy").to_string();
     assert!(e.contains("payload.txt"), "{e}");
     sb.remove(true).unwrap();
+}
+
+/// Boots about eleven sandboxes, one after the other.
+#[test]
+#[ignore = "boots microVMs"]
+fn a_disk_stays_whatever_size_a_start_wants() {
+    disk_size::check(&image(), &root_image::nanosb(), &|disk_mb, used| {
+        let d = start_daemon_with("size", disk_mb);
+        used(&SandboxClient::connect(&d.socket).unwrap());
+    });
 }
 
 /// Boots about twelve sandboxes.
