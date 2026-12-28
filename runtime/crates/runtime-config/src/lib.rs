@@ -747,6 +747,26 @@ pub fn shared_volume_of(disk: &std::path::Path) -> Option<String> {
     (meta["managed"].as_bool() == Some(true)).then_some(name)
 }
 
+/// How large the disk of a shared volume is meant to be: `quota_bytes` in the
+/// `volume.json` beside it.
+pub fn shared_volume_bytes(disk: &std::path::Path) -> Option<u64> {
+    let meta = std::fs::read(disk.parent()?.join("volume.json")).ok()?;
+    let meta: serde_json::Value = serde_json::from_slice(&meta).ok()?;
+    meta["quota_bytes"].as_u64()
+}
+
+/// Give the disk image `file` back the end it lost, up to `bytes`. When a guest
+/// frees the last blocks of a disk, libkrun's raw images (imago 0.2.3) cut the file
+/// there instead of making a hole. What is missing is zeros, but ext4 refuses a
+/// disk that is smaller than its file system.
+pub fn mend_disk(file: &std::path::Path, bytes: u64) -> std::io::Result<()> {
+    let file = std::fs::File::options().write(true).open(file)?;
+    match file.metadata()?.len() < bytes {
+        true => file.set_len(bytes),
+        false => Ok(()),
+    }
+}
+
 impl Mount {
     /// Create a new bind mount
     pub fn bind(host: impl Into<PathBuf>, container: impl Into<String>) -> Self {
