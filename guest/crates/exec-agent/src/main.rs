@@ -23,6 +23,8 @@ mod flush;
 mod folder;
 mod fs;
 #[cfg(target_os = "linux")]
+mod grow;
+#[cfg(target_os = "linux")]
 mod home;
 mod identity;
 mod peer;

@@ -46,7 +46,7 @@ async fn test_next_mode_console_boot() {
     }
 
     let (output_rx, output_tx) = std::os::unix::net::UnixStream::pair().unwrap();
-    let (_stderr_rx, stderr_tx) = std::os::unix::net::UnixStream::pair().unwrap();
+    let (mut stderr_rx, stderr_tx) = std::os::unix::net::UnixStream::pair().unwrap();
 
     let console = ConsoleSpec {
         stdin_fd: 0,
@@ -68,7 +68,7 @@ async fn test_next_mode_console_boot() {
     config.command = Some("/bin/sh".to_string());
     config.command_args = vec![
         "-c".to_string(),
-        "echo 'NEXT_MODE_CONSOLE_OK'; sleep 1".to_string(),
+        "echo 'NEXT_MODE_CONSOLE_OK'; echo ITS_STDERR >&2; sleep 1".to_string(),
     ];
 
     let start = Instant::now();
@@ -108,6 +108,14 @@ async fn test_next_mode_console_boot() {
         "Expected console output not found: {:?}",
         output_str
     );
+
+    // Nobody here takes out the line that ends the boot.
+    stderr_rx.set_nonblocking(true).unwrap();
+    let mut said = Vec::new();
+    let _ = stderr_rx.read_to_end(&mut said);
+    let said = String::from_utf8_lossy(&said);
+    assert!(said.contains("ITS_STDERR"), "{said}");
+    assert!(!said.contains("nanosb-boot-end"), "{said}");
 }
 
 #[tokio::test]

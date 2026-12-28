@@ -101,6 +101,78 @@ pub fn recorded(sandbox_dir: &Path) -> Option<Mount> {
         .find(|m| is_home(m) && m.volume.is_some())
 }
 
+/// Give the sandbox in `sandbox_dir`, a fork that never ran, a home volume of its own: a
+/// copy of its source's as that is now. Only one of the two could run otherwise. Returns
+/// the name of the copy; `None`: it has no home volume that it writes to.
+pub fn fork(
+    sandbox_dir: &Path,
+    volumes: &VolumeRegistry,
+    flush: &dyn Fn(&Path) -> Option<String>,
+) -> Result<Option<String>, VolumeError> {
+    let Some(had) = recorded(sandbox_dir).filter(|m| !m.readonly) else {
+        return Ok(None);
+    };
+    let had = had.volume.unwrap_or_default();
+    let disk = volumes.shared(&had)?.disk();
+    let copy = (1..)
+        .map(|n| format!("{had} (copy {n})"))
+        .find_map(
+            |name| match volumes.copy_or_saved(&had, &name, &|| flush(&disk)) {
+                Err(VolumeError::AlreadyExists(_) | VolumeError::Incomplete(_)) => None,
+                made => Some(made),
+            },
+        )
+        .expect("there are more names than volumes")?;
+    let own = volumes.shared(&copy.name)?.disk();
+    if let Err(e) = record(sandbox_dir, &had, Some((&copy.name, &own))) {
+        let _ = volumes.remove(&copy.name);
+        return Err(VolumeError::Io(e));
+    }
+    Ok(Some(copy.name))
+}
+
+/// Write into the records of the sandbox in `sandbox_dir`, which does not run, that it
+/// has `other` as its home instead of the volume `had`, or none.
+pub fn record(sandbox_dir: &Path, had: &str, other: Option<(&str, &Path)>) -> std::io::Result<()> {
+    let change = |config: &mut serde_json::Value| -> std::io::Result<()> {
+        let is_home = |m: &serde_json::Value| {
+            let at = m["container_path"].as_str().unwrap_or_default();
+            m["volume"].as_str() == Some(had) && at.trim_end_matches('/') == GUEST_HOME
+        };
+        let Some(mounts) = config["mounts"].as_array_mut() else {
+            return Ok(());
+        };
+        match other {
+            None => mounts.retain(|m| !is_home(m)),
+            Some((volume, disk)) => {
+                for mount in mounts.iter_mut().filter(|m| is_home(m)) {
+                    mount["volume"] = volume.into();
+                    mount["host_path"] = serde_json::to_value(disk)?;
+                }
+            }
+        }
+        Ok(())
+    };
+    for file in ["deploy.json", "config.json"] {
+        let path = sandbox_dir.join(file);
+        let text = match std::fs::read(&path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e),
+        };
+        let mut record: serde_json::Value = serde_json::from_slice(&text)?;
+        if file == "config.json" {
+            change(&mut record)?;
+        } else if let Some(text) = record["config_json"].as_str() {
+            let mut config: serde_json::Value = serde_json::from_str(text)?;
+            change(&mut config)?;
+            record["config_json"] = config.to_string().into();
+        }
+        crate::forks::write_whole(&path, record.to_string().as_bytes())?;
+    }
+    Ok(())
+}
+
 /// The file that a start of the project `folder` locks, with the sandbox's name in
 /// the one beside it.
 fn claim_file(volumes: &VolumeRegistry, folder: &str) -> PathBuf {
@@ -399,6 +471,50 @@ mod tests {
             home.make(&self.volumes, &|_| None).unwrap();
             home
         }
+    }
+
+    #[test]
+    fn a_fork_gets_a_copy_of_the_home() {
+        let h = host();
+        let c = config(&h.project);
+        let home = h.made(&c, HomeVolume::Auto);
+        let mut made = c.clone();
+        made.mounts = vec![
+            home.mount(&h.volumes),
+            crate::spec::shared_disk_mount("data", "/v/data".into(), "/data", false, &[]),
+        ];
+        let config_json = serde_json::to_string(&made).unwrap();
+        let dir = h.sandboxes.join("web-fork");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("config.json"), &config_json).unwrap();
+        let deploy = serde_json::json!({ "config_json": config_json, "other": 1 });
+        std::fs::write(dir.join("deploy.json"), deploy.to_string()).unwrap();
+
+        let copy = fork(&dir, &h.volumes, &|_| None).unwrap();
+        assert_eq!(copy.as_deref(), Some("My-App (copy 1)"));
+        let read = |file: &str| -> serde_json::Value {
+            serde_json::from_slice(&std::fs::read(dir.join(file)).unwrap()).unwrap()
+        };
+        let deploy = read("deploy.json");
+        assert_eq!(deploy["other"], 1);
+        let inner = serde_json::from_str(deploy["config_json"].as_str().unwrap()).unwrap();
+        for config in [read("config.json"), inner] {
+            let own = h.volumes.get("My-App (copy 1)").unwrap();
+            assert_eq!(config["mounts"][0]["volume"], "My-App (copy 1)");
+            assert_eq!(
+                config["mounts"][0]["host_path"].as_str(),
+                own.disk_image.as_deref()
+            );
+            assert_eq!(config["mounts"][1]["volume"], "data", "that one is shared");
+        }
+        assert!(h.volumes.get("My-App (copy 1)").unwrap().home_of.is_none());
+
+        // Without a home volume there is nothing to do, and without its source an error.
+        record(&dir, "My-App (copy 1)", None).unwrap();
+        assert_eq!(fork(&dir, &h.volumes, &|_| None).unwrap(), None);
+        std::fs::write(dir.join("config.json"), &config_json).unwrap();
+        h.volumes.remove("My-App").unwrap();
+        assert!(fork(&dir, &h.volumes, &|_| None).is_err());
     }
 
     #[test]

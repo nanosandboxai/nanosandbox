@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 const WAIT: Duration = Duration::from_secs(3);
 
 /// How deep backing files are followed.
-const MAX_CHAIN: usize = 16;
+pub(super) const MAX_CHAIN: usize = 16;
 
 /// An image a VM gets.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -304,13 +304,13 @@ fn try_lock(path: &Path, exclusive: bool) -> Result<File, TryLockError> {
 }
 
 #[cfg(unix)]
-fn is_disk(kind: std::fs::FileType) -> bool {
+pub(super) fn is_disk(kind: std::fs::FileType) -> bool {
     use std::os::unix::fs::FileTypeExt;
     kind.is_file() || kind.is_block_device()
 }
 
 #[cfg(windows)]
-fn is_disk(kind: std::fs::FileType) -> bool {
+pub(super) fn is_disk(kind: std::fs::FileType) -> bool {
     kind.is_file()
 }
 
@@ -719,11 +719,15 @@ mod tests {
         let e = get(&[disk("a/disk.raw", false), disk("a/other.raw", false)]).unwrap_err();
         assert!(e.contains("a folder of its own"), "{e}");
         let _readers = [1, 2].map(|_| get(&[disk("a/disk.raw", true)]).unwrap());
-        // Where nothing can be locked, it does not start.
-        std::fs::create_dir(at("c")).unwrap();
-        std::fs::create_dir(at("c/disk.raw")).unwrap();
-        let e = get(&[disk("c/disk.raw", true)]).unwrap_err();
-        assert!(e.contains("cannot be locked, so it is not used"), "{e}");
+        // Where nothing can be locked, it does not start. (Windows locks another file
+        // in the place of an image.)
+        #[cfg(unix)]
+        {
+            std::fs::create_dir(at("c")).unwrap();
+            std::fs::create_dir(at("c/disk.raw")).unwrap();
+            let e = get(&[disk("c/disk.raw", true)]).unwrap_err();
+            assert!(e.contains("cannot be locked, so it is not used"), "{e}");
+        }
         std::fs::create_dir(at("b").join(runtime_config::VOLUME_LOCK_FILE)).unwrap_err();
         std::fs::remove_file(at("b").join(runtime_config::VOLUME_LOCK_FILE)).unwrap();
         std::fs::create_dir(at("b").join(runtime_config::VOLUME_LOCK_FILE)).unwrap();

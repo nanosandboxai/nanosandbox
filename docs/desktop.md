@@ -1762,11 +1762,13 @@ from what the core knows of this sandbox (`SandboxEnv.recreate_keeps`):
   git ignores (`.env`, `node_modules`) and, with several repositories, loose
   files outside them are not kept; a project folder worked in directly stays;
 - its disk (`rw.ext4`): kept, with installed packages and other files; made
-  anew when the sandbox has none (`NANOSB_OCI_ROOTFS=dir`) or its `disk` limit
-  changed; replaced when its last start failed because the guest found it
-  damaged (`supervisor::disk_swap`, only then: the damaged one is kept as
+  anew when the sandbox has none (`NANOSB_OCI_ROOTFS=dir`); with another `disk` limit it
+  grows, or keeps its size; replaced when its last start failed because the guest found it
+  damaged (`supervisor::disk_swap`: the damaged one is kept as
   `rw-damaged.ext4` until the sandbox runs, and put back if it does not; one a swap that was cut short
-  left is taken over, or left beside a healthy disk). Its `state/`
+  left is taken over, or left beside a healthy disk); also replaced when it is sound but refused, as
+  it was made over another disk image or says that it is larger than it was made: that one is kept
+  for good (`RecreateDisk::SetAside`). Its `state/`
   (conversations, sign-ins) stays in every case. The pane of a sandbox with a
   damaged disk offers Recreate, not Start.
 

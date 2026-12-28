@@ -787,7 +787,7 @@ fn recreate(
     let swap = match nanosb_host::supervisor::disk_swap::set_aside(&starting) {
         Ok(swap) => swap,
         Err(e) => {
-            let msg = format!("The damaged disk of {sandbox} could not be replaced: {e}");
+            let msg = format!("The disk of {sandbox} could not be replaced: {e}");
             recreate_failed(app, pane.as_ref(), &prepared, &msg);
             return Err(ApiError::new(ApiErrorCode::Conflict, msg));
         }
@@ -810,12 +810,19 @@ fn recreate(
         // Before anything else may start it.
         let disk = match (swap, ok) {
             (Some(swap), true) => {
-                swap.done();
+                let why = swap.why();
+                if let Some(kept) = swap.done() {
+                    let kept = kept.display();
+                    super::app::notify(
+                        app,
+                        format!("The old disk of {name} {why}. It is kept at {kept}, with the installed packages and other files that are only there."),
+                    );
+                }
                 String::new()
             }
             (Some(swap), false) if swap.kept_at().is_none() => String::new(),
             (Some(swap), false) => match swap.undo() {
-                Ok(()) => " Its damaged disk was put back.".to_string(),
+                Ok(()) => " Its old disk was put back.".to_string(),
                 Err(kept) => format!(" Careful: {kept}."),
             },
             (None, _) => String::new(),

@@ -67,6 +67,15 @@ impl CredentialStore {
         }
     }
 
+    /// One that asks `docker-credential-<helper>` in `dir`. (Its test has a script for one.)
+    #[cfg(all(test, unix))]
+    pub(crate) fn asking(dir: &std::path::Path, helper: &str) -> Self {
+        let mut store = Self::empty();
+        store.default_helper = Some(helper.to_string());
+        store.helpers_in = Some(dir.to_path_buf());
+        store
+    }
+
     /// Load credentials from default Docker config locations
     pub fn load() -> Result<Self> {
         let config_paths = Self::default_config_paths();

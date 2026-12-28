@@ -237,7 +237,7 @@ export class NsbTextField extends KindField {
               @input=${this.onInput}
               @compositionend=${this.onInput}
               @change=${() => emit<ValueDetail>(this, "change", { value: this.value })}
-              @blur=${() => (this.touched = true)}
+              @blur=${() => this.left()}
             ></textarea>`
           : html`<input
               part="input"
@@ -262,7 +262,7 @@ export class NsbTextField extends KindField {
               @input=${this.onInput}
               @compositionend=${this.onInput}
               @change=${() => emit<ValueDetail>(this, "change", { value: this.value })}
-              @blur=${() => (this.touched = true)}
+              @blur=${() => this.left()}
               @keydown=${this.onKey}
             />`}
         <slot name="suffix"></slot>
