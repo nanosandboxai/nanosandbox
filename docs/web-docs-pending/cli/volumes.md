@@ -94,7 +94,11 @@ nanosb cloud sharing on
 nanosb volume link home
 ```
 
-`link` first shows what is sent and asks. **All files in the volume are sent**, also secrets such as `~/.ssh`, `~/.aws` or `.env`. Look at them before you say yes. The volume is encrypted, saved now, and saved again each time a sandbox that writes to it stops. The upload runs in the background, and a stop does not wait for it.
+`link` first shows what is sent and asks. **All files in the volume are sent**, also secrets. The question lists the files whose names are known for secrets, such as `.ssh/id_ed25519` or `.env`. Only names are looked at, so think of other files too. What you deleted is not sent. The volume is encrypted, saved now, and saved again each time a sandbox that writes to it stops. The upload runs in the background, and a stop does not wait for it.
+
+When a file that looks like a secret comes later, it is sent as well, and `nanosb cloud status` names it.
+
+A linked volume cannot grow. Make it as large as you need before you link it.
 
 The **CLOUD** column of `nanosb volume ls` shows where each volume stands:
 

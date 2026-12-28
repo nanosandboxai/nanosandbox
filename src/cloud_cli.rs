@@ -6,7 +6,9 @@ use std::path::PathBuf;
 
 use nanosb_host::sharing::{Link, Sharing};
 use nanosb_protocol::VolumeInfo;
+use nanosb_volume_sync::clean;
 use nanosb_volume_sync::client::{self, Ask};
+use runtime::config::volume_helper::SecretFiles;
 use serde::Serialize;
 
 use crate::supervisor::volumes::VolumeRegistry;
@@ -20,11 +22,30 @@ fn home() -> PathBuf {
 pub fn sync_process() -> anyhow::Result<()> {
     let store = nanosb_volume_sync::credential::SystemKeyStore;
     let roots = runtime::image::trusted_roots();
-    if std::env::args().nth(2).as_deref() == Some(client::REGISTER) {
-        return nanosb_volume_sync::process::register(&home(), &store, &roots);
+    match std::env::args().nth(2).as_deref() {
+        Some(client::REGISTER) => {
+            return nanosb_volume_sync::process::register(&home(), &store, &roots)
+        }
+        Some(clean::CLEAN) => return clean_process(),
+        _ => {}
     }
     nanosb_platform::process::detach_current_process();
     nanosb_volume_sync::process::run(&home(), Box::new(store), roots)
+}
+
+/// Clean the disk that the third argument names ([`clean::clean`]).
+fn clean_process() -> anyhow::Result<()> {
+    let disk = std::env::args_os().nth(3).map(PathBuf::from);
+    let disk = disk.ok_or_else(|| anyhow::anyhow!("which disk?"))?;
+    // Whoever started this has ended, and nobody needs the disk any more.
+    std::thread::spawn(|| {
+        let _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
+        std::process::exit(1);
+    });
+    let found = crate::volume_helper::clean_copy(&VolumeRegistry::new(), &disk)
+        .map_err(anyhow::Error::msg)?;
+    println!("{}", serde_json::to_string(&found)?);
+    Ok(())
 }
 
 /// Go on with what waits to be sent, for example after a restart of the device.
@@ -46,6 +67,8 @@ pub struct CloudState {
     /// Why the last save did not get through.
     pub problem: Option<String>,
     pub notice: Option<String>,
+    /// Files that look like secrets and came after the volume was linked.
+    pub new_secrets: Vec<String>,
 }
 
 fn state_of(name: &str, link: Option<Link>, sharing: &Sharing) -> CloudState {
@@ -56,6 +79,7 @@ fn state_of(name: &str, link: Option<Link>, sharing: &Sharing) -> CloudState {
         cloud_id: linked.map(|l| l.volume.to_string()),
         saved_at_ms: linked.and_then(|l| l.saved_at_ms),
         problem: linked.and_then(|l| l.problem.clone()),
+        new_secrets: linked.map_or(Vec::new(), |l| l.new_secrets.clone()),
         notice: link.and_then(|l| l.notice),
     }
 }
@@ -115,6 +139,11 @@ impl Status {
             ));
             let more = [&v.problem, &v.notice].into_iter().flatten();
             lines.extend(more.map(|text| format!("    {text}")));
+            if !v.new_secrets.is_empty() {
+                lines.push("    These files came after the link and look like secrets:".into());
+                let paths = v.new_secrets.iter();
+                lines.extend(paths.map(|path| format!("      {path}")));
+            }
         }
         lines.join("\n")
     }
@@ -125,27 +154,30 @@ pub fn set_sharing(on: bool) -> anyhow::Result<()> {
     client::switch(&home(), on)
 }
 
-/// What the user is asked before a volume is linked.
-pub fn link_question(name: &str) -> anyhow::Result<String> {
+/// What the user is asked before a volume is linked, and the files in it that look like
+/// secrets.
+pub fn link_question(name: &str) -> anyhow::Result<(String, SecretFiles)> {
     nanosb_volume_sync::cloud::active(&home())?;
     let volume = VolumeRegistry::new().get(name)?;
-    // The list of files that look like secrets belongs here (decision V14). Only a VM may
-    // look into a disk, and the helper VM for that is not built (nanosandboxai/cloud#119,
-    // step D), so the user is told to look.
-    Ok(format!(
+    let found = crate::volume_cli::secrets(name)?;
+    let text = format!(
         "Volume '{name}' ({}) will be saved to Nanosandbox Cloud (Azure, Sweden Central) now and at each stop, encrypted.\n\
-         All files in it are sent, also secrets that you or an agent wrote there, such as ~/.ssh, ~/.aws, .env or .netrc.\n\
-         This version cannot look for them: check the volume yourself before you go on.\n\
+         All files in it are sent. What was deleted is not.\n\
+         {}.\n\
          Link it?",
-        crate::volume_cli::usage(&volume)
-    ))
+        crate::volume_cli::usage(&volume),
+        crate::volume_cli::secrets_text(name, &found)
+    );
+    Ok((text, found))
 }
 
-/// Link the volume, and have it sent. Does not wait for the upload.
-pub fn link(name: &str, cloud_name: Option<&str>) -> anyhow::Result<String> {
+/// Link the volume, and have it sent. Does not wait for the upload. `told`: the files
+/// that look like secrets, which the user knows of.
+pub fn link(name: &str, cloud_name: Option<&str>, told: SecretFiles) -> anyhow::Result<String> {
     let ask = Ask::Link {
         volume: name.into(),
         cloud_name: cloud_name.unwrap_or(name).into(),
+        secrets: told.paths,
     };
     let text = client::ask(&home(), &ask, &mut |_| {})?;
     save_all(name)?;

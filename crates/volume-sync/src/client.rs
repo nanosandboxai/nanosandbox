@@ -35,9 +35,11 @@ const ENDS: Duration = Duration::from_secs(5);
 pub enum Ask {
     /// Look for versions that wait to be sent.
     Wake,
+    /// `secrets`: the files that look like secrets, which the user was told of.
     Link {
         volume: String,
         cloud_name: String,
+        secrets: Vec<String>,
     },
     Unlink {
         volume: String,

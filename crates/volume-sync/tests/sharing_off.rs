@@ -87,7 +87,7 @@ fn no_connection_is_opened_unless_all_switches_are_on() {
             is_off(sync.pull(name, None, false, &|_| {}).map(drop));
             is_off(sync.unlink(name));
         }
-        is_off(sync.link("plain", "plain"));
+        is_off(sync.link("plain", "plain", Vec::new()));
         is_off(
             sync.pull(&Uuid::from_u128(3).to_string(), None, true, &|_| {})
                 .map(drop),

@@ -15,6 +15,7 @@ use nanosb_volume::{Arch, Checkpoint, DirStore, Metadata, Reason, Scope, BLOCK_B
 use uuid::Uuid;
 
 use crate::blobs::{Blobs, Kept};
+use crate::clean::clean;
 use crate::cloud::{Cloud, CloudVolume, Roots, Save};
 use crate::credential::Credentials;
 use crate::error::{Error, Result};
@@ -42,8 +43,12 @@ pub struct Sync {
 /// What came of a push.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Pushed {
-    /// The cloud has it, after this many bytes.
-    Saved { bytes: u64 },
+    /// The cloud has it, after this many bytes. `new_secrets`: files that look like
+    /// secrets, and that nobody was told of before.
+    Saved {
+        bytes: u64,
+        new_secrets: Vec<String>,
+    },
     /// There was nothing to send.
     UpToDate,
     /// The right to write was lost, or the volume is gone: what the user should know.
@@ -96,8 +101,9 @@ impl Sync {
     }
 
     /// Link the volume `name` to a new one in the cloud, called `cloud_name`. It never
-    /// joins two that exist (C2).
-    pub fn link(&self, name: &str, cloud_name: &str) -> Result<()> {
+    /// joins two that exist (C2). `secrets`: the files that look like secrets, which the
+    /// user was told of.
+    pub fn link(&self, name: &str, cloud_name: &str, secrets: Vec<String>) -> Result<()> {
         let volume = self.registry.shared(name)?;
         if volume.link()?.is_some() {
             return Err(Error::Not(format!("volume '{name}' is linked already")));
@@ -118,7 +124,8 @@ impl Sync {
             },
             made => made?,
         };
-        Ok(volume.set_link(&Link::new(made.id, cloud.device.id))?)
+        let link = Link::new(made.id, cloud.device.id);
+        Ok(volume.set_link(&Link { secrets, ..link })?)
     }
 
     /// A volume of this name that an earlier link of this device made, whose answer was
@@ -196,7 +203,7 @@ impl Sync {
         if !link.writes {
             return Err(Error::LostRight("this device does not write".into()));
         }
-        let blobs = Blobs::open(cloud, link.volume, true, progress)?;
+        let blobs = Blobs::open(cloud, link.volume, true)?;
         let (generation, current) = blobs.state();
         let mut base = link.base;
         let mut sending = link.sending.clone();
@@ -205,14 +212,17 @@ impl Sync {
             base = current;
             volume.change_link(|l| l.is_saved(current, sent.version.changes))?;
             if sent.version == *waiting {
-                return Ok(Pushed::Saved { bytes: 0 });
+                return Ok(Pushed::Saved {
+                    bytes: 0,
+                    new_secrets: Vec::new(),
+                });
             }
         }
         if current != base {
             return Err(Error::LostRight("the volume has moved on".into()));
         }
         // One that was cut short goes on under its name.
-        let checkpoint = match sending {
+        let mut checkpoint = match sending {
             Some(s) if s.version == *waiting && s.previous == base => s.checkpoint,
             _ => Uuid::now_v7(),
         };
@@ -221,21 +231,30 @@ impl Sync {
         let version = version.ok_or_else(|| {
             Error::Not("the version that should be sent is gone; the next one is sent".into())
         })?;
-        volume.change_link(|l| {
-            l.sending = Some(Sending {
-                checkpoint,
-                version: waiting.clone(),
-                previous: base,
-            })
-        })?;
-        let metadata = metadata(link.volume, checkpoint, base, version);
-        let sent = std::cell::Cell::new(0);
-        let disk = volume.version_disk(&version.id);
+        let (copy, found) = self.clean_copy(volume, version, link.volume)?;
+        let mut new_secrets = Vec::new();
+        volume.change_link(|l| new_secrets = l.found_secrets(found))?;
+        let (mut sent, mut list_is_ours) = (0, false);
         for left in (0..UPLOADS).rev() {
-            match nanosb_volume::save(&blobs, &blobs.keys(), &disk, metadata.clone(), Scope::Full) {
-                Ok(saved) => sent.set(sent.get() + saved.new_bytes),
-                // The list went up before this was cut short. It has the same blocks: it is
-                // of the same version, and made from the same checkpoint.
+            volume.change_link(|l| {
+                l.sending = Some(Sending {
+                    checkpoint,
+                    version: waiting.clone(),
+                    previous: base,
+                })
+            })?;
+            let metadata = metadata(link.volume, checkpoint, base, version, copy.bytes);
+            let saved = blobs.sending(progress, |store| {
+                let keys = blobs.keys();
+                nanosb_volume::save(store, &keys, &copy.path, metadata.clone(), Scope::Full)
+            });
+            match saved {
+                Ok(saved) => {
+                    sent += saved.new_bytes;
+                    list_is_ours = true;
+                }
+                // The list went up before this was cut short. All its blocks did before
+                // it, and it is of the same version and the same checkpoint before that.
                 Err(nanosb_volume::Error::CheckpointExists(_)) => {}
                 Err(e) => return Err(e.into()),
             }
@@ -247,7 +266,14 @@ impl Sync {
                 reason: metadata.reason,
             };
             match cloud.save(link.volume, &save) {
-                Err(Error::BlocksMissing(ids)) if left > 0 => blobs.forget(&ids),
+                Err(Error::BlocksMissing(ids)) if left > 0 => {
+                    blobs.forget(&ids);
+                    // Cleaning gives a few other blocks each time, so what an earlier copy
+                    // lacks may not be in this one: it gets a list of its own.
+                    if !list_is_ours {
+                        checkpoint = Uuid::now_v7();
+                    }
+                }
                 answer => {
                     answer?;
                     break;
@@ -255,7 +281,34 @@ impl Sync {
             }
         }
         volume.change_link(|l| l.is_saved(Some(checkpoint), waiting.changes))?;
-        Ok(Pushed::Saved { bytes: sent.get() })
+        Ok(Pushed::Saved {
+            bytes: sent,
+            new_secrets,
+        })
+    }
+
+    /// A private copy of `version` without what was deleted, and the files in it that look
+    /// like secrets. Only this copy is ever sent.
+    fn clean_copy(
+        &self,
+        volume: &SharedVolume,
+        version: &VolumeCheckpointInfo,
+        id: Uuid,
+    ) -> Result<(Copy, Vec<String>)> {
+        let dir = copies(&self.home);
+        fs::create_dir_all(&dir).map_err(Error::io(&dir))?;
+        let path = dir.join(format!("{id}.raw"));
+        let copy = Copy {
+            // The file of a disk that was full once can be shorter than the disk.
+            bytes: volume.size()?.max(version.disk_bytes),
+            path,
+        };
+        let disk = volume.version_disk(&version.id);
+        copy.remove()?;
+        nanosb_platform::sparse::copy_sparse(&disk, &copy.path).map_err(Error::io(&disk))?;
+        runtime_config::mend_disk(&copy.path, copy.bytes).map_err(Error::io(&copy.path))?;
+        let found = clean(&self.home, &copy.path)?;
+        Ok((copy, found.paths))
     }
 
     /// Give the right to write to the cloud, after everything was sent. The id of the
@@ -503,7 +556,7 @@ impl Sync {
         have: Option<&Path>,
         progress: Progress<'_>,
     ) -> Result<Option<Fetched>> {
-        let blobs = Blobs::open(cloud, volume.id, false, progress)?;
+        let blobs = Blobs::open(cloud, volume.id, false)?;
         let (generation, Some(checkpoint)) = blobs.state() else {
             return Ok(None);
         };
@@ -523,20 +576,23 @@ impl Sync {
                 _ => {}
             }
         }
-        self.check_space(&blobs, &Checkpoint::load(&blobs, &keys, checkpoint)?)?;
-        let store = Kept {
-            folder: DirStore::open(dir.join("blocks"))?,
-            from: &blobs,
+        let list = Checkpoint::load(&blobs, &keys, checkpoint)?;
+        self.check_space(&blobs, &list)?;
+        let lacks = nanosb_volume::missing(&keys, &list, have)?;
+        let (path, blocks) = (dir.join("disk.raw"), dir.join("blocks"));
+        let restore = || {
+            let folder = DirStore::open(&blocks)?;
+            blobs.fetch(&lacks, &folder, progress)?;
+            let from = &blobs;
+            let store = Kept { from, folder };
+            let limit = blobs.disk_limit();
+            nanosb_volume::restore(&store, &keys, checkpoint, limit, have, &path)
+                .map_err(Error::from)
         };
-        let path = dir.join("disk.raw");
-        let restore =
-            || nanosb_volume::restore(&store, &keys, checkpoint, blobs.disk_limit(), have, &path);
         let metadata = match restore() {
-            Err(nanosb_volume::Error::Damaged { .. }) => {
+            Err(Error::Checkpoint(nanosb_volume::Error::Damaged { .. })) => {
                 // Perhaps only what an earlier download has left here.
-                let blocks = dir.join("blocks");
                 fs::remove_dir_all(&blocks).map_err(Error::io(&blocks))?;
-                DirStore::open(&blocks)?;
                 restore()?
             }
             restored => restored?,
@@ -578,6 +634,44 @@ fn gone(volume: &SharedVolume) -> Result<String> {
     Ok(notice)
 }
 
+/// The private copies that are on their way.
+fn copies(home: &Path) -> PathBuf {
+    cloud_dir(home).join("outgoing")
+}
+
+/// Remove the copies that a process has left which was ended.
+pub(crate) fn remove_copies(home: &Path) -> Result<()> {
+    let dir = copies(home);
+    match fs::remove_dir_all(&dir) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(Error::io(&dir)(e)),
+        _ => Ok(()),
+    }
+}
+
+/// A private copy of a disk. Its file goes with this.
+struct Copy {
+    path: PathBuf,
+    bytes: u64,
+}
+
+impl Copy {
+    fn remove(&self) -> Result<()> {
+        match fs::remove_file(&self.path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(Error::io(&self.path)(e)),
+            _ => Ok(()),
+        }
+    }
+}
+
+impl Drop for Copy {
+    fn drop(&mut self) {
+        // The next start of the process removes it then.
+        if let Err(e) = self.remove() {
+            eprintln!("nanosb: a copy stays: {e}");
+        }
+    }
+}
+
 struct Fetched {
     path: PathBuf,
     checkpoint: Uuid,
@@ -610,12 +704,13 @@ fn metadata(
     checkpoint: Uuid,
     previous: Option<Uuid>,
     version: &VolumeCheckpointInfo,
+    disk_bytes: u64,
 ) -> Metadata {
     Metadata {
         checkpoint,
         volume,
         previous,
-        disk_bytes: version.disk_bytes,
+        disk_bytes,
         arch: arch(),
         uid: DEVELOPER,
         gid: DEVELOPER,

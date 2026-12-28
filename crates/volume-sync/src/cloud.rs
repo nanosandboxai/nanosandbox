@@ -48,6 +48,9 @@ impl Net {
             // An answer never sends a credential somewhere else.
             .max_redirects(0)
             .max_redirects_will_error(false)
+            // As many as pass at once, so that none has to connect again.
+            .max_idle_connections(2 * crate::blobs::AT_ONCE)
+            .max_idle_connections_per_host(crate::blobs::AT_ONCE)
             .timeout_connect(Some(Duration::from_secs(20)))
             // A block of 1 MiB passes at 4 KiB/s. After a sleep of the device a
             // connection that is gone is noticed by it.

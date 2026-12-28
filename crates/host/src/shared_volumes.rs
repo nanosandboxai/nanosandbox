@@ -220,7 +220,7 @@ impl SharedVolume {
     }
 
     /// How large the disk is. Its file can be shorter ([`runtime_config::mend_disk`]).
-    fn size(&self) -> Result<u64> {
+    pub fn size(&self) -> Result<u64> {
         let disk = self.disk();
         let file = fs::metadata(&disk).map_err(at(&disk))?.len();
         Ok(file.max(runtime_config::shared_volume_bytes(&disk).unwrap_or(0)))

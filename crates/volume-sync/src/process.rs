@@ -45,6 +45,14 @@ fn say(what: &str) {
     eprintln!("{} {what}", now.map(|d| d.as_secs()).unwrap_or_default());
 }
 
+/// What is added to the words about a save that sent new files which look like secrets.
+fn about_secrets(paths: &[String]) -> String {
+    match paths.is_empty() {
+        true => String::new(),
+        false => format!(". New files in it look like secrets: {}", paths.join(", ")),
+    }
+}
+
 struct Process {
     sync: Sync,
     /// One transfer at a time for each volume.
@@ -91,6 +99,7 @@ pub fn run(home: &Path, credentials: Box<dyn Credentials>, roots: Roots) -> anyh
         std::fs::File::create(&log)?;
     }
     end_with_the_switch(home);
+    crate::transfer::remove_copies(home)?;
     nanosb_platform::process::lower_priority();
     let listener = LocalListener::bind(&socket(home))?;
     let process = Arc::new(Process {
@@ -194,8 +203,12 @@ impl Process {
         let sync = &self.sync;
         let done = match &ask {
             Ask::Wake => Ok(String::new()),
-            Ask::Link { volume, cloud_name } => self.alone(volume, || {
-                sync.link(volume, cloud_name)?;
+            Ask::Link {
+                volume,
+                cloud_name,
+                secrets,
+            } => self.alone(volume, || {
+                sync.link(volume, cloud_name, secrets.clone())?;
                 Ok(format!("volume '{volume}' is linked to the cloud"))
             }),
             Ask::Unlink { volume } => self.alone(volume, || {
@@ -208,7 +221,10 @@ impl Process {
                 let text = match sync.push(volume, progress)? {
                     Pushed::Ended(why) => return Ok(why),
                     Pushed::UpToDate => format!("volume '{volume}' is saved in the cloud already"),
-                    Pushed::Saved { .. } => format!("volume '{volume}' is saved in the cloud"),
+                    Pushed::Saved { new_secrets, .. } => format!(
+                        "volume '{volume}' is saved in the cloud{}",
+                        about_secrets(&new_secrets)
+                    ),
                 };
                 if !hand_over {
                     return Ok(text);
@@ -253,8 +269,11 @@ impl Process {
                 }
                 idle_since = Instant::now();
                 match self.alone(&name, || self.sync.push(&name, &|_| {})) {
-                    Ok(Pushed::Saved { bytes }) => {
-                        say(&format!("volume '{name}' is saved, {bytes} bytes sent"));
+                    Ok(Pushed::Saved { bytes, new_secrets }) => {
+                        let secrets = about_secrets(&new_secrets);
+                        say(&format!(
+                            "volume '{name}' is saved, {bytes} bytes sent{secrets}"
+                        ));
                         wait = RETRY.0;
                     }
                     Ok(Pushed::UpToDate) => {}

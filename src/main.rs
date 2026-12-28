@@ -1405,7 +1405,7 @@ mod cli {
                 cloud_name,
                 yes,
             } => {
-                let question = cloud::link_question(&name)?;
+                let (question, secrets) = cloud::link_question(&name)?;
                 let agreed = yes
                     || match answer_to(&question)? {
                         Some(answer) => answer,
@@ -1414,7 +1414,10 @@ mod cli {
                 if !agreed {
                     anyhow::bail!("volume '{name}' was not linked");
                 }
-                told(cloud::link(&name, cloud_name.as_deref())?)
+                if yes && !secrets.paths.is_empty() {
+                    eprintln!("{}", volumes::secrets_text(&name, &secrets));
+                }
+                told(cloud::link(&name, cloud_name.as_deref(), secrets)?)
             }
             VolumeAction::Unlink { name } => told(cloud::unlink(&name)?),
             VolumeAction::Push { name, hand_over } => {

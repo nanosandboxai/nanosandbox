@@ -12,6 +12,7 @@
 //! Azure are replaced.
 #![cfg(target_os = "macos")]
 
+use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -20,6 +21,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
+use nanosb_ext4::reader::Ext4Image;
+use nanosb_ext4::{ImageBuilder, ImageOptions, Metadata};
 use nanosb_host::shared_volumes::SharedVolume;
 use nanosb_host::sharing::{Link, Sharing};
 use nanosb_host::volumes::{volumes_in, VolumeRegistry};
@@ -199,7 +202,6 @@ impl Cloud {
         }
         // Go needed the real home; what follows must not see it.
         own_keychain(&dir);
-        let port = storage.rsplit(':').next().unwrap();
         let mut server = Command::new(dir.join("api"))
             .current_dir(&api)
             .env(
@@ -207,7 +209,8 @@ impl Cloud {
                 format!("postgres://postgres:test@{db}/postgres?sslmode=disable"),
             )
             .env("AZURITE_ADDRESS", &storage)
-            .env("STORAGE_URL", format!("https://{host}:{port}"))
+            .env("STORAGE_HOST", host)
+            .env("CERTIFICATES", &dir)
             .stdout(Stdio::piped())
             .stderr(File::create(dir.join("api.log")).unwrap())
             .spawn()
@@ -235,6 +238,25 @@ impl Cloud {
     fn test(&self, what: &str) -> String {
         let url = format!("{}/test/{what}", self.url);
         run(Command::new("curl").args(["-sf", "-X", "POST", &url]))
+    }
+
+    /// Each request to the storage takes this much longer.
+    fn delay(&self, ms: u32) {
+        self.test(&format!("delay?ms={ms}"));
+    }
+
+    /// How many blocks were uploaded since this was asked last.
+    fn uploads(&self) -> usize {
+        self.test("uploads").parse().unwrap()
+    }
+
+    /// How many blocks are stored for a volume, and how many of them, opened with its key,
+    /// hold `text`.
+    fn search(&self, volume: uuid::Uuid, text: &str) -> (usize, usize) {
+        let answer = self.test(&format!("search?volume={volume}&text={text}"));
+        let found: serde_json::Value = serde_json::from_str(&answer).unwrap();
+        let number = |name: &str| found[name].as_u64().unwrap() as usize;
+        (number("blocks"), number("found"))
     }
 
     fn sign_in(&self, user: &str) -> UserSession {
@@ -287,7 +309,9 @@ fn volumes_are_shared_with_the_cloud() {
         "sandboxes",
         a_sandbox_goes_on_with_the_files_of_another_device,
     );
+    check("deleted data", what_was_deleted_stays_on_the_device);
     check("secrets", no_secret_is_written_down);
+    check("speed", transfers_on_a_slow_way);
 }
 
 struct Device {
@@ -331,14 +355,33 @@ impl Device {
         self.volume(name).link().unwrap().unwrap()
     }
 
-    /// What a sandbox does that writes `bytes` at `at` MiB, and stops.
+    /// What a sandbox does that writes `bytes` to the file `at`, and stops. The files lie on
+    /// the disk in the order of their names, so an earlier one stays where it is.
     fn sandbox(&self, name: &str, at: usize, bytes: &[u8]) -> Option<String> {
+        self.write(name, &format!("file {at:03}"), bytes);
+        self.stopped(name)
+    }
+
+    fn write(&self, name: &str, file: &str, bytes: &[u8]) {
         let v = self.volume(name);
         v.begin_writing().unwrap();
-        let mut disk = File::options().write(true).open(v.disk()).unwrap();
-        disk.seek(SeekFrom::Start((at * MIB) as u64)).unwrap();
-        disk.write_all(bytes).unwrap();
-        drop(disk);
+        let mut files = self.files(name);
+        files.insert(file.into(), bytes.into());
+        let new = self.home.join("new.raw");
+        let mut image = ImageBuilder::create(&new, ImageOptions::writable(DISK)).unwrap();
+        for (path, mut content) in files.iter().map(|(p, c)| (p, &c[..])) {
+            let meta = Metadata::with_mode(0o644);
+            image.add_file(path, &meta, &mut content).unwrap();
+        }
+        image.finish().unwrap();
+        // libkrun cuts the file of a disk whose last blocks are free.
+        let disk = File::options().write(true).open(&new).unwrap();
+        disk.set_len(DISK - MIB as u64).unwrap();
+        fs::rename(&new, v.disk()).unwrap();
+    }
+
+    fn stopped(&self, name: &str) -> Option<String> {
+        let v = self.volume(name);
         let told = v.end_writing(&self.home, &self.volumes).unwrap();
         client::wake(&self.home).unwrap();
         told
@@ -352,6 +395,7 @@ impl Device {
         self.ask(Ask::Link {
             volume: name.into(),
             cloud_name: name.into(),
+            secrets: Vec::new(),
         })
         .unwrap();
         self.push(name, false).unwrap();
@@ -373,12 +417,13 @@ impl Device {
         })
     }
 
-    /// Wait until the background work is done: nothing waits to be sent.
+    /// Wait until the background work is done: nothing waits to be sent, and work that
+    /// cannot be sent any more is in a volume of its own.
     fn settled(&self, name: &str) -> Link {
         let until = Instant::now() + Duration::from_secs(60);
         loop {
             let link = self.link(name);
-            if link.waiting.is_none() {
+            if link.waiting.is_none() && (link.writes || !link.is_unsaved()) {
                 return link;
             }
             assert!(Instant::now() < until, "not sent: {link:?}\n{}", self.log());
@@ -390,8 +435,23 @@ impl Device {
         fs::read_to_string(self.home.join("cloud/sync.log")).unwrap()
     }
 
-    fn disk(&self, name: &str) -> Vec<u8> {
-        fs::read(self.volume(name).disk()).unwrap()
+    /// The files on the disk of a volume. The disk itself is not the same on two devices:
+    /// what was sent is a clean copy.
+    fn files(&self, name: &str) -> BTreeMap<String, Vec<u8>> {
+        let mut out = BTreeMap::new();
+        let mut image = Ext4Image::open(self.volume(name).disk()).unwrap();
+        image
+            .walk(&mut |image, path, inode| {
+                if !inode.is_dir() {
+                    let mut content = Vec::new();
+                    image.read_content(inode, &mut content)?;
+                    let path = String::from_utf8_lossy(path);
+                    out.insert(path.trim_start_matches('/').to_string(), content);
+                }
+                Ok(())
+            })
+            .unwrap();
+        out
     }
 
     /// Run `nanosb` as the user of this device does.
@@ -430,8 +490,16 @@ fn noise(mib: usize, seed: u64) -> Vec<u8> {
         .collect()
 }
 
-fn same(a: &[u8], b: &[u8]) {
-    assert!(a == b, "the disks differ");
+fn same(a: &BTreeMap<String, Vec<u8>>, b: &BTreeMap<String, Vec<u8>>) {
+    assert!(a == b, "{:?} is not {:?}", a.keys(), b.keys());
+}
+
+/// The blocks that were uploaded before `change`, and for it alone.
+fn first_then(cloud: &Cloud, change: impl FnOnce(), device: &Device) -> (usize, usize) {
+    let before = cloud.uploads();
+    change();
+    device.settled("shop");
+    (before, cloud.uploads())
 }
 
 fn a_volume_goes_from_device_to_device_and_back(cloud: &Cloud) {
@@ -447,15 +515,16 @@ fn a_volume_goes_from_device_to_device_and_back(cloud: &Cloud) {
     laptop.sandbox("shop", 9, b"edited");
     let link = laptop.settled("shop");
     assert!(!link.is_unsaved() && link.writes, "{link:?}");
-    // Only what changed was sent.
-    let log = laptop.log();
-    let sent = log
-        .lines()
-        .rev()
-        .find(|l| l.contains("bytes sent"))
-        .unwrap();
-    let sent: usize = sent.split(' ').rev().nth(2).unwrap().parse().unwrap();
-    assert!(sent > 0 && sent < 2 * MIB, "{sent} bytes for one block");
+    // Only what changed was sent, and what cleaning touches.
+    let (all, sent) = first_then(
+        cloud,
+        || drop(laptop.sandbox("shop", 11, b"small")),
+        &laptop,
+    );
+    assert!(
+        all >= 7 && sent < 6,
+        "{sent} blocks for one small file, {all} before"
+    );
 
     // While the laptop writes, the desktop does not get it.
     let id = link.volume.to_string();
@@ -466,13 +535,15 @@ fn a_volume_goes_from_device_to_device_and_back(cloud: &Cloud) {
     laptop.push("shop", true).unwrap();
     assert!(laptop.volume("shop").begin_writing().is_err());
     desktop.pull(&id, None, false).unwrap();
-    same(&laptop.disk("shop"), &desktop.disk("shop"));
+    let disk = fs::metadata(desktop.volume("shop").disk()).unwrap();
+    assert_eq!(disk.len(), DISK, "the disk has its whole size");
+    same(&laptop.files("shop"), &desktop.files("shop"));
 
     // And back, into the volume that is there.
     desktop.sandbox("shop", 100, &noise(2, 2));
     desktop.push("shop", true).unwrap();
     laptop.pull("shop", None, false).unwrap();
-    same(&laptop.disk("shop"), &desktop.disk("shop"));
+    same(&laptop.files("shop"), &desktop.files("shop"));
     assert_eq!(
         laptop.names(),
         ["shop"],
@@ -488,6 +559,7 @@ fn a_volume_goes_from_device_to_device_and_back(cloud: &Cloud) {
     let taken = desktop.ask(Ask::Link {
         volume: "notes".into(),
         cloud_name: "Notes".into(),
+        secrets: Vec::new(),
     });
     assert!(taken.unwrap_err().to_string().contains("--as"));
     laptop.push("notes", true).unwrap();
@@ -520,7 +592,7 @@ fn whoever_lost_the_right_keeps_the_work_as_a_copy(cloud: &Cloud) {
     // The laptop is off, and changes something.
     client::switch(&laptop.home, false).unwrap();
     laptop.sandbox("shop", 20, b"only on the laptop");
-    let theirs = laptop.disk("shop");
+    let theirs = laptop.files("shop");
     desktop.pull(&id, None, true).unwrap();
     desktop.sandbox("shop", 30, b"on the desktop");
     desktop.settled("shop");
@@ -533,14 +605,14 @@ fn whoever_lost_the_right_keeps_the_work_as_a_copy(cloud: &Cloud) {
     assert_eq!(names.len(), 2, "{names:?}");
     assert!(names[1].starts_with("shop (from laptop, "), "{names:?}");
     assert!(link.notice.unwrap().contains(&names[1]));
-    same(&laptop.disk(&names[1]), &theirs);
+    same(&laptop.files(&names[1]), &theirs);
     let refused = laptop.volume("shop").begin_writing().unwrap_err();
     assert!(refused.to_string().contains(&names[1]), "{refused}");
     // The other one was not touched, and the laptop can continue it.
     desktop.push("shop", true).unwrap();
     laptop.pull("shop", None, false).unwrap();
-    same(&laptop.disk("shop"), &desktop.disk("shop"));
-    same(&laptop.disk(&names[1]), &theirs);
+    same(&laptop.files("shop"), &desktop.files("shop"));
+    same(&laptop.files(&names[1]), &theirs);
 }
 
 /// `$NANOSB_HOME` was restored from a backup, so one device exists twice (C1).
@@ -559,18 +631,18 @@ fn a_device_that_exists_twice_replaces_nothing(cloud: &Cloud) {
     one.sandbox("shop", 20, b"one");
     one.settled("shop");
     twin.sandbox("shop", 20, b"twin");
-    let work = twin.disk("shop");
+    let work = twin.files("shop");
     let link = twin.settled("shop");
     assert!(!link.writes);
     let names = twin.names();
     assert_eq!(names.len(), 2, "{names:?}\n{}", twin.log());
-    same(&twin.disk(&names[1]), &work);
+    same(&twin.files(&names[1]), &work);
     // The first one goes on, and the twin can have its version.
     one.sandbox("shop", 21, b"goes on");
     one.settled("shop");
     assert_eq!(one.names(), ["shop"]);
     twin.pull("shop", None, false).unwrap();
-    same(&twin.disk("shop"), &one.disk("shop"));
+    same(&twin.files("shop"), &one.files("shop"));
 }
 
 fn a_save_goes_on_where_it_was_cut_short(cloud: &Cloud) {
@@ -584,28 +656,37 @@ fn a_save_goes_on_where_it_was_cut_short(cloud: &Cloud) {
     client::switch(&laptop.home, false).unwrap();
     laptop.sandbox("shop", 10, &noise(200, 7));
     // Sharing goes off in the middle: the process ends at once.
+    cloud.delay(50);
+    cloud.uploads();
     client::switch(&laptop.home, true).unwrap();
     while laptop.link("shop").sending.is_none() {
         std::thread::sleep(Duration::from_millis(10));
     }
-    std::thread::sleep(Duration::from_millis(400));
+    std::thread::sleep(Duration::from_millis(500));
     client::switch(&laptop.home, false).unwrap();
     let link = laptop.link("shop");
     assert!(link.waiting.is_some() && link.sending.is_some());
     let log = laptop.log();
     std::thread::sleep(Duration::from_secs(1));
-    assert_eq!(laptop.log(), log, "something still runs");
+    let before = cloud.uploads();
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(
+        (laptop.log(), cloud.uploads()),
+        (log, 0),
+        "something still runs"
+    );
+    cloud.delay(0);
 
     // The next access has ended before it is used, and then blocks are missing.
     cloud.test("end-access");
     client::switch(&laptop.home, true).unwrap();
-    let sent = laptop.settled("shop").sending;
-    assert_eq!(sent, None);
-    let log = laptop.log();
-    let bytes = log.lines().last().unwrap().split(' ').rev().nth(2).unwrap();
-    let after: usize = bytes.parse().unwrap();
-    eprintln!("{after} of {} bytes were left after the cut", 200 * MIB);
-    assert!(after > 0 && after < 200 * MIB, "{after}");
+    assert_eq!(laptop.settled("shop").sending, None);
+    let after = cloud.uploads();
+    eprintln!("{before} blocks before the cut, {after} after it");
+    assert!(before > 0 && after < 200, "{before} and {after}");
+    assert!(before + after < 220, "{before} and {after}: sent twice");
+    let copies = fs::read_dir(laptop.home.join("cloud/outgoing")).unwrap();
+    assert_eq!(copies.count(), 0, "a private copy is left");
 
     cloud.test("lose-blocks");
     laptop.sandbox("shop", 10, &noise(3, 8));
@@ -615,7 +696,7 @@ fn a_save_goes_on_where_it_was_cut_short(cloud: &Cloud) {
     cloud.test("end-access");
     let id = laptop.link("shop").volume.to_string();
     desktop.pull(&id, None, false).unwrap();
-    same(&laptop.disk("shop"), &desktop.disk("shop"));
+    same(&laptop.files("shop"), &desktop.files("shop"));
     assert!(!desktop.home.join("cloud/incoming").join(id).exists());
 }
 
@@ -648,30 +729,45 @@ fn a_sandbox_goes_on_with_the_files_of_another_device(cloud: &Cloud) {
     };
     one.cli(&["volume", "create", "shop", "--size", "256m"]);
     started(&one, "a");
-    let write = "cd /home/developer; echo one > a; echo upper > README; echo lower > readme";
+    let write = "cd /home/developer; echo one > a; echo upper > README; echo lower > readme; \
+                 echo x > .env; dd if=/dev/urandom of=big bs=1M count=40 2>/dev/null; \
+                 yes marker-of-a-file-that-went | head -c 3000000 > gone; sync; rm gone; sync";
     one.cli(&["exec", "a", "--", "sh", "-c", write]);
     // Nobody can be asked here, and nothing is linked without a yes.
     let out = one.nanosb(&["volume", "link", "shop"]);
     let said = String::from_utf8_lossy(&out.stderr);
     assert!(!out.status.success() && said.contains("--yes"), "{said}");
-    assert!(said.contains("secrets"), "{said}");
+    assert!(said.contains("look like secrets:\n  .env\n"), "{said}");
     assert!(one.volume("shop").link().unwrap().is_none());
+    cloud.uploads();
 
     // Linked while the sandbox runs, and sent again when it stops.
     one.cli(&["volume", "link", "shop", "--yes"]);
     let first = one.settled("shop");
     assert!(first.base.is_some() && first.is_unsaved());
+    let all = cloud.uploads();
     one.cli(&[
         "exec",
         "a",
         "--",
         "sh",
         "-c",
-        "echo more >> /home/developer/a",
+        "echo more >> /home/developer/a; echo x > /home/developer/.netrc",
     ]);
     one.cli(&["stop", "a"]);
     let link = one.settled("shop");
     assert!(link.base != first.base && !link.is_unsaved(), "{link:?}");
+    // Of a disk that a sandbox used, only what changed is sent again.
+    let sent = cloud.uploads();
+    eprintln!("{all} blocks at first, {sent} after a small change");
+    assert!(all >= 40 && sent <= 12, "{sent} of {all}");
+    let id = link.volume;
+    assert_eq!(cloud.search(id, "marker-of-a-file-that-went").1, 0);
+    // A new file that looks like a secret stops nothing, and the user sees it. The one he
+    // was asked about is not told again.
+    let said = one.cli(&["cloud", "status"]);
+    assert!(said.contains("look like secrets:\n      .netrc"), "{said}");
+    assert!(!said.contains(".env"), "{said}");
     let said = one.cli(&["volume", "ls"]);
     assert!(said.contains("linked, saved"), "{said}");
     assert!(!one.nanosb(&["volume", "rm", "shop"]).status.success());
@@ -704,6 +800,79 @@ fn a_sandbox_goes_on_with_the_files_of_another_device(cloud: &Cloud) {
     assert!(!nanosb_platform::sys::is_locked(&one.home.join("cloud/sync.lock")).unwrap());
     let said = one.cli(&["cloud", "status"]);
     assert!(said.contains("shop: paused"), "{said}");
+}
+
+/// What was deleted is still in the free blocks of a disk. None of it is in a block that
+/// was ever uploaded, and a disk that cannot be cleaned is not sent.
+fn what_was_deleted_stays_on_the_device(cloud: &Cloud) {
+    let laptop = cloud.device(&cloud.sign_in("vera"), "laptop");
+    laptop.create("shop");
+    laptop.write("shop", "file", b"marker-that-is-there");
+    let disk = laptop.volume("shop").disk();
+    let mut file = File::options().write(true).open(&disk).unwrap();
+    for at in [100, 200] {
+        file.seek(SeekFrom::Start((at * MIB) as u64)).unwrap();
+        file.write_all(&b"marker-that-went ".repeat(100_000))
+            .unwrap();
+    }
+    laptop.stopped("shop");
+    laptop.link_to_cloud("shop");
+    let id = laptop.link("shop").volume;
+    // The search finds what is there, and the disk here does have the other one.
+    let (blocks, found) = cloud.search(id, "marker-that-is-there");
+    assert!(blocks > 0 && found > 0, "{found} of {blocks}");
+    assert_eq!(cloud.search(id, "marker-that-went"), (blocks, 0));
+    let version = laptop.volume("shop").checkpoints().unwrap().remove(0);
+    let version = fs::read(laptop.volume("shop").version_disk(&version.id)).unwrap();
+    let went = b"marker-that-went";
+    assert!(version[100 * MIB..101 * MIB].starts_with(went));
+
+    // No file system: the helper cannot clean it.
+    cloud.uploads();
+    let v = laptop.volume("shop");
+    v.begin_writing().unwrap();
+    fs::write(&disk, b"no file system").unwrap();
+    laptop.stopped("shop");
+    let e = laptop.push("shop", false).unwrap_err().to_string();
+    assert!(e.contains("not cleaned, so nothing was sent"), "{e}");
+    assert_eq!(cloud.uploads(), 0);
+    let link = laptop.link("shop");
+    assert!(link.waiting.is_some() && link.problem.is_some());
+}
+
+/// How long 100 MiB take when each request to the storage takes 50 ms longer.
+fn transfers_on_a_slow_way(cloud: &Cloud) {
+    let user = cloud.sign_in("wim");
+    let (laptop, desktop) = (
+        cloud.device(&user, "laptop"),
+        cloud.device(&user, "desktop"),
+    );
+    for (ms, seed) in [(0, 1), (50, 2)] {
+        let name = format!("speed {ms}");
+        laptop.create(&name);
+        laptop.link_to_cloud(&name);
+        client::switch(&laptop.home, false).unwrap();
+        laptop.sandbox(&name, 1, &noise(100, seed));
+        // Cleaning is the same for a disk of any size, and is not the question here.
+        client::switch(&laptop.home, true).unwrap();
+        while laptop.link(&name).sending.is_none() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        cloud.delay(ms);
+        let began = Instant::now();
+        laptop.settled(&name);
+        let push = began.elapsed().as_secs_f32();
+        cloud.delay(0);
+        laptop.push(&name, true).unwrap();
+        cloud.delay(ms);
+        let began = Instant::now();
+        let id = laptop.link(&name).volume.to_string();
+        desktop.pull(&id, None, false).unwrap();
+        let pull = began.elapsed().as_secs_f32();
+        cloud.delay(0);
+        same(&laptop.files(&name), &desktop.files(&name));
+        eprintln!("100 MiB with {ms} ms more for each request: push {push:.1} s, pull {pull:.1} s");
+    }
 }
 
 /// No file of a device holds its credential, a key or an access, whatever went wrong.

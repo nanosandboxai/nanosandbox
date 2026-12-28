@@ -9,6 +9,7 @@
 //! before every request, and only a link leads to the storage of a volume.
 
 pub mod blobs;
+pub mod clean;
 pub mod client;
 pub mod cloud;
 pub mod credential;

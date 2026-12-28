@@ -111,6 +111,13 @@ pub struct Link {
     pub problem: Option<String>,
     /// What the user should know, until the next time that the volume is saved or pulled.
     pub notice: Option<String>,
+    /// The files that look like secrets which the user was told of when the volume was
+    /// linked. They are names only.
+    #[serde(default)]
+    pub secrets: Vec<String>,
+    /// Those that came later, for the user to see.
+    #[serde(default)]
+    pub new_secrets: Vec<String>,
     /// The link is over, and this only keeps the notice.
     pub ended: bool,
 }
@@ -130,6 +137,8 @@ impl Link {
             sending: None,
             problem: None,
             notice: None,
+            secrets: Vec::new(),
+            new_secrets: Vec::new(),
             ended: false,
         }
     }
@@ -165,6 +174,15 @@ impl Link {
         }
         self.problem = None;
         self.notice = None;
+    }
+
+    /// These files look like secrets now. Returns those that nobody was told of yet.
+    pub fn found_secrets(&mut self, found: Vec<String>) -> Vec<String> {
+        let mut late = found;
+        late.retain(|path| !self.secrets.contains(path));
+        let before = std::mem::replace(&mut self.new_secrets, late.clone());
+        late.retain(|path| !before.contains(path));
+        late
     }
 
     /// The state of a volume with this link, in the words of the documentation.
@@ -586,6 +604,23 @@ mod tests {
         assert_eq!(left.notice.as_deref(), Some("gone"));
         v.check_free().unwrap();
         v.remove().unwrap();
+    }
+
+    #[test]
+    fn only_new_secrets_are_told() {
+        let mut link = Link::new(Uuid::from_u128(5), device().id);
+        link.secrets = vec![".env".into()];
+        let mut found = |paths: &[&str]| {
+            let new = link.found_secrets(paths.iter().map(|p| p.to_string()).collect());
+            (new, link.new_secrets.clone())
+        };
+        let no = Vec::<String>::new();
+        assert_eq!(found(&[".env"]), (no.clone(), no.clone()));
+        let one = vec![".netrc".to_string()];
+        assert_eq!(found(&[".env", ".netrc"]), (one.clone(), one.clone()));
+        assert_eq!(found(&[".env", ".netrc"]), (no.clone(), one));
+        // Gone, it is not shown any more.
+        assert_eq!(found(&[".env"]), (no.clone(), no));
     }
 
     #[test]
