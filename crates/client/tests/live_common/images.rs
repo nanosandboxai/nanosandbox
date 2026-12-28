@@ -33,12 +33,26 @@ fn tries<E: Display>(
             Ok(()) => return Ok(()),
             Err(e) => said.push(format!("{n}. {e}")),
         }
-        eprintln!("pull {image}: {}", said[said.len() - 1]);
+        // Seen in CI also when the next one does it: the product tries again itself.
+        eprintln!("{}", warning(image, &said[said.len() - 1]));
         if n < 3 {
             std::thread::sleep(pause * n);
         }
     }
     Err(said.join("\n"))
+}
+
+/// A line of its own that GitHub Actions shows as a warning of the run.
+fn warning(image: &str, said: &str) -> String {
+    let said = format!("pull {image}: {said}").replace('%', "%25");
+    let said = said.replace('\r', "%0D").replace('\n', "%0A");
+    format!("\n::warning title=An image needed another pull::{said}")
+}
+
+#[test]
+fn a_failed_pull_is_one_line_that_ci_shows() {
+    let line = "\n::warning title=An image needed another pull::pull i: 1. 5%25%0Aof it";
+    assert_eq!(warning("i", "1. 5%\nof it"), line);
 }
 
 #[test]

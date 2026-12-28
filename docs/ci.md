@@ -178,7 +178,8 @@ has what is used often; for another image look first that it is there.
 
 A registry has a hiccup now and then. A suite pulls the image of its sandboxes before
 the first one with `pull_once` (`live_common/images.rs`): once in a run, three tries, and
-when none does it, every test fails with what the registry said.
+when none does it, every test fails with what the registry said. A try that fails is a
+warning of the run, so that one which the product should have managed itself is seen.
 
 ### The SDKs' live tests
 
