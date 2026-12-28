@@ -360,7 +360,12 @@ mod tests {
     /// Only the sandbox's own name is changed, whatever is in it.
     #[test]
     fn a_fork_changes_its_own_name_and_no_other() {
-        for (old, new) in [("web", "web-fork"), (r#"a"b""#, r#"it's "2""#)] {
+        // (Windows has no file with a quote in its name.)
+        let odd = match cfg!(windows) {
+            true => ("a b", "it's 2"),
+            false => (r#"a"b""#, r#"it's "2""#),
+        };
+        for (old, new) in [("web", "web-fork"), odd] {
             let tmp = tempfile::tempdir().unwrap();
             let root = tmp.path().canonicalize().unwrap();
             let (from, to) = (root.join(old), root.join(new));
