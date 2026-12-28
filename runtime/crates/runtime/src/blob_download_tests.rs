@@ -37,6 +37,12 @@ enum How {
     Wrong,
     /// Its first half is not that of the rest.
     WrongHalf,
+    /// The manifest, not the blob: this status so many times, with these words. (0: half
+    /// an answer.)
+    Manifest(u16, usize, &'static str),
+    /// It gives a token first, and nothing without one. So many times that it is asked
+    /// for one: this.
+    Token(u16, usize, &'static str),
 }
 
 struct Registry {
@@ -80,6 +86,7 @@ fn serve(stream: TcpStream, how: How, parts: bool, config_too: bool, asked: &Ato
             return;
         }
         let mut range = None;
+        let mut token = false;
         loop {
             let mut line = String::new();
             from.read_line(&mut line).unwrap();
@@ -87,6 +94,7 @@ fn serve(stream: TcpStream, how: How, parts: bool, config_too: bool, asked: &Ato
                 break;
             }
             let line = line.to_lowercase();
+            token |= line.trim() == "authorization: bearer t0";
             if let Some(r) = line.trim().strip_prefix("range: bytes=") {
                 range = r.trim_end_matches('-').parse::<usize>().ok();
             }
@@ -111,6 +119,35 @@ fn serve(stream: TcpStream, how: How, parts: bool, config_too: bool, asked: &Ato
             let (digest, size) = (sha(bytes), bytes.len());
             format!(r#"{{"mediaType":"{kind}","digest":"{digest}","size":{size}}}"#)
         };
+        if let How::Token(code, times, says) = how {
+            if path.starts_with("/token") {
+                match asked.fetch_add(1, Ordering::SeqCst) {
+                    n if n < times => {
+                        answer(&format!("{code} No"), "", says.as_bytes(), says.len())
+                    }
+                    _ => answer("200 OK", "", br#"{"token":"t0"}"#, 14),
+                }
+                .ok();
+                continue;
+            }
+            if !token {
+                let here = from.get_ref().local_addr().unwrap();
+                let where_ = format!("Bearer realm=\"http://{here}/token\",service=\"s\"");
+                let more = format!("WWW-Authenticate: {where_}\r\n");
+                answer("401 No", &more, b"", 0).ok();
+                continue;
+            }
+        }
+        if let (true, How::Manifest(code, times, says)) = (path.contains("/manifests/"), how) {
+            if asked.fetch_add(1, Ordering::SeqCst) < times {
+                if code == 0 {
+                    answer("200 OK", "", b"{", 100).ok();
+                    return;
+                }
+                answer(&format!("{code} No"), "", says.as_bytes(), says.len()).ok();
+                continue;
+            }
+        }
         if path.contains("/manifests/") {
             let kind = "application/vnd.oci.image.manifest.v1+json";
             let manifest = format!(
@@ -347,6 +384,73 @@ async fn a_layer_that_stays_away_is_asked_for_three_times() {
         assert_eq!(r.asked.load(Ordering::SeqCst), 3, "{how:?}: {why}");
         assert_eq!(blobs(home.path()), Vec::<String>::new());
     }
+}
+
+const LIMIT: &str = r#"{"errors":[{"code":"TOOMANYREQUESTS","message":"You have reached your unauthenticated pull rate limit."}]}"#;
+
+#[tokio::test]
+async fn a_manifest_is_asked_for_again_only_when_that_may_help() {
+    const GONE: &str = r#"{"errors":[{"code":"MANIFEST_UNKNOWN","message":"no such tag"}]}"#;
+    let always = usize::MAX;
+    for (how, asked, says) in [
+        // Half an answer, and the server's own trouble. (The fourth is the layer.)
+        (How::Manifest(0, 2, ""), 4, None),
+        (How::Manifest(503, 2, "busy"), 4, None),
+        (How::Manifest(502, always, "busy"), 3, Some("busy")),
+        (How::Manifest(404, always, GONE), 1, Some("no such tag")),
+        (How::Manifest(404, always, "gone"), 1, Some("gone")),
+        (How::Manifest(401, always, ""), 1, Some("Not authorized")),
+        (
+            How::Manifest(403, always, "not yours"),
+            1,
+            Some("not yours"),
+        ),
+        (How::Manifest(429, always, LIMIT), 1, Some("rate limit")),
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let r = registry(how, true, false);
+        let done = pull(&r, home.path(), false).await.0;
+        match says {
+            None => assert_eq!(done, Ok(()), "{how:?}"),
+            Some(says) => {
+                let why = done.unwrap_err();
+                assert!(why.contains(says), "{how:?}: {why}");
+            }
+        }
+        assert_eq!(r.asked.load(Ordering::SeqCst), asked, "{how:?}");
+    }
+}
+
+/// Of the manifest and of a layer alike.
+#[tokio::test]
+async fn a_pull_limit_says_what_helps() {
+    for how in [How::Manifest(429, 1, LIMIT), How::Status(429)] {
+        let home = tempfile::tempdir().unwrap();
+        let r = registry(how, true, false);
+        let why = pull(&r, home.path(), false).await.0.unwrap_err();
+        for part in ["for each address", "in a certain time", "docker login"] {
+            assert!(why.contains(part), "{how:?}, no {part:?}: {why}");
+        }
+    }
+}
+
+/// The registry only says 401 then: `oci-client` asks it without a token.
+#[tokio::test]
+async fn a_token_that_does_not_come_is_asked_for_again() {
+    let home = tempfile::tempdir().unwrap();
+    let r = registry(How::Token(503, 1, "<html>busy</html>"), true, false);
+    assert_eq!(pull(&r, home.path(), false).await.0, Ok(()));
+    assert_eq!(
+        r.asked.load(Ordering::SeqCst),
+        3,
+        "two for it, and the layer"
+    );
+    // A refusal is one: what it says is told.
+    let says = r#"{"details":"incorrect username or password"}"#;
+    let r = registry(How::Token(401, usize::MAX, says), true, false);
+    let why = pull(&r, home.path(), false).await.0.unwrap_err();
+    assert!(why.contains("Not authorized"), "{why}");
+    assert!(why.contains("incorrect username"), "{why}");
 }
 
 /// The config is a blob too; and the layers that came stay when it does not.

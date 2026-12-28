@@ -1356,55 +1356,35 @@ impl ImageManager {
 
         // Step 1: Pull manifest only (fast metadata operation)
         // This also handles multi-arch image index resolution via platform_resolver
-        // Retry up to 3 times for transient registry/network errors
         let manifest_start = Instant::now();
-        let mut last_err = None;
-        let mut manifest_result = None;
-        for attempt in 1..=3u32 {
-            match client.pull_image_manifest(&reference, &auth).await {
-                Ok(result) => {
-                    manifest_result = Some(result);
-                    break;
+        let got = blob_download::manifest(client, &reference, &auth).await;
+        let (manifest, manifest_digest) = match got {
+            Ok(got) => got,
+            Err(mut msg) => {
+                if let Some(notice) = self.sign_in_notice() {
+                    msg = format!("{msg}. {notice}");
                 }
-                Err(e) => {
-                    let err_msg = blob_download::said(&e);
-                    if attempt < 3 {
-                        debug!(
-                            "Manifest fetch attempt {}/3 failed: {}, retrying...",
-                            attempt, err_msg
-                        );
-                        tokio::time::sleep(std::time::Duration::from_millis(500 * attempt as u64))
-                            .await;
-                    }
-                    last_err = Some(err_msg);
+                // Registry unreachable or the reference is gone: an image whose
+                // manifest record and every layer are cached can still start.
+                if let Some(cached) = self.cached_pull(&image_ref) {
+                    warn!(
+                        "Registry unavailable for {} ({}); using the cached image",
+                        image_ref.full_ref(),
+                        msg
+                    );
+                    return Ok(cached);
                 }
-            }
-        }
-        let Some((manifest, manifest_digest)) = manifest_result else {
-            let mut msg = last_err.unwrap_or_else(|| "unknown error".to_string());
-            if let Some(notice) = self.sign_in_notice() {
-                msg = format!("{msg}. {notice}");
-            }
-            // Registry unreachable or the reference is gone: an image whose
-            // manifest record and every layer are cached can still start.
-            if let Some(cached) = self.cached_pull(&image_ref) {
-                warn!(
-                    "Registry unavailable for {} ({}); using the cached image",
+                error!(
+                    "Failed to fetch manifest for {}: {}",
                     image_ref.full_ref(),
                     msg
                 );
-                return Ok(cached);
+                return Err(Error::ImagePullFailed(format!(
+                    "{}: {}",
+                    image_ref.full_ref(),
+                    msg
+                )));
             }
-            error!(
-                "Failed to fetch manifest for {}: {}",
-                image_ref.full_ref(),
-                msg
-            );
-            return Err(Error::ImagePullFailed(format!(
-                "{}: {}",
-                image_ref.full_ref(),
-                msg
-            )));
         };
         debug!("Manifest fetched in {:?}", manifest_start.elapsed());
 
