@@ -295,12 +295,35 @@ class AttachConcurrentTest < Minitest::Test
   end
 
   def test_an_error_during_a_send_that_fails_is_not_lost
-    r = reader
-    @session.resize(1, 24)
-    got = result(background { @session.send_input("x" * (16 << 20)) })
-    assert_kind_of NanosbError, got
-    assert_equal "io", got.code
-    assert_equal [], result(r), "the error was given out twice"
+    [false, true].each do |reads| # somebody else
+      r = reader if reads
+      @session.resize(1, 24)
+      got = result(background { @session.send_input("x" * (16 << 20)) })
+      assert_kind_of NanosbError, got
+      assert_equal "io", got.code
+      assert_equal [], result(r || background { @session.read_events.to_a }), "the error was given out twice"
+      teardown
+      setup
+    end
+  end
+
+  # A send fails, and the connection does not end: with and without somebody who
+  # reads. One that fails for another reason fails at once.
+  def test_a_reason_that_never_comes_is_not_waited_for
+    [[Errno::ETIMEDOUT, 0], [Errno::EPIPE, 0.5]].each do |error, least|
+      [false, true].each do |reads|
+        r = reader if reads
+        @session.instance_variable_get(:@conn).define_singleton_method(:send_msg) { |_| raise error }
+        began = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        assert_kind_of error, result(background { @session.send_input("x") })
+        took = Process.clock_gettime(Process::CLOCK_MONOTONIC) - began
+        assert_includes least..(least + 5), took
+        @session.close
+        assert_kind_of StandardError, result(r) if reads
+        teardown
+        setup
+      end
+    end
   end
 
   # Also with another writer: no frame of it comes between them.

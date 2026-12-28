@@ -10,6 +10,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -173,15 +174,60 @@ func TestAttachErrorWhileReaderAndWriterWait(t *testing.T) {
 }
 
 func TestAttachErrorDuringASendThatFailsIsNotLost(t *testing.T) {
-	session := consoleSession(t)
-	reader := readToEnd(session)
-	if err := session.Resize(1, 24); err != nil {
-		t.Fatalf("resize: %v", err)
+	for _, reads := range []bool{false, true} { // somebody else
+		session := consoleSession(t)
+		var reader <-chan readResult
+		if reads {
+			reader = readToEnd(session)
+		}
+		if err := session.Resize(1, 24); err != nil {
+			t.Fatalf("resize: %v", err)
+		}
+		big := []byte(strings.Repeat("x", 16<<20))
+		wantCode(t, within(t, inBackground(func() error { return session.SendInput(big) })), "io")
+		if !reads {
+			reader = readToEnd(session)
+		}
+		if got := within(t, reader); got.err != nil {
+			t.Fatalf("the error was given out twice: %v", got.err)
+		}
 	}
-	big := []byte(strings.Repeat("x", 16<<20))
-	wantCode(t, within(t, inBackground(func() error { return session.SendInput(big) })), "io")
-	if got := within(t, reader); got.err != nil {
-		t.Fatalf("the error was given out twice: %v", got.err)
+}
+
+// brokenWrites is a connection that ends for no reader.
+type brokenWrites struct {
+	net.Conn
+	err error
+}
+
+func (b brokenWrites) Write([]byte) (int, error) { return 0, b.err }
+
+// A send fails, and the connection does not end: with and without somebody who
+// reads. One that fails for another reason fails at once.
+func TestAttachReasonThatNeverComesIsNotWaitedFor(t *testing.T) {
+	for _, c := range []struct {
+		err   error
+		least time.Duration
+	}{{os.ErrDeadlineExceeded, 0}, {syscall.EPIPE, 500 * time.Millisecond}} {
+		for _, reads := range []bool{false, true} {
+			session := consoleSession(t)
+			session.Conn.Sock = brokenWrites{session.Conn.Sock, c.err}
+			var reader <-chan readResult
+			if reads {
+				reader = readToEnd(session)
+			}
+			began := time.Now()
+			if err := within(t, inBackground(func() error { return session.SendInput([]byte("x")) })); !errors.Is(err, c.err) {
+				t.Fatalf("got %v, want %v", err, c.err)
+			}
+			if took := time.Since(began); took < c.least || took > c.least+5*time.Second {
+				t.Fatalf("%v, somebody reads: %v: %v", c.err, reads, took)
+			}
+			session.Close()
+			if reads && within(t, reader).err == nil {
+				t.Fatal("the reader got an end, not an error")
+			}
+		}
 	}
 }
 

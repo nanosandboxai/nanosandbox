@@ -9,6 +9,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -723,11 +724,32 @@ class AttachConcurrentTest(unittest.TestCase):
         self.assertEqual(reader(), [], "the error was given out twice")
 
     def test_an_error_during_a_send_that_fails_is_not_lost(self) -> None:
-        reader = self._reader()
-        self.session.resize(1, 24)
-        got = self._background(lambda: self.session.send_input(b"x" * (16 << 20)))()
-        self.assertEqual(getattr(got, "code", got), "io")
-        self.assertEqual(reader(), [], "the error was given out twice")
+        for reads in (False, True):  # somebody else
+            self.setUp()
+            reader = self._reader() if reads else lambda: self.session.read_events() or []
+            self.session.resize(1, 24)
+            got = self._background(lambda: self.session.send_input(b"x" * (16 << 20)))()
+            self.assertEqual(getattr(got, "code", got), "io")
+            self.assertEqual(reader(), [], "the error was given out twice")
+
+    def test_a_reason_that_never_comes_is_not_waited_for(self) -> None:
+        """A send fails, and the connection does not end: with and without somebody
+        who reads. One that fails for another reason fails at once."""
+        reader = None
+        for error, least in ((socket.timeout("slow"), 0), (BrokenPipeError(), 0.5)):
+            for reads in (False, True):
+                if reads:
+                    self.setUp()
+                    reader = self._reader()
+                with mock.patch.object(self.session._conn, "send", side_effect=error):
+                    began = time.monotonic()
+                    self.assertIs(self._background(lambda: self.session.send_input(b"x"))(), error)
+                took = time.monotonic() - began
+                self.assertTrue(least <= took < least + 5, took)
+                self.session.close()
+                if reads:
+                    self.assertIsInstance(reader(), Exception)
+            self.setUp()
 
     def test_a_large_input_goes_in_frames(self) -> None:
         """Also with another writer: no frame of it comes between them."""

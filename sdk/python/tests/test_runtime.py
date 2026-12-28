@@ -394,6 +394,26 @@ class InstallTest(_Release):
                 self.assertFalse(lock.exists())
 
     @unittest.skipIf(os.name == "nt", "the lock goes with its process there")
+    def test_a_call_that_waits_ends_when_the_runtime_is_there(self):
+        """Not only when the lock is free: a runtime that is there is enough."""
+        lock = self.home / ".ensure-runtime.lock"
+
+        def other(path):
+            if path.endswith(self.bundle.name):
+                lock.mkdir(parents=True)
+                (lock / f"{os.getpid()}.x").touch()
+                self.helper.parent.mkdir()
+                self.helper.write_bytes(b"the other's")
+                self.helper.chmod(0o755)
+
+        with mock.patch.object(Quiet, "before", staticmethod(other)):
+            began = time.monotonic()
+            said = self.provision()
+        self.assertEqual(said.returncode, 0, said.stderr)
+        self.assertLess(time.monotonic() - began, 10)
+        self.assertEqual([p.name for p in lock.iterdir()], [f"{os.getpid()}.x"])
+
+    @unittest.skipIf(os.name == "nt", "the lock goes with its process there")
     def test_a_lock_taken_meanwhile_is_not_taken_over(self):
         """A call finds the lock of a killed one; by the time it acts on that,
         another call has taken the lock over and installs."""

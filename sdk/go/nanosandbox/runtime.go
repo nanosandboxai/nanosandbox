@@ -136,6 +136,10 @@ fi
 # if no other one is there then. It is held for a moment only: a file whose process
 # is gone, or that is minutes old, is left from a call that was killed, and removed.
 # That can never hit the file of another call, whoever has the lock by then.
+# Two can still install at once when the one with the lock looks gone and is not: its
+# computer slept, it is another user's, it runs on another computer that shares this
+# folder, or a file server's clock is minutes off. Both then put the same files in
+# place, each by a rename, and the helper last.
 lock="$home/.ensure-runtime.lock"
 mine="$lock/$$.${stage##*.}"
 holder=""
@@ -153,6 +157,8 @@ held_by_another() {
 trap 'rm -rf "$tmp" "$stage"; rm -f "$mine"; rmdir "$lock" 2>/dev/null || true' EXIT
 tries=0
 while :; do
+  # The one that is waited for has done it.
+  [ -x "$bin" ] && exit 0
   if ! held_by_another; then
     if mkdir -p "$lock" 2>/dev/null && { : > "$mine"; } 2>/dev/null && ! held_by_another; then break; fi
     rm -f "$mine"

@@ -514,6 +514,7 @@ public final class Sandbox {
          * the helper refuses a frame that is too long.
          */
         private static final int INPUT_CHUNK = 16 * 1024;
+        private static final long HANG_UP_WAIT_MS = 1000;
 
         private final Connection conn;
         /** Guest events read while waiting for an ack, for {@link #readEvents()}. */
@@ -573,9 +574,20 @@ public final class Sandbox {
 
         /**
          * Sending failed with {@code e}: the helper hung up. It may have said why:
-         * reads what it sent, and throws its error if there is one.
+         * reads what it sent, and throws its error if there is one. That is there
+         * already, or never comes: after a second the connection is closed.
          */
         private IOException hungUp(IOException e) throws NanosbError {
+            Thread limit = new Thread(() -> {
+                try {
+                    Thread.sleep(HANG_UP_WAIT_MS);
+                    conn.close();
+                } catch (InterruptedException read) {
+                    // It ended in time.
+                }
+            }, "nanosandbox-hang-up");
+            limit.setDaemon(true);
+            limit.start();
             try {
                 while (!ended) {
                     readFrame();
@@ -586,6 +598,8 @@ public final class Sandbox {
                 }
             } catch (IOException end) {
                 // Nothing more can be read.
+            } finally {
+                limit.interrupt();
             }
             return e;
         }

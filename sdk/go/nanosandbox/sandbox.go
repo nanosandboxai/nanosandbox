@@ -5,7 +5,9 @@ package nanosandbox
 
 import (
 	"math"
+	"os"
 	"sync"
+	"time"
 	"unicode/utf8"
 )
 
@@ -595,9 +597,11 @@ func (s *AttachSession) sendRequest(req JsonValue) (int, error) {
 	if err := s.Conn.Send(req); err != nil {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		// The helper hung up. It may have said why: that is read first, by
+		// A helper that hung up may have said why: that is read first, by
 		// whoever reads.
-		_ = s.await(func() bool { return false })
+		if hungUp(err) {
+			_ = s.awaitUntil(func() bool { return false }, time.Now().Add(hangUpWait))
+		}
 		s.sent--
 		if s.failure != nil && s.answersRequest {
 			return 0, s.takeFailure()
@@ -610,17 +614,44 @@ func (s *AttachSession) sendRequest(req JsonValue) (int, error) {
 // await waits until done or the end of the stream, reading the connection
 // while nobody else does. Called with mu held.
 func (s *AttachSession) await(done func() bool) error {
+	return s.awaitUntil(done, time.Time{})
+}
+
+// hangUpWait is how long what the helper said before it hung up is waited for:
+// it is there already, or never comes.
+const hangUpWait = time.Second
+
+// awaitUntil is await with a limit, if there is one.
+func (s *AttachSession) awaitUntil(done func() bool, limit time.Time) error {
 	if s.changed == nil {
 		s.changed = sync.NewCond(&s.mu)
 	}
+	if !limit.IsZero() {
+		wake := time.AfterFunc(time.Until(limit), func() {
+			// (The lock: not between the look at the clock and the wait.)
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			s.changed.Broadcast()
+		})
+		defer wake.Stop()
+	}
 	for !done() && !s.ended {
+		if !limit.IsZero() && !time.Now().Before(limit) {
+			return os.ErrDeadlineExceeded
+		}
 		if s.reading {
 			s.changed.Wait()
 			continue
 		}
 		s.reading = true
 		s.mu.Unlock()
+		if !limit.IsZero() {
+			s.Conn.Sock.SetReadDeadline(limit)
+		}
 		frame, err := s.Conn.Recv()
+		if !limit.IsZero() {
+			s.Conn.Sock.SetReadDeadline(time.Time{})
+		}
 		s.mu.Lock()
 		s.reading = false
 		s.changed.Broadcast()

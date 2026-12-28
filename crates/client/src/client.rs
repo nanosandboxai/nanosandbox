@@ -1554,7 +1554,7 @@ impl AttachSession {
             return Err(Error::unexpected("attach stream has ended"));
         }
         if let Err(e) = self.conn.send(req) {
-            return Err(self.hung_up(e));
+            return Err(self.send_failed(e));
         }
         loop {
             match self.conn.next_response()? {
@@ -1580,11 +1580,12 @@ impl AttachSession {
         }
     }
 
-    /// Sending failed with `e`: the helper hung up. It may have said why: reads
+    /// Sending failed with `e`. A helper that hung up may have said why: reads
     /// what it sent, and returns its error if there is one.
-    fn hung_up(&mut self, e: Error) -> Error {
-        while !self.ended {
-            match self.conn.next_response() {
+    fn send_failed(&mut self, e: Error) -> Error {
+        let until = Instant::now() + HANG_UP_WAIT;
+        while self.conn.hung_up && !self.ended {
+            match self.conn.next_response_until(until) {
                 Ok(Some(Response::Error(said))) => {
                     self.ended = true;
                     return Error::Protocol(said);
@@ -1641,6 +1642,10 @@ pub const INPUT_CHUNK: usize = 64 * 1024;
 /// 16 ms.
 const TIMER_SLACK: Duration = Duration::from_millis(50);
 
+/// How long what the helper said before it hung up is waited for: it is there
+/// already, or never comes.
+const HANG_UP_WAIT: Duration = Duration::from_secs(1);
+
 /// Send all of `input`, as text, in frames; an empty one too is a frame.
 fn input_frames(input: &[u8], mut send: impl FnMut(String) -> Result<()>) -> Result<()> {
     let text = String::from_utf8_lossy(input);
@@ -1696,7 +1701,7 @@ impl ExecPtySession {
             return Err(Error::unexpected("exec pty stream has ended"));
         }
         if let Err(e) = self.conn.send(req) {
-            return Err(self.hung_up(e));
+            return Err(self.send_failed(e));
         }
         loop {
             match self.conn.next_response()? {
@@ -1718,11 +1723,12 @@ impl ExecPtySession {
         }
     }
 
-    /// Sending failed with `e`: the helper hung up. It may have said why: reads
+    /// Sending failed with `e`. A helper that hung up may have said why: reads
     /// what it sent, and returns its error if there is one.
-    fn hung_up(&mut self, e: Error) -> Error {
-        while !self.ended {
-            match self.conn.next_response() {
+    fn send_failed(&mut self, e: Error) -> Error {
+        let until = Instant::now() + HANG_UP_WAIT;
+        while self.conn.hung_up && !self.ended {
+            match self.conn.next_response_until(until) {
                 Ok(Some(Response::Error(said))) => {
                     self.ended = true;
                     return Error::Protocol(said);
@@ -2494,6 +2500,68 @@ mod tests {
             helper.join().unwrap();
             let _ = std::fs::remove_file(&path);
         }
+    }
+
+    /// A session that is attached to a helper of its own, with a write timeout of
+    /// 300 ms; the helper has answered and leaves its end to the test.
+    fn attached(name: &str) -> (AttachSession, nanosb_platform::local::LocalStream) {
+        use nanosb_platform::local::LocalListener;
+        use nanosb_protocol::{read_message, write_message, PROTOCOL_VERSION};
+        let path = std::env::temp_dir().join(format!("nsb-{name}{}.sock", std::process::id()));
+        let listener = LocalListener::bind(&path).unwrap();
+        let helper = std::thread::spawn(move || {
+            let mut stream = listener.accept().unwrap();
+            let mut r = std::io::BufReader::new(stream.try_clone().unwrap());
+            let _: Option<Request> = read_message(&mut r, &mut String::new()).unwrap();
+            let hello = Response::HelloOk(HelloResponse {
+                protocol: PROTOCOL_VERSION.into(),
+                helper_version: "test".into(),
+                capabilities: Capability::all().to_vec(),
+            });
+            write_message(&mut stream, &hello).unwrap();
+            stream
+        });
+        let mut conn = Connection::dial_with_timeout(&path, Duration::from_millis(300)).unwrap();
+        conn.clear_read_timeout().unwrap();
+        let session = AttachSession {
+            conn,
+            pending: Default::default(),
+            ended: false,
+        };
+        let _ = std::fs::remove_file(&path);
+        (session, helper.join().unwrap())
+    }
+
+    /// A helper that is there but reads nothing: the send fails by its own limit.
+    #[test]
+    fn a_send_to_a_helper_that_stalls_ends() {
+        let (mut session, _helper) = attached("stall");
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            // The first ones fit into the connection: they wait for no ack.
+            while session
+                .conn
+                .send(&AttachResize { cols: 1, rows: 1 })
+                .is_ok()
+            {}
+            let _ = tx.send(session.send_input(&[b'x'; INPUT_CHUNK]).unwrap_err());
+        });
+        let err = rx.recv_timeout(Duration::from_secs(10)).expect("it hangs");
+        assert_eq!(err.code(), Some(nanosb_protocol::ErrorCode::Transport));
+    }
+
+    /// A write that says that the helper hung up, while the connection does not end:
+    /// a reason is waited for a moment only.
+    #[test]
+    fn a_reason_that_never_comes_is_not_waited_for() {
+        let (mut session, _helper) = attached("silent");
+        session.conn.hung_up = true;
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(session.send_failed(Error::unexpected("write")).to_string());
+        });
+        let err = rx.recv_timeout(Duration::from_secs(10)).expect("it hangs");
+        assert!(err.contains("write"), "{err}");
     }
 
     /// Input after the end fails at once: nothing is sent, and no answer of a

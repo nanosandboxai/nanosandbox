@@ -338,6 +338,12 @@ module Nanosandbox
     # that is too long.
     INPUT_CHUNK = 64 * 1024
 
+    # What a send fails with when the helper has hung up.
+    HUNG_UP = [Errno::EPIPE, Errno::ECONNRESET, Errno::ENOTCONN].freeze
+    # How long what it said before is waited for: it is there already, or never
+    # comes.
+    HANG_UP_WAIT = 1.0
+
     def initialize(conn)
       @conn = conn
       @typing = Mutex.new # held for a whole input: no other comes between its frames
@@ -425,9 +431,9 @@ module Nanosandbox
           @conn.send_msg(message)
         rescue StandardError => e
           @lock.synchronize do
-            # The helper hung up. It may have said why: that is read first, by
+            # A helper that hung up may have said why: that is read first, by
             # whoever reads.
-            read_to_the_end if e.is_a?(IOError) || e.is_a?(SystemCallError)
+            read_to_the_end if HUNG_UP.any? { |gone| e.is_a?(gone) }
             @sent -= 1
             raise_failure if @failure && @answers_request
           end
@@ -439,15 +445,22 @@ module Nanosandbox
 
     # Waits until the block holds or the stream ends, reading the connection
     # while nobody else does. Called with @lock held.
-    def await
+    # With `limit` that many seconds at most.
+    def await(limit = nil)
+      ends = now + limit if limit
       until yield || @ended
+        left = ends - now if ends
+        raise Errno::ETIMEDOUT if left && left <= 0
+
         if @reading
-          @changed.wait(@lock)
+          @changed.wait(@lock, left)
           next
         end
         @reading = true
         @lock.unlock
         begin
+          raise Errno::ETIMEDOUT if left && !@conn.wait_readable(left)
+
           frame = @conn.recv
         ensure
           @lock.lock
@@ -459,9 +472,13 @@ module Nanosandbox
     end
 
     def read_to_the_end
-      await { false }
+      await(HANG_UP_WAIT) { false }
     rescue StandardError
       nil
+    end
+
+    def now
+      Process.clock_gettime(Process::CLOCK_MONOTONIC)
     end
 
     # Keeps one frame. Called with @lock held.
