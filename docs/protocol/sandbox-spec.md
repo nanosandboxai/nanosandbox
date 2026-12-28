@@ -64,11 +64,15 @@ or has a serde default, so a minimal create is `{"image":"alpine"}`.
 | `rootfs` | `Option<RootfsSpec>` | `rootfs` | `None` (skip) | no | — | See [`RootfsSpec`](#rootfsspec). |
 | `patches` | `Vec<RootfsPatch>` | `patches` | `[]` (skip) | no | — | See [`RootfsPatch`](#rootfspatch). |
 | `registry` | `Vec<RegistrySpec>` | `registry` | `[]` (skip) | no | — | See [`RegistrySpec`](#registryspec). |
-| `stat_virtualization` | `Option<StatVirtualization>` | `stat_virtualization` | `None` (skip) | no | — | `strict` \| `relaxed` \| `off`. |
+| `stat_virtualization` | `Option<StatVirtualization>` | `stat_virtualization` | `None` (skip) | no | — | `strict` \| `relaxed` \| `off`. Accepted, and has no effect on any system yet. |
 | `security_profile` | `SecurityProfile` | `security_profile` | `default` | no | — | `default` \| `restricted`. |
 | `security` | `Option<SecurityContext>` | `security` | `None` (skip) | no | — | See [`SecurityContext`](#securitycontext). |
 | `docker` | `Option<DockerConfig>` | `docker` | `None` (skip) | no | — | Docker-in-VM. Absent (or `enabled: false`) means no Docker and no runtime change. See [`DockerConfig`](#dockerconfig). |
 | `agent_config` | `HashMap<String,String>` | `agent_config` | `{}` (skip) | no | — | Inline agent-native config files. Keys are guest-relative to the guest home (e.g. `.omo/omo.jsonc`); values are the raw file body. The host layer writes each file to `<sandbox_dir>/agent-config/<key>` and mounts it at `<home>/<key>` (read-write, single-file). Keys must be relative, non-empty, NUL-free, and contain no `..`, `.`, or empty components; limits are 32 files / 256 KiB each / 1 MiB total; symlinked host parents or targets are rejected. |
+
+The runtime's own configuration (`config.json`) has three more fields that no spec sets.
+They are accepted and have no effect on any system: `max_inodes`, `io_bps` and
+`ssh_pubkey`.
 
 ## `MountSpec`
 
@@ -264,4 +268,4 @@ Example: `{"type":"status","state":"running","pid":4242,"docker":{"state":"ready
 - **`DockerStorageDriver`** — `overlay2` | `vfs` | `fuse-overlayfs`; `fuse-overlayfs` is rejected.
 - **`DockerNetwork`** — `host` | `bridge` | `none` (serde `snake_case`); `none` is rejected.
 - **`DockerState`** — `starting` | `ready` | `restarting` | `failed` | `stopped` (serde `snake_case`).
-- **`StatVirtualization`** — `strict` | `relaxed` | `off` (serde `snake_case`).
+- **`StatVirtualization`** — `strict` | `relaxed` | `off` (serde `snake_case`); no effect yet.
