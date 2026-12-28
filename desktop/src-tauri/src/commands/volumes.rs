@@ -382,21 +382,22 @@ fn check_name(name: &str) -> Result<(), ApiError> {
     crate::validation::field_error("Name", crate::validation::name(name))
 }
 
-/// Create the shared volume `name` with a disk of `size_bytes`.
+/// Create the shared volume `name` with a disk of `size_gb`.
 pub fn create_shared(
     client: &SandboxClient,
     capabilities: &[String],
     name: &str,
-    size_bytes: u64,
+    size_gb: u32,
 ) -> Result<(), ApiError> {
     require_shared_volumes(capabilities)?;
     check_name(name)?;
+    crate::validation::field_error("Size", crate::validation::volume_size_gb(size_gb))?;
     client.volume_create(VolumeSpec {
         name: name.to_string(),
         dir: None,
         disk_image: None,
         fstype: None,
-        quota_bytes: Some(size_bytes),
+        quota_bytes: Some(u64::from(size_gb) << 30),
         managed: true,
     })?;
     Ok(())
@@ -513,12 +514,9 @@ pub async fn volume_remove(app: AppHandle, name: String) -> Result<(), ApiError>
 pub async fn volume_create_shared(
     app: AppHandle,
     name: String,
-    size_bytes: u64,
+    size_gb: u32,
 ) -> Result<(), ApiError> {
-    with_helper(app, move |c, caps| {
-        create_shared(c, caps, &name, size_bytes)
-    })
-    .await
+    with_helper(app, move |c, caps| create_shared(c, caps, &name, size_gb)).await
 }
 
 #[tauri::command]
@@ -962,7 +960,7 @@ mod tests {
         h.push_response(&Response::Volume(shared("shop-copy", None)));
         let c = SandboxClient::connect(h.path()).unwrap();
         let caps = shared_caps();
-        create_shared(&c, &caps, "shop", 16 << 30).unwrap();
+        create_shared(&c, &caps, "shop", 16).unwrap();
         assert!(save(&c, &caps, "shop").unwrap().kept);
         assert!(!versions(&c, &caps, "shop").unwrap()[0].kept);
         restore(&c, &caps, "shop", "c1").unwrap();
@@ -986,6 +984,8 @@ mod tests {
 
         let bad = copy(&c, &caps, "shop", "a b").unwrap_err();
         assert!(bad.message.starts_with("Name: "), "{bad:?}");
+        let bad = create_shared(&c, &caps, "big", 1025).unwrap_err();
+        assert_eq!(bad.message, "Size: Use a value from 1 to 1,024");
     }
 
     /// The page still lists the volumes of such a helper, and says what is missing.
@@ -998,7 +998,7 @@ mod tests {
         let h = FakeHelper::start();
         let c = SandboxClient::connect(h.path()).unwrap();
         for e in [
-            create_shared(&c, &caps(), "v", 1 << 30).unwrap_err(),
+            create_shared(&c, &caps(), "v", 1).unwrap_err(),
             save(&c, &caps(), "v").map(drop).unwrap_err(),
             versions(&c, &caps(), "v").map(drop).unwrap_err(),
             restore(&c, &caps(), "v", "c1").unwrap_err(),

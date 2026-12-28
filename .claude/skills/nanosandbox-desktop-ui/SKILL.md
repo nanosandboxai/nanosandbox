@@ -259,7 +259,7 @@ Every input says what it holds, and a wrong value is never quietly replaced.
   0.5, 0.5 … host RAM (GB; `,` is taken as the decimal separator; a saved
   or agent value off the step or above the RAM is adjusted with a note
   under the field); timeout integer ≥ 1, blank = none; scrollback
-  1,000 … 100,000; sandbox / volume names `name`, 1–63, not `.` / `..`,
+  1,000 … 100,000; shared volume size integer 1 … 1,024 (GB); sandbox / volume names `name`, 1–63, not `.` / `..`,
   starting with a letter or digit; secret names `env-name`, ≤ 63; branch
   `git-ref` + the `git check-ref-format` subset; model any value without
   spaces or control characters, ≤ 128 (one outside the agent's list only

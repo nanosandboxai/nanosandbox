@@ -524,6 +524,7 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
   <button data-s="save-failed">2c⁗ · Work that can't be saved</button>
   <button data-s="ends-with-run">2c⁗⁗ · Files that end with the run</button>
   <button data-s="new">3 · New sandbox</button>
+  <button data-s="new-home">3e′ · New sandbox: the home is in use</button>
   <button data-s="new-res">3e · New sandbox: resources, credentials</button>
   <button data-s="new-invalid">3b · Invalid field</button>
   <button data-s="new-env">3c · Environment picker</button>
@@ -552,6 +553,7 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
   <button data-s="pal">4 · ⌘K palette</button>
   <button data-s="vol">5 · Images &amp; Volumes</button>
   <button data-s="vol-new">5b · Create volume</button>
+  <button data-s="vol-versions">5b′ · Versions of a shared volume</button>
   <button data-s="img-pull">5c · Pull image</button>
   <button data-s="notify">5d · Notifications</button>
   <button data-s="env">5e · Environment</button>
@@ -1501,6 +1503,25 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
     <div class="grp"><h4>Credentials</h4><div class="creds">Uses <span class="chip">ANTHROPIC_API_KEY <svg class="b s"><use href="#b-dot"/></svg></span> <span class="muted">saved in the app (Settings → Provider keys)</span></div></div>
     <div class="grp"><h4>Secrets &amp; variables</h4><div class="picker"><div class="gh">Secrets <span class="n">2 of 3</span><span class="btn ghost"><svg class="b s"><use href="#b-plus"/></svg>New secret</span></div><table><colgroup><col style="width:24px"><col style="width:40%"><col style="width:30%"><col></colgroup><thead><tr><th></th><th>Name</th><th>Variable</th><th>Value</th></tr></thead><tbody><tr><td class="pk"><span class="cbx on"><svg><use href="#b-check"/></svg></span></td><td><span class="nm">GITHUB_TOKEN</span> <span class="chip">default</span></td><td><span class="mono">GITHUB_TOKEN</span></td><td><span class="lk"><svg class="b s"><use href="#b-lock"/></svg>••••••••</span></td></tr><tr class="picked"><td class="pk"><span class="cbx on"><svg><use href="#b-check"/></svg></span></td><td><span class="nm">work-openai</span></td><td><span class="mono">OPENAI_API_KEY</span></td><td><span class="lk"><svg class="b s"><use href="#b-lock"/></svg>••••••••</span></td></tr><tr><td class="pk"><span class="cbx"></span></td><td><span class="nm">personal-openai</span></td><td><span class="mono">OPENAI_API_KEY</span></td><td><span class="miss"><svg class="b s"><use href="#b-lock"/></svg>Value missing</span></td></tr></tbody></table><div class="gh">Environment <span class="n">2 of 3</span><span class="btn ghost"><svg class="b s"><use href="#b-plus"/></svg>New variable</span></div><table><colgroup><col style="width:24px"><col style="width:40%"><col style="width:30%"><col></colgroup><thead><tr><th></th><th>Name</th><th>Variable</th><th>Value</th></tr></thead><tbody><tr><td class="pk"><span class="cbx on"><svg><use href="#b-check"/></svg></span></td><td><span class="nm">NODE_ENV</span> <span class="chip">default</span></td><td><span class="mono">NODE_ENV</span></td><td><span class="mono">development</span></td></tr><tr><td class="pk"><span class="cbx on"><svg><use href="#b-check"/></svg></span></td><td><span class="nm">HTTP_PROXY</span> <span class="chip">default</span></td><td><span class="mono">HTTP_PROXY</span></td><td><span class="mono">http://proxy.internal:3128</span></td></tr><tr><td class="pk"><span class="cbx"></span></td><td><span class="nm">staging-api</span></td><td><span class="mono">API_URL</span></td><td><span class="mono">https://staging.internal</span></td></tr></tbody></table><div class="file"><div class="lab"><span>Env file</span><span class="help">Its variables are read when the sandbox starts.</span></div><span class="btn">Load .env file</span></div></div>
     <div class="cmdline">$ /add claude --model claude-opus-4 --project ~/devdone-labs/nanosandbox --use-env GITHUB_TOKEN <span style="float:right"><svg class="b s"><use href="#b-copy"/></svg> copy</span></div>
+    <footer><span class="btn ghost">Cancel</span><span class="btn primary">Create &amp; open terminal ⌘↵</span></footer>
+  </div></div>
+</div>
+</section>
+
+<section class="screen" id="new-home" data-note="The project's home (3e′). Another sandbox uses the project's home volume: under Project one line says which, with Open for its pane at the right end (only when it has one), then Home: Start with a copy (chosen) | Start with an empty home, with one line of help. When the home is free nothing is asked; one quiet line says that the files of the last sandbox are there. A create that finds out only then (another start was faster, or /add in the palette) asks the same on its pane, which waits (yellow, no failed step): Start with a copy, Start with an empty home, Open, Close pane.">
+<div class="win" data-rail="ws">
+  <div slot="title"></div>
+  <div class="body"><div slot="rail"></div><div class="main"><div class="empty"><div><h3>The home of nanosandbox is in use</h3><p style="font-size:12px">claude-a3f9c1 is using it. Only one sandbox can use it at a time. A copy has the same files, and what changes there stays in the copy.</p><span class="btn primary sm">Start with a copy</span> <span class="btn sm">Start with an empty home</span> <span class="btn sm">Open claude-a3f9c1</span> <span class="btn ghost sm">Close pane</span></div></div></div></div>
+  <div slot="status"></div>
+  <div class="scrim" style="padding-top:24px"><div class="sheet">
+    <header><h3>New sandbox</h3><span style="margin-left:auto" class="kbd">esc</span></header>
+    <div class="grp first"><h4>Project</h4><div class="form">
+      <label>Project</label><div class="pick"><div class="field kf"><span class="v mono">~/devdone-labs/nanosandbox</span><span class="af">(git, clean)</span><svg class="b s"><use href="#b-chev"/></svg></div><span class="btn sm">Choose folder</span></div>
+      <p class="fhelp" style="display:flex;justify-content:space-between;align-items:center;gap:12px;color:var(--warn)">claude-a3f9c1 is using the home of nanosandbox. Only one sandbox can use it at a time.<span class="btn sm">Open claude-a3f9c1</span></p>
+      <label>Home</label><div class="kseg"><span class="on">Start with a copy</span><span>Start with an empty home</span></div>
+      <p class="fhelp">The copy has the same files. What changes there stays in the copy.</p>
+      <label>Project as</label><div class="kseg"><span class="on">Git repo</span><span>Folder</span></div>
+    </div></div>
     <footer><span class="btn ghost">Cancel</span><span class="btn primary">Create &amp; open terminal ⌘↵</span></footer>
   </div></div>
 </div>
@@ -2731,7 +2752,7 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
 </section>
 
 <!-- 5 IMAGES & VOLUMES -->
-<section class="screen" id="vol" data-note="A running pull shows in its image's row (matched by the normalised reference, so alpine:3.19 is docker.io/library/alpine:3.19): Pulled and the row actions give way to a short status (Resolving, Pulling 33 / 72 MB, Extracting), a progress bar (determinate once the size is known) and a Cancel pull icon button. A reference not in the table yet gets a temporary row at the top (Size and Used by —) that becomes the real row on success and goes away on failure or cancel (a notification says which). Images needs new protocol verbs (image/list, pull, remove, prune) behind an `images` capability — until the runtime advertises it, this screen shows a ‘requires runtime ≥ x.y’ banner. Volumes, snapshots and secrets already have protocol verbs.">
+<section class="screen" id="vol" data-note="A running pull shows in its image's row (matched by the normalised reference, so alpine:3.19 is docker.io/library/alpine:3.19): Pulled and the row actions give way to a short status (Resolving, Pulling 33 / 72 MB, Extracting), a progress bar (determinate once the size is known) and a Cancel pull icon button. A reference not in the table yet gets a temporary row at the top (Size and Used by —) that becomes the real row on success and goes away on failure or cancel (a notification says which). Images needs new protocol verbs (image/list, pull, remove, prune) behind an `images` capability — until the runtime advertises it, this screen shows a ‘requires runtime ≥ x.y’ banner. Volumes: Kind is Shared (a disk with saved versions) or On this device (a folder or a disk image). A shared volume says whose home it is, which running sandbox writes to it and when it was last saved; its ••• menu has Save a version, Versions (5b′) and Copy (a dialog with the new name). The others keep Browse. With a runtime helper from before shared volumes a warning banner says what is missing. Snapshots and secrets already have protocol verbs.">
 <div class="win" data-rail="img">
   <div slot="title"></div>
   <div class="body"><div slot="rail"></div>
@@ -2748,12 +2769,14 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
           <tr><td class="pk"><span class="cbx"></span></td><td><b>postgres</b></td><td class="mono">17</td><td>438 MB</td><td>1 sandbox</td><td>1w ago</td><td class="rowact"><span class="ib" title="Pull again"><svg class="b"><use href="#b-refresh"/></svg></span><span class="ib" title="Remove"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
           <tr><td class="pk"><span class="cbx"></span></td><td><b>ubuntu</b></td><td class="mono">24.04</td><td>78 MB</td><td class="muted">unused</td><td>3w ago</td><td class="rowact"><span class="ib" title="Pull again"><svg class="b"><use href="#b-refresh"/></svg></span><span class="ib" title="Remove"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
         </tbody></table>
-      <div class="pagehead" style="padding-top:22px"><h2>Volumes</h2><span class="sub">3 volumes · 2.1 GB</span><div class="r"><span class="btn"><svg class="b"><use href="#b-plus"/></svg>Create volume</span></div></div>
-      <table><thead><tr><th class="pk"><span class="cbx"></span></th><th>Name</th><th>Backing</th><th>Size / quota</th><th>Mounted in</th><th></th></tr></thead>
+      <div class="pagehead" style="padding-top:22px"><h2>Volumes</h2><span class="sub">5 volumes · 6.1 GB</span><div class="r"><span class="btn"><svg class="b"><use href="#b-plus"/></svg>Create volume</span></div></div>
+      <table><thead><tr><th class="pk"><span class="cbx"></span></th><th>Name</th><th>Kind</th><th>Size / quota</th><th>Mounted in</th><th>Last saved</th><th></th></tr></thead>
         <tbody>
-          <tr><td class="pk"><span class="cbx"></span></td><td><b>pg-data</b></td><td class="mono">disk-image · ext4</td><td>1.8 GB / 10 GB</td><td>pg-test:/var/lib/postgresql</td><td class="rowact"><span class="ib" title="Browse"><svg class="b"><use href="#b-folder"/></svg></span><span class="ib" title="Remove"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
-          <tr><td class="pk"><span class="cbx"></span></td><td><b>npm-cache</b></td><td class="mono">dir</td><td>290 MB</td><td>web-preview:/root/.npm</td><td class="rowact"><span class="ib" title="Browse"><svg class="b"><use href="#b-folder"/></svg></span><span class="ib" title="Remove"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
-          <tr><td class="pk"><span class="cbx"></span></td><td><b>scratch</b></td><td class="mono">dir</td><td>12 MB</td><td class="muted">—</td><td class="rowact"><span class="ib" title="Browse"><svg class="b"><use href="#b-folder"/></svg></span><span class="ib" title="Remove"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
+          <tr><td class="pk"><span class="cbx"></span></td><td><b>pg-data</b></td><td>On this device <span class="muted">· disk image · ext4</span></td><td>1.8 GB / 10 GB</td><td>pg-test:/var/lib/postgresql</td><td class="muted">—</td><td class="rowact"><span class="ib" title="Browse"><svg class="b"><use href="#b-folder"/></svg></span><span class="ib" title="Remove"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
+          <tr><td class="pk"><span class="cbx"></span></td><td><b>npm-cache</b></td><td>On this device <span class="muted">· folder</span></td><td>290 MB</td><td>web-preview:/root/.npm</td><td class="muted">—</td><td class="rowact"><span class="ib" title="Browse"><svg class="b"><use href="#b-folder"/></svg></span><span class="ib" title="Remove"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
+          <tr><td class="pk"><span class="cbx"></span></td><td><b>scratch</b></td><td>On this device <span class="muted">· folder</span></td><td>12 MB</td><td class="muted">—</td><td class="muted">—</td><td class="rowact"><span class="ib" title="Browse"><svg class="b"><use href="#b-folder"/></svg></span><span class="ib" title="Remove"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
+          <tr><td class="pk"><span class="cbx"></span></td><td><b>nanosandbox</b><div style="font-size:11.5px;color:var(--text-muted)">Home of nanosandbox</div></td><td>Shared</td><td>3.4 GB / 16 GB</td><td>claude-a3f9c1:/home/developer<div style="font-size:11.5px;color:var(--ok)">claude-a3f9c1 writes to it</div></td><td>2h ago</td><td class="rowact"><span class="ib" title="More"><svg class="b"><use href="#b-more"/></svg></span><span class="ib" title="Remove"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
+          <tr><td class="pk"><span class="cbx"></span></td><td><b>datasets</b></td><td>Shared</td><td>640 MB / 32 GB</td><td class="muted">—</td><td>6d ago</td><td class="rowact"><span class="ib" title="More"><svg class="b"><use href="#b-more"/></svg></span><span class="ib" title="Remove"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
         </tbody></table></div>
     </div>
   </div>
@@ -2762,25 +2785,43 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
 </section>
 
 <!-- 5b CREATE VOLUME -->
-<section class="screen" id="vol-new" data-note="Volumes with nothing yet: the empty state says what a volume is and offers Create volume (as does the head). Create volume opens a dialog, never an inline form: Name (checked as you type: letters, digits, . _ -, not a listed name), Backing Managed | Existing folder (a read-only path + Choose folder, sent as the spec's dir; removing the volume leaves the folder), Quota shown disabled (not supported in this build). Errors stay in the dialog; on success it closes, the list reloads and the app toaster (5d) says “Volume npm-cache created”. Loading shows skeleton rows; a failed read is an error banner with Retry (an older runtime helper: a warning banner).">
+<section class="screen" id="vol-new" data-note="Volumes with nothing yet: the empty state says what a volume is and offers Create volume (as does the head). Create volume opens a dialog, never an inline form: Name (checked as you type: letters, digits, . _ -, not a listed name), Backing Shared (the default: a disk with saved versions; Size in GB takes the place of Quota) | Managed | My folder (a read-only path + Choose folder, sent as the spec's dir; removing the volume leaves the folder), Quota shown disabled (not supported in this build). Without shared volumes in the runtime: Managed | Existing folder. Errors stay in the dialog; on success it closes, the list reloads and the app toaster (5d) says “Volume npm-cache created”. Loading shows skeleton rows; a failed read is an error banner with Retry (an older runtime helper: a warning banner).">
 <div class="win" data-rail="vol">
   <div slot="title"></div>
   <div class="body"><div slot="rail"></div>
     <div class="main">
       <div class="pagehead"><h2>Volumes</h2><span class="sub">0 volumes · 0 MB</span><div class="r"><span class="btn"><svg class="b"><use href="#b-plus"/></svg>Create volume</span></div></div>
-      <div class="empty" style="flex:none;padding:56px 16px"><div><h3>No volumes yet</h3><p style="margin:0 auto 14px;max-width:420px;font-size:12.5px">A volume is a named folder on this computer that sandboxes mount to keep data across runs and share it between them.</p><span class="btn primary">Create volume</span></div></div>
+      <div class="empty" style="flex:none;padding:56px 16px"><div><h3>No volumes yet</h3><p style="margin:0 auto 14px;max-width:420px;font-size:12.5px">A volume keeps files on this device that sandboxes mount, so the files are there again in the next run.</p><span class="btn primary">Create volume</span></div></div>
     </div>
   </div>
   <div class="scrim dlg-scrim"><div class="dlg">
-    <header><h3>Create volume</h3><p>A named folder sandboxes mount to keep data across runs.</p></header>
+    <header><h3>Create volume</h3><p>Sandboxes mount it to keep files across runs.</p></header>
     <div class="bd">
       <div class="row"><div class="lab"><label>Name</label><span class="help">Letters, digits, . _ and -</span></div><span class="field mono">npm-cache</span></div>
-      <div class="row"><div class="lab"><label>Backing</label><span class="help">A folder you choose; removing the volume leaves it in place</span></div><span class="seg"><span>Managed</span><span class="on">Existing folder</span></span></div>
+      <div class="row"><div class="lab"><label>Backing</label><span class="help">A folder you choose; removing the volume leaves it in place</span></div><span class="seg"><span>Shared</span><span>Managed</span><span class="on">My folder</span></span></div>
       <div class="row"><div class="lab"><label>Folder</label><span class="help">Created if it does not exist</span></div><span class="field mono">/Users/me/caches/npm</span></div>
       <div class="under"><span class="btn sm">Choose folder</span></div>
       <div class="row"><div class="lab"><label>Quota</label><span class="help">Not supported in this build</span></div><span class="field dis">No quota <span class="mono">GB</span></span></div>
     </div>
     <footer><span class="btn">Cancel</span><span class="btn primary">Create</span></footer>
+  </div></div>
+  <div slot="status"></div>
+</div>
+</section>
+
+<!-- 5b′ VERSIONS -->
+<section class="screen" id="vol-versions" data-note="••• → Versions of a shared volume opens the kit's side sheet (440 px): the saved versions, newest first, each with when and why it was saved, a warning when the last changes may be missing, and Restore. Save a version sits on the heading's line. While a sandbox writes to the volume Restore is off and one line says which sandbox to stop. Restore asks in the confirm dialog: the volume goes back, and what it holds now is saved as a version first. Drawn here as a dialog frame.">
+<div class="win" data-rail="vol">
+  <div slot="title"></div>
+  <div class="body"><div slot="rail"></div>
+    <div class="main"><div class="pagehead"><h2>Volumes</h2><span class="sub">5 volumes · 6.1 GB</span></div></div>
+  </div>
+  <div class="scrim dlg-scrim"><div class="dlg">
+    <header><h3>Versions of nanosandbox</h3><span class="btn sm" style="float:right;margin-top:-22px">Save a version</span><p>claude-a3f9c1 writes to this volume. Stop it to restore a version.</p></header>
+    <div class="bd">
+      <div class="row"><div class="lab"><label><b>2h ago</b> <span class="muted">28 Dec 2026, 10:12</span></label><span class="help">Saved when a sandbox stopped</span></div><span class="btn sm" style="opacity:.45">Restore</span></div>
+      <div class="row"><div class="lab"><label><b>Yesterday</b> <span class="muted">27 Dec 2026, 10:12</span></label><span class="help">Stays until the volume is removed</span></div><span class="btn sm" style="opacity:.45">Restore</span></div>
+    </div>
   </div></div>
   <div slot="status"></div>
 </div>
@@ -2820,12 +2861,14 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
   <div slot="title"></div>
   <div class="body"><div slot="rail"></div>
     <div class="main">
-      <div class="pagehead"><h2>Volumes</h2><span class="sub">3 volumes · 2.1 GB</span><div class="r"><span class="btn"><svg class="b"><use href="#b-plus"/></svg>Create volume</span></div></div>
-      <div class="tablewrap"><table><thead><tr><th class="pk"><span class="cbx"></span></th><th>Name</th><th>Backing</th><th>Size / quota</th><th>Mounted in</th><th></th></tr></thead>
+      <div class="pagehead"><h2>Volumes</h2><span class="sub">5 volumes · 6.1 GB</span><div class="r"><span class="btn"><svg class="b"><use href="#b-plus"/></svg>Create volume</span></div></div>
+      <div class="tablewrap"><table><thead><tr><th class="pk"><span class="cbx"></span></th><th>Name</th><th>Kind</th><th>Size / quota</th><th>Mounted in</th><th>Last saved</th><th></th></tr></thead>
         <tbody>
-          <tr><td class="pk"><span class="cbx"></span></td><td><b>pg-data</b></td><td class="mono">disk-image · ext4</td><td>1.8 GB / 10 GB</td><td>pg-test:/var/lib/postgresql</td><td class="rowact"><span class="ib" title="Browse"><svg class="b"><use href="#b-folder"/></svg></span><span class="ib" title="Remove"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
-          <tr><td class="pk"><span class="cbx"></span></td><td><b>npm-cache</b></td><td class="mono">dir</td><td>290 MB</td><td class="muted">—</td><td class="rowact"><span class="ib" title="Browse"><svg class="b"><use href="#b-folder"/></svg></span><span class="ib" title="Remove"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
-          <tr><td class="pk"><span class="cbx"></span></td><td><b>scratch</b></td><td class="mono">dir</td><td>12 MB</td><td class="muted">—</td><td class="rowact"><span class="ib" title="Browse"><svg class="b"><use href="#b-folder"/></svg></span><span class="ib" title="Remove"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
+          <tr><td class="pk"><span class="cbx"></span></td><td><b>pg-data</b></td><td>On this device <span class="muted">· disk image · ext4</span></td><td>1.8 GB / 10 GB</td><td>pg-test:/var/lib/postgresql</td><td class="muted">—</td><td class="rowact"><span class="ib" title="Browse"><svg class="b"><use href="#b-folder"/></svg></span><span class="ib" title="Remove"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
+          <tr><td class="pk"><span class="cbx"></span></td><td><b>npm-cache</b></td><td>On this device <span class="muted">· folder</span></td><td>290 MB</td><td class="muted">—</td><td class="muted">—</td><td class="rowact"><span class="ib" title="Browse"><svg class="b"><use href="#b-folder"/></svg></span><span class="ib" title="Remove"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
+          <tr><td class="pk"><span class="cbx"></span></td><td><b>scratch</b></td><td>On this device <span class="muted">· folder</span></td><td>12 MB</td><td class="muted">—</td><td class="muted">—</td><td class="rowact"><span class="ib" title="Browse"><svg class="b"><use href="#b-folder"/></svg></span><span class="ib" title="Remove"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
+          <tr><td class="pk"><span class="cbx"></span></td><td><b>nanosandbox</b><div style="font-size:11.5px;color:var(--text-muted)">Home of nanosandbox</div></td><td>Shared</td><td>3.4 GB / 16 GB</td><td>claude-a3f9c1:/home/developer<div style="font-size:11.5px;color:var(--ok)">claude-a3f9c1 writes to it</div></td><td>2h ago</td><td class="rowact"><span class="ib" title="More"><svg class="b"><use href="#b-more"/></svg></span><span class="ib" title="Remove"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
+          <tr><td class="pk"><span class="cbx"></span></td><td><b>datasets</b></td><td>Shared</td><td>640 MB / 32 GB</td><td class="muted">—</td><td>6d ago</td><td class="rowact"><span class="ib" title="More"><svg class="b"><use href="#b-more"/></svg></span><span class="ib" title="Remove"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
         </tbody></table></div>
     </div>
   </div>

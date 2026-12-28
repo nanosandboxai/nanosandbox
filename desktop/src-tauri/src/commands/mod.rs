@@ -100,7 +100,7 @@ mod tests {
             ),
             (
                 "volume_create_shared",
-                super::volumes::create_shared(&c, &caps, "v", 1 << 30),
+                super::volumes::create_shared(&c, &caps, "v", 1),
             ),
             (
                 "volume_save",

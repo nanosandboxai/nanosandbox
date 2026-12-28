@@ -489,6 +489,8 @@ test.describe("parity", () => {
     ["vol", "vol-sketch.png"],
     ["vol", "img-sketch.png"],
     ["vol-new", "vol-new-sketch.png"],
+    ["vol-versions", "vol-versions-sketch.png"],
+    ["new-home", "new-home-sketch.png"],
     ["img-pull", "img-pull-sketch.png"],
     ["new", "new-sketch.png"],
     ["new-env", "new-env-sketch.png"],
@@ -622,6 +624,33 @@ test.describe("parity", () => {
     });
     await page.waitForTimeout(600);
     await page.screenshot({ path: "design/parity/new-res-app.png" });
+  });
+
+  // The versions of a shared volume in use (5b′).
+  test("parity_vol_versions_app", async ({ page }) => {
+    await openScreen(page, "vol");
+    await page.getByRole("button", { name: "More for nanosandbox" }).click();
+    await page.getByRole("menuitem", { name: "Versions" }).click();
+    await page.waitForTimeout(800);
+    await page.screenshot({ path: "design/parity/vol-versions-app.png" });
+  });
+
+  // The project's home is in use (3e′): the sheet, and the pane of a create that only then finds out.
+  test("parity_new_home_app", async ({ page }) => {
+    await openScreen(page, "ws-grid");
+    const used = (by: string | null) => page.evaluate((b) => { window.__NSB_HOME__ = { by: b }; }, by);
+    await used("claude-a3f9c1");
+    await page.getByRole("button", { name: "New sandbox" }).first().click();
+    await page.waitForTimeout(800);
+    await page.screenshot({ path: "design/parity/new-home-app.png" });
+    await page.keyboard.press("Escape");
+    await used(null);
+    await page.getByRole("button", { name: "New sandbox" }).first().click();
+    await page.waitForTimeout(800);
+    await used("claude-a3f9c1");
+    await page.getByRole("button", { name: /Create & open terminal/ }).click();
+    await page.waitForTimeout(1200);
+    await page.screenshot({ path: "design/parity/pane-home-app.png" });
   });
 
   // Sketch screen 5d: the app's one toaster over the Volumes page (a success,

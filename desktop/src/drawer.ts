@@ -2,7 +2,7 @@
 import type { ChangedFile } from "./ipc/bindings/ChangedFile";
 import type { LogLineDto } from "./ipc/bindings/LogLineDto";
 import type { VolumeRow } from "./ipc/bindings/VolumeRow";
-import { bytes } from "./format";
+import { ago, bytes } from "./format";
 
 export type DrawerTab = "overview" | "logs" | "files" | "snapshots" | "env" | "skills" | "mcp";
 
@@ -102,6 +102,23 @@ export function fileSize(n: number): string {
 /** `1.8 GB / 10 GB`, or just the size without a quota. */
 export function sizeQuota(v: VolumeRow): string {
   return v.quota_bytes !== null ? `${size(v.used_bytes)} / ${size(v.quota_bytes)}` : size(v.used_bytes);
+}
+
+/** The Kind column: a shared volume, else what is on this device. */
+export function volumeKind(v: VolumeRow): string {
+  return v.kind === "shared" ? "Shared" : "On this device";
+}
+
+/** What backs a volume on this device, in words. */
+export function volumeBacking(v: VolumeRow): string {
+  return v.kind === "folder" ? "folder" : v.backing.replace("disk-image", "disk image");
+}
+
+/** The Last saved column: `2h ago`, `never`; null for a volume that keeps no versions. */
+export function lastSaved(v: VolumeRow, now: number): string | null {
+  if (v.kind !== "shared") return null;
+  if (v.versions_error !== null) return "unknown";
+  return v.saved_at_ms === null ? "never" : ago(v.saved_at_ms, now);
 }
 
 /** The Volumes head's subtitle: `3 volumes · 2.1 GB` (`1 volume · 12 MB`). */

@@ -24,8 +24,8 @@ const LINES: LogLineDto[] = [
 ];
 
 const VOLUMES: VolumeRow[] = [
-  { name: "pg-data", backing: "disk-image · ext4", host_path: "/v/pg.img", used_bytes: 1.8 * 1024 ** 3, quota_bytes: 10 * 1024 ** 3, mounted_in: ["pg-test:/var/lib/postgresql"] },
-  { name: "scratch", backing: "dir", host_path: "/v/scratch", used_bytes: 12 * 1024 ** 2, quota_bytes: null, mounted_in: [] }
+  { name: "pg-data", kind: "disk_image", home_of: null, written_by: null, saved_at_ms: null, versions_error: null, backing: "disk-image · ext4", host_path: "/v/pg.img", used_bytes: 1.8 * 1024 ** 3, quota_bytes: 10 * 1024 ** 3, mounted_in: ["pg-test:/var/lib/postgresql"] },
+  { name: "scratch", kind: "folder", home_of: null, written_by: null, saved_at_ms: null, versions_error: null, backing: "dir", host_path: "/v/scratch", used_bytes: 12 * 1024 ** 2, quota_bytes: null, mounted_in: [] }
 ];
 
 /** What the sandbox uses (`sandbox_env_get`): GITHUB_TOKEN (secret), NODE_ENV; not UNUSED or the excluded LOG_LEVEL. */

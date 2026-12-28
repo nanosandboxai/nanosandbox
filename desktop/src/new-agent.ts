@@ -5,6 +5,7 @@ import type { CheckField } from "./ipc/bindings/CheckField";
 import type { CredentialKey } from "./ipc/bindings/CredentialKey";
 import type { CredentialSource } from "./ipc/bindings/CredentialSource";
 import type { CredentialStatus } from "./ipc/bindings/CredentialStatus";
+import type { HomeCheck } from "./ipc/bindings/HomeCheck";
 import type { CheckMessage } from "./ipc/bindings/CheckMessage";
 import type { EntryPicks } from "./ipc/bindings/EntryPicks";
 import type { PickRow } from "./ipc/bindings/PickRow";
@@ -97,7 +98,8 @@ export function resourcesSummary(cpus: string, memoryGb: string, timeout: string
 /**
  * What the form holds that the `/add` line can't say (it has no flag for
  * it): vCPUs or memory other than the agent's own, and picked or left-out
- * store entries, skills or MCP servers. Empty when the line is the whole request.
+ * store entries, skills or MCP servers, and the home chosen when the project's
+ * is in use. Empty when the line is the whole request.
  */
 export function addLineLeavesOut(req: NewAgentReq, agent: AgentOption | undefined): string[] {
   const out: string[] = [];
@@ -106,6 +108,7 @@ export function addLineLeavesOut(req: NewAgentReq, agent: AgentOption | undefine
   if (req.picks.picked.length > 0 || req.picks.excluded.length > 0) out.push("secrets & variables picked here");
   if (req.skills.picked.length > 0 || req.skills.excluded.length > 0) out.push("skills picked here");
   if (req.mcp.picked.length > 0 || req.mcp.excluded.length > 0) out.push("MCP servers picked here");
+  if (req.home_volume !== "auto") out.push("the home");
   return out;
 }
 
@@ -135,7 +138,8 @@ export function emptyRequest(agent: string): NewAgentReq {
     mcp: { picked: [], excluded: [] },
     image: null,
     tag: null,
-    run_as_root: false
+    run_as_root: false,
+    home_volume: "auto"
   };
 }
 
@@ -184,8 +188,33 @@ export function projectModes(git: boolean | null): { value: string; label: strin
 /** Help under Project as in Folder mode. */
 /** The last path part of a project folder (its name in the New sandbox sheet). */
 export function projectName(project: string): string {
-  const parts = project.split("/").filter((p) => p !== "");
+  const parts = project.split(/[\\/]/).filter((p) => p !== "");
   return parts[parts.length - 1] ?? project;
+}
+
+/** What to do about a home that another sandbox uses. */
+export type HomeAnswer = "copy" | "off";
+
+export const HOME_ANSWERS: { value: HomeAnswer; label: string }[] = [
+  { value: "copy", label: "Start with a copy" },
+  { value: "off", label: "Start with an empty home" }
+];
+
+/** Who uses the home of `project`, in a sentence. */
+export function homeInUse(project: string, by: string | null): string {
+  return `${by ?? "Another sandbox"} is using the home of ${project}. Only one sandbox can use it at a time.`;
+}
+
+/** What `answer` means for the new sandbox. */
+export function homeAnswerHelp(answer: HomeAnswer): string {
+  return answer === "copy"
+    ? "The copy has the same files. What changes there stays in the copy."
+    : "The home starts empty and is removed with the sandbox.";
+}
+
+/** The line about the project's home ("" when there is nothing to say): its files are there again. */
+export function homeKept(home: HomeCheck | undefined): string {
+  return home && !home.in_use ? "Its home still has the files and tools of your last sandbox there." : "";
 }
 
 /** The line under Project when the pickers start as the project's last sandbox had them. */

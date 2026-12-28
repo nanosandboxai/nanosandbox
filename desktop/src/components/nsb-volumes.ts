@@ -3,19 +3,35 @@ import { live } from "lit/directives/live.js";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { boxSizing } from "../styles/shared";
 import { RULES, fieldRules, problem } from "../validation";
-import { toApiError, volumeBrowse, volumeCreate, volumeList, volumeRemove } from "../ipc/client";
+import {
+  toApiError,
+  volumeBrowse,
+  volumeCopy,
+  volumeCreate,
+  volumeCreateShared,
+  volumeList,
+  volumeRemove,
+  volumeRestore,
+  volumeSave,
+  volumeVersions
+} from "../ipc/client";
 import type { ApiError } from "../ipc/bindings/ApiError";
 import type { SandboxRow } from "../ipc/bindings/SandboxRow";
 import type { VolumeRow } from "../ipc/bindings/VolumeRow";
-import { sizeQuota, volumeSummary } from "../drawer";
+import type { VolumeVersion } from "../ipc/bindings/VolumeVersion";
+import { lastSaved, sizeQuota, volumeBacking, volumeKind, volumeSummary } from "../drawer";
+import { ago } from "../format";
+import { projectName } from "../new-agent";
 import { drawerStyles } from "./drawer.styles";
-import { BAR_ICONS, barIcon } from "./icons";
+import { BAR_ICONS, barIcon, kitIcon } from "./icons";
 import "@nanosandbox/ui/banner";
 import "@nanosandbox/ui/button";
 import "@nanosandbox/ui/dialog";
 import "@nanosandbox/ui/icon-button";
+import "@nanosandbox/ui/menu";
 import "@nanosandbox/ui/row";
 import "@nanosandbox/ui/segmented";
+import "@nanosandbox/ui/sheet";
 import "@nanosandbox/ui/skeleton";
 import "@nanosandbox/ui/text-field";
 import type { SegmentedOption } from "@nanosandbox/ui/segmented";
@@ -34,8 +50,8 @@ export function runningMounts(v: VolumeRow, sandboxes: readonly SandboxRow[]): s
   return [...new Set(v.mounted_in.map((m) => m.split(":")[0]))].filter((n) => running.has(n));
 }
 
-/** Column widths (%) measured from the sketch's Volumes table (screen 5, 1118 px wide; the first is the bulk-delete checkbox). */
-export const VOLUME_COLUMNS = [2.5, 15.53, 20.93, 17.73, 29.67, 13.64] as const;
+/** Column widths (%) of the sketch's Volumes table (screen 5; the first is the bulk-delete checkbox). */
+export const VOLUME_COLUMNS = [2.5, 21, 20, 15.5, 22, 10, 9] as const;
 
 /** Why `name` cannot be created ("" when it can): empty, invalid, or a listed volume's name. */
 export function volumeNameError(name: string, rows: readonly VolumeRow[]): string {
@@ -54,15 +70,60 @@ export function isOldHelper(err: ApiError): boolean {
   return err.code === "Conflict" && err.message.startsWith(OLD_HELPER_PREFIX);
 }
 
+/** Said when the helper has volumes but no shared ones. */
+export const NO_SHARED_TEXT = "The running runtime helper is older than this app and has no shared volumes. Restart the runtime helper to update it.";
+
+/** The size of a new shared volume (GB), as the runtime gives a sandbox's own disk. It takes room only as it fills. */
+const DEFAULT_SIZE_GB = "16";
+
+/** A free name for a copy of `name` that the Name field takes: `shop-copy`, `shop-copy-2`, … */
+export function copyName(name: string, rows: readonly VolumeRow[]): string {
+  const base = `${name.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/-+$/, "").slice(0, 54)}-copy`;
+  let free = base;
+  for (let n = 2; volumeNameError(free, rows) !== ""; n++) free = `${base}-${n}`;
+  return free;
+}
+
+/** What the Remove confirm says of `v`. */
+export function removeBody(v: VolumeRow): string {
+  if (v.kind !== "shared") {
+    const mounted = v.mounted_in.length > 0 ? ` It is mounted in ${v.mounted_in.join(", ")}.` : "";
+    return `The volume and the data it owns are deleted; an existing folder that backs it is left in place.${mounted} This cannot be undone.`;
+  }
+  const users = [...new Set(v.mounted_in.map((m) => m.split(":")[0]))];
+  const used = users.length > 0 ? ` ${listNames(users)} cannot start without it.` : "";
+  const home = v.home_of !== null ? ` The next sandbox of ${projectName(v.home_of)} starts with a new, empty home.` : "";
+  return `Its files and all its saved versions are deleted.${used}${home} This cannot be undone.`;
+}
+
+/** When and why a version was saved, for its row and its Restore. */
+export function versionReason(v: VolumeVersion): string {
+  return v.kept ? "Stays until the volume is removed" : "Saved when a sandbox stopped";
+}
+
+const fullDate = (ms: number) => new Date(ms).toLocaleString();
+
 /** The skeleton waits this long before showing (a fast first load shows nothing). */
 export const SKELETON_DELAY_MS = 300;
 
-type Backing = "managed" | "external";
+type Backing = "shared" | "managed" | "external";
 
 const BACKINGS: SegmentedOption[] = [
   { value: "managed", label: "Managed" },
   { value: "external", label: "Existing folder" }
 ];
+/** (Three segments have no room for "Existing folder".) */
+const WITH_SHARED: SegmentedOption[] = [
+  { value: "shared", label: "Shared" },
+  { value: "managed", label: "Managed" },
+  { value: "external", label: "My folder" }
+];
+
+const BACKING_HELP: Readonly<Record<Backing, string>> = {
+  shared: "A disk with saved versions, for one writing sandbox at a time",
+  managed: "A folder the runtime keeps under its volumes directory",
+  external: "A folder you choose; removing the volume leaves it in place"
+};
 
 /** The Create volume dialog's state. */
 interface CreateForm {
@@ -70,9 +131,20 @@ interface CreateForm {
   backing: Backing;
   /** Existing folder: the chosen host folder. */
   dir: string | null;
+  /** Shared: the size of the disk (GB), as typed. */
+  size: string;
   /** Create was pressed: an empty name is flagged too. */
   tried: boolean;
   /** A server error, or a missing folder. */
+  error: string;
+}
+
+/** The Copy dialog's state. */
+interface CopyForm {
+  of: string;
+  name: string;
+  busy: boolean;
+  /** A server error. */
   error: string;
 }
 
@@ -86,12 +158,15 @@ function sandboxKey(rows: readonly SandboxRow[]): string {
 
 /**
  * Volumes view (sketch screen 5, lower half): head "Volumes · N volumes ·
- * size" (after a successful read) with Create volume, then Name / Backing /
- * Size·quota / Mounted in / Browse, Remove. Loading shows skeleton rows,
+ * size" (after a successful read) with Create volume, then Name / Kind /
+ * Size / Mounted in / Last saved / actions. A shared volume says whose home it
+ * is and who writes to it; its menu saves a version, lists the versions (a
+ * sheet, with Restore) and copies it. A volume on this device has Browse. Loading shows skeleton rows,
  * nothing yet the empty state, a failed read an error banner with Retry (an
  * older runtime helper: a warning). Create volume and Remove open dialogs
  * whose errors stay in them. The list reloads when the sandboxes change.
- * Hidden behind a warning when the runtime lacks the `volumes` capability.
+ * Hidden behind a warning when the runtime lacks the `volumes` capability; one
+ * without `shared_volumes` shows the rest and says so.
  */
 export class NsbVolumes extends LitElement {
   static properties = {
@@ -106,7 +181,14 @@ export class NsbVolumes extends LitElement {
     createBusy: { state: true },
     picked: { state: true },
     confirm: { state: true },
-    confirmRun: { state: true }
+    confirmRun: { state: true },
+    saving: { state: true },
+    copying: { state: true },
+    copyOpen: { state: true },
+    versionsOf: { state: true },
+    versionsOpen: { state: true },
+    versions: { state: true },
+    versionsError: { state: true }
   };
 
   capabilities: string[] = [];
@@ -119,7 +201,6 @@ export class NsbVolumes extends LitElement {
   slow = false;
   /** The last read failed. */
   loadError: ApiError | null = null;
-  /** Browse failed. */
   /** The last create form (kept while its dialog fades out). */
   form: CreateForm | null = null;
   /** The Create volume dialog is open. */
@@ -132,6 +213,18 @@ export class NsbVolumes extends LitElement {
   confirm: Confirm | null = null;
   /** The confirm's progress, or its error (a refusal stays in the dialog). */
   confirmRun: ConfirmRun = CONFIRM_IDLE;
+
+  /** Shared volumes a version is being saved of. */
+  saving: string[] = [];
+  /** The Copy dialog (kept while it fades out). */
+  copying: CopyForm | null = null;
+  copyOpen = false;
+  /** The volume of the Versions sheet (kept while it slides out). */
+  versionsOf: string | null = null;
+  versionsOpen = false;
+  /** Its versions, newest first; null until read. */
+  versions: VolumeVersion[] | null = null;
+  versionsError = "";
 
   private seenSandboxes: string | null = null;
   private slowTimer: ReturnType<typeof setTimeout> | undefined;
@@ -183,12 +276,46 @@ export class NsbVolumes extends LitElement {
     table {
       table-layout: fixed;
     }
-    td:nth-child(n + 2):nth-child(-n + 5) {
+    td:nth-child(n + 2):nth-child(-n + 6) {
       overflow: hidden;
       text-overflow: ellipsis;
     }
     .rowact {
       gap: 2px;
+    }
+    /* A second line in a cell: whose home it is, who writes to it. */
+    .more {
+      display: block;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      color: var(--text-muted);
+      font-size: 11.5px;
+    }
+    .more.live {
+      color: var(--ok);
+    }
+    nsb-sheet {
+      --sheet-width: 440px;
+    }
+    .version {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 10px 0;
+      border-bottom: 1px solid var(--border-subtle);
+      font-size: 12.5px;
+    }
+    .version > div {
+      flex: 1;
+      min-width: 0;
+    }
+    .version .warn {
+      color: var(--warn);
+    }
+    .sheet-note {
+      margin: 0 0 8px;
+      color: var(--text-muted);
+      font-size: 12px;
     }
     .skel {
       padding: 6px 12px;
@@ -248,6 +375,11 @@ export class NsbVolumes extends LitElement {
     return this.capabilities.includes("volumes");
   }
 
+  /** The helper has shared volumes. */
+  get shares(): boolean {
+    return this.capabilities.includes("shared_volumes");
+  }
+
   connectedCallback(): void {
     super.connectedCallback();
     if (this.supported) void this.load();
@@ -298,7 +430,7 @@ export class NsbVolumes extends LitElement {
 
   /** Open the Create volume dialog with a fresh form. */
   openCreate(): void {
-    this.form = { name: "", backing: "managed", dir: null, tried: false, error: "" };
+    this.form = { name: "", backing: this.shares ? "shared" : "managed", dir: null, size: DEFAULT_SIZE_GB, tried: false, error: "" };
     this.creating = true;
   }
 
@@ -328,6 +460,7 @@ export class NsbVolumes extends LitElement {
       this.patchForm({ tried: true, error: "" });
       return;
     }
+    if (f.backing === "shared" && problem(f.size, RULES.volumeSizeGb) !== "") return;
     const dir = f.backing === "external" ? f.dir : null;
     if (f.backing === "external" && dir === null) {
       this.patchForm({ error: "Choose the folder that backs the volume" });
@@ -335,9 +468,11 @@ export class NsbVolumes extends LitElement {
     }
     this.createBusy = true;
     try {
-      await volumeCreate(name, null, dir);
+      if (f.backing === "shared") await volumeCreateShared(name, Number(f.size));
+      else await volumeCreate(name, null, dir);
       this.creating = false;
-      notify({ tone: "success", title: `Volume ${name} created`, detail: dir === null ? "Managed by Nanosandbox" : `Backed by ${dir}`, source: "volumes" });
+      const detail = f.backing === "shared" ? `Shared, ${f.size} GB` : dir === null ? "Managed by Nanosandbox" : `Backed by ${dir}`;
+      notify({ tone: "success", title: `Volume ${name} created`, detail, source: "volumes" });
       await this.load();
     } catch (err) {
       this.patchForm({ error: errorText(err) });
@@ -348,10 +483,9 @@ export class NsbVolumes extends LitElement {
 
   /** Ask before removing `v`; a refusal (mounted by a running sandbox) stays in the dialog. */
   requestRemove(v: VolumeRow): void {
-    const mounted = v.mounted_in.length > 0 ? ` It is mounted in ${v.mounted_in.join(", ")}.` : "";
     this.ask({
       title: `Remove volume ${v.name}?`,
-      body: `The volume and the data it owns are deleted; an existing folder that backs it is left in place.${mounted} This cannot be undone.`,
+      body: removeBody(v),
       label: "Remove",
       stay: true,
       run: async () => {
@@ -360,6 +494,96 @@ export class NsbVolumes extends LitElement {
         await this.load();
       }
     });
+  }
+
+  /** Save a version of a shared volume now; a sandbox that uses it goes on. */
+  async save(name: string): Promise<void> {
+    if (this.saving.includes(name)) return;
+    this.saving = [...this.saving, name];
+    try {
+      const v = await volumeSave(name);
+      notify({ tone: v.notice === null ? "success" : "warning", title: `Version of ${name} saved`, detail: v.notice ?? undefined, source: "volumes" });
+      await this.reload(name);
+    } catch (err) {
+      notifyError(`Could not save a version of ${name}`, err, { source: "volumes" });
+    } finally {
+      this.saving = this.saving.filter((n) => n !== name);
+    }
+  }
+
+  /** Something of `name` changed: read the list, and its versions when they are shown. */
+  private async reload(name: string): Promise<void> {
+    await Promise.all([this.load(), this.versionsOpen && this.versionsOf === name ? this.loadVersions(name) : undefined]);
+  }
+
+  /** Show the saved versions of a shared volume. */
+  async openVersions(name: string): Promise<void> {
+    this.versionsOf = name;
+    this.versions = null;
+    this.versionsOpen = true;
+    await this.loadVersions(name);
+  }
+
+  private async loadVersions(name: string): Promise<void> {
+    try {
+      const versions = await volumeVersions(name);
+      if (this.versionsOf !== name) return;
+      this.versions = versions;
+      this.versionsError = "";
+    } catch (err) {
+      if (this.versionsOf !== name) return;
+      this.versions = [];
+      this.versionsError = errorText(err);
+    }
+  }
+
+  /** Ask before `name` goes back to `v`; what it holds now is saved first. */
+  requestRestore(name: string, v: VolumeVersion): void {
+    this.ask({
+      title: `Restore ${name}?`,
+      body: `${name} goes back to the version of ${fullDate(v.saved_at_ms)}. What it holds now is saved as a version first, so you can come back to it.`,
+      label: "Restore",
+      stay: true,
+      run: async () => {
+        await volumeRestore(name, v.id);
+        notify({ tone: "success", title: `Volume ${name} restored`, detail: `To the version of ${fullDate(v.saved_at_ms)}`, source: "volumes" });
+        await this.reload(name);
+      }
+    });
+  }
+
+  openCopy(name: string): void {
+    this.copying = { of: name, name: copyName(name, this.rows), busy: false, error: "" };
+    this.copyOpen = true;
+  }
+
+  private patchCopy(p: Partial<CopyForm>): void {
+    if (this.copying) this.copying = { ...this.copying, ...p };
+  }
+
+  /** Make the copy; errors stay in the dialog, success closes it. */
+  async submitCopy(): Promise<void> {
+    const c = this.copying;
+    if (!c || c.busy) return;
+    const name = c.name.trim();
+    if (volumeNameError(name, this.rows) !== "") return;
+    this.patchCopy({ busy: true, error: "" });
+    try {
+      await volumeCopy(c.of, name);
+      this.copyOpen = false;
+      notify({ tone: "success", title: `Volume ${name} created`, detail: `A copy of ${c.of}`, source: "volumes" });
+      await this.load();
+    } catch (err) {
+      this.patchCopy({ error: errorText(err) });
+    } finally {
+      this.patchCopy({ busy: false });
+    }
+  }
+
+  private onMenu(v: VolumeRow, action: string): void {
+    if (action === "save") void this.save(v.name);
+    else if (action === "versions") void this.openVersions(v.name);
+    else if (action === "copy") this.openCopy(v.name);
   }
 
   private ask(c: Confirm): void {
@@ -386,9 +610,10 @@ export class NsbVolumes extends LitElement {
       return;
     }
     const skip = skippedLine(skipped, true);
+    const versions = go.some((t) => t.item.kind === "shared") ? " Saved versions of shared volumes are deleted too." : "";
     this.ask({
       title: `Delete ${count(go.length, VOLUME)}?`,
-      body: `Removes ${shortList(go.map((t) => t.label))} and the data ${go.length === 1 ? "it owns" : "they own"}; an existing folder that backs one is left in place.${skip ? ` ${skip}` : ""} This cannot be undone.`,
+      body: `Removes ${shortList(go.map((t) => t.label))} and the data ${go.length === 1 ? "it owns" : "they own"}; an existing folder that backs one is left in place.${versions}${skip ? ` ${skip}` : ""} This cannot be undone.`,
       label: "Delete",
       stay: true,
       run: async (progress) => {
@@ -416,10 +641,10 @@ export class NsbVolumes extends LitElement {
   }
 
   /** Enter in the name field sends the form (the input lives in the field's shadow root). */
-  private enter(e: KeyboardEvent): void {
+  private enter(e: KeyboardEvent, send: () => Promise<void> = () => this.submitCreate()): void {
     if (e.key !== "Enter") return;
     e.preventDefault();
-    void this.submitCreate();
+    void send();
   }
 
   private renderBanner() {
@@ -431,7 +656,7 @@ export class NsbVolumes extends LitElement {
         <nsb-button slot="actions" size="sm" variant="ghost" @click=${() => void this.load()}>Retry</nsb-button>
       </nsb-banner>`;
     }
-    return nothing;
+    return this.loaded && !this.shares ? html`<nsb-banner tone="warning">${NO_SHARED_TEXT}</nsb-banner>` : nothing;
   }
 
   private renderSkeleton() {
@@ -448,36 +673,109 @@ export class NsbVolumes extends LitElement {
     if (this.rows.length === 0) {
       return html`<div class="blank">
         <h3>No volumes yet</h3>
-        <p>A volume is a named folder on this computer that sandboxes mount to keep data across runs and share it between them.</p>
+        <p>A volume keeps files on this device that sandboxes mount, so the files are there again in the next run.</p>
         <nsb-button variant="filled" @click=${() => this.openCreate()}>Create volume</nsb-button>
       </div>`;
     }
     const ids = this.rows.map((v) => v.name);
     return html`<table @keydown=${(e: KeyboardEvent) => tableKeydown(e, ids, this.setPicked)}>
       <colgroup>${VOLUME_COLUMNS.map((w) => html`<col style="width:${w}%" />`)}</colgroup>
-      <thead><tr><th class="pk">${renderHeadBox(ids, this.picked, this.setPicked, "volumes")}</th><th>Name</th><th>Backing</th><th>Size / quota</th><th>Mounted in</th><th></th></tr></thead>
-      <tbody>
-        ${this.rows.map(
-          (v) => html`<tr
-            class="pickable ${this.picked.includes(v.name) ? "picked" : ""}"
-            tabindex="0"
-            @keydown=${(e: KeyboardEvent) => rowKeydown(e, v.name, this.picked, this.setPicked)}
-          >
-            <td class="pk">${renderRowBox(v.name, v.name, this.picked, this.setPicked)}</td>
-            <td><b>${v.name}</b></td>
-            <td class="mono" title=${v.host_path ?? ""}>${v.backing}</td>
-            <td>${sizeQuota(v)}</td>
-            ${v.mounted_in.length > 0 ? html`<td title=${v.mounted_in.join(", ")}>${v.mounted_in.join(", ")}</td>` : html`<td class="muted">—</td>`}
-            <td>
-              <span class="rowact">
-                <nsb-icon-button label="Browse ${v.name}" @click=${() => void this.browse(v)}>${barIcon("folder")}</nsb-icon-button>
-                <nsb-icon-button label="Remove ${v.name}" @click=${() => this.requestRemove(v)}>${barIcon("x")}</nsb-icon-button>
-              </span>
-            </td>
-          </tr>`
-        )}
-      </tbody>
+      <thead><tr><th class="pk">${renderHeadBox(ids, this.picked, this.setPicked, "volumes")}</th><th>Name</th><th>Kind</th><th>Size / quota</th><th>Mounted in</th><th>Last saved</th><th></th></tr></thead>
+      <tbody>${this.rows.map((v) => this.renderRow(v))}</tbody>
     </table>`;
+  }
+
+  private renderRow(v: VolumeRow) {
+    const shared = v.kind === "shared";
+    const mounted = v.mounted_in.join(", ");
+    return html`<tr
+      class="pickable ${this.picked.includes(v.name) ? "picked" : ""}"
+      tabindex="0"
+      @keydown=${(e: KeyboardEvent) => rowKeydown(e, v.name, this.picked, this.setPicked)}
+    >
+      <td class="pk">${renderRowBox(v.name, v.name, this.picked, this.setPicked)}</td>
+      <td title=${v.name}><b>${v.name}</b>${v.home_of !== null ? html`<span class="more" title=${v.home_of}>Home of ${projectName(v.home_of)}</span>` : nothing}</td>
+      <td title=${v.host_path ?? ""}>${volumeKind(v)}${shared ? nothing : html` <span class="muted">· ${volumeBacking(v)}</span>`}</td>
+      <td title=${sizeQuota(v)}>${sizeQuota(v)}</td>
+      ${mounted === "" ? html`<td class="muted">—</td>` : html`<td title=${mounted}>${mounted}${v.written_by !== null ? html`<span class="more live">${v.written_by} writes to it</span>` : nothing}</td>`}
+      ${this.renderSaved(v)}
+      <td>
+        <span class="rowact">
+          ${shared
+            ? html`<nsb-menu
+                align="end"
+                label="Actions for ${v.name}"
+                .items=${[
+                  { value: "save", label: "Save a version", icon: kitIcon("snapshot"), disabled: this.saving.includes(v.name) },
+                  { value: "versions", label: "Versions", icon: kitIcon("reset") },
+                  { value: "copy", label: "Copy", icon: kitIcon("copy") }
+                ]}
+                @select=${(e: CustomEvent<{ value: string }>) => this.onMenu(v, e.detail.value)}
+                ><nsb-icon-button slot="trigger" label="More for ${v.name}">${barIcon("more")}</nsb-icon-button></nsb-menu
+              >`
+            : html`<nsb-icon-button label="Browse ${v.name}" @click=${() => void this.browse(v)}>${barIcon("folder")}</nsb-icon-button>`}
+          <nsb-icon-button label="Remove ${v.name}" @click=${() => this.requestRemove(v)}>${barIcon("x")}</nsb-icon-button>
+        </span>
+      </td>
+    </tr>`;
+  }
+
+  private renderSaved(v: VolumeRow) {
+    if (this.saving.includes(v.name)) return html`<td class="muted">Saving…</td>`;
+    const saved = lastSaved(v, Date.now());
+    const title = v.versions_error ?? (v.saved_at_ms !== null ? fullDate(v.saved_at_ms) : "");
+    return html`<td class=${v.saved_at_ms === null ? "muted" : ""} title=${title}>${saved ?? "—"}</td>`;
+  }
+
+  /** The saved versions of a shared volume, each with Restore (off while a sandbox writes to it). */
+  private renderVersions() {
+    const name = this.versionsOf ?? "";
+    const by = this.rows.find((r) => r.name === name)?.written_by ?? null;
+    const saving = this.saving.includes(name);
+    return html`<nsb-sheet heading="Versions of ${name}" .open=${this.versionsOpen} @close=${(e: Event) => e.target === e.currentTarget && (this.versionsOpen = false)}>
+      <nsb-button slot="actions" size="sm" variant="outline" ?loading=${saving} ?disabled=${saving} @click=${() => void this.save(name)}>Save a version</nsb-button>
+      ${by !== null ? html`<p class="sheet-note">${by} writes to this volume. Stop it to restore a version.</p>` : nothing}
+      ${this.versionsError !== "" ? html`<div class="notice" role="alert">${this.versionsError}</div>` : nothing}
+      ${this.versions !== null && this.versions.length === 0 && this.versionsError === ""
+        ? html`<p class="sheet-note">No versions yet. One is saved each time a sandbox that uses the volume stops.</p>`
+        : nothing}
+      ${(this.versions ?? []).map((v) => {
+        const when = ago(v.saved_at_ms, Date.now()) ?? "";
+        return html`<div class="version">
+          <div>
+            <b title=${fullDate(v.saved_at_ms)}>${when.charAt(0).toUpperCase()}${when.slice(1)}</b> <span class="muted">${fullDate(v.saved_at_ms)}</span>
+            <span class="more">${versionReason(v)}</span>
+            ${v.notice !== null ? html`<span class="warn">${v.notice}</span>` : nothing}
+          </div>
+          <nsb-button size="sm" variant="outline" label="Restore the version of ${fullDate(v.saved_at_ms)}" ?disabled=${by !== null} @click=${() => this.requestRestore(name, v)}>Restore</nsb-button>
+        </div>`;
+      })}
+    </nsb-sheet>`;
+  }
+
+  private renderCopy() {
+    const c = this.copying;
+    const nameError = c ? volumeNameError(c.name.trim(), this.rows) : "";
+    const busy = c?.busy === true;
+    return html`<nsb-dialog class="create copy" heading="Copy ${c?.of ?? ""}" ?persistent=${busy} .open=${this.copyOpen} @close=${() => (this.copyOpen = false)}>
+      The copy has the files as they are now. Later changes to one do not reach the other.
+      <div slot="body">
+        <nsb-row label="Name" help="Letters, digits, . _ and -">
+          <nsb-text-field
+            mono
+            autofocus
+            ${fieldRules({ ...RULES.name, validate: (v) => volumeNameError(v, this.rows) })}
+            .value=${live(c?.name ?? "")}
+            .error=${this.copyOpen ? nameError : ""}
+            @input=${(e: CustomEvent<{ value: string }>) => this.patchCopy({ name: e.detail.value, error: "" })}
+            @keydown=${(e: KeyboardEvent) => this.enter(e, () => this.submitCopy())}
+          ></nsb-text-field>
+        </nsb-row>
+        ${c?.error ? html`<div class="notice in-form" role="alert">${c.error}</div>` : nothing}
+      </div>
+      <nsb-button slot="actions" data-close="cancel" ?disabled=${busy}>Cancel</nsb-button>
+      <nsb-button slot="actions" variant="filled" ?loading=${busy} ?disabled=${nameError !== ""} @click=${() => void this.submitCopy()}>Copy</nsb-button>
+    </nsb-dialog>`;
   }
 
   private renderCreate() {
@@ -485,7 +783,10 @@ export class NsbVolumes extends LitElement {
     const name = f?.name.trim() ?? "";
     // Validated as typed; an empty name only once Create was pressed.
     const nameError = f && (name !== "" || f.tried) ? volumeNameError(name, this.rows) : "";
-    const external = f?.backing === "external";
+    const backing = f?.backing ?? "managed";
+    const external = backing === "external";
+    const shared = backing === "shared";
+    const invalid = nameError !== "" || (shared && problem(f?.size ?? "", RULES.volumeSizeGb) !== "");
     return html`<nsb-dialog
       class="create"
       heading="Create volume"
@@ -493,7 +794,7 @@ export class NsbVolumes extends LitElement {
       .open=${this.creating}
       @close=${() => (this.creating = false)}
     >
-      A named folder sandboxes mount to keep data across runs.
+      Sandboxes mount it to keep files across runs.
       <div slot="body">
         <nsb-row label="Name" help="Letters, digits, . _ and -">
           <nsb-text-field
@@ -507,12 +808,12 @@ export class NsbVolumes extends LitElement {
             @keydown=${(e: KeyboardEvent) => this.enter(e)}
           ></nsb-text-field>
         </nsb-row>
-        <nsb-row label="Backing" help=${external ? "A folder you choose; removing the volume leaves it in place" : "A folder the runtime keeps under its volumes directory"}>
+        <nsb-row label="Backing" help=${BACKING_HELP[backing]}>
           <nsb-segmented
             label="Backing"
-            .options=${BACKINGS}
-            .value=${live(f?.backing ?? "managed")}
-            @change=${(e: CustomEvent<{ value: string }>) => this.patchForm({ backing: e.detail.value === "external" ? "external" : "managed", error: "" })}
+            .options=${this.shares ? WITH_SHARED : BACKINGS}
+            .value=${live(backing)}
+            @change=${(e: CustomEvent<{ value: Backing }>) => this.patchForm({ backing: e.detail.value, error: "" })}
           ></nsb-segmented>
         </nsb-row>
         ${external
@@ -524,13 +825,24 @@ export class NsbVolumes extends LitElement {
                 <nsb-button size="sm" variant="outline" ?disabled=${this.createBusy} @click=${() => void this.chooseFolder()}>Choose folder</nsb-button>
               </div>`
           : nothing}
-        <nsb-row label="Quota" help="Not supported in this build">
-          <nsb-text-field type="number" disabled placeholder="No quota" ${fieldRules(RULES.quotaGb)}><span slot="suffix">GB</span></nsb-text-field>
-        </nsb-row>
+        ${shared
+          ? html`<nsb-row label="Size" help="Space is taken only as it fills; the size can't change later">
+              <nsb-text-field
+                type="number"
+                ${fieldRules(RULES.volumeSizeGb)}
+                .value=${live(f?.size ?? "")}
+                @input=${(e: CustomEvent<{ value: string }>) => this.patchForm({ size: e.detail.value, error: "" })}
+                @keydown=${(e: KeyboardEvent) => this.enter(e)}
+                ><span slot="suffix">GB</span></nsb-text-field
+              >
+            </nsb-row>`
+          : html`<nsb-row label="Quota" help="Not supported in this build">
+              <nsb-text-field type="number" disabled placeholder="No quota" ${fieldRules(RULES.quotaGb)}><span slot="suffix">GB</span></nsb-text-field>
+            </nsb-row>`}
         ${f?.error ? html`<div class="notice in-form" role="alert">${f.error}</div>` : nothing}
       </div>
       <nsb-button slot="actions" data-close="cancel" ?disabled=${this.createBusy}>Cancel</nsb-button>
-      <nsb-button slot="actions" variant="filled" ?loading=${this.createBusy} ?disabled=${nameError !== ""} @click=${() => void this.submitCreate()}>Create</nsb-button>
+      <nsb-button slot="actions" variant="filled" ?loading=${this.createBusy} ?disabled=${invalid} @click=${() => void this.submitCreate()}>Create</nsb-button>
     </nsb-dialog>`;
   }
 
@@ -553,7 +865,7 @@ export class NsbVolumes extends LitElement {
       </div>
       ${this.renderBanner()}
       <div class="tablewrap">${this.renderBody()}</div>
-      ${this.renderCreate()}
+      ${this.renderCreate()} ${this.renderCopy()} ${this.renderVersions()}
       ${renderConfirmDialog(
         this,
         this.confirm,

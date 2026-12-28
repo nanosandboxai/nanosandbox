@@ -120,6 +120,11 @@ pub fn scrollback(v: u32) -> Result<(), String> {
     )
 }
 
+/// The size (GB) of a shared volume's disk: the runtime takes at most 1 TB.
+pub fn volume_size_gb(v: u32) -> Result<(), String> {
+    number_problem(f64::from(v), Some(1.0), Some(1024.0), None)
+}
+
 /// At most `max` characters (the kit's `maxlength`, UTF-16 units there; the
 /// values here are ASCII by the time it matters).
 fn max_chars(v: &str, max: usize) -> Result<(), String> {
@@ -585,6 +590,7 @@ mod tests {
             }
             "timeout" => timeout_secs(value.parse().ok()?),
             "scrollback" => scrollback(value.parse().ok()?),
+            "volume_size_gb" => volume_size_gb(value.parse().ok()?),
             "name" => name(value),
             "branch" => branch(value),
             "model" => model(value),
