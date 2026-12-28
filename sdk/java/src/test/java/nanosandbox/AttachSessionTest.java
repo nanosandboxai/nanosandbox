@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
@@ -167,6 +168,57 @@ class AttachSessionTest {
         });
         try (Sandbox.AttachSession s = new Sandbox.AttachSession(conn)) {
             assertEquals("Broken pipe", assertThrows(IOException.class, () -> s.sendInput("x")).getMessage());
+        }
+    }
+
+    /**
+     * The same on a real connection, on Windows a named pipe: a read waits in the
+     * system there, and closing the channel from another thread has to end it.
+     */
+    @Test
+    @Timeout(60)
+    void aReasonThatNeverComesIsNotWaitedForOnARealConnection() throws Exception {
+        String scenario = """
+                {"id": "silent", "description": "acks the attach, then waits", "capabilities": ["exec"],
+                 "steps": [
+                   {"expect": {"type": "attach"}, "respond": {"type": "ok", "version": "1.0.0"}},
+                   {"expect": {"type": "attach_input"}, "respond": {"type": "ok", "version": "1.0.0"}}
+                 ], "assert": {}}
+                """;
+        try (TestHarness harness = TestHarness.serve(scenario)) {
+            Connection.Transport real = Connection.dial(harness.socket);
+            AtomicBoolean broken = new AtomicBoolean();
+            Connection conn = new Connection(harness.socket);
+            conn.open(new Connection.Transport() {
+                @Override
+                public int read(ByteBuffer dst) throws IOException {
+                    return real.read(dst);
+                }
+
+                @Override
+                public void write(ByteBuffer src) throws IOException {
+                    if (broken.get()) {
+                        throw new IOException("Broken pipe");
+                    }
+                    real.write(src);
+                }
+
+                @Override
+                public void close() {
+                    real.close();
+                }
+            });
+            Json attach = Json.object();
+            attach.set("type", Json.ofString("attach"));
+            attach.set("name", Json.ofString("box"));
+            assertEquals("ok", conn.call(attach).getStr("type"));
+            broken.set(true);
+            try (Sandbox.AttachSession s = new Sandbox.AttachSession(conn)) {
+                long began = System.nanoTime();
+                assertEquals("Broken pipe", assertThrows(IOException.class, () -> s.sendInput("x")).getMessage());
+                long ms = (System.nanoTime() - began) / 1_000_000;
+                assertTrue(ms >= 900 && ms < 10_000, ms + " ms");
+            }
         }
     }
 

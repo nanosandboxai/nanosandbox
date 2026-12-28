@@ -246,6 +246,29 @@ public class AttachSessionTest {
         }
     }
 
+    /// The fake helper's connection holds an answer that nobody reads yet, as the
+    /// helper's does. Else a fake that answers a client which is still sending waits
+    /// for it, and the client for the fake.
+    [TestMethod, Timeout(60000)]
+    public void Test_The_endpoint_holds_an_answer() {
+        String path = TestEndpoint.TempEndpointPath();
+        using (TestEndpoint listener = TestEndpoint.Listen(path)) {
+            Task<Stream> accepted = Task.Factory.StartNew(listener.Accept, TaskCreationOptions.LongRunning);
+            using (Stream client = Conn.dial(path))
+            using (Stream server = accepted.Result) {
+                // More than the server reads: this one is still sending.
+                Task sending = OnThread(() => client.Write(new byte[1 << 20], 0, 1 << 20));
+                server.ReadByte();
+                Task answer = OnThread(() => Write(server, FAILURE + "\n"));
+                Assert.IsTrue(answer.Wait(10000), "the answer waits for a reader");
+                Assert.IsFalse(sending.IsCompleted, "all was sent: this shows nothing");
+                server.Dispose();
+                Assert.IsNotNull(Failure(sending), "the send went on after the hang-up");
+                Assert.AreEqual((byte) '{', client.ReadByte(), "the answer went with the server");
+            }
+        }
+    }
+
     /// A connection whose writes fail and that does not end.
     private sealed class BrokenWrites : Stream {
         private readonly Stream of;
