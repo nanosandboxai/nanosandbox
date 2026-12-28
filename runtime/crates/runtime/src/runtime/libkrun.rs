@@ -198,6 +198,9 @@ fn folder_ran_sign(config: &SandboxConfig) -> Option<PathBuf> {
 
 /// The guest path of the boot env file in disk mode (in the boot dir).
 const DISK_ENV_FILE: &str = "/.nanosb/env";
+/// Where staged patch sources sit in the boot dir (read by `exec-agent boot`
+/// before it switches root).
+const DISK_STAGE_DIR: &str = "/.nanosb/stage";
 /// Directories of the boot root: the init's mount points and the agent's
 /// overlay mount points.
 const BOOT_DIRS: &[&str] = &[
@@ -941,10 +944,18 @@ pub fn handle_boot_vm_subprocess() -> ! {
     );
     if let Some(d) = &config.disk_boot {
         // `exec-agent boot` applies these in the guest (see `disk_boot`).
-        env.extend(super::disk_boot::patches_env(
-            &config.patches,
-            &config.scripts,
-        ));
+        if !config.patches.is_empty() {
+            env.insert(
+                "NANOSB_PATCHES".to_string(),
+                serde_json::to_string(&config.patches).unwrap_or_default(),
+            );
+        }
+        if !config.scripts.is_empty() {
+            env.insert(
+                "NANOSB_SCRIPTS".to_string(),
+                serde_json::to_string(&config.scripts).unwrap_or_default(),
+            );
+        }
         if d.pids_max > 0 {
             env.insert("NANOSB_PIDS_MAX".to_string(), d.pids_max.to_string());
         }
@@ -2631,8 +2642,8 @@ impl LibkrunRuntime {
                 };
                 let staged = runtime_config::patch::stage(
                     &boot.patches,
-                    &boot_dir.join(super::disk_boot::STAGE_DIR.trim_start_matches('/')),
-                    super::disk_boot::STAGE_DIR,
+                    &boot_dir.join(DISK_STAGE_DIR.trim_start_matches('/')),
+                    DISK_STAGE_DIR,
                 )?;
                 (
                     Some(DiskBootRequest {

@@ -350,36 +350,9 @@ fn plan(
     o
 }
 
-/// The disk of the root: the image's own (`overlay`), else one of the user's.
-fn root_disk(config: &SandboxConfig, base: &Path) -> Result<Disk> {
-    let own = config.rootfs.as_ref().filter(|r| !r.overlay);
-    if let Some(fs) = own.and_then(|r| r.fstype.as_deref()) {
-        if fs != "ext4" {
-            return Err(unsupported(&format!("a disk-image rootfs with {fs}")));
-        }
-    }
-    let format = own.and_then(|r| r.format.as_deref()).unwrap_or("raw");
-    Ok(Disk {
-        path: base.to_path_buf(),
-        read_only: true,
-        format: format
-            .parse()
-            .map_err(|e: nanosb_win_vmm::VmError| Error::InvalidConfig(e.to_string()))?,
-    })
-}
-
-/// The user's disk images: among the mounts, and as the root.
-fn user_images(config: &SandboxConfig) -> Vec<super::disk_locks::Image> {
-    let root = config.rootfs.as_ref().filter(|r| !r.overlay);
-    let root = root.and_then(|r| {
-        Some(super::disk_locks::Image {
-            path: r.path.as_ref()?.into(),
-            format: r.format.clone().unwrap_or_else(|| "raw".into()),
-            readonly: r.read_only,
-        })
-    });
-    config
-        .mounts
+/// The user's disk images among the mounts.
+fn user_images(mounts: &[Mount]) -> Vec<super::disk_locks::Image> {
+    mounts
         .iter()
         .filter_map(|m| {
             Some(super::disk_locks::Image {
@@ -388,7 +361,6 @@ fn user_images(config: &SandboxConfig) -> Vec<super::disk_locks::Image> {
                 readonly: m.readonly,
             })
         })
-        .chain(root)
         .collect()
 }
 
@@ -770,7 +742,6 @@ impl WhpRuntime {
                 base.display()
             )));
         }
-        root_disk(config, &base)?;
         let bundle = bundle
             .map(Path::to_path_buf)
             .ok_or_else(|| Error::InvalidConfig("Windows sandboxes need a bundle dir".into()))?;
@@ -869,7 +840,7 @@ impl WhpRuntime {
             &[&self.deps_dir, exe_dir],
         );
         let t_start = std::time::Instant::now();
-        let patches = disk_image::create_boot_disk(&boot_disk, &agent, &config.patches)?;
+        disk_image::create_boot_disk(&boot_disk, &agent)?;
         let t_boot_disk = t_start.elapsed();
         // The writable disk enforces the disk quota by its size (WIN-31).
         // It lives in the supervisor's sandbox dir when there is one, so
@@ -950,11 +921,12 @@ impl WhpRuntime {
         sb.saved_for_stop = false;
         let layout = mount_layout(&staged.mounts, &extra_mounts)?;
         sb.disk_locks.clear();
-        let locks = super::disk_locks::acquire(&user_images(&config), config.disk_dir.as_deref())
-            .map_err(Error::SandboxCreationFailed)?;
+        let locks =
+            super::disk_locks::acquire(&user_images(&staged.mounts), config.disk_dir.as_deref())
+                .map_err(Error::SandboxCreationFailed)?;
         sb.boot_notices.extend(locks.notices);
         sb.disk_locks = locks.files;
-        spec.disks = vec![root_disk(&config, &sb.base)?, Disk::raw(rw_disk, false)];
+        spec.disks = vec![Disk::raw(sb.base.clone(), true), Disk::raw(rw_disk, false)];
         spec.disks.extend(layout.disks);
         spec.shares = layout.shares;
         spec.console = if tty {
@@ -976,8 +948,6 @@ impl WhpRuntime {
         let own_folder = own_folder.map(|p| p.path.as_path());
         spec.env.extend(boot_env(&config, tty, own_folder));
         spec.env.extend(docker_env(&config));
-        spec.env
-            .extend(super::disk_boot::patches_env(&patches, &config.scripts));
         // (After the sandbox's own variables: it is ours to say.)
         spec.env.remove(runtime_config::BOOT_END_ENV);
         if let Some(mark) = &sb.boot_end {
@@ -1898,33 +1868,6 @@ mod tests {
         assert!(mount_layout(std::slice::from_ref(&m), &[]).is_err());
         m.readonly = true;
         assert!(mount_layout(&[m], &[]).is_ok());
-    }
-
-    #[test]
-    fn a_root_of_the_users_is_attached_as_it_is_or_refused() {
-        let mut c = cfg();
-        let base = Path::new(r"C:\x\root.img");
-        let mut root = |fstype: Option<&str>, format: Option<&str>, overlay| {
-            c.rootfs = Some(crate::config::RootfsConfig {
-                source: RootfsSource::DiskImage,
-                path: Some(base.to_string_lossy().into_owned()),
-                fstype: fstype.map(str::to_string),
-                format: format.map(str::to_string),
-                read_only: true,
-                overlay,
-            });
-            let images = user_images(&c).len();
-            root_disk(&c, base)
-                .map(|d| (d.format, d.read_only, images))
-                .map_err(|e| e.to_string())
-        };
-        assert_eq!(root(None, None, false), Ok((DiskFormat::Raw, true, 1)));
-        let qcow2 = root(Some("ext4"), Some("qcow2"), false);
-        assert_eq!(qcow2, Ok((DiskFormat::Qcow2, true, 1)));
-        // The image's own base is no image of the user's.
-        assert_eq!(root(Some("ext4"), Some("raw"), true).unwrap().2, 0);
-        assert!(root(Some("xfs"), None, false).unwrap_err().contains("xfs"));
-        assert!(root(None, Some("vhd"), false).is_err());
     }
 
     #[test]
