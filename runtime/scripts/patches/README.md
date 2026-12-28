@@ -84,9 +84,32 @@
   boot (`folder_ran_sign` in `crates/runtime/src/runtime/libkrun.rs`).
 - `ed0f9f8d` — the same 125 when the init cannot switch to a block-device root
   (`krun_set_root_disk_remount`, which the runtime does not use)
+- `a9441569`, `5db82f73`, `fdc0ae20`, `2a39b316`, `776a3ade`,
+  `6b3dad72`, `7f414694`,
+  `dfc987c6` — a host client of a vsock
+  port (`exec.sock`) that reads nothing holds up nobody else, and nothing is lost at
+  the end of a connection:
+  - The host's socket never blocks. What it does not take waits, for one connection at
+    most its window (8 MB; a Linux guest sends 256 KB ahead unless it is told
+    otherwise), for a VM 256 MB. Beyond that a connection whose reader is stuck
+    (nothing taken for 3 s) is reset, the one that holds most, not the one that comes
+    next.
+  - What a host wrote before it closed is read to its end before the guest is told.
+    Before, on Linux, the hang-up was taken first: bytes written right before a close
+    were lost. A guest may read them much later. Only one that
+    goes on sending to the host, and was seen 45 times, a second apart, not to have
+    read, is reset.
+  - When the VM ends, what waits goes on to the hosts that read, up to 2 s without
+    progress and 10 s in all.
+- `3c96d268` — an init that starts before the VM's console, on a busy host, has descriptors
+  0-2 and waits up to 10 s for the console's ports, whose number libkrun says on the
+  kernel command line (`KRUN_CONSOLE_PORTS`). Before, a `1` could stand in front of the
+  workload's output, or all of it was lost.
+- `fb19f561` — a guest that resets its rng device before the VMM's loop has seen that it
+  was activated, as a shutdown can, no longer aborts the VM.
 
 `runtime/scripts/build-libkrun.sh` fetches that branch's pinned commit by SHA
-(`ed0f9f8d`, the tip of `nanosandbox` on 2026-12-26; it contains `78c8c5b7`)
+(`fb19f561`, the tip of `nanosandbox` on 2026-12-28; it contains `78c8c5b7`)
 and no longer applies patches at build time. The patch file below
 is kept only as a historical record of the original next-mode change.
 
@@ -108,7 +131,8 @@ The two never meet in one build. When one side changes, look at the other:
 | Where owners are kept | `override_stat` xattr | `$LXUID` / `$LXGID` / `$LXMOD` attributes | different on purpose: the format WSL uses |
 | Create of a name that already exists | `e506c631`, Linux only | none | **OPEN**: `create` in `windows/passthrough.rs` and in the fork's `macos/passthrough.rs` still opens (and truncates) the existing file without the guest's permission check; macOS also gives it to the caller |
 | `stat` of a file the host replaced | `d1188046`, `f3f66ed4`, Linux only | not compared | `getattr` in `windows/passthrough.rs` was not looked at for this |
-| A host program that reads slowly | none: `send` waits, so nothing is lost, but one reader that stops holds up the VM's other connections (**OPEN**) | 0025 | 0025 is upstream `4c2a67c4`: what the host does not take yet waits |
+| A host program that reads slowly | `a9441569`..`dfc987c6` | 0025 | own code on both sides: what the host does not take yet waits; 0025 is upstream `4c2a67c4` |
+| An init that starts before its console's ports | `3c96d268` | none | **OPEN**: not looked at on Windows, where output may be lost, too |
 | The sign that the workload's program ran | `22e30922` | none | not needed: the guest agent writes it into a share (`NANOSB_WORKLOAD_RAN_FILE`) |
 
 0001–0006 are also in the fork's `main`, squashed into `be45d4cc`. No build
