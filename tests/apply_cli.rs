@@ -608,3 +608,63 @@ fn an_apply_asks_before_a_recreate_deletes_a_root() {
         assert!(!said.contains(ends), "{said}");
     }
 }
+
+/// A script applies the same file from a fresh checkout. The sandbox that v0.3.0 has
+/// running works in the first one, and its files would go: it is left as it is, unless
+/// the script says `--yes`.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_script_with_a_fresh_checkout_deletes_no_root() {
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path().canonicalize().unwrap();
+    let [first, copy] = ["first", "copy"].map(|name| {
+        let folder = home.join(name);
+        std::fs::create_dir_all(folder.join("app")).unwrap();
+        let text = "sandboxes:\n  web:\n    image: alpine\n    project:\n      path: ./app\n";
+        std::fs::write(folder.join("sandbox.yml"), text).unwrap();
+        folder
+    });
+    let dir = web(&home);
+    // As v0.3.0 saved it: the paths as they are in the file.
+    let file = first.join("sandbox.yml");
+    let configs = sandbox::load_sandbox_files(std::slice::from_ref(&file)).unwrap();
+    let mut old = nanosb_host::apply::plan_apply(&configs[0].1, &dir, false)
+        .unwrap()
+        .rc;
+    old.project.as_mut().unwrap().path = PathBuf::from("./app");
+    let old = serde_json::to_string(&old).unwrap();
+    write_state(&dir, &nanosb_host::apply::config_hash(&old));
+    std::fs::write(dir.join("config.json"), &old).unwrap();
+    let origin =
+        r#"{"source":"manifest","env_keys":[],"env_files":[],"manifest_path":"sandbox.yml"}"#;
+    std::fs::write(dir.join("origin.json"), origin).unwrap();
+    // Its supervisor is still in the folder of its apply.
+    struct Ends(std::process::Child);
+    impl Drop for Ends {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let mut supervisor = Command::new("sleep");
+    let supervisor = Ends(supervisor.arg("600").current_dir(&first).spawn().unwrap());
+    let state = dir.join("state.json");
+    let mut its: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&state).unwrap()).unwrap();
+    its["supervisor_pid"] = supervisor.0.id().into();
+    std::fs::write(&state, its.to_string()).unwrap();
+    serve(&dir.join("control.sock"));
+    let before = std::fs::read(&state).unwrap();
+    let apply = |more: &[&str]| {
+        let args = [&["apply", "-f", "sandbox.yml"], more].concat();
+        nanosb_in(&home, &copy, &args)
+    };
+    for more in [&[][..], &["--dry-run"]] {
+        let (ok, out) = apply(more);
+        assert!(ok && out.contains("kept "), "{more:?}: {out}");
+        assert!(out.contains("left as it is"), "{more:?}: {out}");
+    }
+    assert_eq!(std::fs::read(&state).unwrap(), before);
+    let (_, out) = apply(&["--dry-run", "--yes"]);
+    assert!(out.contains("recreated "), "{out}");
+}

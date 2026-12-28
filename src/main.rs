@@ -1401,6 +1401,15 @@ mod cli {
                 eprintln!("apply: {} -> {}", name, action);
             }
 
+            // A script with the same file in another folder: nobody said that the files
+            // of the sandbox may go.
+            if let Some(why) = planned.left_alone().filter(|_| !yes && !can_ask()) {
+                eprintln!("{} {name}: {why}", "notice:".yellow());
+                let why = "it works in another folder".to_string();
+                results.push((name, "kept".to_string(), why));
+                continue;
+            }
+
             let notice = match dry_run {
                 true => planned.said(),
                 false => planned.notice.clone(),
@@ -1550,11 +1559,16 @@ mod cli {
         Ok(())
     }
 
+    /// Whether somebody can be asked: there is a terminal.
+    fn can_ask() -> bool {
+        use std::io::IsTerminal;
+        std::io::stdin().is_terminal() && std::io::stderr().is_terminal()
+    }
+
     /// The user's answer to a question with only yes and no, in a terminal. `None`:
     /// there is none, so nobody could answer.
     fn answer_to(question: &str) -> std::io::Result<Option<bool>> {
-        use std::io::IsTerminal;
-        if !std::io::stdin().is_terminal() || !std::io::stderr().is_terminal() {
+        if !can_ask() {
             return Ok(None);
         }
         // (A script in a terminal, as with `ssh -t`, waits here for ever.)
