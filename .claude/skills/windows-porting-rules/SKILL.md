@@ -1,12 +1,13 @@
 ---
 name: windows-porting-rules
-description: Use when writing or reviewing code for nanosandbox Windows support — in the nanosandbox repo or the nanosanbox-win crates — before adding any OS-specific code, cfg gate, named pipe, process-control or path handling.
+description: Use when writing or reviewing code for nanosandbox Windows support, `windows/` included, before adding any OS-specific code, cfg gate, named pipe, process-control or path handling.
 ---
 
 # Rules for Windows work
 
-Roadmap: `docs/roadmap.md` in `nanosanbox-win`. Issues: `WIN-<n>` in the two
-epic files. Design: `docs/windows-runtime-analysis-and-design.md`.
+History: `docs/windows/roadmap.md`; `WIN-<n>` issues are in
+`docs/epics/epic-windows-support.md` and `docs/windows/epics.md`. Design:
+`docs/windows/windows-runtime-analysis-and-design.md`.
 
 ## Fixed decisions
 
@@ -22,13 +23,15 @@ epic files. Design: `docs/windows-runtime-analysis-and-design.md`.
 
 | Kind of code | Place |
 |---|---|
-| Any OS call (sockets/pipes, signals/jobs, home dir, memory, disk, locks) | `nanosb-platform` in `nanosandbox` — nowhere else |
-| WHP VM boot, gvproxy on Windows, ext4 builder, prerequisite checks | crates in `nanosanbox-win` |
-| `impl VmDriver`, supervisor, helper, CLI, SDKs | `nanosandbox` |
+| Any OS call (sockets/pipes, signals/jobs, home dir, memory, disk, locks) | `crates/platform` (`nanosb-platform`) — nowhere else |
+| WHP VM boot, gvproxy on Windows, prerequisite checks | `windows/crates/` |
+| `krun.dll`, `libkrunfw.dll`, `gvproxy.exe` builds and patches | `windows/deps/` |
+| ext4 image builder | `crates/ext4` |
+| `impl VmDriver`, supervisor, helper, CLI, SDKs | the rest of the workspace |
 
-`nanosanbox-win` crates never depend on the `nanosandbox` workspace (only on
-crates.io `nanosb-platform` / `nanosb-protocol`). `nanosandbox` depends on them
-only under `[target.'cfg(windows)'.dependencies]`.
+The crates in `windows/crates/` depend on no other crate of the workspace
+(`scripts/check-win-layering.sh`, run by CI). The others depend on them only
+under `[target.'cfg(windows)'.dependencies]`.
 
 ## Coding rules
 

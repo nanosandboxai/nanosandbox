@@ -15,9 +15,15 @@ name: E2E Tests
 on:
   push:
     branches: [main, feature/**]
-  pull_request:
+  pull_request: # not for drafts (docs/ci.md)
     branches: [main]
+    types: [opened, reopened, synchronize, ready_for_review, converted_to_draft]
   workflow_dispatch:
+
+# As in ci.yml: a new commit replaces its pull request's older run.
+concurrency:
+  group: e2e-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
@@ -31,6 +37,7 @@ jobs:
   # ==========================================================================
   build-kernels:
     name: Build kernel bundle (aarch64)
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout (with submodules)
@@ -91,7 +98,7 @@ jobs:
           submodules: recursive
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@1.101.0
 
       - name: Set up Go
         uses: actions/setup-go@v7
@@ -172,6 +179,7 @@ jobs:
   # ==========================================================================
   e2e-linux:
     name: Live microVM boot (Linux/KVM)
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     # GitHub-hosted runners have no /dev/kvm; keep this job non-blocking until
     # a KVM-capable runner is available.

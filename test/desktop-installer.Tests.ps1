@@ -73,6 +73,9 @@ Describe 'Get-ReleaseAssetUrl' {
 }
 
 Describe 'Select-ProductTag' {
+  It 'skips every tag that is no product release' {
+    Select-ProductTag @('windows-deps-v1', 'desktop-stable', 'v0.4.0') | Should -Be 'v0.4.0'
+  }
   It 'skips sdk-* tags' { Select-ProductTag @('sdk-v0.3.1', 'v0.4.0', 'v0.3.0') | Should -Be 'v0.4.0' }
   It 'takes the first product tag' { Select-ProductTag @('v0.4.0', 'sdk-v0.3.1') | Should -Be 'v0.4.0' }
   It 'is empty without one' { Select-ProductTag @('sdk-v1', '') | Should -Be '' }
