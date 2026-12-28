@@ -45,12 +45,14 @@ fn shared_volume_mount(name: &str, spec: &MountSpec) -> Result<Mount, MountError
     mount.disk_image = Some("raw".into());
     mount.fstype = Some("ext4".into());
     mount.readonly = spec.readonly;
-    // What is deleted in the guest leaves the file on the host, too.
+    // What is deleted in the guest leaves the file on the host, too. A volume
+    // can come from another sandbox, computer or user, so a program on it gets
+    // no other rights than those of whoever starts it, and it opens no devices.
     mount.options = spec
         .options
         .iter()
         .cloned()
-        .chain(["discard".into()])
+        .chain(["discard", "nodev", "nosuid"].map(Into::into))
         .collect();
     mount.volume = Some(name.into());
     Ok(mount)
