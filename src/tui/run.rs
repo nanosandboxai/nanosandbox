@@ -2553,7 +2553,7 @@ const UNDO_WAIT: std::time::Duration = std::time::Duration::from_secs(45);
 
 /// Start panel `panel_id`'s sandbox in the background ([`App::starts`]), or
 /// attach to it if it runs.
-fn start_panel(
+pub(crate) fn start_panel(
     app: &mut App,
     config: sandbox::AgentSandboxConfig,
     panel_id: u64,
@@ -2598,6 +2598,8 @@ fn start_panel_as(
     }
     let sandbox = config.sandbox.name.clone();
     let sandbox_name = sandbox.clone();
+    let mut panels = app.panels.iter();
+    let own_disk = panels.any(|p| p.panel_id == panel_id && p.own_disk);
     let (cancel, cancelled) = tokio::sync::watch::channel(false);
     let tx = tx.clone();
     let task = tokio::spawn(async move {
@@ -2619,6 +2621,10 @@ fn start_panel_as(
                 let _ = tx.send(AppEvent::SandboxFailed { panel_id, error });
                 return StartEnd::Left(why);
             }
+        }
+        let given_up = nanosb_host::deploy::asked_work(&supervisor_sandbox_dir(&sandbox_name));
+        if own_disk && given_up.is_some() {
+            return start_as_it_is(config, panel_id, &tx, cancelled).await;
         }
         let end = spawn_supervisor_panel(config, panel_id, &tx, cancelled, kept).await;
         if let (Some(why), StartEnd::Ready) = (new_clone, &end) {
@@ -2724,6 +2730,59 @@ fn undo_clone(
         )),
         _ => StartEnd::Undone,
     }
+}
+
+/// Start the stopped sandbox of a panel from its records, as `nanosb restart` does:
+/// nothing of it is made again, and it goes on with its own disk. The agent's terminal
+/// is opened as in any other.
+async fn start_as_it_is(
+    config: sandbox::AgentSandboxConfig,
+    panel_id: u64,
+    tx: &tokio::sync::mpsc::UnboundedSender<AppEvent>,
+    cancelled: tokio::sync::watch::Receiver<bool>,
+) -> StartEnd {
+    use crate::deploy;
+    let name = config.sandbox.name.clone();
+    let dir = supervisor_sandbox_dir(&name);
+    let message = "Starting it with the work on its own disk...".into();
+    let _ = tx.send(AppEvent::SandboxCreating { panel_id, message });
+    let start = {
+        let (name, dir, config) = (name.clone(), dir.clone(), config.clone());
+        move || -> anyhow::Result<_> {
+            let env = &config.sandbox.env;
+            let mut given = restart_env(&dir, &name, env)
+                .map_err(anyhow::Error::msg)?
+                .unwrap_or_default();
+            given.extend(env.clone());
+            let env = deploy::StartEnv {
+                given: Some(&given).filter(|given| !given.is_empty()),
+                users_shell: true,
+                ..Default::default()
+            };
+            let gone = &|| *cancelled.borrow();
+            deploy::restart_unless(&name, env, deploy::SUPERVISOR_START_TIMEOUT_SECS, gone)?;
+            nanosb_host::agent::terminal_of(&config, &dir)
+        }
+    };
+    let started = tokio::task::spawn_blocking(start).await;
+    let exec_pty = match started.unwrap_or_else(|e| Err(e.into())) {
+        Ok(exec_pty) => exec_pty,
+        Err(e) => {
+            let error = format!("{e:#}");
+            let _ = tx.send(AppEvent::SandboxFailed { panel_id, error });
+            return StartEnd::Undone;
+        }
+    };
+    let short_id = name.chars().take(8).collect::<String>();
+    let _ = tx.send(AppEvent::SupervisorReady {
+        panel_id,
+        name,
+        short_id,
+        project_mount: None,
+        joined: false,
+        exec_pty,
+    });
+    StartEnd::Ready
 }
 
 /// Spawn a supervisor-managed sandbox for a TUI panel and attach its console.
@@ -7407,6 +7466,7 @@ pub(crate) fn resume_session(
                         };
                         lines.push(format!("  {title}: {}", path.display()));
                     }
+                    panel.own_disk = nanosb_host::deploy::goes_on_on_its_disk(&dir, &path);
                     let branch = sp.branches.first().map(|(_, b)| b.clone());
                     let saved = sp.config.sandbox.project.as_ref();
                     let home = sandbox::deploy::GUEST_HOME.to_string();

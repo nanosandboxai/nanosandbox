@@ -4957,6 +4957,52 @@ mod a_start_under_way {
         assert!(!again.map(|m| &m.content).any(|m| m.contains("own folder")));
     }
 
+    /// A sandbox that has the session's work on its own disk (0.4.0-rc1 to rc5 on
+    /// Windows) is started from its records: nothing is made again, and the clone that
+    /// it never worked in stays. Only the user's word gives that disk up.
+    #[tokio::test]
+    async fn a_resume_goes_on_with_the_work_on_the_sandboxs_own_disk() {
+        let (mut c, clone) = Case::with_work_and_env("own-disk", "runs").await;
+        let project = c.app.project_path.clone().unwrap();
+        let session = c.quit(&project).await;
+        let dir = sandbox_dir(&c.name);
+        let state: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(dir.join("state.json")).unwrap()).unwrap();
+        let run = state["started_at"].as_str().unwrap();
+        let why = Err(("its last commit did not come".to_string(), false));
+        nanosb_host::deploy::record_work(&dir, run, why).unwrap();
+        // Its records are not what the panel's config would make.
+        let read = |file: &str| std::fs::read_to_string(dir.join(file)).unwrap();
+        let (was, own) = (r#"\"memory_mb\":64"#, r#"\"memory_mb\":65"#);
+        let deploy = read("deploy.json");
+        assert!(deploy.contains(was), "{deploy}");
+        std::fs::write(dir.join("deploy.json"), deploy.replace(was, own)).unwrap();
+
+        // Elsewhere than on Windows no sandbox is known to be one: it is refused.
+        c.resume(&session).await;
+        let refused = c.error().unwrap().to_string();
+        assert!(
+            refused.contains("its last commit did not come"),
+            "{refused}"
+        );
+        c.app.panels[0].own_disk = true;
+        c.app.panels[0].loading_error = None;
+        let config = c.app.panels[0].original_config.clone().unwrap();
+        let id = c.app.panels[0].panel_id;
+        super::super::run::start_panel(&mut c.app, config, id, &c.tx);
+        c.until("its start is over", |c| c.app.starts.is_empty())
+            .await;
+        assert_eq!(c.error(), None);
+        assert!(c.app.panels[0].supervisor_name().is_some(), "it runs");
+        assert!(read("deploy.json").contains(own), "it was made again");
+        assert_eq!(c.clones(), std::slice::from_ref(&clone));
+        assert!(
+            nanosb_host::deploy::kept_work(&dir).is_some(),
+            "nothing says any more that the work is on its disk"
+        );
+        let _ = c.quit(&project).await;
+    }
+
     /// The older form of a session, with the clone and its folder's record gone: it is
     /// cloned again from the project that the branches are of, also when one of
     /// several repositories has another name now. While the clone is there it is
