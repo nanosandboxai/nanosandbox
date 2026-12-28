@@ -157,6 +157,20 @@ pub fn check(image: &str, cli: &Path, helper: &dyn Fn(Option<&str>, Use)) {
         assert!(said.contains("keeps its 20480 MB"), "{said}");
         assert!(said.contains("--new-disk"), "{said}");
         stop(&sb);
+        // What gives it a new one was killed once the old one was set aside: the next start
+        // says where that is.
+        let kept = dir.join("rw-other-size.ext4");
+        std::fs::write(dir.join("rw-set-aside"), "rw-other-size.ext4").unwrap();
+        std::fs::rename(&disk, &kept).unwrap();
+        std::fs::remove_file(&noted).unwrap();
+        for first in [true, false] {
+            sb.start()
+                .expect("start after a new disk that was cut short");
+            assert_eq!(notices().contains("rw-other-size.ext4"), first);
+            assert_eq!(mb(), 300);
+            stop(&sb);
+        }
+        std::fs::rename(&kept, &disk).unwrap();
         // The way that it names: a new disk, and the old one is kept.
         let out = std::process::Command::new(cli)
             .args(["restart", "--new-disk", &name])
@@ -166,7 +180,7 @@ pub fn check(image: &str, cli: &Path, helper: &dyn Fn(Option<&str>, Use)) {
         assert_eq!(mb(), 300);
         assert_eq!(sh(&sb, "test -e /mine || echo gone; echo x > /x"), "gone\n");
         let said = String::from_utf8_lossy(&out.stdout).into_owned();
-        let kept = dir.join("rw-other-size.ext4");
+        assert!(notices().contains("rw-other-size.ext4"));
         assert!(
             kept.exists() && said.contains("rw-other-size.ext4"),
             "{said}"

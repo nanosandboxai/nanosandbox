@@ -31,6 +31,9 @@ const FRESH: &str = "rw-before-fresh";
 const DAMAGED: &str = "rw-damaged";
 /// Those that stay.
 const SOUND: [&str; 3] = [OTHER, SIZE, FRESH];
+/// Names the sound disk that was set aside until a run of the sandbox has told the user where
+/// it is: whatever replaced it may be killed at any moment.
+const UNTOLD: &str = "rw-set-aside";
 
 /// Whether the disk of the sandbox in `dir` is set aside now, or could not be put back.
 pub fn is_set_aside(dir: &Path) -> bool {
@@ -72,12 +75,61 @@ pub fn set_aside(starting: &StartClaim) -> io::Result<Option<Swap>> {
 pub fn set_aside_asked(starting: &StartClaim) -> io::Result<Option<Swap>> {
     let dir = starting.dir();
     let size = || too_large(dir).map(|_| SIZE);
-    set_aside_as(starting, failed_on(dir).or_else(size))
+    // One that was cut short goes on.
+    let cut_short = cut_short(dir).map(|(kind, _)| kind);
+    set_aside_as(starting, cut_short.or_else(|| failed_on(dir)).or_else(size))
 }
 
 /// Whether a user who asks for a new disk gets one ([`set_aside_asked`]).
 pub fn replaceable(dir: &Path) -> bool {
-    disk_damaged(dir) || too_large(dir).is_some()
+    disk_damaged(dir) || too_large(dir).is_some() || cut_short(dir).is_some()
+}
+
+/// The sound disk of the sandbox in `dir` that was set aside and nobody was told of yet, with
+/// why.
+fn untold(dir: &Path) -> Option<(&'static str, PathBuf)> {
+    let file = std::fs::read_to_string(dir.join(UNTOLD)).ok()?;
+    let kind = SOUND
+        .into_iter()
+        .find(|kind| aside_number(kind, &file).is_some())?;
+    // (It may be back under its own name.)
+    Some((kind, dir.join(file))).filter(|(_, disk)| disk.exists())
+}
+
+/// [`untold`], when what set it aside ended before there was a new disk.
+fn cut_short(dir: &Path) -> Option<(&'static str, PathBuf)> {
+    untold(dir).filter(|_| !dir.join(DISK).exists())
+}
+
+/// Where the old disk is, when the sandbox has a new one and nobody was told.
+pub fn untold_at(dir: &Path) -> Option<PathBuf> {
+    untold(dir).map(|(_, disk)| disk)
+}
+
+/// The user can read now what [`before_boot`] said.
+pub fn told(dir: &Path) {
+    let _ = std::fs::remove_file(dir.join(UNTOLD));
+}
+
+/// Set the sound disk of the sandbox in `dir` aside. Where it is then.
+fn move_aside(dir: &Path, kind: &str) -> io::Result<PathBuf> {
+    let aside = next_aside(dir, kind);
+    // First: from the rename on it can't be told by the files alone.
+    if SOUND.contains(&kind) {
+        let name = aside.file_name().unwrap_or_default();
+        std::fs::write(dir.join(UNTOLD), name.as_encoded_bytes())?;
+    }
+    std::fs::rename(dir.join(DISK), &aside)?;
+    Ok(aside)
+}
+
+/// Why a sound disk of this `kind` was replaced.
+fn why(kind: &str) -> &'static str {
+    match kind {
+        OTHER => "was made over another disk image",
+        FRESH => "is from before `fresh_rootfs`",
+        _ => "has another size",
+    }
 }
 
 /// Why the last start failed on the sandbox's disk, if it did.
@@ -119,19 +171,31 @@ pub fn keeps_its_size(dir: &Path, has: u64, given: u64) -> String {
 
 /// Before a boot of the sandbox in `dir`: with `fresh` (`fresh_rootfs`) the runtime makes its
 /// disk anew each time. One that is there from before that was so has the user's files: it is
-/// kept, this once. What to tell them.
+/// kept, this once. What to tell them of it, or of another one that was set aside, until one of
+/// its runs did ([`told`]).
 pub fn before_boot(dir: &Path, fresh: bool) -> io::Result<Option<String>> {
     let made_so = OwnDisk::read(dir).is_some_and(|own| own.fresh);
-    if !fresh || made_so || !dir.join(DISK).exists() {
-        return Ok(None);
+    if fresh && !made_so && dir.join(DISK).exists() {
+        move_aside(dir, FRESH)?;
+        OwnDisk::forget(dir)?;
     }
-    let aside = next_aside(dir, FRESH);
-    std::fs::rename(dir.join(DISK), &aside)?;
-    OwnDisk::forget(dir)?;
-    Ok(Some(format!(
-        "With `fresh_rootfs` it gets a new disk at each start from now on. The one it had until now stays at {}, with the installed packages and other files that are only there. Delete it once you don't need them.",
-        aside.display()
-    )))
+    let Some((kind, aside)) = untold(dir) else {
+        told(dir);
+        return Ok(None);
+    };
+    let (aside, only) = (
+        aside.display(),
+        "with the installed packages and other files that are only there. Delete it once you don't need them.",
+    );
+    Ok(Some(match kind {
+        FRESH => format!(
+            "With `fresh_rootfs` it gets a new disk at each start from now on. The one it had until now stays at {aside}, {only}"
+        ),
+        _ => format!(
+            "It has a new disk. Its old one, which {}, stays at {aside}, {only}",
+            why(kind)
+        ),
+    }))
 }
 
 fn set_aside_as(starting: &StartClaim, kind: Option<&'static str>) -> io::Result<Option<Swap>> {
@@ -145,9 +209,7 @@ fn set_aside_as(starting: &StartClaim, kind: Option<&'static str>) -> io::Result
     let state = std::fs::read(dir.join("state.json"))?;
     let noted = OwnDisk::read(dir);
     let kept = if dir.join(DISK).exists() {
-        let aside = next_aside(dir, kind);
-        std::fs::rename(dir.join(DISK), &aside)?;
-        Some(aside)
+        Some(move_aside(dir, kind)?)
     } else {
         // The latest one that was set aside.
         kept(dir, kind).pop().map(|(_, path)| path)
@@ -222,10 +284,7 @@ impl Swap {
 
     /// What a sound one is.
     pub fn why(&self) -> &'static str {
-        match self.kind {
-            OTHER => "was made over another disk image",
-            _ => "has another size",
-        }
+        why(self.kind)
     }
 
     /// The sandbox runs on its new disk: a damaged one is deleted. Where a sound one is, which
@@ -274,6 +333,7 @@ impl Swap {
         if let Err(e) = std::fs::rename(disk, self.dir.join(DISK)) {
             return kept(e.to_string());
         }
+        told(&self.dir);
         let noted = match self.noted {
             Some(own) => own.write(&self.dir),
             None => OwnDisk::forget(&self.dir),
@@ -479,6 +539,7 @@ mod tests {
         let d = dir.path();
         let boot = |fresh: bool| {
             let said = before_boot(d, fresh).unwrap();
+            told(d);
             // As the runtime does.
             OwnDisk { bytes: 1, fresh }.write(d).unwrap();
             if fresh || !d.join(DISK).exists() {
@@ -498,6 +559,72 @@ mod tests {
         // One of a version that noted nothing.
         OwnDisk::forget(d).unwrap();
         assert!(boot(true).unwrap().contains("rw-before-fresh-2.ext4"));
+    }
+
+    /// What sets a disk aside may be killed right after that. The user is told where it is by
+    /// the next start, and by each one after it until one of them runs; and one that is asked
+    /// for a new disk again goes on.
+    #[test]
+    fn a_disk_that_was_set_aside_is_told_of_until_somebody_heard() {
+        let large = || {
+            let dir = damaged("no");
+            let file = std::fs::File::create(dir.path().join(DISK)).unwrap();
+            file.set_len(300 << 20).unwrap();
+            let config = r#"{"disk_quota_mb": 100}"#;
+            std::fs::write(dir.path().join("config.json"), config).unwrap();
+            dir
+        };
+        let asked = |d: &Path| set_aside_asked(&crate::starting::claim(d).unwrap()).unwrap();
+
+        let dir = large();
+        let d = dir.path();
+        let kept = d.join("rw-other-size.ext4");
+        std::mem::forget(asked(d).unwrap());
+        // Killed there: it is asked for again.
+        assert!(replaceable(d) && untold_at(d) == Some(kept.clone()));
+        let swap = asked(d).unwrap();
+        assert_eq!(swap.kept_at(), Some(kept.as_path()));
+        assert!(!swap.is_damaged());
+        swap.undo().unwrap();
+        assert!(d.join(DISK).exists() && untold_at(d).is_none());
+        assert_eq!(before_boot(d, false).unwrap(), None);
+
+        // Killed there, and only started: also after a start that failed on its new disk.
+        std::mem::forget(asked(d).unwrap());
+        for new_disk in [false, true] {
+            if new_disk {
+                std::fs::write(d.join(DISK), "new").unwrap();
+                assert!(!replaceable(d));
+            }
+            let said = before_boot(d, false).unwrap().unwrap();
+            let at = kept.display().to_string();
+            assert!(
+                said.contains(&at) && said.contains("another size"),
+                "{said}"
+            );
+        }
+        told(d);
+        assert_eq!(before_boot(d, false).unwrap(), None);
+        assert!(kept.exists());
+
+        // The user gave it its name back.
+        let dir = large();
+        let d = dir.path();
+        std::mem::forget(asked(d).unwrap());
+        std::fs::rename(d.join("rw-other-size.ext4"), d.join(DISK)).unwrap();
+        assert_eq!(before_boot(d, false).unwrap(), None);
+
+        // The one from before `fresh_rootfs`: its first start does not run.
+        let dir = large();
+        let d = dir.path();
+        let said = before_boot(d, true).unwrap().unwrap();
+        assert!(said.contains("rw-before-fresh.ext4"), "{said}");
+        assert_eq!(before_boot(d, true).unwrap(), Some(said.clone()));
+        let (bytes, fresh) = (64 << 20, true);
+        OwnDisk { bytes, fresh }.write(d).unwrap();
+        std::fs::write(d.join(DISK), "new").unwrap();
+        assert_eq!(before_boot(d, true).unwrap(), Some(said));
+        assert_eq!(kept_disks(d).len(), 1);
     }
 
     #[test]

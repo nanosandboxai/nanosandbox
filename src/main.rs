@@ -1599,7 +1599,15 @@ mod cli {
 
     /// What the sandbox's boot wants the user to know, on stderr.
     fn print_boot_notices(client: &crate::supervisor::client::SupervisorClient) {
-        for n in client.boot_notices() {
+        print_boot_notices_but(client, |_| false);
+    }
+
+    /// [`print_boot_notices`] without those that were `said` already.
+    fn print_boot_notices_but(
+        client: &crate::supervisor::client::SupervisorClient,
+        said: impl Fn(&str) -> bool,
+    ) {
+        for n in client.boot_notices().iter().filter(|n| !said(n)) {
             eprintln!("{} {n}", "notice:".yellow());
         }
     }
@@ -1675,8 +1683,16 @@ mod cli {
         let dir = nanosb_host::supervisor::sandbox_dir(sandbox_id);
         if new_disk {
             let sound = || {
+                let old = nanosb_host::supervisor::disk_swap::untold_at(&dir);
+                let old = old.map(|at| {
+                    format!(
+                        ". It has a new one already: its old one is kept at {}",
+                        at.display()
+                    )
+                });
                 anyhow::anyhow!(
-                    "the disk of '{sandbox_id}' is not damaged (its last start did not fail on it), so it was kept; restart it without --new-disk"
+                    "the disk of '{sandbox_id}' is not damaged (its last start did not fail on it), so it was kept; restart it without --new-disk{}",
+                    old.unwrap_or_default()
                 )
             };
             if !nanosb_host::supervisor::disk_swap::replaceable(&dir) {
@@ -1724,15 +1740,18 @@ mod cli {
                         "✓".green(),
                         sandbox_id.bold()
                     );
-                    if let Some(kept) = kept {
+                    if let Some(kept) = &kept {
                         println!(
                             "Its old disk is sound, but {why}. It stays at {}, with the installed packages and other files that are only there. Delete it once you don't need them.",
                             kept.display()
                         );
                     }
-                    print_boot_notices(&crate::supervisor::client::SupervisorClient::new(
-                        sandbox_id,
-                    ));
+                    // (Its own notice of that disk says the same.)
+                    let kept = kept.map(|at| at.display().to_string());
+                    let client = crate::supervisor::client::SupervisorClient::new(sandbox_id);
+                    print_boot_notices_but(&client, |n| {
+                        kept.as_ref().is_some_and(|at| n.contains(at))
+                    });
                     Ok(())
                 }
                 Err(e) if swap.kept_at().is_none() => Err(e),

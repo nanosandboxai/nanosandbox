@@ -715,6 +715,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         stop_asked: false,
     };
     write_state(&sandbox_dir, &state);
+    nanosb_host::supervisor::disk_swap::told(&sandbox_dir);
 
     let running_since = Instant::now();
 
@@ -990,6 +991,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
                     } else {
                         let live = live_notices();
                         write_state(&sandbox_dir, &state);
+                        nanosb_host::supervisor::disk_swap::told(&sandbox_dir);
                         drop(live);
                         deadline = deadline_for(args.timeout_secs);
                         restart_failed = false;
