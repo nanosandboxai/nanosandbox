@@ -3,10 +3,11 @@ name = "nanosb-win-vmm"
 description = "Boot and own one WHP microVM through libkrun 2.0: boot subprocess, console pipes, vsock bridge, pause, stop."
 version.workspace = true
 edition.workspace = true
-rust-version.workspace = true
+# libkrun 2.0 (the WHP backend) needs it.
+rust-version = "1.100"
 license.workspace = true
 repository.workspace = true
-publish.workspace = true
+publish = false
 
 [[bin]]
 name = "nanosb-vm"
@@ -48,5 +49,5 @@ tempfile = "3"
 # Only for the live virtio-net test (gvproxy sidecar from the same repo).
 nanosb-win-net = { path = "../nanosb-win-net" }
 
-[lints]
-workspace = true
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"

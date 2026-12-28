@@ -3,13 +3,13 @@ name = "nanosb-win-setup"
 description = "Windows prerequisite checks (build, x64, HypervisorPlatform, firmware virtualization) for nanosb doctor, and the per-user installer."
 version.workspace = true
 edition.workspace = true
-rust-version.workspace = true
+rust-version = "1.100"
 license.workspace = true
 repository.workspace = true
-publish.workspace = true
+publish = false
 
-[lints]
-workspace = true
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
