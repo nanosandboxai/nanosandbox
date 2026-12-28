@@ -295,9 +295,15 @@ fn start_anew_with(sandbox_dir: &Path, config: &serde_json::Value, ends: Option<
     }
     let found = find(sandbox_dir, None, Host::of_other(&process_env));
     let restart = found.restart_command(&name, &origin(sandbox_dir));
+    let (from, folder) = from_folder(sandbox_dir);
+    let from = |command: &str| {
+        let command = command.strip_prefix("nanosb restart").unwrap_or(command);
+        format!("nanosb restart{from}{command}")
+    };
+    let restart = from(&restart);
     if found.lacks().is_none() && !found.unnamed {
         said.push(format!(
-            "`nanosb stop {word}`, then `{restart}` starts it with this version and its variables."
+            "`nanosb stop {word}`, then `{restart}`{folder} starts it with this version and its variables."
         ));
         return said.join(" ");
     }
@@ -307,13 +313,13 @@ fn start_anew_with(sandbox_dir: &Path, config: &serde_json::Value, ends: Option<
     // Which it had is not on record either.
     let (restart, each) = match found.unnamed {
         true => (
-            format!("nanosb restart -e NAME=VALUE {word}"),
+            from(&format!("nanosb restart -e NAME=VALUE {word}")),
             " (`-e` for each variable, or none if it had none)",
         ),
         false => (restart, ""),
     };
     said.push(format!(
-        "Values of variables that were given when it was made are not saved, and end with the run: note them first{shown}. Then `nanosb stop {word}`, and `{restart}`{each} starts it with this version. `--env-file FILE` takes them from a file instead, which keeps secrets out of the shell's history."
+        "Values of variables that were given when it was made are not saved, and end with the run: note them first{shown}. Then `nanosb stop {word}`, and `{restart}`{folder}{each} starts it with this version. `--env-file FILE` takes them from a file instead, which keeps secrets out of the shell's history."
     ));
     said.join(" ")
 }
@@ -334,6 +340,39 @@ fn own_root_ends(sandbox_dir: &Path, config: &serde_json::Value) -> bool {
     let source = config["rootfs"]["source"].as_str().unwrap_or("oci");
     let of_image = source == "oci" && config["fresh_rootfs"] != true;
     cfg!(unix) && old && of_image && !sandbox_dir.join("rw.ext4").exists()
+}
+
+/// ` --from <folder>` for the command that starts the sandbox in `sandbox_dir`, which
+/// runs, once it is stopped, if its records need that ([`refuse_relative_paths`]); and
+/// what to say of a folder that is not known here.
+fn from_folder(sandbox_dir: &Path) -> (String, &'static str) {
+    let Some(mut applied) = Applied::read(sandbox_dir) else {
+        return Default::default();
+    };
+    if applied.still_relative().is_empty() {
+        return Default::default();
+    }
+    let client = crate::supervisor::client::SupervisorClient::at(sandbox_dir.to_path_buf());
+    let supervisor = client.read_state().and_then(|s| s.supervisor_pid);
+    let proc = supervisor.map(|pid| Path::new("/proc").join(pid.to_string()));
+    let manifest = applied.origin.manifest_path.unwrap_or_default();
+    match proc.and_then(|proc| apply_folder(&proc, &manifest)) {
+        Some(folder) => {
+            let folder = nanosb_platform::shell::word_or(&folder.to_string_lossy(), "<folder>");
+            (format!(" --from {folder}"), "")
+        }
+        None => (
+            " --from <folder>".to_string(),
+            " (<folder>: the folder `nanosb apply` was run in)",
+        ),
+    }
+}
+
+/// The folder in which `nanosb apply` was run with its `manifest`, when the supervisor
+/// it started, with the `/proc` folder `proc`, is still there.
+fn apply_folder(proc: &Path, manifest: &str) -> Option<PathBuf> {
+    let folder = std::fs::read_link(proc.join("cwd")).ok()?;
+    folder.join(manifest).is_file().then_some(folder)
 }
 
 /// The id of the run that the supervisor `pid` of v0.3.0 has, which its bundle is named
@@ -1307,6 +1346,13 @@ mod admission_tests {
         let _sock = crate::test_endpoint::serve(&dir.join("control.sock"));
         assert_eq!(check_restart_mounts(&dir), Ok(()));
         refuse_relative_paths(&dir).unwrap_err();
+        // Once it is stopped it needs that folder: the way out names it before.
+        let way = start_anew(&dir);
+        assert!(
+            way.contains("`nanosb restart --from <folder> sb`")
+                && way.contains("the folder `nanosb apply` was run in"),
+            "{way}"
+        );
         // Its name is one word of the command to copy.
         let odd = tmp.path().join("my box");
         std::fs::create_dir(&odd).unwrap();
@@ -1319,6 +1365,21 @@ mod admission_tests {
             false => "`nanosb restart --from <folder> 'my box'`",
         };
         assert!(why.contains(command), "{why}");
+    }
+
+    /// On Linux the supervisor of a run is still in the folder of its apply.
+    #[cfg(unix)]
+    #[test]
+    fn the_folder_of_an_apply_is_where_its_file_is() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (proc, folder) = (tmp.path().join("7"), tmp.path().join("my app"));
+        std::fs::create_dir(&proc).unwrap();
+        std::fs::create_dir(&folder).unwrap();
+        assert_eq!(apply_folder(&proc, "sandbox.yml"), None);
+        std::os::unix::fs::symlink(&folder, proc.join("cwd")).unwrap();
+        assert_eq!(apply_folder(&proc, "sandbox.yml"), None, "not that one");
+        std::fs::write(folder.join("sandbox.yml"), "").unwrap();
+        assert_eq!(apply_folder(&proc, "sandbox.yml"), Some(folder));
     }
 
     #[test]

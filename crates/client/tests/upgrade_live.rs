@@ -770,8 +770,9 @@ fn blue(client: &SandboxClient) -> Result<Vec<String>, String> {
 struct Before {
     /// The sandboxes that run, with their VM's process.
     running: Vec<(&'static str, i64)>,
-    /// What `yml-on` saw.
+    /// What `yml-on` saw, and `yml-rel` where it worked.
     yml_on: String,
+    yml_rel: Option<String>,
     /// What its helper said of a label.
     blue: Vec<String>,
     /// What its `nanosb ps -a` said of each.
@@ -816,8 +817,8 @@ struct App {
 
 /// The sandboxes of `nanosb apply`: `yml-on` is left running, `yml-off` and
 /// `yml-old` are stopped. The project of `yml-rel` is a relative path, which no
-/// old version could give to a VM on macOS and Linux: it was applied and never
-/// worked.
+/// old version could give to a VM on macOS: it was applied and never worked there. On
+/// Linux it runs as `yml-on` does, in the folder of its apply.
 fn app(m: &Machine) -> App {
     let dir = m.root.join("app");
     App {
@@ -1172,6 +1173,7 @@ fn prepare(m: &Machine, cases: &mut Cases) -> Before {
     Before {
         running,
         yml_on: seen(m, "yml-on").unwrap_or_default(),
+        yml_rel: cfg!(target_os = "linux").then(|| seen(m, "yml-rel").unwrap_or_default()),
         blue: blue(&client).unwrap_or_default(),
         listed,
         session_clone: session_clone.unwrap_or_else(missing),
@@ -1494,7 +1496,6 @@ fn apply_again(m: &Machine, before: &Before, cases: &mut Cases) {
         let rows: Vec<_> = rows.iter().filter(two).cloned().collect();
         check(rows == unchanged, || format!("{rows:?}"))
     };
-    let was = m.pid("yml-on");
     for (from, cwd) in [("its folder", &app.dir), ("another folder", &m.root)] {
         let name = format!("apply --dry-run of the unchanged file, from {from}, remakes nothing");
         cases.case(&name, || same(apply(m, cwd, &["--dry-run"])?));
@@ -1502,44 +1503,70 @@ fn apply_again(m: &Machine, before: &Before, cases: &mut Cases) {
     cases.case("apply of the unchanged file starts what is stopped", || {
         same(apply(m, &app.dir, &[])?)
     });
+    // What runs since the old version, and works.
+    let rel = before.yml_rel.as_ref().map(|saw| ("yml-rel", saw));
+    let on: Vec<_> = [("yml-on", &before.yml_on)]
+        .into_iter()
+        .chain(rel)
+        .collect();
     cases.case("apply leaves what runs alone", || {
-        check(m.pid("yml-on") == was, || {
-            format!("its VM was {was:?}: {}", m.state("yml-on"))
-        })
+        for (name, _) in &on {
+            let was = before.running.iter().find(|(n, _)| n == name);
+            let was = was.map(|(_, pid)| *pid);
+            check(was.is_some() && m.pid(name) == was, || {
+                format!("its VM was {was:?}: {}", m.state(name))
+            })?;
+        }
+        Ok(())
     });
-    cases.case("yml-on goes on as before", || {
-        let said = seen(m, "yml-on")?;
-        check(said == before.yml_on, || {
-            format!("it saw {:?} and sees {said:?}", before.yml_on)
-        })
-    });
-    for name in ["yml-off", "yml-rel"] {
+    if m.old == Old::V030 {
+        cases.case("apply says that v0.3.0 gave what runs no `mounts:`", || {
+            let manifest = app.manifest.to_str().unwrap();
+            let said = m.nanosb_in(&app.dir, &["apply", "--dry-run", "-f", manifest]);
+            let lacks = "'yml-on' still runs with the older nanosb that started it: its `mounts:`";
+            check(said.err.contains(lacks), || format!("{said:?}"))
+        });
+    }
+    for (name, saw) in &on {
+        cases.case(&format!("{name} goes on as before"), || {
+            let said = seen(m, name)?;
+            check(said == **saw, || {
+                format!("it saw {saw:?} and sees {said:?}")
+            })
+        });
+    }
+    let made_again = before.yml_rel.is_none().then_some("yml-rel");
+    for name in ["yml-off"].into_iter().chain(made_again) {
         cases.case(&format!("{name} has its project, env and data"), || {
             in_apply(m, name)
         });
     }
     // The supervisor of the old version does it, with the new program for its VM: what
     // that version did not mount is still not there.
-    cases.case("yml-on restarts, from another folder", || {
-        let told = restart_running(m, "yml-on", &["YML_WORD=from-the-file"])?;
-        let Err(lacks) = in_apply(m, "yml-on") else {
-            return Ok(());
-        };
-        let said = seen(m, "yml-on")?;
-        check(said == before.yml_on, || lacks)?;
-        check(told.contains("`mounts:` are not in it"), || {
-            format!("what is still missing is not said: {told}")
-        })
-    });
-    cases.case("yml-rel restarts, from another folder", || {
-        let was = m.pid("yml-rel");
-        m.nanosb(&["restart", "yml-rel"]).ok()?;
-        let is = m.pid("yml-rel");
-        check(is.is_some() && is != was, || {
-            format!("its VM was {was:?}: {}", m.state("yml-rel"))
-        })?;
-        in_apply(m, "yml-rel")
-    });
+    for (name, saw) in &on {
+        cases.case(&format!("{name} restarts, from another folder"), || {
+            let told = restart_running(m, name, &["YML_WORD=from-the-file"])?;
+            let Err(lacks) = in_apply(m, name) else {
+                return Ok(());
+            };
+            let said = seen(m, name)?;
+            check(said == **saw, || lacks)?;
+            check(told.contains("`mounts:` are not in it"), || {
+                format!("what is still missing is not said: {told}")
+            })
+        });
+    }
+    if let Some(name) = made_again {
+        cases.case(&format!("{name} restarts, from another folder"), || {
+            let was = m.pid(name);
+            m.nanosb(&["restart", name]).ok()?;
+            let is = m.pid(name);
+            check(is.is_some() && is != was, || {
+                format!("its VM was {was:?}: {}", m.state(name))
+            })?;
+            in_apply(m, name)
+        });
+    }
 }
 
 /// Restart a sandbox that runs since the old version. Its supervisor does that in

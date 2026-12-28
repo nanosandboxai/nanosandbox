@@ -366,6 +366,38 @@ fn a_running_sandbox_without_its_vm_is_made_again() {
     assert_eq!(action(ended.id(), Some(1)), ApplyAction::Unchanged);
 }
 
+/// `nanosb apply` of v0.3.0 gave a sandbox no `mounts:`. What it runs is left alone, and
+/// the user is told that they are not there, and how it gets them.
+#[cfg(unix)]
+#[test]
+fn an_apply_says_what_a_run_of_v0_3_0_goes_without() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("web");
+    let mut c = config("web");
+    let data = sandbox::Mount::virtiofs(root.path(), "/data");
+    c.sandbox.mounts.push(data);
+    let plan = plan_apply(&c, &dir, false).unwrap();
+    let hash = config_hash(&plan.config_json);
+    let dir = dir_of_state(&dir, &hash);
+    std::fs::write(dir.join("config.json"), &plan.config_json).unwrap();
+    let said = |running: bool| {
+        let _sock = running.then(|| crate::test_endpoint::serve(&dir.join("control.sock")));
+        let plan = plan_apply(&c, dir, false).unwrap();
+        let want = match running {
+            true => ApplyAction::Unchanged,
+            false => ApplyAction::Started,
+        };
+        assert_eq!(plan.action, want);
+        plan.notice
+    };
+    let notice = said(true).unwrap();
+    for part in ["`mounts:` are not in it", "`nanosb stop web`"] {
+        assert!(notice.contains(part), "{part}: {notice}");
+    }
+    let _ = std::fs::remove_file(dir.join("control.sock"));
+    assert_eq!(said(false), None, "its next start mounts them");
+}
+
 /// The process of a VM stays when one of its devices could not be started, and nothing
 /// goes on in it. The log goes on through restarts in place: only a failure of the VM
 /// that runs now counts, and only while nothing else speaks for it. The sandbox's root

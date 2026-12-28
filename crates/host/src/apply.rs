@@ -633,19 +633,24 @@ fn plan_apply_on(
         }
     });
     let mut action = decide_action(stored, &desired_hash, running, force);
-    let mut unsure = None;
+    let mut of_old_run = None;
     if action == ApplyAction::Unchanged {
         match old_vm(&client, LOST_VM_WAIT) {
+            // A new start mounts them, but the root of this run ends with it.
+            OldVm::Runs if running => {
+                let lacks = crate::agent::older_run_lacks(sandbox_dir);
+                of_old_run = crate::agent::older_run_note(sandbox_dir, &lacks);
+            }
             OldVm::Runs => {}
             OldVm::Lost => action = ApplyAction::Recreated,
-            OldVm::Unsure => unsure = Some(may_hang(&config.sandbox.name, sandbox_dir)),
+            OldVm::Unsure => of_old_run = Some(may_hang(&config.sandbox.name, sandbox_dir)),
         }
     }
     // Said by the dry run too, while the files can still be copied.
     let ends = (action == ApplyAction::Recreated && !refused)
         .then(|| crate::agent::ends_with_run(sandbox_dir))
         .flatten();
-    let notice = match (notice, ends.or(unsure)) {
+    let notice = match (notice, ends.or(of_old_run)) {
         (Some(one), Some(two)) => Some(format!("{one} {two}")),
         (one, two) => one.or(two),
     };
