@@ -560,7 +560,8 @@ overridable via the `NANOSB_*` environment variables above.
 - The same budget governs `nanosb run`, `nanosb apply`, the TUI, and the
   supervisor; concurrent spawns are serialized with short-lived reservations.
 - `disk` and `max_pids` are per-sandbox and enforced by the supervisor / guest
-  cgroup. `max_inodes` and `io_bps` are reserved and not enforced.
+  cgroup. `max_inodes` and `io_bps` are
+  accepted and have no effect.
 - **Disk mode** (default for images on every OS): a sandbox boots from the
   image's shared read-only ext4 disk with its own writable ext4 disk stacked
   over it (overlayfs in the guest). The writable disk's size is the `disk`

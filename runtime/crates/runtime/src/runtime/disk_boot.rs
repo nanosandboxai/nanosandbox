@@ -24,6 +24,24 @@ pub const GUEST_AGENT: &str = "/.nanosb/exec-agent";
 /// The writable disk's file name in its dir.
 pub const RW_DISK: &str = "rw.ext4";
 
+/// The variables from which `exec-agent boot` applies `patches`, whose sources are
+/// staged, and writes `scripts`.
+pub fn patches_env(
+    patches: &[crate::config::RootfsPatchConfig],
+    scripts: &std::collections::HashMap<String, String>,
+) -> Vec<(String, String)> {
+    let mut env = Vec::new();
+    if !patches.is_empty() {
+        let json = serde_json::to_string(patches).unwrap_or_default();
+        env.push(("NANOSB_PATCHES".to_string(), json));
+    }
+    if !scripts.is_empty() {
+        let json = serde_json::to_string(scripts).unwrap_or_default();
+        env.push(("NANOSB_SCRIPTS".to_string(), json));
+    }
+    env
+}
+
 /// What `exec-agent boot` runs after setting up the root.
 #[derive(Debug, PartialEq, Eq)]
 pub struct BootPlan {

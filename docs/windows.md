@@ -408,6 +408,12 @@ In detail:
 A clone (the desktop's *Git repo*, the TUI's `/add --project`) has none of the first
 three: it belongs to nanosandbox, which makes its folders case-sensitive, as on Linux.
 
+`patches` and `scripts` of a spec (SDKs) are applied as on macOS and Linux. The files
+that `copy_file` and `copy_dir` name are put on the small disk that the sandbox boots
+from, anew on each start. Links in them stay as they are, so a junction or a link of
+Windows' own with an absolute target (`C:\…`), as pnpm makes them in `node_modules`, leads
+nowhere in the sandbox. Copy the folder it leads to as well, or install in the sandbox.
+
 Windows stores no Linux owner for its files. In a writable shared folder they
 belong to the sandbox's user (or to the `uid` / `gid` set for the mount), also
 those that an editor or git on Windows adds or replaces while the sandbox runs.

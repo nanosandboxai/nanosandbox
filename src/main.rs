@@ -1137,7 +1137,7 @@ mod cli {
         }
         // Disk mode boots an image from its ext4 base disk: build it now, so
         // the first sandbox of the image does not spend its create on it.
-        if cfg!(windows) || std::env::var("NANOSB_OCI_ROOTFS").map_or(true, |v| v.trim() != "dir") {
+        if !runtime::config::image_root_is_folder() {
             pb.set_message(format!("Preparing the disk image of {}", image));
             manager.ext4_base_image(&pulled)?;
         }

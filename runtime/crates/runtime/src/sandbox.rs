@@ -103,11 +103,8 @@ fn use_disk_image_rootfs(
 /// on Windows; on macOS and Linux for the next runtime mode, unless
 /// `NANOSB_OCI_ROOTFS=dir` asks for the extracted directory root.
 pub fn disk_mode(config: &SandboxConfig) -> bool {
-    if cfg!(windows) {
-        return true;
-    }
-    config.runtime_mode == RuntimeMode::Next
-        && std::env::var("NANOSB_OCI_ROOTFS").map_or(true, |v| v.trim() != "dir")
+    cfg!(windows)
+        || config.runtime_mode == RuntimeMode::Next && !crate::config::image_root_is_folder()
 }
 
 impl Sandbox {

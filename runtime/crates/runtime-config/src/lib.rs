@@ -78,6 +78,16 @@ impl Default for ConsoleSpec {
 /// the exec agent answers. Missing when there is nothing.
 pub const BOOT_NOTICES_PATH: &str = "/.nanosb/notices";
 
+/// Where the host puts the sources of patches in the boot root of a disk root, for
+/// `exec-agent boot`, which reads them once the new root is up.
+pub const PATCH_STAGE_DIR: &str = "/.nanosb/stage";
+
+/// Whether an image's root is to be a folder and not a disk (`NANOSB_OCI_ROOTFS=dir`; not
+/// on Windows, which has no such root).
+pub fn image_root_is_folder() -> bool {
+    !cfg!(windows) && std::env::var("NANOSB_OCI_ROOTFS").is_ok_and(|v| v.trim() == "dir")
+}
+
 /// In the boot root of a disk root (shared with a macOS or Linux host): not
 /// empty once the workload's program runs.
 pub const WORKLOAD_RAN_FILE: &str = "/.nanosb/workload-ran";
@@ -210,7 +220,8 @@ pub struct SandboxConfig {
     pub project: Option<ProjectConfig>,
 
     /// SSH public key to pass via kernel cmdline for FUSE mode.
-    /// Set internally by the sandbox layer; not exposed to users.
+    /// Set internally by the sandbox layer; not exposed to users. No effect: no
+    /// driver reads it.
     #[serde(default, skip_serializing)]
     pub ssh_pubkey: Option<String>,
 
@@ -239,13 +250,13 @@ pub struct SandboxConfig {
     #[serde(default)]
     pub workspace_mode: WorkspaceMode,
 
-    /// Max inodes the guest may create (0 = unlimited). Opt-in.
+    /// Max inodes the guest may create. No effect: nothing enforces it.
     #[serde(default)]
     pub max_inodes: u64,
     /// Max processes the guest may run (0 = unlimited). Opt-in.
     #[serde(default)]
     pub max_pids: u32,
-    /// Guest disk I/O limit in bytes/sec (0 = unlimited). Opt-in.
+    /// Guest disk I/O limit in bytes/sec. No effect: nothing enforces it.
     #[serde(default)]
     pub io_bps: u64,
 
@@ -318,7 +329,7 @@ pub struct SandboxConfig {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub registry: Vec<RegistryConfig>,
 
-    /// Stat virtualization mode (`strict`/`relaxed`/`off`).
+    /// Stat virtualization mode (`strict`/`relaxed`/`off`). No effect yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stat_virtualization: Option<String>,
 
