@@ -245,7 +245,7 @@ reproduced on macOS and gone with the patch. OPEN: not run on Windows yet.
 | libkrunfw | tag `v6.0.0` (`0197bbc420fdeed30831065ee83bc7450e23db03`), ABI 6 |
 | Kernel | `libkrun/linux` branch `libkrunfw-linux-7.3.x` @ `546a7ae2603ff0771c3f0f1cfc88d2c0beebf4fb` (Linux 7.3.6), config `config-libkrunfw-windows_x86_64` |
 | Patches | `libkrunfw/patches/0001` — no PE link timestamp (reproducible DLL) |
-| Docker overlay | `libkrunfw/enable-docker-netfilter.py` on the config, plus `NETFILTER_XTABLES_LEGACY`, `IP_NF_IPTABLES_LEGACY`, `IP6_NF_IPTABLES_LEGACY` (Linux 6.17+ gates the xtables tables behind them); `check-docker-netfilter-config.py --built` on the resolved `.config`; `write-netfilter-marker.sh` writes `libkrunfw.docker-netfilter` |
+| Docker overlay | `runtime/scripts/ci/enable-docker-netfilter.py` on the config, plus `NETFILTER_XTABLES_LEGACY`, `IP_NF_IPTABLES_LEGACY`, `IP6_NF_IPTABLES_LEGACY` (Linux 6.17+ gates the xtables tables behind them); `check-docker-netfilter-config.py --built` on the resolved `.config`; `write-netfilter-marker.sh` writes `libkrunfw.docker-netfilter` |
 | Build host | Alpine v3.25 chroot inside a libkrun (WHP) guest on Windows: `libkrunfw/build-in-guest.sh`, `make OS=Windows` (MinGW) |
 
 No Linux host and no admin: the script boots a throwaway guest with the
@@ -268,8 +268,8 @@ b4238bb0ff66e7d58ebb6a5a18e0bd1d7ed20cb82a5015491ddfc84a5b5887e0  kernel.config
 ```
 
 **Docker in the sandbox.** The kernel carries the same netfilter/bridge/NAT
-overlay as nanosandbox's macOS/Linux firmware (the three scripts in
-`libkrunfw/` are copied unchanged from nanosandbox `runtime/scripts/ci/`;
+overlay as the macOS/Linux firmware (the same three scripts, in
+`runtime/scripts/ci/`;
 keep them in sync). The build fails unless every option ends up built in,
 then writes `libkrunfw.docker-netfilter` (content: the kernel version). The
 deps zip ships it next to `libkrunfw.dll` in `bin\`; the runtime advertises
@@ -300,7 +300,7 @@ Patch `0001` adds an outbound policy for network scopes: `-outbound-allow` and
 behaves as upstream does.
 
 Expected output: two builds give the same `gvproxy.exe`; its SHA-256 is in
-`SHA256SUMS` and the release-deps run log.
+`SHA256SUMS` and the log of the `windows-deps.yml` run.
 
 ```bat
 powershell -ExecutionPolicy Bypass -File deps\build-gvproxy.ps1 -OutDir C:\dev\out\gvproxy

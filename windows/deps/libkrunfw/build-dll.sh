@@ -6,6 +6,8 @@
 # workflow, so both produce the same DLL.
 #
 # Usage: build-dll.sh <out-dir>   (patches: <out-dir>/patches/*.patch)
+# Env:   NETFILTER_SCRIPTS  folder of the Docker netfilter overlay scripts,
+#        runtime/scripts/ci of this repository (default: beside this script)
 # Writes: libkrunfw.dll, libkrunfw.docker-netfilter, kernel.config,
 #         SHA256SUMS, make.log, libkrunfw.commit, kernel.commit,
 #         kernel-tarball.sha256, linux-<branch>.tar.gz (the exact kernel
@@ -13,16 +15,16 @@
 #
 # Docker in the sandbox (Tier 1 dockerd, Tier 2 bridge networking) needs the
 # netfilter/bridge/NAT options upstream's -windows config leaves out. The
-# kernel config carries the same overlay as the macOS/Linux firmware build in
-# nanosandbox (enable-docker-netfilter.py, check-docker-netfilter-config.py
-# and write-netfilter-marker.sh, copied unchanged from its runtime/scripts/ci),
-# plus the *_LEGACY switches this kernel needs for the xtables tables (Linux
-# 6.17+ gates them behind NETFILTER_XTABLES_LEGACY; nanosandbox's 6.12 kernel
+# kernel config carries the same overlay as the macOS/Linux firmware build
+# (enable-docker-netfilter.py, check-docker-netfilter-config.py and
+# write-netfilter-marker.sh in runtime/scripts/ci), plus the *_LEGACY switches this kernel needs for the xtables tables (Linux
+# 6.17+ gates them behind NETFILTER_XTABLES_LEGACY; the macOS/Linux 6.12 kernel
 # has no such options). The marker tells the runtime the firmware supports
 # Docker bridge networking (runtime::firmware::NETFILTER_MARKER).
 set -eux
 OUT=$(cd "$1" && pwd)
 HERE=$(cd "$(dirname "$0")" && pwd)
+NF=${NETFILTER_SCRIPTS:-$HERE}
 . "$HERE/pins.env"
 W=${WORK:-/root}
 mkdir -p "$W" && cd "$W"
@@ -34,7 +36,7 @@ git -C src -c advice.detachedHead=false checkout -q "$LIBKRUNFW_TAG"
 cd src
 for p in "$OUT"/patches/*.patch; do [ -e "$p" ] && git apply "$p"; done
 KCONFIG=config-libkrunfw-windows_x86_64
-python3 "$HERE/enable-docker-netfilter.py" "$KCONFIG"
+python3 "$NF/enable-docker-netfilter.py" "$KCONFIG"
 for o in NETFILTER_XTABLES_LEGACY IP_NF_IPTABLES_LEGACY IP6_NF_IPTABLES_LEGACY; do
   sed -i "/^# CONFIG_$o is not set\$/d; /^CONFIG_$o=/d" "$KCONFIG"
   echo "CONFIG_$o=y" >> "$KCONFIG"
@@ -68,8 +70,8 @@ git rev-parse HEAD > "$OUT/libkrunfw.commit"
 cp libkrunfw.dll "$OUT/libkrunfw.dll"
 cp "linux-$KERNEL_BRANCH/.config" "$OUT/kernel.config"
 # olddefconfig must have kept every Docker option built in; then the marker.
-python3 "$HERE/check-docker-netfilter-config.py" --built "$OUT/kernel.config"
-bash "$HERE/write-netfilter-marker.sh" "$OUT/kernel.config" "$OUT/libkrunfw.docker-netfilter"
+python3 "$NF/check-docker-netfilter-config.py" --built "$OUT/kernel.config"
+bash "$NF/write-netfilter-marker.sh" "$OUT/kernel.config" "$OUT/libkrunfw.docker-netfilter"
 cp LICENSE-LGPL-2.1-only "$OUT/LICENSE-libkrunfw-LGPL-2.1.txt"
 cp LICENSE-GPL-2.0-only "$OUT/LICENSE-linux-GPL-2.0.txt"
 cd "$OUT" && sha256sum libkrunfw.dll libkrunfw.docker-netfilter kernel.config | tee SHA256SUMS

@@ -77,7 +77,7 @@ try {
   $notes = @(
     "# Windows dependencies $Version",
     '',
-    'Native dependencies of the nanosandbox Windows backend (Windows 11 x64, WHP), built from pinned sources by `.github/workflows/release-deps.yml`.',
+    'Native dependencies of the nanosandbox Windows backend (Windows 11 x64, WHP), built from pinned sources by `.github/workflows/windows-deps.yml`.',
     '',
     '## Assets',
     '',

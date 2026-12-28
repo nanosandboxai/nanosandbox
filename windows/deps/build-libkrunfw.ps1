@@ -70,9 +70,13 @@ Get-ChildItem -Path $patchSrc -Filter '*.patch' -ErrorAction SilentlyContinue |
   Copy-Item -Destination (Join-Path $OutDir 'patches')
 # The guest reads the pins, the DLL build script and the Docker netfilter
 # overlay scripts from the share.
-foreach ($f in 'pins.env', 'build-dll.sh', 'enable-docker-netfilter.py',
-               'check-docker-netfilter-config.py', 'write-netfilter-marker.sh') {
+foreach ($f in 'pins.env', 'build-dll.sh') {
   Copy-Item (Join-Path $PSScriptRoot "libkrunfw\$f") -Destination $OutDir
+}
+# One source for every system's kernel.
+foreach ($f in 'enable-docker-netfilter.py', 'check-docker-netfilter-config.py',
+               'write-netfilter-marker.sh') {
+  Copy-Item (Join-Path $PSScriptRoot "..\..\runtime\scripts\ci\$f") -Destination $OutDir
 }
 
 # Scratch disk: sparse file, so only what the build writes takes space.
