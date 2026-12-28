@@ -612,10 +612,10 @@ pub fn written_to(clone: &Path) -> Option<String> {
 
 /// The project clones that v0.3.0 left in the home that is only read
 /// ([`sandbox::project::other_home`]), of `project` or of all, and how they are
-/// handled there; one line for the user, `None` when there are none.
+/// handled there: lines for the user, `None` when there are none.
 pub fn clones_elsewhere(project: Option<&Path>) -> Option<String> {
     let home = sandbox::project::other_home()?;
-    let roots = match project {
+    let clones = match project {
         Some(project) => sandbox::project::clones_dirs(project)
             .split_off(1)
             .iter()
@@ -628,20 +628,47 @@ pub fn clones_elsewhere(project: Option<&Path>) -> Option<String> {
         Some(_) => "cleanup",
         None => "gc",
     };
-    let used = |clone: &PathBuf| {
-        let sandboxes = nanosb_platform::sys::nanosb_home().join("sandboxes");
-        let user = other_user_of(&sandboxes, clone, None).ok()??.sandbox;
-        Some(format!(
-            " Not before the sandbox '{user}' of this NANOSB_HOME is removed: it works in {}.",
-            clone.display()
-        ))
-    };
-    let users: String = roots.iter().filter_map(used).collect();
-    (!roots.is_empty()).then(|| {
+    let sandboxes = nanosb_platform::sys::nanosb_home().join("sandboxes");
+    let mut lines = Vec::new();
+    let mut rest = 0;
+    for clone in &clones {
+        let user = other_user_of(&sandboxes, clone, None).ok().flatten();
+        let before = user.map(|user| {
+            format!(
+                " Not before the sandbox '{}' of this NANOSB_HOME is removed: it works in it.",
+                user.sandbox
+            )
+        });
+        // No gc or cleanup there takes one that a session goes on in.
+        let sessions = sandbox::session::NamedIn::elsewhere(clone);
+        let how = match sessions.iter().find(|session| session.resumes(clone)) {
+            Some(session) => {
+                let (command, folder) = session.resume_command();
+                format!("a saved session names it: `env -u NANOSB_HOME {command}`, run in {folder}, and /destroy there save its work and remove both.")
+            }
+            None if before.is_some() => format!(
+                "`{}` saves its work and removes it.",
+                cleanup_command(&clone.to_string_lossy())
+            ),
+            None => {
+                rest += 1;
+                continue;
+            }
+        };
+        let before = before.unwrap_or_default();
+        lines.push(format!("  {}: {how}{before}", clone.display()));
+    }
+    if rest > 0 {
+        lines.push(format!(
+            "  {rest} that no session names: `env -u NANOSB_HOME nanosb {how}` saves their work and removes them."
+        ));
+    }
+    (!clones.is_empty()).then(|| {
         format!(
-            "Left {} project clone(s) in {}, which this NANOSB_HOME only reads: `env -u NANOSB_HOME nanosb {how}` handles them.{users}",
-            roots.len(),
-            home.display()
+            "Left {} project clone(s) in {}, which this NANOSB_HOME only reads:\n{}",
+            clones.len(),
+            home.display(),
+            lines.join("\n")
         )
     })
 }

@@ -342,6 +342,32 @@ fn a_clone_of_another_home_is_named_and_stays() {
         assert!(removed.exists(), "{args:?}: {said}");
         assert_eq!(git(&c.project, &["for-each-ref", "refs/nanosb"]), "");
     }
+    // A sandbox of the custom home worked in it: it is not started again there.
+    let dir = c.home.join("custom/sandboxes/web");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mounts = serde_json::json!([{ "tag": "p", "host_path": c.clone, "target": "/app" }]);
+    let deploy =
+        serde_json::json!({ "config_json": "{}", "extra_mounts_json": mounts.to_string() });
+    std::fs::write(dir.join("deploy.json"), deploy.to_string()).unwrap();
+    std::fs::write(dir.join("config.json"), r#"{"name":"web"}"#).unwrap();
+    let way = "`env -u NANOSB_HOME nanosb cleanup --clone";
+    let (ok, said) = nanosb(&["restart", "--allow-no-env", "web"]);
+    assert!(!ok && said.contains(way), "{said}");
+    let (_, said) = nanosb(&["gc"]);
+    assert!(said.contains(way) && said.contains("'web'"), "{said}");
+    // While a session goes on in it, a gc there does nothing with it.
+    let file = session(&c, &c.project, &[(&c.clone, Some(&c.project), &c.project)]);
+    let (ok, said) = nanosb(&["restart", "--allow-no-env", "web"]);
+    assert!(
+        !ok && said.contains("`nanosb --session one`, run in"),
+        "{said}"
+    );
+    for args in [&["gc"][..], &["cleanup"]] {
+        let (_, said) = nanosb(args);
+        let way = "`env -u NANOSB_HOME nanosb --session one`, run in";
+        assert!(said.contains(way), "{args:?}: {said}");
+    }
+    std::fs::remove_file(file).unwrap();
     // That way is one.
     let said = c.run(
         env!("CARGO_BIN_EXE_nanosb"),

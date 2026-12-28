@@ -414,7 +414,8 @@ nanosb pause <sandbox>         # Pause a running sandbox (freeze the guest)
 nanosb resume <sandbox>        # Resume a paused sandbox
 nanosb restart <sandbox>       # Restart a sandbox (in place when running;
                                # refused, with what to do, when nanosb was
-                               # replaced on Linux since it was started);
+                               # replaced on Linux since it was started; what
+                               # a stop would delete is named first);
                                #   a stopped one needs its environment again: -e KEY[=VALUE],
                                #   --env-file, or --allow-no-env to start without
                                #   --new-disk replaces a damaged disk, keeping its state
@@ -1014,8 +1015,9 @@ read. v0.3.0 kept clones, TUI sessions and settings there in spite of a
   while a sandbox of either home runs in such a clone. `/destroy` removes the copy.
 - `nanosb gc`, `nanosb cleanup` and the desktop app leave its clones, whose sandboxes
   they can't see, and name the command that handles them there:
-  `env -u NANOSB_HOME nanosb gc` (or `cleanup`). A sandbox that works in one of them
-  is not started again; resume its session.
+  `env -u NANOSB_HOME nanosb gc` (or `cleanup`), or for one that a saved session goes on
+  in `env -u NANOSB_HOME nanosb --session <id>`, then `/destroy`. A sandbox that works in
+  one of them is not started again; resume its session.
 - `projects.json`, `config.toml` and `agent_defaults.yaml` there are read as long as
   `$NANOSB_HOME` has none (or the `agent_defaults.yaml` that the installer put there).
 

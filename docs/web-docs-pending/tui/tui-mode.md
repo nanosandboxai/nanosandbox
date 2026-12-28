@@ -113,7 +113,9 @@ Clones live in `$NANOSB_HOME/clones` (default `~/.nanosandbox/clones`);
 with a custom `NANOSB_HOME`, the clones and sessions that v0.3.0 left in
 `~/.nanosandbox` are only read: `nanosb -r` goes on in a copy of them, and
 `nanosb cleanup` / `nanosb gc` name them with the command that handles them there
-(`env -u NANOSB_HOME nanosb gc`).
+(`env -u NANOSB_HOME nanosb gc`; for a clone that a saved session goes on in,
+`env -u NANOSB_HOME nanosb --session <id>`, then `/destroy`). The TUI says when a
+session goes on in a copy.
 A deferred `/sync` (single or multi-repo) fetches the clone's own branch name;
 a clone the agent moved off it is not synced, and `/sync` says where it is.
 
