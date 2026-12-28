@@ -18,7 +18,7 @@ fn root(path: &Path, fstype: &str, format: &str) -> RootfsSpec {
 }
 
 /// `NANOSB_CLI`, else the one above the test binary.
-fn nanosb() -> PathBuf {
+pub fn nanosb() -> PathBuf {
     if let Some(cli) = std::env::var_os("NANOSB_CLI") {
         return cli.into();
     }
@@ -168,8 +168,6 @@ pub fn check(client: &SandboxClient, image: &str, dir: &Path) {
     let new_disk = || {
         std::process::Command::new(nanosb())
             .args(["restart", "--new-disk", sb.name()])
-            // (As the helper has it: with another quota the next start makes the disk anew.)
-            .env("NANOSB_SANDBOX_DISK_MB", "256")
             .output()
             .unwrap()
     };
@@ -184,6 +182,7 @@ pub fn check(client: &SandboxClient, image: &str, dir: &Path) {
     let (disk, kept) = (its.join("rw.ext4"), its.join("rw-other-image.ext4"));
     let said = String::from_utf8_lossy(&out.stdout).into_owned();
     assert!(said.contains("It stays at") && kept.exists(), "{said}");
+    assert!(!said.contains("until it runs"), "{said}");
     // With the first image again, that one goes on.
     stop();
     std::fs::copy(raw("ext4"), &path).unwrap();

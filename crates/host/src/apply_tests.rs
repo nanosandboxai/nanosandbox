@@ -751,20 +751,19 @@ fn apply_on_windows_leaves_no_unsaved_work_behind() {
         why.contains("refs/nanosb/a1") && why.contains("rm --discard-unsaved web"),
         "{why}"
     );
-    // Another disk size, or a new disk at every start, would delete it.
+    // Another disk size leaves it. A new disk at every start would not have it.
     std::fs::write(dir.join("rw.ext4"), "disk of another size").unwrap();
-    for fresh in [false, true] {
-        let mut other = project_config(&repo);
-        other.sandbox.fresh_rootfs = fresh;
-        let p = plan_apply_on(&other, &dir, false, true).unwrap();
-        let fake = Fake::default();
-        let err = apply_planned_on(&p, "f", &fake, false, true).unwrap_err();
-        let why = err.error.to_string();
-        assert!(why.contains("would delete its disk"), "{why}");
-        // The dry run and the preview say so too.
-        assert_eq!((p.refused, p.notice.as_deref()), (true, Some(why.as_str())));
-        assert!(fake.calls.borrow().is_empty());
-    }
+    let mut other = project_config(&repo);
+    assert!(!plan_apply_on(&other, &dir, false, true).unwrap().refused);
+    other.sandbox.fresh_rootfs = true;
+    let p = plan_apply_on(&other, &dir, false, true).unwrap();
+    let fake = Fake::default();
+    let err = apply_planned_on(&p, "f", &fake, false, true).unwrap_err();
+    let why = err.error.to_string();
+    assert!(why.contains("would start it on another disk"), "{why}");
+    // The dry run and the preview say so too.
+    assert_eq!((p.refused, p.notice.as_deref()), (true, Some(why.as_str())));
+    assert!(fake.calls.borrow().is_empty());
     std::fs::remove_file(dir.join("rw.ext4")).unwrap();
     let same = plan_apply_on(&project_config(&repo), &dir, false, true).unwrap();
     assert!(!same.refused);
@@ -809,4 +808,30 @@ fn apply_on_windows_knows_a_disk_by_the_old_name_of_its_project() {
     record();
     let p = plan_apply_on(&from_file("other/app"), &dir, false, true).unwrap();
     assert!(p.refused, "{:?}", p.action);
+}
+
+/// Another `disk` makes the sandbox again, over the disk that it has: no file goes. A
+/// smaller one can't be had that way, which is said before.
+#[test]
+fn another_disk_size_takes_no_file() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("web");
+    let mut c = config("web");
+    c.sandbox.disk_quota_mb = 512;
+    let hash = config_hash(&plan_apply(&c, &dir, false).unwrap().config_json);
+    write_state(&dir, &hash, SandboxState::Stopped);
+    let disk = std::fs::File::create(dir.join("rw.ext4")).unwrap();
+    disk.set_len(512 << 20).unwrap();
+    for (mb, action, told) in [
+        (512, ApplyAction::Started, false),
+        (1024, ApplyAction::Recreated, false),
+        (0, ApplyAction::Recreated, false),
+        (100, ApplyAction::Recreated, true),
+    ] {
+        c.sandbox.disk_quota_mb = mb;
+        let plan = plan_apply(&c, &dir, false).unwrap();
+        assert_eq!((plan.action, plan.refused), (action, false), "{mb}");
+        let said = plan.notice.unwrap_or_default();
+        assert_eq!(said.contains("keeps its 512 MB"), told, "{mb}: {said}");
+    }
 }

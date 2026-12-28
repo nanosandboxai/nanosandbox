@@ -101,7 +101,7 @@ pub fn usage_lines(usage: &[(&str, u64)]) -> Vec<String> {
     );
     if usage.iter().any(|(label, _)| *label == KEPT_DISKS) {
         lines.push(
-            "  (kept as rw-damaged*.ext4 or rw-other-image*.ext4 in the folders of their sandboxes; delete them once you don't need them)"
+            "  (kept as rw-<why>.ext4, like rw-damaged.ext4, in the folders of their sandboxes; delete them once you don't need them)"
                 .to_string(),
         );
     }
@@ -591,7 +591,7 @@ mod tests {
         assert_eq!(after[0], before[0]);
         assert!(after[1].1 >= 50_000);
         let shown = usage_lines(&after).join("\n");
-        assert!(shown.contains("rw-damaged*.ext4"), "{shown}");
+        assert!(shown.contains("rw-damaged.ext4"), "{shown}");
     }
 
     #[test]

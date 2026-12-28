@@ -270,8 +270,9 @@ mod cli {
 
             /// Give a sandbox whose own disk is damaged a new one. Packages and
             /// other files on the disk are lost; its state is kept. Also one whose
-            /// disk was made over another disk image than its root is now: that
-            /// disk stays in the sandbox's folder
+            /// disk was made over another disk image than its root is now, or is
+            /// larger than its `disk` says now: that disk stays in the sandbox's
+            /// folder
             #[arg(long)]
             new_disk: bool,
 
@@ -1602,7 +1603,7 @@ mod cli {
                     "the disk of '{sandbox_id}' is not damaged (its last start did not fail on it), so it was kept; restart it without --new-disk"
                 )
             };
-            if !nanosb_host::supervisor::disk_damaged(&dir) {
+            if !nanosb_host::supervisor::disk_swap::replaceable(&dir) {
                 return Err(sound());
             }
             // Held until it runs on the new disk, or has its old one back. That
@@ -1615,11 +1616,18 @@ mod cli {
                 );
             }
             nanosb_cli::deploy::check_env(&dir, sandbox_id, env).map_err(say_how)?;
-            let swap = nanosb_host::supervisor::disk_swap::set_aside(&claim)?.ok_or_else(sound)?;
+            let swap =
+                nanosb_host::supervisor::disk_swap::set_aside_asked(&claim)?.ok_or_else(sound)?;
             match swap.kept_at() {
+                // (That a sound one stays is said once the sandbox runs.)
                 Some(kept) => println!(
-                    "Starting {sandbox_id} on a new disk. The old one is kept at {} until it runs.",
-                    kept.display()
+                    "Starting {sandbox_id} on a new disk. The old one is kept at {}{}.",
+                    kept.display(),
+                    if swap.is_damaged() {
+                        " until it runs"
+                    } else {
+                        ""
+                    }
                 ),
                 None => println!("Starting {sandbox_id} on a new disk. The old one was gone."),
             }
@@ -1633,6 +1641,7 @@ mod cli {
             .and_then(|()| runs_on(&crate::supervisor::client::SupervisorClient::at(dir)));
             return match started {
                 Ok(()) => {
+                    let why = swap.why();
                     let kept = swap.done();
                     println!(
                         "{} Restarted {} on a new disk",
@@ -1641,7 +1650,7 @@ mod cli {
                     );
                     if let Some(kept) = kept {
                         println!(
-                            "Its old disk is sound, but was made over another disk image. It stays at {}, with the installed packages and other files that are only there. Delete it once you don't need them.",
+                            "Its old disk is sound, but {why}. It stays at {}, with the installed packages and other files that are only there. Delete it once you don't need them.",
                             kept.display()
                         );
                     }

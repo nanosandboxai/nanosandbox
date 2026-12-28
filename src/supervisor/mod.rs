@@ -346,8 +346,16 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     // (A directory root has no disk there, only the sign that its workload ran;
     // its quota is the host-side check below, which applies the same default.)
     config.disk_dir = Some(sandbox_dir.clone());
-    if config.disk_quota_mb == 0 {
-        config.disk_quota_mb = nanosb_host::capacity::sandbox_disk_quota_mb().unwrap_or(0);
+    // It applies to a new disk only: one that is there keeps its size, whoever starts the
+    // sandbox (0: as it is).
+    let own_disk = runtime::config::own_disk::OwnDisk::size(&sandbox_dir).map(|b| b >> 20);
+    let config_disk_quota_mb = disk_quota_of(
+        config.disk_quota_mb,
+        own_disk,
+        nanosb_host::capacity::sandbox_disk_quota_mb(),
+    );
+    if own_disk.is_none() {
+        config.disk_quota_mb = config_disk_quota_mb.unwrap_or(0);
     }
     if let Ok(boot_env_json) = std::env::var("NANOSB_BOOT_ENV") {
         if let Ok(extra) =
@@ -529,8 +537,6 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
             end_start(1);
         }
     };
-
-    let config_disk_quota_mb = (config.disk_quota_mb > 0).then_some(config.disk_quota_mb);
 
     // The sandbox handle is shared with the control-socket handler thread so it
     // can expose ports on demand (e.g. an OAuth callback port). `RuntimeSandbox`
@@ -818,7 +824,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         })
     });
 
-    let disk_quota_mb = config_disk_quota_mb.or_else(nanosb_host::capacity::sandbox_disk_quota_mb);
+    let disk_quota_mb = config_disk_quota_mb;
     let mut last_disk_check = Instant::now();
     let mut monitored_paths: Vec<std::path::PathBuf> = vec![sandbox_dir.clone()];
     if let Some(bundle) = sandbox.lock().unwrap().as_ref().unwrap().bundle_path() {
@@ -2176,6 +2182,33 @@ fn add_notice(sandbox_dir: &Path, boot: u64, text: &str) {
     }
 }
 
+/// The limit of what the sandbox may have on disk, in MiB: what was `given` for it, else what
+/// its `own` disk was made with, else the `host`'s default. `None`: no limit.
+fn disk_quota_of(given: u64, own: Option<u64>, host: Option<u64>) -> Option<u64> {
+    let unlimited = runtime::disk_image::writable_disk_bytes(0) >> 20;
+    match (given, own) {
+        (0, Some(own)) => Some(own).filter(|mb| *mb != unlimited),
+        (0, None) => host,
+        (given, _) => Some(given),
+    }
+}
+
+/// Before each boot: a disk that `fresh_rootfs` would take now for the first time is kept.
+fn keep_disk_from_before(sandbox_dir: &Path, config: &SandboxConfig) -> Result<(), String> {
+    use nanosb_host::supervisor::disk_swap::before_boot;
+    let told = before_boot(sandbox_dir, config.fresh_rootfs)
+        .map_err(|e| format!("the sandbox's disk could not be kept: {e}"))?;
+    if let Some(told) = &told {
+        // Also where this boot fails and nobody gets its notices.
+        warn!("{told}");
+    }
+    *BOOT_KEPT.lock().unwrap_or_else(|p| p.into_inner()) = told;
+    Ok(())
+}
+
+/// What [`keep_disk_from_before`] has to tell of this boot.
+static BOOT_KEPT: Mutex<Option<String>> = Mutex::new(None);
+
 /// What this boot wants the user to know ([`SupervisorState::notices`]), from
 /// the host's side and, once the agent answers, the guest's. Cleaned, as guest
 /// text is (the host's names paths the spec chose), and logged.
@@ -2195,6 +2228,13 @@ fn boot_notices(
     notices.extend(files.and_then(nanosb_platform::open_files::too_few));
     notices.extend(nanosb_host::deploy::older_workspace_notice(sandbox_dir));
     notices.extend(nanosb_host::boot_env::unknown_notice(sandbox_dir));
+    let kept = BOOT_KEPT.lock().unwrap_or_else(|p| p.into_inner()).clone();
+    notices.extend(kept);
+    {
+        use nanosb_host::supervisor::disk_swap::{keeps_its_size, too_large};
+        let of = |(has, given)| keeps_its_size(sandbox_dir, has, given);
+        notices.extend(too_large(sandbox_dir).map(of));
+    }
     if agent_answers {
         let client =
             ExecClient::new(sandbox_dir.join("exec.sock")).with_io_timeout(AGENT_PROBE_TIMEOUT);
@@ -2355,8 +2395,10 @@ fn boot_existing(
     report: &dyn Fn(runtime::BootEvent),
 ) -> std::result::Result<BootedVm, String> {
     // Every boot goes through here, whatever started it. The runtime makes the
-    // disk anew below, where its size changed: never one with work on it.
+    // disk anew below with `fresh_rootfs`: never one with work on it, nor one from before
+    // that was asked for.
     nanosb_host::deploy::refuse_disk_loss_at_boot(sandbox_dir, config)?;
+    keep_disk_from_before(sandbox_dir, config)?;
     match nanosb_host::deploy::refresh_exec_agent(
         sandbox_dir,
         &mut extra_mounts,
@@ -4700,17 +4742,21 @@ exit 0
         assert!(releases(true, true));
     }
 
-    /// The host tells which start makes a disk anew by the size the runtime
-    /// gives it.
+    /// The host's default is for a sandbox that has no disk yet; what was given for it wins.
     #[test]
-    fn the_host_knows_the_size_of_a_disk() {
-        for mb in [1, 64, 100, 20_480] {
-            let runtime = runtime::disk_image::writable_disk_bytes(mb);
-            assert_eq!(nanosb_host::deploy::disk_bytes(mb), runtime);
+    fn the_hosts_default_changes_no_sandbox() {
+        let default = runtime::disk_image::writable_disk_bytes(0) >> 20;
+        for (given, own, host, quota) in [
+            (0, None, None, None),
+            (0, None, Some(256), Some(256)),
+            (512, None, Some(256), Some(512)),
+            (0, Some(256), None, Some(256)),
+            (0, Some(256), Some(100), Some(256)),
+            (0, Some(default), Some(100), None),
+            (512, Some(256), Some(100), Some(512)),
+        ] {
+            assert_eq!(disk_quota_of(given, own, host), quota);
         }
-        let limit = nanosb_host::capacity::sandbox_disk_quota_mb().unwrap_or(0);
-        let runtime = runtime::disk_image::writable_disk_bytes(limit);
-        assert_eq!(nanosb_host::deploy::disk_bytes(0), runtime);
     }
 
     /// A complete save of a held workload stands: no second one is tried on a

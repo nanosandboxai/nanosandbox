@@ -15,8 +15,9 @@
 
 use crate::disk_image;
 use crate::error::{Error, Result};
+use runtime_config::own_disk::OwnDisk;
 use std::path::{Path, PathBuf};
-use tracing::warn;
+use tracing::info;
 
 /// Where the agent sits in the boot root (disk or directory).
 pub const GUEST_AGENT: &str = "/.nanosb/exec-agent";
@@ -154,12 +155,14 @@ pub fn guest_command(
     cmd
 }
 
-/// Make sure the sandbox's writable disk `<disk_dir>/rw.ext4` exists with
-/// the size of `quota_mb` and return its path and size. A changed quota or
-/// `fresh` recreates it (ext4 cannot shrink in place); an empty disk is a
-/// spare from `spare_dir` when one of that size is ready (see
-/// [`disk_image::make_spare_writable_disk`]). A kept disk is used as it is
-/// and never read here: a guest wrote it.
+/// Make sure that the sandbox's writable disk `<disk_dir>/rw.ext4` exists, and return its path
+/// and the size that a new one has: that of `quota_mb` (0: the default, or what the one that
+/// `fresh` replaces has). An empty disk is a spare from `spare_dir` when one of that size is
+/// ready (see [`disk_image::make_spare_writable_disk`]). Only `fresh` makes a disk anew. A kept
+/// one has the user's files: it is used as it is and not read here, as a guest wrote it. When
+/// the quota is larger its file is made longer, and the guest grows the file system; it never
+/// gets smaller. Nor does a guest that discards its end, which shortens the file: it gets its
+/// length back ([`OwnDisk`]).
 ///
 /// `over`: the user's image that is the root, by its mark
 /// ([`super::root_mark::mark_of`]). The disk holds only the changes to that image and has the
@@ -176,17 +179,38 @@ pub fn prepare_writable_disk(
 ) -> Result<(PathBuf, u64)> {
     std::fs::create_dir_all(disk_dir)?;
     let rw_disk = disk_dir.join(RW_DISK);
-    let rw_bytes = disk_image::writable_disk_bytes(quota_mb);
-    let stale = std::fs::metadata(&rw_disk).is_ok_and(|m| m.len() != rw_bytes);
-    if stale {
-        warn!(
-            "disk quota of sandbox '{id}' changed: recreating its writable disk ({} MiB)",
-            rw_bytes >> 20
-        );
-    }
-    if (fresh || stale) && rw_disk.exists() {
+    let default = disk_image::writable_disk_bytes(quota_mb);
+    let has = match rw_disk.exists() {
+        true => Some(own_size(disk_dir, &rw_disk, default)?),
+        false => None,
+    };
+    let rw_bytes = match has {
+        Some(has) if quota_mb == 0 => has,
+        _ => default,
+    };
+    if fresh && has.is_some() {
         std::fs::remove_file(&rw_disk)?;
     }
+    let own = OwnDisk {
+        bytes: has.filter(|_| !fresh).unwrap_or(0).max(rw_bytes),
+        fresh,
+    };
+    if has.is_some() && !fresh {
+        let file = std::fs::File::options().write(true).open(&rw_disk)?;
+        let len = file.metadata()?.len();
+        if len < own.bytes {
+            // (Sparse on every system: NTFS allocates a longer file otherwise.)
+            nanosb_platform::sparse::mark_sparse(&file);
+            file.set_len(own.bytes)?;
+            info!(
+                "the disk of sandbox '{id}' is {} MiB again or now, its file had {} MiB",
+                own.bytes >> 20,
+                len >> 20
+            );
+        }
+    }
+    // Before a new disk is there: what is noted then is what it will be.
+    own.write(disk_dir)?;
     if let Some((image, mark)) = over {
         if !rw_disk.exists() {
             disk_image::create_marked_disk(&rw_disk, rw_bytes, mark)?;
@@ -212,7 +236,22 @@ pub fn prepare_writable_disk(
     {
         disk_image::create_writable_disk(&rw_disk, rw_bytes)?;
     }
-    Ok((rw_disk, rw_bytes))
+    Ok((rw_disk, default))
+}
+
+/// How large the disk `rw_disk` in `disk_dir` is. Of one that nobody noted it for, made before
+/// 0.4.0, its file system says it, up to what such a disk could have by itself or by `quota`.
+fn own_size(disk_dir: &Path, rw_disk: &Path, quota: u64) -> Result<u64> {
+    let len = std::fs::metadata(rw_disk)?.len();
+    if let Some(own) = OwnDisk::read(disk_dir) {
+        return Ok(own.bytes.max(len));
+    }
+    let most = quota.max(disk_image::writable_disk_bytes(0));
+    let file_system = nanosb_ext4::fs_bytes(rw_disk).ok().flatten();
+    Ok(file_system
+        .filter(|bytes| *bytes <= most)
+        .unwrap_or(0)
+        .max(len))
 }
 
 /// A disk that was kept in `disk_dir` when the sandbox got a new one
@@ -294,27 +333,56 @@ mod tests {
         assert_eq!(plan.workload, s(&["/bin/sleep", "infinity"]));
     }
 
+    /// A quota is for a new disk. One that has the user's files is never made anew for it.
     #[cfg(unix)]
     #[test]
-    fn writable_disk_follows_quota_and_fresh() {
+    fn a_disk_stays_whatever_the_quota_is() {
         let d = tempfile::tempdir().unwrap();
-        let (rw, bytes) = prepare_writable_disk("t", d.path(), 64, false, None, None).unwrap();
-        assert_eq!(std::fs::metadata(&rw).unwrap().len(), bytes);
-        assert_eq!(bytes, disk_image::writable_disk_bytes(64));
-        // The disk survives a restart with the same quota...
+        let rw = d.path().join(RW_DISK);
+        let start = |mb: u64, fresh: bool| {
+            prepare_writable_disk("t", d.path(), mb, fresh, None, None).unwrap()
+        };
+        let mb = || std::fs::metadata(&rw).unwrap().len() >> 20;
+        assert_eq!(start(128, false), (rw.clone(), 128 << 20));
         let marker = d.path().join("marker");
         std::fs::hard_link(&rw, &marker).unwrap();
-        let (rw2, _) = prepare_writable_disk("t", d.path(), 64, false, None, None).unwrap();
-        assert_eq!(rw2, rw);
-        assert!(same_file(&rw, &marker));
-        // ...a changed quota or `fresh` recreates it.
-        let (_, bytes3) = prepare_writable_disk("t", d.path(), 128, false, None, None).unwrap();
-        assert_eq!(bytes3, disk_image::writable_disk_bytes(128));
+        // The same, none given, a smaller one, a larger one, and none again.
+        for (quota, has) in [(128, 128), (0, 128), (64, 128), (300, 300), (0, 300)] {
+            start(quota, false);
+            assert!(same_file(&rw, &marker), "made anew for {quota}");
+            assert_eq!(mb(), has, "{quota}");
+        }
+        // The guest discarded its end: the file is shorter than the disk.
+        for quota in [300, 0, 64] {
+            let file = std::fs::File::options().write(true).open(&rw).unwrap();
+            file.set_len((200 << 20) + 4096).unwrap();
+            start(quota, false);
+            assert!(same_file(&rw, &marker));
+            assert_eq!(mb(), 300, "{quota}");
+        }
+        // Of one that nobody noted it for, its file system knows, within reason.
+        OwnDisk::forget(d.path()).unwrap();
+        let bytes = nanosb_ext4::fs_bytes(&rw).unwrap().unwrap();
+        let file = std::fs::File::options().write(true).open(&rw).unwrap();
+        file.set_len(100 << 20).unwrap();
+        start(0, false);
+        assert_eq!((mb(), bytes >> 20), (128, 128));
+        OwnDisk::forget(d.path()).unwrap();
+        {
+            use std::os::unix::fs::FileExt;
+            // A guest that claims 4 TiB gets none of it.
+            file.write_all_at(&(1u32 << 30).to_le_bytes(), 1024 + 4)
+                .unwrap();
+        }
+        start(0, false);
+        assert_eq!(mb(), 128);
+        // Only `fresh` makes another one, as large when nothing else is asked for.
+        start(0, true);
         assert!(!same_file(&rw, &marker));
-        std::fs::remove_file(&marker).unwrap();
-        std::fs::hard_link(&rw, &marker).unwrap();
-        prepare_writable_disk("t", d.path(), 128, true, None, None).unwrap();
-        assert!(!same_file(&rw, &marker));
+        assert_eq!(mb(), 128);
+        assert!(OwnDisk::read(d.path()).unwrap().fresh);
+        start(0, false);
+        assert!(!OwnDisk::read(d.path()).unwrap().fresh);
     }
 
     /// A kept disk boots as it is, whatever is on it: a guest wrote it, so
@@ -329,8 +397,14 @@ mod tests {
         let mode = |m| std::fs::set_permissions(&rw, PermissionsExt::from_mode(m)).unwrap();
         let garbage = vec![0xff; 64 << 20];
         std::fs::write(&rw, &garbage).unwrap();
-        // Not even readable (root reads it all the same).
-        mode(0o000);
+        // Its size was noted. (Not even readable, but for its owner's writes.)
+        OwnDisk {
+            bytes: 64 << 20,
+            fresh: false,
+        }
+        .write(d.path())
+        .unwrap();
+        mode(0o200);
         prepare_writable_disk("t", d.path(), 64, false, None, None).unwrap();
         mode(0o600);
         assert!(std::fs::read(&rw).unwrap() == garbage, "changed");
@@ -338,7 +412,11 @@ mod tests {
             .unwrap()
             .map(|e| e.unwrap().file_name())
             .collect();
-        assert_eq!(names, [RW_DISK], "nothing beside it");
+        assert_eq!(
+            names.len(),
+            2,
+            "its size is noted, and nothing else: {names:?}"
+        );
 
         let dir = d.path().join("spare");
         std::fs::create_dir_all(&dir).unwrap();

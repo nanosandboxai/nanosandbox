@@ -1331,9 +1331,11 @@ mod tests {
         let damaged = nanosb_host::supervisor::DISK_DAMAGED;
         after(format!("{damaged} (EXT4-fs error)"));
         assert_eq!(recreate_disk(dir, false), RecreateDisk::Replaced);
-        // Another size than its limit: the runtime makes a new one.
+        // Another size than its limit: it stays all the same.
         after("no".into());
         std::fs::write(dir.join("config.json"), r#"{"disk_quota_mb": 1024}"#).unwrap();
+        assert_eq!(recreate_disk(dir, false), RecreateDisk::Kept);
+        std::fs::remove_file(dir.join("rw.ext4")).unwrap();
         assert_eq!(recreate_disk(dir, false), RecreateDisk::New);
     }
 

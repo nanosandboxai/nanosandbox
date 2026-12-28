@@ -24,6 +24,7 @@ use nanosb_client::protocol::RootfsPatch;
 use nanosb_client::{SandboxBuilder, SandboxClient};
 
 mod disk_formats;
+mod disk_size;
 mod root_image;
 
 struct Daemon {
@@ -54,13 +55,22 @@ fn runtime_bin() -> PathBuf {
 
 /// A helper whose sandboxes get a 256 MiB disk quota.
 fn start_daemon(tag: &str) -> Daemon {
+    start_daemon_with(tag, Some("256"))
+}
+
+/// A helper with this `NANOSB_SANDBOX_DISK_MB`, or none.
+fn start_daemon_with(tag: &str, disk_mb: Option<&str>) -> Daemon {
     // Short: the helper socket path must fit a sockaddr_un.
     let dir = PathBuf::from("/tmp").join(format!("nsbd-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let socket = dir.join("helper.sock");
-    let child = Command::new(runtime_bin())
-        .env("NANOSB_SANDBOX_DISK_MB", "256")
+    let mut helper = Command::new(runtime_bin());
+    match disk_mb {
+        Some(mb) => helper.env("NANOSB_SANDBOX_DISK_MB", mb),
+        None => helper.env_remove("NANOSB_SANDBOX_DISK_MB"),
+    };
+    let child = helper
         .arg("serve")
         .arg("--socket")
         .arg(&socket)
@@ -1384,6 +1394,16 @@ fn exec_agent_unit_tests_in_the_guest() {
     eprintln!("{logs}");
     assert_eq!(info.exit_code, Some(0), "agent unit tests failed");
     sb.remove(true).unwrap();
+}
+
+/// Boots about eleven sandboxes, one after the other.
+#[test]
+#[ignore = "boots microVMs"]
+fn a_disk_stays_whatever_size_a_start_wants() {
+    disk_size::check(&image(), &root_image::nanosb(), &|disk_mb, used| {
+        let d = start_daemon_with("size", disk_mb);
+        used(&SandboxClient::connect(&d.socket).unwrap());
+    });
 }
 
 /// Boots about twelve sandboxes.

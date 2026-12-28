@@ -516,6 +516,15 @@ fn plan_apply_on(
         }
     });
     let action = decide_action(stored, &desired_hash, running, force);
+    // Its files stay, and the disk its size.
+    let too_large = (action != ApplyAction::Unchanged)
+        .then(|| crate::supervisor::disk_swap::larger_than(sandbox_dir, rc.disk_quota_mb))
+        .flatten()
+        .map(|(has, given)| crate::supervisor::disk_swap::keeps_its_size(sandbox_dir, has, given));
+    let notice = match (notice, too_large) {
+        (Some(one), Some(two)) => Some(format!("{one} {two}")),
+        (one, two) => one.or(two),
+    };
     Ok(ApplyPlan {
         name: config.sandbox.name.clone(),
         sandbox_dir: sandbox_dir.to_path_buf(),
