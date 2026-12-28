@@ -78,6 +78,16 @@ impl Default for ConsoleSpec {
 /// the exec agent answers. Missing when there is nothing.
 pub const BOOT_NOTICES_PATH: &str = "/.nanosb/notices";
 
+/// Where the host puts the sources of patches in the boot root of a disk root, for
+/// `exec-agent boot`, which reads them once the new root is up.
+pub const PATCH_STAGE_DIR: &str = "/.nanosb/stage";
+
+/// Whether an image's root is to be a folder and not a disk (`NANOSB_OCI_ROOTFS=dir`; not
+/// on Windows, which has no such root).
+pub fn image_root_is_folder() -> bool {
+    !cfg!(windows) && std::env::var("NANOSB_OCI_ROOTFS").is_ok_and(|v| v.trim() == "dir")
+}
+
 /// In the boot root of a disk root (shared with a macOS or Linux host): not
 /// empty once the workload's program runs.
 pub const WORKLOAD_RAN_FILE: &str = "/.nanosb/workload-ran";

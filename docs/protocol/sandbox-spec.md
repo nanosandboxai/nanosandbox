@@ -148,7 +148,8 @@ A pre-boot patch applied to the rootfs before the VM boots. Tagged union on
 `op` (serde `tag = "op"`, `snake_case`).
 
 All `patches` of a spec together can have 127 KiB as JSON, and so can all `scripts`,
-unless the root is a `local_dir`: more is refused at the create. Put a long text into a
+unless the root is a folder: more is refused at the create. (The path of a `from` does not
+count.) Put a long text into a
 file, and use `copy_file`.
 
 They are applied in order, as root, before the workload starts, on every boot over what

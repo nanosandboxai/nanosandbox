@@ -99,9 +99,8 @@ pub use nanosb_ext4::data_ranges as disk_data_ranges;
 
 mod build {
     use super::*;
-    use crate::config::RootfsPatchConfig;
+    use crate::config::{RootfsPatchConfig, PATCH_STAGE_DIR};
     use crate::error::{Error, Result};
-    use crate::runtime::PATCH_STAGE_DIR;
     use nanosb_ext4::{ImageBuilder, ImageOptions, Metadata};
     use nanosb_platform::beneath::{Dir, Kind};
     use std::ffi::OsStr;

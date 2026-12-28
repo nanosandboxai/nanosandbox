@@ -24,10 +24,6 @@ pub const GUEST_AGENT: &str = "/.nanosb/exec-agent";
 /// The writable disk's file name in its dir.
 pub const RW_DISK: &str = "rw.ext4";
 
-/// Where the host puts the sources of patches in the boot root, for `exec-agent boot`,
-/// which reads them once the new root is up.
-pub const STAGE_DIR: &str = "/.nanosb/stage";
-
 /// The variables from which `exec-agent boot` applies `patches`, whose sources are
 /// staged, and writes `scripts`.
 pub fn patches_env(

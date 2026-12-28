@@ -266,12 +266,24 @@ const BOOT_TEXT_MAX: usize = 127 * 1024;
 
 fn check_boot_texts(config: &SandboxConfig) -> anyhow::Result<()> {
     // The host itself applies them to a folder.
-    let root = config.rootfs.as_ref();
-    if root.is_some_and(|r| r.source == runtime_config::RootfsSource::LocalDir) {
+    let folder = match config.rootfs.as_ref().map(|r| &r.source) {
+        Some(runtime_config::RootfsSource::LocalDir) => true,
+        Some(runtime_config::RootfsSource::DiskImage) => false,
+        _ => runtime_config::image_root_is_folder(),
+    };
+    if folder {
         return Ok(());
     }
+    // As the guest gets them: a source is on its boot disk, whatever it is called here.
+    let mut patches = config.patches.clone();
+    for (n, patch) in patches.iter_mut().enumerate() {
+        use runtime_config::RootfsPatchConfig::{CopyDir, CopyFile};
+        if let CopyFile { from, .. } | CopyDir { from, .. } = patch {
+            *from = format!("{}/{n}", runtime_config::PATCH_STAGE_DIR);
+        }
+    }
     for (field, len) in [
-        ("patches", serde_json::to_string(&config.patches)?.len()),
+        ("patches", serde_json::to_string(&patches)?.len()),
         ("scripts", serde_json::to_string(&config.scripts)?.len()),
     ] {
         anyhow::ensure!(
@@ -368,6 +380,21 @@ mod tests {
         let mut spec = SandboxSpec::new("alpine");
         spec.scripts.insert("s".into(), "x".repeat(200 << 10));
         assert!(said(&spec).unwrap_err().contains("`scripts`"));
+        // An image's root that is a folder gets them from the host too.
+        std::env::set_var("NANOSB_OCI_ROOTFS", "dir");
+        let folder = said(&spec);
+        std::env::remove_var("NANOSB_OCI_ROOTFS");
+        assert_eq!(folder.is_ok(), !cfg!(windows), "{folder:?}");
+        // The guest is not told where a source is on the host.
+        let mut spec = SandboxSpec::new("alpine");
+        spec.patches = (0..600)
+            .map(|n| nanosb_protocol::RootfsPatch::CopyFile {
+                from: format!("/{}/{n}", "x".repeat(200)),
+                to: format!("/opt/{n}"),
+                mode: None,
+            })
+            .collect();
+        assert_eq!(said(&spec), Ok(()));
     }
 
     #[test]
