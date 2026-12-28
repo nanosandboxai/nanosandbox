@@ -233,8 +233,12 @@ pub enum InputFocus {
 
 /// A command that waits for a yes ([`App::offered_end`]).
 pub struct OfferedEnd {
+    /// The panel it is about; none for `/quit` and `/destroy`. (Its number is another
+    /// panel's once one closes.)
     pub panel_id: Option<u64>,
     pub command: super::commands::Command,
+    /// The sandboxes whose run it ends.
+    pub sandboxes: Vec<String>,
     /// As it is shown in the system popup.
     pub question: String,
 }
@@ -758,7 +762,7 @@ pub struct App {
     /// The same for a `/kill` that deletes what is saved nowhere.
     pub offered_kill: Option<(u64, String)>,
     /// A command that ends the run of a sandbox which v0.3.0 started, with files of it:
-    /// 'y' carries it out, in the panel that had the focus.
+    /// 'y' carries it out, for the sandboxes that were asked about.
     pub offered_end: Option<OfferedEnd>,
     /// Startup runtime env pool (`.env`, `--env-file`, `--env`).
     /// This is in-memory only for the current process.

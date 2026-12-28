@@ -2673,6 +2673,80 @@ async fn a_run_of_v0_3_0_ends_after_a_yes_only() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A yes ends the sandbox that was asked about, whatever the panels are by then.
+#[tokio::test]
+async fn a_yes_reaches_no_other_sandbox_than_the_one_asked_about() {
+    use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    ensure_fake_running_supervisor();
+    let old = |tag: &str| {
+        let name = format!("{tag}-{}", std::process::id());
+        let dir = nanosb_host::supervisor::sandbox_dir(&name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("config.json"), "{}").unwrap();
+        let state = serde_json::json!({
+            "sandbox_name": name, "state": "running", "pid": null, "exit_code": null,
+            "started_at": "t", "config_hash": "h", "supervisor_pid": std::process::id(),
+        });
+        std::fs::write(dir.join("state.json"), state.to_string()).unwrap();
+        name
+    };
+    let (asked, later) = (old("asked"), old("later"));
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let yes = || KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE);
+    let panel = |sandbox: &str| {
+        let mut panel = AgentPanel::new("claude");
+        panel.set_supervisor(sandbox.to_string());
+        panel
+    };
+    // Panel 1 is asked about, by its number or as the one with the focus; panel 0 closes.
+    let ask = |target: Option<&str>| Command::Stop {
+        target: target.map(str::to_string),
+    };
+    let of = |target| {
+        let mut app = App::new();
+        app.push_panel(panel("sbox-1"));
+        app.push_panel(panel(&asked));
+        app.push_panel(panel("sbox-1"));
+        app.focused_panel = 1;
+        (app, ask(target))
+    };
+    let stopped = |app: &App| -> Vec<bool> { app.panels.iter().map(|p| p.stop_asked).collect() };
+    for target in [Some("1"), None] {
+        let (mut app, stop) = of(target);
+        handle_command(&mut app, stop, &tx).await;
+        assert!(app.offered_end.is_some());
+        app.panels.remove(0);
+        super::run::handle_key_event(&mut app, yes(), &tx).await;
+        assert_eq!(stopped(&app), [true, false], "{target:?}");
+
+        // It closes itself, or its panel has another sandbox now.
+        for closes in [true, false] {
+            let (mut app, stop) = of(target);
+            handle_command(&mut app, stop, &tx).await;
+            match closes {
+                true => drop(app.panels.remove(1)),
+                false => app.panels[1].set_supervisor("sbox-1".into()),
+            }
+            super::run::handle_key_event(&mut app, yes(), &tx).await;
+            assert!(!stopped(&app).contains(&true), "{target:?}, {closes}");
+            let said = app.status_message.clone().map(|m| m.0).unwrap_or_default();
+            assert!(said.contains("Nothing was stopped"), "{said}");
+        }
+    }
+    // One that came meanwhile, with files of its own that end: /quit asks again.
+    let (mut app, _) = of(None);
+    handle_command(&mut app, Command::Quit, &tx).await;
+    app.push_panel(panel(&later));
+    super::run::handle_key_event(&mut app, yes(), &tx).await;
+    let said = app.system_messages.last().unwrap().content.clone();
+    assert!(!app.should_quit && said.contains(&later), "{said}");
+    super::run::handle_key_event(&mut app, yes(), &tx).await;
+    assert!(app.should_quit);
+    for name in [asked, later] {
+        let _ = std::fs::remove_dir_all(nanosb_host::supervisor::sandbox_dir(&name));
+    }
+}
+
 /// A panel that joins a sandbox of v0.3.0: only what it did in the project is there.
 #[test]
 fn a_joined_sandbox_of_v0_3_0_says_what_its_end_deletes() {

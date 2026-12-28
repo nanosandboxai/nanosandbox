@@ -3236,26 +3236,35 @@ fn ends_with_run(name: &str) -> Option<String> {
     nanosb_host::agent::ends_with_run(&supervisor_sandbox_dir(name))
 }
 
+/// What names the panel that `command` is about, for one that can end its sandbox's run.
+fn target_of(command: &mut Command) -> Option<&mut Option<String>> {
+    match command {
+        Command::Stop { target }
+        | Command::Kill { panel: target, .. }
+        | Command::Restart { target, .. } => Some(target),
+        _ => None,
+    }
+}
+
+/// The panel that `command` is about, if it is about one.
+fn panel_of(app: &App, command: &Command) -> Option<usize> {
+    let mut command = command.clone();
+    app.resolve_panel_target(target_of(&mut command)?.as_deref())
+}
+
 /// The sandboxes whose run `command` ends, for good: a restart in place does not.
 fn runs_it_ends(app: &App, command: &Command) -> Vec<String> {
-    let of = |idx: Option<usize>| idx.and_then(|i| app.panels[i].supervisor_name());
-    let one = |target: &Option<String>| app.resolve_panel_target(target.as_deref());
-    let names: Vec<&str> = match command {
-        Command::Stop { target } | Command::Kill { panel: target, .. } => {
-            of(one(target)).into_iter().collect()
-        }
-        Command::Restart { target, .. } => {
-            let anew = |i: &usize| reruns(&app.panels[*i]);
-            of(one(target).filter(anew)).into_iter().collect()
-        }
+    let panels: Vec<&AgentPanel> = match command {
         Command::Quit if app.input_focus == InputFocus::Panel => Vec::new(),
-        Command::Quit | Command::Destroy => {
-            let all = app.panels.iter();
-            all.filter_map(|panel| panel.supervisor_name()).collect()
+        Command::Quit | Command::Destroy => app.panels.iter().collect(),
+        _ => {
+            let one = panel_of(app, command).map(|i| &app.panels[i]);
+            let restart = matches!(command, Command::Restart { .. });
+            one.into_iter().filter(|p| !restart || reruns(p)).collect()
         }
-        _ => Vec::new(),
     };
-    names.into_iter().map(str::to_string).collect()
+    let names = panels.into_iter().filter_map(|p| p.supervisor_name());
+    names.map(str::to_string).collect()
 }
 
 /// Whether a /restart of `panel`'s sandbox, which runs, stops it and starts it anew.
@@ -3273,8 +3282,9 @@ fn asks_first(app: &mut App, command: &Command) -> bool {
     }
     let question = format!("{}\nEnd it now? (y/n)", ends.join("\n"));
     app.offered_end = Some(super::app::OfferedEnd {
-        panel_id: app.focused_panel_ref().map(|panel| panel.panel_id),
+        panel_id: panel_of(app, command).map(|i| app.panels[i].panel_id),
         command: command.clone(),
+        sandboxes: names,
         question: question.clone(),
     });
     app.set_system_message_persistent(ChatMessage {
@@ -3282,6 +3292,33 @@ fn asks_first(app: &mut App, command: &Command) -> bool {
         content: question,
     });
     true
+}
+
+/// The user's yes to `offer`: it is for the sandboxes they were asked about. The panels
+/// may be others by now.
+async fn end_as_asked(
+    app: &mut App,
+    offer: super::app::OfferedEnd,
+    tx: &mpsc::UnboundedSender<AppEvent>,
+) {
+    let mut command = offer.command;
+    let asked = |name: &str| offer.sandboxes.iter().any(|n| n == name);
+    if let Some(id) = offer.panel_id {
+        let idx = app.panel_index_by_id(id);
+        let idx = idx.filter(|&i| app.panels[i].supervisor_name().is_some_and(asked));
+        let (Some(idx), Some(target)) = (idx, target_of(&mut command)) else {
+            app.set_status_message("That sandbox has no panel any more. Nothing was stopped.");
+            return;
+        };
+        *target = Some(idx.to_string());
+    } else {
+        let names = runs_it_ends(app, &command);
+        let mut new = names.iter().filter(|name| !asked(name));
+        if new.any(|name| ends_with_run(name).is_some()) && asks_first(app, &command) {
+            return;
+        }
+    }
+    carry_out(app, command, tx).await;
 }
 
 fn spawn_supervisor_stop(name: String) {
@@ -3387,9 +3424,7 @@ pub(crate) async fn handle_key_event(
         if let Some(offer) = app.offered_end.take_if(|_| answers) {
             app.system_messages.clear();
             if matches!(key.code, KeyCode::Char('y' | 'Y')) {
-                let idx = offer.panel_id.and_then(|id| app.panel_index_by_id(id));
-                app.focused_panel = idx.unwrap_or(app.focused_panel);
-                Box::pin(carry_out(app, offer.command, tx)).await;
+                Box::pin(end_as_asked(app, offer, tx)).await;
             }
         }
         return;
