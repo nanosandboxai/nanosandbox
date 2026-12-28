@@ -1,7 +1,8 @@
 //! Downloading one blob of an image (a layer, its config) so that a
 //! connection that breaks or goes silent costs a pause, not the image: each
 //! client has timeouts ([`with_timeouts`]), and a blob is tried again from
-//! where it stopped.
+//! where it stopped. Each try asks the registry itself: the address it sent the
+//! last one to may have expired, or not be there yet.
 
 use std::io::SeekFrom;
 use std::path::Path;
@@ -9,7 +10,7 @@ use std::time::Duration;
 
 use futures_util::StreamExt;
 use oci_client::client::{BlobResponse, ClientConfig, SizedStream};
-use oci_client::errors::{DigestError, OciDistributionError};
+use oci_client::errors::{DigestError, OciDistributionError, OciErrorCode};
 use oci_client::manifest::OciDescriptor;
 use oci_client::{Client, Reference};
 use tokio::io::{AsyncSeekExt, AsyncWriteExt};
@@ -53,7 +54,7 @@ pub(crate) fn with_timeouts(mut config: ClientConfig) -> ClientConfig {
 
 /// Why a try did not get the blob.
 enum Failed {
-    /// The connection: another try may do.
+    /// The connection, or a server that has trouble: another try may do.
     Passing(String),
     /// It will be the same the next time.
     Final(String),
@@ -95,7 +96,13 @@ impl From<OciDistributionError> for Failed {
         let passing = match &e {
             // No answer, or one that broke off.
             OciDistributionError::RequestError(e) => e.status().is_none(),
-            OciDistributionError::ServerError { code, .. } => *code >= 500 || *code == 429,
+            // The manifest names it: it is there, or will be. (Not 429: a limit is not
+            // over in a few seconds, and each try counts.)
+            OciDistributionError::ServerError { code, .. } => *code >= 500 || *code == 404,
+            OciDistributionError::RegistryError { envelope, .. } => {
+                let mut errors = envelope.errors.iter();
+                errors.any(|e| e.code == OciErrorCode::BlobUnknown)
+            }
             OciDistributionError::IoError(_) => true,
             _ => false,
         };

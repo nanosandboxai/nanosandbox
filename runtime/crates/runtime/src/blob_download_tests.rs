@@ -1,5 +1,5 @@
 //! Against a registry of our own on this computer: what a real one does when
-//! its connection breaks.
+//! its connection breaks or a server of it has trouble.
 use super::*;
 use crate::config::RegistryConfig;
 use crate::image::LayerProgress;
@@ -26,6 +26,13 @@ enum How {
     Drops,
     /// An answer that stays the same.
     Status(u16),
+    /// 404 with the registry's own word for it, every time.
+    Unknown,
+    /// The first time: this answer.
+    StatusOnce(u16),
+    /// It sends each request to an address of its own, and the first of them answers
+    /// this.
+    ElsewhereOnce(u16),
     /// Whole, and not what was asked for.
     Wrong,
     /// Its first half is not that of the rest.
@@ -91,6 +98,15 @@ fn serve(stream: TcpStream, how: How, parts: bool, config_too: bool, asked: &Ato
                 .and_then(|()| to.flush())
         };
         let path = request.split(' ').nth(1).unwrap_or("").to_string();
+        if let Some(nth) = path.strip_prefix("/downloads/") {
+            match how {
+                How::ElsewhereOnce(code) if nth == "0" => {
+                    answer(&format!("{code} No"), "", b"", 0).ok()
+                }
+                _ => answer("200 OK", "", &blob, blob.len()).ok(),
+            };
+            continue;
+        }
         let descriptor = |bytes: &[u8], kind: &str| {
             let (digest, size) = (sha(bytes), bytes.len());
             format!(r#"{{"mediaType":"{kind}","digest":"{digest}","size":{size}}}"#)
@@ -161,6 +177,17 @@ fn serve(stream: TcpStream, how: How, parts: bool, config_too: bool, asked: &Ato
             }
             How::Status(code) => {
                 answer(&format!("{code} No"), "", b"{}", 2).ok();
+            }
+            How::StatusOnce(code) if nth == 0 => {
+                answer(&format!("{code} No"), "", b"{}", 2).ok();
+            }
+            How::Unknown => {
+                let said = br#"{"errors":[{"code":"BLOB_UNKNOWN","message":"not here"}]}"#;
+                answer("404 No", "", said, said.len()).ok();
+            }
+            How::ElsewhereOnce(_) => {
+                let to = format!("Location: /downloads/{nth}\r\n");
+                answer("307 Elsewhere", &to, b"", 0).ok();
             }
             How::Wrong => {
                 rest[0] ^= 1;
@@ -281,7 +308,7 @@ async fn an_answer_that_stays_the_same_is_asked_for_once() {
     for how in [
         How::Status(401),
         How::Status(403),
-        How::Status(404),
+        How::Status(429),
         How::Wrong,
     ] {
         let home = tempfile::tempdir().unwrap();
@@ -290,6 +317,34 @@ async fn an_answer_that_stays_the_same_is_asked_for_once() {
         let why = done.unwrap_err();
         assert!(!why.contains("stalled"), "{how:?}: {why}");
         assert_eq!(r.asked.load(Ordering::SeqCst), 1, "{how:?}: {why}");
+        assert_eq!(blobs(home.path()), Vec::<String>::new());
+    }
+}
+
+/// The registry is asked again, and not the address it sent the first request to.
+#[tokio::test]
+async fn a_server_that_has_trouble_once_costs_no_image() {
+    for how in [
+        How::ElsewhereOnce(404),
+        How::ElsewhereOnce(503),
+        How::StatusOnce(404),
+        How::StatusOnce(500),
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let r = registry(how, true, false);
+        assert_eq!(pull(&r, home.path(), false).await.0, Ok(()), "{how:?}");
+        assert_eq!(r.asked.load(Ordering::SeqCst), 2, "{how:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_layer_that_stays_away_is_asked_for_three_times() {
+    for (how, says) in [(How::Status(404), "404"), (How::Unknown, "not here")] {
+        let home = tempfile::tempdir().unwrap();
+        let r = registry(how, true, false);
+        let why = pull(&r, home.path(), false).await.0.unwrap_err();
+        assert!(why.contains(says), "{how:?}: {why}");
+        assert_eq!(r.asked.load(Ordering::SeqCst), 3, "{how:?}: {why}");
         assert_eq!(blobs(home.path()), Vec::<String>::new());
     }
 }
