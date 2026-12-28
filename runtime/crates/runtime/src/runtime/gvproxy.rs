@@ -43,8 +43,41 @@ pub struct GvproxyInstance {
     control_socket_path: PathBuf,
     /// Path to the notification socket (for VM readiness events).
     notification_socket_path: PathBuf,
+    /// The folder of the three, removed once gvproxy has ended.
+    _dir: SocketDir,
     /// The sandbox's ports are published.
     pub(super) published: bool,
+}
+
+/// The folder of a gvproxy's sockets, which only this user can enter. Dropped, it is
+/// removed.
+struct SocketDir(PathBuf);
+
+impl SocketDir {
+    /// `/tmp/nanosb-<sandbox_id>`: below `/tmp`, as a socket's path may have 103
+    /// bytes on macOS and a sandbox's own folder can be longer than that. One that a
+    /// killed run left is replaced; another user's is an error.
+    fn new(sandbox_id: &str) -> Result<Self, String> {
+        let path = PathBuf::from(format!("/tmp/nanosb-{sandbox_id}"));
+        let failed = |e: std::io::Error| format!("gvproxy's folder {}: {e}", path.display());
+        match std::fs::remove_dir_all(&path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(failed(e)),
+            _ => {}
+        }
+        let mut builder = std::fs::DirBuilder::new();
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        // (An error when anything is there again.)
+        builder.create(&path).map_err(failed)?;
+        Ok(Self(path))
+    }
+}
+
+impl Drop for SocketDir {
+    fn drop(&mut self) {
+        if let Err(e) = std::fs::remove_dir_all(&self.0) {
+            debug!("Failed to remove {}: {}", self.0.display(), e);
+        }
+    }
 }
 
 impl GvproxyInstance {
@@ -237,7 +270,7 @@ impl GvproxyInstance {
         matches!(self.child.try_wait(), Ok(None))
     }
 
-    /// Stop the gvproxy process and clean up socket files.
+    /// Stop the gvproxy process.
     ///
     /// Sends SIGTERM first for graceful shutdown, then escalates to SIGKILL
     /// after a timeout. Uses non-blocking waits to avoid hanging in Drop.
@@ -290,19 +323,6 @@ impl GvproxyInstance {
                         debug!("Failed to wait for gvproxy after SIGKILL: {}", e);
                         break;
                     }
-                }
-            }
-        }
-
-        // Clean up socket files
-        for path in [
-            &self.socket_path,
-            &self.control_socket_path,
-            &self.notification_socket_path,
-        ] {
-            if path.exists() {
-                if let Err(e) = std::fs::remove_file(path) {
-                    debug!("Failed to remove gvproxy socket {}: {}", path.display(), e);
                 }
             }
         }
@@ -385,27 +405,15 @@ impl GvproxyManager {
 
     /// Start a gvproxy instance for the given sandbox.
     ///
-    /// Creates a unique Unix datagram socket at `/tmp/nanosb-{sandbox_id}-vfkit.sock`
-    /// and a control socket at `/tmp/nanosb-{sandbox_id}-control.sock` for the
-    /// HTTP API (port forwarding, DNS zones, etc.).
+    /// It makes a Unix datagram socket `vfkit.sock` for the VM and `control.sock`
+    /// for the HTTP API (port forwarding, DNS zones, etc.) in its [`SocketDir`].
     pub fn start(sandbox_id: &str) -> Result<GvproxyInstance, String> {
         let binary = Self::find_binary().ok_or_else(|| "gvproxy binary not found".to_string())?;
 
-        let socket_path = PathBuf::from(format!("/tmp/nanosb-{}-vfkit.sock", sandbox_id));
-        let control_socket_path = PathBuf::from(format!("/tmp/nanosb-{}-control.sock", sandbox_id));
-        let notification_socket_path =
-            PathBuf::from(format!("/tmp/nanosb-{}-notify.sock", sandbox_id));
-
-        // Clean up any stale sockets from a previous run
-        for path in [
-            &socket_path,
-            &control_socket_path,
-            &notification_socket_path,
-        ] {
-            if path.exists() {
-                let _ = std::fs::remove_file(path);
-            }
-        }
+        let dir = SocketDir::new(sandbox_id)?;
+        let socket_path = dir.0.join("vfkit.sock");
+        let control_socket_path = dir.0.join("control.sock");
+        let notification_socket_path = dir.0.join("notify.sock");
 
         let socket_uri = format!("unixgram://{}", socket_path.display());
         let control_uri = format!("unix://{}", control_socket_path.display());
@@ -442,12 +450,7 @@ impl GvproxyManager {
 
         info!("gvproxy started (pid: {})", child.id());
         // It does not look for the end of this process, as the VM does.
-        let sockets = [
-            &*socket_path,
-            &*control_socket_path,
-            &*notification_socket_path,
-        ];
-        let heir = nanosb_platform::limited::Heir::new(child.id(), &sockets);
+        let heir = nanosb_platform::limited::Heir::new(child.id(), &[&dir.0]);
         if heir.is_none() {
             warn!("gvproxy will not end by itself if this process is killed");
         }
@@ -466,6 +469,7 @@ impl GvproxyManager {
                     socket_path,
                     control_socket_path,
                     notification_socket_path,
+                    _dir: dir,
                     published: false,
                 });
             }
@@ -479,6 +483,7 @@ impl GvproxyManager {
             socket_path: socket_path.clone(),
             control_socket_path,
             notification_socket_path,
+            _dir: dir,
             published: false,
         };
 
@@ -564,6 +569,30 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn the_sockets_folder_is_for_this_user_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        // As long as an id is.
+        let id = format!("5e3ab8d0-6c51-4a0e-9a57-{:012x}", std::process::id());
+        let left = PathBuf::from(format!("/tmp/nanosb-{id}"));
+        std::fs::create_dir(&left).unwrap();
+        std::fs::set_permissions(&left, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(left.join("vfkit.sock"), "").unwrap();
+
+        let dir = SocketDir::new(&id).unwrap();
+        assert_eq!(dir.0, left);
+        let mode = std::fs::metadata(&left).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+        assert_eq!(std::fs::read_dir(&left).unwrap().count(), 0);
+        assert!(left.join("control.sock").as_os_str().len() <= 103);
+        drop(dir);
+        assert!(!left.exists());
+
+        // Another user's, or here a file's place, is not taken.
+        let e = SocketDir::new("none/such").err().expect("no folder");
+        assert!(e.contains("/tmp/nanosb-none/such"), "{e}");
+    }
 
     #[test]
     fn forward_body_defaults_to_guest_ip() {

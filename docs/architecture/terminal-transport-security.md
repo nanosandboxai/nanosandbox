@@ -20,7 +20,7 @@ sandbox's terminal, exec and control surfaces. Epic #288, TTY-9 #297.
 | `<sandbox_dir>/exec.sock` (libkrun vsock bridge) | host processes that can open the path | run any command in the guest as the exec agent's user; guest fs | the sandbox directory is `0700` before anything is in it (`create_private_dir`), and libkrun makes the socket there; **chmod `0600` by the supervisor** as soon as the socket appears (`secure_exec_socket`, verified after the chmod). The start fails when either mode cannot be set. No peer uid check: libkrun accepts the connections itself; frames capped at 64 MiB (v1) / 4 MiB data, 64 KiB control (v2), checked from the header before any allocation, on both sides |
 | guest vsock port 1024 (exec agent) | the host bridge **and**, because the pinned libkrunfw enables `CONFIG_VSOCKETS_LOOPBACK`, any process inside the guest via CID 1 | same as above, from inside the guest | **peer CID check**: only CID 2 (host) is served (`peer::is_host_peer`); other peers are closed and logged |
 | gvproxy SSH forward (host `127.0.0.1:<port>` → guest `:22`) | any local process | an SSH login if the guest runs sshd | **disabled** (`-ssh-port -1`); nothing used it, since terminals run over the exec channel |
-| gvproxy control socket (`-listen unix://…`) | host processes that can open the path | port-forward management | lives in the owner-only sandbox directory |
+| gvproxy control socket (`-listen unix://…`) | host processes that can open the path | port-forward management | in a folder of its own, `/tmp/nanosb-<id>` with mode `0700` (`SocketDir`) |
 
 ## Threats and mitigations
 
