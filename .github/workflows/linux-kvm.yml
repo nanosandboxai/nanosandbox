@@ -489,6 +489,16 @@ jobs:
         timeout-minutes: 45
         run: |
           cargo test --release -p nanosb-client --test cli_state_live -- --ignored --nocapture --test-threads=1
+      - name: "runtime · crates/client/tests/sandbox_end_live.rs"
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (contains('crates/client/tests/sandbox_end_live.rs', inputs.only) || contains(inputs.only, 'crates/client/tests/sandbox_end_live.rs')) }}
+        timeout-minutes: 45
+        run: |
+          cargo test --release -p nanosb-client --test sandbox_end_live -- --ignored --nocapture --test-threads=1
+      - name: "runtime · crates/client/tests/helper_requests_live.rs"
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (contains('crates/client/tests/helper_requests_live.rs', inputs.only) || contains(inputs.only, 'crates/client/tests/helper_requests_live.rs')) }}
+        timeout-minutes: 45
+        run: |
+          cargo test --release -p nanosb-client --test helper_requests_live -- --ignored --nocapture --test-threads=1
       - name: "sdk · crates/client/tests/conformance_live.rs"
         if: ${{ !cancelled() && steps.build.outcome == 'success' && (contains('crates/client/tests/conformance_live.rs', inputs.only) || contains(inputs.only, 'crates/client/tests/conformance_live.rs')) }}
         timeout-minutes: 45
@@ -679,6 +689,16 @@ jobs:
         timeout-minutes: 45
         run: |
           cargo test --release -p nanosb-client --test cli_state_live -- --ignored --nocapture --test-threads=1
+      - name: "runtime · crates/client/tests/sandbox_end_live.rs"
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (contains('crates/client/tests/sandbox_end_live.rs', inputs.only) || contains(inputs.only, 'crates/client/tests/sandbox_end_live.rs')) }}
+        timeout-minutes: 45
+        run: |
+          cargo test --release -p nanosb-client --test sandbox_end_live -- --ignored --nocapture --test-threads=1
+      - name: "runtime · crates/client/tests/helper_requests_live.rs"
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (contains('crates/client/tests/helper_requests_live.rs', inputs.only) || contains(inputs.only, 'crates/client/tests/helper_requests_live.rs')) }}
+        timeout-minutes: 45
+        run: |
+          cargo test --release -p nanosb-client --test helper_requests_live -- --ignored --nocapture --test-threads=1
       - name: "sdk · crates/client/tests/conformance_live.rs"
         if: ${{ !cancelled() && steps.build.outcome == 'success' && (contains('crates/client/tests/conformance_live.rs', inputs.only) || contains(inputs.only, 'crates/client/tests/conformance_live.rs')) }}
         timeout-minutes: 45
@@ -997,6 +1017,20 @@ jobs:
           New-Item -ItemType Directory -Force C:\nsblog | Out-Null
           $o = Get-CimInstance Win32_OperatingSystem; "free MB $([int]($o.FreePhysicalMemory/1024)) commit free MB $([int]($o.FreeVirtualMemory/1024)) boot $($o.LastBootUpTime)" | Tee-Object -Append C:\nsblog\machine.txt
           cargo test --release -p nanosb-client --test cli_state_live -- --ignored --nocapture --test-threads=1 2>&1 | Tee-Object -Append C:\nsblog\cli_state_live.txt
+      - name: "runtime · crates/client/tests/sandbox_end_live.rs"
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (contains('crates/client/tests/sandbox_end_live.rs', inputs.only) || contains(inputs.only, 'crates/client/tests/sandbox_end_live.rs')) }}
+        timeout-minutes: 45
+        run: |
+          New-Item -ItemType Directory -Force C:\nsblog | Out-Null
+          $o = Get-CimInstance Win32_OperatingSystem; "free MB $([int]($o.FreePhysicalMemory/1024)) commit free MB $([int]($o.FreeVirtualMemory/1024)) boot $($o.LastBootUpTime)" | Tee-Object -Append C:\nsblog\machine.txt
+          cargo test --release -p nanosb-client --test sandbox_end_live -- --ignored --nocapture --test-threads=1 2>&1 | Tee-Object -Append C:\nsblog\sandbox_end_live.txt
+      - name: "runtime · crates/client/tests/helper_requests_live.rs"
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (contains('crates/client/tests/helper_requests_live.rs', inputs.only) || contains(inputs.only, 'crates/client/tests/helper_requests_live.rs')) }}
+        timeout-minutes: 45
+        run: |
+          New-Item -ItemType Directory -Force C:\nsblog | Out-Null
+          $o = Get-CimInstance Win32_OperatingSystem; "free MB $([int]($o.FreePhysicalMemory/1024)) commit free MB $([int]($o.FreeVirtualMemory/1024)) boot $($o.LastBootUpTime)" | Tee-Object -Append C:\nsblog\machine.txt
+          cargo test --release -p nanosb-client --test helper_requests_live -- --ignored --nocapture --test-threads=1 2>&1 | Tee-Object -Append C:\nsblog\helper_requests_live.txt
       - name: "sdk · crates/client/tests/conformance_live.rs"
         if: ${{ !cancelled() && steps.build.outcome == 'success' && (contains('crates/client/tests/conformance_live.rs', inputs.only) || contains(inputs.only, 'crates/client/tests/conformance_live.rs')) }}
         timeout-minutes: 45
