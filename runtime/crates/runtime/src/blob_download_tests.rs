@@ -538,12 +538,6 @@ async fn too_many_requests_are_waited_for() {
             assert!(!why.contains("docker login"), "{why}");
         }
     }
-    // A password that was turned away unread is sent again.
-    let home = tempfile::tempdir().unwrap();
-    let mut r = registry(How::Token(429, 2, RATE, false), true, false);
-    r.password = true;
-    assert_eq!(pull(&r, home.path(), false).await.0, Ok(()));
-    assert_eq!(r.passwords.load(Ordering::SeqCst), 3);
 }
 
 /// The registry only says 401 then: `oci-client` asks it without a token.
@@ -898,6 +892,71 @@ async fn a_start_goes_on_with_the_older_image_when_the_newer_does_not_come() {
     std::fs::remove_dir_all(home.path().join("manifests")).unwrap();
     let started = manager.pull_for_start(&image, PullPolicy::Always).await;
     started.unwrap_err();
+}
+
+/// As Docker Hub says it of an account that is locked.
+const LOCKED: &str =
+    r#"{"details":"toomanyrequests: too many failed login attempts for username or IP address"}"#;
+
+/// Of the token server: whatever its 429 means, a password is not sent again for it.
+#[tokio::test]
+async fn a_token_server_that_turns_a_password_away_gets_it_once() {
+    for (says, told) in [
+        (LOCKED, "refuses the sign-in"),
+        (RATE, "try again in a minute"),
+        (LIMIT, "for each address"),
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let mut r = registry(How::Token(429, usize::MAX, says, false), true, false);
+        r.password = true;
+        let why = pull(&r, home.path(), false).await.0.unwrap_err();
+        assert_eq!(r.passwords.load(Ordering::SeqCst), 1, "{why}");
+        assert!(why.contains(told), "no {told:?} in: {why}");
+        assert_eq!(why.contains("a minute"), says == RATE, "{why}");
+    }
+    // Without a password a pull limit is told at once.
+    let home = tempfile::tempdir().unwrap();
+    let r = registry(How::Token(429, usize::MAX, LIMIT, false), true, false);
+    let why = pull(&r, home.path(), false).await.0.unwrap_err();
+    assert_eq!(r.asked.load(Ordering::SeqCst), 1, "{why}");
+    assert!(
+        why.contains("rate limit") && why.contains("docker login"),
+        "{why}"
+    );
+}
+
+#[test]
+fn what_a_429_means_is_in_its_words_and_not_in_the_address() {
+    let e = |url: &str, message: &str| OciDistributionError::ServerError {
+        code: 429,
+        url: url.into(),
+        message: message.into(),
+    };
+    let soon = e(
+        "https://r.example/v2/login/pull-limit-attempts",
+        "slow down",
+    );
+    assert!(passes(&soon) && said(&soon).contains("a minute"));
+    let locked = e("https://r.example/v2/a", "Too many login attempts");
+    assert!(!passes(&locked) && said(&locked).contains("refuses the sign-in"));
+}
+
+/// `reqwest` goes through it then, and a direct connection says nothing.
+#[test]
+fn a_registry_behind_a_proxy_is_not_looked_for() {
+    let matcher = Matcher::builder()
+        .https("http://p.example:3128")
+        .no("10.0.0.1");
+    let matcher = matcher.build();
+    let image = |i: &str| i.parse::<Reference>().unwrap();
+    assert!(proxied(
+        &matcher,
+        &image("docker.io/library/alpine:3"),
+        false
+    ));
+    assert!(proxied(&matcher, &image("r.example:5000/a:3"), false));
+    assert!(!proxied(&matcher, &image("10.0.0.1:5000/a:3"), false));
+    assert!(!proxied(&matcher, &image("r.example:5000/a:3"), true));
 }
 
 /// An account may be locked after a few wrong ones.

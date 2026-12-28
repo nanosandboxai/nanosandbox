@@ -486,16 +486,30 @@ mod linux {
 
     /// What becoming the workload needs after the boot is over, tried in a process of its
     /// own while it is not: from then on the host does not listen to this one any more.
-    /// That process says why it can't be done.
+    /// That process says why it can't be done, and the error is empty then.
     fn rehearse(user: Option<&WorkloadUser>) -> Result<(), String> {
+        in_a_child(|| {
+            let Some(u) = user else { return true };
+            let tried = drop_to(u);
+            if let Err(e) = &tried {
+                diag(&format!("exec-agent boot: drop to uid {}: {e}", u.uid));
+            }
+            tried.is_ok()
+        })
+        .map_err(|e| match e.is_empty() {
+            true => e,
+            false => format!("try to become the workload: {e}"),
+        })
+    }
+
+    /// Whether `tried` holds in a process of its own; the error is empty when it does not.
+    fn in_a_child(tried: impl FnOnce() -> bool) -> Result<(), String> {
+        use std::os::unix::process::ExitStatusExt;
         // SAFETY: there is one thread, and the child only ends.
         match unsafe { libc::fork() } {
             0 => {
-                let tried = user.map_or(Ok(()), drop_to);
-                if let (Err(e), Some(u)) = (&tried, user) {
-                    diag(&format!("exec-agent boot: drop to uid {}: {e}", u.uid));
-                }
-                unsafe { libc::_exit(i32::from(tried.is_err())) }
+                let code = i32::from(!tried());
+                unsafe { libc::_exit(code) }
             }
             pid if pid < 0 => Err(format!("fork: {}", io::Error::last_os_error())),
             pid => {
@@ -503,12 +517,14 @@ mod linux {
                 while unsafe { libc::waitpid(pid, &mut status, 0) } != pid {
                     let e = io::Error::last_os_error();
                     if e.kind() != io::ErrorKind::Interrupted {
-                        return Err(format!("wait for the try of the workload's user: {e}"));
+                        return Err(format!("wait for it: {e}"));
                     }
                 }
-                match status {
-                    0 => Ok(()),
-                    _ => Err(String::new()),
+                let status = std::process::ExitStatus::from_raw(status);
+                match (status.success(), status.signal()) {
+                    (true, _) => Ok(()),
+                    (false, Some(_)) => Err(format!("it was ended ({status})")),
+                    (false, None) => Err(String::new()),
                 }
             }
         }
@@ -1126,6 +1142,10 @@ mod linux {
                 gid: u32::MAX,
             };
             assert!(rehearse(Some(&nobody)).is_err());
+            // Ended, and not by a word of its own.
+            let killed = in_a_child(|| unsafe { libc::raise(libc::SIGKILL) } == 0);
+            let why = killed.unwrap_err();
+            assert!(why.contains("SIGKILL"), "{why}");
             // This process is still who it was.
             assert_eq!(unsafe { (libc::getuid(), libc::getgid()) }, me);
         }
