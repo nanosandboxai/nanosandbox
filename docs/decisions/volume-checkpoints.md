@@ -1,14 +1,13 @@
 # Decision — Volume checkpoints
 
-Status: accepted (2026-12-26). The format and its crate exist; nothing uses them
-yet. Attaching them to local volumes is nanosandboxai/cloud#119, a store in the
-cloud is nanosandboxai/cloud#120.
+Status: accepted (2026-12-26). [Volume sharing](volume-sharing.md) saves volumes to
+the cloud with it (nanosandboxai/cloud#120).
 Related: nanosandboxai/cloud#118 and #117 (design:
 `docs/superpowers/specs/2026-12-26-persistent-volumes-design.md` in that repository).
 
 ## Context
 
-A volume must outlive its sandbox and move between a user's computer and the
+A volume must outlive its sandbox and move between a user's device and the
 cloud. A checkpoint is one saved version of it. The same bytes must be readable
 by this runtime on macOS, Linux and Windows, and by the node agent of the cloud,
 which is written in Go.
@@ -78,6 +77,8 @@ its copies; they also share the volume key.
 - A process that is killed while saving can leave a `.tmp…` file in a `DirStore`. The clean-up of the
   store (#119) deletes old ones.
 
+- `restore` can be given an earlier disk of the volume. A block that has the right content there, at the
+  same place, is not read from the store.
 - `restore` takes the largest disk the caller allows, and refuses a larger one before it makes a file.
   The size in a list comes from whoever saved it.
 

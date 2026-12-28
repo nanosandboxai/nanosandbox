@@ -14,7 +14,8 @@ sandboxes (via [libkrun](https://github.com/containers/libkrun)).
 | `crates/commands` | Shared slash-command parser, help table, completion (no TUI, no FFI) |
 | `crates/host` | Thin host layer: supervisor client + state, shared agent create path (no TUI, no FFI) |
 | `crates/mcp-broker` | The desktop app's MCP sign-in: OAuth on the host and the local proxy sandboxes reach signed-in MCP servers through (no TUI, no FFI, no Tauri; see [`docs/desktop.md`](docs/desktop.md#signing-in-to-mcp-servers)) |
-| `crates/volume` | Volume checkpoints: a disk image saved as encrypted, content-addressed blocks and restored exactly (no VM, no network, no CLI; used by nothing yet, see [`docs/decisions/volume-checkpoints.md`](docs/decisions/volume-checkpoints.md)) |
+| `crates/volume` | Volume checkpoints: a disk image saved as encrypted, content-addressed blocks and restored exactly (no VM, no network, no CLI; see [`docs/decisions/volume-checkpoints.md`](docs/decisions/volume-checkpoints.md)) |
+| `crates/volume-sync` | Sharing volumes with Nanosandbox Cloud, in a process of its own; off until the user turns it on (no VM, no FFI; see [`docs/decisions/volume-sharing.md`](docs/decisions/volume-sharing.md)) |
 | `runtime/` | MicroVM engine (libkrun FFI), OCI images; `runtime/crates/runtime-config` holds the FFI-free config types |
 | `sandbox/` | Agent-aware sandbox SDK + `deploy` module + `sandbox.yml` parsing |
 | `sdk/` | Eight language SDKs + conformance harness (see [`sdk/README.md`](sdk/README.md)) |
@@ -437,6 +438,14 @@ nanosb volume save <name>      # Save its content as a version (also while a san
 nanosb volume versions <name>  # List the saved versions; each stop of a sandbox saves one
 nanosb volume restore <name> <version>    # Go back to a version
 nanosb volume copy <name> <new-name>      # Make a new volume with the same content
+
+# Share volumes with Nanosandbox Cloud. Nothing is sent until you turn it on and link a volume
+nanosb cloud status            # Is this device signed in, does it share, and which volumes are linked
+nanosb cloud sharing on | off  # The switch of this device; off stops every upload at once
+nanosb volume link <name> [--as <cloud-name>] [--yes]    # Save it to the cloud now and at each stop
+nanosb volume unlink <name>    # End the link; both volumes stay
+nanosb volume push <name> [--hand-over]   # Save it now; --hand-over lets the cloud or another device go on
+nanosb volume pull <name|id> [--as <name>] [--take-over]  # Continue a volume of the cloud on this device
 nanosb projects                # List registered projects
 nanosb projects-forget <path>  # Forget a registered project
 nanosb gc [--dry-run]          # Reclaim dead supervisor state
@@ -1113,7 +1122,8 @@ snapshots, published ports, and an explicit security context. Design decisions:
 - [Snapshots](docs/decisions/snapshots.md) — disk-only snapshots.
 - [Volume backings](docs/decisions/volume-backings.md) — folder and disk-image volumes.
 - [Shared volumes](docs/decisions/shared-volumes.md) — disks that go from sandbox to sandbox, with saved versions.
-- [Volume checkpoints](docs/decisions/volume-checkpoints.md) — the format for saved volumes (not in use yet).
+- [Volume checkpoints](docs/decisions/volume-checkpoints.md) — the format for saved volumes.
+- [Volume sharing](docs/decisions/volume-sharing.md) — linking a volume to the cloud, push and pull.
 - [Networking & dynamic publish scope](docs/decisions/networking-dynamic-publish-scope.md).
 - [Security context contract](docs/decisions/security-context-contract.md).
 - [Multi-container-per-VM](docs/decisions/multi-container-per-vm.md) — v1 keeps one container per VM.

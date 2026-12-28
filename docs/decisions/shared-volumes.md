@@ -2,7 +2,7 @@
 
 Status: accepted (2026-12-26), first step of nanosandboxai/cloud#119.
 Related: nanosandboxai/cloud#117 (design: pull request #274 there),
-[volume backings](volume-backings.md).
+[volume backings](volume-backings.md), [volume sharing](volume-sharing.md) (the link to the cloud).
 
 ## Context
 
@@ -26,6 +26,7 @@ $NANOSB_HOME/volumes/<name>/
   change.lock             locked by the host while it saves, copies, restores or removes
   checkpoints/<id>.raw    a version: a clone of the disk
   checkpoints/<id>.json   what it is; written last, so without it there is no version
+  link.json               only when it is linked to the cloud (volume-sharing.md)
 ```
 
 | Rule | How |

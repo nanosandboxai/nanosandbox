@@ -45,7 +45,8 @@ and "known limitation" never count as done.
 | `crates/commands` | Shared slash-command parser, `HELP_ENTRIES`, completion (no TUI, no FFI; used by the TUI and the desktop palette) |
 | `crates/host` | Thin host layer: supervisor client + state, host prerequisite checks shared by `nanosb doctor` and the desktop's startup screen (`doctor`), shared agent create path, `nanosb apply` orchestration (`apply`, also the desktop's Import sandbox.yml), clone git workflow (`clone_ops`: `/sync`, `/apply`, `/discard`, `/mounts`, commit poller) and `/disk`/`/gc` scan (`disk`) shared by the TUI and the desktop (no TUI, no FFI) |
 | `crates/mcp-broker` | Host-side OAuth sign-in and the MCP proxy for the desktop (no TUI, no FFI, no Tauri) |
-| `crates/volume` | Volume checkpoints: a disk image saved as encrypted, content-addressed blocks and restored exactly (no VM, no network, no CLI; used by nothing yet, see [`docs/decisions/volume-checkpoints.md`](docs/decisions/volume-checkpoints.md)) |
+| `crates/volume` | Volume checkpoints: a disk image saved as encrypted, content-addressed blocks and restored exactly (no VM, no network, no CLI; see [`docs/decisions/volume-checkpoints.md`](docs/decisions/volume-checkpoints.md)) |
+| `crates/volume-sync` | Sharing volumes with Nanosandbox Cloud: link, push, pull, and the process of its own that does it and alone reads the device's credential (no VM, no FFI; see [`docs/decisions/volume-sharing.md`](docs/decisions/volume-sharing.md)). What a device records of it is in `crates/host` (`sharing`) |
 | `runtime/` | MicroVM engine (libkrun FFI), OCI images; `runtime/crates/runtime-config` is the FFI-free config-types crate (re-exported as `runtime::config`) |
 | `sandbox/` | Agent-aware sandbox SDK + `deploy` module + `sandbox.yml` parsing |
 | `sdk/` | 8 language SDKs (Rust, Python, TypeScript/Node, Go, Ruby, Java, C#/.NET, Kotlin) + `conformance/` |
@@ -78,12 +79,15 @@ cargo test -p sandbox -p gateway
 cargo test -p runtime --lib
 # ext4 images, sparse files, volume checkpoints (golden files in crates/volume/tests/golden)
 cargo test -p nanosb-ext4 -p nanosb-platform -p nanosb-volume
+# Sharing volumes with the cloud (no network). Its live test runs the real API of a
+# nanosandboxai/cloud checkout: crates/volume-sync/tests/cloud_live.rs
+cargo test -p nanosb-volume-sync
 
 # Workspace checks (what CI runs)
 cargo check -p nanosb-cli -p sandbox -p gateway -p runtime
 
 # Assert crates stay libkrun-free with --no-default-features (CI runs this)
-scripts/check-no-ffi.sh sandbox nanosb-host nanosb-commands nanosb-desktop nanosb-mcp-broker
+scripts/check-no-ffi.sh sandbox nanosb-host nanosb-commands nanosb-desktop nanosb-mcp-broker nanosb-volume-sync
 
 # Desktop app: Rust core tests (also regenerate desktop/src/ipc/bindings via ts-rs).
 # CI runs them with HOME set to a fresh temp dir and fails if anything lands in

@@ -25,6 +25,12 @@ What the sandbox writes to `/home/developer` is now in the volume. The first tim
 | `nanosb volume restore <name> <version>` | Goes back to a version. The present content is saved first |
 | `nanosb volume copy <name> <new-name>` | Makes a new volume with the same content |
 | `nanosb volume rm <name>` | Removes a volume with its versions |
+| `nanosb volume link <name> [--as <cloud-name>] [--yes]` | Links a volume to the cloud. It is saved there now and at each stop |
+| `nanosb volume unlink <name>` | Ends the link. The volume stays on this device and in the cloud |
+| `nanosb volume push <name> [--hand-over]` | Saves a linked volume to the cloud now, and waits for it |
+| `nanosb volume pull <name or id> [--as <name>] [--take-over]` | Continues a volume of the cloud on this device |
+| `nanosb cloud status` | Shows whether this device shares, and the volumes that are linked |
+| `nanosb cloud sharing on` / `off` | Turns sharing on or off for this device |
 
 `nanosb run --volume <name>:/path` attaches a volume. Add `:ro` to only read it. The option can be given more than once.
 
@@ -56,3 +62,41 @@ Each time a sandbox that writes to the volume stops, a version is saved. On a Ma
 kept. Elsewhere a version is a whole copy, and only the newest is kept. Versions you save yourself stay until you remove the volume.
 
 On those other systems you must stop the sandbox before you can save or copy its volume.
+
+## Share a volume with the cloud
+
+> Signing in to Nanosandbox Cloud from a device is not part of this version yet. Until it is, `nanosb cloud status` says that the device is not signed in, and the commands below do not work.
+
+Your volumes stay on your device. Nothing is sent until you do three things: sign in, turn sharing on for the device, and link the volume.
+
+```bash
+nanosb cloud sharing on
+nanosb volume link home
+```
+
+`link` first shows what is sent and asks. **All files in the volume are sent**, also secrets such as `~/.ssh`, `~/.aws` or `.env`. Look at them before you say yes. The volume is encrypted, saved now, and saved again each time a sandbox that writes to it stops. The upload runs in the background, and a stop does not wait for it.
+
+The **CLOUD** column of `nanosb volume ls` shows where each volume stands:
+
+| Cloud | Meaning |
+|---|---|
+| `off` | Never sent. This is the default |
+| `linked, saved` | This device writes, and the cloud has everything |
+| `linked, upload waiting` | A version waits to be sent |
+| `linked, saved at the next stop` | Something changed since the last save |
+| `linked, not saved` | The last save did not get through. `nanosb cloud status` says why |
+| `in the cloud` | The cloud or another device writes. Pull the volume before you use it here |
+| `paused` | It is linked, but sharing is off |
+
+**One place writes at a time.** To go on somewhere else, hand the volume over, and pull it there:
+
+```bash
+nanosb volume push home --hand-over     # on the first device; it says the id
+nanosb volume pull <id>                 # on the second one
+```
+
+If the first device cannot be reached, `--take-over` continues from its last save. What that device changed since then is not lost and not mixed in: it becomes a volume of its own there, such as `home (from laptop, 28 Dec)`.
+
+`nanosb cloud sharing off` stops every upload at once and deletes nothing.
+
+Programs that were installed on a Mac with Apple silicon do not run on an Intel or AMD processor, and the other way round. `pull` says when that is so: install them again.
