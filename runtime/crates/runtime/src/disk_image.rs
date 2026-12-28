@@ -273,6 +273,33 @@ mod build {
         agent: &Path,
         patches: &[RootfsPatchConfig],
     ) -> Result<Vec<RootfsPatchConfig>> {
+        boot_disk_with(path, agent, patches, &mut || {})
+    }
+
+    /// [`create_boot_disk`], with a call once the sources were measured. They are read
+    /// after that, and there may be more by then: once more, then the user is told.
+    pub(super) fn boot_disk_with(
+        path: &Path,
+        agent: &Path,
+        patches: &[RootfsPatchConfig],
+        measured: &mut dyn FnMut(),
+    ) -> Result<Vec<RootfsPatchConfig>> {
+        let mut grew = false;
+        let first = try_boot_disk(path, agent, patches, measured, &mut grew);
+        if !grew {
+            return first;
+        }
+        try_boot_disk(path, agent, patches, measured, &mut grew)
+    }
+
+    /// `grew`: set when there was no room for the sources.
+    fn try_boot_disk(
+        path: &Path,
+        agent: &Path,
+        patches: &[RootfsPatchConfig],
+        measured: &mut dyn FnMut(),
+        grew: &mut bool,
+    ) -> Result<Vec<RootfsPatchConfig>> {
         let (mut bytes, mut entries) = (0, 0);
         let staged = each_source(patches, &mut |dir, name, _, kind| {
             entries += 1;
@@ -282,6 +309,7 @@ mod build {
             };
             Ok(())
         })?;
+        measured();
         let mut src = std::fs::File::open(agent).map_err(|e| {
             Error::SandboxCreationFailed(format!("exec agent {}: {e}", agent.display()))
         })?;
@@ -328,7 +356,14 @@ mod build {
                         .map(drop)
                 }
             };
-            added.map_err(std::io::Error::other)
+            added.map_err(|e| {
+                use nanosb_ext4::Error::{NoInodes, NoSpace};
+                *grew = matches!(e, NoSpace { .. } | NoInodes { .. });
+                match *grew {
+                    true => std::io::Error::other("it grew while it was copied"),
+                    false => std::io::Error::other(e),
+                }
+            })
         })?;
         b.finish().map_err(|e| ext4_err("boot disk", e))?;
         // Replacing an existing file: the previous boot's disk is closed by now.
@@ -431,6 +466,38 @@ mod tests {
     fn the_spare_writable_disk_is_named_by_its_size() {
         let p = spare_writable_disk_path(Path::new("/h/ext4"), 16 << 30);
         assert_eq!(p, Path::new("/h/ext4/spare-rw-16384m.ext4"));
+    }
+
+    /// A log that a program writes to, for example.
+    #[test]
+    fn a_source_that_grows_is_copied_again_or_named() {
+        use crate::config::RootfsPatchConfig as Patch;
+        let d = tempfile::tempdir().unwrap();
+        let (log, disk) = (d.path().join("log"), d.path().join("boot.ext4"));
+        let agent = d.path().join("agent");
+        std::fs::write(&agent, "agent").unwrap();
+        let patches = [Patch::CopyFile {
+            from: log.to_string_lossy().into_owned(),
+            to: "/log".into(),
+            mode: None,
+        }];
+        let grows = |times: usize| {
+            std::fs::write(&log, "x").unwrap();
+            let mut measured = 0;
+            build::boot_disk_with(&disk, &agent, &patches, &mut || {
+                measured += 1;
+                if measured <= times {
+                    let more = vec![1; (60 * measured) << 20];
+                    std::fs::write(&log, more).unwrap();
+                }
+            })
+            .map(drop)
+            .map_err(|e| e.to_string())
+        };
+        assert_eq!(grows(1), Ok(()));
+        let why = grows(2).unwrap_err();
+        assert!(why.contains("grew while it was copied"), "{why}");
+        assert!(why.contains(&*log.to_string_lossy()), "{why}");
     }
 
     /// What patches copy is on the boot disk, however much it is, and only that.
