@@ -269,8 +269,7 @@ b4238bb0ff66e7d58ebb6a5a18e0bd1d7ed20cb82a5015491ddfc84a5b5887e0  kernel.config
 
 **Docker in the sandbox.** The kernel carries the same netfilter/bridge/NAT
 overlay as the macOS/Linux firmware (the same three scripts, in
-`runtime/scripts/ci/`;
-keep them in sync). The build fails unless every option ends up built in,
+`runtime/scripts/ci/`). The build fails unless every option ends up built in,
 then writes `libkrunfw.docker-netfilter` (content: the kernel version). The
 deps zip ships it next to `libkrunfw.dll` in `bin\`; the runtime advertises
 `docker_bridge` only when it sits beside the DLL it loads.

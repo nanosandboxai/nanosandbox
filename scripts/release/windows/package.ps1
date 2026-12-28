@@ -8,7 +8,7 @@
 
     nanosb-windows-amd64.zip (+ .sha256)
         The user install zip, in the layout install.ps1 and the winget
-        manifest generator (nanosanbox-win install/) expect:
+        manifest generator (windows/install/) expect:
           bin\nanosb.exe  bin\nanosb-runtime.exe  bin\nanosb-win-setup.exe
           bin\krun.dll  bin\libkrunfw.dll  bin\libkrunfw.docker-netfilter
           bin\gvproxy.exe  bin\krun-init  bin\exec-agent
@@ -46,7 +46,7 @@ param(
   [Parameter(Mandatory)] [string]$DepsZip,
   [Parameter(Mandatory)] [string]$InstallerDir,
   [Parameter(Mandatory)] [string]$OutDir,
-  # nanosanbox-win deps/check-pe-imports.ps1: refuses a binary that needs the
+  # windows/deps/check-pe-imports.ps1: refuses a binary that needs the
   # Visual C++ Redistributable, which a clean Windows does not have.
   [Parameter(Mandatory)] [string]$PeCheck,
   # Recorded in BUILDINFO.txt.
