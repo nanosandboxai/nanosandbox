@@ -1,7 +1,7 @@
 # PR: libkrun fork — Windows (WHP) fixes on libkrun 2.0
 
-> **Historical.** Written when the Windows backend was a repository of its own
-> (`nanosanbox-win`). Paths without `windows/`, such as `deps/` and `scripts/vm/`,
+> **Historical.** Written when the Windows backend was a repository of its own.
+> Paths without `windows/`, such as `deps/` and `scripts/vm/`,
 > are now below `windows/`; `docs/…` is `docs/windows/…`. See [README.md](../README.md).
 
 - Repository: `nanosandboxai/libkrun`
@@ -28,7 +28,7 @@ Windows (WHP): fixes for nanosandbox on libkrun 2.0
 
 These six fixes are what nanosandbox needs to run Linux microVMs on Windows
 11 through WHP as a normal, non-elevated user. Each one is carried today as a
-patch in `nanosanbox-win/deps/libkrun-patches` and was verified on a Windows
+patch in `windows/deps/libkrun-patches` and was verified on a Windows
 11 VM as the normal user.
 
 1. **utils/epoll (windows): survive SOCKET value reuse; tsi_dgram: deregister

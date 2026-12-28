@@ -10,7 +10,7 @@ code are in [`windows/AGENTS.md`](../../windows/AGENTS.md).
 | [`roadmap.md`](roadmap.md), [`epics.md`](epics.md) | the plan and its `WIN-<n>` issues |
 | [`upstream/`](upstream/) | texts for pull requests to libkrun |
 | [`superpowers/plans/`](superpowers/plans/) | the first implementation plan |
-| [`history/`](history/) | issues and pull requests of the former `nanosanbox-win` repository, as text |
+| [`history/`](history/) | issues and pull requests from when the Windows backend had a repository of its own, as text |
 
-That repository was merged into this one with its commits:
-`git log -- windows/` shows the merge, `git log 19b76a4e` what came before it.
+The code came here with pull request #436. `git fetch origin pull/436/head` gets
+the commits from before it (`git log 19b76a4e`).

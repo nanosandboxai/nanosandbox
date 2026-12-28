@@ -1,7 +1,7 @@
 # Windows: WHP Spike and Platform Seam Implementation Plan
 
-> **Historical.** Written when the Windows backend was a repository of its own
-> (`nanosanbox-win`). Paths without `windows/`, such as `deps/` and `scripts/vm/`,
+> **Historical.** Written when the Windows backend was a repository of its own.
+> Paths without `windows/`, such as `deps/` and `scripts/vm/`,
 > are now below `windows/`; `docs/…` is `docs/windows/…`. See [README.md](../../README.md).
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
@@ -12,12 +12,12 @@
 
 **Tech Stack:** Rust 1.94.0 (`rust-toolchain.toml`), `windows-sys` for Win32, `libc` on Unix, GitHub Actions `windows-latest`, libkrun upstream `main` (2.0), libkrunfw, gvproxy (gvisor-tap-vsock).
 
-**Spec:** `/Users/janvaca/devdone-labs/nanosanbox-win/docs/windows-runtime-analysis-and-design.md` (sections 5.1, 5.2, 8 steps 0 and 1).
+**Spec:** `docs/windows/windows-runtime-analysis-and-design.md` (sections 5.1, 5.2, 8 steps 0 and 1).
 
 **Scope:** This plan covers spec steps 0 and 1 only. Steps 2 (libkrun 2.0 migration), 3 (ext4 rootfs), 4 (WHP driver) and 5 (release) each get their own plan; steps 2 and 4 cannot be planned in detail until Part A's results exist.
 
 **Repositories:**
-- Part A lives in `/Users/janvaca/devdone-labs/nanosanbox-win` (this repo), under `spike/`.
+- Part A lives in the Windows repository (this repo), under `spike/`.
 - Part B lives in `/Users/janvaca/devdone-labs/nanosandbox`, on a new branch `feat/windows-platform-seam` cut from `main` in a git worktree (the main checkout is on another branch with unrelated work).
 
 ## Global Constraints
