@@ -1,5 +1,6 @@
 //! Restore a disk from a checkpoint.
 
+use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -58,21 +59,14 @@ pub fn restore(
     })?;
     // From here on every way out deletes the partial file.
     let guard = TempPath::try_from_path(&partial).map_err(Error::io(&partial))?;
-    let mut have = match have {
-        Some(path) => Some((path, File::open(path).map_err(Error::io(path))?)),
-        None => None,
-    };
+    let mut have = open(have)?;
     let mut write = || -> Result<()> {
         mark_sparse(&file);
         file.set_len(metadata.disk_bytes)
             .map_err(Error::io(&partial))?;
         for (position, id) in &blocks {
             let start = u64::from(*position) * BLOCK_BYTES as u64;
-            let known = match &mut have {
-                Some((path, disk)) => read_block(disk, start).map_err(Error::io(path))?,
-                None => None,
-            };
-            let content = match known.filter(|content| BlockId::of(keys, content) == *id) {
+            let content = match known(keys, &mut have, *position, *id)? {
                 Some(content) => content,
                 None => block::open(keys, *id, &store.get(id)?)?,
             };
@@ -98,6 +92,46 @@ pub fn restore(
         Error::io(dst)(e)
     })?;
     Ok(metadata)
+}
+
+/// The blocks of `checkpoint` that the earlier disk `have` does not hold at their
+/// places, each once: what [`restore`] will read from the store.
+pub fn missing(
+    keys: &SetKeys,
+    checkpoint: &Checkpoint,
+    have: Option<&Path>,
+) -> Result<Vec<BlockId>> {
+    let mut have = open(have)?;
+    let (mut seen, mut out) = (HashSet::new(), Vec::new());
+    for (position, id) in checkpoint.blocks() {
+        if known(keys, &mut have, position, id)?.is_none() && seen.insert(id) {
+            out.push(id);
+        }
+    }
+    Ok(out)
+}
+
+/// An earlier disk with its path.
+type Earlier<'a> = Option<(&'a Path, File)>;
+
+fn open(have: Option<&Path>) -> Result<Earlier<'_>> {
+    have.map(|path| Ok((path, File::open(path).map_err(Error::io(path))?)))
+        .transpose()
+}
+
+/// The content of the block `id`, when `have` holds it at `position`.
+fn known(
+    keys: &SetKeys,
+    have: &mut Earlier<'_>,
+    position: u32,
+    id: BlockId,
+) -> Result<Option<Vec<u8>>> {
+    let Some((path, disk)) = have else {
+        return Ok(None);
+    };
+    let start = u64::from(position) * BLOCK_BYTES as u64;
+    let content = read_block(disk, start).map_err(Error::io(path))?;
+    Ok(content.filter(|content| BlockId::of(keys, content) == id))
 }
 
 /// The block at `start` of `disk`, or `None` past its end.

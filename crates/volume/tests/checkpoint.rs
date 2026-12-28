@@ -186,6 +186,12 @@ fn an_earlier_disk_spares_the_store() {
     write_at(&have, 5 * MIB, b"other");
     fs::remove_file(s.block_file(1, 0)).unwrap();
     let id = Uuid::from_u128(1);
+    let blocks: Vec<_> = s.checkpoint(1).blocks().collect();
+    let lacks = missing(&s.keys, &s.checkpoint(1), Some(&have)).unwrap();
+    let want: Vec<_> = blocks.iter().filter(|(p, _)| *p != 0).collect();
+    assert_eq!(lacks, want.iter().map(|(_, id)| *id).collect::<Vec<_>>());
+    let all = missing(&s.keys, &s.checkpoint(1), None).unwrap();
+    assert_eq!(all.len(), blocks.len());
     restore(&s.store, &s.keys, id, LIMIT, Some(&have), &dst).unwrap();
     assert_same(&disk, &dst);
     fs::remove_file(&dst).unwrap();
