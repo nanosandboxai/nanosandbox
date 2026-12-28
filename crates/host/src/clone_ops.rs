@@ -785,6 +785,21 @@ pub fn clones_of(sandbox_dir: &Path) -> Vec<PathBuf> {
     all
 }
 
+/// Whether the records of the sandbox in `sandbox_dir` say what it works in, and that is
+/// not `clone`: the TUI of v0.3.0 made a clone and mounted the project's own folder. (On
+/// Windows it can be the sandbox's own disk, where nobody else has files.)
+fn works_elsewhere(sandbox_dir: &Path, clone: &Path) -> bool {
+    let read = |file: &str| std::fs::read_to_string(sandbox_dir.join(file)).ok();
+    let (Some(config), Some(deploy)) = (read("config.json"), read("deploy.json")) else {
+        return false;
+    };
+    let clone = Sought::of(clone);
+    !crate::deploy::holds_work_here(sandbox_dir)
+        && ![config, deploy]
+            .iter()
+            .any(|text| config_names_path(text, &clone))
+}
+
 /// The clone of `project` that the sandbox in `sandbox_dir` works in, by its records,
 /// for a program that did not make it: with the branches they name, or the clone's
 /// own. `None` when there is no such one, or not all of that is certain.
@@ -1173,6 +1188,14 @@ fn discard_in(
                 "'{other}' runs in the same clone, and its work would be lost too. Stop it, and try again."
             ),
         });
+    }
+    if let Some(own) = sandbox {
+        let dir = nanosb_protocol::dir_of(root, own);
+        if works_elsewhere(&dir, clone) && busy(&dir) {
+            return Err(format!(
+                "Discard refused: '{own}' does not work in this clone, but in a folder of its own, as an older nanosb started it. Nothing was changed. Undo there what you don't want, or stop the sandbox and /discard again: that resets the clone."
+            ));
+        }
     }
     let guest = guest_reset();
     match guest {
@@ -2110,6 +2133,55 @@ mod tests {
         down_within: std::time::Duration::ZERO,
         host_begins: &|| {},
     };
+
+    /// The TUI of v0.3.0 made a clone and had the sandbox work in the project's own
+    /// folder: a reset in the guest would take the user's files there. A panel can join
+    /// such a sandbox, as long as it runs.
+    #[test]
+    fn a_guest_that_works_elsewhere_is_never_reset() {
+        let (tmp, _pm, clone) = repo_with_clone();
+        let base = git(&clone, &["rev-parse", "HEAD"]);
+        commit(&clone, "agent.txt");
+        let root = tmp.path().join("sandboxes");
+        let web = root.join("web");
+        std::fs::create_dir_all(&web).unwrap();
+        let state = |state: &str, pid: Option<u32>| {
+            let state = serde_json::json!({
+                "sandbox_name": "web", "state": state, "pid": null, "exit_code": null,
+                "started_at": "t", "config_hash": "h", "supervisor_pid": pid,
+            });
+            std::fs::write(web.join("state.json"), state.to_string()).unwrap();
+        };
+        let mounts = |host: &Path| {
+            let mounts = serde_json::json!([{
+                "tag": "nanosb-0", "host_path": host, "target": "/home/developer",
+            }]);
+            let deploy = serde_json::json!({
+                "config_json": "{}", "extra_mounts_json": mounts.to_string(),
+            });
+            std::fs::write(web.join("deploy.json"), deploy.to_string()).unwrap();
+            std::fs::write(web.join("config.json"), r#"{"workspace_mode":"shared"}"#).unwrap();
+        };
+        state("running", Some(std::process::id()));
+        mounts(&tmp.path().join("project"));
+        let why = discard_in(&root, &clone, &base, Some("web"), &STAYS, || {
+            panic!("the guest was asked")
+        })
+        .unwrap_err();
+        assert!(why.contains("does not work in this clone"), "{why}");
+        assert!(clone.join("agent.txt").exists());
+        mounts(&clone);
+        let done = discard_in(&root, &clone, &base, Some("web"), &STAYS, || Guest::Done);
+        assert_eq!(done, Ok(discarded_in_guest(&base)));
+        // Once it is stopped the host resets the clone, which is nobody else's.
+        mounts(&tmp.path().join("project"));
+        state("stopped", None);
+        discard_in(&root, &clone, &base, Some("web"), &STAYS, || {
+            Guest::NotAsked
+        })
+        .unwrap();
+        assert!(!clone.join("agent.txt").exists());
+    }
 
     /// A reset that the guest did not finish, as it was cut off: the user is told that
     /// some files may be reset, and, when they leave and their sandbox goes down with that,

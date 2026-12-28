@@ -174,6 +174,8 @@ can go on in is never cleaned up: `nanosb cleanup --clone <path>` names the sess
 A session that nanosb v0.3.0 saved has a clone too, but its agent worked in the project's own
 folder. The panel goes on in the clone, and the TUI names the folder with the earlier work:
 commit it there, then `/kill` the panel and `/add` the agent again.
+While a sandbox of v0.3.0 still runs there, `/discard` is refused: it would reset your
+own folder.
 
 Sessions are files in `$NANOSB_HOME/sessions/<project hash>/` (default
 `~/.nanosandbox/sessions`), which only you can read. Files that 0.4.0-rc5 or older saved
