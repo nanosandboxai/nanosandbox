@@ -694,6 +694,56 @@ mod tests {
         assert!(!clone.exists());
     }
 
+    /// A start of a sandbox whose records are those of its last run, in another clone,
+    /// and which has not said yet that it works in this one: either it says so before
+    /// the last question, and the clone stays, or it finds no clone and is refused.
+    #[test]
+    fn a_start_with_old_records_never_loses_its_clone() {
+        let src = tempfile::tempdir().unwrap();
+        repo(src.path());
+        for says_in_time in [true, false] {
+            let tmp = tempfile::tempdir().unwrap();
+            let clones = tmp.path().join(".nanosandbox/clones/abcd");
+            let mut pm = sandbox::ProjectMount::detect(src.path()).unwrap();
+            let auto = sandbox::BranchStrategy::Auto;
+            let clone = pm.setup_in(&clones, "start001", &auto).unwrap();
+            let root = tmp.path().join("sandboxes");
+            let web = root.join("web");
+            let records = |clone: &std::path::Path| {
+                let mounts = serde_json::json!([{
+                    "tag": "ws", "host_path": clone, "target": "/w", "readonly": false,
+                }]);
+                let deploy = serde_json::json!({
+                    "config_json": "{}", "extra_mounts_json": mounts.to_string(),
+                });
+                std::fs::write(web.join("config.json"), "{}").unwrap();
+                std::fs::write(web.join("deploy.json"), deploy.to_string()).unwrap();
+            };
+            let claim = std::rc::Rc::new(crate::starting::claim(&web).unwrap());
+            records(&clones.join("other001"));
+            let (starts, there) = (claim.clone(), clone.clone());
+            let does = move |at| {
+                if says_in_time && at == Moment::Moved {
+                    starts.works_in(&there);
+                }
+            };
+            let end = doing(does, || {
+                end_clone(&root, Own::Nobody, &clone, || pm.teardown_with_notes())
+            });
+            let stays = matches!(end, Ok(CloneEnd::Shared(_)));
+            assert_eq!(
+                (stays, clone.exists()),
+                (says_in_time, says_in_time),
+                "{end:?}"
+            );
+            // As each spawn does it: the records, then the look.
+            claim.works_in(&clone);
+            records(&clone);
+            let there = super::super::spawn::clone_is_there(&web, std::time::Duration::ZERO);
+            assert_eq!(there.is_ok(), says_in_time, "{there:?}");
+        }
+    }
+
     /// A fork that was made, ran and was removed while the clone was saved leaves
     /// nothing but what it wrote: that is saved too. Nothing is saved twice for
     /// nothing, and one who writes all the time does not hold up the end.

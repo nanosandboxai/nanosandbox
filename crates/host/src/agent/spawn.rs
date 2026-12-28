@@ -440,7 +440,10 @@ fn check_restart_mounts_on(sandbox_dir: &Path, windows: bool) -> Result<(), Stri
 /// the clone. One that is being asked about gets its name back when that finds
 /// this start: that is waited for, up to `within`. So is the end of a `/discard`, which
 /// did not see this start: as long as that goes on, the start is refused.
-fn clone_is_there(sandbox_dir: &Path, within: std::time::Duration) -> Result<(), String> {
+pub(super) fn clone_is_there(
+    sandbox_dir: &Path,
+    within: std::time::Duration,
+) -> Result<(), String> {
     let until = std::time::Instant::now() + within;
     loop {
         let waits = std::time::Instant::now() < until;
