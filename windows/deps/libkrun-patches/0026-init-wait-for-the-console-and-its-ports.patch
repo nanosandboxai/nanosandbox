@@ -1,0 +1,311 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nanosandbox <nanosandbox@localhost>
+Date: Mon, 28 Dec 2026 12:00:00 +0100
+Subject: [PATCH] init: wait for the console and its ports
+
+The guest adds the console and its ports while it boots. On a busy host the
+init was there first: descriptors 0-2 stayed /dev/null, setup_redirects()
+passed over the ports that were not there, and all that the workload said
+was lost, with the right exit code.
+
+The VMM says on the kernel command line how many console ports have a name
+(KRUN_CONSOLE_PORTS, as in the nanosandboxai/libkrun fork's `nanosandbox`
+branch), and the init waits for them, and for the console if it was not
+there, for ten seconds at most.
+---
+ init/init-binary/src/console.rs        | 125 +++++++++++++++++++++++++++++++++
+ init/init-binary/src/main.rs           |  15 ++--
+ src/libkrun/src/api/device_builders.rs |  20 ++++++
+ src/libkrun/src/vmm/builder.rs         |  42 +++++++++++
+ 4 files changed, 197 insertions(+), 5 deletions(-)
+
+diff --git a/init/init-binary/src/console.rs b/init/init-binary/src/console.rs
+new file mode 100644
+index 0000000..cae0a46
+--- /dev/null
++++ b/init/init-binary/src/console.rs
+@@ -0,0 +1,125 @@
++//! The console and its ports, which the kernel adds while this init runs already.
++//!
++//! On a busy host they come after it: descriptors 0-2 are /dev/null then, and
++//! setup_redirects() passes over the ports that are not there. All that the workload says
++//! would be lost.
++
++use std::fs;
++use std::os::fd::{AsRawFd, OwnedFd};
++use std::path::Path;
++use std::sync::atomic::{AtomicBool, Ordering};
++use std::thread::sleep;
++use std::time::{Duration, Instant};
++
++use nix::fcntl::{self, OFlag};
++use nix::sys::stat::Mode;
++
++/// There was no console when this init started: descriptors 0-2 are /dev/null.
++pub static MISSING: AtomicBool = AtomicBool::new(false);
++
++/// How long all of it is waited for.
++const LIMIT: Duration = Duration::from_secs(10);
++
++/// Wait for the KRUN_CONSOLE_PORTS console ports with a name that the VMM says this guest
++/// has, and for the console itself if it was not there. Needs /dev and /sys.
++pub fn wait() {
++    let want = std::env::var("KRUN_CONSOLE_PORTS").ok();
++    let want = want.and_then(|n| n.trim().parse().ok()).unwrap_or(0);
++    // SAFETY: this init has one thread.
++    unsafe { std::env::remove_var("KRUN_CONSOLE_PORTS") };
++    let start = Instant::now();
++    let until = start + LIMIT;
++    let there = || named_ports(Path::new("/sys/class/virtio-ports"));
++
++    let ports = until_some(until, || (there() >= want).then_some(()));
++    if MISSING.load(Ordering::Relaxed) {
++        // With ports there is a console, too. Without a word of the VMM about them nobody
++        // knows that one comes.
++        let until = if want > 0 { until } else { start };
++        if let Some(console) = until_some(until, open) {
++            for fd in 0..=libc::STDERR_FILENO {
++                // SAFETY: plain calls on open descriptors.
++                unsafe { libc::dup2(console.as_raw_fd(), fd) };
++            }
++        }
++    }
++    if ports.is_none() {
++        eprintln!(
++            "krun-init: {} of {want} console ports are there after {} ms",
++            there(),
++            start.elapsed().as_millis()
++        );
++    }
++}
++
++/// The console, above descriptors 0-2, which are open.
++fn open() -> Option<OwnedFd> {
++    let flags = OFlag::O_RDWR | OFlag::O_NOCTTY | OFlag::O_CLOEXEC;
++    fcntl::open(c"/dev/console", flags, Mode::empty()).ok()
++}
++
++/// What `get` gives, asked again every millisecond until `until`, and once at least.
++fn until_some<T>(until: Instant, mut get: impl FnMut() -> Option<T>) -> Option<T> {
++    loop {
++        let got = get();
++        if got.is_some() || Instant::now() >= until {
++            return got;
++        }
++        sleep(Duration::from_millis(1));
++    }
++}
++
++/// How many ports in `dir` have a name by now: a port's file `name` comes with it.
++fn named_ports(dir: &Path) -> usize {
++    let ports = fs::read_dir(dir).into_iter().flatten().flatten();
++    ports
++        .filter(|port| {
++            fs::read_to_string(port.path().join("name")).is_ok_and(|n| !n.trim_end().is_empty())
++        })
++        .count()
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn only_ports_with_a_name_count() {
++        let dir = std::env::temp_dir().join(format!("krun-ports-{}", std::process::id()));
++        assert_eq!(named_ports(&dir), 0);
++        for (port, name) in [
++            ("vport0p0", None),
++            ("vport0p1", Some("krun-stdin\n")),
++            ("vport0p2", Some("\n")),
++            ("vport0p3", Some("krun-stderr\n")),
++        ] {
++            fs::create_dir_all(dir.join(port)).unwrap();
++            if let Some(name) = name {
++                fs::write(dir.join(port).join("name"), name).unwrap();
++            }
++        }
++        assert_eq!(named_ports(&dir), 2);
++        fs::remove_dir_all(&dir).unwrap();
++    }
++
++    #[test]
++    fn what_comes_late_is_waited_for_and_what_never_comes_is_not() {
++        let start = Instant::now();
++        let mut asked = 0;
++        let got = until_some(start + Duration::from_secs(10), || {
++            asked += 1;
++            (asked > 20).then_some(asked)
++        });
++        assert_eq!(got, Some(21));
++        assert!(start.elapsed() < Duration::from_secs(5));
++
++        let start = Instant::now();
++        assert_eq!(
++            until_some(start + Duration::from_millis(50), || None::<()>),
++            None
++        );
++        assert!(start.elapsed() >= Duration::from_millis(50));
++        // Over already: asked once all the same.
++        assert_eq!(until_some(start, || Some(1)), Some(1));
++    }
++}
+diff --git a/init/init-binary/src/main.rs b/init/init-binary/src/main.rs
+index 74d71bf..16bd419 100644
+--- a/init/init-binary/src/main.rs
++++ b/init/init-binary/src/main.rs
+@@ -1,5 +1,7 @@
+ mod config;
+ #[cfg(target_os = "linux")]
++mod console;
++#[cfg(target_os = "linux")]
+ mod dhcp;
+ mod env;
+ mod exec;
+@@ -14,8 +16,9 @@ mod timesync;
+ ///
+ /// The kernel hands init closed fds 0/1/2 when the console (hvc0) is not yet
+ /// registered as it execs init, and Rust std's sanitize_standard_fds() aborts on
+-/// that before main() runs. Open them first (the console, else /dev/null);
+-/// setup_redirects() rewires them to the krun ports later.
++/// that before main() runs. Open them first (the console, else /dev/null, until
++/// console::wait() has the console); setup_redirects() rewires them to the krun ports
++/// later.
+ #[cfg(target_os = "linux")]
+ extern "C" fn ensure_stdio() {
+     use nix::fcntl::{self, OFlag};
+@@ -36,9 +39,10 @@ extern "C" fn ensure_stdio() {
+         None::<&str>,
+     );
+ 
+-    let Ok(fd) = fcntl::open(c"/dev/console", OFlag::O_RDWR, Mode::empty())
+-        .or_else(|_| fcntl::open(c"/dev/null", OFlag::O_RDWR, Mode::empty()))
+-    else {
++    let Ok(fd) = fcntl::open(c"/dev/console", OFlag::O_RDWR, Mode::empty()).or_else(|_| {
++        console::MISSING.store(true, std::sync::atomic::Ordering::Relaxed);
++        fcntl::open(c"/dev/null", OFlag::O_RDWR, Mode::empty())
++    }) else {
+         return;
+     };
+     let _ = unistd::dup2_stdin(&fd);
+@@ -108,6 +112,7 @@ fn main() -> anyhow::Result<()> {
+     #[cfg(target_os = "linux")]
+     {
+         fs::mount_filesystems()?;
++        console::wait();
+     }
+ 
+     // Load config before block root pivot — /.krun_config.json lives on the
+diff --git a/src/libkrun/src/api/device_builders.rs b/src/libkrun/src/api/device_builders.rs
+index 4115b98..f7c2ba8 100644
+--- a/src/libkrun/src/api/device_builders.rs
++++ b/src/libkrun/src/api/device_builders.rs
+@@ -74,6 +74,8 @@ pub struct DeviceRequirements {
+     /// VMM then does.
+     #[cfg(target_os = "macos")]
+     pub replaces_guest_ram: bool,
++    /// How many console ports with a name this device has. The guest's init waits for them.
++    pub named_console_ports: usize,
+ }
+ 
+ /// Context provided to devices during attachment.
+@@ -1339,6 +1341,14 @@ impl<'a> ConsoleBuilder<'a> {
+ 
+ #[cfg_attr(feature = "ffi", ffier::export)]
+ impl<'a> AttachDevice<'a> for ConsoleDevice<'a> {
++    #[cfg_attr(feature = "ffi", ffier(skip))]
++    fn requirements(&self) -> DeviceRequirements {
++        DeviceRequirements {
++            named_console_ports: self.ports.iter().filter(|p| !p.name.is_empty()).count(),
++            ..Default::default()
++        }
++    }
++
+     #[cfg_attr(feature = "ffi", ffier(skip))]
+     fn attach(self: Box<Self>, ctx: &mut AttachContext) -> Result<(), VmmError> {
+         let console_dev = Arc::new(Mutex::new(
+@@ -2539,6 +2549,16 @@ mod tests {
+         }
+     }
+ 
++    #[test]
++    fn test_a_console_says_how_many_of_its_ports_have_a_name() {
++        let mut builder = ConsoleDevice::builder();
++        for name in ["", "krun-stdout", "krun-stderr"] {
++            builder.add_output_port(name, port_io::output_to_log_as_err());
++        }
++        let console = builder.build().unwrap();
++        assert_eq!(console.requirements().named_console_ports, 2);
++    }
++
+     #[cfg(target_os = "macos")]
+     #[test]
+     fn test_balloon_replaces_guest_ram_only_in_the_replace_mode() {
+diff --git a/src/libkrun/src/vmm/builder.rs b/src/libkrun/src/vmm/builder.rs
+index 0c25100..4fa19a2 100644
+--- a/src/libkrun/src/vmm/builder.rs
++++ b/src/libkrun/src/vmm/builder.rs
+@@ -1507,6 +1507,16 @@ pub fn build_microvm(
+         )
+         .map_err(|e| StartMicrovmError::AttachDevice(format!("{e:?}")))?;
+ 
++    // The guest adds the console's ports while it boots already, on a busy host after its
++    // init has looked for them: that one is told how many to wait for.
++    let ports = requirements.iter().map(|r| r.named_console_ports).sum();
++    insert_console_ports(
++        &mut vmm.kernel_cmdline,
++        ports,
++        vm_resources.kernel_cmdline.epilog.as_deref().unwrap_or(""),
++    )
++    .map_err(StartMicrovmError::LoadCommandline)?;
++
+     if let Some(s) = &vm_resources.kernel_cmdline.epilog {
+         vmm.kernel_cmdline.insert_str(s).unwrap();
+     }
+@@ -2848,12 +2858,44 @@ pub fn setup_terminal_raw_mode(
+         };
+     }
+ }
++
++/// Says on the kernel command line, and so in the init's environment, how many console ports
++/// with a name the guest has. `epilog` comes after it; when there is no room for both it is
++/// left out, and the init waits for none.
++fn insert_console_ports(
++    cmdline: &mut Cmdline,
++    named: usize,
++    epilog: &str,
++) -> kernel::cmdline::Result<()> {
++    let ports = format!("KRUN_CONSOLE_PORTS={named}");
++    let taken = cmdline.len() + epilog.len() + ports.len() + 3;
++    if named > 0 && taken < arch::CMDLINE_MAX_SIZE {
++        cmdline.insert_str(ports)?;
++    }
++    Ok(())
++}
++
+ #[cfg(not(target_os = "windows"))]
+ #[cfg(test)]
+ pub mod tests {
+     use super::*;
+     use crate::vmm::vmm_config::kernel_bundle::KernelBundle;
+ 
++    #[test]
++    fn test_the_init_is_told_how_many_console_ports_to_wait_for() {
++        let line = |named, epilog| {
++            let mut cmdline = Cmdline::new(arch::CMDLINE_MAX_SIZE);
++            cmdline.insert_str("console=hvc0").unwrap();
++            insert_console_ports(&mut cmdline, named, epilog).unwrap();
++            cmdline.as_str().to_string()
++        };
++        assert_eq!(line(3, "-- a"), "console=hvc0 KRUN_CONSOLE_PORTS=3");
++        assert_eq!(line(0, ""), "console=hvc0");
++        // What the guest was given has the room.
++        let long = "x".repeat(arch::CMDLINE_MAX_SIZE - 20);
++        assert_eq!(line(3, &long), "console=hvc0");
++    }
++
+     #[allow(unused)]
+     fn default_guest_memory(
+         mem_size_mib: usize,
+-- 
+nanosandbox

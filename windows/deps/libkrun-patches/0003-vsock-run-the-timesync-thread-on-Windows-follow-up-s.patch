@@ -1,0 +1,109 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nanosandbox <nanosandbox@localhost>
+Date: Fri, 11 Dec 2026 19:04:25 +0100
+Subject: [PATCH] vsock: run the timesync thread on Windows; follow-up syncs
+
+Neither HVF nor WHP gives the guest a paravirtual wall clock that follows
+the host as kvmclock does on Linux: without a resync the guest wall
+clock fell 11 s behind after an 11 s NtSuspendProcess pause. The vsock
+timesync thread (so far macOS only) wakes every 2 s; after a long nap
+(VMM process suspended, laptop sleep) or every 60 s it sends the host
+time on vsock port 123, and krun-init (built with the `timesync`
+feature) sets CLOCK_REALTIME when the guest is off by more than 100 ms.
+Enable it on Windows; utils::time::get_time(Real) already supports
+Windows.
+
+The first packet is sent at device activation, before the guest driver
+has posted RX buffers (logged on Windows as dropped: no RX buffer), so
+the guest kept its whole-second RTC time (up to 1 s off) for the first
+60 s. Send three follow-ups, one per 2 s iteration, after start and
+after a long nap, so a packet lost that way is replaced within seconds.
+---
+ src/devices/src/virtio/vsock/mod.rs      |  2 +-
+ src/devices/src/virtio/vsock/muxer.rs    |  9 +++++++--
+ src/devices/src/virtio/vsock/timesync.rs | 18 +++++++++++++++++-
+ 3 files changed, 25 insertions(+), 4 deletions(-)
+
+diff --git a/src/devices/src/virtio/vsock/mod.rs b/src/devices/src/virtio/vsock/mod.rs
+index 0fa4c777..63cc9a12 100644
+--- a/src/devices/src/virtio/vsock/mod.rs
++++ b/src/devices/src/virtio/vsock/mod.rs
+@@ -15,7 +15,7 @@ mod packet;
+ mod proxy;
+ mod proxy_map;
+ mod reaper;
+-#[cfg(target_os = "macos")]
++#[cfg(any(target_os = "macos", target_os = "windows"))]
+ mod timesync;
+ #[cfg(feature = "tsi-fault-injection")]
+ mod tsi_control_faults;
+diff --git a/src/devices/src/virtio/vsock/muxer.rs b/src/devices/src/virtio/vsock/muxer.rs
+index f6d8624d..56413d7a 100644
+--- a/src/devices/src/virtio/vsock/muxer.rs
++++ b/src/devices/src/virtio/vsock/muxer.rs
+@@ -25,7 +25,7 @@ use super::packet::{TsiGetnameRsp, VsockPacket, address_family};
+ use super::proxy::{Proxy, ProxyRemoval, ProxyStatus, ProxyUpdate};
+ use super::proxy_map::{ProxyKey, ProxyMap, ProxyTable};
+ use super::reaper::ReaperThread;
+-#[cfg(target_os = "macos")]
++#[cfg(any(target_os = "macos", target_os = "windows"))]
+ use super::timesync::TimesyncThread;
+ use super::tsi_dgram::TsiDgramProxy;
+ use super::tsi_stream::TsiStreamProxy;
+@@ -245,7 +245,12 @@ impl VsockMuxer {
+         self.mem = Some(mem.clone());
+         self.interrupt = Some(interrupt.clone());
+ 
+-        #[cfg(target_os = "macos")]
++        // Neither HVF nor WHP gives the guest a paravirtual wall clock that
++        // follows the host (as kvmclock does on Linux): when the VMM process
++        // is suspended (laptop sleep, NtSuspendProcess) the guest clock falls
++        // behind. The timesync thread notices the long nap and pushes the host
++        // time to krun-init's timesync listener (init built with `timesync`).
++        #[cfg(any(target_os = "macos", target_os = "windows"))]
+         {
+             let timesync =
+                 TimesyncThread::new(self.cid, mem.clone(), queue.clone(), interrupt.clone());
+diff --git a/src/devices/src/virtio/vsock/timesync.rs b/src/devices/src/virtio/vsock/timesync.rs
+index f6f21fff..1f616d55 100644
+--- a/src/devices/src/virtio/vsock/timesync.rs
++++ b/src/devices/src/virtio/vsock/timesync.rs
+@@ -12,6 +12,8 @@ use vm_memory::GuestMemoryMmap;
+ const UPDATE_INTERVAL: u64 = 60 * 1000 * 1000 * 1000;
+ const SLEEP_NSECS: u64 = 2 * 1000 * 1000 * 1000;
+ const TSYNC_PORT: u32 = 123;
++/// Sends at the next iterations after boot and after a long nap.
++const FOLLOW_UPS: u32 = 3;
+ 
+ pub struct TimesyncThread {
+     cid: u64,
+@@ -60,6 +62,12 @@ impl TimesyncThread {
+     fn work(&mut self) {
+         let mut last_update = 0u64;
+         let mut last_awake = utils::time::get_time(utils::time::ClockType::Real);
++        // Extra sends on the next iterations (one per SLEEP_NSECS). The first
++        // packet after boot arrives before krun-init listens, and the one
++        // sent right after a long nap is stamped while the guest is still
++        // catching up: it is applied late, i.e. stale (0.3-0.7 s seen with
++        // WHP). Follow-ups a few seconds later reach a settled guest.
++        let mut follow_ups = FOLLOW_UPS;
+         loop {
+             let now = utils::time::get_time(utils::time::ClockType::Real);
+             /*
+@@ -68,7 +76,15 @@ impl TimesyncThread {
+              * system forced us to take a long nap), or if UPDATE_INTERVAL
+              * has been reached.
+              */
+-            if (now - last_awake) >= (SLEEP_NSECS * 3) || (now - last_update) >= UPDATE_INTERVAL {
++            let napped = (now - last_awake) >= (SLEEP_NSECS * 3);
++            if napped || (now - last_update) >= UPDATE_INTERVAL {
++                self.send_time(now);
++                last_update = now;
++                if napped {
++                    follow_ups = FOLLOW_UPS;
++                }
++            } else if follow_ups > 0 {
++                follow_ups -= 1;
+                 self.send_time(now);
+                 last_update = now;
+             }

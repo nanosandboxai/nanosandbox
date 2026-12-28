@@ -28,6 +28,10 @@ members = [
     "sdk/rust",
     # Desktop app (Tauri 2) Rust core; protocol client only, no FFI.
     "desktop/src-tauri",
+    # Windows backend (WHP microVM, gvproxy sidecar, setup checks).
+    "windows/crates/nanosb-win-vmm",
+    "windows/crates/nanosb-win-net",
+    "windows/crates/nanosb-win-setup",
 ]
 resolver = "2"
 

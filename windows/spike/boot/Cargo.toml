@@ -1,0 +1,23 @@
+[package]
+name = "boot"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "W1 spike: boot Alpine under libkrun 2.0 (WHP) and run the device matrix"
+
+[dependencies]
+# libkrun `main` checked out next to this crate (C:\dev\spike\libkrun on the VM),
+# pinned commit in spike/README.md. libkrun 2.0 is a Rust crate with a native
+# Rust API; the C header (include/libkrun.h) is generated from the same code.
+krun = { package = "libkrun", path = "../libkrun/src/libkrun", features = ["blk", "net", "timesync"] }
+# `timesync`: krun-init listens on vsock port 123 for host time (WIN-72).
+krun-init = { package = "krun-init-blob", path = "../libkrun/init/init-blob", features = ["timesync"] }
+uds_windows = "1"
+serde_json = "1"
+anyhow = "1"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_Security", "Win32_Security_Authorization"] }
+
+[profile.release]
+lto = false
+
+[workspace]

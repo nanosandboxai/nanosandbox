@@ -1,0 +1,594 @@
+From ea2361aca42e230f221e195f2b7583447d773bcd Mon Sep 17 00:00:00 2001
+From: nanosandbox <nanosandbox@localhost>
+Date: Tue, 15 Dec 2026 12:00:00 +0100
+Subject: [PATCH] gvproxy: outbound policy and zones-only DNS
+
+nanosandbox's network scopes need the host to limit where a guest's traffic
+goes. gvproxy opens every outbound TCP and UDP flow and every ping on the
+guest's behalf, so it is the one place that sees each destination and that
+the guest cannot reach around.
+
+- stack.outbound.allow / deny (and -outbound-allow / -outbound-deny,
+  repeatable): CIDR prefixes, matched after NAT translation; deny wins, and a
+  non-empty allow list is the only set of reachable destinations. A blocked
+  TCP connection gets a reset, a blocked UDP datagram or ping is dropped.
+- stack.outbound.noUpstreamDNS (and -no-upstream-dns): the DNS server answers
+  only from its zones and refuses other names, so a guest with no outbound
+  access cannot use the host's resolver as a channel either.
+
+No flag set means no change in behaviour.
+---
+ cmd/gvproxy/config.go                   | 11 ++++
+ cmd/gvproxy/outbound_test.go            | 41 ++++++++++++
+ pkg/services/dns/dns.go                 | 15 +++++
+ pkg/services/dns/upstream_test.go       | 86 +++++++++++++++++++++++++
+ pkg/services/forwarder/icmp.go          |  5 +-
+ pkg/services/forwarder/icmp_test.go     |  2 +-
+ pkg/services/forwarder/outbound.go      | 74 +++++++++++++++++++++
+ pkg/services/forwarder/outbound_test.go | 77 ++++++++++++++++++++++
+ pkg/services/forwarder/tcp.go           | 10 ++-
+ pkg/services/forwarder/udp.go           |  5 +-
+ pkg/types/configuration.go              |  3 +
+ pkg/types/outbound.go                   | 20 ++++++
+ pkg/virtualnetwork/services.go          | 13 +++-
+ 13 files changed, 353 insertions(+), 9 deletions(-)
+ create mode 100644 cmd/gvproxy/outbound_test.go
+ create mode 100644 pkg/services/dns/upstream_test.go
+ create mode 100644 pkg/services/forwarder/outbound.go
+ create mode 100644 pkg/services/forwarder/outbound_test.go
+ create mode 100644 pkg/types/outbound.go
+
+diff --git a/cmd/gvproxy/config.go b/cmd/gvproxy/config.go
+index 9413b17..52794ad 100644
+--- a/cmd/gvproxy/config.go
++++ b/cmd/gvproxy/config.go
+@@ -50,6 +50,9 @@ type GvproxyArgs struct {
+ 	servicesEndpoint   string
+ 	ec2MetadataAccess  bool
+ 	apiTokenFile       string
++	outboundAllow      arrayFlags
++	outboundDeny       arrayFlags
++	noUpstreamDNS      bool
+ }
+ 
+ type GvproxyConfig struct {
+@@ -144,6 +147,9 @@ func GvproxyArgParse(flagSet *flag.FlagSet, args *GvproxyArgs, argv []string) (*
+ 	flagSet.BoolVar(&args.ec2MetadataAccess, "ec2-metadata-access", false, "Permits access to EC2 Metadata Service and Amazon Time Sync Service")
+ 	flagSet.StringVar(&args.notificationSocket, "notification", "", "Socket to be used to send network-ready notifications")
+ 	flagSet.StringVar(&args.apiTokenFile, "api-token-file", "", "Path to file where API token will be read from (needs 0600 permissions on macOS and Linux)")
++	flagSet.Var(&args.outboundAllow, "outbound-allow", "Only let the guest reach this CIDR prefix (repeatable; default: everything)")
++	flagSet.Var(&args.outboundDeny, "outbound-deny", "Never let the guest reach this CIDR prefix (repeatable; wins over -outbound-allow)")
++	flagSet.BoolVar(&args.noUpstreamDNS, "no-upstream-dns", false, "Answer DNS only from the configured zones; refuse other names")
+ 	if err := flagSet.Parse(argv); err != nil {
+ 		return nil, err
+ 	}
+@@ -318,6 +324,11 @@ func GvproxyConfigure(config *GvproxyConfig, args *GvproxyArgs, version string)
+ 	if args.bootFileName != "" {
+ 		config.Stack.BootFileName = args.bootFileName
+ 	}
++	config.Stack.Outbound.Allow = append(config.Stack.Outbound.Allow, args.outboundAllow...)
++	config.Stack.Outbound.Deny = append(config.Stack.Outbound.Deny, args.outboundDeny...)
++	if args.noUpstreamDNS {
++		config.Stack.Outbound.NoUpstreamDNS = true
++	}
+ 
+ 	// Make sure the qemu socket provided is valid syntax
+ 	if config.Interfaces.Qemu != "" {
+diff --git a/cmd/gvproxy/outbound_test.go b/cmd/gvproxy/outbound_test.go
+new file mode 100644
+index 0000000..92b027a
+--- /dev/null
++++ b/cmd/gvproxy/outbound_test.go
+@@ -0,0 +1,41 @@
++package main
++
++import (
++	"flag"
++	"testing"
++
++	"github.com/stretchr/testify/assert"
++	"github.com/stretchr/testify/require"
++)
++
++func TestOutboundFlagsReachTheStack(t *testing.T) {
++	t.Parallel()
++	var cnf GvproxyConfig
++	var args GvproxyArgs
++	flagSet := flag.NewFlagSet("gvproxy", flag.ContinueOnError)
++	_, err := GvproxyArgParse(flagSet, &args, []string{
++		"-outbound-allow", "127.0.0.0/8",
++		"-outbound-deny", "0.0.0.0/0", "-outbound-deny", "::/0",
++		"-no-upstream-dns",
++	})
++	require.NoError(t, err)
++	_, err = GvproxyConfigure(&cnf, &args, "testing")
++	require.NoError(t, err)
++	assert.Equal(t, []string{"127.0.0.0/8"}, cnf.Stack.Outbound.Allow)
++	assert.Equal(t, []string{"0.0.0.0/0", "::/0"}, cnf.Stack.Outbound.Deny)
++	assert.True(t, cnf.Stack.Outbound.NoUpstreamDNS)
++}
++
++func TestNoOutboundFlagsLeaveEverythingAllowed(t *testing.T) {
++	t.Parallel()
++	var cnf GvproxyConfig
++	var args GvproxyArgs
++	flagSet := flag.NewFlagSet("gvproxy", flag.ContinueOnError)
++	_, err := GvproxyArgParse(flagSet, &args, nil)
++	require.NoError(t, err)
++	_, err = GvproxyConfigure(&cnf, &args, "testing")
++	require.NoError(t, err)
++	assert.Empty(t, cnf.Stack.Outbound.Allow)
++	assert.Empty(t, cnf.Stack.Outbound.Deny)
++	assert.False(t, cnf.Stack.Outbound.NoUpstreamDNS)
++}
+diff --git a/pkg/services/dns/dns.go b/pkg/services/dns/dns.go
+index 5736509..77d92ad 100644
+--- a/pkg/services/dns/dns.go
++++ b/pkg/services/dns/dns.go
+@@ -32,6 +32,8 @@ type dnsHandler struct {
+ 	zones     []types.Zone
+ 	zonesLock sync.RWMutex
+ 	upstream  upstreamResolver
++	// noUpstream answers only from zones: other names get REFUSED.
++	noUpstream bool
+ 	// nameservers returns the host's upstream DNS servers ("ip:port") used to
+ 	// forward raw queries for record types that Go's net.Resolver cannot
+ 	// look up directly (SOA, PTR, CAA, ...). It is called for each
+@@ -159,6 +161,9 @@ func (h *dnsHandler) rcodeForLookupError(q dns.Question, err error) int {
+ // hasAddresses reports whether the upstream resolver knows an A or AAAA record
+ // for name, which proves that the name exists.
+ func (h *dnsHandler) hasAddresses(name string) bool {
++	if h.noUpstream {
++		return false
++	}
+ 	ips, err := h.upstream.LookupIPAddr(context.TODO(), name)
+ 	return err == nil && len(ips) > 0
+ }
+@@ -168,6 +173,10 @@ func (h *dnsHandler) addAnswers(m *dns.Msg) {
+ 		if done := h.addLocalAnswers(m, q); done {
+ 			return
+ 		}
++		if h.noUpstream {
++			m.Rcode = dns.RcodeRefused
++			return
++		}
+ 
+ 		resolver := h.upstream
+ 		switch q.Qtype {
+@@ -362,6 +371,12 @@ func NewWithUpstreamResolver(udpConn net.PacketConn, tcpLn net.Listener, zones [
+ 	return &Server{udpConn: udpConn, tcpLn: tcpLn, handler: handler}, nil
+ }
+ 
++// DisableUpstream makes the server answer only from its zones: a name
++// outside them gets REFUSED instead of a lookup on the host's resolver.
++func (s *Server) DisableUpstream() {
++	s.handler.noUpstream = true
++}
++
+ func (s *Server) Serve() error {
+ 	mux := dns.NewServeMux()
+ 	mux.HandleFunc(".", s.handler.handleUDP)
+diff --git a/pkg/services/dns/upstream_test.go b/pkg/services/dns/upstream_test.go
+new file mode 100644
+index 0000000..57bb3f5
+--- /dev/null
++++ b/pkg/services/dns/upstream_test.go
+@@ -0,0 +1,86 @@
++package dns
++
++import (
++	"context"
++	"net"
++	"testing"
++
++	"github.com/containers/gvisor-tap-vsock/pkg/types"
++	"github.com/miekg/dns"
++)
++
++// countingResolver answers every name and counts the lookups.
++type countingResolver struct{ lookups int }
++
++func (r *countingResolver) LookupIPAddr(_ context.Context, _ string) ([]net.IPAddr, error) {
++	r.lookups++
++	return []net.IPAddr{{IP: net.ParseIP("203.0.113.7")}}, nil
++}
++func (r *countingResolver) LookupCNAME(_ context.Context, name string) (string, error) {
++	r.lookups++
++	return name, nil
++}
++func (r *countingResolver) LookupMX(_ context.Context, _ string) ([]*net.MX, error) {
++	r.lookups++
++	return nil, nil
++}
++func (r *countingResolver) LookupNS(_ context.Context, _ string) ([]*net.NS, error) {
++	r.lookups++
++	return nil, nil
++}
++func (r *countingResolver) LookupSRV(_ context.Context, _, _, _ string) (string, []*net.SRV, error) {
++	r.lookups++
++	return "", nil, nil
++}
++func (r *countingResolver) LookupTXT(_ context.Context, _ string) ([]string, error) {
++	r.lookups++
++	return nil, nil
++}
++
++func query(name string, qtype uint16) *dns.Msg {
++	m := new(dns.Msg)
++	m.SetQuestion(name, qtype)
++	return m
++}
++
++func TestDisableUpstreamAnswersOnlyFromZones(t *testing.T) {
++	upstream := &countingResolver{}
++	server, err := NewWithUpstreamResolver(nil, nil, []types.Zone{{
++		Name:      "sandbox.internal.",
++		DefaultIP: net.ParseIP("192.168.127.254"),
++	}}, upstream)
++	if err != nil {
++		t.Fatal(err)
++	}
++	server.DisableUpstream()
++
++	zoned := query("db.sandbox.internal.", dns.TypeA)
++	server.handler.addAnswers(zoned)
++	if zoned.Rcode != dns.RcodeSuccess || len(zoned.Answer) != 1 {
++		t.Fatalf("zone name: rcode %d, %d answers; want a zone answer", zoned.Rcode, len(zoned.Answer))
++	}
++
++	for _, qtype := range []uint16{dns.TypeA, dns.TypeAAAA, dns.TypeTXT, dns.TypeMX, dns.TypeCAA} {
++		other := query("example.com.", qtype)
++		server.handler.addAnswers(other)
++		if other.Rcode != dns.RcodeRefused || len(other.Answer) != 0 {
++			t.Fatalf("%s outside the zones: rcode %d, %d answers; want REFUSED", dns.TypeToString[qtype], other.Rcode, len(other.Answer))
++		}
++	}
++	if upstream.lookups != 0 {
++		t.Fatalf("the upstream resolver was asked %d times; want 0", upstream.lookups)
++	}
++}
++
++func TestUpstreamIsUsedByDefault(t *testing.T) {
++	upstream := &countingResolver{}
++	server, err := NewWithUpstreamResolver(nil, nil, nil, upstream)
++	if err != nil {
++		t.Fatal(err)
++	}
++	m := query("example.com.", dns.TypeA)
++	server.handler.addAnswers(m)
++	if m.Rcode != dns.RcodeSuccess || len(m.Answer) != 1 || upstream.lookups == 0 {
++		t.Fatalf("rcode %d, %d answers, %d lookups; want an upstream answer", m.Rcode, len(m.Answer), upstream.lookups)
++	}
++}
+diff --git a/pkg/services/forwarder/icmp.go b/pkg/services/forwarder/icmp.go
+index cd09cd8..7da9b6a 100644
+--- a/pkg/services/forwarder/icmp.go
++++ b/pkg/services/forwarder/icmp.go
+@@ -14,7 +14,7 @@ type Forwarder struct {
+ 	stack   *stack.Stack
+ }
+ 
+-func ICMP(s *stack.Stack, nat map[tcpip.Address]tcpip.Address, natLock *sync.Mutex) *Forwarder {
++func ICMP(s *stack.Stack, nat map[tcpip.Address]tcpip.Address, natLock *sync.Mutex, outbound *Outbound) *Forwarder {
+ 	return NewForwarder(s, func(r *ICMPForwarderRequest) {
+ 		localAddress := r.ID().LocalAddress
+ 
+@@ -24,6 +24,9 @@ func ICMP(s *stack.Stack, nat map[tcpip.Address]tcpip.Address, natLock *sync.Mut
+ 			localAddress = replaced
+ 		}
+ 		natLock.Unlock()
++		if !outbound.Allowed(localAddress) {
++			return
++		}
+ 
+ 		pkt := r.Packet()
+ 		if pkt == nil {
+diff --git a/pkg/services/forwarder/icmp_test.go b/pkg/services/forwarder/icmp_test.go
+index aac3683..8f306f8 100644
+--- a/pkg/services/forwarder/icmp_test.go
++++ b/pkg/services/forwarder/icmp_test.go
+@@ -111,7 +111,7 @@ var _ = ginkgo.Describe("ICMP forwarding", func() {
+ 		s.SetSpoofing(1, true)
+ 		s.SetPromiscuousMode(1, true)
+ 		s.SetRouteTable([]tcpip.Route{{Destination: header.IPv4EmptySubnet, NIC: 1}})
+-		s.SetTransportProtocolHandler(icmp.ProtocolNumber4, ICMP(s, nat, &sync.Mutex{}).HandlePacket)
++		s.SetTransportProtocolHandler(icmp.ProtocolNumber4, ICMP(s, nat, &sync.Mutex{}, nil).HandlePacket)
+ 		return ep
+ 	}
+ 
+diff --git a/pkg/services/forwarder/outbound.go b/pkg/services/forwarder/outbound.go
+new file mode 100644
+index 0000000..732a419
+--- /dev/null
++++ b/pkg/services/forwarder/outbound.go
+@@ -0,0 +1,74 @@
++package forwarder
++
++import (
++	"fmt"
++	"net/netip"
++
++	"github.com/containers/gvisor-tap-vsock/pkg/types"
++	log "github.com/sirupsen/logrus"
++	"gvisor.dev/gvisor/pkg/tcpip"
++)
++
++// Outbound decides whether the guest may reach a destination. A nil
++// *Outbound allows everything.
++type Outbound struct {
++	allow []netip.Prefix
++	deny  []netip.Prefix
++}
++
++// NewOutbound parses policy. It returns nil (allow everything) for an empty
++// policy.
++func NewOutbound(policy types.OutboundPolicy) (*Outbound, error) {
++	if len(policy.Allow) == 0 && len(policy.Deny) == 0 {
++		return nil, nil
++	}
++	allow, err := parsePrefixes(policy.Allow)
++	if err != nil {
++		return nil, fmt.Errorf("outbound allow: %w", err)
++	}
++	deny, err := parsePrefixes(policy.Deny)
++	if err != nil {
++		return nil, fmt.Errorf("outbound deny: %w", err)
++	}
++	return &Outbound{allow: allow, deny: deny}, nil
++}
++
++func parsePrefixes(cidrs []string) ([]netip.Prefix, error) {
++	prefixes := make([]netip.Prefix, 0, len(cidrs))
++	for _, c := range cidrs {
++		p, err := netip.ParsePrefix(c)
++		if err != nil {
++			return nil, err
++		}
++		prefixes = append(prefixes, p.Masked())
++	}
++	return prefixes, nil
++}
++
++// Allowed reports whether the guest may reach address (after NAT).
++func (o *Outbound) Allowed(address tcpip.Address) bool {
++	if o == nil {
++		return true
++	}
++	addr, ok := netip.AddrFromSlice(address.AsSlice())
++	if !ok {
++		return false
++	}
++	addr = addr.Unmap()
++	for _, p := range o.deny {
++		if p.Contains(addr) {
++			log.Debugf("outbound to %s denied by %s", addr, p)
++			return false
++		}
++	}
++	if len(o.allow) == 0 {
++		return true
++	}
++	for _, p := range o.allow {
++		if p.Contains(addr) {
++			return true
++		}
++	}
++	log.Debugf("outbound to %s not in the allow list", addr)
++	return false
++}
+diff --git a/pkg/services/forwarder/outbound_test.go b/pkg/services/forwarder/outbound_test.go
+new file mode 100644
+index 0000000..cd94ac4
+--- /dev/null
++++ b/pkg/services/forwarder/outbound_test.go
+@@ -0,0 +1,77 @@
++package forwarder
++
++import (
++	"net/netip"
++	"testing"
++
++	"github.com/containers/gvisor-tap-vsock/pkg/types"
++	"gvisor.dev/gvisor/pkg/tcpip"
++)
++
++func addr(s string) tcpip.Address {
++	return tcpip.AddrFromSlice(netip.MustParseAddr(s).AsSlice())
++}
++
++func TestOutboundEmptyPolicyAllowsEverything(t *testing.T) {
++	o, err := NewOutbound(types.OutboundPolicy{})
++	if err != nil || o != nil {
++		t.Fatalf("NewOutbound(empty) = %v, %v; want nil, nil", o, err)
++	}
++	if !o.Allowed(addr("1.1.1.1")) || !o.Allowed(addr("127.0.0.1")) {
++		t.Fatal("a nil policy must allow everything")
++	}
++}
++
++func TestOutboundDenyWinsOverAllow(t *testing.T) {
++	o, err := NewOutbound(types.OutboundPolicy{
++		Allow: []string{"10.0.0.0/8", "127.0.0.0/8"},
++		Deny:  []string{"10.1.0.0/16"},
++	})
++	if err != nil {
++		t.Fatal(err)
++	}
++	for a, want := range map[string]bool{
++		"127.0.0.1": true,
++		"10.2.3.4":  true,
++		"10.1.2.3":  false,
++		"1.1.1.1":   false,
++	} {
++		if got := o.Allowed(addr(a)); got != want {
++			t.Errorf("Allowed(%s) = %v, want %v", a, got, want)
++		}
++	}
++}
++
++func TestOutboundDenyOnly(t *testing.T) {
++	o, err := NewOutbound(types.OutboundPolicy{Deny: []string{"127.0.0.0/8", "192.168.0.0/16", "::1/128"}})
++	if err != nil {
++		t.Fatal(err)
++	}
++	for a, want := range map[string]bool{
++		"127.0.0.1":   false,
++		"192.168.1.1": false,
++		"::1":         false,
++		"8.8.8.8":     true,
++		"2606:4700::": true,
++	} {
++		if got := o.Allowed(addr(a)); got != want {
++			t.Errorf("Allowed(%s) = %v, want %v", a, got, want)
++		}
++	}
++}
++
++func TestOutboundDenyAll(t *testing.T) {
++	o, err := NewOutbound(types.OutboundPolicy{Deny: []string{"0.0.0.0/0", "::/0"}})
++	if err != nil {
++		t.Fatal(err)
++	}
++	if o.Allowed(addr("8.8.8.8")) || o.Allowed(addr("127.0.0.1")) || o.Allowed(addr("::1")) {
++		t.Fatal("0.0.0.0/0 and ::/0 must deny everything")
++	}
++}
++
++func TestOutboundRejectsABadPrefix(t *testing.T) {
++	if _, err := NewOutbound(types.OutboundPolicy{Allow: []string{"10.0.0.0"}}); err == nil {
++		t.Fatal("a prefix without a length must be rejected")
++	}
++}
+diff --git a/pkg/services/forwarder/tcp.go b/pkg/services/forwarder/tcp.go
+index 6a1f548..a612520 100644
+--- a/pkg/services/forwarder/tcp.go
++++ b/pkg/services/forwarder/tcp.go
+@@ -23,7 +23,7 @@ const (
+ 	defaultTCPConnectTimeout = 30 * time.Second
+ )
+ 
+-func TCP(s *stack.Stack, nat map[tcpip.Address]tcpip.Address, natLock *sync.Mutex, ec2MetadataAccess bool, maxInFlight int, connectTimeout time.Duration) *tcp.Forwarder {
++func TCP(s *stack.Stack, nat map[tcpip.Address]tcpip.Address, natLock *sync.Mutex, ec2MetadataAccess bool, maxInFlight int, connectTimeout time.Duration, outbound *Outbound) *tcp.Forwarder {
+ 	if maxInFlight <= 0 {
+ 		maxInFlight = defaultTCPMaxInFlight
+ 	}
+@@ -43,7 +43,11 @@ func TCP(s *stack.Stack, nat map[tcpip.Address]tcpip.Address, natLock *sync.Mute
+ 			localAddress = replaced
+ 		}
+ 		natLock.Unlock()
+-		outbound, err := net.DialTimeout("tcp", net.JoinHostPort(localAddress.String(), fmt.Sprint(r.ID().LocalPort)), connectTimeout)
++		if !outbound.Allowed(localAddress) {
++			r.Complete(true)
++			return
++		}
++		conn, err := net.DialTimeout("tcp", net.JoinHostPort(localAddress.String(), fmt.Sprint(r.ID().LocalPort)), connectTimeout)
+ 		if err != nil {
+ 			log.Tracef("net.DialTimeout() = %v", err)
+ 			r.Complete(true)
+@@ -65,7 +69,7 @@ func TCP(s *stack.Stack, nat map[tcpip.Address]tcpip.Address, natLock *sync.Mute
+ 
+ 		remote := tcpproxy.DialProxy{
+ 			DialContext: func(_ context.Context, _, _ string) (net.Conn, error) {
+-				return outbound, nil
++				return conn, nil
+ 			},
+ 		}
+ 		remote.HandleConn(gonet.NewTCPConn(&wq, ep))
+diff --git a/pkg/services/forwarder/udp.go b/pkg/services/forwarder/udp.go
+index 1269449..505ea1e 100644
+--- a/pkg/services/forwarder/udp.go
++++ b/pkg/services/forwarder/udp.go
+@@ -14,7 +14,7 @@ import (
+ 	"gvisor.dev/gvisor/pkg/waiter"
+ )
+ 
+-func UDP(s *stack.Stack, nat map[tcpip.Address]tcpip.Address, natLock *sync.Mutex, ec2MetadataAccess bool) *udp.Forwarder {
++func UDP(s *stack.Stack, nat map[tcpip.Address]tcpip.Address, natLock *sync.Mutex, ec2MetadataAccess bool, outbound *Outbound) *udp.Forwarder {
+ 	return udp.NewForwarder(s, func(r *udp.ForwarderRequest) bool {
+ 		localAddress := r.ID().LocalAddress
+ 
+@@ -27,6 +27,9 @@ func UDP(s *stack.Stack, nat map[tcpip.Address]tcpip.Address, natLock *sync.Mute
+ 			localAddress = replaced
+ 		}
+ 		natLock.Unlock()
++		if !outbound.Allowed(localAddress) {
++			return true
++		}
+ 
+ 		var wq waiter.Queue
+ 		ep, tcpErr := r.CreateEndpoint(&wq)
+diff --git a/pkg/types/configuration.go b/pkg/types/configuration.go
+index 4005e32..c1cab85 100644
+--- a/pkg/types/configuration.go
++++ b/pkg/types/configuration.go
+@@ -68,6 +68,9 @@ type Configuration struct {
+ 
+ 	// Timeout in seconds for outbound TCP connection attempts (default: 30)
+ 	TCPConnectTimeout int `yaml:"tcpConnectTimeout,omitempty"`
++
++	// Outbound limits where the guest's outbound traffic may go.
++	Outbound OutboundPolicy `yaml:"outbound,omitempty"`
+ }
+ 
+ type Protocol string
+diff --git a/pkg/types/outbound.go b/pkg/types/outbound.go
+new file mode 100644
+index 0000000..55f1f90
+--- /dev/null
++++ b/pkg/types/outbound.go
+@@ -0,0 +1,20 @@
++package types
++
++// OutboundPolicy limits where the guest's outbound traffic may go. gvproxy
++// opens every outbound TCP and UDP flow and every ping on the guest's behalf,
++// so the policy is enforced on the host, out of the guest's reach.
++// Destinations are matched after NAT translation: a NAT entry that maps an
++// address to 127.0.0.1 is subject to the rules for 127.0.0.0/8.
++type OutboundPolicy struct {
++	// Allow, when not empty, lists the only destinations (CIDR prefixes) the
++	// guest may reach.
++	Allow []string `yaml:"allow,omitempty"`
++
++	// Deny lists destinations (CIDR prefixes) the guest may not reach. Deny
++	// wins over Allow.
++	Deny []string `yaml:"deny,omitempty"`
++
++	// NoUpstreamDNS makes the DNS server answer only from its zones: a name
++	// outside them gets REFUSED instead of a lookup on the host's resolver.
++	NoUpstreamDNS bool `yaml:"noUpstreamDNS,omitempty"`
++}
+diff --git a/pkg/virtualnetwork/services.go b/pkg/virtualnetwork/services.go
+index 3ed9a99..c6b7547 100644
+--- a/pkg/virtualnetwork/services.go
++++ b/pkg/virtualnetwork/services.go
+@@ -24,13 +24,17 @@ import (
+ func addServices(configuration *types.Configuration, s *stack.Stack, ipPool *tap.IPPool, portsForwarder *forwarder.PortsForwarder) (http.Handler, error) {
+ 	var natLock sync.Mutex
+ 	translation := parseNATTable(configuration)
++	outbound, err := forwarder.NewOutbound(configuration.Outbound)
++	if err != nil {
++		return nil, err
++	}
+ 
+ 	tcpForwarder := forwarder.TCP(s, translation, &natLock, configuration.Ec2MetadataAccess,
+-		configuration.TCPMaxInFlight, time.Duration(configuration.TCPConnectTimeout)*time.Second)
++		configuration.TCPMaxInFlight, time.Duration(configuration.TCPConnectTimeout)*time.Second, outbound)
+ 	s.SetTransportProtocolHandler(tcp.ProtocolNumber, tcpForwarder.HandlePacket)
+-	udpForwarder := forwarder.UDP(s, translation, &natLock, configuration.Ec2MetadataAccess)
++	udpForwarder := forwarder.UDP(s, translation, &natLock, configuration.Ec2MetadataAccess, outbound)
+ 	s.SetTransportProtocolHandler(udp.ProtocolNumber, udpForwarder.HandlePacket)
+-	icmpForwarder := forwarder.ICMP(s, translation, &natLock)
++	icmpForwarder := forwarder.ICMP(s, translation, &natLock, outbound)
+ 	s.SetTransportProtocolHandler(icmp.ProtocolNumber4, icmpForwarder.HandlePacket)
+ 
+ 	dnsMux, err := dnsServer(configuration, s)
+@@ -81,6 +85,9 @@ func dnsServer(configuration *types.Configuration, s *stack.Stack) (http.Handler
+ 	if err != nil {
+ 		return nil, err
+ 	}
++	if configuration.Outbound.NoUpstreamDNS {
++		server.DisableUpstream()
++	}
+ 
+ 	go func() {
+ 		if err := server.Serve(); err != nil {

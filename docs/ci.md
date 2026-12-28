@@ -16,13 +16,28 @@ epic #413):
 
 | Layer | Runs on | When | Status |
 |---|---|---|---|
-| **Checks**: builds, unit tests, lints, the headless TUI and desktop suites | GitHub's runners | every commit of every pull request, every push to `main`, by hand | in place |
+| **Checks**: builds, unit tests, lints, the headless TUI and desktop suites | GitHub's runners; the macOS installer job on the Mac mini | every commit of a pull request that is ready for review (never a draft), every push to `main`, by hand | in place |
 | **Live**: the `#[ignore]`d suites that boot real microVMs | the project's own machines (Mac mini, Linux/KVM, Windows) | once after a merge to `main` or `release/**`, in the release process before publishing, by hand; never for a pull request's commits | not built yet; it will be the workflow "End-to-end tests (Linux, macOS, Windows)", and `e2e.yml` and `linux-kvm.yml` remain until then |
 
-The repository is public, so no self-hosted runner ever runs a pull request's
-code. Today the self-hosted jobs are the four macOS jobs of `release.yml` (see
-[release verification](release-verification.md), "The macOS runner") and
-`linux-kvm.yml` (by hand and weekly, `[self-hosted, linux, kvm]`).
+Today the self-hosted jobs are the four macOS jobs of `release.yml` (see
+[release verification](release-verification.md), "The macOS runner"), the macOS
+installer job of `checks-desktop.yml`, and `linux-kvm.yml` (by hand and weekly,
+`[self-hosted, linux, kvm]`).
+
+### Which code the Mac mini runs
+
+The repository is public, so no self-hosted runner runs code from outside. The
+Mac mini runs releases, pushes to `main`, runs started by hand, and pull requests
+from branches of this repository, which only people with write access can push.
+A fork's pull request and Dependabot's get a GitHub runner: the job chooses it in
+`runs-on`, as `desktop-installer-macos` does. A fork could edit that line in its
+own pull request, so the setting that every external contributor's run needs an
+approval has to stay on, and nobody approves a run without reading its changes.
+The other self-hosted machines run no pull request's code at all.
+
+While that Mac is down, set the repository variable `MACOS_CHECKS_ON_GITHUB` to
+`true`: the job then runs on GitHub's macOS runners. Otherwise it waits in the
+queue, and "All checks" with it. A run that already waits has to be started again.
 
 ## The checks layer
 
@@ -31,22 +46,38 @@ workflow per group. Until the live layer replaces them, `e2e.yml` (on pull
 requests it builds a guest kernel; its live macOS job, on GitHub's runner,
 runs on pushes to `main` and by hand) and
 `release-windows.yml` (path-filtered pull requests) keep triggers of their
-own.
+own. `windows-deps.yml` builds the native Windows dependencies (`krun.dll`,
+`libkrunfw.dll`, `gvproxy.exe`) on pull requests that touch `windows/deps/`, and
+publishes them on a `windows-deps-v*` tag. `windows-vm.yml` runs tests on the
+Azure Windows 11 VM, by hand and, once the variable `WINDOWS_VM_ENABLED` is
+`true`, nightly; never for a pull request.
 
 | Job in `ci.yml` | Workflow | What it checks |
 |---|---|---|
 | `docs`, `models`, `agent-image-deps`, `version-drift` | (in `ci.yml`) | docs accuracy, the models registry, agent image dependencies, SDK version drift; they gate nothing |
-| `runtime` | `checks-runtime.yml` | workspace check, the runtime, protocol, host, sandbox, gateway, ext4, platform and MCP broker crates (Linux, with libkrun), the host layer, the Windows host crates (`sandbox` among them), the in-guest exec agent, Docker-only coverage, and that every live suite is listed |
+| `runtime` | `checks-runtime.yml` | workspace check, the runtime, protocol, host, sandbox, gateway, ext4, platform and MCP broker crates (Linux, with libkrun), the host layer, the Windows host and backend crates (`sandbox` and `windows/crates/*` among them), the in-guest exec agent, Docker-only coverage, and that every live suite is listed |
 | `tui` (needs `runtime`) | `checks-tui.yml` | `cargo test -p nanosb-cli`: the CLI and the headless TUI suite |
-| `desktop` (needs `runtime`) | `checks-desktop.yml` | desktop core tests and IPC bindings (Linux), frontend and UI kit, the Windows desktop job, the desktop installer |
+| `desktop` (needs `runtime`) | `checks-desktop.yml` | desktop core tests and IPC bindings (Linux), frontend and UI kit, the Windows desktop job, the desktop installer (Linux, and macOS on the Mac mini) |
 | `sdk` (needs `runtime`) | `checks-sdk.yml` | every language SDK against the conformance harness, on Linux and Windows |
 | `ci-ok` "All checks" | (in `ci.yml`) | passes only when every job above passed |
 
 - If the runtime group fails, TUI, desktop and SDK are skipped and **All
   checks** fails. A skipped check is never a pass. If branch protection is
   added, require **All checks** only.
+- **A draft pull request runs no checks**, in `ci.yml`, `e2e.yml`,
+  `release-windows.yml` and `windows-deps.yml`. Open unfinished work as a draft
+  (`gh pr create --draft`). "Ready for review" (`gh pr ready <number>`) starts
+  them all, and so does every commit after that. "Convert to draft"
+  (`gh pr ready --undo <number>`) cancels what still runs. To see the checks of
+  a draft, start them by hand: `gh workflow run ci.yml --ref <branch>`.
+- A new workflow with a `pull_request` trigger follows the same rule: the same
+  `types`, and `if: ${{ !github.event.pull_request.draft }}` on every job that
+  needs no other.
+- On a draft, GitHub shows the jobs as skipped. That is not a pass: GitHub does
+  not merge a draft, and marking it ready runs them.
 - A new commit cancels its pull request's older run. A push to `main` or a
-  manual run never cancels another run.
+  manual run never cancels another run. A cancelled run has no **All checks**
+  result, so only one that says success counts.
 - The Rust tests that could touch `~/.nanosandbox` run with `HOME` set to a
   fresh temp folder and fail if `$HOME/.nanosandbox` appears.
 - The Linux setup with libkrun is one composite action,

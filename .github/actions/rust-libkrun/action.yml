@@ -1,6 +1,6 @@
 name: Rust with libkrun (Linux)
 description: >-
-  Rust 1.94.0 with clippy, the cargo cache, libclang, and the pinned libkrun.a
+  Rust 1.101.0 with clippy, the cargo cache, libclang, and the pinned libkrun.a
   in LIBKRUN_LIB_DIR (cached by the hash of runtime/scripts/build-libkrun.sh,
   which holds LIBKRUN_SHA). Needs a checkout with submodules first. docs/ci.md.
 
@@ -18,7 +18,7 @@ runs:
       run: bash runtime/scripts/ci/install-deps-apt.sh
 
     - name: Install Rust toolchain
-      uses: dtolnay/rust-toolchain@1.94.0
+      uses: dtolnay/rust-toolchain@1.101.0
       with:
         components: clippy
 
@@ -30,7 +30,7 @@ runs:
           ~/.cargo/registry
           ~/.cargo/git
           target
-        key: ${{ runner.os }}-mono-cargo-${{ hashFiles('Cargo.lock') }}
+        key: ${{ runner.os }}-mono-cargo-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
         restore-keys: ${{ runner.os }}-mono-cargo-
 
     - name: Restore cargo cache
@@ -41,7 +41,7 @@ runs:
           ~/.cargo/registry
           ~/.cargo/git
           target
-        key: ${{ runner.os }}-mono-cargo-${{ hashFiles('Cargo.lock') }}
+        key: ${{ runner.os }}-mono-cargo-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
         restore-keys: ${{ runner.os }}-mono-cargo-
 
     - name: Resolve libclang for the libkrun build
