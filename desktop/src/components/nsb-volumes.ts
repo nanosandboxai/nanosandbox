@@ -19,7 +19,7 @@ import type { ApiError } from "../ipc/bindings/ApiError";
 import type { SandboxRow } from "../ipc/bindings/SandboxRow";
 import type { VolumeRow } from "../ipc/bindings/VolumeRow";
 import type { VolumeVersion } from "../ipc/bindings/VolumeVersion";
-import { lastSaved, sizeQuota, volumeBacking, volumeKind, volumeSummary } from "../drawer";
+import { lastSaved, sizeQuota, volumeBacking, volumeSummary } from "../drawer";
 import { ago } from "../format";
 import { projectName } from "../new-agent";
 import { drawerStyles } from "./drawer.styles";
@@ -695,7 +695,7 @@ export class NsbVolumes extends LitElement {
     >
       <td class="pk">${renderRowBox(v.name, v.name, this.picked, this.setPicked)}</td>
       <td title=${v.name}><b>${v.name}</b>${v.home_of !== null ? html`<span class="more" title=${v.home_of}>Home of ${projectName(v.home_of)}</span>` : nothing}</td>
-      <td title=${v.host_path ?? ""}>${volumeKind(v)}${shared ? nothing : html` <span class="muted">· ${volumeBacking(v)}</span>`}</td>
+      <td title=${v.host_path ?? ""}>On this device <span class="muted">· ${volumeBacking(v)}</span></td>
       <td title=${sizeQuota(v)}>${sizeQuota(v)}</td>
       ${mounted === "" ? html`<td class="muted">—</td>` : html`<td title=${mounted}>${mounted}${v.written_by !== null ? html`<span class="more live">${v.written_by} writes to it</span>` : nothing}</td>`}
       ${this.renderSaved(v)}

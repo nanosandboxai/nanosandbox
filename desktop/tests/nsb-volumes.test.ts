@@ -407,8 +407,8 @@ describe("shared volumes", () => {
     const el = await mount(SHARED);
     const [docs, shop] = [...(el.shadowRoot?.querySelectorAll("tbody tr") ?? [])];
     const cells = (tr: Element) => [...tr.querySelectorAll("td")].slice(1, 6).map((t) => (t.textContent ?? "").trim());
-    expect(cells(docs)).toEqual(["docs", "Shared", "1.8 GB / 10 GB", "—", "never"]);
-    expect(cells(shop)).toEqual(["shopHome of shop", "Shared", "1.8 GB / 10 GB", "web:/home/developerweb writes to it", "2h ago"]);
+    expect(cells(docs)).toEqual(["docs", "On this device · shared", "1.8 GB / 10 GB", "—", "never"]);
+    expect(cells(shop)).toEqual(["shopHome of shop", "On this device · shared", "1.8 GB / 10 GB", "web:/home/developerweb writes to it", "2h ago"]);
     expect(shop.querySelector(".more")?.getAttribute("title")).toBe("/code/shop");
     expect(menu(el, "shop")?.items.map((i) => "label" in i && i.label)).toEqual(["Save a version", "Versions", "Copy"]);
     // Its disk is nothing to browse.

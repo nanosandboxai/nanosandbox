@@ -104,13 +104,9 @@ export function sizeQuota(v: VolumeRow): string {
   return v.quota_bytes !== null ? `${size(v.used_bytes)} / ${size(v.quota_bytes)}` : size(v.used_bytes);
 }
 
-/** The Kind column: a shared volume, else what is on this device. */
-export function volumeKind(v: VolumeRow): string {
-  return v.kind === "shared" ? "Shared" : "On this device";
-}
-
-/** What backs a volume on this device, in words. */
+/** What a volume on this device is, in words. A shared one is on this device too. */
 export function volumeBacking(v: VolumeRow): string {
+  if (v.kind === "shared") return "shared";
   return v.kind === "folder" ? "folder" : v.backing.replace("disk-image", "disk image");
 }
 
