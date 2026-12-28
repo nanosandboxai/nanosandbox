@@ -51,8 +51,9 @@ sandbox's terminal, exec and control surfaces. Epic #288, TTY-9 #297.
 - Code running as the **same host user** can drive any sandbox (by design).
 - `CONFIG_VSOCKETS_LOOPBACK` stays enabled in libkrunfw. A future in-guest
   vsock listener must apply the same CID check.
-- The TSI network fallback (used when gvproxy is missing) shares the host
-  network namespace (`runtime/crates/runtime/src/runtime/libkrun.rs`). See
+- The TSI network fallback (used when gvproxy is missing, and only with
+  [`network.scope`](../network-scope.md) `any`) shares the host network namespace
+  (`runtime/crates/runtime/src/runtime/libkrun.rs`). See
   [`../reports/2026-12-guest-egress-benchmark.md`](../reports/2026-12-guest-egress-benchmark.md).
 
 Related: [`../protocol/exec-channel.md`](../protocol/exec-channel.md),

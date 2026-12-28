@@ -51,7 +51,8 @@ pub struct BootVmRequest {
     pub command: String,
     /// PID 1 command arguments (e.g. ["-c", "while true; do sleep 3600; done"])
     pub command_args: Vec<String>,
-    /// TSI network scope
+    /// Where the outbound traffic may go: gvproxy enforces it, and with a limited
+    /// scope there is no VM without `gvproxy_socket`
     pub network_scope: NetworkScope,
     /// Port mappings (host, guest, protocol)
     pub port_mappings: Vec<(u16, u16, String)>,
@@ -1342,7 +1343,7 @@ struct SandboxState {
     memory_mb: u32,
     /// DNS servers
     dns: Vec<String>,
-    /// Network scope for TSI
+    /// Where the outbound traffic may go, which gvproxy enforces
     network_scope: NetworkScope,
     /// Port mappings (host, guest, protocol)
     port_mappings: Vec<(u16, u16, String)>,
@@ -1442,13 +1443,14 @@ impl LibkrunRuntime {
         args: &[&str],
         workdir: Option<&str>,
         env: &HashMap<String, String>,
-        _network_scope: &NetworkScope,
+        network_scope: &NetworkScope,
         port_mappings: &[(u16, u16, String)],
         mounts: &[(String, String, bool)],
         dns: &[String],
         gvproxy_socket: Option<&str>,
         disk_mounts: &[(String, String, String, bool)],
     ) -> std::result::Result<(), String> {
+        super::outbound::check_enforced(*network_scope, gvproxy_socket)?;
         // Create VM context
         let ctx = ffi::create_ctx()?;
 
@@ -1568,7 +1570,7 @@ impl LibkrunRuntime {
         args: &[&str],
         workdir: Option<&str>,
         env: &HashMap<String, String>,
-        _network_scope: &NetworkScope,
+        network_scope: &NetworkScope,
         port_mappings: &[(u16, u16, String)],
         mounts: &[(String, String, bool)],
         dns: &[String],
@@ -1585,6 +1587,7 @@ impl LibkrunRuntime {
         disk: Option<&DiskBootRequest>,
         workload_ran_file: Option<&str>,
     ) -> std::result::Result<(), String> {
+        super::outbound::check_enforced(*network_scope, gvproxy_socket)?;
         // Create VM context
         let ctx = ffi::create_ctx()?;
 
@@ -2196,9 +2199,17 @@ impl LibkrunRuntime {
                 .map(|(host, guest, proto)| (host, guest, proto.to_string()))
                 .collect();
 
+        let network_scope = super::outbound::effective(&config.network);
+        // What gvproxy has to enforce. With anything of it there is no fallback to
+        // TSI, which would leave it out.
+        let limits = super::outbound::gvproxy_args(network_scope).map_err(Error::InvalidConfig)?;
+
         // DNS servers
         let dns = if !config.network.dns.is_empty() {
             config.network.dns.clone()
+        } else if super::outbound::without_internet(network_scope) {
+            // gvproxy itself.
+            vec![super::gvproxy::GATEWAY_IP.to_string()]
         } else if config.network.enabled {
             vec!["8.8.8.8".to_string(), "1.1.1.1".to_string()]
         } else {
@@ -2238,9 +2249,10 @@ impl LibkrunRuntime {
             }
         }
 
-        // Start gvproxy for virtio-net networking if available
-        let gvproxy = if config.network.enabled && GvproxyManager::is_available() {
-            match GvproxyManager::start(id) {
+        // Start gvproxy for virtio-net networking if available, or needed
+        let limited = !limits.is_empty();
+        let gvproxy = if limited || config.network.enabled && GvproxyManager::is_available() {
+            match GvproxyManager::start(id, &limits) {
                 Ok(instance) => {
                     info!(
                         "gvproxy networking active for sandbox '{}' (socket: {})",
@@ -2311,7 +2323,7 @@ impl LibkrunRuntime {
             cpus: config.cpus,
             memory_mb: config.memory_mb,
             dns,
-            network_scope: config.network.scope,
+            network_scope,
             port_mappings,
             mounts,
             dns_zones: config.network.dns_zones.clone(),

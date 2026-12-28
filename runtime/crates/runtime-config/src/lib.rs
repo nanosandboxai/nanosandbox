@@ -1380,13 +1380,12 @@ pub enum NetworkMode {
     Bridge,
 }
 
-/// TSI Network Scope for libkrun
-///
 /// Where the sandbox's outbound traffic may go. "Local networks" are host
 /// loopback, private (RFC 1918), shared (RFC 6598) and link-local addresses.
 ///
-/// Windows enforces every scope on the host, in gvproxy, out of the guest's
-/// reach. The libkrun driver on macOS and Linux does not enforce a scope yet.
+/// Every scope is enforced on the host, in gvproxy, out of the guest's reach. On
+/// macOS and Linux a sandbox with another scope than `Any` starts only with a
+/// gvproxy that can do so.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum NetworkScope {
@@ -1397,7 +1396,9 @@ pub enum NetworkScope {
     /// publish. DNS answers only the sandbox's DNS zones.
     Group,
 
-    /// The internet only: no host loopback, no local networks.
+    /// The internet only: no host loopback, no local networks. On macOS and Linux
+    /// none of the host's own addresses either, nor multicast, broadcast, reserved
+    /// and benchmarking ones.
     Public,
 
     /// The host and local networks only: no internet.

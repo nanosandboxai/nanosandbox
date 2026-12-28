@@ -571,8 +571,9 @@ depend on the runtime crate.
   same) is refused, `::1` too, and a port that can't be published fails the start.
   `protocol` defaults to `"tcp"`.
 - **`NetworkSpec`** — `{ enabled, mode?, scope?, publish, dns, dns_zones,
-  policy? }`. `enabled` defaults to `true` (sandbox egress on). This is the
-  Epic 1 **config surface**; enforcement is Epic 3.
+  policy? }`. `enabled` defaults to `true` (sandbox egress on). `scope` is
+  enforced ([network scope](../network-scope.md)); for `policy` this is the
+  Epic 1 **config surface**, and enforcement is Epic 3.
 - **`Rlimit`** — `{ resource, soft?, hard? }`.
 - **`PullPolicy`** — `always` | `missing` | `never`.
 - **`VolumeSpec`** — `{ name, dir?, disk_image?, fstype?, quota_bytes? }`.
