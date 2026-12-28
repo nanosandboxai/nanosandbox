@@ -215,10 +215,7 @@ jobs:
         run: bash runtime/scripts/build-libkrun.sh
 
       - name: Build gvproxy
-        run: |
-          cd runtime/deps/gvproxy
-          CGO_ENABLED=0 GOOS=linux GOARCH=${{ matrix.go_arch }} \
-            GOWORK=off go build -ldflags="-s -w" -o gvproxy ./cmd/gvproxy
+        run: GOOS=linux GOARCH=${{ matrix.go_arch }} runtime/scripts/build-gvproxy.sh runtime/deps/gvproxy/gvproxy
 
       - name: Build runtime (zigbuild)
         run: |
@@ -387,9 +384,7 @@ jobs:
         run: cargo build --release -p nanosb-cli --bin nanosb-runtime
 
       - name: Build gvproxy
-        run: |
-          cd runtime/deps/gvproxy
-          GOWORK=off CGO_ENABLED=0 go build -ldflags="-s -w" -o gvproxy ./cmd/gvproxy
+        run: runtime/scripts/build-gvproxy.sh runtime/deps/gvproxy/gvproxy
 
       - name: Download exec-agent artifact
         uses: actions/download-artifact@v4

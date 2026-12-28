@@ -1,0 +1,83 @@
+Subject: [PATCH] gvproxy: DHCP search domains only with upstream DNS
+
+A guest whose DNS server answers only from zones (stack.outbound.noUpstreamDNS)
+has no use for the host's DNS search domains: DHCP leaves them out.
+
+The same change as deps/gvproxy-patches of nanosanbox-win (Windows, base
+v0.9.1), on the commit that runtime/deps/gvproxy pins.
+---
+ pkg/services/dhcp/dhcp.go          |  8 +++++---
+ pkg/virtualnetwork/gateway_test.go | 30 ++++++++++++++++++++++++++++++
+ 2 files changed, 35 insertions(+), 3 deletions(-)
+
+diff --git a/pkg/services/dhcp/dhcp.go b/pkg/services/dhcp/dhcp.go
+index aac33029..7069b171 100644
+--- a/pkg/services/dhcp/dhcp.go
++++ b/pkg/services/dhcp/dhcp.go
+@@ -58,9 +58,11 @@ func handler(configuration *types.Configuration, ipPool *tap.IPPool) server4.Han
+ 		} else {
+ 			reply.UpdateOption(dhcpv4.Option{Code: dhcpv4.OptionInterfaceMTU, Value: dhcpv4.Uint16(mtu)})
+ 		}
+-		reply.UpdateOption(dhcpv4.Option{Code: dhcpv4.OptionDNSDomainSearchList, Value: &rfc1035label.Labels{
+-			Labels: configuration.DNSSearchDomains,
+-		}})
++		if !configuration.Outbound.NoUpstreamDNS {
++			reply.UpdateOption(dhcpv4.Option{Code: dhcpv4.OptionDNSDomainSearchList, Value: &rfc1035label.Labels{
++				Labels: configuration.DNSSearchDomains,
++			}})
++		}
+ 
+ 		switch mt := m.MessageType(); mt {
+ 		case dhcpv4.MessageTypeDiscover:
+diff --git a/pkg/virtualnetwork/gateway_test.go b/pkg/virtualnetwork/gateway_test.go
+index 9fa788aa..6a2fce04 100644
+--- a/pkg/virtualnetwork/gateway_test.go
++++ b/pkg/virtualnetwork/gateway_test.go
+@@ -11,6 +11,7 @@ import (
+ 	"github.com/containers/gvisor-tap-vsock/pkg/types"
+ 	"github.com/google/gopacket"
+ 	"github.com/google/gopacket/layers"
++	"github.com/insomniacslk/dhcp/dhcpv4"
+ 	"github.com/miekg/dns"
+ 	"github.com/stretchr/testify/require"
+ )
+@@ -43,6 +44,7 @@ func newGuest(t *testing.T, outbound types.OutboundPolicy, noGatewayAPI bool) *g
+ 		GatewayVirtualIPs: []string{hostIP},
+ 		NAT:               map[string]string{hostIP: "127.0.0.1"},
+ 		DNS:               []types.Zone{{Name: "sandbox.internal.", DefaultIP: net.ParseIP("10.1.2.3")}},
++		DNSSearchDomains:  []string{"corp.example"},
+ 		Outbound:          outbound,
+ 		NoGatewayAPI:      noGatewayAPI,
+ 		Protocol:          types.QemuProtocol,
+@@ -233,3 +235,31 @@ func TestOutboundPolicyOfEachProtocol(t *testing.T) {
+ 		})
+ 	}
+ }
++
++// The host's search domains are of use only to a guest that may look up the
++// host's names.
++func TestSearchDomainsComeWithUpstreamDNS(t *testing.T) {
++	for _, zonesOnly := range []bool{false, true} {
++		g := newGuest(t, types.OutboundPolicy{NoUpstreamDNS: zonesOnly}, true)
++		discover, err := dhcpv4.NewDiscovery(guestMAC)
++		require.NoError(t, err)
++		datagram := &layers.UDP{SrcPort: 68, DstPort: 67}
++		network := to(gatewayIP, layers.IPProtocolUDP)
++		require.NoError(t, datagram.SetNetworkLayerForChecksum(network))
++		g.send(layers.EthernetTypeIPv4, network, datagram, gopacket.Payload(discover.ToBytes()))
++		p := g.answer(5*time.Second, func(p gopacket.Packet) bool {
++			udp, ok := p.Layer(layers.LayerTypeUDP).(*layers.UDP)
++			return ok && udp.SrcPort == 67
++		})
++		require.NotNil(t, p, "no DHCP answer")
++		offer, err := dhcpv4.FromBytes(p.Layer(layers.LayerTypeUDP).(*layers.UDP).Payload)
++		require.NoError(t, err)
++		require.NotNil(t, offer.YourIPAddr)
++		domains := offer.DomainSearch()
++		if zonesOnly {
++			require.Nil(t, domains)
++		} else {
++			require.Equal(t, []string{"corp.example"}, domains.Labels)
++		}
++	}
++}

@@ -73,7 +73,7 @@ jobs:
           sudo cp runtime/deps/libkrunfw/libkrunfw.so.5.* /usr/local/lib/ 2>/dev/null || \
             cp runtime/deps/libkrunfw/libkrunfw.so.5.* "$HOME/.nanosandbox/libs/" 2>/dev/null || true
           sudo ldconfig 2>/dev/null || true
-          ( cd runtime/deps/gvproxy && GOWORK=off go build -o "$HOME/.nanosandbox/bin/gvproxy" ./cmd/gvproxy )
+          runtime/scripts/build-gvproxy.sh "$HOME/.nanosandbox/bin/gvproxy"
 
       - name: Build nanosb
         if: steps.kvm.outputs.available == 'true'

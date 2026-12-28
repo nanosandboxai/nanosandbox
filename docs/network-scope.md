@@ -35,8 +35,10 @@ does not know the flags, or when it is not ready within 5 seconds. There is no
 fallback to TSI then.
 
 The flags are `-outbound-allow`, `-outbound-deny`, `-outbound-deny-host`,
-`-no-upstream-dns` and `-no-gateway-api`. The upstream gvproxy does not have them, and
-the one that `runtime/deps/gvproxy` builds does not either: check with
-`gvproxy -h`. Scope `any` works with every gvproxy.
+`-no-upstream-dns` and `-no-gateway-api`. The upstream gvproxy does not have them:
+`runtime/scripts/build-gvproxy.sh` builds it with our patches, as every release does.
+Check another one with `gvproxy -h`. Scope `any` works with every gvproxy.
+
+With our build, the gateway offers a sandbox DNS and DHCP only, in every scope.
 
 Windows: [`windows.md`](windows.md#networking).

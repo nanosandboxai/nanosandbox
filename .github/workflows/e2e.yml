@@ -127,10 +127,7 @@ jobs:
         run: bash runtime/scripts/build-libkrun.sh
 
       - name: Build gvproxy
-        run: |
-          mkdir -p "$HOME/.nanosandbox/bin"
-          cd runtime/deps/gvproxy
-          GOWORK=off CGO_ENABLED=0 go build -o "$HOME/.nanosandbox/bin/gvproxy" ./cmd/gvproxy
+        run: runtime/scripts/build-gvproxy.sh "$HOME/.nanosandbox/bin/gvproxy"
 
       - name: Build nanosb CLI (release)
         run: cargo build --release -p nanosb-cli
@@ -209,7 +206,7 @@ jobs:
           sudo cp runtime/deps/libkrunfw/libkrunfw.so.5.* /usr/local/lib/ 2>/dev/null || \
             cp runtime/deps/libkrunfw/libkrunfw.so.5.* "$HOME/.nanosandbox/libs/" 2>/dev/null || true
           sudo ldconfig 2>/dev/null || true
-          ( cd runtime/deps/gvproxy && GOWORK=off go build -o "$HOME/.nanosandbox/bin/gvproxy" ./cmd/gvproxy )
+          runtime/scripts/build-gvproxy.sh "$HOME/.nanosandbox/bin/gvproxy"
 
       - name: Build nanosb
         if: steps.kvm.outputs.available == 'true'

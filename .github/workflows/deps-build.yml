@@ -189,11 +189,9 @@ jobs:
         run: |
           [[ -f "$HOME/.bashrc" ]] && source "$HOME/.bashrc"
           export PATH="/usr/local/go/bin:$PATH"
-          cd runtime/deps/gvproxy
           if command -v go &>/dev/null; then
             echo "Go version: $(go version)"
-            GOWORK=off CGO_ENABLED=0 go build -buildvcs=false -ldflags="-s -w" -o gvproxy ./cmd/gvproxy
-            echo "gvproxy built: $(ls -la gvproxy)"
+            runtime/scripts/build-gvproxy.sh runtime/deps/gvproxy/gvproxy
           else
             echo "Go not available — skipping gvproxy build"
           fi
@@ -308,10 +306,7 @@ jobs:
 
       # Build gvproxy from source
       - name: Build gvproxy
-        run: |
-          cd runtime/deps/gvproxy
-          GOWORK=off CGO_ENABLED=0 go build -ldflags="-s -w" -o gvproxy ./cmd/gvproxy
-          echo "gvproxy built: $(ls -la gvproxy)"
+        run: runtime/scripts/build-gvproxy.sh runtime/deps/gvproxy/gvproxy
 
       # Build nanosandbox (libkrun linked as static library)
       - name: Build runtime
