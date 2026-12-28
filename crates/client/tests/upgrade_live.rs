@@ -99,6 +99,12 @@ fn from_v0_3_0_with_a_home_of_its_own() {
         check(status.starts_with("stopped"), || status)
     });
     down.or_else(|_| m.stop("tui-quit")).unwrap();
+    let aside = m.root.join("tui-quit");
+    let its = m.sandbox_dir("tui-quit");
+    let cp = [OsStr::new("-Rp"), its.as_os_str(), aside.as_os_str()];
+    run(&mut command(Path::new("/bin/cp"), &cp), 60)
+        .ok()
+        .unwrap();
     std::fs::write(clone.join("unsaved.txt"), WORD).unwrap();
     let helper = m.helper_of(&user);
     let mut theirs = spec("theirs");
@@ -106,6 +112,10 @@ fn from_v0_3_0_with_a_home_of_its_own() {
     let theirs = helper.client().create(theirs).unwrap();
     let hash = clone.parent().unwrap().file_name().unwrap();
     let kept = [&clone, &user.join("sessions").join(hash)].map(|dir| (dir.clone(), files_of(dir)));
+
+    // Without what the sandbox there writes itself.
+    let its_own = [Path::new("sandboxes/theirs"), Path::new("bundles")];
+    let its_own = [&its_own[..], &[clone.strip_prefix(&user).unwrap()]].concat();
 
     // Its guest is up, and not only its VM's process.
     m.sh("run-on", "cat /etc/passwd").unwrap();
@@ -150,6 +160,7 @@ fn from_v0_3_0_with_a_home_of_its_own() {
         let got = std::fs::read_to_string(clone.join(file)).map_err(|e| format!("{file}: {e}"))?;
         check(got == want, || format!("{file}: {got}"))
     };
+    let before = home_of(&user, &its_own);
     // `run-on` was the last sandbox of this home, so these look at the clones.
     for args in [&["gc"][..], &["cleanup", "--project", folder]] {
         cases.case(
@@ -188,8 +199,47 @@ fn from_v0_3_0_with_a_home_of_its_own() {
         told(theirs.stop(false))?;
         is_down(&user.join("sandboxes").join("theirs"))
     });
+    cases.case(
+        "nothing else in the other home was changed meanwhile",
+        || same_home(&before, &home_of(&user, &its_own)),
+    );
+    drop(helper);
     let mut tui = None;
     let own = m.home.join("clones").join(hash).join(id);
+    // v0.3.0's own sandbox of the session runs again, with its old supervisor.
+    // (The gc above took its folder, as that of each stopped sandbox.)
+    std::fs::rename(&aside, m.sandbox_dir("tui-quit")).unwrap();
+    let old = user.join("bin").join("nanosb");
+    let args = ["restart", "--allow-no-env", "tui-quit"];
+    let said = run(command(&old, &args).current_dir(&m.root), 330);
+    eprintln!("started by v0.3.0: {}", said.all());
+    // (v0.3.0 writes an image's manifest anew at each start, and its bundle goes with it.)
+    let while_old_runs = [Path::new("bundles")];
+    let before = home_of(&user, &while_old_runs);
+    let ran = m.pid("tui-quit");
+    cases.case(
+        "a resume joins the session's sandbox that still runs",
+        || {
+            check(ran.is_some(), || m.state("tui-quit").to_string())?;
+            let tui = resume(&m, &session);
+            // Where that works, and that it is not the clone.
+            let text = |tui: &Pty| -> String {
+                let screen = tui.screen();
+                screen.chars().filter(char::is_ascii_alphanumeric).collect()
+            };
+            within(60, || {
+                let text = text(&tui);
+                let said = text.contains("stillworksintheprojectsownfolder");
+                check(said && !text.contains("goesoninacopy"), || tui.screen())
+            })?;
+            check(m.pid("tui-quit") == ran, || m.state("tui-quit").to_string())?;
+            // It is in the project, as before.
+            m.sh("tui-quit", "test -f /home/developer/a.txt")?;
+            check(session.join("a.txt").exists(), String::new)?;
+            quit(&tui)?;
+            is_down(&m.sandbox_dir("tui-quit"))
+        },
+    );
     cases.case("the session is resumed in a copy", || {
         let tui = tui.insert(resume(&m, &session));
         tui_up(&m, tui, "tui-quit")?;
@@ -224,12 +274,16 @@ fn from_v0_3_0_with_a_home_of_its_own() {
         let rows: Value = serde_json::from_str(&said).map_err(|e| e.to_string())?;
         check(rows["sessions"] == json!([]), || said)
     });
+    cases.case("gc and cleanup with nothing running leave it too", || {
+        gc(&m)?;
+        m.nanosb(&["cleanup", "--project", folder]).ok().map(drop)
+    });
     cases.case("nothing in the other home was changed", || {
         for (dir, was) in &kept {
             let is = files_of(dir);
             check(is == *was, || format!("{}: {:?}", dir.display(), is.keys()))?;
         }
-        Ok(())
+        same_home(&before, &home_of(&user, &while_old_runs))
     });
     cases.case("the user's settings are used", || {
         let dir = m.root.join("set");
@@ -251,6 +305,51 @@ fn from_v0_3_0_with_a_home_of_its_own() {
     cases.finish();
 }
 
+/// Everything below `dir` but `without`: what it is, its size, when it was written, and
+/// what a small file has in it.
+#[cfg(not(windows))]
+fn home_of(dir: &Path, without: &[&Path]) -> std::collections::BTreeMap<PathBuf, String> {
+    let mut found = std::collections::BTreeMap::new();
+    let mut dirs = vec![dir.to_path_buf()];
+    while let Some(at) = dirs.pop() {
+        for entry in std::fs::read_dir(&at).unwrap().flatten() {
+            let (path, meta) = (entry.path(), entry.metadata().unwrap());
+            let below = path.strip_prefix(dir).unwrap().to_path_buf();
+            if without.contains(&&*below) {
+                continue;
+            }
+            let mut what = format!("{:?}", meta.file_type());
+            if meta.is_dir() {
+                dirs.push(path);
+                // (That something came or went in one is seen by that itself.)
+            } else {
+                what += &format!(" {} {:?}", meta.len(), meta.modified().unwrap());
+                if meta.is_file() && meta.len() < 64 << 10 {
+                    let mut hash = std::hash::DefaultHasher::new();
+                    // (Some of an image's can't be read by the user.)
+                    std::hash::Hash::hash(&std::fs::read(&path).ok(), &mut hash);
+                    what += &format!(" {:x}", std::hash::Hasher::finish(&hash));
+                }
+            }
+            found.insert(below, what);
+        }
+    }
+    found
+}
+
+#[cfg(not(windows))]
+fn same_home(
+    was: &std::collections::BTreeMap<PathBuf, String>,
+    is: &std::collections::BTreeMap<PathBuf, String>,
+) -> Result<(), String> {
+    let mut paths = was.keys().chain(is.keys());
+    let changed = paths.find(|path| was.get(*path) != is.get(*path));
+    changed.map_or(Ok(()), |path| {
+        let path_is = (was.get(path), is.get(path));
+        Err(format!("{} was, is: {path_is:?}", path.display()))
+    })
+}
+
 /// Every file below `dir`, with what is in it.
 #[cfg(not(windows))]
 fn files_of(dir: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
@@ -269,6 +368,28 @@ fn files_of(dir: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
     found
 }
 
+/// The bytes of the longest socket path that rc5 has on Windows with this `home`. (With
+/// `C:\Users\<name>\.nanosandbox` a name of up to 15 fits: with a longer one, rc5 never
+/// started a sandbox, and there is nothing to upgrade.)
+fn longest_socket_of_rc5(home: &Path) -> usize {
+    let id = "00000000-0000-0000-0000-000000000000";
+    let below = format!("\\bundles\\{id}\\run\\net\\gvproxy-api.sock");
+    home.as_os_str().len() + below.len()
+}
+
+#[test]
+fn rc5_starts_on_windows_with_a_user_name_of_up_to_15() {
+    let of = |name: &str| {
+        let home = format!("C:\\Users\\{name}\\.nanosandbox");
+        longest_socket_of_rc5(Path::new(&home))
+    };
+    assert_eq!(of(&"n".repeat(15)), 107);
+    assert_eq!(
+        of("runner") + r"\AppData\Local\Temp\nsbup4160-0\u".len(),
+        131
+    );
+}
+
 /// The user's machine.
 struct Machine {
     old: Old,
@@ -277,9 +398,32 @@ struct Machine {
     home: PathBuf,
     /// Where the old version kept project clones and sessions.
     clones: PathBuf,
+    /// The sandboxes that the old version could not make: nothing is waited for.
+    unprepared: Mutex<Vec<&'static str>>,
 }
 
 impl Machine {
+    /// `Err`, at once, for a sandbox that is not prepared.
+    fn there(&self, name: &str) -> Result<(), String> {
+        let missing = self.unprepared.lock().unwrap().contains(&name);
+        check(!missing, || format!("'{name}' is not prepared"))
+    }
+
+    /// [`Cases::prepared`] for `names`.
+    fn prepared<T>(
+        &self,
+        cases: &mut Cases,
+        names: &[&'static str],
+        what: &str,
+        f: impl FnOnce() -> T,
+    ) -> Option<T> {
+        let made = cases.prepared(what, f);
+        if made.is_none() {
+            self.unprepared.lock().unwrap().extend(names);
+        }
+        made
+    }
+
     fn new(old: Old) -> Self {
         Self::with_home(old, false)
     }
@@ -287,15 +431,17 @@ impl Machine {
     /// With `NANOSB_HOME` set by the user when it is `custom`.
     fn with_home(old: Old, custom: bool) -> Self {
         let config = config();
-        // Short: a control socket's path has to fit a `sockaddr_un`.
-        let base = if cfg!(windows) {
-            std::env::temp_dir()
-        } else {
-            PathBuf::from("/tmp").canonicalize().unwrap()
-        };
         static N: AtomicUsize = AtomicUsize::new(0);
         let n = N.fetch_add(1, Ordering::SeqCst);
-        let root = base.join(format!("nsbup{}-{n}", std::process::id()));
+        // Short: a socket's path has to fit a `sockaddr_un`.
+        let root = if cfg!(windows) {
+            // (A normal user may make folders there. `%TEMP%` is far too long.)
+            let drive = std::env::var("SystemDrive").unwrap();
+            PathBuf::from(format!("{drive}\\nsu{}-{n}", std::process::id()))
+        } else {
+            let tmp = PathBuf::from("/tmp").canonicalize().unwrap();
+            tmp.join(format!("nsbup{}-{n}", std::process::id()))
+        };
         let user = root.join("u");
         std::fs::create_dir_all(root.join("docker")).unwrap();
         std::fs::create_dir_all(&user).unwrap();
@@ -320,6 +466,14 @@ impl Machine {
             std::env::set_var("NANOSB_HOME", &home);
         }
         eprintln!("home: {} (image {})", home.display(), config.image);
+        if cfg!(windows) && old == Old::V040Rc5 {
+            let longest = longest_socket_of_rc5(&home);
+            assert!(
+                longest <= 107,
+                "rc5 starts no sandbox in {}: its longest socket path has {longest} bytes there, and Windows allows 107",
+                home.display()
+            );
+        }
         // v0.3.0 kept them under the user's folder even with a NANOSB_HOME.
         let clones = match old {
             Old::V030 => default.join("clones"),
@@ -330,6 +484,7 @@ impl Machine {
             root,
             home,
             clones,
+            unprepared: Mutex::new(Vec::new()),
         }
     }
 
@@ -377,25 +532,59 @@ impl Machine {
             .ok_or_else(|| format!("'{name}' is not listed: {said}"))
     }
 
-    /// `sh -c script` in the sandbox, tried again while its start goes on.
+    /// `sh -c script` in the sandbox, tried again while its start goes on, and when the
+    /// end of what it said is lost: the guest agent of v0.3.0, which a new version can't
+    /// change while the sandbox runs, now and then says that a short command has ended
+    /// before it has sent all of its output. So the script marks its end.
     fn sh(&self, name: &str, script: &str) -> Result<String, String> {
+        const END: &str = "#end#";
+        let marked = format!(
+            "(\n{script}\n)\ncode=$?; printf '%s' '{END}'; printf '%s' '{END}' >&2; exit $code"
+        );
+        self.there(name)?;
         let mut last = Err(String::new());
         let _ = within(30, || {
-            let said = self.nanosb(&["exec", name, "--", "sh", "-c", script]);
+            let mut said = self.nanosb(&["exec", name, "--", "sh", "-c", &marked]);
             // (`Error:` is nanosb's; what the script did is not tried again.)
             let not_yet = said.code != Some(0) && said.err.contains("Error:");
-            last = said.ok();
-            check(!not_yet, String::new)
+            let whole = said.out.ends_with(END) && said.err.contains(END);
+            if !not_yet && !whole {
+                eprintln!("{name}: the end is lost, once more: {said:?}");
+            }
+            said.out = said.out.replace(END, "");
+            said.err = said.err.replace(END, "");
+            last = match whole || not_yet {
+                true => said.ok(),
+                false => Err(format!("its guest loses what it says: {said:?}")),
+            };
+            check(!not_yet && whole, String::new)
         });
         last
     }
 
     fn stop(&self, name: &str) -> Result<(), String> {
+        self.there(name)?;
         self.nanosb(&["stop", name]).ok()?;
         let status = self.status(name)?;
         check(status.starts_with("stopped"), || {
             format!("'{name}' is {status} after its stop")
         })
+    }
+
+    /// `command` as the user types it into a shell, with the installed `nanosb`.
+    #[cfg(not(windows))]
+    fn typed(&self, line: &str) -> Result<String, String> {
+        let path = std::env::var("PATH").unwrap();
+        let bin = self.home.join("bin");
+        let mut sh = command(Path::new("/bin/sh"), &["-c", line]);
+        sh.env("PATH", format!("{}:{path}", bin.display()));
+        run(sh.current_dir(&self.root), 120).ok()
+    }
+
+    /// (No restart is refused there.)
+    #[cfg(windows)]
+    fn typed(&self, line: &str) -> Result<String, String> {
+        Err(format!("not run on Windows: {line}"))
     }
 
     /// Starts a helper of the installed version.
@@ -694,6 +883,7 @@ fn write_app(m: &Machine) {
 
 /// What the sandbox `name` of the manifest sees now ([`look`]).
 fn seen(m: &Machine, name: &str) -> Result<String, String> {
+    m.there(name)?;
     if cfg!(windows) {
         return m.sh(name, &look());
     }
@@ -762,6 +952,7 @@ fn open_tui(m: &Machine, name: &str, project: &Path, more: &[&str]) -> Pty {
 }
 
 fn tui_up(m: &Machine, tui: &Pty, name: &str) -> Result<(), String> {
+    m.there(name)?;
     let up = within(240, || {
         let ended = tui.exit_code();
         let why = || {
@@ -771,7 +962,7 @@ fn tui_up(m: &Machine, tui: &Pty, name: &str) -> Result<(), String> {
         match m.pid(name) {
             Some(_) => Ok(Ok(())),
             // Nothing comes any more.
-            None if ended.is_some() => Ok(Err(why())),
+            None if ended.is_some() || m.state(name)["state"] == "error" => Ok(Err(why())),
             None => Err(why()),
         }
     });
@@ -819,6 +1010,14 @@ fn in_guest(m: &Machine, name: &str) -> Result<String, String> {
     m.sh(name, find).map(|dir| dir.trim().to_string())
 }
 
+/// Whether the records of the sandbox `name` have `clone`. (The TUI of v0.3.0 made one
+/// and mounted the project's folder.)
+fn works_in(m: &Machine, name: &str, clone: &Path) -> bool {
+    let deploy = std::fs::read_to_string(m.sandbox_dir(name).join("deploy.json"));
+    let id = clone.file_name().unwrap().to_string_lossy();
+    deploy.unwrap().contains(&*id)
+}
+
 /// The agent's work in it, which no commit has.
 fn work(m: &Machine, name: &str, file: &str) {
     let dir = in_guest(m, name).unwrap();
@@ -850,8 +1049,9 @@ fn prepare(m: &Machine, cases: &mut Cases) -> Before {
     pull(m);
 
     // `nanosb run`.
+    let mut made = 0;
     for name in ["run-on", "run-off"] {
-        cases.prepared(name, || {
+        let one = m.prepared(cases, &[name], name, || {
             run_and_leave(m, name);
             m.sh(
                 name,
@@ -859,6 +1059,10 @@ fn prepare(m: &Machine, cases: &mut Cases) -> Before {
             )
             .unwrap();
         });
+        made += usize::from(one.is_some());
+    }
+    if made == 0 {
+        cases.give_up("not prepared: the old version starts no sandbox here (see above)");
     }
     cases.prepared("run-off is stopped", || m.stop("run-off").unwrap());
 
@@ -868,7 +1072,7 @@ fn prepare(m: &Machine, cases: &mut Cases) -> Before {
     let said = m.nanosb_in(&app.dir, &["apply"]);
     eprintln!("apply: {}", said.all()); // what `yml-rel` came to is not asked
     for name in ["yml-on", "yml-off", "yml-old"] {
-        cases.prepared(name, || {
+        m.prepared(cases, &[name], name, || {
             let said = seen(m, name).unwrap();
             assert!(
                 said.starts_with("the user's\n") && said.contains("from-the-file"),
@@ -888,7 +1092,18 @@ fn prepare(m: &Machine, cases: &mut Cases) -> Before {
     // An SDK: the client of this version with the old helper.
     let helper = m.helper();
     let client = helper.client();
-    cases.prepared("the sandboxes of an SDK", || with_an_sdk(m, &client));
+    let sdk = [
+        "sdk-on",
+        "sdk-off",
+        "sdk-again",
+        "sdk-src",
+        "forked",
+        "fork-on",
+        "fork-run",
+    ];
+    m.prepared(cases, &sdk, "the sandboxes of an SDK", || {
+        with_an_sdk(m, &client)
+    });
     if m.old == Old::V030 {
         cases.case(
             "this client names what the old helper can't do",
@@ -904,7 +1119,7 @@ fn prepare(m: &Machine, cases: &mut Cases) -> Before {
     let (session, lost) = (m.root.join("session"), m.root.join("lost"));
     project(&session);
     project(&lost);
-    let session_clone = cases.prepared("a session of the TUI", || {
+    let session_clone = m.prepared(cases, &["tui-quit"], "a session of the TUI", || {
         let tui = open_tui(m, "tui-quit", &session, &[]);
         tui_up(m, &tui, "tui-quit").unwrap();
         let clone = clone_of(m, &session);
@@ -912,7 +1127,7 @@ fn prepare(m: &Machine, cases: &mut Cases) -> Before {
         quit(&tui).unwrap();
         clone
     });
-    let lost_clone = cases.prepared("a TUI that is cut off", || {
+    let lost_clone = m.prepared(cases, &["tui-lost"], "a TUI that is cut off", || {
         let tui = open_tui(m, "tui-lost", &lost, &[]);
         tui_up(m, &tui, "tui-lost").unwrap();
         drop(tui); // its terminal is closed: it ends at once
@@ -927,7 +1142,11 @@ fn prepare(m: &Machine, cases: &mut Cases) -> Before {
 
     // On Windows rc5's app worked on the sandbox's own disk, as the TUI above.
     let desktop_clone = (m.old == Old::V040Rc5 && !cfg!(windows))
-        .then(|| cases.prepared("a sandbox of the desktop app", || desktop(m, &client)))
+        .then(|| {
+            m.prepared(cases, &["desk"], "a sandbox of the desktop app", || {
+                desktop(m, &client)
+            })
+        })
         .flatten();
 
     let there = ALL.iter().filter(|name| m.sandbox_dir(name).exists());
@@ -1325,6 +1544,10 @@ fn apply_again(m: &Machine, before: &Before, cases: &mut Cases) {
 /// the values `env` of the old run. What was said.
 fn restart_running(m: &Machine, name: &str, env: &[&str]) -> Result<String, String> {
     let was = m.pid(name).ok_or("it does not run")?;
+    let channel = m.sandbox_dir(name).join("exec.sock").exists();
+    if channel {
+        m.sh(name, &format!("echo '{WORD}' > /{OUTSIDE} && sync"))?;
+    }
     let said = m.nanosb(&["restart", name]);
     if cfg!(target_os = "linux") {
         let text = said.all();
@@ -1333,7 +1556,7 @@ fn restart_running(m: &Machine, name: &str, env: &[&str]) -> Result<String, Stri
         // It goes on: its log grows, or its agent answers.
         std::thread::sleep(Duration::from_secs(2));
         check(m.pid(name) == Some(was), || m.state(name).to_string())?;
-        match m.sandbox_dir(name).join("exec.sock").exists() {
+        match channel {
             true => m.sh(name, "true")?,
             false => seen(m, name)?,
         };
@@ -1347,17 +1570,49 @@ fn restart_running(m: &Machine, name: &str, env: &[&str]) -> Result<String, Stri
     check(is.is_some() && is != Some(was), || {
         format!("its VM was {was}: {}", m.state(name))
     })?;
+    // In place it goes on with its files; a new run of a sandbox of v0.3.0 has those
+    // of the image, which is why they are copied out first.
+    if channel && !(m.old == Old::V030 && cfg!(target_os = "linux")) {
+        let kept = m.sh(name, &format!("cat /{OUTSIDE}"))?;
+        check(kept.trim_end() == WORD, || kept.clone())?;
+    }
     Ok(text)
 }
 
 /// What the refusal `text` of a restart in place tells the user to do, to its end, with
 /// the values `env` that they noted.
 fn way_out(m: &Machine, name: &str, text: &str, env: &[&str]) -> Result<(), String> {
-    let stop = format!("`nanosb stop {name}`");
-    check(text.contains(&stop), || text.to_string())?;
-    let start = text
-        .split('`')
-        .find(|part| part.starts_with("nanosb restart"));
+    let stop = text.find(&format!("`nanosb stop {name}`"));
+    let stop = stop.ok_or_else(|| text.to_string())?;
+    let commands = || text.split('`').skip(1).step_by(2);
+    // Before the stop: what ends with the run.
+    if m.old == Old::V030 {
+        let copy = commands().find(|c| c.starts_with("cp "));
+        let copy = copy.ok_or_else(|| format!("its files are not named: {text}"))?;
+        check(text.find(copy) < Some(stop), || text.to_string())?;
+        m.typed(copy)?;
+        let copied = m.root.join(format!("{name}-files"));
+        for file in ["etc/passwd", OUTSIDE] {
+            // (Only one with an exec channel was given the second.)
+            let given = file != OUTSIDE || m.sandbox_dir(name).join("exec.sock").exists();
+            check(!given || copied.join(file).exists(), || {
+                format!("{copy}: no {file}")
+            })?;
+        }
+    }
+    let shows = text.split_once("` shows them").map(|(before, _)| before);
+    if let Some(shows) = shows.and_then(|before| before.rsplit('`').next()) {
+        let said = m.typed(shows)?;
+        eprintln!("`{shows}` showed {} bytes", said.len());
+        // (What v0.3.0 gave a fork none of, it can't show.)
+        let had = name != "fork-run";
+        let lacks = env.iter().find(|given| {
+            let (name, value) = given.split_once('=').unwrap();
+            had && !(said.contains(name) && said.contains(value))
+        });
+        check(lacks.is_none(), || format!("{shows}: no {lacks:?}"))?;
+    }
+    let start = commands().find(|part| part.starts_with("nanosb restart"));
     let start = start.ok_or_else(|| format!("no way to start it: {text}"))?;
     // One of which no names are on record: the user gives each that they noted.
     let all: Vec<_> = env.iter().map(|e| format!("-e {e}")).collect();
@@ -1371,6 +1626,9 @@ fn way_out(m: &Machine, name: &str, text: &str, env: &[&str]) -> Result<(), Stri
     m.stop(name)?;
     m.nanosb(&words.collect::<Vec<_>>()).ok().map(drop)
 }
+
+/// A file in a guest that is in no mounted folder.
+const OUTSIDE: &str = "root/outside.txt";
 
 /// The sandbox `name` of the manifest has everything that it says.
 fn in_apply(m: &Machine, name: &str) -> Result<(), String> {
@@ -1813,13 +2071,27 @@ fn clean_up(m: &Machine, before: &Before, cases: &mut Cases) {
         m.nanosb(&["cleanup", "--project", lost.to_str().unwrap()])
             .ok()
     };
-    cases.case("cleanup leaves the clone of a sandbox that runs", || {
-        check(m.pid("tui-lost").is_some(), || "tui-lost is down".into())?;
-        let said = cleanup()?;
-        let read = format!("cat '{}/unsaved.txt'", in_guest(m, "tui-lost")?);
-        let got = m.sh("tui-lost", &read)?;
-        check(got == WORD, || format!("{got}\n{said}"))
-    });
+    // (The sandbox of v0.3.0 works in the project's folder. Its clone, which nothing
+    // works in and no session names, is saved and goes.)
+    cases.case(
+        "cleanup touches nothing that a running sandbox works in",
+        || {
+            check(m.pid("tui-lost").is_some(), || "tui-lost is down".into())?;
+            let said = cleanup()?;
+            eprintln!("cleanup beside tui-lost: {said}");
+            // On the host first: what the guest says of it comes after.
+            if works_in(m, "tui-lost", &before.lost_clone) {
+                let left = std::fs::read_to_string(before.lost_clone.join("unsaved.txt"));
+                check(left.as_ref().is_ok_and(|text| text == WORD), || {
+                    format!("the clone was touched: {left:?}; {said}")
+                })?;
+            }
+            safe(&lost, &before.lost_clone, "unsaved.txt").map_err(|e| format!("{e}\n{said}"))?;
+            let read = format!("cat '{}/unsaved.txt'", in_guest(m, "tui-lost")?);
+            let got = m.sh("tui-lost", &read)?;
+            check(got == WORD, || format!("{got}\n{said}"))
+        },
+    );
     cases.case("a TUI's sandbox stops, and its work is kept", || {
         m.stop("tui-lost")?;
         safe(&lost, &before.lost_clone, "unsaved.txt")

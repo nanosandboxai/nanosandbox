@@ -283,6 +283,8 @@ pub fn config() -> &'static Config {
 /// What a program said.
 #[derive(Debug, Clone)]
 pub struct Said {
+    /// The command, for a message.
+    pub cmd: String,
     pub code: Option<i32>,
     pub out: String,
     pub err: String,
@@ -297,7 +299,10 @@ impl Said {
     pub fn ok(self) -> Result<String, String> {
         match self.code {
             Some(0) => Ok(self.out),
-            code => Err(format!("exit code {code:?}: {}{}", self.out, self.err)),
+            code => Err(format!(
+                "{}: exit code {code:?}; it said {:?}, and on stderr {:?}",
+                self.cmd, self.out, self.err
+            )),
         }
     }
 }
@@ -325,6 +330,7 @@ pub fn run(cmd: &mut Command, secs: u64) -> Said {
 /// A program whose output is kept.
 pub struct Recorded {
     pub child: Child,
+    cmd: String,
     out: tempfile::NamedTempFile,
     err: tempfile::NamedTempFile,
 }
@@ -339,7 +345,15 @@ impl Recorded {
             .stderr(err.reopen().unwrap())
             .spawn()
             .unwrap_or_else(|e| panic!("{cmd:?}: {e}"));
-        Self { child, out, err }
+        let words = std::iter::once(cmd.get_program()).chain(cmd.get_args());
+        let words: Vec<_> = words.map(|w| w.to_string_lossy()).collect();
+        let cmd = words.join(" ");
+        Self {
+            child,
+            cmd,
+            out,
+            err,
+        }
     }
 
     pub fn said(&self, code: Option<i32>) -> Said {
@@ -347,6 +361,7 @@ impl Recorded {
             String::from_utf8_lossy(&std::fs::read(f.path()).unwrap_or_default()).into_owned()
         };
         Said {
+            cmd: self.cmd.clone(),
             code,
             out: read(&self.out),
             err: read(&self.err),
@@ -399,6 +414,15 @@ impl Cases {
             from,
             rows: Vec::new(),
         }
+    }
+
+    /// Nothing else can be asked, because of `why`: the test ends here.
+    pub fn give_up(&mut self, why: &str) -> ! {
+        self.case("everything else", || Err(why.to_string()));
+        let rows = std::mem::take(&mut self.rows);
+        let from = self.from;
+        Self { from, rows }.finish();
+        unreachable!("a case has failed")
     }
 
     /// Something that the cases need: a case of its own, and `None` when it failed.
