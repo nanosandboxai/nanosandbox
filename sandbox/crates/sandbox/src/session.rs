@@ -1161,6 +1161,15 @@ mod tests {
         sweep_removed(&own);
         assert!(!own.join(".importing-abcd1234-1").exists());
         assert!(clone.join("work").exists());
+        // A program of the other home is at it.
+        for what in ["removing", "resetting", "saving"] {
+            let marker = clone.with_file_name(format!(".{what}-abcd1234"));
+            let _at_it = nanosb_platform::sys::lock_exclusive(&marker).unwrap();
+            let mut held = Importing::of(&project).unwrap();
+            let why = crate::project::import_clone(&clone, &mut held).unwrap_err();
+            assert!(why.contains("Try again in a moment"), "{what}: {why}");
+            assert!(clones_in(&own).unwrap().is_empty());
+        }
     }
 
     /// The TUI of v0.3.0 mounted the project's folder, not the clone it made; one

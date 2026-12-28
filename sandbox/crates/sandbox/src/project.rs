@@ -1768,6 +1768,13 @@ pub(crate) fn import_clone(clone: &Path, held: &mut Importing) -> Result<PathBuf
         .filter(|dir| dir.components().count() == 1)
         .ok_or_else(|| format!("{} is no project clone", clone.display()))?;
     let failed = |e: std::io::Error| format!("{} can't be copied: {e}", clone.display());
+    // By a program of that home.
+    if removal_under_way(clone) || reset_under_way(clone) || save_under_way(clone) {
+        return Err(format!(
+            "{} is just being saved, reset or removed. Try again in a moment",
+            clone.display()
+        ));
+    }
     let dir = clones_root().join(of_project);
     held.cover(&dir).map_err(failed)?;
     std::fs::create_dir_all(&dir).map_err(failed)?;
@@ -2260,6 +2267,13 @@ pub fn reset_under_way(path: &Path) -> bool {
         let marker = clone.with_file_name(format!("{RESETTING_PREFIX}{name}"));
         nanosb_platform::sys::is_locked(&marker).unwrap_or(false)
     })
+}
+
+/// Whether another program saves `clone` now ([`Alone`]).
+fn save_under_way(clone: &Path) -> bool {
+    let name = clone.file_name().unwrap_or_default().to_string_lossy();
+    let marker = clone.with_file_name(format!("{SAVING_PREFIX}{name}"));
+    nanosb_platform::sys::is_locked(&marker).unwrap_or(false)
 }
 
 /// Remove the [`removing_marker`]s and those of [`Alone`] and [`Resetting`] in `clones` of
