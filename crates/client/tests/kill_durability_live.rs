@@ -29,11 +29,15 @@ use hub::hub;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Mutex;
+use std::sync::{Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use nanosb_client::{Sandbox, SandboxBuilder, SandboxClient};
 use nanosb_protocol::{ErrorCode, SandboxState};
+
+/// Whether `$NANOSB_HOME/snapshots` is where the others' snapshots are: written while a
+/// test has it lead elsewhere ([`Elsewhere`]).
+static SNAPSHOTS: RwLock<()> = RwLock::new(());
 
 struct Daemon {
     child: Child,
@@ -570,6 +574,7 @@ fn a_vm_ends_with_its_supervisor() {
 #[test]
 #[ignore = "boots microVMs"]
 fn a_snapshot_under_load_holds_a_sound_disk() {
+    let _here = SNAPSHOTS.read().unwrap_or_else(|e| e.into_inner());
     e2fsck();
     let d = start_daemon();
     let client = SandboxClient::connect(&d.socket).unwrap();
@@ -714,6 +719,7 @@ fn a_folder_that_was_there_is_back_after_the_link() {
 #[test]
 #[ignore = "boots microVMs; needs a host that copies, about 3 GiB free"]
 fn a_snapshot_holds_the_sandbox_still() {
+    let _alone = SNAPSHOTS.write().unwrap_or_else(|e| e.into_inner());
     // Before the daemon: put back once that has ended.
     let _elsewhere = std::env::var_os("NANOSB_TEST_SNAPSHOTS").map(|other| {
         let home = nanosb_platform::sys::nanosb_home();
@@ -867,6 +873,7 @@ fn measure_disk_cost() {
 #[test]
 #[ignore = "boots microVMs"]
 fn the_last_writes_are_kept_on_every_stop() {
+    let _here = SNAPSHOTS.read().unwrap_or_else(|e| e.into_inner());
     use nanosb_client::protocol;
     let daemon = start_daemon();
     let mut bad = 0;
