@@ -1532,6 +1532,8 @@ async fn add_agent_does_not_show_validation_popup() {
 async fn add_asks_when_the_home_of_the_project_is_in_use() {
     use ratatui::crossterm::event::{KeyCode, KeyEvent};
     ensure_test_agent_env();
+    // The home that the tests share is set once: not between the claim and the question.
+    ensure_fake_running_supervisor();
     let folder = tempfile::tempdir().unwrap();
     let project = folder.path().join("app");
     std::fs::create_dir(&project).unwrap();

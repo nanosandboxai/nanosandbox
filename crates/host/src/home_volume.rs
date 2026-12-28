@@ -10,6 +10,7 @@
 use std::fs::File;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use runtime_config::{Mount, SandboxConfig, GUEST_HOME};
 use sandbox::HomeVolume;
@@ -109,9 +110,23 @@ fn claim_file(volumes: &VolumeRegistry, folder: &str) -> PathBuf {
     volumes.root().join(".homes").join(name)
 }
 
+/// The lock of the claim `file`, `None` while another start has it. One that was just
+/// given up is waited for: a program that is being started has a copy of every open file
+/// of its parent for a moment, and with it the lock.
+fn lock(file: &Path) -> std::io::Result<Option<File>> {
+    let deadline = Instant::now() + Duration::from_millis(500);
+    loop {
+        let lock = nanosb_platform::sys::try_lock_exclusive(file)?;
+        if lock.is_some() || Instant::now() >= deadline {
+            return Ok(lock);
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
 /// Whose start has the claim `file`: `Some(None)` when that is not known.
 fn claimed(file: &Path) -> std::io::Result<Option<Option<String>>> {
-    if !file.exists() || nanosb_platform::sys::try_lock_exclusive(file)?.is_some() {
+    if !file.exists() || lock(file)?.is_some() {
         return Ok(None);
     }
     let by = std::fs::read_to_string(file.with_extension("by")).ok();
@@ -122,6 +137,21 @@ fn claimed(file: &Path) -> std::io::Result<Option<Option<String>>> {
 #[derive(Debug)]
 pub struct Claim {
     _lock: Option<File>,
+    /// The copy that was made for this start: the folder of the volumes, and its name.
+    copy: Option<(PathBuf, String)>,
+}
+
+impl Claim {
+    /// The sandbox did not start: a copy that was made for it goes. The project's own
+    /// home stays, for the next one.
+    pub fn give_up(self) {
+        let Some((root, name)) = &self.copy else {
+            return;
+        };
+        if let Err(e) = VolumeRegistry::with_root(root.clone()).remove(name) {
+            eprintln!("nanosb: the unused copy '{name}' of a home volume stays: {e}");
+        }
+    }
 }
 
 /// Which home a new sandbox of `config` gets, `None` when it has none. Nothing is
@@ -260,8 +290,8 @@ impl Home {
         volumes: &VolumeRegistry,
         flush: &dyn Fn(&Path) -> Option<String>,
     ) -> anyhow::Result<Claim> {
-        let claim = self.claim(volumes)?;
-        self.make_volume(volumes, flush)
+        let mut claim = self.claim(volumes)?;
+        self.make_volume(volumes, flush, &mut claim)
             .map_err(|e| anyhow::anyhow!("the home volume '{}': {e}", self.volume))?;
         Ok(claim)
     }
@@ -270,22 +300,29 @@ impl Home {
     /// moment.
     pub fn claim(&self, volumes: &VolumeRegistry) -> anyhow::Result<Claim> {
         let Some(file) = &self.claim else {
-            return Ok(Claim { _lock: None });
+            return Ok(Claim {
+                _lock: None,
+                copy: None,
+            });
         };
         std::fs::create_dir_all(volumes.root().join(".homes"))?;
-        let Some(lock) = nanosb_platform::sys::try_lock_exclusive(file)? else {
+        let Some(lock) = lock(file)? else {
             let (volume, by) = (self.volume.clone(), claimed(file)?.flatten());
             return Err(InUse { volume, by }.into());
         };
         File::create(file.with_extension("by"))?.write_all(self.sandbox.as_bytes())?;
-        Ok(Claim { _lock: Some(lock) })
+        Ok(Claim {
+            _lock: Some(lock),
+            copy: None,
+        })
     }
 
-    /// Make the volume, unless it exists. Whoever calls this has the claim.
+    /// Make the volume, unless it exists, under the `claim` of [`Home::claim`].
     pub fn make_volume(
         &self,
         volumes: &VolumeRegistry,
         flush: &dyn Fn(&Path) -> Option<String>,
+        claim: &mut Claim,
     ) -> Result<(), VolumeError> {
         match &self.make {
             Make::Nothing => Ok(()),
@@ -296,9 +333,9 @@ impl Home {
                 .map(|_| ()),
             Make::CopyOf(name) => {
                 let disk = volumes.shared(name)?.disk();
-                volumes
-                    .copy_or_saved(name, &self.volume, &|| flush(&disk))
-                    .map(|_| ())
+                volumes.copy_or_saved(name, &self.volume, &|| flush(&disk))?;
+                claim.copy = Some((volumes.root().into(), self.volume.clone()));
+                Ok(())
             }
         }
     }
@@ -405,6 +442,10 @@ mod tests {
             Ok(_) => {
                 let made = h.volumes.get("My-App (copy 1)").unwrap();
                 assert_eq!(made.home_of, None, "the project's home stays the first");
+                // One whose sandbox did not start does not stay.
+                let second = h.plan(&c, HomeVolume::Copy).unwrap().unwrap();
+                second.make(&h.volumes, &|_| None).unwrap().give_up();
+                assert!(h.volumes.get("My-App (copy 2)").is_err());
                 assert_eq!(h.made(&c, HomeVolume::Copy).volume, "My-App (copy 2)");
             }
             // Elsewhere there must be a saved version.
@@ -434,8 +475,9 @@ mod tests {
         used(late.make(&h.volumes, &|_| None).unwrap_err());
         used(h.plan(&c, HomeVolume::Auto).unwrap_err());
         assert_eq!(h.made(&c, HomeVolume::Copy).volume, "My-App (copy 1)");
-        // The first one is given up before it ran.
-        drop(one);
+        // The first one is given up before it ran: the home stays.
+        one.give_up();
+        assert!(h.volumes.get("My-App").is_ok());
         assert_eq!(h.made(&c, HomeVolume::Auto).volume, "My-App");
     }
 
