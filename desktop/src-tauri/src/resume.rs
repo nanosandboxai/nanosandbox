@@ -22,7 +22,7 @@
 //! | cursor | `--continue` | `--resume <id>` | `state/.cursor/chats/<md5(cwd)>/*` |
 //! | crush | `--continue` | `--session <id>` | `<project clone>/.crush/crush.db` |
 //! | oh-my-openagent | `-c` | `--session <id>` | `state/.omo/agent/sessions/*/*.jsonl` |
-//! | oh-my-codex | `resume --last` after `--direct` | `resume <id>` after `--direct` | as codex |
+//! | oh-my-codex | `resume <newest id>` after `--direct` | `resume <id>` after `--direct` | as codex |
 //! | oh-my-claude | `launch --continue` | `launch --resume <id>` | as claude |
 //! | aider | none (no real session) | none | |
 //!
@@ -468,6 +468,14 @@ pub fn resume_args(
     clone_dir: Option<&Path>,
 ) -> Option<PaneCommand> {
     let resumed = continue_command(agent, cmd)?;
+    // OMX 0.31 takes `--last` only for a conversation in its own log, which
+    // its hooks write, and exits without one; an id it hands to codex.
+    if agent == "oh-my-codex" {
+        let read = crate::sessions::read_sessions_touched(agent, sandbox_dir, clone_dir, None);
+        if let Some(newest) = read.ok().and_then(|(list, _)| list.into_iter().next()) {
+            return resume_by_id_command(agent, cmd, &newest.id);
+        }
+    }
     has_conversation(agent, sandbox_dir, clone_dir).then_some(resumed)
 }
 
@@ -1363,6 +1371,44 @@ mod tests {
         assert_eq!(
             resume_args("claude", &cmd("/bin/sh", &["-l"]), d, None),
             None
+        );
+    }
+
+    /// OMX 0.31 takes `resume --last` only with its own log of the
+    /// conversation, which needs its hooks, and exits without: it continues
+    /// the newest saved conversation by id.
+    #[test]
+    fn omx_continues_the_newest_conversation_by_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let pane = pane_of("oh-my-codex", Permissions::AllowAll, None);
+        assert_eq!(resume_args("oh-my-codex", &pane, d, None), None);
+        for (day, id) in [("13", "older"), ("14", "newest")] {
+            let text = CODEX_ROLLOUT
+                .replace("\"abc\"", &format!("\"{id}\""))
+                .replace("2026-12-13", &format!("2026-12-{day}"));
+            let file = d.join(format!(
+                "state/.codex/sessions/2026/12/{day}/rollout-2026-12-{day}T10-00-00-{id}.jsonl"
+            ));
+            write(&file, &text);
+            let at = std::time::UNIX_EPOCH
+                + std::time::Duration::from_secs(1_797_000_000 + day.parse::<u64>().unwrap());
+            std::fs::File::options()
+                .write(true)
+                .open(&file)
+                .unwrap()
+                .set_modified(at)
+                .unwrap();
+        }
+        assert_eq!(
+            resume_args("oh-my-codex", &pane, d, None),
+            Some(ins(&pane, 1, &["resume", "newest"]))
+        );
+        // Codex itself has no such log.
+        let codex = pane_of("codex", Permissions::AllowAll, None);
+        assert_eq!(
+            resume_args("codex", &codex, d, None),
+            Some(ins(&codex, 4, &["resume", "--last"]))
         );
     }
 
