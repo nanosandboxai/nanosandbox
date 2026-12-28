@@ -1584,7 +1584,7 @@ impl AttachSession {
     /// what it sent, and returns its error if there is one.
     fn send_failed(&mut self, e: Error) -> Error {
         let until = Instant::now() + HANG_UP_WAIT;
-        while self.conn.hung_up && !self.ended {
+        while self.conn.hung_up && !self.ended && Instant::now() < until {
             match self.conn.next_response_until(until) {
                 Ok(Some(Response::Error(said))) => {
                     self.ended = true;
@@ -1727,7 +1727,7 @@ impl ExecPtySession {
     /// what it sent, and returns its error if there is one.
     fn send_failed(&mut self, e: Error) -> Error {
         let until = Instant::now() + HANG_UP_WAIT;
-        while self.conn.hung_up && !self.ended {
+        while self.conn.hung_up && !self.ended && Instant::now() < until {
             match self.conn.next_response_until(until) {
                 Ok(Some(Response::Error(said))) => {
                     self.ended = true;
@@ -2561,6 +2561,27 @@ mod tests {
             let _ = tx.send(session.send_failed(Error::unexpected("write")).to_string());
         });
         let err = rx.recv_timeout(Duration::from_secs(10)).expect("it hangs");
+        assert!(err.contains("write"), "{err}");
+    }
+
+    /// Nor is a helper listened to for ever that goes on talking of other things.
+    #[test]
+    fn a_helper_that_goes_on_talking_is_not_listened_to_for_ever() {
+        use std::io::Write;
+        let (mut session, mut helper) = attached("talk");
+        session.conn.hung_up = true;
+        std::thread::spawn(move || {
+            // Without a pause: each read has something at once.
+            let much = format!("{LAST}\n").repeat(1000);
+            while helper.write_all(much.as_bytes()).is_ok() {}
+        });
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(session.send_failed(Error::unexpected("write")).to_string());
+        });
+        let err = rx
+            .recv_timeout(Duration::from_secs(3))
+            .expect("longer than the limit");
         assert!(err.contains("write"), "{err}");
     }
 

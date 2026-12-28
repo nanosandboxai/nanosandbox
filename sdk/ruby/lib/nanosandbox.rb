@@ -12,6 +12,7 @@
 
 require "socket"
 require "json"
+require "timeout"
 require "base64"
 require "io/wait"
 require_relative "nanosandbox/winpipe"
@@ -459,9 +460,8 @@ module Nanosandbox
         @reading = true
         @lock.unlock
         begin
-          raise Errno::ETIMEDOUT if left && !@conn.wait_readable(left)
-
-          frame = @conn.recv
+          # The whole line in that time, not only its beginning.
+          frame = left ? Timeout.timeout(left) { @conn.recv } : @conn.recv
         ensure
           @lock.lock
           @reading = false

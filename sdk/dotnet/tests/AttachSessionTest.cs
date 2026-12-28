@@ -92,9 +92,20 @@ public class AttachSessionTest {
     /// input, once more after. "exit" ends it; "end" and "fail" end it, with an
     /// exit or an error, in place of the ack. After a resize to one column it
     /// reads the first byte of what comes, sends an error and hangs up.
-    private static void EchoConsole(Stream conn) {
-        using (conn)
-        using (StreamReader reader = new StreamReader(conn)) {
+    /// `broken` is told what else than the client's end stops it, before the client
+    /// sees the end of it.
+    private static void EchoConsole(Stream conn, Action<Exception> broken) {
+        try {
+            Echo(conn);
+        } catch (Exception e) when (e is not IOException) {
+            broken(e);
+        } finally {
+            conn.Dispose();
+        }
+    }
+
+    private static void Echo(Stream conn) {
+        using (StreamReader reader = new StreamReader(conn, leaveOpen: true)) {
             int n = 0;
             String line;
             while ((line = reader.ReadLine()) != null) {
@@ -137,22 +148,33 @@ public class AttachSessionTest {
     }
 
     /// Runs `check` with a session on an echo console.
+    /// A fault of the console itself is what the test fails with, not what came of it.
     private static void WithConsole(Action<AttachSession> check) {
+        Exception? broken = null;
         String path = TestEndpoint.TempEndpointPath();
         using (TestEndpoint listener = TestEndpoint.Listen(path)) {
             OnThread(() => {
                 while (true) {
                     Stream conn;
                     try { conn = listener.Accept(); } catch { return; }
-                    OnThread(() => { try { EchoConsole(conn); } catch (IOException) { } });
+                    OnThread(() => {
+                        try {
+                            EchoConsole(conn, e => broken = e);
+                        } catch (IOException) {
+                            // the client has gone
+                        }
+                    });
                 }
             });
             AttachSession session = SandboxClient.connect(path).sandbox("box").attachSession();
             try {
                 check(session);
+            } catch (Exception) when (broken != null) {
+                // said below
             } finally {
                 session.close();
             }
+            Assert.IsNull(broken, "the fake helper broke: " + broken);
         }
     }
 

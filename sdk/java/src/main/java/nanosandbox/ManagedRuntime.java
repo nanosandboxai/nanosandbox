@@ -283,8 +283,9 @@ public final class ManagedRuntime implements AutoCloseable {
       # That can never hit the file of another call, whoever has the lock by then.
       # Two can still install at once when the one with the lock looks gone and is not: its
       # computer slept, it is another user's, it runs on another computer that shares this
-      # folder, or a file server's clock is minutes off. Both then put the same files in
-      # place, each by a rename, and the helper last.
+      # folder, or a file server's clock is minutes off. Both then put their files in place,
+      # each by a rename, and the helper last: the same files if both are of one version,
+      # else a mix of two.
       lock="$home/.ensure-runtime.lock"
       mine="$lock/$$.${stage##*.}"
       holder=""

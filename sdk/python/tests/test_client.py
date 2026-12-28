@@ -1,5 +1,6 @@
 """Unit tests for the Python SDK using an in-process fake NDJSON helper."""
 
+import contextlib
 import json
 import os
 import shutil
@@ -32,6 +33,12 @@ def listen(path: str):
     return listener
 
 
+def hang_up(conn) -> None:
+    """At once: a socket that is only closed stays while a file made of it does."""
+    with contextlib.suppress(OSError):
+        conn.shutdown(socket.SHUT_RDWR)
+
+
 class FakeHelper:
     """A scripted NDJSON helper on a temp endpoint (Unix socket; named pipe
     on Windows)."""
@@ -47,6 +54,7 @@ class FakeHelper:
         self._lock = threading.Lock()
         self._last = None
         self._stop = False
+        self._broken = None
         self._thread = threading.Thread(target=self._serve, daemon=True)
         self._thread.start()
 
@@ -95,6 +103,17 @@ class FakeHelper:
         return False
 
     def _handle(self, conn) -> None:
+        try:
+            self._answer(conn)
+        except OSError:
+            pass  # the client has gone
+        except Exception as e:  # noqa: BLE001 - raised by close()
+            self._broken = e
+            hang_up(conn)
+        finally:
+            conn.close()
+
+    def _answer(self, conn) -> None:
         reader = conn.makefile("rb")
         while True:
             line = reader.readline()
@@ -130,15 +149,17 @@ class FakeHelper:
                     conn.sendall((nxt + "\n").encode())
                     if self._is_terminal(nxt):
                         break
-        conn.close()
 
     def close(self) -> None:
+        """Raises what broke the helper itself: a test that failed did so for that."""
         self._stop = True
         try:
             self._listener.close()
         except OSError:
             pass
         shutil.rmtree(self._dir, ignore_errors=True)
+        if self._broken:
+            raise self._broken
 
 
 class ClientTest(unittest.TestCase):
@@ -622,8 +643,7 @@ class AttachConcurrentTest(unittest.TestCase):
 
     INPUTS = 2000
 
-    @staticmethod
-    def _echo_console(conn) -> None:
+    def _echo_console(self, conn, broken) -> None:
         """A console that prints each input before it is acked and, for every
         third input, once more after. ``exit`` ends it; ``end`` and ``fail`` end
         it, with an exit or an error, in place of the ack. After a resize to
@@ -658,24 +678,34 @@ class AttachConcurrentTest(unittest.TestCase):
                 conn.sendall(answer.encode())
         except OSError:
             pass
+        except Exception as e:  # noqa: BLE001 - before the client sees the end of it
+            broken.append(e)
+            hang_up(conn)
         finally:
             conn.close()
 
-    def _serve(self, listener) -> None:
+    def _helper_works(self) -> None:
+        """A fault of the fake helper is what a test fails with, not what came of it."""
+        if self.broken:
+            raise AssertionError("the fake helper broke") from self.broken[0]
+
+    def _serve(self, listener, broken) -> None:
         while True:
             try:
                 conn, _ = listener.accept()
             except OSError:
                 return
-            threading.Thread(target=self._echo_console, args=(conn,), daemon=True).start()
+            threading.Thread(target=self._echo_console, args=(conn, broken), daemon=True).start()
 
     def setUp(self) -> None:
+        self.broken = []
+        self.addCleanup(self._helper_works)
         folder = tempfile.mkdtemp(prefix="nanosb-py-")
         self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
         path = os.path.join(folder, "helper.sock")
         listener = listen(path)
         self.addCleanup(listener.close)
-        threading.Thread(target=self._serve, args=(listener,), daemon=True).start()
+        threading.Thread(target=self._serve, args=(listener, self.broken), daemon=True).start()
         self.session = SandboxClient.connect(path).sandbox("a").attach_session()
 
     def _background(self, run):
@@ -693,6 +723,7 @@ class AttachConcurrentTest(unittest.TestCase):
 
         def result():
             thread.join(15)
+            self._helper_works()
             self.assertFalse(thread.is_alive(), "the session is stuck")
             return done[0]
 

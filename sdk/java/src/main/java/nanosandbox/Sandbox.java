@@ -525,7 +525,11 @@ public final class Sandbox {
             this.conn = conn;
         }
 
-        /** Writes bytes to the guest console. */
+        /**
+         * Writes bytes to the guest console. When it can't be sent the helper has
+         * hung up: what it said last is waited for a second, and the session can be
+         * closed then.
+         */
         public void sendInput(String data) throws IOException, NanosbError {
             int at = 0;
             do {

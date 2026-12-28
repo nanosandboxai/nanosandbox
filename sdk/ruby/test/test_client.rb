@@ -51,12 +51,16 @@ class FakeHelper
     @lock.synchronize { @queue.shift }
   end
 
+  # Raises what broke the helper itself: a test that failed did so for that.
   def close
     @stop = true
-    @server.close
-    FileUtils.remove_entry(@dir) if File.directory?(@dir)
-  rescue IOError
-    nil
+    begin
+      @server.close
+      FileUtils.remove_entry(@dir) if File.directory?(@dir)
+    rescue IOError
+      nil
+    end
+    raise @broken if @broken
   end
 
   private
@@ -114,6 +118,10 @@ class FakeHelper
         break if terminal?(item)
       end
     end
+  rescue IOError, SystemCallError
+    nil # the client has gone
+  rescue StandardError => e
+    @broken = e
   ensure
     conn.close
   end
@@ -190,8 +198,9 @@ class AttachConcurrentTest < Minitest::Test
 
   # A console that prints each input before it is acked and, for every third
   # input, once more after. "exit" ends it; "end" and "fail" end it, with an
-  # exit or an error, in place of the ack. After a resize to one column it reads
-  # the first byte of what comes, sends an error and hangs up.
+  # exit or an error, in place of the ack. After a resize to one column it waits
+  # until the next input comes in, sends an error and hangs up. After one to two it
+  # says half a line.
   def echo_console(conn)
     ok = JSON.generate("type" => "ok", "version" => "1") + "\n"
     n = 0
@@ -209,9 +218,11 @@ class AttachConcurrentTest < Minitest::Test
         answer = FAILURE
       elsif req["cols"] == 1
         conn.write(ok)
-        conn.read(1)
+        conn.wait_readable # the first bytes of an input
         conn.write(FAILURE)
         break
+      elsif req["cols"] == 2
+        answer = ok + FAILURE[0, 9]
       elsif req["type"] == "attach_input"
         answer = out + ok
         answer += out if (n % 3).zero?
@@ -221,21 +232,33 @@ class AttachConcurrentTest < Minitest::Test
     end
   rescue IOError, SystemCallError
     nil
+  rescue StandardError => e
+    @broken = e # before the client sees the end of it
   ensure
     conn.close
   end
 
+  # A server at `path`, and a session of a client on it.
+  def serve(path)
+    Nanosandbox.windows? ? WinPipe::Listener.new(path) : UNIXServer.new(path)
+  end
+
+  def connect(path)
+    SandboxClient.connect(path).sandbox("a").attach_session
+  end
+
   def setup
+    @broken = nil
     @dir = Dir.mktmpdir("nanosb-rb-")
     path = File.join(@dir, "helper.sock")
-    @server = Nanosandbox.windows? ? WinPipe::Listener.new(path) : UNIXServer.new(path)
+    @server = serve(path)
     server = @server
     Thread.new do
       loop { Thread.new(server.accept) { |c| echo_console(c) } }
     rescue IOError, SystemCallError
       nil
     end
-    @session = SandboxClient.connect(path).sandbox("a").attach_session
+    @session = connect(path)
     @threads = []
   end
 
@@ -244,6 +267,12 @@ class AttachConcurrentTest < Minitest::Test
     @session.close
     @server.close
     FileUtils.remove_entry(@dir)
+    helper_works
+  end
+
+  # A fault of the fake helper is what a test fails with, not what came of it.
+  def helper_works
+    flunk "the fake helper broke: #{@broken.full_message(highlight: false)}" if @broken
   end
 
   def background(&block)
@@ -274,6 +303,8 @@ class AttachConcurrentTest < Minitest::Test
     flunk "the session is stuck"
   rescue StandardError => e
     e
+  ensure
+    helper_works
   end
 
   def test_close_wakes_a_blocked_reader
@@ -326,6 +357,20 @@ class AttachConcurrentTest < Minitest::Test
     end
   end
 
+  # Nor is the rest of a line, with and without somebody who reads.
+  def test_a_reason_that_never_ends_is_not_waited_for
+    [false, true].each do |reads|
+      reader if reads
+      @session.resize(2, 24)
+      @session.instance_variable_get(:@conn).define_singleton_method(:send_msg) { |_| raise Errno::EPIPE }
+      began = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      assert_kind_of Errno::EPIPE, result(background { @session.send_input("x") })
+      assert_operator Process.clock_gettime(Process::CLOCK_MONOTONIC) - began, :<, 5
+      teardown
+      setup
+    end
+  end
+
   # Also with another writer: no frame of it comes between them.
   def test_a_large_input_goes_in_frames
     text = (0...40_000).map { |i| "#{i}\u20ac" }.join
@@ -361,6 +406,94 @@ class AttachConcurrentTest < Minitest::Test
     assert_equal "ok", result(writer)["type"]
     want = Array.new(INPUTS) { |i| (i % 3).zero? ? [i.to_s] * 2 : [i.to_s] }.flatten
     assert want == result(r), "the output is not whole or not in order"
+  end
+end
+
+# The same with WinPipe::PipeStream at both ends, off Windows: its own logic over
+# sockets that stand in for the pipe's handles. It has fewer methods than a socket.
+class AttachOverPipeStreamTest < AttachConcurrentTest
+  W = Nanosandbox::WinPipe
+
+  # The calls of the Win32 layer on a socket.
+  class SocketApi
+    def zeroed(size)
+      Fiddle::Pointer.malloc(size, Fiddle::RUBY_FREE)
+    end
+
+    def read(sock, mem, len, timeout, stop)
+      over(sock, :read, timeout, stop, W::ERROR_BROKEN_PIPE) do
+        data = sock.read_nonblock(len)
+        mem[0, data.bytesize] = data
+        data.bytesize
+      end
+    end
+
+    def write(sock, mem, len, timeout, stop)
+      over(sock, :write, timeout, stop, W::ERROR_NO_DATA) { sock.write_nonblock(mem[0, len]) }
+    end
+
+    def over(sock, way, timeout, stop, gone)
+      ends = timeout && now + timeout
+      loop do
+        return [0, W::ERROR_OPERATION_ABORTED, :stopped] if stop.call
+        return [0, W::ERROR_OPERATION_ABORTED, :interrupted] if Thread.pending_interrupt?
+        return [0, W::ERROR_OPERATION_ABORTED, :timeout] if ends && now > ends
+
+        begin
+          way == :read ? IO.select([sock], nil, nil, 0.02) : IO.select(nil, [sock], nil, 0.02)
+          return [yield, 0, :done]
+        rescue IO::WaitReadable, IO::WaitWritable
+          next
+        rescue EOFError, SystemCallError
+          return [0, gone, :failed]
+        end
+      end
+    end
+
+    def now
+      Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    end
+
+    def cancel_io(_sock); end
+
+    def close_handle(sock)
+      sock.close
+    end
+  end
+
+  Listener = Struct.new(:server) do
+    def accept
+      W::PipeStream.new(server.accept, "test", SocketApi.new)
+    end
+
+    def close
+      server.close
+    end
+  end
+
+  def setup
+    skip "the real pipe is tested" if Nanosandbox.windows?
+    begin
+      require "fiddle"
+    rescue LoadError
+      skip "fiddle is not available"
+    end
+    super
+  end
+
+  def teardown
+    super if @session
+  end
+
+  def serve(path)
+    Listener.new(super)
+  end
+
+  def connect(path)
+    session = super
+    conn = session.instance_variable_get(:@conn)
+    conn.instance_variable_set(:@sock, W::PipeStream.new(conn.sock, "test", SocketApi.new))
+    session
   end
 end
 
