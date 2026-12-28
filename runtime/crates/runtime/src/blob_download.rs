@@ -40,6 +40,9 @@ const PAUSE: Duration = Duration::from_millis(if cfg!(test) { 20 } else { 1000 }
 /// From when on a start says that nothing answers: not at each one of somebody offline.
 pub(crate) const OFFLINE: Duration = Duration::from_secs(24 * 3600);
 
+/// The first pause when the registry has too many requests.
+const BUSY: Duration = Duration::from_millis(if cfg!(test) { 40 } else { 2000 });
+
 /// Report every this many bytes.
 const PROGRESS_STEP: u64 = 256 * 1024;
 
@@ -64,8 +67,9 @@ pub(crate) fn with_timeouts(mut config: ClientConfig) -> ClientConfig {
 
 /// Why a try did not get the blob.
 enum Failed {
-    /// The connection, or a server that has trouble: another try may do.
-    Passing(String),
+    /// The connection, or a server that has trouble: another try may do, after this
+    /// pause.
+    Passing(String, Duration),
     /// It will be the same the next time.
     Final(String),
 }
@@ -93,36 +97,73 @@ fn timed_out(e: &(dyn std::error::Error + 'static)) -> bool {
     false
 }
 
-/// What the user reads of `e`.
-fn said(e: &OciDistributionError) -> String {
-    if timed_out(e) {
-        return "it went silent".to_string();
-    }
-    let limit = match e {
+/// What a registry means that has had too many requests.
+#[derive(Clone, Copy, PartialEq)]
+enum Limit {
+    /// So many in a second or a minute: a few seconds help.
+    Soon,
+    /// So many pulls of an account or an address in hours: waiting does not help, and
+    /// each try counts.
+    Pulls,
+}
+
+/// Whether `e` is that. (`oci-client` keeps no header of an answer, so what the registry
+/// says in `Retry-After` is not known here, and no status of a token server's.)
+fn limit(e: &OciDistributionError) -> Option<Limit> {
+    let text = e.to_string().to_lowercase();
+    let says = |any: &[&str]| any.iter().any(|w| text.contains(w));
+    let too_many = match e {
         OciDistributionError::ServerError { code, .. } => *code == 429,
         OciDistributionError::RegistryError { envelope, .. } => {
             let mut errors = envelope.errors.iter();
             errors.any(|e| e.code == OciErrorCode::Toomanyrequests)
         }
+        OciDistributionError::AuthenticationFailure(_) => {
+            says(&["toomanyrequests", "too many requests", "rate exceeded"])
+        }
         _ => false,
     };
-    match limit {
-        true => format!(
-            "{e}. The registry allows only so many pulls for each address in a certain time. \
-             Try again later, or sign in with `docker login`: an account has a limit of its own"
-        ),
-        false => e.to_string(),
+    let pulls = says(&["pull rate limit", "pull limit", "download rate limit"]);
+    match (too_many, pulls) {
+        (false, _) => None,
+        (true, true) => Some(Limit::Pulls),
+        (true, false) => Some(Limit::Soon),
     }
 }
 
-/// No answer, one that broke off, or a server that has trouble: another try may do. (Not
-/// 429: a limit is not over in a few seconds, and each try counts.)
+/// What the user reads of `e`.
+fn said(e: &OciDistributionError) -> String {
+    if timed_out(e) {
+        return "it went silent".to_string();
+    }
+    match limit(e) {
+        Some(Limit::Pulls) => format!(
+            "{e}. The registry allows only so many pulls for each address in a certain time. \
+             Try again later, or sign in with `docker login`: an account has a limit of its own"
+        ),
+        Some(Limit::Soon) => {
+            format!("{e}. The registry has too many requests at the moment: try again in a minute")
+        }
+        None => e.to_string(),
+    }
+}
+
+/// No answer, one that broke off, or a server that has trouble or too much to do: another
+/// try may do.
 fn passes(e: &OciDistributionError) -> bool {
     match e {
         OciDistributionError::RequestError(e) => e.status().is_none(),
-        OciDistributionError::ServerError { code, .. } => *code >= 500,
+        OciDistributionError::ServerError { code, .. } if *code >= 500 => true,
         OciDistributionError::IoError(_) => true,
-        _ => false,
+        _ => limit(e) == Some(Limit::Soon),
+    }
+}
+
+/// The first pause after `e`: `usual`, or more for a registry with too many requests.
+fn pause(e: &OciDistributionError, usual: Duration) -> Duration {
+    match limit(e) {
+        Some(_) => usual.max(BUSY),
+        None => usual,
     }
 }
 
@@ -194,6 +235,35 @@ fn nobody(e: &OciDistributionError) -> bool {
     false
 }
 
+/// Whether anything takes a connection at the registry of `image` within `limit`. The
+/// question itself can't tell when its time is up: Windows says only after about two
+/// seconds that a connection is refused, a name's addresses are tried one after the
+/// other, and a name server may be silent.
+pub(crate) async fn reachable(image: &Reference, http: bool, limit: Duration) -> bool {
+    let host = image.resolve_registry();
+    let port = host
+        .rsplit_once(':')
+        .and_then(|(_, p)| p.parse::<u16>().ok());
+    let at = match port {
+        Some(_) => host.to_string(),
+        None => format!("{host}:{}", if http { 80 } else { 443 }),
+    };
+    let connect = async {
+        let all = tokio::net::lookup_host(at).await.ok()?;
+        let all = all.map(|a| Box::pin(tokio::net::TcpStream::connect(a)));
+        let all: Vec<_> = all.collect();
+        if all.is_empty() {
+            return None;
+        }
+        futures_util::future::select_ok(all).await.ok()
+    };
+    tokio::time::timeout(limit, connect)
+        .await
+        .ok()
+        .flatten()
+        .is_some()
+}
+
 fn tried(why: String, tries: u32) -> String {
     match tries {
         1 => why,
@@ -222,7 +292,9 @@ pub(crate) async fn manifest(
         if refused.is_none() {
             if let Err(e) = client.auth(image, auth, RegistryOperation::Pull).await {
                 let why = format!("No token: {}", short(&said(&e)));
-                if matches!(auth, RegistryAuth::Basic(..)) && answered(&e) {
+                // (One that was turned away unread is no wrong one.)
+                let busy = limit(&e) == Some(Limit::Soon) && tries < most;
+                if matches!(auth, RegistryAuth::Basic(..)) && answered(&e) && !busy {
                     // Never the same password again: a few wrong ones can lock an
                     // account. The image may be a public one.
                     warn!("{image}: the sign-in is not taken; going on without it. {why}");
@@ -230,7 +302,7 @@ pub(crate) async fn manifest(
                     refused = Some(why.clone());
                 } else if tries < most {
                     warn!("{image}: {why}; trying again");
-                    tokio::time::sleep(PAUSE / 2 * tries).await;
+                    tokio::time::sleep(pause(&e, PAUSE / 2) * tries).await;
                     continue;
                 } else if out_of_reach(image, &e) {
                     return Err(NoManifest {
@@ -260,7 +332,7 @@ pub(crate) async fn manifest(
         }
         warn!("manifest of {image}: {why}; trying again");
         // (Shorter than for a blob: an image that is here already waits for it.)
-        tokio::time::sleep(PAUSE / 2 * tries).await;
+        tokio::time::sleep(pause(&e, PAUSE / 2) * tries).await;
     }
 }
 
@@ -277,7 +349,7 @@ impl From<OciDistributionError> for Failed {
             _ => false,
         };
         match missing || passes(&e) {
-            true => Failed::Passing(said(&e)),
+            true => Failed::Passing(said(&e), pause(&e, PAUSE)),
             false => Failed::Final(said(&e)),
         }
     }
@@ -323,13 +395,13 @@ pub(crate) async fn download(
                 Err(e) if from > 0 && again_whole => {
                     again_whole = false;
                     blob.start_over(&mut file).await.map_err(on_disk)?;
-                    failed = Some(Failed::Passing(e.to_string()));
+                    failed = Some(Failed::Passing(e.to_string(), PAUSE));
                 }
                 Err(e) => return Err(e.to_string()),
             }
         }
-        let why = match failed {
-            Some(Failed::Passing(why)) => why,
+        let (why, pause) = match failed {
+            Some(Failed::Passing(why, pause)) => (why, pause),
             Some(Failed::Final(why)) => return Err(why),
             None => continue,
         };
@@ -348,7 +420,7 @@ pub(crate) async fn download(
             "blob {} at {}/{total}: {why}; trying again",
             what.digest, blob.here
         );
-        tokio::time::sleep(PAUSE * tries).await;
+        tokio::time::sleep(pause * tries).await;
     }
 }
 

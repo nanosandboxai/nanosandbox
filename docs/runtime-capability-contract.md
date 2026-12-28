@@ -249,7 +249,11 @@ agent answered: exec-agent boot: rootfs patches: remove /etc: Is a directory (os
 error 21)`. The agent's lines count only when the console ended without the line by
 which the agent says that its boot is over (`NANOSB_BOOT_END_MARK`, taken out of the
 log; an agent from before gives no lines), so a workload's own are never among them.
-Each line is made one plain line of at most 300 characters. The first kind is
+What is needed to become the workload's user is tried before that line, in a process of
+its own. The line is only asked for by the supervisor, which takes it out
+(`SandboxConfig.hears_boot`): whoever uses the runtime crate directly never sees it.
+Each line is made one plain line of at most 300 characters; a longer one loses its
+middle, as the cause stands at its end. The first kind is
 forwarded to the supervisor's log on macOS and Linux and kept in memory from there,
 so the reason does not depend on where that log goes; on Windows it is read from the
 VM process's own log, and counts only under the same condition. A root that is a

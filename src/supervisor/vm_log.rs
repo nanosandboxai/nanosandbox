@@ -76,7 +76,7 @@ fn push(line: &str) {
     // Quoted in `state.json` and shown in terminals.
     let line = kernel_line(line).unwrap_or(line);
     let mut tail = TAIL.lock().unwrap_or_else(|e| e.into_inner());
-    keep(&mut tail, super::guest_text::clean(line));
+    keep(&mut tail, super::guest_text::clean_middle(line));
 }
 
 fn keep(tail: &mut VecDeque<String>, line: String) {
@@ -252,12 +252,13 @@ impl<R> Through<R> {
         self.line.extend_from_slice(boot);
         while let Some(end) = self.line.iter().position(|b| *b == b'\n') {
             let line: Vec<u8> = self.line.drain(..=end).collect();
-            let line = super::guest_text::clean(&String::from_utf8_lossy(&line));
+            let line = super::guest_text::clean_middle(&String::from_utf8_lossy(&line));
             if !line.is_empty() {
                 keep(&mut self.said.heard().lines, line);
             }
         }
-        if self.line.len() > 4096 {
+        // (A path alone can have 4096 bytes.)
+        if self.line.len() > 16 * 1024 {
             self.line.clear();
         }
     }
@@ -282,7 +283,7 @@ fn kernel_lines(log: &std::path::Path, start: u64) -> Vec<String> {
     let lines: Vec<String> = String::from_utf8_lossy(&text)
         .lines()
         .filter_map(kernel_line)
-        .map(super::guest_text::clean)
+        .map(super::guest_text::clean_middle)
         .filter(|l| !l.is_empty())
         .collect();
     lines[lines.len().saturating_sub(KEEP)..].to_vec()

@@ -1329,6 +1329,8 @@ struct BootConfig {
     disk: Option<DiskMode>,
     /// See [`folder_ran_sign`].
     ran_sign: Option<PathBuf>,
+    /// [`SandboxConfig::hears_boot`].
+    hears_boot: bool,
     /// Where single files are staged on every boot (`file_mounts`).
     files_dir: PathBuf,
 }
@@ -2378,6 +2380,7 @@ impl LibkrunRuntime {
                 docker: config.docker.clone(),
                 disk,
                 ran_sign: folder_ran_sign(config),
+                hears_boot: config.hears_boot,
                 files_dir: super::file_mounts::files_dir(&match bundle_path {
                     Some(b) => b.to_path_buf(),
                     None => nanosb_platform::sys::nanosb_home().join("bundles").join(id),
@@ -3046,11 +3049,8 @@ impl LibkrunRuntime {
 
         info!("Starting VM (next mode) for sandbox '{}'", id);
         if let Some(state) = self.lock_sandboxes().get_mut(id) {
-            let agent = state
-                .boot
-                .disk
-                .is_some()
-                .then(|| disk_agent_host_path(&extra_mounts));
+            let asks = state.boot.hears_boot && state.boot.disk.is_some();
+            let agent = asks.then(|| disk_agent_host_path(&extra_mounts));
             state.boot_end = agent.and_then(|a| super::disk_boot::boot_end_mark(&a));
         }
         // Before the workload does anything.

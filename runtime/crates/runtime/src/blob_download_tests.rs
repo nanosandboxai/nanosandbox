@@ -31,6 +31,8 @@ enum How {
     Unknown,
     /// The first time: this answer.
     StatusOnce(u16),
+    /// This answer so many times, with these words.
+    Says(u16, usize, &'static str),
     /// It sends each request to an address of its own, and the first of them answers
     /// this.
     ElsewhereOnce(u16),
@@ -266,6 +268,9 @@ fn serve(
             How::Status(code) => {
                 answer(&format!("{code} No"), "", b"{}", 2).ok();
             }
+            How::Says(code, times, says) if nth < times => {
+                answer(&format!("{code} No"), "", says.as_bytes(), says.len()).ok();
+            }
             How::StatusOnce(code) if nth == 0 => {
                 answer(&format!("{code} No"), "", b"{}", 2).ok();
             }
@@ -413,7 +418,7 @@ async fn an_answer_that_stays_the_same_is_asked_for_once() {
     for how in [
         How::Status(401),
         How::Status(403),
-        How::Status(429),
+        How::Says(429, usize::MAX, LIMIT),
         How::Wrong,
     ] {
         let home = tempfile::tempdir().unwrap();
@@ -492,7 +497,7 @@ async fn a_manifest_is_asked_for_again_only_when_that_may_help() {
 /// Of the manifest and of a layer alike.
 #[tokio::test]
 async fn a_pull_limit_says_what_helps() {
-    for how in [How::Manifest(429, 1, LIMIT), How::Status(429)] {
+    for how in [How::Manifest(429, 1, LIMIT), How::Says(429, 1, LIMIT)] {
         let home = tempfile::tempdir().unwrap();
         let r = registry(how, true, false);
         let why = pull(&r, home.path(), false).await.0.unwrap_err();
@@ -500,6 +505,45 @@ async fn a_pull_limit_says_what_helps() {
             assert!(why.contains(part), "{how:?}, no {part:?}: {why}");
         }
     }
+}
+
+/// As Amazon's public registry says it: so many in a second.
+const RATE: &str = r#"{"errors":[{"code":"TOOMANYREQUESTS","message":"Rate exceeded"}]}"#;
+
+#[tokio::test]
+async fn too_many_requests_are_waited_for() {
+    let always = usize::MAX;
+    for (how, asked, done) in [
+        // (The fourth is the layer.)
+        (How::Manifest(429, 2, RATE), 4, true),
+        (How::Manifest(429, 2, "slow down"), 4, true),
+        (How::Manifest(429, always, RATE), 3, false),
+        (How::Says(429, 2, RATE), 3, true),
+        (How::Says(429, always, RATE), 3, false),
+        (How::Token(429, 2, RATE, false), 4, true),
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let r = registry(how, true, false);
+        let start = std::time::Instant::now();
+        let got = pull(&r, home.path(), false).await.0;
+        assert_eq!(got.is_ok(), done, "{how:?}: {got:?}");
+        assert_eq!(r.asked.load(Ordering::SeqCst), asked, "{how:?}");
+        assert!(
+            start.elapsed() >= BUSY * 3,
+            "{how:?}: one pause, and a longer one"
+        );
+        if let Err(why) = got {
+            assert!(why.contains("Rate exceeded"), "{why}");
+            assert!(why.contains("try again in a minute"), "{why}");
+            assert!(!why.contains("docker login"), "{why}");
+        }
+    }
+    // A password that was turned away unread is sent again.
+    let home = tempfile::tempdir().unwrap();
+    let mut r = registry(How::Token(429, 2, RATE, false), true, false);
+    r.password = true;
+    assert_eq!(pull(&r, home.path(), false).await.0, Ok(()));
+    assert_eq!(r.passwords.load(Ordering::SeqCst), 3);
 }
 
 /// The registry only says 401 then: `oci-client` asks it without a token.
@@ -757,11 +801,18 @@ async fn nobody_there_is_told_once_the_image_is_a_day_old() {
     let free = TcpListener::bind("127.0.0.1:0").unwrap();
     let nobody = free.local_addr().unwrap().to_string();
     drop(free);
-    for (refuses, age, told) in [
-        (false, 2, false),
-        (false, 23, false),
-        (false, 25, true),
-        (true, 2, true),
+    // (Of the documentation's network: nothing answers, or the network is not reached.)
+    let nowhere = "192.0.2.1:81".to_string();
+    for (what, at, age, told) in [
+        // Windows takes about two seconds to say so, for each address of a name: the
+        // limit is over before.
+        ("refused", Some(&nobody), 2, false),
+        ("refused", Some(&nobody), 23, false),
+        ("refused", Some(&nobody), 25, true),
+        ("no answer to a connect", Some(&nowhere), 2, false),
+        ("no answer to a connect", Some(&nowhere), 25, true),
+        ("says no", None, 2, true),
+        ("takes the connection and is silent", None, 2, true),
     ] {
         let home = tempfile::tempdir().unwrap();
         let r = registry(How::BreaksOnce, true, false);
@@ -769,8 +820,11 @@ async fn nobody_there_is_told_once_the_image_is_a_day_old() {
         manager(&r, home.path(), false).pull(&image).await.unwrap();
         // The same image, of another registry.
         let mut other = registry(How::Manifest(403, usize::MAX, "no"), true, false);
-        if !refuses {
-            other.host = nobody.clone();
+        if let Some(at) = at {
+            other.host = at.clone();
+        }
+        if what.ends_with("silent") {
+            other.gone.store(true, Ordering::SeqCst);
         }
         let dir = |host: &str| match cfg!(windows) {
             true => home.path().join("manifests").join(host.replace(':', "_")),
@@ -784,7 +838,7 @@ async fn nobody_there_is_told_once_the_image_is_a_day_old() {
         let start = manager.pull_for_start(&image, PullPolicy::Always).await;
         start.unwrap();
         let notice = manager.older_notice();
-        assert_eq!(notice.is_some(), told, "{refuses} {age}: {notice:?}");
+        assert_eq!(notice.is_some(), told, "{what}, {age} h: {notice:?}");
     }
 }
 

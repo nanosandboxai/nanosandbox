@@ -491,7 +491,8 @@ fn a_boot_that_the_guest_ends_says_why() {
     std::fs::write(&note, "note").unwrap();
     let copy = RootfsPatch::CopyFile {
         from: note.to_str().unwrap().into(),
-        to: "/proc/nsb/note.txt".into(),
+        // The cause stands behind it.
+        to: format!("/proc/nsb/{}.txt", "n".repeat(240)),
         mode: None,
     };
     let remove = RootfsPatch::Remove {
@@ -499,8 +500,8 @@ fn a_boot_that_the_guest_ends_says_why() {
         recursive: false,
     };
     for (what, patch, says) in [
-        ("copy", copy, "copy a file to /proc/nsb/note.txt: "),
-        ("remove", remove, "remove /etc: "),
+        ("copy", copy, "copy a file to /proc/nsb/nnn"),
+        ("remove", remove, "remove /etc: Is a directory"),
     ] {
         let sb = Named::new(&format!("why-{what}"));
         let mut spec = spec(&sb, "sleep 600");
@@ -513,8 +514,19 @@ fn a_boot_that_the_guest_ends_says_why() {
             for part in ["(code 125)", "exec-agent boot: rootfs patches: ", says] {
                 assert!(told.contains(part), "no {part:?} in: {told}");
             }
+            assert!(told.trim_end().ends_with(')'), "cut off: {told}");
         }
     }
+
+    // Nobody can be this user.
+    let sb = Named::new("why-user");
+    let mut spec_ = spec(&sb, "sleep 600");
+    spec_.user = Some("4294967295:4294967295".into());
+    let told = client.create(spec_).expect_err("no such user").to_string();
+    assert!(
+        told.contains("exec-agent boot: drop to uid 4294967295: "),
+        "{told}"
+    );
 
     // Its program is not there.
     let sb = Named::new("why-none");

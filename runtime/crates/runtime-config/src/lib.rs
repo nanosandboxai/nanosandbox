@@ -300,6 +300,12 @@ pub struct SandboxConfig {
     #[serde(default, skip_serializing)]
     pub disk_dir: Option<std::path::PathBuf>,
 
+    /// Whoever starts this reads the console through what takes out the line that ends
+    /// the boot ([`BOOT_END_ENV`]): only then the guest writes it. Set by the
+    /// supervisor at boot, never part of a stored config.
+    #[serde(default, skip_serializing)]
+    pub hears_boot: bool,
+
     /// Console I/O specification for next mode.
     /// Ignored in legacy mode.
     #[serde(default, skip_serializing)]
@@ -418,6 +424,7 @@ impl Default for SandboxConfig {
             disk_quota_mb: 0,
             fresh_rootfs: false,
             disk_dir: None,
+            hears_boot: false,
             console: None,
             extra_mounts: Vec::new(),
             vsock_socket: None,

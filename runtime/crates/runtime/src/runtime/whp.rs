@@ -917,7 +917,10 @@ impl WhpRuntime {
             ws.bundle_host()?;
             spec.env.insert("NANOSB_WORKSPACE".into(), ws.guest_plan());
         }
-        sb.boot_end = super::disk_boot::boot_end_mark(&agent);
+        sb.boot_end = config
+            .hears_boot
+            .then(|| super::disk_boot::boot_end_mark(&agent))
+            .flatten();
         let mut extra_mounts = workspace_mounts(&config, sb.workspace.as_deref(), extra_mounts);
         // Live mounts (`mount_add`) link host dirs into this share with
         // junctions; links of an earlier boot are gone in the guest, so

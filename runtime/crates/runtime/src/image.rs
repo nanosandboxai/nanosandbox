@@ -1095,6 +1095,14 @@ impl ImageManager {
             .unwrap_or(&self.default_client)
     }
 
+    /// Whether the registry is asked without TLS.
+    fn is_http(&self, registry: &str) -> bool {
+        match self.registry_configs.iter().rfind(|c| c.host == registry) {
+            Some(own) => own.insecure,
+            None => self.registry_clients.contains_key(registry),
+        }
+    }
+
     /// [`Self::get_client`], a new one that has no sign-in.
     fn stranger(&self, registry: &str) -> Result<Client> {
         let own = self.registry_configs.iter().rfind(|c| c.host == registry);
@@ -1386,9 +1394,26 @@ impl ImageManager {
         let auth = self.get_auth(&image_ref.registry).await;
         let got = if for_start && self.whole(&image_ref).is_some() {
             let limit = blob_download::ASK;
+            let http = self.is_http(&image_ref.registry);
+            let reached = blob_download::reachable(&reference, http, limit);
             let ask = self.manifest(&mut client, &image_ref, &auth, 1);
-            let got = tokio::time::timeout(limit, ask).await;
-            got.unwrap_or_else(|_| Err(format!("no answer within {} s", limit.as_secs()).into()))
+            let ask = tokio::time::timeout(limit, ask);
+            tokio::pin!(reached, ask);
+            let mut there = false;
+            // (Both have the same limit, and the answer ends it.)
+            let got = tokio::select! {
+                got = &mut ask => got,
+                is = &mut reached => {
+                    there = is;
+                    ask.await
+                }
+            };
+            got.unwrap_or_else(|_| {
+                Err(NoManifest {
+                    why: format!("no answer within {} s", limit.as_secs()),
+                    nobody: !there,
+                })
+            })
         } else {
             let tries = blob_download::TRIES;
             self.manifest(&mut client, &image_ref, &auth, tries).await
