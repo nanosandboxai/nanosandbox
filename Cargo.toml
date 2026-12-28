@@ -24,6 +24,8 @@ members = [
     "crates/ext4",
     # Volume checkpoints: a disk image as encrypted blocks (no VM, no network).
     "crates/volume",
+    # Sharing volumes with the cloud: the process that sends and fetches (no VM, no FFI).
+    "crates/volume-sync",
     # Language SDKs.
     "sdk/rust",
     # Desktop app (Tauri 2) Rust core; protocol client only, no FFI.
@@ -81,6 +83,7 @@ nanosb-client = { path = "crates/client" }
 nanosb-host = { path = "crates/host" }
 nanosb-commands = { path = "crates/commands" }
 nanosb-platform = { path = "crates/platform" }
+nanosb-volume-sync = { path = "crates/volume-sync" }
 
 # Async runtime
 tokio = { version = "1", features = ["full"] }

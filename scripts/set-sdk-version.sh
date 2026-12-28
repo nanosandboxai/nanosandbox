@@ -40,7 +40,7 @@ CS_RUNTIME="sdk/dotnet/nanosandbox/ManagedRuntime.cs"
 CARGO_PACKAGES=(
   nanosb-cli nanosandbox-sdk nanosb-protocol nanosb-platform nanosb-client
   nanosb-host nanosb-commands nanosb-conformance nanosb-desktop nanosb-mcp-broker
-  nanosb-ext4 nanosb-volume sandbox gateway runtime runtime-config libkrun-sys
+  nanosb-ext4 nanosb-volume nanosb-volume-sync sandbox gateway runtime runtime-config libkrun-sys
 )
 
 read_version() {

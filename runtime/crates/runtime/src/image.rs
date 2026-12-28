@@ -940,6 +940,12 @@ pub fn warm_registry_roots() {
     crate::tls_roots::warm_registry_roots();
 }
 
+/// The root certificates (DER) that connections of this program trust (see `tls_roots`).
+pub fn trusted_roots() -> Vec<Vec<u8>> {
+    let roots = crate::tls_roots::registry_roots().into_iter();
+    roots.map(|root| root.data).collect()
+}
+
 /// Builds an OCI client that verifies registries against the explicit trust
 /// store of [`crate::tls_roots`] (`tls_certs_only`) and that gives up on a
 /// silent connection ([`blob_download::with_timeouts`]), so `reqwest` never builds
