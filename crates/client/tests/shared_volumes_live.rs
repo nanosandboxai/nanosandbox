@@ -1,8 +1,8 @@
-//! Shared volumes with real microVMs, on macOS (HVF) and Linux (KVM), through
-//! the helper: what one sandbox writes is in the next one, one writer at a
+//! Shared volumes with real microVMs, on macOS (HVF), Linux (KVM) and Windows (WHP),
+//! through the helper: what one sandbox writes is in the next one, one writer at a
 //! time, versions, copies, and the first contents of a home. How a disk is saved
-//! depends on the file system under `/tmp`: run it on one that clones (APFS,
-//! Btrfs, XFS) and on one that does not (ext4).
+//! depends on the file system of the temp folder (`/tmp` on Unix): run it on one that
+//! clones (APFS, Btrfs, XFS) and on one that does not (ext4, NTFS).
 //!
 //!   (build and codesign `nanosb-runtime` as for `unix_disk_live`)
 //!   NANOSB_RUNTIME_BIN=target/release/nanosb-runtime \
@@ -11,8 +11,6 @@
 //! Needs libkrun + libkrunfw, gvproxy, the exec agent and internet access
 //! (image pull). Everything lies in a `NANOSB_HOME` of its own, which
 //! `NANOSB_TEST_KEEP=1` keeps.
-#![cfg(unix)]
-
 use std::path::PathBuf;
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
@@ -32,7 +30,11 @@ struct Daemon {
 impl Daemon {
     fn start(tag: &str) -> Daemon {
         // Short: the socket paths must fit a sockaddr_un.
-        let dir = PathBuf::from(format!("/tmp/nsbv-{tag}-{}", std::process::id()));
+        let tmp = match cfg!(unix) {
+            true => PathBuf::from("/tmp"),
+            false => std::env::temp_dir(),
+        };
+        let dir = tmp.join(format!("nsbv-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let socket = dir.join("helper.sock");
@@ -113,8 +115,12 @@ fn refused(r: Result<Sandbox, Error>) -> String {
 }
 
 /// Whether the file system of `d` makes a copy that shares its blocks (APFS,
-/// Btrfs, XFS), so that a disk can be saved while it is written to.
+/// Btrfs, XFS), so that a disk can be saved while it is written to. On Windows the
+/// runtime never does.
 fn clones(d: &Daemon) -> bool {
+    if cfg!(windows) {
+        return false;
+    }
     let (from, to) = (d.dir.join("probe"), d.dir.join("probe-copy"));
     std::fs::write(&from, vec![1u8; 1 << 16]).unwrap();
     let how = if cfg!(target_os = "macos") {
@@ -132,7 +138,7 @@ fn without_clones_a_volume_is_saved_when_nobody_writes() {
     let d = Daemon::start("w");
     if clones(&d) {
         eprintln!(
-            "not run: this file system clones; NANOSB_HOME must lie on one that does not (ext4)"
+            "not run: this file system clones; NANOSB_HOME must lie on one that does not (ext4, NTFS)"
         );
         return;
     }

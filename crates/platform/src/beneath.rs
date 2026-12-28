@@ -504,9 +504,11 @@ mod imp {
                 uid: uid.unwrap_or(st.st_uid),
                 gid: gid.unwrap_or(st.st_gid),
                 mode: mode.unwrap_or(own) & 0o7777,
-                modified: (st.st_mtime as i64, st.st_mtime_nsec as i64),
+                modified: (st.st_mtime, st.st_mtime_nsec),
                 names: st.st_nlink as u64,
-                id: (st.st_dev as u64, st.st_ino as u64),
+                // (The device is an `i32` on macOS.)
+                #[allow(clippy::unnecessary_cast)]
+                id: (st.st_dev as u64, st.st_ino),
                 xattrs: attributes,
                 file: open
                     .filter(|_| matches!(kind_of(own), Kind::File { .. }))
