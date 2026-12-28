@@ -298,6 +298,7 @@ td .desc{color:var(--text-subtle);overflow:hidden;text-overflow:ellipsis;display
 .dlg .row.top{align-items:flex-start}.dlg .row .field.ml{height:64px}.dlg .row .field.ml.big{height:120px}.dlg .warnbox{margin:0 0 6px;padding:6px 10px;border-radius:6px;background:rgba(252,211,77,.08);color:var(--warn);font-size:12px}
 .dlg .row .help.caution{color:var(--warn)}
 .dlg.tall{max-height:660px;display:flex;flex-direction:column}.dlg.tall .bd{overflow:auto;min-height:0}
+.dlg .endnote{display:grid;gap:8px;justify-items:start;margin-top:14px;padding:8px 10px;border-radius:6px;background:rgba(252,211,77,.1);color:var(--text);font-size:12px;line-height:1.5;overflow-wrap:anywhere}.dlg .endnote code{font:11.5px var(--mono)}
 .dlg .pushes{border-top:1px solid var(--border-subtle);padding:8px 0}
 .dlg .pushes .hd{display:flex;align-items:center;gap:6px;font-size:12.5px;color:var(--text-subtle)}.dlg .pushes .hd .n{margin-left:auto;font:11.5px var(--mono);color:var(--text-muted)}
 .dlg .pushes .cm,.dlg .pushes .f{display:flex;gap:8px;padding:2px 0 2px 18px;font:12px var(--mono);color:var(--text-muted);white-space:nowrap}
@@ -430,7 +431,7 @@ td .desc{color:var(--text-subtle);overflow:hidden;text-overflow:ellipsis;display
 .dr .cap{font-size:10.5px;text-transform:uppercase;letter-spacing:.08em;color:var(--text-muted);font-weight:600}
 .dr .lr{border:1px solid var(--border);border-radius:8px;background:var(--bg-elevated);padding:8px 12px 9px}.dr .lr .g{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-top:6px}
 .dr .lr .k,.dr .mx .k{font-size:11px;color:var(--text-muted)}.dr .lr .v{font-size:13px;font-weight:600;margin-top:1px;white-space:nowrap}
-.dr .lr .why{display:flex;gap:8px;align-items:flex-start;margin-top:10px;padding-top:9px;border-top:1px solid var(--border-subtle);font-size:12px;line-height:17px;color:var(--text-subtle)}.dr .lr .why svg{color:var(--err);margin-top:1px}
+.dr .lr .why{display:flex;gap:8px;align-items:flex-start;margin-top:10px;padding-top:9px;border-top:1px solid var(--border-subtle);font-size:12px;line-height:17px;color:var(--text-subtle)}.dr .lr .why svg{color:var(--err);margin-top:1px}.dr .lr .why.plain svg{color:var(--text-muted)}
 .dr .mx{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));border:1px solid var(--border);border-radius:8px;background:var(--bg-elevated)}.dr .mx>div{padding:8px 10px 6px;min-width:0}.dr .mx>div+div{border-left:1px solid var(--border-subtle)}
 .dr .mx .v{font-size:13px;font-weight:600;white-space:nowrap}.dr .mx .v small{font-weight:400;font-size:11px;color:var(--text-muted)}.dr .mx svg{display:block;width:100%;height:18px;margin-top:4px;fill:none;stroke:var(--accent-2);stroke-width:1.4;stroke-linejoin:round;stroke-linecap:round}.dr .mx svg .ar{fill:rgba(139,123,255,.12);stroke:none}
 .dr .kv2{display:grid;grid-template-columns:58px minmax(0,1fr);gap:4px 10px;margin-top:6px;font-size:12px}.dr .kv2>span:nth-child(odd){color:var(--text-muted)}.dr .kv2>span:nth-child(even){color:var(--text-subtle);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.dr .kv2 .mono{font:11.5px var(--mono)}.dr .kv2 .chip{vertical-align:1px}
@@ -512,6 +513,7 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
   <button data-s="ws-stop">1e · Stopping, restarting, paused</button>
   <button data-s="ws-conv">1f · Conversations</button>
   <button data-s="win-title">1g · Windows title bar</button>
+  <button data-s="ws-unseen">1h · Ended without a word</button>
   <button data-s="sb">2 · Sandboxes</button>
   <button data-s="sb-busy">2a · Row action in flight</button>
   <button data-s="sb-bulk">2b · Bulk delete</button>
@@ -520,6 +522,7 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
   <button data-s="sb-dr-menu">2c″ · Drawer: ••• menu</button>
   <button data-s="sb-dr-states">2c‴ · Drawer: header and log states</button>
   <button data-s="save-failed">2c⁗ · Work that can't be saved</button>
+  <button data-s="ends-with-run">2c⁗⁗ · Files that end with the run</button>
   <button data-s="new">3 · New sandbox</button>
   <button data-s="new-res">3e · New sandbox: resources, credentials</button>
   <button data-s="new-invalid">3b · Invalid field</button>
@@ -872,6 +875,29 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
           <div class="pane loading">
             <div class="ph"><span class="dot"></span><span class="n">codex</span><span class="m">9b01ce</span><span class="chip br">nanosb/9b01ce</span><span class="chip">gpt-5</span><span class="act"><span class="ib" title="More"><svg class="b"><use href="#b-more"/></svg></span></span></div>
             <div class="term"><div class="steps" role="status"><div class="st ok"><svg class="b"><use href="#b-check"/></svg><span>Cloning project</span><span class="t">0.4 s</span></div><div class="st ok"><svg class="b"><use href="#b-check"/></svg><span>Preparing sandbox</span><span class="t">0.2 s</span></div><div class="st ok"><svg class="b"><use href="#b-check"/></svg><span>Checking resources</span><span class="t">0.1 s</span></div><div class="st ok"><svg class="b"><use href="#b-check"/></svg><span>Image</span><span class="t">0.2 s</span><span class="det">cached</span></div><div class="st ok"><svg class="b"><use href="#b-check"/></svg><span>Root filesystem</span><span class="t">0.9 s</span></div><div class="st ok"><svg class="b"><use href="#b-check"/></svg><span>Network</span><span class="t">0.1 s</span></div><div class="st ok"><svg class="b"><use href="#b-check"/></svg><span>Starting microVM</span><span class="t">0.1 s</span></div><div class="st ok"><svg class="b"><use href="#b-check"/></svg><span>Guest boot</span><span class="t">1.8 s</span></div><div class="st ok"><svg class="b"><use href="#b-check"/></svg><span>Starting agent</span><span class="t">0.6 s</span></div><div class="st ok"><svg class="b"><use href="#b-check"/></svg><span>Attaching terminal</span><span class="t">0.2 s</span></div><div class="st now"><svg class="b"><use href="#b-spin"/></svg><span>Starting Codex</span><span class="t">6.2 s</span><span class="det">Continuing the last conversation · Starting background server...</span></div><div class="foot"><span class="btn text">Show terminal</span></div></div><div class="logrow"></div></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div slot="status"></div>
+</div>
+</section>
+
+<section class="screen" id="ws-unseen" data-note="A sandbox whose supervisor went without a word: the computer restarted, or its process was killed. Nobody saw how it ended (the runtime's 255 means “not known”), so it is not shown as a failure: the state view (1c) with the heading Stopped, the sentence in the plain text colour (no exit code, no log lines), and the actions of a stopped sandbox. A stop that the app asked for reads “The sandbox is not running.” as ever; a sandbox that was still starting is Failed, with the same sentence. The drawer's Last run card (2c‴) says it with the info icon, and — for the exit code.">
+<div class="win" data-rail="ws">
+  <div slot="title"></div>
+  <div class="body"><div slot="rail"></div>
+    <div class="main">
+      <div class="ws-bar">
+        <div class="tabs"><span class="tab">Tabs</span><span class="tab on">Grid</span><span class="tab">Zoom</span></div>
+        <span class="muted" style="color:var(--text-muted);font-size:12px">1 panel</span>
+      </div>
+      <div class="ws" style="grid-template-columns:1fr">
+        <div class="grid" style="flex:1;grid-template-columns:1fr;grid-template-rows:1fr">
+          <div class="pane loading">
+            <div class="ph"><span class="dot i"></span><span class="n">codex</span><span class="m">9b01ce</span><span class="chip">Stopped</span><span class="act"><span class="ib" title="More"><svg class="b"><use href="#b-more"/></svg></span></span></div>
+            <div class="term"><div class="steps bare" role="status"><div class="head">Stopped</div><div class="msg plain" title="It ended without a word: the computer restarted, or its process was killed.">It ended without a word: the computer restarted, or its process was killed.</div><div class="foot"><span class="split" style="flex:none"><span class="btn primary">Start</span><span class="btn primary chev" title="More ways to start"><svg class="b s"><use href="#b-chev"/></svg></span></span><span class="btn">Recreate</span><span class="btn text">Show log</span><span class="btn text">Close pane</span></div></div><div class="logrow"></div></div>
           </div>
         </div>
       </div>
@@ -1274,7 +1300,7 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
   <div slot="status"></div>
 </div>
 </section>
-<section class="screen" id="sb-dr-states" data-note="2c‴ · Header variants and Recent logs states (each cell is the drawer at its 420 px minimum; same two-line header as 2c: name and actions + close on line 1, the status line under it). Starting: the status line reads “Starting · <the boot phase label from state.json boot> · 12 s” (no second spinner there); the actions are Open terminal (filled, as when running: its pane shows the boot's steps and attaches once the sandbox runs) and Stop (nsb-button, default style; the stop asked for, as the row's Kill path for a starting sandbox) and •••. Error: status “Failed · exit 1 · 3 min ago” with Failed in --err; Start (filled) + Show log (nsb-button: opens the Logs tab scrolled to the end; no dialog); the Last run card carries the reason. Paused: Resume (filled) + the Stop icon button + •••; status “Paused”. Restarting: the Restart icon button shows the spinner, named “Restarting claude-a3f9c1” with aria-busy; Open terminal, Stop and ••• are off with the tooltip “claude-a3f9c1 is restarting” until it runs again. Stopping (after Stop, Kill, Remove or Recreate, asked for anywhere): the same with the spinner on Stop and the status “Stopping”, until it really stopped; past 30 s (50 s on Windows) the status adds “taking longer than usual” and Kill appears (its only place in the drawer); not while a save of its work moves on (Windows): then the status adds “Saving its work · 128 MB” and there is no Kill, until the save stalls (20 s without progress) or after 2 h. Pausing: the running buttons, all off; Resuming: Resume shows the spinner and “Resuming”. The × is always on and takes the focus of a button that went off. Files on a paused sandbox says “web-preview is paused. Resume it first.” and Upload is off. Recent logs, nothing written yet: “No output yet” (muted, inside the box). Recent logs, read failed: “Couldn't read the log.” muted inside the box, the raw reason (errorText) as its tooltip, and Try again (nsb-button text) at the line's right end that reads the tail again; no notification for it, no red banner, no role=alert. Open Logs tab stays under the box in both. Long name at 420 px: opencode-91aa4e-feature-branch truncates with an ellipsis (tooltip = full name) while Open terminal, Restart, Stop, ••• and x keep their size and place; the name never wraps. Tabs and the rest of Overview are left out of the cells only to keep the strip short; they are as in 2c / 2c′.">
+<section class="screen" id="sb-dr-states" data-note="2c‴ · Header variants and Recent logs states (each cell is the drawer at its 420 px minimum; same two-line header as 2c: name and actions + close on line 1, the status line under it). Starting: the status line reads “Starting · <the boot phase label from state.json boot> · 12 s” (no second spinner there); the actions are Open terminal (filled, as when running: its pane shows the boot's steps and attaches once the sandbox runs) and Stop (nsb-button, default style; the stop asked for, as the row's Kill path for a starting sandbox) and •••. Error: status “Failed · exit 1 · 3 min ago” with Failed in --err; Start (filled) + Show log (nsb-button: opens the Logs tab scrolled to the end; no dialog); the Last run card carries the reason. Ended without a word (1h): Stopped without an exit code, and the Last run card says so with the info icon in the muted colour. Paused: Resume (filled) + the Stop icon button + •••; status “Paused”. Restarting: the Restart icon button shows the spinner, named “Restarting claude-a3f9c1” with aria-busy; Open terminal, Stop and ••• are off with the tooltip “claude-a3f9c1 is restarting” until it runs again. Stopping (after Stop, Kill, Remove or Recreate, asked for anywhere): the same with the spinner on Stop and the status “Stopping”, until it really stopped; past 30 s (50 s on Windows) the status adds “taking longer than usual” and Kill appears (its only place in the drawer); not while a save of its work moves on (Windows): then the status adds “Saving its work · 128 MB” and there is no Kill, until the save stalls (20 s without progress) or after 2 h. Pausing: the running buttons, all off; Resuming: Resume shows the spinner and “Resuming”. The × is always on and takes the focus of a button that went off. Files on a paused sandbox says “web-preview is paused. Resume it first.” and Upload is off. Recent logs, nothing written yet: “No output yet” (muted, inside the box). Recent logs, read failed: “Couldn't read the log.” muted inside the box, the raw reason (errorText) as its tooltip, and Try again (nsb-button text) at the line's right end that reads the tail again; no notification for it, no red banner, no role=alert. Open Logs tab stays under the box in both. Long name at 420 px: opencode-91aa4e-feature-branch truncates with an ellipsis (tooltip = full name) while Open terminal, Restart, Stop, ••• and x keep their size and place; the name never wraps. Tabs and the rest of Overview are left out of the cells only to keep the strip short; they are as in 2c / 2c′.">
 <div class="drstrip">
   <div class="cell"><span class="lab">Starting</span>
     <aside class="dr">
@@ -1295,6 +1321,17 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
       <div class="bd"><div class="lr"><div class="cap">Last run</div>
           <div class="g"><div><div class="k">Ran for</div><div class="v">4 s</div></div><div><div class="k">Stopped</div><div class="v">Today 15:47</div></div><div><div class="k">Exit code</div><div class="v">1</div></div></div>
           <div class="why"><svg class="b s"><use href="#b-warn"/></svg><span>The VM exited (code 1): Couldn't find or load libkrunfw.5.dylib</span></div></div></div>
+    </aside></div>
+  <div class="cell"><span class="lab">Ended without a word</span>
+    <aside class="dr">
+      <div class="hd">
+            <div class="l1"><span class="dot i"></span><h3 title="opencode-91aa4e">opencode-91aa4e</h3><div class="acts"><span class="btn primary"><svg class="b s"><use href="#b-play"/></svg>Start</span><span class="ib" title="More actions (⌘.)" aria-label="More actions (⌘.)"><svg class="b"><use href="#b-more"/></svg></span></div><span class="ib x" title="Close details (Esc)" aria-label="Close details (Esc)"><svg class="b"><use href="#b-x"/></svg></span></div>
+            <div class="stl"><span>Stopped</span><span class="m">·</span><span title="Today 14:02">2 h ago</span></div>
+          </div>
+      
+      <div class="bd"><div class="lr"><div class="cap">Last run</div>
+          <div class="g"><div><div class="k">Ran for</div><div class="v">1 h 12 min</div></div><div><div class="k">Stopped</div><div class="v">Today 14:02</div></div><div><div class="k">Exit code</div><div class="v">—</div></div></div>
+          <div class="why plain"><svg class="b s"><use href="#b-info"/></svg><span>It ended without a word: the computer restarted, or its process was killed.</span></div></div></div>
     </aside></div>
   <div class="cell"><span class="lab">Paused</span>
     <aside class="dr">
@@ -1380,7 +1417,7 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
 </div>
 </section>
 
-<section class="screen" id="unsaved-work" data-note="2c⁗′ · Windows, where a sandbox's work lives on its own disk (the isolated workspace) and no clone is on the host: Remove (table, drawer, Prune) of a sandbox whose work is not all in its project answers UnsavedWork; nothing was removed. The kit danger dialog, Cancel focused: “claude-a3f9c1's work is only on its disk”, the core's sentence with what stayed and why, then “Save and remove starts it without its workload, stops it to save its work, then removes it.” Save and remove (a plain button) does that (no agent runs; the row says Saving its work); if the save is still not complete the dialog comes again with what is missing. Remove and lose its work (solid danger) removes it anyway. Cancel keeps it. What saving again does not change (UnsavedWorkStuck: a commit that fails, a repository inside the project, names git refuses, a start that fails) gets no Save and remove: the text says what to fix in the sandbox.">
+<section class="screen" id="unsaved-work" data-note="2c⁗′ · Windows, where a sandbox's work lives on its own disk (the isolated workspace) and no clone is on the host: Remove (table, drawer, Prune) of a sandbox whose work is not all in its project answers UnsavedWork; nothing was removed. The kit danger dialog, Cancel focused: “claude-a3f9c1's work is only on its disk”, the core's sentence with what stayed and why, then “Save and remove starts it without its workload, stops it to save its work, then removes it.” Save and remove (a plain button) does that (no agent runs; the row says Saving its work); if the save is still not complete the dialog comes again with what is missing. Remove and lose its work (solid danger) removes it anyway. Cancel keeps it. What saving again does not change (UnsavedWorkStuck: a commit that fails, a repository inside the project, names git refuses, a start that fails) gets no Save and remove: the text says what to fix in the sandbox. When its last save was complete: #saved-work.">
 <div class="win" data-rail="sandboxes">
   <div slot="title"></div>
   <div class="body"><div slot="rail"></div><div class="main"></div></div>
@@ -1388,6 +1425,45 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
     <header><h3>claude-a3f9c1's work is only on its disk</h3></header>
     <div class="bd">Its work is not all in the project (the changes in /work/tools could not be committed; no progress for 20 s). Save and remove starts it without its workload, stops it to save its work, then removes it.</div>
     <footer><span class="btn">Cancel</span><span class="btn">Save and remove</span><span class="btn dsolid">Remove and lose its work</span></footer>
+  </div></div>
+  <div slot="status"></div>
+</div>
+</section>
+
+<section class="screen" id="saved-work" data-note="2c⁗″ · Windows, a sandbox that works on its own disk and whose last save was complete: Remove answers SavedWork and nothing was removed. The same dialog as #unsaved-work, never skipped: a save does not bring everything. The core's sentence with the ref and commit that hold the work and what no save brings (files git ignores, anything written after the save); only Cancel (focused) and Remove anyway (solid danger).">
+<div class="win" data-rail="sandboxes">
+  <div slot="title"></div>
+  <div class="body"><div slot="rail"></div><div class="main"></div></div>
+  <div class="scrim dlg-scrim"><div class="dlg confirm">
+    <header><h3>Remove claude-a3f9c1 and its disk?</h3></header>
+    <div class="bd">Its last save brought its commits to the project as refs/nanosb/a1b2c3d4 (commit 0123456789ab), but not the files git ignores, nor anything written after the save: those are only on its disk. Copy out what you need.</div>
+    <footer><span class="btn">Cancel</span><span class="btn dsolid">Remove anyway</span></footer>
+  </div></div>
+  <div slot="status"></div>
+</div>
+</section>
+
+<section class="screen" id="recreate-own-disk" data-note="2c⁗‴ · Windows, Recreate (drawer •••, the pane's state view, Apply and recreate) of a sandbox that works on its own disk (made by 0.4.0-rc1 to rc5): the usual Recreate confirm, but the body says what the new sandbox won't have, in the core's words, and the button says Recreate anyway (Apply and recreate anyway). It keeps the agent's conversations and sign-ins.">
+<div class="win" data-rail="sandboxes">
+  <div slot="title"></div>
+  <div class="body"><div slot="rail"></div><div class="main"></div></div>
+  <div class="scrim dlg-scrim"><div class="dlg confirm">
+    <header><h3>Recreate claude-a3f9c1?</h3></header>
+    <div class="bd">The sandbox stops and is created again from its saved settings. Its last save brought its commits to the project as refs/nanosb/a1b2c3d4 (commit 0123456789ab), but not the files git ignores, nor anything written after the save: those are only on its disk. Copy out what you need. The new sandbox works in a clone of the project and does not have this. The agent's conversations and sign-ins stay.</div>
+    <footer><span class="btn">Cancel</span><span class="btn dsolid">Recreate anyway</span></footer>
+  </div></div>
+  <div slot="status"></div>
+</div>
+</section>
+
+<section class="screen" id="ends-with-run" data-note="2c⁗⁗ · A sandbox that nanosb v0.3.0 started: its disk lasts only as long as its run (SandboxRow.ends_with_run, the core's text, the same as the CLI's and the TUI's). Every confirm that ends the run (Stop, Kill, Remove, Recreate, Stop and delete of several: one note each; also Apply and recreate) has the note under its text: which files go, the command that copies them as code, and Copy command (the kit's small button) for a terminal. Stop asks only for such a sandbox. Restart asks too: it goes on in the same run with its files, and its text says that they are lost if it can't start again; so do Restart now and Delete and restart. The palette's /stop and /restart ask the same.">
+<div class="win" data-rail="sandboxes">
+  <div slot="title"></div>
+  <div class="body"><div slot="rail"></div><div class="main"></div></div>
+  <div class="scrim dlg-scrim"><div class="dlg confirm">
+    <header><h3>Stop web-preview?</h3></header>
+    <div class="bd">The sandbox shuts down.<div class="endnote"><span>An older nanosb runs 'web-preview', and all its files outside mounted folders (/root, installed packages) end with that run. While it runs, <code>cp -Rp /Users/me/.nanosandbox/bundles/138489cd-d368-4a68-8371-9e1069518001/rootfs web-preview-files</code> copies its whole disk into the current folder. To bring files back, put them into a folder that is mounted into the sandbox (its project, a volume).</span><span class="btn sm"><svg class="b s"><use href="#b-copy"/></svg>Copy command</span></div></div>
+    <footer><span class="btn">Cancel</span><span class="btn dsolid">Stop</span></footer>
   </div></div>
   <div slot="status"></div>
 </div>

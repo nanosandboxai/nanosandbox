@@ -80,7 +80,12 @@ fn use_disk_image_rootfs(
     id: &str,
 ) -> Result<OciBundle> {
     let base = image_manager.ext4_base_image(pulled)?;
-    let bundle = OciBundle::create(&image_manager.cache_dir().join("bundles"), id)?;
+    let bundle = OciBundle::create(
+        &image_manager
+            .cache_dir()
+            .join(nanosb_platform::sys::home_dirs::BUNDLES),
+        id,
+    )?;
     config.rootfs = Some(crate::config::RootfsConfig {
         source: RootfsSource::DiskImage,
         path: Some(base.to_string_lossy().into_owned()),
@@ -92,17 +97,28 @@ fn use_disk_image_rootfs(
     Ok(bundle)
 }
 
+/// The bundle directory of a sandbox with a disk image of the user's as its root, for what
+/// its boot needs. A folder root needs none.
+fn users_image_bundle(
+    config: &SandboxConfig,
+    cache_dir: &std::path::Path,
+    id: &str,
+) -> Result<Option<OciBundle>> {
+    if !config.rootfs.as_ref().is_some_and(|r| r.is_users_image()) {
+        return Ok(None);
+    }
+    let bundles = cache_dir.join(nanosb_platform::sys::home_dirs::BUNDLES);
+    OciBundle::create(&bundles, id).map(Some)
+}
+
 /// Whether an OCI image boots in disk mode: from the image's shared ext4
 /// base with the sandbox's own fixed-size writable disk over it, so the
 /// disk quota is a hard limit and snapshots copy one file (WIN-31). Always
 /// on Windows; on macOS and Linux for the next runtime mode, unless
 /// `NANOSB_OCI_ROOTFS=dir` asks for the extracted directory root.
 pub fn disk_mode(config: &SandboxConfig) -> bool {
-    if cfg!(windows) {
-        return true;
-    }
-    config.runtime_mode == RuntimeMode::Next
-        && std::env::var("NANOSB_OCI_ROOTFS").map_or(true, |v| v.trim() != "dir")
+    cfg!(windows)
+        || config.runtime_mode == RuntimeMode::Next && !crate::config::image_root_is_folder()
 }
 
 impl Sandbox {
@@ -161,14 +177,15 @@ impl Sandbox {
         let runtime = Runtime::new().await?;
 
         // Non-OCI rootfs (local dir / disk image) boots directly from the
-        // configured path — no image pull, no OCI bundle.
+        // configured path — no image pull.
         let non_oci_rootfs = config
             .rootfs
             .as_ref()
             .is_some_and(|r| r.source != RootfsSource::Oci);
 
         let (bundle, pulled_image, image_manager) = if non_oci_rootfs {
-            (None, None, None)
+            let bundle = users_image_bundle(&config, &crate::image::default_cache_dir(), &id)?;
+            (bundle, None, None)
         } else {
             // Initialize image manager with per-registry config
             let cache_dir = crate::image::default_cache_dir();
@@ -221,7 +238,9 @@ impl Sandbox {
                 #[cfg(not(windows))]
                 {
                     // Create OCI bundle directory (empty rootfs)
-                    let bundles_dir = image_manager.cache_dir().join("bundles");
+                    let bundles_dir = image_manager
+                        .cache_dir()
+                        .join(nanosb_platform::sys::home_dirs::BUNDLES);
                     let bundle = OciBundle::create(&bundles_dir, &id)?;
 
                     // Extract all layers into the bundle's rootfs. The manifest
@@ -288,14 +307,15 @@ impl Sandbox {
             info!("Creating sandbox {} with image {}", id, config.image);
 
             // Non-OCI rootfs (local dir / disk image) boots directly from the
-            // configured path — no image pull, no OCI bundle.
+            // configured path — no image pull.
             let non_oci_rootfs = config
                 .rootfs
                 .as_ref()
                 .is_some_and(|r| r.source != RootfsSource::Oci);
 
             let (bundle, pulled_image) = if non_oci_rootfs {
-                (None, None)
+                let bundle = users_image_bundle(&config, image_manager.cache_dir(), &id)?;
+                (bundle, None)
             } else {
                 // Pull the image
                 progress("Pulling image...");
@@ -320,7 +340,9 @@ impl Sandbox {
                     #[cfg(not(windows))]
                     {
                         // Create OCI bundle directory (empty rootfs)
-                        let bundles_dir = image_manager.cache_dir().join("bundles");
+                        let bundles_dir = image_manager
+                            .cache_dir()
+                            .join(nanosb_platform::sys::home_dirs::BUNDLES);
                         let bundle = OciBundle::create(&bundles_dir, &id)?;
 
                         // Extract all layers into the bundle's rootfs, using the golden
@@ -397,7 +419,8 @@ impl Sandbox {
     /// Whether the root is the sandbox's own disk over the image's (`disk_mode`),
     /// set up by the guest agent, and not a directory.
     pub fn has_disk_root(&self) -> bool {
-        self.config.rootfs.as_ref().is_some_and(|rf| rf.overlay)
+        let rootfs = self.config.rootfs.as_ref();
+        rootfs.is_some_and(|rf| rf.source == RootfsSource::DiskImage)
     }
 
     /// Whether the workload of a VM that has ended ran at all; if not, the
@@ -411,10 +434,17 @@ impl Sandbox {
     /// What the last boot's host side wants the user to know: a mount left
     /// out, a copy shared instead of a file.
     pub fn boot_notices(&self) -> Vec<String> {
+        let boot = self.runtime.iter().flat_map(|rt| rt.boot_notices(&self.id));
+        let pull = self.image_manager.sign_in_notice();
+        pull.into_iter().chain(boot).collect()
+    }
+
+    /// Where what the last boot said is, when it is not in this process's log
+    /// (see [`crate::runtime::VmDriver::boot_output`]).
+    pub fn boot_output(&self) -> Option<crate::runtime::BootOutput> {
         self.runtime
             .as_ref()
-            .map(|rt| rt.boot_notices(&self.id))
-            .unwrap_or_default()
+            .and_then(|rt| rt.boot_output(&self.id))
     }
 
     /// What saves the sandbox's work before a stop or kill, without this
@@ -687,11 +717,9 @@ impl Sandbox {
         }
 
         // Remove the bundle directory.
-        if let Some(bundle) = &self.bundle {
-            if bundle.path.exists() {
-                if let Err(e) = std::fs::remove_dir_all(&bundle.path) {
-                    warn!("Failed to remove bundle directory: {}", e);
-                }
+        if let Some(bundle) = self.bundle.take() {
+            if let Err(e) = bundle.remove() {
+                warn!("Failed to remove bundle directory: {}", e);
             }
         }
 

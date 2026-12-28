@@ -558,7 +558,7 @@ struct Record {
 }
 
 fn record_path(desktop: &Path, sandbox: &str) -> PathBuf {
-    desktop.join("saved-files").join(format!("{sandbox}.json"))
+    nanosb_protocol::dir_of(&desktop.join("saved-files"), &format!("{sandbox}.json"))
 }
 
 fn load(desktop: &Path, sandbox: &str) -> Record {

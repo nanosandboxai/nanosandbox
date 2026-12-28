@@ -14,6 +14,10 @@ its target path; drop that comment line when copying.
 | `building.md` | `content/docs/desktop/building.md` |
 | `architecture-images.md` | `content/docs/architecture/images.md` |
 | `../tui/tui-mode.md` | `content/docs/cli/tui-mode.md` (a new *Start-up progress* section: the TUI's boot-phase loading line) |
+| `../sdk/runtime.md` | `content/docs/sdk/runtime.md` (the runtime download is verified by default; mirrors) |
+| `../sdk/errors.md` | `content/docs/sdk/errors.md` (a new *Errors in streams* section) |
+| `../cli/environment.md` | `content/docs/cli/environment.md` (`NANOSB_CHECKSUMS`, `NANOSB_RUNTIME_URL`, `NANOSB_RUNTIME_SHA256`) |
+| `../getting-started/installation.md` | `content/docs/getting-started/installation.md` (a new *Verified downloads* section) |
 
 `_meta.json` entries to add to existing files there:
 
@@ -26,6 +30,19 @@ works for any size; a buffered `exec` over the protocol or an SDK answers an
 error past 64 MB of output (`exec_stream` has no limit).
 
 Surface that changed with this release, to copy into the CLI pages:
+
+- **Windows: the desktop app and the TUI share the host's clone of the project
+  into the sandbox**, as on macOS and Linux; `nanosb apply`
+  works in the project folder itself on Windows too (up to 0.4.0-rc5 the default was a
+  clone on the sandbox's own disk; now only with `workspace.mode: isolated` written in
+  the file, and for sandboxes that have one, which keep it); a sandbox with a project on its
+  own disk is never deleted unasked, also when its last save was complete:
+  `nanosb rm`, `gc` and `apply --prune` keep it until `nanosb rm
+  --discard-unsaved`, `nanosb restart --new-disk` needs `--discard-unsaved` too, and
+  the app asks (*Remove anyway*), since a save never brings the files git ignores (`content/docs/cli/tui-mode.md`,
+  `content/docs/cli/configuration.md` at `workspace.mode`, wording and limits:
+  `docs/windows.md`, "Project workspaces"). The files of a clone have the line
+  ends they have in git, on every OS.
 
 - New **environment variable** `NANOSB_RUNTIME_DIR`: a folder holding one
   complete runtime (`bin/gvproxy`, `libs/`, `guest-bin/`); when set, the
@@ -66,7 +83,18 @@ that to the `nanosb gc` entry in `content/docs/cli/commands.md` and the `/gc`
 entry in `content/docs/cli/tui-mode.md` (wording: the "fail-safe liveness"
 paragraph in the root `README.md`). A new CLI **flag**: `nanosb restart
 --new-disk <sandbox>` (`content/docs/cli/commands.md`; wording: the "Disk mode"
-paragraph in the root `README.md`). `/kill`, `/destroy` and `/quit` in the TUI
+paragraph in the root `README.md`), and `nanosb restart --from <folder> <sandbox>`
+(same page, and in `content/docs/cli/configuration.md` where relative paths of a
+`sandbox.yml` start; wording: "`nanosb apply` compares each entry" in the root
+`README.md`). `nanosb restart` of a stopped sandbox has the
+new flags `-e KEY[=VALUE]` and `--env-file`, and is refused when a value of its
+environment can't be found; `--allow-no-env` starts without those only (wording:
+"A stopped sandbox starts with the environment it had" in the root `README.md`).
+`nanosb run -p` and the ports of a `sandbox.yml` fail the start when the port is
+taken, on every system (`commands.md`, `configuration.md`). `nanosb pull` waits
+30 s for Docker's credential helper, then goes on without a sign-in and says so;
+`DOCKER_CONFIG` is read (`environment.md`).
+`/kill`, `/destroy` and `/quit` in the TUI
 wait for the sandbox to stop before its clone is saved
 (`content/docs/cli/tui-mode.md`). Source of truth for
 all of this: [`docs/desktop.md`](../../desktop.md) and

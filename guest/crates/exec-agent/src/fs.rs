@@ -22,6 +22,8 @@ pub fn handle_fs(
     use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
 
+    // Until it is done.
+    let _may = crate::quiet::may("")?;
     // Files are the workload user's when the channel serves as that user, or
     // the request asks for it.
     let asked = match &req {

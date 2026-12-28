@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::bring::{bring_but, complete, Written};
-use crate::clone_git::{path_of, CloneGit, GitAt, Place};
+use crate::clone_git::{path_of, CloneGit, GitAt, Place, Vm};
 use crate::clone_worker::Job;
 use crate::user_repo::UserRepo;
 
@@ -337,7 +337,7 @@ impl Take {
             held.settled(&[written])?;
         }
         if committed {
-            git.write_back(false)
+            git.write_back(Vm::Runs)
                 .map_err(|e| format!("the folder could not be told of the commit: {e}"))?;
         }
         Ok(Taken {

@@ -35,7 +35,7 @@ fn create_owned_image(path: &Path, size: u64, fstype: Option<&str>) -> Result<()
 /// Root directory for volumes: `$NANOSB_HOME/volumes` (default
 /// `<user home>/.nanosandbox/volumes`; see [`nanosb_platform::sys::nanosb_home`]).
 pub fn volumes_root() -> PathBuf {
-    nanosb_platform::sys::nanosb_home().join("volumes")
+    nanosb_platform::sys::nanosb_home().join(nanosb_platform::sys::home_dirs::VOLUMES)
 }
 
 /// Typed volume error, mapped to a protocol `ErrorCode` at the verb boundary.
@@ -387,18 +387,12 @@ fn is_incomplete(marker: &Path) -> bool {
 }
 
 fn validate_name(name: &str) -> Result<String, VolumeError> {
-    let name = name.trim();
-    if name.is_empty() {
+    if name.trim().is_empty() {
         return Err(VolumeError::Invalid("volume name is required".to_string()));
     }
-    if name == "."
-        || name == ".."
-        || name.contains('/')
-        || name.contains('\\')
-        || name.contains('\0')
-    {
+    if !nanosb_protocol::is_plain_name(name) {
         return Err(VolumeError::Invalid(format!(
-            "invalid volume name '{name}'"
+            "invalid volume name {name:?}"
         )));
     }
     Ok(name.to_string())

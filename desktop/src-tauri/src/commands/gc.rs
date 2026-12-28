@@ -234,7 +234,7 @@ pub fn run_confirmed(
             ]);
             continue;
         }
-        if let Err(e) = std::fs::remove_dir_all(dir) {
+        if let Some((_, Err(e))) = disk::gc_remove(root, std::slice::from_ref(dir)).pop() {
             failed += 1;
             rows.push(vec![
                 name.clone(),
@@ -326,9 +326,8 @@ pub fn confirm(
             ptys.close(id);
         },
     );
-    let sandboxes = nanosb_host::supervisor::nanosb_home().join("sandboxes");
     for name in names {
-        if !sandboxes.join(name).exists() {
+        if !nanosb_host::supervisor::sandbox_dir(name).exists() {
             super::env::forget_sandbox_env(app, name);
         }
     }

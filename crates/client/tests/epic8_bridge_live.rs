@@ -9,6 +9,9 @@
 //!   NANOSB_RUNTIME_BIN="$PWD/target/debug/nanosb-runtime" \
 //!   NANOSB_TEST_DOCKER_IMAGE=localhost:5050/claude-docker:latest \
 //!     cargo test -p nanosb-client --test epic8_bridge_live -- --ignored --nocapture
+#[path = "live_common/hub.rs"]
+mod hub;
+use hub::hub;
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
@@ -218,8 +221,8 @@ fn epic8_bridge_live() {
     );
 
     // Pull and run nginx on the default bridge, publishing guest port 80.
-    let (code, out, err) =
-        exec_stream_collect(&sandbox, &name, "docker", &["pull", "nginx:alpine"], 600);
+    let nginx = hub("nginx:alpine");
+    let (code, out, err) = exec_stream_collect(&sandbox, &name, "docker", &["pull", &nginx], 600);
     assert_eq!(code, 0, "docker pull failed: {err}\nstdout: {out}");
 
     let (code, out, err) = exec_stream_collect(
@@ -235,7 +238,7 @@ fn epic8_bridge_live() {
             "bridge",
             "-p",
             "80:80",
-            "nginx:alpine",
+            &nginx,
         ],
         120,
     );

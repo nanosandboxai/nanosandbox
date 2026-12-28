@@ -40,7 +40,7 @@ use nanosb_desktop::pty_bridge::{Bridge, PtyItem, PtySink};
 
 /// `NANOSB_LIVE_SANDBOX`, else a shell sandbox created for this test (removed
 /// when the returned guard drops).
-fn sandbox() -> (String, Option<vm_common::KillOnDrop>) {
+fn sandbox() -> (String, Option<(vm_common::KillOnDrop, vm_common::Helper)>) {
     if let Some(name) = std::env::var("NANOSB_LIVE_SANDBOX")
         .ok()
         .filter(|n| !n.is_empty())
@@ -54,9 +54,10 @@ fn sandbox() -> (String, Option<vm_common::KillOnDrop>) {
         vm_common::create_shell(&status, &ws, state.path(), &std::sync::Mutex::default());
     let guard = vm_common::KillOnDrop {
         name: name.clone(),
-        socket: status.helper_socket,
+        socket: status.helper_socket.clone(),
     };
-    (name, Some(guard))
+    // (Dropped in this order.)
+    (name, Some((guard, status)))
 }
 
 fn live_helper() -> (SandboxClient, Vec<String>) {

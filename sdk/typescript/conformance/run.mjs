@@ -16,13 +16,21 @@ import { spawn } from "node:child_process";
 import { readFileSync, readdirSync, existsSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { SandboxClient, NanosbError, Conn } from "../nanosandbox/index.mjs";
+import {
+  SandboxBuilder,
+  SandboxClient,
+  NanosbError,
+  Conn,
+  VolumeBuilder,
+} from "../nanosandbox/index.mjs";
 import { makeLineReader } from "../nanosandbox/conn.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SDK_ROOT = dirname(HERE); // sdk/typescript
 const REPO_ROOT = dirname(dirname(SDK_ROOT)); // repo root
 const SCENARIOS_DIR = join(REPO_ROOT, "sdk", "conformance", "scenarios");
+const BUILDERS = join(REPO_ROOT, "sdk", "conformance", "builders.json");
+const LATE_ERROR = join(REPO_ROOT, "sdk", "conformance", "late_error.json");
 
 // A generous per-scenario wall-clock budget so a wedged stream cannot hang CI.
 const SCENARIO_BUDGET_MS = 60_000;
@@ -102,6 +110,9 @@ class DriverState {
     this.snapshots = null;
     this.attachEvents = [];
     this.attachExitCode = null;
+    this.session = null;
+    this.sessionOutput = [];
+    this.logsExpect = null;
     this.pingOk = false;
     this.waitResult = null;
     this.timeoutCode = null;
@@ -217,11 +228,11 @@ async function driveStep(client, state, expect) {
         state.attachExitCode = state.attachEvents.find((e) => e.event === "exit")?.code;
         break;
       case "attach_input":
-        await client._call({ type: "attach_input", data: expect.data });
+        await state.session.sendInput(Buffer.from(expect.data));
         state.acked.add("input");
         break;
       case "attach_resize":
-        await client._call({ type: "attach_resize", cols: expect.cols, rows: expect.rows });
+        await state.session.resize(expect.cols, expect.rows);
         state.acked.add("resize");
         break;
       case "fs_read":
@@ -278,14 +289,14 @@ async function driveStep(client, state, expect) {
             expect.cursor,
             expect.source,
           );
+        } else if (JSON.stringify(expect) === state.logsExpect) {
+          // The same request again: raw, for the frame's next_cursor.
+          state.firstLogs.next_cursor = (await client._call(expect)).next_cursor;
         } else {
-          const req = { type: "logs", name, follow: false };
-          for (const key of ["tail", "cursor", "source"]) {
-            if (expect[key] !== undefined) req[key] = expect[key];
-          }
-          const resp = await client._call(req);
-          if (state.firstLogs === null) state.firstLogs = resp;
-          else state.resumeLogs = resp;
+          state.logsExpect = JSON.stringify(expect);
+          const lines = await box.logsWith(expect.tail, expect.cursor, expect.source);
+          if (state.firstLogs === null) state.firstLogs = { lines };
+          else state.resumeLogs = { lines };
         }
         break;
       case "metrics":
@@ -351,6 +362,64 @@ async function driveStep(client, state, expect) {
   }
 }
 
+/** Every method and field of the builders once (SPEC §4). */
+async function driveBuilders(client, state) {
+  const builder = new SandboxBuilder("alpine:latest")
+    .withName("every-field")
+    .withResources(2, 512)
+    .withEnv("A", "1")
+    .withLabel("team", "sdk")
+    .mount("/host/a", "/a", true)
+    .mountFile("/host/f", "/f")
+    .mountTmpfs("/t")
+    .mountOptions(["noexec"])
+    .mountOwner(1000, 1001)
+    .publishTcp(8080, 80)
+    .publishUdp(5353, 53)
+    .detached(false)
+    .hostname("built")
+    .secretEnv("TOKEN", "token");
+  Object.assign(builder, {
+    workdir: "/work",
+    timeoutSecs: 60,
+    user: "nobody",
+    home: "/home/nobody",
+    command: "sleep",
+    commandArgs: ["60"],
+    ephemeral: true,
+    replace: true,
+  });
+  const volume = new VolumeBuilder("every-field")
+    .withDir("/host/v")
+    .diskImage("/host/v.raw")
+    .fstype("ext4")
+    .volumeQuota(1048576);
+  try {
+    await client.createWith(builder);
+    state.acked.add("create");
+    await client._call({ type: "volume_create", name: "box", volume: volume.build() });
+  } catch (e) {
+    if (e instanceof NanosbError) state.errors.push([e.code, e.message]);
+    else throw e;
+  }
+}
+
+/** One streamed write whose chunks are the `fs_data` steps that follow. */
+async function driveWriteStream(client, state, expect, rest) {
+  const chunks = rest
+    .filter((s) => s.expect.type === "fs_data")
+    .map((s) => unb64(s.expect.data_base64));
+  try {
+    const box = client.sandbox(expect.name);
+    await box.fsWriteStream(expect.path, Buffer.concat(chunks), chunks[0].length);
+    state.acked.add("write_stream");
+    state.chunksAcked = chunks.length;
+  } catch (e) {
+    if (e instanceof NanosbError) state.errors.push([e.code, e.message]);
+    else throw e;
+  }
+}
+
 /** Run one scenario; returns { ok, message }. */
 async function runScenario(binPath, scenarioFile, onProc) {
   const scenario = JSON.parse(readFileSync(scenarioFile, "utf8"));
@@ -374,9 +443,12 @@ async function runScenario(binPath, scenarioFile, onProc) {
 
     const client = await SandboxClient.connect(sock);
     const state = new DriverState();
-    let writeConn = null;
+    if (assertBlock.builders) {
+      await driveBuilders(client, state);
+      scenario.steps = [];
+    }
     try {
-      for (const step of scenario.steps) {
+      for (const [i, step] of scenario.steps.entries()) {
         const expect = step.expect ?? {};
         const etype = expect.type;
         if (assertBlock.expects_timeout && step.timeout_ms !== undefined) {
@@ -391,25 +463,22 @@ async function runScenario(binPath, scenarioFile, onProc) {
           }
           break;
         }
-        if (etype === "fs_data") {
-          writeConn.send({ type: "fs_data", data_base64: expect.data_base64, eof: expect.eof });
-          await writeConn.recv();
-          state.chunksAcked += 1;
+        if (etype === "fs_data") continue; // sent by the fs_write_stream step
+        if (etype === "fs_write_stream") {
+          await driveWriteStream(client, state, expect, scenario.steps.slice(i + 1));
           continue;
         }
-        if (etype === "fs_write_stream") {
-          writeConn = new Conn(sock);
-          await writeConn.open();
-          writeConn.send({ type: "fs_write_stream", name: expect.name, path: expect.path });
-          const ack = await writeConn.recv();
-          if (ack.type === "error") state.errors.push([ack.code, ack.message]);
-          else state.acked.add("write_stream");
+        if (etype === "attach" && scenario.steps[i + 1]?.expect.type.startsWith("attach_")) {
+          state.session = await client.sandbox(expect.name).attachSession();
           continue;
         }
         await driveStep(client, state, expect);
       }
+      for (let ev = await state.session?.readEvents(); ev; ev = await state.session.readEvents()) {
+        state.sessionOutput.push(ev.data);
+      }
     } finally {
-      if (writeConn) writeConn.close();
+      state.session?.close();
     }
 
     if (assertBlock.expects_unsupported) {
@@ -428,6 +497,11 @@ async function runScenario(binPath, scenarioFile, onProc) {
     }
 
     const failures = evaluateAssert(assertBlock, state);
+    try {
+      await client._call({ type: "conformance_finish" });
+    } catch (e) {
+      failures.push(`finish: ${e.message}`);
+    }
     if (failures.length) return { ok: false, message: failures.join("; ") };
     return { ok: true, message: "ok" };
   } finally {
@@ -471,6 +545,9 @@ function evaluateAssert(assertBlock, state) {
     if (!cond) failures.push(msg);
   };
 
+  if (!["error_code", "error_codes", "expects_unsupported"].some((key) => key in assertBlock)) {
+    check(state.errors.length === 0, `unexpected errors: ${JSON.stringify(state.errors)}`);
+  }
   if ("exit_code" in assertBlock) {
     check(
       state.exitCode === assertBlock.exit_code,
@@ -696,6 +773,17 @@ function evaluateAssert(assertBlock, state) {
       `attach_exit_code: expected ${assertBlock.attach_exit_code}, got ${state.attachExitCode}`,
     );
   }
+  if ("session_output" in assertBlock) {
+    check(
+      JSON.stringify(state.sessionOutput) === JSON.stringify(assertBlock.session_output),
+      `session_output: expected ${JSON.stringify(assertBlock.session_output)}, got ${JSON.stringify(state.sessionOutput)}`,
+    );
+  }
+  if ("error_codes" in assertBlock) {
+    const got = JSON.stringify(state.errors.map(([code]) => code));
+    const want = JSON.stringify(assertBlock.error_codes);
+    check(got === want, `error_codes: expected ${want}, got ${got}`);
+  }
   if ("error_code" in assertBlock) {
     const got = state.errors.length ? state.errors[0][0] : null;
     check(got === assertBlock.error_code, `error_code: expected ${assertBlock.error_code}, got ${got}`);
@@ -769,6 +857,8 @@ async function main() {
     console.error(`error: no scenarios found in ${SCENARIOS_DIR}`);
     process.exit(1);
   }
+
+  scenarios.push(BUILDERS, LATE_ERROR);
 
   let passed = 0;
   let failed = 0;

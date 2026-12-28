@@ -1367,7 +1367,7 @@ fn adopt_if_needed(app: &AppHandle, home: &Path, sandbox: &str) -> Result<(), Ap
     if managed(app, home, sandbox)? {
         return Ok(());
     }
-    let dir = nanosb_host::supervisor::sandboxes_root().join(sandbox);
+    let dir = nanosb_host::supervisor::sandbox_dir(sandbox);
     let record = target_of(app, sandbox, &dir, None).and_then(|t| {
         crate::sandbox_skills::adopt(
             home,
@@ -1421,7 +1421,7 @@ pub async fn sandbox_skills_get(
 ) -> Result<crate::sandbox_skills::SandboxSkillsView, ApiError> {
     blocking(move || {
         let home = home();
-        let dir = nanosb_host::supervisor::sandboxes_root().join(&sandbox);
+        let dir = nanosb_host::supervisor::sandbox_dir(&sandbox);
         let req = saved_request(&app, &sandbox);
         crate::sandbox_skills::view(
             &home,
@@ -1477,7 +1477,7 @@ pub async fn sandbox_skills_apply(
                 format!("{sandbox} is still being created. Apply its skills once it is."),
             ));
         }
-        let dir = nanosb_host::supervisor::sandboxes_root().join(&sandbox);
+        let dir = nanosb_host::supervisor::sandbox_dir(&sandbox);
         if !dir.join("state").is_dir() {
             return Err(ApiError::new(
                 ApiErrorCode::NotFound,

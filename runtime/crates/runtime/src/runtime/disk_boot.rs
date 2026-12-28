@@ -14,15 +14,33 @@
 //! through that root, as it does for a directory root.
 
 use crate::disk_image;
-use crate::error::Result;
+use crate::error::{Error, Result};
 use std::path::{Path, PathBuf};
-use tracing::warn;
+use tracing::{info, warn};
 
 /// Where the agent sits in the boot root (disk or directory).
 pub const GUEST_AGENT: &str = "/.nanosb/exec-agent";
 
 /// The writable disk's file name in its dir.
 pub const RW_DISK: &str = "rw.ext4";
+
+/// The variables from which `exec-agent boot` applies `patches`, whose sources are
+/// staged, and writes `scripts`.
+pub fn patches_env(
+    patches: &[crate::config::RootfsPatchConfig],
+    scripts: &std::collections::HashMap<String, String>,
+) -> Vec<(String, String)> {
+    let mut env = Vec::new();
+    if !patches.is_empty() {
+        let json = serde_json::to_string(patches).unwrap_or_default();
+        env.push(("NANOSB_PATCHES".to_string(), json));
+    }
+    if !scripts.is_empty() {
+        let json = serde_json::to_string(scripts).unwrap_or_default();
+        env.push(("NANOSB_SCRIPTS".to_string(), json));
+    }
+    env
+}
 
 /// What `exec-agent boot` runs after setting up the root.
 #[derive(Debug, PartialEq, Eq)]
@@ -149,8 +167,12 @@ pub fn prepare_writable_disk(
     fresh: bool,
     spare_dir: Option<&Path>,
 ) -> Result<(PathBuf, u64)> {
-    std::fs::create_dir_all(disk_dir)?;
     let rw_disk = disk_dir.join(RW_DISK);
+    let failed = |what: &str, e: std::io::Error| {
+        let disk = rw_disk.display();
+        Error::SandboxCreationFailed(format!("{what} the sandbox's disk {disk}: {e}"))
+    };
+    std::fs::create_dir_all(disk_dir).map_err(|e| failed("make the folder of", e))?;
     let rw_bytes = disk_image::writable_disk_bytes(quota_mb);
     let stale = std::fs::metadata(&rw_disk).is_ok_and(|m| m.len() != rw_bytes);
     if stale {
@@ -160,13 +182,21 @@ pub fn prepare_writable_disk(
         );
     }
     if (fresh || stale) && rw_disk.exists() {
-        std::fs::remove_file(&rw_disk)?;
+        std::fs::remove_file(&rw_disk).map_err(|e| failed("remove", e))?;
     }
-    if !rw_disk.exists()
-        && !spare_dir.is_some_and(|d| disk_image::take_spare_writable_disk(d, rw_bytes, &rw_disk))
+    let from = if rw_disk.exists() {
+        "kept"
+    } else if spare_dir.is_some_and(|d| disk_image::take_spare_writable_disk(d, rw_bytes, &rw_disk))
     {
+        "the spare one"
+    } else {
         disk_image::create_writable_disk(&rw_disk, rw_bytes)?;
-    }
+        "new"
+    };
+    // Said here and not by the VM, which knows nothing of where it came from.
+    std::fs::metadata(&rw_disk)
+        .map_err(|e| failed(&format!("after it was put in place ({from}), look at"), e))?;
+    info!("writable disk of sandbox '{id}': {from}");
     Ok((rw_disk, rw_bytes))
 }
 
@@ -259,6 +289,44 @@ mod tests {
         std::fs::hard_link(&rw, &marker).unwrap();
         prepare_writable_disk("t", d.path(), 128, true, None).unwrap();
         assert!(!same_file(&rw, &marker));
+    }
+
+    /// Many sandboxes that start at the same time, while spares are made: each has
+    /// a disk, and it is its own.
+    #[test]
+    fn starts_at_the_same_time_each_have_a_disk() {
+        let d = tempfile::tempdir().unwrap();
+        let spares = d.path().join("ext4");
+        for round in 0..20 {
+            disk_image::make_spare_writable_disk(&spares, 64 << 20).unwrap();
+            let start = std::sync::Barrier::new(7);
+            let disks: Vec<PathBuf> = std::thread::scope(|s| {
+                s.spawn(|| {
+                    start.wait();
+                    // Fails on Windows while the spare is being taken.
+                    let _ = disk_image::make_spare_writable_disk(&spares, 64 << 20);
+                });
+                let all: Vec<_> = (0..6)
+                    .map(|n| {
+                        let dir = d.path().join(format!("{round}-{n}"));
+                        let (spares, start) = (&spares, &start);
+                        s.spawn(move || {
+                            start.wait();
+                            prepare_writable_disk("t", &dir, 64, false, Some(spares)).unwrap()
+                        })
+                    })
+                    .collect();
+                all.into_iter().map(|t| t.join().unwrap().0).collect()
+            });
+            let ids: std::collections::HashSet<_> = disks
+                .iter()
+                .map(|disk| nanosb_platform::fs::path_file_id(disk).expect("it is gone"))
+                .collect();
+            assert_eq!(ids.len(), 6, "two sandboxes have one disk");
+            disks
+                .iter()
+                .for_each(|disk| std::fs::remove_file(disk).unwrap());
+        }
     }
 
     /// A kept disk boots as it is, whatever is on it: a guest wrote it, so

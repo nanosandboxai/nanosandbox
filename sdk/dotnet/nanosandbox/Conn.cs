@@ -83,6 +83,7 @@ public class Conn {
         req.put("sdk_version", JsonValue.of(PROTOCOL_VERSION));
         req.put("protocol_min", JsonValue.of(PROTOCOL_VERSION));
         req.put("protocol_max", JsonValue.of(PROTOCOL_MAX));
+        req.put("accept_unknown_capabilities", JsonValue.of(true));
         send(req);
         JsonValue resp = recv();
         if (!resp.str("type").Equals("hello_ok")) {
@@ -128,9 +129,44 @@ public class Conn {
         return JsonValue.parse(line);
     }
 
+    /// `recv`, given up when nothing comes within `millis`.
+    internal JsonValue recvWithin(int millis) {
+        int before = readTimeoutMs;
+        tryReadTimeout(millis);
+        try {
+            return recv();
+        } finally {
+            tryReadTimeout(before);
+        }
+    }
+
+    /// macOS sets nothing on a socket whose other side is gone; a read of it
+    /// ends by itself.
+    private void tryReadTimeout(int millis) {
+        try {
+            setReadTimeout(millis);
+        } catch (Exception e) when (e is IOException || e is SocketException) {
+        }
+    }
+
+    /// Whether a send failed because the other side had hung up. (A pipe says so
+    /// with a plain IOException, and has no other limit or reason to fail.)
+    internal static bool hungUp(Exception e) {
+        if (e is SocketException s) {
+            return s.SocketErrorCode is SocketError.Shutdown or SocketError.ConnectionReset
+                or SocketError.ConnectionAborted or SocketError.NotConnected;
+        }
+        return e is IOException;
+    }
+
     /// Send a request and raise `NanosbError` if the response is an error frame.
     public JsonValue call(JsonValue message) {
         send(message);
+        return nextFrame();
+    }
+
+    /// Read the next frame and raise `NanosbError` if it is an error frame.
+    internal JsonValue nextFrame() {
         JsonValue resp = recv();
         if (resp.str("type").Equals("error")) {
             throw new NanosbError(resp.str("code"), resp.str("message"));

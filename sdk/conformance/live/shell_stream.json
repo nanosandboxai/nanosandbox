@@ -1,0 +1,7 @@
+{
+  "why": "the output and exit code of a script through shell_stream",
+  "steps": [
+    {"op": "create", "box": "${run}-a"},
+    {"op": "shell_stream", "box": "${run}-a", "script": "echo one; echo two >&2; exit 6", "expect": {"exit_code": 6, "stdout": "one\n", "stderr": "two\n"}}
+  ]
+}

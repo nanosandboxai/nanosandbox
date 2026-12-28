@@ -68,6 +68,7 @@ pub fn row_from_info(info: &SandboxInfo) -> SandboxRow {
         },
         overdue: false,
         saving_bytes: None,
+        ends_with_run: None,
         exit_code: info.exit_code,
         ports: Vec::new(),
         project: label(label_keys::PROJECT),
@@ -97,7 +98,8 @@ fn asked_before(root: &std::path::Path, rows: &[SandboxRow]) -> Vec<(String, u64
         .filter(|r| !matches!(r.state, SandboxRowState::Stopped | SandboxRowState::Error))
         .filter_map(|r| {
             let run = r.started_at_ms?;
-            let (asked, age) = crate::stopped::asked_to_stop(&root.join(&r.name))?;
+            let (asked, age) =
+                crate::stopped::asked_to_stop(&nanosb_protocol::dir_of(root, &r.name))?;
             (parse_started_at_ms(&asked) == Some(run)).then(|| (r.name.clone(), run, age))
         })
         .collect()
@@ -187,6 +189,32 @@ fn with_save(mut row: SandboxRow, save: &dyn Fn(&str) -> Option<u64>) -> Sandbox
         }
     }
     row
+}
+
+/// `rows` with what ends with the run of each ([`SandboxRow::ends_with_run`]), by
+/// `ends_of` its folder. That looks through all processes for a sandbox that has
+/// something to say: once for a run, which `known` keeps.
+fn with_ends(
+    rows: &mut [SandboxRow],
+    known: &mut BTreeMap<String, (Option<u64>, String)>,
+    ends_of: &dyn Fn(&str) -> Option<String>,
+) {
+    known.retain(|name, _| rows.iter().any(|r| r.name == *name));
+    for row in rows {
+        if matches!(row.state, SandboxRowState::Stopped | SandboxRowState::Error) {
+            known.remove(&row.name);
+            continue;
+        }
+        let run = row.started_at_ms;
+        let kept = known.get(&row.name).filter(|(of, _)| *of == run);
+        row.ends_with_run = match kept {
+            Some((_, ends)) => Some(ends.clone()),
+            None => ends_of(&row.name),
+        };
+        if let Some(ends) = &row.ends_with_run {
+            known.insert(row.name.clone(), (run, ends.clone()));
+        }
+    }
 }
 
 impl State {
@@ -298,6 +326,8 @@ pub struct Watchers {
     /// Held from working out a patch to its emit, so patches reach the
     /// frontend in the order they were made.
     emitting: Mutex<()>,
+    /// What [`with_ends`] found, by name and run.
+    ends: Mutex<BTreeMap<String, (Option<u64>, String)>>,
 }
 
 impl Watchers {
@@ -339,6 +369,16 @@ impl Watchers {
     #[cfg(test)]
     pub fn metrics_names(&self) -> Vec<String> {
         self.lock().metrics.clone()
+    }
+
+    /// `rows` as they were listed, with what ends with each run.
+    pub fn with_ends(&self, mut rows: Vec<SandboxRow>) -> Vec<SandboxRow> {
+        // (Its own lock: this reads files, and the state is asked for all the time.)
+        let mut known = self.ends.lock().unwrap_or_else(|p| p.into_inner());
+        with_ends(&mut rows, &mut known, &|name| {
+            nanosb_host::agent::ends_with_run(&nanosb_host::supervisor::sandbox_dir(name))
+        });
+        rows
     }
 
     /// The activities' generation, read before a list is asked for.
@@ -680,6 +720,7 @@ fn list_tick(watchers: &Watchers, factory: &SourceFactory, emit_patch: &dyn Fn(&
         watchers.publish(emit_patch);
         return;
     };
+    let rows = watchers.with_ends(rows);
     let _order = watchers.emitting.lock().unwrap_or_else(|p| p.into_inner());
     let patch = watchers.advance(rows, start);
     if !patch.is_empty() {
@@ -925,6 +966,31 @@ mod tests {
         assert_eq!((stalled.saving_bytes, stalled.overdue), (None, true));
         row.state = SandboxRowState::Running;
         assert_eq!(with_save(row.clone(), &|_| Some(1)).saving_bytes, None);
+    }
+
+    /// What ends with a run is looked for once in each run, and gone with it.
+    #[test]
+    fn what_ends_with_a_run_is_asked_once_for_it() {
+        let asked = std::cell::Cell::new(0);
+        let ends_of = |name: &str| {
+            asked.set(asked.get() + 1);
+            (name == "old").then(|| format!("the files of {name} {}", asked.get()))
+        };
+        let mut known = BTreeMap::new();
+        let mut listed = |state: SandboxState, run: u64| {
+            let mut rows = rows(&[("new", state), ("old", state)]);
+            rows.iter_mut().for_each(|r| r.started_at_ms = Some(run));
+            with_ends(&mut rows, &mut known, &ends_of);
+            assert_eq!(rows[0].ends_with_run, None);
+            rows.remove(1).ends_with_run
+        };
+        let first = listed(SandboxState::Running, 1);
+        assert_eq!(first.as_deref(), Some("the files of old 2"));
+        assert_eq!(listed(SandboxState::Running, 1), first);
+        assert_eq!(listed(SandboxState::Stopped, 1), None);
+        assert_ne!(listed(SandboxState::Running, 1), first, "asked again");
+        let second = listed(SandboxState::Running, 2);
+        assert!(second.is_some() && second != first);
     }
 
     /// With the runtime down there is no list, but a stop still turns

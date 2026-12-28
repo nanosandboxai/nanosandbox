@@ -73,14 +73,46 @@ pub fn is_stopped(state: SandboxRowState) -> bool {
 /// the pane its clone and stops there. The teardowns' notes (work
 /// saved under a `-moved-` ref) go to `notes`, those of the teardowns that
 /// succeeded before a failure included.
-pub fn save_pane_work(ws: &Workspace, ids: &[u32], notes: &mut Vec<String>) -> Result<(), String> {
+///
+/// A clone that another sandbox of `sandboxes_root`, a fork, works in too stays;
+/// a note says so.
+pub fn save_pane_work(
+    ws: &Workspace,
+    sandboxes_root: &Path,
+    ids: &[u32],
+    notes: &mut Vec<String>,
+) -> Result<(), String> {
     for &id in ids {
+        let name = ws.sandbox_of(id).map_err(|e| e.message)?;
         let saved = ws.save_project(id, |mount| {
-            mount.map_or(Ok(Vec::new()), |m| m.teardown_with_notes())
+            let Some(m) = mount else {
+                return Ok(Vec::new());
+            };
+            let Some(clone) = m.worktree_base.clone() else {
+                return m.teardown_with_notes();
+            };
+            end_clone(sandboxes_root, &name, &clone, || m.teardown_with_notes())
         });
         notes.extend(saved.map_err(|e| e.message)??);
     }
     Ok(())
+}
+
+/// [`nanosb_host::agent::end_clone`]: what the user is told, also when the clone
+/// stays for another sandbox.
+fn end_clone(
+    sandboxes_root: &Path,
+    me: &str,
+    clone: &Path,
+    save: impl FnMut() -> Result<Vec<String>, String>,
+) -> Result<Vec<String>, String> {
+    use nanosb_host::agent::{end_clone, CloneEnd, Own};
+    Ok(
+        match end_clone(sandboxes_root, Own::Sandbox(me), clone, save)? {
+            CloneEnd::Saved(notes) => notes,
+            CloneEnd::Shared(shared) => vec![shared.message(clone)],
+        },
+    )
 }
 
 /// Mark `clone` as one the user chose to keep. If even that can't be written
@@ -159,9 +191,19 @@ pub fn save_config_clones(
             }
             continue;
         }
-        let config = crate::reconcile::sandbox_config_text(&scan.sandboxes_root.join(name))?;
+        let config = crate::reconcile::sandbox_config_text(&nanosb_protocol::dir_of(
+            scan.sandboxes_root,
+            name,
+        ))?;
         let branch = nanosb_host::clone_ops::leftover_branch(&[config], &clone);
-        notes.extend(save_leftover(&source, &clone, branch.as_deref())?);
+        let said = end_clone(scan.sandboxes_root, name, &clone, || {
+            save_leftover(&source, &clone, branch.as_deref())
+        })?;
+        for note in said {
+            if !notes.contains(&note) {
+                notes.push(note);
+            }
+        }
     }
     Ok(())
 }
@@ -194,10 +236,15 @@ pub fn stop_and_remove(
         Err(e) => return Err(e),
     };
     save().map_err(|why| {
+        // Somebody may have started it again meanwhile: that is why, then.
+        let but = match ops.state(name) {
+            Ok(s) if !is_stopped(s) => "was started again, so",
+            _ => "is stopped, but",
+        };
         ApiError::new(
             ApiErrorCode::SaveFailed,
             format!(
-                "{name} is stopped, but its project work could not be saved: {why}. The sandbox and its clone were kept. Remove it again to try once more, or remove it and keep the clone."
+                "{name} {but} its project work could not be saved: {why}. The sandbox and its clone were kept. Remove it again to try once more, or remove it and keep the clone."
             ),
         )
     })?;
@@ -214,6 +261,8 @@ pub fn stop_and_remove(
 pub struct ProtocolOps<'a> {
     pub client: &'a SandboxClient,
     pub forced: std::cell::Cell<bool>,
+    /// The user said to remove it with what only its disk has.
+    pub discard: bool,
 }
 
 impl RemoveOps for ProtocolOps<'_> {
@@ -268,7 +317,11 @@ impl RemoveOps for ProtocolOps<'_> {
     }
 
     fn remove(&self, name: &str) -> Result<(), ApiError> {
-        self.client.sandbox(name.to_string()).remove(false)?;
+        let sandbox = self.client.sandbox(name.to_string());
+        match self.discard {
+            true => sandbox.remove_anyway(false)?,
+            false => sandbox.remove(false)?,
+        }
         Ok(())
     }
 }
@@ -284,7 +337,8 @@ pub fn clones_of_sandbox(
     referenced: &HashSet<PathBuf>,
     clones_dir: &dyn Fn(&Path) -> PathBuf,
 ) -> Result<Vec<(PathBuf, PathBuf)>, String> {
-    let text = crate::reconcile::sandbox_config_text(&sandboxes_root.join(name))?;
+    let text =
+        crate::reconcile::sandbox_config_text(&nanosb_protocol::dir_of(sandboxes_root, name))?;
     let mut out = Vec::new();
     let mut seen = HashSet::new();
     for project in projects {

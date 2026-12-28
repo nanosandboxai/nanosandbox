@@ -44,7 +44,7 @@ const SANDBOX_ENV: SandboxEnv = {
   managed: true,
   changed_since_start: false,
   recreate_blocked: null,
-  recreate_keeps: { work: "Clone", disk: "Kept", headless: false }
+  recreate_keeps: { work: "Clone", disk: "Kept", headless: false, loses: null }
 };
 
 const ipc = vi.hoisted(() => ({
@@ -159,8 +159,8 @@ vi.mock("../src/ipc/env", async (importOriginal) => {
   const real = await importOriginal<typeof import("../src/ipc/env")>();
   return {
     ...real,
-    sandboxRecreate: async (name: string) => {
-      ipc.calls.push(["sandboxRecreate", name]);
+    sandboxRecreate: async (name: string, discard: string | null = null) => {
+      ipc.calls.push(discard === null ? ["sandboxRecreate", name] : ["sandboxRecreate", name, discard]);
       if (ipc.hold) await ipc.hold;
       return 7;
     },
@@ -187,7 +187,7 @@ function row(over: Partial<SandboxRow> = {}): SandboxRow {
     agent: "claude",
     model: "opus-4",
     state: "running",
-    overdue: false, saving_bytes: null,
+    overdue: false, saving_bytes: null, ends_with_run: null,
     exit_code: null,
     ports: [],
     project: null,
@@ -497,10 +497,11 @@ describe("a stop that saves its work", () => {
   it("says_how_far_the_save_got_and_never_that_it_is_late", async () => {
     const { statusLine, savingWords, SLOW } = await import("../src/sandbox-drawer");
     expect(savingWords(12_300_000)).toBe("Saving its work · 13 MB");
+    for (const little of [0, 1, 7200, 999_999]) expect(savingWords(little)).toBe("Saving its work");
     const saving = row({ state: "stopping", overdue: false, saving_bytes: 2_000_000 });
     expect(statusLine(saving, null, NOW).map((p) => p.text)).toEqual(["Stopping", "Saving its work · 2 MB"]);
     const restarting = row({ state: "restarting", overdue: false, saving_bytes: 0 });
-    expect(statusLine(restarting, null, NOW).map((p) => p.text)).toEqual(["Restarting", "Saving its work · 0 MB"]);
+    expect(statusLine(restarting, null, NOW).map((p) => p.text)).toEqual(["Restarting", "Saving its work"]);
     const stalled = row({ state: "stopping", overdue: true, saving_bytes: null });
     expect(statusLine(stalled, null, NOW).map((p) => p.text)).toEqual(["Stopping", SLOW]);
   });
@@ -755,6 +756,34 @@ describe("nsb-sandbox-drawer redesign (sketch 2c–2c‴)", () => {
     }
   });
 
+  it("a_run_that_ended_unseen_says_so_without_failing", async () => {
+    const reason = "It ended without a word: the computer restarted, or its process was killed.";
+    ipc.lastRun = { started_ms: NOW - 3 * 60_000, stopped_ms: NOW - 2 * 60_000, exit_code: null, failed: false, reason };
+    try {
+      const el = await mountDrawer(ALL, { state: "stopped", exit_code: 255 });
+      await settle(el);
+      const overview = sub<Lit>(el, "nsb-sandbox-overview");
+      await settle(overview);
+      expect(overview.shadowRoot?.querySelector(".why.plain")?.textContent).toContain(reason);
+      expect(header(el).status).toBe("Stopped · 2 min ago");
+      el.remove();
+    } finally {
+      ipc.lastRun = null;
+    }
+  });
+
+  it("the_header_and_the_last_run_say_the_same_of_a_failure", async () => {
+    const { statusLine } = await import("../src/sandbox-drawer");
+    const row = { state: "error", exit_code: 255, started_at_ms: null } as Parameters<typeof statusLine>[0];
+    const words = (failed: boolean | null) =>
+      statusLine(row, failed === null ? null : { started_ms: null, stopped_ms: null, exit_code: null, failed, reason: null }, NOW).map((p) => p.text);
+    // A desktop Stop of a dead starting sandbox: `error` in the list, no failure.
+    expect(words(false)).toEqual(["Stopped"]);
+    expect(words(true)).toEqual(["Failed"]);
+    // Before the last run is read: the list's state, and no 255 as a code.
+    expect(words(null)).toEqual(["Failed"]);
+  });
+
   it("failed_run_shows_its_reason_in_the_last_run_card", async () => {
     ipc.lastRun = { started_ms: NOW - 3 * 60_000 - 4000, stopped_ms: NOW - 3 * 60_000, exit_code: 1, failed: true, reason: "The VM exited (code 1): Couldn't find or load libkrunfw.5.dylib" };
     try {
@@ -862,6 +891,21 @@ describe("nsb-sandbox-drawer redesign (sketch 2c–2c‴)", () => {
       expect(ipc.calls.some((c) => c[0] === "sandboxRecreate")).toBe(false);
       await asked[0].run();
       expect(ipc.calls).toContainEqual(["sandboxRecreate", "claude-a"]);
+      // It works on its own disk: what the user was shown of that goes along, also when
+      // it is something else by the time they confirm.
+      const loses = "Its last save was X.";
+      SANDBOX_ENV.recreate_keeps = { work: "Clone", disk: "Kept", headless: false, loses };
+      await pick(el, "recreate");
+      await vi.waitFor(() => expect(asked).toHaveLength(2));
+      expect(asked[1]).toMatchObject({ label: "Recreate anyway", body: expect.stringContaining(loses), ends: [] });
+      // A sandbox of v0.3.0 has its disk only while it runs (sketch 2c⁗⁗).
+      el.row = { ...el.row!, ends_with_run: "its files end with its run" };
+      await pick(el, "recreate");
+      await vi.waitFor(() => expect(asked).toHaveLength(3));
+      expect(asked[2].ends).toEqual(["its files end with its run"]);
+      SANDBOX_ENV.recreate_keeps = { work: "Clone", disk: "Kept", headless: false, loses: null };
+      await asked[1].run();
+      expect(ipc.calls).toContainEqual(["sandboxRecreate", "claude-a", loses]);
       await pick(el, "remove");
       expect(actions).toEqual(["remove"]);
       el.remove();

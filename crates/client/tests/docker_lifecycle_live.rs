@@ -12,14 +12,28 @@
 
 mod live_common;
 
+use std::net::TcpListener;
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime};
 
 use live_common::*;
 use nanosb_client::SandboxClient;
 use nanosb_protocol::{DockerState, SandboxState};
 
 const READY: Duration = Duration::from_secs(90);
+
+/// How long a start trusts a cached tag without asking the registry, as
+/// `runtime::image::cached_tag_max_age` has it: this crate does not link the
+/// runtime, which needs libkrun.
+fn cached_tag_max_age() -> Duration {
+    let secs = std::env::var("NANOSB_IMAGE_MAX_AGE_SECS")
+        .ok()
+        .and_then(|v| v.trim().parse().ok())
+        .unwrap_or(3600);
+    Duration::from_secs(secs)
+}
 
 #[test]
 #[ignore = "requires nanosb-runtime + libkrun + a cached Docker-enabled image"]
@@ -216,13 +230,13 @@ fn vmm_crash_reports_exit_code_live() {
 }
 
 /// The image's registry is unreachable but its manifest record and layers are
-/// cached: the sandbox still starts from the cache.
+/// cached: the sandbox starts from the cache, without asking the registry while
+/// the record is fresh, and after it failed to answer once the record is old.
 ///
 /// The user's own registry is never touched. Instead the cached record of
-/// `NANOSB_TEST_DOCKER_IMAGE` is cloned under `127.0.0.1:9/...` (the discard
-/// port; nothing listens there, so every manifest fetch is refused) — the same
-/// path `ImageManager::pull` takes when the real registry is down. The cloned
-/// record is removed afterwards.
+/// `NANOSB_TEST_DOCKER_IMAGE` is cloned under the address of a listener of the
+/// test's own — the same path `ImageManager::pull` takes when the real registry
+/// is down. The cloned record is removed afterwards.
 #[test]
 #[ignore = "requires nanosb-runtime + libkrun + a cached Docker-enabled image"]
 fn offline_cached_image_live() {
@@ -247,18 +261,22 @@ fn offline_cached_image_live() {
     let raw = std::fs::read_to_string(&record)
         .unwrap_or_else(|e| panic!("{image} is not cached ({}): {e}", record.display()));
 
-    let offline_registry = "127.0.0.1:9";
-    assert!(
-        std::net::TcpStream::connect_timeout(
-            &offline_registry.parse().unwrap(),
-            Duration::from_secs(2)
-        )
-        .is_err(),
-        "{offline_registry} unexpectedly accepts connections"
-    );
+    // The registry of the cloned record: it counts who asks and hangs up, so
+    // every manifest fetch fails.
+    let listener = TcpListener::bind("127.0.0.1:0").expect("listen");
+    let offline_registry = listener.local_addr().unwrap().to_string();
+    let asked = Arc::new(AtomicUsize::new(0));
+    let count = asked.clone();
+    std::thread::spawn(move || {
+        for connection in listener.incoming() {
+            if connection.is_ok() {
+                count.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+    });
     let mut info: serde_json::Value = serde_json::from_str(&raw).expect("manifest record");
-    info["reference"]["registry"] = offline_registry.into();
-    let offline_dir = manifests.join(component(offline_registry));
+    info["reference"]["registry"] = offline_registry.clone().into();
+    let offline_dir = manifests.join(component(&offline_registry));
     struct RemoveDir(PathBuf);
     impl Drop for RemoveDir {
         fn drop(&mut self) {
@@ -273,22 +291,46 @@ fn offline_cached_image_live() {
 
     let daemon = start_daemon("offline");
     let client = SandboxClient::connect(&daemon.socket).expect("connect");
-    let name = format!("dl-offline-{}", std::process::id());
-    let _guard = SandboxGuard {
-        client: client.clone(),
-        name: name.clone(),
+    // One start from the cloned record; returns its supervisor's log.
+    let start = |name: String| {
+        let _guard = SandboxGuard {
+            client: client.clone(),
+            name: name.clone(),
+        };
+        // `docker_spec` sets `pull_policy: never`.
+        let sandbox = create_sandbox(&client, docker_spec(&offline_image, &name, 4 * GIB));
+        assert_eq!(sandbox.state().unwrap(), SandboxState::Running);
+        let echo = sh_ok(&sandbox, "echo offline-ok");
+        assert_eq!(echo.trim(), "offline-ok");
+        supervisor_log(&name)
     };
 
-    // `docker_spec` sets `pull_policy: never`.
-    let sandbox = create_sandbox(&client, docker_spec(&offline_image, &name, 4 * GIB));
-    assert_eq!(sandbox.state().unwrap(), SandboxState::Running);
-    let log = supervisor_log(&name);
+    let max_age = cached_tag_max_age();
+    assert!(
+        !max_age.is_zero(),
+        "NANOSB_IMAGE_MAX_AGE_SECS=0: no record counts as fresh"
+    );
+    // Just written: the start does not ask the registry.
+    start(format!("dl-fresh-{}", std::process::id()));
+    assert_eq!(
+        asked.load(Ordering::SeqCst),
+        0,
+        "a start with a fresh record asked the registry"
+    );
+
+    // Old: it asks, and falls back to the cache.
+    let old = SystemTime::now() - max_age - Duration::from_secs(60);
+    filetime::set_file_mtime(&offline_record, filetime::FileTime::from_system_time(old))
+        .expect("age the record");
+    let log = start(format!("dl-stale-{}", std::process::id()));
+    assert!(
+        asked.load(Ordering::SeqCst) >= 1,
+        "a start with an old record did not ask the registry"
+    );
     assert!(
         log.contains("Registry unavailable") && log.contains("using the cached image"),
         "supervisor log lacks the cached-image fallback:\n{log}"
     );
-    let echo = sh_ok(&sandbox, "echo offline-ok");
-    assert_eq!(echo.trim(), "offline-ok");
 }
 
 /// Pins the Tier 1 doc: the in-VM daemon runs with `--bridge=none`, so

@@ -86,6 +86,10 @@ const CATALOG: ProviderKeys["catalog"] = [
 ];
 
 /** The `.env` file the stub's file picker returns for Import / Load .env file. */
+/** The core's sentence for a sandbox on its own disk whose last save was complete. */
+export const DISK_SAVED =
+  "Its last save brought its commits to the project as refs/nanosb/a1b2c3d4 (commit 0123456789ab), but not the files git ignores, nor anything written after the save: those are only on its disk. Copy out what you need.";
+
 export const STUB_ENV_FILE = "/Users/me/devdone-labs/nanosandbox/.env";
 
 /** A store entry as the stub keeps it (a secret's value is never here: it stays in "Rust"). */
@@ -223,7 +227,7 @@ export class SettingsStub {
       managed: true,
       changed_since_start: false,
       recreate_blocked: null,
-  recreate_keeps: { work: "Clone", disk: "Kept", headless: false }
+  recreate_keeps: { work: "Clone", disk: "Kept", headless: false, loses: window.__NSB_DISK_SAVED__ === name ? DISK_SAVED : null }
     };
   }
 
@@ -361,6 +365,7 @@ export class SettingsStub {
         return this.sandboxEnvOf(name);
       }
       case "sandbox_recreate": {
+        (window.__NSB_RECREATED__ ??= []).push(args);
         const name = String(args.name);
         const mine = this.sandboxEnv.get(name);
         if (mine) this.sandboxEnv.set(name, { ...mine, pending: false });

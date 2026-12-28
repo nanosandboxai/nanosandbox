@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 var helperCounter int
@@ -36,6 +37,8 @@ type FakeHelper struct {
 	Mu       sync.Mutex
 	// Protocol is the version hello_ok answers (default PROTOCOL_VERSION).
 	Protocol string
+	// Capabilities are more of them, next to the usual ones.
+	Capabilities []string
 }
 
 // NewFakeHelper starts a fake helper listening on a temp endpoint.
@@ -102,7 +105,7 @@ func (h *FakeHelper) handle(conn net.Conn) {
 			resp.Set("protocol", nanosandbox.JsonStringValue(proto))
 			resp.Set("helper_version", nanosandbox.JsonStringValue("test"))
 			caps := nanosandbox.JsonArrayValue()
-			for _, c := range []string{"lifecycle", "exec", "fs", "logs", "metrics"} {
+			for _, c := range append([]string{"lifecycle", "exec", "fs", "logs", "metrics"}, h.Capabilities...) {
 				caps.Append(nanosandbox.JsonStringValue(c))
 			}
 			resp.Set("capabilities", caps)
@@ -436,6 +439,28 @@ func TestWait(t *testing.T) {
 	})
 }
 
+// The helper reads timeout_secs as an unsigned integer and refuses 1.5.
+func TestWaitSendsWholeSecondsRoundedUp(t *testing.T) {
+	withHelper(t, func(h *FakeHelper) {
+		client, err := nanosandbox.Connect(h.Path)
+		if err != nil {
+			t.Fatalf("connect: %v", err)
+		}
+		for secs, want := range map[float64]string{30: "30", 1.5: "2", 0.2: "1"} {
+			h.Push(nanosandbox.JsonParseOr(`{"type":"wait","exit_code":0,"exited_at_ms":1,"state":"stopped"}`))
+			if _, werr := client.Sandbox("a").WaitUntilStopped(secs); werr != nil {
+				t.Fatalf("wait: %v", werr)
+			}
+			h.Mu.Lock()
+			req := h.Requests[len(h.Requests)-1]
+			h.Mu.Unlock()
+			if !strings.Contains(req, `"timeout_secs":`+want+`}`) {
+				t.Fatalf("wait of %v s sent %s", secs, req)
+			}
+		}
+	})
+}
+
 func TestWaitNilTimeoutOmitsTimeoutSecs(t *testing.T) {
 	withHelper(t, func(h *FakeHelper) {
 		h.Push(nanosandbox.JsonParseOr(`{"type":"wait","exit_code":0,"exited_at_ms":1,"state":"stopped"}`))
@@ -481,6 +506,36 @@ func TestKillWithSendsSignal(t *testing.T) {
 		}
 		if !strings.Contains(strings.Join(h.Requests, "\n"), `"signal":15`) {
 			t.Fatalf("kill frame missing signal: %v", h.Requests)
+		}
+	})
+}
+
+func TestStartSendsTheEnvironmentToAHelperThatTakesIt(t *testing.T) {
+	withHelper(t, func(h *FakeHelper) {
+		env := map[string]string{"K": "v"}
+		client, err := nanosandbox.Connect(h.Path)
+		if err != nil {
+			t.Fatalf("connect: %v", err)
+		}
+		if err := client.Sandbox("a").StartWithEnv(env); err == nil || !strings.Contains(err.Error(), "unsupported") {
+			t.Fatalf("an older helper: %v", err)
+		}
+		h.Capabilities = []string{"start_env"}
+		client, err = nanosandbox.Connect(h.Path)
+		if err != nil {
+			t.Fatalf("connect: %v", err)
+		}
+		for verb, start := range map[string]func(map[string]string) error{
+			"start": client.Sandbox("a").StartWithEnv, "restart": client.Sandbox("a").RestartWithEnv,
+		} {
+			h.Push(nanosandbox.JsonParseOr(`{"type":"ok","version":"1"}`))
+			if err := start(env); err != nil {
+				t.Fatalf("%s: %v", verb, err)
+			}
+			sent := h.Requests[len(h.Requests)-1]
+			if !strings.Contains(sent, `"type":"`+verb+`"`) || !strings.Contains(sent, `"env":{"K":"v"}`) {
+				t.Fatalf("%s sent %s", verb, sent)
+			}
 		}
 	})
 }
@@ -583,6 +638,135 @@ func TestAttachSessionDrivesInputResizeAndReadsEvents(t *testing.T) {
 		}
 		if len(out) != 1 || out[0] != "hi" {
 			t.Fatalf("events: %q", strings.Join(out, ","))
+		}
+	})
+}
+
+// withAttach runs fn with an attach session whose helper sends frames after
+// the ack.
+func withAttach(t *testing.T, frames []string, fn func(*nanosandbox.AttachSession)) {
+	withHelper(t, func(h *FakeHelper) {
+		h.Push(nanosandbox.JsonParseOr(`{"type":"ok","version":"1"}`))
+		for _, f := range frames {
+			h.Push(nanosandbox.JsonParseOr(f))
+		}
+		client, err := nanosandbox.Connect(h.Path)
+		if err != nil {
+			t.Fatalf("connect: %v", err)
+		}
+		session, aerr := client.Sandbox("a").AttachSession()
+		if aerr != nil {
+			t.Fatalf("attach: %v", aerr)
+		}
+		defer session.Close()
+		fn(session)
+	})
+}
+
+// wantEvent reads one event and compares its data; "" expects the stream's end.
+func wantEvent(t *testing.T, s *nanosandbox.AttachSession, want string) {
+	t.Helper()
+	ev, err := s.ReadEvents()
+	if err != nil {
+		t.Fatalf("read_events: %v", err)
+	}
+	data, _ := ev.Str("data")
+	if data != want || ev.IsNull() != (want == "") {
+		t.Fatalf("event: got %s, want data %q", nanosandbox.JsonStringify(ev), want)
+	}
+}
+
+func TestAttachKeepsOutputBeforeAnAck(t *testing.T) {
+	withAttach(t, []string{
+		`{"type":"guest","event":"stdout","data":"one"}`,
+		`{"type":"guest","event":"stdout","data":"two"}`,
+		`{"type":"ok","version":"1"}`,
+		`{"type":"guest","event":"stdout","data":"three"}`,
+		`{"type":"ok","version":"1"}`,
+		`{"type":"guest","event":"stdout","data":"four"}`,
+		`{"type":"guest","event":"exit","code":0}`,
+	}, func(s *nanosandbox.AttachSession) {
+		if err := s.SendInput([]byte("x")); err != nil {
+			t.Fatalf("send_input: %v", err)
+		}
+		if err := s.Resize(80, 24); err != nil {
+			t.Fatalf("resize: %v", err)
+		}
+		// The last read is past the end: still the end.
+		for _, want := range []string{"one", "two", "three", "four", "", ""} {
+			wantEvent(t, s, want)
+		}
+	})
+}
+
+func TestAttachKeepsAnEndBeforeAnAck(t *testing.T) {
+	withAttach(t, []string{
+		`{"type":"guest","event":"stdout","data":"last"}`,
+		`{"type":"guest","event":"exit","code":0}`,
+	}, func(s *nanosandbox.AttachSession) {
+		nerr, ok := errorsAsNanosb(s.SendInput([]byte("x")))
+		if !ok || nerr.Code != "transport" {
+			t.Fatalf("send_input: %v", nerr)
+		}
+		for _, want := range []string{"last", "", ""} {
+			wantEvent(t, s, want)
+		}
+		if err := s.Resize(80, 24); err == nil {
+			t.Fatal("resize after the end must fail")
+		}
+	})
+}
+
+func TestAttachRaisesAnErrorThatAnswersInput(t *testing.T) {
+	withAttach(t, []string{
+		`{"type":"guest","event":"stdout","data":"kept"}`,
+		`{"type":"error","code":"io","message":"no pty"}`,
+	}, func(s *nanosandbox.AttachSession) {
+		nerr, ok := errorsAsNanosb(s.Resize(80, 24))
+		if !ok || nerr.Code != "io" {
+			t.Fatalf("resize: %v", nerr)
+		}
+		wantEvent(t, s, "kept")
+		wantEnded(t, s)
+	})
+}
+
+func TestAttachEndsWithAnErrorMetWhileReading(t *testing.T) {
+	withAttach(t, []string{
+		`{"type":"guest","event":"stdout","data":"kept"}`,
+		`{"type":"error","code":"io","message":"gone"}`,
+	}, func(s *nanosandbox.AttachSession) {
+		wantEvent(t, s, "kept")
+		_, err := s.ReadEvents()
+		nerr, ok := errorsAsNanosb(err)
+		if !ok || nerr.Code != "io" {
+			t.Fatalf("read_events: %v", err)
+		}
+		wantEnded(t, s)
+	})
+}
+
+// wantEnded reads past an error: the helper sends nothing more and keeps the
+// connection open, so a further read must not wait for it.
+func wantEnded(t *testing.T, s *nanosandbox.AttachSession) {
+	t.Helper()
+	s.Conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	wantEvent(t, s, "")
+	wantEvent(t, s, "")
+}
+
+func TestLongNonAsciiTextIsKept(t *testing.T) {
+	withHelper(t, func(h *FakeHelper) {
+		// Whatever a read's size, one half has a character across its end.
+		text := strings.Repeat("\u00e9", 60000) + "a" + strings.Repeat("\u00e9", 60000)
+		h.Push(nanosandbox.JsonParseOr(`{"type":"fs_content","content":"` + text + `"}`))
+		client, err := nanosandbox.Connect(h.Path)
+		if err != nil {
+			t.Fatalf("connect: %v", err)
+		}
+		got, rerr := client.Sandbox("a").FsReadToString("/tmp/a")
+		if rerr != nil || got != text {
+			t.Fatalf("text of %d bytes came back as %d bytes, %v", len(text), len(got), rerr)
 		}
 	})
 }

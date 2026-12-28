@@ -115,6 +115,10 @@ pub fn set_root(ctx_id: u32, root_path: &str) -> Result<(), String> {
     libkrun_sys::safe_set_root(ctx_id, root_path)
 }
 
+pub fn set_workload_ran_file(ctx_id: u32, path: &str) -> Result<(), String> {
+    libkrun_sys::safe_set_workload_ran_file(ctx_id, path)
+}
+
 /// Map a disk-image format string to the libkrun `KRUN_DISK_FORMAT_*` code.
 ///
 /// - `raw`   -> 0 (`KRUN_DISK_FORMAT_RAW`)
@@ -146,26 +150,6 @@ pub fn add_disk(
 ) -> Result<(), String> {
     let fmt = disk_format(format)?;
     libkrun_sys::safe_add_disk2(ctx_id, block_id, path, fmt, read_only)
-}
-
-/// Attach the root filesystem as a block device.
-///
-/// `krun_set_root_disk` only supports raw, read-write root disks. For
-/// non-raw formats or read-only roots, fall back to `krun_add_disk2` with
-/// the given block id (libkrun treats the first block device as the root).
-pub fn set_root_disk(
-    ctx_id: u32,
-    block_id: &str,
-    path: &str,
-    format: &str,
-    read_only: bool,
-) -> Result<(), String> {
-    let fmt = disk_format(format)?;
-    if fmt == libkrun_sys::KRUN_DISK_FORMAT_RAW && !read_only {
-        libkrun_sys::safe_set_root_disk(ctx_id, path)
-    } else {
-        libkrun_sys::safe_add_disk2(ctx_id, block_id, path, fmt, read_only)
-    }
 }
 
 pub fn add_virtiofs(ctx_id: u32, tag: &str, path: &str, read_only: bool) -> Result<(), String> {
