@@ -9,7 +9,7 @@
 mod live_common;
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{mpsc, Mutex};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use live_common::{read_state, start_daemon, Daemon, SandboxGuard};
@@ -103,6 +103,18 @@ fn network_of(pid: i32) -> Vec<i32> {
     pids.lines().filter_map(|l| l.trim().parse().ok()).collect()
 }
 
+/// What the supervisor of the sandbox `name` kept of its console, byte for byte.
+fn records(name: &str) -> String {
+    let logs = nanosb_client::sandbox_dir(name).join("logs");
+    let of = |file: &str| match std::fs::read(logs.join(file)) {
+        Ok(bytes) => format!("{file}: \"{}\"", bytes.escape_ascii()),
+        Err(e) => format!("{file}: {e}"),
+    };
+    ["stdout.log", "stderr.log", "supervisor.log"]
+        .map(of)
+        .join(", ")
+}
+
 /// End `sb` as `how` says while it is asked from all sides; what went wrong.
 fn asked_while_it_ends(sb: &SandboxGuard, how: How) -> Vec<String> {
     let wrong = Mutex::new(Vec::new());
@@ -140,10 +152,12 @@ fn asked_while_it_ends(sb: &SandboxGuard, how: How) -> Vec<String> {
         // Follow the log: all of it, then the end.
         let (follow, log) = mpsc::channel();
         let (following, first_line) = mpsc::channel();
-        let follower = on();
+        let raw = Arc::new(Mutex::new(Vec::new()));
+        let (follower, seen) = (on(), raw.clone());
         std::thread::spawn(move || {
             let mut lines = String::new();
             let end = follower.logs_follow(None, |line| {
+                seen.lock().unwrap().push(line.data.clone());
                 // (The guest agent says something, too.)
                 if line.data.starts_with("log ") {
                     lines.push_str(&line.data);
@@ -153,7 +167,19 @@ fn asked_while_it_ends(sb: &SandboxGuard, how: How) -> Vec<String> {
             });
             let _ = follow.send((lines, end));
         });
-        first_line.recv_timeout(LIMIT).expect("the first line");
+        if first_line.recv_timeout(LIMIT).is_err() {
+            // All that is known of it, and then its end: those that wait wait for that.
+            let lines = raw.lock().unwrap().clone();
+            says(
+                "the first line",
+                format!("it did not come: {lines:?}, {}", records(&sb.name)),
+            );
+            told.store(true, Ordering::SeqCst);
+            if let Err(e) = on().remove(true) {
+                says("the end", e.to_string());
+            }
+            return;
+        }
         // Ask for the state, over and over.
         scope.spawn(|| {
             begun.fetch_add(1, Ordering::SeqCst);
