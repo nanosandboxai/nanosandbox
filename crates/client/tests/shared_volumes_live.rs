@@ -198,6 +198,11 @@ fn a_home_volume_goes_from_sandbox_to_sandbox() {
 
     let one = d.sandbox("one", &[home(false)]).expect("create");
     assert_eq!(sh(&one, "id -un; stat -c %U ~; pwd -P >/dev/null; mount | grep -c \" /home/developer type ext4\""), "developer\ndeveloper\n1");
+    let flags = sh(&one, "mount | grep ' /home/developer type ext4'");
+    assert!(
+        flags.contains("nosuid") && flags.contains("nodev"),
+        "{flags}"
+    );
     sh(&one, "echo first > ~/a && echo upper > ~/README && echo lower > ~/readme && mkdir -p ~/.config/x");
 
     // One writer, and no version yet for a reader.

@@ -35,6 +35,7 @@ $NANOSB_HOME/volumes/<name>/
 | Reading beside a writer | A read-only sandbox gets a private clone when it is created: of the disk when nobody writes, else of the newest version. Create it again to see newer content. Nothing ever reads a disk that another VM writes |
 | No sandbox without its volume | A shared volume that cannot be mounted fails the start with the reason. Other mounts give a notice, as before |
 | First contents | The guest copies what the sandbox has at the mount point into an empty volume: owners, modes, links, attributes and times. An attribute on the volume's root that only root can set shows an unfinished copy, which starts again at the next boot |
+| No extra rights | Mounted `nodev` and `nosuid`: a volume can come from another sandbox or person, so a setuid program on it runs with the rights of whoever starts it, and its device files do not open. The caller cannot turn this off |
 | Owner | A home volume whose root belongs to another user id fails the start and names both ids |
 | Saving | At each stop, and with `volume_checkpoint`. A running sandbox is flushed first and goes on |
 | Going back | `volume_restore` needs a free volume. It saves the present content first |
