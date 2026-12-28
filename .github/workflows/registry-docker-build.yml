@@ -141,7 +141,7 @@ jobs:
       base-tag: ${{ steps.meta.outputs.version }}
     steps:
       - name: Download the digests
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: ${{ runner.temp }}/digests
           pattern: digests-base-*
@@ -243,7 +243,7 @@ jobs:
       base-tag: ${{ steps.meta.outputs.version }}
     steps:
       - name: Download the digests
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: ${{ runner.temp }}/digests
           pattern: digests-docker-base-*
@@ -395,13 +395,13 @@ jobs:
     steps:
       # By exact name: a pattern for `claude` would also take `claude-docker`'s.
       - name: Download the amd64 digest
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: digests-agent-${{ matrix.name }}-amd64
           path: ${{ runner.temp }}/digests
 
       - name: Download the arm64 digest
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: digests-agent-${{ matrix.name }}-arm64
           path: ${{ runner.temp }}/digests
