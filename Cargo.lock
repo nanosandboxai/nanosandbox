@@ -3737,6 +3737,7 @@ dependencies = [
  "filetime",
  "getrandom 0.3.4",
  "libc",
+ "nanosb-client",
  "nanosb-ext4",
  "nanosb-platform",
  "nanosb-protocol",

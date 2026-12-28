@@ -2,6 +2,7 @@
 //! (never the real HOME).
 
 use super::*;
+use crate::home_talks::Place;
 use std::path::PathBuf;
 use std::time::SystemTime;
 
@@ -773,7 +774,10 @@ fn delete_removes_the_conversation_file_per_agent() {
     // Claude Code: `<id>.jsonl`.
     let a = claude_chat(d, "aaaa-1");
     let b = claude_chat(d, "bbbb-2");
-    assert_eq!(delete_session("claude", d, None, "aaaa-1"), Ok(()));
+    assert_eq!(
+        delete_session("claude", &mut Place::own(d), None, "aaaa-1"),
+        Ok(())
+    );
     assert!(!a.exists());
     assert!(b.exists());
     assert_eq!(ids(&list_sessions("claude", d, None)), ["bbbb-2"]);
@@ -795,10 +799,16 @@ fn delete_removes_the_conversation_file_per_agent() {
     };
     let r1 = rollout("rollout-2026-12-13T10-00-00-0199-aaaa.jsonl", "0199-aaaa");
     let r2 = rollout("rollout-2026-12-13T11-00-00-0199-bbbb.jsonl", "0199-bbbb");
-    assert_eq!(delete_session("codex", d, None, "0199-aaaa"), Ok(()));
+    assert_eq!(
+        delete_session("codex", &mut Place::own(d), None, "0199-aaaa"),
+        Ok(())
+    );
     assert!(!r1.exists());
     assert!(r2.exists());
-    assert_eq!(delete_session("oh-my-codex", d, None, "0199-bbbb"), Ok(()));
+    assert_eq!(
+        delete_session("oh-my-codex", &mut Place::own(d), None, "0199-bbbb"),
+        Ok(())
+    );
     assert!(!r2.exists());
     // Gemini: its chat file, found by `sessionId`.
     let proj = d.join("state/.gemini/tmp/developer");
@@ -821,7 +831,10 @@ fn delete_removes_the_conversation_file_per_agent() {
         ]
         .join("\n"),
     );
-    assert_eq!(delete_session("gemini", d, None, "cccc-3333"), Ok(()));
+    assert_eq!(
+        delete_session("gemini", &mut Place::own(d), None, "cccc-3333"),
+        Ok(())
+    );
     assert!(!chat.exists());
     assert!(other.exists());
     assert!(proj.join(".project_root").exists());
@@ -837,7 +850,7 @@ fn delete_refuses_an_id_the_list_does_not_return() {
     let a = claude_chat(d, "aaaa-1");
     for id in ["", "../aaaa-1", "-rf", "aaaa-1/../../x", "zzzz"] {
         assert_eq!(
-            delete_session("claude", d, None, id),
+            delete_session("claude", &mut Place::own(d), None, id),
             Err(DeleteRefused::NotListed),
             "{id:?}"
         );
@@ -849,7 +862,7 @@ fn delete_refuses_an_id_the_list_does_not_return() {
         &claude_line("user", r#""message":{"role":"user","content":"x"}"#),
     );
     assert_eq!(
-        delete_session("claude", d, None, "eeee-5"),
+        delete_session("claude", &mut Place::own(d), None, "eeee-5"),
         Err(DeleteRefused::NotListed)
     );
     assert!(other.exists());
@@ -857,13 +870,13 @@ fn delete_refuses_an_id_the_list_does_not_return() {
     let empty = d.join(CLAUDE_DIR).join("ffff-6.jsonl");
     write(&empty, r#"{"type":"summary","summary":"s"}"#);
     assert_eq!(
-        delete_session("claude", d, None, "ffff-6"),
+        delete_session("claude", &mut Place::own(d), None, "ffff-6"),
         Err(DeleteRefused::NotListed)
     );
     assert!(empty.exists());
     // A database store is never written.
     assert_eq!(
-        delete_session("goose", d, None, "g1"),
+        delete_session("goose", &mut Place::own(d), None, "g1"),
         Err(DeleteRefused::Unsupported)
     );
     assert!(a.exists());
@@ -887,7 +900,7 @@ fn delete_refuses_a_path_outside_the_state_folder() {
     // The reader follows the folder: it lists the conversation.
     assert_eq!(ids(&list_sessions("claude", d, None)), ["aaaa-1"]);
     assert_eq!(
-        delete_session("claude", d, None, "aaaa-1"),
+        delete_session("claude", &mut Place::own(d), None, "aaaa-1"),
         Err(DeleteRefused::Outside)
     );
     assert!(target.exists());
@@ -910,7 +923,7 @@ fn delete_refuses_links() {
     std::fs::create_dir_all(d.join(CLAUDE_DIR)).unwrap();
     std::os::unix::fs::symlink(&real, d.join(CLAUDE_DIR).join("aaaa-1.jsonl")).unwrap();
     assert_eq!(
-        delete_session("claude", d, None, "aaaa-1"),
+        delete_session("claude", &mut Place::own(d), None, "aaaa-1"),
         Err(DeleteRefused::NotListed)
     );
     assert!(real.exists());
@@ -926,7 +939,7 @@ fn delete_refuses_links() {
     std::os::unix::fs::symlink(d2.join("state/moved"), d2.join(CLAUDE_DIR)).unwrap();
     assert_eq!(ids(&list_sessions("claude", d2, None)), ["bbbb-2"]);
     assert_eq!(
-        delete_session("claude", d2, None, "bbbb-2"),
+        delete_session("claude", &mut Place::own(d2), None, "bbbb-2"),
         Err(DeleteRefused::Link)
     );
     assert!(inner.exists());
@@ -950,7 +963,10 @@ fn delete_removes_every_copy_past_the_listing_cap() {
             .join("\n"),
         );
     }
-    assert_eq!(delete_session("codex", d, None, "0199-dup"), Ok(()));
+    assert_eq!(
+        delete_session("codex", &mut Place::own(d), None, "0199-dup"),
+        Ok(())
+    );
     assert_eq!(std::fs::read_dir(&s).unwrap().count(), 0);
 }
 

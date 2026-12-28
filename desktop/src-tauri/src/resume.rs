@@ -32,18 +32,9 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::commands::pty::PaneCommand;
+pub use nanosb_host::conversations::{claude_project_key, md5_hex, omo_session_key, workdir};
 
-/// The guest folder the agent runs in: `config.json`'s `workdir`, else the
-/// guest home.
-pub fn workdir(sandbox_dir: &Path) -> String {
-    std::fs::read(sandbox_dir.join("config.json"))
-        .ok()
-        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
-        .and_then(|v| v.get("workdir")?.as_str().map(str::to_string))
-        .filter(|w| !w.is_empty())
-        .unwrap_or_else(|| sandbox::deploy::GUEST_HOME.to_string())
-}
+use crate::commands::pty::PaneCommand;
 
 /// The host folder mounted at the agent's workdir (the project clone, or
 /// a folder-mode pane's folder), from the supervisor's `deploy.json`.
@@ -58,14 +49,6 @@ pub fn clone_dir(sandbox_dir: &Path) -> Option<PathBuf> {
             .then(|| m.get("host_path")?.as_str().map(PathBuf::from))
             .flatten()
     })
-}
-
-/// Claude Code's project key for `cwd`: every non-alphanumeric character
-/// becomes `-` (`/home/developer` → `-home-developer`).
-pub fn claude_project_key(cwd: &str) -> String {
-    cwd.chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-        .collect()
 }
 
 /// The files under `dir` (at most `depth` folders down) accepted by `pick`.
@@ -159,13 +142,6 @@ pub(crate) fn json_string(s: &str) -> Option<String> {
 /// fresh), so its open only *may* continue (`PtyHandle.resume_uncertain`).
 pub fn resume_is_certain(agent: &str) -> bool {
     agent != "goose"
-}
-
-/// Oh My OpenAgent's sessions folder name for `cwd` (its session manager:
-/// the leading separator dropped, `/`, `\\` and `:` as `-`, between `--`).
-pub fn omo_session_key(cwd: &str) -> String {
-    let trimmed = cwd.strip_prefix(['/', '\\']).unwrap_or(cwd);
-    format!("--{}--", trimmed.replace(['/', '\\', ':'], "-"))
 }
 
 /// Whether the agent `agent` (its `/add` name) of the sandbox at
@@ -529,57 +505,6 @@ pub fn launch_command(
             )
         }
     }
-}
-
-/// MD5 of `data` as lower-case hex (Cursor names a cwd's chats folder by
-/// it). Small enough to keep here rather than add a crate for one digest.
-pub fn md5_hex(data: &[u8]) -> String {
-    const S: [u32; 64] = [
-        7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 5, 9, 14, 20, 5, 9, 14, 20, 5,
-        9, 14, 20, 5, 9, 14, 20, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 6, 10,
-        15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21,
-    ];
-    let k: Vec<u32> = (0..64)
-        .map(|i| ((i as f64 + 1.0).sin().abs() * 4_294_967_296.0) as u32)
-        .collect();
-    let mut msg = data.to_vec();
-    let bits = (data.len() as u64).wrapping_mul(8);
-    msg.push(0x80);
-    while msg.len() % 64 != 56 {
-        msg.push(0);
-    }
-    msg.extend_from_slice(&bits.to_le_bytes());
-    let (mut a0, mut b0, mut c0, mut d0) =
-        (0x67452301u32, 0xefcdab89u32, 0x98badcfeu32, 0x10325476u32);
-    for chunk in msg.chunks(64) {
-        let m: Vec<u32> = chunk
-            .chunks(4)
-            .map(|w| u32::from_le_bytes([w[0], w[1], w[2], w[3]]))
-            .collect();
-        let (mut a, mut b, mut c, mut d) = (a0, b0, c0, d0);
-        for i in 0..64 {
-            let (f, g) = match i / 16 {
-                0 => ((b & c) | (!b & d), i),
-                1 => ((d & b) | (!d & c), (5 * i + 1) % 16),
-                2 => (b ^ c ^ d, (3 * i + 5) % 16),
-                _ => (c ^ (b | !d), (7 * i) % 16),
-            };
-            let f = f.wrapping_add(a).wrapping_add(k[i]).wrapping_add(m[g]);
-            a = d;
-            d = c;
-            c = b;
-            b = b.wrapping_add(f.rotate_left(S[i]));
-        }
-        a0 = a0.wrapping_add(a);
-        b0 = b0.wrapping_add(b);
-        c0 = c0.wrapping_add(c);
-        d0 = d0.wrapping_add(d);
-    }
-    [a0, b0, c0, d0]
-        .iter()
-        .flat_map(|w| w.to_le_bytes())
-        .map(|b| format!("{b:02x}"))
-        .collect()
 }
 
 #[cfg(test)]

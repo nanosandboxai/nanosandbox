@@ -53,6 +53,12 @@
 //! it stops with a question, starts with a copy, and the Volumes page's actions (list,
 //! save, versions, restore, copy, remove) work on the real volumes.
 //!
+//! Two more cover the conversations in the home volume, with files made up for them and no
+//! real sign-in: every agent of the table keeps its conversation for the project's next
+//! sandbox and its sign-in out of the volume and its saved versions, also after it
+//! replaced the file; and the app lists and deletes them through the running sandbox, a
+//! copy has them, and a sandbox from before keeps its own.
+//!
 //! The WebView itself is not driven: Tauri's WebDriver (`tauri-driver`) has no
 //! macOS (WKWebView) driver, and the frontend flows are covered by Vitest and
 //! Playwright (`npm --prefix desktop run test:e2e`) against a test-only IPC stub.
@@ -1625,6 +1631,332 @@ fn a_home_in_use_is_a_question_and_a_copy_has_its_files() {
         }
         assert_eq!(row(&name), None);
     }
+}
+
+/// How often `what` is in the disk image `file`. Holes are not read.
+fn on_disk(file: &std::path::Path, what: &str) -> usize {
+    use std::io::{Seek, SeekFrom};
+    const PART: u64 = 16 << 20;
+    let mut f = std::fs::File::open(file).unwrap();
+    let mut n = 0;
+    for (start, len) in nanosb_platform::sparse::data_ranges(file).unwrap() {
+        let mut at = start;
+        while at < start + len {
+            // With what a marker at the end of the part can have in the next one.
+            let size = (PART + what.len() as u64 - 1).min(start + len - at);
+            let mut part = vec![0; size as usize];
+            f.seek(SeekFrom::Start(at)).unwrap();
+            f.read_exact(&mut part).unwrap();
+            let found = part.windows(what.len());
+            n += found.filter(|w| *w == what.as_bytes()).count();
+            at += PART;
+        }
+    }
+    n
+}
+
+/// The disk of the shared volume `volume` and its saved versions.
+fn images_of(volume: &str) -> Vec<std::path::PathBuf> {
+    let dir = nanosb_host::volumes::VolumeRegistry::new()
+        .root()
+        .join(volume);
+    let saved = std::fs::read_dir(dir.join("checkpoints")).unwrap();
+    let saved = saved.map(|e| e.unwrap().path());
+    let mut all: Vec<_> = saved
+        .filter(|p| p.extension().is_some_and(|e| e == "raw"))
+        .collect();
+    assert!(!all.is_empty(), "no saved version of {volume}");
+    all.push(dir.join("disk.raw"));
+    all
+}
+
+/// A project whose sandboxes the conversation tests make.
+struct Talks {
+    status: vm_common::Helper,
+    ws: Workspace,
+    state: tempfile::TempDir,
+    project: std::path::PathBuf,
+    volume: String,
+}
+
+impl Talks {
+    fn new(name: &str) -> Self {
+        let state = tempfile::tempdir().unwrap();
+        // A name no other volume here has.
+        let volume = format!("{name}-{}", std::process::id());
+        let project = state.path().canonicalize().unwrap().join(&volume);
+        std::fs::create_dir(&project).unwrap();
+        // Some agents are not started without a key. It is made up, and never used.
+        let keys = "GEMINI_API_KEY=x\nANTHROPIC_API_KEY=x\nOPENAI_API_KEY=x\n";
+        std::fs::write(state.path().join("keys.env"), keys).unwrap();
+        Self {
+            status: helper(),
+            ws: Workspace::default(),
+            state,
+            project,
+            volume,
+        }
+    }
+
+    fn sandbox(
+        &self,
+        agent: &str,
+        home_volume: nanosb_desktop::home_volume::HomeChoice,
+    ) -> KillOnDrop {
+        let req = NewAgentReq {
+            agent: agent.into(),
+            project: Some(self.project.clone()),
+            image: Some(hub("alpine:latest")),
+            cpus: Some(1),
+            memory_mb: Some(512),
+            timeout_secs: Some(900),
+            home_volume,
+            env_file: Some(self.state.path().join("keys.env")),
+            ..NewAgentReq::default()
+        };
+        let state = self.state.path();
+        let (name, _) = create(&self.status, &self.ws, state, &Mutex::default(), &req);
+        KillOnDrop {
+            name,
+            socket: self.status.helper_socket.clone(),
+        }
+    }
+
+    /// What `script` prints in the sandbox, as its user.
+    fn run(&self, sandbox: &KillOnDrop, script: &str) -> String {
+        let client = nanosb_client::SandboxClient::for_sandbox(&sandbox.name).unwrap();
+        let mut req = nanosb_protocol::ExecRequest::new(script);
+        req.name = Some(sandbox.name.clone());
+        req.shell = true;
+        req.workload_user = true;
+        let out = client.sandbox(sandbox.name.clone()).exec_with(req).unwrap();
+        assert_eq!(out.exit_code, 0, "{script}: {}{}", out.stdout, out.stderr);
+        out.stdout
+    }
+
+    fn stop(&self, sandbox: &KillOnDrop) {
+        let client = nanosb_client::SandboxClient::connect(&self.status.helper_socket).unwrap();
+        client.sandbox(sandbox.name.clone()).stop(false).unwrap();
+        let ended = nanosb_host::supervisor::client::SupervisorClient::new(&sandbox.name)
+            .wait_down(Duration::from_secs(60));
+        assert!(ended, "{} still runs", sandbox.name);
+    }
+
+    fn remove_volumes(&self) {
+        let volumes = nanosb_host::volumes::VolumeRegistry::new();
+        for volume in volumes.list() {
+            if volume.name.starts_with(&self.volume) {
+                volumes.remove(&volume.name).unwrap();
+            }
+        }
+    }
+}
+
+/// Each agent's conversation is there in the project's next sandbox of it. Its sign-in is
+/// in its folder on the host, also a renewed one, and nowhere on the volume's disk.
+#[test]
+#[ignore = "needs a nanosb-runtime (NANOSB_BINARY_PATH; macOS: codesigned), the runtime files and network"]
+fn each_agent_keeps_conversations_and_no_sign_in_in_the_home_volume() {
+    use nanosb_desktop::home_volume::HomeChoice;
+    use sandbox::deploy::{agent_files, Conversations};
+
+    let t = Talks::new("talks-each");
+    let (talk, token) = ("NSB-MADE-UP-TALK", "NSB-MADE-UP-TOKEN");
+    // (Two agents can have the same one.)
+    let mut kept = std::collections::BTreeSet::new();
+    for agent in sandbox::AgentType::ALL {
+        let files = agent_files(*agent);
+        let one = t.sandbox(&agent.to_string(), HomeChoice::Auto);
+        for sign_in in files.sign_ins {
+            // As agents renew it: a new file is renamed over the old one.
+            let script = format!(
+                "p=~/{sign_in}; case $p in *.*/*.*) ;; *) p=$p/secrets.yaml ;; esac; \
+                 mkdir -p \"${{p%/*}}\" && echo {token}-{agent}-old > \"$p\" && \
+                 echo {token}-{agent}-new > \"$p.tmp\" && mv \"$p.tmp\" \"$p\" && sync"
+            );
+            t.run(&one, &script);
+        }
+        let state = nanosb_client::sandbox_dir(&one.name).join("state");
+        let new = format!("{token}-{agent}-new");
+        let mut on_host = Vec::new();
+        files_with(&state, &new, &mut on_host);
+        assert_eq!(on_host.len(), files.sign_ins.len(), "{agent}: {on_host:?}");
+
+        let Conversations::InHome(folders) = files.conversations else {
+            t.stop(&one);
+            continue;
+        };
+        for (n, folder) in folders.iter().enumerate() {
+            let script = format!(
+                "mkdir -p ~/{folder}/sub && echo {talk}-{agent}-{n} > ~/{folder}/sub/file && sync"
+            );
+            t.run(&one, &script);
+            kept.insert(folder);
+        }
+        let mut talks = Vec::new();
+        files_with(&state, talk, &mut talks);
+        assert_eq!(talks, Vec::<std::path::PathBuf>::new(), "{agent}");
+        t.stop(&one);
+
+        let two = t.sandbox(&agent.to_string(), HomeChoice::Auto);
+        for (n, folder) in folders.iter().enumerate() {
+            let there = t.run(&two, &format!("cat ~/{folder}/sub/file"));
+            assert_eq!(there.trim(), format!("{talk}-{agent}-{n}"));
+        }
+        let found = t.run(&two, &format!("grep -rl {token} ~ 2>/dev/null || true"));
+        assert_eq!(found, "", "{agent}: the sign-in of the first sandbox");
+        t.stop(&two);
+    }
+    for image in images_of(&t.volume) {
+        assert_eq!(on_disk(&image, token), 0, "{}", image.display());
+    }
+    // The search finds what is there.
+    let disk = images_of(&t.volume).pop().unwrap();
+    assert!(on_disk(&disk, talk) >= kept.len());
+    eprintln!(
+        "{} folders of conversations, and no sign-in on the disk",
+        kept.len()
+    );
+    t.remove_volumes();
+}
+
+/// The files below `dir` that have `what` in them.
+fn files_with(dir: &std::path::Path, what: &str, out: &mut Vec<std::path::PathBuf>) {
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let (path, kind) = (entry.path(), entry.file_type().unwrap());
+        if kind.is_dir() {
+            files_with(&path, what, out);
+        } else if kind.is_file() {
+            let bytes = std::fs::read(&path).unwrap();
+            if bytes.windows(what.len()).any(|w| w == what.as_bytes()) {
+                out.push(path);
+            }
+        }
+    }
+}
+
+/// The app's list of a sandbox with its conversations in the home volume: read, followed
+/// and deleted through the sandbox while it runs. A copy of the home has them, and a
+/// sandbox from before keeps its own.
+#[test]
+#[ignore = "needs a nanosb-runtime (NANOSB_BINARY_PATH; macOS: codesigned), the runtime files and network"]
+fn conversations_in_a_home_volume_are_read_through_the_sandbox() {
+    use nanosb_desktop::commands::pty::{session_delete, session_list};
+    use nanosb_desktop::home_talks::{ask, Copies};
+    use nanosb_desktop::home_volume::HomeChoice;
+    use nanosb_host::conversations::{in_home, Extent, NOT_RUNNING};
+
+    let t = Talks::new("talks-app");
+    let copies = Copies::default();
+    let dir = |s: &KillOnDrop| nanosb_client::sandbox_dir(&s.name);
+    let list = |s: &KillOnDrop| -> Result<Vec<String>, String> {
+        let dir = dir(s);
+        copies.read("claude", &dir, Extent::All, |at| {
+            let list = session_list(Some("claude"), false, &dir, at, None, None);
+            assert!(list.supported && list.readable, "{list:?}");
+            list.sessions.into_iter().map(|s| s.title).collect()
+        })
+    };
+    let folder = format!(
+        "~/.claude/projects/{}",
+        nanosb_host::conversations::claude_project_key(&format!("/home/developer/{}", t.volume))
+    );
+    let talk = |s: &KillOnDrop, id: &str, text: &str| {
+        let line = format!(
+            r#"{{"type":"user","message":{{"role":"user","content":"{text}"}},"sessionId":"{id}"}}"#
+        );
+        let script = format!("mkdir -p {folder} && echo '{line}' > {folder}/{id}.jsonl");
+        t.run(s, &script);
+    };
+
+    let one = t.sandbox("claude", HomeChoice::Auto);
+    assert!(in_home(&dir(&one)));
+    assert_eq!(list(&one), Ok(vec![]));
+    let before = ask("claude", &dir(&one)).unwrap();
+    talk(&one, "aaaa-1", "fix the login");
+    let after = ask("claude", &dir(&one)).unwrap();
+    assert_ne!(before, after, "the panel hears of it");
+    assert_eq!(ask("claude", &dir(&one)).unwrap(), after);
+    assert_eq!(list(&one), Ok(vec!["fix the login".into()]));
+    talk(&one, "bbbb-2", "a second one");
+    assert_eq!(list(&one).unwrap().len(), 2);
+    // A link in the folder is not followed.
+    let link = format!("ln -s /etc/passwd {folder}/cccc-3.jsonl");
+    t.run(&one, &link);
+    assert_eq!(list(&one).unwrap().len(), 2);
+
+    let deleted = copies.read("claude", &dir(&one), Extent::All, |at| {
+        let cache = Mutex::default();
+        session_delete(
+            Some("claude"),
+            false,
+            &dir(&one),
+            at,
+            None,
+            "bbbb-2",
+            &cache,
+        )
+    });
+    assert_eq!(deleted.unwrap().unwrap().sessions.len(), 1);
+    let left = t.run(&one, &format!("ls {folder}"));
+    assert!(
+        left.contains("aaaa-1") && !left.contains("bbbb-2"),
+        "{left}"
+    );
+
+    // Where a disk in use cannot be cloned, there is no copy of it yet.
+    let client = nanosb_client::SandboxClient::connect(&t.status.helper_socket).unwrap();
+    let caps = t.status.capabilities.clone();
+    t.run(&one, "sync");
+    if nanosb_desktop::commands::volumes::save(&client, &caps, &t.volume).is_ok() {
+        let copy = t.sandbox("claude", HomeChoice::Copy);
+        assert_eq!(list(&copy), Ok(vec!["fix the login".into()]));
+        talk(&copy, "dddd-4", "only in the copy");
+        assert_eq!(list(&copy).unwrap().len(), 2);
+        assert_eq!(list(&one).unwrap().len(), 1);
+    }
+    t.stop(&one);
+    assert_eq!(list(&one), Err(NOT_RUNNING.into()));
+
+    // One from before: its home volume has no conversations, its own folder has.
+    let old = t.sandbox("claude", HomeChoice::Auto);
+    t.stop(&old);
+    let mut found = 0;
+    for file in ["config.json", "deploy.json"] {
+        let path = dir(&old).join(file);
+        let mut json: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let mut strip = |config: &mut serde_json::Value| {
+            for mount in config["mounts"].as_array_mut().unwrap() {
+                found += usize::from(mount.as_object_mut().unwrap().remove("on_top").is_some());
+            }
+        };
+        match json["config_json"].as_str().map(str::to_string) {
+            None => strip(&mut json),
+            Some(text) => {
+                let mut config = serde_json::from_str(&text).unwrap();
+                strip(&mut config);
+                json["config_json"] = config.to_string().into();
+            }
+        }
+        std::fs::write(&path, json.to_string()).unwrap();
+    }
+    assert_eq!(found, 2, "both files said where the conversations are");
+    client.sandbox(old.name.clone()).start().unwrap();
+    wait_for(
+        &t.status.helper_socket,
+        &old.name,
+        Duration::from_secs(60),
+        "running again",
+        |s| s == Some(SandboxState::Running),
+    );
+    assert!(!in_home(&dir(&old)));
+    talk(&old, "eeee-5", "from before");
+    assert_eq!(list(&old), Ok(vec!["from before".into()]));
+    t.stop(&old);
+    assert_eq!(list(&old), Ok(vec!["from before".into()]), "also stopped");
+    drop((one, old));
+    t.remove_volumes();
 }
 
 /// The host folder mounted at `target` in the sandbox at `dir`.
