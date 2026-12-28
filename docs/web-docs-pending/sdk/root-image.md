@@ -12,4 +12,6 @@ instead of an image from a registry, on macOS, Linux and Windows.
   the file make no difference, but with another image at the path the sandbox does not start.
   Put the first one back, or run `nanosb restart --new-disk <sandbox>`: the sandbox starts
   over the new image, and its old disk is kept as `rw-other-image.ext4` in its folder. To go on
-  with that one over the first image, stop the sandbox and rename it to `rw.ext4`.
+  with that one over the first image, stop the sandbox, first rename the `rw.ext4` that is there
+  now (else it is overwritten: it has the files written since), then rename the kept one to
+  `rw.ext4`.

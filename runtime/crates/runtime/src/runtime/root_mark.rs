@@ -182,7 +182,8 @@ fn vmdk(path: &Path, mut file: File) -> Result<(u64, Vec<u8>)> {
     let (mut size, mut start) = (0u64, Vec::new());
     for line in text.lines().map(str::trim) {
         let mut words = line.split_whitespace();
-        if !matches!(words.next(), Some("RW" | "RDONLY" | "NOACCESS")) {
+        let access = words.next();
+        if !matches!(access, Some("RW" | "RDONLY" | "NOACCESS")) {
             continue;
         }
         let bytes = |word: Option<&str>| {
@@ -193,7 +194,8 @@ fn vmdk(path: &Path, mut file: File) -> Result<(u64, Vec<u8>)> {
         let here = bytes(words.next())?;
         let want = here.min(START - start.len() as u64);
         let mut found = match words.next() {
-            Some("FLAT") if want > 0 => {
+            // (The VM gets nothing of one that it may not access.)
+            Some("FLAT") if want > 0 && access != Some("NOACCESS") => {
                 let mut quoted = line.splitn(3, '"').skip(1);
                 let name = quoted.next().ok_or_else(|| wrong(path, line))?;
                 let after = quoted.next().unwrap_or_default();
@@ -335,6 +337,11 @@ mod tests {
         );
         std::fs::write(at("a.vmdk"), &text).unwrap();
         assert_eq!(mark("a.vmdk", "vmdk"), first);
+        // A part that the VM gets nothing of: zeros, whatever its file has.
+        let hidden = "# Disk DescriptorFile\nNOACCESS 8 FLAT \"one part.raw\" 2\nRW 8 ZERO\n";
+        std::fs::write(at("hidden.vmdk"), hidden).unwrap();
+        std::fs::write(at("no.raw"), [0; 8192]).unwrap();
+        assert_eq!(mark("hidden.vmdk", "vmdk"), mark("no.raw", "raw"));
         std::fs::write(at("rest.raw"), &disk(1)[..4096]).unwrap();
         assert_ne!(mark("a.vmdk", "vmdk"), first);
     }

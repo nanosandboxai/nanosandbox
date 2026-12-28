@@ -155,8 +155,9 @@ written: a copy, a backup that is put back, another time of the file or the same
 the same image. (An image that is built so that every build has the same UUID and times can be
 another one unseen: give each build its own.) Put the first one or a copy of it back, or give the
 sandbox a new disk with `nanosb restart --new-disk`: the old one is kept in the sandbox's folder
-as `rw-other-image.ext4`, and to go on with it over the first image, stop the sandbox and give it
-the name `rw.ext4`. An
+as `rw-other-image.ext4`. To go on with it over the first image, stop the sandbox, first give the
+`rw.ext4` that is there now another name (else it is overwritten: it has the files written since),
+and then give the kept one the name `rw.ext4`. An
 image that was not unmounted cleanly lacks its last changes: its journal is not applied, as
 nothing is written to it. Run `e2fsck` on it first. The file system begins with the image; one with partitions is
 refused. The image needs no boot loader, kernel or init. Its architecture has to be that of
