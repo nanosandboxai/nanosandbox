@@ -2648,6 +2648,8 @@ pub async fn pane_kill(app: AppHandle, id: u32, keep_clone: bool) -> Result<Pane
         let killer = ProtocolKiller::new(status.helper_socket);
         let ws = app.state::<Workspace>();
         let name = ws.sandbox_of(id)?;
+        let discards = app.state::<super::workflow::Discards>();
+        let _discard = discards.killing(id);
         // Its panes show Stopping meanwhile (this one goes with the kill).
         let ((sandbox, teardown), mut others) = super::sandboxes::requested_stop(
             &app,

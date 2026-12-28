@@ -1012,8 +1012,8 @@ pub struct Asker<'a> {
     /// They leave: nothing is begun any more. What was begun is brought to its end.
     pub leaves: &'a dyn Fn() -> bool,
     /// They stop the sandbox then, too: for how long that is waited for, as the host can
-    /// finish what its guest did not.
-    pub down_within: std::time::Duration,
+    /// finish what its guest did not. (Asked again meanwhile.)
+    pub down_within: &'a dyn Fn() -> std::time::Duration,
     /// The host begins with its reset, which should not be cut short.
     pub host_begins: &'a dyn Fn(),
 }
@@ -1072,9 +1072,9 @@ fn discard_in(
     }
     if let Some(own) = sandbox {
         let runs = || busy(&nanosb_protocol::dir_of(root, own));
-        let until = std::time::Instant::now() + asker.down_within;
+        let since = std::time::Instant::now();
         while runs() {
-            if !stopped() || std::time::Instant::now() >= until {
+            if !stopped() || since.elapsed() >= (asker.down_within)() {
                 return Err(match guest {
                     Guest::Failed => format!(
                         "The guest of '{own}' did not finish the reset: its clone may be reset in part. Try again; if that fails too, stop the sandbox first."
@@ -1997,7 +1997,7 @@ mod tests {
     /// One who asked for a `/discard` and stays.
     const STAYS: Asker = Asker {
         leaves: &|| false,
-        down_within: std::time::Duration::ZERO,
+        down_within: &|| std::time::Duration::ZERO,
         host_begins: &|| {},
     };
 
@@ -2034,16 +2034,17 @@ mod tests {
         let leaves = std::cell::Cell::new(false);
         let begun = std::cell::Cell::new(false);
         let (they_leave, begins) = (|| leaves.get(), || begun.set(true));
-        let asker = |ms| Asker {
+        let (short, long) = (|| Duration::from_millis(100), || Duration::from_secs(60));
+        let asker = |within| Asker {
             leaves: &they_leave,
-            down_within: Duration::from_millis(ms),
+            down_within: within,
             host_begins: &begins,
         };
         let cut = || {
             leaves.set(true);
             Guest::Failed
         };
-        let why = discard_in(&root, &clone, &base, own, &asker(100), cut).unwrap_err();
+        let why = discard_in(&root, &clone, &base, own, &asker(&short), cut).unwrap_err();
         assert!(
             why.contains("may be reset in part") && !begun.get(),
             "{why}"
@@ -2054,7 +2055,7 @@ mod tests {
             leaves.set(true);
             Guest::NotAsked
         };
-        let why = discard_in(&root, &clone, &base, own, &asker(60_000), not_asked).unwrap_err();
+        let why = discard_in(&root, &clone, &base, own, &asker(&long), not_asked).unwrap_err();
         assert!(why.contains("given up"), "{why}");
         assert!(clone.join("agent.txt").exists());
         // It goes down.
@@ -2064,7 +2065,7 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(300));
                 state("stopped", None);
             });
-            let done = discard_in(&root, &clone, &base, own, &asker(60_000), cut);
+            let done = discard_in(&root, &clone, &base, own, &asker(&long), cut);
             assert!(done.unwrap().contains("clone reset to"));
         });
         assert!(begun.get() && !clone.join("agent.txt").exists());

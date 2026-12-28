@@ -3486,6 +3486,7 @@ async fn leaving_does_not_wait_for_ever_for_a_guest() {
         Err("cut off".to_string())
     });
     app.discards.push(super::app::Discard {
+        panel_id: None,
         stop: Default::default(),
         by_host: Default::default(),
         task,
@@ -3519,6 +3520,7 @@ async fn leaving_does_not_cut_a_discard_short() {
         Ok("reset".to_string())
     });
     app.discards.push(super::app::Discard {
+        panel_id: None,
         stop,
         by_host,
         task,
@@ -3553,6 +3555,34 @@ async fn leaving_does_not_cut_a_discard_short() {
         "dirty\n"
     );
     drop(saves);
+}
+
+/// `/kill` counts as leaving for the `/discard` of its own panel, as `/quit` does: what
+/// the guest did not finish, the host does before the kill saves the clone.
+#[tokio::test]
+async fn a_kill_tells_the_discard_of_its_panel() {
+    use std::sync::atomic::Ordering;
+    let mut app = App::new();
+    let (tx, _rx) = mpsc::unbounded_channel::<AppEvent>();
+    for (panel_id, name) in [(1, "claude"), (2, "next")] {
+        let mut panel = AgentPanel::new(name);
+        panel.panel_id = panel_id;
+        app.panels.push(panel);
+        app.discards.push(super::app::Discard {
+            panel_id: Some(panel_id),
+            stop: Default::default(),
+            by_host: Default::default(),
+            task: tokio::spawn(std::future::pending()),
+        });
+    }
+    app.focused_panel = 0;
+    let kill = Command::Kill {
+        panel: None,
+        keep_clone: false,
+    };
+    handle_command(&mut app, kill, &tx).await;
+    let told = |i: usize| app.discards[i].stop.load(Ordering::SeqCst);
+    assert_eq!((told(0), told(1)), (true, false));
 }
 
 #[test]

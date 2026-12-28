@@ -2070,6 +2070,14 @@ fn start_kill(
         .get_mut(idx)
         .filter(|p| app.killing.is_none() && !saving.contains_key(&p.panel_id))?;
     let id = panel.panel_id;
+    if kill.asked {
+        // A reset in its guest is cut off with it. The host finishes that once the sandbox
+        // is down, and the save waits for it: half a reset is not the user's work.
+        for discard in app.discards.iter().filter(|d| d.panel_id == Some(id)) {
+            let stop = &discard.stop;
+            stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
     if let Some(start) = app.starts.remove(&id) {
         // Its sandbox is being started: that is undone first.
         let what = format!("Stopping '{}'", panel.agent_name);
@@ -4926,8 +4934,8 @@ fn handle_discard(app: &mut App, tx: &mpsc::UnboundedSender<AppEvent>) {
         let sandbox = sandbox.as_deref();
         let asker = nanosb_host::clone_ops::Asker {
             leaves: &leaves,
-            // `/quit` kills it.
-            down_within: DOWN_WAIT + DISCARD_WAIT / 2,
+            // `/quit` and `/kill` kill it.
+            down_within: &|| DOWN_WAIT + DISCARD_WAIT / 2,
             host_begins: &|| begun.store(true, std::sync::atomic::Ordering::SeqCst),
         };
         let text = nanosb_host::clone_ops::discard(&wt, &base, sandbox, &asker, guest);
@@ -4937,6 +4945,7 @@ fn handle_discard(app: &mut App, tx: &mpsc::UnboundedSender<AppEvent>) {
     });
     app.discards.retain(|d| !d.task.is_finished());
     app.discards.push(super::app::Discard {
+        panel_id,
         stop,
         by_host,
         task,

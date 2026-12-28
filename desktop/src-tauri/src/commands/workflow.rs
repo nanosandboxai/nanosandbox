@@ -214,7 +214,12 @@ struct Running {
     leaving: bool,
     /// What the user calls their panes.
     panes: Vec<String>,
+    /// The panes whose sandbox is being killed.
+    killed: Vec<u32>,
 }
+
+/// A kill of a pane, until it is dropped.
+pub struct Killing<'a>(&'a Discards, u32);
 
 /// One of them, until it is dropped.
 struct Discarding<'a>(&'a Discards, String);
@@ -238,6 +243,18 @@ impl Discards {
         self.now().leaving
     }
 
+    /// Held while pane `id` is killed: its `/discard` in the guest is cut off with the
+    /// sandbox, and the host finishes it once that is down. The kill saves the clone
+    /// after it: half a reset is not the user's work.
+    pub fn killing(&self, id: u32) -> Killing<'_> {
+        self.now().killed.push(id);
+        Killing(self, id)
+    }
+
+    fn killed(&self, id: u32) -> bool {
+        self.now().killed.contains(&id)
+    }
+
     /// The app goes: what was not begun gives up, and the rest is waited for up to
     /// `within`; `waits` is told of them first. Returns the panes of those that are cut
     /// off.
@@ -255,6 +272,15 @@ impl Discards {
             .ended
             .wait_timeout_while(now, within, |now| !now.panes.is_empty());
         left.unwrap_or_else(|p| p.into_inner()).0.panes.clone()
+    }
+}
+
+impl Drop for Killing<'_> {
+    fn drop(&mut self) {
+        let mut now = self.0.now();
+        if let Some(at) = now.killed.iter().position(|p| *p == self.1) {
+            now.killed.remove(at);
+        }
     }
 }
 
@@ -438,9 +464,12 @@ pub fn discard(
         return Err(conflict("The app is closing: nothing was changed."));
     };
     let asker = clone_ops::Asker {
-        leaves: &|| discards.leaving(),
-        // The sandbox goes on without the app.
-        down_within: Duration::ZERO,
+        leaves: &|| discards.leaving() || discards.killed(id),
+        // The sandbox goes on without the app, but not after a kill.
+        down_within: &|| match discards.killed(id) {
+            true => DISCARD_WAIT,
+            false => Duration::ZERO,
+        },
         host_begins: &|| {},
     };
     clone_ops::discard(&clone, &base, Some(&sandbox), &asker, guest)
@@ -945,6 +974,31 @@ mod tests {
         let late = discard(&ws, id, &discards, |_, _| unreachable!("it is closing"));
         assert!(late.unwrap_err().message.contains("closing"));
         assert!(clone.join("agent.txt").exists());
+    }
+
+    /// A kill of the pane cuts off its reset in the guest: the host finishes it.
+    #[test]
+    fn a_kill_does_not_leave_half_a_discard() {
+        let (_tmp, ws, id, _src, clone) = pane_with_clone();
+        commit(&clone, "agent.txt");
+        let discards = Discards::default();
+        let kill = discards.killing(id + 1);
+        assert!(!discards.killed(id));
+        drop(kill);
+        let mut kill = None;
+        let cut_off = |_: &str, _: &[&str]| {
+            kill = Some(discards.killing(id));
+            Guest::Failed
+        };
+        discard(&ws, id, &discards, cut_off).unwrap();
+        assert!(!clone.join("agent.txt").exists());
+        // Nothing of one that was not begun is done any more.
+        commit(&clone, "agent.txt");
+        assert!(discard(&ws, id, &discards, |_, _| Guest::NotAsked).is_err());
+        assert!(clone.join("agent.txt").exists());
+        drop(kill);
+        discard(&ws, id, &discards, |_, _| Guest::NotAsked).unwrap();
+        assert!(!clone.join("agent.txt").exists());
     }
 
     #[test]

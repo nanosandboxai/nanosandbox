@@ -609,6 +609,8 @@ pub struct Backup {
 
 /// A `/discard` that runs beside the event loop.
 pub struct Discard {
+    /// Whose clone it resets.
+    pub panel_id: Option<u64>,
     /// Set: nothing is begun any more. What was begun is brought to its end.
     pub stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// The host resets the files now: that is waited for to its end.
