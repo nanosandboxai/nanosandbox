@@ -2,6 +2,9 @@
 //! `registry_auth_live`). Each test binary uses a subset of them.
 #![allow(dead_code)]
 
+mod hub;
+pub use hub::hub;
+
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
@@ -277,13 +280,18 @@ pub fn sh_stream(sandbox: &Sandbox, secs: u32, script: &str) -> (i32, String) {
     (code, out)
 }
 
-/// `docker pull <image>` in the guest, retried up to 3 times (Docker Hub TLS
-/// handshakes through gvproxy occasionally time out).
+/// `docker pull <image>` in the guest, retried up to 3 times (TLS handshakes
+/// through gvproxy occasionally time out). It has its own name there also when it
+/// comes from another registry ([`hub`]).
 pub fn docker_pull(sandbox: &Sandbox, image: &str) {
     let mut last = String::new();
     for _ in 0..3 {
-        let (code, out) = sh_stream(sandbox, 180, &format!("docker pull {image}"));
+        let from = hub(image);
+        let (code, out) = sh_stream(sandbox, 180, &format!("docker pull {from}"));
         if code == 0 {
+            if from != image {
+                sh_ok(sandbox, &format!("docker tag {from} {image}"));
+            }
             return;
         }
         last = out;

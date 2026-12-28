@@ -194,6 +194,8 @@ pub async fn update_restart(app: AppHandle) -> Result<(), ApiError> {
         p.flush();
     }
     // `restart` exits without `RunEvent::Exit` (see lib.rs).
+    let a = app.clone();
+    let _ = tauri::async_runtime::spawn_blocking(move || super::workflow::discards_end(&a)).await;
     super::runtime::on_exit(&app);
     app.restart();
 }

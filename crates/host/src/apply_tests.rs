@@ -339,6 +339,168 @@ fn legacy_hash_of_running_sandbox_plans_unchanged() {
     );
 }
 
+/// v0.3.0 goes on saying that a sandbox runs whose VM could not start: an apply of the
+/// same file makes it run.
+#[cfg(unix)]
+#[test]
+fn a_running_sandbox_without_its_vm_is_made_again() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("web");
+    let c = config("web");
+    let hash = config_hash(&plan_apply(&c, &dir, false).unwrap().config_json);
+    let _sock = crate::test_endpoint::serve(&dir_of_state(&dir, &hash).join("control.sock"));
+    let action = |pid: u32, created: Option<u64>| {
+        let file = dir.join("state.json");
+        let mut state: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        state["pid"] = pid.into();
+        state["supervisor_created"] = created.into();
+        std::fs::write(&file, state.to_string()).unwrap();
+        plan_apply(&c, &dir, false).unwrap().action
+    };
+    let mut ended = std::process::Command::new("true").spawn().unwrap();
+    ended.wait().unwrap();
+    assert_eq!(action(std::process::id(), None), ApplyAction::Unchanged);
+    assert_eq!(action(ended.id(), None), ApplyAction::Recreated);
+    // A later version says itself what became of its VM.
+    assert_eq!(action(ended.id(), Some(1)), ApplyAction::Unchanged);
+}
+
+/// `nanosb apply` of v0.3.0 gave a sandbox no `mounts:`. What it runs is left alone, and
+/// the user is told that they are not there, and how it gets them.
+#[cfg(unix)]
+#[test]
+fn an_apply_says_what_a_run_of_v0_3_0_goes_without() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("web");
+    let mut c = config("web");
+    let data = sandbox::Mount::virtiofs(root.path(), "/data");
+    c.sandbox.mounts.push(data);
+    let plan = plan_apply(&c, &dir, false).unwrap();
+    let hash = config_hash(&plan.config_json);
+    let dir = dir_of_state(&dir, &hash);
+    std::fs::write(dir.join("config.json"), &plan.config_json).unwrap();
+    let said = |running: bool| {
+        let _sock = running.then(|| crate::test_endpoint::serve(&dir.join("control.sock")));
+        let plan = plan_apply(&c, dir, false).unwrap();
+        let want = match running {
+            true => ApplyAction::Unchanged,
+            false => ApplyAction::Started,
+        };
+        assert_eq!(plan.action, want);
+        plan.notice
+    };
+    let notice = said(true).unwrap();
+    for part in ["`mounts:` are not in it", "`nanosb stop web`"] {
+        assert!(notice.contains(part), "{part}: {notice}");
+    }
+    let _ = std::fs::remove_file(dir.join("control.sock"));
+    assert_eq!(said(false), None, "its next start mounts them");
+}
+
+/// The process of a VM stays when one of its devices could not be started, and nothing
+/// goes on in it. The log goes on through restarts in place: only a failure of the VM
+/// that runs now counts, and only while nothing else speaks for it. The sandbox's root
+/// goes with a recreate.
+#[cfg(unix)]
+#[test]
+fn only_a_vm_that_hangs_since_its_start_is_made_again() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("web");
+    let c = config("web");
+    let hash = config_hash(&plan_apply(&c, &dir, false).unwrap().config_json);
+    let _sock = crate::test_endpoint::serve(&dir_of_state(&dir, &hash).join("control.sock"));
+    let me = std::process::id();
+    let logs = dir.join("logs");
+    std::fs::create_dir_all(&logs).unwrap();
+    let state = |created: Option<u64>| {
+        let file = dir.join("state.json");
+        let mut state: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        state["pid"] = me.into();
+        state["supervisor_created"] = created.into();
+        std::fs::write(&file, state.to_string()).unwrap();
+    };
+    state(None);
+    // As v0.3.0 writes it (its log has colors), a second after the console's files.
+    let at = chrono::Utc::now() + chrono::Duration::seconds(1);
+    let line = |text: &str| {
+        let at = at.to_rfc3339_opts(chrono::SecondsFormat::Micros, true);
+        format!("\u{1b}[2m{at}\u{1b}[0m \u{1b}[32m INFO\u{1b}[0m \u{1b}[2mruntime::runtime::libkrun\u{1b}[0m\u{1b}[2m:\u{1b}[0m {text}\n")
+    };
+    let started = |pid: u32| {
+        line(&format!(
+            "VM (next mode) started for sandbox '91e5b331-aa' (pid: {pid})"
+        ))
+    };
+    let failed = [
+        "[vm-91e5b331] thread 'fc_vcpu 0' (81918090) panicked at src/devices/src/virtio/mmio.rs:320:14:",
+        "[vm-91e5b331] Failed to activate device: BadActivate",
+        "[vm-91e5b331] note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace",
+    ]
+    .map(line)
+    .concat();
+    let planned = |log: &[&str]| {
+        for file in ["stdout.log", "stderr.log", "console.log"] {
+            std::fs::write(logs.join(file), "").unwrap();
+        }
+        std::fs::write(logs.join("supervisor.log"), log.concat()).unwrap();
+        plan_apply(&c, &dir, false).unwrap()
+    };
+    let hangs = |log: &[&str]| planned(log).action == ApplyAction::Recreated;
+    let (now, before) = (started(me), started(1));
+    assert!(hangs(&[&now, &failed]));
+    assert!(
+        hangs(&[&before, &failed, &now, &failed]),
+        "none of its starts worked"
+    );
+
+    // An old failure, and the VM that runs now works.
+    let plan = planned(&[&before, &failed, &now]);
+    assert_eq!((plan.action, plan.notice), (ApplyAction::Unchanged, None));
+    // An earlier start worked: its files are in the root. And what no one can tell.
+    let left_alone = |log: &[&str]| {
+        let plan = planned(log);
+        let said = plan.notice.unwrap_or_default();
+        assert_eq!(plan.action, ApplyAction::Unchanged, "{said}");
+        for part in ["left as it is", "--force --sandbox web", "/root"] {
+            assert!(said.contains(part), "{part}: {said}");
+        }
+    };
+    left_alone(&[&before, &now, &failed]);
+    left_alone(&[&before, &failed]);
+    left_alone(&[&failed]);
+    left_alone(&[&now, "Failed to activate device: BadActivate\n"]);
+    // Its console spoke since.
+    planned(&[&now, &failed]);
+    let console = std::fs::File::options()
+        .append(true)
+        .open(logs.join("console.log"));
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
+    console.unwrap().set_modified(later).unwrap();
+    let plan = plan_apply(&c, &dir, false).unwrap();
+    assert_eq!(plan.action, ApplyAction::Unchanged);
+    assert!(plan.notice.unwrap().contains("left as it is"));
+    // An exec channel, which could be asked.
+    let config = std::fs::read(dir.join("config.json")).ok();
+    std::fs::write(dir.join("config.json"), r#"{"vsock_socket": "/x"}"#).unwrap();
+    left_alone(&[&now, &failed]);
+    match config {
+        Some(was) => std::fs::write(dir.join("config.json"), was).unwrap(),
+        None => std::fs::remove_file(dir.join("config.json")).unwrap(),
+    }
+    // A later version says itself what became of its VM.
+    state(Some(1));
+    let plan = planned(&[&now, &failed]);
+    assert_eq!((plan.action, plan.notice), (ApplyAction::Unchanged, None));
+}
+
+#[cfg(unix)]
+fn dir_of_state<'a>(dir: &'a Path, hash: &str) -> &'a Path {
+    write_state(dir, hash, SandboxState::Running);
+    dir
+}
+
 /// Records the backend calls.
 #[derive(Default)]
 struct Fake {
@@ -809,4 +971,87 @@ fn apply_on_windows_knows_a_disk_by_the_old_name_of_its_project() {
     record();
     let p = plan_apply_on(&from_file("other/app"), &dir, false, true).unwrap();
     assert!(p.refused, "{:?}", p.action);
+}
+
+/// The same project copied to another folder, with a manifest that an earlier version
+/// saved as `sandbox.yml`: the sandbox works in the folder it was applied in, which its
+/// supervisor is still in on Linux. Where that is not known it is said.
+#[cfg(unix)]
+#[test]
+fn a_copy_of_the_project_is_another_folder() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    let (first, copy) = (root.join("first"), root.join("copy"));
+    for folder in [&first, &copy] {
+        std::fs::create_dir_all(folder.join("app/.git")).unwrap();
+        std::fs::write(folder.join("sandbox.yml"), "").unwrap();
+    }
+    let dir = root.join("sandboxes/web");
+    let from = |folder: &Path| {
+        let mut c = project_config(&folder.join("app"));
+        c.config_dir = Some(folder.to_path_buf());
+        c
+    };
+    let mut old = plan_apply(&from(&first), &dir, false).unwrap().rc;
+    old.project.as_mut().unwrap().path = PathBuf::from("app");
+    let old = serde_json::to_string(&old).unwrap();
+    write_state(&dir, &config_hash(&old), SandboxState::Running);
+    std::fs::write(dir.join("config.json"), &old).unwrap();
+    std::fs::write(dir.join("rw.ext4"), "").unwrap();
+    let origin = Origin::manifest(Some("sandbox.yml".into()), Vec::new());
+    std::fs::write(dir.join("origin.json"), origin.to_json()).unwrap();
+    let state: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.join("state.json")).unwrap()).unwrap();
+    let mut state = state;
+    state["supervisor_pid"] = std::process::id().into();
+    std::fs::write(dir.join("state.json"), state.to_string()).unwrap();
+    let _sock = crate::test_endpoint::serve(&dir.join("control.sock"));
+    let proc = root.join("proc");
+    let plan = |folder: &Path| plan_apply_in(&from(folder), &dir, false, false, &proc).unwrap();
+
+    // Nobody knows: it is left alone, and the user is told.
+    for folder in [&first, &copy] {
+        let p = plan(folder);
+        assert_eq!(p.action, ApplyAction::Unchanged);
+        let said = p.notice.unwrap();
+        for part in [
+            "`app`",
+            "--force --sandbox web",
+            &folder.display().to_string(),
+        ] {
+            assert!(said.contains(part), "{part}: {said}");
+        }
+    }
+    let its = proc.join(std::process::id().to_string());
+    std::fs::create_dir_all(&its).unwrap();
+    std::os::unix::fs::symlink(&first, its.join("cwd")).unwrap();
+    let p = plan(&first);
+    assert_eq!((p.action, p.notice), (ApplyAction::Unchanged, None));
+    let p = plan(&copy);
+    assert_eq!(p.action, ApplyAction::Recreated);
+    // (It has a disk of its own: nothing ends with its run.)
+    assert_eq!(p.left_alone(), None);
+    let said = p.notice.unwrap();
+    assert!(said.contains(&first.display().to_string()), "{said}");
+
+    // v0.3.0 has its files only while it runs: for another folder alone they are not
+    // deleted unless somebody says so.
+    std::fs::remove_file(dir.join("rw.ext4")).unwrap();
+    let said = plan(&copy).left_alone().unwrap();
+    for part in [
+        &first.display().to_string(),
+        "left as it is",
+        "--yes --sandbox web",
+        "/root",
+    ] {
+        assert!(said.contains(part), "{part}: {said}");
+    }
+    assert_eq!(plan(&first).left_alone(), None, "it is unchanged");
+    let forced = plan_apply_in(&from(&copy), &dir, true, false, &proc).unwrap();
+    assert_eq!(forced.left_alone(), None);
+    // What the user changed in the file is applied.
+    let mut changed = from(&copy);
+    changed.sandbox.cpus += 1;
+    let changed = plan_apply_in(&changed, &dir, false, false, &proc).unwrap();
+    assert!(changed.ends.is_some() && changed.left_alone().is_none());
 }

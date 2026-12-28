@@ -4,7 +4,12 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 /**
  * Input and resize on an attach session, over an in-memory transport on every
@@ -94,6 +99,126 @@ class AttachSessionTest {
             // Not read on: the helper sends nothing more (here, the transport ends).
             assertTrue(s.readEvents().isNull());
             assertTrue(s.readEvents().isNull());
+        }
+    }
+
+    /** The helper has hung up, with or without a word. */
+    @Test
+    void anErrorBeforeASendThatFailsIsNotLost() throws Exception {
+        String error = "{\"type\":\"error\",\"code\":\"io\",\"message\":\"gone\"}";
+        for (boolean said : new boolean[] {true, false}) {
+            String frames = HELLO + "\n" + stdout("kept") + (said ? "\n" + error : "");
+            Connection conn = new Connection("unused");
+            conn.open(new HandshakeTest.ScriptedTransport(frames) {
+                @Override
+                public void write(ByteBuffer src) throws IOException {
+                    if (written.size() > 0) {
+                        throw new IOException("Broken pipe");
+                    }
+                    super.write(src);
+                }
+            });
+            try (Sandbox.AttachSession s = new Sandbox.AttachSession(conn)) {
+                if (said) {
+                    assertEquals("io", assertThrows(NanosbError.class, () -> s.sendInput("x")).code());
+                } else {
+                    assertEquals("Broken pipe", assertThrows(IOException.class, () -> s.sendInput("x")).getMessage());
+                }
+                assertEquals("kept", s.readEvents().getStr("data"));
+                if (said) {
+                    assertTrue(s.readEvents().isNull(), "the error was given out twice");
+                }
+            }
+        }
+    }
+
+    /** A send fails, and the connection does not end. */
+    @Test
+    @Timeout(20)
+    void aReasonThatNeverComesIsNotWaitedFor() throws Exception {
+        CountDownLatch closing = new CountDownLatch(1);
+        Connection conn = new Connection("unused");
+        conn.open(new HandshakeTest.ScriptedTransport(HELLO) {
+            @Override
+            public int read(ByteBuffer dst) {
+                int n = super.read(dst);
+                if (n < 0) {
+                    try {
+                        closing.await();
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
+                return n;
+            }
+
+            @Override
+            public void write(ByteBuffer src) throws IOException {
+                if (written.size() > 0) {
+                    throw new IOException("Broken pipe");
+                }
+                super.write(src);
+            }
+
+            @Override
+            public void close() {
+                super.close();
+                closing.countDown();
+            }
+        });
+        try (Sandbox.AttachSession s = new Sandbox.AttachSession(conn)) {
+            assertEquals("Broken pipe", assertThrows(IOException.class, () -> s.sendInput("x")).getMessage());
+        }
+    }
+
+    /**
+     * The same on a real connection, on Windows a named pipe: a read waits in the
+     * system there, and closing the channel from another thread has to end it.
+     */
+    @Test
+    @Timeout(60)
+    void aReasonThatNeverComesIsNotWaitedForOnARealConnection() throws Exception {
+        String scenario = """
+                {"id": "silent", "description": "acks the attach, then waits", "capabilities": ["exec"],
+                 "steps": [
+                   {"expect": {"type": "attach"}, "respond": {"type": "ok", "version": "1.0.0"}},
+                   {"expect": {"type": "attach_input"}, "respond": {"type": "ok", "version": "1.0.0"}}
+                 ], "assert": {}}
+                """;
+        try (TestHarness harness = TestHarness.serve(scenario)) {
+            Connection.Transport real = Connection.dial(harness.socket);
+            AtomicBoolean broken = new AtomicBoolean();
+            Connection conn = new Connection(harness.socket);
+            conn.open(new Connection.Transport() {
+                @Override
+                public int read(ByteBuffer dst) throws IOException {
+                    return real.read(dst);
+                }
+
+                @Override
+                public void write(ByteBuffer src) throws IOException {
+                    if (broken.get()) {
+                        throw new IOException("Broken pipe");
+                    }
+                    real.write(src);
+                }
+
+                @Override
+                public void close() {
+                    real.close();
+                }
+            });
+            Json attach = Json.object();
+            attach.set("type", Json.ofString("attach"));
+            attach.set("name", Json.ofString("box"));
+            assertEquals("ok", conn.call(attach).getStr("type"));
+            broken.set(true);
+            try (Sandbox.AttachSession s = new Sandbox.AttachSession(conn)) {
+                long began = System.nanoTime();
+                assertEquals("Broken pipe", assertThrows(IOException.class, () -> s.sendInput("x")).getMessage());
+                long ms = (System.nanoTime() - began) / 1_000_000;
+                assertTrue(ms >= 900 && ms < 10_000, ms + " ms");
+            }
         }
     }
 

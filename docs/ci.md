@@ -162,6 +162,20 @@ python3 scripts/ci/check-live-suites.py
 "Tests are written in the language of the code they test"), and add its row in the same change, in the group of the
 part it tests, with every platform it supports.
 
+**Images.** Docker Hub refuses an address after 100 pulls in 6 hours, and the test
+machines share theirs. So the tests take no image from it when these are set:
+
+```bash
+export NANOSB_TEST_HUB=mirror.gcr.io     # a copy of Docker Hub; read by live_common/hub.rs
+export NANOSB_TEST_IMAGE=mirror.gcr.io/library/alpine:latest
+export NANOSB_GIT_TEST_IMAGE=mirror.gcr.io/alpine/git:latest
+```
+
+A test that names an image of Docker Hub does so through `hub("node:22-alpine")`, also
+for a `docker pull` in a guest. Only `cli_state_live`'s `a_short_name_is_docker_hubs`
+asks Docker Hub itself, once in a run, and takes its refusal for an answer. The mirror
+has what is used often; for another image look first that it is there.
+
 ### The SDKs' live tests
 
 Seven SDKs (Python, TypeScript, Go, Ruby, Java, Kotlin, .NET) have three live
@@ -222,3 +236,40 @@ clean-up after a failure then misses what left its process group) and `sha256sum
 or `shasum` (Linux, macOS), and `codesign` (macOS); Windows PowerShell 5.1 is part of Windows. Maven, Gradle,
 NuGet and Ruby's minitest come from the internet on a first run unless their
 caches are in the image.
+
+### The upgrade suite
+
+`crates/client/tests/upgrade_live.rs` proves that installing this version over
+an old release loses nothing of the user's. **It has to pass on the three systems
+before a version is tagged.** For each old release (`v0.3.0`: macOS and Linux;
+`v0.4.0-rc5`: also Windows) it installs the published files into a home of its
+own, makes there what a user of that release has with its programs (sandboxes of
+`nanosb run`, `nanosb apply`, an SDK, the TUI and the desktop app, running and
+stopped, a volume, a snapshot, a fork, a saved session), puts the new programs
+over the old ones as the installer does, and runs a table of cases with them.
+Each case prints `PASS` or `FAIL`; the test fails at the end with the list.
+What can't be made with the old release is a failed case too (`prepared: …`), and the
+rest goes on. On Linux a restart in place of what runs since the old release is
+expected to be refused, and the way out that the refusal names is followed to its end.
+
+```bash
+NANOSB_HOME=<home> NANOSB_CLI=<nanosb> NANOSB_RUNTIME_BIN=<nanosb-runtime> \
+  cargo test -p nanosb-client --test upgrade_live -- --ignored --nocapture --test-threads=1
+```
+
+| Variable | What it is |
+|---|---|
+| `NANOSB_RUNTIME_BIN`, `NANOSB_CLI` | the new programs (`NANOSB_CLI` defaults to `nanosb` beside the runtime); on macOS signed with `runtime/entitlements.plist` |
+| `NANOSB_HOME` (macOS, Linux) | a folder with the new version's `bin/gvproxy`, `libs/` and `guest-bin/exec-agent`, as the other suites have it; only read |
+| `NANOSB_DEPS_DIR` (Windows) | the folder with `krun.dll`, `libkrunfw.dll`, `libkrunfw.docker-netfilter`, `krun-init`, `gvproxy.exe` and `exec-agent` (default: beside the runtime) |
+| `NANOSB_UPGRADE_CACHE` | where the old releases' files stay between runs (default: `nanosb-upgrade-cache` in the temp folder); a missing file is downloaded, and each is checked against its published SHA-256 |
+| `NANOSB_TEST_IMAGE`; Windows: `NANOSB_GIT_TEST_IMAGE` | the image (default `library/alpine:latest`; `alpine/git`, as a project on the sandbox's own disk needs git) |
+| `NANOSB_UPGRADE_KEEP=1` | leaves the home for a look at it |
+
+It never runs the installers themselves (`install.sh` links into
+`/usr/local/bin` and edits shell profiles): it lays their files out as they do.
+When a new release becomes the one to upgrade from, add it to `Old` in
+`crates/client/tests/upgrade/mod.rs` with the SHA-256 of its files. The desktop
+app's own files are covered without a VM by
+`desktop/src-tauri/tests/upgrade_stores.rs`, on files that the old release's
+code wrote.

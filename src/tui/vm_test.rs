@@ -20,6 +20,9 @@
 //!   engine requires the binary to be codesigned for the `HYPERVISOR` entitlement)
 
 #![cfg(test)]
+#[path = "../../crates/client/tests/live_common/hub.rs"]
+mod hub;
+use hub::hub;
 
 use std::time::Duration;
 
@@ -76,7 +79,7 @@ async fn test_tui_vm_end_to_end() {
     // assert. This prints a marker then stays alive for the test window.
     let mut config = AgentSandboxConfig::builder()
         .name(&name)
-        .image("alpine:latest")
+        .image(hub("alpine:latest"))
         .cpus(1)
         .memory_mb(512)
         .timeout_secs(600)
@@ -294,8 +297,8 @@ async fn test_interactive_tty_roundtrip() {
     // Default to a bare image; override with a real agent image (e.g. a local
     // registry Claude image) to prove the same path works there:
     //   NANOSB_TEST_INTERACTIVE_IMAGE=localhost:5050/claude:latest
-    let image = std::env::var("NANOSB_TEST_INTERACTIVE_IMAGE")
-        .unwrap_or_else(|_| "alpine:latest".to_string());
+    let image =
+        std::env::var("NANOSB_TEST_INTERACTIVE_IMAGE").unwrap_or_else(|_| hub("alpine:latest"));
 
     let mut config = AgentSandboxConfig::builder()
         .name(&name)
@@ -412,7 +415,7 @@ async fn env_reaches_the_agent_by_the_restart_it_offers() {
     }
     let mut config = AgentSandboxConfig::builder()
         .name(&name)
-        .image("alpine:latest")
+        .image(hub("alpine:latest"))
         .cpus(1)
         .memory_mb(512)
         .timeout_secs(600)
@@ -700,7 +703,7 @@ async fn destroy_while_a_sandbox_boots_leaves_nothing() {
         let name = format!("tui-vm-destroy-{}-{n}", std::process::id());
         let mut config = AgentSandboxConfig::builder()
             .name(&name)
-            .image("alpine:latest")
+            .image(hub("alpine:latest"))
             .cpus(1)
             .memory_mb(512)
             .build();

@@ -594,6 +594,9 @@ public class AttachSession {
     /// The most of a text in one `attach_input` frame, 64 KiB at most: the
     /// helper refuses a frame that is too long.
     private const int InputChunk = 16 * 1024;
+    /// How long what the helper said before it hung up is waited for: it is
+    /// there already, or never comes.
+    private const int HangUpWaitMs = 1000;
 
     public AttachSession(Conn conn) {
         this.conn = conn;
@@ -656,11 +659,19 @@ public class AttachSession {
             }
             try {
                 conn.send(req);
-            } catch {
+            } catch (Exception e) {
                 lock (gate) {
+                    if (Conn.hungUp(e)) {
+                        // The helper may have said why: that is read first, by
+                        // whoever reads.
+                        try {
+                            waitFor(() => false, HangUpWaitMs);
+                        } catch (Exception) {
+                            // the connection's end, or nothing came
+                        }
+                    }
                     sent--;
                     if (failure != null && answersRequest) {
-                        // The helper said why while the request went out.
                         throw takeFailure();
                     }
                 }
@@ -672,17 +683,26 @@ public class AttachSession {
 
     /// Waits until `done` or the end of the stream, reading the connection
     /// while nobody else does. Called with `gate` held.
-    private void waitFor(Func<bool> done) {
+    /// With `limitMs` that long at most.
+    private void waitFor(Func<bool> done, int limitMs = Timeout.Infinite) {
+        long began = Environment.TickCount64;
         while (!done() && !ended) {
+            int left = limitMs;
+            if (limitMs != Timeout.Infinite) {
+                left = (int) (limitMs - (Environment.TickCount64 - began));
+                if (left <= 0) {
+                    throw new TimeoutException();
+                }
+            }
             if (reading) {
-                Monitor.Wait(gate);
+                Monitor.Wait(gate, left);
                 continue;
             }
             reading = true;
             Monitor.Exit(gate);
             JsonValue frame;
             try {
-                frame = conn.recv();
+                frame = limitMs == Timeout.Infinite ? conn.recv() : conn.recvWithin(left);
             } finally {
                 Monitor.Enter(gate);
                 reading = false;

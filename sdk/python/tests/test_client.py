@@ -1,5 +1,6 @@
 """Unit tests for the Python SDK using an in-process fake NDJSON helper."""
 
+import contextlib
 import json
 import os
 import shutil
@@ -9,6 +10,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -31,6 +33,12 @@ def listen(path: str):
     return listener
 
 
+def hang_up(conn) -> None:
+    """At once: a socket that is only closed stays while a file made of it does."""
+    with contextlib.suppress(OSError):
+        conn.shutdown(socket.SHUT_RDWR)
+
+
 class FakeHelper:
     """A scripted NDJSON helper on a temp endpoint (Unix socket; named pipe
     on Windows)."""
@@ -46,6 +54,7 @@ class FakeHelper:
         self._lock = threading.Lock()
         self._last = None
         self._stop = False
+        self._broken = None
         self._thread = threading.Thread(target=self._serve, daemon=True)
         self._thread.start()
 
@@ -94,6 +103,17 @@ class FakeHelper:
         return False
 
     def _handle(self, conn) -> None:
+        try:
+            self._answer(conn)
+        except OSError:
+            pass  # the client has gone
+        except Exception as e:  # noqa: BLE001 - raised by close()
+            self._broken = e
+            hang_up(conn)
+        finally:
+            conn.close()
+
+    def _answer(self, conn) -> None:
         reader = conn.makefile("rb")
         while True:
             line = reader.readline()
@@ -129,15 +149,17 @@ class FakeHelper:
                     conn.sendall((nxt + "\n").encode())
                     if self._is_terminal(nxt):
                         break
-        conn.close()
 
     def close(self) -> None:
+        """Raises what broke the helper itself: a test that failed did so for that."""
         self._stop = True
         try:
             self._listener.close()
         except OSError:
             pass
         shutil.rmtree(self._dir, ignore_errors=True)
+        if self._broken:
+            raise self._broken
 
 
 class ClientTest(unittest.TestCase):
@@ -621,17 +643,18 @@ class AttachConcurrentTest(unittest.TestCase):
 
     INPUTS = 2000
 
-    @staticmethod
-    def _echo_console(conn) -> None:
+    def _echo_console(self, conn, broken) -> None:
         """A console that prints each input before it is acked and, for every
         third input, once more after. ``exit`` ends it; ``end`` and ``fail`` end
-        it, with an exit or an error, in place of the ack. A resize to one
-        column makes it stop reading, send an error and hang up."""
+        it, with an exit or an error, in place of the ack. After a resize to
+        one column it reads the first byte of what comes, sends an error and
+        hangs up."""
         failure = b'{"type":"error","code":"io","message":"gone"}\n'
         ok = '{"type":"ok","version":"1"}\n'
         n = 0
         try:
-            for line in conn.makefile("rb"):
+            requests = conn.makefile("rb")
+            for line in requests:
                 req = json.loads(line)
                 out = json.dumps({"type": "guest", "event": "stdout", "data": req.get("data")}) + "\n"
                 answer = ok
@@ -645,9 +668,8 @@ class AttachConcurrentTest(unittest.TestCase):
                     answer = failure.decode()
                 elif req.get("cols") == 1:
                     conn.sendall(ok.encode())
-                    time.sleep(0.3)
+                    requests.read(1)
                     conn.sendall(failure)
-                    time.sleep(0.3)
                     conn.shutdown(socket.SHUT_RDWR)
                     return
                 elif req["type"] == "attach_input":
@@ -656,24 +678,34 @@ class AttachConcurrentTest(unittest.TestCase):
                 conn.sendall(answer.encode())
         except OSError:
             pass
+        except Exception as e:  # noqa: BLE001 - before the client sees the end of it
+            broken.append(e)
+            hang_up(conn)
         finally:
             conn.close()
 
-    def _serve(self, listener) -> None:
+    def _helper_works(self) -> None:
+        """A fault of the fake helper is what a test fails with, not what came of it."""
+        if self.broken:
+            raise AssertionError("the fake helper broke") from self.broken[0]
+
+    def _serve(self, listener, broken) -> None:
         while True:
             try:
                 conn, _ = listener.accept()
             except OSError:
                 return
-            threading.Thread(target=self._echo_console, args=(conn,), daemon=True).start()
+            threading.Thread(target=self._echo_console, args=(conn, broken), daemon=True).start()
 
     def setUp(self) -> None:
+        self.broken = []
+        self.addCleanup(self._helper_works)
         folder = tempfile.mkdtemp(prefix="nanosb-py-")
         self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
         path = os.path.join(folder, "helper.sock")
         listener = listen(path)
         self.addCleanup(listener.close)
-        threading.Thread(target=self._serve, args=(listener,), daemon=True).start()
+        threading.Thread(target=self._serve, args=(listener, self.broken), daemon=True).start()
         self.session = SandboxClient.connect(path).sandbox("a").attach_session()
 
     def _background(self, run):
@@ -691,6 +723,7 @@ class AttachConcurrentTest(unittest.TestCase):
 
         def result():
             thread.join(15)
+            self._helper_works()
             self.assertFalse(thread.is_alive(), "the session is stuck")
             return done[0]
 
@@ -722,12 +755,32 @@ class AttachConcurrentTest(unittest.TestCase):
         self.assertEqual(reader(), [], "the error was given out twice")
 
     def test_an_error_during_a_send_that_fails_is_not_lost(self) -> None:
-        reader = self._reader()
-        self.session.resize(1, 24)
-        # More than the connection holds: the console reads no more.
-        got = self._background(lambda: self.session.send_input(b"x" * (16 << 20)))()
-        self.assertEqual(getattr(got, "code", got), "io")
-        self.assertEqual(reader(), [], "the error was given out twice")
+        for reads in (False, True):  # somebody else
+            self.setUp()
+            reader = self._reader() if reads else lambda: self.session.read_events() or []
+            self.session.resize(1, 24)
+            got = self._background(lambda: self.session.send_input(b"x" * (16 << 20)))()
+            self.assertEqual(getattr(got, "code", got), "io")
+            self.assertEqual(reader(), [], "the error was given out twice")
+
+    def test_a_reason_that_never_comes_is_not_waited_for(self) -> None:
+        """A send fails, and the connection does not end: with and without somebody
+        who reads. One that fails for another reason fails at once."""
+        reader = None
+        for error, least in ((socket.timeout("slow"), 0), (BrokenPipeError(), 0.5)):
+            for reads in (False, True):
+                if reads:
+                    self.setUp()
+                    reader = self._reader()
+                with mock.patch.object(self.session._conn, "send", side_effect=error):
+                    began = time.monotonic()
+                    self.assertIs(self._background(lambda: self.session.send_input(b"x"))(), error)
+                took = time.monotonic() - began
+                self.assertTrue(least <= took < least + 5, took)
+                self.session.close()
+                if reads:
+                    self.assertIsInstance(reader(), Exception)
+            self.setUp()
 
     def test_a_large_input_goes_in_frames(self) -> None:
         """Also with another writer: no frame of it comes between them."""

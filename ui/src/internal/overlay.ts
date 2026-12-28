@@ -259,7 +259,10 @@ export abstract class OverlayElement extends LitElement {
       while (at && at !== this) at = at.parentNode ?? (at instanceof ShadowRoot ? at.host : null);
       const lost = !now || now === document.body || at === this;
       if (back?.isConnected && lost) back.focus();
+      this.dispatchEvent(new CustomEvent("closed"));
     };
+    // `closed`, like `close`, does not bubble: whoever's button is gone by now
+    // moves the focus on.
     // Removed (closed by disconnectedCallback): no motion to wait for, and no
     // timer left behind that outlives it.
     if (this.isConnected) this.leaveTimer = setTimeout(done, this.leaveMs);

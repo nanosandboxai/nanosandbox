@@ -154,6 +154,10 @@ the tag and date.
 
 ## 7. Dry-run the release first (desktop jobs included)
 
+First, the upgrade suite has passed on macOS, Linux and Windows with this commit's
+programs ([ci.md](ci.md), "The upgrade suite"): a user who installs it over the last
+releases loses nothing.
+
 Before tagging, run the whole pipeline from the release branch without
 publishing. `dry_run` skips `publish` and `publish-desktop`; every build job
 runs, and its files stay as the run's artifacts for 7 days:

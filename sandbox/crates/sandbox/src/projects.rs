@@ -43,7 +43,10 @@ pub struct ProjectRegistry {
 }
 
 impl ProjectRegistry {
-    /// Load the registry from the default location (`~/.nanosandbox/projects.json`).
+    /// Load the registry from the default location (`projects.json` in
+    /// `$NANOSB_HOME`, default `~/.nanosandbox`). While there is none, with the
+    /// projects that v0.3.0 noted in `~/.nanosandbox` also with a `NANOSB_HOME`;
+    /// the first save writes them to the default location.
     ///
     /// If the file does not exist or is corrupt, an empty registry is returned.
     /// The file is NOT created until [`save`](ProjectRegistry::save) is called.
@@ -52,9 +55,14 @@ impl ProjectRegistry {
     }
 
     /// Load the registry from `file_path` (missing or corrupt → empty; the
-    /// file is not created until [`save`](ProjectRegistry::save)).
+    /// file is not created until [`save`](ProjectRegistry::save)). For the default
+    /// location see [`load`](ProjectRegistry::load).
     pub fn load_at(file_path: PathBuf) -> Self {
-        let entries = match fs::read_to_string(&file_path) {
+        let read = match file_path == Self::default_path() {
+            true => crate::project::file_to_read("projects.json"),
+            false => file_path.clone(),
+        };
+        let entries = match fs::read_to_string(read) {
             Ok(content) => match serde_json::from_str::<RegistryFile>(&content) {
                 Ok(reg) => reg
                     .projects
