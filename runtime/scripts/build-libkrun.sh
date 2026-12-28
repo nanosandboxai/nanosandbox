@@ -38,12 +38,17 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 #   - virtiofs on Linux: `stat` of a file the host replaced describes the new one
 #   - the init says on the host that the workload's program was executed
 #     (krun_set_workload_ran_file), and reports 125 when it has no root
+#   - a host client of a vsock port that reads nothing holds up nobody else, and
+#     nothing is lost at the end of a connection
+#   - the init waits for the console's ports, which are added while the guest
+#     boots (KRUN_CONSOLE_PORTS), and always has descriptors 0-2
+#   - a guest that resets its rng device early (a shutdown does) aborts no VM
 #   - activity records: virtio-net and virtiofs audit fds, and the init's
 #     relay for them (KRUN_MONITOR), failing closed, with the workload's
 #     cgroup (KRUN_MONITOR_CGROUPS)
 # Base upstream tag: v1.19.5.
 LIBKRUN_TAG="nanosandbox"
-LIBKRUN_SHA="ed0f9f8d3c7fcd368f13ad6f92b94982392d502a"
+LIBKRUN_SHA="fb19f56148ab3ab94c88c5d87d7bb6494af9c7b4"
 
 # Nanosandbox libkrun fork (source of truth)
 LIBKRUN_REPO="https://github.com/nanosandboxai/libkrun.git"
