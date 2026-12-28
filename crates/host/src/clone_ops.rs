@@ -11,7 +11,7 @@ use nanosb_platform::limited::{self, Limits};
 use std::path::{Path, PathBuf};
 
 use sandbox::clone_git::Vm;
-use sandbox::guest_end;
+use sandbox::guest_end::{self, Guests};
 use sandbox::{CloneTarget, ProjectMount};
 
 use crate::gitcmd::{At, CloneGit, UserRepo};
@@ -1255,18 +1255,27 @@ fn discard_in(
         }
     }
     (asker.host_begins)();
-    let git = CloneGit::open(clone).map_err(|e| format!("Discard refused: {e}."))?;
+    let refused = |e: String| {
+        match guest {
+        Guest::Failed => format!(
+            "Discard refused: {e}. Its guest had begun with the reset: the clone may be reset in part."
+        ),
+        _ => format!("Discard refused: {e}. Nothing was changed."),
+    }
+    };
+    let git = CloneGit::open(clone).map_err(refused)?;
     let own = sandbox.filter(|_| !works_there);
-    let ends = [
-        own.and_then(|own| guest_end::end_of(&nanosb_protocol::dir_of(root, own))),
-        guest_end::last_end(root, clone),
-    ];
-    let vm = Vm::Down(ends.into_iter().flatten().max());
+    let own = own.map(|own| guest_end::guest_of(&nanosb_protocol::dir_of(root, own)));
+    let guests = guest_end::guests_of(root, clone).max(own.unwrap_or(Guests::Unknown));
+    // (Who runs in it was refused above. One that came since: no lock of its goes, and
+    // the reset is brought to its end all the same.)
+    let vm = match guests {
+        Guests::Run => Vm::Down(None),
+        ended => Vm::from(ended),
+    };
     // Before any file is changed: it would end halfway.
-    git.is_free(vm)
-        .map_err(|e| format!("Discard refused: {e}. Nothing was changed."))?;
-    git.unsettle()
-        .map_err(|e| format!("Discard refused: {e}."))?;
+    git.is_free(vm).map_err(refused)?;
+    git.unsettle().map_err(refused)?;
     let out = At::Clone(&git)
         .git()
         .args(["reset", "--hard", base])
@@ -2168,7 +2177,7 @@ mod tests {
         std::fs::write(fake.path().join(".git"), "gitdir: /elsewhere").unwrap();
         assert_eq!(
             discard(fake.path(), &base, None, &STAYS, || Guest::NotAsked).unwrap_err(),
-            "Discard refused: .git is not a real directory, so git was not run on it."
+            "Discard refused: .git is not a real directory, so git was not run on it. Nothing was changed."
         );
     }
 
@@ -2341,6 +2350,10 @@ mod tests {
         assert!(why.contains("index.lock is there"), "{why}");
         assert!(why.contains("Nothing was changed"), "{why}");
         assert!(lock.exists() && clone.join("more.txt").exists());
+        // Unless its guest had begun.
+        let why = discard_in(&root, &clone, &base, own, &STAYS, || Guest::Failed).unwrap_err();
+        assert!(why.contains("may be reset in part"), "{why}");
+        assert!(!why.contains("Nothing was changed"), "{why}");
     }
 
     /// One that runs without records is not said to run in the clone: nobody knows.

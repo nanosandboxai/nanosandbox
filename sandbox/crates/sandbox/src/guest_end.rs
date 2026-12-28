@@ -3,9 +3,20 @@
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-/// When the last guest of the sandboxes in the folder `sandboxes` ended that had `clone`,
-/// or the clone that it is in. `None`: no record there names it.
-pub fn last_end(sandboxes: &Path, clone: &Path) -> Option<SystemTime> {
+/// What became of the guests that had a clone; of several, what is the largest here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Guests {
+    /// Nobody knows of any.
+    Unknown,
+    /// The last one ended then.
+    Ended(SystemTime),
+    /// One still runs, or is being started.
+    Run,
+}
+
+/// What became of the guests of the sandboxes in the folder `sandboxes` that had `clone`,
+/// or the clone that it is in.
+pub fn guests_of(sandboxes: &Path, clone: &Path) -> Guests {
     let real = clone.canonicalize().ok();
     let spelled = [Some(clone), real.as_deref()];
     // (A repository of a project with several is two folders below its clone at most.)
@@ -29,25 +40,48 @@ pub fn last_end(sandboxes: &Path, clone: &Path) -> Option<SystemTime> {
             })
         })
     };
-    let dirs = std::fs::read_dir(sandboxes).ok()?.flatten();
+    let dirs = std::fs::read_dir(sandboxes).into_iter().flatten().flatten();
     dirs.map(|entry| entry.path())
         .filter(|dir| has_it(dir))
-        .filter_map(|dir| end_of(&dir))
+        .map(|dir| guest_of(&dir))
         .max()
+        .unwrap_or(Guests::Unknown)
 }
 
-/// When the guest of the sandbox in the folder `dir` ended, which is down. Nobody wrote
-/// the end down of one whose supervisor was killed: it lived until its last word at least.
-pub fn end_of(dir: &Path) -> Option<SystemTime> {
+/// What became of the guest of the sandbox in the folder `dir`. Nobody wrote the end down
+/// of one whose supervisor was killed: it lived until its last word at least.
+pub fn guest_of(dir: &Path) -> Guests {
     let state = std::fs::read(dir.join("state.json")).unwrap_or_default();
     let state: serde_json::Value = serde_json::from_slice(&state).unwrap_or_default();
-    if let Some(ms) = state["exited_at_ms"].as_u64() {
+    let active = matches!(state["state"].as_str(), Some("running" | "starting"));
+    if active && is_supervised(&state) {
+        return Guests::Run;
+    }
+    if let (false, Some(ms)) = (active, state["exited_at_ms"].as_u64()) {
         // (To the end of that millisecond.)
-        return UNIX_EPOCH.checked_add(Duration::from_millis(ms.checked_add(1)?));
+        let end = UNIX_EPOCH.checked_add(Duration::from_millis(ms.saturating_add(1)));
+        return end.map_or(Guests::Unknown, Guests::Ended);
     }
     let written = |file: &str| dir.join(file).metadata().and_then(|m| m.modified()).ok();
     let files = ["state.json", "logs/supervisor.log", "logs/console.jsonl"];
-    files.into_iter().filter_map(written).max()
+    let last = files.into_iter().filter_map(written).max();
+    last.map_or(Guests::Unknown, Guests::Ended)
+}
+
+/// Whether the supervisor that `state` names still runs. When in doubt it does.
+fn is_supervised(state: &serde_json::Value) -> bool {
+    use nanosb_platform::process::ProcessHandle;
+    let pid = state["supervisor_pid"].as_i64();
+    let Some(pid) = pid.and_then(|pid| i32::try_from(pid).ok()) else {
+        return false;
+    };
+    match ProcessHandle::open(pid) {
+        Ok(p) => match (state["supervisor_created"].as_u64(), p.creation_stamp()) {
+            (Some(recorded), Ok(stamp)) => recorded == stamp,
+            _ => true,
+        },
+        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+    }
 }
 
 /// `text` with one `/` for each run of `/` and `\`: a path on Windows has more of them
@@ -84,19 +118,39 @@ mod tests {
             let state = json!({ "exited_at_ms": end }).to_string();
             std::fs::write(dir.join("state.json"), state).unwrap();
         };
-        assert_eq!(last_end(&root, &clone), None);
+        assert_eq!(guests_of(&root, &clone), Guests::Unknown);
         sandbox("other", &clone.with_file_name("ab12cd345"), Some(9_000));
         sandbox("above", &clone.join("api"), Some(9_000));
-        assert_eq!(last_end(&root, &clone), None);
+        assert_eq!(guests_of(&root, &clone), Guests::Unknown);
         sandbox("one", &clone, Some(5_000));
         sandbox("fork", &clone, Some(7_000));
-        let at = |ms: u64| Some(UNIX_EPOCH + Duration::from_millis(ms + 1));
-        assert_eq!(last_end(&root, &clone), at(7_000));
-        assert_eq!(last_end(&root, &clone.join("api")), at(9_000));
+        let at = |ms: u64| Guests::Ended(UNIX_EPOCH + Duration::from_millis(ms + 1));
+        assert_eq!(guests_of(&root, &clone), at(7_000));
+        assert_eq!(guests_of(&root, &clone.join("api")), at(9_000));
         // Killed: at its last word.
         sandbox("one", &clone, None);
-        let written = root.join("one/state.json").metadata().unwrap();
-        assert_eq!(last_end(&root, &clone), written.modified().ok());
+        let written = |name: &str| {
+            let state = root.join(name).join("state.json").metadata().unwrap();
+            Guests::Ended(state.modified().unwrap())
+        };
+        assert_eq!(guests_of(&root, &clone), written("one"));
+
+        // One that runs, or starts, has not ended, whatever its files say.
+        let own = std::process::id();
+        let state = |state: &str, pid: u32, created: Option<u64>| {
+            let state = json!({
+                "state": state, "supervisor_pid": pid, "supervisor_created": created,
+                "exited_at_ms": null,
+            });
+            std::fs::write(root.join("fork/state.json"), state.to_string()).unwrap();
+            guests_of(&root, &clone)
+        };
+        assert_eq!(state("running", own, None), Guests::Run);
+        assert_eq!(state("starting", own, None), Guests::Run);
+        assert_eq!(state("stopped", own, None), written("fork"));
+        // Its supervisor was killed, and the pid is another process's by now.
+        assert_eq!(state("running", own, Some(1)), written("fork"));
+        assert_eq!(state("running", 999_999_999, None), written("fork"));
     }
 
     #[test]

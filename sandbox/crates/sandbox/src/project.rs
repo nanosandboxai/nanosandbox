@@ -1644,7 +1644,7 @@ pub(crate) fn commit_and_sync(
         save_base(&source, &git, branch_name, tip, nanosb_ref)
             .map_err(|e| format!("git2 fetch from clone failed: {e}"))?;
         // Saved all the same: the clone would commit it again.
-        if let Err(e) = git.write_back_with(Vm::down(clone_path), Some(&Store::of(&source))) {
+        if let Err(e) = git.write_back_with(Vm::of(clone_path), Some(&Store::of(&source))) {
             warn!("auto_commit_and_sync: {}: {e}", clone_path.display());
         }
         Ok(())
@@ -3478,7 +3478,7 @@ pub(crate) fn save_clone(
         // again, and work that is done in it until then, build on it.
         if !problems.is_empty() {
             let store = Store::of(&source_repo);
-            if let Err(e) = git.write_back_with(Vm::down(clone), Some(&store)) {
+            if let Err(e) = git.write_back_with(Vm::of(clone), Some(&store)) {
                 warn!("{} was not told of the commit: {e}", clone.display());
             }
         }

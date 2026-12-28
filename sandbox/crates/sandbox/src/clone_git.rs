@@ -29,7 +29,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::big_blob;
 use crate::clone_worker::{in_time, io_problem, over_a_limit, problem, up_to, Problem};
-use crate::guest_end::last_end;
+use crate::guest_end::{guests_of, Guests};
 use crate::lfs::{Pointer, Refused, Store, POINTER_MAX};
 use crate::looks::{self, Turn};
 use crate::user_repo::UserRepo;
@@ -312,15 +312,25 @@ pub enum Vm {
 }
 
 impl Vm {
-    /// That of `clone`, which is down.
-    pub(crate) fn down(clone: &Path) -> Self {
+    /// That of `clone`, whose sandbox is down. A fork may still run in it.
+    pub(crate) fn of(clone: &Path) -> Self {
         let homes = [
             Some(nanosb_platform::sys::nanosb_home()),
             crate::project::other_home(),
         ];
-        let ends = homes.into_iter().flatten();
-        let ends = ends.filter_map(|home| last_end(&home.join("sandboxes"), clone));
-        Self::Down(ends.max())
+        let homes = homes.into_iter().flatten();
+        let guests = homes.map(|home| guests_of(&home.join("sandboxes"), clone));
+        guests.max().unwrap_or(Guests::Unknown).into()
+    }
+}
+
+impl From<Guests> for Vm {
+    fn from(guests: Guests) -> Self {
+        match guests {
+            Guests::Unknown => Self::Down(None),
+            Guests::Ended(end) => Self::Down(Some(end)),
+            Guests::Run => Self::Runs,
+        }
     }
 }
 
