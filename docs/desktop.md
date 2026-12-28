@@ -850,6 +850,12 @@ helper) needs attention at once. A helper that accepts connections but never
 answers `hello` is not restarted automatically (it may be another client's,
 busy): after 3 attempts it needs attention, and **Restart runtime** stops it.
 
+**Quit and `/discard`.** A `/discard` that runs is waited for first, up to 30 s
+(`commands::workflow::discards_end`, on `RunEvent::Exit` and before the updater's
+restart): one that is cut off leaves half of the files reset, and git's lock in a
+sandbox that goes on. If it takes longer, `$NANOSB_HOME/desktop/discard-cut-off.json`
+names the pane and the next launch says so.
+
 **Quit (decision R1).** When the app exits (⌘Q, closing the window, any
 exit that ends Tauri's event loop: `RunEvent::Exit`) supervision ends and the
 helper is stopped only if **all** of these hold; otherwise it keeps running
