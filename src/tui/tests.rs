@@ -3438,11 +3438,16 @@ async fn handler_discard_falls_back_to_host_reset() {
     std::fs::write(clone.join("f.txt"), "dirty\n").unwrap();
 
     let mut app = App::new();
-    let (tx, _rx) = mpsc::unbounded_channel::<AppEvent>();
+    let (tx, mut rx) = mpsc::unbounded_channel::<AppEvent>();
     app.panels.push(panel_with_review(&src, &clone, id, &base));
     app.focused_panel = 0;
 
     handle_command(&mut app, Command::Discard, &tx).await;
+    // Beside the event loop, which it can take long for: its answer is an event.
+    assert!(app.panels[0].chat_history.is_empty() && app.status_message.is_none());
+    let text = rx.recv().await.unwrap();
+    assert!(matches!(text, AppEvent::PanelText { .. }));
+    handle_event(&mut app, text, &tx).await;
 
     let msg = app.panels[0]
         .chat_history

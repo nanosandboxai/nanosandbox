@@ -370,13 +370,24 @@ pub fn ended_but(dir: &Path) -> &'static str {
 /// being started, and does not say counts: nobody knows. A start writes that in a
 /// moment, so it is waited for.
 pub fn running_user_of(sandboxes_root: &Path, clone: &Path) -> Option<String> {
-    running_user_within(sandboxes_root, clone, RECORDS_WAIT)
+    running_user_unless(sandboxes_root, clone, &|| false)
+}
+
+/// [`running_user_of`] for one who may be `stopped` meanwhile: a start that has not
+/// said what it works in is not waited for then, and counts.
+pub fn running_user_unless(
+    sandboxes_root: &Path,
+    clone: &Path,
+    stopped: &dyn Fn() -> bool,
+) -> Option<String> {
+    running_user_within(sandboxes_root, clone, RECORDS_WAIT, stopped)
 }
 
 fn running_user_within(
     sandboxes_root: &Path,
     clone: &Path,
     within: std::time::Duration,
+    stopped: &dyn Fn() -> bool,
 ) -> Option<String> {
     let sought = Sought::of(clone);
     let until = std::time::Instant::now() + within;
@@ -385,7 +396,8 @@ fn running_user_within(
             WorksIn::No => break false,
             WorksIn::Yes => break busy(dir),
             WorksIn::Unreadable | WorksIn::NotSaid => {
-                if !crate::starting::under_way(dir) || std::time::Instant::now() >= until {
+                let waits = std::time::Instant::now() < until && !stopped();
+                if !waits || !crate::starting::under_way(dir) {
                     break busy(dir);
                 }
                 std::thread::sleep(std::time::Duration::from_millis(50));
@@ -1270,10 +1282,15 @@ mod tests {
         let (root, clone) = (tmp.path().join("sandboxes"), tmp.path().join("clones/a1"));
         let dir = root.join("web");
         let claim = crate::starting::claim(&dir).unwrap();
-        let ask = |ms| running_user_within(&root, &clone, Duration::from_millis(ms));
+        let ask = |ms| running_user_within(&root, &clone, Duration::from_millis(ms), &|| false);
         // One that says nothing yet may be any.
         assert_eq!(ask(100).as_deref(), Some("web"));
         assert!(not_reset(&root, "web").contains("is being started"));
+        // Nobody waits for it who was told to stop.
+        let began = std::time::Instant::now();
+        let user = running_user_unless(&root, &clone, &|| true);
+        assert_eq!(user.as_deref(), Some("web"));
+        assert!(began.elapsed() < RECORDS_WAIT);
         // It copies another project for minutes, and says where to.
         claim.works_in(&tmp.path().join("clones/b1"));
         assert_eq!(ask(0), None);
