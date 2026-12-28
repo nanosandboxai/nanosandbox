@@ -1400,7 +1400,7 @@ impl App {
                     return SubmitResult::Empty;
                 }
                 // Global bar only accepts slash commands.
-                match commands::parse_command_verbose(&input) {
+                match commands::parse_command_with_icons(&input, self.settings.ui.agent_icons) {
                     ParseResult::Ok(cmd) => SubmitResult::Command(cmd),
                     ParseResult::Err(msg) => SubmitResult::CommandError(msg),
                     ParseResult::NotACommand => SubmitResult::CommandError(
@@ -1421,7 +1421,7 @@ impl App {
                     return SubmitResult::Empty;
                 }
 
-                match commands::parse_command_verbose(&input) {
+                match commands::parse_command_with_icons(&input, self.settings.ui.agent_icons) {
                     ParseResult::Ok(cmd) => return SubmitResult::Command(cmd),
                     ParseResult::Err(msg) => return SubmitResult::CommandError(msg),
                     ParseResult::NotACommand => {}

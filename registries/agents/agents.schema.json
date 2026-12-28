@@ -1,0 +1,44 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/nanosandboxai/nanosandbox/registries/agents/agents.schema.json",
+  "title": "Nanosandbox code-agent profiles",
+  "description": "registries/agents/agents.yaml. Enforced in CI by scripts/agents/check_icons.py.",
+  "type": "object",
+  "required": ["version", "agents"],
+  "additionalProperties": false,
+  "properties": {
+    "version": { "const": 1 },
+    "agents": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "display_name", "vendor", "homepage", "color", "glyph", "icon", "icon_source"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$" },
+          "display_name": { "type": "string", "minLength": 1 },
+          "vendor": { "type": "string", "minLength": 1 },
+          "homepage": { "type": "string", "pattern": "^https://" },
+          "color": {
+            "description": "Brand colour for the terminal glyph; null = theme text colour.",
+            "oneOf": [{ "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" }, { "type": "null" }]
+          },
+          "glyph": { "type": "string", "minLength": 1, "maxLength": 1 },
+          "icon": { "type": "string", "pattern": "^icons/[a-z0-9-]+\\.(svg|png)$" },
+          "icon_dark": { "type": "string", "pattern": "^icons/[a-z0-9-]+\\.(svg|png)$" },
+          "icon_source": {
+            "type": "object",
+            "required": ["url", "retrieved", "kind", "terms"],
+            "additionalProperties": false,
+            "properties": {
+              "url": { "type": "string" },
+              "retrieved": { "type": "string", "format": "date" },
+              "kind": { "enum": ["official", "community", "nanosandbox-badge"] },
+              "terms": { "type": "string" }
+            }
+          }
+        }
+      }
+    }
+  }
+}

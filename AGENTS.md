@@ -48,7 +48,7 @@ and "known limitation" never count as done.
 | `runtime/` | MicroVM engine (libkrun FFI), OCI images; `runtime/crates/runtime-config` is the FFI-free config-types crate (re-exported as `runtime::config`) |
 | `sandbox/` | Agent-aware sandbox SDK + `deploy` module + `sandbox.yml` parsing |
 | `sdk/` | 8 language SDKs (Rust, Python, TypeScript/Node, Go, Ruby, Java, C#/.NET, Kotlin) + `conformance/` |
-| `registries/` | Open-source MCP registry sources, agent VM images |
+| `registries/` | Open-source MCP registry sources, agent VM images, agent profiles + icons (`registries/agents/`) |
 | `examples/` | Runnable sample sandboxes (`sandbox.yml`) across all agent types |
 | `install-deps/` | Runtime dependency (libkrunfw + gvproxy) installer |
 | `guest/crates/exec-agent` | In-guest exec agent (linux/aarch64, cross-compiled) |
@@ -620,6 +620,7 @@ Before finishing any runtime change, exercise it through the **local CLI**
 | Who runs in the guest, and what its boot may touch (never a share's files; `state.json` `notices`, `workload_ended`) (exec, terminals and file verbs per sandbox; the wire `ExecRequest.workload_user`; owners of mount directories in the home) and the guest agent each boot gets | `guest/crates/exec-agent/src/{identity,fs_ids,workload_user,home,tree,patches,boot}.rs`, `src/supervisor/proto.rs` (`exec_identity`), `crates/host/src/deploy.rs` (`refresh_exec_agent`, `mark_state_shares`, called by `src/supervisor/mod.rs` `boot_existing`), live `crates/client/tests/unix_disk_live.rs`, `docs/runtime-capability-contract.md` §3.3 |
 | Terminal transport threat model | `docs/architecture/terminal-transport-security.md` |
 | Environment variables | `src/deploy.rs`, `crates/host/src/agent/spawn.rs` (`NANOSB_BINARY_PATH`), `runtime/crates/runtime-config/src/firmware.rs` (`NANOSB_HOME` → the `libkrunfw` folder; `NANOSB_RUNTIME_DIR` → one installation's own `bin/gvproxy`, `libs/`, `guest-bin/`, also read by `runtime/crates/runtime/src/{firmware.rs,runtime/gvproxy.rs,runtime/libkrun.rs}` and `crates/host/src/deploy.rs`; resolved for the checks by `crates/host/src/doctor.rs` (`Search::from_env`), which `desktop/src-tauri/src/preflight.rs` and `nanosb doctor` share), `crates/host/src/installations.rs` (CLI + desktop installations sharing `$NANOSB_HOME`, `SHARED_DATA_MIN_VERSION`, reported by `nanosb doctor`), `src/supervisor/mod.rs` (`NANOSB_GUEST_WAIT_SECS`), `src/bin/nanosb_runtime.rs` (`NANOSB_HELPER_LOG`), `src/tui/run.rs`, `src/tui/terminal.rs` (`NANOSB_SESSION_IDLE_SECS`), `runtime/crates/runtime/src/exec.rs` (`NANOSB_EXEC_PROTOCOL`), `desktop/src-tauri/src/updater.rs` (`NANOSB_UPDATE_URL`), `sandbox/crates/sandbox/src/agents_registry.rs`, `scripts/install.sh` |
+| Agent profiles (display name, colour, glyph, icons) | `registries/agents/agents.yaml` (schema `agents.schema.json`, provenance `ICONS.md`, check `scripts/agents/check_icons.py`), read via `sandbox/crates/sandbox/src/agent_profiles.rs` |
 | Agent model catalog + per-agent providers | `registries/models/models.json` (schema `models.schema.json`, provider map `providers.yaml`, sync `scripts/models/`, adapters `scripts/models/sources/`) |
 | Install paths / bundles | `scripts/install.sh`, `install-deps/install.sh`, `scripts/package-sdk.sh`, `scripts/sdk/build-runtime-bundle.sh` |
 | A gvproxy whose supervisor died (macOS and Linux: ended by a helper process that waits for that; `nanosb gc` ends a left one it can prove is a sandbox's), and a bundle folder nobody uses (`in-use.lock`, held by the sandbox's process; `nanosb cache prune`) | `crates/platform/src/limited.rs` (`Heir`), `runtime/crates/runtime/src/runtime/gvproxy.rs`, `crates/host/src/left_gvproxy.rs`, `runtime/crates/runtime/src/{oci,image}.rs` (`IN_USE_FILE`, `orphaned_bundles`), live `crates/client/tests/cli_state_live.rs` |
@@ -728,6 +729,16 @@ Registry targets: Rust/Python/npm/Ruby as `nanosandbox-sdk`; .NET as
 `ai.nanosandbox:nanosandbox-sdk`, Kotlin `ai.nanosandbox:nanosandbox-sdk-kotlin`.
 | CI layout (the checks layer: `ci.yml` → `checks-{runtime,tui,desktop,sdk}.yml`, runtime first, "All checks" `ci-ok`; the Linux libkrun setup `.github/actions/rust-libkrun`; the Mac mini clean-up every `nanosb-mac` job runs before and after itself `.github/actions/clean-runner` + `scripts/ci/clean-runner.py`, checked by `scripts/ci/check-clean-runner.py`; the live suites and their groups `scripts/ci/live-suites.tsv`, checked by `scripts/ci/check-live-suites.py`) | `docs/ci.md`, `.github/workflows/ci.yml`, `.github/workflows/checks-*.yml`, `.github/actions/clean-runner/action.yml`, `scripts/ci/live-suites.tsv`, `docs/superpowers/specs/2026-12-25-ci-test-layers-design.md` |
 | Current version + release policy | `VERSION`, `scripts/set-version.sh`, this file ("Versioning and releases") |
+
+## Agent profiles and icons (MANDATORY)
+
+Every supported code agent has a profile in `registries/agents/agents.yaml` and an
+icon under `registries/agents/icons/` (with `-64.png` / `-256.png` rasters). Adding,
+renaming or removing an agent means updating its profile, icon and the provenance
+row in `registries/agents/ICONS.md` in the same change; the `agents` CI job and the
+`sandbox::agent_profiles` tests fail otherwise. Icons are downloaded by hand from the
+owner's own brand page or repository, committed unmodified (padding to a square and
+stripping metadata only), and never fetched at build or run time.
 
 ## Models registry is CI-managed (MANDATORY)
 

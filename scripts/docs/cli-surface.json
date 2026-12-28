@@ -264,6 +264,7 @@
       "/gc",
       "/gitsync",
       "/help",
+      "/icons",
       "/kill",
       "/logs",
       "/mcp",
@@ -322,6 +323,10 @@
       {
         "description": "Switch colour theme",
         "pattern": "/theme [name]"
+      },
+      {
+        "description": "Show/hide agent icons",
+        "pattern": "/icons [on|off]"
       },
       {
         "description": "Set a variable of the sandbox, or list them",

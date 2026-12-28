@@ -35,7 +35,7 @@ own.
 
 | Job in `ci.yml` | Workflow | What it checks |
 |---|---|---|
-| `docs`, `models`, `agent-image-deps`, `version-drift` | (in `ci.yml`) | docs accuracy, the models registry, agent image dependencies, SDK version drift; they gate nothing |
+| `docs`, `models`, `agents`, `agent-image-deps`, `version-drift` | (in `ci.yml`) | docs accuracy, the models registry, agent profiles and icons, agent image dependencies, SDK version drift; they gate nothing |
 | `runtime` | `checks-runtime.yml` | workspace check, the runtime, protocol, host, sandbox, gateway, ext4, platform and MCP broker crates (Linux, with libkrun), the host layer, the Windows host crates (`sandbox` among them), the in-guest exec agent, Docker-only coverage, and that every live suite is listed |
 | `tui` (needs `runtime`) | `checks-tui.yml` | `cargo test -p nanosb-cli`: the CLI and the headless TUI suite |
 | `desktop` (needs `runtime`) | `checks-desktop.yml` | desktop core tests and IPC bindings (Linux), frontend and UI kit, the Windows desktop job, the desktop installer |

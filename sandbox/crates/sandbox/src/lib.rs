@@ -24,6 +24,7 @@
 #![allow(missing_docs)]
 #![warn(clippy::all)]
 
+pub mod agent_profiles;
 #[cfg(feature = "vm")]
 pub mod agent_sandbox;
 pub mod agents_registry;

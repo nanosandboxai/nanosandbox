@@ -4878,6 +4878,7 @@ button confirms (`desktop/src/components/confirm-dialog.ts`
 | `/destroy` | **Confirm** listing every agent the app created (sandbox + clone), then kill each and tear down its clone, with a per-agent result. Panes attached to sandboxes the app did not create (Sandboxes → Open terminal) are kept and named in the confirm. The app stays open |
 | `/clearhistory` | Nothing to forget: the app keeps no command history (says so) |
 | `/exec …` | Not available: type the command in the pane's terminal |
+| `/icons [on\|off]` | Not available: the app shows no agent icons, the command is for the TUI |
 | `/quit` | Not available: close the window (agents keep running) |
 
 ## Keymap

@@ -157,6 +157,11 @@ pub enum Command {
         /// Theme name to switch to, or None to list available themes.
         name: Option<String>,
     },
+    /// Turn agent icons on/off, or report the current state (`None`).
+    Icons {
+        /// `Some(true)` = on, `Some(false)` = off, `None` = show current state.
+        enabled: Option<bool>,
+    },
     /// Toggle the skills sidebar / list skills.
     SkillsList,
     /// Show details of a skill.
@@ -276,6 +281,10 @@ pub static HELP_ENTRIES: &[CommandHelpEntry] = &[
     CommandHelpEntry {
         pattern: "/theme [name]",
         description: "Switch colour theme",
+    },
+    CommandHelpEntry {
+        pattern: "/icons [on|off]",
+        description: "Show/hide agent icons",
     },
     CommandHelpEntry {
         pattern: "/env [KEY=VALUE]",
@@ -450,6 +459,9 @@ const ALL_COMMANDS: &[&str] = &[
     "/theme catppuccin",
     "/theme tokyo-night",
     "/theme nord",
+    "/icons",
+    "/icons on",
+    "/icons off",
     "/mcp",
     "/mcp list",
     "/skills",
@@ -498,7 +510,29 @@ pub fn parse_command(input: &str) -> Option<Command> {
 }
 
 /// Parse a line of input with detailed error messages for invalid commands.
+///
+/// Agent lists in error messages are plain ids; the TUI uses
+/// [`parse_command_with_icons`] so they follow the `ui.agent_icons` setting.
 pub fn parse_command_verbose(input: &str) -> ParseResult {
+    parse_command_with_icons(input, false)
+}
+
+/// The supported agent ids, comma-separated, each prefixed with its profile
+/// glyph when `icons` is on (e.g. `"✻ claude, ❂ codex, ..."`). Ids, not
+/// display names: they are what `/add` accepts.
+pub fn format_supported_agents(icons: bool) -> String {
+    SUPPORTED_AGENTS
+        .iter()
+        .map(|id| match sandbox::agent_profiles::profile(id) {
+            Some(p) if icons => format!("{} {}", p.glyph, id),
+            _ => id.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// [`parse_command_verbose`], with agent glyphs in `/add` messages when `icons`.
+pub fn parse_command_with_icons(input: &str, icons: bool) -> ParseResult {
     let input = input.trim();
     if !input.starts_with('/') {
         return ParseResult::NotACommand;
@@ -519,7 +553,7 @@ pub fn parse_command_verbose(input: &str) -> ParseResult {
             ParseResult::Ok(Command::Close { target })
         }
 
-        "/add" => parse_add(input, &parts),
+        "/add" => parse_add(input, &parts, icons),
         "/focus" => parse_focus(&parts),
         "/mcp" => parse_mcp(&parts),
         "/env" => parse_env(input[parts[0].len()..].trim()),
@@ -545,6 +579,7 @@ pub fn parse_command_verbose(input: &str) -> ParseResult {
             ParseResult::Ok(Command::Open { target })
         }
         "/theme" => parse_theme(&parts),
+        "/icons" => parse_icons(&parts),
         "/skills" => parse_skills(&parts),
         "/agent" => parse_agent(&parts),
         "/projects" => parse_projects(input, &parts),
@@ -596,7 +631,7 @@ fn path_value(input: &str, parts: &[&str], i: usize) -> Option<(String, usize)> 
     Some((input[start..end].to_string(), next))
 }
 
-fn parse_add(input: &str, parts: &[&str]) -> ParseResult {
+fn parse_add(input: &str, parts: &[&str], icons: bool) -> ParseResult {
     let agent = match parts.get(1) {
         Some(a) => *a,
         None => {
@@ -611,7 +646,7 @@ fn parse_add(input: &str, parts: &[&str]) -> ParseResult {
                  With env file: /add claude --env-file .env.local\n\
                  With runtime env: /add claude --use-env OPENAI_API_KEY\n\
                  Permissions: /add claude --permissions allow-all",
-                SUPPORTED_AGENTS.join(", "),
+                format_supported_agents(icons),
             ));
         }
     };
@@ -859,7 +894,7 @@ fn parse_add(input: &str, parts: &[&str]) -> ParseResult {
              Supported agents: {}\n\
              Or use a custom image: /add {} --image <image>",
             agent,
-            SUPPORTED_AGENTS.join(", "),
+            format_supported_agents(icons),
             agent,
         ));
     }
@@ -1061,6 +1096,17 @@ fn parse_target_command(
 ) -> ParseResult {
     ParseResult::Ok(build(parts.get(1).map(|s| s.to_string())))
 }
+
+fn parse_icons(parts: &[&str]) -> ParseResult {
+    let enabled = match parts.get(1).copied() {
+        None => None,
+        Some("on") => Some(true),
+        Some("off") => Some(false),
+        Some(_) => return ParseResult::Err("Usage: /icons [on|off]".to_string()),
+    };
+    ParseResult::Ok(Command::Icons { enabled })
+}
+
 fn parse_theme(parts: &[&str]) -> ParseResult {
     match parts.get(1) {
         None => ParseResult::Ok(Command::Theme { name: None }),
@@ -2936,6 +2982,15 @@ mod tests {
         assert!(complete("hello", &ctx()).is_empty());
         assert!(complete("/quit x", &ctx()).is_empty());
         assert!(complete("/kill claude x", &ctx()).is_empty());
+    }
+
+    #[test]
+    fn icons_is_completed_by_name_and_state() {
+        assert_eq!(autocomplete("/ic"), ["/icons", "/icons on", "/icons off"]);
+        let got = complete("/ic", &ctx());
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].insert, "/icons");
+        assert_eq!(got[0].detail, "Show/hide agent icons");
     }
 
     #[test]

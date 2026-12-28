@@ -14,10 +14,36 @@ longer carries any hand-maintained agent, skill, or MCP definitions.
   agent configurator (see [`models/models.json`](models/models.json)).
 - **Agent VM images** — the Dockerfiles that build the per-agent microVM images
   (see [`docker/`](docker)).
+- **Agent profiles and icons** — display name, brand colour, terminal glyph and the
+  official icon for each supported code agent (see [`agents/`](agents)).
 
 Agent personas, skills, and MCP selections are configured per sandbox in `sandbox.yml`; the
 runtime resolves them through the open-source registries listed here (and, for skills, the
 public skills catalogs).
+
+## Agent profiles and icons
+
+[`agents/agents.yaml`](agents/agents.yaml) holds one profile per supported code agent:
+`id`, `display_name`, `vendor`, `homepage`, `color` (brand colour for the TUI glyph, or
+`null` for the theme text colour), `glyph` (one terminal cell), `icon` (and optional
+`icon_dark`), and `icon_source` (where the icon came from, when, and under which terms).
+The schema is [`agents/agents.schema.json`](agents/agents.schema.json).
+
+- **Consumers.** The file is embedded into the `sandbox` crate
+  (`sandbox::agent_profiles`), which the TUI uses for the sidebar, tab strip and `/add`
+  list. Other front ends (docs site, configurator, desktop) read the YAML and the files
+  under [`agents/icons/`](agents/icons) directly.
+- **Icons.** Each icon is an SVG (or a PNG where the owner publishes no SVG) with
+  `-64.png` and `-256.png` rasters. They are downloaded by hand from the owner's own
+  brand page or repository and committed; nothing fetches icons at build or run time.
+  Provenance, the trademark notice and the rules are in
+  [`agents/ICONS.md`](agents/ICONS.md).
+- **Adding an agent** requires a profile and an icon. CI (`agents` job) runs
+  [`scripts/agents/check_icons.py`](../scripts/agents/check_icons.py): every profile has
+  its icon and rasters, SVGs use only an allowlist of plain drawing elements and
+  contain no script, event handlers, processing instructions, CSS escapes or external
+  references, glyphs are unique single-cell characters, and the ids match
+  `config/agent_defaults.yaml` and `models/models.json`.
 
 ## MCP Registry Sources
 

@@ -1630,6 +1630,9 @@ pub fn plan(cmd: Command) -> Plan {
         Command::Projects { forget } => Plan::Projects { forget },
         Command::Project { target } => Plan::Project(target),
         Command::Theme { name } => Plan::Theme(name),
+        Command::Icons { .. } => {
+            unsupported("the desktop app shows no agent icons: /icons is for the TUI only")
+        }
         Command::SkillsList => Plan::SkillsList,
         Command::SkillsShow { name } => Plan::SkillsShow(name),
         Command::AgentShow => Plan::AgentShow,
@@ -2832,6 +2835,7 @@ mod tests {
         ("/copy", "/copy"),
         ("/zoom", "/zoom"),
         ("/theme", "/theme nanosandbox-light"),
+        ("/icons", "/icons off"),
         ("/env", "/env"),
         ("/reconnect", "/reconnect"),
         ("/branches", "/branches"),
@@ -2903,7 +2907,7 @@ mod tests {
                     );
                     // Only these stay GUI-appropriate Unsupported.
                     assert!(
-                        ["/exec", "/quit"].contains(&key.as_str()),
+                        ["/exec", "/icons", "/quit"].contains(&key.as_str()),
                         "'{sample}' must be handled, got Unsupported({reason})"
                     );
                 }

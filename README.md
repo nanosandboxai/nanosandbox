@@ -17,7 +17,7 @@ sandboxes (via [libkrun](https://github.com/containers/libkrun)).
 | `runtime/` | MicroVM engine (libkrun FFI), OCI images; `runtime/crates/runtime-config` holds the FFI-free config types |
 | `sandbox/` | Agent-aware sandbox SDK + `deploy` module + `sandbox.yml` parsing |
 | `sdk/` | Eight language SDKs + conformance harness (see [`sdk/README.md`](sdk/README.md)) |
-| `registries/` | Open-source MCP registry sources, agent VM images |
+| `registries/` | Open-source MCP registry sources, agent VM images, agent profiles + icons (`registries/agents/`) |
 | `install-deps/` | Runtime dependency (libkrunfw + gvproxy) installer |
 | `guest/` | In-guest exec agent (linux/aarch64, cross-compiled) |
 | `desktop/` | Nanosandbox Desktop app (Tauri 2 + Lit; see [`docs/desktop.md`](docs/desktop.md)): runtime manager with the bundled runtime, Workspace (agent panes as tabs, the default, or a grid) with the TUI's slash commands and `/kill` project teardown, Sandboxes view with a detail drawer (logs, files with upload, snapshots, secrets), Images and Volumes views, New sandbox sheet (`/add` as a form, ⌘N), ⌘K command palette, the Skills and MCP servers stores (an OAuth MCP server signs in once in the app, and sandboxes reach it through the app's proxy), and Settings (Sandboxes: the new-sandbox defaults, provider keys in its own encrypted secret store, runtime & storage, terminal & appearance). `desktop/src-tauri` is the `nanosb-desktop` crate (protocol client only, no FFI) |
@@ -225,6 +225,12 @@ Notes:
   since the mounted workspace is a disposable per-sandbox clone.
 - On agent failure the panel keeps the agent's last output and shows the exit
   reason as a banner (no pre-flight credential popup).
+- Each agent is shown with its glyph in its brand colour and its product name
+  (e.g. `✻ Claude Code`) in the sandbox sidebar, the tab strip and the `/add`
+  agent list. `/icons off` hides the glyphs and `/icons on` brings them back;
+  the choice is saved as `agent_icons` under `[ui]` in
+  `~/.nanosandbox/config.toml` (default `true`). Profiles and the official icon
+  files live in [`registries/agents/`](registries/agents/ICONS.md).
 - While a new panel boots, its loading line names the current boot phase and
   its detail, e.g. `Booting microVM: Checking resources`, then `Image (cached)`
   or `Image (pulling <ref> 45/120 MB)`, `Root filesystem`, `Network`,
@@ -824,19 +830,23 @@ inside the VM with the invocation below (bare when interactive, with the listed
 flags when headless). API keys are injected from the panel environment via
 `/add --use-env <KEY>` or `nanosb --env <KEY>=...`:
 
-| Agent | Default image | Interactive | Headless (default permissions) | API key env var(s) |
-|-------|----------------|-------------|--------------------------------|--------------------|
-| Claude | `.../claude:latest` | `claude` | `claude --print <prompt> --verbose --output-format stream-json --include-partial-messages` | `ANTHROPIC_API_KEY` (required) |
-| Codex | `.../codex:latest` | `codex` | `codex exec --skip-git-repo-check --json <prompt>` | `OPENAI_API_KEY` (required) |
-| Goose | `.../goose:latest` | `goose session` | `goose run --text <prompt>` | `OPENAI_API_KEY` or `ANTHROPIC_API_KEY` (either) |
-| Cursor | `.../cursor:latest` | `cursor-agent` | `cursor-agent --message <prompt>` | none declared |
-| OpenCode | `.../opencode:latest` | `opencode` | `opencode run <prompt>` | `OPENAI_API_KEY` or `ANTHROPIC_API_KEY` (either) |
-| Aider | `.../aider:latest` | `aider` | `aider --message <prompt> --yes --no-auto-commits` | `OPENAI_API_KEY` or `ANTHROPIC_API_KEY` (either) |
-| Gemini CLI | `.../gemini:latest` | `gemini` | `gemini -p <prompt>` | `GEMINI_API_KEY` (required) |
-| Crush | `.../crush:latest` | `crush` | `crush run <prompt>` | `OPENAI_API_KEY` or `ANTHROPIC_API_KEY` (either) |
-| Oh-My-OpenAgent (OmO) | `.../oh-my-openagent:latest` | `omo` | `omo -p --no-session "<prompt>"` | one of the provider keys (e.g. `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENROUTER_API_KEY`, `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY`, `GOOGLE_APPLICATION_CREDENTIALS`; see `registries/models/providers.yaml`) |
-| Oh-My-Codex (OMX) | `.../oh-my-codex:latest` | `omx --direct` | `omx exec --skip-git-repo-check --json "<prompt>"` | `OPENAI_API_KEY` or `CODEX_API_KEY` (either) |
-| Oh-My-Claude (OMC) | `.../oh-my-claude:latest` | `omc launch` | `omc ask claude "<prompt>"` | `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN` (either) |
+| Agent | Glyph | Default image | Interactive | Headless (default permissions) | API key env var(s) |
+|-------|-------|----------------|-------------|--------------------------------|--------------------|
+| Claude | ✻ | `.../claude:latest` | `claude` | `claude --print <prompt> --verbose --output-format stream-json --include-partial-messages` | `ANTHROPIC_API_KEY` (required) |
+| Codex | ❂ | `.../codex:latest` | `codex` | `codex exec --skip-git-repo-check --json <prompt>` | `OPENAI_API_KEY` (required) |
+| Goose | ⟁ | `.../goose:latest` | `goose session` | `goose run --text <prompt>` | `OPENAI_API_KEY` or `ANTHROPIC_API_KEY` (either) |
+| Cursor | ⬢ | `.../cursor:latest` | `cursor-agent` | `cursor-agent --message <prompt>` | none declared |
+| OpenCode | ⎔ | `.../opencode:latest` | `opencode` | `opencode run <prompt>` | `OPENAI_API_KEY` or `ANTHROPIC_API_KEY` (either) |
+| Aider | ⊛ | `.../aider:latest` | `aider` | `aider --message <prompt> --yes --no-auto-commits` | `OPENAI_API_KEY` or `ANTHROPIC_API_KEY` (either) |
+| Gemini CLI | ❈ | `.../gemini:latest` | `gemini` | `gemini -p <prompt>` | `GEMINI_API_KEY` (required) |
+| Crush | ⬟ | `.../crush:latest` | `crush` | `crush run <prompt>` | `OPENAI_API_KEY` or `ANTHROPIC_API_KEY` (either) |
+| Oh-My-OpenAgent (OmO) | ⏣ | `.../oh-my-openagent:latest` | `omo` | `omo -p --no-session "<prompt>"` | one of the provider keys (e.g. `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENROUTER_API_KEY`, `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY`, `GOOGLE_APPLICATION_CREDENTIALS`; see `registries/models/providers.yaml`) |
+| Oh-My-Codex (OMX) | ✧ | `.../oh-my-codex:latest` | `omx --direct` | `omx exec --skip-git-repo-check --json "<prompt>"` | `OPENAI_API_KEY` or `CODEX_API_KEY` (either) |
+| Oh-My-Claude (OMC) | ✶ | `.../oh-my-claude:latest` | `omc launch` | `omc ask claude "<prompt>"` | `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN` (either) |
+
+The glyph is what the TUI shows next to the agent (see `/icons`); each agent's
+display name, brand colour and official icon are defined in
+[`registries/agents/agents.yaml`](registries/agents/agents.yaml).
 
 Image references above are shorthand for
 `ghcr.io/nanosandboxai/nanosandbox/<name>:latest`. Permission flags are added
