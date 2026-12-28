@@ -43,6 +43,22 @@ pub fn replace_file(tmp: &Path, dst: &Path) -> io::Result<()> {
     return crate::fs_windows::replace_file(tmp, dst);
 }
 
+/// Moves `from` to `to`, where there is no file, for one caller only: of many
+/// that take `from` at the same time one has it at its `to`, the others get an
+/// error.
+///
+/// - Unix: `rename(2)`.
+/// - Windows: a rename moves the file that was opened, wherever it is by then. Two
+///   `std::fs::rename` that both opened `from` both succeed, and the second takes
+///   the file away from the first one's `to`. So it is opened for this caller
+///   alone: `from` that another program has open is an error, too.
+pub fn take_file(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    return std::fs::rename(from, to);
+    #[cfg(windows)]
+    return crate::fs_windows::take_file(from, to);
+}
+
 /// Make the empty folder at `path` one in which names that differ only in case
 /// are different files, as the share does when a sandbox starts; folders made in
 /// it are the same. An error where the volume can't (FAT).
@@ -146,6 +162,37 @@ mod tests {
         let mut s = String::new();
         open_nofollow(path).unwrap().read_to_string(&mut s).unwrap();
         s
+    }
+
+    #[test]
+    fn a_file_is_taken_by_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let from = dir.path().join("spare é");
+        for round in 0..200 {
+            std::fs::write(&from, "x").unwrap();
+            let start = std::sync::Barrier::new(8);
+            let took: Vec<PathBuf> = std::thread::scope(|s| {
+                let all: Vec<_> = (0..8)
+                    .map(|n| {
+                        let to = dir.path().join(format!("{round}-{n}"));
+                        let (from, start) = (&from, &start);
+                        s.spawn(move || {
+                            start.wait();
+                            take_file(from, &to).is_ok().then_some(to)
+                        })
+                    })
+                    .collect();
+                all.into_iter().filter_map(|t| t.join().unwrap()).collect()
+            });
+            // On Windows they can all have been in each other's way.
+            assert!(
+                took.len() == 1 || cfg!(windows) && took.is_empty(),
+                "{took:?}"
+            );
+            assert!(took.iter().all(|to| to.exists()), "taken away again");
+        }
+        let missing = take_file(&dir.path().join("none"), &dir.path().join("to"));
+        assert_eq!(missing.unwrap_err().kind(), io::ErrorKind::NotFound);
     }
 
     /// A directory under `root` whose path is over 260 characters and has

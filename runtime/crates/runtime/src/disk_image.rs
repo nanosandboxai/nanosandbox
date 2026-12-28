@@ -194,13 +194,18 @@ mod build {
         let b = ImageBuilder::create(&tmp, writable_options(bytes))
             .map_err(|e| ext4_err("create disk", e))?;
         b.finish().map_err(|e| ext4_err("create disk", e))?;
-        std::fs::rename(&tmp, path)?;
+        std::fs::rename(&tmp, path).map_err(|e| {
+            Error::SandboxCreationFailed(format!(
+                "put the new disk {} in place: {e}",
+                path.display()
+            ))
+        })?;
         Ok(())
     }
 
     /// Move the spare empty writable disk of `bytes` from `spare_dir` to
-    /// `path`. False when there is none (or it is not on `path`'s volume):
-    /// the caller builds the disk itself.
+    /// `path`. False when there is none (or it is not on `path`'s volume, or
+    /// another start takes it): the caller builds the disk itself.
     pub fn take_spare_writable_disk(spare_dir: &Path, bytes: u64, path: &Path) -> bool {
         let spare = super::spare_writable_disk_path(spare_dir, bytes);
         if !std::fs::metadata(&spare).is_ok_and(|m| m.len() == bytes) {
@@ -212,7 +217,10 @@ mod build {
             let _ = std::fs::remove_file(&spare);
             return false;
         }
-        std::fs::rename(&spare, path).is_ok()
+        // Each start has a disk of its own, also when many take it at once.
+        nanosb_platform::fs::take_file(&spare, path)
+            .inspect_err(|e| info!("spare disk {} not taken: {e}", spare.display()))
+            .is_ok()
     }
 
     /// Build the spare empty writable disk of `bytes` in `spare_dir` if
