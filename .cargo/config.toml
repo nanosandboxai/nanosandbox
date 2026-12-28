@@ -29,4 +29,7 @@ TS_RS_EXPORT_DIR = { value = "desktop/src-tauri", relative = true }
 # not the Visual C++ Redistributable (vcruntime140.dll), so a /MD binary fails
 # to start there with STATUS_DLL_NOT_FOUND. The release's package step checks
 # every shipped binary for it (nanosanbox-win deps/check-pe-imports.ps1).
-rustflags = ["-C", "target-feature=+crt-static"]
+#
+# The main thread gets 8 MiB of stack, as on macOS and Linux. Windows gives 1 MiB, and
+# an unoptimized `nanosb` needs more than that to read its command line.
+rustflags = ["-C", "target-feature=+crt-static", "-C", "link-arg=/STACK:8388608"]
