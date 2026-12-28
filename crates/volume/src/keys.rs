@@ -4,6 +4,7 @@ use std::fmt;
 
 use aes_gcm::{Aes256Gcm, KeyInit};
 use hkdf::Hkdf;
+use hmac::{Hmac, Mac};
 use sha2::Sha256;
 use uuid::Uuid;
 use zeroize::Zeroizing;
@@ -24,16 +25,32 @@ impl fmt::Debug for VolumeKey {
     }
 }
 
+/// Makes a key for each object of one kind from the object's name. A random
+/// nonce is safe for about 2^32 messages with one key. Here a key only ever
+/// encrypts one object, so a set can have any number of them.
+pub(crate) struct ObjectKeys(Zeroizing<[u8; 32]>);
+
+impl ObjectKeys {
+    /// The cipher of the object called `name`: its key is HMAC-SHA256 of the name.
+    pub fn cipher(&self, name: &[u8]) -> Aes256Gcm {
+        let mut mac = <Hmac<Sha256> as hmac::KeyInit>::new_from_slice(self.0.as_slice())
+            .expect("HMAC takes a key of any length");
+        mac.update(name);
+        let key: Zeroizing<[u8; 32]> = Zeroizing::new(mac.finalize().into_bytes().into());
+        Aes256Gcm::new((&*key).into())
+    }
+}
+
 /// The keys made from a [`VolumeKey`] for one set (a volume and its copies).
 /// Each purpose has its own key, so no key is used in two ways.
 pub struct SetKeys {
     pub(crate) set: Uuid,
     /// Names blocks (HMAC).
     pub(crate) id: Zeroizing<[u8; 32]>,
-    /// Encrypts blocks.
-    pub(crate) block: Aes256Gcm,
-    /// Encrypts lists.
-    pub(crate) list: Aes256Gcm,
+    /// Gives each block the key it is encrypted with.
+    pub(crate) block: ObjectKeys,
+    /// The same for lists.
+    pub(crate) list: ObjectKeys,
 }
 
 impl SetKeys {
@@ -46,12 +63,11 @@ impl SetKeys {
                 .expect("HKDF-SHA256 gives up to 8160 bytes");
             out
         };
-        let cipher = |info| Aes256Gcm::new((&*expand(info)).into());
         SetKeys {
             set,
             id: expand("nanosandbox volume v1 id"),
-            block: cipher("nanosandbox volume v1 block"),
-            list: cipher("nanosandbox volume v1 list"),
+            block: ObjectKeys(expand("nanosandbox volume v1 block")),
+            list: ObjectKeys(expand("nanosandbox volume v1 list")),
         }
     }
 }

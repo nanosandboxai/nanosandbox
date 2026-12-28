@@ -12,6 +12,8 @@ use nanosb_volume::*;
 use uuid::Uuid;
 
 const MIB: u64 = 1 << 20;
+/// The largest disk that these tests restore.
+const LIMIT: u64 = 64 * 1024 * MIB;
 /// A sparse copy of the disk of `make_disk` takes less. Its blocks are 3 MiB,
 /// but APFS also gives space to small holes between them.
 const SPARSE: u64 = 16 * MIB;
@@ -43,7 +45,7 @@ impl Setup {
     }
 
     fn restore(&self, n: u128, dst: &Path) -> Result<Metadata> {
-        restore(&self.store, &self.keys, Uuid::from_u128(n), dst)
+        restore(&self.store, &self.keys, Uuid::from_u128(n), LIMIT, dst)
     }
 
     fn checkpoint(&self, n: u128) -> Checkpoint {
@@ -271,6 +273,21 @@ fn a_missing_or_damaged_block_leaves_no_disk() {
     fs::write(&file, good).unwrap();
     s.restore(1, &dst).unwrap();
     assert_same(&disk, &dst);
+}
+
+#[test]
+fn a_disk_over_the_limit_makes_no_file() {
+    let s = Setup::new();
+    let (disk, dst) = (s.path("disk.img"), s.path("restored.img"));
+    make_disk(&disk, 64 * MIB);
+    s.save(&disk, 1, Scope::Full).unwrap();
+    let to = |limit| restore(&s.store, &s.keys, Uuid::from_u128(1), limit, &dst);
+    assert!(matches!(
+        to(64 * MIB - 1),
+        Err(Error::DiskTooLarge { bytes, limit }) if (bytes, limit) == (64 * MIB, 64 * MIB - 1)
+    ));
+    assert!(!dst.exists() && !s.path("restored.img.partial").exists());
+    to(64 * MIB).unwrap();
 }
 
 #[test]

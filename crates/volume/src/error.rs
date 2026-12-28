@@ -35,6 +35,9 @@ pub enum Error {
     /// The disk is not as large as the metadata of the new checkpoint says.
     #[error("the disk has {found} bytes, but the checkpoint is for {expected} bytes")]
     DiskSizeDiffers { expected: u64, found: u64 },
+    /// The checkpoint is of a larger disk than the caller allows.
+    #[error("the disk of the checkpoint has {bytes} bytes, more than the limit of {limit}")]
+    DiskTooLarge { bytes: u64, limit: u64 },
     /// A changed range ends before it starts or after the disk.
     #[error("changed range {start}..{end} does not lie in the disk")]
     ChangedRange { start: u64, end: u64 },

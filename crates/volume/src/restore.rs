@@ -19,6 +19,9 @@ use crate::store::BlockStore;
 /// Write the disk of `checkpoint` to the new file `dst` (sparse, readable by
 /// the owner only) and return what the checkpoint says about itself.
 ///
+/// The largest disk is `max_disk_bytes`: a larger one is refused before a file
+/// is made, whatever the list says.
+///
 /// The disk is written to `<dst>.partial`, and gets its name only when every
 /// block was checked and all is on the disk. On an error there is no `dst`
 /// and the partial file is deleted. Only a killed process leaves it; the next
@@ -28,6 +31,7 @@ pub fn restore(
     store: &dyn BlockStore,
     keys: &SetKeys,
     checkpoint: Uuid,
+    max_disk_bytes: u64,
     dst: &Path,
 ) -> Result<Metadata> {
     // Also a link that leads nowhere.
@@ -35,6 +39,12 @@ pub fn restore(
         return Err(Error::DestinationExists(dst.to_path_buf()));
     }
     let Checkpoint { metadata, blocks } = Checkpoint::load(store, keys, checkpoint)?;
+    if metadata.disk_bytes > max_disk_bytes {
+        return Err(Error::DiskTooLarge {
+            bytes: metadata.disk_bytes,
+            limit: max_disk_bytes,
+        });
+    }
 
     let partial = partial_path(dst);
     let mut file = create_new(&partial).map_err(|e| match e.kind() {

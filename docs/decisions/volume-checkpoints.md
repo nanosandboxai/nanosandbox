@@ -31,15 +31,17 @@ its copies; they also share the volume key.
 |---|---|
 | Disk | A multiple of 1 MiB, from 1 MiB to 1 TiB. Blocks of 1 MiB at fixed positions; a block of zeros is not stored |
 | Keys | HKDF-SHA256 of the 32-byte volume key, salt = set. Info `nanosandbox volume v1 block`, `nanosandbox volume v1 id` and `nanosandbox volume v1 list` give three 32-byte keys |
+| Key of an object | HMAC-SHA256(block key, block id) for a block, HMAC-SHA256(list key, checkpoint id) for a list, 32 bytes |
 | Block id | HMAC-SHA256(id key, content of the block), 32 bytes. The object name is its lower-case hex |
-| Block object | `NSBB`, u16 version, 12-byte nonce, AES-256-GCM(block key, zstd(block)) with its 16-byte tag. Associated data: the 6 header bytes, set, block id |
-| List object | `NSBL`, u16 version, 12-byte nonce, AES-256-GCM(list key, zstd(body)) with its tag. Associated data: the 6 header bytes, set, checkpoint id |
+| Block object | `NSBB`, u16 version, 12-byte nonce, AES-256-GCM(key of the object, zstd(block)) with its 16-byte tag. Associated data: the 6 header bytes, set, block id |
+| List object | `NSBL`, u16 version, 12-byte nonce, AES-256-GCM(key of the object, zstd(body)) with its tag. Associated data: the 6 header bytes, set, checkpoint id |
 | List body | u32 length and JSON of the metadata, u32 count, then count times (u32 position in blocks, 32-byte block id), positions rising |
 | Metadata | `checkpoint`, `volume`, `previous` (or `null`), `disk_bytes`, `arch` (`aarch64`, `x86_64`), `uid`, `gid`, `created_at_ms`, `reason` (`stop`, `delete`, `expiry`, `timer`, `handover`, `copy`, `manual`) |
 
 - Compression is zstd level 3. A reader takes any zstd data, so the level can change.
-- Nonces are random. One volume key is good for about 4 billion objects (2^32),
-  which is 4 PiB of changed blocks.
+- Nonces are random, and each object has a key of its own. A key with random nonces is
+  safe for about 2^32 messages; here it encrypts one object, so a volume never reaches that
+  limit (decision V16 of nanosandboxai/cloud#117).
 - **Any difference is an error.** A reader refuses an unknown version, a wrong tag,
   content that is not exactly one block or does not match its id, a list with a
   position past the disk, positions out of order or twice, a wrong count, bytes at the end, another
@@ -75,6 +77,9 @@ its copies; they also share the volume key.
   deletes it. The crate does not, because the file could belong to a running restore.
 - A process that is killed while saving can leave a `.tmp…` file in a `DirStore`. The clean-up of the
   store (#119) deletes old ones.
+
+- `restore` takes the largest disk the caller allows, and refuses a larger one before it makes a file.
+  The size in a list comes from whoever saved it.
 
 ## Consequences
 

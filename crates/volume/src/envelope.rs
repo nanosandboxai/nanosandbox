@@ -20,14 +20,15 @@ const HEADER: usize = 6;
 pub(crate) const NONCE: usize = 12;
 const TAG: usize = 16;
 
-/// One object's place: what it is, in which set, encrypted with which key.
-pub(crate) struct Envelope<'a> {
-    pub cipher: &'a Aes256Gcm,
+/// One object's place: what it is, in which set, encrypted with the key of its
+/// name.
+pub(crate) struct Envelope {
+    pub cipher: Aes256Gcm,
     pub set: Uuid,
     pub object: Object,
 }
 
-impl Envelope<'_> {
+impl Envelope {
     fn magic(&self) -> &'static [u8; 4] {
         match self.object {
             Object::Block(_) => b"NSBB",

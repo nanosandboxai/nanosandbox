@@ -48,9 +48,9 @@ impl fmt::Debug for BlockId {
     }
 }
 
-pub(crate) fn envelope(keys: &SetKeys, id: BlockId) -> Envelope<'_> {
+pub(crate) fn envelope(keys: &SetKeys, id: BlockId) -> Envelope {
     Envelope {
-        cipher: &keys.block,
+        cipher: keys.block.cipher(id.as_bytes()),
         set: keys.set,
         object: Object::Block(id),
     }
@@ -130,6 +130,19 @@ mod tests {
         assert!(is_damaged(open(&keys(2, 1), id, &object)));
         assert!(is_damaged(open(&keys(1, 2), id, &object)));
         assert!(is_damaged(open(&k, BlockId([0; 32]), &object)));
+    }
+
+    /// The key of an object opens no other one, whatever the associated data says.
+    #[test]
+    fn each_block_has_a_key_of_its_own() {
+        let k = keys(1, 1);
+        let (id, object) = sealed(&k);
+        let other = Envelope {
+            cipher: k.block.cipher(&[0; 32]),
+            ..envelope(&k, id)
+        };
+        assert!(is_damaged(other.open(&object, BLOCK_BYTES)));
+        assert!(envelope(&k, id).open(&object, BLOCK_BYTES).is_ok());
     }
 
     #[test]

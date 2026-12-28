@@ -58,7 +58,7 @@ impl Golden {
     }
 
     /// Both objects: envelope, nonce, content and path under `tests/golden`.
-    fn objects(&self) -> [(Envelope<'_>, [u8; NONCE], Vec<u8>, String); 2] {
+    fn objects(&self) -> [(Envelope, [u8; NONCE], Vec<u8>, String); 2] {
         let checkpoint = self.checkpoint.metadata.checkpoint;
         let name = self.id.to_string();
         [

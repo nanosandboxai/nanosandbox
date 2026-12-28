@@ -22,6 +22,10 @@ fn key(hex: &Value) -> [u8; 32] {
     std::array::from_fn(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap())
 }
 
+fn metadata_bytes(v: &Value) -> u64 {
+    v["metadata"]["disk_bytes"].as_u64().unwrap()
+}
+
 #[test]
 fn the_golden_checkpoint_restores() {
     let (golden, v) = vectors();
@@ -38,7 +42,7 @@ fn the_golden_checkpoint_restores() {
 
     let dir = tempfile::tempdir().unwrap();
     let disk = dir.path().join("disk.img");
-    let metadata = restore(&store, &keys, checkpoint, &disk).unwrap();
+    let metadata = restore(&store, &keys, checkpoint, metadata_bytes(&v), &disk).unwrap();
     assert_eq!(serde_json::to_value(&metadata).unwrap(), v["metadata"]);
     let block: Vec<u8> = (0..BLOCK_BYTES).map(|i| (i % 251) as u8).collect();
     let zeros = vec![0u8; BLOCK_BYTES];

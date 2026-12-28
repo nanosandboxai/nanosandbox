@@ -158,9 +158,9 @@ impl Checkpoint {
     }
 }
 
-pub(crate) fn envelope(keys: &SetKeys, checkpoint: Uuid) -> Envelope<'_> {
+pub(crate) fn envelope(keys: &SetKeys, checkpoint: Uuid) -> Envelope {
     Envelope {
-        cipher: &keys.list,
+        cipher: keys.list.cipher(checkpoint.as_bytes()),
         set: keys.set,
         object: Object::List(checkpoint),
     }
