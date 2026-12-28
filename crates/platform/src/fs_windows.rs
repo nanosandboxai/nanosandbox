@@ -25,6 +25,7 @@ use windows_sys::Win32::Storage::FileSystem::{
 /// not pull in the whole `Win32_System_SystemServices` feature.
 const IO_REPARSE_TAG_MOUNT_POINT: u32 = 0xA000_0003;
 const IO_REPARSE_TAG_SYMLINK: u32 = 0xA000_000C;
+const IO_REPARSE_TAG_AF_UNIX: u32 = 0x8000_0023;
 /// The name-surrogate bit (`IsReparseTagNameSurrogate`): the reparse point
 /// stands for another named entity, i.e. it is a link of some kind.
 const REPARSE_TAG_NAME_SURROGATE: u32 = 0x2000_0000;
@@ -65,6 +66,17 @@ fn reparse_tag(f: &File) -> io::Result<Option<u32>> {
         return Err(io::Error::last_os_error());
     }
     Ok((info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0).then_some(info.ReparseTag))
+}
+
+/// Whether the opened entry itself (`FILE_FLAG_OPEN_REPARSE_POINT`) is a link
+/// ([`is_link_tag`]).
+pub(crate) fn is_link(f: &File) -> io::Result<bool> {
+    Ok(reparse_tag(f)?.is_some_and(is_link_tag))
+}
+
+/// Whether the opened entry itself is a socket file, which nothing can be read from.
+pub(crate) fn is_socket(f: &File) -> io::Result<bool> {
+    Ok(reparse_tag(f)? == Some(IO_REPARSE_TAG_AF_UNIX))
 }
 
 /// (64-bit volume serial, 128-bit file id) from `FileIdInfo`: what
@@ -692,6 +704,12 @@ mod tests {
         assert!(msg.contains(&f.display().to_string()), "{msg}");
         assert!(msg.contains("reparse point"), "{msg}");
         assert!(msg.contains("0x00007e57"), "{msg}");
+        // Nor does a walk beneath a folder take it for a link.
+        let beneath = crate::beneath::Dir::open(dir.path()).unwrap();
+        let kind = beneath.kind("tagged.bin").unwrap();
+        assert_eq!(kind, crate::beneath::Kind::File { exec: false });
+        let said = beneath.file("tagged.bin").unwrap_err().to_string();
+        assert!(said.contains("0x00007e57"), "{said}");
     }
 
     #[test]
