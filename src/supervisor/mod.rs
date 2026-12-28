@@ -2190,9 +2190,11 @@ fn disk_quota_of(given: u64, own: Option<u64>, host: Option<u64>) -> Option<u64>
 /// the sandbox (0: as it is).
 fn set_disk_quota(dir: &Path, config: &mut SandboxConfig, host: Option<u64>) -> Option<u64> {
     use runtime::config::own_disk::OwnDisk;
+    // One from before `fresh_rootfs` is kept aside ([`keep_disk_from_before`]).
+    let goes = config.fresh_rootfs && !OwnDisk::read(dir).is_some_and(|own| own.fresh);
     // (Where its size is not believed the start is refused, and nothing comes of this.)
     let own = OwnDisk::size(dir, config.disk_quota_mb).ok().flatten();
-    let own = own.map(|bytes| bytes >> 20);
+    let own = own.filter(|_| !goes).map(|bytes| bytes >> 20);
     let limit = disk_quota_of(config.disk_quota_mb, own, host);
     if own.is_none() {
         config.disk_quota_mb = limit.unwrap_or(0);
@@ -4767,17 +4769,30 @@ exit 0
     }
 
     /// The first start of a sandbox of an earlier version, whose guest cut its disk short:
-    /// the limit is what the disk has, not what is left of the file.
+    /// the limit is what the disk has, not what is left of the file. And the first one with
+    /// `fresh_rootfs` makes a new disk, as large as the host gives new ones.
     #[test]
     fn the_limit_is_the_size_of_the_disk_that_it_boots_with() {
+        use runtime::config::own_disk::OwnDisk;
         let d = tempfile::tempdir().unwrap();
         let disk = d.path().join("rw.ext4");
         runtime::disk_image::create_writable_disk(&disk, 512 << 20).unwrap();
         let file = std::fs::File::options().write(true).open(&disk).unwrap();
         file.set_len(100 << 20).unwrap();
-        let mut config = SandboxConfig::default();
-        let limit = set_disk_quota(d.path(), &mut config, Some(256));
-        assert_eq!((limit, config.disk_quota_mb), (Some(512), 0));
+        let quota = |fresh: bool| {
+            let mut config = SandboxConfig {
+                fresh_rootfs: fresh,
+                ..Default::default()
+            };
+            let limit = set_disk_quota(d.path(), &mut config, Some(256));
+            (limit, config.disk_quota_mb)
+        };
+        assert_eq!(quota(false), (Some(512), 0));
+        assert_eq!(quota(true), (Some(256), 256));
+        // From then on that one has its size.
+        let (bytes, fresh) = (512 << 20, true);
+        OwnDisk { bytes, fresh }.write(d.path()).unwrap();
+        assert_eq!(quota(true), (Some(512), 0));
     }
 
     /// A complete save of a held workload stands: no second one is tried on a
