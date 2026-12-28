@@ -18,6 +18,8 @@
 //! array order, and a Linux nested virtiofs mount is visible on top of its
 //! parent — so agent state stays in `~/.nanosandbox/sandboxes/{name}/state/`,
 //! NEVER inside the project/repo (which would pollute shared-mode repos).
+//! With a home volume the folders of the conversations are mounted once more on
+//! top of them, from the volume ([`super::agent_files`]).
 //!
 //! # Per-agent state directories (RW)
 //!
