@@ -70,6 +70,17 @@ pub enum Error {
     },
     /// It is linked to the cloud ([`crate::sharing`]).
     Linked(String),
+    /// Its disk has this size, and the one asked for is not larger.
+    NotLarger {
+        volume: String,
+        now: u64,
+        asked: u64,
+    },
+    /// The work on its file system failed; the volume is as it was.
+    Helper {
+        volume: String,
+        reason: String,
+    },
     Io(PathBuf, io::Error),
 }
 
@@ -114,6 +125,13 @@ impl std::fmt::Display for Error {
                 f,
                 "volume '{v}' is linked to the cloud: unlink it first (nanosb volume unlink '{v}')"
             ),
+            Error::NotLarger { volume, now, asked } => write!(
+                f,
+                "volume '{volume}' has {} MiB, and a volume can only grow: {} MiB is not more",
+                now / MIB,
+                asked / MIB
+            ),
+            Error::Helper { volume, reason } => write!(f, "volume '{volume}': {reason}"),
             Error::Io(path, e) => write!(f, "{}: {e}", path.display()),
         }
     }
@@ -201,6 +219,38 @@ impl SharedVolume {
         self.dir.join(DISK_FILE)
     }
 
+    /// How large the disk is. Its file can be shorter ([`runtime_config::mend_disk`]).
+    fn size(&self) -> Result<u64> {
+        let disk = self.disk();
+        let file = fs::metadata(&disk).map_err(at(&disk))?.len();
+        Ok(file.max(runtime_config::shared_volume_bytes(&disk).unwrap_or(0)))
+    }
+
+    /// Note that the disk is `bytes` large now.
+    fn set_size(&self, bytes: u64) -> Result<()> {
+        let path = self.dir.join("volume.json");
+        let mut meta: serde_json::Value = fs::read(&path)
+            .and_then(|b| Ok(serde_json::from_slice(&b)?))
+            .map_err(at(&path))?;
+        meta["quota_bytes"] = bytes.into();
+        let tmp = self.dir.join("volume.tmp");
+        serde_json::to_vec_pretty(&meta)
+            .map_err(io::Error::from)
+            .and_then(|b| {
+                let mut f = File::create(&tmp)?;
+                f.write_all(&b)?;
+                f.sync_all()
+            })
+            .and_then(|()| nanosb_platform::fs::replace_file(&tmp, &path))
+            .map_err(at(&path))
+    }
+
+    /// Copy the disk whole to the new file `dst`.
+    fn copy_disk(&self, dst: &Path) -> Result<()> {
+        copy(&self.disk(), dst)?;
+        runtime_config::mend_disk(dst, self.size()?).map_err(at(dst))
+    }
+
     /// The right to write, or `None` while a VM has it. A VM that is just
     /// ending is waited for.
     fn writer(&self, wait: Duration) -> Result<Option<File>> {
@@ -279,7 +329,7 @@ impl SharedVolume {
             }
             notice = flush();
         }
-        copy(&disk, dst)?;
+        self.copy_disk(dst)?;
         Ok((cloned, notice))
     }
 
@@ -431,39 +481,53 @@ impl SharedVolume {
             .and_then(|f| f.sync_all())
             .map_err(at(new))?;
         let disk = self.disk();
-        nanosb_platform::fs::replace_file(new, &disk).map_err(at(&disk))
+        let bytes = fs::metadata(new).map_err(at(new))?.len();
+        nanosb_platform::fs::replace_file(new, &disk).map_err(at(&disk))?;
+        // It was larger or smaller then, if the volume has grown since.
+        self.set_size(bytes)
     }
 
     /// Make the file `new`, on the same file system, the content of the volume, which
     /// nobody may use. `placed` runs before anybody else can use it.
     pub fn replace_disk(&self, new: &Path, placed: impl FnOnce() -> Result<()>) -> Result<()> {
-        let bytes = fs::metadata(new).map_err(at(new))?.len();
-        check_size(bytes)?;
+        check_size(fs::metadata(new).map_err(at(new))?.len())?;
         let _change = self.change()?;
         let _writer = self.take(WAIT)?;
         self.put_disk(new)?;
-        self.record_size(bytes)?;
         placed()
     }
 
-    /// Say in `volume.json` how large the disk is, when that changed.
-    fn record_size(&self, bytes: u64) -> Result<()> {
-        let path = self.dir.join("volume.json");
-        let text = fs::read(&path).map_err(at(&path))?;
-        let mut meta: serde_json::Value =
-            serde_json::from_slice(&text).map_err(|e| Error::Io(path.clone(), e.into()))?;
-        if meta["quota_bytes"].as_u64() == Some(bytes) {
-            return Ok(());
+    /// Make the disk `bytes` large. Nobody may use the volume. `resize` has the
+    /// file system take the new space on a copy, made at `work` in the same file
+    /// system as the volumes: only when that is done does the copy become the disk.
+    pub fn grow(
+        &self,
+        bytes: u64,
+        work: &Path,
+        resize: &dyn Fn(&Path) -> std::result::Result<(), String>,
+    ) -> Result<()> {
+        check_size(bytes)?;
+        // The cloud holds it to the size that it was linked with.
+        if self.link()?.is_some() {
+            return Err(Error::Linked(self.name.clone()));
         }
-        meta["quota_bytes"] = bytes.into();
-        let tmp = path.with_extension("tmp");
-        File::create(&tmp)
-            .and_then(|mut f| {
-                f.write_all(meta.to_string().as_bytes())
-                    .and_then(|()| f.sync_all())
-            })
-            .and_then(|()| nanosb_platform::fs::replace_file(&tmp, &path))
-            .map_err(at(&path))
+        let _change = self.change()?;
+        let _writer = self.take(WAIT)?;
+        let now = self.size()?;
+        if bytes <= now {
+            return Err(Error::NotLarger {
+                volume: self.name.clone(),
+                now,
+                asked: bytes,
+            });
+        }
+        self.copy_disk(work)?;
+        runtime_config::mend_disk(work, bytes).map_err(at(work))?;
+        resize(work).map_err(|reason| Error::Helper {
+            volume: self.name.clone(),
+            reason,
+        })?;
+        self.put_disk(work)
     }
 
     /// Copy the present content to the new file `dst`: the disk of a new
@@ -477,15 +541,14 @@ impl SharedVolume {
     /// the present content, or the newest version while someone writes.
     pub fn reader_disk(&self, dst: &Path) -> Result<()> {
         let _change = self.change()?;
-        let source = match self.writer(Duration::ZERO)? {
-            Some(lock) => (self.disk(), Some(lock)),
+        match self.writer(Duration::ZERO)? {
+            Some(_lock) => self.copy_disk(dst),
             None => {
                 let newest = self.checkpoints()?.into_iter().next();
                 let newest = newest.ok_or_else(|| Error::NoVersion(self.name.clone()))?;
-                (self.checkpoint_file(&newest.id, "raw"), None)
+                copy(&self.checkpoint_file(&newest.id, "raw"), dst)
             }
-        };
-        copy(&source.0, dst)
+        }
     }
 }
 
@@ -611,6 +674,68 @@ mod tests {
         });
         v.check_free().unwrap();
         ends.join().unwrap();
+    }
+
+    /// The file is shorter after a guest freed the end of the disk.
+    #[test]
+    fn a_disk_that_was_cut_is_copied_whole() {
+        let root = tempfile::tempdir().unwrap();
+        let v = volume(root.path(), "a");
+        v.set_size(SIZE).unwrap();
+        write(&v, "first");
+        let cut = |bytes| {
+            let disk = File::options().write(true).open(v.disk()).unwrap();
+            disk.set_len(bytes).unwrap();
+        };
+        let len = |p: &Path| fs::metadata(p).unwrap().len();
+        cut(MIB);
+        let saved = save(&v, CheckpointReason::Manual);
+        assert_eq!(saved.disk_bytes, SIZE);
+        let copied = root.path().join("copy");
+        v.reader_disk(&copied).unwrap();
+        assert_eq!((len(&copied), read(&copied).as_str()), (SIZE, "first"));
+        let e = v.grow(SIZE, &copied, &|_| panic!("worked on"));
+        assert!(matches!(e, Err(Error::NotLarger { now: SIZE, .. })));
+
+        // After a larger size, an earlier version has its own again.
+        v.grow(2 * SIZE, &copied, &|_| Ok(())).unwrap();
+        cut(MIB);
+        assert_eq!(v.size().unwrap(), 2 * SIZE);
+        v.restore(&saved.id).unwrap();
+        assert_eq!((v.size().unwrap(), len(&v.disk())), (SIZE, SIZE));
+        assert_eq!(v.checkpoints().unwrap()[0].disk_bytes, 2 * SIZE);
+        SharedVolume::open(root.path(), "a").unwrap();
+    }
+
+    #[test]
+    fn a_disk_grows_on_a_copy() {
+        let root = tempfile::tempdir().unwrap();
+        let v = volume(root.path(), "a");
+        write(&v, "first");
+        let work = root.path().join("work");
+        let len = || fs::metadata(v.disk()).unwrap().len();
+        let done = |disk: &Path| {
+            assert_eq!(fs::metadata(disk).unwrap().len(), 2 * SIZE);
+            assert_eq!(len(), SIZE, "the volume itself is not worked on");
+            Ok(())
+        };
+        for small in [SIZE, SIZE - MIB] {
+            let refused = v.grow(small, &work, &|_| panic!("worked on"));
+            match refused {
+                Err(Error::NotLarger { now: SIZE, .. }) | Err(Error::Size(_)) => {}
+                other => panic!("{other:?}"),
+            }
+        }
+        let e = v.grow(2 * SIZE, &work, &|_| Err("damaged".into()));
+        assert_eq!(e.unwrap_err().to_string(), "volume 'a': damaged");
+        assert_eq!((read(&v.disk()).as_str(), len()), ("first", SIZE));
+        let vm = use_it(&v);
+        let e = v.grow(2 * SIZE, &work, &|_| panic!("worked on"));
+        assert!(matches!(e, Err(Error::InUse(_))));
+        drop(vm);
+        v.grow(2 * SIZE, &work, &done).unwrap();
+        assert_eq!((read(&v.disk()).as_str(), len()), ("first", 2 * SIZE));
+        assert!(!work.exists());
     }
 
     /// Saving a volume in use flushes it first, and needs a clone.

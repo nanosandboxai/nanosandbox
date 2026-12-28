@@ -7,6 +7,7 @@ pub mod fs_ids;
 pub mod guest_user;
 #[cfg(target_os = "linux")]
 pub mod patches;
+pub mod secret_files;
 #[cfg(target_os = "linux")]
 pub mod tree;
 pub mod workload_user;

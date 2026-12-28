@@ -2685,26 +2685,29 @@ fn start_panel_as(
                 return StartEnd::Left(why);
             }
         }
-        // Held until it runs.
+        // Held until it runs. (A copy stays when it does not: /restart starts it with that.)
         let _claim = match home {
             None => None,
-            Some((home, claim)) => {
+            Some((home, mut claim)) => {
                 let volumes = nanosb_host::volumes::VolumeRegistry::new();
                 let made = tokio::task::spawn_blocking(move || {
                     let sandboxes = nanosb_platform::sys::nanosb_home().join("sandboxes");
                     let flush =
                         |disk: &std::path::Path| crate::host_volumes::flush_users(&sandboxes, disk);
-                    home.make_volume(&volumes, &flush)
-                        .map_err(|e| format!("the home volume '{}': {e}", home.volume))
+                    home.make_volume(&volumes, &flush, &mut claim)
+                        .map_err(|e| format!("the home volume '{}': {e}", home.volume))?;
+                    Ok(claim)
                 });
-                if let Err(error) = made.await.unwrap_or_else(|e| Err(e.to_string())) {
-                    let _ = tx.send(AppEvent::SandboxFailed {
-                        panel_id,
-                        error: error.clone(),
-                    });
-                    return StartEnd::Left(error);
+                match made.await.unwrap_or_else(|e| Err(e.to_string())) {
+                    Ok(claim) => Some(claim),
+                    Err(error) => {
+                        let _ = tx.send(AppEvent::SandboxFailed {
+                            panel_id,
+                            error: error.clone(),
+                        });
+                        return StartEnd::Left(error);
+                    }
                 }
-                Some(claim)
             }
         };
         let given_up = nanosb_host::deploy::asked_work(&supervisor_sandbox_dir(&sandbox_name));

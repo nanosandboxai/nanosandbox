@@ -437,7 +437,10 @@ nanosb volume ls | rm <name>   # List or remove volumes
 nanosb volume save <name>      # Save its content as a version (also while a sandbox uses it)
 nanosb volume versions <name>  # List the saved versions; each stop of a sandbox saves one
 nanosb volume restore <name> <version>    # Go back to a version
-nanosb volume copy <name> <new-name>      # Make a new volume with the same content
+nanosb volume copy <name> <new-name> [--size 16g]  # Make a new volume with the same content
+                               #   (--size: when <name> is a folder or a disk image)
+nanosb volume grow <name> <size>          # Make its disk larger, such as 32g; never smaller
+nanosb volume secrets <name>   # List files that look like secrets, by name; changes nothing
 
 # Share volumes with Nanosandbox Cloud. Nothing is sent until you turn it on and link a volume
 nanosb cloud status            # Is this device signed in, does it share, and which volumes are linked

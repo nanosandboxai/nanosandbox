@@ -62,6 +62,9 @@ pub enum Capability {
     /// `volume_checkpoint`, `volume_checkpoints`, `volume_restore` and
     /// `volume_copy`.
     SharedVolumes,
+    /// `MountSpec.required`: a disk given by its path without which the sandbox does
+    /// not start (an older helper ignores the field and starts without the disk).
+    RequiredDisks,
     /// `start` and `restart` of a stopped sandbox take its `env`, and are refused
     /// with the names when a part of it can't be found (older helpers ignore the
     /// field and start without). Advertised by the helper only.
@@ -107,6 +110,7 @@ impl Capability {
             Capability::FsWriteRelay,
             Capability::HostVolumes,
             Capability::SharedVolumes,
+            Capability::RequiredDisks,
             Capability::StartEnv,
             Capability::Docker,
             Capability::DockerBridge,
@@ -125,6 +129,7 @@ impl Capability {
                 | Capability::FsWriteRelay
                 | Capability::HostVolumes
                 | Capability::SharedVolumes
+                | Capability::RequiredDisks
                 | Capability::StartEnv
         )
     }
@@ -152,6 +157,7 @@ impl Capability {
             Capability::FsWriteRelay => "fs_write_relay",
             Capability::HostVolumes => "host_volumes",
             Capability::SharedVolumes => "shared_volumes",
+            Capability::RequiredDisks => "required_disks",
             Capability::StartEnv => "start_env",
             Capability::Docker => "docker",
             Capability::DockerBridge => "docker_bridge",
@@ -452,12 +458,14 @@ mod tests {
                     | Capability::FsWriteRelay
                     | Capability::HostVolumes
                     | Capability::SharedVolumes
+                    | Capability::RequiredDisks
                     | Capability::StartEnv
             );
             assert_eq!(c.requires_opt_in(), opt_in, "{c:?}");
         }
         assert_eq!(Capability::FsWriteRelay.as_str(), "fs_write_relay");
         assert_eq!(Capability::HostVolumes.as_str(), "host_volumes");
+        assert_eq!(Capability::RequiredDisks.as_str(), "required_disks");
         assert_eq!(Capability::StartEnv.as_str(), "start_env");
 
         // Unknown strings are tolerated (forward compatibility), never errors.

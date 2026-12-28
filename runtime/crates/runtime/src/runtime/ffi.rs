@@ -115,6 +115,11 @@ pub fn set_root(ctx_id: u32, root_path: &str) -> Result<(), String> {
     libkrun_sys::safe_set_root(ctx_id, root_path)
 }
 
+/// Boot from the disk `device` instead of a shared folder.
+pub fn set_root_disk_remount(ctx_id: u32, device: &str, fstype: &str) -> Result<(), String> {
+    libkrun_sys::safe_set_root_disk_remount(ctx_id, device, fstype)
+}
+
 pub fn set_workload_ran_file(ctx_id: u32, path: &str) -> Result<(), String> {
     libkrun_sys::safe_set_workload_ran_file(ctx_id, path)
 }
@@ -214,7 +219,6 @@ pub fn add_vsock(ctx_id: u32, tsi_features: u32) -> Result<(), String> {
     libkrun_sys::safe_add_vsock(ctx_id, tsi_features)
 }
 
-#[allow(dead_code)]
 pub fn disable_implicit_vsock(ctx_id: u32) -> Result<(), String> {
     libkrun_sys::safe_disable_implicit_vsock(ctx_id)
 }

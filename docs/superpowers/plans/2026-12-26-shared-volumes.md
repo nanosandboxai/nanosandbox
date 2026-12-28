@@ -9,7 +9,7 @@
 | **A (this one)** | A volume with a managed ext4 disk: create, attach by name, first contents, versions, restore, copy. Protocol, helper, Rust client | verbs, managed kind, attach, first use, checkpoint, single writer, capability, owner check |
 | B | The seven other SDKs, and `nanosb volume` in the CLI | SDK methods |
 | C | Agent sign-ins and conversations outside or inside the volume; a home volume for each project by default in the CLI, TUI and desktop | sign-ins, default |
-| D | Helper VM: look into a volume, clean a clone, grow a disk, copy from an old volume or sandbox | helper VM, grow, copy into |
+| D | Helper VM: list files that look like secrets, clean a clone, grow a disk, copy from an old volume. Open: read a volume's files without a sandbox (with step E), copy from a sandbox | helper VM, grow, copy into |
 | E | Desktop reads conversations and changes through the guest | desktop |
 
 B puts the calls on each SDK's client, not on a sandbox: a volume is made before the first sandbox that uses it.
@@ -27,4 +27,4 @@ The issue stays open until E is done.
 - **A shared volume that cannot be mounted fails the start.** Other mounts keep giving a notice.
 - **First use.** The guest copies what the image has at the mount point into an empty volume. An attribute on its root that only root can set shows an unfinished copy, which starts again at the next boot.
 - **Owner.** A volume whose root belongs to another user id than the workload user fails the start when it is that user's home.
-- **Only on a disk root.** On a folder root (`NANOSB_OCI_ROOTFS=dir`, the containerd shim) it is refused until nanosandboxai/cloud#273.
+- **Only on a disk root.** On a folder root (`NANOSB_OCI_ROOTFS=dir`, the containerd shim) it is refused until nanosandboxai/cloud#273 (superseded: `exec-agent boot --folder` mounts it there).

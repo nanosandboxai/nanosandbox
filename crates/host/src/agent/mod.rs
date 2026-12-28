@@ -236,6 +236,19 @@ pub struct CreatedAgent {
 /// first (it may be using the clone), then the clone is torn down — nothing
 /// is leaked.
 pub fn create_agent(req: CreateAgent) -> anyhow::Result<CreatedAgent> {
+    // Held until it runs.
+    let mut home = None;
+    let created = create_with_home(req, &mut home);
+    if let (Err(_), Some(home)) = (&created, home) {
+        home.give_up();
+    }
+    created
+}
+
+fn create_with_home(
+    req: CreateAgent,
+    claimed: &mut Option<crate::home_volume::Claim>,
+) -> anyhow::Result<CreatedAgent> {
     let CreateAgent {
         mut config,
         name,
@@ -266,10 +279,10 @@ pub fn create_agent(req: CreateAgent) -> anyhow::Result<CreatedAgent> {
     // The VM a killed supervisor left.
     crate::supervisor::vm::end_orphan(&sandbox_dir).map_err(anyhow::Error::msg)?;
     refuse_unsaved_disk(&sandbox_dir)?;
-    // Before the project is cloned: the user may have to be asked. Held until it runs.
+    // Before the project is cloned: the user may have to be asked.
     let volumes = crate::volumes::VolumeRegistry::new();
     let home = crate::home_volume::attach(&mut config, &sandbox_dir, &volumes)?;
-    let _home = home
+    *claimed = home
         .map(|home| crate::home_volume::make(&home, &sandbox_dir, flush))
         .transpose()?;
 

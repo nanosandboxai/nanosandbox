@@ -346,7 +346,7 @@ fn plan(
         if let Some(g) = m.gid {
             o["gid"] = g.into();
         }
-        if m.volume.is_some() {
+        if m.must_work() {
             o["volume"] = true.into();
         }
     }
@@ -375,6 +375,7 @@ fn user_images(config: &SandboxConfig) -> Vec<super::disk_locks::Image> {
             format: r.format.clone().unwrap_or_else(|| "raw".into()),
             readonly: r.read_only,
             volume: None,
+            required: false,
         })
     });
     config
@@ -387,6 +388,7 @@ fn user_images(config: &SandboxConfig) -> Vec<super::disk_locks::Image> {
                 readonly: m.readonly && m.volume.is_none(),
                 // A sandbox that only reads has a disk of its own.
                 volume: m.volume.clone().filter(|_| !m.readonly),
+                required: m.required,
             })
         })
         .chain(root)

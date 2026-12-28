@@ -92,8 +92,26 @@ A mount in a create request.
 | `uid` | `Option<u32>` | `uid` | `None` (skip) | no | |
 | `gid` | `Option<u32>` | `gid` | `None` (skip) | no | |
 | `volume` | `Option<String>` | `volume` | `None` (skip) | no | Attach the [shared volume](../decisions/shared-volumes.md) with this name. `host_path` is left out then; only `guest_path`, `readonly` and `options` apply. |
+| `required` | `bool` | `required` | `false` (skip) | no | The sandbox does not start without this disk. Only with `disk_image`; see [below](#a-required-disk). Capability `required_disks`. |
 
 `MountType` — `bind` | `virtiofs` | `tmpfs` (serde `lowercase`).
+
+### A required disk
+
+Without `required`, a disk image that cannot be locked or mounted gives a notice, and the sandbox runs without it. With it:
+
+- **One writer.** The VM locks `disk.lock` in the folder of the disk for its whole life, as for a shared volume, and the image itself. If one of them is taken or cannot be
+  locked, the start fails. There is one lock file in a folder, so each disk that is written needs a folder of its own. With `readonly` the image is locked together with other
+  readers, and the start fails while someone writes.
+- **Before the program.** The disk is mounted before the first instruction of the sandbox's program, whatever the root is. If it cannot be mounted, the program does not run, and
+  `failure` in `state.json` has the reason. A read-only ext4 disk that was not closed cleanly is refused, not mounted without its journal.
+- **In the guest it is like a [shared volume](../decisions/shared-volumes.md).** An empty disk gets what the sandbox has at the mount point. A disk over the user's home must belong to that user.
+- **On the host it is not one.** It is not looked for in `$NANOSB_HOME/volumes`, and no version is saved at the stop. The disk of a shared volume is refused: attach that by name.
+
+It must be formatted already, with the file system in `fstype`. It cannot lie over `/` or the guest agent (`/agent`). `options` are taken as given: pass `nodev` and `nosuid` for a disk that others have written, and `discard`
+to free the space of deleted files.
+
+A runtime that does not know the field ignores it, and starts the sandbox without the guarantee. Ask the helper for the `required_disks` capability; a caller that starts `nanosb supervise` itself has to ship a runtime that has it.
 
 ## `NetworkSpec`
 

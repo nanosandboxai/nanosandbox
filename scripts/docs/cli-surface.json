@@ -490,9 +490,28 @@
           },
           {
             "aliases": [],
-            "flags": [],
+            "flags": [
+              {
+                "long": "size",
+                "short": null
+              }
+            ],
             "hidden": false,
             "name": "copy",
+            "subcommands": []
+          },
+          {
+            "aliases": [],
+            "flags": [],
+            "hidden": false,
+            "name": "grow",
+            "subcommands": []
+          },
+          {
+            "aliases": [],
+            "flags": [],
+            "hidden": false,
+            "name": "secrets",
             "subcommands": []
           },
           {

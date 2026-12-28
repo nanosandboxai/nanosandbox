@@ -80,6 +80,12 @@ pub fn mount_spec_to_mount(spec: &MountSpec) -> Result<Mount, MountError> {
         return shared_volume_mount(name, spec);
     }
     let tmpfs = spec.tmpfs || spec.mount_type == nanosb_protocol::MountType::Tmpfs;
+    if spec.required && (spec.disk_image.is_none() || spec.file || tmpfs) {
+        return Err(MountError::Unsupported(format!(
+            "the mount at '{}' is required, and only a disk_image can be",
+            spec.guest_path
+        )));
+    }
     if spec.host_path.is_empty() && (spec.disk_image.is_some() || !tmpfs) {
         return Err(MountError::Unsupported(format!(
             "the mount at '{}' names neither a host_path nor a volume",
@@ -109,6 +115,7 @@ pub fn mount_spec_to_mount(spec: &MountSpec) -> Result<Mount, MountError> {
     mount.options = spec.options.clone();
     mount.uid = spec.uid;
     mount.gid = spec.gid;
+    mount.required = spec.required;
     if mount.mount_type != runtime_config::MountType::Tmpfs
         && mount.disk_image.is_none()
         && !mount.file
@@ -480,6 +487,31 @@ mod tests {
         }
         assert!(mount(r#"{"guest_path":"/d","tmpfs":true}"#).is_ok());
         assert!(mount(r#"{"guest_path":"/d","mount_type":"tmpfs"}"#).is_ok());
+    }
+
+    #[test]
+    fn only_a_disk_by_its_path_can_be_required() {
+        let mount = |more: &str| {
+            let json = format!(r#"{{"guest_path":"/d","required":true{more}}}"#);
+            let m: MountSpec = serde_json::from_str(&json).unwrap();
+            mount_spec_to_mount(&m).map_err(|e| e.to_string())
+        };
+        let m = mount(r#","host_path":"/v/disk.raw","disk_image":"raw","fstype":"ext4""#).unwrap();
+        assert!(m.required && m.must_work() && m.volume.is_none());
+        for more in [
+            r#","host_path":"/""#,
+            r#","tmpfs":true"#,
+            r#","host_path":"/v/disk.raw","disk_image":"raw","fstype":"ext4","file":true"#,
+        ] {
+            let e = mount(more).unwrap_err();
+            assert!(e.contains("only a disk_image can be"), "{more}: {e}");
+        }
+        assert!(mount(r#","volume":"home""#).is_err());
+        // Who does not use it sends and stores nothing new.
+        let plain = MountSpec::bind("/h", "/d");
+        assert!(!serde_json::to_string(&plain).unwrap().contains("required"));
+        let plain = mount_spec_to_mount(&MountSpec::bind("/", "/d")).unwrap();
+        assert!(!serde_json::to_string(&plain).unwrap().contains("required"));
     }
 
     #[test]

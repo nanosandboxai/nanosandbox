@@ -1912,6 +1912,7 @@ pub fn add_docker_data_mount(
             uid: None,
             gid: None,
             volume: None,
+            required: false,
         });
     }
     Ok(())
