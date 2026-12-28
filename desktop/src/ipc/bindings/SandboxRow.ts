@@ -15,13 +15,7 @@ overdue: boolean,
  * (Windows' isolated workspace, `save-progress.json`), the bytes saved so
  * far. Never `overdue` meanwhile.
  */
-saving_bytes: number | null, 
-/**
- * What the user loses with this run, in the words of the CLI and the TUI
- * (`nanosb_host::agent::ends_with_run`): v0.3.0 has the disk of a sandbox
- * only while it runs. A confirm says it before the app ends the run.
- */
-ends_with_run: string | null, exit_code: number | null, 
+saving_bytes: number | null, exit_code: number | null, 
 /**
  * `host->guest/proto` strings. The list protocol does not carry published
  * ports, so this is empty until it does.

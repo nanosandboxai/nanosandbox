@@ -361,9 +361,7 @@ shim sets `NANOSB_GUEST_WAIT_SECS` for `nanosb supervise`. A sandbox
 with no exec channel (no `vsock_socket`) has nothing to wait for: it is
 `running` at once, and when its VM ends before the workload's program ran (a
 boot that failed, a VM that crashed, a program that is not there), it ends
-`error` with the same `failure`, not `stopped`. With a disk image of the user's
-as its root nobody can tell whether the program ran: it ends `stopped` with the
-VM's exit code, unless the boot names a damaged disk.
+`error` with the same `failure`, not `stopped`.
 
 **The control socket while the sandbox starts.** The supervisor binds
 `control.sock` right after it writes `starting`, before the image pull and
@@ -404,17 +402,18 @@ reads an answer where it read the end of the connection.
 ### 3.2 Non-OCI rootfs (containerd snapshotter mounts)
 
 A `SandboxSpec.rootfs` of `{ "kind": "local_dir", "path": "<dir>" }` (or
-`"kind": "disk_image"` with `path`/`format`, not yet on macOS and Linux: see below)
-boots **directly from that host path** — no OCI image pull and no OCI bundle.
+`"kind": "disk_image"` with `path`/`format` and `read_only: true`)
+boots **directly from that host path** — no OCI image pull.
 This is how a containerd snapshotter mount is handed to the VM. `start` and `start_next` support it, and `restart` re-runs
 `start_next` on the same sandbox, so a non-OCI rootfs survives a restart; an OCI
 rootfs still uses the bundle prepared by `create`. The old
 `RuntimeSandbox::restart` helper was removed because it re-created through
 `create` and dropped the next-mode console and mounts.
 
-On macOS and Linux a sandbox with a `disk_image` root **does not start**: the disk
-is attached, but the guest's kernel is not told that it is the root. The start
-fails (`state.json` `error`, exit code 1) and the reason says so. Use `local_dir`.
+A `disk_image` root boots as an OCI image does, on every system: the image is attached
+read-only and the guest's agent puts the sandbox's own writable disk over it
+([`sandbox-spec.md`](protocol/sandbox-spec.md#rootfsspec)). Cloud / shim impact: such a
+spec started nowhere before, so none.
 
 The runtime never re-owns or chmods the path it is given. On Linux without
 `CAP_SETUID`, though, libkrun shows the files of a `local_dir` root as root's
@@ -564,10 +563,7 @@ PID-1 workload**, so exec works for a normal container that supplies a command
   writes `<sandbox_dir>/workload-ran`, never a file in the directory. The
   supervisor removes it before each boot. So a container that fails at once ends
   `stopped` with its own code, also 125, 126 or 127. Where a directory root's
-  init has no way to report it, only exit code 0 counts. A user's `disk_image`
-  root gives no such sign, only the runtime's own disk mode (the overlay over an
-  image) does: a VM with such a root never counts as run, whatever its exit
-  code. The sign comes from the guest: a program in it can claim that the workload
+  init has no way to report it, only exit code 0 counts. The sign comes from the guest: a program in it can claim that the workload
   ran, which changes how the end of its own sandbox is recorded and nothing else.
   On a directory root the agent may answer before a program that does not exist has ended the VM.
 - **A workload that ends on Windows with an isolated workspace.** The work is on

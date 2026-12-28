@@ -238,8 +238,7 @@ until you remove them, and say so when they start:
 - One that runs keeps running. Stop it: its work goes to your repository's
   `refs/nanosb/<id>`, and the app names the ref.
 - A stopped one starts also when the app's own clone of it is gone. If its work
-  was not saved, start it and stop it again. `nanosb -r` starts a session's sandbox
-  that way too: it goes on with what is on its disk.
+  was not saved, start it and stop it again.
 - A Kill refuses while its work is not all in the project, and keeps its clone;
   its disk stays in any case. Remove and Recreate ask, with what was saved and what
   is only on its disk (see *What a save does not bring* below).
@@ -407,6 +406,12 @@ In detail:
 
 A clone (the desktop's *Git repo*, the TUI's `/add --project`) has none of the first
 three: it belongs to nanosandbox, which makes its folders case-sensitive, as on Linux.
+
+`patches` and `scripts` of a spec (SDKs) are applied as on macOS and Linux. The files
+that `copy_file` and `copy_dir` name are put on the small disk that the sandbox boots
+from, anew on each start. Links in them stay as they are, so a junction or a link of
+Windows' own with an absolute target (`C:\…`), as pnpm makes them in `node_modules`, leads
+nowhere in the sandbox. Copy the folder it leads to as well, or install in the sandbox.
 
 Windows stores no Linux owner for its files. In a writable shared folder they
 belong to the sandbox's user (or to the `uid` / `gid` set for the mount), also

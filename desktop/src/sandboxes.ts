@@ -137,32 +137,10 @@ export function snapshotLost(row: { state: string } | null | undefined): string 
   return snapshotted(row) ? " The snapshot being taken of it is discarded." : "";
 }
 
-/** What {@link endsWith} and {@link restartEnds} need of a row. */
-export type Ending = { ends_with_run?: string | null } | null | undefined;
-
-/**
- * What a confirm that ends the runs of `rows` says of the files that go with
- * them (`Confirm.ends`): the core's text for each sandbox that v0.3.0
- * started, whose disk lasts as long as its run.
- */
-export function endsWith(...rows: readonly Ending[]): string[] {
-  return rows.flatMap((row) => row?.ends_with_run ?? []);
-}
-
-/** What a restart adds for those: it goes on in the same run, with its files, unless it fails. */
-export function restartEnds(ends: readonly string[]): string {
-  return ends.length === 0 ? "" : ` ${ends.length === 1 ? "It goes on with its files, but if it can't start again, its run ends" : "They go on with their files, but if one can't start again, its run ends"}, and files with it.`;
-}
-
-/**
- * The confirm of a Restart, asked only while a snapshot of `row` is taken or
- * when files hang on its run: any other restart just runs.
- */
-export function restartConfirm(name: string, row: ({ state: string } & NonNullable<Ending>) | null | undefined, run: Confirm["run"]): Confirm | null {
+/** The confirm of a Restart, asked only while a snapshot of `row` is taken: any other restart just runs. */
+export function restartConfirm(name: string, row: { state: string } | null | undefined, run: Confirm["run"]): Confirm | null {
   const lost = snapshotLost(row);
-  const ends = endsWith(row);
-  if (lost === "" && ends.length === 0) return null;
-  return { title: `Restart ${name}?`, body: `The sandbox stops and starts again.${restartEnds(ends)}${lost}`, label: "Restart", ends, run };
+  return lost === "" ? null : { title: `Restart ${name}?`, body: `The sandbox stops and starts again.${lost}`, label: "Restart", run };
 }
 
 /** {@link snapshotLost} for several rows: it names them. */

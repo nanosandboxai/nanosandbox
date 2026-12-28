@@ -1196,13 +1196,10 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     let asked = !vm_exited_on_its_own || config.vsock_socket.is_some() || save_only;
     let unrun = match asked {
         true => None,
-        false if says_it_ran(&config) => {
+        false => {
             let lines = || last_lines.clone();
             never_ran(GuestWait::VmExited, &sandbox, &config, &lines).map(|(reason, _)| reason)
         }
-        false => (vm_exit_code == Some(GUEST_BOOT_FAILED))
-            .then(|| vm_log::damage(&last_lines, vm_exit_code))
-            .flatten(),
     };
     if let Some(sb) = sandbox.lock().unwrap().take() {
         let _ = rt.block_on(sb.destroy());
@@ -2007,18 +2004,6 @@ fn console_stderr(
         Some(said) => Box::new(said.through(stderr)),
         None => Box::new(stderr),
     }
-}
-
-/// The guest's exit code when its boot failed before the workload.
-const GUEST_BOOT_FAILED: i32 = 125;
-
-/// Whether the guest of `config` says that its program ran. One whose root is a disk
-/// image of the user's does not: that it said nothing is no sign of a failed start,
-/// only a boot that names a damaged disk is.
-fn says_it_ran(config: &runtime::config::SandboxConfig) -> bool {
-    config.rootfs.as_ref().is_none_or(|rootfs| {
-        rootfs.overlay || rootfs.source != runtime::config::RootfsSource::DiskImage
-    })
 }
 
 /// Why a start failed whose VM ended before its agent answered (with the last
@@ -4481,22 +4466,6 @@ exit 0
         assert_eq!(guest_wait_from(Some("0")), Duration::from_secs(90));
         assert_eq!(guest_wait_from(Some("-3")), Duration::from_secs(90));
         assert_eq!(guest_wait_from(Some("soon")), Duration::from_secs(90));
-    }
-
-    #[test]
-    fn a_disk_image_of_the_user_s_does_not_say_that_its_program_ran() {
-        let of = |source: &str, overlay: bool| {
-            let rootfs = serde_json::json!({"source": source, "overlay": overlay});
-            says_it_ran(&runtime::config::SandboxConfig {
-                rootfs: Some(serde_json::from_value(rootfs).unwrap()),
-                ..Default::default()
-            })
-        };
-        assert!(!of("disk_image", false));
-        assert!(of("disk_image", true) && of("local_dir", false));
-        assert!(says_it_ran(&Default::default()));
-        let line = ["a panic".to_string()];
-        assert!(vm_log::damage(&line, Some(125)).is_none());
     }
 
     /// The failed start lands in `state.json` as `error` with the phase

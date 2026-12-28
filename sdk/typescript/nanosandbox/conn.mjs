@@ -68,44 +68,9 @@ export async function dial(path, { platform = process.platform } = {}) {
   return sock;
 }
 
-/** What a write fails with when the other side has hung up. */
-const HUNG_UP = new Set(["EPIPE", "ECONNRESET", "ENOTCONN", "EOF"]);
-
-/** How long what the helper said before it hung up is waited for. */
-const HANG_UP_WAIT_MS = 1000;
-
-/**
- * Let a write that fails because the other side hung up fail only once all it sent
- * is read, or `waitMs` have passed. Node destroys a socket at a write's error, and
- * with it what is unread: the helper's reason. Later writes wait behind that one, so
- * their order, and an `end()` after them, stay as they are.
- */
-export function readBeforeFailing(sock, waitMs = HANG_UP_WAIT_MS) {
-  for (const name of ["_write", "_writev"]) {
-    const write = sock[name];
-    if (!write) continue;
-    sock[name] = (...args) => {
-      const done = args.pop();
-      write.call(sock, ...args, (err) => {
-        if (!err || !HUNG_UP.has(err.code) || sock.readableEnded || sock.destroyed) return done(err);
-        const fail = () => {
-          clearTimeout(timer);
-          sock.off("end", fail);
-          sock.off("close", fail);
-          done(err);
-        };
-        const timer = setTimeout(fail, waitMs);
-        sock.on("end", fail);
-        sock.on("close", fail);
-      });
-    };
-  }
-  return sock;
-}
-
 /**
  * An event-driven line reader over a `node:net` Socket (or any object with
- * `on("data"|"end"|"close"|"error")`). `readLine()` resolves with the next line
+ * `on("data"|"end"|"error")`). `readLine()` resolves with the next line
  * (without the trailing newline) or `null` at EOF. `node:net`'s `read()` is
  * non-blocking (returns `null` when the buffer is empty), so lines are
  * assembled from `data` events instead.
@@ -137,28 +102,23 @@ export function makeLineReader(sock) {
     buf = Buffer.concat([buf, data]);
     pump();
   });
-  // Also when it was closed here: whoever waits for a line gets its end.
-  for (const over of ["end", "close"]) {
-    sock.on(over, () => {
-      eof = true;
-      pump();
-    });
-  }
+  sock.on("end", () => {
+    eof = true;
+    pump();
+  });
   sock.on("error", (err) => {
     error = err;
     while (waiters.length) waiters.shift()(null);
   });
 
   return async function readLine() {
-    // What came before an error is still there: the helper may have said why it
-    // hung up.
+    if (error) throw error;
     const idx = buf.indexOf(Buffer.from("\n"));
     if (idx >= 0) {
       const line = buf.subarray(0, idx).toString();
       buf = buf.subarray(idx + 1);
       return line;
     }
-    if (error) throw error;
     if (eof) {
       const line = buf.toString();
       buf = Buffer.alloc(0);
@@ -182,7 +142,7 @@ export class Conn {
   }
 
   async open() {
-    this._sock = readBeforeFailing(await dial(this._path));
+    this._sock = await dial(this._path);
     // Silence late socket errors so a peer reset cannot crash the process.
     this._sock.on?.("error", () => {});
     this._readLine = makeLineReader(this._sock);

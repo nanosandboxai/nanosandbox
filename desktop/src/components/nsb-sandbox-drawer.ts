@@ -7,7 +7,7 @@ import { errorText, notifyError } from "../errors";
 import { boxSizing } from "../styles/shared";
 import { sandboxBootPhase, sandboxFork, sandboxLastRun, sandboxRevealProject, snapshotCreate } from "../ipc/client";
 import { modHeld } from "../keymap";
-import { blocked, busyReason, endsWith, snapshotLost, snapshotted } from "../sandboxes";
+import { blocked, busyReason, snapshotLost, snapshotted } from "../sandboxes";
 import { sandboxEnvGet, sandboxRecreate } from "../ipc/env";
 import { recreateBody, recreateLabel } from "../env-vars";
 import type { RecreateKeeps } from "../ipc/bindings/RecreateKeeps";
@@ -522,7 +522,6 @@ export class NsbSandboxDrawer extends LitElement {
     requestConfirm(this, {
       title: `Recreate ${name}?`,
       body: `${recreateBody(keeps)}${snapshotLost(this.row)}`,
-      ends: endsWith(this.row),
       label: recreateLabel(keeps),
       stay: true,
       run: async () => {
@@ -563,9 +562,9 @@ export class NsbSandboxDrawer extends LitElement {
       case "env":
         return html`<nsb-drawer-env .sandbox=${row.name}></nsb-drawer-env>`;
       case "skills":
-        return html`<nsb-sandbox-skills variant="drawer" .sandbox=${row.name} .status=${row.state} .ends=${row.ends_with_run} .acting=${busyReason(row)}></nsb-sandbox-skills>`;
+        return html`<nsb-sandbox-skills variant="drawer" .sandbox=${row.name} .status=${row.state} .acting=${busyReason(row)}></nsb-sandbox-skills>`;
       case "mcp":
-        return html`<nsb-sandbox-mcp variant="drawer" .sandbox=${row.name} .status=${row.state} .ends=${row.ends_with_run} .acting=${busyReason(row)}></nsb-sandbox-mcp>`;
+        return html`<nsb-sandbox-mcp variant="drawer" .sandbox=${row.name} .status=${row.state} .acting=${busyReason(row)}></nsb-sandbox-mcp>`;
     }
   }
 

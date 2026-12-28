@@ -49,16 +49,12 @@ pub fn run(ask: &Quiesce) -> Quiesced {
         }
     };
     let until = Instant::now() + Duration::from_secs(ask.grace_secs.min(60));
-    // Nothing else to a program that may save its work now, from here or from the kernel.
-    // (A stopped one gets it only once it goes on.)
-    let had_terminals = part_from_terminals(&others());
+    // Nothing else to a program that may save its work now. (A stopped one gets it only
+    // once it goes on.)
     all(&[libc::SIGTERM, libc::SIGCONT]);
     let mut hung_up = Vec::new();
     loop {
-        let mut left = others();
-        for p in &mut left {
-            p.tty = p.tty.max(had_terminals.contains(&p.session).into());
-        }
+        let left = others();
         if left.iter().all(|p| p.above) || Instant::now() >= until {
             break;
         }
@@ -85,57 +81,6 @@ pub fn run(ask: &Quiesce) -> Quiesced {
     }
 }
 
-/// Take the terminals from the sessions that have one: the kernel sends SIGHUP to those in
-/// a terminal's foreground when the session's first program ends, and to that one when the
-/// terminal's holder does (tmux, `script`). All of them end now, in any order, and one that
-/// saves its work must not be ended by the end of another. They go on reading and writing
-/// there. Returns the sessions. Where it can't be done it stays as it was.
-#[cfg(target_os = "linux")]
-fn part_from_terminals(all: &[Program]) -> Vec<i32> {
-    use std::os::fd::AsRawFd;
-    use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
-    // (Not the boot's own: that ends with the VM.)
-    let leads = |p: &&Program| p.tty != 0 && p.pid == p.session && !p.above;
-    let leaders: Vec<&Program> = all.iter().filter(leads).collect();
-    let open = |leader: &&Program| {
-        // As the kernel writes a device's number in `stat`.
-        let tty = leader.tty as u32;
-        let device = libc::makedev((tty >> 8) & 0xfff, (tty & 0xff) | ((tty >> 12) & 0xfff00));
-        let of = all.iter().filter(|p| p.session == leader.session);
-        let files = of.filter_map(|p| std::fs::read_dir(format!("/proc/{}/fd", p.pid)).ok());
-        let mut files = files.flatten().flatten().map(|f| f.path());
-        // By a file they have open: its name can be one of another mount namespace.
-        files.find_map(|path| {
-            let is = std::fs::metadata(&path).ok()?;
-            let is = is.file_type().is_char_device() && is.rdev() == device as u64;
-            let mut how = std::fs::File::options();
-            let how = how.read(true).write(true);
-            is.then(|| how.custom_flags(libc::O_NOCTTY | libc::O_NONBLOCK).open(&path).ok())?
-        })
-    };
-    let terminals: Vec<std::fs::File> = leaders.iter().filter_map(open).collect();
-    let files: Vec<i32> = terminals.iter().map(|t| t.as_raw_fd()).collect();
-    // Only the first program of a session without a terminal can take one from another
-    // session (as root), and it gives it up again. SIGHUP comes to it then.
-    let taker = unsafe { libc::fork() };
-    if taker == 0 {
-        unsafe {
-            libc::setsid();
-            libc::signal(libc::SIGHUP, libc::SIG_IGN);
-            for file in &files {
-                if libc::ioctl(*file, libc::TIOCSCTTY as _, 1) == 0 {
-                    libc::ioctl(*file, libc::TIOCNOTTY as _, 0);
-                }
-            }
-            libc::_exit(0);
-        }
-    }
-    if taker > 0 {
-        unsafe { libc::waitpid(taker, std::ptr::null_mut(), 0) };
-    }
-    leaders.iter().map(|p| p.session).collect()
-}
-
 /// Whether `pid` ignores SIGTERM, as interactive shells do.
 #[cfg(target_os = "linux")]
 fn ignores_term(pid: i32) -> bool {
@@ -153,10 +98,11 @@ fn ignored(status: &str, signal: i32) -> bool {
 
 /// The shells that wait at their terminals for a user, and would to the end of time: only
 /// SIGHUP, as when a terminal closes, ends them. Not while anything else runs in the
-/// terminal's session: the shell passes it on to its jobs, which may be saving their work.
+/// terminal's session: the shell passes it on to its jobs, and the kernel to those in the
+/// foreground once it has gone, which would end them while they save their work.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn idle_shells(all: &[Program], ignores_term: &dyn Fn(i32) -> bool) -> Vec<i32> {
-    let mut shells: Vec<&Program> = all.iter().filter(|p| !p.above && p.tty != 0).collect();
+    let mut shells: Vec<&Program> = all.iter().filter(|p| !p.above && p.terminal).collect();
     shells.retain(|p| ignores_term(p.pid));
     let busy = |session: i32| {
         let mut there = all.iter().filter(|p| p.session == session);
@@ -186,8 +132,8 @@ struct Program {
     parent: i32,
     name: String,
     session: i32,
-    /// The terminal of its session, by its number; 0: none.
-    tty: i32,
+    /// Its session has a terminal.
+    terminal: bool,
     /// The agent was started by it.
     above: bool,
 }
@@ -203,7 +149,7 @@ fn others() -> Vec<Program> {
             parent: 0,
             name: "programs that could not be listed".into(),
             session: 0,
-            tty: 0,
+            terminal: false,
             above: true,
         }];
     };
@@ -252,7 +198,7 @@ fn runs(stat: &str) -> Option<Program> {
     let parent = fields.next()?.parse().ok()?;
     // pgrp, session, tty, tpgid, flags
     let session = fields.nth(1)?.parse().ok()?;
-    let tty = fields.next()?.parse().ok()?;
+    let terminal = fields.next()? != "0";
     let flags: u64 = fields.nth(1)?.parse().ok()?;
     // minflt, cminflt, majflt, cmajflt, utime, stime, cutime, cstime, priority, nice,
     // num_threads
@@ -264,7 +210,7 @@ fn runs(stat: &str) -> Option<Program> {
         parent,
         name: name.to_string(),
         session,
-        tty,
+        terminal,
         above: false,
     })
 }
@@ -298,7 +244,7 @@ mod tests {
         // A shell in a shell, one with a job, and one without a terminal.
         let mut all = vec![stat(10, 10, 34816), stat(11, 10, 34816)];
         all.extend([stat(20, 20, 34817), stat(21, 20, 34817), stat(30, 30, 0)]);
-        assert_eq!((all[1].session, all[1].tty), (10, 34816));
+        assert_eq!((all[1].session, all[1].terminal), (10, true));
         let shell = |pid: i32| pid != 21;
         assert_eq!(idle_shells(&all, &shell), [10, 11]);
         all.remove(3);
@@ -318,7 +264,7 @@ mod tests {
             parent,
             name: name.into(),
             session: 0,
-            tty: 0,
+            terminal: false,
             above: false,
         };
         let all = || {
@@ -565,9 +511,8 @@ mod tests {
     }
 
     /// One that saves its work when it is told to end has the time for it: started by
-    /// itself, in the foreground of a terminal, or in a shell that runs there, also when the
-    /// terminal's first program or its holder ends before. The shell ends once it is
-    /// alone.
+    /// itself, in the foreground of a terminal, or in a shell that runs there. The shell
+    /// ends once it is alone.
     #[cfg(target_os = "linux")]
     #[test]
     fn a_program_that_saves_its_work_has_the_time() {
@@ -597,25 +542,10 @@ mod tests {
             let script = dir.join("script2");
             std::fs::write(&script, saves("instead")).unwrap();
             writeln!(others_keys, "exec sh {}", script.display()).unwrap();
-            // Started beside the terminal's first program, which ends at once; and in a
-            // terminal whose holder does, as tmux.
-            let (_third, mut thirds_keys) = shell_in_a_terminal();
-            let script = dir.join("script3");
-            std::fs::write(&script, saves("beside")).unwrap();
-            writeln!(thirds_keys, "exec sh -c 'sh {} & wait'", script.display()).unwrap();
-            let script = dir.join("script4");
-            std::fs::write(&script, saves("held")).unwrap();
-            if unsafe { libc::fork() } == 0 {
-                let (_shell, mut keys) = shell_in_a_terminal();
-                writeln!(keys, "exec sh {}", script.display()).unwrap();
-                loop {
-                    std::thread::sleep(Duration::from_secs(1));
-                }
-            }
             // A shell in a shell, both alone.
             let (_outer, mut inner_keys) = shell_in_a_terminal();
             writeln!(inner_keys, "sh -i").unwrap();
-            let names = ["own", "below", "instead", "beside", "held"];
+            let names = ["own", "below", "instead"];
             let until = Instant::now() + Duration::from_secs(10);
             while !names.iter().all(|n| dir.join(format!("{n}.runs")).exists()) {
                 if Instant::now() > until {
@@ -630,7 +560,7 @@ mod tests {
             let saved = names.map(|n| dir.join(n).exists());
             let _ = std::fs::remove_dir_all(&dir);
             say(&format!("left {left:?}, saved {saved:?}, {took:?}"));
-            match (left.is_empty(), saved == [true; 5], took.as_secs() < 10) {
+            match (left.is_empty(), saved == [true; 3], took.as_secs() < 10) {
                 (false, ..) => 12,
                 (_, false, _) => 13,
                 (_, _, false) => 14,

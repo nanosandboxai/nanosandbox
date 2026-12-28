@@ -10,7 +10,6 @@ import (
 	"os"
 	"sort"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -19,9 +18,8 @@ import (
 
 // echoConsole serves attach sessions whose console prints each input before
 // it is acked and, for every third input, once more after. "exit" ends it;
-// "end" and "fail" end it, with an exit or an error, in place of the ack. After
-// a resize to one column it reads the first byte of what comes, sends an error
-// and hangs up.
+// "end" and "fail" end it, with an exit or an error, in place of the ack. A
+// resize to one column makes it stop reading, send an error and hang up.
 func echoConsole(conn net.Conn) {
 	defer conn.Close()
 	in := bufio.NewScanner(conn)
@@ -48,8 +46,9 @@ func echoConsole(conn net.Conn) {
 			answer = `{"type":"error","code":"io","message":"gone"}` + "\n"
 		case rtype == "attach_resize" && strings.Contains(in.Text(), `"cols":1,`):
 			conn.Write([]byte(ok))
-			conn.Read(make([]byte, 1))
+			time.Sleep(300 * time.Millisecond)
 			conn.Write([]byte(`{"type":"error","code":"io","message":"gone"}` + "\n"))
+			time.Sleep(300 * time.Millisecond)
 			return
 		case rtype == "attach_input":
 			answer = out + ok
@@ -174,60 +173,16 @@ func TestAttachErrorWhileReaderAndWriterWait(t *testing.T) {
 }
 
 func TestAttachErrorDuringASendThatFailsIsNotLost(t *testing.T) {
-	for _, reads := range []bool{false, true} { // somebody else
-		session := consoleSession(t)
-		var reader <-chan readResult
-		if reads {
-			reader = readToEnd(session)
-		}
-		if err := session.Resize(1, 24); err != nil {
-			t.Fatalf("resize: %v", err)
-		}
-		big := []byte(strings.Repeat("x", 16<<20))
-		wantCode(t, within(t, inBackground(func() error { return session.SendInput(big) })), "io")
-		if !reads {
-			reader = readToEnd(session)
-		}
-		if got := within(t, reader); got.err != nil {
-			t.Fatalf("the error was given out twice: %v", got.err)
-		}
+	session := consoleSession(t)
+	reader := readToEnd(session)
+	if err := session.Resize(1, 24); err != nil {
+		t.Fatalf("resize: %v", err)
 	}
-}
-
-// brokenWrites is a connection that ends for no reader.
-type brokenWrites struct {
-	net.Conn
-	err error
-}
-
-func (b brokenWrites) Write([]byte) (int, error) { return 0, b.err }
-
-// A send fails, and the connection does not end: with and without somebody who
-// reads. One that fails for another reason fails at once.
-func TestAttachReasonThatNeverComesIsNotWaitedFor(t *testing.T) {
-	for _, c := range []struct {
-		err   error
-		least time.Duration
-	}{{os.ErrDeadlineExceeded, 0}, {syscall.EPIPE, 500 * time.Millisecond}} {
-		for _, reads := range []bool{false, true} {
-			session := consoleSession(t)
-			session.Conn.Sock = brokenWrites{session.Conn.Sock, c.err}
-			var reader <-chan readResult
-			if reads {
-				reader = readToEnd(session)
-			}
-			began := time.Now()
-			if err := within(t, inBackground(func() error { return session.SendInput([]byte("x")) })); !errors.Is(err, c.err) {
-				t.Fatalf("got %v, want %v", err, c.err)
-			}
-			if took := time.Since(began); took < c.least || took > c.least+5*time.Second {
-				t.Fatalf("%v, somebody reads: %v: %v", c.err, reads, took)
-			}
-			session.Close()
-			if reads && within(t, reader).err == nil {
-				t.Fatal("the reader got an end, not an error")
-			}
-		}
+	// More than the connection holds: the console reads no more.
+	big := []byte(strings.Repeat("x", 16<<20))
+	wantCode(t, within(t, inBackground(func() error { return session.SendInput(big) })), "io")
+	if got := within(t, reader); got.err != nil {
+		t.Fatalf("the error was given out twice: %v", got.err)
 	}
 }
 

@@ -21,11 +21,6 @@
 //! `hdiutil create -type SPARSE -fs APFS` image; `$NANOSB_HOME/snapshots` is
 //! then a link to it, and what was there is put back at the end. Not HFS+ or ExFAT: without sparse files the copy of a
 //! sparse disk fills them, and the snapshot fails before it holds the VM.
-
-#[path = "live_common/hub.rs"]
-mod hub;
-use hub::hub;
-
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -874,12 +869,9 @@ fn the_last_writes_are_kept_on_every_stop() {
     let n: usize = env("NANOSB_FLUSH_ROUNDS", 5);
     let pid = std::process::id();
     for (tag, image) in [
-        ("sync", hub("library/alpine:latest")),
-        ("nosync", hub("library/alpine:latest")),
-        (
-            "distroless",
-            "gcr.io/distroless/static-debian12:latest".into(),
-        ),
+        ("sync", "library/alpine:latest"),
+        ("nosync", "library/alpine:latest"),
+        ("distroless", "gcr.io/distroless/static-debian12:latest"),
     ] {
         let name = format!("fl{tag}-{pid}");
         let mut b = SandboxBuilder::new(image).memory_mb(512).name(&name);

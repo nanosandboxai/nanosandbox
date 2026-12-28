@@ -14,7 +14,6 @@ pub mod clone_ops;
 pub mod deploy;
 pub mod disk;
 pub mod doctor;
-pub mod forks;
 pub mod gitcmd;
 pub mod installations;
 pub mod left_gvproxy;

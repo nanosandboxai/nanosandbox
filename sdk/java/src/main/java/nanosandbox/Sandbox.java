@@ -514,7 +514,6 @@ public final class Sandbox {
          * the helper refuses a frame that is too long.
          */
         private static final int INPUT_CHUNK = 16 * 1024;
-        private static final long HANG_UP_WAIT_MS = 1000;
 
         private final Connection conn;
         /** Guest events read while waiting for an ack, for {@link #readEvents()}. */
@@ -525,11 +524,7 @@ public final class Sandbox {
             this.conn = conn;
         }
 
-        /**
-         * Writes bytes to the guest console. When it can't be sent the helper has
-         * hung up: what it said last is waited for a second, and the session can be
-         * closed then.
-         */
+        /** Writes bytes to the guest console. */
         public void sendInput(String data) throws IOException, NanosbError {
             int at = 0;
             do {
@@ -562,11 +557,7 @@ public final class Sandbox {
          */
         private void control(Json req) throws IOException, NanosbError {
             if (!ended) {
-                try {
-                    conn.send(req);
-                } catch (IOException e) {
-                    throw hungUp(e);
-                }
+                conn.send(req);
             }
             while (!ended) {
                 if ("ok".equals(readFrame())) {
@@ -574,38 +565,6 @@ public final class Sandbox {
                 }
             }
             throw new NanosbError("transport", "attach stream ended before the ack");
-        }
-
-        /**
-         * Sending failed with {@code e}: the helper hung up. It may have said why:
-         * reads what it sent, and throws its error if there is one. That is there
-         * already, or never comes: after a second the connection is closed.
-         */
-        private IOException hungUp(IOException e) throws NanosbError {
-            Thread limit = new Thread(() -> {
-                try {
-                    Thread.sleep(HANG_UP_WAIT_MS);
-                    conn.close();
-                } catch (InterruptedException read) {
-                    // It ended in time.
-                }
-            }, "nanosandbox-hang-up");
-            limit.setDaemon(true);
-            limit.start();
-            try {
-                while (!ended) {
-                    readFrame();
-                }
-            } catch (NanosbError said) {
-                if (ended) {
-                    throw said;
-                }
-            } catch (IOException end) {
-                // Nothing more can be read.
-            } finally {
-                limit.interrupt();
-            }
-            return e;
         }
 
         /**

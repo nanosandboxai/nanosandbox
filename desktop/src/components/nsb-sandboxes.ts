@@ -39,7 +39,7 @@ import {
   exitCode,
   isStopped,
   runningCount,
-  type SandboxFilter, endsWith, restartConfirm, snapshotLost, snapshotsLost, snapshotted } from "../sandboxes";
+  type SandboxFilter, restartConfirm, snapshotLost, snapshotsLost, snapshotted } from "../sandboxes";
 import {
   ACTION_DOING,
   ACTION_ICON,
@@ -145,6 +145,9 @@ const SPINNING: Partial<Record<SandboxRow["state"], string>> = {
   removing: "Removing"
 };
 
+/** How long after a confirm closed its focus has gone back (the kit dialog's leave). */
+const CONFIRM_LEFT_MS = 300;
+
 /** Actions that destroy state and need a confirmation first. */
 export function needsConfirm(action: SandboxAction): boolean {
   return action === "kill" || action === "remove";
@@ -198,11 +201,7 @@ export class NsbSandboxes extends LitElement {
   /** Sandboxes whose Save and remove runs: their row says "Saving its work". */
   saving: Set<string> = new Set();
   /** A row action (or the drawer's) had the focus when this update began. */
-  private held: { name: string; action: string | null; at: number } | null = null;
-  /** The confirm's dialog is up, or on its way out: the page behind it can't have the focus. */
-  private confirmUp = false;
-  /** What {@link focusAfterConfirm} waits with for the dialog's end. */
-  private refocus: { name: string; drawer: boolean; at: number } | null = null;
+  private held: { name: string; action: string } | null = null;
   /** The last SPARK_SAMPLES CPU readings per sandbox (from `metrics` updates). */
   cpuHistory: Record<string, number[]> = {};
   /** The last 2 min of usage per sandbox (the drawer's sparklines), from the same `metrics`. */
@@ -490,8 +489,6 @@ export class NsbSandboxes extends LitElement {
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
-    this.confirmUp = false;
-    this.refocus = null;
     if (this.tick) clearInterval(this.tick);
     this.tick = null;
     this.unlistenDrop?.();
@@ -568,11 +565,9 @@ export class NsbSandboxes extends LitElement {
       this.pruneSamples();
       this.answered();
     }
-    if (this.confirm) this.confirmUp = true;
     const act = this.focusedAction();
-    const tr = act?.closest<HTMLElement>("tr") ?? this.focusedIn();
-    const name = tr instanceof HTMLTableRowElement ? tr.dataset.name : undefined;
-    this.held = tr instanceof HTMLTableRowElement && name ? { name, action: act ? (act.dataset.action ?? "") : null, at: this.rowEls().indexOf(tr) } : null;
+    const name = act?.closest<HTMLElement>("tr")?.dataset.name;
+    this.held = act && name ? { name, action: act.dataset.action ?? "" } : null;
     if (!changed.has("metrics")) return;
     const before = changed.get("metrics") as Record<string, MetricsEvent> | undefined;
     const next = { ...this.cpuHistory };
@@ -619,60 +614,35 @@ export class NsbSandboxes extends LitElement {
     if (left.length < Object.keys(this.inflight).length) this.inflight = Object.fromEntries(left);
   }
 
-  /** What of this view has the keyboard focus. */
-  private focusedIn(): Element | null {
-    return this.shadowRoot?.activeElement ?? null;
-  }
-
   /** The row action with the keyboard focus, if any. */
   private focusedAction(): HTMLButtonElement | null {
-    return this.focusedIn()?.closest<HTMLButtonElement>(".rowact button") ?? null;
+    return this.hasUpdated ? this.renderRoot.querySelector<HTMLButtonElement>(".rowact button:focus") : null;
   }
 
-  private rowEls(): HTMLElement[] {
-    return [...this.renderRoot.querySelectorAll<HTMLElement>("tbody tr[data-name]")];
+  private rowEl(name: string): HTMLElement | undefined {
+    return [...this.renderRoot.querySelectorAll<HTMLElement>("tbody tr")].find((tr) => tr.dataset.name === name);
   }
 
-  /** The row of `name`; when that is gone, the one now at its place (`at`). */
-  private rowEl(name: string, at = 0): HTMLElement | undefined {
-    const rows = this.rowEls();
-    return rows.find((tr) => tr.dataset.name === name) ?? rows[Math.min(Math.max(at, 0), rows.length - 1)];
-  }
-
-  /** The focused row, or its action, went away, off, or became another one: the row, or the one now at its place, keeps the focus. */
+  /** The focused row action went away, off, or became another one: its row keeps the focus. */
   private keepFocus(): void {
     const held = this.held;
     this.held = null;
     if (!held) return;
     const at = this.focusedAction();
-    if (held.action !== null && at && !at.disabled && at.dataset.action === held.action) return;
-    const row = this.rowEl(held.name, held.at);
-    if (row && row !== this.focusedIn()) row.focus();
+    if (at && !at.disabled && at.dataset.action === held.action) return;
+    this.rowEl(held.name)?.focus();
   }
 
   /** A confirm closed and its opener is gone or off: the row (or the drawer's ×) takes the focus; a removed row's, the one now at its place (`at`). */
   private focusAfterConfirm(name: string, drawer: boolean, at = 0): void {
-    this.refocus = { name, drawer, at };
-    // Else once the dialog is gone, however long that takes: until then the focus is in it.
-    if (!this.confirmUp) void this.updateComplete.then(() => this.moveFocusOn());
-  }
-
-  /** The dialog is gone and gave the focus back to its opener, if that is there still. */
-  private confirmLeft(): void {
-    this.confirmUp = this.confirm !== null;
-    if (!this.confirmUp) this.moveFocusOn();
-  }
-
-  /** See {@link focusAfterConfirm}. An opener that goes later is {@link keepFocus}'s. */
-  private moveFocusOn(): void {
-    const to = this.refocus;
-    this.refocus = null;
-    // (In the closed dialog it is as good as nowhere.)
-    const lost = !document.activeElement || document.activeElement === document.body || this.focusedIn()?.closest("nsb-dialog.confirm");
-    if (!to || !this.isConnected || !lost) return;
-    const d = to.drawer ? this.renderRoot.querySelector<NsbSandboxDrawer>("nsb-sandbox-drawer") : null;
-    if (d) d.focusClose();
-    else this.rowEl(to.name, to.at)?.focus();
+    setTimeout(() => {
+      if (!this.isConnected || this.confirm || (document.activeElement && document.activeElement !== document.body)) return;
+      const d = drawer ? this.renderRoot.querySelector<NsbSandboxDrawer>("nsb-sandbox-drawer") : null;
+      const rows = this.visibleRows;
+      const next = rows.some((r) => r.name === name) ? name : rows[Math.min(Math.max(at, 0), rows.length - 1)]?.name;
+      if (d) d.focusClose();
+      else if (next !== undefined) this.rowEl(next)?.focus();
+    }, CONFIRM_LEFT_MS);
   }
 
   protected updated(): void {
@@ -752,7 +722,6 @@ export class NsbSandboxes extends LitElement {
     this.confirm = {
       title: `${ACTION_LABEL[action]} ${name}?`,
       body: `The sandbox is stopped immediately without a graceful shutdown.${snapshotLost(row)}`,
-      ends: endsWith(row),
       label: ACTION_LABEL[action],
       run: () => {
         this.focusAfterConfirm(name, drawer);
@@ -781,7 +750,7 @@ export class NsbSandboxes extends LitElement {
     ]);
     const files = lost.find((u) => u.sandbox === name) ?? null;
     if (files && !files.unknown) {
-      this.confirm = { ...this.saveAndRemove(name, drawer, running, files), ends: endsWith(row) };
+      this.confirm = this.saveAndRemove(name, drawer, running, files);
       return;
     }
     this.confirm = {
@@ -793,7 +762,6 @@ export class NsbSandboxes extends LitElement {
         "This cannot be undone.",
         ...(files?.unknown ? [LOST_WITH_IT] : [])
       ].join(" "),
-      ends: endsWith(row),
       label: running ? "Stop and remove" : "Remove",
       stay: true,
       run: async (progress) => {
@@ -955,7 +923,6 @@ export class NsbSandboxes extends LitElement {
     this.confirm = {
       title: `Delete ${count(rows.length, SANDBOX)}?`,
       body: `${shortList(names)} ${one ? "is" : "are"} removed with ${one ? "its" : "their"} state.${stops}${saves} This cannot be undone.${loses}`,
-      ends: endsWith(...rows),
       label: running.length > 0 ? "Stop and delete" : "Delete",
       // Busy with its progress until every row was tried.
       stay: true,
@@ -1087,8 +1054,7 @@ export class NsbSandboxes extends LitElement {
           if (value === "alt" && alt) void this.run(`Could not ${alt.label.toLowerCase()}`, alt.run);
         }
       },
-      this.confirmRun,
-      () => this.confirmLeft()
+      this.confirmRun
     );
   }
 

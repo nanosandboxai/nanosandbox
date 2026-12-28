@@ -9,9 +9,6 @@
 //!
 //! Needs what `unix_disk_live` needs. `NANOSB_ROUNDS` sets the repetitions (20).
 #![cfg(unix)]
-#[path = "live_common/hub.rs"]
-mod hub;
-use hub::hub;
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
@@ -48,7 +45,6 @@ fn start_image(tag: &str, image: &str) -> (Daemon, Sandbox, PathBuf) {
 }
 
 fn start_with(tag: &str, image: &str, cpus: u32) -> (Daemon, Sandbox, PathBuf) {
-    let image = hub(image);
     let bin = std::env::var_os("NANOSB_RUNTIME_BIN").expect("NANOSB_RUNTIME_BIN");
     // Short: the helper socket path must fit a sockaddr_un.
     let dir = PathBuf::from("/tmp").join(format!("nsbw-{tag}-{}", std::process::id()));

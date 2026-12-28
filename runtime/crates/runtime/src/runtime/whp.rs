@@ -350,9 +350,31 @@ fn plan(
     o
 }
 
-/// The user's disk images among the mounts.
-fn user_images(mounts: &[Mount]) -> Vec<super::disk_locks::Image> {
-    mounts
+/// The disk of the root: the image's own (`overlay`), else one of the user's.
+fn root_disk(config: &SandboxConfig, base: &Path) -> Result<Disk> {
+    let own = config.rootfs.as_ref().filter(|r| r.is_users_image());
+    let format = own.and_then(|r| r.format.as_deref()).unwrap_or("raw");
+    Ok(Disk {
+        path: base.to_path_buf(),
+        read_only: true,
+        format: format
+            .parse()
+            .map_err(|e: nanosb_win_vmm::VmError| Error::InvalidConfig(e.to_string()))?,
+    })
+}
+
+/// The user's disk images: among the mounts, and as the root.
+fn user_images(config: &SandboxConfig) -> Vec<super::disk_locks::Image> {
+    let root = config.rootfs.as_ref().filter(|r| r.is_users_image());
+    let root = root.and_then(|r| {
+        Some(super::disk_locks::Image {
+            path: r.path.as_ref()?.into(),
+            format: r.format.clone().unwrap_or_else(|| "raw".into()),
+            readonly: r.read_only,
+        })
+    });
+    config
+        .mounts
         .iter()
         .filter_map(|m| {
             Some(super::disk_locks::Image {
@@ -361,6 +383,7 @@ fn user_images(mounts: &[Mount]) -> Vec<super::disk_locks::Image> {
                 readonly: m.readonly,
             })
         })
+        .chain(root)
         .collect()
 }
 
@@ -581,12 +604,8 @@ fn dns_zones(config: &SandboxConfig) -> Result<Vec<nanosb_win_net::DnsZone>> {
 /// The environment of the guest's boot. `own_folder`: the user's own folder it works
 /// in, for whose git it gets settings; they hold the user's own of that name too, and
 /// so go over them.
-fn boot_env(
-    config: &SandboxConfig,
-    tty: bool,
-    own_folder: Option<&Path>,
-) -> HashMap<String, String> {
-    let mut env: HashMap<String, String> = guest_env(config, tty).into_iter().collect();
+fn boot_env(config: &SandboxConfig, own_folder: Option<&Path>) -> HashMap<String, String> {
+    let mut env: HashMap<String, String> = guest_env(config).into_iter().collect();
     if let Some(folder) = own_folder {
         env.extend(workspace::folder_git_env(folder, &config.env));
     }
@@ -595,7 +614,7 @@ fn boot_env(
 
 /// Guest environment: the config's variables plus what the libkrun driver
 /// adds in next mode and the agent's startup config.
-fn guest_env(config: &SandboxConfig, tty: bool) -> BTreeMap<String, String> {
+fn guest_env(config: &SandboxConfig) -> BTreeMap<String, String> {
     let mut env: BTreeMap<String, String> = config
         .env
         .iter()
@@ -612,7 +631,7 @@ fn guest_env(config: &SandboxConfig, tty: bool) -> BTreeMap<String, String> {
         "HOME",
         config.home.clone().unwrap_or_else(|| "/root".into()),
     );
-    default("TERM", if tty { "xterm-256color" } else { "dumb" }.into());
+    default("TERM", "xterm-256color".into());
     default("COLORTERM", "truecolor".into());
     default("COLORFGBG", "15;0".into());
     if let Some(h) = &config.hostname {
@@ -727,9 +746,7 @@ impl WhpRuntime {
         if rootfs.source != RootfsSource::DiskImage {
             return Err(unsupported("a directory rootfs"));
         }
-        if !rootfs.read_only {
-            return Err(unsupported("a writable disk-image rootfs"));
-        }
+        rootfs.check_users_image().map_err(Error::InvalidConfig)?;
         let base = PathBuf::from(
             rootfs
                 .path
@@ -742,6 +759,7 @@ impl WhpRuntime {
                 base.display()
             )));
         }
+        root_disk(config, &base)?;
         let bundle = bundle
             .map(Path::to_path_buf)
             .ok_or_else(|| Error::InvalidConfig("Windows sandboxes need a bundle dir".into()))?;
@@ -840,7 +858,7 @@ impl WhpRuntime {
             &[&self.deps_dir, exe_dir],
         );
         let t_start = std::time::Instant::now();
-        disk_image::create_boot_disk(&boot_disk, &agent)?;
+        let patches = disk_image::create_boot_disk(&boot_disk, &agent, &config.patches)?;
         let t_boot_disk = t_start.elapsed();
         // The writable disk enforces the disk quota by its size (WIN-31).
         // It lives in the supervisor's sandbox dir when there is one, so
@@ -848,7 +866,10 @@ impl WhpRuntime {
         // disks live next to the base images (same volume as the sandboxes,
         // so taking one is a rename).
         let disk_dir = config.disk_dir.clone().unwrap_or_else(|| sb.bundle.clone());
-        let spare_dir = sb.base.parent().map(Path::to_path_buf);
+        // (Not in a folder of the user's.)
+        let users = config.rootfs.as_ref().is_some_and(|r| r.is_users_image());
+        let base_dir = sb.base.parent().filter(|_| !users);
+        let spare_dir = base_dir.map(Path::to_path_buf);
         let (rw_disk, rw_bytes) = super::disk_boot::prepare_writable_disk(
             id,
             &disk_dir,
@@ -921,12 +942,11 @@ impl WhpRuntime {
         sb.saved_for_stop = false;
         let layout = mount_layout(&staged.mounts, &extra_mounts)?;
         sb.disk_locks.clear();
-        let locks =
-            super::disk_locks::acquire(&user_images(&staged.mounts), config.disk_dir.as_deref())
-                .map_err(Error::SandboxCreationFailed)?;
+        let locks = super::disk_locks::acquire(&user_images(&config), config.disk_dir.as_deref())
+            .map_err(Error::SandboxCreationFailed)?;
         sb.boot_notices.extend(locks.notices);
         sb.disk_locks = locks.files;
-        spec.disks = vec![Disk::raw(sb.base.clone(), true), Disk::raw(rw_disk, false)];
+        spec.disks = vec![root_disk(&config, &sb.base)?, Disk::raw(rw_disk, false)];
         spec.disks.extend(layout.disks);
         spec.shares = layout.shares;
         spec.console = if tty {
@@ -946,8 +966,10 @@ impl WhpRuntime {
                     .is_some_and(|m| Path::new(&m.host_path) == p.path)
         });
         let own_folder = own_folder.map(|p| p.path.as_path());
-        spec.env.extend(boot_env(&config, tty, own_folder));
+        spec.env.extend(boot_env(&config, own_folder));
         spec.env.extend(docker_env(&config));
+        spec.env
+            .extend(super::disk_boot::patches_env(&patches, &config.scripts));
         // (After the sandbox's own variables: it is ours to say.)
         spec.env.remove(runtime_config::BOOT_END_ENV);
         if let Some(mark) = &sb.boot_end {
@@ -990,21 +1012,16 @@ impl WhpRuntime {
                 })?;
             }
             // Before the workload does anything. (The gvproxy is this start's own.)
-            let deadline = std::time::Instant::now() + super::PUBLISH_WITHIN;
             for (host, guest, proto) in super::ports_to_publish(&config.network.port_mappings)? {
                 let transport = match proto {
                     "udp" => Protocol::Udp,
                     _ => Protocol::Tcp,
                 };
-                while let Err(e) = gv.expose(host, guest, transport) {
-                    if std::time::Instant::now() >= deadline {
-                        return Err(Error::SandboxCreationFailed(format!(
-                            "port {host} ({proto}) can't be published on 127.0.0.1: {e}"
-                        )));
-                    }
-                    info!("port {host} is taken, trying again: {e}");
-                    std::thread::sleep(std::time::Duration::from_millis(200));
-                }
+                gv.expose(host, guest, transport).map_err(|e| {
+                    Error::SandboxCreationFailed(format!(
+                        "port {host} ({proto}) can't be published on 127.0.0.1: {e}"
+                    ))
+                })?;
             }
             spec.net = Some(NetLink {
                 socket: gv.vm_link().to_path_buf(),
@@ -1730,14 +1747,17 @@ mod tests {
         let mut c = cfg();
         c.env.insert("PATH".into(), "/custom".into());
         c.hostname = Some("box".into());
-        let e = guest_env(&c, true);
+        let e = guest_env(&c);
         assert_eq!(e["PATH"], "/custom");
+        // As on macOS and Linux, also without a terminal; the user's own counts.
         assert_eq!(e["TERM"], "xterm-256color");
+        c.env.insert("TERM".into(), "dumb".into());
+        assert_eq!(guest_env(&c)["TERM"], "dumb");
         assert_eq!(e["NANOSB_HOSTNAME"], "box");
         assert_eq!(e["NANOSB_RLIMITS"], "[]");
         assert!(!e.contains_key("NANOSB_PIDS_MAX"), "no limit unless asked");
         c.max_pids = 64;
-        assert_eq!(guest_env(&c, true)["NANOSB_PIDS_MAX"], "64");
+        assert_eq!(guest_env(&c)["NANOSB_PIDS_MAX"], "64");
     }
 
     /// The user's own settings for git by environment, and ours beside them. What the
@@ -1747,7 +1767,7 @@ mod tests {
         let mut c = cfg();
         let name = "GIT_CONFIG_PARAMETERS";
         c.env.insert(name.into(), "'user.name=me'".into());
-        assert_eq!(boot_env(&c, true, None)[name], "'user.name=me'");
+        assert_eq!(boot_env(&c, None)[name], "'user.name=me'");
         let ends = "'core.autocrlf=input' 'core.safecrlf=false' ";
         for (crlf, ours) in [("false", ""), ("true", ends)] {
             let tmp = tempfile::tempdir().unwrap();
@@ -1761,7 +1781,7 @@ mod tests {
                     .unwrap()
                     .success());
             }
-            let env = boot_env(&c, true, Some(tmp.path()));
+            let env = boot_env(&c, Some(tmp.path()));
             assert_eq!(
                 env[name],
                 format!("'gc.auto=0' 'maintenance.auto=false' {ours}'user.name=me'"),
@@ -1873,6 +1893,32 @@ mod tests {
         assert!(mount_layout(std::slice::from_ref(&m), &[]).is_err());
         m.readonly = true;
         assert!(mount_layout(&[m], &[]).is_ok());
+    }
+
+    #[test]
+    fn a_root_of_the_users_is_attached_as_it_is_or_refused() {
+        let mut c = cfg();
+        let base = Path::new(r"C:\x\root.img");
+        let mut root = |fstype: Option<&str>, format: Option<&str>, overlay| {
+            c.rootfs = Some(crate::config::RootfsConfig {
+                source: RootfsSource::DiskImage,
+                path: Some(base.to_string_lossy().into_owned()),
+                fstype: fstype.map(str::to_string),
+                format: format.map(str::to_string),
+                read_only: true,
+                overlay,
+            });
+            let images = user_images(&c).len();
+            root_disk(&c, base)
+                .map(|d| (d.format, d.read_only, images))
+                .map_err(|e| e.to_string())
+        };
+        assert_eq!(root(None, None, false), Ok((DiskFormat::Raw, true, 1)));
+        let qcow2 = root(Some("ext4"), Some("qcow2"), false);
+        assert_eq!(qcow2, Ok((DiskFormat::Qcow2, true, 1)));
+        // The image's own base is no image of the user's.
+        assert_eq!(root(Some("ext4"), Some("raw"), true).unwrap().2, 0);
+        assert!(root(None, Some("vhd"), false).is_err());
     }
 
     #[test]

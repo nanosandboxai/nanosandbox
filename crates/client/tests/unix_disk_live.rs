@@ -24,6 +24,7 @@ use nanosb_client::protocol::RootfsPatch;
 use nanosb_client::{SandboxBuilder, SandboxClient};
 
 mod disk_formats;
+mod root_image;
 
 struct Daemon {
     child: Child,
@@ -185,6 +186,7 @@ fn exit_code_user_share_patches_and_scripts() {
     std::fs::write(&payload, "from-host\n").unwrap();
     let script = "set -e; \
         test \"$(id -un)\" = developer; \
+        test \"$TERM\" = xterm-256color; \
         echo written >> /work/out.txt; \
         cat /etc/patched.txt /opt/payload.txt; \
         test -x /.nanosb/scripts/hello; /.nanosb/scripts/hello; \
@@ -1382,4 +1384,15 @@ fn exec_agent_unit_tests_in_the_guest() {
     eprintln!("{logs}");
     assert_eq!(info.exit_code, Some(0), "agent unit tests failed");
     sb.remove(true).unwrap();
+}
+
+/// Boots about twelve sandboxes.
+#[test]
+#[ignore = "boots microVMs"]
+fn a_disk_image_can_be_the_root() {
+    let d = start_daemon("root");
+    let client = SandboxClient::connect(&d.socket).unwrap();
+    let images = d.dir.join("images");
+    std::fs::create_dir_all(&images).unwrap();
+    root_image::check(&client, &image(), &images);
 }

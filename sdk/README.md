@@ -159,6 +159,11 @@ the Rust reference client (`SandboxClient::image_*`, so also the Rust SDK). The
 other language SDKs do not expose it yet; its conformance scenario lives in
 `crates/conformance/scenarios/` (helper-only), outside the shared corpus.
 
+## Fields without effect
+
+`stat_virtualization` in a sandbox's spec is accepted and has no effect on any system
+yet. Leave it out.
+
 ## Error handling
 
 Wire errors are `{type:"error", code, message}` with stable codes:

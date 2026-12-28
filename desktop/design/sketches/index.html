@@ -298,7 +298,6 @@ td .desc{color:var(--text-subtle);overflow:hidden;text-overflow:ellipsis;display
 .dlg .row.top{align-items:flex-start}.dlg .row .field.ml{height:64px}.dlg .row .field.ml.big{height:120px}.dlg .warnbox{margin:0 0 6px;padding:6px 10px;border-radius:6px;background:rgba(252,211,77,.08);color:var(--warn);font-size:12px}
 .dlg .row .help.caution{color:var(--warn)}
 .dlg.tall{max-height:660px;display:flex;flex-direction:column}.dlg.tall .bd{overflow:auto;min-height:0}
-.dlg .endnote{display:grid;gap:8px;justify-items:start;margin-top:14px;padding:8px 10px;border-radius:6px;background:rgba(252,211,77,.1);color:var(--text);font-size:12px;line-height:1.5;overflow-wrap:anywhere}.dlg .endnote code{font:11.5px var(--mono)}
 .dlg .pushes{border-top:1px solid var(--border-subtle);padding:8px 0}
 .dlg .pushes .hd{display:flex;align-items:center;gap:6px;font-size:12.5px;color:var(--text-subtle)}.dlg .pushes .hd .n{margin-left:auto;font:11.5px var(--mono);color:var(--text-muted)}
 .dlg .pushes .cm,.dlg .pushes .f{display:flex;gap:8px;padding:2px 0 2px 18px;font:12px var(--mono);color:var(--text-muted);white-space:nowrap}
@@ -522,7 +521,6 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
   <button data-s="sb-dr-menu">2c″ · Drawer: ••• menu</button>
   <button data-s="sb-dr-states">2c‴ · Drawer: header and log states</button>
   <button data-s="save-failed">2c⁗ · Work that can't be saved</button>
-  <button data-s="ends-with-run">2c⁗⁗ · Files that end with the run</button>
   <button data-s="new">3 · New sandbox</button>
   <button data-s="new-res">3e · New sandbox: resources, credentials</button>
   <button data-s="new-invalid">3b · Invalid field</button>
@@ -1451,19 +1449,6 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
     <header><h3>Recreate claude-a3f9c1?</h3></header>
     <div class="bd">The sandbox stops and is created again from its saved settings. Its last save brought its commits to the project as refs/nanosb/a1b2c3d4 (commit 0123456789ab), but not the files git ignores, nor anything written after the save: those are only on its disk. Copy out what you need. The new sandbox works in a clone of the project and does not have this. The agent's conversations and sign-ins stay.</div>
     <footer><span class="btn">Cancel</span><span class="btn dsolid">Recreate anyway</span></footer>
-  </div></div>
-  <div slot="status"></div>
-</div>
-</section>
-
-<section class="screen" id="ends-with-run" data-note="2c⁗⁗ · A sandbox that nanosb v0.3.0 started: its disk lasts only as long as its run (SandboxRow.ends_with_run, the core's text, the same as the CLI's and the TUI's). Every confirm that ends the run (Stop, Kill, Remove, Recreate, Stop and delete of several: one note each; also Apply and recreate) has the note under its text: which files go, the command that copies them as code, and Copy command (the kit's small button) for a terminal. Stop asks only for such a sandbox. Restart asks too: it goes on in the same run with its files, and its text says that they are lost if it can't start again; so do Restart now and Delete and restart. The palette's /stop and /restart ask the same.">
-<div class="win" data-rail="sandboxes">
-  <div slot="title"></div>
-  <div class="body"><div slot="rail"></div><div class="main"></div></div>
-  <div class="scrim dlg-scrim"><div class="dlg confirm">
-    <header><h3>Stop web-preview?</h3></header>
-    <div class="bd">The sandbox shuts down.<div class="endnote"><span>An older nanosb runs 'web-preview', and all its files outside mounted folders (/root, installed packages) end with that run. While it runs, <code>cp -Rp /Users/me/.nanosandbox/bundles/138489cd-d368-4a68-8371-9e1069518001/rootfs web-preview-files</code> copies its whole disk into the current folder. To bring files back, put them into a folder that is mounted into the sandbox (its project, a volume).</span><span class="btn sm"><svg class="b s"><use href="#b-copy"/></svg>Copy command</span></div></div>
-    <footer><span class="btn">Cancel</span><span class="btn dsolid">Stop</span></footer>
   </div></div>
   <div slot="status"></div>
 </div>

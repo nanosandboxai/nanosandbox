@@ -1553,9 +1553,7 @@ impl AttachSession {
         if self.ended {
             return Err(Error::unexpected("attach stream has ended"));
         }
-        if let Err(e) = self.conn.send(req) {
-            return Err(self.send_failed(e));
-        }
+        self.conn.send(req)?;
         loop {
             match self.conn.next_response()? {
                 None => return Err(Error::unexpected("attach stream closed before ack")),
@@ -1578,29 +1576,6 @@ impl AttachSession {
                 Some(_) => {}
             }
         }
-    }
-
-    /// Sending failed with `e`. A helper that hung up may have said why: reads
-    /// what it sent, and returns its error if there is one.
-    fn send_failed(&mut self, e: Error) -> Error {
-        let until = Instant::now() + HANG_UP_WAIT;
-        while self.conn.hung_up && !self.ended && Instant::now() < until {
-            match self.conn.next_response_until(until) {
-                Ok(Some(Response::Error(said))) => {
-                    self.ended = true;
-                    return Error::Protocol(said);
-                }
-                Ok(Some(Response::Guest(ev))) => {
-                    self.ended = is_stream_end(&ev);
-                    if !self.ended || matches!(ev, GuestEvent::Exit { .. }) {
-                        self.pending.push_back(ev);
-                    }
-                }
-                Ok(Some(_)) => {}
-                Ok(None) | Err(_) => break,
-            }
-        }
-        e
     }
 
     /// Read the next guest event, or `None` when the attach stream has ended.
@@ -1641,10 +1616,6 @@ pub const INPUT_CHUNK: usize = 64 * 1024;
 /// still be that deadline: a Windows pipe's timer runs in ticks of about
 /// 16 ms.
 const TIMER_SLACK: Duration = Duration::from_millis(50);
-
-/// How long what the helper said before it hung up is waited for: it is there
-/// already, or never comes.
-const HANG_UP_WAIT: Duration = Duration::from_secs(1);
 
 /// Send all of `input`, as text, in frames; an empty one too is a frame.
 fn input_frames(input: &[u8], mut send: impl FnMut(String) -> Result<()>) -> Result<()> {
@@ -1700,9 +1671,7 @@ impl ExecPtySession {
         if self.ended {
             return Err(Error::unexpected("exec pty stream has ended"));
         }
-        if let Err(e) = self.conn.send(req) {
-            return Err(self.send_failed(e));
-        }
+        self.conn.send(req)?;
         loop {
             match self.conn.next_response()? {
                 None => return Err(Error::unexpected("exec pty stream closed before ack")),
@@ -1721,27 +1690,6 @@ impl ExecPtySession {
                 Some(_) => {}
             }
         }
-    }
-
-    /// Sending failed with `e`. A helper that hung up may have said why: reads
-    /// what it sent, and returns its error if there is one.
-    fn send_failed(&mut self, e: Error) -> Error {
-        let until = Instant::now() + HANG_UP_WAIT;
-        while self.conn.hung_up && !self.ended && Instant::now() < until {
-            match self.conn.next_response_until(until) {
-                Ok(Some(Response::Error(said))) => {
-                    self.ended = true;
-                    return Error::Protocol(said);
-                }
-                Ok(Some(Response::Guest(ev))) => {
-                    self.ended = is_stream_end(&ev);
-                    self.pending.push_back(ev);
-                }
-                Ok(Some(_)) => {}
-                Ok(None) | Err(_) => break,
-            }
-        }
-        e
     }
 
     /// Read the next guest event, or `None` when the exec stream has ended.
@@ -2431,158 +2379,6 @@ mod tests {
             assert_eq!(session.read_events().unwrap(), None);
             assert_eq!(session.read_events().unwrap(), None);
         }
-    }
-
-    /// A helper that says why it hangs up while an input goes out: that is what
-    /// the input fails with, whether it had gone out by then or not.
-    #[test]
-    fn an_error_during_a_send_that_fails_is_not_lost() {
-        use nanosb_platform::local::LocalListener;
-        use nanosb_protocol::{read_message, write_message, PROTOCOL_VERSION};
-        use std::io::{Read, Write};
-        type Send = fn(&Sandbox) -> (Result<()>, Result<Option<GuestEvent>>);
-        let attach: Send = |sb| {
-            let mut session = sb.attach_session().unwrap();
-            session.resize(1, 24).unwrap();
-            (
-                session.send_input(&[b'x'; INPUT_CHUNK]),
-                session.read_events(),
-            )
-        };
-        let pty: Send = |sb| {
-            let mut session = sb.exec_pty(ExecRequest::new("cat")).unwrap();
-            session.resize(1, 24).unwrap();
-            (
-                session.send_input(&[b'x'; INPUT_CHUNK]),
-                session.read_events(),
-            )
-        };
-        for (n, send) in [attach, pty].into_iter().enumerate() {
-            let file = format!("nsb-hungup{}-{n}.sock", std::process::id());
-            let path = std::env::temp_dir().join(file);
-            let listener = LocalListener::bind(&path).unwrap();
-            // Two connections: the client's first look, and the session.
-            let helper = std::thread::spawn(move || {
-                for _ in 0..2 {
-                    let stream = listener.accept().unwrap();
-                    let mut w = stream.try_clone().unwrap();
-                    let mut r = std::io::BufReader::new(stream);
-                    let mut line = String::new();
-                    while let Ok(Some(req)) = read_message(&mut r, &mut line) {
-                        let answer = match req {
-                            Request::Hello(_) => Response::HelloOk(HelloResponse {
-                                protocol: PROTOCOL_VERSION.into(),
-                                helper_version: "test".into(),
-                                capabilities: Capability::all().to_vec(),
-                            }),
-                            _ => Response::Ok {
-                                version: "test".into(),
-                            },
-                        };
-                        write_message(&mut w, &answer).unwrap();
-                        if matches!(
-                            req,
-                            Request::AttachResize { .. } | Request::ExecResize { .. }
-                        ) {
-                            r.read_exact(&mut [0]).unwrap();
-                            w.write_all(format!("{LAST}\n{ERROR}\n").as_bytes())
-                                .unwrap();
-                            break;
-                        }
-                    }
-                }
-            });
-            let client = SandboxClient::connect(&path).unwrap();
-            let (sent, read) = send(&client.sandbox("a"));
-            let err = sent.unwrap_err();
-            assert_eq!(err.code(), Some(nanosb_protocol::ErrorCode::Io), "{err}");
-            assert!(matches!(read, Ok(Some(GuestEvent::Stdout { .. }))));
-            helper.join().unwrap();
-            let _ = std::fs::remove_file(&path);
-        }
-    }
-
-    /// A session that is attached to a helper of its own, with a write timeout of
-    /// 300 ms; the helper has answered and leaves its end to the test.
-    fn attached(name: &str) -> (AttachSession, nanosb_platform::local::LocalStream) {
-        use nanosb_platform::local::LocalListener;
-        use nanosb_protocol::{read_message, write_message, PROTOCOL_VERSION};
-        let path = std::env::temp_dir().join(format!("nsb-{name}{}.sock", std::process::id()));
-        let listener = LocalListener::bind(&path).unwrap();
-        let helper = std::thread::spawn(move || {
-            let mut stream = listener.accept().unwrap();
-            let mut r = std::io::BufReader::new(stream.try_clone().unwrap());
-            let _: Option<Request> = read_message(&mut r, &mut String::new()).unwrap();
-            let hello = Response::HelloOk(HelloResponse {
-                protocol: PROTOCOL_VERSION.into(),
-                helper_version: "test".into(),
-                capabilities: Capability::all().to_vec(),
-            });
-            write_message(&mut stream, &hello).unwrap();
-            stream
-        });
-        let mut conn = Connection::dial_with_timeout(&path, Duration::from_millis(300)).unwrap();
-        conn.clear_read_timeout().unwrap();
-        let session = AttachSession {
-            conn,
-            pending: Default::default(),
-            ended: false,
-        };
-        let _ = std::fs::remove_file(&path);
-        (session, helper.join().unwrap())
-    }
-
-    /// A helper that is there but reads nothing: the send fails by its own limit.
-    #[test]
-    fn a_send_to_a_helper_that_stalls_ends() {
-        let (mut session, _helper) = attached("stall");
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            // The first ones fit into the connection: they wait for no ack.
-            while session
-                .conn
-                .send(&AttachResize { cols: 1, rows: 1 })
-                .is_ok()
-            {}
-            let _ = tx.send(session.send_input(&[b'x'; INPUT_CHUNK]).unwrap_err());
-        });
-        let err = rx.recv_timeout(Duration::from_secs(10)).expect("it hangs");
-        assert_eq!(err.code(), Some(nanosb_protocol::ErrorCode::Transport));
-    }
-
-    /// A write that says that the helper hung up, while the connection does not end:
-    /// a reason is waited for a moment only.
-    #[test]
-    fn a_reason_that_never_comes_is_not_waited_for() {
-        let (mut session, _helper) = attached("silent");
-        session.conn.hung_up = true;
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let _ = tx.send(session.send_failed(Error::unexpected("write")).to_string());
-        });
-        let err = rx.recv_timeout(Duration::from_secs(10)).expect("it hangs");
-        assert!(err.contains("write"), "{err}");
-    }
-
-    /// Nor is a helper listened to for ever that goes on talking of other things.
-    #[test]
-    fn a_helper_that_goes_on_talking_is_not_listened_to_for_ever() {
-        use std::io::Write;
-        let (mut session, mut helper) = attached("talk");
-        session.conn.hung_up = true;
-        std::thread::spawn(move || {
-            // Without a pause: each read has something at once.
-            let much = format!("{LAST}\n").repeat(1000);
-            while helper.write_all(much.as_bytes()).is_ok() {}
-        });
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let _ = tx.send(session.send_failed(Error::unexpected("write")).to_string());
-        });
-        let err = rx
-            .recv_timeout(Duration::from_secs(3))
-            .expect("longer than the limit");
-        assert!(err.contains("write"), "{err}");
     }
 
     /// Input after the end fails at once: nothing is sent, and no answer of a

@@ -72,22 +72,6 @@ test("kill_from_the_row_shows_stopping_until_it_stopped", async ({ page }) => {
   await expect(page.locator("nsb-statusbar")).toContainText("3 running");
 });
 
-// On a busy page the dialog's leave takes longer than the row's new state.
-test("the_row_has_the_focus_after_a_kill_also_when_the_dialog_goes_late", async ({ page }) => {
-  await slowStop(page);
-  await openScreen(page, "sb");
-  const view = page.locator("nsb-sandboxes");
-  const row = view.locator(`tr[data-name="${NAME}"]`);
-  await view.getByRole("button", { name: `Kill ${NAME}` }).click();
-  const dialog = view.locator("nsb-dialog.confirm");
-  await expect(dialog.locator("dialog")).toHaveJSProperty("open", true);
-  await dialog.evaluate((el) => Object.defineProperty(el, "leaveMs", { value: 1000 }));
-  await dialog.getByRole("button", { name: "Kill" }).click();
-  await expect(row.locator(".rowact button")).toHaveCount(0);
-  await expect(dialog.locator("dialog")).toHaveJSProperty("open", false);
-  await expect(row).toBeFocused();
-});
-
 test("stop_from_the_drawer_shows_stopping_until_it_stopped", async ({ page }) => {
   await slowStop(page);
   await openScreen(page, "sb");

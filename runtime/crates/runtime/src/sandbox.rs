@@ -97,17 +97,28 @@ fn use_disk_image_rootfs(
     Ok(bundle)
 }
 
+/// The bundle directory of a sandbox with a disk image of the user's as its root, for what
+/// its boot needs. A folder root needs none.
+fn users_image_bundle(
+    config: &SandboxConfig,
+    cache_dir: &std::path::Path,
+    id: &str,
+) -> Result<Option<OciBundle>> {
+    if !config.rootfs.as_ref().is_some_and(|r| r.is_users_image()) {
+        return Ok(None);
+    }
+    let bundles = cache_dir.join(nanosb_platform::sys::home_dirs::BUNDLES);
+    OciBundle::create(&bundles, id).map(Some)
+}
+
 /// Whether an OCI image boots in disk mode: from the image's shared ext4
 /// base with the sandbox's own fixed-size writable disk over it, so the
 /// disk quota is a hard limit and snapshots copy one file (WIN-31). Always
 /// on Windows; on macOS and Linux for the next runtime mode, unless
 /// `NANOSB_OCI_ROOTFS=dir` asks for the extracted directory root.
 pub fn disk_mode(config: &SandboxConfig) -> bool {
-    if cfg!(windows) {
-        return true;
-    }
-    config.runtime_mode == RuntimeMode::Next
-        && std::env::var("NANOSB_OCI_ROOTFS").map_or(true, |v| v.trim() != "dir")
+    cfg!(windows)
+        || config.runtime_mode == RuntimeMode::Next && !crate::config::image_root_is_folder()
 }
 
 impl Sandbox {
@@ -166,14 +177,15 @@ impl Sandbox {
         let runtime = Runtime::new().await?;
 
         // Non-OCI rootfs (local dir / disk image) boots directly from the
-        // configured path — no image pull, no OCI bundle.
+        // configured path — no image pull.
         let non_oci_rootfs = config
             .rootfs
             .as_ref()
             .is_some_and(|r| r.source != RootfsSource::Oci);
 
         let (bundle, pulled_image, image_manager) = if non_oci_rootfs {
-            (None, None, None)
+            let bundle = users_image_bundle(&config, &crate::image::default_cache_dir(), &id)?;
+            (bundle, None, None)
         } else {
             // Initialize image manager with per-registry config
             let cache_dir = crate::image::default_cache_dir();
@@ -295,14 +307,15 @@ impl Sandbox {
             info!("Creating sandbox {} with image {}", id, config.image);
 
             // Non-OCI rootfs (local dir / disk image) boots directly from the
-            // configured path — no image pull, no OCI bundle.
+            // configured path — no image pull.
             let non_oci_rootfs = config
                 .rootfs
                 .as_ref()
                 .is_some_and(|r| r.source != RootfsSource::Oci);
 
             let (bundle, pulled_image) = if non_oci_rootfs {
-                (None, None)
+                let bundle = users_image_bundle(&config, image_manager.cache_dir(), &id)?;
+                (bundle, None)
             } else {
                 // Pull the image
                 progress("Pulling image...");
@@ -406,7 +419,8 @@ impl Sandbox {
     /// Whether the root is the sandbox's own disk over the image's (`disk_mode`),
     /// set up by the guest agent, and not a directory.
     pub fn has_disk_root(&self) -> bool {
-        self.config.rootfs.as_ref().is_some_and(|rf| rf.overlay)
+        let rootfs = self.config.rootfs.as_ref();
+        rootfs.is_some_and(|rf| rf.source == RootfsSource::DiskImage)
     }
 
     /// Whether the workload of a VM that has ended ran at all; if not, the
