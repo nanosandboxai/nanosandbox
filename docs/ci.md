@@ -57,7 +57,8 @@ own.
 - On a draft, GitHub shows the jobs as skipped. That is not a pass: GitHub does
   not merge a draft, and marking it ready runs them.
 - A new commit cancels its pull request's older run. A push to `main` or a
-  manual run never cancels another run.
+  manual run never cancels another run. A cancelled run has no **All checks**
+  result, so only one that says success counts.
 - The Rust tests that could touch `~/.nanosandbox` run with `HOME` set to a
   fresh temp folder and fail if `$HOME/.nanosandbox` appears.
 - The Linux setup with libkrun is one composite action,

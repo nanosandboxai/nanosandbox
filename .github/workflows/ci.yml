@@ -152,7 +152,9 @@ jobs:
   # group failed.
   ci-ok:
     name: All checks
-    if: ${{ always() && !github.event.pull_request.draft }}
+    # Also after a failed, skipped or timed-out job, which it reports. Not in a
+    # run that was cancelled: it would wait for a runner and hold up the next run.
+    if: ${{ !cancelled() && !github.event.pull_request.draft }}
     needs: [docs, models, agent-image-deps, version-drift, runtime, tui, desktop, sdk]
     runs-on: ubuntu-latest
     timeout-minutes: 5
