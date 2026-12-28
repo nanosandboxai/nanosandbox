@@ -1,0 +1,503 @@
+//! The home volume of a project: the shared volume that each new sandbox of the
+//! project has as the home of its user, so the files, tools and settings of the last
+//! one are there again (`docs/decisions/shared-volumes.md`, "Home volumes").
+//!
+//! It is decided in two steps. [`plan`] only looks: which volume, and whether it is
+//! free. [`Home::make`] makes the volume or the copy, once the sandbox is about to
+//! start, and returns a [`Claim`] that keeps other starts of the project away until
+//! the VM has locked the disk: whoever starts the sandbox holds it until it runs.
+
+use std::fs::File;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use runtime_config::{Mount, SandboxConfig, GUEST_HOME};
+use sandbox::HomeVolume;
+
+use crate::mounts::running_mounts_of;
+use crate::volumes::{VolumeError, VolumeRegistry};
+
+/// The size of a new home: that of a sandbox's own disk. It is sparse.
+pub const HOME_BYTES: u64 = 16 << 30;
+
+/// Asks the sandboxes under a folder that write to a disk to write everything to it.
+/// What the user should know when one could not.
+pub type Flush = fn(&Path, &Path) -> Option<String>;
+
+/// The home a new sandbox gets.
+#[derive(Debug, Clone)]
+pub struct Home {
+    /// The volume it writes to.
+    pub volume: String,
+    make: Make,
+    /// What the start locks. A copy is nobody else's.
+    claim: Option<PathBuf>,
+    sandbox: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Make {
+    Nothing,
+    New { project: String },
+    CopyOf(String),
+}
+
+/// The home of the project is in use, and nobody said what to do then.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InUse {
+    pub volume: String,
+    /// The sandbox that writes to it, where that is known.
+    pub by: Option<String>,
+}
+
+impl std::fmt::Display for InUse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let by = match &self.by {
+            Some(name) => format!("the sandbox '{name}'"),
+            None => "another sandbox".into(),
+        };
+        write!(
+            f,
+            "the home volume '{}' of this project is in use by {by}, and only one can write to it",
+            self.volume
+        )
+    }
+}
+
+impl std::error::Error for InUse {}
+
+/// Whether a new sandbox of `config` has a home volume: it works for a project, as a
+/// user whose home is not the project itself, on a root that can have one.
+fn wanted(config: &SandboxConfig, choice: HomeVolume) -> bool {
+    let beside = |place: &str| {
+        let place = place.trim_end_matches('/');
+        place != GUEST_HOME && !GUEST_HOME.starts_with(&format!("{place}/"))
+    };
+    choice != HomeVolume::Off
+        && config
+            .project
+            .as_ref()
+            .is_some_and(|p| beside(&p.mount_point))
+        && !config.run_as_root
+        && !config.ephemeral
+        && config.home.as_deref().is_none_or(|h| h == GUEST_HOME)
+        && config.rootfs.is_none()
+        && !runtime_config::image_root_is_folder()
+        && !config.mounts.iter().any(is_home)
+}
+
+fn is_home(mount: &Mount) -> bool {
+    mount.container_path.trim_end_matches('/') == GUEST_HOME
+}
+
+/// The home volume among the mounts of a sandbox that exists, from its `config.json`.
+pub fn recorded(sandbox_dir: &Path) -> Option<Mount> {
+    let text = std::fs::read(sandbox_dir.join("config.json")).ok()?;
+    let config: serde_json::Value = serde_json::from_slice(&text).ok()?;
+    let mounts: Vec<Mount> = serde_json::from_value(config["mounts"].clone()).ok()?;
+    mounts
+        .into_iter()
+        .find(|m| is_home(m) && m.volume.is_some())
+}
+
+/// The file that a start of the project `folder` locks, with the sandbox's name in
+/// the one beside it.
+fn claim_file(volumes: &VolumeRegistry, folder: &str) -> PathBuf {
+    use sha2::Digest;
+    let digest = sha2::Sha256::digest(folder.as_bytes());
+    let name: String = digest.iter().take(16).map(|b| format!("{b:02x}")).collect();
+    volumes.root().join(".homes").join(name)
+}
+
+/// Whose start has the claim `file`: `Some(None)` when that is not known.
+fn claimed(file: &Path) -> std::io::Result<Option<Option<String>>> {
+    if !file.exists() || nanosb_platform::sys::try_lock_exclusive(file)?.is_some() {
+        return Ok(None);
+    }
+    let by = std::fs::read_to_string(file.with_extension("by")).ok();
+    Ok(Some(by.filter(|name| !name.is_empty())))
+}
+
+/// Keeps other starts of a project away from its home, until it is dropped.
+#[derive(Debug)]
+pub struct Claim {
+    _lock: Option<File>,
+}
+
+/// Which home a new sandbox of `config` gets, `None` when it has none. Nothing is
+/// made yet. `sandboxes` is the folder of the sandboxes that may use the volumes. The
+/// error is [`InUse`] when the user has to be asked.
+pub fn plan(
+    config: &SandboxConfig,
+    choice: HomeVolume,
+    volumes: &VolumeRegistry,
+    sandboxes: &Path,
+) -> anyhow::Result<Option<Home>> {
+    let project = match &config.project {
+        Some(project) if wanted(config, choice) => project,
+        _ => return Ok(None),
+    };
+    let folder = project.path.canonicalize();
+    let folder = folder.as_deref().unwrap_or(&project.path).to_string_lossy();
+    let all = volumes.list();
+    let taken = |name: &str| {
+        // One folder on a file system that knows no capital letters.
+        let same = |v: &str| v.to_lowercase() == name.to_lowercase();
+        all.iter().any(|v| same(&v.name)) || volumes.root().join(name).exists()
+    };
+    let free = |names: &mut dyn Iterator<Item = String>| -> String {
+        let mut names = names;
+        let name = Iterator::find(&mut names, |n| !taken(n));
+        name.expect("there are more names than volumes")
+    };
+    let home = all.iter().find(|v| v.home_of.as_deref() == Some(&*folder));
+    let (name, make) = match home {
+        Some(home) => (home.name.clone(), Make::Nothing),
+        None => {
+            let place = runtime_config::project_mount_point(&project.path);
+            let base = place.rsplit('/').next().unwrap_or("project").to_string();
+            let more = (2..).map(|n| format!("{base}-{n}"));
+            let project = folder.to_string();
+            let name = free(&mut std::iter::once(base.clone()).chain(more));
+            (name, Make::New { project })
+        }
+    };
+    let claim = claim_file(volumes, &folder);
+    let writer = match home.and_then(|_| writer(volumes, sandboxes, &name)) {
+        None => claimed(&claim)?,
+        writes => writes,
+    };
+    let Some(writer) = writer else {
+        return Ok(Some(Home {
+            volume: name,
+            make,
+            claim: Some(claim),
+            sandbox: config.name.clone(),
+        }));
+    };
+    if choice != HomeVolume::Copy {
+        let (volume, by) = (name, writer);
+        return Err(InUse { volume, by }.into());
+    }
+    Ok(Some(Home {
+        volume: free(&mut (1..).map(|n| format!("{name} (copy {n})"))),
+        make: Make::CopyOf(name),
+        claim: None,
+        sandbox: config.name.clone(),
+    }))
+}
+
+/// Who writes to the volume, `Some(None)` when that is not known. A sandbox that
+/// starts counts before its VM has the lock.
+fn writer(volumes: &VolumeRegistry, sandboxes: &Path, name: &str) -> Option<Option<String>> {
+    let volume = volumes.shared(name).ok()?;
+    let mut users = running_mounts_of(sandboxes, &volume.disk()).into_iter();
+    match users.next() {
+        Some(user) => Some(Some(user.sandbox)),
+        // One that cannot be asked is said by the start itself.
+        None => volume.in_use().ok()?.then_some(None),
+    }
+}
+
+/// Give the sandbox in `sandbox_dir`, which is about to be made or made again from
+/// `config`, its home: the one it had, or for a new sandbox the one that [`plan`] finds.
+/// Call [`Home::make`] before it starts.
+pub fn attach(
+    config: &mut sandbox::AgentSandboxConfig,
+    sandbox_dir: &Path,
+    volumes: &VolumeRegistry,
+) -> anyhow::Result<Option<Home>> {
+    let made = |file: &str| sandbox_dir.join(file).exists();
+    if made("config.json") || made(nanosb_protocol::STATE_FILE) {
+        let had = recorded(sandbox_dir).filter(|_| !config.sandbox.mounts.iter().any(is_home));
+        config.sandbox.mounts.extend(had);
+        return Ok(None);
+    }
+    // The home of another user than the agent's is not there.
+    if !crate::agent::has_agent(config) && config.sandbox.user.is_none() {
+        return Ok(None);
+    }
+    let sandboxes = sandbox_dir.parent().unwrap_or(sandbox_dir);
+    let home = plan(&config.sandbox, config.home_volume, volumes, sandboxes)?;
+    let mount = home.as_ref().map(|h| h.mount(volumes));
+    config.sandbox.mounts.extend(mount);
+    Ok(home)
+}
+
+/// [`Home::make`] for the sandbox in `sandbox_dir`, with the volumes of this host.
+/// Without a `flush` a copy of a home in use can miss its last seconds.
+pub fn make(home: &Home, sandbox_dir: &Path, flush: Option<Flush>) -> anyhow::Result<Claim> {
+    let sandboxes = sandbox_dir.parent().unwrap_or(sandbox_dir);
+    let flushed = |disk: &Path| flush.and_then(|flush| flush(sandboxes, disk));
+    home.make(&VolumeRegistry::new(), &flushed)
+}
+
+impl Home {
+    /// The mount that gives the sandbox its home.
+    pub fn mount(&self, volumes: &VolumeRegistry) -> Mount {
+        let disk = volumes
+            .root()
+            .join(&self.volume)
+            .join(crate::shared_volumes::DISK_FILE);
+        crate::spec::shared_disk_mount(&self.volume, disk, GUEST_HOME, false, &[])
+    }
+
+    /// What the user is told: nothing for the project's own home.
+    pub fn notice(&self) -> Option<String> {
+        match &self.make {
+            Make::CopyOf(name) => Some(format!(
+                "its home is '{}', a copy of '{name}' that is in use: what it changes there stays in the copy",
+                self.volume
+            )),
+            Make::Nothing | Make::New { .. } => None,
+        }
+    }
+
+    /// Claim the home and make its volume, unless that exists. [`InUse`] when another
+    /// start was faster. `flush` as for [`Flush`].
+    pub fn make(
+        &self,
+        volumes: &VolumeRegistry,
+        flush: &dyn Fn(&Path) -> Option<String>,
+    ) -> anyhow::Result<Claim> {
+        let claim = self.claim(volumes)?;
+        self.make_volume(volumes, flush)
+            .map_err(|e| anyhow::anyhow!("the home volume '{}': {e}", self.volume))?;
+        Ok(claim)
+    }
+
+    /// Claim the home for the start of the sandbox: quick, where making it can take a
+    /// moment.
+    pub fn claim(&self, volumes: &VolumeRegistry) -> anyhow::Result<Claim> {
+        let Some(file) = &self.claim else {
+            return Ok(Claim { _lock: None });
+        };
+        std::fs::create_dir_all(volumes.root().join(".homes"))?;
+        let Some(lock) = nanosb_platform::sys::try_lock_exclusive(file)? else {
+            let (volume, by) = (self.volume.clone(), claimed(file)?.flatten());
+            return Err(InUse { volume, by }.into());
+        };
+        File::create(file.with_extension("by"))?.write_all(self.sandbox.as_bytes())?;
+        Ok(Claim { _lock: Some(lock) })
+    }
+
+    /// Make the volume, unless it exists. Whoever calls this has the claim.
+    pub fn make_volume(
+        &self,
+        volumes: &VolumeRegistry,
+        flush: &dyn Fn(&Path) -> Option<String>,
+    ) -> Result<(), VolumeError> {
+        match &self.make {
+            Make::Nothing => Ok(()),
+            // A restart goes on in the one it made.
+            _ if volumes.shared(&self.volume).is_ok() => Ok(()),
+            Make::New { project } => volumes
+                .create_home(&self.volume, project, HOME_BYTES)
+                .map(|_| ()),
+            Make::CopyOf(name) => {
+                let disk = volumes.shared(name)?.disk();
+                volumes
+                    .copy_or_saved(name, &self.volume, &|| flush(&disk))
+                    .map(|_| ())
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use runtime_config::ProjectConfig;
+
+    struct Host {
+        _tmp: tempfile::TempDir,
+        volumes: VolumeRegistry,
+        sandboxes: std::path::PathBuf,
+        project: std::path::PathBuf,
+    }
+
+    fn host() -> Host {
+        let tmp = tempfile::tempdir().unwrap();
+        let project = tmp.path().join("code/My App");
+        std::fs::create_dir_all(&project).unwrap();
+        Host {
+            volumes: VolumeRegistry::with_root(tmp.path().join("volumes")),
+            sandboxes: tmp.path().join("sandboxes"),
+            project,
+            _tmp: tmp,
+        }
+    }
+
+    fn config(project: &Path) -> SandboxConfig {
+        let mut c = SandboxConfig {
+            project: Some(ProjectConfig {
+                path: project.into(),
+                branch: None,
+                mount_point: String::new(),
+                auto_sync: false,
+            }),
+            ..SandboxConfig::default()
+        };
+        c.place_project();
+        c
+    }
+
+    impl Host {
+        fn plan(&self, c: &SandboxConfig, choice: HomeVolume) -> anyhow::Result<Option<Home>> {
+            plan(c, choice, &self.volumes, &self.sandboxes)
+        }
+
+        fn made(&self, c: &SandboxConfig, choice: HomeVolume) -> Home {
+            let home = self.plan(c, choice).unwrap().unwrap();
+            home.make(&self.volumes, &|_| None).unwrap();
+            home
+        }
+    }
+
+    #[test]
+    fn each_new_sandbox_of_a_project_gets_its_home() {
+        let h = host();
+        let c = config(&h.project);
+        let first = h.plan(&c, HomeVolume::Auto).unwrap().unwrap();
+        assert_eq!(first.volume, "My-App");
+        assert!(!h.volumes.root().exists(), "planning makes nothing");
+        drop(first.make(&h.volumes, &|_| None).unwrap());
+        let made = h.volumes.get("My-App").unwrap();
+        assert_eq!((made.managed, made.quota_bytes), (true, Some(HOME_BYTES)));
+        let mount = first.mount(&h.volumes);
+        assert_eq!(mount.host_path, Path::new(&made.disk_image.unwrap()));
+        assert_eq!(mount.container_path, GUEST_HOME);
+        assert_eq!(mount.volume.as_deref(), Some("My-App"));
+
+        // The next one has the same, by another path to the folder too.
+        let again = h.made(&config(&h.project.join("../My App")), HomeVolume::Auto);
+        assert_eq!((again.volume.as_str(), again.notice()), ("My-App", None));
+        assert_eq!(h.volumes.list().len(), 1);
+
+        // Another project of the same name has its own.
+        let other = h.project.parent().unwrap().join("old/my app");
+        std::fs::create_dir_all(&other).unwrap();
+        assert_eq!(h.made(&config(&other), HomeVolume::Auto).volume, "my-app-2");
+    }
+
+    #[test]
+    fn a_home_in_use_is_asked_about_or_copied() {
+        let h = host();
+        let c = config(&h.project);
+        h.made(&c, HomeVolume::Auto);
+        let lock = h
+            .volumes
+            .root()
+            .join("My-App")
+            .join(crate::shared_volumes::LOCK_FILE);
+        let writes = nanosb_platform::sys::try_lock_exclusive(&lock).unwrap();
+        assert!(writes.is_some());
+        let e = h.plan(&c, HomeVolume::Auto).unwrap_err();
+        let e = e.downcast::<InUse>().unwrap();
+        assert_eq!((e.volume.as_str(), &e.by), ("My-App", &None));
+        assert!(h.plan(&c, HomeVolume::Off).unwrap().is_none());
+
+        let copy = h.plan(&c, HomeVolume::Copy).unwrap().unwrap();
+        assert_eq!(copy.volume, "My-App (copy 1)");
+        assert!(copy.notice().unwrap().contains("a copy of 'My-App'"));
+        match copy.make(&h.volumes, &|_| None) {
+            // Where the disk can be cloned while it is written to.
+            Ok(_) => {
+                let made = h.volumes.get("My-App (copy 1)").unwrap();
+                assert_eq!(made.home_of, None, "the project's home stays the first");
+                assert_eq!(h.made(&c, HomeVolume::Copy).volume, "My-App (copy 2)");
+            }
+            // Elsewhere there must be a saved version.
+            Err(e) => assert!(e.to_string().contains("no saved version"), "{e}"),
+        }
+        drop(writes);
+        assert_eq!(h.made(&c, HomeVolume::Copy).volume, "My-App");
+    }
+
+    /// Neither start has a VM yet, and the volume may not even be there.
+    #[test]
+    fn two_starts_at_once_do_not_get_the_same_home() {
+        let h = host();
+        let mut c = config(&h.project);
+        c.name = "one".into();
+        let one = h.plan(&c, HomeVolume::Auto).unwrap().unwrap();
+        c.name = "two".into();
+        let late = h.plan(&c, HomeVolume::Auto).unwrap().unwrap();
+        let one = one.make(&h.volumes, &|_| None).unwrap();
+        let used = |e: anyhow::Error| {
+            let e = e.downcast::<InUse>().unwrap();
+            assert_eq!(
+                (e.volume.as_str(), e.by.as_deref()),
+                ("My-App", Some("one"))
+            );
+        };
+        used(late.make(&h.volumes, &|_| None).unwrap_err());
+        used(h.plan(&c, HomeVolume::Auto).unwrap_err());
+        assert_eq!(h.made(&c, HomeVolume::Copy).volume, "My-App (copy 1)");
+        // The first one is given up before it ran.
+        drop(one);
+        assert_eq!(h.made(&c, HomeVolume::Auto).volume, "My-App");
+    }
+
+    /// A sandbox that is made again keeps the home it had, and one from before homes
+    /// existed stays without.
+    #[test]
+    fn a_sandbox_keeps_what_it_has() {
+        let h = host();
+        let dir = h.sandboxes.join("one");
+        let new = || {
+            let mut c = sandbox::AgentSandboxConfig {
+                sandbox: config(&h.project),
+                agent_type: Some(sandbox::AgentType::Claude),
+                ..Default::default()
+            };
+            c.sandbox.name = "one".into();
+            c
+        };
+        let mut c = new();
+        let home = attach(&mut c, &dir, &h.volumes).unwrap().unwrap();
+        let _held = home.make(&h.volumes, &|_| None).unwrap();
+        std::fs::create_dir_all(&dir).unwrap();
+        let record = |c: &sandbox::AgentSandboxConfig| {
+            let text = serde_json::to_string(&c.sandbox).unwrap();
+            std::fs::write(dir.join("config.json"), text).unwrap();
+        };
+        record(&c);
+        let mut again = new();
+        // One that runs no agent has another home.
+        let mut plain = new();
+        plain.agent_type = None;
+        let elsewhere = h.sandboxes.join("plain");
+        assert!(attach(&mut plain, &elsewhere, &h.volumes)
+            .unwrap()
+            .is_none());
+        // The claim of the first start is still held.
+        assert!(attach(&mut again, &dir, &h.volumes).unwrap().is_none());
+        assert_eq!(again.sandbox.mounts.len(), 1);
+        assert_eq!(
+            again.sandbox.mounts[0].host_path,
+            c.sandbox.mounts[0].host_path
+        );
+        record(&new());
+        let mut old = new();
+        assert!(attach(&mut old, &dir, &h.volumes).unwrap().is_none());
+        assert!(old.sandbox.mounts.is_empty());
+    }
+
+    #[test]
+    fn a_sandbox_without_a_place_for_it_has_none() {
+        let h = host();
+        let none = |change: &dyn Fn(&mut SandboxConfig)| {
+            let mut c = config(&h.project);
+            change(&mut c);
+            assert!(h.plan(&c, HomeVolume::Auto).unwrap().is_none(), "{c:?}");
+        };
+        none(&|c| c.project = None);
+        none(&|c| c.project.as_mut().unwrap().mount_point = GUEST_HOME.into());
+        none(&|c| c.project.as_mut().unwrap().mount_point = "/home".into());
+        none(&|c| c.run_as_root = true);
+        none(&|c| c.ephemeral = true);
+        none(&|c| c.home = Some("/srv/me".into()));
+        none(&|c| c.mounts = vec![Mount::bind("/data", "/home/developer/")]);
+    }
+}

@@ -35,6 +35,15 @@ pub use layout::BLOCK_SIZE;
 pub use oci::{build_image, decompress, Compression, MergedTree};
 pub use writer::{ImageBuilder, ImageOptions, ImageStats, Metadata, Special, Timestamp};
 
+/// An empty ext4 file system of `bytes` (sparse, with a journal, whatever kills the VM
+/// that writes to it) at `path`. The file has its name only when it is complete.
+pub fn create_writable_disk(path: &std::path::Path, bytes: u64) -> Result<()> {
+    let tmp = path.with_extension("tmp");
+    ImageBuilder::create(&tmp, ImageOptions::writable(bytes))?.finish()?;
+    std::fs::rename(&tmp, path)?;
+    Ok(())
+}
+
 /// Smallest image size (bytes) [`ImageBuilder`] accepts.
 pub fn minimum_image_size() -> u64 {
     layout::Geometry::minimum_size()

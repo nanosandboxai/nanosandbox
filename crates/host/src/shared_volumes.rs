@@ -197,6 +197,11 @@ impl SharedVolume {
         self.take(WAIT).map(|_| ())
     }
 
+    /// Whether a VM writes to the volume now.
+    pub fn in_use(&self) -> Result<bool> {
+        Ok(self.writer(Duration::from_millis(500))?.is_none())
+    }
+
     /// The right to write, or [`Error::InUse`].
     fn take(&self, wait: Duration) -> Result<File> {
         self.writer(wait)?

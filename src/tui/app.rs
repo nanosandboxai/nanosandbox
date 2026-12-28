@@ -243,6 +243,15 @@ pub struct OfferedEnd {
     pub question: String,
 }
 
+/// A panel of `/add` that is not started yet: the home volume of its project is in use
+/// ([`App::offered_home`]).
+pub struct OfferedHome {
+    pub panel: Box<AgentPanel>,
+    pub config: Box<sandbox::AgentSandboxConfig>,
+    /// As it is shown in the system popup.
+    pub question: String,
+}
+
 /// A panel to remove once its sandbox is down.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Kill {
@@ -778,6 +787,8 @@ pub struct App {
     /// A command that ends the run of a sandbox which v0.3.0 started, with files of it:
     /// 'y' carries it out, for the sandboxes that were asked about.
     pub offered_end: Option<OfferedEnd>,
+    /// Whether a new sandbox starts with a copy of its project's home volume.
+    pub offered_home: Option<OfferedHome>,
     /// Startup runtime env pool (`.env`, `--env-file`, `--env`).
     /// This is in-memory only for the current process.
     pub runtime_env_pool: HashMap<String, String>,
@@ -920,6 +931,7 @@ impl App {
             offered_restart: None,
             offered_kill: None,
             offered_end: None,
+            offered_home: None,
             runtime_env_pool: HashMap::new(),
             metrics_poll_in_flight: false,
             host_capacity: None,

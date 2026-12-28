@@ -246,6 +246,7 @@ fn create_agent_plans_spawns_and_waits_for_exec_channel() {
         resume_repo_branches: Vec::new(),
         before_spawn: None,
         starting: None,
+        flush: None,
     })
     .unwrap();
 
@@ -336,6 +337,7 @@ fn create_agent_ignores_stale_stopped_state() {
         resume_repo_branches: Vec::new(),
         before_spawn: None,
         starting: None,
+        flush: None,
     });
     let created = created.expect("stale stopped state must not fail create_agent");
     assert_eq!(created.name, "stale-state-test");
@@ -422,6 +424,7 @@ fn create_agent_cleans_up_when_the_sandbox_fails_after_spawn() {
         resume_repo_branches: Vec::new(),
         before_spawn: None,
         starting: None,
+        flush: None,
     }) {
         Ok(_) => panic!("a sandbox in `error` must fail the create"),
         Err(e) => e.to_string(),
@@ -502,6 +505,7 @@ fn a_create_that_was_stopped_leaves_no_ephemeral_folder() {
             resume_repo_branches: Vec::new(),
             before_spawn: None,
             starting: None,
+            flush: None,
         });
         let why = created.err().unwrap().to_string();
         // Where nothing else says why, the log its message points to does.
@@ -624,6 +628,7 @@ fn create_agent_mounts_the_project_clone_not_the_source() {
             Ok(())
         })),
         starting: None,
+        flush: None,
     })
     .unwrap();
     let clone = created
@@ -716,6 +721,7 @@ fn create_agent_runs_before_spawn_ahead_of_the_supervisor() {
         resume_branch: false,
         resume_repo_branches: Vec::new(),
         starting: None,
+        flush: None,
         before_spawn: Some(Box::new(move |dir, (_sock, program, _args)| {
             record.lock().unwrap().push(program.clone());
             std::fs::write(dir.join("pane.json"), program)?;
@@ -744,6 +750,7 @@ fn create_agent_runs_before_spawn_ahead_of_the_supervisor() {
         resume_repo_branches: Vec::new(),
         before_spawn: Some(Box::new(|_, _| anyhow::bail!("disk full"))),
         starting: None,
+        flush: None,
     }) {
         Ok(_) => panic!("a failing hook fails the create"),
         Err(e) => e.to_string(),

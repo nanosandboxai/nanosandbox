@@ -277,6 +277,7 @@ mod tests {
         );
 
         let config = AgentSandboxConfig {
+            home_volume: Default::default(),
             config_dir: None,
             own_disk: false,
             sandbox: runtime_config::SandboxConfig {

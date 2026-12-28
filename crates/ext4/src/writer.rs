@@ -95,6 +95,15 @@ impl ImageOptions {
             journal: false,
         }
     }
+
+    /// For an empty disk that a guest writes to.
+    pub fn writable(size: u64) -> Self {
+        ImageOptions {
+            label: b"nanosb-rw".to_vec(),
+            journal: true,
+            ..ImageOptions::new(size)
+        }
+    }
 }
 
 /// Counters returned by [`ImageBuilder::finish`].

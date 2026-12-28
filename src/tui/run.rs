@@ -2621,18 +2621,19 @@ pub(crate) fn start_panel(
     panel_id: u64,
     tx: &tokio::sync::mpsc::UnboundedSender<AppEvent>,
 ) {
-    start_panel_as(app, config, panel_id, false, tx);
+    start_panel_as(app, config, panel_id, false, None, tx);
 }
 
 /// [`start_panel`]; with `stop_first` the sandbox is stopped if it runs, and
 /// started anew with `config`, which an in-place restart does not read.
 ///
-/// A panel that has a project clone goes on in it.
+/// A panel that has a project clone goes on in it. `home`: of a new sandbox, claimed.
 fn start_panel_as(
     app: &mut App,
     config: sandbox::AgentSandboxConfig,
     panel_id: u64,
     stop_first: bool,
+    home: Option<ClaimedHome>,
     tx: &tokio::sync::mpsc::UnboundedSender<AppEvent>,
 ) {
     let mut kept = None;
@@ -2684,6 +2685,28 @@ fn start_panel_as(
                 return StartEnd::Left(why);
             }
         }
+        // Held until it runs.
+        let _claim = match home {
+            None => None,
+            Some((home, claim)) => {
+                let volumes = nanosb_host::volumes::VolumeRegistry::new();
+                let made = tokio::task::spawn_blocking(move || {
+                    let sandboxes = nanosb_platform::sys::nanosb_home().join("sandboxes");
+                    let flush =
+                        |disk: &std::path::Path| crate::host_volumes::flush_users(&sandboxes, disk);
+                    home.make_volume(&volumes, &flush)
+                        .map_err(|e| format!("the home volume '{}': {e}", home.volume))
+                });
+                if let Err(error) = made.await.unwrap_or_else(|e| Err(e.to_string())) {
+                    let _ = tx.send(AppEvent::SandboxFailed {
+                        panel_id,
+                        error: error.clone(),
+                    });
+                    return StartEnd::Left(error);
+                }
+                Some(claim)
+            }
+        };
         let given_up = nanosb_host::deploy::asked_work(&supervisor_sandbox_dir(&sandbox_name));
         if own_disk && given_up.is_some() {
             return start_as_it_is(config, panel_id, &tx, cancelled).await;
@@ -3268,7 +3291,7 @@ fn rerun_panel(app: &mut App, idx: usize, tx: &mpsc::UnboundedSender<AppEvent>) 
         return;
     }
     show_reconnecting(&mut app.panels[idx]);
-    start_panel_as(app, config, panel_id, true, tx);
+    start_panel_as(app, config, panel_id, true, None, tx);
 }
 
 /// `panel` waits for a new terminal.
@@ -3475,6 +3498,22 @@ pub(crate) async fn handle_key_event(
         key.code,
         KeyCode::Char('y' | 'Y' | 'n' | 'N') | KeyCode::Esc
     );
+    let messages = &app.system_messages;
+    let shown = |question: &str| messages.iter().any(|m| m.content == question);
+    app.offered_home.take_if(|offer| !shown(&offer.question));
+    if app.offered_home.is_some() && !key.modifiers.intersects(chord) {
+        if let Some(offer) = app.offered_home.take_if(|_| answers) {
+            app.system_messages.clear();
+            let mut config = *offer.config;
+            config.home_volume = match key.code {
+                KeyCode::Char('y' | 'Y') => sandbox::HomeVolume::Copy,
+                KeyCode::Char('n' | 'N') => sandbox::HomeVolume::Off,
+                _ => return,
+            };
+            launch(app, *offer.panel, config, tx);
+        }
+        return;
+    }
     let messages = &app.system_messages;
     let shown = |question: &str| messages.iter().any(|m| m.content == question);
     app.offered_end.take_if(|offer| !shown(&offer.question));
@@ -7008,14 +7047,85 @@ fn add_agent(
         });
     }
 
-    // Store the config for session persistence. The panel title keeps the
+    // The panel title keeps the
     // user-supplied name when present, otherwise the agent name; the unique
     // sandbox name stays internal so two panels never collide on disk.
-    panel.original_config = Some(config.clone());
     panel.display_name = Some(
         name.map(str::to_string)
             .unwrap_or_else(|| agent.to_string()),
     );
+
+    launch(app, panel, config, tx);
+}
+
+/// Start the new panel of `/add`, or ask first when the home volume of its project is
+/// in use.
+fn launch(
+    app: &mut App,
+    panel: super::app::AgentPanel,
+    mut config: sandbox::AgentSandboxConfig,
+    tx: &mpsc::UnboundedSender<AppEvent>,
+) {
+    match home_of(&mut config) {
+        Ok(home) => show_and_start(app, panel, config, home, tx),
+        Err(e) => {
+            let (content, used) = match e.downcast::<nanosb_host::home_volume::InUse>() {
+                Ok(used) => (
+                    format!(
+                        "{used}.\nStart with a copy of it? What changes there stays in the copy.\n\
+                         (y: with a copy, n: with an empty home that ends with the sandbox, Esc: not at all)"
+                    ),
+                    true,
+                ),
+                Err(e) => (format!("Not started: {e}"), false),
+            };
+            app.set_system_message_persistent(ChatMessage {
+                role: MessageRole::System,
+                content: content.clone(),
+            });
+            if used {
+                app.offered_home = Some(super::app::OfferedHome {
+                    panel: Box::new(panel),
+                    config: Box::new(config),
+                    question: content,
+                });
+            }
+        }
+    }
+}
+
+/// The home volume of a new sandbox of `config`, claimed for its start.
+type ClaimedHome = (
+    nanosb_host::home_volume::Home,
+    nanosb_host::home_volume::Claim,
+);
+
+fn home_of(config: &mut sandbox::AgentSandboxConfig) -> anyhow::Result<Option<ClaimedHome>> {
+    let volumes = nanosb_host::volumes::VolumeRegistry::new();
+    let dir = nanosb_host::supervisor::sandbox_dir(&config.sandbox.name);
+    let home = nanosb_host::home_volume::attach(config, &dir, &volumes)?;
+    home.map(|home| {
+        let claim = home.claim(&volumes)?;
+        Ok((home, claim))
+    })
+    .transpose()
+}
+
+fn show_and_start(
+    app: &mut App,
+    mut panel: super::app::AgentPanel,
+    config: sandbox::AgentSandboxConfig,
+    home: Option<ClaimedHome>,
+    tx: &mpsc::UnboundedSender<AppEvent>,
+) {
+    // Store the runtime config for session persistence.
+    panel.original_config = Some(config.clone());
+    if let Some(notice) = home.as_ref().and_then(|(home, _)| home.notice()) {
+        let _ = tx.send(AppEvent::StayingNotice(format!(
+            "{}: {notice}.",
+            config.sandbox.name
+        )));
+    }
 
     let panel_idx = app.push_panel(panel);
     let panel_id = app.panels[panel_idx].panel_id;
@@ -7024,7 +7134,7 @@ fn add_agent(
     app.focus_panel_input();
 
     // Spawn sandbox creation in the background so the event loop stays responsive.
-    start_panel(app, config, panel_id, tx);
+    start_panel_as(app, config, panel_id, false, home, tx);
 }
 
 /// The `/add --project` note for a folder that is not a git repository.
@@ -7179,16 +7289,19 @@ pub(crate) fn add_agent_from_config(
         }
     }
 
-    // Store the runtime config for session persistence.
-    panel.original_config = Some(config.clone());
-
-    let panel_idx = app.push_panel(panel);
-    let panel_id = app.panels[panel_idx].panel_id;
-    app.focused_panel = panel_idx;
-    app.show_welcome = false;
-    app.focus_panel_input();
-
-    start_panel(app, config, panel_id, tx);
+    // Nobody is asked about the agents of a file: the others of a project start as they
+    // did before there were home volumes.
+    let home = match home_of(&mut config) {
+        Ok(home) => home,
+        Err(e) => {
+            let _ = tx.send(AppEvent::StayingNotice(format!(
+                "{}: {e}. It has a home that ends with it; `home_volume: copy` in the file starts it with a copy.",
+                config.sandbox.name
+            )));
+            None
+        }
+    };
+    show_and_start(app, panel, config, home, tx);
 }
 fn normalize_agent_name(agent_name: &str) -> &str {
     match agent_name {

@@ -1578,7 +1578,10 @@ mod cli {
                 nanosb_host::apply::apply_planned(
                     &planned,
                     &manifest,
-                    &nanosb_host::apply::SupervisorBackend::default(),
+                    &nanosb_host::apply::SupervisorBackend {
+                        flush: Some(nanosb_cli::host_volumes::flush_users),
+                        ..Default::default()
+                    },
                     false,
                 )
                 .map_err(|f| f.error)

@@ -668,6 +668,7 @@ sandboxes:
       branch: main
       mount_point: /home/developer/my-app  # default: a folder in the home, named after the project
       auto_sync: false
+    home_volume: true     # the project's home volume: true (default) | copy (a copy when it is in use) | false
 
   codex:
     image: codex
@@ -762,6 +763,11 @@ mandatory `/workspace`: set `workdir` or `project.mount_point` explicitly when
 your agent should start in a different directory. A sandbox that an earlier
 version made with its project at the home itself keeps it there; write
 `mount_point: /home/developer` to have it so in a new one.
+
+The home itself is the project's **home volume**: the next sandbox of the project
+has the files, tools and settings of the last one
+([decision](docs/decisions/shared-volumes.md#home-volumes)). Only one sandbox can
+write to it; `home_volume: copy` starts another one with a copy.
 
 `sandbox.yml` is validated strictly before any microVM is created. Unknown or
 misspelled fields are rejected at every level (`defaults`, each sandbox, `mcp`

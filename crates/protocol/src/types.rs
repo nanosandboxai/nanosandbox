@@ -387,6 +387,10 @@ pub struct VolumeInfo {
     /// A shared volume ([`VolumeSpec::managed`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub managed: bool,
+    /// The host folder of the project whose home this shared volume is: new
+    /// sandboxes of that project get it as `/home/developer`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub home_of: Option<String>,
 }
 
 /// Why a version of a volume was saved.

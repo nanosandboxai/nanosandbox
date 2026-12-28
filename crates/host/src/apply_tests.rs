@@ -512,6 +512,17 @@ struct Fake {
 }
 
 impl ApplyBackend for Fake {
+    fn make_home(
+        &self,
+        home: &crate::home_volume::Home,
+        dir: &Path,
+    ) -> anyhow::Result<crate::home_volume::Claim> {
+        self.calls
+            .borrow_mut()
+            .push(format!("home {}", home.volume));
+        let volumes = crate::volumes::VolumeRegistry::with_root(dir.join("volumes"));
+        home.make(&volumes, &|_| None)
+    }
     fn stop(&self, name: &str, _dir: &Path) -> anyhow::Result<()> {
         self.calls.borrow_mut().push(format!("stop {name}"));
         Ok(())
@@ -727,8 +738,10 @@ fn apply_materializes_docker_before_the_spawn_and_keeps_the_hash() {
     assert_eq!(dry.unwrap().desired_hash, first.desired_hash);
 }
 
+/// Without a home volume, which has tests of its own.
 fn project_config(path: &Path) -> sandbox::AgentSandboxConfig {
     let mut c = config("web");
+    c.home_volume = sandbox::HomeVolume::Off;
     c.sandbox.project = Some(runtime_config::ProjectConfig {
         path: path.to_path_buf(),
         branch: None,

@@ -17,6 +17,7 @@ use std::path::PathBuf;
 
 pub(crate) use abort::{abort_spawned, ControlStopper};
 pub use env::resolve_goose_env;
+pub(crate) use plan::has_agent;
 pub use plan::{
     deploy_plan_for, deploy_plan_with_clone, deploy_plan_with_clone_on, extra_mounts_from_plan,
     materialize_plan, resolved_or_default,
@@ -158,6 +159,8 @@ pub struct CreateAgent {
     /// The claim on this start, when the caller has it already (a desktop
     /// recreate, which set the damaged disk aside under it).
     pub starting: Option<std::sync::Arc<crate::starting::StartClaim>>,
+    /// For a copy of a home volume that is in use ([`crate::home_volume`]).
+    pub flush: Option<crate::home_volume::Flush>,
 }
 
 /// Undo a create that failed after its supervisor (`pid`) was spawned: stop
@@ -243,6 +246,7 @@ pub fn create_agent(req: CreateAgent) -> anyhow::Result<CreatedAgent> {
         resume_repo_branches,
         before_spawn,
         starting,
+        flush,
     } = req;
     let progress = |p: CreateProgress| {
         if let Some(cb) = &on_progress {
@@ -262,6 +266,12 @@ pub fn create_agent(req: CreateAgent) -> anyhow::Result<CreatedAgent> {
     // The VM a killed supervisor left.
     crate::supervisor::vm::end_orphan(&sandbox_dir).map_err(anyhow::Error::msg)?;
     refuse_unsaved_disk(&sandbox_dir)?;
+    // Before the project is cloned: the user may have to be asked. Held until it runs.
+    let volumes = crate::volumes::VolumeRegistry::new();
+    let home = crate::home_volume::attach(&mut config, &sandbox_dir, &volumes)?;
+    let _home = home
+        .map(|home| crate::home_volume::make(&home, &sandbox_dir, flush))
+        .transpose()?;
 
     // Shared, or a plain folder (never copied: see `works_in_folder`).
     let shared = project::works_in_folder(&config.sandbox);

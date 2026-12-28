@@ -523,6 +523,19 @@ pub struct ResolvedAgentConfig {
     pub claude_settings: Option<ClaudeSettings>,
 }
 
+/// Which home a new sandbox of a project gets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HomeVolume {
+    /// The project's home volume. When another sandbox writes to it, the user is asked.
+    #[default]
+    Auto,
+    /// The same, or a copy of it when it is in use.
+    Copy,
+    /// None: its home ends with the sandbox.
+    Off,
+}
+
 /// Agent-enriched sandbox configuration.
 ///
 /// Wraps the runtime's `SandboxConfig` with agent-specific fields.
@@ -574,6 +587,9 @@ pub struct AgentSandboxConfig {
     /// time. `agent_config` wins over any generated config at the same path.
     #[serde(default)]
     pub agent_config: HashMap<String, String>,
+    /// The home of a new sandbox of a project.
+    #[serde(default)]
+    pub home_volume: HomeVolume,
 }
 
 impl Default for AgentSandboxConfig {
@@ -595,6 +611,7 @@ impl Default for AgentSandboxConfig {
             claude_settings: None,
             resume_session_id: None,
             agent_config: HashMap::new(),
+            home_volume: HomeVolume::default(),
         }
     }
 }

@@ -68,6 +68,8 @@ pub struct SandboxDefaults {
     pub workdir: Option<String>,
     /// Inline agent-native config files (guest-relative keys, verbatim bodies).
     pub agent_config: Option<HashMap<String, String>>,
+    /// The home of a new sandbox of a project: `true` (default), `false` or `copy`.
+    pub home_volume: Option<HomeVolumeDef>,
 }
 
 /// Per-sandbox definition — same fields as defaults plus a name override.
@@ -120,6 +122,33 @@ pub struct SandboxDefinition {
     pub workdir: Option<String>,
     /// Inline agent-native config files (guest-relative keys, verbatim bodies).
     pub agent_config: Option<HashMap<String, String>>,
+    /// The home of a new sandbox of a project: `true` (default), `false` or `copy`.
+    pub home_volume: Option<HomeVolumeDef>,
+}
+
+/// Whether a new sandbox gets the project's home volume, and what it gets when another
+/// one writes to it.
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(untagged, expecting = "home_volume must be true, false or copy")]
+pub enum HomeVolumeDef {
+    Given(bool),
+    Word(HomeVolumeWord),
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HomeVolumeWord {
+    Copy,
+}
+
+impl From<HomeVolumeDef> for super::HomeVolume {
+    fn from(def: HomeVolumeDef) -> Self {
+        match def {
+            HomeVolumeDef::Given(true) => super::HomeVolume::Auto,
+            HomeVolumeDef::Given(false) => super::HomeVolume::Off,
+            HomeVolumeDef::Word(HomeVolumeWord::Copy) => super::HomeVolume::Copy,
+        }
+    }
 }
 
 /// Host project sharing mode in YAML.
@@ -730,6 +759,10 @@ fn resolve_with_scope(
 
         // Agent: per-sandbox overrides defaults
         agent_config.agent = def.agent.clone().or_else(|| defaults.agent.clone());
+
+        // Home volume: per-sandbox overrides defaults
+        let home_volume = def.home_volume.or(defaults.home_volume);
+        agent_config.home_volume = home_volume.map(Into::into).unwrap_or_default();
 
         // Skills: per-sandbox replaces defaults (not merge)
         agent_config.skills = def
@@ -1956,6 +1989,25 @@ sandboxes:
         };
         assert_eq!(workdir("test"), "/another/path");
         assert_eq!(workdir("inherited"), "/some/custom/path");
+    }
+
+    #[test]
+    fn home_volume_is_true_false_or_copy() {
+        use crate::HomeVolume::{Auto, Copy, Off};
+        let of = |defaults: &str, own: &str| {
+            let yaml = format!(
+                "defaults:\n  cpus: 1\n{defaults}\nsandboxes:\n  a:\n    image: x:1\n{own}\n"
+            );
+            let file = parse_sandbox_file(&yaml).map_err(|e| e.to_string())?;
+            let configs = resolve_sandbox_configs(&file, std::path::Path::new("/tmp"))?;
+            Ok::<_, String>(configs[0].1.home_volume)
+        };
+        assert_eq!(of("", ""), Ok(Auto));
+        assert_eq!(of("", "    home_volume: false"), Ok(Off));
+        assert_eq!(of("  home_volume: copy", ""), Ok(Copy));
+        assert_eq!(of("  home_volume: copy", "    home_volume: true"), Ok(Auto));
+        let e = of("", "    home_volume: maybe").unwrap_err();
+        assert!(e.contains("true, false or copy"), "{e}");
     }
 
     #[test]

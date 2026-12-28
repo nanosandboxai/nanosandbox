@@ -28,6 +28,23 @@ What the sandbox writes to `/home/developer` is now in the volume. The first tim
 
 `nanosb run --volume <name>:/path` attaches a volume. Add `:ro` to only read it. The option can be given more than once.
 
+## The home of a project
+
+Each project has a home volume. A new sandbox of the project has the files, tools and settings that the last one left in `/home/developer`. Your code is in a folder inside it, `/home/developer/<project>`. You do not have to do anything for this.
+
+When you start a second sandbox while the first one runs, the TUI asks whether it starts with a copy of the home. What changes in a copy stays in the copy. `nanosb apply` cannot ask, so the second sandbox gets an empty home that ends with it. You can say what you want in `sandbox.yml`:
+
+```yaml
+sandboxes:
+  reviewer:
+    image: claude
+    project:
+      path: .
+    home_volume: copy   # true (default): the project's home; copy: a copy when it is in use; false: none
+```
+
+A sandbox that you made with an earlier version keeps the home it has.
+
 ## One sandbox writes at a time
 
 A second sandbox that wants to write to the volume does not start, and says so. It can attach the volume with `:ro`, or use a copy. With `:ro` it sees the content as it was when

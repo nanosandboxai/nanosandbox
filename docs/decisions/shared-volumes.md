@@ -46,6 +46,24 @@ is a whole copy. Versions that someone asked for stay until the volume is remove
 **Where the host cannot clone** (ext4, NTFS), a volume can be saved and copied only while no sandbox writes to it (`invalid_state` otherwise). The save at a
 stop is a whole copy there, and the next start with the volume waits for it.
 
+## Home volumes
+
+Each project has a **home volume**: a shared volume that a new sandbox of the project gets as `/home/developer`, with the project's
+folder inside it (`/home/developer/<project>`). So the files, tools and settings of the last sandbox are there again
+(`nanosb_host::home_volume`).
+
+| Rule | How |
+|---|---|
+| Which one | `volume.json` has `"home_of": "<project folder>"`. It is made with the first sandbox, named after the project, 16 GiB (sparse) |
+| Who gets it | A new sandbox that runs an agent (or names a `user`) for a project in a folder of its own. Not one that runs as root, is ephemeral, or has a folder root or a mount at the home |
+| A sandbox that exists | Keeps what it has: its home, or none if an earlier version made it |
+| Two at once | One writer. `/add` in the TUI asks: a copy, an empty home, or not at all. `nanosb apply` cannot ask: the sandbox gets a home that ends with it, and says so. `home_volume: copy` in `sandbox.yml` starts it with a copy, `false` turns the home off |
+| Between plan and start | The start locks `volumes/.homes/<digest of the project folder>` until the VM holds `disk.lock`, so two starts at the same moment do not get one home. Planning writes nothing |
+| A copy | A volume of its own, `<name> (copy 1)`. It is kept and never merged back. Where the host cannot clone a disk in use, it is made from the newest saved version |
+
+The agents' own folders (`~/.claude`, …) stay mounted over the home from the sandbox's `state/`, so sign-ins and conversations are not
+in the volume yet.
+
 ## Consequences
 
 - An older runtime lists a shared volume as a disk volume and could attach it by its path. It then locks the disk but not `disk.lock`, so do not use one

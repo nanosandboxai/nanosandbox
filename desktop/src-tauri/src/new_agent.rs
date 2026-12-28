@@ -1455,6 +1455,7 @@ pub fn run_create(
         resume_repo_branches: prepared.resume_repo_branches,
         starting: prepared.starting,
         before_spawn: Some(pane_command_hook()),
+        flush: Some(crate::home_volume::flush),
     };
     let result = std::thread::scope(|s| {
         let spawned = &spawned;
