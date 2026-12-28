@@ -595,9 +595,11 @@ func (s *AttachSession) sendRequest(req JsonValue) (int, error) {
 	if err := s.Conn.Send(req); err != nil {
 		s.mu.Lock()
 		defer s.mu.Unlock()
+		// The helper hung up. It may have said why: that is read first, by
+		// whoever reads.
+		_ = s.await(func() bool { return false })
 		s.sent--
 		if s.failure != nil && s.answersRequest {
-			// The helper said why while the request went out.
 			return 0, s.takeFailure()
 		}
 		return 0, err

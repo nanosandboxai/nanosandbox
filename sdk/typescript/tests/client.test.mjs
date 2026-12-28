@@ -3,6 +3,7 @@
 // pipe plus its endpoint file (mirrors sdk/python/tests/test_client.py).
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -494,6 +495,17 @@ test("attach ends with an error met while reading", { timeout: 5000 }, async () 
     assert.equal(await session.readEvents(), null);
     assert.equal(await session.readEvents(), null);
   });
+});
+
+/** The helper says why it hangs up; the send that fails then is no reason to
+ * forget it. */
+test("what came before a connection error is still read", async () => {
+  const sock = new EventEmitter();
+  const readLine = makeLineReader(sock);
+  sock.emit("data", Buffer.from('{"type":"error","code":"io"}\n'));
+  sock.emit("error", new Error("write EPIPE"));
+  assert.equal(await readLine(), '{"type":"error","code":"io"}');
+  await assert.rejects(readLine(), /EPIPE/);
 });
 
 test("attach input while a read waits: both get their own frames, in order", async () => {
