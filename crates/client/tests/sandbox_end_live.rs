@@ -247,6 +247,9 @@ fn the_first_output_is_there_on_a_busy_host() {
         "echo 'log out'; echo 'log err' >&2; while [ ! -e /tmp/go ]; do sleep 0.05; done";
     let rounds = std::env::var("NANOSB_START_ROUNDS").map_or(60, |v| v.parse().unwrap());
     let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
+    // The host admits two sandboxes for each core (`HostBudget`).
+    let at_once = (2 * cores).min(16);
+    eprintln!("{rounds} sandboxes, {at_once} at once, on {cores} cores");
     let d = start_daemon("first");
     let (over, next) = (AtomicBool::new(false), AtomicUsize::new(0));
     let wrong = Mutex::new(Vec::new());
@@ -258,7 +261,7 @@ fn the_first_output_is_there_on_a_busy_host() {
                 }
             });
         }
-        let starters: Vec<_> = (0..16)
+        let starters: Vec<_> = (0..at_once)
             .map(|_| {
                 scope.spawn(|| loop {
                     let n = next.fetch_add(1, Ordering::SeqCst);
@@ -293,7 +296,7 @@ fn the_first_output_is_there_on_a_busy_host() {
     let wrong = wrong.into_inner().unwrap();
     assert!(
         wrong.is_empty(),
-        "{} of {rounds} lost output:\n{}",
+        "{} of {rounds} lost output, {at_once} at once:\n{}",
         wrong.len(),
         wrong.join("\n")
     );
