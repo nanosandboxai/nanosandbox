@@ -1,0 +1,104 @@
+name: Release Windows dependencies
+
+# Builds the native dependencies of the Windows backend from pinned sources
+# and, on a `deps-v*` tag, publishes deps-windows-amd64.zip with checksums.
+# Pull requests touching deps/ and manual runs build and upload the same
+# files as a workflow artifact without publishing.
+#
+# libkrunfw.dll is built on ubuntu-latest in an alpine container with the
+# same script and packages as deps/build-libkrunfw.ps1 uses on Windows
+# (GitHub-hosted Windows runners have no nested virtualization for the WHP
+# build guest). User decision 2026-12-12: a Linux runner is used only as a
+# build host for this Windows DLL.
+
+on:
+  push:
+    tags: ['deps-v*']
+  # PRs that touch the builds run everything except publishing.
+  pull_request:
+    paths: ['deps/**', '.github/workflows/release-deps.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  libkrunfw:
+    name: libkrunfw.dll (make OS=Windows)
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build in alpine (pins from deps/libkrunfw/pins.env)
+        shell: bash
+        run: |
+          set -eux
+          . deps/libkrunfw/pins.env
+          mkdir -p out/patches
+          cp deps/libkrunfw/patches/*.patch out/patches/
+          docker run --rm -v "$PWD/deps/libkrunfw:/s:ro" -v "$PWD/out:/out" \
+            "alpine:${ALPINE#v}" sh -c '. /s/pins.env && apk add -q $PKGS && bash /s/build-dll.sh /out'
+          rm -rf out/patches
+      - uses: actions/upload-artifact@v4
+        with:
+          name: libkrunfw
+          path: out/
+          if-no-files-found: error
+
+  windows:
+    name: krun.dll + krun-init + gvproxy.exe
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: LLVM 23.1.7 (pinned, SHA-256 checked)
+        shell: pwsh
+        run: |
+          $ProgressPreference = 'SilentlyContinue'
+          $u = 'https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.7/clang+llvm-23.1.7-x86_64-pc-windows-msvc.tar.xz'
+          Invoke-WebRequest -UseBasicParsing $u -OutFile "$env:RUNNER_TEMP\llvm.tar.xz"
+          $h = (Get-FileHash -Algorithm SHA256 "$env:RUNNER_TEMP\llvm.tar.xz").Hash.ToLower()
+          if ($h -ne '3e54d03209f260e806a303304766ce1c8451b931f846fbfb94938416c632eac0') { throw "LLVM SHA-256 mismatch: $h" }
+          New-Item -ItemType Directory -Force C:\llvm | Out-Null
+          tar -xf "$env:RUNNER_TEMP\llvm.tar.xz" -C C:\llvm --strip-components 1
+          if ($LASTEXITCODE -ne 0) { throw 'LLVM unpack failed' }
+          Remove-Item "$env:RUNNER_TEMP\llvm.tar.xz"
+      - name: krun.dll
+        shell: pwsh
+        run: ./deps/build-libkrun.ps1 -OutDir out/libkrun -WorkDir "$env:RUNNER_TEMP/lk"
+      - name: gvproxy.exe
+        shell: pwsh
+        run: ./deps/build-gvproxy.ps1 -OutDir out/gvproxy -WorkDir "$env:RUNNER_TEMP/gv"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: out/
+          if-no-files-found: error
+
+  package:
+    name: deps-windows-amd64.zip
+    needs: [libkrunfw, windows]
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: in
+      - name: Assemble zip, checksums and release notes
+        shell: pwsh
+        run: ./deps/package-deps.ps1 -In in -OutDir dist -Version "${{ github.ref_name }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deps-windows-amd64
+          path: dist/
+          if-no-files-found: error
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/deps-v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${{ github.ref_name }}" --title "Windows dependencies ${{ github.ref_name }}" `
+            --notes-file dist/RELEASE_NOTES.md dist/deps-windows-amd64.zip dist/deps-windows-amd64.zip.sha256 (Get-ChildItem dist/linux-*.tar.gz).FullName

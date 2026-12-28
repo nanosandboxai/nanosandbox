@@ -1,0 +1,19 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/nanosb-win-vmm",
+    "crates/nanosb-win-net",
+    "crates/nanosb-win-setup",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+# libkrun 2.0 (the WHP backend nanosb-win-vmm builds on) needs Rust >= 1.100.
+rust-version = "1.100"
+license = "Apache-2.0"
+repository = "https://github.com/nanosandboxai/nanosanbox-win"
+publish = false
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"

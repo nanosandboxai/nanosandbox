@@ -1,0 +1,82 @@
+# VM-backed Windows tests (WIN-3). GitHub-hosted Windows runners cannot do
+# nested virtualization, so anything that needs WHP (or a real user context)
+# runs on the Azure Windows 11 test VM, driven through `az vm run-command`.
+#
+# Required repository secrets (OIDC federated credential on an Entra app that
+# has Virtual Machine Contributor on rg-softbake-nanosandbox-dev):
+#   AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID
+name: windows-vm
+
+on:
+  workflow_dispatch:
+    inputs:
+      nanosandbox_ref:
+        description: nanosandbox branch, tag or SHA to test
+        default: main
+      as:
+        description: security context (system | user | admin)
+        default: user
+      cargo_args:
+        description: cargo arguments
+        default: test -p nanosb-platform -p nanosb-protocol -p nanosb-client -p nanosb-conformance -p nanosb-host
+  schedule:
+    - cron: "30 2 * * *"   # nightly, main
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: windows-vm      # one VM, one run-command at a time
+  cancel-in-progress: false
+
+jobs:
+  vm-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      REF: ${{ inputs.nanosandbox_ref || 'main' }}
+      AS: ${{ inputs.as || 'user' }}
+      CARGO_ARGS: ${{ inputs.cargo_args || 'test -p nanosb-platform -p nanosb-protocol -p nanosb-client -p nanosb-conformance -p nanosb-host' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check out nanosandbox
+        uses: actions/checkout@v4
+        with:
+          repository: nanosandboxai/nanosandbox
+          ref: ${{ env.REF }}
+          path: nanosandbox
+          fetch-depth: 0
+
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Start VM
+        run: scripts/vm/vm-up.sh
+
+      - name: Sync source to the VM
+        run: |
+          git -C nanosandbox fetch -q origin main
+          SRC="$PWD/nanosandbox" scripts/vm/sync-to-vm.sh
+
+      - name: Run cargo on the VM
+        run: |
+          set -o pipefail
+          scripts/vm/vm-cargo.sh --as "$AS" "$CARGO_ARGS" 200 | tee vm-output.txt
+          grep -q '^EXIT=0$' vm-output.txt
+
+      - name: Upload output
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-vm-output
+          path: vm-output.txt
+          if-no-files-found: ignore
+
+      - name: Deallocate VM
+        if: always()
+        run: scripts/vm/vm-down.sh

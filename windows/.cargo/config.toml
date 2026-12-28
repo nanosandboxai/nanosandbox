@@ -1,0 +1,6 @@
+[target.x86_64-pc-windows-msvc]
+# Link the C runtime statically: a clean Windows 11 has the Universal CRT but
+# not the Visual C++ Redistributable (vcruntime140.dll), so a /MD binary fails
+# to start there with STATUS_DLL_NOT_FOUND. deps/check-pe-imports.ps1 checks
+# shipped binaries for it.
+rustflags = ["-C", "target-feature=+crt-static"]

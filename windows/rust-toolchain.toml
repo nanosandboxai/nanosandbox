@@ -1,0 +1,5 @@
+[toolchain]
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]
+# musl: krun-init-blob (nanosb-win-vmm) cross-builds the guest init.
+targets = ["x86_64-pc-windows-msvc", "x86_64-unknown-linux-musl"]

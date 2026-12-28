@@ -1,0 +1,52 @@
+[package]
+name = "nanosb-win-vmm"
+description = "Boot and own one WHP microVM through libkrun 2.0: boot subprocess, console pipes, vsock bridge, pause, stop."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "nanosb-vm"
+path = "src/bin/nanosb-vm.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+thiserror = "2"
+
+[target.'cfg(windows)'.dependencies]
+# libkrun 2.0 at the commit deps/build-libkrun.ps1 builds krun.dll from. Only
+# the generic client parts are used: the dynamic-lookup client resolves every
+# symbol from the shipped, patched krun.dll at run time (nothing is linked),
+# and krun-init-blob writes the init configuration. The guest init itself is
+# the patched `krun-init` shipped next to krun.dll (see src/boot.rs).
+libkrun-via-libc = { git = "https://github.com/containers/libkrun", rev = "f6f5811a91bb44015a4c46b02e529f06e55dc166", features = ["ffier-dynlookup", "blk", "net"] }
+krun-init-blob = { git = "https://github.com/containers/libkrun", rev = "f6f5811a91bb44015a4c46b02e529f06e55dc166", default-features = false, features = ["ffi", "timesync"] }
+uds_windows = "1"
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Console",
+    "Win32_System_IO",
+    "Win32_System_JobObjects",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Pipes",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[target.'cfg(windows)'.dev-dependencies]
+# Only for the live virtio-net test (gvproxy sidecar from the same repo).
+nanosb-win-net = { path = "../nanosb-win-net" }
+
+[lints]
+workspace = true
