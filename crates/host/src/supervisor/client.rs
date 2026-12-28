@@ -700,7 +700,9 @@ mod tests {
     fn a_supervisor_that_died_while_stopping_was_stopped() {
         use crate::supervisor::SandboxState;
         for state in ["running", "starting"] {
-            let (client, dir) = client_with_state(state, state, Some(reaped_pid()));
+            // (A folder of its own: the test above has one of that name.)
+            let name = format!("stopping-{state}");
+            let (client, dir) = client_with_state(&name, state, Some(reaped_pid()));
             let mut said = client.read_state().unwrap();
             assert!(!said.gone_without_a_word());
             said.ending = true;
