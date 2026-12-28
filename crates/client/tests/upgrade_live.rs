@@ -997,6 +997,14 @@ fn leave(tui: &Pty, command: &str) -> Result<(), String> {
         }
         tui.send(&[0x7f; 40]); // what is left in the bar
         tui.type_line(command);
+        // Before a run of v0.3.0 ends, with files of it, the TUI asks.
+        let asks = || tui.screen().contains("End it now? (y/n)");
+        let _ = within(5, || {
+            check(asks() || tui.exit_code().is_some(), String::new)
+        });
+        if asks() {
+            tui.send(b"y");
+        }
         if ended(10).is_ok() || !tui.alternate_screen() {
             break;
         }
@@ -1925,9 +1933,10 @@ fn stops_and_starts(m: &Machine, before: &Before, cases: &mut Cases) {
             || {
                 let was = before.running.iter().find(|(n, _)| *n == name).unwrap().1;
                 let said = m.nanosb(&["stop", name]);
-                // What the user loses with it is said, with where it is.
-                let named = said.err.contains("end with that run")
-                    && said.err.contains(&format!("{name}-files"));
+                // (In a terminal it asks first: `tests/forks_cli.rs`.)
+                let named = said
+                    .err
+                    .contains("(/root, installed packages) are deleted now");
                 check(named == (m.old == Old::V030), || format!("{said:?}"))?;
                 said.ok()?;
                 let status = m.status(name)?;
@@ -2094,6 +2103,26 @@ fn sessions(m: &Machine, before: &Before, cases: &mut Cases) {
     cases.case("the work after the resume is kept", || {
         safe(&session, &before.session_clone, "resumed.txt")
     });
+    if m.old == Old::V030 {
+        return;
+    }
+    if cfg!(windows) {
+        // The clone that rc5 made and never worked in: a session may outlive it.
+        cases.case("the session's unused clone is removed", || {
+            std::fs::remove_dir_all(&before.session_clone).map_err(|e| e.to_string())
+        });
+    }
+    // The first of these saves a session without that clone, and the next has only it.
+    for time in ["second", "third"] {
+        cases.case(&format!("the {time} resume goes on with that work"), || {
+            let tui = resume(m, &session);
+            tui_up(m, &tui, "tui-quit")?;
+            let dir = in_guest(m, "tui-quit")?;
+            let said = m.sh("tui-quit", &format!("cat '{dir}/resumed.txt'"))?;
+            check(said == WORD, || format!("{said}\n{}", tui.screen()))?;
+            quit(&tui)
+        });
+    }
 }
 
 fn resume(m: &Machine, project: &Path) -> Pty {

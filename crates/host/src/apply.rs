@@ -452,11 +452,22 @@ pub struct ApplyPlan {
     /// What the user has to know of where the sandbox works
     /// ([`crate::deploy::place_workspace`]).
     pub notice: Option<String>,
+    /// What the user loses with the run that the apply ends
+    /// ([`crate::agent::ends_with_run`]): in a terminal they are asked first.
+    pub ends: Option<String>,
     /// The project's path as an earlier version saved it, when that is another
     /// text for the same folder ([`as_recorded`]).
     old_project: Option<PathBuf>,
     /// The apply will do nothing but say `notice`: it would lose work.
     pub refused: bool,
+}
+
+impl ApplyPlan {
+    /// All that the user has to know before the apply.
+    pub fn said(&self) -> Option<String> {
+        let said: Vec<_> = self.notice.iter().chain(&self.ends).cloned().collect();
+        (!said.is_empty()).then(|| said.join(" "))
+    }
 }
 
 /// `rc` with the paths of its file as the last apply of it saved them, in the
@@ -650,7 +661,7 @@ fn plan_apply_on(
     let ends = (action == ApplyAction::Recreated && !refused)
         .then(|| crate::agent::ends_with_run(sandbox_dir))
         .flatten();
-    let notice = match (notice, ends.or(of_old_run)) {
+    let notice = match (notice, of_old_run) {
         (Some(one), Some(two)) => Some(format!("{one} {two}")),
         (one, two) => one.or(two),
     };
@@ -668,6 +679,7 @@ fn plan_apply_on(
         running,
         desired_hash,
         notice,
+        ends,
         old_project,
         refused,
     })

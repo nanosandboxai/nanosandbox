@@ -2576,10 +2576,12 @@ async fn handler_env_list_shows_no_value() {
     assert!(list.contains("/stop, then /restart"), "{list}");
 }
 
-/// v0.3.0 has a sandbox's root only while it runs: whatever in the TUI ends that run,
-/// or tells the user to, says so. One of this version has a disk of its own.
+/// v0.3.0 has a sandbox's root only while it runs: whatever in the TUI tells the user to
+/// end that run says so, and what ends it asks first. One of this version has a disk of
+/// its own.
 #[tokio::test]
-async fn what_ends_with_a_run_of_v0_3_0_is_said_before_it() {
+async fn a_run_of_v0_3_0_ends_after_a_yes_only() {
+    use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     ensure_fake_running_supervisor();
     const ENDS: &str = "(/root, installed packages) end with that run";
     let name = format!("old-run-{}", std::process::id());
@@ -2619,11 +2621,54 @@ async fn what_ends_with_a_run_of_v0_3_0_is_said_before_it() {
             let list = &app.panels[0].chat_history.last().unwrap().content;
             assert_eq!(list.contains(ENDS), old, "{list}");
         }
-        let mut app = env_app();
-        app.panels[0].set_supervisor(name.clone());
-        handle_command(&mut app, Command::Stop { target: None }, &tx).await;
-        let said = app.system_messages.iter().any(|m| m.content.contains(ENDS));
-        assert_eq!(said, old, "/stop");
+        // What ends it is asked about first, and done after a yes only.
+        let kill = Command::Kill {
+            panel: None,
+            keep_clone: false,
+        };
+        let stop = Command::Stop { target: None };
+        let restart = Command::Restart {
+            target: None,
+            discard_unsaved: false,
+        };
+        for command in [stop, kill, Command::Quit, Command::Destroy, restart] {
+            for answer in ['n', 'y'] {
+                let what = format!("old: {old}, {command:?}, {answer}");
+                let mut app = env_app();
+                app.panels[0].set_supervisor(name.clone());
+                // (Else a restart is one in place, which keeps the files.)
+                let restarts = matches!(command, Command::Restart { .. });
+                app.panels[0].env_changed = restarts;
+                let done = |app: &App| {
+                    let panel = app.panels.first();
+                    let panel = panel.is_none_or(|p| p.stop_asked || p.reconnecting);
+                    app.should_quit || panel
+                };
+                handle_command(&mut app, command.clone(), &tx).await;
+                assert_eq!(app.offered_end.is_some(), old, "{what}");
+                assert_eq!(done(&app), !old, "{what}");
+                if !old {
+                    continue;
+                }
+                let asked = app.system_messages.last().unwrap().content.clone();
+                assert!(asked.contains(ENDS) && asked.ends_with("(y/n)"), "{asked}");
+                for key in ['x', answer] {
+                    assert!(
+                        app.offered_end.is_some(),
+                        "{what}: another key is no answer"
+                    );
+                    let key = KeyEvent::new(KeyCode::Char(key), KeyModifiers::NONE);
+                    super::run::handle_key_event(&mut app, key, &tx).await;
+                }
+                assert!(app.offered_end.is_none(), "{what}");
+                assert_eq!(done(&app), answer == 'y', "{what}");
+                assert_eq!(
+                    app.should_quit,
+                    answer == 'y' && matches!(command, Command::Quit | Command::Destroy),
+                    "{what}"
+                );
+            }
+        }
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -3738,6 +3783,8 @@ pub(crate) fn ensure_fake_running_supervisor() {
         });
         // (As every sandbox that runs has: what it works in is known.)
         let _ = std::fs::write(sbox.join("config.json"), "{}");
+        // (A disk of its own, as this version gives it.)
+        let _ = std::fs::write(sbox.join("rw.ext4"), "");
         let _ = std::fs::write(sbox.join("state.json"), state.to_string());
         let _ = std::fs::write(sbox.join("config.json"), r#"{"mounts":[]}"#);
         std::env::set_var("NANOSB_HOME", home);
@@ -4398,7 +4445,7 @@ mod a_start_under_way {
         let name = format!("under-way-{tag}-{}", std::process::id());
         let stub = tmp.path().join("stub.sh");
         let script = format!(
-            "#!/bin/sh\necho $$ > '{}'\nprintf '%s' \"$NANOSB_BOOT_ENV\" > '{}'\ncd '{}' || exit 1\nprintf '%s' '{}'$$'}}' > s.tmp && mv s.tmp state.json\nexec sleep {}\n",
+            "#!/bin/sh\necho $$ > '{}'\nprintf '%s' \"$NANOSB_BOOT_ENV\" > '{}'\ncd '{}' || exit 1\n: > rw.ext4\nprintf '%s' '{}'$$'}}' > s.tmp && mv s.tmp state.json\nexec sleep {}\n",
             tmp.path().join("pid").display(),
             tmp.path().join("env").display(),
             sandbox_dir(&name).display(),
@@ -4998,6 +5045,8 @@ mod a_start_under_way {
         let state: serde_json::Value =
             serde_json::from_slice(&std::fs::read(dir.join("state.json")).unwrap()).unwrap();
         let run = state["started_at"].as_str().unwrap();
+        // (The stub's disk has no size, which would be another one than the config's.)
+        std::fs::remove_file(dir.join("rw.ext4")).unwrap();
         let why = Err(("its last commit did not come".to_string(), false));
         nanosb_host::deploy::record_work(&dir, run, why).unwrap();
         // Its records are not what the panel's config would make.
@@ -5064,6 +5113,7 @@ mod a_start_under_way {
         for time in ["first", "second", "third"] {
             let state: serde_json::Value = serde_json::from_str(&read("state.json")).unwrap();
             let run = state["started_at"].as_str().unwrap();
+            std::fs::remove_file(dir.join("rw.ext4")).unwrap();
             let why = Err(("its last commit did not come".to_string(), false));
             nanosb_host::deploy::record_work(&dir, run, why).unwrap();
             c.app.windows = true;

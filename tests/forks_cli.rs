@@ -2,6 +2,10 @@
 //! real `nanosb` and helper take it for what it is: a stopped sandbox of its own.
 #![cfg(unix)]
 
+#[allow(dead_code)]
+#[path = "../crates/client/tests/upgrade/pty.rs"]
+mod pty;
+
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
@@ -142,20 +146,71 @@ fn a_running_fork_is_not_restarted_with_its_sources_channel() {
     assert_eq!(left, own);
 }
 
-/// v0.3.0 has a sandbox's root only while it runs. A stop asks nothing, and says so.
+/// v0.3.0 has a sandbox's root only while it runs. A stop in a terminal asks first, while
+/// the files can still be copied. A script's goes on, and says that they are gone.
 #[test]
-fn a_stop_says_what_ends_with_a_run_of_v0_3_0() {
+fn a_stop_asks_before_a_run_of_v0_3_0_ends() {
     let home = Home::new();
-    let ends = "(/root, installed packages) end with that run";
+    let (ends, now) = (
+        "(/root, installed packages) end with that run",
+        "(/root, installed packages) are deleted now",
+    );
     let stop = || {
         let mut stop = home.command(env!("CARGO_BIN_EXE_nanosb"));
         let out = stop.args(["stop", "web"]).output().unwrap();
         String::from_utf8_lossy(&out.stderr).into_owned()
     };
-    // (Its supervisor here does not answer: it runs on.)
+    // (Its supervisor here does not answer: it runs on, and each try says so.)
+    let tried = "is not running (no control socket";
     let said = stop();
-    assert!(said.contains(ends), "{said}");
+    assert!(said.contains(now) && !said.contains("[y/N]"), "{said}");
+    assert!(said.contains(tried), "{said}");
+
+    // What a terminal shows, in one line, once `answer` was given to its question.
+    let typed = |args: &[&str], answer: Option<&str>| {
+        let env = ["NANOSB_HOME", "HOME"].map(|name| (name, home.tmp.path().as_os_str()));
+        let nanosb = Path::new(env!("CARGO_BIN_EXE_nanosb"));
+        let tty = pty::Pty::spawn(nanosb, args, home.tmp.path(), &env, 200, 40);
+        let line = || {
+            tty.screen()
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        let until = Instant::now() + Duration::from_secs(20);
+        let wait = |done: &dyn Fn() -> bool| {
+            while !done() {
+                assert!(Instant::now() < until, "{}", tty.screen());
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        if let Some(answer) = answer {
+            wait(&|| line().contains("Stop it now? [y/N]"));
+            assert!(
+                line().contains(ends) && !line().contains(tried),
+                "{}",
+                line()
+            );
+            tty.type_line(answer);
+        }
+        wait(&|| tty.exit_code().is_some());
+        std::thread::sleep(Duration::from_millis(200));
+        line()
+    };
+    for no in ["n", ""] {
+        let said = typed(&["stop", "web"], Some(no));
+        assert!(said.contains("nothing was stopped"), "{said}");
+        assert!(!said.contains(tried), "{said}");
+    }
+    let said = typed(&["stop", "web"], Some("y"));
+    assert!(said.contains(tried), "{said}");
+    let said = typed(&["stop", "--yes", "web"], None);
+    assert!(said.contains(now) && said.contains(tried), "{said}");
+    assert!(!said.contains("[y/N]"), "{said}");
+
     std::fs::write(home.dir("web").join("rw.ext4"), "").unwrap();
     let said = stop();
-    assert!(!said.contains(ends), "{said}");
+    assert!(!said.contains("/root"), "{said}");
+    let said = typed(&["stop", "web"], None);
+    assert!(!said.contains("/root") && said.contains(tried), "{said}");
 }

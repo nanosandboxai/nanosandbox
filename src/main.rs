@@ -248,6 +248,10 @@ mod cli {
             /// Apply only the named sandbox
             #[arg(long)]
             sandbox: Option<SandboxName>,
+            /// Don't ask, also when files of a sandbox end with its run: one that
+            /// v0.3.0 started has its disk only while it runs
+            #[arg(long)]
+            yes: bool,
         },
 
         /// Restart a sandbox from its saved config (recreate)
@@ -419,6 +423,11 @@ mod cli {
             // (Its own id: the global `--sandbox` has this field's, and another type.)
             #[arg(id = "existing", value_name = "SANDBOX")]
             sandbox: ExistingName,
+
+            /// Don't ask, also when files of the sandbox end with its run: one that
+            /// v0.3.0 started has its disk only while it runs
+            #[arg(long)]
+            yes: bool,
         },
 
         /// Pause a running sandbox (freeze the guest)
@@ -877,6 +886,7 @@ mod cli {
                 force,
                 dry_run,
                 sandbox,
+                yes,
             }) => {
                 cmd_apply(
                     &file,
@@ -884,6 +894,7 @@ mod cli {
                     force,
                     dry_run,
                     sandbox.as_ref(),
+                    yes,
                     cli.format,
                     cli.verbose,
                 )
@@ -967,7 +978,7 @@ mod cli {
                 command,
             }) => cmd_exec(&sandbox, shell, tty, follow, &command).await,
             Some(Commands::Ps { all }) => cmd_ps(all, cli.format).await,
-            Some(Commands::Stop { sandbox }) => cmd_stop(&sandbox, cli.verbose).await,
+            Some(Commands::Stop { sandbox, yes }) => cmd_stop(&sandbox, yes, cli.verbose).await,
             Some(Commands::Pause { sandbox }) => cmd_pause(&sandbox, cli.verbose).await,
             Some(Commands::Resume { sandbox }) => cmd_resume(&sandbox, cli.verbose).await,
             Some(Commands::Rm {
@@ -1325,12 +1336,14 @@ mod cli {
         nanosb_cli::deploy::wait_supervisor_running(client, spawned, timeout_secs).await
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn cmd_apply(
         file: &str,
         prune: bool,
         force: bool,
         dry_run: bool,
         only: Option<&SandboxName>,
+        yes: bool,
         format: OutputFormat,
         verbose: bool,
     ) -> anyhow::Result<()> {
@@ -1386,7 +1399,11 @@ mod cli {
                 eprintln!("apply: {} -> {}", name, action);
             }
 
-            if let Some(n) = &planned.notice {
+            let notice = match dry_run {
+                true => planned.said(),
+                false => planned.notice.clone(),
+            };
+            if let Some(n) = notice {
                 eprintln!("{} {name}: {n}", "notice:".yellow());
             }
 
@@ -1394,6 +1411,14 @@ mod cli {
                 let action = if planned.refused { "refused" } else { action };
                 results.push((name, action.to_string(), "dry-run".to_string()));
                 continue;
+            }
+
+            if let Some(ends) = &planned.ends {
+                if !may_end(&name, ends, "Make it again now?", yes)? {
+                    let why = "its files would end with its run".to_string();
+                    results.push((name, "kept".to_string(), why));
+                    continue;
+                }
             }
 
             let manifest = path.to_string_lossy().to_string();
@@ -1515,6 +1540,35 @@ mod cli {
         Ok(())
     }
 
+    /// The user's answer to a question with only yes and no, in a terminal. `None`:
+    /// there is none, so nobody could answer.
+    fn answer_to(question: &str) -> std::io::Result<Option<bool>> {
+        use std::io::IsTerminal;
+        if !std::io::stdin().is_terminal() || !std::io::stderr().is_terminal() {
+            return Ok(None);
+        }
+        eprint!("{question} [y/N] ");
+        let mut answer = String::new();
+        std::io::stdin().read_line(&mut answer)?;
+        let answer = answer.trim().to_lowercase();
+        Ok(Some(["y", "yes"].contains(&answer.as_str())))
+    }
+
+    /// Whether to end the run of the sandbox `name`, with which files of it end: `ends`
+    /// says which, and how to copy them while it runs. In a terminal the user is asked,
+    /// but for `yes`; a script goes on, and is told that they are gone.
+    fn may_end(name: &str, ends: &str, question: &str, yes: bool) -> std::io::Result<bool> {
+        let notice = "notice:".yellow();
+        let answer = match yes {
+            true => None,
+            false => answer_to(&format!("{notice} {ends}\n{question}"))?,
+        };
+        if answer.is_none() {
+            eprintln!("{notice} {}", nanosb_host::agent::ended_with_run(name));
+        }
+        Ok(answer.unwrap_or(true))
+    }
+
     /// What the sandbox's boot wants the user to know, on stderr.
     fn print_boot_notices(client: &crate::supervisor::client::SupervisorClient) {
         for n in client.boot_notices() {
@@ -1529,7 +1583,6 @@ mod cli {
         folder: &std::path::Path,
         yes: bool,
     ) -> anyhow::Result<()> {
-        use std::io::IsTerminal;
         let dir = nanosb_host::supervisor::sandbox_dir(sandbox_id);
         if !dir.exists() {
             anyhow::bail!("sandbox not found: {}", sandbox_id);
@@ -1551,14 +1604,11 @@ mod cli {
                 "'{sandbox_id}' was applied from {}, which is not there: this may be the wrong folder",
                 whole.manifest.display()
             );
-            if !std::io::stdin().is_terminal() || !std::io::stderr().is_terminal() {
-                anyhow::bail!("{warning}. Nothing was changed; --yes takes it anyway");
-            }
-            eprint!("{} {warning}. Take it? [y/N] ", "warning:".yellow());
-            let mut answer = String::new();
-            std::io::stdin().read_line(&mut answer)?;
-            if !["y", "yes"].contains(&answer.trim().to_lowercase().as_str()) {
-                anyhow::bail!("nothing was changed");
+            let question = format!("{} {warning}. Take it?", "warning:".yellow());
+            match answer_to(&question)? {
+                None => anyhow::bail!("{warning}. Nothing was changed; --yes takes it anyway"),
+                Some(false) => anyhow::bail!("nothing was changed"),
+                Some(true) => {}
             }
         }
         whole.save(&claim).map_err(anyhow::Error::msg)
@@ -2461,7 +2511,7 @@ mod cli {
     }
 
     /// Stop a running sandbox
-    async fn cmd_stop(sandbox_id: &ExistingName, verbose: bool) -> anyhow::Result<()> {
+    async fn cmd_stop(sandbox_id: &ExistingName, yes: bool, verbose: bool) -> anyhow::Result<()> {
         {
             let client = sandbox_id.client();
             // Being started, with no supervisor yet that could be asked.
@@ -2502,11 +2552,14 @@ mod cli {
                 return Ok(());
             }
             if client.sandbox_dir().exists() && client.is_running() {
+                if let Some(ends) = nanosb_host::agent::ends_with_run(client.sandbox_dir()) {
+                    let name = sandbox_id.to_string();
+                    if !may_end(&name, &ends, "Stop it now?", yes)? {
+                        anyhow::bail!("nothing was stopped");
+                    }
+                }
                 if verbose {
                     eprintln!("Stopping supervisor sandbox '{}'", sandbox_id);
-                }
-                if let Some(n) = nanosb_host::agent::ends_with_run(client.sandbox_dir()) {
-                    eprintln!("{} {n}", "notice:".yellow());
                 }
                 let told = client.boot_notices();
                 let asked = client.read_state();

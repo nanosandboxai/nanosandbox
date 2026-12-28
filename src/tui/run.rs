@@ -633,8 +633,12 @@ pub(crate) async fn shut_down(
         .collect();
     let mut still_running = std::collections::HashSet::new();
     if !supervisor_names.is_empty() {
-        for ends in supervisor_names.iter().filter_map(|n| ends_with_run(n)) {
-            eprintln!("{ends}");
+        // (The user was asked, but for Ctrl+C while a panel is being killed.)
+        for name in supervisor_names
+            .iter()
+            .filter(|n| ends_with_run(n).is_some())
+        {
+            eprintln!("{}", nanosb_host::agent::ended_with_run(name));
         }
         eprintln!("Stopping {} sandbox(es)...", supervisor_names.len());
         let handles: Vec<_> = supervisor_names
@@ -3232,13 +3236,52 @@ fn ends_with_run(name: &str) -> Option<String> {
     nanosb_host::agent::ends_with_run(&supervisor_sandbox_dir(name))
 }
 
-/// Show it until Esc.
-fn say_what_ends(app: &mut App, ends: Option<String>) {
-    if let Some(content) = ends {
-        let role = MessageRole::System;
-        app.add_system_message(ChatMessage { role, content });
-        app.system_message_ticks = None;
+/// The sandboxes whose run `command` ends, for good: a restart in place does not.
+fn runs_it_ends(app: &App, command: &Command) -> Vec<String> {
+    let of = |idx: Option<usize>| idx.and_then(|i| app.panels[i].supervisor_name());
+    let one = |target: &Option<String>| app.resolve_panel_target(target.as_deref());
+    let names: Vec<&str> = match command {
+        Command::Stop { target } | Command::Kill { panel: target, .. } => {
+            of(one(target)).into_iter().collect()
+        }
+        Command::Restart { target, .. } => {
+            let anew = |i: &usize| reruns(&app.panels[*i]);
+            of(one(target).filter(anew)).into_iter().collect()
+        }
+        Command::Quit if app.input_focus == InputFocus::Panel => Vec::new(),
+        Command::Quit | Command::Destroy => {
+            let all = app.panels.iter();
+            all.filter_map(|panel| panel.supervisor_name()).collect()
+        }
+        _ => Vec::new(),
+    };
+    names.into_iter().map(str::to_string).collect()
+}
+
+/// Whether a /restart of `panel`'s sandbox, which runs, stops it and starts it anew.
+fn reruns(panel: &AgentPanel) -> bool {
+    // (One that is told to stop may run yet.)
+    (panel.env_changed || panel.stop_asked) && can_rerun(panel)
+}
+
+/// Before `command`: whether it waits for a yes, as files end with the run it ends.
+fn asks_first(app: &mut App, command: &Command) -> bool {
+    let names = runs_it_ends(app, command);
+    let ends: Vec<_> = names.iter().filter_map(|n| ends_with_run(n)).collect();
+    if ends.is_empty() {
+        return false;
     }
+    let question = format!("{}\nEnd it now? (y/n)", ends.join("\n"));
+    app.offered_end = Some(super::app::OfferedEnd {
+        panel_id: app.focused_panel_ref().map(|panel| panel.panel_id),
+        command: command.clone(),
+        question: question.clone(),
+    });
+    app.set_system_message_persistent(ChatMessage {
+        role: MessageRole::System,
+        content: question,
+    });
+    true
 }
 
 fn spawn_supervisor_stop(name: String) {
@@ -3333,7 +3376,24 @@ pub(crate) async fn handle_key_event(
     // shown: y/n first.
     // (With Ctrl or Alt a key is no answer, and does what it always does.)
     let chord = KeyModifiers::CONTROL | KeyModifiers::ALT;
+    let answers = matches!(
+        key.code,
+        KeyCode::Char('y' | 'Y' | 'n' | 'N') | KeyCode::Esc
+    );
     let messages = &app.system_messages;
+    let shown = |question: &str| messages.iter().any(|m| m.content == question);
+    app.offered_end.take_if(|offer| !shown(&offer.question));
+    if app.offered_end.is_some() && !key.modifiers.intersects(chord) {
+        if let Some(offer) = app.offered_end.take_if(|_| answers) {
+            app.system_messages.clear();
+            if matches!(key.code, KeyCode::Char('y' | 'Y')) {
+                let idx = offer.panel_id.and_then(|id| app.panel_index_by_id(id));
+                app.focused_panel = idx.unwrap_or(app.focused_panel);
+                Box::pin(carry_out(app, offer.command, tx)).await;
+            }
+        }
+        return;
+    }
     let restart = Command::Restart {
         target: None,
         discard_unsaved: false,
@@ -3350,10 +3410,6 @@ pub(crate) async fn handle_key_event(
     for (offered, command) in offers {
         offered.take_if(|(_, question)| !messages.iter().any(|m| m.content == *question));
         // Any other key is dropped, and it is still asked.
-        let answers = matches!(
-            key.code,
-            KeyCode::Char('y' | 'Y' | 'n' | 'N') | KeyCode::Esc
-        );
         if offered.is_none() || key.modifiers.intersects(chord) || answered.is_some() {
             continue;
         }
@@ -3366,7 +3422,7 @@ pub(crate) async fn handle_key_event(
             let yes = matches!(key.code, KeyCode::Char('y' | 'Y'));
             if let Some(idx) = app.panel_index_by_id(panel_id).filter(|_| yes) {
                 app.focused_panel = idx;
-                Box::pin(handle_command(app, command, tx)).await;
+                Box::pin(carry_out(app, command, tx)).await;
             }
         }
         return;
@@ -3992,6 +4048,13 @@ pub(crate) async fn handle_command(
     cmd: Command,
     tx: &mpsc::UnboundedSender<AppEvent>,
 ) {
+    if !asks_first(app, &cmd) {
+        carry_out(app, cmd, tx).await;
+    }
+}
+
+/// [`handle_command`] of one that the user was asked about, if there was a question.
+async fn carry_out(app: &mut App, cmd: Command, tx: &mpsc::UnboundedSender<AppEvent>) {
     Box::pin(handle_command_inner(app, cmd, tx)).await;
     surface_terminal_notes(app);
 }
@@ -4279,11 +4342,8 @@ async fn handle_command_inner(app: &mut App, cmd: Command, tx: &mpsc::UnboundedS
                 asked: true,
                 keep_clone,
             };
-            let ends = app.panels[idx].supervisor_name().and_then(ends_with_run);
-            match start_kill(app, idx, kill, tx) {
-                None => app
-                    .set_status_message("Another sandbox is being stopped. Try again in a moment."),
-                Some(_) => say_what_ends(app, ends),
+            if start_kill(app, idx, kill, tx).is_none() {
+                app.set_status_message("Another sandbox is being stopped. Try again in a moment.");
             }
         }
         Command::McpList => {
@@ -4615,7 +4675,6 @@ async fn handle_command_inner(app: &mut App, cmd: Command, tx: &mpsc::UnboundedS
                 .clone()
                 .unwrap_or_else(|| app.panels[idx].agent_name.clone());
             if let Some(sname) = app.panels[idx].supervisor_name().map(str::to_string) {
-                say_what_ends(app, ends_with_run(&sname));
                 spawn_supervisor_stop(sname);
                 app.set_status_message(format!(
                     "Stopped '{}'. Panel kept; use /kill to remove.",
@@ -4674,11 +4733,7 @@ async fn handle_command_inner(app: &mut App, cmd: Command, tx: &mpsc::UnboundedS
                 ),
                 None => {
                     let idx = app.resolve_panel_target(target.as_deref());
-                    match idx.filter(|&i| {
-                        // (One that is told to stop may run yet.)
-                        let panel = &app.panels[i];
-                        (panel.env_changed || panel.stop_asked) && can_rerun(panel)
-                    }) {
+                    match idx.filter(|&i| reruns(&app.panels[i])) {
                         Some(idx) => rerun_panel(app, idx, tx),
                         None => handle_lifecycle(app, target.as_deref(), LifecycleOp::Restart),
                     }

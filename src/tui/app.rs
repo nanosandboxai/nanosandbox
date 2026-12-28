@@ -231,6 +231,14 @@ pub enum InputFocus {
     Panel,
 }
 
+/// A command that waits for a yes ([`App::offered_end`]).
+pub struct OfferedEnd {
+    pub panel_id: Option<u64>,
+    pub command: super::commands::Command,
+    /// As it is shown in the system popup.
+    pub question: String,
+}
+
 /// A panel to remove once its sandbox is down.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Kill {
@@ -749,6 +757,9 @@ pub struct App {
     pub offered_restart: Option<(u64, String)>,
     /// The same for a `/kill` that deletes what is saved nowhere.
     pub offered_kill: Option<(u64, String)>,
+    /// A command that ends the run of a sandbox which v0.3.0 started, with files of it:
+    /// 'y' carries it out, in the panel that had the focus.
+    pub offered_end: Option<OfferedEnd>,
     /// Startup runtime env pool (`.env`, `--env-file`, `--env`).
     /// This is in-memory only for the current process.
     pub runtime_env_pool: HashMap<String, String>,
@@ -889,6 +900,7 @@ impl App {
             command_history: CommandHistory::new(),
             offered_restart: None,
             offered_kill: None,
+            offered_end: None,
             runtime_env_pool: HashMap::new(),
             metrics_poll_in_flight: false,
             host_capacity: None,

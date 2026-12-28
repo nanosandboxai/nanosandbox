@@ -267,6 +267,13 @@ fn ends_with_run_of(name: &str, roots: &[PathBuf]) -> String {
     )
 }
 
+/// [`ends_with_run`] for who does not ask: the run of the sandbox `name` is ended.
+pub fn ended_with_run(name: &str) -> String {
+    format!(
+        "An older nanosb runs '{name}': all its files outside mounted folders (/root, installed packages) are deleted now, with that run."
+    )
+}
+
 /// How the sandbox in `sandbox_dir`, which runs, is started with this version: what
 /// ends with its run and how that is kept, before the stop.
 fn start_anew(sandbox_dir: &Path) -> String {
