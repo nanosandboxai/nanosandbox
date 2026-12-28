@@ -671,12 +671,15 @@ fn force_stop_proven(
 /// Whether the helper's answer `e` to a stop/kill means the sandbox's own
 /// socket did not answer: `invalid_state` (the helper's "not running": the
 /// socket refused the connection) or a timeout (it accepted and never
-/// answered). A helper that cannot be reached is not one of them.
+/// answered). A helper that cannot be reached is not one of them, and neither is
+/// a sandbox that was started again meanwhile: its new run was not asked yet.
 pub fn should_force(e: &nanosb_client::Error) -> bool {
     use nanosb_client::Error;
     use nanosb_protocol::ErrorCode;
     match e {
-        Error::Protocol(p) => matches!(p.code, ErrorCode::InvalidState | ErrorCode::Timeout),
+        Error::Protocol(p) => {
+            !p.started_again && matches!(p.code, ErrorCode::InvalidState | ErrorCode::Timeout)
+        }
         Error::Timeout(_) => true,
         Error::Io(io) => matches!(
             io.kind(),
@@ -690,6 +693,12 @@ pub fn should_force(e: &nanosb_client::Error) -> bool {
 /// did not answer ([`should_force`]), [`force_stop`] it; any other error is
 /// returned as is.
 pub fn after_refused(name: &str, e: nanosb_client::Error) -> Result<Forced, ApiError> {
+    if matches!(&e, nanosb_client::Error::Protocol(p) if p.started_again) {
+        return Err(ApiError::new(
+            ApiErrorCode::Conflict,
+            format!("{name} was started again meanwhile and was left running. Try again if the new run should stop, too."),
+        ));
+    }
     if !should_force(&e) {
         return Err(e.into());
     }
@@ -1435,6 +1444,12 @@ mod tests {
         ))));
         let e = after_refused("box", Error::Connect("helper.sock".into())).unwrap_err();
         assert_eq!(e.code, ApiErrorCode::RuntimeUnavailable);
+        // Started again meanwhile: the new run is well, and nothing of it is touched.
+        let again = ProtocolError::started_again("'box' was started again meanwhile");
+        assert!(!should_force(&Error::Protocol(again.clone())));
+        let e = after_refused("box", Error::Protocol(again)).unwrap_err();
+        assert_eq!(e.code, ApiErrorCode::Conflict);
+        assert!(e.message.contains("was left running"), "{}", e.message);
     }
 
     /// Between SIGTERM and SIGKILL the supervisor exits and its pids are

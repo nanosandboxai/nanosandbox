@@ -122,13 +122,18 @@ pub struct SupervisorState {
     /// program ([`client::ended_unseen`]). Omitted from the file when false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub ended_unseen: bool,
+    /// Somebody asked for the stop that is under way (beside [`Self::ending`],
+    /// which a supervisor also says when its program ended by itself). Omitted
+    /// from the file when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stop_asked: bool,
 }
 
 impl SupervisorState {
     /// Whether the user is told [`client::ENDED_UNSEEN`]: nobody saw the end, and
-    /// the supervisor had not said that it was on its way out.
+    /// nobody had asked for it.
     pub fn gone_without_a_word(&self) -> bool {
-        self.ended_unseen && !self.ending
+        self.ended_unseen && !self.stop_asked
     }
 }
 
@@ -308,6 +313,7 @@ mod tests {
             exec_ready: false,
             ending: false,
             ended_unseen: false,
+            stop_asked: false,
         }
     }
 
