@@ -127,7 +127,10 @@ const TABLE: [string, Partial<SandboxRow>, string, boolean, string[], string[]][
   ["restarting", { overdue: true }, "Restarting", true, ["Kill"], ["Open terminal (off)", "Kill", "Restarting (busy)", "icon (off)", "••• (off)"]],
   ["removing", {}, "Removing", true, [], ["Start (off)", "••• (busy)"]],
   ["stopped", { exit_code: 0 }, "exited 0", false, ["Restart", "Remove"], ["Start", "•••"]],
-  ["error", { exit_code: 1 }, "error 1", false, ["Restart", "Remove"], ["Start", "Show log", "•••"]]
+  ["error", { exit_code: 1 }, "error 1", false, ["Restart", "Remove"], ["Start", "Show log", "•••"]],
+  // 255 is "not known", not an exit code.
+  ["stopped", { exit_code: 255 }, "stopped", false, ["Restart", "Remove"], ["Start", "•••"]],
+  ["error", { exit_code: 255 }, "error", false, ["Restart", "Remove"], ["Start", "Show log", "•••"]]
 ];
 
 describe("sandbox states", () => {

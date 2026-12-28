@@ -173,7 +173,7 @@ fn a_run_under_a_used_name_shows_its_own_output() {
     let text = r#"#!/bin/sh
 cd "$NANOSB_HOME/sandboxes/$2" || exit 1
 state() {
-  printf '{"sandbox_name":"s","state":"%s","pid":null,"exit_code":%s,"started_at":"%s","config_hash":"h"}' "$1" "$2" $$ > s.tmp
+  printf '{"sandbox_name":"s","state":"%s","pid":null,"exit_code":%s,"started_at":"%s","config_hash":"h","supervisor_pid":%s}' "$1" "$2" $$ $$ > s.tmp
   mv s.tmp state.json
 }
 sleep 0.2
@@ -205,6 +205,92 @@ state stopped 0
         assert!(said.contains(&own), "{said}");
         assert_eq!(said.matches("output of").count(), 1, "{said}");
     }
+}
+
+/// A start that left no state does not end with the code of an earlier run.
+#[cfg(unix)]
+#[test]
+fn a_failed_start_is_not_told_as_the_run_before_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = home("stopped");
+    let state = serde_json::json!({
+        "sandbox_name": NAME, "state": "error", "pid": null, "exit_code": 127,
+        "started_at": "t", "config_hash": "h",
+        "failure": {"phase": nanosb_host::supervisor::boot::GUEST, "reason": "no such program"},
+    });
+    std::fs::write(home.dir.join("state.json"), state.to_string()).unwrap();
+    let stub = home.tmp.path().join("supervisor.sh");
+    std::fs::write(&stub, "#!/bin/sh\necho 'no room' >&2\n").unwrap();
+    std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_nanosb"))
+        .args(["run", "--name", NAME, "alpine", "true"])
+        .env("NANOSB_HOME", home.tmp.path())
+        .env("NANOSB_BINARY_PATH", &stub)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let said = String::from_utf8(out.stderr).unwrap();
+    assert!(said.contains("its supervisor exited at once"), "{said}");
+}
+
+/// `nanosb stop` while the claim is held for a save, not a start: it says that, and
+/// asks nobody to end the program that saves.
+#[test]
+fn a_stop_during_the_save_of_the_last_run_says_so() {
+    let home = home("stopped");
+    let claim = nanosb_host::starting::claim(&home.dir).unwrap();
+    claim.saves_last_run();
+    let out = Command::new(env!("CARGO_BIN_EXE_nanosb"))
+        .args(["stop", NAME])
+        .env("NANOSB_HOME", home.tmp.path())
+        .output()
+        .unwrap();
+    drop(claim);
+    assert!(!out.status.success(), "{out:?}");
+    let said = String::from_utf8(out.stderr).unwrap();
+    assert!(said.contains("the last run of 'busy' is saved"), "{said}");
+    assert!(said.contains("still being saved"), "{said}");
+    assert!(
+        !said.contains("start") && !said.contains("end the program"),
+        "{said}"
+    );
+}
+
+/// `nanosb run` ends when its supervisor goes without a word, and says so: it is no
+/// success, and 255 is no exit code of the program.
+#[cfg(unix)]
+#[test]
+fn a_run_whose_supervisor_was_killed_ends_and_says_so() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let stub = tmp.path().join("supervisor.sh");
+    let text = r#"#!/bin/sh
+cd "$NANOSB_HOME/sandboxes/$2" || exit 1
+printf '{"sandbox_name":"s","state":"running","pid":null,"exit_code":null,"started_at":"%s","config_hash":"h","supervisor_pid":%s}' $$ $$ > s.tmp
+mv s.tmp state.json
+sleep 0.5
+kill -9 $$
+"#;
+    std::fs::write(&stub, text).unwrap();
+    std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let run = |how: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_nanosb"))
+            .args(how)
+            .args(["--name", NAME, "alpine", "true"])
+            .env("NANOSB_HOME", tmp.path())
+            .env("NANOSB_BINARY_PATH", &stub)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(255), "{out:?}");
+        out
+    };
+    let said = String::from_utf8(run(&["run", "-f"]).stderr).unwrap();
+    assert_eq!(said.matches("It ended without a word").count(), 1, "{said}");
+    let json = run(&["--format", "json", "run"]).stdout;
+    let json: serde_json::Value = serde_json::from_slice(&json).unwrap();
+    let error = json["error"].as_str().unwrap();
+    assert!(error.starts_with("It ended without a word"), "{json}");
+    assert_eq!(json["exit_code"], 255);
 }
 
 /// Neither the folder nor its damaged disk is taken from under a start.
@@ -379,6 +465,76 @@ fn a_start_whose_client_has_gone_is_given_up() {
         let log = std::fs::read_to_string(home.dir.join("logs/supervisor.log"));
         assert_eq!(log.is_ok_and(|log| log == "as it was"), !starts);
     }
+}
+
+/// Nor is a snapshot restored for a client that has hung up while the last run of
+/// the sandbox was ending.
+#[cfg(unix)]
+#[test]
+fn a_restore_whose_client_has_gone_is_given_up() {
+    use std::time::Duration;
+    let home = home("stopped");
+    let source = home.dir.with_file_name("source");
+    std::fs::create_dir(&source).unwrap();
+    std::fs::write(source.join("config.json"), r#"{"name":"source"}"#).unwrap();
+    let helper = helper(home.tmp.path(), Path::new("none"));
+    let client = nanosb_client::SandboxClient::connect(&helper.socket).unwrap();
+    let made = client.sandbox("source").snapshot_create(None).unwrap();
+    let state = |state: &str, pid: Option<u32>| {
+        let state = serde_json::json!({
+            "sandbox_name": NAME, "state": state, "ending": true, "pid": null,
+            "exit_code": null, "started_at": "t", "config_hash": "h", "supervisor_pid": pid,
+        });
+        std::fs::write(home.dir.join("state.tmp"), state.to_string()).unwrap();
+        std::fs::rename(home.dir.join("state.tmp"), home.dir.join("state.json")).unwrap();
+    };
+    for (waits, restored) in [
+        (Duration::from_millis(500), false),
+        (Duration::from_secs(20), true),
+    ] {
+        // This process stands for the supervisor.
+        state("running", Some(std::process::id()));
+        let client = nanosb_client::SandboxClient::connect(&helper.socket).unwrap();
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                let client = client.with_timeout(waits);
+                let answer = client.sandbox("source").snapshot_restore(&made.id, NAME);
+                assert_eq!(answer.is_ok(), restored, "{answer:?}");
+            });
+            std::thread::sleep(Duration::from_secs(1));
+            state("stopped", None);
+        });
+        std::thread::sleep(Duration::from_secs(1));
+        let config = std::fs::read_to_string(home.dir.join("config.json")).unwrap();
+        assert_eq!(config != "as it was", restored, "{waits:?}: {config}");
+    }
+}
+
+/// The helper's own folder is not the one that a relative path in a record of
+/// `nanosb apply` started at: its start says so and starts nothing.
+#[cfg(unix)]
+#[test]
+fn a_start_of_a_record_with_a_relative_path_is_refused() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = home("stopped");
+    let started = home.tmp.path().join("started");
+    let stub = home.tmp.path().join("supervisor.sh");
+    std::fs::write(&stub, format!("#!/bin/sh\n: > '{}'\n", started.display())).unwrap();
+    std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mounts = r#"{"mounts":[{"host_path":"./src","container_path":"/src"}]}"#;
+    let deploy = serde_json::json!({ "config_json": mounts, "extra_mounts_json": "[]" });
+    std::fs::write(home.dir.join("deploy.json"), deploy.to_string()).unwrap();
+    let origin = r#"{"source":"manifest","manifest_path":"sandbox.yml"}"#;
+    std::fs::write(home.dir.join("origin.json"), origin).unwrap();
+    let helper = helper(home.tmp.path(), &stub);
+    let client = nanosb_client::SandboxClient::connect(&helper.socket).unwrap();
+    let why = client.sandbox(NAME).start().unwrap_err().to_string();
+    assert!(
+        why.contains("`./src`")
+            && why.contains("nanosb restart --from <folder> busy")
+            && !started.exists(),
+        "{why}"
+    );
 }
 
 /// The helper says that a sandbox is being started before it asks about its disk.

@@ -61,9 +61,15 @@ pub enum Life {
     Up,
 }
 
+/// For the user: a run ended, and nothing says how ([`ended_unseen`]).
+pub const ENDED_UNSEEN: &str =
+    "It ended without a word: the computer restarted, or its process was killed.";
+
 /// `state` of a run in the sandbox folder `dir` whose supervisor is gone without
 /// having written the end (it was killed): that the run is over is known, how it
-/// ended is not (255). It lived at least until the last word in its files.
+/// ended is not (255). It lived at least until the last word in its files. One that
+/// had been asked to stop ([`SupervisorState::stop_asked`]) was stopped, also while
+/// starting, and keeps that word.
 pub fn ended_unseen(dir: &Path, state: SupervisorState) -> SupervisorState {
     use crate::supervisor::SandboxState;
     let written = |file: &str| dir.join(file).metadata().and_then(|m| m.modified()).ok();
@@ -74,6 +80,7 @@ pub fn ended_unseen(dir: &Path, state: SupervisorState) -> SupervisorState {
     SupervisorState {
         state: match state.state {
             SandboxState::Running => SandboxState::Stopped,
+            _ if state.stop_asked => SandboxState::Stopped,
             _ => SandboxState::Error,
         },
         pid: None,
@@ -82,7 +89,7 @@ pub fn ended_unseen(dir: &Path, state: SupervisorState) -> SupervisorState {
         supervisor_pid: None,
         boot: None,
         exec_ready: false,
-        ending: false,
+        ended_unseen: true,
         ..state
     }
 }
@@ -676,6 +683,7 @@ mod tests {
             let settled = client.settled_state().unwrap();
             assert_eq!((settled.state, settled.exit_code), (over, Some(255)));
             assert!(settled.exited_at_ms.is_some());
+            assert!(settled.ended_unseen);
             assert_eq!(client.settled_state(), Some(settled), "the same each time");
             // One that runs, and one that has written its end, stay as they are.
             client_with_state(state, state, Some(std::process::id() as i32));
@@ -684,6 +692,68 @@ mod tests {
             assert_eq!(client.settled_state(), client.read_state());
             let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+
+    /// One that was asked to stop was stopped: no error, and nothing to say of a
+    /// supervisor that went without a word. One that was only tearing down, as its
+    /// program ended, took how that ended with it.
+    #[test]
+    fn a_supervisor_that_died_while_stopping_was_stopped() {
+        use crate::supervisor::SandboxState;
+        for state in ["running", "starting"] {
+            // (A folder of its own: the test above has one of that name.)
+            let name = format!("stopping-{state}");
+            let (client, dir) = client_with_state(&name, state, Some(reaped_pid()));
+            let mut said = client.read_state().unwrap();
+            assert!(!said.gone_without_a_word());
+            (said.ending, said.stop_asked) = (true, true);
+            std::fs::write(
+                dir.join("state.json"),
+                serde_json::to_string(&said).unwrap(),
+            )
+            .unwrap();
+            let end = client.settled_state().unwrap();
+            assert_eq!(
+                (end.state, end.exit_code),
+                (SandboxState::Stopped, Some(255))
+            );
+            assert!(end.ended_unseen && !end.gone_without_a_word(), "{end:?}");
+            said.stop_asked = false;
+            std::fs::write(
+                dir.join("state.json"),
+                serde_json::to_string(&said).unwrap(),
+            )
+            .unwrap();
+            let end = client.settled_state().unwrap();
+            assert!(end.gone_without_a_word(), "{end:?}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// A `state.json` of a version without `ended_unseen` reads as it says, one of
+    /// an end that was seen is written without it, and a reader that does not know a
+    /// field passes it over.
+    #[test]
+    fn ended_unseen_and_the_state_files_of_older_versions() {
+        use crate::supervisor::{SandboxState, SupervisorState};
+        let (client, dir) = client_with_state("old-end", "stopped", None);
+        let old = client.settled_state().unwrap();
+        assert!(!old.ended_unseen && !old.gone_without_a_word());
+        assert_eq!((old.state, old.exit_code), (SandboxState::Stopped, None));
+        let written = serde_json::to_string(&old).unwrap();
+        assert!(!written.contains("ended_unseen"), "{written}");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // One that was left saying `running`: it is what nobody saw.
+        let (client, dir) = client_with_state("old-run", "running", Some(reaped_pid()));
+        let end = client.settled_state().unwrap();
+        assert!(end.gone_without_a_word(), "{end:?}");
+        let written = serde_json::to_string(&end).unwrap();
+        assert!(written.contains("\"ended_unseen\":true"), "{written}");
+        let newer = written.replace("\"ended_unseen\"", "\"of_a_newer_version\"");
+        let read: SupervisorState = serde_json::from_str(&newer).unwrap();
+        assert!(!read.ended_unseen);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

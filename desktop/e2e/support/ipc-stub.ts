@@ -40,7 +40,7 @@ import { METRICS_EVENT, PANE_FILES_EVENT, PANE_SESSIONS_EVENT, PTY_EXIT_EVENT, S
 import type { AttachPane } from "../../src/ipc/bindings/AttachPane";
 import type { SandboxList } from "../../src/ipc/bindings/SandboxList";
 import type { SandboxesPatch } from "../../src/ipc/bindings/SandboxesPatch";
-import { VolumesStub, drawerHandle, stalledPull } from "./stub-drawer";
+import { ENDED_UNSEEN, VolumesStub, drawerHandle, stalledPull } from "./stub-drawer";
 import { stubCommand, stubConfirm } from "./stub-commands";
 import type { ConfirmAction } from "../../src/ipc/bindings/ConfirmAction";
 import { PagesStub } from "./stub-pages";
@@ -73,7 +73,7 @@ declare global {
      * shows Start); `"plain"`: on a sandbox that stopped cleanly ("The sandbox
      * is not running.").
      */
-    __NSB_STOPPED_PANE__?: boolean | "plain";
+    __NSB_STOPPED_PANE__?: boolean | "plain" | "unseen";
     /** A restart's reboot takes 3 s (a Stop can come in meanwhile). */
     __NSB_SLOW_RESTART__?: boolean;
     /**
@@ -980,6 +980,8 @@ class StubBackend {
       const stopped: Pane["status"] =
         window.__NSB_STOPPED_PANE__ === "plain"
           ? { kind: "Stopped", code: 0, failed: false, reason: null, startable: true }
+          : window.__NSB_STOPPED_PANE__ === "unseen"
+          ? { kind: "Stopped", code: null, failed: false, reason: ENDED_UNSEEN, startable: true }
           : { kind: "Stopped", code: 1, failed: true, reason: LIBKRUNFW_FAILURE, startable: true };
       this.snap = { ...this.snap, panes: this.snap.panes.map((p) => (p.id === 2 ? { ...p, status: stopped } : p)) };
     }

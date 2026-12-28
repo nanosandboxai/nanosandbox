@@ -96,6 +96,8 @@ pub mod label_keys {
     pub const MODEL: &str = "nanosb.model";
     pub const PROJECT: &str = "nanosb.project";
     pub const BRANCH: &str = "nanosb.branch";
+    /// The app imported it from a sandbox.yml.
+    pub const IMPORTED: &str = "nanosb.imported";
 }
 
 /// The state every view shows a sandbox in, decided here in the core: what

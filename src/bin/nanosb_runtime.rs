@@ -912,7 +912,7 @@ fn create(writer: &mut LocalStream, spec: nanosb_protocol::SandboxSpec) -> anyho
     let dir = nanosb_host::supervisor::sandbox_dir(&name);
     let replaced = dir.join(nanosb_protocol::STATE_FILE).exists();
     if nanosb_host::starting::preparing(&dir) {
-        let why = nanosb_host::starting::being_started(&name);
+        let why = nanosb_host::starting::being_started(&dir);
         return send(writer, &Response::Error(ProtocolError::invalid_state(why)));
     }
     // One without a state too (restored, or a fork that never ran). Before
@@ -1082,8 +1082,14 @@ fn snapshot_materialize(
         ..spec
     };
     let new_dir = nanosb_host::supervisor::sandbox_dir(&spec.name);
-    // Never over a sandbox that runs or is being started.
-    let _starting = match nanosb_host::starting::claim(&new_dir) {
+    // Never over a sandbox that runs or is being started; nor for one who hung up
+    // while the last run of it ended: they would not know of the sandbox.
+    let caller = writer.try_clone()?;
+    let waiter = nanosb_host::starting::Waiter {
+        say: &|what| eprintln!("{what}"),
+        gone: &|| caller.peer_gone(),
+    };
+    let _starting = match nanosb_host::starting::claim_for(&new_dir, &waiter) {
         Ok(claim) => claim,
         Err(e) => {
             return send(
@@ -1806,7 +1812,16 @@ fn end_orphan(name: &str) -> Option<Response> {
         Ok(_) => Some(Response::Ok {
             version: HELPER_VERSION.to_string(),
         }),
-        Err(e) => Some(Response::Error(ProtocolError::invalid_state(e))),
+        Err(e) => Some(Response::Error(orphan_refused(e))),
+    }
+}
+
+/// Why [`end_orphan`] left things as they are, with the mark of a sandbox that was
+/// started again: its new run is well, and only has not been asked.
+fn orphan_refused(why: String) -> ProtocolError {
+    match why.ends_with(nanosb_host::supervisor::vm::STARTED_AGAIN) {
+        true => ProtocolError::started_again(why),
+        false => ProtocolError::invalid_state(why),
     }
 }
 
@@ -1892,6 +1907,22 @@ mod tests {
         bind_unless_served, capabilities, driver_unavailable, hello_response, rebind_restored,
         relay_fs_write, security_rejection,
     };
+
+    /// Only a sandbox that was started again is marked so; old clients read the
+    /// same `invalid_state`.
+    #[test]
+    fn a_sandbox_that_was_started_again_is_marked() {
+        use nanosb_host::supervisor::vm::STARTED_AGAIN;
+        let again = super::orphan_refused(format!("'web' {STARTED_AGAIN}"));
+        assert!(again.started_again);
+        assert_eq!(again.code, nanosb_protocol::ErrorCode::InvalidState);
+        let said = serde_json::to_string(&again).unwrap();
+        assert!(said.contains(r#""started_again":true"#), "{said}");
+        let other = super::orphan_refused("the VM of 'web' could not be ended".into());
+        assert!(!other.started_again);
+        let said = serde_json::to_string(&other).unwrap();
+        assert!(!said.contains("started_again"), "{said}");
+    }
 
     /// A fork or a restored snapshot of a sandbox with a project works in the
     /// same clone as the one it was taken of, on Windows too: its config still

@@ -174,13 +174,13 @@ For a sandbox with a `command` or Docker, add the optional
 `"workload_user": true` to the request passed to `exec_with` / `exec_stream`
 (Rust: `ExecRequest::workload_user`) to run as the `user` there as well.
 
-When sending a large input to a session fails in the middle, a part of it was
-delivered: don't just send it again.
-
 `start` / `restart` of a stopped sandbox needs its environment again: the values
 of `env` and `secret_env` are saved nowhere. Without them the call fails with
 `invalid_state` and their names; pass them to the same call (`start(env)`; Go
 `StartWithEnv`, Rust `start_with_env`, and the same for `restart`).
+
+When sending a large input to a session fails in the middle, a part of it was
+delivered: don't just send it again.
 
 Each SDK exposes the code plus helpers (`is_not_found`/`isNotFound`, …). Full
 table, accessors, and per-language handlers:
